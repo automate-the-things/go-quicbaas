@@ -29,14 +29,19 @@ import (
 // qrdbsdk.CertSigner (admin-mTLS Path B). One xkms CAAdapter satisfies all
 // three, so the whole stack issues from a single hardware-backed CA.
 //
-// It returns nil when no CA is available (TLS disabled and no external CA
+// The CA is read through clientCASnapshot, under the lock UpdateCA replaces
+// it under. It returns nil when no CA is available (TLS disabled and no external CA
 // supplied); callers must treat nil as "cert issuance is unavailable" rather
 // than constructing an adapter over a nil CA.
 func (s *Server) ceremonyCAAdapter() *xkmssdk.CAAdapter {
-	if s == nil || s.xkmsCA == nil {
+	if s == nil {
 		return nil
 	}
-	return xkmssdk.NewCAAdapter(s.xkmsCA, s.config.IAM.SPIFFETrustDomain)
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
+		return nil
+	}
+	return xkmssdk.NewCAAdapter(ca, s.config.IAM.SPIFFETrustDomain)
 }
 
 // lateBoundCeremonyCA is a qrdbsdk.CeremonyCA whose backing CA is attached

@@ -452,27 +452,30 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 }
 
 // jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs
-// (publish-images and the unit-passes aggregator), the jobs that build or run
-// images (the Docker overflow class; since #2427 the unit shards, coverage and
+// (publish-images, the unit-passes aggregator and the privileged runtime
+// harness), the other jobs that build or run images (the Docker overflow class; since #2427 the unit shards, coverage and
 // the unit-pass legs too) and CI Gate.
 var jobRunners = map[string]string{
-	"preflight":            preflightRunner,
-	"publish-images":       hostedRunner,
-	"toolchain":            hostedRunner,
-	"unit":                 overflowRunnerDocker,
-	"coverage":             overflowRunnerDocker,
-	"unit-pass":            overflowRunnerDocker,
-	"unit-passes":          hostedRunner,
-	"lint":                 overflowRunnerDocker,
-	"lint-secure-analyzer": overflowRunnerDocker,
-	"lint-vet":             overflowRunnerDocker,
-	"image":                overflowRunnerDocker,
-	"integration-image":    overflowRunnerDocker,
-	"lint-gates":           overflowRunnerDocker,
-	"integration":          overflowRunnerDocker,
-	"gitleaks":             hostedRunner,
-	"ci-gate":              overflowRunnerGate,
-	"queue-sweep":          hostedRunner, // ci-template v1.86.0: API calls only
+	"preflight":                    preflightRunner,
+	"publish-images":               hostedRunner,
+	"toolchain":                    hostedRunner,
+	"unit":                         overflowRunnerDocker,
+	"coverage":                     overflowRunnerDocker,
+	"unit-pass":                    overflowRunnerDocker,
+	"unit-passes":                  hostedRunner,
+	"lint":                         overflowRunnerDocker,
+	"lint-secure-analyzer":         overflowRunnerDocker,
+	"lint-vet":                     overflowRunnerDocker,
+	"image":                        overflowRunnerDocker,
+	"integration-image":            overflowRunnerDocker,
+	"integration-test-image":       overflowRunnerDocker,
+	"lint-gates":                   overflowRunnerDocker,
+	"integration-shards":           overflowRunnerDocker, // #3518: go list in the toolchain image
+	"integration":                  overflowRunnerDocker,
+	"containerruntime-integration": hostedRunner, // privileged harness on an isolated VM
+	"gitleaks":                     hostedRunner,
+	"ci-gate":                      overflowRunnerGate,
+	"queue-sweep":                  hostedRunner, // ci-template v1.86.0: API calls only
 }
 
 // jobRunnerProblems lists each ci.yml job whose runs-on is not its jobRunners
@@ -1051,7 +1054,7 @@ const (
 
 // inImageMemoryJobs maps each job to its wanted IN_IMAGE_MEMORY expression:
 // 16g on lint, lint-secure-analyzer, lint-vet, image, unit and unit-pass, 8g
-// on lint-gates, integration and coverage.
+// on lint-gates, integration-shards, integration and coverage.
 var inImageMemoryJobs = map[string]string{
 	"lint":                 inImageMemoryExpr16g,
 	"lint-secure-analyzer": inImageMemoryExpr16g,
@@ -1060,6 +1063,7 @@ var inImageMemoryJobs = map[string]string{
 	"unit":                 inImageMemoryExpr16g,
 	"unit-pass":            inImageMemoryExpr16g,
 	"lint-gates":           inImageMemoryExpr8g,
+	"integration-shards":   inImageMemoryExpr8g,
 	"integration":          inImageMemoryExpr8g,
 	"coverage":             inImageMemoryExpr8g,
 }

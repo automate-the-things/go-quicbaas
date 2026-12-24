@@ -155,7 +155,14 @@ ID  STATUS     STARTED               DURATION  ERROR
 ```
 
 Errors longer than 50 characters are cut to fit. `json` and `yaml` give each
-execution's full `error` and its `output`.
+execution's full `error`, its `output` and its `result`:
+
+- `output` is the handler's text message (`JobResult.Message`).
+- `result` is the handler's output bytes (`JobResult.Output`), base64-encoded;
+  the key is absent when the run produced no output bytes. Decode it with, for
+  example, `jq -r '.executions[0].result | @base64d'`.
+
+The message is never copied into `result`.
 
 ### scheduler status
 

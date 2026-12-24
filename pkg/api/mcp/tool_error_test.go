@@ -141,7 +141,7 @@ func TestToolErrorCode(t *testing.T) {
 		// A delete refused while the project is bound; REST answers 409.
 		{"project bound", &service.ProjectBoundError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPResourceConflict},
 		// Another delete, or another bind or unbind, is in flight: retry.
-		{"project delete in progress", &sdlc.DeleteInProgressError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPResourceConflict},
+		{"project delete in progress", &service.ProjectDeleteInProgressError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPResourceConflict},
 		{"bind in progress", &sdlc.BindInProgressError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPResourceConflict},
 		// A bind withdrawn because a delete won keeps the version-conflict class.
 		{"project deleting (bind withdrawn)", &sdlc.ProjectDeletingError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPAlreadyExists},
@@ -178,6 +178,38 @@ func TestToolErrorResult_InferUnsupportedKeepsMessage(t *testing.T) {
 	text, ok := mcpgo.AsTextContent(result.Content[0])
 	require.True(t, ok)
 	require.Contains(t, text.Text, "session-based")
+}
+
+// TestToolErrorResult_AgentAccountRefusalsKeepClassAndMessage: an Agent naming
+// an account its tenant does not hold, or one of another tenant, is refused on
+// MCP as REST and gRPC refuse it (ClassifyAgentCatalogVerbError): not found or
+// forbidden, with the message that names the account, not a sanitized server
+// failure.
+func TestToolErrorResult_AgentAccountRefusalsKeepClassAndMessage(t *testing.T) {
+	cases := []struct {
+		err     error
+		code    int
+		message string
+	}{
+		{
+			err:     &orchestration.AccountNotFoundError{TenantID: "acme", AccountID: "acct-not-held"},
+			code:    mcptransport.MCPResourceNotFound,
+			message: "acct-not-held",
+		},
+		{
+			err:     &orchestration.AccountTenantScopeError{ContextTenant: "acme", TenantID: "globex"},
+			code:    mcptransport.MCPPermissionDenied,
+			message: "globex",
+		},
+	}
+	for _, tc := range cases {
+		result := ToolErrorResult(nil, "quicbaas_agents_create", tc.err)
+
+		require.Equal(t, mcptransport.ToolError{Code: tc.code}, result.StructuredContent, "%v", tc.err)
+		text, ok := mcpgo.AsTextContent(result.Content[0])
+		require.True(t, ok)
+		require.Contains(t, text.Text, tc.message)
+	}
 }
 
 func TestToolErrorResult_ProjectBindingCheckFailureIsSanitized(t *testing.T) {

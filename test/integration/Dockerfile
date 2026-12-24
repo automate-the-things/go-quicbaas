@@ -2,6 +2,12 @@
 
 ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 
+# The Go build cache the builds below start from (#3481): empty here; the
+# Makefile passes IT_GOCACHE_DIR in its place as the `gocache` build context
+# (CI restores it from the hosted Go cache main saved). It holds compile
+# results only: every binary is built from this build's sources.
+FROM scratch AS gocache
+
 # Stage 1: build the server binary.
 FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 
@@ -26,13 +32,19 @@ COPY . .
 RUN rm -f pkg/api/rest/debug_integration.go pkg/api/rest/debug_noop.go || true
 
 # The Go build cache is a BuildKit cache mount, so a rebuild on the same
-# builder compiles only the packages whose inputs changed (#3002).
+# builder compiles only the packages whose inputs changed (#3002). It starts
+# from the gocache context, so a fresh builder does too (#3481).
 RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
+    --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    cp -a /tmp/gocache-seed/. /root/.cache/go-build/ && \
     CGO_ENABLED=0 GOOS=linux \
     go build -tags "${BUILD_TAGS}" -buildvcs=false -ldflags "-w -s" -o bin/quicbaasd ./cmd/quicbaasd
 
-# The CLI the tests dispatch through.
+# The CLI the tests dispatch through. -n keeps the entries the build above
+# wrote to the cache mount.
 RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
+    --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    cp -an /tmp/gocache-seed/. /root/.cache/go-build/ && \
     CGO_ENABLED=0 GOOS=linux \
     go build -tags "${BUILD_TAGS}" -buildvcs=false -ldflags "-w -s" -o bin/quicbaas ./cmd/quicbaas
 
@@ -59,18 +71,42 @@ RUN apk add --no-cache \
     # git-daemon provides git-http-backend for the SDLC e2e test forge.
     git-daemon \
     openssh-keygen \
+    # openssh (sshd and the ssh client) for the fleet_enrollment SSH checkout
+    # test: its fixture forge runs on this image, so no package is fetched
+    # while the test runs (#3575).
+    openssh \
     make \
     docker-cli \
     docker-cli-compose
 
-# golangci-lint at the pin in pkg/version/toolchain.mk.
-COPY pkg/version/toolchain.mk /tmp/toolchain.mk
+# gotestsum for the test runs. golangci-lint is not installed here: no
+# integration test or script runs it, and compiling it from source took over
+# two minutes of every CI run's image build (the toolchain image carries it).
+RUN go install gotest.tools/gotestsum@v1.13.0
+
+# OpenTofu for the state-backend tests (#3548): the stock release binary,
+# pinned and checked against the release's SHA256 sums, so the tests drive the
+# http backend exactly as an operator's tofu does.
+ARG TARGETARCH
+ARG TOFU_VERSION=1.13.13
+ARG TOFU_SHA256_amd64=a3abfbe70027d0fe860b3c47d8fb4cdc7c306a74cc7ffaf1761cd7a99234088f
+ARG TOFU_SHA256_arm64=379df860e3b0961bb78d25762a6ef2b670a461cf40df4da9684221b4d9625a8e
 RUN set -eu; \
-    golangci_version=$(sed -n 's/^GOLANGCI_VERSION := //p' /tmp/toolchain.mk); \
-    test -n "$golangci_version" || { echo "GOLANGCI_VERSION missing from toolchain.mk" >&2; exit 1; }; \
-    go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${golangci_version}"; \
-    go install gotest.tools/gotestsum@v1.13.0; \
-    rm -f /tmp/toolchain.mk
+    arch="${TARGETARCH:-}"; \
+    if [ -z "$arch" ]; then \
+        case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) arch="$(uname -m)" ;; esac; \
+    fi; \
+    case "$arch" in \
+        amd64) sum="$TOFU_SHA256_amd64" ;; \
+        arm64) sum="$TOFU_SHA256_arm64" ;; \
+        *) echo "no pinned tofu checksum for $arch" >&2; exit 1 ;; \
+    esac; \
+    tarball="tofu_${TOFU_VERSION}_linux_${arch}.tar.gz"; \
+    curl -fsSL -o "/tmp/$tarball" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/$tarball"; \
+    echo "$sum  /tmp/$tarball" | sha256sum -c -; \
+    tar -xzf "/tmp/$tarball" -C /usr/local/bin tofu; \
+    rm "/tmp/$tarball"; \
+    tofu version
 
 WORKDIR /workspace/go-quicbaas
 
@@ -100,8 +136,14 @@ RUN chmod +x /usr/local/bin/health_check.sh /usr/local/bin/quicbaasd /workspace/
 # runs no test. A compile error does not fail the image: the shard's own run
 # reports it against its package. An empty package list (go list failed or
 # the filter dropped everything) fails the build: nothing would be pre-built.
+# The cache starts from the gocache context (#3481), so on an unchanged
+# dependency set only the changed packages compile; CI saves this directory
+# from main's image as the next runs' gocache context.
 ARG PREBUILD_PARALLEL=4
-RUN set -u; \
+RUN --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    set -u; \
+    mkdir -p /go-build-cache; \
+    cp -a /tmp/gocache-seed/. /go-build-cache/ || exit 1; \
     tags=$(echo "integration ${BUILD_TAGS}" | tr ' ' '\n' | grep -vx -e rag -e gpu | tr '\n' ' '); \
     pkgs=$(go list -tags "$tags" ./test/integration/... ./cmd/quicbaasd | grep -vE '/(agent|orchestration|orchestration_gpu|rag|embedding|tenantbarrier)$'); \
     if [ -z "$pkgs" ]; then echo "integration test pre-build: go list found no package (tags: $tags)" >&2; exit 1; fi; \

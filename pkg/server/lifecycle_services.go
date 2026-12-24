@@ -10,6 +10,7 @@ import (
 
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
@@ -55,9 +56,17 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 		if err != nil {
 			return nil, err
 		}
-		built, err := serviceplane.NewPlane(serviceplane.Config{
-			Store: store, Verifier: rt.Verifier, Launcher: rt.Launcher, Grants: gs,
-		})
+		cfg := serviceplane.Config{Store: store, Verifier: rt.Verifier, Launcher: rt.Launcher, Grants: gs}
+		// Jobs run where the node's own container launcher runs them: its
+		// instances are placed through the placement engine on the same
+		// shard, and this node launches the ones placed on it. A composed
+		// launcher or verifier that cannot serve jobs leaves them refused.
+		if l, ok := rt.Launcher.(*containerLauncher); ok {
+			if _, ok := rt.Verifier.(serviceplane.JobVerifier); ok {
+				cfg.Placer, cfg.Node = placement.NewFromClient(shard), l.node
+			}
+		}
+		built, err := serviceplane.NewPlane(cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -129,6 +138,9 @@ func (s *Server) recoverServicePlane(ctx context.Context, resolve service.Servic
 	}
 	for _, svc := range renewed {
 		s.logger.Infof("service plane: re-registered the name of %s/%s", svc.Tenant, svc.Name)
+	}
+	if err := plane.ReconcileJobs(ctx); err != nil {
+		s.logger.WithError(err).Warn("service plane: job instances not all reconciled")
 	}
 	s.resumeServicePlaneRollouts(ctx, plane)
 }

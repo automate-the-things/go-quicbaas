@@ -601,7 +601,7 @@ func TestExecutePEPCheck_SuccessWithContext(t *testing.T) {
 	reg := &ToolRegistry{service: svc, logger: log}
 
 	// Policy engine with no policies defaults to deny
-	result, err := reg.executePEPCheck(context.Background(), map[string]interface{}{
+	result, err := reg.executePEPCheck(tenantctx.WithTenant(context.Background(), "t1"), map[string]interface{}{
 		"tenant_id": "t1",
 		"principal": "user-1",
 		"action":    "read",
@@ -618,7 +618,7 @@ func TestExecutePEPCheckBatch_SuccessWithMultipleChecks(t *testing.T) {
 	svc := &pepMockService{engine: engine}
 	reg := &ToolRegistry{service: svc, logger: log}
 
-	result, err := reg.executePEPCheckBatch(context.Background(), map[string]interface{}{
+	result, err := reg.executePEPCheckBatch(tenantctx.WithTenant(context.Background(), "t1"), map[string]interface{}{
 		"checks": []interface{}{
 			map[string]interface{}{
 				"tenant_id": "t1", "principal": "user-1",
