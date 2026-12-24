@@ -147,7 +147,6 @@ func TestBarrierInit_NoneIgnoresLeftoverPINEnv(t *testing.T) {
 func TestPINVerbs_HaveFileFlags(t *testing.T) {
 	for name, c := range map[string]*cobra.Command{
 		"barrier init":              newBarrierInitCommand(),
-		"barrier init-shamir":       newBarrierInitShamirCommand(),
 		"barrier rekey":             newBarrierRekeyCommand(),
 		"barrier recovery generate": newBarrierRecoveryGenerateCommand(),
 		"init initialize":           newInitInitializeCommand(),
@@ -258,7 +257,6 @@ func TestResolvePINs_GoQrdbRequestPINFieldsAreStrings(t *testing.T) {
 		fields []string
 	}{
 		{qrdbtransport.BarrierInitializeRequest{}, []string{"SOPin", "UserPin"}},
-		{qrdbtransport.BarrierInitializeShamirRequest{}, []string{"SOPin", "UserPin"}},
 		{qrdbtransport.BarrierRekeyRequest{}, []string{"SOPin"}},
 		{qrdbtransport.BarrierGenerateRecoveryKeysRequest{}, []string{"SOPin"}},
 		{qrdbtransport.SignCSRInitRequest{}, []string{"SOPin"}},

@@ -230,7 +230,6 @@ func TestNewBarrierCommand_Shape(t *testing.T) {
 	expected := map[string]bool{
 		"status":        false,
 		"init":          false,
-		"init-shamir":   false,
 		"unseal":        false,
 		"unseal-shares": false,
 		"seal":          false,
@@ -423,87 +422,29 @@ func TestBarrierInit_NoneStrategy(t *testing.T) {
 }
 
 // =============================================================================
-// init-shamir
+// init-shamir: removed (#1830, owner ruling 142 (a))
 // =============================================================================
 
-// TestBarrierInitShamir_FlagValidation covers all input-validation branches.
-func TestBarrierInitShamir_FlagValidation(t *testing.T) {
-	cases := []struct {
-		name    string
-		args    []string
-		wantErr string
-	}{
-		{
-			name:    "missing-secret",
-			args:    []string{"--threshold", "2", "--total", "3"},
-			wantErr: "--passphrase is required",
-		},
-		{
-			name:    "missing-threshold",
-			args:    []string{"--passphrase", "x", "--total", "3"},
-			wantErr: "--threshold must be > 0",
-		},
-		{
-			name:    "missing-total",
-			args:    []string{"--passphrase", "x", "--threshold", "2"},
-			wantErr: "--total must be > 0",
-		},
-		{
-			name:    "threshold-exceeds-total",
-			args:    []string{"--passphrase", "x", "--threshold", "5", "--total", "3"},
-			wantErr: "--threshold cannot exceed --total",
-		},
-		{
-			name:    "user-pin-without-so-pin",
-			args:    []string{"--passphrase", "x", "--threshold", "2", "--total", "3", "--user-pin", "u"},
-			wantErr: "--user-pin requires --so-pin",
-		},
-		{
-			name:    "so-pin-without-user-pin",
-			args:    []string{"--passphrase", "x", "--threshold", "2", "--total", "3", "--so-pin", "s"},
-			wantErr: "--so-pin requires --user-pin",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			defer resetBarrierFlags()
-			cmd := newBarrierInitShamirCommand()
-			cmd.SetArgs(tc.args)
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetErr(&out)
-			err := cmd.Execute()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantErr)
-		})
-	}
-}
-
-// TestBarrierInitShamir_Success verifies the SDK dispatch, including PINs.
-func TestBarrierInitShamir_Success(t *testing.T) {
+// TestBarrierInitShamir_Removed pins that the CLI has no system init-shamir
+// verb: the barrier tree does not list it, and invoking it fails as an
+// unknown command without reaching the SDK.
+func TestBarrierInitShamir_Removed(t *testing.T) {
 	defer resetBarrierFlags()
 	fc := &fakeBarrierClient{}
 	defer withFakeBarrier(fc)()
 
-	cmd := newBarrierInitShamirCommand()
-	cmd.SetArgs([]string{
-		"--passphrase", "x",
-		"--threshold", "2",
-		"--total", "3",
-		"--so-pin", "SO",
-		"--user-pin", "U",
-	})
+	cmd := newBarrierCommand()
+	for _, sub := range cmd.Commands() {
+		assert.NotEqual(t, "init-shamir", sub.Name())
+	}
+	cmd.SetArgs([]string{"init-shamir", "--passphrase", "x", "--threshold", "2", "--total", "3"})
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitShamirReq)
-	assert.Equal(t, "x", string(fc.lastInitShamirReq.Secret))
-	assert.Equal(t, 2, fc.lastInitShamirReq.Threshold)
-	assert.Equal(t, 3, fc.lastInitShamirReq.TotalShares)
-	assert.Equal(t, "SO", fc.lastInitShamirReq.SOPin)
-	assert.Equal(t, "U", fc.lastInitShamirReq.UserPin)
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown")
+	assert.Nil(t, fc.lastInitShamirReq)
 }
 
 // =============================================================================
