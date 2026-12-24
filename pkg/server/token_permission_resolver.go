@@ -66,5 +66,5 @@ func (c *tokenRBACClient) ListPermissions(ctx context.Context, identity *qrdbtra
 		TenantID: identity.TenantID,
 		Roles:    slices.Clone(identity.Roles),
 	})
-	return c.RBACClient.ListOwnPermissions(self)
+	return c.ListOwnPermissions(self)
 }
