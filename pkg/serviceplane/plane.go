@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
@@ -92,12 +93,61 @@ type Config struct {
 	// anything is granted or launched.
 	// Nil takes them from a Launcher that implements BrokerLauncher.
 	BrokerTenants []string
-	// Placer is the placement engine the plane asks for the node of each
-	// service's instance before its first launch, with the manifest's
+	// ServicePlacer is the placement engine the plane asks for the node of
+	// each service's instance before its first launch, with the manifest's
 	// PlacementRequest; the launcher then launches on the node the record
 	// names. Nil leaves the choice to the launcher, which records its own
-	// node.
+	// node. It is apart from Placer, which serves job runs: a node that
+	// runs jobs still leaves its services' node to its launcher unless it
+	// is given one.
+	ServicePlacer Placer
+	// Placer places each instance of a job run and releases it; a plane
+	// without one serves no job (ErrConfig). With one, the Launcher must
+	// implement ExitWaiter, the Verifier JobVerifier, and Node is required.
 	Placer Placer
+	// Node is the placement node this plane's launcher runs instances on:
+	// ReconcileJobs launches the instances placed on it, and no other.
+	Node string
+	// JobPoll is how often RunJob reads its run's progress and acts on it.
+	// Zero is DefaultJobPoll.
+	JobPoll time.Duration
+}
+
+// DefaultJobPoll is how often a run's controller reads its run when the
+// plane's Config sets no JobPoll.
+const DefaultJobPoll = time.Second
+
+// Placer places and releases a job run's instances (Config.Placer) and a
+// service's instance (Config.ServicePlacer): *placement.Placer, the
+// placement engine (pkg/scheduler/placement), fills it. Both calls act in
+// the tenant's own placement namespace, so an instance is placed only among
+// the nodes registered there.
+type Placer interface {
+	Place(ctx context.Context, tenant string, req *placement.PlacementRequest) (*placement.PlaceResult, error)
+	Release(ctx context.Context, tenant, workloadID string) error
+}
+
+// ExitStatus is how a job instance stands: still running, or exited with
+// Code.
+type ExitStatus struct {
+	Exited bool
+	Code   int
+}
+
+// ExitWaiter is the Launcher capability a plane that runs jobs needs.
+// Wait inspects svc's instance once and answers whether it has exited and
+// its code; it does not block until the instance exits, since each node's
+// reconcile tick asks again. An instance whose container is gone answers
+// an error that wraps ErrInstanceGone; any other error is the engine being
+// unreachable, and the instance is asked again on the next tick.
+type ExitWaiter interface {
+	Wait(ctx context.Context, svc *Service) (ExitStatus, error)
+}
+
+// JobVerifier verifies a signed job manifest under the job domain; Keyring
+// fills it.
+type JobVerifier interface {
+	VerifyJob(sj *SignedJob) (*JobManifest, error)
 }
 
 // BrokerLauncher is a Launcher that enforces the broker privilege class's
@@ -124,6 +174,10 @@ type Plane struct {
 	roller     Roller
 	brokers    map[string]bool
 	placer     Placer
+	node       string
+	jobPoll    time.Duration
+	// servicePlacer places service instances (Config.ServicePlacer).
+	servicePlacer Placer
 }
 
 // NewPlane checks cfg and returns the Plane.
@@ -172,7 +226,23 @@ func NewPlane(cfg Config) (*Plane, error) {
 		}
 		brokers[t] = true
 	}
-	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers, placer: cfg.Placer}, nil
+	if cfg.Placer != nil {
+		if _, ok := cfg.Launcher.(ExitWaiter); !ok {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs a launcher that reports exits", ErrConfig)
+		}
+		if _, ok := cfg.Verifier.(JobVerifier); !ok {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs a verifier of signed jobs", ErrConfig)
+		}
+		if !keyPart(cfg.Node) {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs the name of its placement node", ErrConfig)
+		}
+	}
+	poll := cfg.JobPoll
+	if poll <= 0 {
+		poll = DefaultJobPoll
+	}
+	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers,
+		placer: cfg.Placer, node: cfg.Node, jobPoll: poll, servicePlacer: cfg.ServicePlacer}, nil
 }
 
 // classAllowed refuses a broker-class manifest of a tenant that is not one
@@ -221,6 +291,11 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 	}
 	if svc.Generation, err = newGeneration(); err != nil {
 		return nil, p.fail(string(VerbDeploy), svc, ErrStore, err)
+	}
+	// The record names the placement before the engine makes it, so an
+	// undeploy after an interrupted deploy releases it.
+	if p.servicePlacer != nil {
+		svc.Placement = m.InstanceName(0)
 	}
 	cur, err := p.store.create(ctx, svc)
 	if err != nil {
@@ -313,7 +388,12 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 		return err
 	}
 	running := cur.svc
-	if err := p.held(ctx, string(VerbUndeploy), &cur, func(c context.Context) error { return p.launcher.Halt(c, running) }); err != nil {
+	if err := p.held(ctx, string(VerbUndeploy), &cur, func(c context.Context) error {
+		if neverLaunched(running) {
+			return nil
+		}
+		return p.launcher.Halt(c, running)
+	}); err != nil {
 		if lostClaim(err) {
 			return err
 		}

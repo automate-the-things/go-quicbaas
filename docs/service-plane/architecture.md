@@ -262,7 +262,8 @@ go-xkms CA, secrets manager, platform registry and `iam.WorkloadRoleBinder`,
 its names under `ServicePlaneRuntime.Domain` (default: the trust domain).
 
 **Placement** reuses `pkg/scheduler/placement`. A plane composed with a
-placer (`ServicePlaneRuntime.Placer`) asks the engine, under the service's
+service placer (`ServicePlaneRuntime.Placer`, `Config.ServicePlacer`, apart
+from the job runs' `Config.Placer`) asks the engine, under the service's
 tenant, for the node of each instance (`<name>-<ordinal>.<namespace>`) before
 its first launch, before anything is granted: a placement no node satisfies
 refuses the deploy with `ErrPlacement` and leaves nothing behind. The record
