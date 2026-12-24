@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,17 +52,18 @@ type JobManifest struct {
 	// resources, volumes, role and placement, checked as a service's are.
 	Manifest
 	// Completions is the number of instances that must exit zero for a run
-	// to succeed; 0 is 1.
-	Completions int `json:"completions,omitempty"`
+	// to succeed; nil is 1, and a value given must be 1 or more.
+	Completions *int `json:"completions,omitempty"`
 	// Parallelism bounds the instances of a run that run at once, 1 to
-	// Completions; 0 is 1.
-	Parallelism int `json:"parallelism,omitempty"`
+	// Completions; nil is 1, and a value given must be 1 or more.
+	Parallelism *int `json:"parallelism,omitempty"`
 	// BackoffLimit is the number of failed instances after which a run
 	// fails; nil is defaultBackoffLimit, 0 fails the run at the first.
 	BackoffLimit *int `json:"backoff_limit,omitempty"`
 	// ActiveDeadlineSeconds bounds a run's duration from its start; a run
-	// still going at the deadline fails. 0 sets no deadline.
-	ActiveDeadlineSeconds int64 `json:"active_deadline_seconds,omitempty"`
+	// still going at the deadline fails. nil sets no deadline; a value
+	// given must be 1 or more, so an explicit 0 is refused, never unbounded.
+	ActiveDeadlineSeconds *int64 `json:"active_deadline_seconds,omitempty"`
 	// Schedule is the scheduler cron expression that starts a run; empty
 	// runs the job once when it is deployed.
 	Schedule string `json:"schedule,omitempty"`
@@ -71,18 +73,18 @@ type JobManifest struct {
 
 // completionsOrDefault is the completions a run needs.
 func (j *JobManifest) completionsOrDefault() int {
-	if j.Completions == 0 {
+	if j.Completions == nil {
 		return 1
 	}
-	return j.Completions
+	return *j.Completions
 }
 
 // parallelismOrDefault is the number of instances a run runs at once.
 func (j *JobManifest) parallelismOrDefault() int {
-	if j.Parallelism == 0 {
+	if j.Parallelism == nil {
 		return 1
 	}
-	return j.Parallelism
+	return *j.Parallelism
 }
 
 // backoffLimitOrDefault is the number of failed instances a run tolerates.
@@ -114,9 +116,19 @@ func (j *JobManifest) PlacementRequest(instance string) (*placement.PlacementReq
 	return j.Manifest.PlacementRequest(instance)
 }
 
-// Validate checks the unit as a service manifest is checked, then the
-// job's own fields.
+// Validate refuses the service-only scale and rollout, checks the unit as
+// a service manifest is checked, then the job's own fields. SignJob
+// validates first, so it never signs a job VerifyJob would refuse.
 func (j *JobManifest) Validate() error {
+	// The embedded manifest carries the service-only fields: a job's
+	// instance count is its completions and parallelism, and a job is not
+	// rolled out.
+	switch {
+	case j.Scale != nil:
+		return &ManifestError{Field: "scale", Reason: jobServiceOnly["scale"]}
+	case j.Rollout != nil:
+		return &ManifestError{Field: "rollout", Reason: jobServiceOnly["rollout"]}
+	}
 	if err := j.Manifest.Validate(); err != nil {
 		return err
 	}
@@ -124,15 +136,17 @@ func (j *JobManifest) Validate() error {
 	switch {
 	case j.Class == ClassBroker:
 		return &ManifestError{Field: "class", Reason: "a job runs in the standard class"}
-	case j.Completions < 0:
+	case len(j.Ports) > 0:
+		return &ManifestError{Field: "ports", Reason: "a job declares no ports"}
+	case j.Completions != nil && *j.Completions < 1:
 		return &ManifestError{Field: "completions", Reason: "must be 1 or more"}
-	case j.Parallelism < 0:
+	case j.Parallelism != nil && *j.Parallelism < 1:
 		return &ManifestError{Field: "parallelism", Reason: "must be 1 or more"}
 	case j.parallelismOrDefault() > completions:
 		return &ManifestError{Field: "parallelism", Reason: fmt.Sprintf("must not exceed completions (%d)", completions)}
 	case j.BackoffLimit != nil && *j.BackoffLimit < 0:
 		return &ManifestError{Field: "backoff_limit", Reason: "must be 0 or more"}
-	case j.ActiveDeadlineSeconds < 0:
+	case j.ActiveDeadlineSeconds != nil && *j.ActiveDeadlineSeconds < 1:
 		return &ManifestError{Field: "active_deadline_seconds", Reason: "must be 1 or more"}
 	}
 	switch j.restartPolicyOrDefault() {
@@ -218,7 +232,8 @@ func (k Keyring) VerifyJob(sj *SignedJob) (*JobManifest, error) {
 }
 
 // decodeJobManifest decodes a job manifest's payload strictly: an unknown
-// field or trailing data refuses it.
+// field, trailing data, or the service-only scale or rollout key, null
+// included, refuses it.
 func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	var j JobManifest
 	dec := json.NewDecoder(bytes.NewReader(payload))
@@ -229,7 +244,70 @@ func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
 		return nil, &ManifestError{Field: "job", Reason: "trailing data after the job"}
 	}
+	if err := checkJobLimits(payload); err != nil {
+		return nil, err
+	}
 	return &j, nil
+}
+
+// jobLimitFields are the JSON names of a job's limits.
+var jobLimitFields = []string{"completions", "parallelism", "backoff_limit", "active_deadline_seconds"}
+
+// jobServiceOnly are the JSON names of the service-only fields the embedded
+// manifest carries, with why a job takes none.
+var jobServiceOnly = map[string]string{
+	"scale":   "is a service field: a job runs its completions under its parallelism",
+	"rollout": "is a service field: a job is not rolled out",
+}
+
+// checkJobLimits walks the payload's top-level object key by key. A limit
+// decodes into a pointer, so an explicit null would read as the field
+// omitted and take its default: it is refused naming the field. The struct
+// decoder matches a key to a field case-insensitively and keeps the last of
+// repeated keys, so a limit is matched the same way here and a limit given
+// more than once, in any spelling, is refused too. A service-only key
+// (scale or rollout), matched the same way, is refused whatever its value:
+// an explicit null decodes as the field omitted, so only the key shows it.
+func checkJobLimits(payload []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return &ManifestError{Field: "job", Reason: "is not a JSON object"}
+	}
+	seen := make(map[string]bool, len(jobLimitFields))
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
+		}
+		key, _ := tok.(string)
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
+		}
+		for f, reason := range jobServiceOnly {
+			if strings.EqualFold(key, f) {
+				return &ManifestError{Field: f, Reason: reason}
+			}
+		}
+		field := ""
+		for _, f := range jobLimitFields {
+			if strings.EqualFold(key, f) {
+				field = f
+				break
+			}
+		}
+		if field == "" {
+			continue
+		}
+		if seen[field] {
+			return &ManifestError{Field: field, Reason: "is given more than once"}
+		}
+		seen[field] = true
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return &ManifestError{Field: field, Reason: "is null; omit it for the default"}
+		}
+	}
+	return nil
 }
 
 // Job is the stored record of a deployed job.
@@ -243,7 +321,10 @@ type Job struct {
 	// began under, so one left by an undeploy is never resumed against a
 	// job deployed again under the same name.
 	Generation string `json:"generation"`
-	// Runs counts the runs opened; the next run's sequence is Runs+1.
+	// Runs counts the runs opened under Generation; the next run's ID is
+	// runID(Generation, Runs+1), so a job deployed again under the same
+	// name starts at sequence one without meeting the runs an undeploy
+	// left behind.
 	Runs      int64     `json:"runs"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -300,7 +381,8 @@ type JobInstance struct {
 type JobRun struct {
 	Tenant string `json:"tenant"`
 	Name   string `json:"name"`
-	// ID names the run within the job.
+	// ID names the run within the job: runID of its generation and its
+	// sequence within that generation.
 	ID string `json:"id"`
 	// Generation is the job's generation the run began under.
 	Generation string   `json:"generation"`
@@ -313,4 +395,29 @@ type JobRun struct {
 	Reason     string        `json:"reason,omitempty"`
 	StartedAt  time.Time     `json:"started_at"`
 	FinishedAt *time.Time    `json:"finished_at,omitempty"`
+}
+
+// runID names the seq'th run of a job's deployment generation gen. The
+// generation is part of the run's identity, so the run records an undeploy
+// leaves behind never take the IDs of a later deployment's runs (#3724).
+func runID(gen string, seq int64) string { return fmt.Sprintf("%s-%010d", gen, seq) }
+
+// runIDOf reports whether id names a run of generation gen: exactly the
+// form runID writes, the generation, a dash and the zero-padded sequence
+// digits, so a run of generation "a-b" is never taken as one of "a".
+func runIDOf(id, gen string) bool {
+	if gen == "" || !strings.HasPrefix(id, gen+"-") {
+		return false
+	}
+	seq := id[len(gen)+1:]
+	if seq == "" {
+		return false
+	}
+	for _, c := range seq {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	n, err := strconv.ParseInt(seq, 10, 64)
+	return err == nil && runID(gen, n) == id
 }

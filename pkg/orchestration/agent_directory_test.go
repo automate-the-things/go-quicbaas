@@ -322,7 +322,7 @@ func TestProjectAgentUsageReporter_ReportsDefaultLeads(t *testing.T) {
 		{ID: "p1", TenantID: "acme", Name: "one", DefaultLeadAgent: PoolRefTo("leads")},
 		{ID: "p2", TenantID: "acme", Name: "two"},
 	} {
-		if err := projects.Create(ctx, project); err != nil {
+		if err := projects.Create(asAPIWriter(ctx), project); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
 	}

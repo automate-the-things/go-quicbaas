@@ -19,10 +19,12 @@ import (
 	"context"
 	"encoding/base64"
 	"math"
+	"strings"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 )
 
@@ -91,6 +93,10 @@ func (r *ToolRegistry) registerSecretsTools() {
 				"version": map[string]interface{}{
 					"type":        "integer",
 					"description": "Specific version to retrieve (optional, defaults to latest)",
+				},
+				"tenant_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Tenant ID for tenant-specific encryption key",
 				},
 			},
 			"required": []string{"secret_id"},
@@ -331,9 +337,81 @@ func (r *ToolRegistry) registerSecretsTools() {
 		},
 	})
 	r.registerSecretsEnsureTool()
+	for _, tool := range r.tools {
+		if strings.HasPrefix(tool.Name, "quicbaas_secrets_") {
+			declareNamedTenant(tool.InputSchema)
+		}
+	}
+}
+
+// declareNamedTenant declares the optional string tenant_id argument every
+// KV and secrets tool reads (namedTenantArgument), so a client learns from
+// the schema that the target tenant is a string. A schema that already
+// declares tenant_id keeps its own description.
+func declareNamedTenant(schema map[string]interface{}) {
+	props, ok := schema["properties"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	if _, declared := props["tenant_id"]; declared {
+		return
+	}
+	props["tenant_id"] = map[string]interface{}{
+		"type":        "string",
+		"description": "Tenant the call targets; any tenant but the caller's own is refused",
+	}
+}
+
+// namedTenantArgument returns the tool's tenant_id argument. An omitted
+// or null argument names no tenant; a present argument that is not a string
+// is refused with an invalid-type error, so a malformed target never falls
+// back to the caller's own tenant.
+func namedTenantArgument(args map[string]interface{}) (string, error) {
+	v, present := args["tenant_id"]
+	if !present || v == nil {
+		return "", nil
+	}
+	requested, ok := v.(string)
+	if !ok {
+		return "", api.NewInvalidTypeError("tenant_id", "a string")
+	}
+	return requested, nil
+}
+
+// secretsNamedTenant resolves the tool's tenant_id argument as
+// tenantctx.ContextForTarget allows: the caller's own tenant runs the call in
+// the caller's tenant; any other tenant, for every caller including the
+// system tenant, is refused with an ErrForbidden error. A call that names no
+// tenant runs on ctx unchanged and returns an empty tenant; a malformed
+// tenant_id is refused (namedTenantArgument).
+func secretsNamedTenant(ctx context.Context, args map[string]interface{}) (context.Context, string, error) {
+	requested, err := namedTenantArgument(args)
+	if err != nil || requested == "" {
+		return ctx, "", err
+	}
+	return tenantctx.ContextForTarget(ctx, "mcp.secrets", requested)
+}
+
+// kvNamedTenant resolves the KV tool's tenant_id argument as
+// tenantctx.ContextForTarget allows: the caller's own tenant runs the call in
+// the caller's tenant; any other tenant, for every caller including the
+// system tenant, is refused with an ErrForbidden error before the store is
+// reached. A call that names no tenant runs on ctx unchanged; a malformed
+// tenant_id is refused (namedTenantArgument).
+func kvNamedTenant(ctx context.Context, args map[string]interface{}) (context.Context, error) {
+	requested, err := namedTenantArgument(args)
+	if err != nil || requested == "" {
+		return ctx, err
+	}
+	ctx, _, err = tenantctx.ContextForTarget(ctx, "mcp.kv", requested)
+	return ctx, err
 }
 
 func (r *ToolRegistry) executeSecretsStore(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, tenantID, err := secretsNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -373,7 +451,7 @@ func (r *ToolRegistry) executeSecretsStore(ctx context.Context, args map[string]
 		Data:        data,
 		Metadata:    metadata,
 		Tags:        tags,
-		TenantID:    getString(args, "tenant_id"),
+		TenantID:    tenantID,
 		KeyID:       getString(args, "key_id"),
 		Algorithm:   getString(args, "algorithm"),
 	}
@@ -386,6 +464,10 @@ func (r *ToolRegistry) executeSecretsStore(ctx context.Context, args map[string]
 }
 
 func (r *ToolRegistry) executeSecretsGet(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, err := secretsNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -404,6 +486,10 @@ func (r *ToolRegistry) executeSecretsGet(ctx context.Context, args map[string]in
 }
 
 func (r *ToolRegistry) executeSecretsList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -437,6 +523,10 @@ func (r *ToolRegistry) executeSecretsList(ctx context.Context, args map[string]i
 }
 
 func (r *ToolRegistry) executeSecretsDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -455,6 +545,10 @@ func (r *ToolRegistry) executeSecretsDelete(ctx context.Context, args map[string
 }
 
 func (r *ToolRegistry) executeSecretsVersions(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -478,6 +572,10 @@ func (r *ToolRegistry) executeSecretsVersions(ctx context.Context, args map[stri
 }
 
 func (r *ToolRegistry) executeSecretsRollback(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -496,6 +594,10 @@ func (r *ToolRegistry) executeSecretsRollback(ctx context.Context, args map[stri
 }
 
 func (r *ToolRegistry) executeSecretsRotate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -532,6 +634,10 @@ func (r *ToolRegistry) executeSecretsRotate(ctx context.Context, args map[string
 }
 
 func (r *ToolRegistry) executeSecretsSetRotationPolicy(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -647,6 +753,10 @@ func decodeRotationPolicyLambda(policy *service.SecretRotationPolicy, value inte
 }
 
 func (r *ToolRegistry) executeSecretsGetRotationPolicy(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -664,6 +774,10 @@ func (r *ToolRegistry) executeSecretsGetRotationPolicy(ctx context.Context, args
 }
 
 func (r *ToolRegistry) executeSecretsGetPrefix(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -695,6 +809,10 @@ func (r *ToolRegistry) executeSecretsGetPrefix(ctx context.Context, args map[str
 }
 
 func (r *ToolRegistry) executeSecretsUpdateStatus(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -713,6 +831,10 @@ func (r *ToolRegistry) executeSecretsUpdateStatus(ctx context.Context, args map[
 }
 
 func (r *ToolRegistry) executeSecretsWatch(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")

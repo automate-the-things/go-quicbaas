@@ -1,6 +1,6 @@
 # Security Hardening — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-15
 > Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/security-hardening/`.
 
 This guide provides actionable recommendations for hardening QuicBaaS deployments in production environments. Follow these guidelines to minimize attack surface, enforce defense-in-depth, and meet compliance requirements.
@@ -1293,14 +1293,6 @@ TOTP surface is deliberately outside this pass: it carries protocol-mandated
 HMAC-SHA1, which has its own FIPS treatment documented under *TOTP in FIPS
 Mode* above.
 
-**Known gap — `pkg/security` keyring encryption is not yet conformant.** Its
-AEAD is built by go-xkms `pkg/crypto/aead.NewGCM`, which calls
-`cipher.NewGCM` and supplies the IV itself; `fips140=only` refuses it, exactly
-as the field path did before this change. The fix belongs upstream in go-xkms
-(the same `cipher.NewGCMWithRandomNonce` substitution that package already
-applies elsewhere, e.g. `pkg/seal/secret_sealer.go`), so the package is named
-here rather than quietly left out of the pass.
-
 **The AES-128 field path carries one `#nosec G407`.**
 `cipher.NewGCMWithRandomNonce`'s `Seal` takes a nil nonce by contract — it
 panics on a non-empty one and draws the nonce from the module DRBG itself —
@@ -1310,6 +1302,94 @@ out, which is what `GOSEC_EXCLUDE` in the Makefile prescribes: G407 is
 deliberately absent from the repo-wide exclude list, so the one site that can
 raise it is answered where a reviewer reads the code rather than silenced for
 every future site as well.
+
+`test-fips-conformance` is the curated, fast subset. The scoped gate below runs
+the whole module under the same mode, but it is not a required check yet: run
+it by hand, and nightly's `test-fips-shard` is the run that catches a
+regression automatically.
+
+### Scoped FIPS Gate
+
+```bash
+make test-fips-gate
+```
+
+runs every package of the root module (`FIPS_PKGS`, untagged, `api/proto`
+included) under `GOFIPS140=latest GODEBUG=fips140=only`, minus `FIPS_EXCLUDE`.
+Run it before a push that touches cryptography. A green run shows that the
+selected tests passed with Go's FIPS-only enforcement on: a test that reaches
+an operation the Go Cryptographic Module refuses fails it. It does not show
+that every primitive those tests exercise is approved: an algorithm outside
+the module is not checked, and BLAKE2b in `pkg/util/hash` (Placement Hashing
+Under FIPS, above) runs under `fips140=only` unrefused.
+
+No push runs the target yet: a ci.yml `fips-gate` job that runs it, in two
+shards, on every push to main waits on a CI change of its own (#2846, ci.yml
+is a protected path), and test/buildgates skips its check until the job
+exists. That job will not be in CI Gate's needs, one of the Makefile's
+`UNIT_PASSES` or a leg of ci.yml's required `unit-pass` matrix: it becomes a
+required check in a CI change of its own once the FIPS test shards are green,
+not in the security-hardening row's PR. The nightly run (`test-fips-shard`,
+nightly.yml) is the other full, unexcluded one.
+
+`FIPS_EXCLUDE` is empty, and the gate passes over the whole module. The 11
+packages #3229 listed had been remediated on main before it landed:
+
+| Package | Remediated by |
+|---|---|
+| `pkg/api/grpc`, `pkg/server` | #2710 (RSA key policy, HMAC key length) |
+| `pkg/backup`, `pkg/catalog` | #2939 (random-nonce AES-GCM, same stored layout) |
+| `pkg/secrets` | #2939, #3037 (random-nonce AES-GCM; the ChaCha20-Poly1305 refusal is asserted) |
+| `pkg/iam` | #3036, #2710 (the SHA-1 TOTP refusal is asserted) |
+| `pkg/sdlc` | #2710 (webhook HMAC key floor) |
+| `pkg/security` | #3037 (keyring decrypt opens through random-nonce AES-GCM) |
+| `pkg/service` | #2710, #3037, #3239 (RSA key policy, AEAD refusals, RSA-PSS salt) |
+| `pkg/signalbridge` | #3037 (the X25519 and SHA-1 refusals are asserted) |
+| `pkg/xkms` | #2940, #3063 (Ed25519 random source; the explicit-IV AES-GCM refusal is asserted) |
+
+`pkg/security`'s keyring encryption, which this page once listed as a known
+gap, is among them, on both paths. `EncryptionManager.Encrypt` seals through
+go-xkms's symmetric encrypter with no caller-supplied nonce
+(`Keyring.Encrypt` passes none), so the encrypter draws one itself, which
+`fips140=only` approves. Since #3037 `EncryptionManager.Decrypt` opens with
+go-xkms's `GCMNonceModeRandom` over the same stored layout. No go-xkms change
+was needed. `TestEncryptionManager_EncryptDrawsAFreshNonce`
+(`pkg/security/encryption_test.go`) seals the same plaintext twice, asserts
+two distinct nonces and opens both; in the gate it runs under `fips140=only`.
+
+The list is not the evidence; a full-module run is. `pkg/policy` was never
+excluded, yet its test fixtures signed with HMAC keys under the 112-bit floor
+and failed the gate until the security-hardening row gave them 32-byte keys.
+The gate passed over all 194 packages it then selected, none excluded, on
+2026-12-15; it skipped `api/proto` until the security-hardening row removed
+that filter, and `api/proto` passes on its own under the gate.
+
+The list may only shrink. An entry is one package with the remediation issue
+in its comment. test/buildgates checks that Make evaluates the list empty and
+that every assignment to it, `FIPS_EXCLUDE+=` and the other spellings
+included, cites one; the target fails
+on an entry that names no package or that leaves nothing to test
+(`TestFIPSGateRefusesABadExclusion`). Adding an entry means a change made a
+compliant package refuse: fix the change instead.
+
+Two refusals the gate keeps as behaviour, not failures. Both shipped on main
+before this row; each is pinned by the tests named here:
+
+- Webhook HMAC secrets shorter than 14 bytes (112 bits, the FIPS 140-3 HMAC
+  key floor, `sdlc.MinWebhookSecretBytes` in `pkg/sdlc/forge_gitea.go`) are
+  refused in every mode. At configuration time the refusal is an
+  `sdlc.InvalidInputError` on `secret`
+  (`TestEnsureWebhook_RefusesASecretShorterThan112Bits` (`pkg/sdlc/forge_gitea_test.go`)).
+  At verification it is an `sdlc.WebhookUnverifiedError`
+  (`TestVerifyWebhook_RefusesASecretShorterThan112Bits` (`pkg/sdlc/forge_gitea_test.go`),
+  `TestGitHubVerifyWebhook_FIPSRefusesAShortSecret` (`pkg/sdlc/forge_github_webhook_test.go`)).
+  So a binding that works without FIPS cannot start failing when
+  `fips140=only` is turned on.
+- In FIPS mode, RSA-PSS signing refuses a salt longer than the hash with
+  `kms.ErrPSSSaltLength` (FIPS 186-5 caps it at the hash length;
+  `pkg/kms/xkms_backend.go`, #3239)
+  (`TestXKMSBackend_SignPSS_RefusesBadDigestAndSaltLength` (`pkg/kms/xkms_backend_pss_test.go`)).
+
 
 ### Validation Requirements
 

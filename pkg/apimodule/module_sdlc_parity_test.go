@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/giteafake"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/qrdbnode"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
 	sdlcclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -134,7 +135,7 @@ func sdlcParityService(t *testing.T) (*service.SDLCService, string) {
 	taskWirer.SetTaskStore(orchestration.NewInMemoryTaskStore())
 
 	projects := orchestration.NewInMemoryProjectStore()
-	require.NoError(t, projects.Create(ctx, &orchestration.Project{
+	require.NoError(t, projects.Create(writerclass.WithWriter(ctx, writerclass.Record{Class: writerclass.ClassAPI}), &orchestration.Project{
 		ID: sdlcParityProject, TenantID: parityProjectTenant, Name: sdlcParityProject,
 		Git: orchestration.ProjectGit{
 			RepoURL: "https://forge.test/acme/" + sdlcParityProject + ".git",

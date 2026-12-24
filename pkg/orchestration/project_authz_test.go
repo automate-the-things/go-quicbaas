@@ -37,7 +37,7 @@ func newScopedProject(id, tenantID string, roles map[string]orchestration.Projec
 func seedStore(ctx context.Context, t *testing.T, project *orchestration.Project) orchestration.ProjectStore {
 	t.Helper()
 	store := orchestration.NewInMemoryProjectStore()
-	if err := store.Create(ctx, project); err != nil {
+	if err := store.Create(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("seedStore: %v", err)
 	}
 	return store
@@ -169,7 +169,7 @@ func TestProjectAuthz_EmptyMatrixThenBindingAdmits(t *testing.T) {
 	bound.Permissions.FleetNodeRoles = map[string]orchestration.ProjectRole{
 		"agent-X": orchestration.ProjectRoleWorker,
 	}
-	if err := store.Update(ctx, bound); err != nil {
+	if err := store.Update(asAPIWriter(ctx), bound); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 
@@ -324,7 +324,7 @@ func TestProjectAuthz_EmptyAgentOnNamedProjectIsDenied(t *testing.T) {
 	}
 	projects[1].Name = "test-project-empty-matrix"
 	for _, p := range projects {
-		if err := store.Create(ctx, p); err != nil {
+		if err := store.Create(asAPIWriter(ctx), p); err != nil {
 			t.Fatalf("create %s: %v", p.ID, err)
 		}
 	}

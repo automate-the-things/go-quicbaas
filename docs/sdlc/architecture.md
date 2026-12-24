@@ -153,7 +153,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    with the findings in job memory. The binding's `max_review_rounds` rounds
    exhausted → `escalating` → the Blocked hook.
 
-   **A settled red is classified before anyone is woken.** `pkg/cifault` reads
+   **A settled red is classified before anyone is woken.** `pkg/sdlc/cifault` reads
    each failed check's log and answers `genuine`, `void` (a runner died, a
    status write raced shutdown, the runner failed tearing down a job whose
    steps all passed — re-run it through the forge, at most
@@ -163,7 +163,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    operator). Only `genuine` re-delegates, and a step that ended `Process
    completed with exit code N` is always `genuine`. The runner's own error
    lines (job-container teardown, runner lost) are one table in
-   `pkg/cifault/infra.go`. See
+   `pkg/sdlc/cifault/infra.go`. See
    [ci-failure-classification.md](ci-failure-classification.md).
    **The round bound terminates, and that is the point of it.** `nextRound`
    answers `escalating` on every call once the bound is crossed, so a run can
@@ -924,6 +924,13 @@ it (`supersession.go`):
   than a claimed cancellation. A cancel that FAILS is recorded as an orphan
   too — it is never returned, because a review round must not fail on a
   courtesy call the forge refused.
+- **A merge queue run is never cancelled.** GitHub's `CancelCheckRun`
+  refuses a workflow run whose event is `merge_group`, whose head branch
+  starts with `gh-readonly-queue/`, or whose event GitHub does not name,
+  before any cancel is sent. Such a run sits on a queue commit, which is
+  never a pull request head or a branch tip, so it always looks superseded;
+  cancelling it drops the pull request from the queue (#2982). The refusal is
+  recorded as an orphan, like any other refused cancel.
 - **The guard applies to the engine.** `disposeRun` refuses to cancel a run id
   `Delivery.SupersededRun` already knows as displaced. A forge that numbers
   runs per repository rather than per commit hands the same id back on a later

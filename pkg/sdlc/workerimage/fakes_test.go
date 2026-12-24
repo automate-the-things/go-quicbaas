@@ -59,13 +59,14 @@ func testPins() softwarefactoryworker.Pins {
 
 func testConfig() Config {
 	return Config{
-		Repository: DefaultRepository,
-		SmokeModel: "claude-opus-5-5",
-		SmokeHost:  "agent-04",
-		Base:       "0.11.0-alpha",
-		Pins:       testPins(),
-		UID:        os.Getuid(),
-		GID:        os.Getgid(),
+		Repository:   DefaultRepository,
+		SmokeBackend: "claude",
+		SmokeModel:   "claude-opus-5-5",
+		SmokeHost:    "agent-04",
+		Base:         "0.11.0-alpha",
+		Pins:         testPins(),
+		UID:          os.Getuid(),
+		GID:          os.Getgid(),
 	}
 }
 

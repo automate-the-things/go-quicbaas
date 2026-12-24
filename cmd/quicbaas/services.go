@@ -291,6 +291,13 @@ func writeServicesRecord(w io.Writer, rec *servicesSDK.Record) error {
 		fmt.Fprintf(tw, "Revision:\t%d\n", rec.Revision)
 		fmt.Fprintf(tw, "Restarts:\t%d\n", rec.Restarts)
 		fmt.Fprintf(tw, "Signing key:\t%s\n", rec.KeyID)
+		if w := rec.Writer; w != nil {
+			writer := w.Class
+			if w.Owner != nil {
+				writer += " (owner " + w.Owner.Kind + "/" + w.Owner.Name + ")"
+			}
+			fmt.Fprintf(tw, "Writer class:\t%s\n", writer)
+		}
 		if rec.Reason != "" {
 			fmt.Fprintf(tw, "Reason:\t%s\n", rec.Reason)
 		}

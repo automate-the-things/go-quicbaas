@@ -8,9 +8,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
-var ctx = context.Background()
+var ctx = apiCtx()
 
 // holdsAllButName reports whether svc holds every grant kind but the name,
 // as a record does whose instance never launched: the name is registered
@@ -1118,5 +1120,85 @@ func TestStop_HaltsEveryFilledSlot(t *testing.T) {
 	}
 	if got := strings.Join(f.launcher.running(), ","); got != "web@b" {
 		t.Errorf("running after start = %s, want web@b", got)
+	}
+}
+
+func TestPlane_DeployRefusesStableIdentityUntilSupported(t *testing.T) {
+	f := newFixture(t)
+	m := validManifest()
+	m.Scale = &Scale{StableIdentity: true}
+	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, m))
+	wantErr(t, err, ErrInvalidManifest)
+	var me *ManifestError
+	if !errors.As(err, &me) || me.Field != "scale.stableIdentity" {
+		t.Fatalf("Deploy = %v, want a ManifestError on scale.stableIdentity", err)
+	}
+	if _, err := f.plane.Get(ctx, "acme", m.Name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get after a refused deploy = %v, want ErrNotFound", err)
+	}
+}
+
+func TestPlane_DeployRefusesMinAvailableUntilSupported(t *testing.T) {
+	f := newFixture(t)
+	m := validManifest()
+	m.Scale = &Scale{Replicas: intp(1), MinAvailable: 1}
+	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, m))
+	wantErr(t, err, ErrInvalidManifest)
+	var me *ManifestError
+	if !errors.As(err, &me) || me.Field != "scale.minAvailable" {
+		t.Fatalf("Deploy = %v, want a ManifestError on scale.minAvailable", err)
+	}
+	if _, err := f.plane.Get(ctx, "acme", m.Name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get after a refused deploy = %v, want ErrNotFound", err)
+	}
+}
+
+// TestPlane_SignedRedeployRunsScaleGuard rolls a release out as the
+// rollout controller does, through FillSlot, and expects every scale and
+// rollout refusal deploy makes.
+func TestPlane_SignedRedeployRunsScaleGuard(t *testing.T) {
+	zone := []placement.Constraint{{Key: "zone", Operator: placement.OperatorIn, Values: []string{"a"}}}
+	cases := []struct {
+		name  string
+		scale *Scale
+		ro    *RolloutSpec
+		field string
+	}{
+		{name: "replicas 2", scale: &Scale{Replicas: intp(2)}, field: "scale.replicas"},
+		{name: "replicas 0", scale: &Scale{Replicas: intp(0)}, field: "scale.replicas"},
+		{name: "perNode", scale: &Scale{PerNode: &zone}, field: "scale.perNode"},
+		{name: "empty perNode", scale: &Scale{PerNode: &[]placement.Constraint{}}, field: "scale.perNode"},
+		{name: "perNode minAvailable", scale: &Scale{PerNode: &zone, MinAvailable: 1}, field: "scale.minAvailable"},
+		{name: "stableIdentity", scale: &Scale{StableIdentity: true}, field: "scale.stableIdentity"},
+		{name: "minAvailable", scale: &Scale{Replicas: intp(1), MinAvailable: 1}, field: "scale.minAvailable"},
+		{name: "rolling", ro: &RolloutSpec{Strategy: "rolling"}, field: "rollout.strategy"},
+		{name: "maxSurge 2", ro: &RolloutSpec{MaxSurge: intp(2)}, field: "rollout.maxSurge"},
+		{name: "maxUnavailable 1", ro: &RolloutSpec{MaxUnavailable: intp(1)}, field: "rollout.maxUnavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := validManifest()
+			m.Scale, m.Rollout = tc.scale, tc.ro
+			var f *fixture
+			roller := RollerFunc(func(c context.Context, _ string, _ *SignedRelease) (string, error) {
+				rel := &Release{Kind: ReleaseService, Version: "2", Manifest: *m}
+				return m.Name, f.plane.FillSlot(c, 1, "b", rel)
+			})
+			f = newFixture(t, func(c *Config) { c.Rollout = roller })
+			f.deploy(t, m.Name)
+			_, err := f.plane.Redeploy(ctx, "acme", &SignedRelease{})
+			wantErr(t, err, ErrInvalidManifest)
+			var me *ManifestError
+			if !errors.As(err, &me) || me.Field != tc.field {
+				t.Fatalf("Redeploy = %v, want a ManifestError on %s", err, tc.field)
+			}
+			svc, err := f.plane.Get(ctx, "acme", m.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(svc.Slots) != 0 {
+				t.Fatalf("a refused release filled slots %v", svc.Slots)
+			}
+		})
 	}
 }
