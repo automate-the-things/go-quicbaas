@@ -385,7 +385,7 @@ func TestBarrierRekeyAndRecovery_CarryGoQrdbShareCount(t *testing.T) {
 func TestBarrierUnsealShareAndRootToken_CarryGoQrdbResponses(t *testing.T) {
 	client := &stubBarrierClient{
 		shareResp:     &qrdbtransport.BarrierUnsealShareResponse{Required: 3, Submitted: 2, Complete: false},
-		rootTokenResp: &qrdbtransport.BarrierRootTokenResponse{Token: "hvs.root-1650", CreatedAt: "2026-08-25T04:40:05Z"},
+		rootTokenResp: &qrdbtransport.BarrierRootTokenResponse{Token: "root-1650", CreatedAt: "2026-08-25T04:40:05Z"},
 	}
 	svc := service.NewBarrierService(client)
 	ctx := context.Background()
