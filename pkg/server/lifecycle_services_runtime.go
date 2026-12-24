@@ -158,6 +158,7 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 		},
 		authorizer: newQRDBPEPRBACAuthorizer(s),
 		configRoot: filepath.Join(dataDir, "services", "config"),
+		providers:  rt.SandboxProviders,
 	}
 	return &rt, nil
 }
@@ -205,6 +206,14 @@ type containerLauncher struct {
 	deliveryMu  sync.Mutex
 	deliverySeq uint64
 	deliveries  map[string]uint64
+	// providers holds the sandbox providers that run units of the
+	// confidential-vm isolation class; nil has none.
+	providers *orchestration.SandboxProviderRegistry
+	// platformClass answers this node's attested platform class, by which a
+	// provider is selected. It is resolved per call; nil, an error or an
+	// empty class selects no provider. The node's composition does not set
+	// it yet.
+	platformClass func() (string, error)
 }
 
 // hostPort picks the host port an instance's port is published at: want,
@@ -439,7 +448,10 @@ func (e *ServiceNodeUnreachableError) Is(target error) bool {
 }
 
 // owner answers the engine of the agent that owns svc, recording this
-// launcher's node on a service not yet placed when place is set.
+// launcher's node on a service not yet placed when place is set. The owning
+// node is checked first; the engine is then the one of the unit's isolation
+// class (engineFor). A confidential-vm unit without a provider is refused
+// with serviceplane.ErrSandboxProvider, never answered the node's engine.
 func (l *containerLauncher) owner(svc *serviceplane.Service, place bool) (serviceContainers, error) {
 	if l.node == "" {
 		return nil, &ServiceNodeUnreachableError{Tenant: svc.Tenant, Name: svc.Name, Node: svc.Node}
@@ -450,7 +462,47 @@ func (l *containerLauncher) owner(svc *serviceplane.Service, place bool) (servic
 	if svc.Node != l.node {
 		return nil, &ServiceNodeUnreachableError{Tenant: svc.Tenant, Name: svc.Name, Node: svc.Node, Local: l.node}
 	}
-	return l.engine, nil
+	return l.engineFor(&svc.Manifest)
+}
+
+// engineFor answers the engine that runs units of m's isolation class: the
+// node's own engine for node, and for confidential-vm the sandbox provider of
+// the node's attested platform class. Without such a provider a
+// confidential-vm unit is refused with serviceplane.ErrSandboxProvider; a
+// class that does not resolve is refused too.
+func (l *containerLauncher) engineFor(m *serviceplane.Manifest) (serviceContainers, error) {
+	class, err := serviceplane.ResolveIsolationClass(m.IsolationClass)
+	if err != nil {
+		return nil, err
+	}
+	switch class {
+	case serviceplane.IsolationNode:
+		return l.engine, nil
+	case serviceplane.IsolationConfidentialVM:
+		return l.sandboxProvider()
+	default:
+		return nil, fmt.Errorf("%w: isolationClass %q", errServiceUnenforceable, class)
+	}
+}
+
+// sandboxProvider answers the sandbox provider of the node's attested
+// platform class, or refuses with serviceplane.ErrSandboxProvider.
+func (l *containerLauncher) sandboxProvider() (serviceContainers, error) {
+	platform := ""
+	if l.platformClass != nil {
+		var err error
+		if platform, err = l.platformClass(); err != nil {
+			return nil, fmt.Errorf("%w: read the node's attested platform class: %w", serviceplane.ErrSandboxProvider, err)
+		}
+	}
+	if platform == "" {
+		return nil, fmt.Errorf("%w: the node has no attested platform class", serviceplane.ErrSandboxProvider)
+	}
+	provider, ok := l.providers.For(platform)
+	if !ok {
+		return nil, fmt.Errorf("%w: none is registered for platform class %q", serviceplane.ErrSandboxProvider, platform)
+	}
+	return provider, nil
 }
 
 // serviceUnit is a manifest's containers by role, each list in manifest
@@ -1015,11 +1067,17 @@ func healthServed(m *serviceplane.Manifest) error {
 }
 
 // AdmitManifest refuses a manifest this launcher would refuse at every
-// launch: a probe or a restart policy it does not run. The plane asks it
+// launch: a probe or a restart policy it does not run, or an isolation class
+// it has no engine for (engineFor), a confidential-vm unit without a sandbox
+// provider with serviceplane.ErrSandboxProvider. The plane asks it
 // before it stores the record or issues a grant (serviceplane
 // ManifestAdmitter); it changes nothing.
 func (l *containerLauncher) AdmitManifest(m *serviceplane.Manifest) error {
-	return healthServed(m)
+	if err := healthServed(m); err != nil {
+		return err
+	}
+	_, err := l.engineFor(m)
+	return err
 }
 
 // brokerCapabilities are the only capabilities a broker-class instance gets
