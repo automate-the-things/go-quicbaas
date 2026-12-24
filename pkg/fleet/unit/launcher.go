@@ -85,15 +85,23 @@ func childEnv(base []string, notify string) []string {
 // in microseconds, as sd_watchdog_enabled(3) reads it.
 const WatchdogUsecEnv = "WATCHDOG_USEC"
 
+// watchdogPidEnv is the variable that names the process a watchdog interval
+// is meant for. sd_watchdog_enabled(3) treats the watchdog as not enabled
+// when it names another process, and ignores it when it is absent.
+const watchdogPidEnv = "WATCHDOG_PID"
+
 // launchEnv is the unit's environment: base with the unit's own
 // NOTIFY_SOCKET (childEnv), and WATCHDOG_USEC set to the unit's watchdog
 // interval in place of any inherited one, or absent when the interval is
-// zero.
+// zero. An inherited WATCHDOG_PID is dropped and none is set: it names the
+// supervisor, so a unit that saw it would send no keep-alive, and the unit's
+// own pid is not known before the start. WATCHDOG_USEC alone enables the
+// watchdog.
 func launchEnv(base []string, spec Spec) []string {
 	inherited := childEnv(base, spec.NotifySocket)
 	env := make([]string, 0, len(inherited)+1)
 	for _, kv := range inherited {
-		if strings.HasPrefix(kv, WatchdogUsecEnv+"=") {
+		if strings.HasPrefix(kv, WatchdogUsecEnv+"=") || strings.HasPrefix(kv, watchdogPidEnv+"=") {
 			continue
 		}
 		env = append(env, kv)
