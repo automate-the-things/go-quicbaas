@@ -215,3 +215,15 @@ func secretsPage(op string, paths []string, limit int, cursor string) ([]string,
 	paths = paths[:limit]
 	return paths, base64.RawURLEncoding.EncodeToString([]byte(paths[limit-1])), nil
 }
+
+// ListSecretsFilterPrefix is the filter key that carries the path prefix on a
+// transport whose list request has a filter and no prefix field.
+const ListSecretsFilterPrefix = "prefix"
+
+// listSecretsPrefix is the path prefix a list request asks for.
+func listSecretsPrefix(req *ListSecretsRequest) string {
+	if req.Prefix != "" {
+		return req.Prefix
+	}
+	return req.Filter[ListSecretsFilterPrefix]
+}

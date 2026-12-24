@@ -110,6 +110,50 @@ func TestSecretsRESTHandler_List_ExtractsPaths(t *testing.T) {
 	}
 }
 
+// The route returns pages, so List walks them and returns each path once.
+func TestSecretsRESTHandler_List_WalksEveryPage(t *testing.T) {
+	pages := map[string]service.ListSecretsResponse{
+		"":   {Secrets: []*service.Secret{{SecretID: "app/a"}, {SecretID: "app/b"}}, NextCursor: "c1", HasMore: true},
+		"c1": {Secrets: []*service.Secret{{SecretID: "app/c"}}},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("prefix"); got != "app/" {
+			t.Errorf("prefix = %q on cursor %q", got, r.URL.Query().Get("cursor"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(pages[r.URL.Query().Get("cursor")])
+	}))
+	defer server.Close()
+	tr := newTestTransport(t, server)
+	defer tr.Close()
+
+	result, err := tr.Request(context.Background(), "quicbaas.Secrets", "List", &struct{ Prefix string }{Prefix: "app/"})
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	got := result.(*secretsclient.ListSecretsResponse).Paths
+	if len(got) != 3 || got[0] != "app/a" || got[1] != "app/b" || got[2] != "app/c" {
+		t.Errorf("paths = %v", got)
+	}
+}
+
+// A server that repeats its cursor gets an error, never an endless walk.
+func TestSecretsRESTHandler_List_RepeatedCursorIsAnError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(service.ListSecretsResponse{
+			Secrets: []*service.Secret{{SecretID: "a"}}, NextCursor: "same", HasMore: true,
+		})
+	}))
+	defer server.Close()
+	tr := newTestTransport(t, server)
+	defer tr.Close()
+
+	if _, err := tr.Request(context.Background(), "quicbaas.Secrets", "List", &struct{ Prefix string }{}); err == nil {
+		t.Fatal("a repeated cursor was accepted")
+	}
+}
+
 func TestSecretsRESTHandler_Rotate_UsesActionQuery(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("action") != "rotate" {

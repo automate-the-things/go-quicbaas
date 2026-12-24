@@ -579,12 +579,13 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 	}
 
 	// Scope the list prefix by tenant
-	scopedPrefix := secretsTenantListPrefix(tenantID) + req.Prefix
+	prefix := listSecretsPrefix(req)
+	scopedPrefix := secretsTenantListPrefix(tenantID) + prefix
 
 	// Log operation
 	if s.logger != nil {
 		s.logger.WithFields(map[string]interface{}{
-			"prefix":    req.Prefix,
+			"prefix":    prefix,
 			"limit":     req.Limit,
 			"cursor":    req.Cursor,
 			"tenant_id": tenantID,

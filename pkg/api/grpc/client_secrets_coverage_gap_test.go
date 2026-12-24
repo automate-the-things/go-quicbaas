@@ -47,6 +47,7 @@ const secretsBufSize = 1024 * 1024
 type secretsMockServer struct {
 	pb.UnimplementedSecretsManagementServer
 	failAll bool
+	listed  *pb.ListSecretsRequest
 }
 
 func (m *secretsMockServer) fail() error {
@@ -70,10 +71,11 @@ func (m *secretsMockServer) GetSecret(_ context.Context, req *pb.GetSecretReques
 	}, nil
 }
 
-func (m *secretsMockServer) ListSecrets(_ context.Context, _ *pb.ListSecretsRequest) (*pb.ListSecretsResponse, error) {
+func (m *secretsMockServer) ListSecrets(_ context.Context, req *pb.ListSecretsRequest) (*pb.ListSecretsResponse, error) {
 	if m.failAll {
 		return nil, m.fail()
 	}
+	m.listed = req
 	return &pb.ListSecretsResponse{NextCursor: "c", HasMore: false, TotalCount: 0, Timestamp: time.Now().Unix()}, nil
 }
 
@@ -126,9 +128,14 @@ func (m *secretsMockServer) GetSecretsByPrefix(_ context.Context, _ *pb.GetSecre
 
 func setupConnectedSecretsClient(t *testing.T, failAll bool) (*Client, *grpc.Server) {
 	t.Helper()
+	return connectSecretsClient(t, &secretsMockServer{failAll: failAll})
+}
+
+func connectSecretsClient(t *testing.T, mock *secretsMockServer) (*Client, *grpc.Server) {
+	t.Helper()
 	lis := bufconn.Listen(secretsBufSize)
 	srv := grpc.NewServer()
-	pb.RegisterSecretsManagementServer(srv, &secretsMockServer{failAll: failAll})
+	pb.RegisterSecretsManagementServer(srv, mock)
 	go func() { _ = srv.Serve(lis) }()
 
 	conn, err := grpc.DialContext(
@@ -154,6 +161,26 @@ func setupConnectedSecretsClient(t *testing.T, failAll bool) (*Client, *grpc.Ser
 
 // TestClientSecrets_HappyPath exercises the proto-build + response-mapping path
 // of every secrets RPC against a mock server returning success.
+// TestClientSecrets_ListCarriesPrefixAndCursor: the list message has no prefix
+// field, so the prefix travels in the filter and the caller's map is not changed.
+func TestClientSecrets_ListCarriesPrefixAndCursor(t *testing.T) {
+	mock := &secretsMockServer{}
+	client, srv := connectSecretsClient(t, mock)
+	defer srv.Stop()
+	defer client.conn.Close()
+
+	filter := map[string]string{"owner": "ops"}
+	resp, err := client.ListSecrets(context.Background(), &service.ListSecretsRequest{
+		Prefix: "app/", Limit: 3, Cursor: "after", Filter: filter,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "c", resp.NextCursor)
+	assert.Equal(t, "after", mock.listed.Cursor)
+	assert.Equal(t, int32(3), mock.listed.Limit)
+	assert.Equal(t, map[string]string{"owner": "ops", service.ListSecretsFilterPrefix: "app/"}, mock.listed.Filter)
+	assert.Equal(t, map[string]string{"owner": "ops"}, filter)
+}
+
 func TestClientSecrets_HappyPath(t *testing.T) {
 	client, srv := setupConnectedSecretsClient(t, false)
 	defer srv.Stop()
