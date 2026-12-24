@@ -245,7 +245,6 @@ func TestWithWriter_BindsCopy(t *testing.T) {
 	}
 }
 
-
 // TestRecord_JSONRoundTrip stores each record as JSON and reads it back: a
 // controller's owner kind and name survive, Check accepts the decoded record
 // for the original manager and refuses another owner, and a record of an
