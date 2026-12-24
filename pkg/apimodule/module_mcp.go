@@ -91,7 +91,7 @@ func (m *Module) mcpToolHandler(spec mcpapi.ToolSpec) mcpserver.ToolHandlerFunc 
 	return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		if spec.Resource != "" && spec.Action != "" {
 			if err := m.requireSecurityOfficer(ctx, qrdbsdk.Permission(spec.Resource+":"+spec.Action)); err != nil {
-				return mcpapi.ToolErrorResult(m.log, spec.Name, err), nil
+				return mcpapi.ToolErrorResult(m.log, spec.Name, securityOfficerToolError(err)), nil
 			}
 		}
 		backend := m.resolveMCP()
