@@ -7,11 +7,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
@@ -97,6 +99,79 @@ func TestIAMOutputFormat_UnknownIsRefusedBeforeWrite(t *testing.T) {
 			assert.Empty(t, calls, "the server must not be called")
 			assert.Error(t, err)
 			assert.Empty(t, out)
+		})
+	}
+}
+
+// iamOutputCase is one command that prints a server result in the --output
+// format. idKeyJSON and idKeyYAML name the key that carries wantID.
+type iamOutputCase struct {
+	name      string
+	cmd       func() *cobra.Command
+	flags     map[string]string
+	args      []string
+	list      bool
+	idKeyJSON string
+	idKeyYAML string
+	wantID    string
+	heading   string
+}
+
+func iamOutputCases() []iamOutputCase {
+	name := map[string]string{"name": "Acme"}
+	invite := map[string]string{"admin-enrollment": "invite", "isolation-type": "prefix"}
+	return []iamOutputCase{
+		{"user create", newIAMUserCreateCommand, name, []string{"alice@acme.test"}, false, "id", "id", "user_new", "User created successfully:"},
+		{"user get", newIAMUserGetCommand, nil, []string{"user_42"}, false, "id", "id", "user_42", "User Details:"},
+		{"user update", newIAMUserUpdateCommand, name, []string{"user_42"}, false, "id", "id", "user_42", "User updated successfully:"},
+		{"user list", newIAMUserListCommand, nil, nil, true, "id", "id", "user_001", "Total: 1 users"},
+		{"tenant create", newIAMTenantCreateCommand, name, []string{"acme"}, false, "id", "id", "Acme", "Tenant created successfully:"},
+		{"tenant get", newIAMTenantGetCommand, nil, []string{"acme"}, false, "id", "id", "acme", "Tenant Details:"},
+		{"tenant update", newIAMTenantUpdateCommand, name, []string{"acme"}, false, "id", "id", "acme", "Tenant updated successfully:"},
+		{"tenant list", newIAMTenantListCommand, nil, nil, true, "id", "id", "tenant_001", "Total: 1 tenants"},
+		{"tenant provision", newIAMTenantProvisionCommand, invite, []string{"acme"}, false, "tenant_id", "tenantid", "acme", "Tenant provisioned successfully:"},
+		{"session get", newIAMSessionGetCommand, nil, []string{"sess_42"}, false, "id", "id", "sess_42", "Session Details:"},
+	}
+}
+
+func TestIAMOutputFormat_StructuredAndTable(t *testing.T) {
+	structured := []struct {
+		format    string
+		unmarshal func([]byte, interface{}) error
+		key       func(iamOutputCase) string
+	}{
+		{"yaml", yaml.Unmarshal, func(tt iamOutputCase) string { return tt.idKeyYAML }},
+		{"json", json.Unmarshal, func(tt iamOutputCase) string { return tt.idKeyJSON }},
+	}
+	for _, tt := range iamOutputCases() {
+		for _, f := range structured {
+			t.Run(tt.name+"/"+f.format, func(t *testing.T) {
+				withIAMOutputState(t, f.format)
+
+				out, err := runWithFlags(t, tt.cmd(), tt.flags, tt.args...)
+
+				require.NoError(t, err)
+				assert.NotContains(t, out, tt.heading)
+				var got map[string]interface{}
+				if tt.list {
+					var items []map[string]interface{}
+					require.NoError(t, f.unmarshal([]byte(out), &items), out)
+					require.Len(t, items, 1)
+					got = items[0]
+				} else {
+					require.NoError(t, f.unmarshal([]byte(out), &got), out)
+				}
+				assert.Equal(t, tt.wantID, got[f.key(tt)])
+			})
+		}
+		t.Run(tt.name+"/table", func(t *testing.T) {
+			withIAMOutputState(t, "table")
+
+			out, err := runWithFlags(t, tt.cmd(), tt.flags, tt.args...)
+
+			require.NoError(t, err)
+			assert.Contains(t, out, tt.heading)
+			assert.Contains(t, out, tt.wantID)
 		})
 	}
 }

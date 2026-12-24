@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -152,27 +151,18 @@ func runIAMTenantCreateCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(tenant, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(tenant)
-
-	default:
-		fmt.Println("Tenant created successfully:")
-		fmt.Printf("  ID: %s\n", tenant.ID)
-		fmt.Printf("  Name: %s\n", tenantShownName(tenant))
-		if tenantMaxUsers > 0 {
-			fmt.Printf("  Max Users: %d\n", tenantMaxUsers)
-		}
-		fmt.Printf("  MFA Required: %v\n", tenantMFARequired)
-		fmt.Printf("  Created: %s\n", tenant.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Println("Tenant created successfully:")
+	fmt.Printf("  ID: %s\n", tenant.ID)
+	fmt.Printf("  Name: %s\n", tenantShownName(tenant))
+	if tenantMaxUsers > 0 {
+		fmt.Printf("  Max Users: %d\n", tenantMaxUsers)
 	}
+	fmt.Printf("  MFA Required: %v\n", tenantMFARequired)
+	fmt.Printf("  Created: %s\n", tenant.CreatedAt.Format("2006-01-02 15:04:05"))
 
 	return nil
 }
@@ -235,8 +225,7 @@ func runIAMTenantProvisionCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
 		return err
 	}
 
@@ -261,10 +250,8 @@ func runIAMTenantProvisionCommand(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if format == cli.OutputFormatJSON {
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(resp)
+	if done, err := writeStructured(resp, iamOutputFormat, os.Stdout); done {
+		return err
 	}
 
 	printTenantProvisionResponse(resp)
@@ -406,8 +393,7 @@ func runIAMTenantGetCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(tenant, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
@@ -426,21 +412,13 @@ func runIAMTenantGetCommand(cmd *cobra.Command, args []string) error {
 		maxUsers = tenant.Quotas.MaxUsers
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(tenant)
-
-	default:
-		fmt.Println("Tenant Details:")
-		fmt.Printf("  ID: %s\n", tenant.ID)
-		fmt.Printf("  Name: %s\n", tenantShownName(tenant))
-		fmt.Printf("  Max Users: %d\n", maxUsers)
-		fmt.Printf("  MFA Required: %v\n", mfaRequired)
-		fmt.Printf("  Created: %s\n", tenant.CreatedAt.Format("2006-01-02 15:04:05"))
-		fmt.Printf("  Updated: %s\n", tenant.UpdatedAt.Format("2006-01-02 15:04:05"))
-	}
+	fmt.Println("Tenant Details:")
+	fmt.Printf("  ID: %s\n", tenant.ID)
+	fmt.Printf("  Name: %s\n", tenantShownName(tenant))
+	fmt.Printf("  Max Users: %d\n", maxUsers)
+	fmt.Printf("  MFA Required: %v\n", mfaRequired)
+	fmt.Printf("  Created: %s\n", tenant.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Printf("  Updated: %s\n", tenant.UpdatedAt.Format("2006-01-02 15:04:05"))
 
 	return nil
 }
@@ -541,6 +519,11 @@ func runIAMTenantUpdateCommand(cmd *cobra.Command, args []string) error {
 	tenant, err := iamClient.Tenant().Update(ctx, tenantID, updateReq)
 	if err != nil {
 		return formatError(err)
+	}
+
+	// Format output
+	if done, err := writeStructured(tenant, iamOutputFormat, os.Stdout); done {
+		return err
 	}
 
 	// Extract settings for display
@@ -668,48 +651,39 @@ func runIAMTenantListCommand(cmd *cobra.Command, args []string) error {
 	tenants := resp.Tenants
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(tenants, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(tenants)
-
-	default:
-		if len(tenants) == 0 {
-			fmt.Println("No tenants found")
-			return nil
-		}
-
-		fmt.Printf("%-30s %-40s %-10s %-12s %s\n", "ID", "NAME", "MAX USERS", "MFA REQUIRED", "CREATED")
-		fmt.Println(strings.Repeat("-", 120))
-		for _, tenant := range tenants {
-			maxUsers := "unlimited"
-			mfaRequired := false
-			if tenant.Settings != nil {
-				if v, ok := tenant.Settings["max_users"]; ok && v != "0" {
-					maxUsers = v
-				}
-				if v, ok := tenant.Settings["mfa_required"]; ok {
-					mfaRequired = v == "true"
-				}
-			}
-			if tenant.Quotas != nil && tenant.Quotas.MaxUsers > 0 {
-				maxUsers = fmt.Sprintf("%d", tenant.Quotas.MaxUsers)
-			}
-			fmt.Printf("%-30s %-40s %-10s %-12v %s\n",
-				tenant.ID,
-				tenantShownName(&tenant),
-				maxUsers,
-				mfaRequired,
-				tenant.CreatedAt.Format("2006-01-02 15:04"))
-		}
-		fmt.Printf("\nTotal: %d tenants\n", len(tenants))
+	if len(tenants) == 0 {
+		fmt.Println("No tenants found")
+		return nil
 	}
+
+	fmt.Printf("%-30s %-40s %-10s %-12s %s\n", "ID", "NAME", "MAX USERS", "MFA REQUIRED", "CREATED")
+	fmt.Println(strings.Repeat("-", 120))
+	for _, tenant := range tenants {
+		maxUsers := "unlimited"
+		mfaRequired := false
+		if tenant.Settings != nil {
+			if v, ok := tenant.Settings["max_users"]; ok && v != "0" {
+				maxUsers = v
+			}
+			if v, ok := tenant.Settings["mfa_required"]; ok {
+				mfaRequired = v == "true"
+			}
+		}
+		if tenant.Quotas != nil && tenant.Quotas.MaxUsers > 0 {
+			maxUsers = fmt.Sprintf("%d", tenant.Quotas.MaxUsers)
+		}
+		fmt.Printf("%-30s %-40s %-10s %-12v %s\n",
+			tenant.ID,
+			tenantShownName(&tenant),
+			maxUsers,
+			mfaRequired,
+			tenant.CreatedAt.Format("2006-01-02 15:04"))
+	}
+	fmt.Printf("\nTotal: %d tenants\n", len(tenants))
 
 	return nil
 }

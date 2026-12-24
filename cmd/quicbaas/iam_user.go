@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -251,20 +250,11 @@ func runIAMUserCreateCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(user, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(user)
-
-	default:
-		writeCreatedUser(os.Stdout, user)
-	}
+	writeCreatedUser(os.Stdout, user)
 
 	return nil
 }
@@ -341,27 +331,18 @@ func runIAMUserGetCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(user, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(user)
-
-	default:
-		fmt.Println("User Details:")
-		fmt.Printf("  ID: %s\n", user.ID)
-		fmt.Printf("  Email: %s\n", user.Email)
-		fmt.Printf("  Name: %s\n", user.DisplayName)
-		fmt.Printf("  Tenant: %s\n", user.TenantID)
-		fmt.Printf("  Roles: %s\n", strings.Join(user.Roles, ", "))
-		fmt.Printf("  Created: %s\n", user.CreatedAt.Format("2006-01-02 15:04:05"))
-		fmt.Printf("  Updated: %s\n", user.UpdatedAt.Format("2006-01-02 15:04:05"))
-	}
+	fmt.Println("User Details:")
+	fmt.Printf("  ID: %s\n", user.ID)
+	fmt.Printf("  Email: %s\n", user.Email)
+	fmt.Printf("  Name: %s\n", user.DisplayName)
+	fmt.Printf("  Tenant: %s\n", user.TenantID)
+	fmt.Printf("  Roles: %s\n", strings.Join(user.Roles, ", "))
+	fmt.Printf("  Created: %s\n", user.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Printf("  Updated: %s\n", user.UpdatedAt.Format("2006-01-02 15:04:05"))
 
 	return nil
 }
@@ -436,6 +417,11 @@ func runIAMUserUpdateCommand(cmd *cobra.Command, args []string) error {
 	// If roles were changed, update them separately
 	// Note: The SDK UpdateUserRequest doesn't have a Roles field, so we would need
 	// to use AssignRole/RevokeRole methods for role changes. For now, just show updated user.
+
+	// Format output
+	if done, err := writeStructured(user, iamOutputFormat, os.Stdout); done {
+		return err
+	}
 
 	fmt.Println("User updated successfully:")
 	fmt.Printf("  ID: %s\n", user.ID)
@@ -564,39 +550,30 @@ func runIAMUserListCommand(cmd *cobra.Command, args []string) error {
 	users := resp.Users
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(users, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(users)
-
-	default:
-		if len(users) == 0 {
-			fmt.Println("No users found")
-			return nil
-		}
-
-		fmt.Printf("%-25s %-35s %-30s %-20s %s\n", "ID", "EMAIL", "NAME", "ROLES", "CREATED")
-		fmt.Println(strings.Repeat("-", 140))
-		for _, user := range users {
-			roles := strings.Join(user.Roles, ",")
-			if len(roles) > 20 {
-				roles = roles[:17] + "..."
-			}
-			fmt.Printf("%-25s %-35s %-30s %-20s %s\n",
-				user.ID,
-				user.Email,
-				user.DisplayName,
-				roles,
-				user.CreatedAt.Format("2006-01-02 15:04"))
-		}
-		fmt.Printf("\nTotal: %d users\n", len(users))
+	if len(users) == 0 {
+		fmt.Println("No users found")
+		return nil
 	}
+
+	fmt.Printf("%-25s %-35s %-30s %-20s %s\n", "ID", "EMAIL", "NAME", "ROLES", "CREATED")
+	fmt.Println(strings.Repeat("-", 140))
+	for _, user := range users {
+		roles := strings.Join(user.Roles, ",")
+		if len(roles) > 20 {
+			roles = roles[:17] + "..."
+		}
+		fmt.Printf("%-25s %-35s %-30s %-20s %s\n",
+			user.ID,
+			user.Email,
+			user.DisplayName,
+			roles,
+			user.CreatedAt.Format("2006-01-02 15:04"))
+	}
+	fmt.Printf("\nTotal: %d users\n", len(users))
 
 	return nil
 }
