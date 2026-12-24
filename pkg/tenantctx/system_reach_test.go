@@ -38,7 +38,6 @@ func TestSystemReach(t *testing.T) {
 		{"resume with an owner", Resume, true, true},
 		{"delete with an owner", Delete, true, true},
 		{"quotas with an owner", Quotas, true, true},
-		{"seal with an owner", Seal, true, true},
 		{"unclassified operation", Operation(99), false, false},
 	}
 	for _, tc := range cases {

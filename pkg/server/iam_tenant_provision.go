@@ -152,8 +152,8 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	}
 	if mode != service.IAMTenantAdminEnrollInvite {
 		// An owner that activated after refuseOwnedTenant must not see the
-		// system issue a second administrator certificate (docs/SPEC.md,
-		// system-tenant-reach): recheck, excluding the admin just created.
+		// system issue a second administrator certificate, so the check runs
+		// again and leaves out the administrator just created.
 		if len(res.AdminCertPEM) > 0 {
 			if err := p.refuseIfOwnerActivatedCert(ctx, res.TenantID, res.AdminUserID); err != nil {
 				return nil, err

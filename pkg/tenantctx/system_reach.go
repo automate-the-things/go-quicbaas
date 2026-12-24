@@ -28,12 +28,11 @@ const (
 	TenantCreate
 	// FirstOwnerInvite issues the invite of the tenant's first owner.
 	FirstOwnerInvite
-	// Suspend, Resume, Delete, Quotas and Seal are the tenant's lifecycle.
+	// Suspend, Resume, Delete and Quotas are the tenant's lifecycle.
 	Suspend
 	Resume
 	Delete
 	Quotas
-	Seal
 	// TenantRecord reads or updates the tenant's catalog record (its name,
 	// status and settings) in the system catalog: the tenant as a resource,
 	// none of the data inside it.
@@ -52,7 +51,7 @@ type OwnerProbe func(ctx context.Context, tenantID string) (bool, error)
 // and after an owner exists.
 func SystemReach(op Operation, hasActiveOwner bool) bool {
 	switch op {
-	case TenantCreate, Suspend, Resume, Delete, Quotas, Seal, TenantRecord:
+	case TenantCreate, Suspend, Resume, Delete, Quotas, TenantRecord:
 		return true
 	case FirstOwnerInvite:
 		return !hasActiveOwner
