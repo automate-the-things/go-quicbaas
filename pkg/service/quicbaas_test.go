@@ -1882,9 +1882,11 @@ func TestNewQuicBaaS_WithSecretsManager(t *testing.T) {
 
 func TestNewQuicBaaS_ObjectStorageAdminUsesTheSecretsService(t *testing.T) {
 	secretsMgr := &covMockSecretsManager{}
+	authz := &secretReadAuthz{}
 
 	svc := createTestService(t, func(b *serviceBuilder) {
 		b.secretsManager = secretsMgr
+		b.WithSecretReadAuthorizer(authz)
 		b.catalogManager = newObjstoreMockCatalogManager()
 		b.backendManager = newObjstoreMockBackendManager()
 		b.objectStoreConfigResolver = newObjstoreMockConfigResolver()
@@ -1895,7 +1897,8 @@ func TestNewQuicBaaS_ObjectStorageAdminUsesTheSecretsService(t *testing.T) {
 	require.NotNil(t, impl.secretsService, "secrets service should be initialized from SecretsManager")
 	admin, ok := impl.objectStorageAdminService.(*objectStorageAdminService)
 	require.True(t, ok, "object storage admin service should be initialized")
-	assert.Same(t, impl.secretsService, admin.secrets, "the admin service should resolve backend secrets in the secrets service")
+	assert.Same(t, impl.secretsService, admin.secrets.service, "the admin service should resolve backend secrets in the secrets service")
+	assert.Same(t, authz, admin.secrets.authz, "the admin service should ask the attached authorizer")
 }
 
 func TestNewQuicBaaS_WithCAService(t *testing.T) {
