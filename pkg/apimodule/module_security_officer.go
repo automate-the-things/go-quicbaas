@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/securityofficer"
 )
 
@@ -79,6 +80,19 @@ func securityOfficerStatus(err error) error {
 		return status.Error(codes.Unavailable, "permission cannot be decided: the system Security Officer role is unresolved")
 	}
 	return status.Error(codes.PermissionDenied, "permission denied: "+err.Error())
+}
+
+// securityOfficerToolError classes a securityofficer.Require error for an MCP
+// tool result as securityOfficerStatus does for gRPC: unavailable when the
+// role could not be resolved, so the SDK caller reads the missing dependency,
+// and permission denied otherwise. Neither is left to answer as an internal
+// error.
+func securityOfficerToolError(err error) error {
+	var unresolved *securityofficer.RoleUnresolvedError
+	if errors.As(err, &unresolved) {
+		return qberrors.Wrap(err, qberrors.ErrUnavailable, "security officer check")
+	}
+	return qberrors.New(qberrors.ErrForbidden, "security officer check", "permission denied: "+err.Error())
 }
 
 // fullMethodPermission returns the (qrdb.v1.permission) option of the method
