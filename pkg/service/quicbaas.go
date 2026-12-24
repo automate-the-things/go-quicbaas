@@ -53,7 +53,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
@@ -5575,15 +5574,15 @@ func (s *quicBaaS) SetPolicyDocumentService(svc documents.Servicer) {
 	s.policyDocumentService.Store(&policyDocumentsHolder{servicer: svc})
 }
 
-// SetProjectBindingReader wires the SDLC binding store project deletes are
-// checked against, so a bound project is refused rather than deleted out
-// from under its binding.
-func (s *quicBaaS) SetProjectBindingReader(bindings sdlc.BindingReader) {
+// SetProjectBindingReader wires the project-in-use checker project deletes
+// are checked against (the SDLC's binding store on a node today), so a
+// project in use is refused rather than deleted out from under its use.
+func (s *quicBaaS) SetProjectBindingReader(checker ProjectInUseChecker) {
 	projects, ok := s.projectService.(*projectServiceImpl)
 	if !ok {
 		return
 	}
-	projects.SetBindingReader(bindings)
+	projects.SetInUseChecker(checker)
 }
 
 // Messaging returns the Messaging notification service (returns nil if not configured).
