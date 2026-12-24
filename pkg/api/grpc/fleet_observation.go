@@ -44,10 +44,10 @@ func fleetObservationFromProto(in *pb.FleetNodeObservation) *orchestration.Fleet
 		report.Images = &images
 	}
 	if in.GetDevicesReported() {
-		report.Devices = make([]orchestration.DeviceSample, 0, len(in.GetDevices()))
+		report.Devices = make([]fleetregistry.DeviceSample, 0, len(in.GetDevices()))
 		for _, d := range in.GetDevices() {
-			report.Devices = append(report.Devices, orchestration.DeviceSample{
-				Kind:             orchestration.DeviceKind(d.GetKind()),
+			report.Devices = append(report.Devices, fleetregistry.DeviceSample{
+				Kind:             fleetregistry.DeviceKind(d.GetKind()),
 				ID:               d.GetId(),
 				Name:             d.GetName(),
 				PowerWatts:       readingFromProto(d.GetPowerWatts()),

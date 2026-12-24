@@ -57,7 +57,7 @@ type FleetHeartbeatReport struct {
 	Images *[]string `json:"images,omitempty"`
 
 	// Devices is the daemon's accelerator telemetry. Absent reports nothing.
-	Devices []DeviceSample `json:"devices,omitempty"`
+	Devices []fleetregistry.DeviceSample `json:"devices,omitempty"`
 
 	// HostMetrics is the daemon's host-wide sample. Absent reports nothing,
 	// and the node's previous sample ages toward stale.

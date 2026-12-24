@@ -88,7 +88,7 @@ type HeartbeatStatus struct {
 	// Devices is the host's accelerator telemetry at this heartbeat
 	// (DeviceSampler), nil when the daemon samples none. The control plane
 	// files it per node and costs local turns from it.
-	Devices []orchestration.DeviceSample
+	Devices []fleetregistry.DeviceSample
 
 	// HostMetrics is the host's CPU, load, memory and disk at this heartbeat
 	// (HostMetricsSampler), nil when the daemon samples none. The control
