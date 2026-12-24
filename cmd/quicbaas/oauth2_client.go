@@ -165,7 +165,8 @@ secret can only be replaced with "oauth2 client rotate-secret".
 Examples:
   # Machine-to-machine client (client_credentials)
   quicbaas oauth2 client create --tenant acme --name "my-service" \
-    --grant-type client_credentials
+    --grant-type client_credentials \
+    --redirect-uri https://my-service.acme.com/callback
 
   # Web application (authorization code + refresh)
   quicbaas oauth2 client create --tenant acme --name "portal" \
@@ -175,15 +176,18 @@ Examples:
 
   # Register a self-signed mTLS client
   quicbaas oauth2 client register --tenant acme --name "gpu-agent" \
-    --auth-method self_signed_tls_client_auth --cert-pem /path/to/client.pem
+    --auth-method self_signed_tls_client_auth --cert-pem /path/to/client.pem \
+    --redirect-uri https://gpu-agent.acme.com/callback
 
   # Register a PKI mTLS client by thumbprint
   quicbaas oauth2 client register --tenant acme --name "fleet-agent" \
-    --auth-method tls_client_auth --cert-pem /path/to/client.pem
+    --auth-method tls_client_auth --cert-pem /path/to/client.pem \
+    --redirect-uri https://fleet-agent.acme.com/callback
 
   # Scope the client to a resource namespace
   quicbaas oauth2 client register --tenant acme --name "order-service" \
-    --resource-prefix "orders://" --scope read --scope write`,
+    --resource-prefix "orders://" --scope read --scope write \
+    --redirect-uri https://order-service.acme.com/callback`,
 		RunE: runOAuth2ClientRegisterCommand,
 	}
 
