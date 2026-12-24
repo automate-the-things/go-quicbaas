@@ -7,6 +7,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 func TestParseTenantResponse(t *testing.T) {
@@ -580,18 +582,16 @@ func TestParseCheckBatchResponse(t *testing.T) {
 		}
 	})
 	t.Run("results bool map", func(t *testing.T) {
+		// A map of results has no order, so it cannot be matched to the requests.
 		resp := map[string]interface{}{
 			"results": map[string]bool{"a": true, "b": false},
 		}
 		got, err := parseCheckBatchResponse(resp)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		if sdkerrors.Code(err) != sdkerrors.CodeInternal {
+			t.Fatalf("got %v, want an internal error", err)
 		}
-		if len(got.Results) != 2 || got.AllowedCount != 1 || got.DeniedCount != 1 {
-			t.Errorf("got %+v", got)
-		}
-		if got.AllAllowed {
-			t.Error("should not be all allowed")
+		if got != nil {
+			t.Errorf("got %+v, want nil", got)
 		}
 	})
 	t.Run("results iface slice", func(t *testing.T) {

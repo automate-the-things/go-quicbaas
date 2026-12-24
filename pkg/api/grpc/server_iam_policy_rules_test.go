@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -114,7 +115,7 @@ func TestGRPC_PolicyRulesRefusalsStoreNothing(t *testing.T) {
 		msg  string
 	}{
 		{"both", &iampb.UpdatePolicyRequest{SpecYaml: spec, Rules: twoProtoRules()}, "set spec_yaml or rules, not both"},
-		{"bad effect", &iampb.UpdatePolicyRequest{Rules: badEffect, Description: "changed"}, "rules[1].effect"},
+		{"bad effect", &iampb.UpdatePolicyRequest{Rules: badEffect, Description: proto.String("changed")}, "rules[1].effect"},
 	}
 	for _, tc := range updates {
 		tc.req.TenantId = updatePolicyTenant

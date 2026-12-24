@@ -1527,7 +1527,7 @@ IAM_TEST_TAGS := $(TEST_TAGS)
 # TEST_CHECKS are the repository validations every unit-test pass runs first.
 # Both `test` and `coverage` (the CI test stage) list this one variable, so
 # CI cannot drop a check that `make test` runs.
-TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare
+TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare check-repro-putback
 
 .PHONY: test
 test: $(TEST_CHECKS) ## Run unit tests (excludes integration tests)
@@ -1673,6 +1673,28 @@ check-release-build: ## Prove scripts/release-build.sh builds a release leg as a
 check-repro-compare: ## Prove scripts/repro-compare.sh names every file two builds disagree on or leak a builder into
 	@echo "$(BLUE)Checking the build comparison names every differing file...$(NC)"
 	@bash scripts/repro-compare_test.sh
+
+.PHONY: check-repro-putback
+# scripts/repro-check_test.sh proves scripts/repro-leg.sh (one leg of the
+# double build and its builder identity) and scripts/repro-check.sh (two
+# legs from two exports of HEAD, compared) on one linux leg, and that the
+# comparison fails naming quicbaasd-<version>-linux-<arch> when BuildTime is
+# put back to the clock (SPEC row reproducible-builds).
+check-repro-putback: ## Prove a double build of HEAD compares identical and fails naming the binary when a clock stamp is put back
+	@echo "$(BLUE)Checking a double build compares identical and a clock stamp fails it...$(NC)"
+	@bash scripts/repro-check_test.sh
+
+.PHONY: repro-check
+# Every release binary target of COMMIT (default HEAD) built twice on this
+# machine from two exports, the second in another path, umask, time zone and
+# locale, then compared by scripts/repro-compare.sh: exit 1 names each file
+# that differs or holds a builder's path or host. Cross-compiles twelve
+# binaries per leg; REPRO_TARGETS and RELEASE_BUILD_CMDS narrow it. Leg B
+# compiles from an empty build cache (with -trimpath a shared cache would let
+# it only link again), so a full run needs the time and the disk space, under
+# TMPDIR, of a cold build of every target.
+repro-check: ## Build every release target of COMMIT (default HEAD) twice and fail naming each file that differs
+	@sh scripts/repro-check.sh $(COMMIT)
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
@@ -2140,7 +2162,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
-	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
+	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
 	workerimage kubernetes-build-tag plugin-namespace plugin-ingress
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
@@ -2197,6 +2219,7 @@ FEATURE_PATHS_services          := test/integration/services/
 FEATURE_PATHS_session-attach    := test/integration/session_attach/
 FEATURE_PATHS_signalbridge      := test/integration/signalbridge/ pkg/signalbridge/
 FEATURE_PATHS_standalone        := test/integration/standalone/
+FEATURE_PATHS_state-backend     := test/integration/state-backend/
 FEATURE_PATHS_storage           := test/integration/storage/
 FEATURE_PATHS_storage-file      := pkg/storage/file/integration_test.go
 FEATURE_PATHS_tenantbarrier     := test/integration/tenantbarrier/
@@ -4767,6 +4790,7 @@ deploy-prod: ## Deploy to production environment
 # the pin exists to stop. main.Version is stamped because a bare build reports
 # "Version: dev" (go-luks2#21). The floors go to one `go get`, so a floor list
 # that disagrees with itself fails here instead of shipping a lowered floor.
+# gosec is then resolved again: a raised module can import a module go.sum lacks.
 .PHONY: install-gosec
 install-gosec: ## Build and install gosec at GOSEC_VERSION with GO_TOOL_DEPENDENCY_FLOORS
 	@echo "$(BLUE)Building gosec $(GOSEC_VERSION) with $(GO_TOOL_DEPENDENCY_FLOORS)...$(NC)"
@@ -4781,7 +4805,7 @@ install-gosec: ## Build and install gosec at GOSEC_VERSION with GO_TOOL_DEPENDEN
 	for floor in $(GO_TOOL_DEPENDENCY_FLOORS); do \
 		if go list -m "$${floor%@*}" >/dev/null 2>&1; then floors="$$floors $$floor"; fi; \
 	done; \
-	if [ -n "$$floors" ]; then go get $$floors; fi; \
+	if [ -n "$$floors" ]; then go get $$floors; go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION); fi; \
 	CGO_ENABLED=0 go build -ldflags "-X main.Version=$(GOSEC_VERSION)" -o "$$gobin/gosec" github.com/securego/gosec/v2/cmd/gosec; \
 	"$$gobin/gosec" -version
 	@echo "$(GREEN)gosec installed$(NC)"
@@ -5266,6 +5290,11 @@ integration-test-rag: ## Run RAG integration tests (Ollama via local CPU contain
 integration-test-timeseries: ## Run Time Series integration tests (requires timeseries build tag)
 	@echo "$(BLUE)Running Time Series integration tests...$(NC)"
 	@QUICBAAS_TEST_FILTER="./test/integration/timeseries/..." WITH_RAFT=1 WITH_REST=1 WITH_TIMESERIES=1 $(MAKE) integration-test
+
+.PHONY: integration-test-state-backend
+integration-test-state-backend: ## Run the OpenTofu http state backend E2E (stock tofu over REST with mTLS: apply, lock contention, delete, refusals)
+	@echo "$(BLUE)Running state backend integration tests...$(NC)"
+	@QUICBAAS_TEST_FILTER="./test/integration/state-backend/..." WITH_RAFT=1 WITH_REST=1 $(MAKE) integration-test
 
 .PHONY: integration-test-backup
 integration-test-backup: ## Run Backup multi-backend integration tests
