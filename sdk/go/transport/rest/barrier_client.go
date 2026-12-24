@@ -9,6 +9,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // BarrierClient serves the qrdb barrier verbs over the SDK's own REST
@@ -249,6 +250,7 @@ func (b *BarrierClient) BarrierQuorumSubmit(ctx context.Context, req *qrdbtransp
 
 // BarrierEnableEncryption maps to POST /v1/barrier/enable-encryption.
 func (b *BarrierClient) BarrierEnableEncryption(ctx context.Context, req *qrdbtransport.BarrierEnableEncryptionRequest) (*qrdbtransport.BarrierEnableEncryptionResponse, error) {
+	ctx = bodysecret.With(ctx)
 	var resp qrdbtransport.BarrierEnableEncryptionResponse
 	if err := b.doJSONResult(ctx, "BarrierEnableEncryption", http.MethodPost, "/v1/barrier/enable-encryption", req, &resp); err != nil {
 		return nil, err
