@@ -338,8 +338,8 @@ const DefaultMaxReviewRounds = 3
 // field is optional: Validate never refuses a missing one, and conformance
 // reports an ai-native binding that leaves one unset.
 //
-// The settings are stored, returned and reported only. Nothing runs a command
-// or locks a test yet.
+// The validating phase enforces them on every attempt before review: see
+// guardLockedTests, checkFormat and checkLint. An unset field runs nothing.
 type HookConfig struct {
 	// Format is the project's format commands, in order. A blank entry is
 	// refused.
@@ -349,10 +349,13 @@ type HookConfig struct {
 	// refused.
 	Lint []string `json:"lint,omitempty"`
 
-	// BugLabels are the forge labels that mark an issue as a bug.
+	// BugLabels are the forge labels that mark an issue as a bug, matched on
+	// the task's own issue without regard to case.
 	BugLabels []string `json:"bug_labels,omitempty"`
 
-	// TestPaths are the paths of the repository that hold its tests.
+	// TestPaths are the paths of the repository that hold its tests, which a
+	// bug fix may add to and not change. An entry ending in "/" covers
+	// everything under it, and any other entry is one exact path.
 	TestPaths []string `json:"test_paths,omitempty"`
 }
 
@@ -508,9 +511,9 @@ type ProjectBinding struct {
 	// Hooks are the settings of the project's worker hooks: its format and
 	// lint commands, its bug labels and its test paths. See HookConfig.
 	//
-	// STORED AND REPORTED, NOT YET ENFORCED: nothing runs a hook command or
-	// locks a test. A bind replaces the whole record, so a bind without hooks
-	// clears them, and every transport carries this field.
+	// ENFORCED BEFORE REVIEW, by the daemon and not by the worker image. A
+	// bind replaces the whole record, so a bind without hooks clears them, and
+	// every transport carries this field.
 	Hooks HookConfig `json:"hooks,omitempty"`
 
 	// Epoch identifies this binding of the project: the store draws it at
