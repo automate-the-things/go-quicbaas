@@ -10,6 +10,7 @@ QuicBaaS **composes** go-qrdb and go-xkms through the qrdb SDK (`go-qrdb/sdk/go`
 | Capability | Owner | quicbaas consumes via |
 |------------|-------|------------------------|
 | User/identity model (`User`, RoleBindings, ABAC, factors); `iam.User.ID` is qrdb's uint64 Snowflake as assigned, zero meaning "not created yet", JSON-encoded as a decimal string; admin assignments, impersonation, GDPR `RequestedBy` and the token `uid` claim carry the same id | go-qrdb `pkg/user` | `sdk.User` / `sdk/go/types_user.go` |
+| Roles (role store, permission resolution, built-in role reconcile) | go-qrdb `pkg/role` | `QRDBRoleServicer` / `QRDBEmbeddedServicers.Role` (embedded transport) |
 | mTLS cert-binding identifier (SPKI SHA-256 thumbprint) | go-qrdb | `sdk.ComputeSPKIThumbprint` |
 | First-boot + admin-mTLS enrollment | go-qrdb `pkg/firstboot` | `sdk.FirstBootInitialize` |
 | Barrier (none/passphrase/shamir; system + per-tenant) | go-qrdb `pkg/seal` | `Security().Barrier()` |

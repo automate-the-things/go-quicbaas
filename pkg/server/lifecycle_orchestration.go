@@ -341,6 +341,21 @@ func (s *Server) startOrchestration() error {
 		}
 		wirer.SetTrustPolicy(trustPolicy)
 		s.logger.Infof("Agent trust policy: %s (integrity floor)", trustPolicy.String())
+		// Tenant overrides: each tenant's signed sandbox and trust documents
+		// tighten the two policies above; one that cannot be read or verified
+		// refuses that tenant's spawn.
+		if setter, setterOK := agentSvc.(interface {
+			SetTenantPolicyProvider(orchestration.TenantPolicyProvider)
+		}); setterOK {
+			provider, providerErr := s.tenantPolicyProvider()
+			if providerErr != nil {
+				return providerErr
+			}
+			if provider != nil {
+				setter.SetTenantPolicyProvider(provider)
+				s.logger.Info("Tenant sandbox and trust overrides read from signed policy documents")
+			}
+		}
 		// One manager over the projects root serves both halves of it: the
 		// managed project clones CreateProject provisions, and the named job
 		// workspaces a spawn on this daemon's own backend asks for

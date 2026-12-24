@@ -14,6 +14,7 @@
 package quicbaas
 
 import (
+	qrdbrole "github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtimeseries "github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -86,6 +87,11 @@ type QRDBUserAuthFactorServicer = qrdbsdk.UserAuthFactorServicer
 // Required so the embedded transport can resolve a subject (tenant +
 // username) to a uint64 user id during user-login factor enrollment.
 type QRDBUserServicer = qrdbsdk.UserServicer
+
+// QRDBRoleServicer is a re-export of the qrdb role.RoleServicer interface.
+// It serves role management (create, get, list, resolve permissions,
+// built-in role reconcile) through the embedded transport.
+type QRDBRoleServicer = qrdbrole.RoleServicer
 
 // QRDBEmbeddingServicer is a re-export of the qrdb service.EmbeddingServicer
 // interface. It serves the embedded transport's text embedding calls.
@@ -198,6 +204,9 @@ type QRDBEmbeddedServicers struct {
 	// can resolve a subject (tenant + username) to a uint64 user id and
 	// enroll the factor for that exact user. Optional otherwise.
 	User QRDBUserServicer
+
+	// Role exposes the qrdb role store through the embedded transport. Optional: when nil, the embedded role calls answer not implemented.
+	Role QRDBRoleServicer
 
 	// Embedding serves AI().QRDBEmbedding() on the embedded transport. When
 	// nil, the embedded client's embedding calls fail as unavailable in

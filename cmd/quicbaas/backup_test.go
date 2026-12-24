@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

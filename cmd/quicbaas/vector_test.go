@@ -1098,7 +1098,7 @@ func TestInitializeCacheWarmerDependenciesNilConfig(t *testing.T) {
 
 	cfg = nil
 
-	_, _, _, err := initializeCacheWarmerDependencies()
+	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "configuration not initialized")
 }

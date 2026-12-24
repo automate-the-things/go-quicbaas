@@ -113,10 +113,7 @@ publishes, and fails naming every pin that is behind:
 The upstreams are the Go module proxy, go.dev, nodejs.org, the npm registry,
 rubygems.org and GitHub releases. A pin that has no source in the script fails
 too. The `>=` floors in `SERENA_DEPENDENCY_FLOORS` are lower bounds that uv
-already resolves to the newest release, so they are not checked. Each
-`NPM_BUNDLED_DEPENDENCY_FLOORS` entry is checked the other way round: it fails
-as OBSOLETE once the latest npm release already bundles that version or newer,
-or no longer bundles the package. Nightly CI
+already resolves to the newest release, so they are not checked. Nightly CI
 runs the same target (`.github/workflows/nightly.yml`, job
 `worker-toolchain-currency`).
 
@@ -399,18 +396,14 @@ already meet theirs).
 The Go floors are applied in one `go get`, so a floor that requires another
 listed module above that module's floor fails the build instead of lowering it
 (x/net v0.63.0 requires x/text v0.44.0).
-npm's own bundled packages are raised with `NPM_BUNDLED_DEPENDENCY_FLOORS`.
-npm 12.2.3 bundles fixed copies of brace-expansion and undici and bundles tar
-7.5.22, so the list has one entry: tar 7.5.24, the patch release that fixes
-CVE-2026-140242. The other HIGH tar findings are fixed only in tar 8.x, which
-npm 12.2.3 cannot run (its pacote uses tar 7's stream interface), so they stay
-open until an npm release bundles tar 8. With entries, after the npm upgrade, the build `npm pack`s each
-`name@version=integrity` entry through the same registry as the rest of the npm
-layer, checks the tarball against the pinned registry integrity, and unpacks
-it over npm's copy. It fails if npm already bundles the floor or newer, no
-longer bundles the package, or the floor is more than a patch release of npm's
-copy. The probe "npm's bundled dependencies meet their floors" checks every
-bundled copy and has npm glob through the replacements, offline.
+npm is a build tool in this image. The npm layer upgrades it to `NPM_VERSION`
+for `--allow-scripts`, and the agent-CLI layer removes npm, npx and corepack
+after the last global install, so the image carries no npm tree for trivy to
+report (npm's bundled tar included). Node stays: the agent CLIs and the
+language servers run on it. A project whose verification runs npm (a frontend
+build, web tests) cannot run it in this image, and the variants built from it
+inherit that. The probe "npm, npx and corepack are absent; node still runs"
+holds it.
 trivy also reads the base image's own OS packages (openssl's libssl3/libcrypto3,
 go-quicbaas#1161), which is why the final stage runs `apt-get upgrade` before
 anything else is added, and `build-worker-image` builds with `--pull` so a

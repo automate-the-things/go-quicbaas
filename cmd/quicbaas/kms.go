@@ -81,7 +81,6 @@ as well as perform encryption and decryption operations using those keys.`,
 	cmd.PersistentFlags().StringVar(&kmsOutputFmt, "output", "table", "Output format (json, yaml, table)")
 
 	cmd.AddCommand(newKMSKeyCommand())
-	cmd.AddCommand(newKMSDEKCommand())
 	cmd.AddCommand(newKMSEncryptCommand())
 	cmd.AddCommand(newKMSDecryptCommand())
 	cmd.AddCommand(newKMSBackendCommand())
@@ -1095,25 +1094,6 @@ func runKMSKeySetSafetyCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	return formatKMSKeySetSafetyResponse(resp, kmsOutputFmt, os.Stdout)
-}
-
-// =============================================================================
-// KMS DEK Commands (deprecated shim)
-// =============================================================================
-
-// newKMSDEKCommand mounts the canonical `quicbaas dek` tree under `kms` as a
-// deprecated alias.
-//
-// The old subtree carried its own eight verbs backed by dekClientFactory,
-// which pinned the default and --transport grpc cases to a raw gRPC client
-// instead of the SDK. Both the fork and the pinned factory are gone: this
-// returns the same SDK-backed command tree `quicbaas dek` mounts, so every
-// legacy verb keeps working (with `generate` aliased onto `create`) and picks
-// up the four verbs the legacy tree never had.
-func newKMSDEKCommand() *cobra.Command {
-	cmd := newDEKCommand()
-	cmd.Deprecated = "use \"quicbaas dek\" instead; \"quicbaas kms dek\" will be removed in a future release"
-	return cmd
 }
 
 // =============================================================================

@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -573,6 +574,25 @@ func TestGRPCPermissions_EveryMethodMapped(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestGRPCPermissions_DEKManagementRetired pins that the path-addressed
+// DEKManagement service is retired and not mounted: it is absent from the
+// broker's service list and carries no permission rows, so default-deny
+// covers any call that still names it.
+func TestGRPCPermissions_DEKManagementRetired(t *testing.T) {
+	for _, desc := range brokerServiceDescs {
+		if desc.ServiceName == "quicbaas.kms.v1.DEKManagement" {
+			t.Errorf("brokerServiceDescs still lists the retired service %q", desc.ServiceName)
+		}
+	}
+	for method := range grpcMethodPermissions {
+		if strings.HasPrefix(method, "/quicbaas.kms.v1.DEKManagement/") {
+			t.Errorf("grpcMethodPermissions still maps the retired method %q", method)
+		}
+	}
+	_, _, mapped := grpcResourceAndAction("/quicbaas.kms.v1.DEKManagement/CreateDEK")
+	assert.False(t, mapped, "a retired DEKManagement method must resolve unmapped (default-deny)")
 }
 
 // TestValidatorGRPCStatus_Mapping pins the error -> code mapping fail-closed.

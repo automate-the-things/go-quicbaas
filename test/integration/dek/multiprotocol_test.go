@@ -38,7 +38,7 @@ import (
 // =============================================================================
 
 // TestDEKMultiProtocol verifies that DEK operations work identically
-// across all supported protocols: Embedded, REST, gRPC, and Unix Socket.
+// across the protocols that serve DEKs: Embedded and REST.
 func TestDEKMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -55,14 +55,6 @@ func TestDEKMultiProtocol(t *testing.T) {
 
 	t.Run("REST", func(t *testing.T) {
 		testDEKProtocol(t, ctx, &restProtocolClient{})
-	})
-
-	t.Run("gRPC", func(t *testing.T) {
-		testDEKProtocol(t, ctx, &grpcProtocolClient{})
-	})
-
-	t.Run("UnixSocket", func(t *testing.T) {
-		testDEKProtocol(t, ctx, &unixSocketProtocolClient{})
 	})
 
 	// NOTE: no MCP leg here. quicbaas retired its bespoke JSON-RPC MCP
@@ -172,8 +164,6 @@ func TestDEKCreate_MultiProtocol(t *testing.T) {
 
 	protocols := []dekProtocol{
 		&restProtocolClient{},
-		&grpcProtocolClient{},
-		&unixSocketProtocolClient{},
 	}
 	if helpers.IsEmbeddedAvailable() {
 		protocols = append(protocols, &embeddedProtocolClient{})
@@ -263,8 +253,6 @@ func TestDEKGet_MultiProtocol(t *testing.T) {
 
 	protocols := []dekProtocol{
 		&restProtocolClient{},
-		&grpcProtocolClient{},
-		&unixSocketProtocolClient{},
 	}
 	if helpers.IsEmbeddedAvailable() {
 		protocols = append(protocols, &embeddedProtocolClient{})
@@ -342,8 +330,6 @@ func TestDEKList_MultiProtocol(t *testing.T) {
 
 	protocols := []dekProtocol{
 		&restProtocolClient{},
-		&grpcProtocolClient{},
-		&unixSocketProtocolClient{},
 	}
 	if helpers.IsEmbeddedAvailable() {
 		protocols = append(protocols, &embeddedProtocolClient{})
@@ -436,8 +422,6 @@ func TestDEKRotate_MultiProtocol(t *testing.T) {
 
 	protocols := []dekProtocol{
 		&restProtocolClient{},
-		&grpcProtocolClient{},
-		&unixSocketProtocolClient{},
 	}
 	if helpers.IsEmbeddedAvailable() {
 		protocols = append(protocols, &embeddedProtocolClient{})
@@ -526,8 +510,6 @@ func TestDEKDelete_MultiProtocol(t *testing.T) {
 
 	protocols := []dekProtocol{
 		&restProtocolClient{},
-		&grpcProtocolClient{},
-		&unixSocketProtocolClient{},
 	}
 	if helpers.IsEmbeddedAvailable() {
 		protocols = append(protocols, &embeddedProtocolClient{})
@@ -593,8 +575,6 @@ func TestDEKStatus_MultiProtocol(t *testing.T) {
 
 	protocols := []dekProtocol{
 		&restProtocolClient{},
-		&grpcProtocolClient{},
-		&unixSocketProtocolClient{},
 	}
 	if helpers.IsEmbeddedAvailable() {
 		protocols = append(protocols, &embeddedProtocolClient{})
@@ -657,8 +637,6 @@ func TestDEKSetDefault_MultiProtocol(t *testing.T) {
 
 	protocols := []dekProtocol{
 		&restProtocolClient{},
-		&grpcProtocolClient{},
-		&unixSocketProtocolClient{},
 	}
 	if helpers.IsEmbeddedAvailable() {
 		protocols = append(protocols, &embeddedProtocolClient{})
@@ -727,8 +705,6 @@ func TestDEKSafety_MultiProtocol(t *testing.T) {
 
 	protocols := []dekProtocol{
 		&restProtocolClient{},
-		&grpcProtocolClient{},
-		&unixSocketProtocolClient{},
 	}
 	if helpers.IsEmbeddedAvailable() {
 		protocols = append(protocols, &embeddedProtocolClient{})
@@ -812,8 +788,6 @@ func TestDEKReencryption_MultiProtocol(t *testing.T) {
 
 	protocols := []dekProtocol{
 		&restProtocolClient{},
-		&grpcProtocolClient{},
-		&unixSocketProtocolClient{},
 	}
 	if helpers.IsEmbeddedAvailable() {
 		protocols = append(protocols, &embeddedProtocolClient{})
@@ -1154,144 +1128,4 @@ func testDEKRotationPerAlgorithm(t *testing.T, ctx context.Context, protocol dek
 				protocol.Name(), alg.name, initialVersion, rotateResp.NewVersion, rotateResp2.NewVersion)
 		})
 	}
-}
-
-// =============================================================================
-// Cross-Protocol Consistency Tests
-// =============================================================================
-
-// TestDEKCrossProtocolConsistency verifies that DEK operations are consistent
-// across different protocols (i.e., a DEK created via gRPC can be read via REST).
-func TestDEKCrossProtocolConsistency(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-
-	// Setup all protocols
-	grpcClient := &grpcProtocolClient{}
-	restClient := &restProtocolClient{}
-
-	err := grpcClient.Setup(t, ctx)
-	require.NoError(t, err, "gRPC protocol must be available")
-	defer grpcClient.Teardown(t)
-
-	err = restClient.Setup(t, ctx)
-	require.NoError(t, err, "REST protocol must be available")
-	defer restClient.Teardown(t)
-
-	prefix := fmt.Sprintf("cross-%d", time.Now().UnixNano())
-
-	t.Run("create_via_grpc_read_via_rest", func(t *testing.T) {
-		path := fmt.Sprintf("%s/grpc-to-rest", prefix)
-
-		// Create via gRPC
-		createReq := &service.CreateDEKRequest{
-			Path:        path,
-			Algorithm:   service.KeyAlgAES256GCM,
-			Description: "Created via gRPC, read via REST",
-		}
-		_, err := grpcClient.CreateDEK(ctx, createReq)
-		require.NoError(t, err)
-		defer cleanupDEK(t, grpcClient, ctx, path)
-
-		// Read via REST
-		getReq := &service.GetDEKRequest{Path: path}
-		resp, err := restClient.GetDEK(ctx, getReq)
-		require.NoError(t, err)
-		assert.Equal(t, path, resp.DEK.Path)
-		assert.Equal(t, service.KeyAlgAES256GCM, resp.DEK.Algorithm)
-
-		t.Logf("Successfully created DEK via gRPC and read via REST: %s", path)
-	})
-
-	t.Run("create_via_rest_read_via_grpc", func(t *testing.T) {
-		path := fmt.Sprintf("%s/rest-to-grpc", prefix)
-
-		// Create via REST
-		createReq := &service.CreateDEKRequest{
-			Path:        path,
-			Algorithm:   service.KeyAlgAES256GCM,
-			Description: "Created via REST, read via gRPC",
-		}
-		_, err := restClient.CreateDEK(ctx, createReq)
-		require.NoError(t, err)
-		defer cleanupDEK(t, restClient, ctx, path)
-
-		// Read via gRPC
-		getReq := &service.GetDEKRequest{Path: path}
-		resp, err := grpcClient.GetDEK(ctx, getReq)
-		require.NoError(t, err)
-		assert.Equal(t, path, resp.DEK.Path)
-		assert.Equal(t, service.KeyAlgAES256GCM, resp.DEK.Algorithm)
-
-		t.Logf("Successfully created DEK via REST and read via gRPC: %s", path)
-	})
-
-	t.Run("rotate_via_grpc_verify_via_rest", func(t *testing.T) {
-		path := fmt.Sprintf("%s/rotate-cross", prefix)
-
-		// Create via gRPC
-		createReq := &service.CreateDEKRequest{
-			Path:      path,
-			Algorithm: service.KeyAlgAES256GCM,
-		}
-		createResp, err := grpcClient.CreateDEK(ctx, createReq)
-		require.NoError(t, err)
-		defer cleanupDEK(t, grpcClient, ctx, path)
-
-		initialVersion := createResp.DEK.Version
-
-		// Rotate via gRPC
-		rotateReq := &service.RotateDEKRequest{
-			Path:             path,
-			RetainOldVersion: true,
-		}
-		rotateResp, err := grpcClient.RotateDEK(ctx, rotateReq)
-		require.NoError(t, err)
-
-		// Verify via REST
-		getReq := &service.GetDEKRequest{Path: path}
-		resp, err := restClient.GetDEK(ctx, getReq)
-		require.NoError(t, err)
-		assert.Greater(t, resp.DEK.Version, initialVersion)
-		assert.Equal(t, rotateResp.NewVersion, resp.DEK.Version)
-
-		t.Logf("Successfully rotated DEK via gRPC and verified via REST: %s (v%d -> v%d)",
-			path, initialVersion, resp.DEK.Version)
-	})
-
-	// Test cross-protocol consistency for all algorithms
-	t.Run("all_algorithms_cross_protocol", func(t *testing.T) {
-		algorithms := []struct {
-			name      string
-			algorithm service.KeyAlgorithm
-		}{
-			{name: "AES-128-GCM", algorithm: service.KeyAlgAES128GCM},
-			{name: "AES-192-GCM", algorithm: service.KeyAlgAES192GCM},
-			{name: "AES-256-GCM", algorithm: service.KeyAlgAES256GCM},
-			{name: "ChaCha20-Poly1305", algorithm: service.KeyAlgChaCha20Poly1305},
-			{name: "XChaCha20-Poly1305", algorithm: service.KeyAlgXChaCha20Poly1305},
-		}
-
-		for _, alg := range algorithms {
-			t.Run(alg.name, func(t *testing.T) {
-				path := fmt.Sprintf("%s/cross-alg-%s", prefix, alg.name)
-
-				// Create via gRPC with specific algorithm
-				createReq := &service.CreateDEKRequest{
-					Path:      path,
-					Algorithm: alg.algorithm,
-				}
-				_, err := grpcClient.CreateDEK(ctx, createReq)
-				require.NoError(t, err)
-				defer cleanupDEK(t, grpcClient, ctx, path)
-
-				// Verify via REST
-				getResp, err := restClient.GetDEK(ctx, &service.GetDEKRequest{Path: path})
-				require.NoError(t, err)
-				assert.Equal(t, alg.algorithm, getResp.DEK.Algorithm, "Algorithm should match across protocols")
-
-				t.Logf("Cross-protocol algorithm consistency verified for %s", alg.name)
-			})
-		}
-	})
 }

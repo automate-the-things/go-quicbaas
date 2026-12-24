@@ -29,7 +29,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
@@ -787,31 +786,6 @@ func TestLoadMCPAuthToken_ExpiredTokenFile(t *testing.T) {
 
 	token := loadStoredAuthToken()
 	assert.Empty(t, token, "should return empty for expired token")
-}
-
-// --------------------------------------------------------------------------
-// memoryStorageReaderAdapter.NewIterator error path (closed storage)
-// --------------------------------------------------------------------------
-
-func TestMemoryStorageReaderAdapter_NewIterator_ClosedStorage(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	adapter := &memoryStorageReaderAdapter{storage: memStorage}
-
-	// Close the storage first
-	err := memStorage.Close()
-	require.NoError(t, err)
-
-	// NewIterator on closed storage should return an iterator with an error
-	iter := adapter.NewIterator(nil)
-	require.NotNil(t, iter)
-
-	// The iterator should be invalid or have an error
-	ok := iter.SeekToFirst()
-	if !ok {
-		assert.False(t, ok)
-	}
 }
 
 // TestBuildSDKClientOptions_TenantScopesTheClient proves --tenant reaches the
