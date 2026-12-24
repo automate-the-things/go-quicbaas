@@ -806,6 +806,185 @@ func TestVolumeRuntimeRecoversAttachmentsAfterRestart(t *testing.T) {
 	}
 }
 
+// restartAndAdopt closes vr and starts a new runtime on its attacher, then
+// adopts the recovered volumes.
+func restartAndAdopt(t *testing.T, vr *VolumeRuntime, inner ContainerRuntime) *VolumeRuntime {
+	t.Helper()
+	if err := vr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	restarted, err := NewVolumeRuntime(inner, vr.Attacher())
+	if err != nil {
+		t.Fatalf("NewVolumeRuntime after restart: %v", err)
+	}
+	t.Cleanup(func() { _ = restarted.Close() })
+	restarted.AdoptRecovered()
+	return restarted
+}
+
+// A restarted runtime adopts the volumes of a container that kept running, by
+// its name, and releases them when that container is removed, also when the
+// inner runtime no longer finds it.
+func TestVolumeRuntimeAdoptsRecoveredVolumesByContainerName(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		removeErr error
+	}{
+		{name: "removed"},
+		{name: "already gone", removeErr: &ContainerNotFoundError{ContainerID: "svc"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			vr, inner, prov, staging := newTestVolumeRuntime(t)
+			if _, err := vr.Run(ctx, volumeSpec()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if st := readStateFile(t, staging); st.Holders["data"] != "svc" || st.Holders["logs"] != "svc" {
+				t.Fatalf("holders = %v, want both volumes held by svc", st.Holders)
+			}
+			unmounts, detaches := countCalls(prov.calls, "unmount "), countCalls(prov.calls, "detach ")
+			restarted := restartAndAdopt(t, vr, inner)
+			if u, d := countCalls(prov.calls, "unmount ")-unmounts, countCalls(prov.calls, "detach ")-detaches; u != 0 || d != 0 {
+				t.Fatalf("adoption unmounted/detached %d/%d, want none (calls %v)", u, d, prov.calls)
+			}
+			got := restarted.Attached("svc")
+			if len(got) != 2 || got[0].Claim.Name != "data" || got[1].Claim.Name != "logs" {
+				t.Fatalf("Attached(svc) = %+v, want data and logs", got)
+			}
+			if _, err := restarted.Run(ctx, dataSpec("b")); !errors.Is(err, ErrVolumeInUse) {
+				t.Fatalf("Run by another container = %v, want ErrVolumeInUse", err)
+			}
+
+			inner.removeErr = tc.removeErr
+			err := restarted.Remove(ctx, "svc")
+			if tc.removeErr == nil && err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			var notFound *ContainerNotFoundError
+			if tc.removeErr != nil && !errors.As(err, &notFound) {
+				t.Fatalf("Remove = %v, want the not-found error", err)
+			}
+			inner.removeErr = nil
+			if u, d := countCalls(prov.calls, "unmount ")-unmounts, countCalls(prov.calls, "detach ")-detaches; u != 2 || d != 2 {
+				t.Fatalf("unmounts/detaches = %d/%d, want 2/2 (calls %v)", u, d, prov.calls)
+			}
+			if st := readStateFile(t, staging); len(st.Volumes) != 0 || len(st.Holders) != 0 {
+				t.Errorf("state = %+v, want no volumes and no holders", st)
+			}
+			if got := restarted.Attached("svc"); len(got) != 0 {
+				t.Errorf("Attached(svc) after Remove = %+v", got)
+			}
+			if _, err := restarted.Run(ctx, dataSpec("b")); err != nil {
+				t.Fatalf("Run after Remove: %v", err)
+			}
+		})
+	}
+}
+
+// Removing one adopted container releases its volume and leaves the other's.
+func TestVolumeRuntimeAdoptedContainersReleaseSeparately(t *testing.T) {
+	ctx := context.Background()
+	vr, inner, prov, staging := newTestVolumeRuntime(t)
+	if _, err := vr.Run(ctx, dataSpec("a")); err != nil {
+		t.Fatalf("Run a: %v", err)
+	}
+	other := &ContainerSpec{
+		Name:    "b",
+		Image:   "registry.example.com/other:1",
+		Volumes: []VolumeClaim{{Name: "cache", SizeBytes: 1 << 20, FSType: "ext4", Target: "/cache"}},
+	}
+	if _, err := vr.Run(ctx, other); err != nil {
+		t.Fatalf("Run b: %v", err)
+	}
+	restarted := restartAndAdopt(t, vr, inner)
+	if err := restarted.Remove(ctx, "a"); err != nil {
+		t.Fatalf("Remove a: %v", err)
+	}
+	if got := countCalls(prov.calls, "detach "); got != 1 {
+		t.Fatalf("detaches = %d, want 1 (calls %v)", got, prov.calls)
+	}
+	if got := restarted.Attached("b"); len(got) != 1 || got[0].Claim.Name != "cache" {
+		t.Fatalf("Attached(b) = %+v, want cache", got)
+	}
+	st := readStateFile(t, staging)
+	if len(st.Volumes) != 1 || st.Volumes[0].Claim.Name != "cache" || len(st.Holders) != 1 || st.Holders["cache"] != "b" {
+		t.Fatalf("state = %+v, want cache held by b", st)
+	}
+	if _, err := restarted.Run(ctx, dataSpec("c")); err != nil {
+		t.Fatalf("Run of the released volume: %v", err)
+	}
+}
+
+// A state file written before holders were recorded loads: nothing is
+// adopted, the volumes stay owned, and ReleaseRecovered releases them.
+func TestVolumeRuntimeAdoptsNothingWithoutHolders(t *testing.T) {
+	ctx := context.Background()
+	vr, inner, prov, staging := newTestVolumeRuntime(t)
+	if _, err := vr.Run(ctx, volumeSpec()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	statePath := filepath.Join(staging, VolumeStateFile)
+	var raw map[string]json.RawMessage
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["holders"]; !ok {
+		t.Fatalf("state file has no holders key: %s", data)
+	}
+	delete(raw, "holders")
+	data, err = json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarted := restartAndAdopt(t, vr, inner)
+	if got := restarted.Attached("svc"); len(got) != 0 {
+		t.Fatalf("Attached(svc) = %+v, want nothing adopted", got)
+	}
+	if _, err := restarted.Run(ctx, dataSpec("b")); !errors.Is(err, ErrVolumeInUse) {
+		t.Fatalf("Run of a recovered volume = %v, want ErrVolumeInUse", err)
+	}
+	detaches := countCalls(prov.calls, "detach ")
+	if err := restarted.ReleaseRecovered(ctx); err != nil {
+		t.Fatalf("ReleaseRecovered: %v", err)
+	}
+	if d := countCalls(prov.calls, "detach ") - detaches; d != 2 {
+		t.Fatalf("detaches = %d, want 2 (calls %v)", d, prov.calls)
+	}
+	if st := readStateFile(t, staging); len(st.Volumes) != 0 {
+		t.Errorf("state = %+v, want no volumes", st)
+	}
+}
+
+// ReleaseRecovered after AdoptRecovered leaves the adopted volumes attached.
+func TestVolumeRuntimeReleaseRecoveredSkipsAdopted(t *testing.T) {
+	ctx := context.Background()
+	vr, inner, prov, staging := newTestVolumeRuntime(t)
+	if _, err := vr.Run(ctx, volumeSpec()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	restarted := restartAndAdopt(t, vr, inner)
+	calls := len(prov.calls)
+	if err := restarted.ReleaseRecovered(ctx); err != nil {
+		t.Fatalf("ReleaseRecovered: %v", err)
+	}
+	if len(prov.calls) != calls {
+		t.Fatalf("ReleaseRecovered made provider calls %v", prov.calls[calls:])
+	}
+	if got := restarted.Attached("svc"); len(got) != 2 {
+		t.Fatalf("Attached(svc) = %+v, want both volumes", got)
+	}
+	if st := readStateFile(t, staging); len(st.Volumes) != 2 {
+		t.Fatalf("state = %+v, want both volumes", st)
+	}
+}
+
 // TestVolumeRuntimeJournalsEachAttachment: each volume reaches the state file
 // around its Attach, not after the whole batch, so a node killed part way
 // through a multi-volume launch recovers and releases what it had attached.
