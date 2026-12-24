@@ -71,27 +71,39 @@ func selfregAdminHome(t *testing.T, baseURL string) string {
 	return home
 }
 
+// unsealedNodeTransport is one transport of test-selfreg, the node that runs
+// secrets without a seal, and its address.
+type unsealedNodeTransport struct {
+	transport Transport
+	address   string
+}
+
+// unsealedNodeRESTURL is the REST URL of test-selfreg.
+func unsealedNodeRESTURL() string {
+	return getEnvOrDefault("QUICBAAS_SELFREG_URL", "https://test-selfreg:8080")
+}
+
+// unsealedNodeTransports lists test-selfreg's address on every transport.
+func unsealedNodeTransports() []unsealedNodeTransport {
+	return []unsealedNodeTransport{
+		{TransportGRPC, getEnvOrDefault("QUICBAAS_SELFREG_GRPC", "test-selfreg:50051")},
+		{TransportREST, unsealedNodeRESTURL()},
+		{TransportQUIC, getEnvOrDefault("QUICBAAS_SELFREG_QUIC", "test-selfreg:8080")},
+		{TransportUnix, getEnvOrDefault("QUICBAAS_SELFREG_UNIX", "/var/run/quicbaas/selfreg.sock")},
+		{TransportMCP, getEnvOrDefault("QUICBAAS_SELFREG_MCP", "https://test-selfreg:8888/mcp")},
+	}
+}
+
 // TestSecretsRefusedWithoutSeal drives the CLI against test-selfreg, which
 // runs secrets without a seal, on every transport: a put and a get each fail
 // with the message naming the setting to change. The status each transport
 // answers (412, FailedPrecondition, the MCP precondition code) is pinned by
 // the transport unit tests; here the CLI shows the remedy to the operator.
 func TestSecretsRefusedWithoutSeal(t *testing.T) {
-	baseURL := getEnvOrDefault("QUICBAAS_SELFREG_URL", "https://test-selfreg:8080")
-	home := selfregAdminHome(t, baseURL)
+	home := selfregAdminHome(t, unsealedNodeRESTURL())
 	env := []string{"HOME=" + home}
 
-	transports := []struct {
-		transport Transport
-		address   string
-	}{
-		{TransportGRPC, getEnvOrDefault("QUICBAAS_SELFREG_GRPC", "test-selfreg:50051")},
-		{TransportREST, baseURL},
-		{TransportQUIC, getEnvOrDefault("QUICBAAS_SELFREG_QUIC", "test-selfreg:8080")},
-		{TransportUnix, getEnvOrDefault("QUICBAAS_SELFREG_UNIX", "/var/run/quicbaas/selfreg.sock")},
-		{TransportMCP, getEnvOrDefault("QUICBAAS_SELFREG_MCP", "https://test-selfreg:8888/mcp")},
-	}
-	for _, tc := range transports {
+	for _, tc := range unsealedNodeTransports() {
 		t.Run(string(tc.transport), func(t *testing.T) {
 			r := NewTestRunner(t, tc.transport, tc.address)
 			path := UniqueKey("seal-refused")
