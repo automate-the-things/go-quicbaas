@@ -91,7 +91,7 @@ cli_files() {
 			orchestrator_inference_test.go orchestrator_test.go \
 			runner_admin_cert_test.go runner_tenant_admin_test.go runner_trust_paths_test.go \
 			scheduler_test.go session_token_write_test.go trust_test.go \
-			trusted_ca_test.go vector_test.go
+			trusted_ca_test.go vector_test.go xkms_login_exchange_test.go
 		;;
 	cli-2)
 		echo backup_test.go cache_test.go credential_test.go data_crosstransport_test.go data_test.go \
@@ -207,7 +207,8 @@ in_shard() {
 		*/test/integration/lifecycle | */test/integration/placement | \
 		*/test/integration/routing | */test/integration/server | \
 		*/test/integration/multiprotocol | \
-		*/test/integration/session_attach | */test/integration/storage/object | \
+		*/test/integration/session_attach | */test/integration/state-backend | \
+		*/test/integration/storage/object | \
 		*/test/integration/transactions | */test/integration/vector | \
 		*/test/integration/vector/grpcauthz | */test/integration/workerimage) owners=rest2 ;;
 	*) owners=rest1 ;;
