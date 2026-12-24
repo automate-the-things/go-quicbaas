@@ -15,23 +15,37 @@ package main
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	apigrpc "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // fakeObjectSDK is an SDK object-storage client that records each request
@@ -244,6 +258,126 @@ func TestObjectSDK_NoTenantFlagNamesNoTenant(t *testing.T) {
 	assert.Empty(t, fake.deleteReq.TenantID, "delete")
 	assert.Empty(t, fake.headReq.TenantID, "head")
 	assert.Empty(t, fake.listReq.TenantID, "list")
+}
+
+// objectTenantToken is the platform token writeValidTokenFile stores; the
+// authorizer below issues it to a user of tenant-a.
+const objectTenantToken = "test-platform-token"
+
+// objectTenantAuthorizer accepts objectTenantToken alone, for the object
+// permissions the put and get need, as a user of tenant-a.
+type objectTenantAuthorizer struct{}
+
+func (objectTenantAuthorizer) Authorize(_ context.Context, token, requiredPerm, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
+	if token != objectTenantToken {
+		return nil, errors.New("unknown token")
+	}
+	if !strings.HasPrefix(requiredPerm, "objstore:") {
+		return nil, errors.New("permission not granted: " + requiredPerm)
+	}
+	return &platformtoken.AuthorizedContext{Subject: "u1", Username: "alice", TenantID: "tenant-a", Scopes: []string{requiredPerm}}, nil
+}
+
+// objectTenantRBAC allows a user of tenant-a.
+type objectTenantRBAC struct{}
+
+func (objectTenantRBAC) Authorize(_ context.Context, identity *qrdbsdk.Identity, _, _ string) error {
+	if identity == nil || identity.TenantID != "tenant-a" {
+		return errors.New("not a user of tenant-a")
+	}
+	return nil
+}
+
+// objectCallLog records, per gRPC method, the tenants the caller named in
+// x-tenant-id metadata.
+type objectCallLog struct {
+	mu    sync.Mutex
+	named map[string][]string
+}
+
+func (l *objectCallLog) intercept(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	l.mu.Lock()
+	l.named[path.Base(info.FullMethod)] = append([]string{}, md.Get("x-tenant-id")...)
+	l.mu.Unlock()
+	return handler(ctx, req)
+}
+
+// startObjectTenantServer serves the module's object handler over svc behind
+// its authorization interceptor and TLS. It returns the address, the file of
+// the CA the client trusts and the log of the calls it got.
+func startObjectTenantServer(t *testing.T, svc service.ObjectStorageService) (addr, caFile string, calls *objectCallLog) {
+	t.Helper()
+	// httptest supplies the certificate for 127.0.0.1; it serves nothing.
+	certSource := httptest.NewTLSServer(http.NotFoundHandler())
+	certSource.Close()
+	caFile = filepath.Join(t.TempDir(), "ca.crt")
+	require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certSource.Certificate().Raw}), 0600))
+
+	calls = &objectCallLog{named: map[string][]string{}}
+	srv := grpc.NewServer(
+		grpc.Creds(credentials.NewServerTLSFromCert(&certSource.TLS.Certificates[0])),
+		grpc.ChainUnaryInterceptor(calls.intercept, apigrpc.UnaryAuthorizationInterceptor(objectTenantAuthorizer{}, apigrpc.WithRBACAuthorizer(objectTenantRBAC{}))),
+	)
+	apigrpc.RegisterObjectStorageServer(srv, svc)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(lis) }()
+	t.Cleanup(func() {
+		srv.Stop()
+		require.NoError(t, <-served)
+	})
+	return lis.Addr().String(), caFile, calls
+}
+
+// A tenant user who names no --tenant stores and reads the object as their
+// own tenant: the put and the get run through the real SDK client against
+// the authenticating server, the stored owner is the credential's tenant,
+// and neither call names the system tenant the flag defaults to.
+func TestObjectSDK_NoTenantFlagStoresUnderCredentialTenant(t *testing.T) {
+	svc := newRealCatalogObjectService(t)
+	addr, caFile, calls := startObjectTenantServer(t, svc)
+
+	useFakeObjectSDK(t, &fakeObjectSDK{})
+	tenantFlag, transportFlag := rootCmd.PersistentFlags().Lookup("tenant"), rootCmd.PersistentFlags().Lookup("transport")
+	origTenantChanged, origTransportChanged := tenantFlag.Changed, transportFlag.Changed
+	origAddr, origTransport, origTimeout, origDataDir := address, transport, globalTimeout, dataDir
+	origCA, origCert, origKey, origTokenFile := tlsCA, tlsCert, tlsKey, authTokenFile
+	origClient := objectSDKClient
+	t.Cleanup(func() {
+		releaseObjectSDKClient()
+		tenantFlag.Changed, transportFlag.Changed = origTenantChanged, origTransportChanged
+		address, transport, globalTimeout, dataDir = origAddr, origTransport, origTimeout, origDataDir
+		tlsCA, tlsCert, tlsKey, authTokenFile = origCA, origCert, origKey, origTokenFile
+		objectSDKClient = origClient
+	})
+	objectSDKClient, objectSDKClientFactory = nil, createSDKObjectStorageClient
+	address, transport, globalTimeout, dataDir = addr, "grpc", 10*time.Second, t.TempDir()
+	tlsCA, tlsCert, tlsKey, authTokenFile = caFile, "", "", writeValidTokenFile(t)
+	globalTenantID = qrdbsdk.SystemTenantID
+	tenantFlag.Changed, transportFlag.Changed = false, true
+
+	dir := t.TempDir()
+	objectFile = filepath.Join(dir, "in.bin")
+	require.NoError(t, os.WriteFile(objectFile, []byte("tenant bytes"), 0600))
+	require.NoError(t, runObjectPutCommand(nil, []string{"docs/a.txt"}))
+
+	objectFile, objectOutputPath = "", filepath.Join(dir, "out.bin")
+	require.NoError(t, runObjectGetCommand(nil, []string{"docs/a.txt"}))
+	got, err := os.ReadFile(objectOutputPath)
+	require.NoError(t, err)
+	assert.Equal(t, "tenant bytes", string(got))
+
+	stored, err := svc.GetObject(tenantctx.WithTenant(context.Background(), "tenant-a"), &service.GetObjectRequest{Key: "docs:a.txt"})
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-a", stored.TenantID, "the stored owner")
+	_, err = svc.GetObject(tenantctx.WithTenant(context.Background(), qrdbsdk.SystemTenantID), &service.GetObjectRequest{Key: "docs:a.txt"})
+	require.Error(t, err, "the system tenant holds the object")
+
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	assert.Equal(t, map[string][]string{"PutObject": {}, "GetObject": {}}, calls.named, "tenants named in the metadata")
 }
 
 func TestObjectSDK_FactoryErrorPropagates(t *testing.T) {
