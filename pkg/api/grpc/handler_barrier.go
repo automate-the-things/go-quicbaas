@@ -299,9 +299,13 @@ func (s *BarrierServer) BarrierRekey(ctx context.Context, req *pb.BarrierRekeyRe
 	if req.GetThreshold() > req.GetTotal() {
 		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
 	}
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
 	info, err := s.barrierSvc.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{
 		Threshold: int(req.GetThreshold()),
 		Total:     int(req.GetTotal()),
+		//secure:unwiped injected-interface the go-qrdb sdk/go transport request SOPin field is a string, so the copy the request carries is unwipeable.
+		SOPin: string(soPIN),
 	})
 	if err != nil {
 		return nil, mapBarrierError(err)
@@ -332,9 +336,13 @@ func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.Bar
 	if req.GetThreshold() > req.GetTotal() {
 		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
 	}
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
 	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
 		Threshold: int(req.GetThreshold()),
 		Total:     int(req.GetTotal()),
+		//secure:unwiped injected-interface the go-qrdb sdk/go transport request SOPin field is a string, so the copy the request carries is unwipeable.
+		SOPin: string(soPIN),
 	})
 	if err != nil {
 		return nil, mapBarrierError(err)

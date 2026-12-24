@@ -198,12 +198,18 @@ message BarrierShamirUnsealSharesRequest {
 message BarrierRekeyRequest {
   int32 threshold = 1;
   int32 total = 2;
+  // so_pin is the Security Officer PIN, forwarded to the barrier facade;
+  // bytes so the handler can wipe it.
+  bytes so_pin = 3;
 }
 
 // BarrierRecoveryGenerateRequest generates recovery keys.
 message BarrierRecoveryGenerateRequest {
   int32 threshold = 1;
   int32 total = 2;
+  // so_pin is the Security Officer PIN, forwarded to the barrier facade;
+  // bytes so the handler can wipe it.
+  bytes so_pin = 3;
 }
 
 // BarrierRecoveryKeysResponse is go-qrdb's share-free answer: each recovery
