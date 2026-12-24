@@ -7,7 +7,8 @@ How the host serves a plugin's services, how a plugin reaches the host, and
 how a plugin's front end, secrets and outbound calls are carried. Rows
 `plugin-host`, `plugin-call-context`, `plugin-kinds`, `plugin-events`,
 `plugin-observability`, `plugin-providers`, `plugin-kit`, `plugin-ui`,
-`plugin-secrets` and `plugin-egress` cite it and do not restate it.
+`plugin-secrets`, `plugin-egress`, `plugin-lifecycle` and `plugin-metering`
+cite it and do not restate it.
 go-trusted-platform registers its extension points with this host and has no
 host of its own.
 
@@ -97,25 +98,61 @@ A sandboxed instance has one route to anything: the plugin channel.
   inside that instance's sandbox. It is made when the instance starts and is
   gone when it stops; it has no name on the node. Calls in both directions
   use it. The instance has no network interface and opens no port.
-- How the host's calls into the plugin travel on the one socket is not
-  settled: the candidate is a stream the plugin opens, so that the plugin
-  listens on nothing, and go-qrdb `plugin-contract` settles it.
-- Three independent checks precede every call served: the kernel's report of
-  who connected is that instance; mutual TLS with the instance's
-  certificate; the grant ([capability grant](../plugin-capabilities/engineering.md) §4).
+- The host listens on the socket and the plugin dials it. The plugin
+  listens on nothing. Every session the plugin opens begins with the
+  `plugin.v1` register step, with whichever host ends it.
+- Each call the host makes into the plugin is one stream of its own, which
+  the plugin opened and kept waiting: the method, the call context and the
+  deadline first, then the messages. The deadline, the cancel and the flow
+  control are the transport's own. The plugin sets its concurrency by how
+  many streams it keeps waiting; with none free the host answers
+  `extension unavailable` at the deadline. The messages are part of
+  `plugin.v1` (go-qrdb `plugin-contract`).
+- Three independent checks precede every call served: the socket's listener
+  checks that the kernel's report of who connected is that instance; the
+  host that ends the TLS checks the instance's certificate in mutual TLS;
+  the grant ([capability grant](../plugin-capabilities/engineering.md) §4).
+- TLS on the channel ends in the plugin and in the host that serves the
+  call. The platform's API is served by a control-plane member, so a
+  plugin's session with the platform ends in the daemon on a member. A
+  request that uses a stored secret is a call to the platform and ends in a
+  member (§10). What is served on the node itself (a `node` point, the
+  hand-off of an inbound connection, an outbound connection) ends in the
+  host on that node. The plugin names which it wants by the TLS server name.
 - The plugin sees the same thing in every isolation class: one socket path
   and its identity. In a virtual machine a relay inside the guest carries the
   bytes over the hypervisor's private channel (go-trusted-platform
   `plugin-unit-isolation`); TLS still ends in the plugin.
-- On a node the node agent is the host. It serves the host socket, hands
-  out the providers of `node` points on that node, and passes API calls to
-  the control plane over the mutually authenticated link between nodes
-  (`orchestration`).
-- That the node agent is the host on a node that runs no control plane is
-  not settled: the candidate is that it is, and the `plugin-host` plan
-  settles it.
-- The order in which placement per unit and `node` points are built is not
-  settled: the slices are in the `plugin-host` plan.
+- On a node the node agent is the host, on a node that runs no control
+  plane as well. The node agent is the process `quicbaas fleet serve`; the
+  daemon on a control-plane member is `quicbaasd`. The host is one package,
+  linked into both. On a node it serves the host socket, hands out the
+  providers of `node` points on that node, and passes a plugin's session
+  with the platform to a member over the mutually authenticated link between
+  nodes (`node-link`).
+- The node agent carries that session's bytes and cannot read or change
+  them. The member ends the TLS, authenticates the instance by its own
+  certificate, and also checks that its placement record puts that instance
+  on the node whose link carried the session. The call is authorized by the
+  instance's own grant. A node agent never speaks for an instance.
+- A call context (§5) is signed only by a control-plane member. A node agent
+  signs none.
+- Where the node can read an instance's memory, in isolation class `node`,
+  it can take the instance's key. In class `confidential-vm` it cannot, and
+  there the node can neither read a plugin's traffic with the platform nor
+  act in its name.
+- A host on a node holds the signed grant record of each instance placed
+  there ([capability grant](../plugin-capabilities/engineering.md) §3),
+  delivered with the placement, and checks a call to a `node` point against
+  it with no call to the control plane. It holds no role store and no tenant
+  store.
+- A plugin's services are mounted on the control-plane members only. A
+  call reaches a ready instance through a member that holds one of its
+  sessions, on a stream the instance keeps waiting there. An instance no
+  member holds a session of answers `extension unavailable`.
+- The slices, and the order in which placement per unit and `node` points
+  are built, are in the plan of row `plugin-host`
+  ([3557](../plans/3557.md)).
 
 Identity:
 
@@ -221,29 +258,72 @@ Rules:
   runs. Secrets appear in it only as handles.
 - Logs, metrics, traces and audit records carry plugin id, version, tenant
   and instance; host health reports each plugin separately
-  (`plugin-observability`).
+  (row `plugin-observability`, plan [3570](../plans/3570.md)).
+- A plugin sends logs, metrics and traces to the host on its channel in the
+  OpenTelemetry protocol. The receiver is a method of the ordinary host API
+  on the unit's socket, open to every unit. An instance's standard output
+  and error are log lines as well.
+- The host writes those labels itself and drops any of those names the
+  plugin set. For an instance shared by tenants the tenant comes from the
+  call a record belongs to; a record that belongs to no call is the
+  operator's only. Audit records are written by the host, never sent by the
+  plugin.
+- A plugin's metrics appear on the daemon's metrics route; its traces and
+  logs go where the daemon's own go. A build without tracing drops a
+  plugin's traces and says so in the status.
+- Defaults an operator's policy changes: an instance sends at most 1 MiB of
+  telemetry a second and holds at most 2000 metric series; over a limit
+  records are dropped and counted.
 
 ## 7. Kinds and change feeds
 
-- The host serves every registered kind from its schema; no plugin code is in
+Kinds (row `plugin-kinds`, plan [3562](../plans/3562.md)):
+
+- The host serves every registered kind from its schema
+  ([manifest](../plugin-manifest/engineering.md) §6); no plugin code is in
   the request path. Validation is the schema; a reconciler rejects through
   `status`.
-- A change feed is list-then-watch with a resume revision: at least once,
-  ordered per object. A consumer behind the compaction point receives the
-  compaction error, lists, and resumes.
-- Back-pressure is a bounded window per consumer. A consumer that stalls is
-  disconnected and resumes from its cursor; the host never buffers without
-  bound.
+- An object of a registered kind is the tenant's. It is stored in the
+  tenant's store outside the plugin's own prefix and reached only through
+  the kind's API, under permissions `ext.<id>.<kind>:<action>`.
+- The reconciler writes `status` and finalizers and never `spec`. Objects it
+  creates are of class `controller` with an owner reference.
+- A kind is writable in a tenant only while the plugin is enabled there.
+  While the plugin is disabled for the tenant, or held, the objects of its
+  kinds are readable and not writable: read, list, watch and export work; a
+  create, an update, a delete and an `apply` are refused with the typed
+  disabled error, and prune leaves them alone. Removing the plugin starts
+  the retention its manifest states (row `plugin-data`); when it ends the
+  objects are deleted, and what they own goes with them. The removal shows
+  how many.
 - A delete of an object with finalizers waits for its reconciler. A store
   outage stops reconciliation, not running instances.
 
+Change feeds (row `plugin-events`, plan [3563](../plans/3563.md)):
+
+- A plugin follows its own kinds, its own data, and any built-in kind for
+  which its grant holds the `watch` permission. `Watch` is a verb of the
+  descriptor API and of every kind in the kind table (`iac-contract`), for
+  every client. A feed delivers only what a read of the same object would
+  return to the same caller.
+- A change feed is list-then-watch with a resume revision: at least once,
+  ordered per object. The consumer keeps its revision. A consumer behind the
+  compaction point receives the compaction error, lists, and resumes.
+- A feed is go-qrdb's watch. Its buffer per watcher is the window, and the
+  host adds no buffer. A consumer that stalls is evicted with a typed error
+  and resumes from its revision.
+- A feed is opened under a call context or a tenant handle (§5) and ends
+  when that tenant's enablement ends.
+
 ## 8. Levels
 
-At version 1 of the platform: the extension host protocol (the handshake, the
-call context, health and configuration delivery, the front-end bridge), kind
-registration and the provider contracts are at level `preview`; the unit
-runtime contract, the change-feed semantics and the host API a plugin calls
-(`sdk/go`) are `stable`. Levels are listed in SPEC row
+At version 1 of the platform every contract of this page is at level
+`stable`: the extension host protocol (the handshake, the call context,
+health and configuration delivery, the front-end bridge), kind registration
+and the schema subset, the provider contracts, the unit runtime contract,
+the change-feed semantics, the two outbound paths with the uses of a secret,
+the telemetry receiver, the usage report, the lifecycle verbs
+and the host API a plugin calls (`sdk/go`). Levels are listed in SPEC row
 `public-surface-stability` and returned by the discovery verb.
 
 ## 9. Front ends
@@ -288,31 +368,80 @@ any other type is dropped.
 - go-trusted-platform `plugin-console` shows the same frame in the platform
   console and holds no bridge, token or serving rule of its own.
 
-## 10. Secrets by handle and egress
+## 10. Egress and secrets by handle
 
-Secrets:
+An instance has no network interface. It has two outbound paths, both
+methods of the ordinary host API and both on the plugin channel.
 
-- A tenant administrator stores the secret in the tenant's secret store and
-  binds it to the plugin. The plugin holds a handle, never the value.
-- The plugin names the handle on an outbound call it makes through the host;
-  the host puts the value into that call. No call returns the value to the
-  plugin, and the value is in none of its environment, files or logs.
-- Where the secret's key policy says so, it is released only to an attested
-  instance (go-xkms `attested-key-release`).
+| Path | Served by | Carries |
+|---|---|---|
+| A connection | The host on the instance's node | A TCP stream or a UDP flow to a name and a port. Any protocol and any SDK; any TLS is the plugin's own. No stored secret |
+| A request with a handle | A control-plane member, inside the plugin's TLS session with it | One HTTPS request into which the member puts a stored secret. The node agent carries it and cannot read it |
+
+Egress (row `plugin-egress`, plan [3813](../plans/3813.md)):
+
+- A manifest entry is an exact host and port, or a pattern: a name with one
+  leading wildcard label, or `*` for a host the tenant names freely. The
+  operator approves the entry at install. Under a pattern the tenant's
+  administrator names the hosts at enable; they are in the tenant's signed
+  grant, and the instance, serving that tenant, reaches only those.
+- The host resolves the name through go-xkms `validating-resolver`. A
+  `bogus` or `indeterminate` result is refused; an `insecure` result, a
+  proof that the zone is unsigned, is accepted. The host dials the address
+  it checked; there is no second lookup.
+- The address is checked after the lookup. Loopback, link-local, multicast
+  and unspecified addresses, this node's and the cluster's are refused
+  always, an IPv4 address written as IPv6 included. A private or
+  unique-local address is refused unless the operator's admission policy
+  names its range for that package
+  ([capability grant](../plugin-capabilities/engineering.md) §7).
+- Every refusal is a typed error and an audit record.
+- The approved list is enforced as `workload-network` egress rules with the
+  peer form `host` ([policy model](../service-policy/engineering.md) §4),
+  written for each instance from the grant; default deny. A wider list in
+  an upgrade holds the upgrade until it is approved.
+- The connection path is the one `unit-network` uses for every unit's
+  outbound connections.
+- Defaults an operator's policy changes: 64 open connections for an
+  instance; a connection idle for 5 minutes is closed.
+
+Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
+
+- A secret a tenant stored is never read by a plugin and never leaves the
+  control plane. A tenant administrator stores it in the tenant's secret
+  store and binds it to the plugin; the plugin holds a handle.
+- A stored secret is used in two ways, and the manifest declares which
+  beside the handle:
+
+  | Use | What happens | What the plugin holds |
+  |---|---|---|
+  | Send | A member puts the secret into one HTTPS request to the host the handle names, at the place the manifest declares (a named header after a fixed prefix, basic authentication, or a field of the body), and returns the response | Nothing, or the short-lived credential a login or a token call returns |
+  | Sign | The secret is a key in the plugin's key ring that cannot be exported; the plugin asks the key API for a signature or a message authentication code | The signature |
+
+- No form names a provider. Helpers for OAuth 2 client credentials, a
+  session login, an AWS session and Signature V4 are in the plugin kit,
+  built on send and sign.
+- A provider that accepts federation needs no stored secret: the platform's
+  identity is exchanged for the provider's short-lived credential (go-xkms
+  `provider-identity`).
+- No call returns a stored value. The plugin's role holds no permission on
+  the secret store. The member reads the value as the outbound service's
+  own principal, whose one permission is to read a secret a standing grant
+  binds.
+- A request with a handle is `https` and TLS 1.3 only. The member checks the
+  outside host's certificate. A redirect is not followed with the secret; a
+  secret is sent only to the host its handle names.
+- A response that carries the value's bytes is cut off with a typed error
+  and audited.
+- Where the secret's key policy carries a release condition, the member uses
+  the secret only for an instance whose evidence meets it (go-xkms
+  `attested-key-release`).
 - A handle of another tenant or of another plugin is refused with a typed
   error.
-
-Egress:
-
-- The instance has no network interface. An outbound call goes through the
-  host's egress path on the plugin channel.
-- Only a host and port that the manifest lists and an operator approved at
-  install is reached. Every other destination, each address of the node and
-  of the cluster and a name that resolves to a private address included, is
-  refused with a typed error and audited.
-- The approved list is bound as a signed policy document (`service-policy`),
-  default deny. A wider list in an upgrade holds the upgrade until it is
-  approved.
+- Defaults an operator's policy changes: a request with a handle carries at
+  most 32 MiB each way and runs at most 5 minutes.
+- A plugin compiled in is part of the daemon and takes a provider's
+  credential from go-xkms `provider-identity`; it holds no handle.
 
 ## 11. Ingress
 
@@ -375,3 +504,51 @@ The approved list decides which endpoints are opened (package
 
 The approval of the ports at install, the hand-off on the plugin channel and
 the placement on each node are later slices of the plan.
+
+## 12. Lifecycle
+
+Row `plugin-lifecycle`, plan [3566](../plans/3566.md). Every verb is served
+on every transport.
+
+- Install, upgrade, hold and uninstall are the operator's. Enable,
+  configure, disable, export and remove are the tenant administrator's, and
+  the operator's for a plugin of scope `system`.
+- One generation of a package is one `Release` of the service plane, and
+  the rollout controller of row `services` moves its instances. The host
+  adds no rollout of its own.
+- An upgrade moves every tenant whose grant covers the new version, one
+  tenant's instances at a time, with health checked and return to the
+  previous generation on failure. A tenant that must approve a wider request
+  keeps the earlier version until it approves. The operator may set a date
+  after which the earlier version is removed; a tenant that has not approved
+  by then has the plugin disabled, its data kept. With no date set the
+  earlier version is kept 30 days.
+- A plugin reads the data its previous version wrote. Otherwise its manifest
+  says the upgrade cannot be returned from; whoever installs confirms that
+  first, and the rollout does not return past it.
+- The host exports a tenant's plugin data with no plugin code: every record
+  under the plugin's prefix and every object of its kinds, in one documented
+  archive. It works for a plugin that is disabled, held or revoked, and
+  through the retention. A plugin may also declare an export of its own
+  ([manifest](../plugin-manifest/engineering.md) §3), run as a job while it
+  is enabled.
+- Removing the plugin from a tenant starts the retention its manifest
+  states. Uninstall is refused while any tenant has the plugin enabled or is
+  inside its retention (row `plugin-data`).
+- States for a tenant: enabled; disabled; removed and inside its retention;
+  gone. For the deployment: installed; held; uninstalled.
+- A plugin compiled in has no lifecycle at run time
+  ([manifest](../plugin-manifest/engineering.md) §1).
+
+## 13. Usage a plugin reports
+
+Row `plugin-metering`, plan [3576](../plans/3576.md).
+
+- A plugin reports a count of a usage dimension its manifest declares,
+  through one method of the host API. An undeclared dimension is refused
+  with a typed error.
+- The tenant comes from the call context or the tenant handle (§5). A report
+  carries an identifier, and a retry is counted once.
+- Counts are kept per tenant, dimension and hour, and every record says the
+  plugin reported it. What the platform measures itself is not reported by
+  a plugin.

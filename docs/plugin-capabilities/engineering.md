@@ -47,8 +47,8 @@ The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
 | Data | the plugin's own prefix `ext/<id>/` | that prefix only; there is no request for any other prefix | implied by enable |
 | Core data | a host API permission that reads or writes it | none | as host API permissions |
 | Key ring | the tenant's key ring `ext/<id>/` | none | tenant administrator at enable |
-| Secrets | handles, by name | none | tenant administrator, by binding a stored secret |
-| Egress | host and port | none: default deny | operator at install |
+| Secrets | handles, by name, each with its use, send or sign | none | tenant administrator, by binding a stored secret the binder is allowed to read |
+| Egress | host and port; the host exact or a pattern | none: default deny | operator at install; under a pattern the tenant administrator names the hosts at enable |
 | Devices | device classes | none | operator at install |
 | Mounts | paths and modes | none | operator at install |
 | Isolation | a minimum isolation class | the floor of §6 | operator; never below the floor |
@@ -58,25 +58,32 @@ The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
 ## 3. Grant record
 
 Each enable writes one grant record: by the tenant administrator for scope
-`tenant`, by the operator for scope `system`. The record is stored, signed and
-audited:
+`tenant`, by the operator for scope `system`. The record is a policy document
+of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
+§2): stored, signed and audited, and verified on load like every other.
 
 | Field | Holds |
 |---|---|
 | plugin | The plugin id and the package digest the request was shown for |
 | scope, tenant | `system`, or the enabling tenant |
-| capabilities | The approved subset, by the classes of §2 |
+| capabilities | The approved subset, by the classes of §2. For egress under a pattern, the hosts the tenant named. For each secret handle, the binding: the secret's path and field, and its use |
 | isolation | The class the instance runs in: the manifest's minimum, raised by the operator or by the admission floor |
 | tenancy | `tenant`, or `shared` where the operator's policy allows it |
 | placement | For a unit placed one per node, the node selector granted: the manifest's or a narrower one |
 | grantor | The subject that approved, and the time |
-| signature | The grantor's signature over the record |
+| signature | The signature of the tenant's key over the record, made through go-xkms; for scope `system`, the system tenant's key. The record names the grantor; the grantor does not sign it |
 
 - No algorithm is fixed: the record's signature scheme is an identified
   parameter inside what is signed, per the cryptographic agility contract;
   default envelope: DSSE.
-- A wider request in a new version waits for a new approval by whoever
-  approved that class; the upgrade is held until then.
+- A grant covers every installed version whose request lies inside it. A
+  version that asks for more waits for a new approval by whoever approved
+  that class; until then it is not served to that tenant, and the earlier
+  version keeps serving it. An upgrade moves every tenant whose grant covers
+  the new version, and the operator may set a date after which the earlier
+  version is removed (row `plugin-lifecycle`).
+- A node checks a grant with the anchors it already holds and no call to the
+  control plane.
 
 ## 4. Binding
 
@@ -86,7 +93,7 @@ audited:
 | Acting inside a tenant (scope `system`) | That tenant's delegation to the plugin's principal: it only narrows, the tenant revokes it, and calls land in the tenant's audit trail | go-qrdb `delegation-principals`, `tenant-delegation` |
 | Data | The role confined to the prefix `ext/<id>/` in the enabling tenant's store and object storage | go-qrdb `namespace-scoped-grants` |
 | Key ring | Keys under `ext/<id>/` in the tenant's key ring, usable only by the plugin's principal | go-xkms `key-ring-namespaces` |
-| Secrets | A binding of a stored secret to the plugin; the plugin holds the handle | the host ([extension host](../plugin-host/engineering.md) §10) |
+| Secrets | A binding in the grant record; the plugin holds the handle. A secret bound for sign is a key in the plugin's key ring that cannot be exported | a control-plane member ([extension host](../plugin-host/engineering.md) §10); go-xkms `key-ring-namespaces` for sign |
 | Egress, the ports the host listens on, mounts, devices, isolation class | Signed policy documents of the kinds `workload-network`, `mount` and `admission`, and the unit template's isolation class; default deny | the policy engine (`service-policy`), at its enforcement points |
 
 - A plugin has no call that writes a role, a grant or a delegation.
@@ -115,7 +122,7 @@ audited:
 | Publisher class | Who |
 |---|---|
 | Ours | Signed by our release key; id `<project>.<name>` |
-| Verified | An outside publisher whose identity is proven by certificate, whose account was admitted with a hardware authenticator, and whose package passed the conformance run (`plugin-conformance`) |
+| Verified | An outside publisher whose identity is proven by certificate, whose account was admitted with a hardware authenticator, and whose package has a conformance result that counts under the admission policy (`plugin-conformance`) |
 | Any outside | A publisher certificate for a DNS name the publisher controls (go-xkms `publisher-identity`) |
 
 Floors, defaults an operator's policy may raise and never lowers:
@@ -156,12 +163,22 @@ launch. Admission is the operator's act. Each refusal is typed.
 | ceiling | The capabilities no grant may exceed |
 | scope | Whether `system`, `tenant` or both are allowed |
 | tenancy | Whether `tenancy: shared` is allowed |
-| egress | The hosts and ports approved for the package |
+| egress | The hosts and ports approved for the package, exact or by pattern: the ceiling for what a tenant may name. Optionally the private address ranges the package may reach; without one a private address is refused |
+| conformance | Whose conformance results count, and which versions of the suite. By default: for a package of ours, the run in our release pipeline; for an outside publisher's, the operator's own run at install. A publisher's own result is its claim and never counts |
 | attestation | Whether instances must run on an attested node; a tenant's policy may require it for every plugin it enables |
 | launch set | Optionally, the set of plugins that may have launched on a node since boot; a key-release policy may require it |
 
 Every plugin unit launch is in the node measurement log with the package
 digest and the manifest digest (`measured-launch`).
+
+- With no `plugin-admission` document written, packages of ours only are
+  admitted: signed by our release key, with a transparency-log entry and
+  provenance, at the isolation floor. The anchor for "ours" is fixed in the
+  build.
+- A node that is cut off from every control-plane member restarts what it
+  was already running and launches nothing else. When it reaches a member
+  again it applies the deny list and the holds of §8 before any launch, and
+  stops what they deny.
 
 ## 8. Revocation
 
@@ -170,10 +187,14 @@ digest and the manifest digest (`measured-launch`).
   package it signed from that time (go-xkms `publisher-identity`).
 - The node agent refuses a denied launch, a running instance is stopped by
   policy, and the host stops serving its surface at once.
-- One verb disables a plugin fleet-wide, for the operator.
+- Disabling a plugin for the whole deployment is a hold. The plugin is a
+  kind of target of go-qrdb `holds`; the operator's verb places a hold with a
+  source and a typed reason, and only that source lifts it. A held plugin
+  answers `extension disabled` everywhere, its instances stop and its data
+  stays. The deny list above is a revocation and is not lifted.
 - A tenant can always disable a plugin in its own tenant. Its surface then
   answers `extension disabled` for that tenant, no tenant handle is issued,
-  and its data stays until uninstall.
+  and its data stays until the tenant removes the plugin (`plugin-data`).
 
 ## 9. Quotas
 
@@ -182,6 +203,6 @@ storage, key and object quotas per prefix; object counts per kind.
 
 ## 10. Level
 
-At version 1 of the platform the grant record and the `plugin-admission` and
-`plugin-grant` policy kinds are at level `preview`; the permission vocabulary
-a manifest requests is `stable` (SPEC row `public-surface-stability`).
+At version 1 of the platform the grant record, the `plugin-admission` and
+`plugin-grant` policy kinds and the permission vocabulary a manifest requests
+are at level `stable` (SPEC row `public-surface-stability`).

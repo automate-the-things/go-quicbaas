@@ -94,6 +94,10 @@ var tenantProvisionRetryTimeout = 2 * time.Minute
 // to tenantID, which is what every tenant-scoped route requires: a
 // system-bound bearer may not act for another tenant.
 //
+// The provision call goes to the node tenantWriteEndpoint picks. The login
+// goes to baseURL, the node the test uses, so ProvisionTenant returns only
+// once that node serves the new tenant.
+//
 // Both steps retry a 503 under one shared deadline: the caller's own, or
 // tenantProvisionRetryTimeout when ctx has none (AuthDataPlane passes
 // context.Background()), so a persistent outage fails setup instead of
@@ -113,7 +117,8 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		"admin_enrollment": "cert",
 		"admin_csr_pem":    string(csrPEM),
 	}
-	endpoint := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
+	endpoint := tenantWriteEndpoint(ctx, baseURL, systemBearer) +
+		"/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
 	var body []byte
 	_, err = retryUnavailable(ctx, "provision", func() error {
 		var postErr error
@@ -173,10 +178,11 @@ func (e *TenantDeleteError) Error() string {
 func (e *TenantDeleteError) Unwrap() error { return e.Cause }
 
 // DeleteTenant deletes tenantID the way an operator does: a DELETE on the
-// tenant, made with a system-admin bearer. A tenant that no longer exists is
-// not an error.
+// tenant, made with a system-admin bearer, on the node tenantWriteEndpoint
+// picks. A tenant that no longer exists is not an error.
 func DeleteTenant(ctx context.Context, baseURL, tenantID, systemBearer string) error {
-	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/tenants/" + url.PathEscape(tenantID)
+	endpoint := tenantWriteEndpoint(ctx, baseURL, systemBearer) +
+		"/api/v1/tenants/" + url.PathEscape(tenantID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
 	if err != nil {
 		return &TenantDeleteError{TenantID: tenantID, Cause: err}
