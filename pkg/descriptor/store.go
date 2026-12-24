@@ -57,11 +57,11 @@ type MemoryStore struct {
 func cloneObject(o *Object) (*Object, error) {
 	b, err := json.Marshal(o)
 	if err != nil {
-		return nil, fmt.Errorf("%w: copy %s: %v", ErrStore, o.Ref, err)
+		return nil, fmt.Errorf("%w: copy %s: %w", ErrStore, o.Ref, err)
 	}
 	var out Object
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("%w: copy %s: %v", ErrStore, o.Ref, err)
+		return nil, fmt.Errorf("%w: copy %s: %w", ErrStore, o.Ref, err)
 	}
 	return &out, nil
 }

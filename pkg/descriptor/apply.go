@@ -46,12 +46,21 @@ type Applier struct {
 	Store    Store
 	Verifier Verifier
 
-	locks sync.Map // tenant -> *sync.Mutex
+	mu    sync.Mutex             // guards locks
+	locks map[string]*sync.Mutex // tenant -> its lock, made on first use
 }
 
 func (a *Applier) lock(tenant string) func() {
-	m, _ := a.locks.LoadOrStore(tenant, &sync.Mutex{})
-	mu := m.(*sync.Mutex)
+	a.mu.Lock()
+	if a.locks == nil {
+		a.locks = map[string]*sync.Mutex{}
+	}
+	mu, ok := a.locks[tenant]
+	if !ok {
+		mu = &sync.Mutex{}
+		a.locks[tenant] = mu
+	}
+	a.mu.Unlock()
 	mu.Lock()
 	return mu.Unlock
 }
