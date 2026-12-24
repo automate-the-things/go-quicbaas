@@ -39,7 +39,7 @@ func TestPolicyDocuments_ClusterSoftwareKMSRefusesPut(t *testing.T) {
 // second CLI process: QUICBAAS_EMBEDDED_DATA_DIR keeps the embedded node's
 // store, KMS keys included, between the two invocations.
 func TestPolicyDocuments_EmbeddedPutGetAcrossInvocations(t *testing.T) {
-	runner := NewTestRunner(t, TransportEmbedded, "embedded")
+	runner := newBarrierEmbeddedRunner(t)
 	env := []string{"QUICBAAS_EMBEDDED_DATA_DIR=" + t.TempDir()}
 	name := UniqueKey("policy-doc")
 
