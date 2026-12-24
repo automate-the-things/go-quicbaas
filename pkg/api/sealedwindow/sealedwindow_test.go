@@ -531,15 +531,16 @@ func TestQUICAllowlist_HealthAndUnsealFlow(t *testing.T) {
 	// Health, ceremony status and the removed unseal-share, root-token and
 	// recovery sub-ops are refused while sealed (go-qrdb v0.58.7).
 	want := map[QUICOp]struct{}{
-		{Opcode: opBarrier, SubOp: subBarrierStatus}:           {},
-		{Opcode: opBarrier, SubOp: subBarrierInitialize}:       {},
-		{Opcode: opBarrier, SubOp: subBarrierUnseal}:           {},
-		{Opcode: opBarrier, SubOp: subBarrierShamirInitialize}: {},
+		{Opcode: opBarrier, SubOp: subBarrierStatus}:     {},
+		{Opcode: opBarrier, SubOp: subBarrierInitialize}: {},
+		{Opcode: opBarrier, SubOp: subBarrierUnseal}:     {},
 	}
 	assert.Equal(t, want, QUICAllowlist())
 
 	for _, op := range []QUICOp{
 		{Opcode: opHealth},
+		// go-quicbaas serves no init-shamir verb (#1830).
+		{Opcode: opBarrier, SubOp: subBarrierShamirInitialize},
 		{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShare},
 		{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShares},
 		{Opcode: opBarrier, SubOp: subBarrierRecoveryRecover},

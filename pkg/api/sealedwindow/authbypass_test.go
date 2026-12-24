@@ -146,7 +146,6 @@ func TestAuthBypass_GRPC(t *testing.T) {
 		// Exempt only while the ceremony is unfinished; on an
 		// already-initialized sealed daemon they require authentication.
 		{"barrier initialize", "/qrdb.v1.QRDBService/BarrierInitialize", true, false},
-		{"shamir initialize", "/qrdb.v1.QRDBService/BarrierShamirInitialize", true, false},
 		{"officer register", "/qrdb.v1.QRDBService/BarrierOfficerRegister", true, false},
 		{"recovery officer register", "/qrdb.v1.QRDBService/BarrierRecoveryOfficerRegister", true, false},
 
@@ -179,6 +178,7 @@ func TestAuthBypass_GRPC(t *testing.T) {
 		// (see StrictCeremonyExclusions). They are reachable only from the
 		// local CLI against a daemon with no listener up.
 		{"ceremony initialize excluded", "/qrdb.v1.QRDBService/CeremonyInitialize", false, false},
+		{"shamir initialize excluded", "/qrdb.v1.QRDBService/BarrierShamirInitialize", false, false},
 		{"ceremony sign-csr excluded", "/qrdb.v1.QRDBService/CeremonySignCSR", false, false},
 		{"ceremony enroll-ext-officer excluded", "/qrdb.v1.QRDBService/CeremonyEnrollExternalOfficer", false, false},
 		{"ceremony mirror initialize excluded", "/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize", false, false},
@@ -237,7 +237,9 @@ func TestAuthBypass_RESTPath(t *testing.T) {
 		// ScopePreOperational.
 		{"barrier initialize", "/v1/barrier/initialize", true, false, ""},
 		{"barrier initialize mirror", "/api/v1/barrier/initialize", true, false, ""},
-		{"shamir initialize", "/v1/barrier/shamir/initialize", true, false, ""},
+
+		// Removed by go-quicbaas (#1830), denied in every state.
+		{"shamir initialize excluded", "/v1/barrier/shamir/initialize", false, false, ""},
 
 		// AuthenticatedOnly: never exempt.
 		{"cluster unseal authenticated only", "/v1/barrier/cluster-unseal", false, false, ""},
@@ -314,7 +316,9 @@ func TestAuthBypass_NativeQUIC(t *testing.T) {
 
 		// ScopePreOperational.
 		{"barrier initialize", opBarrier, []byte{subBarrierInitialize}, true, false},
-		{"shamir initialize", opBarrier, []byte{subBarrierShamirInitialize}, true, false},
+
+		// Removed by go-quicbaas (#1830), denied in every state.
+		{"shamir initialize excluded", opBarrier, []byte{subBarrierShamirInitialize}, false, false},
 
 		// Removed at go-qrdb v0.58.7, denied in every state.
 		{"health removed", opHealth, nil, false, false},
@@ -384,8 +388,10 @@ func TestAuthBypass_QRDBQUIC(t *testing.T) {
 
 		// ScopePreOperational.
 		{"barrier.Initialize", "barrier.Initialize", true, false},
-		{"barrier.ShamirInitialize", "barrier.ShamirInitialize", true, false},
 		{"barrier.OfficerRegister", "barrier.OfficerRegister", true, false},
+
+		// Removed by go-quicbaas (#1830), denied in every state.
+		{"barrier.ShamirInitialize excluded", "barrier.ShamirInitialize", false, false},
 
 		// AuthenticatedOnly: never exempt.
 		{"barrier.ClusterUnseal authenticated only", "barrier.ClusterUnseal", false, false},

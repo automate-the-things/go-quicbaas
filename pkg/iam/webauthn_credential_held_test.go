@@ -48,7 +48,7 @@ func fido2FactorRecord(userID uint64, credID []byte) qrdbtransport.AuthFactorRec
 		ID:         "factor-1",
 		UserID:     userID,
 		Type:       string(qrdbtransport.FactorTypeFIDO2),
-		Credential: []byte(webAuthnCredentialLookupKey(credID)),
+		Credential: webAuthnFactorCredential(credID),
 	}
 }
 

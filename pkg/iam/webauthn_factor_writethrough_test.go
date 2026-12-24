@@ -530,7 +530,7 @@ func TestWriteThroughDelete_RevokesFactorInTheStoresTenant(t *testing.T) {
 	kv.barrierTenant(testWriteThroughTenant)
 	kv.barrierTenant("system")
 
-	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: kv})
+	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: &absentAsNilKV{routingTestKV: kv}})
 	if err != nil {
 		t.Fatalf("NewUserAuthFactorService: %v", err)
 	}
