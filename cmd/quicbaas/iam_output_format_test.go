@@ -175,3 +175,50 @@ func TestIAMOutputFormat_StructuredAndTable(t *testing.T) {
 		})
 	}
 }
+
+func TestIAMTenantOutput_UserLimit(t *testing.T) {
+	limits := []struct {
+		name     string
+		settings map[string]string
+		quotas   *iam.TenantQuotas
+		want     string
+	}{
+		{"no settings", nil, nil, "unlimited"},
+		{"max_users 0", map[string]string{"max_users": "0"}, nil, "unlimited"},
+		{"max_users 42", map[string]string{"max_users": "42"}, nil, "42"},
+		{"quota 42", nil, &iam.TenantQuotas{MaxUsers: 42}, "42"},
+	}
+	commands := []struct {
+		name   string
+		cmd    func() *cobra.Command
+		flags  map[string]string
+		args   []string
+		prefix string
+	}{
+		{"get", newIAMTenantGetCommand, nil, []string{"acme"}, "Max Users: "},
+		{"update", newIAMTenantUpdateCommand, map[string]string{"name": "Acme"}, []string{"acme"}, "Max Users: "},
+		{"list", newIAMTenantListCommand, nil, nil, ""},
+	}
+	for _, c := range commands {
+		for _, l := range limits {
+			t.Run(c.name+"/"+l.name, func(t *testing.T) {
+				mock := withIAMOutputState(t, "table")
+				tenant := iam.Tenant{ID: "acme", Name: "acme", Settings: l.settings, Quotas: l.quotas}
+				mock.tenantClient.GetFunc = func(context.Context, string) (*iam.Tenant, error) {
+					return &tenant, nil
+				}
+				mock.tenantClient.UpdateFunc = func(context.Context, string, *iam.UpdateTenantRequest) (*iam.Tenant, error) {
+					return &tenant, nil
+				}
+				mock.tenantClient.ListFunc = func(context.Context, *iam.ListTenantsRequest) (*iam.ListTenantsResponse, error) {
+					return &iam.ListTenantsResponse{Tenants: []iam.Tenant{tenant}}, nil
+				}
+
+				out, err := runWithFlags(t, c.cmd(), c.flags, c.args...)
+
+				require.NoError(t, err)
+				assert.Contains(t, out, c.prefix+l.want)
+			})
+		}
+	}
+}
