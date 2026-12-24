@@ -31,7 +31,7 @@ var shippedBinaries = []string{"./cmd/quicbaasd", "./cmd/quicbaas", "./cmd/quicb
 // neverGated are the packages carrying the unit runtime, key release, policy
 // and the image path; none of them may depend on the kubernetes gate in any
 // build.
-var neverGated = []string{"./internal/containerruntime/...", "./internal/inprocessruntime/...", "./pkg/xkms/...", "./pkg/policy/...", "./pkg/ociregistry/..."}
+var neverGated = []string{"./pkg/fleet/unit/...", "./internal/containerruntime/...", "./internal/inprocessruntime/...", "./pkg/xkms/...", "./pkg/policy/...", "./pkg/ociregistry/..."}
 
 // defaultTags returns the repository's default build tags. The make target
 // passes them; running without them would test some other build, so it fails.

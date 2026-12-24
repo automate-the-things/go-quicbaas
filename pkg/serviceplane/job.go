@@ -1,0 +1,316 @@
+package serviceplane
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/robfig/cron/v3"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
+)
+
+// RestartPolicy says what becomes of a job instance that exits non-zero.
+type RestartPolicy string
+
+const (
+	// RestartOnFailure runs a failed instance again, as a new attempt,
+	// until the job's backoff limit is spent. The default for a job.
+	RestartOnFailure RestartPolicy = "OnFailure"
+	// RestartNever leaves a failed instance failed; the run still starts a
+	// replacement for its completion until the backoff limit is spent.
+	RestartNever RestartPolicy = "Never"
+	// RestartAlways is a service's policy; a job refuses it, since a unit
+	// restarted on every exit never completes.
+	RestartAlways RestartPolicy = "Always"
+)
+
+// defaultBackoffLimit is the number of failed instances a run tolerates
+// when the manifest does not set one.
+const defaultBackoffLimit = 6
+
+// jobDomain separates a job manifest's signatures from a service
+// manifest's: a signed service manifest never verifies as a job, nor the
+// reverse.
+const jobDomain = "quicbaas.serviceplane.job.v1\n"
+
+// jobCron parses a job's schedule as the scheduler's engine does: five
+// fields or a descriptor such as @hourly.
+var jobCron = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+
+// JobManifest is what a tenant signs to deploy a job: the unit a service
+// manifest describes, and how many times and how widely it runs.
+type JobManifest struct {
+	// Manifest is the unit: its tenant, name, namespace, image, policies,
+	// resources, volumes, role and placement, checked as a service's are.
+	Manifest
+	// Completions is the number of instances that must exit zero for a run
+	// to succeed; 0 is 1.
+	Completions int `json:"completions,omitempty"`
+	// Parallelism bounds the instances of a run that run at once, 1 to
+	// Completions; 0 is 1.
+	Parallelism int `json:"parallelism,omitempty"`
+	// BackoffLimit is the number of failed instances after which a run
+	// fails; nil is defaultBackoffLimit, 0 fails the run at the first.
+	BackoffLimit *int `json:"backoff_limit,omitempty"`
+	// ActiveDeadlineSeconds bounds a run's duration from its start; a run
+	// still going at the deadline fails. 0 sets no deadline.
+	ActiveDeadlineSeconds int64 `json:"active_deadline_seconds,omitempty"`
+	// Schedule is the scheduler cron expression that starts a run; empty
+	// runs the job once when it is deployed.
+	Schedule string `json:"schedule,omitempty"`
+	// RestartPolicy is OnFailure or Never; empty is OnFailure.
+	RestartPolicy RestartPolicy `json:"restart_policy,omitempty"`
+}
+
+// completionsOrDefault is the completions a run needs.
+func (j *JobManifest) completionsOrDefault() int {
+	if j.Completions == 0 {
+		return 1
+	}
+	return j.Completions
+}
+
+// parallelismOrDefault is the number of instances a run runs at once.
+func (j *JobManifest) parallelismOrDefault() int {
+	if j.Parallelism == 0 {
+		return 1
+	}
+	return j.Parallelism
+}
+
+// backoffLimitOrDefault is the number of failed instances a run tolerates.
+func (j *JobManifest) backoffLimitOrDefault() int {
+	if j.BackoffLimit == nil {
+		return defaultBackoffLimit
+	}
+	return *j.BackoffLimit
+}
+
+// restartPolicyOrDefault is the job's restart policy.
+func (j *JobManifest) restartPolicyOrDefault() RestartPolicy {
+	if j.RestartPolicy == "" {
+		return RestartOnFailure
+	}
+	return j.RestartPolicy
+}
+
+// FullName is the job's name qualified by its namespace, <name>.<namespace>:
+// the group every instance of every run is placed in.
+func (j *JobManifest) FullName() string {
+	return j.Manifest.FullName()
+}
+
+// PlacementRequest is the request that places one instance of a run: the
+// unit's resources and placement, with the job's full name as the group,
+// so spread and anti-affinity count every instance of the job.
+func (j *JobManifest) PlacementRequest(instance string) (*placement.PlacementRequest, error) {
+	return j.Manifest.PlacementRequest(instance)
+}
+
+// Validate checks the unit as a service manifest is checked, then the
+// job's own fields.
+func (j *JobManifest) Validate() error {
+	if err := j.Manifest.Validate(); err != nil {
+		return err
+	}
+	completions := j.completionsOrDefault()
+	switch {
+	case j.Class == ClassBroker:
+		return &ManifestError{Field: "class", Reason: "a job runs in the standard class"}
+	case j.Completions < 0:
+		return &ManifestError{Field: "completions", Reason: "must be 1 or more"}
+	case j.Parallelism < 0:
+		return &ManifestError{Field: "parallelism", Reason: "must be 1 or more"}
+	case j.parallelismOrDefault() > completions:
+		return &ManifestError{Field: "parallelism", Reason: fmt.Sprintf("must not exceed completions (%d)", completions)}
+	case j.BackoffLimit != nil && *j.BackoffLimit < 0:
+		return &ManifestError{Field: "backoff_limit", Reason: "must be 0 or more"}
+	case j.ActiveDeadlineSeconds < 0:
+		return &ManifestError{Field: "active_deadline_seconds", Reason: "must be 1 or more"}
+	}
+	switch j.restartPolicyOrDefault() {
+	case RestartOnFailure, RestartNever:
+	case RestartAlways:
+		return &ManifestError{Field: "restart_policy", Reason: "Always never completes; a job takes OnFailure or Never"}
+	default:
+		return &ManifestError{Field: "restart_policy", Reason: "must be OnFailure or Never"}
+	}
+	if j.Schedule != "" {
+		if strings.TrimSpace(j.Schedule) != j.Schedule {
+			return &ManifestError{Field: "schedule", Reason: "has leading or trailing space"}
+		}
+		if _, err := jobCron.Parse(j.Schedule); err != nil {
+			return &ManifestError{Field: "schedule", Reason: "is not a cron expression: " + err.Error()}
+		}
+	}
+	return nil
+}
+
+// SignedJob is a job manifest exactly as it was signed: the payload bytes
+// are kept, so verification never depends on re-encoding.
+type SignedJob struct {
+	// Payload is the job manifest's JSON encoding the signature covers
+	// (after the job domain prefix).
+	Payload []byte `json:"payload"`
+	// KeyID names the signing key in the verifier's keyring.
+	KeyID string `json:"key_id"`
+	// Signature is the signature over the job domain prefix and Payload.
+	Signature []byte `json:"signature"`
+}
+
+// SignJob validates j and signs it with signer under keyID, as Sign signs a
+// service manifest but under the job domain.
+func SignJob(j *JobManifest, keyID string, signer crypto.Signer) (*SignedJob, error) {
+	if signer == nil || strings.TrimSpace(keyID) == "" {
+		return nil, fmt.Errorf("%w: a signer and a key id are required", ErrConfig)
+	}
+	if j == nil {
+		return nil, &ManifestError{Field: "job", Reason: "is missing"}
+	}
+	if err := j.Validate(); err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(j)
+	if err != nil {
+		return nil, &ManifestError{Field: "job", Reason: "does not encode: " + err.Error()}
+	}
+	msg := append([]byte(jobDomain), body...)
+	data, opts, err := digestFor(signer.Public(), msg)
+	if err != nil {
+		return nil, &SignatureError{KeyID: keyID, Reason: err.Error()}
+	}
+	sig, err := signer.Sign(rand.Reader, data, opts)
+	if err != nil {
+		return nil, &SignatureError{KeyID: keyID, Reason: "signing failed: " + err.Error()}
+	}
+	return &SignedJob{Payload: body, KeyID: keyID, Signature: sig}, nil
+}
+
+// VerifyJob checks the signature against the key sj names, under the job
+// domain, then decodes the payload strictly and validates it.
+func (k Keyring) VerifyJob(sj *SignedJob) (*JobManifest, error) {
+	if sj == nil {
+		return nil, &SignatureError{Reason: "no signed job"}
+	}
+	pub, ok := k[sj.KeyID]
+	if !ok {
+		return nil, &SignatureError{KeyID: sj.KeyID, Reason: "unknown key"}
+	}
+	msg := append([]byte(jobDomain), sj.Payload...)
+	if !verifySignature(pub, msg, sj.Signature) {
+		return nil, &SignatureError{KeyID: sj.KeyID, Reason: "signature mismatch"}
+	}
+	j, err := decodeJobManifest(sj.Payload)
+	if err != nil {
+		return nil, err
+	}
+	if err := j.Validate(); err != nil {
+		return nil, err
+	}
+	return j, nil
+}
+
+// decodeJobManifest decodes a job manifest's payload strictly: an unknown
+// field or trailing data refuses it.
+func decodeJobManifest(payload []byte) (*JobManifest, error) {
+	var j JobManifest
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&j); err != nil {
+		return nil, &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
+	}
+	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
+		return nil, &ManifestError{Field: "job", Reason: "trailing data after the job"}
+	}
+	return &j, nil
+}
+
+// Job is the stored record of a deployed job.
+type Job struct {
+	Tenant string `json:"tenant"`
+	Name   string `json:"name"`
+	// Signed is the job manifest as signed; Manifest is its decoded payload.
+	Signed   SignedJob   `json:"signed"`
+	Manifest JobManifest `json:"-"`
+	// Generation names the deployment: a run is bound to the generation it
+	// began under, so one left by an undeploy is never resumed against a
+	// job deployed again under the same name.
+	Generation string `json:"generation"`
+	// Runs counts the runs opened; the next run's sequence is Runs+1.
+	Runs      int64     `json:"runs"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// runPhase is where a run is: running until its completions succeed, its
+// backoff limit is spent or its deadline passes.
+type runPhase string
+
+const (
+	runRunning   runPhase = "running"
+	runSucceeded runPhase = "succeeded"
+	runFailed    runPhase = "failed"
+)
+
+// done reports whether the run has concluded.
+func (p runPhase) done() bool { return p == runSucceeded || p == runFailed }
+
+// instancePhase is where one instance of a run is.
+type instancePhase string
+
+const (
+	// instancePlaced: placed on Node, not yet launched there.
+	instancePlaced instancePhase = "placed"
+	// instanceRunning: launched on Node.
+	instanceRunning instancePhase = "running"
+	// instanceSucceeded: exited zero.
+	instanceSucceeded instancePhase = "succeeded"
+	// instanceFailed: exited non-zero, or could not be launched.
+	instanceFailed instancePhase = "failed"
+)
+
+// done reports whether the instance has exited.
+func (p instancePhase) done() bool { return p == instanceSucceeded || p == instanceFailed }
+
+// JobInstance is one attempt at one completion of a run.
+type JobInstance struct {
+	// ID is the instance's workload id, the one it is placed under.
+	ID string `json:"id"`
+	// Index is the completion it works toward, 0 to Completions-1;
+	// Attempt counts the instances that worked toward it, from 0.
+	Index   int           `json:"index"`
+	Attempt int           `json:"attempt"`
+	Node    string        `json:"node,omitempty"`
+	Phase   instancePhase `json:"phase"`
+	// ExitCode is the instance's exit status once it has exited.
+	ExitCode   *int       `json:"exit_code,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// JobRun is the stored record of one run of a job.
+type JobRun struct {
+	Tenant string `json:"tenant"`
+	Name   string `json:"name"`
+	// ID names the run within the job.
+	ID string `json:"id"`
+	// Generation is the job's generation the run began under.
+	Generation string   `json:"generation"`
+	Phase      runPhase `json:"phase"`
+	// Succeeded and Failed count the instances that exited zero and those
+	// that failed.
+	Succeeded  int           `json:"succeeded"`
+	Failed     int           `json:"failed"`
+	Instances  []JobInstance `json:"instances,omitempty"`
+	Reason     string        `json:"reason,omitempty"`
+	StartedAt  time.Time     `json:"started_at"`
+	FinishedAt *time.Time    `json:"finished_at,omitempty"`
+}

@@ -17,6 +17,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
@@ -25,7 +27,7 @@ import (
 // npmServer answers GET /<escaped package>/latest from a table.
 func npmServer(t *testing.T, answers map[string]string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := answers[r.URL.EscapedPath()]
 		if !ok {
 			http.NotFound(w, r)
@@ -97,11 +99,137 @@ func TestNPMRegistry_Errors(t *testing.T) {
 	}
 }
 
-func TestNewNPMRegistry_RefusesANonHTTPURL(t *testing.T) {
-	for _, u := range []string{"", "registry.npmjs.org", "ftp://x", "https://"} {
-		if _, err := NewNPMRegistry(u, nil); !errors.Is(err, ErrInvalidConfig) {
-			t.Errorf("NewNPMRegistry(%q) = %v, want ErrInvalidConfig", u, err)
+func TestNewNPMRegistry_RefusesANonHTTPSURL(t *testing.T) {
+	for _, u := range []string{"", "registry.npmjs.org", "ftp://x", "https://", "http://registry.npmjs.org", "HTTP://registry.npmjs.org", "http://127.0.0.1:4873"} {
+		_, err := NewNPMRegistry(u, nil)
+		var cfgErr *InvalidConfigError
+		if !errors.Is(err, ErrInvalidConfig) || !errors.As(err, &cfgErr) || cfgErr.Field != "npm_registry_url" {
+			t.Errorf("NewNPMRegistry(%q) = %v, want ErrInvalidConfig naming npm_registry_url", u, err)
 		}
+	}
+}
+
+func TestNewNPMRegistry_AcceptsAnHTTPSURL(t *testing.T) {
+	for _, u := range []string{DefaultNPMRegistryURL, "https://registry.example.com/npm/", " https://127.0.0.1:4873 "} {
+		if _, err := NewNPMRegistry(u, nil); err != nil {
+			t.Errorf("NewNPMRegistry(%q) = %v, want accepted", u, err)
+		}
+	}
+}
+
+func TestNPMRegistry_RefusesARedirectToHTTPBeforeItIsSent(t *testing.T) {
+	var plainRequests atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		plainRequests.Add(1)
+		_, _ = w.Write([]byte(`{"version":"6.6.6"}`))
+	}))
+	t.Cleanup(plain.Close)
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+r.URL.EscapedPath(), http.StatusFound)
+	}))
+	t.Cleanup(secure.Close)
+	client := secure.Client()
+	registry, err := NewNPMRegistry(secure.URL, client)
+	if err != nil {
+		t.Fatalf("NewNPMRegistry: %v", err)
+	}
+	_, err = registry.Latest(t.Context(), softwarefactoryworker.ClaudeCodePackage)
+	var redirectErr *insecureRedirectError
+	if !errors.Is(err, errInsecureRedirect) || !errors.As(err, &redirectErr) || !errors.Is(err, ErrRegistry) {
+		t.Fatalf("err = %v, want an insecureRedirectError inside a RegistryError", err)
+	}
+	if n := plainRequests.Load(); n != 0 {
+		t.Fatalf("the http double received %d requests, want none", n)
+	}
+	if client.CheckRedirect != nil {
+		t.Fatal("NewNPMRegistry modified the caller's client")
+	}
+}
+
+func TestNPMRegistry_FollowsAnHTTPSRedirectThroughTheCallersCheck(t *testing.T) {
+	target := npmServer(t, map[string]string{"/pkg/latest": `{"version":"1.2.3"}`})
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.EscapedPath(), http.StatusFound)
+	}))
+	t.Cleanup(secure.Close)
+	client := secure.Client()
+	checked := 0
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		checked++
+		return nil
+	}
+	registry, err := NewNPMRegistry(secure.URL, client)
+	if err != nil {
+		t.Fatalf("NewNPMRegistry: %v", err)
+	}
+	if v, err := registry.Latest(t.Context(), "pkg"); err != nil || v != "1.2.3" {
+		t.Fatalf("Latest = %q, %v; want 1.2.3", v, err)
+	}
+	if checked != 1 {
+		t.Fatalf("the caller's CheckRedirect ran %d times, want 1", checked)
+	}
+}
+
+// A caller CheckRedirect that rewrites the redirect to http is refused: the
+// URL actually sent is checked after the caller's callback.
+func TestNPMRegistry_CallbackRewriteToHTTPRefused(t *testing.T) {
+	var plainRequests atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		plainRequests.Add(1)
+		_, _ = w.Write([]byte(`{"version":"6.6.6"}`))
+	}))
+	t.Cleanup(plain.Close)
+	var secure *httptest.Server
+	secure = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, secure.URL+"/moved"+r.URL.EscapedPath(), http.StatusFound)
+	}))
+	t.Cleanup(secure.Close)
+	client := secure.Client()
+	client.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+		req.URL.Scheme = "http"
+		req.URL.Host = plain.Listener.Addr().String()
+		return nil
+	}
+	registry, err := NewNPMRegistry(secure.URL, client)
+	if err != nil {
+		t.Fatalf("NewNPMRegistry: %v", err)
+	}
+	_, err = registry.Latest(t.Context(), "pkg")
+	if !errors.Is(err, errInsecureRedirect) || !errors.Is(err, ErrRegistry) {
+		t.Fatalf("err = %v, want an insecure redirect refusal inside a RegistryError", err)
+	}
+	if n := plainRequests.Load(); n != 0 {
+		t.Fatalf("the http double received %d requests, want none", n)
+	}
+}
+
+// A refused redirect names neither the redirect target nor the configured
+// base URL, and neither does a refused base URL.
+func TestNPMRegistry_NoURLInErrorOfARefusedRedirect(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"version":"6.6.6"}`))
+	}))
+	t.Cleanup(plain.Close)
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+r.URL.EscapedPath(), http.StatusFound)
+	}))
+	t.Cleanup(secure.Close)
+	registry, err := NewNPMRegistry(secure.URL, secure.Client())
+	if err != nil {
+		t.Fatalf("NewNPMRegistry: %v", err)
+	}
+	_, err = registry.Latest(t.Context(), "pkg")
+	if !errors.Is(err, errInsecureRedirect) {
+		t.Fatalf("err = %v, want an insecure redirect refusal", err)
+	}
+	for _, leaked := range []string{plain.Listener.Addr().String(), secure.Listener.Addr().String()} {
+		if strings.Contains(err.Error(), leaked) {
+			t.Fatalf("err %q names the URL %s", err, leaked)
+		}
+	}
+	_, err = NewNPMRegistry("http://registry.invalid.test:4873/npm", nil)
+	if err == nil || strings.Contains(err.Error(), "registry.invalid.test") {
+		t.Fatalf("NewNPMRegistry(http) = %v, want a refusal that does not name the URL", err)
 	}
 }
 

@@ -86,6 +86,38 @@ func withSecretCredential(w *SDLCWorkerImage) {
 	w.RegistryTokenTenant = "automatethethings"
 }
 
+func TestValidateSDLCWorkerImage_NPMRegistryURLMustBeAbsoluteHTTPS(t *testing.T) {
+	for _, u := range []string{"http://registry.npmjs.org", "HTTP://127.0.0.1:4873", "/npm", "registry.npmjs.org", "https://", "https:///npm", ""} {
+		cfg := sdlcWorkerImageConfig()
+		cfg.SDLC.WorkerImage.NPMRegistryURL = u
+		v := NewValidator()
+		v.validateSDLCWorkerImage(&cfg.SDLC.WorkerImage)
+		if err := v.Errors(); err == nil || !strings.Contains(err.Error(), "sdlc.worker_image.npm_registry_url") {
+			t.Errorf("npm_registry_url %q: err = %v, want a refusal naming sdlc.worker_image.npm_registry_url", u, err)
+		}
+	}
+	for _, u := range []string{Default().SDLC.WorkerImage.NPMRegistryURL, "https://registry.example.com/npm/"} {
+		cfg := sdlcWorkerImageConfig()
+		cfg.SDLC.WorkerImage.NPMRegistryURL = u
+		v := NewValidator()
+		v.validateSDLCWorkerImage(&cfg.SDLC.WorkerImage)
+		if err := v.Errors(); err != nil {
+			t.Errorf("npm_registry_url %q was refused: %v", u, err)
+		}
+	}
+}
+
+func TestValidateSDLCWorkerImage_NPMRegistryURLNoURLInError(t *testing.T) {
+	cfg := sdlcWorkerImageConfig()
+	cfg.SDLC.WorkerImage.NPMRegistryURL = "http://registry.invalid.test:4873/npm"
+	v := NewValidator()
+	v.validateSDLCWorkerImage(&cfg.SDLC.WorkerImage)
+	err := v.Errors()
+	if err == nil || strings.Contains(err.Error(), "registry.invalid.test") {
+		t.Fatalf("err = %v, want a refusal that does not name the URL", err)
+	}
+}
+
 func TestValidateSDLCWorkerImage_AcceptsASecretBackedCredential(t *testing.T) {
 	cfg := sdlcWorkerImageConfig()
 	withSecretCredential(&cfg.SDLC.WorkerImage)

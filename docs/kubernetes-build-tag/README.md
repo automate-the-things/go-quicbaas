@@ -1,6 +1,6 @@
 # Kubernetes build tag
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-16
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-17
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -28,4 +28,4 @@ The CRI endpoint and every Kubernetes adapter compile only under the shared buil
   - `quicbaasd`, `quicbaas` and `quicbaas-git-sign` link no `k8s.io/` package.
   - The gate's stub is the side compiled by default.
   - A program that asks for the CRI endpoint gets the descriptive error (exit 3) without the tag, and the component with it.
-  - The unit runtime, key release (`pkg/xkms`), policy and image (`pkg/ociregistry`) packages depend on the gate in neither build.
+  - The unit model (`pkg/fleet/unit`), the unit runtime, key release (`pkg/xkms`), policy and image (`pkg/ociregistry`) packages depend on the gate in neither build.
