@@ -894,9 +894,9 @@ Control features via environment or make arguments:
 | `WITH_QUIC` | 1 | Include QUIC protocol |
 | `WITH_MCP` | 1 | Include MCP protocol |
 | `WITH_L2_REDIS` | 0 | Include Redis L2 cache |
-| `WITH_AWS` | 0 | Include AWS KMS/S3 |
-| `WITH_GCP` | 0 | Include GCP KMS/GCS |
-| `WITH_AZURE` | 0 | Include Azure KV/Blob |
+| `WITH_AWS` | unset | 1 = AWS KMS, S3 and Glacier on; 0 = all off |
+| `WITH_GCP` | unset | 1 = GCP KMS and Storage on; 0 = all off |
+| `WITH_AZURE` | unset | 1 = Azure Key Vault, Blob and Archive on; 0 = all off |
 | `WITH_VAULT` | 0 | Include HashiCorp Vault |
 | `WITH_PKCS11` | 0 | Include PKCS#11 (CGO) |
 | `WITH_QUANTUM` | 0 | Include quantum-safe crypto |

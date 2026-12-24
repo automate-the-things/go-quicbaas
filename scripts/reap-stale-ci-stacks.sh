@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Remove this repository's stopped CI leftovers on the runner host.
+# Remove this repository's stopped CI leftovers on the runner host, and its
+# orphaned buildx builders with their state volumes.
 set -u
 
 prefix=${1:-}
@@ -121,6 +122,44 @@ docker ps -a --filter "name=^$prefix" \
       run docker rm -v "$id" || echo "warn  container $name not removed"
     fi
   done
+
+# Orphaned buildx builders. scripts/ci-buildx-builder.sh names a job's builder
+# <prefix>buildx-<run>-..., which buildx runs as the container
+# buildx_buildkit_<builder>0 with the volume buildx_buildkit_<builder>0_state.
+# A job whose runner is killed never runs its always() rm step. A job never
+# outlives its timeout, so a builder created at least <min-age-seconds> ago is
+# an orphan in any state, running included: it goes with its state volume.
+bx="buildx_buildkit_${prefix}buildx-"
+while read -r id name; do
+  case $name in "$bx"*) ;; *) continue ;; esac
+  read -r _ _ created < <(docker inspect -f '{{.State.Status}} {{.State.FinishedAt}} {{.Created}}' "$id" 2>/dev/null) || continue
+  t=$(date -d "$created" +%s 2>/dev/null) || continue
+  if [ $((now - t)) -lt "$min_age" ]; then
+    echo "keep  buildx builder $name (created within ${min_age}s)"
+    continue
+  fi
+  echo "reap  buildx builder $name"
+  if ! run docker rm -f -v "$id"; then
+    echo "warn  buildx builder $name not removed"
+    continue
+  fi
+  vol="${name}_state"
+  if docker volume inspect "$vol" >/dev/null 2>&1; then
+    run docker volume rm "$vol" || echo "warn  volume $vol not removed"
+  fi
+done < <(docker ps -a --filter "name=^$bx" --format '{{.ID}} {{.Names}}')
+
+# State volumes of this repository's builders with no container left.
+for vol in $(docker volume ls -q --filter "name=$bx"); do
+  case $vol in "$bx"*_state) ;; *) continue ;; esac
+  if ! users=$(docker ps -aq --filter "volume=$vol" 2>/dev/null); then
+    echo "keep  volume $vol (could not list the containers using it)"
+    continue
+  fi
+  [ -z "$users" ] || continue
+  echo "reap  volume $vol (its buildx builder is gone)"
+  run docker volume rm "$vol" || echo "warn  volume $vol not removed"
+done
 
 # Content-addressed integration images (v2, above), under the image lock (v5).
 images=0
