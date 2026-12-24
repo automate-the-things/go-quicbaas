@@ -30,6 +30,15 @@ var inTenantIAMGroups = []string{"users", "roles", "apps", "policies", "provider
 // tenant-level permission (tenants:create) rather than its pkg/authzmap one.
 const appRotateSecretRoute = "POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret"
 
+// tenantDataOutRoutes are the REST-only user routes whose answer carries the
+// tenant's secrets or data out of it. gRPC and MCP leave the operations
+// unmapped, so pkg/authzmap has no entry for them and REST pins the grant
+// here (go-quicbaas#2945).
+var tenantDataOutRoutes = map[string]string{
+	"POST " + tenantUsersPrefix + "{user_id}/mfa/backup-codes": "users:update",
+	"POST " + tenantUsersPrefix + "{user_id}/gdpr/export":      "users:read",
+}
+
 func isInTenantIAMPattern(pattern string) bool {
 	if !strings.HasPrefix(pattern, inTenantPrefix) {
 		return false
@@ -80,6 +89,13 @@ func TestInTenantIAMRoutes_PermissionFromAuthzmap(t *testing.T) {
 			// stay out of pkg/authzmap.
 			_, inTable := authzmap.RESTOperation(key)
 			assert.False(t, inTable, "tenant-admin route %s must not be in pkg/authzmap", key)
+			assert.Equal(t, grant, spec.Resource+":"+spec.Action, key)
+			continue
+		}
+		if grant, pinned := tenantDataOutRoutes[key]; pinned {
+			_, inTable := authzmap.RESTOperation(key)
+			assert.False(t, inTable, "REST-only route %s must not be in pkg/authzmap", key)
+			assert.Equal(t, RouteAuthPermission, spec.Auth, key)
 			assert.Equal(t, grant, spec.Resource+":"+spec.Action, key)
 			continue
 		}
