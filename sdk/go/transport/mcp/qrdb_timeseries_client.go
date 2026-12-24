@@ -56,6 +56,7 @@ func (t *Transport) callToolText(ctx context.Context, name string, arguments map
 	if bodySecretTools[name] {
 		ctx = bodysecret.With(ctx)
 	}
+	ctx, rec := withStatusRecorder(ctx)
 	result, err := t.mcpClient.CallTool(ctx, mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      name,
@@ -63,7 +64,7 @@ func (t *Transport) callToolText(ctx context.Context, name string, arguments map
 		},
 	})
 	if err != nil {
-		return "", t.convertHTTPError(err, "mcp.callTool")
+		return "", t.convertCallError(rec, err, "mcp.callTool")
 	}
 	if result.IsError {
 		return "", t.extractToolError(result)
