@@ -84,11 +84,6 @@ type CryptoSubsystemsConfig struct {
 	// PIN overrides the backend for the PIN backend (barrier credential
 	// store). Valid: "" (auto), "software", "tpm2".
 	PIN BackendSpec `mapstructure:"pin" yaml:"pin" json:"pin"`
-
-	// BarrierAEAD overrides the AEAD provider for the data-plane barrier's
-	// symmetric key wrapping. "auto" follows the hardware-prefer policy. Only
-	// software and tpm2 are supported by the resolver in this phase.
-	BarrierAEAD BackendSpec `mapstructure:"barrier_aead" yaml:"barrier_aead" json:"barrier_aead"`
 }
 
 // DefaultCryptoConfig returns the default crypto policy: the zero value, which
@@ -141,11 +136,5 @@ func (c *CryptoConfig) Validate() error {
 	if err := validateCryptoBackend("crypto.subsystems.ca.backend", c.Subsystems.CA.Backend); err != nil {
 		return err
 	}
-	if err := validateCryptoBackend("crypto.subsystems.pin.backend", c.Subsystems.PIN.Backend); err != nil {
-		return err
-	}
-	if err := validateCryptoBackend("crypto.subsystems.barrier_aead.backend", c.Subsystems.BarrierAEAD.Backend); err != nil {
-		return err
-	}
-	return nil
+	return validateCryptoBackend("crypto.subsystems.pin.backend", c.Subsystems.PIN.Backend)
 }
