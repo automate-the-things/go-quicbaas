@@ -148,16 +148,12 @@ func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID stri
 	return verifier.Verify(qrdbsdk.ContextWithTenant(ctx, tenantID), factor, challenge)
 }
 
-// fido2CredentialIDMetadataKey is the method-metadata key under which a client
-// names the credential that signed the assertion.
-const fido2CredentialIDMetadataKey = "credential_id"
-
 // withRawCredentialID returns the challenge with its credential_id metadata
 // decoded from base64url text to the raw credential ID. The caller's metadata
 // map is not changed. A challenge without a credential_id is returned as is;
 // the xkms verifier decides about it.
 func withRawCredentialID(challenge qrdbtransport.VerifyChallenge) (qrdbtransport.VerifyChallenge, error) {
-	text := challenge.MethodMetadata[fido2CredentialIDMetadataKey]
+	text := challenge.MethodMetadata["credential_id"]
 	if text == "" {
 		return challenge, nil
 	}
@@ -166,7 +162,7 @@ func withRawCredentialID(challenge qrdbtransport.VerifyChallenge) (qrdbtransport
 		return challenge, &FIDO2CredentialIDEncodingError{Cause: err}
 	}
 	challenge.MethodMetadata = maps.Clone(challenge.MethodMetadata)
-	challenge.MethodMetadata[fido2CredentialIDMetadataKey] = string(raw)
+	challenge.MethodMetadata["credential_id"] = string(raw)
 	return challenge, nil
 }
 
