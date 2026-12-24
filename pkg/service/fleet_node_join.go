@@ -386,7 +386,7 @@ func (s *fleetNodeJoinService) JoinFleetNode(ctx context.Context, token string) 
 	issued, err := issuer.IssueFleetNodeCertificate(ctx, &FleetNodeCertificateRequest{
 		TenantID:          tenantID,
 		Hostname:          name,
-		Subject:           FleetNodeCertificateSubject{CommonName: "agent-" + name, OrganizationalUnit: DefaultFleetNodeCertOU},
+		Subject:           FleetNodeCertificateSubject{CommonName: "agent-" + name, OrganizationalUnit: tenantID},
 		ExtraDNSNames:     record.DNSNames,
 		ValidityDays:      DefaultFleetNodeCertValidityDays,
 		SPIFFETrustDomain: trustDomain,

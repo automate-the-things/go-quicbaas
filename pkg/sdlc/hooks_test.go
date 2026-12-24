@@ -19,8 +19,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -127,6 +129,120 @@ func TestHooks_PrepareWritesTheDeliveryAndTouchesNoFilesystem(t *testing.T) {
 	labels := rig.forge.issueLabels(25)
 	if strings.Join(labels, ",") != "bug,factory:in-progress" {
 		t.Fatalf("labels after Prepare = %v (the trigger goes, the foreign label stays, in-progress arrives)", labels)
+	}
+}
+
+// hooksRigPR is the pull request the rig's fake forge holds for head, or
+// nil when it holds none.
+// hooksRedBaseChecks is a failed check run on the head of the base branch,
+// which makes the base red.
+func hooksRedBaseChecks() []ForgeCheckRun {
+	return []ForgeCheckRun{{ID: "ci", Name: "ci", Status: "completed", Conclusion: "failure", Completed: time.Now().UTC()}}
+}
+
+func hooksRigPR(rig *hooksRig, head string) *ForgePullRequest {
+	rig.forge.mu.Lock()
+	defer rig.forge.mu.Unlock()
+	for _, pr := range rig.forge.prs {
+		if pr.HeadRef == head {
+			copied := *pr
+			return &copied
+		}
+	}
+	return nil
+}
+
+// TestHooks_PrepareLaunchesOnTheIssuesOpenPullRequestAfterARename: an issue
+// whose open pull request comes from a branch named for its old title
+// launches on that branch, found by the issue number, not on a fresh one.
+func TestHooks_PrepareLaunchesOnTheIssuesOpenPullRequestAfterARename(t *testing.T) {
+	rig := newHooksRig(t)
+	ctx := context.Background()
+	rig.forge.prs[90] = &ForgePullRequest{Number: 90, State: "open", HeadRef: "issue/25-the-old-title",
+		HeadRepo: testBinding().Repo(), BaseRef: "main"}
+	if _, err := rig.hooks.Prepare(ctx, testJob(1)); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	delivery, err := rig.store.GetDelivery(ctx, testTenant, testTask)
+	if err != nil || delivery.Branch != "issue/25-the-old-title" || !delivery.RequiresPullRequest {
+		t.Fatalf("delivery = %+v, %v, want the open pull request's branch", delivery, err)
+	}
+}
+
+// TestHooks_PrepareRefusesANonMainFixLaneOnARedBase: on a red base the lane
+// launch refuses every lane but a main fix, before it writes a Delivery or
+// moves a label.
+func TestHooks_PrepareRefusesANonMainFixLaneOnARedBase(t *testing.T) {
+	t.Run("not a main fix", func(t *testing.T) {
+		rig := newHooksRig(t)
+		ctx := context.Background()
+		rig.forge.checks[fakeForgeHeadSHA] = hooksRedBaseChecks()
+		before := strings.Join(rig.forge.issueLabels(25), ",")
+		_, err := rig.hooks.Prepare(ctx, testJob(1))
+		if !errors.Is(err, ErrLaneRefused) {
+			t.Fatalf("Prepare err = %v, want ErrLaneRefused", err)
+		}
+		var refused *LaneRefusedError
+		if !errors.As(err, &refused) || refused.Issue != 25 || refused.Reason == "" {
+			t.Fatalf("err = %#v, want a *LaneRefusedError for issue 25 with a reason", err)
+		}
+		if _, err := rig.store.GetDelivery(ctx, testTenant, testTask); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("GetDelivery err = %v, want not found: a refused lane writes no Delivery", err)
+		}
+		if after := strings.Join(rig.forge.issueLabels(25), ","); after != before {
+			t.Fatalf("labels = %q, want %q unchanged", after, before)
+		}
+	})
+	t.Run("main fix", func(t *testing.T) {
+		rig := newHooksRig(t)
+		ctx := context.Background()
+		rig.forge.checks[fakeForgeHeadSHA] = hooksRedBaseChecks()
+		rig.forge.putIssue(25, "Fix the thing", "task:ready", "bug", DefaultMainFixLabel)
+		if _, err := rig.hooks.Prepare(ctx, testJob(1)); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		if _, err := rig.store.GetDelivery(ctx, testTenant, testTask); err != nil {
+			t.Fatalf("GetDelivery: %v", err)
+		}
+	})
+}
+
+// TestHooks_PrepareAtTheOpenPRCapOpensADraftPullRequest: at the open-PR cap
+// the lane launches but its pull request is opened draft; below the cap it
+// is opened ready.
+func TestHooks_PrepareAtTheOpenPRCapOpensADraftPullRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		open  int
+		draft bool
+	}{
+		{name: "at the cap", open: 3, draft: true},
+		{name: "below the cap", open: 2, draft: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newHooksRig(t)
+			ctx := context.Background()
+			for i := 0; i < tc.open; i++ {
+				n := 80 + i
+				rig.forge.prs[n] = &ForgePullRequest{Number: n, State: "open", HeadRef: "issue/" + strconv.Itoa(n) + "-other",
+					HeadRepo: testBinding().Repo(), BaseRef: "main"}
+			}
+			if _, err := rig.hooks.Prepare(ctx, testJob(1)); err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			delivery, err := rig.store.GetDelivery(ctx, testTenant, testTask)
+			if err != nil || delivery.HoldDraft != tc.draft {
+				t.Fatalf("delivery = %+v, %v, want HoldDraft %v", delivery, err, tc.draft)
+			}
+			rig.publishHead(t, ctx, testPublishedHead)
+			if err := rig.hooks.Reviewable(ctx, testJob(1)); err != nil {
+				t.Fatalf("Reviewable: %v", err)
+			}
+			pr := hooksRigPR(rig, "issue/25-fix-the-thing")
+			if pr == nil || pr.Draft != tc.draft {
+				t.Fatalf("pull request = %+v, want Draft %v", pr, tc.draft)
+			}
+		})
 	}
 }
 

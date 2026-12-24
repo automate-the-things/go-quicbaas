@@ -22,9 +22,10 @@ func isMCPBackupService(service string) bool {
 	return svc == "Backup"
 }
 
-// transformBackupResponse decodes the create, list and restore tools' results
-// into the CreateBackupResponse, ListBackupsResponse and RestoreBackupResponse
-// every other transport returns, the types the backup client asserts. The
+// transformBackupResponse decodes the create, list, restore, delete and
+// verify tools' results into the CreateBackupResponse, ListBackupsResponse,
+// RestoreBackupResponse, DeleteBackupResponse and VerifyBackupResponse every
+// other transport returns, the types the backup client asserts. The
 // server marshals those service structs as is, so their keys are the Go field
 // names. Any other verb's result is returned unchanged.
 func transformBackupResponse(method string, result interface{}) (interface{}, error) {
@@ -36,6 +37,10 @@ func transformBackupResponse(method string, result interface{}) (interface{}, er
 		target = &service.ListBackupsResponse{}
 	case "Restore":
 		target = &service.RestoreBackupResponse{}
+	case "Delete":
+		target = &service.DeleteBackupResponse{}
+	case "Verify":
+		target = &service.VerifyBackupResponse{}
 	default:
 		return result, nil
 	}
