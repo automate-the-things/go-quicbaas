@@ -15,11 +15,16 @@ package grpc
 
 import (
 	"context"
+	"net"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -28,15 +33,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// TestSecretsServer_SealRequired: a secret refused because the node has no
-// seal answers FailedPrecondition (gRPC and the Unix socket) with the message
-// naming the setting to change.
-func TestSecretsServer_SealRequired(t *testing.T) {
-	ctx := context.Background()
+// newUnsealedSecretsMock is a secrets service whose node has no seal.
+func newUnsealedSecretsMock() *mockSecretsService {
 	refusal := func(op string) error {
 		return &errors.QBError{Code: errors.ErrPreconditionFailed, Op: op, Err: secrets.ErrAtRestEncryptionRequired}
 	}
-	mock := &mockSecretsService{
+	return &mockSecretsService{
 		storeSecretFunc: func(_ context.Context, _ *service.StoreSecretRequest) (*service.StoreSecretResponse, error) {
 			return nil, refusal("Manager.Store")
 		},
@@ -47,7 +49,14 @@ func TestSecretsServer_SealRequired(t *testing.T) {
 			return nil, refusal("Manager.List")
 		},
 	}
-	srv := newTestSecretsServerForErrors(t, mock)
+}
+
+// TestSecretsServer_SealRequired: a secret refused because the node has no
+// seal answers FailedPrecondition (gRPC and the Unix socket) with the message
+// naming the setting to change.
+func TestSecretsServer_SealRequired(t *testing.T) {
+	ctx := context.Background()
+	srv := newTestSecretsServerForErrors(t, newUnsealedSecretsMock())
 
 	t.Run("StoreSecret", func(t *testing.T) {
 		_, err := srv.StoreSecret(ctx, &pb.StoreSecretRequest{Name: "app/db-password", Data: []byte("v")})
@@ -69,4 +78,35 @@ func TestSecretsServer_SealRequired(t *testing.T) {
 		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 		assert.Contains(t, status.Convert(err).Message(), "seal.enabled")
 	})
+}
+
+// TestSecretsServer_SealRequiredOverUnixSocket: the Unix socket serves gRPC,
+// so its caller gets the same FailedPrecondition and message.
+func TestSecretsServer_SealRequiredOverUnixSocket(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "s")
+	listener, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	server := grpc.NewServer()
+	pb.RegisterSecretsManagementServer(server, newTestSecretsServerForErrors(t, newUnsealedSecretsMock()))
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		server.Stop()
+		assert.NoError(t, <-served)
+	})
+
+	conn, err := grpc.NewClient("unix://"+socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+	client := pb.NewSecretsManagementClient(conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, err = client.StoreSecret(ctx, &pb.StoreSecretRequest{Name: "app/db-password", Data: []byte("v")})
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "seal.enabled")
+
+	_, err = client.GetSecret(ctx, &pb.GetSecretRequest{SecretId: "app/db-password"})
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "seal.enabled")
 }
