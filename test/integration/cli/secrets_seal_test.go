@@ -18,7 +18,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	stderrors "errors"
 	"io/fs"
 	"os"
@@ -136,10 +135,7 @@ func TestSecretsSealedNotPlaintextOnDisk(t *testing.T) {
 		require.NoError(t, err, "secrets get on a sealed node: stdout=%q stderr=%q", stdout, stderr)
 		require.Contains(t, stdout, canary, "secrets get must return the stored value")
 
-		needles := [][]byte{
-			[]byte(canary),
-			[]byte(base64.StdEncoding.EncodeToString([]byte(canary))),
-		}
+		needles := helpers.AtRestNeedles(canary)
 		deadline := time.Now().Add(30 * time.Second)
 		for {
 			files, hit := scanForPlaintext(t, dataDir, needles)
