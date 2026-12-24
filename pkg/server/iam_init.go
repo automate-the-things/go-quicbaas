@@ -498,7 +498,8 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 				// "resource:action") rather than the OAuth-requested scope. The
 				// node client is constructed later in lifecycle, so the resolver
 				// is consulted per token-issue via GetQRDBNodeClient().RBAC().
-				PermissionResolver: &serverPermissionResolver{server: s},
+				// A tenant user's permissions are resolved as that user.
+				PermissionResolver: &tokenPermissionResolver{server: s},
 			},
 		)
 		if err != nil {
