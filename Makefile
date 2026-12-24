@@ -1994,7 +1994,7 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 # not in INTEGRATION_UNTARGETED_PATHS, a feature has no integration target,
 # or a path matches no tracked file. A change to a path no row owns runs
 # every feature.
-INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
+INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier batch \
 	cache-redis cli cluster containerruntime dataplane dek durability embedded \
 	fleet-enrollment fleet-runtime forge-gitea forge-github iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
@@ -2009,6 +2009,7 @@ FEATURE_PATHS_api               := test/integration/api/
 FEATURE_PATHS_attestation       := test/integration/cli/attestation_verifier_test.go
 FEATURE_PATHS_auth              := test/integration/auth/
 FEATURE_PATHS_backup            := test/integration/backup/
+FEATURE_PATHS_barrier           := test/integration/cli/barrier_*
 FEATURE_PATHS_batch             := test/integration/batch/
 FEATURE_PATHS_cache-redis       := test/integration/cache/
 FEATURE_PATHS_cli               := test/integration/cli/
@@ -5600,6 +5601,10 @@ bench-attestation: ## Run attestation Verifier benchmarks
 .PHONY: integration-test-attestation
 integration-test-attestation: ## Run attestation Verifier CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAttestationVerifier ./test/integration/cli/..."
+
+.PHONY: integration-test-barrier
+integration-test-barrier: ## Run system barrier CLI integration tests (init, unseal, seal, rekey, recovery, Shamir custody; all six transports, in the devcontainer)
+	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestBarrier ./test/integration/cli/..."
 
 .PHONY: integration-test-account
 integration-test-account: ## Run pooled provider account CLI integration tests (all transports, in the devcontainer)

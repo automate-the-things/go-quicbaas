@@ -1318,6 +1318,85 @@ func TestBarrierInitShamirRemoved(t *testing.T) {
 	})
 }
 
+// barrierEmbeddedTimeout bounds one embedded CLI call: each call boots its own
+// in-process node (first boot and leader election) before the verb runs.
+const barrierEmbeddedTimeout = 90 * time.Second
+
+// newBarrierEmbeddedRunner returns a runner for the embedded transport. Each
+// CLI call on it starts a fresh in-process node whose system barrier is a
+// sealed passphrase barrier with an unknown root secret, so one call can
+// prove a verb's dispatch but no state carries from one call to the next.
+func newBarrierEmbeddedRunner(t *testing.T) *TestRunner {
+	t.Helper()
+	return &TestRunner{
+		t:         t,
+		binary:    getQuicBaaSBinary(),
+		transport: TransportEmbedded,
+		baseArgs:  []string{"--transport", "embedded"},
+	}
+}
+
+// TestBarrierEmbeddedDispatch is the embedded cell of the barrier suite: every
+// system barrier verb the CLI carries reaches go-qrdb's barrier through
+// Security().Barrier() on the embedded transport. Status and seal succeed on
+// the node's sealed barrier; unseal, unseal-shares, rekey and the recovery
+// verbs are refused by go-qrdb's seal package ("qrdb/seal: ..."), which only
+// an in-process dispatch to go-qrdb's BarrierClient can return.
+func TestBarrierEmbeddedDispatch(t *testing.T) {
+	embedded := func(cmd CommandDef) CommandDef {
+		cmd.Timeout = barrierEmbeddedTimeout
+		return cmd
+	}
+	const qrdbSeal = "qrdb/seal:"
+
+	t.Run("embedded/status", func(t *testing.T) {
+		runner := newBarrierEmbeddedRunner(t)
+		stdout, stderr, err := runner.Run(embedded(BarrierStatusJSONCommand()))
+		require.NoErrorf(t, err, "barrier status --output json: stderr=%s", stderr)
+		start := strings.Index(stdout, "{")
+		require.GreaterOrEqualf(t, start, 0, "status printed no JSON object: %s", stdout)
+		var snap barrierStatusSnapshot
+		require.NoErrorf(t, json.Unmarshal(bytes.TrimSpace([]byte(stdout[start:])), &snap),
+			"decode JSON: %s", stdout)
+		assert.True(t, snap.Sealed, "a fresh embedded node's barrier is sealed: %+v", snap)
+		assert.Equal(t, "passphrase", snap.Strategy, "embedded barrier strategy: %+v", snap)
+	})
+
+	t.Run("embedded/seal", func(t *testing.T) {
+		runner := newBarrierEmbeddedRunner(t)
+		stdout, stderr, err := runner.Run(embedded(BarrierSealAssumeYesCommand()))
+		require.NoErrorf(t, err, "barrier seal -y: stdout=%s stderr=%s", stdout, stderr)
+	})
+
+	refused := []struct {
+		name string
+		cmd  func(t *testing.T) CommandDef
+	}{
+		{"unseal", func(*testing.T) CommandDef { return BarrierUnsealCommand("not-the-root-secret") }},
+		{"unseal_shares", func(t *testing.T) CommandDef {
+			return BarrierUnsealSharesFileCommand(writeBarrierSharesFile(t, t.TempDir(),
+				[]string{"c2hhcmUx", "c2hhcmUy"}))
+		}},
+		{"rekey", func(*testing.T) CommandDef { return BarrierRekeyCommand(2, 3) }},
+		{"recovery_generate", func(*testing.T) CommandDef { return BarrierRecoveryGenerateCommand(2, 3) }},
+		{"recovery_recover", func(*testing.T) CommandDef {
+			return BarrierRecoveryRecoverCommand([]string{"a2V5MQ==", "a2V5Mg=="})
+		}},
+	}
+	for _, tc := range refused {
+		tc := tc
+		t.Run("embedded/"+tc.name, func(t *testing.T) {
+			runner := newBarrierEmbeddedRunner(t)
+			stdout, stderr, err := runner.Run(embedded(tc.cmd(t)))
+			require.Errorf(t, err, "barrier %s on a sealed embedded node must be refused: stdout=%s stderr=%s",
+				tc.name, stdout, stderr)
+			assert.Containsf(t, stdout+stderr, qrdbSeal,
+				"barrier %s must be refused by go-qrdb's barrier, not before it: stdout=%s stderr=%s",
+				tc.name, stdout, stderr)
+		})
+	}
+}
+
 // TestBarrierInit_InvalidStrategy asserts the unknown-strategy
 // validation error.
 func TestBarrierInit_InvalidStrategy(t *testing.T) {
