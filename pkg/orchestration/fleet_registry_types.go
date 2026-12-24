@@ -18,6 +18,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // FleetNodeStatus represents the lifecycle state of a registered fleet node.
@@ -137,7 +139,7 @@ type FleetNode struct {
 	// CPU, load, memory and disk — that the fleet health verdict is formed
 	// from (FleetHealthJudge). NIL MEANS NEVER MEASURED, and a node never
 	// measured is unhealthy.
-	HostMetrics *HostMetrics `json:"host_metrics,omitempty"`
+	HostMetrics *fleetregistry.HostMetrics `json:"host_metrics,omitempty"`
 
 	WorkDir      string            `json:"work_dir,omitempty"`
 	LastSeen     int64             `json:"last_seen"`
@@ -527,7 +529,7 @@ type FleetNodeObservation struct {
 	// sample, which the health verdict ages from its collection time, so a
 	// node that stops sampling turns stale at the stale bound rather than
 	// staying healthy on old news.
-	HostMetrics *HostMetrics
+	HostMetrics *fleetregistry.HostMetrics
 }
 
 // Validate rejects an observation that reports no served backend, or one whose
