@@ -18,8 +18,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// wireProjectBindings binds the SDLC binding store onto the project service,
-// so deleting a bound project is refused (go-quicbaas#891).
+// wireProjectBindings binds the SDLC binding store onto the project service
+// as its project-in-use checker, so deleting a bound project is refused
+// (go-quicbaas#891).
 //
 // It runs whether or not the SDLC module is enabled: bindings persist in the
 // tenant keyspace, and a node with the module off still serves deletes of
