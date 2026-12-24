@@ -9383,7 +9383,6 @@ paths:
           description: Response of POST /api/v1/xkms/ca/issue
       x-quicbaas-auth: permission
       x-quicbaas-permission: certs:issue
-      x-quicbaas-permission: certs:generate
   /api/v1/xkms/ca/node-link-trust:
     get:
       operationId: get_api_v1_xkms_ca_node_link_trust
