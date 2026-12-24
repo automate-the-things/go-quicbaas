@@ -11,8 +11,9 @@ RUN set -eu; \
     mkdir "$tmp/work"; cd "$tmp/work"; \
     go mod init build.local/trivy; \
     go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}"; \
+    set -- ${GO_TOOL_DEPENDENCY_FLOORS}; \
     floors=""; \
-    for floor in ${GO_TOOL_DEPENDENCY_FLOORS}; do \
+    for floor do \
       if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
     done; \
     if [ -n "$floors" ]; then go get $floors; fi; \
