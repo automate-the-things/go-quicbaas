@@ -155,18 +155,18 @@ func formatTime(t time.Time) string {
 // passphrase. Returns FailedPrecondition when the barrier is already
 // initialised, propagated from the facade.
 func (s *BarrierServer) BarrierInitialize(ctx context.Context, req *pb.BarrierInitializeRequest) (*emptypb.Empty, error) {
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
 	secret := req.GetSecret()
 	defer secure.Wipe(secret)
 	soPIN := req.GetSoPin()
 	defer secure.Wipe(soPIN)
 	userPIN := req.GetUserPin()
 	defer secure.Wipe(userPIN)
+	if err := s.requireBarrierService(); err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
+	}
 	if err := s.barrierSvc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
 		Secret: secret,
 		//secure:unwiped injected-interface the go-qrdb sdk/go transport request PIN fields (SOPin, UserPin) are strings, so the copy the request carries is unwipeable.
@@ -180,14 +180,14 @@ func (s *BarrierServer) BarrierInitialize(ctx context.Context, req *pb.BarrierIn
 
 // BarrierUnseal unseals the barrier with a passphrase.
 func (s *BarrierServer) BarrierUnseal(ctx context.Context, req *pb.BarrierUnsealRequest) (*emptypb.Empty, error) {
+	secret := req.GetSecret()
+	defer secure.Wipe(secret)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	secret := req.GetSecret()
-	defer secure.Wipe(secret)
 	if err := s.barrierSvc.BarrierUnseal(ctx, secret); err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -196,11 +196,11 @@ func (s *BarrierServer) BarrierUnseal(ctx context.Context, req *pb.BarrierUnseal
 
 // BarrierSeal transitions the barrier to the sealed state.
 func (s *BarrierServer) BarrierSeal(ctx context.Context, req *pb.BarrierSealRequest) (*emptypb.Empty, error) {
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
-	soPIN := req.GetSoPin()
-	defer secure.Wipe(soPIN)
 	if err := s.barrierSvc.BarrierSeal(ctx, &service.BarrierSealRequest{SOPIN: soPIN}); err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -230,6 +230,12 @@ func (s *BarrierServer) BarrierStatus(ctx context.Context, _ *emptypb.Empty) (*p
 // sharing. Threshold and total_shares must be positive and threshold must
 // not exceed total_shares, mirroring the REST validation.
 func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.BarrierShamirInitializeRequest) (*pb.BarrierShamirInitializeResponse, error) {
+	secret := req.GetSecret()
+	defer secure.Wipe(secret)
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
+	userPIN := req.GetUserPin()
+	defer secure.Wipe(userPIN)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
@@ -245,12 +251,6 @@ func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.Bar
 	if req.GetThreshold() > req.GetTotalShares() {
 		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total_shares")
 	}
-	secret := req.GetSecret()
-	defer secure.Wipe(secret)
-	soPIN := req.GetSoPin()
-	defer secure.Wipe(soPIN)
-	userPIN := req.GetUserPin()
-	defer secure.Wipe(userPIN)
 	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
 		Secret:      secret,
 		Threshold:   int(req.GetThreshold()),
@@ -274,14 +274,14 @@ func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.Bar
 // BarrierShamirUnsealShare submits a single Shamir share toward the
 // unseal quorum.
 func (s *BarrierServer) BarrierShamirUnsealShare(ctx context.Context, req *pb.BarrierShamirUnsealShareRequest) (*pb.BarrierShamirUnsealShareResponse, error) {
+	share := req.GetShare()
+	defer secure.Wipe(share)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	share := req.GetShare()
-	defer secure.Wipe(share)
 	if len(share) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "share is required")
 	}
@@ -301,14 +301,14 @@ func (s *BarrierServer) BarrierShamirUnsealShare(ctx context.Context, req *pb.Ba
 // BarrierShamirUnsealShares unseals the barrier with a complete set of
 // shares supplied in one call.
 func (s *BarrierServer) BarrierShamirUnsealShares(ctx context.Context, req *pb.BarrierShamirUnsealSharesRequest) (*emptypb.Empty, error) {
+	shares := req.GetShares()
+	defer wipeShares(shares)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	shares := req.GetShares()
-	defer wipeShares(shares)
 	if len(shares) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "shares is required")
 	}
@@ -320,6 +320,8 @@ func (s *BarrierServer) BarrierShamirUnsealShares(ctx context.Context, req *pb.B
 
 // BarrierRekey regenerates Shamir shares for the existing root key.
 func (s *BarrierServer) BarrierRekey(ctx context.Context, req *pb.BarrierRekeyRequest) (*pb.BarrierShamirInitializeResponse, error) {
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
@@ -335,8 +337,6 @@ func (s *BarrierServer) BarrierRekey(ctx context.Context, req *pb.BarrierRekeyRe
 	if req.GetThreshold() > req.GetTotal() {
 		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
 	}
-	soPIN := req.GetSoPin()
-	defer secure.Wipe(soPIN)
 	info, err := s.barrierSvc.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{
 		Threshold: int(req.GetThreshold()),
 		Total:     int(req.GetTotal()),
@@ -357,6 +357,8 @@ func (s *BarrierServer) BarrierRekey(ctx context.Context, req *pb.BarrierRekeyRe
 
 // BarrierRecoveryGenerate generates a fresh set of recovery shares.
 func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.BarrierRecoveryGenerateRequest) (*pb.BarrierRecoveryKeysResponse, error) {
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
@@ -372,8 +374,6 @@ func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.Bar
 	if req.GetThreshold() > req.GetTotal() {
 		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
 	}
-	soPIN := req.GetSoPin()
-	defer secure.Wipe(soPIN)
 	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
 		Threshold: int(req.GetThreshold()),
 		Total:     int(req.GetTotal()),
@@ -394,14 +394,14 @@ func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.Bar
 
 // BarrierRecoveryRecover unseals the barrier using recovery shares.
 func (s *BarrierServer) BarrierRecoveryRecover(ctx context.Context, req *pb.BarrierRecoveryRecoverRequest) (*emptypb.Empty, error) {
+	keys := req.GetKeys()
+	defer wipeShares(keys)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	keys := req.GetKeys()
-	defer wipeShares(keys)
 	if len(keys) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "keys is required")
 	}
@@ -437,14 +437,14 @@ func (s *BarrierServer) BarrierRecoveryStatus(ctx context.Context, _ *emptypb.Em
 // BarrierRootToken generates a fresh root token by proving knowledge of
 // the master key through Shamir shares.
 func (s *BarrierServer) BarrierRootToken(ctx context.Context, req *pb.BarrierRootTokenRequest) (*pb.BarrierRootTokenResponse, error) {
+	shares := req.GetShares()
+	defer wipeShares(shares)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	shares := req.GetShares()
-	defer wipeShares(shares)
 	if len(shares) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "shares is required")
 	}
