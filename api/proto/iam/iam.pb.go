@@ -5159,22 +5159,101 @@ func (x *RotateAppSecretRequest) GetClientId() string {
 	return ""
 }
 
-// Policy CRUD messages
-type CreatePolicyRequest struct {
+// PolicyRule is one structured policy rule: the engine's rule without
+// conditions. effect is "allow" or "deny".
+type PolicyRule struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	Labels        map[string]string      `protobuf:"bytes,4,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Priority      int32                  `protobuf:"varint,5,opt,name=priority,proto3" json:"priority,omitempty"`
-	SpecYaml      []byte                 `protobuf:"bytes,6,opt,name=spec_yaml,json=specYaml,proto3" json:"spec_yaml,omitempty"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Effect        string                 `protobuf:"bytes,2,opt,name=effect,proto3" json:"effect,omitempty"`
+	Priority      int32                  `protobuf:"varint,3,opt,name=priority,proto3" json:"priority,omitempty"`
+	Actions       []string               `protobuf:"bytes,4,rep,name=actions,proto3" json:"actions,omitempty"`
+	Resources     []string               `protobuf:"bytes,5,rep,name=resources,proto3" json:"resources,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PolicyRule) Reset() {
+	*x = PolicyRule{}
+	mi := &file_api_proto_iam_iam_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PolicyRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PolicyRule) ProtoMessage() {}
+
+func (x *PolicyRule) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_iam_iam_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PolicyRule.ProtoReflect.Descriptor instead.
+func (*PolicyRule) Descriptor() ([]byte, []int) {
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *PolicyRule) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PolicyRule) GetEffect() string {
+	if x != nil {
+		return x.Effect
+	}
+	return ""
+}
+
+func (x *PolicyRule) GetPriority() int32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+func (x *PolicyRule) GetActions() []string {
+	if x != nil {
+		return x.Actions
+	}
+	return nil
+}
+
+func (x *PolicyRule) GetResources() []string {
+	if x != nil {
+		return x.Resources
+	}
+	return nil
+}
+
+type CreatePolicyRequest struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	TenantId    string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Name        string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Description string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	Labels      map[string]string      `protobuf:"bytes,4,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Priority    int32                  `protobuf:"varint,5,opt,name=priority,proto3" json:"priority,omitempty"`
+	SpecYaml    []byte                 `protobuf:"bytes,6,opt,name=spec_yaml,json=specYaml,proto3" json:"spec_yaml,omitempty"`
+	// Structured rules; set either these or spec_yaml, not both.
+	Rules         []*PolicyRule `protobuf:"bytes,7,rep,name=rules,proto3" json:"rules,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreatePolicyRequest) Reset() {
 	*x = CreatePolicyRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[65]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5186,7 +5265,7 @@ func (x *CreatePolicyRequest) String() string {
 func (*CreatePolicyRequest) ProtoMessage() {}
 
 func (x *CreatePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[65]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5199,7 +5278,7 @@ func (x *CreatePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreatePolicyRequest.ProtoReflect.Descriptor instead.
 func (*CreatePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{65}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *CreatePolicyRequest) GetTenantId() string {
@@ -5244,6 +5323,13 @@ func (x *CreatePolicyRequest) GetSpecYaml() []byte {
 	return nil
 }
 
+func (x *CreatePolicyRequest) GetRules() []*PolicyRule {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
 type GetPolicyRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
@@ -5254,7 +5340,7 @@ type GetPolicyRequest struct {
 
 func (x *GetPolicyRequest) Reset() {
 	*x = GetPolicyRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[66]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5266,7 +5352,7 @@ func (x *GetPolicyRequest) String() string {
 func (*GetPolicyRequest) ProtoMessage() {}
 
 func (x *GetPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[66]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5279,7 +5365,7 @@ func (x *GetPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPolicyRequest.ProtoReflect.Descriptor instead.
 func (*GetPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{66}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *GetPolicyRequest) GetTenantId() string {
@@ -5297,20 +5383,22 @@ func (x *GetPolicyRequest) GetPolicyName() string {
 }
 
 type UpdatePolicyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	PolicyName    string                 `protobuf:"bytes,2,opt,name=policy_name,json=policyName,proto3" json:"policy_name,omitempty"`
-	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	Labels        map[string]string      `protobuf:"bytes,4,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Priority      int32                  `protobuf:"varint,5,opt,name=priority,proto3" json:"priority,omitempty"`
-	SpecYaml      []byte                 `protobuf:"bytes,6,opt,name=spec_yaml,json=specYaml,proto3" json:"spec_yaml,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	TenantId    string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	PolicyName  string                 `protobuf:"bytes,2,opt,name=policy_name,json=policyName,proto3" json:"policy_name,omitempty"`
+	Description string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	Labels      map[string]string      `protobuf:"bytes,4,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Priority    int32                  `protobuf:"varint,5,opt,name=priority,proto3" json:"priority,omitempty"`
+	SpecYaml    []byte                 `protobuf:"bytes,6,opt,name=spec_yaml,json=specYaml,proto3" json:"spec_yaml,omitempty"`
+	// Structured rules; set either these or spec_yaml, not both.
+	Rules         []*PolicyRule `protobuf:"bytes,7,rep,name=rules,proto3" json:"rules,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpdatePolicyRequest) Reset() {
 	*x = UpdatePolicyRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[67]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5322,7 +5410,7 @@ func (x *UpdatePolicyRequest) String() string {
 func (*UpdatePolicyRequest) ProtoMessage() {}
 
 func (x *UpdatePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[67]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5335,7 +5423,7 @@ func (x *UpdatePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdatePolicyRequest.ProtoReflect.Descriptor instead.
 func (*UpdatePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{67}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *UpdatePolicyRequest) GetTenantId() string {
@@ -5380,6 +5468,13 @@ func (x *UpdatePolicyRequest) GetSpecYaml() []byte {
 	return nil
 }
 
+func (x *UpdatePolicyRequest) GetRules() []*PolicyRule {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
 type DeletePolicyRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
@@ -5390,7 +5485,7 @@ type DeletePolicyRequest struct {
 
 func (x *DeletePolicyRequest) Reset() {
 	*x = DeletePolicyRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[68]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5402,7 +5497,7 @@ func (x *DeletePolicyRequest) String() string {
 func (*DeletePolicyRequest) ProtoMessage() {}
 
 func (x *DeletePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[68]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5415,7 +5510,7 @@ func (x *DeletePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePolicyRequest.ProtoReflect.Descriptor instead.
 func (*DeletePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{68}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *DeletePolicyRequest) GetTenantId() string {
@@ -5441,7 +5536,7 @@ type DeletePolicyResponse struct {
 
 func (x *DeletePolicyResponse) Reset() {
 	*x = DeletePolicyResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[69]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5453,7 +5548,7 @@ func (x *DeletePolicyResponse) String() string {
 func (*DeletePolicyResponse) ProtoMessage() {}
 
 func (x *DeletePolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[69]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5466,7 +5561,7 @@ func (x *DeletePolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePolicyResponse.ProtoReflect.Descriptor instead.
 func (*DeletePolicyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{69}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *DeletePolicyResponse) GetSuccess() bool {
@@ -5487,7 +5582,7 @@ type ListPoliciesRequest struct {
 
 func (x *ListPoliciesRequest) Reset() {
 	*x = ListPoliciesRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[70]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5499,7 +5594,7 @@ func (x *ListPoliciesRequest) String() string {
 func (*ListPoliciesRequest) ProtoMessage() {}
 
 func (x *ListPoliciesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[70]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5512,7 +5607,7 @@ func (x *ListPoliciesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPoliciesRequest.ProtoReflect.Descriptor instead.
 func (*ListPoliciesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{70}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *ListPoliciesRequest) GetTenantId() string {
@@ -5546,7 +5641,7 @@ type ListPoliciesResponse struct {
 
 func (x *ListPoliciesResponse) Reset() {
 	*x = ListPoliciesResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[71]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5558,7 +5653,7 @@ func (x *ListPoliciesResponse) String() string {
 func (*ListPoliciesResponse) ProtoMessage() {}
 
 func (x *ListPoliciesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[71]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5571,7 +5666,7 @@ func (x *ListPoliciesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPoliciesResponse.ProtoReflect.Descriptor instead.
 func (*ListPoliciesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{71}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ListPoliciesResponse) GetPolicies() []*Policy {
@@ -5602,7 +5697,7 @@ type ValidatePolicyRequest struct {
 
 func (x *ValidatePolicyRequest) Reset() {
 	*x = ValidatePolicyRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[72]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5614,7 +5709,7 @@ func (x *ValidatePolicyRequest) String() string {
 func (*ValidatePolicyRequest) ProtoMessage() {}
 
 func (x *ValidatePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[72]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5627,7 +5722,7 @@ func (x *ValidatePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidatePolicyRequest.ProtoReflect.Descriptor instead.
 func (*ValidatePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{72}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *ValidatePolicyRequest) GetTenantId() string {
@@ -5661,7 +5756,7 @@ type ValidatePolicyResponse struct {
 
 func (x *ValidatePolicyResponse) Reset() {
 	*x = ValidatePolicyResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[73]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5673,7 +5768,7 @@ func (x *ValidatePolicyResponse) String() string {
 func (*ValidatePolicyResponse) ProtoMessage() {}
 
 func (x *ValidatePolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[73]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5686,7 +5781,7 @@ func (x *ValidatePolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidatePolicyResponse.ProtoReflect.Descriptor instead.
 func (*ValidatePolicyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{73}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ValidatePolicyResponse) GetValid() bool {
@@ -5716,7 +5811,7 @@ type TestPolicyRequest struct {
 
 func (x *TestPolicyRequest) Reset() {
 	*x = TestPolicyRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[74]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5728,7 +5823,7 @@ func (x *TestPolicyRequest) String() string {
 func (*TestPolicyRequest) ProtoMessage() {}
 
 func (x *TestPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[74]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5741,7 +5836,7 @@ func (x *TestPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestPolicyRequest.ProtoReflect.Descriptor instead.
 func (*TestPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{74}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *TestPolicyRequest) GetTenantId() string {
@@ -5791,7 +5886,7 @@ type TestPolicyResponse struct {
 
 func (x *TestPolicyResponse) Reset() {
 	*x = TestPolicyResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[75]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5803,7 +5898,7 @@ func (x *TestPolicyResponse) String() string {
 func (*TestPolicyResponse) ProtoMessage() {}
 
 func (x *TestPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[75]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5816,7 +5911,7 @@ func (x *TestPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestPolicyResponse.ProtoReflect.Descriptor instead.
 func (*TestPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{75}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *TestPolicyResponse) GetAllowed() bool {
@@ -5858,7 +5953,7 @@ type ResourceScope struct {
 
 func (x *ResourceScope) Reset() {
 	*x = ResourceScope{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[76]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5870,7 +5965,7 @@ func (x *ResourceScope) String() string {
 func (*ResourceScope) ProtoMessage() {}
 
 func (x *ResourceScope) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[76]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5883,7 +5978,7 @@ func (x *ResourceScope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResourceScope.ProtoReflect.Descriptor instead.
 func (*ResourceScope) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{76}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *ResourceScope) GetResourceType() string {
@@ -5922,7 +6017,7 @@ type AdminAssignment struct {
 
 func (x *AdminAssignment) Reset() {
 	*x = AdminAssignment{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[77]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5934,7 +6029,7 @@ func (x *AdminAssignment) String() string {
 func (*AdminAssignment) ProtoMessage() {}
 
 func (x *AdminAssignment) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[77]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5947,7 +6042,7 @@ func (x *AdminAssignment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdminAssignment.ProtoReflect.Descriptor instead.
 func (*AdminAssignment) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{77}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *AdminAssignment) GetId() string {
@@ -6052,7 +6147,7 @@ type AdminAssignmentList struct {
 
 func (x *AdminAssignmentList) Reset() {
 	*x = AdminAssignmentList{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[78]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6064,7 +6159,7 @@ func (x *AdminAssignmentList) String() string {
 func (*AdminAssignmentList) ProtoMessage() {}
 
 func (x *AdminAssignmentList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[78]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6077,7 +6172,7 @@ func (x *AdminAssignmentList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdminAssignmentList.ProtoReflect.Descriptor instead.
 func (*AdminAssignmentList) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{78}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *AdminAssignmentList) GetAssignments() []*AdminAssignment {
@@ -6112,7 +6207,7 @@ type CreateAdminAssignmentRequest struct {
 
 func (x *CreateAdminAssignmentRequest) Reset() {
 	*x = CreateAdminAssignmentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[79]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6124,7 +6219,7 @@ func (x *CreateAdminAssignmentRequest) String() string {
 func (*CreateAdminAssignmentRequest) ProtoMessage() {}
 
 func (x *CreateAdminAssignmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[79]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6137,7 +6232,7 @@ func (x *CreateAdminAssignmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAdminAssignmentRequest.ProtoReflect.Descriptor instead.
 func (*CreateAdminAssignmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{79}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *CreateAdminAssignmentRequest) GetUserId() string {
@@ -6213,7 +6308,7 @@ type GetAdminAssignmentRequest struct {
 
 func (x *GetAdminAssignmentRequest) Reset() {
 	*x = GetAdminAssignmentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[80]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6225,7 +6320,7 @@ func (x *GetAdminAssignmentRequest) String() string {
 func (*GetAdminAssignmentRequest) ProtoMessage() {}
 
 func (x *GetAdminAssignmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[80]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6238,7 +6333,7 @@ func (x *GetAdminAssignmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAdminAssignmentRequest.ProtoReflect.Descriptor instead.
 func (*GetAdminAssignmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{80}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *GetAdminAssignmentRequest) GetId() string {
@@ -6266,7 +6361,7 @@ type UpdateAdminAssignmentRequest struct {
 
 func (x *UpdateAdminAssignmentRequest) Reset() {
 	*x = UpdateAdminAssignmentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[81]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6278,7 +6373,7 @@ func (x *UpdateAdminAssignmentRequest) String() string {
 func (*UpdateAdminAssignmentRequest) ProtoMessage() {}
 
 func (x *UpdateAdminAssignmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[81]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6291,7 +6386,7 @@ func (x *UpdateAdminAssignmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAdminAssignmentRequest.ProtoReflect.Descriptor instead.
 func (*UpdateAdminAssignmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{81}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *UpdateAdminAssignmentRequest) GetId() string {
@@ -6367,7 +6462,7 @@ type DeleteAdminAssignmentRequest struct {
 
 func (x *DeleteAdminAssignmentRequest) Reset() {
 	*x = DeleteAdminAssignmentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[82]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6379,7 +6474,7 @@ func (x *DeleteAdminAssignmentRequest) String() string {
 func (*DeleteAdminAssignmentRequest) ProtoMessage() {}
 
 func (x *DeleteAdminAssignmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[82]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6392,7 +6487,7 @@ func (x *DeleteAdminAssignmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAdminAssignmentRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAdminAssignmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{82}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *DeleteAdminAssignmentRequest) GetId() string {
@@ -6412,7 +6507,7 @@ type DeleteAdminAssignmentResponse struct {
 
 func (x *DeleteAdminAssignmentResponse) Reset() {
 	*x = DeleteAdminAssignmentResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[83]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6424,7 +6519,7 @@ func (x *DeleteAdminAssignmentResponse) String() string {
 func (*DeleteAdminAssignmentResponse) ProtoMessage() {}
 
 func (x *DeleteAdminAssignmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[83]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6437,7 +6532,7 @@ func (x *DeleteAdminAssignmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAdminAssignmentResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAdminAssignmentResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{83}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *DeleteAdminAssignmentResponse) GetSuccess() bool {
@@ -6462,7 +6557,7 @@ type ListAdminAssignmentsRequest struct {
 
 func (x *ListAdminAssignmentsRequest) Reset() {
 	*x = ListAdminAssignmentsRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[84]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6474,7 +6569,7 @@ func (x *ListAdminAssignmentsRequest) String() string {
 func (*ListAdminAssignmentsRequest) ProtoMessage() {}
 
 func (x *ListAdminAssignmentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[84]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6487,7 +6582,7 @@ func (x *ListAdminAssignmentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAdminAssignmentsRequest.ProtoReflect.Descriptor instead.
 func (*ListAdminAssignmentsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{84}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *ListAdminAssignmentsRequest) GetUserId() string {
@@ -6546,7 +6641,7 @@ type CheckAdminPermissionRequest struct {
 
 func (x *CheckAdminPermissionRequest) Reset() {
 	*x = CheckAdminPermissionRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[85]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6558,7 +6653,7 @@ func (x *CheckAdminPermissionRequest) String() string {
 func (*CheckAdminPermissionRequest) ProtoMessage() {}
 
 func (x *CheckAdminPermissionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[85]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6571,7 +6666,7 @@ func (x *CheckAdminPermissionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckAdminPermissionRequest.ProtoReflect.Descriptor instead.
 func (*CheckAdminPermissionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{85}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *CheckAdminPermissionRequest) GetUserId() string {
@@ -6622,7 +6717,7 @@ type CheckAdminPermissionResponse struct {
 
 func (x *CheckAdminPermissionResponse) Reset() {
 	*x = CheckAdminPermissionResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[86]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6634,7 +6729,7 @@ func (x *CheckAdminPermissionResponse) String() string {
 func (*CheckAdminPermissionResponse) ProtoMessage() {}
 
 func (x *CheckAdminPermissionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[86]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6647,7 +6742,7 @@ func (x *CheckAdminPermissionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckAdminPermissionResponse.ProtoReflect.Descriptor instead.
 func (*CheckAdminPermissionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{86}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *CheckAdminPermissionResponse) GetAllowed() bool {
@@ -6696,7 +6791,7 @@ type ImpersonationSession struct {
 
 func (x *ImpersonationSession) Reset() {
 	*x = ImpersonationSession{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[87]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6708,7 +6803,7 @@ func (x *ImpersonationSession) String() string {
 func (*ImpersonationSession) ProtoMessage() {}
 
 func (x *ImpersonationSession) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[87]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6721,7 +6816,7 @@ func (x *ImpersonationSession) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImpersonationSession.ProtoReflect.Descriptor instead.
 func (*ImpersonationSession) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{87}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *ImpersonationSession) GetId() string {
@@ -6797,7 +6892,7 @@ type ImpersonationSessionList struct {
 
 func (x *ImpersonationSessionList) Reset() {
 	*x = ImpersonationSessionList{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[88]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6809,7 +6904,7 @@ func (x *ImpersonationSessionList) String() string {
 func (*ImpersonationSessionList) ProtoMessage() {}
 
 func (x *ImpersonationSessionList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[88]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6822,7 +6917,7 @@ func (x *ImpersonationSessionList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImpersonationSessionList.ProtoReflect.Descriptor instead.
 func (*ImpersonationSessionList) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{88}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *ImpersonationSessionList) GetSessions() []*ImpersonationSession {
@@ -6851,7 +6946,7 @@ type StartImpersonationRequest struct {
 
 func (x *StartImpersonationRequest) Reset() {
 	*x = StartImpersonationRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[89]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6863,7 +6958,7 @@ func (x *StartImpersonationRequest) String() string {
 func (*StartImpersonationRequest) ProtoMessage() {}
 
 func (x *StartImpersonationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[89]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6876,7 +6971,7 @@ func (x *StartImpersonationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartImpersonationRequest.ProtoReflect.Descriptor instead.
 func (*StartImpersonationRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{89}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *StartImpersonationRequest) GetTargetUserId() string {
@@ -6917,7 +7012,7 @@ type EndImpersonationRequest struct {
 
 func (x *EndImpersonationRequest) Reset() {
 	*x = EndImpersonationRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[90]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6929,7 +7024,7 @@ func (x *EndImpersonationRequest) String() string {
 func (*EndImpersonationRequest) ProtoMessage() {}
 
 func (x *EndImpersonationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[90]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6942,7 +7037,7 @@ func (x *EndImpersonationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndImpersonationRequest.ProtoReflect.Descriptor instead.
 func (*EndImpersonationRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{90}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *EndImpersonationRequest) GetSessionId() string {
@@ -6962,7 +7057,7 @@ type EndImpersonationResponse struct {
 
 func (x *EndImpersonationResponse) Reset() {
 	*x = EndImpersonationResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[91]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6974,7 +7069,7 @@ func (x *EndImpersonationResponse) String() string {
 func (*EndImpersonationResponse) ProtoMessage() {}
 
 func (x *EndImpersonationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[91]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6987,7 +7082,7 @@ func (x *EndImpersonationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndImpersonationResponse.ProtoReflect.Descriptor instead.
 func (*EndImpersonationResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{91}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *EndImpersonationResponse) GetSuccess() bool {
@@ -7007,7 +7102,7 @@ type GetActiveImpersonationsRequest struct {
 
 func (x *GetActiveImpersonationsRequest) Reset() {
 	*x = GetActiveImpersonationsRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[92]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7019,7 +7114,7 @@ func (x *GetActiveImpersonationsRequest) String() string {
 func (*GetActiveImpersonationsRequest) ProtoMessage() {}
 
 func (x *GetActiveImpersonationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[92]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7032,7 +7127,7 @@ func (x *GetActiveImpersonationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetActiveImpersonationsRequest.ProtoReflect.Descriptor instead.
 func (*GetActiveImpersonationsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{92}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *GetActiveImpersonationsRequest) GetAdminUserId() string {
@@ -7065,7 +7160,7 @@ type Consent struct {
 
 func (x *Consent) Reset() {
 	*x = Consent{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[93]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7077,7 +7172,7 @@ func (x *Consent) String() string {
 func (*Consent) ProtoMessage() {}
 
 func (x *Consent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[93]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7090,7 +7185,7 @@ func (x *Consent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Consent.ProtoReflect.Descriptor instead.
 func (*Consent) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{93}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *Consent) GetId() string {
@@ -7202,7 +7297,7 @@ type ConsentList struct {
 
 func (x *ConsentList) Reset() {
 	*x = ConsentList{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[94]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7214,7 +7309,7 @@ func (x *ConsentList) String() string {
 func (*ConsentList) ProtoMessage() {}
 
 func (x *ConsentList) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[94]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7227,7 +7322,7 @@ func (x *ConsentList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsentList.ProtoReflect.Descriptor instead.
 func (*ConsentList) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{94}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *ConsentList) GetConsents() []*Consent {
@@ -7260,7 +7355,7 @@ type GrantConsentRequest struct {
 
 func (x *GrantConsentRequest) Reset() {
 	*x = GrantConsentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[95]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7272,7 +7367,7 @@ func (x *GrantConsentRequest) String() string {
 func (*GrantConsentRequest) ProtoMessage() {}
 
 func (x *GrantConsentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[95]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7285,7 +7380,7 @@ func (x *GrantConsentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantConsentRequest.ProtoReflect.Descriptor instead.
 func (*GrantConsentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{95}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *GrantConsentRequest) GetTenantId() string {
@@ -7351,7 +7446,7 @@ type WithdrawConsentRequest struct {
 
 func (x *WithdrawConsentRequest) Reset() {
 	*x = WithdrawConsentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[96]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7363,7 +7458,7 @@ func (x *WithdrawConsentRequest) String() string {
 func (*WithdrawConsentRequest) ProtoMessage() {}
 
 func (x *WithdrawConsentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[96]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7376,7 +7471,7 @@ func (x *WithdrawConsentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WithdrawConsentRequest.ProtoReflect.Descriptor instead.
 func (*WithdrawConsentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{96}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *WithdrawConsentRequest) GetTenantId() string {
@@ -7424,7 +7519,7 @@ type WithdrawConsentResponse struct {
 
 func (x *WithdrawConsentResponse) Reset() {
 	*x = WithdrawConsentResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[97]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7436,7 +7531,7 @@ func (x *WithdrawConsentResponse) String() string {
 func (*WithdrawConsentResponse) ProtoMessage() {}
 
 func (x *WithdrawConsentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[97]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7449,7 +7544,7 @@ func (x *WithdrawConsentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WithdrawConsentResponse.ProtoReflect.Descriptor instead.
 func (*WithdrawConsentResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{97}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *WithdrawConsentResponse) GetSuccess() bool {
@@ -7471,7 +7566,7 @@ type GetConsentRequest struct {
 
 func (x *GetConsentRequest) Reset() {
 	*x = GetConsentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[98]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7483,7 +7578,7 @@ func (x *GetConsentRequest) String() string {
 func (*GetConsentRequest) ProtoMessage() {}
 
 func (x *GetConsentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[98]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7496,7 +7591,7 @@ func (x *GetConsentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConsentRequest.ProtoReflect.Descriptor instead.
 func (*GetConsentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{98}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *GetConsentRequest) GetTenantId() string {
@@ -7531,7 +7626,7 @@ type ListUserConsentsRequest struct {
 
 func (x *ListUserConsentsRequest) Reset() {
 	*x = ListUserConsentsRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[99]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7543,7 +7638,7 @@ func (x *ListUserConsentsRequest) String() string {
 func (*ListUserConsentsRequest) ProtoMessage() {}
 
 func (x *ListUserConsentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[99]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7556,7 +7651,7 @@ func (x *ListUserConsentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListUserConsentsRequest.ProtoReflect.Descriptor instead.
 func (*ListUserConsentsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{99}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *ListUserConsentsRequest) GetTenantId() string {
@@ -7598,7 +7693,7 @@ type DataExportRequest struct {
 
 func (x *DataExportRequest) Reset() {
 	*x = DataExportRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[100]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7610,7 +7705,7 @@ func (x *DataExportRequest) String() string {
 func (*DataExportRequest) ProtoMessage() {}
 
 func (x *DataExportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[100]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7623,7 +7718,7 @@ func (x *DataExportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DataExportRequest.ProtoReflect.Descriptor instead.
 func (*DataExportRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{100}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *DataExportRequest) GetId() string {
@@ -7753,7 +7848,7 @@ type RequestExportRequest struct {
 
 func (x *RequestExportRequest) Reset() {
 	*x = RequestExportRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[101]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7765,7 +7860,7 @@ func (x *RequestExportRequest) String() string {
 func (*RequestExportRequest) ProtoMessage() {}
 
 func (x *RequestExportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[101]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7778,7 +7873,7 @@ func (x *RequestExportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestExportRequest.ProtoReflect.Descriptor instead.
 func (*RequestExportRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{101}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *RequestExportRequest) GetTenantId() string {
@@ -7833,7 +7928,7 @@ type GetExportStatusRequest struct {
 
 func (x *GetExportStatusRequest) Reset() {
 	*x = GetExportStatusRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[102]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7845,7 +7940,7 @@ func (x *GetExportStatusRequest) String() string {
 func (*GetExportStatusRequest) ProtoMessage() {}
 
 func (x *GetExportStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[102]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7858,7 +7953,7 @@ func (x *GetExportStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetExportStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetExportStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{102}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *GetExportStatusRequest) GetExportId() string {
@@ -7878,7 +7973,7 @@ type GenerateExportRequest struct {
 
 func (x *GenerateExportRequest) Reset() {
 	*x = GenerateExportRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[103]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7890,7 +7985,7 @@ func (x *GenerateExportRequest) String() string {
 func (*GenerateExportRequest) ProtoMessage() {}
 
 func (x *GenerateExportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[103]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7903,7 +7998,7 @@ func (x *GenerateExportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateExportRequest.ProtoReflect.Descriptor instead.
 func (*GenerateExportRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{103}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *GenerateExportRequest) GetExportId() string {
@@ -7930,7 +8025,7 @@ type UserDataExport struct {
 
 func (x *UserDataExport) Reset() {
 	*x = UserDataExport{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[104]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7942,7 +8037,7 @@ func (x *UserDataExport) String() string {
 func (*UserDataExport) ProtoMessage() {}
 
 func (x *UserDataExport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[104]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7955,7 +8050,7 @@ func (x *UserDataExport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserDataExport.ProtoReflect.Descriptor instead.
 func (*UserDataExport) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{104}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *UserDataExport) GetExportMetadata() *ExportMetadata {
@@ -8030,7 +8125,7 @@ type ExportMetadata struct {
 
 func (x *ExportMetadata) Reset() {
 	*x = ExportMetadata{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[105]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8042,7 +8137,7 @@ func (x *ExportMetadata) String() string {
 func (*ExportMetadata) ProtoMessage() {}
 
 func (x *ExportMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[105]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8055,7 +8150,7 @@ func (x *ExportMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportMetadata.ProtoReflect.Descriptor instead.
 func (*ExportMetadata) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{105}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *ExportMetadata) GetExportId() string {
@@ -8123,7 +8218,7 @@ type UserProfileExport struct {
 
 func (x *UserProfileExport) Reset() {
 	*x = UserProfileExport{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[106]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8135,7 +8230,7 @@ func (x *UserProfileExport) String() string {
 func (*UserProfileExport) ProtoMessage() {}
 
 func (x *UserProfileExport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[106]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8148,7 +8243,7 @@ func (x *UserProfileExport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserProfileExport.ProtoReflect.Descriptor instead.
 func (*UserProfileExport) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{106}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *UserProfileExport) GetId() string {
@@ -8217,7 +8312,7 @@ type SessionExport struct {
 
 func (x *SessionExport) Reset() {
 	*x = SessionExport{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[107]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8229,7 +8324,7 @@ func (x *SessionExport) String() string {
 func (*SessionExport) ProtoMessage() {}
 
 func (x *SessionExport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[107]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8242,7 +8337,7 @@ func (x *SessionExport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionExport.ProtoReflect.Descriptor instead.
 func (*SessionExport) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{107}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *SessionExport) GetId() string {
@@ -8315,7 +8410,7 @@ type ConsentExport struct {
 
 func (x *ConsentExport) Reset() {
 	*x = ConsentExport{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[108]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8327,7 +8422,7 @@ func (x *ConsentExport) String() string {
 func (*ConsentExport) ProtoMessage() {}
 
 func (x *ConsentExport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[108]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8340,7 +8435,7 @@ func (x *ConsentExport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsentExport.ProtoReflect.Descriptor instead.
 func (*ConsentExport) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{108}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *ConsentExport) GetPurpose() ConsentPurpose {
@@ -8390,7 +8485,7 @@ type RoleAssignmentExport struct {
 
 func (x *RoleAssignmentExport) Reset() {
 	*x = RoleAssignmentExport{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[109]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8402,7 +8497,7 @@ func (x *RoleAssignmentExport) String() string {
 func (*RoleAssignmentExport) ProtoMessage() {}
 
 func (x *RoleAssignmentExport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[109]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8415,7 +8510,7 @@ func (x *RoleAssignmentExport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoleAssignmentExport.ProtoReflect.Descriptor instead.
 func (*RoleAssignmentExport) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{109}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *RoleAssignmentExport) GetRoleId() string {
@@ -8453,7 +8548,7 @@ type AuditLogExport struct {
 
 func (x *AuditLogExport) Reset() {
 	*x = AuditLogExport{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[110]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8465,7 +8560,7 @@ func (x *AuditLogExport) String() string {
 func (*AuditLogExport) ProtoMessage() {}
 
 func (x *AuditLogExport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[110]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8478,7 +8573,7 @@ func (x *AuditLogExport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditLogExport.ProtoReflect.Descriptor instead.
 func (*AuditLogExport) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{110}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *AuditLogExport) GetTimestamp() *timestamppb.Timestamp {
@@ -8532,7 +8627,7 @@ type CredentialExport struct {
 
 func (x *CredentialExport) Reset() {
 	*x = CredentialExport{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[111]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8544,7 +8639,7 @@ func (x *CredentialExport) String() string {
 func (*CredentialExport) ProtoMessage() {}
 
 func (x *CredentialExport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[111]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8557,7 +8652,7 @@ func (x *CredentialExport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialExport.ProtoReflect.Descriptor instead.
 func (*CredentialExport) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{111}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *CredentialExport) GetId() string {
@@ -8622,7 +8717,7 @@ type MFAInfoExport struct {
 
 func (x *MFAInfoExport) Reset() {
 	*x = MFAInfoExport{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[112]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8634,7 +8729,7 @@ func (x *MFAInfoExport) String() string {
 func (*MFAInfoExport) ProtoMessage() {}
 
 func (x *MFAInfoExport) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[112]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8647,7 +8742,7 @@ func (x *MFAInfoExport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MFAInfoExport.ProtoReflect.Descriptor instead.
 func (*MFAInfoExport) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{112}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *MFAInfoExport) GetEnabled() bool {
@@ -8704,7 +8799,7 @@ type DataDeletionRequest struct {
 
 func (x *DataDeletionRequest) Reset() {
 	*x = DataDeletionRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[113]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8716,7 +8811,7 @@ func (x *DataDeletionRequest) String() string {
 func (*DataDeletionRequest) ProtoMessage() {}
 
 func (x *DataDeletionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[113]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8729,7 +8824,7 @@ func (x *DataDeletionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DataDeletionRequest.ProtoReflect.Descriptor instead.
 func (*DataDeletionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{113}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *DataDeletionRequest) GetId() string {
@@ -8867,7 +8962,7 @@ type RequestDeletionRequest struct {
 
 func (x *RequestDeletionRequest) Reset() {
 	*x = RequestDeletionRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[114]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8879,7 +8974,7 @@ func (x *RequestDeletionRequest) String() string {
 func (*RequestDeletionRequest) ProtoMessage() {}
 
 func (x *RequestDeletionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[114]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8892,7 +8987,7 @@ func (x *RequestDeletionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestDeletionRequest.ProtoReflect.Descriptor instead.
 func (*RequestDeletionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{114}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *RequestDeletionRequest) GetTenantId() string {
@@ -8955,7 +9050,7 @@ type CancelDeletionRequest struct {
 
 func (x *CancelDeletionRequest) Reset() {
 	*x = CancelDeletionRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[115]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8967,7 +9062,7 @@ func (x *CancelDeletionRequest) String() string {
 func (*CancelDeletionRequest) ProtoMessage() {}
 
 func (x *CancelDeletionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[115]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8980,7 +9075,7 @@ func (x *CancelDeletionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelDeletionRequest.ProtoReflect.Descriptor instead.
 func (*CancelDeletionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{115}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *CancelDeletionRequest) GetDeletionId() string {
@@ -9007,7 +9102,7 @@ type CancelDeletionResponse struct {
 
 func (x *CancelDeletionResponse) Reset() {
 	*x = CancelDeletionResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[116]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9019,7 +9114,7 @@ func (x *CancelDeletionResponse) String() string {
 func (*CancelDeletionResponse) ProtoMessage() {}
 
 func (x *CancelDeletionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[116]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9032,7 +9127,7 @@ func (x *CancelDeletionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelDeletionResponse.ProtoReflect.Descriptor instead.
 func (*CancelDeletionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{116}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *CancelDeletionResponse) GetSuccess() bool {
@@ -9052,7 +9147,7 @@ type ProcessDeletionRequest struct {
 
 func (x *ProcessDeletionRequest) Reset() {
 	*x = ProcessDeletionRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[117]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9064,7 +9159,7 @@ func (x *ProcessDeletionRequest) String() string {
 func (*ProcessDeletionRequest) ProtoMessage() {}
 
 func (x *ProcessDeletionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[117]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9077,7 +9172,7 @@ func (x *ProcessDeletionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessDeletionRequest.ProtoReflect.Descriptor instead.
 func (*ProcessDeletionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{117}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *ProcessDeletionRequest) GetDeletionId() string {
@@ -9097,7 +9192,7 @@ type GetDeletionStatusRequest struct {
 
 func (x *GetDeletionStatusRequest) Reset() {
 	*x = GetDeletionStatusRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[118]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9109,7 +9204,7 @@ func (x *GetDeletionStatusRequest) String() string {
 func (*GetDeletionStatusRequest) ProtoMessage() {}
 
 func (x *GetDeletionStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[118]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9122,7 +9217,7 @@ func (x *GetDeletionStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDeletionStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetDeletionStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{118}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *GetDeletionStatusRequest) GetDeletionId() string {
@@ -9149,7 +9244,7 @@ type DeletionSummary struct {
 
 func (x *DeletionSummary) Reset() {
 	*x = DeletionSummary{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[119]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9161,7 +9256,7 @@ func (x *DeletionSummary) String() string {
 func (*DeletionSummary) ProtoMessage() {}
 
 func (x *DeletionSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[119]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9174,7 +9269,7 @@ func (x *DeletionSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletionSummary.ProtoReflect.Descriptor instead.
 func (*DeletionSummary) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{119}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *DeletionSummary) GetProfileDeleted() bool {
@@ -9245,7 +9340,7 @@ type BeginMFAEnrollmentRequest struct {
 
 func (x *BeginMFAEnrollmentRequest) Reset() {
 	*x = BeginMFAEnrollmentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[120]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9257,7 +9352,7 @@ func (x *BeginMFAEnrollmentRequest) String() string {
 func (*BeginMFAEnrollmentRequest) ProtoMessage() {}
 
 func (x *BeginMFAEnrollmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[120]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9270,7 +9365,7 @@ func (x *BeginMFAEnrollmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginMFAEnrollmentRequest.ProtoReflect.Descriptor instead.
 func (*BeginMFAEnrollmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{120}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *BeginMFAEnrollmentRequest) GetTenantId() string {
@@ -9308,7 +9403,7 @@ type BeginMFAEnrollmentResponse struct {
 
 func (x *BeginMFAEnrollmentResponse) Reset() {
 	*x = BeginMFAEnrollmentResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[121]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9320,7 +9415,7 @@ func (x *BeginMFAEnrollmentResponse) String() string {
 func (*BeginMFAEnrollmentResponse) ProtoMessage() {}
 
 func (x *BeginMFAEnrollmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[121]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9333,7 +9428,7 @@ func (x *BeginMFAEnrollmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginMFAEnrollmentResponse.ProtoReflect.Descriptor instead.
 func (*BeginMFAEnrollmentResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{121}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *BeginMFAEnrollmentResponse) GetEnrollmentId() string {
@@ -9382,7 +9477,7 @@ type CompleteMFAEnrollmentRequest struct {
 
 func (x *CompleteMFAEnrollmentRequest) Reset() {
 	*x = CompleteMFAEnrollmentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[122]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9394,7 +9489,7 @@ func (x *CompleteMFAEnrollmentRequest) String() string {
 func (*CompleteMFAEnrollmentRequest) ProtoMessage() {}
 
 func (x *CompleteMFAEnrollmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[122]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9407,7 +9502,7 @@ func (x *CompleteMFAEnrollmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteMFAEnrollmentRequest.ProtoReflect.Descriptor instead.
 func (*CompleteMFAEnrollmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{122}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *CompleteMFAEnrollmentRequest) GetEnrollmentId() string {
@@ -9435,7 +9530,7 @@ type CompleteMFAEnrollmentResponse struct {
 
 func (x *CompleteMFAEnrollmentResponse) Reset() {
 	*x = CompleteMFAEnrollmentResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[123]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9447,7 +9542,7 @@ func (x *CompleteMFAEnrollmentResponse) String() string {
 func (*CompleteMFAEnrollmentResponse) ProtoMessage() {}
 
 func (x *CompleteMFAEnrollmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[123]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9460,7 +9555,7 @@ func (x *CompleteMFAEnrollmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteMFAEnrollmentResponse.ProtoReflect.Descriptor instead.
 func (*CompleteMFAEnrollmentResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{123}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *CompleteMFAEnrollmentResponse) GetSuccess() bool {
@@ -9487,7 +9582,7 @@ type CancelMFAEnrollmentRequest struct {
 
 func (x *CancelMFAEnrollmentRequest) Reset() {
 	*x = CancelMFAEnrollmentRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[124]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9499,7 +9594,7 @@ func (x *CancelMFAEnrollmentRequest) String() string {
 func (*CancelMFAEnrollmentRequest) ProtoMessage() {}
 
 func (x *CancelMFAEnrollmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[124]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9512,7 +9607,7 @@ func (x *CancelMFAEnrollmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelMFAEnrollmentRequest.ProtoReflect.Descriptor instead.
 func (*CancelMFAEnrollmentRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{124}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *CancelMFAEnrollmentRequest) GetEnrollmentId() string {
@@ -9532,7 +9627,7 @@ type CancelMFAEnrollmentResponse struct {
 
 func (x *CancelMFAEnrollmentResponse) Reset() {
 	*x = CancelMFAEnrollmentResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[125]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9544,7 +9639,7 @@ func (x *CancelMFAEnrollmentResponse) String() string {
 func (*CancelMFAEnrollmentResponse) ProtoMessage() {}
 
 func (x *CancelMFAEnrollmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[125]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9557,7 +9652,7 @@ func (x *CancelMFAEnrollmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelMFAEnrollmentResponse.ProtoReflect.Descriptor instead.
 func (*CancelMFAEnrollmentResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{125}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *CancelMFAEnrollmentResponse) GetSuccess() bool {
@@ -9579,7 +9674,7 @@ type BeginMFAChallengeRequest struct {
 
 func (x *BeginMFAChallengeRequest) Reset() {
 	*x = BeginMFAChallengeRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[126]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9591,7 +9686,7 @@ func (x *BeginMFAChallengeRequest) String() string {
 func (*BeginMFAChallengeRequest) ProtoMessage() {}
 
 func (x *BeginMFAChallengeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[126]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9604,7 +9699,7 @@ func (x *BeginMFAChallengeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginMFAChallengeRequest.ProtoReflect.Descriptor instead.
 func (*BeginMFAChallengeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{126}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *BeginMFAChallengeRequest) GetTenantId() string {
@@ -9640,7 +9735,7 @@ type BeginMFAChallengeResponse struct {
 
 func (x *BeginMFAChallengeResponse) Reset() {
 	*x = BeginMFAChallengeResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[127]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9652,7 +9747,7 @@ func (x *BeginMFAChallengeResponse) String() string {
 func (*BeginMFAChallengeResponse) ProtoMessage() {}
 
 func (x *BeginMFAChallengeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[127]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9665,7 +9760,7 @@ func (x *BeginMFAChallengeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginMFAChallengeResponse.ProtoReflect.Descriptor instead.
 func (*BeginMFAChallengeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{127}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{128}
 }
 
 func (x *BeginMFAChallengeResponse) GetChallengeId() string {
@@ -9700,7 +9795,7 @@ type VerifyMFAChallengeRequest struct {
 
 func (x *VerifyMFAChallengeRequest) Reset() {
 	*x = VerifyMFAChallengeRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[128]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9712,7 +9807,7 @@ func (x *VerifyMFAChallengeRequest) String() string {
 func (*VerifyMFAChallengeRequest) ProtoMessage() {}
 
 func (x *VerifyMFAChallengeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[128]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9725,7 +9820,7 @@ func (x *VerifyMFAChallengeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyMFAChallengeRequest.ProtoReflect.Descriptor instead.
 func (*VerifyMFAChallengeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{128}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{129}
 }
 
 func (x *VerifyMFAChallengeRequest) GetChallengeId() string {
@@ -9754,7 +9849,7 @@ type VerifyMFAChallengeResponse struct {
 
 func (x *VerifyMFAChallengeResponse) Reset() {
 	*x = VerifyMFAChallengeResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[129]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9766,7 +9861,7 @@ func (x *VerifyMFAChallengeResponse) String() string {
 func (*VerifyMFAChallengeResponse) ProtoMessage() {}
 
 func (x *VerifyMFAChallengeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[129]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9779,7 +9874,7 @@ func (x *VerifyMFAChallengeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyMFAChallengeResponse.ProtoReflect.Descriptor instead.
 func (*VerifyMFAChallengeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{129}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *VerifyMFAChallengeResponse) GetSuccess() bool {
@@ -9815,7 +9910,7 @@ type VerifyMFACodeRequest struct {
 
 func (x *VerifyMFACodeRequest) Reset() {
 	*x = VerifyMFACodeRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[130]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9827,7 +9922,7 @@ func (x *VerifyMFACodeRequest) String() string {
 func (*VerifyMFACodeRequest) ProtoMessage() {}
 
 func (x *VerifyMFACodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[130]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9840,7 +9935,7 @@ func (x *VerifyMFACodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyMFACodeRequest.ProtoReflect.Descriptor instead.
 func (*VerifyMFACodeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{130}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *VerifyMFACodeRequest) GetTenantId() string {
@@ -9874,7 +9969,7 @@ type VerifyMFACodeResponse struct {
 
 func (x *VerifyMFACodeResponse) Reset() {
 	*x = VerifyMFACodeResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[131]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9886,7 +9981,7 @@ func (x *VerifyMFACodeResponse) String() string {
 func (*VerifyMFACodeResponse) ProtoMessage() {}
 
 func (x *VerifyMFACodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[131]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9899,7 +9994,7 @@ func (x *VerifyMFACodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyMFACodeResponse.ProtoReflect.Descriptor instead.
 func (*VerifyMFACodeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{131}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *VerifyMFACodeResponse) GetSuccess() bool {
@@ -9920,7 +10015,7 @@ type GetMFAStatusRequest struct {
 
 func (x *GetMFAStatusRequest) Reset() {
 	*x = GetMFAStatusRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[132]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9932,7 +10027,7 @@ func (x *GetMFAStatusRequest) String() string {
 func (*GetMFAStatusRequest) ProtoMessage() {}
 
 func (x *GetMFAStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[132]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9945,7 +10040,7 @@ func (x *GetMFAStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMFAStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetMFAStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{132}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *GetMFAStatusRequest) GetTenantId() string {
@@ -9976,7 +10071,7 @@ type GetMFAStatusResponse struct {
 
 func (x *GetMFAStatusResponse) Reset() {
 	*x = GetMFAStatusResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[133]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9988,7 +10083,7 @@ func (x *GetMFAStatusResponse) String() string {
 func (*GetMFAStatusResponse) ProtoMessage() {}
 
 func (x *GetMFAStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[133]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10001,7 +10096,7 @@ func (x *GetMFAStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMFAStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetMFAStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{133}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *GetMFAStatusResponse) GetEnabled() bool {
@@ -10050,7 +10145,7 @@ type DisableMFARequest struct {
 
 func (x *DisableMFARequest) Reset() {
 	*x = DisableMFARequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[134]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10062,7 +10157,7 @@ func (x *DisableMFARequest) String() string {
 func (*DisableMFARequest) ProtoMessage() {}
 
 func (x *DisableMFARequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[134]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10075,7 +10170,7 @@ func (x *DisableMFARequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisableMFARequest.ProtoReflect.Descriptor instead.
 func (*DisableMFARequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{134}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *DisableMFARequest) GetTenantId() string {
@@ -10102,7 +10197,7 @@ type DisableMFAResponse struct {
 
 func (x *DisableMFAResponse) Reset() {
 	*x = DisableMFAResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[135]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10114,7 +10209,7 @@ func (x *DisableMFAResponse) String() string {
 func (*DisableMFAResponse) ProtoMessage() {}
 
 func (x *DisableMFAResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[135]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10127,7 +10222,7 @@ func (x *DisableMFAResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisableMFAResponse.ProtoReflect.Descriptor instead.
 func (*DisableMFAResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{135}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *DisableMFAResponse) GetSuccess() bool {
@@ -10148,7 +10243,7 @@ type GenerateBackupCodesRequest struct {
 
 func (x *GenerateBackupCodesRequest) Reset() {
 	*x = GenerateBackupCodesRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[136]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10160,7 +10255,7 @@ func (x *GenerateBackupCodesRequest) String() string {
 func (*GenerateBackupCodesRequest) ProtoMessage() {}
 
 func (x *GenerateBackupCodesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[136]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10173,7 +10268,7 @@ func (x *GenerateBackupCodesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateBackupCodesRequest.ProtoReflect.Descriptor instead.
 func (*GenerateBackupCodesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{136}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *GenerateBackupCodesRequest) GetTenantId() string {
@@ -10200,7 +10295,7 @@ type GenerateBackupCodesResponse struct {
 
 func (x *GenerateBackupCodesResponse) Reset() {
 	*x = GenerateBackupCodesResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[137]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10212,7 +10307,7 @@ func (x *GenerateBackupCodesResponse) String() string {
 func (*GenerateBackupCodesResponse) ProtoMessage() {}
 
 func (x *GenerateBackupCodesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[137]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10225,7 +10320,7 @@ func (x *GenerateBackupCodesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateBackupCodesResponse.ProtoReflect.Descriptor instead.
 func (*GenerateBackupCodesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{137}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *GenerateBackupCodesResponse) GetCodes() []string {
@@ -10247,7 +10342,7 @@ type VerifyBackupCodeRequest struct {
 
 func (x *VerifyBackupCodeRequest) Reset() {
 	*x = VerifyBackupCodeRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[138]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10259,7 +10354,7 @@ func (x *VerifyBackupCodeRequest) String() string {
 func (*VerifyBackupCodeRequest) ProtoMessage() {}
 
 func (x *VerifyBackupCodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[138]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10272,7 +10367,7 @@ func (x *VerifyBackupCodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyBackupCodeRequest.ProtoReflect.Descriptor instead.
 func (*VerifyBackupCodeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{138}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *VerifyBackupCodeRequest) GetTenantId() string {
@@ -10307,7 +10402,7 @@ type VerifyBackupCodeResponse struct {
 
 func (x *VerifyBackupCodeResponse) Reset() {
 	*x = VerifyBackupCodeResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[139]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10319,7 +10414,7 @@ func (x *VerifyBackupCodeResponse) String() string {
 func (*VerifyBackupCodeResponse) ProtoMessage() {}
 
 func (x *VerifyBackupCodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[139]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10332,7 +10427,7 @@ func (x *VerifyBackupCodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyBackupCodeResponse.ProtoReflect.Descriptor instead.
 func (*VerifyBackupCodeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{139}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{140}
 }
 
 func (x *VerifyBackupCodeResponse) GetSuccess() bool {
@@ -10360,7 +10455,7 @@ type GetBackupCodeStatusRequest struct {
 
 func (x *GetBackupCodeStatusRequest) Reset() {
 	*x = GetBackupCodeStatusRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[140]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10372,7 +10467,7 @@ func (x *GetBackupCodeStatusRequest) String() string {
 func (*GetBackupCodeStatusRequest) ProtoMessage() {}
 
 func (x *GetBackupCodeStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[140]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10385,7 +10480,7 @@ func (x *GetBackupCodeStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBackupCodeStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetBackupCodeStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{140}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *GetBackupCodeStatusRequest) GetTenantId() string {
@@ -10414,7 +10509,7 @@ type GetBackupCodeStatusResponse struct {
 
 func (x *GetBackupCodeStatusResponse) Reset() {
 	*x = GetBackupCodeStatusResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[141]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10426,7 +10521,7 @@ func (x *GetBackupCodeStatusResponse) String() string {
 func (*GetBackupCodeStatusResponse) ProtoMessage() {}
 
 func (x *GetBackupCodeStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[141]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10439,7 +10534,7 @@ func (x *GetBackupCodeStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBackupCodeStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetBackupCodeStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{141}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *GetBackupCodeStatusResponse) GetTotalCodes() int32 {
@@ -10482,7 +10577,7 @@ type Session struct {
 
 func (x *Session) Reset() {
 	*x = Session{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[142]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10494,7 +10589,7 @@ func (x *Session) String() string {
 func (*Session) ProtoMessage() {}
 
 func (x *Session) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[142]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10507,7 +10602,7 @@ func (x *Session) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Session.ProtoReflect.Descriptor instead.
 func (*Session) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{142}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *Session) GetId() string {
@@ -10592,7 +10687,7 @@ type ListSessionsRequest struct {
 
 func (x *ListSessionsRequest) Reset() {
 	*x = ListSessionsRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[143]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10604,7 +10699,7 @@ func (x *ListSessionsRequest) String() string {
 func (*ListSessionsRequest) ProtoMessage() {}
 
 func (x *ListSessionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[143]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10617,7 +10712,7 @@ func (x *ListSessionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSessionsRequest.ProtoReflect.Descriptor instead.
 func (*ListSessionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{143}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{144}
 }
 
 func (x *ListSessionsRequest) GetTenantId() string {
@@ -10658,7 +10753,7 @@ type ListSessionsResponse struct {
 
 func (x *ListSessionsResponse) Reset() {
 	*x = ListSessionsResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[144]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10670,7 +10765,7 @@ func (x *ListSessionsResponse) String() string {
 func (*ListSessionsResponse) ProtoMessage() {}
 
 func (x *ListSessionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[144]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10683,7 +10778,7 @@ func (x *ListSessionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSessionsResponse.ProtoReflect.Descriptor instead.
 func (*ListSessionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{144}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{145}
 }
 
 func (x *ListSessionsResponse) GetSessions() []*Session {
@@ -10709,7 +10804,7 @@ type GetSessionRequest struct {
 
 func (x *GetSessionRequest) Reset() {
 	*x = GetSessionRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[145]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10721,7 +10816,7 @@ func (x *GetSessionRequest) String() string {
 func (*GetSessionRequest) ProtoMessage() {}
 
 func (x *GetSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[145]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10734,7 +10829,7 @@ func (x *GetSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSessionRequest.ProtoReflect.Descriptor instead.
 func (*GetSessionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{145}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{146}
 }
 
 func (x *GetSessionRequest) GetSessionId() string {
@@ -10753,7 +10848,7 @@ type RevokeSessionRequest struct {
 
 func (x *RevokeSessionRequest) Reset() {
 	*x = RevokeSessionRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[146]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10765,7 +10860,7 @@ func (x *RevokeSessionRequest) String() string {
 func (*RevokeSessionRequest) ProtoMessage() {}
 
 func (x *RevokeSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[146]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10778,7 +10873,7 @@ func (x *RevokeSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeSessionRequest.ProtoReflect.Descriptor instead.
 func (*RevokeSessionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{146}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{147}
 }
 
 func (x *RevokeSessionRequest) GetSessionId() string {
@@ -10797,7 +10892,7 @@ type RevokeSessionResponse struct {
 
 func (x *RevokeSessionResponse) Reset() {
 	*x = RevokeSessionResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[147]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10809,7 +10904,7 @@ func (x *RevokeSessionResponse) String() string {
 func (*RevokeSessionResponse) ProtoMessage() {}
 
 func (x *RevokeSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[147]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10822,7 +10917,7 @@ func (x *RevokeSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeSessionResponse.ProtoReflect.Descriptor instead.
 func (*RevokeSessionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{147}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{148}
 }
 
 func (x *RevokeSessionResponse) GetSuccess() bool {
@@ -10842,7 +10937,7 @@ type RevokeAllSessionsRequest struct {
 
 func (x *RevokeAllSessionsRequest) Reset() {
 	*x = RevokeAllSessionsRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[148]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10854,7 +10949,7 @@ func (x *RevokeAllSessionsRequest) String() string {
 func (*RevokeAllSessionsRequest) ProtoMessage() {}
 
 func (x *RevokeAllSessionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[148]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10867,7 +10962,7 @@ func (x *RevokeAllSessionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeAllSessionsRequest.ProtoReflect.Descriptor instead.
 func (*RevokeAllSessionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{148}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{149}
 }
 
 func (x *RevokeAllSessionsRequest) GetTenantId() string {
@@ -10893,7 +10988,7 @@ type RevokeAllSessionsResponse struct {
 
 func (x *RevokeAllSessionsResponse) Reset() {
 	*x = RevokeAllSessionsResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[149]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10905,7 +11000,7 @@ func (x *RevokeAllSessionsResponse) String() string {
 func (*RevokeAllSessionsResponse) ProtoMessage() {}
 
 func (x *RevokeAllSessionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[149]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10918,7 +11013,7 @@ func (x *RevokeAllSessionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeAllSessionsResponse.ProtoReflect.Descriptor instead.
 func (*RevokeAllSessionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{149}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{150}
 }
 
 func (x *RevokeAllSessionsResponse) GetRevokedCount() int32 {
@@ -10938,7 +11033,7 @@ type RevokeOtherSessionsRequest struct {
 
 func (x *RevokeOtherSessionsRequest) Reset() {
 	*x = RevokeOtherSessionsRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[150]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10950,7 +11045,7 @@ func (x *RevokeOtherSessionsRequest) String() string {
 func (*RevokeOtherSessionsRequest) ProtoMessage() {}
 
 func (x *RevokeOtherSessionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[150]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10963,7 +11058,7 @@ func (x *RevokeOtherSessionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeOtherSessionsRequest.ProtoReflect.Descriptor instead.
 func (*RevokeOtherSessionsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{150}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{151}
 }
 
 func (x *RevokeOtherSessionsRequest) GetTenantId() string {
@@ -10989,7 +11084,7 @@ type RevokeOtherSessionsResponse struct {
 
 func (x *RevokeOtherSessionsResponse) Reset() {
 	*x = RevokeOtherSessionsResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[151]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11001,7 +11096,7 @@ func (x *RevokeOtherSessionsResponse) String() string {
 func (*RevokeOtherSessionsResponse) ProtoMessage() {}
 
 func (x *RevokeOtherSessionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[151]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11014,7 +11109,7 @@ func (x *RevokeOtherSessionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeOtherSessionsResponse.ProtoReflect.Descriptor instead.
 func (*RevokeOtherSessionsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{151}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{152}
 }
 
 func (x *RevokeOtherSessionsResponse) GetRevokedCount() int32 {
@@ -11046,7 +11141,7 @@ type AuditEvent struct {
 
 func (x *AuditEvent) Reset() {
 	*x = AuditEvent{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[152]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[153]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11058,7 +11153,7 @@ func (x *AuditEvent) String() string {
 func (*AuditEvent) ProtoMessage() {}
 
 func (x *AuditEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[152]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[153]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11071,7 +11166,7 @@ func (x *AuditEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditEvent.ProtoReflect.Descriptor instead.
 func (*AuditEvent) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{152}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{153}
 }
 
 func (x *AuditEvent) GetId() string {
@@ -11183,7 +11278,7 @@ type QueryAuditEventsRequest struct {
 
 func (x *QueryAuditEventsRequest) Reset() {
 	*x = QueryAuditEventsRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[153]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[154]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11195,7 +11290,7 @@ func (x *QueryAuditEventsRequest) String() string {
 func (*QueryAuditEventsRequest) ProtoMessage() {}
 
 func (x *QueryAuditEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[153]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[154]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11208,7 +11303,7 @@ func (x *QueryAuditEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAuditEventsRequest.ProtoReflect.Descriptor instead.
 func (*QueryAuditEventsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{153}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{154}
 }
 
 func (x *QueryAuditEventsRequest) GetTenantId() string {
@@ -11293,7 +11388,7 @@ type QueryAuditEventsResponse struct {
 
 func (x *QueryAuditEventsResponse) Reset() {
 	*x = QueryAuditEventsResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[154]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[155]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11305,7 +11400,7 @@ func (x *QueryAuditEventsResponse) String() string {
 func (*QueryAuditEventsResponse) ProtoMessage() {}
 
 func (x *QueryAuditEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[154]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[155]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11318,7 +11413,7 @@ func (x *QueryAuditEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAuditEventsResponse.ProtoReflect.Descriptor instead.
 func (*QueryAuditEventsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{154}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{155}
 }
 
 func (x *QueryAuditEventsResponse) GetEvents() []*AuditEvent {
@@ -11359,7 +11454,7 @@ type GetAuditEventRequest struct {
 
 func (x *GetAuditEventRequest) Reset() {
 	*x = GetAuditEventRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[155]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[156]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11371,7 +11466,7 @@ func (x *GetAuditEventRequest) String() string {
 func (*GetAuditEventRequest) ProtoMessage() {}
 
 func (x *GetAuditEventRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[155]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[156]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11384,7 +11479,7 @@ func (x *GetAuditEventRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAuditEventRequest.ProtoReflect.Descriptor instead.
 func (*GetAuditEventRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{155}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{156}
 }
 
 func (x *GetAuditEventRequest) GetTenantId() string {
@@ -11420,7 +11515,7 @@ type RecordAuditEventRequest struct {
 
 func (x *RecordAuditEventRequest) Reset() {
 	*x = RecordAuditEventRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[156]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[157]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11432,7 +11527,7 @@ func (x *RecordAuditEventRequest) String() string {
 func (*RecordAuditEventRequest) ProtoMessage() {}
 
 func (x *RecordAuditEventRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[156]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[157]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11445,7 +11540,7 @@ func (x *RecordAuditEventRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordAuditEventRequest.ProtoReflect.Descriptor instead.
 func (*RecordAuditEventRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{156}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{157}
 }
 
 func (x *RecordAuditEventRequest) GetTenantId() string {
@@ -11479,7 +11574,7 @@ type RecordAuditEventResponse struct {
 
 func (x *RecordAuditEventResponse) Reset() {
 	*x = RecordAuditEventResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[157]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[158]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11491,7 +11586,7 @@ func (x *RecordAuditEventResponse) String() string {
 func (*RecordAuditEventResponse) ProtoMessage() {}
 
 func (x *RecordAuditEventResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[157]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[158]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11504,7 +11599,7 @@ func (x *RecordAuditEventResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordAuditEventResponse.ProtoReflect.Descriptor instead.
 func (*RecordAuditEventResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{157}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{158}
 }
 
 func (x *RecordAuditEventResponse) GetEventId() string {
@@ -11529,7 +11624,7 @@ type ClaimMappings struct {
 
 func (x *ClaimMappings) Reset() {
 	*x = ClaimMappings{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[158]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[159]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11541,7 +11636,7 @@ func (x *ClaimMappings) String() string {
 func (*ClaimMappings) ProtoMessage() {}
 
 func (x *ClaimMappings) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[158]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[159]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11554,7 +11649,7 @@ func (x *ClaimMappings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimMappings.ProtoReflect.Descriptor instead.
 func (*ClaimMappings) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{158}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{159}
 }
 
 func (x *ClaimMappings) GetSubject() string {
@@ -11626,7 +11721,7 @@ type ExternalProvider struct {
 
 func (x *ExternalProvider) Reset() {
 	*x = ExternalProvider{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[159]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[160]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11638,7 +11733,7 @@ func (x *ExternalProvider) String() string {
 func (*ExternalProvider) ProtoMessage() {}
 
 func (x *ExternalProvider) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[159]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[160]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11651,7 +11746,7 @@ func (x *ExternalProvider) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExternalProvider.ProtoReflect.Descriptor instead.
 func (*ExternalProvider) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{159}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{160}
 }
 
 func (x *ExternalProvider) GetId() string {
@@ -11800,7 +11895,7 @@ type FederatedIdentity struct {
 
 func (x *FederatedIdentity) Reset() {
 	*x = FederatedIdentity{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[160]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[161]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11812,7 +11907,7 @@ func (x *FederatedIdentity) String() string {
 func (*FederatedIdentity) ProtoMessage() {}
 
 func (x *FederatedIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[160]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[161]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11825,7 +11920,7 @@ func (x *FederatedIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FederatedIdentity.ProtoReflect.Descriptor instead.
 func (*FederatedIdentity) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{160}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{161}
 }
 
 func (x *FederatedIdentity) GetId() string {
@@ -11930,7 +12025,7 @@ type CreateProviderRequest struct {
 
 func (x *CreateProviderRequest) Reset() {
 	*x = CreateProviderRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[161]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[162]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11942,7 +12037,7 @@ func (x *CreateProviderRequest) String() string {
 func (*CreateProviderRequest) ProtoMessage() {}
 
 func (x *CreateProviderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[161]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[162]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11955,7 +12050,7 @@ func (x *CreateProviderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateProviderRequest.ProtoReflect.Descriptor instead.
 func (*CreateProviderRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{161}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{162}
 }
 
 func (x *CreateProviderRequest) GetId() string {
@@ -12081,7 +12176,7 @@ type GetProviderRequest struct {
 
 func (x *GetProviderRequest) Reset() {
 	*x = GetProviderRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[162]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[163]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12093,7 +12188,7 @@ func (x *GetProviderRequest) String() string {
 func (*GetProviderRequest) ProtoMessage() {}
 
 func (x *GetProviderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[162]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[163]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12106,7 +12201,7 @@ func (x *GetProviderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProviderRequest.ProtoReflect.Descriptor instead.
 func (*GetProviderRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{162}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{163}
 }
 
 func (x *GetProviderRequest) GetTenantId() string {
@@ -12148,7 +12243,7 @@ type UpdateProviderRequest struct {
 
 func (x *UpdateProviderRequest) Reset() {
 	*x = UpdateProviderRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[163]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[164]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12160,7 +12255,7 @@ func (x *UpdateProviderRequest) String() string {
 func (*UpdateProviderRequest) ProtoMessage() {}
 
 func (x *UpdateProviderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[163]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[164]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12173,7 +12268,7 @@ func (x *UpdateProviderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateProviderRequest.ProtoReflect.Descriptor instead.
 func (*UpdateProviderRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{163}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{164}
 }
 
 func (x *UpdateProviderRequest) GetTenantId() string {
@@ -12299,7 +12394,7 @@ type DeleteProviderRequest struct {
 
 func (x *DeleteProviderRequest) Reset() {
 	*x = DeleteProviderRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[164]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[165]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12311,7 +12406,7 @@ func (x *DeleteProviderRequest) String() string {
 func (*DeleteProviderRequest) ProtoMessage() {}
 
 func (x *DeleteProviderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[164]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[165]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12324,7 +12419,7 @@ func (x *DeleteProviderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteProviderRequest.ProtoReflect.Descriptor instead.
 func (*DeleteProviderRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{164}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{165}
 }
 
 func (x *DeleteProviderRequest) GetTenantId() string {
@@ -12351,7 +12446,7 @@ type DeleteProviderResponse struct {
 
 func (x *DeleteProviderResponse) Reset() {
 	*x = DeleteProviderResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[165]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[166]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12363,7 +12458,7 @@ func (x *DeleteProviderResponse) String() string {
 func (*DeleteProviderResponse) ProtoMessage() {}
 
 func (x *DeleteProviderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[165]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[166]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12376,7 +12471,7 @@ func (x *DeleteProviderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteProviderResponse.ProtoReflect.Descriptor instead.
 func (*DeleteProviderResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{165}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{166}
 }
 
 func (x *DeleteProviderResponse) GetSuccess() bool {
@@ -12398,7 +12493,7 @@ type ListProvidersRequest struct {
 
 func (x *ListProvidersRequest) Reset() {
 	*x = ListProvidersRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[166]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[167]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12410,7 +12505,7 @@ func (x *ListProvidersRequest) String() string {
 func (*ListProvidersRequest) ProtoMessage() {}
 
 func (x *ListProvidersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[166]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[167]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12423,7 +12518,7 @@ func (x *ListProvidersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListProvidersRequest.ProtoReflect.Descriptor instead.
 func (*ListProvidersRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{166}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{167}
 }
 
 func (x *ListProvidersRequest) GetTenantId() string {
@@ -12458,7 +12553,7 @@ type ListProvidersResponse struct {
 
 func (x *ListProvidersResponse) Reset() {
 	*x = ListProvidersResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[167]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[168]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12470,7 +12565,7 @@ func (x *ListProvidersResponse) String() string {
 func (*ListProvidersResponse) ProtoMessage() {}
 
 func (x *ListProvidersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[167]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[168]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12483,7 +12578,7 @@ func (x *ListProvidersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListProvidersResponse.ProtoReflect.Descriptor instead.
 func (*ListProvidersResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{167}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{168}
 }
 
 func (x *ListProvidersResponse) GetProviders() []*ExternalProvider {
@@ -12513,7 +12608,7 @@ type BeginFederatedLoginRequest struct {
 
 func (x *BeginFederatedLoginRequest) Reset() {
 	*x = BeginFederatedLoginRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[168]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[169]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12525,7 +12620,7 @@ func (x *BeginFederatedLoginRequest) String() string {
 func (*BeginFederatedLoginRequest) ProtoMessage() {}
 
 func (x *BeginFederatedLoginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[168]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[169]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12538,7 +12633,7 @@ func (x *BeginFederatedLoginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginFederatedLoginRequest.ProtoReflect.Descriptor instead.
 func (*BeginFederatedLoginRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{168}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{169}
 }
 
 func (x *BeginFederatedLoginRequest) GetTenantId() string {
@@ -12581,7 +12676,7 @@ type BeginFederatedLoginResponse struct {
 
 func (x *BeginFederatedLoginResponse) Reset() {
 	*x = BeginFederatedLoginResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[169]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[170]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12593,7 +12688,7 @@ func (x *BeginFederatedLoginResponse) String() string {
 func (*BeginFederatedLoginResponse) ProtoMessage() {}
 
 func (x *BeginFederatedLoginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[169]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[170]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12606,7 +12701,7 @@ func (x *BeginFederatedLoginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginFederatedLoginResponse.ProtoReflect.Descriptor instead.
 func (*BeginFederatedLoginResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{169}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{170}
 }
 
 func (x *BeginFederatedLoginResponse) GetAuthUrl() string {
@@ -12641,7 +12736,7 @@ type HandleFederatedCallbackRequest struct {
 
 func (x *HandleFederatedCallbackRequest) Reset() {
 	*x = HandleFederatedCallbackRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[170]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[171]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12653,7 +12748,7 @@ func (x *HandleFederatedCallbackRequest) String() string {
 func (*HandleFederatedCallbackRequest) ProtoMessage() {}
 
 func (x *HandleFederatedCallbackRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[170]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[171]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12666,7 +12761,7 @@ func (x *HandleFederatedCallbackRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HandleFederatedCallbackRequest.ProtoReflect.Descriptor instead.
 func (*HandleFederatedCallbackRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{170}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{171}
 }
 
 func (x *HandleFederatedCallbackRequest) GetState() string {
@@ -12698,7 +12793,7 @@ type HandleFederatedCallbackResponse struct {
 
 func (x *HandleFederatedCallbackResponse) Reset() {
 	*x = HandleFederatedCallbackResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[171]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[172]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12710,7 +12805,7 @@ func (x *HandleFederatedCallbackResponse) String() string {
 func (*HandleFederatedCallbackResponse) ProtoMessage() {}
 
 func (x *HandleFederatedCallbackResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[171]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[172]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12723,7 +12818,7 @@ func (x *HandleFederatedCallbackResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HandleFederatedCallbackResponse.ProtoReflect.Descriptor instead.
 func (*HandleFederatedCallbackResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{171}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{172}
 }
 
 func (x *HandleFederatedCallbackResponse) GetUser() *User {
@@ -12781,7 +12876,7 @@ type LinkAccountRequest struct {
 
 func (x *LinkAccountRequest) Reset() {
 	*x = LinkAccountRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[172]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[173]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12793,7 +12888,7 @@ func (x *LinkAccountRequest) String() string {
 func (*LinkAccountRequest) ProtoMessage() {}
 
 func (x *LinkAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[172]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[173]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12806,7 +12901,7 @@ func (x *LinkAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LinkAccountRequest.ProtoReflect.Descriptor instead.
 func (*LinkAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{172}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{173}
 }
 
 func (x *LinkAccountRequest) GetUserId() string {
@@ -12847,7 +12942,7 @@ type LinkAccountResponse struct {
 
 func (x *LinkAccountResponse) Reset() {
 	*x = LinkAccountResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[173]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[174]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12859,7 +12954,7 @@ func (x *LinkAccountResponse) String() string {
 func (*LinkAccountResponse) ProtoMessage() {}
 
 func (x *LinkAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[173]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[174]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12872,7 +12967,7 @@ func (x *LinkAccountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LinkAccountResponse.ProtoReflect.Descriptor instead.
 func (*LinkAccountResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{173}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{174}
 }
 
 func (x *LinkAccountResponse) GetSuccess() bool {
@@ -12894,7 +12989,7 @@ type UnlinkAccountRequest struct {
 
 func (x *UnlinkAccountRequest) Reset() {
 	*x = UnlinkAccountRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[174]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[175]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12906,7 +13001,7 @@ func (x *UnlinkAccountRequest) String() string {
 func (*UnlinkAccountRequest) ProtoMessage() {}
 
 func (x *UnlinkAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[174]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[175]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12919,7 +13014,7 @@ func (x *UnlinkAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnlinkAccountRequest.ProtoReflect.Descriptor instead.
 func (*UnlinkAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{174}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{175}
 }
 
 func (x *UnlinkAccountRequest) GetUserId() string {
@@ -12953,7 +13048,7 @@ type UnlinkAccountResponse struct {
 
 func (x *UnlinkAccountResponse) Reset() {
 	*x = UnlinkAccountResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[175]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[176]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12965,7 +13060,7 @@ func (x *UnlinkAccountResponse) String() string {
 func (*UnlinkAccountResponse) ProtoMessage() {}
 
 func (x *UnlinkAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[175]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[176]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12978,7 +13073,7 @@ func (x *UnlinkAccountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnlinkAccountResponse.ProtoReflect.Descriptor instead.
 func (*UnlinkAccountResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{175}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{176}
 }
 
 func (x *UnlinkAccountResponse) GetSuccess() bool {
@@ -12999,7 +13094,7 @@ type GetUserLinksRequest struct {
 
 func (x *GetUserLinksRequest) Reset() {
 	*x = GetUserLinksRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[176]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[177]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13011,7 +13106,7 @@ func (x *GetUserLinksRequest) String() string {
 func (*GetUserLinksRequest) ProtoMessage() {}
 
 func (x *GetUserLinksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[176]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[177]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13024,7 +13119,7 @@ func (x *GetUserLinksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUserLinksRequest.ProtoReflect.Descriptor instead.
 func (*GetUserLinksRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{176}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{177}
 }
 
 func (x *GetUserLinksRequest) GetUserId() string {
@@ -13051,7 +13146,7 @@ type GetUserLinksResponse struct {
 
 func (x *GetUserLinksResponse) Reset() {
 	*x = GetUserLinksResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[177]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[178]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13063,7 +13158,7 @@ func (x *GetUserLinksResponse) String() string {
 func (*GetUserLinksResponse) ProtoMessage() {}
 
 func (x *GetUserLinksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[177]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[178]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13076,7 +13171,7 @@ func (x *GetUserLinksResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUserLinksResponse.ProtoReflect.Descriptor instead.
 func (*GetUserLinksResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{177}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{178}
 }
 
 func (x *GetUserLinksResponse) GetIdentities() []*FederatedIdentity {
@@ -13115,7 +13210,7 @@ type WebAuthnCredential struct {
 
 func (x *WebAuthnCredential) Reset() {
 	*x = WebAuthnCredential{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[178]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[179]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13127,7 +13222,7 @@ func (x *WebAuthnCredential) String() string {
 func (*WebAuthnCredential) ProtoMessage() {}
 
 func (x *WebAuthnCredential) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[178]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[179]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13140,7 +13235,7 @@ func (x *WebAuthnCredential) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WebAuthnCredential.ProtoReflect.Descriptor instead.
 func (*WebAuthnCredential) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{178}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{179}
 }
 
 func (x *WebAuthnCredential) GetId() string {
@@ -13209,7 +13304,7 @@ type ListWebAuthnCredentialsRequest struct {
 
 func (x *ListWebAuthnCredentialsRequest) Reset() {
 	*x = ListWebAuthnCredentialsRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[179]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[180]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13221,7 +13316,7 @@ func (x *ListWebAuthnCredentialsRequest) String() string {
 func (*ListWebAuthnCredentialsRequest) ProtoMessage() {}
 
 func (x *ListWebAuthnCredentialsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[179]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[180]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13234,7 +13329,7 @@ func (x *ListWebAuthnCredentialsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWebAuthnCredentialsRequest.ProtoReflect.Descriptor instead.
 func (*ListWebAuthnCredentialsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{179}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{180}
 }
 
 func (x *ListWebAuthnCredentialsRequest) GetTenantId() string {
@@ -13261,7 +13356,7 @@ type ListWebAuthnCredentialsResponse struct {
 
 func (x *ListWebAuthnCredentialsResponse) Reset() {
 	*x = ListWebAuthnCredentialsResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[180]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[181]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13273,7 +13368,7 @@ func (x *ListWebAuthnCredentialsResponse) String() string {
 func (*ListWebAuthnCredentialsResponse) ProtoMessage() {}
 
 func (x *ListWebAuthnCredentialsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[180]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[181]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13286,7 +13381,7 @@ func (x *ListWebAuthnCredentialsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWebAuthnCredentialsResponse.ProtoReflect.Descriptor instead.
 func (*ListWebAuthnCredentialsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{180}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{181}
 }
 
 func (x *ListWebAuthnCredentialsResponse) GetCredentials() []*WebAuthnCredential {
@@ -13315,7 +13410,7 @@ type DeleteWebAuthnCredentialRequest struct {
 
 func (x *DeleteWebAuthnCredentialRequest) Reset() {
 	*x = DeleteWebAuthnCredentialRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[181]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[182]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13327,7 +13422,7 @@ func (x *DeleteWebAuthnCredentialRequest) String() string {
 func (*DeleteWebAuthnCredentialRequest) ProtoMessage() {}
 
 func (x *DeleteWebAuthnCredentialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[181]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[182]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13340,7 +13435,7 @@ func (x *DeleteWebAuthnCredentialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWebAuthnCredentialRequest.ProtoReflect.Descriptor instead.
 func (*DeleteWebAuthnCredentialRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{181}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{182}
 }
 
 func (x *DeleteWebAuthnCredentialRequest) GetTenantId() string {
@@ -13373,7 +13468,7 @@ type DeleteWebAuthnCredentialResponse struct {
 
 func (x *DeleteWebAuthnCredentialResponse) Reset() {
 	*x = DeleteWebAuthnCredentialResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[182]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[183]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13385,7 +13480,7 @@ func (x *DeleteWebAuthnCredentialResponse) String() string {
 func (*DeleteWebAuthnCredentialResponse) ProtoMessage() {}
 
 func (x *DeleteWebAuthnCredentialResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[182]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[183]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13398,7 +13493,7 @@ func (x *DeleteWebAuthnCredentialResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWebAuthnCredentialResponse.ProtoReflect.Descriptor instead.
 func (*DeleteWebAuthnCredentialResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{182}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{183}
 }
 
 func (x *DeleteWebAuthnCredentialResponse) GetSuccess() bool {
@@ -13418,7 +13513,7 @@ type DeleteWebAuthnCredentialsRequest struct {
 
 func (x *DeleteWebAuthnCredentialsRequest) Reset() {
 	*x = DeleteWebAuthnCredentialsRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[183]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[184]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13430,7 +13525,7 @@ func (x *DeleteWebAuthnCredentialsRequest) String() string {
 func (*DeleteWebAuthnCredentialsRequest) ProtoMessage() {}
 
 func (x *DeleteWebAuthnCredentialsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[183]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[184]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13443,7 +13538,7 @@ func (x *DeleteWebAuthnCredentialsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWebAuthnCredentialsRequest.ProtoReflect.Descriptor instead.
 func (*DeleteWebAuthnCredentialsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{183}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{184}
 }
 
 func (x *DeleteWebAuthnCredentialsRequest) GetTenantId() string {
@@ -13470,7 +13565,7 @@ type DeleteWebAuthnCredentialsResponse struct {
 
 func (x *DeleteWebAuthnCredentialsResponse) Reset() {
 	*x = DeleteWebAuthnCredentialsResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[184]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[185]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13482,7 +13577,7 @@ func (x *DeleteWebAuthnCredentialsResponse) String() string {
 func (*DeleteWebAuthnCredentialsResponse) ProtoMessage() {}
 
 func (x *DeleteWebAuthnCredentialsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[184]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[185]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13495,7 +13590,7 @@ func (x *DeleteWebAuthnCredentialsResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use DeleteWebAuthnCredentialsResponse.ProtoReflect.Descriptor instead.
 func (*DeleteWebAuthnCredentialsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{184}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{185}
 }
 
 func (x *DeleteWebAuthnCredentialsResponse) GetDeleted() int32 {
@@ -13516,7 +13611,7 @@ type GetInviteRequest struct {
 
 func (x *GetInviteRequest) Reset() {
 	*x = GetInviteRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[185]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[186]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13528,7 +13623,7 @@ func (x *GetInviteRequest) String() string {
 func (*GetInviteRequest) ProtoMessage() {}
 
 func (x *GetInviteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[185]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[186]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13541,7 +13636,7 @@ func (x *GetInviteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInviteRequest.ProtoReflect.Descriptor instead.
 func (*GetInviteRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{185}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{186}
 }
 
 func (x *GetInviteRequest) GetTenantId() string {
@@ -13572,7 +13667,7 @@ type GetInviteResponse struct {
 
 func (x *GetInviteResponse) Reset() {
 	*x = GetInviteResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[186]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[187]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13584,7 +13679,7 @@ func (x *GetInviteResponse) String() string {
 func (*GetInviteResponse) ProtoMessage() {}
 
 func (x *GetInviteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[186]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[187]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13597,7 +13692,7 @@ func (x *GetInviteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInviteResponse.ProtoReflect.Descriptor instead.
 func (*GetInviteResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{186}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{187}
 }
 
 func (x *GetInviteResponse) GetUserId() string {
@@ -13646,7 +13741,7 @@ type ActivateInviteRequest struct {
 
 func (x *ActivateInviteRequest) Reset() {
 	*x = ActivateInviteRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[187]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[188]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13658,7 +13753,7 @@ func (x *ActivateInviteRequest) String() string {
 func (*ActivateInviteRequest) ProtoMessage() {}
 
 func (x *ActivateInviteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[187]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[188]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13671,7 +13766,7 @@ func (x *ActivateInviteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateInviteRequest.ProtoReflect.Descriptor instead.
 func (*ActivateInviteRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{187}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{188}
 }
 
 func (x *ActivateInviteRequest) GetTenantId() string {
@@ -13699,7 +13794,7 @@ type ActivateFIDO2BeginResponse struct {
 
 func (x *ActivateFIDO2BeginResponse) Reset() {
 	*x = ActivateFIDO2BeginResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[188]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[189]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13711,7 +13806,7 @@ func (x *ActivateFIDO2BeginResponse) String() string {
 func (*ActivateFIDO2BeginResponse) ProtoMessage() {}
 
 func (x *ActivateFIDO2BeginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[188]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[189]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13724,7 +13819,7 @@ func (x *ActivateFIDO2BeginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateFIDO2BeginResponse.ProtoReflect.Descriptor instead.
 func (*ActivateFIDO2BeginResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{188}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{189}
 }
 
 func (x *ActivateFIDO2BeginResponse) GetOptionsJson() string {
@@ -13747,7 +13842,7 @@ type ActivateFIDO2FinishRequest struct {
 
 func (x *ActivateFIDO2FinishRequest) Reset() {
 	*x = ActivateFIDO2FinishRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[189]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[190]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13759,7 +13854,7 @@ func (x *ActivateFIDO2FinishRequest) String() string {
 func (*ActivateFIDO2FinishRequest) ProtoMessage() {}
 
 func (x *ActivateFIDO2FinishRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[189]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[190]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13772,7 +13867,7 @@ func (x *ActivateFIDO2FinishRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateFIDO2FinishRequest.ProtoReflect.Descriptor instead.
 func (*ActivateFIDO2FinishRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{189}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{190}
 }
 
 func (x *ActivateFIDO2FinishRequest) GetTenantId() string {
@@ -13808,7 +13903,7 @@ type ActivatePIVRequest struct {
 
 func (x *ActivatePIVRequest) Reset() {
 	*x = ActivatePIVRequest{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[190]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[191]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13820,7 +13915,7 @@ func (x *ActivatePIVRequest) String() string {
 func (*ActivatePIVRequest) ProtoMessage() {}
 
 func (x *ActivatePIVRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[190]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[191]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13833,7 +13928,7 @@ func (x *ActivatePIVRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivatePIVRequest.ProtoReflect.Descriptor instead.
 func (*ActivatePIVRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{190}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{191}
 }
 
 func (x *ActivatePIVRequest) GetTenantId() string {
@@ -13870,7 +13965,7 @@ type ActivateInviteResponse struct {
 
 func (x *ActivateInviteResponse) Reset() {
 	*x = ActivateInviteResponse{}
-	mi := &file_api_proto_iam_iam_proto_msgTypes[191]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[192]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13882,7 +13977,7 @@ func (x *ActivateInviteResponse) String() string {
 func (*ActivateInviteResponse) ProtoMessage() {}
 
 func (x *ActivateInviteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_iam_iam_proto_msgTypes[191]
+	mi := &file_api_proto_iam_iam_proto_msgTypes[192]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13895,7 +13990,7 @@ func (x *ActivateInviteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateInviteResponse.ProtoReflect.Descriptor instead.
 func (*ActivateInviteResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{191}
+	return file_api_proto_iam_iam_proto_rawDescGZIP(), []int{192}
 }
 
 func (x *ActivateInviteResponse) GetUserId() string {
@@ -14339,21 +14434,29 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\"R\n" +
 	"\x16RotateAppSecretRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1b\n" +
-	"\tclient_id\x18\x02 \x01(\tR\bclientId\"\xa6\x02\n" +
+	"\tclient_id\x18\x02 \x01(\tR\bclientId\"\x8c\x01\n" +
+	"\n" +
+	"PolicyRule\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
+	"\x06effect\x18\x02 \x01(\tR\x06effect\x12\x1a\n" +
+	"\bpriority\x18\x03 \x01(\x05R\bpriority\x12\x18\n" +
+	"\aactions\x18\x04 \x03(\tR\aactions\x12\x1c\n" +
+	"\tresources\x18\x05 \x03(\tR\tresources\"\xd9\x02\n" +
 	"\x13CreatePolicyRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x12H\n" +
 	"\x06labels\x18\x04 \x03(\v20.quicbaas.iam.v1.CreatePolicyRequest.LabelsEntryR\x06labels\x12\x1a\n" +
 	"\bpriority\x18\x05 \x01(\x05R\bpriority\x12\x1b\n" +
-	"\tspec_yaml\x18\x06 \x01(\fR\bspecYaml\x1a9\n" +
+	"\tspec_yaml\x18\x06 \x01(\fR\bspecYaml\x121\n" +
+	"\x05rules\x18\a \x03(\v2\x1b.quicbaas.iam.v1.PolicyRuleR\x05rules\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"P\n" +
 	"\x10GetPolicyRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1f\n" +
 	"\vpolicy_name\x18\x02 \x01(\tR\n" +
-	"policyName\"\xb3\x02\n" +
+	"policyName\"\xe6\x02\n" +
 	"\x13UpdatePolicyRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1f\n" +
 	"\vpolicy_name\x18\x02 \x01(\tR\n" +
@@ -14361,7 +14464,8 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x12H\n" +
 	"\x06labels\x18\x04 \x03(\v20.quicbaas.iam.v1.UpdatePolicyRequest.LabelsEntryR\x06labels\x12\x1a\n" +
 	"\bpriority\x18\x05 \x01(\x05R\bpriority\x12\x1b\n" +
-	"\tspec_yaml\x18\x06 \x01(\fR\bspecYaml\x1a9\n" +
+	"\tspec_yaml\x18\x06 \x01(\fR\bspecYaml\x121\n" +
+	"\x05rules\x18\a \x03(\v2\x1b.quicbaas.iam.v1.PolicyRuleR\x05rules\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"S\n" +
@@ -15336,7 +15440,7 @@ func file_api_proto_iam_iam_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_iam_iam_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_api_proto_iam_iam_proto_msgTypes = make([]protoimpl.MessageInfo, 215)
+var file_api_proto_iam_iam_proto_msgTypes = make([]protoimpl.MessageInfo, 216)
 var file_api_proto_iam_iam_proto_goTypes = []any{
 	(AdminRole)(0),                            // 0: quicbaas.iam.v1.AdminRole
 	(ConsentPurpose)(0),                       // 1: quicbaas.iam.v1.ConsentPurpose
@@ -15412,524 +15516,527 @@ var file_api_proto_iam_iam_proto_goTypes = []any{
 	(*ListAppsRequest)(nil),                   // 71: quicbaas.iam.v1.ListAppsRequest
 	(*ListAppsResponse)(nil),                  // 72: quicbaas.iam.v1.ListAppsResponse
 	(*RotateAppSecretRequest)(nil),            // 73: quicbaas.iam.v1.RotateAppSecretRequest
-	(*CreatePolicyRequest)(nil),               // 74: quicbaas.iam.v1.CreatePolicyRequest
-	(*GetPolicyRequest)(nil),                  // 75: quicbaas.iam.v1.GetPolicyRequest
-	(*UpdatePolicyRequest)(nil),               // 76: quicbaas.iam.v1.UpdatePolicyRequest
-	(*DeletePolicyRequest)(nil),               // 77: quicbaas.iam.v1.DeletePolicyRequest
-	(*DeletePolicyResponse)(nil),              // 78: quicbaas.iam.v1.DeletePolicyResponse
-	(*ListPoliciesRequest)(nil),               // 79: quicbaas.iam.v1.ListPoliciesRequest
-	(*ListPoliciesResponse)(nil),              // 80: quicbaas.iam.v1.ListPoliciesResponse
-	(*ValidatePolicyRequest)(nil),             // 81: quicbaas.iam.v1.ValidatePolicyRequest
-	(*ValidatePolicyResponse)(nil),            // 82: quicbaas.iam.v1.ValidatePolicyResponse
-	(*TestPolicyRequest)(nil),                 // 83: quicbaas.iam.v1.TestPolicyRequest
-	(*TestPolicyResponse)(nil),                // 84: quicbaas.iam.v1.TestPolicyResponse
-	(*ResourceScope)(nil),                     // 85: quicbaas.iam.v1.ResourceScope
-	(*AdminAssignment)(nil),                   // 86: quicbaas.iam.v1.AdminAssignment
-	(*AdminAssignmentList)(nil),               // 87: quicbaas.iam.v1.AdminAssignmentList
-	(*CreateAdminAssignmentRequest)(nil),      // 88: quicbaas.iam.v1.CreateAdminAssignmentRequest
-	(*GetAdminAssignmentRequest)(nil),         // 89: quicbaas.iam.v1.GetAdminAssignmentRequest
-	(*UpdateAdminAssignmentRequest)(nil),      // 90: quicbaas.iam.v1.UpdateAdminAssignmentRequest
-	(*DeleteAdminAssignmentRequest)(nil),      // 91: quicbaas.iam.v1.DeleteAdminAssignmentRequest
-	(*DeleteAdminAssignmentResponse)(nil),     // 92: quicbaas.iam.v1.DeleteAdminAssignmentResponse
-	(*ListAdminAssignmentsRequest)(nil),       // 93: quicbaas.iam.v1.ListAdminAssignmentsRequest
-	(*CheckAdminPermissionRequest)(nil),       // 94: quicbaas.iam.v1.CheckAdminPermissionRequest
-	(*CheckAdminPermissionResponse)(nil),      // 95: quicbaas.iam.v1.CheckAdminPermissionResponse
-	(*ImpersonationSession)(nil),              // 96: quicbaas.iam.v1.ImpersonationSession
-	(*ImpersonationSessionList)(nil),          // 97: quicbaas.iam.v1.ImpersonationSessionList
-	(*StartImpersonationRequest)(nil),         // 98: quicbaas.iam.v1.StartImpersonationRequest
-	(*EndImpersonationRequest)(nil),           // 99: quicbaas.iam.v1.EndImpersonationRequest
-	(*EndImpersonationResponse)(nil),          // 100: quicbaas.iam.v1.EndImpersonationResponse
-	(*GetActiveImpersonationsRequest)(nil),    // 101: quicbaas.iam.v1.GetActiveImpersonationsRequest
-	(*Consent)(nil),                           // 102: quicbaas.iam.v1.Consent
-	(*ConsentList)(nil),                       // 103: quicbaas.iam.v1.ConsentList
-	(*GrantConsentRequest)(nil),               // 104: quicbaas.iam.v1.GrantConsentRequest
-	(*WithdrawConsentRequest)(nil),            // 105: quicbaas.iam.v1.WithdrawConsentRequest
-	(*WithdrawConsentResponse)(nil),           // 106: quicbaas.iam.v1.WithdrawConsentResponse
-	(*GetConsentRequest)(nil),                 // 107: quicbaas.iam.v1.GetConsentRequest
-	(*ListUserConsentsRequest)(nil),           // 108: quicbaas.iam.v1.ListUserConsentsRequest
-	(*DataExportRequest)(nil),                 // 109: quicbaas.iam.v1.DataExportRequest
-	(*RequestExportRequest)(nil),              // 110: quicbaas.iam.v1.RequestExportRequest
-	(*GetExportStatusRequest)(nil),            // 111: quicbaas.iam.v1.GetExportStatusRequest
-	(*GenerateExportRequest)(nil),             // 112: quicbaas.iam.v1.GenerateExportRequest
-	(*UserDataExport)(nil),                    // 113: quicbaas.iam.v1.UserDataExport
-	(*ExportMetadata)(nil),                    // 114: quicbaas.iam.v1.ExportMetadata
-	(*UserProfileExport)(nil),                 // 115: quicbaas.iam.v1.UserProfileExport
-	(*SessionExport)(nil),                     // 116: quicbaas.iam.v1.SessionExport
-	(*ConsentExport)(nil),                     // 117: quicbaas.iam.v1.ConsentExport
-	(*RoleAssignmentExport)(nil),              // 118: quicbaas.iam.v1.RoleAssignmentExport
-	(*AuditLogExport)(nil),                    // 119: quicbaas.iam.v1.AuditLogExport
-	(*CredentialExport)(nil),                  // 120: quicbaas.iam.v1.CredentialExport
-	(*MFAInfoExport)(nil),                     // 121: quicbaas.iam.v1.MFAInfoExport
-	(*DataDeletionRequest)(nil),               // 122: quicbaas.iam.v1.DataDeletionRequest
-	(*RequestDeletionRequest)(nil),            // 123: quicbaas.iam.v1.RequestDeletionRequest
-	(*CancelDeletionRequest)(nil),             // 124: quicbaas.iam.v1.CancelDeletionRequest
-	(*CancelDeletionResponse)(nil),            // 125: quicbaas.iam.v1.CancelDeletionResponse
-	(*ProcessDeletionRequest)(nil),            // 126: quicbaas.iam.v1.ProcessDeletionRequest
-	(*GetDeletionStatusRequest)(nil),          // 127: quicbaas.iam.v1.GetDeletionStatusRequest
-	(*DeletionSummary)(nil),                   // 128: quicbaas.iam.v1.DeletionSummary
-	(*BeginMFAEnrollmentRequest)(nil),         // 129: quicbaas.iam.v1.BeginMFAEnrollmentRequest
-	(*BeginMFAEnrollmentResponse)(nil),        // 130: quicbaas.iam.v1.BeginMFAEnrollmentResponse
-	(*CompleteMFAEnrollmentRequest)(nil),      // 131: quicbaas.iam.v1.CompleteMFAEnrollmentRequest
-	(*CompleteMFAEnrollmentResponse)(nil),     // 132: quicbaas.iam.v1.CompleteMFAEnrollmentResponse
-	(*CancelMFAEnrollmentRequest)(nil),        // 133: quicbaas.iam.v1.CancelMFAEnrollmentRequest
-	(*CancelMFAEnrollmentResponse)(nil),       // 134: quicbaas.iam.v1.CancelMFAEnrollmentResponse
-	(*BeginMFAChallengeRequest)(nil),          // 135: quicbaas.iam.v1.BeginMFAChallengeRequest
-	(*BeginMFAChallengeResponse)(nil),         // 136: quicbaas.iam.v1.BeginMFAChallengeResponse
-	(*VerifyMFAChallengeRequest)(nil),         // 137: quicbaas.iam.v1.VerifyMFAChallengeRequest
-	(*VerifyMFAChallengeResponse)(nil),        // 138: quicbaas.iam.v1.VerifyMFAChallengeResponse
-	(*VerifyMFACodeRequest)(nil),              // 139: quicbaas.iam.v1.VerifyMFACodeRequest
-	(*VerifyMFACodeResponse)(nil),             // 140: quicbaas.iam.v1.VerifyMFACodeResponse
-	(*GetMFAStatusRequest)(nil),               // 141: quicbaas.iam.v1.GetMFAStatusRequest
-	(*GetMFAStatusResponse)(nil),              // 142: quicbaas.iam.v1.GetMFAStatusResponse
-	(*DisableMFARequest)(nil),                 // 143: quicbaas.iam.v1.DisableMFARequest
-	(*DisableMFAResponse)(nil),                // 144: quicbaas.iam.v1.DisableMFAResponse
-	(*GenerateBackupCodesRequest)(nil),        // 145: quicbaas.iam.v1.GenerateBackupCodesRequest
-	(*GenerateBackupCodesResponse)(nil),       // 146: quicbaas.iam.v1.GenerateBackupCodesResponse
-	(*VerifyBackupCodeRequest)(nil),           // 147: quicbaas.iam.v1.VerifyBackupCodeRequest
-	(*VerifyBackupCodeResponse)(nil),          // 148: quicbaas.iam.v1.VerifyBackupCodeResponse
-	(*GetBackupCodeStatusRequest)(nil),        // 149: quicbaas.iam.v1.GetBackupCodeStatusRequest
-	(*GetBackupCodeStatusResponse)(nil),       // 150: quicbaas.iam.v1.GetBackupCodeStatusResponse
-	(*Session)(nil),                           // 151: quicbaas.iam.v1.Session
-	(*ListSessionsRequest)(nil),               // 152: quicbaas.iam.v1.ListSessionsRequest
-	(*ListSessionsResponse)(nil),              // 153: quicbaas.iam.v1.ListSessionsResponse
-	(*GetSessionRequest)(nil),                 // 154: quicbaas.iam.v1.GetSessionRequest
-	(*RevokeSessionRequest)(nil),              // 155: quicbaas.iam.v1.RevokeSessionRequest
-	(*RevokeSessionResponse)(nil),             // 156: quicbaas.iam.v1.RevokeSessionResponse
-	(*RevokeAllSessionsRequest)(nil),          // 157: quicbaas.iam.v1.RevokeAllSessionsRequest
-	(*RevokeAllSessionsResponse)(nil),         // 158: quicbaas.iam.v1.RevokeAllSessionsResponse
-	(*RevokeOtherSessionsRequest)(nil),        // 159: quicbaas.iam.v1.RevokeOtherSessionsRequest
-	(*RevokeOtherSessionsResponse)(nil),       // 160: quicbaas.iam.v1.RevokeOtherSessionsResponse
-	(*AuditEvent)(nil),                        // 161: quicbaas.iam.v1.AuditEvent
-	(*QueryAuditEventsRequest)(nil),           // 162: quicbaas.iam.v1.QueryAuditEventsRequest
-	(*QueryAuditEventsResponse)(nil),          // 163: quicbaas.iam.v1.QueryAuditEventsResponse
-	(*GetAuditEventRequest)(nil),              // 164: quicbaas.iam.v1.GetAuditEventRequest
-	(*RecordAuditEventRequest)(nil),           // 165: quicbaas.iam.v1.RecordAuditEventRequest
-	(*RecordAuditEventResponse)(nil),          // 166: quicbaas.iam.v1.RecordAuditEventResponse
-	(*ClaimMappings)(nil),                     // 167: quicbaas.iam.v1.ClaimMappings
-	(*ExternalProvider)(nil),                  // 168: quicbaas.iam.v1.ExternalProvider
-	(*FederatedIdentity)(nil),                 // 169: quicbaas.iam.v1.FederatedIdentity
-	(*CreateProviderRequest)(nil),             // 170: quicbaas.iam.v1.CreateProviderRequest
-	(*GetProviderRequest)(nil),                // 171: quicbaas.iam.v1.GetProviderRequest
-	(*UpdateProviderRequest)(nil),             // 172: quicbaas.iam.v1.UpdateProviderRequest
-	(*DeleteProviderRequest)(nil),             // 173: quicbaas.iam.v1.DeleteProviderRequest
-	(*DeleteProviderResponse)(nil),            // 174: quicbaas.iam.v1.DeleteProviderResponse
-	(*ListProvidersRequest)(nil),              // 175: quicbaas.iam.v1.ListProvidersRequest
-	(*ListProvidersResponse)(nil),             // 176: quicbaas.iam.v1.ListProvidersResponse
-	(*BeginFederatedLoginRequest)(nil),        // 177: quicbaas.iam.v1.BeginFederatedLoginRequest
-	(*BeginFederatedLoginResponse)(nil),       // 178: quicbaas.iam.v1.BeginFederatedLoginResponse
-	(*HandleFederatedCallbackRequest)(nil),    // 179: quicbaas.iam.v1.HandleFederatedCallbackRequest
-	(*HandleFederatedCallbackResponse)(nil),   // 180: quicbaas.iam.v1.HandleFederatedCallbackResponse
-	(*LinkAccountRequest)(nil),                // 181: quicbaas.iam.v1.LinkAccountRequest
-	(*LinkAccountResponse)(nil),               // 182: quicbaas.iam.v1.LinkAccountResponse
-	(*UnlinkAccountRequest)(nil),              // 183: quicbaas.iam.v1.UnlinkAccountRequest
-	(*UnlinkAccountResponse)(nil),             // 184: quicbaas.iam.v1.UnlinkAccountResponse
-	(*GetUserLinksRequest)(nil),               // 185: quicbaas.iam.v1.GetUserLinksRequest
-	(*GetUserLinksResponse)(nil),              // 186: quicbaas.iam.v1.GetUserLinksResponse
-	(*WebAuthnCredential)(nil),                // 187: quicbaas.iam.v1.WebAuthnCredential
-	(*ListWebAuthnCredentialsRequest)(nil),    // 188: quicbaas.iam.v1.ListWebAuthnCredentialsRequest
-	(*ListWebAuthnCredentialsResponse)(nil),   // 189: quicbaas.iam.v1.ListWebAuthnCredentialsResponse
-	(*DeleteWebAuthnCredentialRequest)(nil),   // 190: quicbaas.iam.v1.DeleteWebAuthnCredentialRequest
-	(*DeleteWebAuthnCredentialResponse)(nil),  // 191: quicbaas.iam.v1.DeleteWebAuthnCredentialResponse
-	(*DeleteWebAuthnCredentialsRequest)(nil),  // 192: quicbaas.iam.v1.DeleteWebAuthnCredentialsRequest
-	(*DeleteWebAuthnCredentialsResponse)(nil), // 193: quicbaas.iam.v1.DeleteWebAuthnCredentialsResponse
-	(*GetInviteRequest)(nil),                  // 194: quicbaas.iam.v1.GetInviteRequest
-	(*GetInviteResponse)(nil),                 // 195: quicbaas.iam.v1.GetInviteResponse
-	(*ActivateInviteRequest)(nil),             // 196: quicbaas.iam.v1.ActivateInviteRequest
-	(*ActivateFIDO2BeginResponse)(nil),        // 197: quicbaas.iam.v1.ActivateFIDO2BeginResponse
-	(*ActivateFIDO2FinishRequest)(nil),        // 198: quicbaas.iam.v1.ActivateFIDO2FinishRequest
-	(*ActivatePIVRequest)(nil),                // 199: quicbaas.iam.v1.ActivatePIVRequest
-	(*ActivateInviteResponse)(nil),            // 200: quicbaas.iam.v1.ActivateInviteResponse
-	nil,                                       // 201: quicbaas.iam.v1.TenantSettings.NamedNetworksEntry
-	nil,                                       // 202: quicbaas.iam.v1.User.AttributesEntry
-	nil,                                       // 203: quicbaas.iam.v1.Policy.LabelsEntry
-	nil,                                       // 204: quicbaas.iam.v1.Subject.AttributesEntry
-	nil,                                       // 205: quicbaas.iam.v1.CheckRequest.ContextEntry
-	nil,                                       // 206: quicbaas.iam.v1.CheckBatchRequest.ContextEntry
-	nil,                                       // 207: quicbaas.iam.v1.CreateUserRequest.AttributesEntry
-	nil,                                       // 208: quicbaas.iam.v1.UpdateUserRequest.AttributesEntry
-	nil,                                       // 209: quicbaas.iam.v1.UpdateAppRequest.MetadataEntry
-	nil,                                       // 210: quicbaas.iam.v1.CreatePolicyRequest.LabelsEntry
-	nil,                                       // 211: quicbaas.iam.v1.UpdatePolicyRequest.LabelsEntry
-	nil,                                       // 212: quicbaas.iam.v1.TestPolicyRequest.ContextEntry
-	nil,                                       // 213: quicbaas.iam.v1.AdminAssignment.MetadataEntry
-	nil,                                       // 214: quicbaas.iam.v1.CreateAdminAssignmentRequest.MetadataEntry
-	nil,                                       // 215: quicbaas.iam.v1.UpdateAdminAssignmentRequest.MetadataEntry
-	nil,                                       // 216: quicbaas.iam.v1.Consent.MetadataEntry
-	nil,                                       // 217: quicbaas.iam.v1.DataExportRequest.MetadataEntry
-	nil,                                       // 218: quicbaas.iam.v1.UserProfileExport.AttributesEntry
-	nil,                                       // 219: quicbaas.iam.v1.DataDeletionRequest.MetadataEntry
-	nil,                                       // 220: quicbaas.iam.v1.DeletionSummary.AdditionalDataEntry
-	nil,                                       // 221: quicbaas.iam.v1.AuditEvent.DetailsEntry
-	nil,                                       // 222: quicbaas.iam.v1.ClaimMappings.AttributesEntry
-	nil,                                       // 223: quicbaas.iam.v1.FederatedIdentity.ClaimsEntry
-	(*timestamppb.Timestamp)(nil),             // 224: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),               // 225: google.protobuf.Duration
+	(*PolicyRule)(nil),                        // 74: quicbaas.iam.v1.PolicyRule
+	(*CreatePolicyRequest)(nil),               // 75: quicbaas.iam.v1.CreatePolicyRequest
+	(*GetPolicyRequest)(nil),                  // 76: quicbaas.iam.v1.GetPolicyRequest
+	(*UpdatePolicyRequest)(nil),               // 77: quicbaas.iam.v1.UpdatePolicyRequest
+	(*DeletePolicyRequest)(nil),               // 78: quicbaas.iam.v1.DeletePolicyRequest
+	(*DeletePolicyResponse)(nil),              // 79: quicbaas.iam.v1.DeletePolicyResponse
+	(*ListPoliciesRequest)(nil),               // 80: quicbaas.iam.v1.ListPoliciesRequest
+	(*ListPoliciesResponse)(nil),              // 81: quicbaas.iam.v1.ListPoliciesResponse
+	(*ValidatePolicyRequest)(nil),             // 82: quicbaas.iam.v1.ValidatePolicyRequest
+	(*ValidatePolicyResponse)(nil),            // 83: quicbaas.iam.v1.ValidatePolicyResponse
+	(*TestPolicyRequest)(nil),                 // 84: quicbaas.iam.v1.TestPolicyRequest
+	(*TestPolicyResponse)(nil),                // 85: quicbaas.iam.v1.TestPolicyResponse
+	(*ResourceScope)(nil),                     // 86: quicbaas.iam.v1.ResourceScope
+	(*AdminAssignment)(nil),                   // 87: quicbaas.iam.v1.AdminAssignment
+	(*AdminAssignmentList)(nil),               // 88: quicbaas.iam.v1.AdminAssignmentList
+	(*CreateAdminAssignmentRequest)(nil),      // 89: quicbaas.iam.v1.CreateAdminAssignmentRequest
+	(*GetAdminAssignmentRequest)(nil),         // 90: quicbaas.iam.v1.GetAdminAssignmentRequest
+	(*UpdateAdminAssignmentRequest)(nil),      // 91: quicbaas.iam.v1.UpdateAdminAssignmentRequest
+	(*DeleteAdminAssignmentRequest)(nil),      // 92: quicbaas.iam.v1.DeleteAdminAssignmentRequest
+	(*DeleteAdminAssignmentResponse)(nil),     // 93: quicbaas.iam.v1.DeleteAdminAssignmentResponse
+	(*ListAdminAssignmentsRequest)(nil),       // 94: quicbaas.iam.v1.ListAdminAssignmentsRequest
+	(*CheckAdminPermissionRequest)(nil),       // 95: quicbaas.iam.v1.CheckAdminPermissionRequest
+	(*CheckAdminPermissionResponse)(nil),      // 96: quicbaas.iam.v1.CheckAdminPermissionResponse
+	(*ImpersonationSession)(nil),              // 97: quicbaas.iam.v1.ImpersonationSession
+	(*ImpersonationSessionList)(nil),          // 98: quicbaas.iam.v1.ImpersonationSessionList
+	(*StartImpersonationRequest)(nil),         // 99: quicbaas.iam.v1.StartImpersonationRequest
+	(*EndImpersonationRequest)(nil),           // 100: quicbaas.iam.v1.EndImpersonationRequest
+	(*EndImpersonationResponse)(nil),          // 101: quicbaas.iam.v1.EndImpersonationResponse
+	(*GetActiveImpersonationsRequest)(nil),    // 102: quicbaas.iam.v1.GetActiveImpersonationsRequest
+	(*Consent)(nil),                           // 103: quicbaas.iam.v1.Consent
+	(*ConsentList)(nil),                       // 104: quicbaas.iam.v1.ConsentList
+	(*GrantConsentRequest)(nil),               // 105: quicbaas.iam.v1.GrantConsentRequest
+	(*WithdrawConsentRequest)(nil),            // 106: quicbaas.iam.v1.WithdrawConsentRequest
+	(*WithdrawConsentResponse)(nil),           // 107: quicbaas.iam.v1.WithdrawConsentResponse
+	(*GetConsentRequest)(nil),                 // 108: quicbaas.iam.v1.GetConsentRequest
+	(*ListUserConsentsRequest)(nil),           // 109: quicbaas.iam.v1.ListUserConsentsRequest
+	(*DataExportRequest)(nil),                 // 110: quicbaas.iam.v1.DataExportRequest
+	(*RequestExportRequest)(nil),              // 111: quicbaas.iam.v1.RequestExportRequest
+	(*GetExportStatusRequest)(nil),            // 112: quicbaas.iam.v1.GetExportStatusRequest
+	(*GenerateExportRequest)(nil),             // 113: quicbaas.iam.v1.GenerateExportRequest
+	(*UserDataExport)(nil),                    // 114: quicbaas.iam.v1.UserDataExport
+	(*ExportMetadata)(nil),                    // 115: quicbaas.iam.v1.ExportMetadata
+	(*UserProfileExport)(nil),                 // 116: quicbaas.iam.v1.UserProfileExport
+	(*SessionExport)(nil),                     // 117: quicbaas.iam.v1.SessionExport
+	(*ConsentExport)(nil),                     // 118: quicbaas.iam.v1.ConsentExport
+	(*RoleAssignmentExport)(nil),              // 119: quicbaas.iam.v1.RoleAssignmentExport
+	(*AuditLogExport)(nil),                    // 120: quicbaas.iam.v1.AuditLogExport
+	(*CredentialExport)(nil),                  // 121: quicbaas.iam.v1.CredentialExport
+	(*MFAInfoExport)(nil),                     // 122: quicbaas.iam.v1.MFAInfoExport
+	(*DataDeletionRequest)(nil),               // 123: quicbaas.iam.v1.DataDeletionRequest
+	(*RequestDeletionRequest)(nil),            // 124: quicbaas.iam.v1.RequestDeletionRequest
+	(*CancelDeletionRequest)(nil),             // 125: quicbaas.iam.v1.CancelDeletionRequest
+	(*CancelDeletionResponse)(nil),            // 126: quicbaas.iam.v1.CancelDeletionResponse
+	(*ProcessDeletionRequest)(nil),            // 127: quicbaas.iam.v1.ProcessDeletionRequest
+	(*GetDeletionStatusRequest)(nil),          // 128: quicbaas.iam.v1.GetDeletionStatusRequest
+	(*DeletionSummary)(nil),                   // 129: quicbaas.iam.v1.DeletionSummary
+	(*BeginMFAEnrollmentRequest)(nil),         // 130: quicbaas.iam.v1.BeginMFAEnrollmentRequest
+	(*BeginMFAEnrollmentResponse)(nil),        // 131: quicbaas.iam.v1.BeginMFAEnrollmentResponse
+	(*CompleteMFAEnrollmentRequest)(nil),      // 132: quicbaas.iam.v1.CompleteMFAEnrollmentRequest
+	(*CompleteMFAEnrollmentResponse)(nil),     // 133: quicbaas.iam.v1.CompleteMFAEnrollmentResponse
+	(*CancelMFAEnrollmentRequest)(nil),        // 134: quicbaas.iam.v1.CancelMFAEnrollmentRequest
+	(*CancelMFAEnrollmentResponse)(nil),       // 135: quicbaas.iam.v1.CancelMFAEnrollmentResponse
+	(*BeginMFAChallengeRequest)(nil),          // 136: quicbaas.iam.v1.BeginMFAChallengeRequest
+	(*BeginMFAChallengeResponse)(nil),         // 137: quicbaas.iam.v1.BeginMFAChallengeResponse
+	(*VerifyMFAChallengeRequest)(nil),         // 138: quicbaas.iam.v1.VerifyMFAChallengeRequest
+	(*VerifyMFAChallengeResponse)(nil),        // 139: quicbaas.iam.v1.VerifyMFAChallengeResponse
+	(*VerifyMFACodeRequest)(nil),              // 140: quicbaas.iam.v1.VerifyMFACodeRequest
+	(*VerifyMFACodeResponse)(nil),             // 141: quicbaas.iam.v1.VerifyMFACodeResponse
+	(*GetMFAStatusRequest)(nil),               // 142: quicbaas.iam.v1.GetMFAStatusRequest
+	(*GetMFAStatusResponse)(nil),              // 143: quicbaas.iam.v1.GetMFAStatusResponse
+	(*DisableMFARequest)(nil),                 // 144: quicbaas.iam.v1.DisableMFARequest
+	(*DisableMFAResponse)(nil),                // 145: quicbaas.iam.v1.DisableMFAResponse
+	(*GenerateBackupCodesRequest)(nil),        // 146: quicbaas.iam.v1.GenerateBackupCodesRequest
+	(*GenerateBackupCodesResponse)(nil),       // 147: quicbaas.iam.v1.GenerateBackupCodesResponse
+	(*VerifyBackupCodeRequest)(nil),           // 148: quicbaas.iam.v1.VerifyBackupCodeRequest
+	(*VerifyBackupCodeResponse)(nil),          // 149: quicbaas.iam.v1.VerifyBackupCodeResponse
+	(*GetBackupCodeStatusRequest)(nil),        // 150: quicbaas.iam.v1.GetBackupCodeStatusRequest
+	(*GetBackupCodeStatusResponse)(nil),       // 151: quicbaas.iam.v1.GetBackupCodeStatusResponse
+	(*Session)(nil),                           // 152: quicbaas.iam.v1.Session
+	(*ListSessionsRequest)(nil),               // 153: quicbaas.iam.v1.ListSessionsRequest
+	(*ListSessionsResponse)(nil),              // 154: quicbaas.iam.v1.ListSessionsResponse
+	(*GetSessionRequest)(nil),                 // 155: quicbaas.iam.v1.GetSessionRequest
+	(*RevokeSessionRequest)(nil),              // 156: quicbaas.iam.v1.RevokeSessionRequest
+	(*RevokeSessionResponse)(nil),             // 157: quicbaas.iam.v1.RevokeSessionResponse
+	(*RevokeAllSessionsRequest)(nil),          // 158: quicbaas.iam.v1.RevokeAllSessionsRequest
+	(*RevokeAllSessionsResponse)(nil),         // 159: quicbaas.iam.v1.RevokeAllSessionsResponse
+	(*RevokeOtherSessionsRequest)(nil),        // 160: quicbaas.iam.v1.RevokeOtherSessionsRequest
+	(*RevokeOtherSessionsResponse)(nil),       // 161: quicbaas.iam.v1.RevokeOtherSessionsResponse
+	(*AuditEvent)(nil),                        // 162: quicbaas.iam.v1.AuditEvent
+	(*QueryAuditEventsRequest)(nil),           // 163: quicbaas.iam.v1.QueryAuditEventsRequest
+	(*QueryAuditEventsResponse)(nil),          // 164: quicbaas.iam.v1.QueryAuditEventsResponse
+	(*GetAuditEventRequest)(nil),              // 165: quicbaas.iam.v1.GetAuditEventRequest
+	(*RecordAuditEventRequest)(nil),           // 166: quicbaas.iam.v1.RecordAuditEventRequest
+	(*RecordAuditEventResponse)(nil),          // 167: quicbaas.iam.v1.RecordAuditEventResponse
+	(*ClaimMappings)(nil),                     // 168: quicbaas.iam.v1.ClaimMappings
+	(*ExternalProvider)(nil),                  // 169: quicbaas.iam.v1.ExternalProvider
+	(*FederatedIdentity)(nil),                 // 170: quicbaas.iam.v1.FederatedIdentity
+	(*CreateProviderRequest)(nil),             // 171: quicbaas.iam.v1.CreateProviderRequest
+	(*GetProviderRequest)(nil),                // 172: quicbaas.iam.v1.GetProviderRequest
+	(*UpdateProviderRequest)(nil),             // 173: quicbaas.iam.v1.UpdateProviderRequest
+	(*DeleteProviderRequest)(nil),             // 174: quicbaas.iam.v1.DeleteProviderRequest
+	(*DeleteProviderResponse)(nil),            // 175: quicbaas.iam.v1.DeleteProviderResponse
+	(*ListProvidersRequest)(nil),              // 176: quicbaas.iam.v1.ListProvidersRequest
+	(*ListProvidersResponse)(nil),             // 177: quicbaas.iam.v1.ListProvidersResponse
+	(*BeginFederatedLoginRequest)(nil),        // 178: quicbaas.iam.v1.BeginFederatedLoginRequest
+	(*BeginFederatedLoginResponse)(nil),       // 179: quicbaas.iam.v1.BeginFederatedLoginResponse
+	(*HandleFederatedCallbackRequest)(nil),    // 180: quicbaas.iam.v1.HandleFederatedCallbackRequest
+	(*HandleFederatedCallbackResponse)(nil),   // 181: quicbaas.iam.v1.HandleFederatedCallbackResponse
+	(*LinkAccountRequest)(nil),                // 182: quicbaas.iam.v1.LinkAccountRequest
+	(*LinkAccountResponse)(nil),               // 183: quicbaas.iam.v1.LinkAccountResponse
+	(*UnlinkAccountRequest)(nil),              // 184: quicbaas.iam.v1.UnlinkAccountRequest
+	(*UnlinkAccountResponse)(nil),             // 185: quicbaas.iam.v1.UnlinkAccountResponse
+	(*GetUserLinksRequest)(nil),               // 186: quicbaas.iam.v1.GetUserLinksRequest
+	(*GetUserLinksResponse)(nil),              // 187: quicbaas.iam.v1.GetUserLinksResponse
+	(*WebAuthnCredential)(nil),                // 188: quicbaas.iam.v1.WebAuthnCredential
+	(*ListWebAuthnCredentialsRequest)(nil),    // 189: quicbaas.iam.v1.ListWebAuthnCredentialsRequest
+	(*ListWebAuthnCredentialsResponse)(nil),   // 190: quicbaas.iam.v1.ListWebAuthnCredentialsResponse
+	(*DeleteWebAuthnCredentialRequest)(nil),   // 191: quicbaas.iam.v1.DeleteWebAuthnCredentialRequest
+	(*DeleteWebAuthnCredentialResponse)(nil),  // 192: quicbaas.iam.v1.DeleteWebAuthnCredentialResponse
+	(*DeleteWebAuthnCredentialsRequest)(nil),  // 193: quicbaas.iam.v1.DeleteWebAuthnCredentialsRequest
+	(*DeleteWebAuthnCredentialsResponse)(nil), // 194: quicbaas.iam.v1.DeleteWebAuthnCredentialsResponse
+	(*GetInviteRequest)(nil),                  // 195: quicbaas.iam.v1.GetInviteRequest
+	(*GetInviteResponse)(nil),                 // 196: quicbaas.iam.v1.GetInviteResponse
+	(*ActivateInviteRequest)(nil),             // 197: quicbaas.iam.v1.ActivateInviteRequest
+	(*ActivateFIDO2BeginResponse)(nil),        // 198: quicbaas.iam.v1.ActivateFIDO2BeginResponse
+	(*ActivateFIDO2FinishRequest)(nil),        // 199: quicbaas.iam.v1.ActivateFIDO2FinishRequest
+	(*ActivatePIVRequest)(nil),                // 200: quicbaas.iam.v1.ActivatePIVRequest
+	(*ActivateInviteResponse)(nil),            // 201: quicbaas.iam.v1.ActivateInviteResponse
+	nil,                                       // 202: quicbaas.iam.v1.TenantSettings.NamedNetworksEntry
+	nil,                                       // 203: quicbaas.iam.v1.User.AttributesEntry
+	nil,                                       // 204: quicbaas.iam.v1.Policy.LabelsEntry
+	nil,                                       // 205: quicbaas.iam.v1.Subject.AttributesEntry
+	nil,                                       // 206: quicbaas.iam.v1.CheckRequest.ContextEntry
+	nil,                                       // 207: quicbaas.iam.v1.CheckBatchRequest.ContextEntry
+	nil,                                       // 208: quicbaas.iam.v1.CreateUserRequest.AttributesEntry
+	nil,                                       // 209: quicbaas.iam.v1.UpdateUserRequest.AttributesEntry
+	nil,                                       // 210: quicbaas.iam.v1.UpdateAppRequest.MetadataEntry
+	nil,                                       // 211: quicbaas.iam.v1.CreatePolicyRequest.LabelsEntry
+	nil,                                       // 212: quicbaas.iam.v1.UpdatePolicyRequest.LabelsEntry
+	nil,                                       // 213: quicbaas.iam.v1.TestPolicyRequest.ContextEntry
+	nil,                                       // 214: quicbaas.iam.v1.AdminAssignment.MetadataEntry
+	nil,                                       // 215: quicbaas.iam.v1.CreateAdminAssignmentRequest.MetadataEntry
+	nil,                                       // 216: quicbaas.iam.v1.UpdateAdminAssignmentRequest.MetadataEntry
+	nil,                                       // 217: quicbaas.iam.v1.Consent.MetadataEntry
+	nil,                                       // 218: quicbaas.iam.v1.DataExportRequest.MetadataEntry
+	nil,                                       // 219: quicbaas.iam.v1.UserProfileExport.AttributesEntry
+	nil,                                       // 220: quicbaas.iam.v1.DataDeletionRequest.MetadataEntry
+	nil,                                       // 221: quicbaas.iam.v1.DeletionSummary.AdditionalDataEntry
+	nil,                                       // 222: quicbaas.iam.v1.AuditEvent.DetailsEntry
+	nil,                                       // 223: quicbaas.iam.v1.ClaimMappings.AttributesEntry
+	nil,                                       // 224: quicbaas.iam.v1.FederatedIdentity.ClaimsEntry
+	(*timestamppb.Timestamp)(nil),             // 225: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),               // 226: google.protobuf.Duration
 }
 var file_api_proto_iam_iam_proto_depIdxs = []int32{
 	10,  // 0: quicbaas.iam.v1.Tenant.settings:type_name -> quicbaas.iam.v1.TenantSettings
-	224, // 1: quicbaas.iam.v1.Tenant.created_at:type_name -> google.protobuf.Timestamp
-	224, // 2: quicbaas.iam.v1.Tenant.updated_at:type_name -> google.protobuf.Timestamp
-	201, // 3: quicbaas.iam.v1.TenantSettings.named_networks:type_name -> quicbaas.iam.v1.TenantSettings.NamedNetworksEntry
-	202, // 4: quicbaas.iam.v1.User.attributes:type_name -> quicbaas.iam.v1.User.AttributesEntry
-	224, // 5: quicbaas.iam.v1.User.created_at:type_name -> google.protobuf.Timestamp
-	224, // 6: quicbaas.iam.v1.User.updated_at:type_name -> google.protobuf.Timestamp
-	224, // 7: quicbaas.iam.v1.User.last_auth:type_name -> google.protobuf.Timestamp
-	224, // 8: quicbaas.iam.v1.User.invite_expires_at:type_name -> google.protobuf.Timestamp
-	224, // 9: quicbaas.iam.v1.Role.created_at:type_name -> google.protobuf.Timestamp
-	224, // 10: quicbaas.iam.v1.Role.updated_at:type_name -> google.protobuf.Timestamp
-	224, // 11: quicbaas.iam.v1.Application.created_at:type_name -> google.protobuf.Timestamp
-	224, // 12: quicbaas.iam.v1.Application.updated_at:type_name -> google.protobuf.Timestamp
-	203, // 13: quicbaas.iam.v1.Policy.labels:type_name -> quicbaas.iam.v1.Policy.LabelsEntry
-	224, // 14: quicbaas.iam.v1.Policy.created_at:type_name -> google.protobuf.Timestamp
-	224, // 15: quicbaas.iam.v1.Policy.updated_at:type_name -> google.protobuf.Timestamp
+	225, // 1: quicbaas.iam.v1.Tenant.created_at:type_name -> google.protobuf.Timestamp
+	225, // 2: quicbaas.iam.v1.Tenant.updated_at:type_name -> google.protobuf.Timestamp
+	202, // 3: quicbaas.iam.v1.TenantSettings.named_networks:type_name -> quicbaas.iam.v1.TenantSettings.NamedNetworksEntry
+	203, // 4: quicbaas.iam.v1.User.attributes:type_name -> quicbaas.iam.v1.User.AttributesEntry
+	225, // 5: quicbaas.iam.v1.User.created_at:type_name -> google.protobuf.Timestamp
+	225, // 6: quicbaas.iam.v1.User.updated_at:type_name -> google.protobuf.Timestamp
+	225, // 7: quicbaas.iam.v1.User.last_auth:type_name -> google.protobuf.Timestamp
+	225, // 8: quicbaas.iam.v1.User.invite_expires_at:type_name -> google.protobuf.Timestamp
+	225, // 9: quicbaas.iam.v1.Role.created_at:type_name -> google.protobuf.Timestamp
+	225, // 10: quicbaas.iam.v1.Role.updated_at:type_name -> google.protobuf.Timestamp
+	225, // 11: quicbaas.iam.v1.Application.created_at:type_name -> google.protobuf.Timestamp
+	225, // 12: quicbaas.iam.v1.Application.updated_at:type_name -> google.protobuf.Timestamp
+	204, // 13: quicbaas.iam.v1.Policy.labels:type_name -> quicbaas.iam.v1.Policy.LabelsEntry
+	225, // 14: quicbaas.iam.v1.Policy.created_at:type_name -> google.protobuf.Timestamp
+	225, // 15: quicbaas.iam.v1.Policy.updated_at:type_name -> google.protobuf.Timestamp
 	15,  // 16: quicbaas.iam.v1.Policy.load_error:type_name -> quicbaas.iam.v1.PolicyLoadError
-	204, // 17: quicbaas.iam.v1.Subject.attributes:type_name -> quicbaas.iam.v1.Subject.AttributesEntry
-	224, // 18: quicbaas.iam.v1.Subject.mfa_timestamp:type_name -> google.protobuf.Timestamp
+	205, // 17: quicbaas.iam.v1.Subject.attributes:type_name -> quicbaas.iam.v1.Subject.AttributesEntry
+	225, // 18: quicbaas.iam.v1.Subject.mfa_timestamp:type_name -> google.protobuf.Timestamp
 	16,  // 19: quicbaas.iam.v1.CheckRequest.subject:type_name -> quicbaas.iam.v1.Subject
-	205, // 20: quicbaas.iam.v1.CheckRequest.context:type_name -> quicbaas.iam.v1.CheckRequest.ContextEntry
+	206, // 20: quicbaas.iam.v1.CheckRequest.context:type_name -> quicbaas.iam.v1.CheckRequest.ContextEntry
 	16,  // 21: quicbaas.iam.v1.CheckBatchRequest.subject:type_name -> quicbaas.iam.v1.Subject
-	206, // 22: quicbaas.iam.v1.CheckBatchRequest.context:type_name -> quicbaas.iam.v1.CheckBatchRequest.ContextEntry
+	207, // 22: quicbaas.iam.v1.CheckBatchRequest.context:type_name -> quicbaas.iam.v1.CheckBatchRequest.ContextEntry
 	8,   // 23: quicbaas.iam.v1.PolicyUpdate.type:type_name -> quicbaas.iam.v1.PolicyUpdate.Type
 	10,  // 24: quicbaas.iam.v1.CreateTenantRequest.settings:type_name -> quicbaas.iam.v1.TenantSettings
 	24,  // 25: quicbaas.iam.v1.CreateTenantRequest.engine_quotas:type_name -> quicbaas.iam.v1.TenantEngineQuotas
 	25,  // 26: quicbaas.iam.v1.CreateTenantRequest.engine_entitlements:type_name -> quicbaas.iam.v1.TenantEngineEntitlements
 	10,  // 27: quicbaas.iam.v1.UpdateTenantRequest.settings:type_name -> quicbaas.iam.v1.TenantSettings
 	9,   // 28: quicbaas.iam.v1.ListTenantsResponse.tenants:type_name -> quicbaas.iam.v1.Tenant
-	224, // 29: quicbaas.iam.v1.ProvisionTenantResponse.invite_expires_at:type_name -> google.protobuf.Timestamp
-	224, // 30: quicbaas.iam.v1.ProvisionTenantResponse.timestamp:type_name -> google.protobuf.Timestamp
-	207, // 31: quicbaas.iam.v1.CreateUserRequest.attributes:type_name -> quicbaas.iam.v1.CreateUserRequest.AttributesEntry
-	208, // 32: quicbaas.iam.v1.UpdateUserRequest.attributes:type_name -> quicbaas.iam.v1.UpdateUserRequest.AttributesEntry
+	225, // 29: quicbaas.iam.v1.ProvisionTenantResponse.invite_expires_at:type_name -> google.protobuf.Timestamp
+	225, // 30: quicbaas.iam.v1.ProvisionTenantResponse.timestamp:type_name -> google.protobuf.Timestamp
+	208, // 31: quicbaas.iam.v1.CreateUserRequest.attributes:type_name -> quicbaas.iam.v1.CreateUserRequest.AttributesEntry
+	209, // 32: quicbaas.iam.v1.UpdateUserRequest.attributes:type_name -> quicbaas.iam.v1.UpdateUserRequest.AttributesEntry
 	40,  // 33: quicbaas.iam.v1.UpdateUserRequest.auth_methods:type_name -> quicbaas.iam.v1.AuthMethodsUpdate
 	11,  // 34: quicbaas.iam.v1.ApproveUserResponse.user:type_name -> quicbaas.iam.v1.User
 	11,  // 35: quicbaas.iam.v1.ListUsersResponse.users:type_name -> quicbaas.iam.v1.User
 	12,  // 36: quicbaas.iam.v1.ListRolesResponse.roles:type_name -> quicbaas.iam.v1.Role
 	56,  // 37: quicbaas.iam.v1.ListUserRoleBindingsResponse.role_bindings:type_name -> quicbaas.iam.v1.UserRoleBinding
 	64,  // 38: quicbaas.iam.v1.ReconcileRolesResponse.roles:type_name -> quicbaas.iam.v1.RoleReconcileResult
-	225, // 39: quicbaas.iam.v1.UpdateAppRequest.access_token_ttl:type_name -> google.protobuf.Duration
-	225, // 40: quicbaas.iam.v1.UpdateAppRequest.refresh_token_ttl:type_name -> google.protobuf.Duration
-	225, // 41: quicbaas.iam.v1.UpdateAppRequest.id_token_ttl:type_name -> google.protobuf.Duration
-	209, // 42: quicbaas.iam.v1.UpdateAppRequest.metadata:type_name -> quicbaas.iam.v1.UpdateAppRequest.MetadataEntry
+	226, // 39: quicbaas.iam.v1.UpdateAppRequest.access_token_ttl:type_name -> google.protobuf.Duration
+	226, // 40: quicbaas.iam.v1.UpdateAppRequest.refresh_token_ttl:type_name -> google.protobuf.Duration
+	226, // 41: quicbaas.iam.v1.UpdateAppRequest.id_token_ttl:type_name -> google.protobuf.Duration
+	210, // 42: quicbaas.iam.v1.UpdateAppRequest.metadata:type_name -> quicbaas.iam.v1.UpdateAppRequest.MetadataEntry
 	13,  // 43: quicbaas.iam.v1.ListAppsResponse.apps:type_name -> quicbaas.iam.v1.Application
-	210, // 44: quicbaas.iam.v1.CreatePolicyRequest.labels:type_name -> quicbaas.iam.v1.CreatePolicyRequest.LabelsEntry
-	211, // 45: quicbaas.iam.v1.UpdatePolicyRequest.labels:type_name -> quicbaas.iam.v1.UpdatePolicyRequest.LabelsEntry
-	14,  // 46: quicbaas.iam.v1.ListPoliciesResponse.policies:type_name -> quicbaas.iam.v1.Policy
-	16,  // 47: quicbaas.iam.v1.TestPolicyRequest.subject:type_name -> quicbaas.iam.v1.Subject
-	212, // 48: quicbaas.iam.v1.TestPolicyRequest.context:type_name -> quicbaas.iam.v1.TestPolicyRequest.ContextEntry
-	0,   // 49: quicbaas.iam.v1.AdminAssignment.admin_role:type_name -> quicbaas.iam.v1.AdminRole
-	85,  // 50: quicbaas.iam.v1.AdminAssignment.resource_scopes:type_name -> quicbaas.iam.v1.ResourceScope
-	224, // 51: quicbaas.iam.v1.AdminAssignment.expires_at:type_name -> google.protobuf.Timestamp
-	224, // 52: quicbaas.iam.v1.AdminAssignment.granted_at:type_name -> google.protobuf.Timestamp
-	224, // 53: quicbaas.iam.v1.AdminAssignment.last_used_at:type_name -> google.protobuf.Timestamp
-	213, // 54: quicbaas.iam.v1.AdminAssignment.metadata:type_name -> quicbaas.iam.v1.AdminAssignment.MetadataEntry
-	86,  // 55: quicbaas.iam.v1.AdminAssignmentList.assignments:type_name -> quicbaas.iam.v1.AdminAssignment
-	0,   // 56: quicbaas.iam.v1.CreateAdminAssignmentRequest.admin_role:type_name -> quicbaas.iam.v1.AdminRole
-	85,  // 57: quicbaas.iam.v1.CreateAdminAssignmentRequest.resource_scopes:type_name -> quicbaas.iam.v1.ResourceScope
-	224, // 58: quicbaas.iam.v1.CreateAdminAssignmentRequest.expires_at:type_name -> google.protobuf.Timestamp
-	214, // 59: quicbaas.iam.v1.CreateAdminAssignmentRequest.metadata:type_name -> quicbaas.iam.v1.CreateAdminAssignmentRequest.MetadataEntry
-	0,   // 60: quicbaas.iam.v1.UpdateAdminAssignmentRequest.admin_role:type_name -> quicbaas.iam.v1.AdminRole
-	85,  // 61: quicbaas.iam.v1.UpdateAdminAssignmentRequest.resource_scopes:type_name -> quicbaas.iam.v1.ResourceScope
-	224, // 62: quicbaas.iam.v1.UpdateAdminAssignmentRequest.expires_at:type_name -> google.protobuf.Timestamp
-	215, // 63: quicbaas.iam.v1.UpdateAdminAssignmentRequest.metadata:type_name -> quicbaas.iam.v1.UpdateAdminAssignmentRequest.MetadataEntry
-	0,   // 64: quicbaas.iam.v1.ListAdminAssignmentsRequest.admin_role:type_name -> quicbaas.iam.v1.AdminRole
-	0,   // 65: quicbaas.iam.v1.CheckAdminPermissionResponse.admin_role:type_name -> quicbaas.iam.v1.AdminRole
-	224, // 66: quicbaas.iam.v1.ImpersonationSession.started_at:type_name -> google.protobuf.Timestamp
-	224, // 67: quicbaas.iam.v1.ImpersonationSession.expires_at:type_name -> google.protobuf.Timestamp
-	224, // 68: quicbaas.iam.v1.ImpersonationSession.ended_at:type_name -> google.protobuf.Timestamp
-	96,  // 69: quicbaas.iam.v1.ImpersonationSessionList.sessions:type_name -> quicbaas.iam.v1.ImpersonationSession
-	225, // 70: quicbaas.iam.v1.StartImpersonationRequest.duration:type_name -> google.protobuf.Duration
-	1,   // 71: quicbaas.iam.v1.Consent.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
-	2,   // 72: quicbaas.iam.v1.Consent.status:type_name -> quicbaas.iam.v1.ConsentStatus
-	224, // 73: quicbaas.iam.v1.Consent.granted_at:type_name -> google.protobuf.Timestamp
-	224, // 74: quicbaas.iam.v1.Consent.withdrawn_at:type_name -> google.protobuf.Timestamp
-	224, // 75: quicbaas.iam.v1.Consent.expires_at:type_name -> google.protobuf.Timestamp
-	216, // 76: quicbaas.iam.v1.Consent.metadata:type_name -> quicbaas.iam.v1.Consent.MetadataEntry
-	224, // 77: quicbaas.iam.v1.Consent.created_at:type_name -> google.protobuf.Timestamp
-	224, // 78: quicbaas.iam.v1.Consent.updated_at:type_name -> google.protobuf.Timestamp
-	102, // 79: quicbaas.iam.v1.ConsentList.consents:type_name -> quicbaas.iam.v1.Consent
-	1,   // 80: quicbaas.iam.v1.GrantConsentRequest.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
-	224, // 81: quicbaas.iam.v1.GrantConsentRequest.expires_at:type_name -> google.protobuf.Timestamp
-	1,   // 82: quicbaas.iam.v1.WithdrawConsentRequest.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
-	1,   // 83: quicbaas.iam.v1.GetConsentRequest.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
-	3,   // 84: quicbaas.iam.v1.DataExportRequest.format:type_name -> quicbaas.iam.v1.DataExportFormat
-	4,   // 85: quicbaas.iam.v1.DataExportRequest.status:type_name -> quicbaas.iam.v1.DataExportStatus
-	224, // 86: quicbaas.iam.v1.DataExportRequest.requested_at:type_name -> google.protobuf.Timestamp
-	224, // 87: quicbaas.iam.v1.DataExportRequest.started_at:type_name -> google.protobuf.Timestamp
-	224, // 88: quicbaas.iam.v1.DataExportRequest.completed_at:type_name -> google.protobuf.Timestamp
-	224, // 89: quicbaas.iam.v1.DataExportRequest.expires_at:type_name -> google.protobuf.Timestamp
-	217, // 90: quicbaas.iam.v1.DataExportRequest.metadata:type_name -> quicbaas.iam.v1.DataExportRequest.MetadataEntry
-	3,   // 91: quicbaas.iam.v1.RequestExportRequest.format:type_name -> quicbaas.iam.v1.DataExportFormat
-	114, // 92: quicbaas.iam.v1.UserDataExport.export_metadata:type_name -> quicbaas.iam.v1.ExportMetadata
-	115, // 93: quicbaas.iam.v1.UserDataExport.profile:type_name -> quicbaas.iam.v1.UserProfileExport
-	116, // 94: quicbaas.iam.v1.UserDataExport.sessions:type_name -> quicbaas.iam.v1.SessionExport
-	117, // 95: quicbaas.iam.v1.UserDataExport.consents:type_name -> quicbaas.iam.v1.ConsentExport
-	118, // 96: quicbaas.iam.v1.UserDataExport.roles:type_name -> quicbaas.iam.v1.RoleAssignmentExport
-	119, // 97: quicbaas.iam.v1.UserDataExport.audit_logs:type_name -> quicbaas.iam.v1.AuditLogExport
-	120, // 98: quicbaas.iam.v1.UserDataExport.credentials:type_name -> quicbaas.iam.v1.CredentialExport
-	121, // 99: quicbaas.iam.v1.UserDataExport.mfa_info:type_name -> quicbaas.iam.v1.MFAInfoExport
-	224, // 100: quicbaas.iam.v1.ExportMetadata.exported_at:type_name -> google.protobuf.Timestamp
-	3,   // 101: quicbaas.iam.v1.ExportMetadata.format:type_name -> quicbaas.iam.v1.DataExportFormat
-	218, // 102: quicbaas.iam.v1.UserProfileExport.attributes:type_name -> quicbaas.iam.v1.UserProfileExport.AttributesEntry
-	224, // 103: quicbaas.iam.v1.UserProfileExport.created:type_name -> google.protobuf.Timestamp
-	224, // 104: quicbaas.iam.v1.UserProfileExport.updated:type_name -> google.protobuf.Timestamp
-	224, // 105: quicbaas.iam.v1.UserProfileExport.last_auth:type_name -> google.protobuf.Timestamp
-	224, // 106: quicbaas.iam.v1.SessionExport.started_at:type_name -> google.protobuf.Timestamp
-	224, // 107: quicbaas.iam.v1.SessionExport.expires_at:type_name -> google.protobuf.Timestamp
-	224, // 108: quicbaas.iam.v1.SessionExport.last_active:type_name -> google.protobuf.Timestamp
-	224, // 109: quicbaas.iam.v1.SessionExport.ended_at:type_name -> google.protobuf.Timestamp
-	1,   // 110: quicbaas.iam.v1.ConsentExport.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
-	2,   // 111: quicbaas.iam.v1.ConsentExport.status:type_name -> quicbaas.iam.v1.ConsentStatus
-	224, // 112: quicbaas.iam.v1.ConsentExport.granted_at:type_name -> google.protobuf.Timestamp
-	224, // 113: quicbaas.iam.v1.ConsentExport.withdrawn_at:type_name -> google.protobuf.Timestamp
-	224, // 114: quicbaas.iam.v1.RoleAssignmentExport.assigned_at:type_name -> google.protobuf.Timestamp
-	224, // 115: quicbaas.iam.v1.AuditLogExport.timestamp:type_name -> google.protobuf.Timestamp
-	224, // 116: quicbaas.iam.v1.CredentialExport.created_at:type_name -> google.protobuf.Timestamp
-	224, // 117: quicbaas.iam.v1.CredentialExport.last_used_at:type_name -> google.protobuf.Timestamp
-	224, // 118: quicbaas.iam.v1.MFAInfoExport.enrolled_at:type_name -> google.protobuf.Timestamp
-	5,   // 119: quicbaas.iam.v1.DataDeletionRequest.status:type_name -> quicbaas.iam.v1.DeletionStatus
-	224, // 120: quicbaas.iam.v1.DataDeletionRequest.requested_at:type_name -> google.protobuf.Timestamp
-	224, // 121: quicbaas.iam.v1.DataDeletionRequest.grace_period_ends_at:type_name -> google.protobuf.Timestamp
-	224, // 122: quicbaas.iam.v1.DataDeletionRequest.started_at:type_name -> google.protobuf.Timestamp
-	224, // 123: quicbaas.iam.v1.DataDeletionRequest.completed_at:type_name -> google.protobuf.Timestamp
-	224, // 124: quicbaas.iam.v1.DataDeletionRequest.cancelled_at:type_name -> google.protobuf.Timestamp
-	128, // 125: quicbaas.iam.v1.DataDeletionRequest.deleted_data_summary:type_name -> quicbaas.iam.v1.DeletionSummary
-	219, // 126: quicbaas.iam.v1.DataDeletionRequest.metadata:type_name -> quicbaas.iam.v1.DataDeletionRequest.MetadataEntry
-	220, // 127: quicbaas.iam.v1.DeletionSummary.additional_data:type_name -> quicbaas.iam.v1.DeletionSummary.AdditionalDataEntry
-	6,   // 128: quicbaas.iam.v1.BeginMFAEnrollmentRequest.method:type_name -> quicbaas.iam.v1.MFAMethod
-	224, // 129: quicbaas.iam.v1.BeginMFAEnrollmentResponse.expires_at:type_name -> google.protobuf.Timestamp
-	6,   // 130: quicbaas.iam.v1.BeginMFAChallengeResponse.method:type_name -> quicbaas.iam.v1.MFAMethod
-	224, // 131: quicbaas.iam.v1.BeginMFAChallengeResponse.expires_at:type_name -> google.protobuf.Timestamp
-	224, // 132: quicbaas.iam.v1.VerifyMFAChallengeResponse.verified_at:type_name -> google.protobuf.Timestamp
-	6,   // 133: quicbaas.iam.v1.GetMFAStatusResponse.method:type_name -> quicbaas.iam.v1.MFAMethod
-	224, // 134: quicbaas.iam.v1.GetMFAStatusResponse.enrolled_at:type_name -> google.protobuf.Timestamp
-	224, // 135: quicbaas.iam.v1.GetMFAStatusResponse.last_verified:type_name -> google.protobuf.Timestamp
-	224, // 136: quicbaas.iam.v1.GetBackupCodeStatusResponse.generated_at:type_name -> google.protobuf.Timestamp
-	224, // 137: quicbaas.iam.v1.Session.created_at:type_name -> google.protobuf.Timestamp
-	224, // 138: quicbaas.iam.v1.Session.last_active:type_name -> google.protobuf.Timestamp
-	224, // 139: quicbaas.iam.v1.Session.expires_at:type_name -> google.protobuf.Timestamp
-	151, // 140: quicbaas.iam.v1.ListSessionsResponse.sessions:type_name -> quicbaas.iam.v1.Session
-	221, // 141: quicbaas.iam.v1.AuditEvent.details:type_name -> quicbaas.iam.v1.AuditEvent.DetailsEntry
-	224, // 142: quicbaas.iam.v1.AuditEvent.timestamp:type_name -> google.protobuf.Timestamp
-	224, // 143: quicbaas.iam.v1.QueryAuditEventsRequest.start_time:type_name -> google.protobuf.Timestamp
-	224, // 144: quicbaas.iam.v1.QueryAuditEventsRequest.end_time:type_name -> google.protobuf.Timestamp
-	161, // 145: quicbaas.iam.v1.QueryAuditEventsResponse.events:type_name -> quicbaas.iam.v1.AuditEvent
-	161, // 146: quicbaas.iam.v1.RecordAuditEventRequest.event:type_name -> quicbaas.iam.v1.AuditEvent
-	222, // 147: quicbaas.iam.v1.ClaimMappings.attributes:type_name -> quicbaas.iam.v1.ClaimMappings.AttributesEntry
-	7,   // 148: quicbaas.iam.v1.ExternalProvider.type:type_name -> quicbaas.iam.v1.ProviderType
-	167, // 149: quicbaas.iam.v1.ExternalProvider.claim_mappings:type_name -> quicbaas.iam.v1.ClaimMappings
-	224, // 150: quicbaas.iam.v1.ExternalProvider.created_at:type_name -> google.protobuf.Timestamp
-	224, // 151: quicbaas.iam.v1.ExternalProvider.updated_at:type_name -> google.protobuf.Timestamp
-	223, // 152: quicbaas.iam.v1.FederatedIdentity.claims:type_name -> quicbaas.iam.v1.FederatedIdentity.ClaimsEntry
-	224, // 153: quicbaas.iam.v1.FederatedIdentity.last_login:type_name -> google.protobuf.Timestamp
-	224, // 154: quicbaas.iam.v1.FederatedIdentity.created_at:type_name -> google.protobuf.Timestamp
-	224, // 155: quicbaas.iam.v1.FederatedIdentity.updated_at:type_name -> google.protobuf.Timestamp
-	7,   // 156: quicbaas.iam.v1.CreateProviderRequest.type:type_name -> quicbaas.iam.v1.ProviderType
-	167, // 157: quicbaas.iam.v1.CreateProviderRequest.claim_mappings:type_name -> quicbaas.iam.v1.ClaimMappings
-	7,   // 158: quicbaas.iam.v1.UpdateProviderRequest.type:type_name -> quicbaas.iam.v1.ProviderType
-	167, // 159: quicbaas.iam.v1.UpdateProviderRequest.claim_mappings:type_name -> quicbaas.iam.v1.ClaimMappings
-	168, // 160: quicbaas.iam.v1.ListProvidersResponse.providers:type_name -> quicbaas.iam.v1.ExternalProvider
-	224, // 161: quicbaas.iam.v1.BeginFederatedLoginResponse.expires_at:type_name -> google.protobuf.Timestamp
-	11,  // 162: quicbaas.iam.v1.HandleFederatedCallbackResponse.user:type_name -> quicbaas.iam.v1.User
-	169, // 163: quicbaas.iam.v1.HandleFederatedCallbackResponse.federated_identity:type_name -> quicbaas.iam.v1.FederatedIdentity
-	169, // 164: quicbaas.iam.v1.GetUserLinksResponse.identities:type_name -> quicbaas.iam.v1.FederatedIdentity
-	187, // 165: quicbaas.iam.v1.ListWebAuthnCredentialsResponse.credentials:type_name -> quicbaas.iam.v1.WebAuthnCredential
-	224, // 166: quicbaas.iam.v1.GetInviteResponse.expires_at:type_name -> google.protobuf.Timestamp
-	23,  // 167: quicbaas.iam.v1.IAMService.CreateTenant:input_type -> quicbaas.iam.v1.CreateTenantRequest
-	26,  // 168: quicbaas.iam.v1.IAMService.GetTenant:input_type -> quicbaas.iam.v1.GetTenantRequest
-	27,  // 169: quicbaas.iam.v1.IAMService.UpdateTenant:input_type -> quicbaas.iam.v1.UpdateTenantRequest
-	28,  // 170: quicbaas.iam.v1.IAMService.DeleteTenant:input_type -> quicbaas.iam.v1.DeleteTenantRequest
-	30,  // 171: quicbaas.iam.v1.IAMService.ListTenants:input_type -> quicbaas.iam.v1.ListTenantsRequest
-	32,  // 172: quicbaas.iam.v1.IAMService.ProvisionTenant:input_type -> quicbaas.iam.v1.ProvisionTenantRequest
-	34,  // 173: quicbaas.iam.v1.IAMService.CreateUser:input_type -> quicbaas.iam.v1.CreateUserRequest
-	35,  // 174: quicbaas.iam.v1.IAMService.GetUser:input_type -> quicbaas.iam.v1.GetUserRequest
-	37,  // 175: quicbaas.iam.v1.IAMService.UpdateUser:input_type -> quicbaas.iam.v1.UpdateUserRequest
-	41,  // 176: quicbaas.iam.v1.IAMService.DeleteUser:input_type -> quicbaas.iam.v1.DeleteUserRequest
-	43,  // 177: quicbaas.iam.v1.IAMService.ListUsers:input_type -> quicbaas.iam.v1.ListUsersRequest
-	36,  // 178: quicbaas.iam.v1.IAMService.GetUserByUsername:input_type -> quicbaas.iam.v1.GetUserByUsernameRequest
-	38,  // 179: quicbaas.iam.v1.IAMService.ApproveUser:input_type -> quicbaas.iam.v1.ApproveUserRequest
-	188, // 180: quicbaas.iam.v1.IAMService.ListWebAuthnCredentials:input_type -> quicbaas.iam.v1.ListWebAuthnCredentialsRequest
-	190, // 181: quicbaas.iam.v1.IAMService.DeleteWebAuthnCredential:input_type -> quicbaas.iam.v1.DeleteWebAuthnCredentialRequest
-	192, // 182: quicbaas.iam.v1.IAMService.DeleteWebAuthnCredentials:input_type -> quicbaas.iam.v1.DeleteWebAuthnCredentialsRequest
-	194, // 183: quicbaas.iam.v1.IAMService.GetInvite:input_type -> quicbaas.iam.v1.GetInviteRequest
-	196, // 184: quicbaas.iam.v1.IAMService.ActivateFIDO2Begin:input_type -> quicbaas.iam.v1.ActivateInviteRequest
-	198, // 185: quicbaas.iam.v1.IAMService.ActivateFIDO2Finish:input_type -> quicbaas.iam.v1.ActivateFIDO2FinishRequest
-	199, // 186: quicbaas.iam.v1.IAMService.ActivatePIV:input_type -> quicbaas.iam.v1.ActivatePIVRequest
-	45,  // 187: quicbaas.iam.v1.IAMService.CreateRole:input_type -> quicbaas.iam.v1.CreateRoleRequest
-	46,  // 188: quicbaas.iam.v1.IAMService.GetRole:input_type -> quicbaas.iam.v1.GetRoleRequest
-	47,  // 189: quicbaas.iam.v1.IAMService.UpdateRole:input_type -> quicbaas.iam.v1.UpdateRoleRequest
-	48,  // 190: quicbaas.iam.v1.IAMService.DeleteRole:input_type -> quicbaas.iam.v1.DeleteRoleRequest
-	50,  // 191: quicbaas.iam.v1.IAMService.ListRoles:input_type -> quicbaas.iam.v1.ListRolesRequest
-	52,  // 192: quicbaas.iam.v1.IAMService.AssignRole:input_type -> quicbaas.iam.v1.AssignRoleRequest
-	54,  // 193: quicbaas.iam.v1.IAMService.RevokeRole:input_type -> quicbaas.iam.v1.RevokeRoleRequest
-	57,  // 194: quicbaas.iam.v1.IAMService.ListUserRoleBindings:input_type -> quicbaas.iam.v1.ListUserRoleBindingsRequest
-	59,  // 195: quicbaas.iam.v1.IAMService.AddUserRoleBinding:input_type -> quicbaas.iam.v1.AddUserRoleBindingRequest
-	61,  // 196: quicbaas.iam.v1.IAMService.RemoveUserRoleBinding:input_type -> quicbaas.iam.v1.RemoveUserRoleBindingRequest
-	63,  // 197: quicbaas.iam.v1.IAMService.ReconcileRoles:input_type -> quicbaas.iam.v1.ReconcileRolesRequest
-	66,  // 198: quicbaas.iam.v1.IAMService.RegisterApp:input_type -> quicbaas.iam.v1.RegisterAppRequest
-	67,  // 199: quicbaas.iam.v1.IAMService.GetApp:input_type -> quicbaas.iam.v1.GetAppRequest
-	68,  // 200: quicbaas.iam.v1.IAMService.UpdateApp:input_type -> quicbaas.iam.v1.UpdateAppRequest
-	69,  // 201: quicbaas.iam.v1.IAMService.DeleteApp:input_type -> quicbaas.iam.v1.DeleteAppRequest
-	71,  // 202: quicbaas.iam.v1.IAMService.ListApps:input_type -> quicbaas.iam.v1.ListAppsRequest
-	73,  // 203: quicbaas.iam.v1.IAMService.RotateAppSecret:input_type -> quicbaas.iam.v1.RotateAppSecretRequest
-	74,  // 204: quicbaas.iam.v1.IAMService.CreatePolicy:input_type -> quicbaas.iam.v1.CreatePolicyRequest
-	75,  // 205: quicbaas.iam.v1.IAMService.GetPolicy:input_type -> quicbaas.iam.v1.GetPolicyRequest
-	76,  // 206: quicbaas.iam.v1.IAMService.UpdatePolicy:input_type -> quicbaas.iam.v1.UpdatePolicyRequest
-	77,  // 207: quicbaas.iam.v1.IAMService.DeletePolicy:input_type -> quicbaas.iam.v1.DeletePolicyRequest
-	79,  // 208: quicbaas.iam.v1.IAMService.ListPolicies:input_type -> quicbaas.iam.v1.ListPoliciesRequest
-	81,  // 209: quicbaas.iam.v1.IAMService.ValidatePolicy:input_type -> quicbaas.iam.v1.ValidatePolicyRequest
-	83,  // 210: quicbaas.iam.v1.IAMService.TestPolicy:input_type -> quicbaas.iam.v1.TestPolicyRequest
-	88,  // 211: quicbaas.iam.v1.IAMService.CreateAdminAssignment:input_type -> quicbaas.iam.v1.CreateAdminAssignmentRequest
-	89,  // 212: quicbaas.iam.v1.IAMService.GetAdminAssignment:input_type -> quicbaas.iam.v1.GetAdminAssignmentRequest
-	90,  // 213: quicbaas.iam.v1.IAMService.UpdateAdminAssignment:input_type -> quicbaas.iam.v1.UpdateAdminAssignmentRequest
-	91,  // 214: quicbaas.iam.v1.IAMService.DeleteAdminAssignment:input_type -> quicbaas.iam.v1.DeleteAdminAssignmentRequest
-	93,  // 215: quicbaas.iam.v1.IAMService.ListAdminAssignments:input_type -> quicbaas.iam.v1.ListAdminAssignmentsRequest
-	94,  // 216: quicbaas.iam.v1.IAMService.CheckAdminPermission:input_type -> quicbaas.iam.v1.CheckAdminPermissionRequest
-	98,  // 217: quicbaas.iam.v1.IAMService.StartImpersonation:input_type -> quicbaas.iam.v1.StartImpersonationRequest
-	99,  // 218: quicbaas.iam.v1.IAMService.EndImpersonation:input_type -> quicbaas.iam.v1.EndImpersonationRequest
-	101, // 219: quicbaas.iam.v1.IAMService.GetActiveImpersonations:input_type -> quicbaas.iam.v1.GetActiveImpersonationsRequest
-	104, // 220: quicbaas.iam.v1.IAMService.GrantConsent:input_type -> quicbaas.iam.v1.GrantConsentRequest
-	105, // 221: quicbaas.iam.v1.IAMService.WithdrawConsent:input_type -> quicbaas.iam.v1.WithdrawConsentRequest
-	107, // 222: quicbaas.iam.v1.IAMService.GetConsent:input_type -> quicbaas.iam.v1.GetConsentRequest
-	108, // 223: quicbaas.iam.v1.IAMService.ListUserConsents:input_type -> quicbaas.iam.v1.ListUserConsentsRequest
-	110, // 224: quicbaas.iam.v1.IAMService.RequestExport:input_type -> quicbaas.iam.v1.RequestExportRequest
-	111, // 225: quicbaas.iam.v1.IAMService.GetExportStatus:input_type -> quicbaas.iam.v1.GetExportStatusRequest
-	112, // 226: quicbaas.iam.v1.IAMService.GenerateExport:input_type -> quicbaas.iam.v1.GenerateExportRequest
-	123, // 227: quicbaas.iam.v1.IAMService.RequestDeletion:input_type -> quicbaas.iam.v1.RequestDeletionRequest
-	124, // 228: quicbaas.iam.v1.IAMService.CancelDeletion:input_type -> quicbaas.iam.v1.CancelDeletionRequest
-	126, // 229: quicbaas.iam.v1.IAMService.ProcessDeletion:input_type -> quicbaas.iam.v1.ProcessDeletionRequest
-	127, // 230: quicbaas.iam.v1.IAMService.GetDeletionStatus:input_type -> quicbaas.iam.v1.GetDeletionStatusRequest
-	17,  // 231: quicbaas.iam.v1.PEPService.Check:input_type -> quicbaas.iam.v1.CheckRequest
-	19,  // 232: quicbaas.iam.v1.PEPService.CheckBatch:input_type -> quicbaas.iam.v1.CheckBatchRequest
-	21,  // 233: quicbaas.iam.v1.PEPService.Subscribe:input_type -> quicbaas.iam.v1.SubscribeRequest
-	129, // 234: quicbaas.iam.v1.MFAService.BeginEnrollment:input_type -> quicbaas.iam.v1.BeginMFAEnrollmentRequest
-	131, // 235: quicbaas.iam.v1.MFAService.CompleteEnrollment:input_type -> quicbaas.iam.v1.CompleteMFAEnrollmentRequest
-	133, // 236: quicbaas.iam.v1.MFAService.CancelEnrollment:input_type -> quicbaas.iam.v1.CancelMFAEnrollmentRequest
-	135, // 237: quicbaas.iam.v1.MFAService.BeginChallenge:input_type -> quicbaas.iam.v1.BeginMFAChallengeRequest
-	137, // 238: quicbaas.iam.v1.MFAService.VerifyChallenge:input_type -> quicbaas.iam.v1.VerifyMFAChallengeRequest
-	139, // 239: quicbaas.iam.v1.MFAService.VerifyCode:input_type -> quicbaas.iam.v1.VerifyMFACodeRequest
-	141, // 240: quicbaas.iam.v1.MFAService.GetStatus:input_type -> quicbaas.iam.v1.GetMFAStatusRequest
-	143, // 241: quicbaas.iam.v1.MFAService.Disable:input_type -> quicbaas.iam.v1.DisableMFARequest
-	145, // 242: quicbaas.iam.v1.MFAService.GenerateBackupCodes:input_type -> quicbaas.iam.v1.GenerateBackupCodesRequest
-	147, // 243: quicbaas.iam.v1.MFAService.VerifyBackupCode:input_type -> quicbaas.iam.v1.VerifyBackupCodeRequest
-	149, // 244: quicbaas.iam.v1.MFAService.GetBackupCodeStatus:input_type -> quicbaas.iam.v1.GetBackupCodeStatusRequest
-	170, // 245: quicbaas.iam.v1.FederationService.CreateProvider:input_type -> quicbaas.iam.v1.CreateProviderRequest
-	171, // 246: quicbaas.iam.v1.FederationService.GetProvider:input_type -> quicbaas.iam.v1.GetProviderRequest
-	172, // 247: quicbaas.iam.v1.FederationService.UpdateProvider:input_type -> quicbaas.iam.v1.UpdateProviderRequest
-	173, // 248: quicbaas.iam.v1.FederationService.DeleteProvider:input_type -> quicbaas.iam.v1.DeleteProviderRequest
-	175, // 249: quicbaas.iam.v1.FederationService.ListProviders:input_type -> quicbaas.iam.v1.ListProvidersRequest
-	177, // 250: quicbaas.iam.v1.FederationService.BeginFederatedLogin:input_type -> quicbaas.iam.v1.BeginFederatedLoginRequest
-	179, // 251: quicbaas.iam.v1.FederationService.HandleFederatedCallback:input_type -> quicbaas.iam.v1.HandleFederatedCallbackRequest
-	181, // 252: quicbaas.iam.v1.FederationService.LinkAccount:input_type -> quicbaas.iam.v1.LinkAccountRequest
-	183, // 253: quicbaas.iam.v1.FederationService.UnlinkAccount:input_type -> quicbaas.iam.v1.UnlinkAccountRequest
-	185, // 254: quicbaas.iam.v1.FederationService.GetUserLinks:input_type -> quicbaas.iam.v1.GetUserLinksRequest
-	152, // 255: quicbaas.iam.v1.SessionService.ListSessions:input_type -> quicbaas.iam.v1.ListSessionsRequest
-	154, // 256: quicbaas.iam.v1.SessionService.GetSession:input_type -> quicbaas.iam.v1.GetSessionRequest
-	155, // 257: quicbaas.iam.v1.SessionService.RevokeSession:input_type -> quicbaas.iam.v1.RevokeSessionRequest
-	157, // 258: quicbaas.iam.v1.SessionService.RevokeAllSessions:input_type -> quicbaas.iam.v1.RevokeAllSessionsRequest
-	159, // 259: quicbaas.iam.v1.SessionService.RevokeOtherSessions:input_type -> quicbaas.iam.v1.RevokeOtherSessionsRequest
-	162, // 260: quicbaas.iam.v1.AuditService.QueryAuditEvents:input_type -> quicbaas.iam.v1.QueryAuditEventsRequest
-	164, // 261: quicbaas.iam.v1.AuditService.GetAuditEvent:input_type -> quicbaas.iam.v1.GetAuditEventRequest
-	165, // 262: quicbaas.iam.v1.AuditService.RecordAuditEvent:input_type -> quicbaas.iam.v1.RecordAuditEventRequest
-	9,   // 263: quicbaas.iam.v1.IAMService.CreateTenant:output_type -> quicbaas.iam.v1.Tenant
-	9,   // 264: quicbaas.iam.v1.IAMService.GetTenant:output_type -> quicbaas.iam.v1.Tenant
-	9,   // 265: quicbaas.iam.v1.IAMService.UpdateTenant:output_type -> quicbaas.iam.v1.Tenant
-	29,  // 266: quicbaas.iam.v1.IAMService.DeleteTenant:output_type -> quicbaas.iam.v1.DeleteTenantResponse
-	31,  // 267: quicbaas.iam.v1.IAMService.ListTenants:output_type -> quicbaas.iam.v1.ListTenantsResponse
-	33,  // 268: quicbaas.iam.v1.IAMService.ProvisionTenant:output_type -> quicbaas.iam.v1.ProvisionTenantResponse
-	11,  // 269: quicbaas.iam.v1.IAMService.CreateUser:output_type -> quicbaas.iam.v1.User
-	11,  // 270: quicbaas.iam.v1.IAMService.GetUser:output_type -> quicbaas.iam.v1.User
-	11,  // 271: quicbaas.iam.v1.IAMService.UpdateUser:output_type -> quicbaas.iam.v1.User
-	42,  // 272: quicbaas.iam.v1.IAMService.DeleteUser:output_type -> quicbaas.iam.v1.DeleteUserResponse
-	44,  // 273: quicbaas.iam.v1.IAMService.ListUsers:output_type -> quicbaas.iam.v1.ListUsersResponse
-	11,  // 274: quicbaas.iam.v1.IAMService.GetUserByUsername:output_type -> quicbaas.iam.v1.User
-	39,  // 275: quicbaas.iam.v1.IAMService.ApproveUser:output_type -> quicbaas.iam.v1.ApproveUserResponse
-	189, // 276: quicbaas.iam.v1.IAMService.ListWebAuthnCredentials:output_type -> quicbaas.iam.v1.ListWebAuthnCredentialsResponse
-	191, // 277: quicbaas.iam.v1.IAMService.DeleteWebAuthnCredential:output_type -> quicbaas.iam.v1.DeleteWebAuthnCredentialResponse
-	193, // 278: quicbaas.iam.v1.IAMService.DeleteWebAuthnCredentials:output_type -> quicbaas.iam.v1.DeleteWebAuthnCredentialsResponse
-	195, // 279: quicbaas.iam.v1.IAMService.GetInvite:output_type -> quicbaas.iam.v1.GetInviteResponse
-	197, // 280: quicbaas.iam.v1.IAMService.ActivateFIDO2Begin:output_type -> quicbaas.iam.v1.ActivateFIDO2BeginResponse
-	200, // 281: quicbaas.iam.v1.IAMService.ActivateFIDO2Finish:output_type -> quicbaas.iam.v1.ActivateInviteResponse
-	200, // 282: quicbaas.iam.v1.IAMService.ActivatePIV:output_type -> quicbaas.iam.v1.ActivateInviteResponse
-	12,  // 283: quicbaas.iam.v1.IAMService.CreateRole:output_type -> quicbaas.iam.v1.Role
-	12,  // 284: quicbaas.iam.v1.IAMService.GetRole:output_type -> quicbaas.iam.v1.Role
-	12,  // 285: quicbaas.iam.v1.IAMService.UpdateRole:output_type -> quicbaas.iam.v1.Role
-	49,  // 286: quicbaas.iam.v1.IAMService.DeleteRole:output_type -> quicbaas.iam.v1.DeleteRoleResponse
-	51,  // 287: quicbaas.iam.v1.IAMService.ListRoles:output_type -> quicbaas.iam.v1.ListRolesResponse
-	53,  // 288: quicbaas.iam.v1.IAMService.AssignRole:output_type -> quicbaas.iam.v1.AssignRoleResponse
-	55,  // 289: quicbaas.iam.v1.IAMService.RevokeRole:output_type -> quicbaas.iam.v1.RevokeRoleResponse
-	58,  // 290: quicbaas.iam.v1.IAMService.ListUserRoleBindings:output_type -> quicbaas.iam.v1.ListUserRoleBindingsResponse
-	60,  // 291: quicbaas.iam.v1.IAMService.AddUserRoleBinding:output_type -> quicbaas.iam.v1.AddUserRoleBindingResponse
-	62,  // 292: quicbaas.iam.v1.IAMService.RemoveUserRoleBinding:output_type -> quicbaas.iam.v1.RemoveUserRoleBindingResponse
-	65,  // 293: quicbaas.iam.v1.IAMService.ReconcileRoles:output_type -> quicbaas.iam.v1.ReconcileRolesResponse
-	13,  // 294: quicbaas.iam.v1.IAMService.RegisterApp:output_type -> quicbaas.iam.v1.Application
-	13,  // 295: quicbaas.iam.v1.IAMService.GetApp:output_type -> quicbaas.iam.v1.Application
-	13,  // 296: quicbaas.iam.v1.IAMService.UpdateApp:output_type -> quicbaas.iam.v1.Application
-	70,  // 297: quicbaas.iam.v1.IAMService.DeleteApp:output_type -> quicbaas.iam.v1.DeleteAppResponse
-	72,  // 298: quicbaas.iam.v1.IAMService.ListApps:output_type -> quicbaas.iam.v1.ListAppsResponse
-	13,  // 299: quicbaas.iam.v1.IAMService.RotateAppSecret:output_type -> quicbaas.iam.v1.Application
-	14,  // 300: quicbaas.iam.v1.IAMService.CreatePolicy:output_type -> quicbaas.iam.v1.Policy
-	14,  // 301: quicbaas.iam.v1.IAMService.GetPolicy:output_type -> quicbaas.iam.v1.Policy
-	14,  // 302: quicbaas.iam.v1.IAMService.UpdatePolicy:output_type -> quicbaas.iam.v1.Policy
-	78,  // 303: quicbaas.iam.v1.IAMService.DeletePolicy:output_type -> quicbaas.iam.v1.DeletePolicyResponse
-	80,  // 304: quicbaas.iam.v1.IAMService.ListPolicies:output_type -> quicbaas.iam.v1.ListPoliciesResponse
-	82,  // 305: quicbaas.iam.v1.IAMService.ValidatePolicy:output_type -> quicbaas.iam.v1.ValidatePolicyResponse
-	84,  // 306: quicbaas.iam.v1.IAMService.TestPolicy:output_type -> quicbaas.iam.v1.TestPolicyResponse
-	86,  // 307: quicbaas.iam.v1.IAMService.CreateAdminAssignment:output_type -> quicbaas.iam.v1.AdminAssignment
-	86,  // 308: quicbaas.iam.v1.IAMService.GetAdminAssignment:output_type -> quicbaas.iam.v1.AdminAssignment
-	86,  // 309: quicbaas.iam.v1.IAMService.UpdateAdminAssignment:output_type -> quicbaas.iam.v1.AdminAssignment
-	92,  // 310: quicbaas.iam.v1.IAMService.DeleteAdminAssignment:output_type -> quicbaas.iam.v1.DeleteAdminAssignmentResponse
-	87,  // 311: quicbaas.iam.v1.IAMService.ListAdminAssignments:output_type -> quicbaas.iam.v1.AdminAssignmentList
-	95,  // 312: quicbaas.iam.v1.IAMService.CheckAdminPermission:output_type -> quicbaas.iam.v1.CheckAdminPermissionResponse
-	96,  // 313: quicbaas.iam.v1.IAMService.StartImpersonation:output_type -> quicbaas.iam.v1.ImpersonationSession
-	100, // 314: quicbaas.iam.v1.IAMService.EndImpersonation:output_type -> quicbaas.iam.v1.EndImpersonationResponse
-	97,  // 315: quicbaas.iam.v1.IAMService.GetActiveImpersonations:output_type -> quicbaas.iam.v1.ImpersonationSessionList
-	102, // 316: quicbaas.iam.v1.IAMService.GrantConsent:output_type -> quicbaas.iam.v1.Consent
-	106, // 317: quicbaas.iam.v1.IAMService.WithdrawConsent:output_type -> quicbaas.iam.v1.WithdrawConsentResponse
-	102, // 318: quicbaas.iam.v1.IAMService.GetConsent:output_type -> quicbaas.iam.v1.Consent
-	103, // 319: quicbaas.iam.v1.IAMService.ListUserConsents:output_type -> quicbaas.iam.v1.ConsentList
-	109, // 320: quicbaas.iam.v1.IAMService.RequestExport:output_type -> quicbaas.iam.v1.DataExportRequest
-	109, // 321: quicbaas.iam.v1.IAMService.GetExportStatus:output_type -> quicbaas.iam.v1.DataExportRequest
-	113, // 322: quicbaas.iam.v1.IAMService.GenerateExport:output_type -> quicbaas.iam.v1.UserDataExport
-	122, // 323: quicbaas.iam.v1.IAMService.RequestDeletion:output_type -> quicbaas.iam.v1.DataDeletionRequest
-	125, // 324: quicbaas.iam.v1.IAMService.CancelDeletion:output_type -> quicbaas.iam.v1.CancelDeletionResponse
-	128, // 325: quicbaas.iam.v1.IAMService.ProcessDeletion:output_type -> quicbaas.iam.v1.DeletionSummary
-	122, // 326: quicbaas.iam.v1.IAMService.GetDeletionStatus:output_type -> quicbaas.iam.v1.DataDeletionRequest
-	18,  // 327: quicbaas.iam.v1.PEPService.Check:output_type -> quicbaas.iam.v1.CheckResponse
-	20,  // 328: quicbaas.iam.v1.PEPService.CheckBatch:output_type -> quicbaas.iam.v1.CheckBatchResponse
-	22,  // 329: quicbaas.iam.v1.PEPService.Subscribe:output_type -> quicbaas.iam.v1.PolicyUpdate
-	130, // 330: quicbaas.iam.v1.MFAService.BeginEnrollment:output_type -> quicbaas.iam.v1.BeginMFAEnrollmentResponse
-	132, // 331: quicbaas.iam.v1.MFAService.CompleteEnrollment:output_type -> quicbaas.iam.v1.CompleteMFAEnrollmentResponse
-	134, // 332: quicbaas.iam.v1.MFAService.CancelEnrollment:output_type -> quicbaas.iam.v1.CancelMFAEnrollmentResponse
-	136, // 333: quicbaas.iam.v1.MFAService.BeginChallenge:output_type -> quicbaas.iam.v1.BeginMFAChallengeResponse
-	138, // 334: quicbaas.iam.v1.MFAService.VerifyChallenge:output_type -> quicbaas.iam.v1.VerifyMFAChallengeResponse
-	140, // 335: quicbaas.iam.v1.MFAService.VerifyCode:output_type -> quicbaas.iam.v1.VerifyMFACodeResponse
-	142, // 336: quicbaas.iam.v1.MFAService.GetStatus:output_type -> quicbaas.iam.v1.GetMFAStatusResponse
-	144, // 337: quicbaas.iam.v1.MFAService.Disable:output_type -> quicbaas.iam.v1.DisableMFAResponse
-	146, // 338: quicbaas.iam.v1.MFAService.GenerateBackupCodes:output_type -> quicbaas.iam.v1.GenerateBackupCodesResponse
-	148, // 339: quicbaas.iam.v1.MFAService.VerifyBackupCode:output_type -> quicbaas.iam.v1.VerifyBackupCodeResponse
-	150, // 340: quicbaas.iam.v1.MFAService.GetBackupCodeStatus:output_type -> quicbaas.iam.v1.GetBackupCodeStatusResponse
-	168, // 341: quicbaas.iam.v1.FederationService.CreateProvider:output_type -> quicbaas.iam.v1.ExternalProvider
-	168, // 342: quicbaas.iam.v1.FederationService.GetProvider:output_type -> quicbaas.iam.v1.ExternalProvider
-	168, // 343: quicbaas.iam.v1.FederationService.UpdateProvider:output_type -> quicbaas.iam.v1.ExternalProvider
-	174, // 344: quicbaas.iam.v1.FederationService.DeleteProvider:output_type -> quicbaas.iam.v1.DeleteProviderResponse
-	176, // 345: quicbaas.iam.v1.FederationService.ListProviders:output_type -> quicbaas.iam.v1.ListProvidersResponse
-	178, // 346: quicbaas.iam.v1.FederationService.BeginFederatedLogin:output_type -> quicbaas.iam.v1.BeginFederatedLoginResponse
-	180, // 347: quicbaas.iam.v1.FederationService.HandleFederatedCallback:output_type -> quicbaas.iam.v1.HandleFederatedCallbackResponse
-	182, // 348: quicbaas.iam.v1.FederationService.LinkAccount:output_type -> quicbaas.iam.v1.LinkAccountResponse
-	184, // 349: quicbaas.iam.v1.FederationService.UnlinkAccount:output_type -> quicbaas.iam.v1.UnlinkAccountResponse
-	186, // 350: quicbaas.iam.v1.FederationService.GetUserLinks:output_type -> quicbaas.iam.v1.GetUserLinksResponse
-	153, // 351: quicbaas.iam.v1.SessionService.ListSessions:output_type -> quicbaas.iam.v1.ListSessionsResponse
-	151, // 352: quicbaas.iam.v1.SessionService.GetSession:output_type -> quicbaas.iam.v1.Session
-	156, // 353: quicbaas.iam.v1.SessionService.RevokeSession:output_type -> quicbaas.iam.v1.RevokeSessionResponse
-	158, // 354: quicbaas.iam.v1.SessionService.RevokeAllSessions:output_type -> quicbaas.iam.v1.RevokeAllSessionsResponse
-	160, // 355: quicbaas.iam.v1.SessionService.RevokeOtherSessions:output_type -> quicbaas.iam.v1.RevokeOtherSessionsResponse
-	163, // 356: quicbaas.iam.v1.AuditService.QueryAuditEvents:output_type -> quicbaas.iam.v1.QueryAuditEventsResponse
-	161, // 357: quicbaas.iam.v1.AuditService.GetAuditEvent:output_type -> quicbaas.iam.v1.AuditEvent
-	166, // 358: quicbaas.iam.v1.AuditService.RecordAuditEvent:output_type -> quicbaas.iam.v1.RecordAuditEventResponse
-	263, // [263:359] is the sub-list for method output_type
-	167, // [167:263] is the sub-list for method input_type
-	167, // [167:167] is the sub-list for extension type_name
-	167, // [167:167] is the sub-list for extension extendee
-	0,   // [0:167] is the sub-list for field type_name
+	211, // 44: quicbaas.iam.v1.CreatePolicyRequest.labels:type_name -> quicbaas.iam.v1.CreatePolicyRequest.LabelsEntry
+	74,  // 45: quicbaas.iam.v1.CreatePolicyRequest.rules:type_name -> quicbaas.iam.v1.PolicyRule
+	212, // 46: quicbaas.iam.v1.UpdatePolicyRequest.labels:type_name -> quicbaas.iam.v1.UpdatePolicyRequest.LabelsEntry
+	74,  // 47: quicbaas.iam.v1.UpdatePolicyRequest.rules:type_name -> quicbaas.iam.v1.PolicyRule
+	14,  // 48: quicbaas.iam.v1.ListPoliciesResponse.policies:type_name -> quicbaas.iam.v1.Policy
+	16,  // 49: quicbaas.iam.v1.TestPolicyRequest.subject:type_name -> quicbaas.iam.v1.Subject
+	213, // 50: quicbaas.iam.v1.TestPolicyRequest.context:type_name -> quicbaas.iam.v1.TestPolicyRequest.ContextEntry
+	0,   // 51: quicbaas.iam.v1.AdminAssignment.admin_role:type_name -> quicbaas.iam.v1.AdminRole
+	86,  // 52: quicbaas.iam.v1.AdminAssignment.resource_scopes:type_name -> quicbaas.iam.v1.ResourceScope
+	225, // 53: quicbaas.iam.v1.AdminAssignment.expires_at:type_name -> google.protobuf.Timestamp
+	225, // 54: quicbaas.iam.v1.AdminAssignment.granted_at:type_name -> google.protobuf.Timestamp
+	225, // 55: quicbaas.iam.v1.AdminAssignment.last_used_at:type_name -> google.protobuf.Timestamp
+	214, // 56: quicbaas.iam.v1.AdminAssignment.metadata:type_name -> quicbaas.iam.v1.AdminAssignment.MetadataEntry
+	87,  // 57: quicbaas.iam.v1.AdminAssignmentList.assignments:type_name -> quicbaas.iam.v1.AdminAssignment
+	0,   // 58: quicbaas.iam.v1.CreateAdminAssignmentRequest.admin_role:type_name -> quicbaas.iam.v1.AdminRole
+	86,  // 59: quicbaas.iam.v1.CreateAdminAssignmentRequest.resource_scopes:type_name -> quicbaas.iam.v1.ResourceScope
+	225, // 60: quicbaas.iam.v1.CreateAdminAssignmentRequest.expires_at:type_name -> google.protobuf.Timestamp
+	215, // 61: quicbaas.iam.v1.CreateAdminAssignmentRequest.metadata:type_name -> quicbaas.iam.v1.CreateAdminAssignmentRequest.MetadataEntry
+	0,   // 62: quicbaas.iam.v1.UpdateAdminAssignmentRequest.admin_role:type_name -> quicbaas.iam.v1.AdminRole
+	86,  // 63: quicbaas.iam.v1.UpdateAdminAssignmentRequest.resource_scopes:type_name -> quicbaas.iam.v1.ResourceScope
+	225, // 64: quicbaas.iam.v1.UpdateAdminAssignmentRequest.expires_at:type_name -> google.protobuf.Timestamp
+	216, // 65: quicbaas.iam.v1.UpdateAdminAssignmentRequest.metadata:type_name -> quicbaas.iam.v1.UpdateAdminAssignmentRequest.MetadataEntry
+	0,   // 66: quicbaas.iam.v1.ListAdminAssignmentsRequest.admin_role:type_name -> quicbaas.iam.v1.AdminRole
+	0,   // 67: quicbaas.iam.v1.CheckAdminPermissionResponse.admin_role:type_name -> quicbaas.iam.v1.AdminRole
+	225, // 68: quicbaas.iam.v1.ImpersonationSession.started_at:type_name -> google.protobuf.Timestamp
+	225, // 69: quicbaas.iam.v1.ImpersonationSession.expires_at:type_name -> google.protobuf.Timestamp
+	225, // 70: quicbaas.iam.v1.ImpersonationSession.ended_at:type_name -> google.protobuf.Timestamp
+	97,  // 71: quicbaas.iam.v1.ImpersonationSessionList.sessions:type_name -> quicbaas.iam.v1.ImpersonationSession
+	226, // 72: quicbaas.iam.v1.StartImpersonationRequest.duration:type_name -> google.protobuf.Duration
+	1,   // 73: quicbaas.iam.v1.Consent.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
+	2,   // 74: quicbaas.iam.v1.Consent.status:type_name -> quicbaas.iam.v1.ConsentStatus
+	225, // 75: quicbaas.iam.v1.Consent.granted_at:type_name -> google.protobuf.Timestamp
+	225, // 76: quicbaas.iam.v1.Consent.withdrawn_at:type_name -> google.protobuf.Timestamp
+	225, // 77: quicbaas.iam.v1.Consent.expires_at:type_name -> google.protobuf.Timestamp
+	217, // 78: quicbaas.iam.v1.Consent.metadata:type_name -> quicbaas.iam.v1.Consent.MetadataEntry
+	225, // 79: quicbaas.iam.v1.Consent.created_at:type_name -> google.protobuf.Timestamp
+	225, // 80: quicbaas.iam.v1.Consent.updated_at:type_name -> google.protobuf.Timestamp
+	103, // 81: quicbaas.iam.v1.ConsentList.consents:type_name -> quicbaas.iam.v1.Consent
+	1,   // 82: quicbaas.iam.v1.GrantConsentRequest.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
+	225, // 83: quicbaas.iam.v1.GrantConsentRequest.expires_at:type_name -> google.protobuf.Timestamp
+	1,   // 84: quicbaas.iam.v1.WithdrawConsentRequest.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
+	1,   // 85: quicbaas.iam.v1.GetConsentRequest.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
+	3,   // 86: quicbaas.iam.v1.DataExportRequest.format:type_name -> quicbaas.iam.v1.DataExportFormat
+	4,   // 87: quicbaas.iam.v1.DataExportRequest.status:type_name -> quicbaas.iam.v1.DataExportStatus
+	225, // 88: quicbaas.iam.v1.DataExportRequest.requested_at:type_name -> google.protobuf.Timestamp
+	225, // 89: quicbaas.iam.v1.DataExportRequest.started_at:type_name -> google.protobuf.Timestamp
+	225, // 90: quicbaas.iam.v1.DataExportRequest.completed_at:type_name -> google.protobuf.Timestamp
+	225, // 91: quicbaas.iam.v1.DataExportRequest.expires_at:type_name -> google.protobuf.Timestamp
+	218, // 92: quicbaas.iam.v1.DataExportRequest.metadata:type_name -> quicbaas.iam.v1.DataExportRequest.MetadataEntry
+	3,   // 93: quicbaas.iam.v1.RequestExportRequest.format:type_name -> quicbaas.iam.v1.DataExportFormat
+	115, // 94: quicbaas.iam.v1.UserDataExport.export_metadata:type_name -> quicbaas.iam.v1.ExportMetadata
+	116, // 95: quicbaas.iam.v1.UserDataExport.profile:type_name -> quicbaas.iam.v1.UserProfileExport
+	117, // 96: quicbaas.iam.v1.UserDataExport.sessions:type_name -> quicbaas.iam.v1.SessionExport
+	118, // 97: quicbaas.iam.v1.UserDataExport.consents:type_name -> quicbaas.iam.v1.ConsentExport
+	119, // 98: quicbaas.iam.v1.UserDataExport.roles:type_name -> quicbaas.iam.v1.RoleAssignmentExport
+	120, // 99: quicbaas.iam.v1.UserDataExport.audit_logs:type_name -> quicbaas.iam.v1.AuditLogExport
+	121, // 100: quicbaas.iam.v1.UserDataExport.credentials:type_name -> quicbaas.iam.v1.CredentialExport
+	122, // 101: quicbaas.iam.v1.UserDataExport.mfa_info:type_name -> quicbaas.iam.v1.MFAInfoExport
+	225, // 102: quicbaas.iam.v1.ExportMetadata.exported_at:type_name -> google.protobuf.Timestamp
+	3,   // 103: quicbaas.iam.v1.ExportMetadata.format:type_name -> quicbaas.iam.v1.DataExportFormat
+	219, // 104: quicbaas.iam.v1.UserProfileExport.attributes:type_name -> quicbaas.iam.v1.UserProfileExport.AttributesEntry
+	225, // 105: quicbaas.iam.v1.UserProfileExport.created:type_name -> google.protobuf.Timestamp
+	225, // 106: quicbaas.iam.v1.UserProfileExport.updated:type_name -> google.protobuf.Timestamp
+	225, // 107: quicbaas.iam.v1.UserProfileExport.last_auth:type_name -> google.protobuf.Timestamp
+	225, // 108: quicbaas.iam.v1.SessionExport.started_at:type_name -> google.protobuf.Timestamp
+	225, // 109: quicbaas.iam.v1.SessionExport.expires_at:type_name -> google.protobuf.Timestamp
+	225, // 110: quicbaas.iam.v1.SessionExport.last_active:type_name -> google.protobuf.Timestamp
+	225, // 111: quicbaas.iam.v1.SessionExport.ended_at:type_name -> google.protobuf.Timestamp
+	1,   // 112: quicbaas.iam.v1.ConsentExport.purpose:type_name -> quicbaas.iam.v1.ConsentPurpose
+	2,   // 113: quicbaas.iam.v1.ConsentExport.status:type_name -> quicbaas.iam.v1.ConsentStatus
+	225, // 114: quicbaas.iam.v1.ConsentExport.granted_at:type_name -> google.protobuf.Timestamp
+	225, // 115: quicbaas.iam.v1.ConsentExport.withdrawn_at:type_name -> google.protobuf.Timestamp
+	225, // 116: quicbaas.iam.v1.RoleAssignmentExport.assigned_at:type_name -> google.protobuf.Timestamp
+	225, // 117: quicbaas.iam.v1.AuditLogExport.timestamp:type_name -> google.protobuf.Timestamp
+	225, // 118: quicbaas.iam.v1.CredentialExport.created_at:type_name -> google.protobuf.Timestamp
+	225, // 119: quicbaas.iam.v1.CredentialExport.last_used_at:type_name -> google.protobuf.Timestamp
+	225, // 120: quicbaas.iam.v1.MFAInfoExport.enrolled_at:type_name -> google.protobuf.Timestamp
+	5,   // 121: quicbaas.iam.v1.DataDeletionRequest.status:type_name -> quicbaas.iam.v1.DeletionStatus
+	225, // 122: quicbaas.iam.v1.DataDeletionRequest.requested_at:type_name -> google.protobuf.Timestamp
+	225, // 123: quicbaas.iam.v1.DataDeletionRequest.grace_period_ends_at:type_name -> google.protobuf.Timestamp
+	225, // 124: quicbaas.iam.v1.DataDeletionRequest.started_at:type_name -> google.protobuf.Timestamp
+	225, // 125: quicbaas.iam.v1.DataDeletionRequest.completed_at:type_name -> google.protobuf.Timestamp
+	225, // 126: quicbaas.iam.v1.DataDeletionRequest.cancelled_at:type_name -> google.protobuf.Timestamp
+	129, // 127: quicbaas.iam.v1.DataDeletionRequest.deleted_data_summary:type_name -> quicbaas.iam.v1.DeletionSummary
+	220, // 128: quicbaas.iam.v1.DataDeletionRequest.metadata:type_name -> quicbaas.iam.v1.DataDeletionRequest.MetadataEntry
+	221, // 129: quicbaas.iam.v1.DeletionSummary.additional_data:type_name -> quicbaas.iam.v1.DeletionSummary.AdditionalDataEntry
+	6,   // 130: quicbaas.iam.v1.BeginMFAEnrollmentRequest.method:type_name -> quicbaas.iam.v1.MFAMethod
+	225, // 131: quicbaas.iam.v1.BeginMFAEnrollmentResponse.expires_at:type_name -> google.protobuf.Timestamp
+	6,   // 132: quicbaas.iam.v1.BeginMFAChallengeResponse.method:type_name -> quicbaas.iam.v1.MFAMethod
+	225, // 133: quicbaas.iam.v1.BeginMFAChallengeResponse.expires_at:type_name -> google.protobuf.Timestamp
+	225, // 134: quicbaas.iam.v1.VerifyMFAChallengeResponse.verified_at:type_name -> google.protobuf.Timestamp
+	6,   // 135: quicbaas.iam.v1.GetMFAStatusResponse.method:type_name -> quicbaas.iam.v1.MFAMethod
+	225, // 136: quicbaas.iam.v1.GetMFAStatusResponse.enrolled_at:type_name -> google.protobuf.Timestamp
+	225, // 137: quicbaas.iam.v1.GetMFAStatusResponse.last_verified:type_name -> google.protobuf.Timestamp
+	225, // 138: quicbaas.iam.v1.GetBackupCodeStatusResponse.generated_at:type_name -> google.protobuf.Timestamp
+	225, // 139: quicbaas.iam.v1.Session.created_at:type_name -> google.protobuf.Timestamp
+	225, // 140: quicbaas.iam.v1.Session.last_active:type_name -> google.protobuf.Timestamp
+	225, // 141: quicbaas.iam.v1.Session.expires_at:type_name -> google.protobuf.Timestamp
+	152, // 142: quicbaas.iam.v1.ListSessionsResponse.sessions:type_name -> quicbaas.iam.v1.Session
+	222, // 143: quicbaas.iam.v1.AuditEvent.details:type_name -> quicbaas.iam.v1.AuditEvent.DetailsEntry
+	225, // 144: quicbaas.iam.v1.AuditEvent.timestamp:type_name -> google.protobuf.Timestamp
+	225, // 145: quicbaas.iam.v1.QueryAuditEventsRequest.start_time:type_name -> google.protobuf.Timestamp
+	225, // 146: quicbaas.iam.v1.QueryAuditEventsRequest.end_time:type_name -> google.protobuf.Timestamp
+	162, // 147: quicbaas.iam.v1.QueryAuditEventsResponse.events:type_name -> quicbaas.iam.v1.AuditEvent
+	162, // 148: quicbaas.iam.v1.RecordAuditEventRequest.event:type_name -> quicbaas.iam.v1.AuditEvent
+	223, // 149: quicbaas.iam.v1.ClaimMappings.attributes:type_name -> quicbaas.iam.v1.ClaimMappings.AttributesEntry
+	7,   // 150: quicbaas.iam.v1.ExternalProvider.type:type_name -> quicbaas.iam.v1.ProviderType
+	168, // 151: quicbaas.iam.v1.ExternalProvider.claim_mappings:type_name -> quicbaas.iam.v1.ClaimMappings
+	225, // 152: quicbaas.iam.v1.ExternalProvider.created_at:type_name -> google.protobuf.Timestamp
+	225, // 153: quicbaas.iam.v1.ExternalProvider.updated_at:type_name -> google.protobuf.Timestamp
+	224, // 154: quicbaas.iam.v1.FederatedIdentity.claims:type_name -> quicbaas.iam.v1.FederatedIdentity.ClaimsEntry
+	225, // 155: quicbaas.iam.v1.FederatedIdentity.last_login:type_name -> google.protobuf.Timestamp
+	225, // 156: quicbaas.iam.v1.FederatedIdentity.created_at:type_name -> google.protobuf.Timestamp
+	225, // 157: quicbaas.iam.v1.FederatedIdentity.updated_at:type_name -> google.protobuf.Timestamp
+	7,   // 158: quicbaas.iam.v1.CreateProviderRequest.type:type_name -> quicbaas.iam.v1.ProviderType
+	168, // 159: quicbaas.iam.v1.CreateProviderRequest.claim_mappings:type_name -> quicbaas.iam.v1.ClaimMappings
+	7,   // 160: quicbaas.iam.v1.UpdateProviderRequest.type:type_name -> quicbaas.iam.v1.ProviderType
+	168, // 161: quicbaas.iam.v1.UpdateProviderRequest.claim_mappings:type_name -> quicbaas.iam.v1.ClaimMappings
+	169, // 162: quicbaas.iam.v1.ListProvidersResponse.providers:type_name -> quicbaas.iam.v1.ExternalProvider
+	225, // 163: quicbaas.iam.v1.BeginFederatedLoginResponse.expires_at:type_name -> google.protobuf.Timestamp
+	11,  // 164: quicbaas.iam.v1.HandleFederatedCallbackResponse.user:type_name -> quicbaas.iam.v1.User
+	170, // 165: quicbaas.iam.v1.HandleFederatedCallbackResponse.federated_identity:type_name -> quicbaas.iam.v1.FederatedIdentity
+	170, // 166: quicbaas.iam.v1.GetUserLinksResponse.identities:type_name -> quicbaas.iam.v1.FederatedIdentity
+	188, // 167: quicbaas.iam.v1.ListWebAuthnCredentialsResponse.credentials:type_name -> quicbaas.iam.v1.WebAuthnCredential
+	225, // 168: quicbaas.iam.v1.GetInviteResponse.expires_at:type_name -> google.protobuf.Timestamp
+	23,  // 169: quicbaas.iam.v1.IAMService.CreateTenant:input_type -> quicbaas.iam.v1.CreateTenantRequest
+	26,  // 170: quicbaas.iam.v1.IAMService.GetTenant:input_type -> quicbaas.iam.v1.GetTenantRequest
+	27,  // 171: quicbaas.iam.v1.IAMService.UpdateTenant:input_type -> quicbaas.iam.v1.UpdateTenantRequest
+	28,  // 172: quicbaas.iam.v1.IAMService.DeleteTenant:input_type -> quicbaas.iam.v1.DeleteTenantRequest
+	30,  // 173: quicbaas.iam.v1.IAMService.ListTenants:input_type -> quicbaas.iam.v1.ListTenantsRequest
+	32,  // 174: quicbaas.iam.v1.IAMService.ProvisionTenant:input_type -> quicbaas.iam.v1.ProvisionTenantRequest
+	34,  // 175: quicbaas.iam.v1.IAMService.CreateUser:input_type -> quicbaas.iam.v1.CreateUserRequest
+	35,  // 176: quicbaas.iam.v1.IAMService.GetUser:input_type -> quicbaas.iam.v1.GetUserRequest
+	37,  // 177: quicbaas.iam.v1.IAMService.UpdateUser:input_type -> quicbaas.iam.v1.UpdateUserRequest
+	41,  // 178: quicbaas.iam.v1.IAMService.DeleteUser:input_type -> quicbaas.iam.v1.DeleteUserRequest
+	43,  // 179: quicbaas.iam.v1.IAMService.ListUsers:input_type -> quicbaas.iam.v1.ListUsersRequest
+	36,  // 180: quicbaas.iam.v1.IAMService.GetUserByUsername:input_type -> quicbaas.iam.v1.GetUserByUsernameRequest
+	38,  // 181: quicbaas.iam.v1.IAMService.ApproveUser:input_type -> quicbaas.iam.v1.ApproveUserRequest
+	189, // 182: quicbaas.iam.v1.IAMService.ListWebAuthnCredentials:input_type -> quicbaas.iam.v1.ListWebAuthnCredentialsRequest
+	191, // 183: quicbaas.iam.v1.IAMService.DeleteWebAuthnCredential:input_type -> quicbaas.iam.v1.DeleteWebAuthnCredentialRequest
+	193, // 184: quicbaas.iam.v1.IAMService.DeleteWebAuthnCredentials:input_type -> quicbaas.iam.v1.DeleteWebAuthnCredentialsRequest
+	195, // 185: quicbaas.iam.v1.IAMService.GetInvite:input_type -> quicbaas.iam.v1.GetInviteRequest
+	197, // 186: quicbaas.iam.v1.IAMService.ActivateFIDO2Begin:input_type -> quicbaas.iam.v1.ActivateInviteRequest
+	199, // 187: quicbaas.iam.v1.IAMService.ActivateFIDO2Finish:input_type -> quicbaas.iam.v1.ActivateFIDO2FinishRequest
+	200, // 188: quicbaas.iam.v1.IAMService.ActivatePIV:input_type -> quicbaas.iam.v1.ActivatePIVRequest
+	45,  // 189: quicbaas.iam.v1.IAMService.CreateRole:input_type -> quicbaas.iam.v1.CreateRoleRequest
+	46,  // 190: quicbaas.iam.v1.IAMService.GetRole:input_type -> quicbaas.iam.v1.GetRoleRequest
+	47,  // 191: quicbaas.iam.v1.IAMService.UpdateRole:input_type -> quicbaas.iam.v1.UpdateRoleRequest
+	48,  // 192: quicbaas.iam.v1.IAMService.DeleteRole:input_type -> quicbaas.iam.v1.DeleteRoleRequest
+	50,  // 193: quicbaas.iam.v1.IAMService.ListRoles:input_type -> quicbaas.iam.v1.ListRolesRequest
+	52,  // 194: quicbaas.iam.v1.IAMService.AssignRole:input_type -> quicbaas.iam.v1.AssignRoleRequest
+	54,  // 195: quicbaas.iam.v1.IAMService.RevokeRole:input_type -> quicbaas.iam.v1.RevokeRoleRequest
+	57,  // 196: quicbaas.iam.v1.IAMService.ListUserRoleBindings:input_type -> quicbaas.iam.v1.ListUserRoleBindingsRequest
+	59,  // 197: quicbaas.iam.v1.IAMService.AddUserRoleBinding:input_type -> quicbaas.iam.v1.AddUserRoleBindingRequest
+	61,  // 198: quicbaas.iam.v1.IAMService.RemoveUserRoleBinding:input_type -> quicbaas.iam.v1.RemoveUserRoleBindingRequest
+	63,  // 199: quicbaas.iam.v1.IAMService.ReconcileRoles:input_type -> quicbaas.iam.v1.ReconcileRolesRequest
+	66,  // 200: quicbaas.iam.v1.IAMService.RegisterApp:input_type -> quicbaas.iam.v1.RegisterAppRequest
+	67,  // 201: quicbaas.iam.v1.IAMService.GetApp:input_type -> quicbaas.iam.v1.GetAppRequest
+	68,  // 202: quicbaas.iam.v1.IAMService.UpdateApp:input_type -> quicbaas.iam.v1.UpdateAppRequest
+	69,  // 203: quicbaas.iam.v1.IAMService.DeleteApp:input_type -> quicbaas.iam.v1.DeleteAppRequest
+	71,  // 204: quicbaas.iam.v1.IAMService.ListApps:input_type -> quicbaas.iam.v1.ListAppsRequest
+	73,  // 205: quicbaas.iam.v1.IAMService.RotateAppSecret:input_type -> quicbaas.iam.v1.RotateAppSecretRequest
+	75,  // 206: quicbaas.iam.v1.IAMService.CreatePolicy:input_type -> quicbaas.iam.v1.CreatePolicyRequest
+	76,  // 207: quicbaas.iam.v1.IAMService.GetPolicy:input_type -> quicbaas.iam.v1.GetPolicyRequest
+	77,  // 208: quicbaas.iam.v1.IAMService.UpdatePolicy:input_type -> quicbaas.iam.v1.UpdatePolicyRequest
+	78,  // 209: quicbaas.iam.v1.IAMService.DeletePolicy:input_type -> quicbaas.iam.v1.DeletePolicyRequest
+	80,  // 210: quicbaas.iam.v1.IAMService.ListPolicies:input_type -> quicbaas.iam.v1.ListPoliciesRequest
+	82,  // 211: quicbaas.iam.v1.IAMService.ValidatePolicy:input_type -> quicbaas.iam.v1.ValidatePolicyRequest
+	84,  // 212: quicbaas.iam.v1.IAMService.TestPolicy:input_type -> quicbaas.iam.v1.TestPolicyRequest
+	89,  // 213: quicbaas.iam.v1.IAMService.CreateAdminAssignment:input_type -> quicbaas.iam.v1.CreateAdminAssignmentRequest
+	90,  // 214: quicbaas.iam.v1.IAMService.GetAdminAssignment:input_type -> quicbaas.iam.v1.GetAdminAssignmentRequest
+	91,  // 215: quicbaas.iam.v1.IAMService.UpdateAdminAssignment:input_type -> quicbaas.iam.v1.UpdateAdminAssignmentRequest
+	92,  // 216: quicbaas.iam.v1.IAMService.DeleteAdminAssignment:input_type -> quicbaas.iam.v1.DeleteAdminAssignmentRequest
+	94,  // 217: quicbaas.iam.v1.IAMService.ListAdminAssignments:input_type -> quicbaas.iam.v1.ListAdminAssignmentsRequest
+	95,  // 218: quicbaas.iam.v1.IAMService.CheckAdminPermission:input_type -> quicbaas.iam.v1.CheckAdminPermissionRequest
+	99,  // 219: quicbaas.iam.v1.IAMService.StartImpersonation:input_type -> quicbaas.iam.v1.StartImpersonationRequest
+	100, // 220: quicbaas.iam.v1.IAMService.EndImpersonation:input_type -> quicbaas.iam.v1.EndImpersonationRequest
+	102, // 221: quicbaas.iam.v1.IAMService.GetActiveImpersonations:input_type -> quicbaas.iam.v1.GetActiveImpersonationsRequest
+	105, // 222: quicbaas.iam.v1.IAMService.GrantConsent:input_type -> quicbaas.iam.v1.GrantConsentRequest
+	106, // 223: quicbaas.iam.v1.IAMService.WithdrawConsent:input_type -> quicbaas.iam.v1.WithdrawConsentRequest
+	108, // 224: quicbaas.iam.v1.IAMService.GetConsent:input_type -> quicbaas.iam.v1.GetConsentRequest
+	109, // 225: quicbaas.iam.v1.IAMService.ListUserConsents:input_type -> quicbaas.iam.v1.ListUserConsentsRequest
+	111, // 226: quicbaas.iam.v1.IAMService.RequestExport:input_type -> quicbaas.iam.v1.RequestExportRequest
+	112, // 227: quicbaas.iam.v1.IAMService.GetExportStatus:input_type -> quicbaas.iam.v1.GetExportStatusRequest
+	113, // 228: quicbaas.iam.v1.IAMService.GenerateExport:input_type -> quicbaas.iam.v1.GenerateExportRequest
+	124, // 229: quicbaas.iam.v1.IAMService.RequestDeletion:input_type -> quicbaas.iam.v1.RequestDeletionRequest
+	125, // 230: quicbaas.iam.v1.IAMService.CancelDeletion:input_type -> quicbaas.iam.v1.CancelDeletionRequest
+	127, // 231: quicbaas.iam.v1.IAMService.ProcessDeletion:input_type -> quicbaas.iam.v1.ProcessDeletionRequest
+	128, // 232: quicbaas.iam.v1.IAMService.GetDeletionStatus:input_type -> quicbaas.iam.v1.GetDeletionStatusRequest
+	17,  // 233: quicbaas.iam.v1.PEPService.Check:input_type -> quicbaas.iam.v1.CheckRequest
+	19,  // 234: quicbaas.iam.v1.PEPService.CheckBatch:input_type -> quicbaas.iam.v1.CheckBatchRequest
+	21,  // 235: quicbaas.iam.v1.PEPService.Subscribe:input_type -> quicbaas.iam.v1.SubscribeRequest
+	130, // 236: quicbaas.iam.v1.MFAService.BeginEnrollment:input_type -> quicbaas.iam.v1.BeginMFAEnrollmentRequest
+	132, // 237: quicbaas.iam.v1.MFAService.CompleteEnrollment:input_type -> quicbaas.iam.v1.CompleteMFAEnrollmentRequest
+	134, // 238: quicbaas.iam.v1.MFAService.CancelEnrollment:input_type -> quicbaas.iam.v1.CancelMFAEnrollmentRequest
+	136, // 239: quicbaas.iam.v1.MFAService.BeginChallenge:input_type -> quicbaas.iam.v1.BeginMFAChallengeRequest
+	138, // 240: quicbaas.iam.v1.MFAService.VerifyChallenge:input_type -> quicbaas.iam.v1.VerifyMFAChallengeRequest
+	140, // 241: quicbaas.iam.v1.MFAService.VerifyCode:input_type -> quicbaas.iam.v1.VerifyMFACodeRequest
+	142, // 242: quicbaas.iam.v1.MFAService.GetStatus:input_type -> quicbaas.iam.v1.GetMFAStatusRequest
+	144, // 243: quicbaas.iam.v1.MFAService.Disable:input_type -> quicbaas.iam.v1.DisableMFARequest
+	146, // 244: quicbaas.iam.v1.MFAService.GenerateBackupCodes:input_type -> quicbaas.iam.v1.GenerateBackupCodesRequest
+	148, // 245: quicbaas.iam.v1.MFAService.VerifyBackupCode:input_type -> quicbaas.iam.v1.VerifyBackupCodeRequest
+	150, // 246: quicbaas.iam.v1.MFAService.GetBackupCodeStatus:input_type -> quicbaas.iam.v1.GetBackupCodeStatusRequest
+	171, // 247: quicbaas.iam.v1.FederationService.CreateProvider:input_type -> quicbaas.iam.v1.CreateProviderRequest
+	172, // 248: quicbaas.iam.v1.FederationService.GetProvider:input_type -> quicbaas.iam.v1.GetProviderRequest
+	173, // 249: quicbaas.iam.v1.FederationService.UpdateProvider:input_type -> quicbaas.iam.v1.UpdateProviderRequest
+	174, // 250: quicbaas.iam.v1.FederationService.DeleteProvider:input_type -> quicbaas.iam.v1.DeleteProviderRequest
+	176, // 251: quicbaas.iam.v1.FederationService.ListProviders:input_type -> quicbaas.iam.v1.ListProvidersRequest
+	178, // 252: quicbaas.iam.v1.FederationService.BeginFederatedLogin:input_type -> quicbaas.iam.v1.BeginFederatedLoginRequest
+	180, // 253: quicbaas.iam.v1.FederationService.HandleFederatedCallback:input_type -> quicbaas.iam.v1.HandleFederatedCallbackRequest
+	182, // 254: quicbaas.iam.v1.FederationService.LinkAccount:input_type -> quicbaas.iam.v1.LinkAccountRequest
+	184, // 255: quicbaas.iam.v1.FederationService.UnlinkAccount:input_type -> quicbaas.iam.v1.UnlinkAccountRequest
+	186, // 256: quicbaas.iam.v1.FederationService.GetUserLinks:input_type -> quicbaas.iam.v1.GetUserLinksRequest
+	153, // 257: quicbaas.iam.v1.SessionService.ListSessions:input_type -> quicbaas.iam.v1.ListSessionsRequest
+	155, // 258: quicbaas.iam.v1.SessionService.GetSession:input_type -> quicbaas.iam.v1.GetSessionRequest
+	156, // 259: quicbaas.iam.v1.SessionService.RevokeSession:input_type -> quicbaas.iam.v1.RevokeSessionRequest
+	158, // 260: quicbaas.iam.v1.SessionService.RevokeAllSessions:input_type -> quicbaas.iam.v1.RevokeAllSessionsRequest
+	160, // 261: quicbaas.iam.v1.SessionService.RevokeOtherSessions:input_type -> quicbaas.iam.v1.RevokeOtherSessionsRequest
+	163, // 262: quicbaas.iam.v1.AuditService.QueryAuditEvents:input_type -> quicbaas.iam.v1.QueryAuditEventsRequest
+	165, // 263: quicbaas.iam.v1.AuditService.GetAuditEvent:input_type -> quicbaas.iam.v1.GetAuditEventRequest
+	166, // 264: quicbaas.iam.v1.AuditService.RecordAuditEvent:input_type -> quicbaas.iam.v1.RecordAuditEventRequest
+	9,   // 265: quicbaas.iam.v1.IAMService.CreateTenant:output_type -> quicbaas.iam.v1.Tenant
+	9,   // 266: quicbaas.iam.v1.IAMService.GetTenant:output_type -> quicbaas.iam.v1.Tenant
+	9,   // 267: quicbaas.iam.v1.IAMService.UpdateTenant:output_type -> quicbaas.iam.v1.Tenant
+	29,  // 268: quicbaas.iam.v1.IAMService.DeleteTenant:output_type -> quicbaas.iam.v1.DeleteTenantResponse
+	31,  // 269: quicbaas.iam.v1.IAMService.ListTenants:output_type -> quicbaas.iam.v1.ListTenantsResponse
+	33,  // 270: quicbaas.iam.v1.IAMService.ProvisionTenant:output_type -> quicbaas.iam.v1.ProvisionTenantResponse
+	11,  // 271: quicbaas.iam.v1.IAMService.CreateUser:output_type -> quicbaas.iam.v1.User
+	11,  // 272: quicbaas.iam.v1.IAMService.GetUser:output_type -> quicbaas.iam.v1.User
+	11,  // 273: quicbaas.iam.v1.IAMService.UpdateUser:output_type -> quicbaas.iam.v1.User
+	42,  // 274: quicbaas.iam.v1.IAMService.DeleteUser:output_type -> quicbaas.iam.v1.DeleteUserResponse
+	44,  // 275: quicbaas.iam.v1.IAMService.ListUsers:output_type -> quicbaas.iam.v1.ListUsersResponse
+	11,  // 276: quicbaas.iam.v1.IAMService.GetUserByUsername:output_type -> quicbaas.iam.v1.User
+	39,  // 277: quicbaas.iam.v1.IAMService.ApproveUser:output_type -> quicbaas.iam.v1.ApproveUserResponse
+	190, // 278: quicbaas.iam.v1.IAMService.ListWebAuthnCredentials:output_type -> quicbaas.iam.v1.ListWebAuthnCredentialsResponse
+	192, // 279: quicbaas.iam.v1.IAMService.DeleteWebAuthnCredential:output_type -> quicbaas.iam.v1.DeleteWebAuthnCredentialResponse
+	194, // 280: quicbaas.iam.v1.IAMService.DeleteWebAuthnCredentials:output_type -> quicbaas.iam.v1.DeleteWebAuthnCredentialsResponse
+	196, // 281: quicbaas.iam.v1.IAMService.GetInvite:output_type -> quicbaas.iam.v1.GetInviteResponse
+	198, // 282: quicbaas.iam.v1.IAMService.ActivateFIDO2Begin:output_type -> quicbaas.iam.v1.ActivateFIDO2BeginResponse
+	201, // 283: quicbaas.iam.v1.IAMService.ActivateFIDO2Finish:output_type -> quicbaas.iam.v1.ActivateInviteResponse
+	201, // 284: quicbaas.iam.v1.IAMService.ActivatePIV:output_type -> quicbaas.iam.v1.ActivateInviteResponse
+	12,  // 285: quicbaas.iam.v1.IAMService.CreateRole:output_type -> quicbaas.iam.v1.Role
+	12,  // 286: quicbaas.iam.v1.IAMService.GetRole:output_type -> quicbaas.iam.v1.Role
+	12,  // 287: quicbaas.iam.v1.IAMService.UpdateRole:output_type -> quicbaas.iam.v1.Role
+	49,  // 288: quicbaas.iam.v1.IAMService.DeleteRole:output_type -> quicbaas.iam.v1.DeleteRoleResponse
+	51,  // 289: quicbaas.iam.v1.IAMService.ListRoles:output_type -> quicbaas.iam.v1.ListRolesResponse
+	53,  // 290: quicbaas.iam.v1.IAMService.AssignRole:output_type -> quicbaas.iam.v1.AssignRoleResponse
+	55,  // 291: quicbaas.iam.v1.IAMService.RevokeRole:output_type -> quicbaas.iam.v1.RevokeRoleResponse
+	58,  // 292: quicbaas.iam.v1.IAMService.ListUserRoleBindings:output_type -> quicbaas.iam.v1.ListUserRoleBindingsResponse
+	60,  // 293: quicbaas.iam.v1.IAMService.AddUserRoleBinding:output_type -> quicbaas.iam.v1.AddUserRoleBindingResponse
+	62,  // 294: quicbaas.iam.v1.IAMService.RemoveUserRoleBinding:output_type -> quicbaas.iam.v1.RemoveUserRoleBindingResponse
+	65,  // 295: quicbaas.iam.v1.IAMService.ReconcileRoles:output_type -> quicbaas.iam.v1.ReconcileRolesResponse
+	13,  // 296: quicbaas.iam.v1.IAMService.RegisterApp:output_type -> quicbaas.iam.v1.Application
+	13,  // 297: quicbaas.iam.v1.IAMService.GetApp:output_type -> quicbaas.iam.v1.Application
+	13,  // 298: quicbaas.iam.v1.IAMService.UpdateApp:output_type -> quicbaas.iam.v1.Application
+	70,  // 299: quicbaas.iam.v1.IAMService.DeleteApp:output_type -> quicbaas.iam.v1.DeleteAppResponse
+	72,  // 300: quicbaas.iam.v1.IAMService.ListApps:output_type -> quicbaas.iam.v1.ListAppsResponse
+	13,  // 301: quicbaas.iam.v1.IAMService.RotateAppSecret:output_type -> quicbaas.iam.v1.Application
+	14,  // 302: quicbaas.iam.v1.IAMService.CreatePolicy:output_type -> quicbaas.iam.v1.Policy
+	14,  // 303: quicbaas.iam.v1.IAMService.GetPolicy:output_type -> quicbaas.iam.v1.Policy
+	14,  // 304: quicbaas.iam.v1.IAMService.UpdatePolicy:output_type -> quicbaas.iam.v1.Policy
+	79,  // 305: quicbaas.iam.v1.IAMService.DeletePolicy:output_type -> quicbaas.iam.v1.DeletePolicyResponse
+	81,  // 306: quicbaas.iam.v1.IAMService.ListPolicies:output_type -> quicbaas.iam.v1.ListPoliciesResponse
+	83,  // 307: quicbaas.iam.v1.IAMService.ValidatePolicy:output_type -> quicbaas.iam.v1.ValidatePolicyResponse
+	85,  // 308: quicbaas.iam.v1.IAMService.TestPolicy:output_type -> quicbaas.iam.v1.TestPolicyResponse
+	87,  // 309: quicbaas.iam.v1.IAMService.CreateAdminAssignment:output_type -> quicbaas.iam.v1.AdminAssignment
+	87,  // 310: quicbaas.iam.v1.IAMService.GetAdminAssignment:output_type -> quicbaas.iam.v1.AdminAssignment
+	87,  // 311: quicbaas.iam.v1.IAMService.UpdateAdminAssignment:output_type -> quicbaas.iam.v1.AdminAssignment
+	93,  // 312: quicbaas.iam.v1.IAMService.DeleteAdminAssignment:output_type -> quicbaas.iam.v1.DeleteAdminAssignmentResponse
+	88,  // 313: quicbaas.iam.v1.IAMService.ListAdminAssignments:output_type -> quicbaas.iam.v1.AdminAssignmentList
+	96,  // 314: quicbaas.iam.v1.IAMService.CheckAdminPermission:output_type -> quicbaas.iam.v1.CheckAdminPermissionResponse
+	97,  // 315: quicbaas.iam.v1.IAMService.StartImpersonation:output_type -> quicbaas.iam.v1.ImpersonationSession
+	101, // 316: quicbaas.iam.v1.IAMService.EndImpersonation:output_type -> quicbaas.iam.v1.EndImpersonationResponse
+	98,  // 317: quicbaas.iam.v1.IAMService.GetActiveImpersonations:output_type -> quicbaas.iam.v1.ImpersonationSessionList
+	103, // 318: quicbaas.iam.v1.IAMService.GrantConsent:output_type -> quicbaas.iam.v1.Consent
+	107, // 319: quicbaas.iam.v1.IAMService.WithdrawConsent:output_type -> quicbaas.iam.v1.WithdrawConsentResponse
+	103, // 320: quicbaas.iam.v1.IAMService.GetConsent:output_type -> quicbaas.iam.v1.Consent
+	104, // 321: quicbaas.iam.v1.IAMService.ListUserConsents:output_type -> quicbaas.iam.v1.ConsentList
+	110, // 322: quicbaas.iam.v1.IAMService.RequestExport:output_type -> quicbaas.iam.v1.DataExportRequest
+	110, // 323: quicbaas.iam.v1.IAMService.GetExportStatus:output_type -> quicbaas.iam.v1.DataExportRequest
+	114, // 324: quicbaas.iam.v1.IAMService.GenerateExport:output_type -> quicbaas.iam.v1.UserDataExport
+	123, // 325: quicbaas.iam.v1.IAMService.RequestDeletion:output_type -> quicbaas.iam.v1.DataDeletionRequest
+	126, // 326: quicbaas.iam.v1.IAMService.CancelDeletion:output_type -> quicbaas.iam.v1.CancelDeletionResponse
+	129, // 327: quicbaas.iam.v1.IAMService.ProcessDeletion:output_type -> quicbaas.iam.v1.DeletionSummary
+	123, // 328: quicbaas.iam.v1.IAMService.GetDeletionStatus:output_type -> quicbaas.iam.v1.DataDeletionRequest
+	18,  // 329: quicbaas.iam.v1.PEPService.Check:output_type -> quicbaas.iam.v1.CheckResponse
+	20,  // 330: quicbaas.iam.v1.PEPService.CheckBatch:output_type -> quicbaas.iam.v1.CheckBatchResponse
+	22,  // 331: quicbaas.iam.v1.PEPService.Subscribe:output_type -> quicbaas.iam.v1.PolicyUpdate
+	131, // 332: quicbaas.iam.v1.MFAService.BeginEnrollment:output_type -> quicbaas.iam.v1.BeginMFAEnrollmentResponse
+	133, // 333: quicbaas.iam.v1.MFAService.CompleteEnrollment:output_type -> quicbaas.iam.v1.CompleteMFAEnrollmentResponse
+	135, // 334: quicbaas.iam.v1.MFAService.CancelEnrollment:output_type -> quicbaas.iam.v1.CancelMFAEnrollmentResponse
+	137, // 335: quicbaas.iam.v1.MFAService.BeginChallenge:output_type -> quicbaas.iam.v1.BeginMFAChallengeResponse
+	139, // 336: quicbaas.iam.v1.MFAService.VerifyChallenge:output_type -> quicbaas.iam.v1.VerifyMFAChallengeResponse
+	141, // 337: quicbaas.iam.v1.MFAService.VerifyCode:output_type -> quicbaas.iam.v1.VerifyMFACodeResponse
+	143, // 338: quicbaas.iam.v1.MFAService.GetStatus:output_type -> quicbaas.iam.v1.GetMFAStatusResponse
+	145, // 339: quicbaas.iam.v1.MFAService.Disable:output_type -> quicbaas.iam.v1.DisableMFAResponse
+	147, // 340: quicbaas.iam.v1.MFAService.GenerateBackupCodes:output_type -> quicbaas.iam.v1.GenerateBackupCodesResponse
+	149, // 341: quicbaas.iam.v1.MFAService.VerifyBackupCode:output_type -> quicbaas.iam.v1.VerifyBackupCodeResponse
+	151, // 342: quicbaas.iam.v1.MFAService.GetBackupCodeStatus:output_type -> quicbaas.iam.v1.GetBackupCodeStatusResponse
+	169, // 343: quicbaas.iam.v1.FederationService.CreateProvider:output_type -> quicbaas.iam.v1.ExternalProvider
+	169, // 344: quicbaas.iam.v1.FederationService.GetProvider:output_type -> quicbaas.iam.v1.ExternalProvider
+	169, // 345: quicbaas.iam.v1.FederationService.UpdateProvider:output_type -> quicbaas.iam.v1.ExternalProvider
+	175, // 346: quicbaas.iam.v1.FederationService.DeleteProvider:output_type -> quicbaas.iam.v1.DeleteProviderResponse
+	177, // 347: quicbaas.iam.v1.FederationService.ListProviders:output_type -> quicbaas.iam.v1.ListProvidersResponse
+	179, // 348: quicbaas.iam.v1.FederationService.BeginFederatedLogin:output_type -> quicbaas.iam.v1.BeginFederatedLoginResponse
+	181, // 349: quicbaas.iam.v1.FederationService.HandleFederatedCallback:output_type -> quicbaas.iam.v1.HandleFederatedCallbackResponse
+	183, // 350: quicbaas.iam.v1.FederationService.LinkAccount:output_type -> quicbaas.iam.v1.LinkAccountResponse
+	185, // 351: quicbaas.iam.v1.FederationService.UnlinkAccount:output_type -> quicbaas.iam.v1.UnlinkAccountResponse
+	187, // 352: quicbaas.iam.v1.FederationService.GetUserLinks:output_type -> quicbaas.iam.v1.GetUserLinksResponse
+	154, // 353: quicbaas.iam.v1.SessionService.ListSessions:output_type -> quicbaas.iam.v1.ListSessionsResponse
+	152, // 354: quicbaas.iam.v1.SessionService.GetSession:output_type -> quicbaas.iam.v1.Session
+	157, // 355: quicbaas.iam.v1.SessionService.RevokeSession:output_type -> quicbaas.iam.v1.RevokeSessionResponse
+	159, // 356: quicbaas.iam.v1.SessionService.RevokeAllSessions:output_type -> quicbaas.iam.v1.RevokeAllSessionsResponse
+	161, // 357: quicbaas.iam.v1.SessionService.RevokeOtherSessions:output_type -> quicbaas.iam.v1.RevokeOtherSessionsResponse
+	164, // 358: quicbaas.iam.v1.AuditService.QueryAuditEvents:output_type -> quicbaas.iam.v1.QueryAuditEventsResponse
+	162, // 359: quicbaas.iam.v1.AuditService.GetAuditEvent:output_type -> quicbaas.iam.v1.AuditEvent
+	167, // 360: quicbaas.iam.v1.AuditService.RecordAuditEvent:output_type -> quicbaas.iam.v1.RecordAuditEventResponse
+	265, // [265:361] is the sub-list for method output_type
+	169, // [169:265] is the sub-list for method input_type
+	169, // [169:169] is the sub-list for extension type_name
+	169, // [169:169] is the sub-list for extension extendee
+	0,   // [0:169] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_iam_iam_proto_init() }
@@ -15945,7 +16052,7 @@ func file_api_proto_iam_iam_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_iam_iam_proto_rawDesc), len(file_api_proto_iam_iam_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   215,
+			NumMessages:   216,
 			NumExtensions: 0,
 			NumServices:   6,
 		},

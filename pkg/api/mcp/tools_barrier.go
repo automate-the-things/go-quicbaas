@@ -38,7 +38,6 @@ import (
 //   qrdb_barrier_initialize
 //   qrdb_barrier_unseal
 //   qrdb_barrier_seal
-//   qrdb_barrier_shamir_initialize
 //   qrdb_barrier_recovery_generate
 //   qrdb_barrier_recovery_delete
 //   qrdb_barrier_recovery_status
@@ -96,7 +95,7 @@ func (e *BarrierThresholdInvalidError) Error() string {
 }
 
 // BarrierTargetStrategyRequiredError is returned when enable-encryption is
-// called without the required strategy argument (or its target_strategy alias).
+// called without the required strategy argument.
 type BarrierTargetStrategyRequiredError struct{}
 
 // Error implements the error interface.
@@ -196,29 +195,6 @@ func (r *ToolRegistry) registerBarrierTools() {
 	})
 
 	r.addTool(ToolDefinition{
-		Name:        "qrdb_barrier_shamir_initialize",
-		Description: "Initialise the barrier with Shamir secret sharing. Share material is never returned (qrdb share-free contract); officers claim their shares through the identity-gated claim endpoints.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"threshold": map[string]interface{}{
-					"type":        "integer",
-					"description": "Minimum number of shares required to reconstruct the root key.",
-					"minimum":     1,
-				},
-				"total_shares": map[string]interface{}{
-					"type":        "integer",
-					"description": "Total number of Shamir shares to generate.",
-					"minimum":     1,
-				},
-				"so_pin":   barrierSOPinSchema,
-				"user_pin": barrierUserPinSchema,
-			},
-			"required": []string{"threshold", "total_shares"},
-		},
-	})
-
-	r.addTool(ToolDefinition{
 		Name:        "qrdb_barrier_recovery_generate",
 		Description: "Generate recovery key shares from the root key for disaster-recovery scenarios.",
 		InputSchema: map[string]interface{}{
@@ -267,10 +243,6 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
 				},
-				"target_strategy": map[string]interface{}{
-					"type":        "string",
-					"description": "Deprecated alias for strategy; used only when strategy is not set.",
-				},
 				"mechanism": map[string]interface{}{
 					"type":        "string",
 					"description": "Migration mechanism: swap (default) or copy.",
@@ -311,10 +283,6 @@ func (r *ToolRegistry) registerBarrierTools() {
 				"strategy": map[string]interface{}{
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
-				},
-				"target_strategy": map[string]interface{}{
-					"type":        "string",
-					"description": "Deprecated alias for strategy; used only when strategy is not set.",
 				},
 				"mechanism": map[string]interface{}{
 					"type":        "string",
@@ -473,7 +441,6 @@ var barrierToolNames = map[string]struct{}{
 	"qrdb_barrier_initialize":               {},
 	"qrdb_barrier_unseal":                   {},
 	"qrdb_barrier_seal":                     {},
-	"qrdb_barrier_shamir_initialize":        {},
 	"qrdb_barrier_recovery_generate":        {},
 	"qrdb_barrier_recovery_delete":          {},
 	"qrdb_barrier_recovery_status":          {},
@@ -514,7 +481,6 @@ var barrierExecutors = map[string]barrierExecutor{
 	"qrdb_barrier_initialize":               executeBarrierInitialize,
 	"qrdb_barrier_unseal":                   executeBarrierUnseal,
 	"qrdb_barrier_seal":                     executeBarrierSeal,
-	"qrdb_barrier_shamir_initialize":        executeBarrierShamirInitialize,
 	"qrdb_barrier_recovery_generate":        executeBarrierRecoveryGenerate,
 	"qrdb_barrier_recovery_delete":          executeBarrierRecoveryDelete,
 	"qrdb_barrier_recovery_status":          executeBarrierRecoveryStatus,
@@ -615,27 +581,6 @@ func executeBarrierSeal(ctx context.Context, svc service.BarrierServicer, args m
 	return map[string]interface{}{"status": "sealed"}, nil
 }
 
-// executeBarrierShamirInitialize implements qrdb_barrier_shamir_initialize.
-func executeBarrierShamirInitialize(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
-	threshold := getInt(args, "threshold")
-	total := getInt(args, "total_shares")
-	if err := validateBarrierThreshold(threshold, total); err != nil {
-		return nil, err
-	}
-	info, err := svc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		Threshold:   threshold,
-		TotalShares: total,
-		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol, so this PIN is unwipeable (see credentialArg).
-		SOPin: qrdbtransport.Secret(getString(args, "so_pin")),
-		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol, so this PIN is unwipeable (see credentialArg).
-		UserPin: qrdbtransport.Secret(getString(args, "user_pin")),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return info, nil
-}
-
 // executeBarrierRecoveryGenerate implements qrdb_barrier_recovery_generate.
 func executeBarrierRecoveryGenerate(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
 	threshold := getInt(args, "threshold")
@@ -676,8 +621,8 @@ func executeBarrierRecoveryStatus(ctx context.Context, svc service.BarrierServic
 // migration_started once the acceptance window passes; poll
 // qrdb_barrier_status for completion.
 func executeBarrierEnableEncryption(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
-	// strategy is go-qrdb's native argument name (what the SDK sends); target_strategy is the older alias.
-	targetStrategy := getStringAlt(args, "strategy", "target_strategy")
+	// strategy is go-qrdb's native argument name and the only one taken (#1465).
+	targetStrategy := getString(args, "strategy")
 	if targetStrategy == "" {
 		return nil, &BarrierTargetStrategyRequiredError{}
 	}
@@ -701,8 +646,8 @@ func executeBarrierTenantEnableEncryption(ctx context.Context, svc service.Barri
 	if tenantID == "" {
 		return nil, &BarrierTenantIDRequiredError{}
 	}
-	// strategy is go-qrdb's native argument name (what the SDK sends); target_strategy is the older alias.
-	targetStrategy := getStringAlt(args, "strategy", "target_strategy")
+	// strategy is go-qrdb's native argument name and the only one taken (#1465).
+	targetStrategy := getString(args, "strategy")
 	if targetStrategy == "" {
 		return nil, &BarrierTargetStrategyRequiredError{}
 	}

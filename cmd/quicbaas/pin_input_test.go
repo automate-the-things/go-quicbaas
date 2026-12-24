@@ -73,9 +73,9 @@ func TestBarrierInit_PINsFromEnv(t *testing.T) {
 	clearPINEnv(t)
 	t.Setenv(soPINEnv, "envso")
 	t.Setenv(userPINEnv, "envuser")
-	fc, err := runBarrierInit(t, "", "--passphrase", "x", "--so-pin", "argv")
+	fc, err := runBarrierInit(t, "", "--passphrase", "x")
 	require.NoError(t, err)
-	assert.Equal(t, "envso", string(fc.lastInitReq.SOPin), "env wins over argv")
+	assert.Equal(t, "envso", string(fc.lastInitReq.SOPin))
 	assert.Equal(t, "envuser", string(fc.lastInitReq.UserPin))
 }
 
@@ -83,7 +83,7 @@ func TestBarrierInit_PINsFromEnv(t *testing.T) {
 func TestBarrierInit_OneStdinClaim(t *testing.T) {
 	clearPINEnv(t)
 	_, err := runBarrierInit(t, "pp\n", "--passphrase-stdin",
-		"--so-pin-file", "-", "--user-pin", "u")
+		"--so-pin-file", "-", "--user-pin-file", writePINFile(t, "user.pin", "u\n"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "both read standard input")
 
@@ -96,7 +96,7 @@ func TestBarrierInit_OneStdinClaim(t *testing.T) {
 func TestBarrierInit_EmptyPINFile(t *testing.T) {
 	clearPINEnv(t)
 	_, err := runBarrierInit(t, "", "--passphrase", "x",
-		"--so-pin-file", writePINFile(t, "e", ""), "--user-pin", "u")
+		"--so-pin-file", writePINFile(t, "e", ""), "--user-pin-file", writePINFile(t, "user.pin", "u\n"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--so-pin-file is empty")
 }
@@ -108,7 +108,7 @@ func TestBarrierInit_EmptyPINFilePathIsRefused(t *testing.T) {
 	clearPINEnv(t)
 	t.Setenv(soPINEnv, "envso")
 	fc, err := runBarrierInit(t, "", "--passphrase", "x",
-		"--so-pin-file", "", "--user-pin", "u")
+		"--so-pin-file", "", "--user-pin-file", writePINFile(t, "user.pin", "u\n"))
 	require.Error(t, err)
 	var qbErr *dberrors.QBError
 	require.ErrorAs(t, err, &qbErr)
@@ -145,7 +145,6 @@ func TestBarrierInit_NoneIgnoresLeftoverPINEnv(t *testing.T) {
 func TestPINVerbs_HaveFileFlags(t *testing.T) {
 	for name, c := range map[string]*cobra.Command{
 		"barrier init":              newBarrierInitCommand(),
-		"barrier init-shamir":       newBarrierInitShamirCommand(),
 		"barrier recovery generate": newBarrierRecoveryGenerateCommand(),
 		"init initialize":           newInitInitializeCommand(),
 		"init sign-csr":             newInitSignCSRCommand(),
@@ -168,22 +167,20 @@ func TestResolvePINs_NoGlobalHoldsAPIN(t *testing.T) {
 	clearPINEnv(t)
 	t.Setenv(barrierPassphraseEnv, "topsecret")
 
+	// The barrier verbs bind no flag variable to a PIN (a nil target), so
+	// no package global can hold one; the request is the only copy.
 	fc, err := runBarrierInit(t, "USR123\n",
 		"--so-pin-file", writePINFile(t, "so.pin", "SO123\n"), "--user-pin-file", "-")
 	require.NoError(t, err)
 	require.NotNil(t, fc.lastInitReq)
 	assert.Equal(t, "SO123", string(fc.lastInitReq.SOPin))
 	assert.Equal(t, "USR123", string(fc.lastInitReq.UserPin))
-	assert.Empty(t, barrierSOPin, "a package global still holds the SO PIN")
-	assert.Empty(t, barrierUserPin, "a package global still holds the user PIN")
 
+	// The argv form is gone (#226): it is refused before any request.
 	fc, err = runBarrierInit(t, "", "--so-pin", "argvso", "--user-pin", "argvuser")
-	require.NoError(t, err)
-	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "argvso", string(fc.lastInitReq.SOPin))
-	assert.Equal(t, "argvuser", string(fc.lastInitReq.UserPin))
-	assert.Empty(t, barrierSOPin, "the argv SO PIN is still held by its global")
-	assert.Empty(t, barrierUserPin, "the argv user PIN is still held by its global")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown flag: --so-pin")
+	assert.Nil(t, fc.lastInitReq)
 }
 
 // TestResolvePINs_ReleaseWipesThePINs checks that resolvePINs returns the

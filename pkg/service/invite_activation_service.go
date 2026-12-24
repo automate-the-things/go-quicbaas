@@ -253,7 +253,7 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 	// the ceremony if this account's policy required hardware.
 	// The activation caller is unauthenticated: the ceremony reads the
 	// invited account inside the invite's own tenant.
-	if err := mgr.FinishInviteRegistration(tenantctx.WithTenant(ctx, record.TenantID), record.TenantID, email, credential); err != nil {
+	if _, err := mgr.FinishInviteRegistration(tenantctx.WithTenant(ctx, record.TenantID), record.TenantID, email, credential); err != nil {
 		return nil, err
 	}
 

@@ -611,7 +611,9 @@ func TestDeploy_MemberCAHoldsOnlyMemberTrust(t *testing.T) {
 		trust func() []byte
 		want  []byte
 	}{
-		{"published", func() []byte { return member }, member},
+		// The published member trust holds the issuing CA, as the issuing
+		// member's own published bundle does.
+		{"published", func() []byte { return append(append([]byte(nil), issuing...), member...) }, append(append([]byte(nil), issuing...), member...)},
 		{"unpublished", nil, append(append([]byte(nil), issuing...), root...)},
 	}
 	for _, tc := range cases {
@@ -646,6 +648,89 @@ func TestDeploy_MemberCAHoldsOnlyMemberTrust(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A node certificate issued under a CA the member trust read for the deploy
+// does not hold (the CA was replaced between the two reads) is refused
+// before anything reaches the node: the node would verify the member that
+// dials it under the old CA alone.
+func TestDeploy_RefusesAnIssuerOutsideTheMemberTrust(t *testing.T) {
+	replaced, current := testCertPEM("ca-generation-a"), testCertPEM("ca-generation-b")
+	spec := validSpec()
+	spec.SkipPreflight = true
+	files := newFakeFileUploader()
+	up := &fakeUploader{}
+	dialer := &fakeDialer{}
+	svc := &fleetDeployService{
+		ssh:           dialer,
+		upload:        up,
+		files:         files,
+		systemd:       &fakeSystemd{},
+		nohup:         &fakeNohup{},
+		renderer:      fakeRenderer{},
+		node:          &fakeNode{},
+		certIssuer:    &nodeLinkTrustIssuer{caPEM: current},
+		now:           time.Now,
+		sleep:         func(ctx context.Context, d time.Duration) error { return nil },
+		resolveHome:   func(ctx context.Context, sess sshSession) (string, error) { return "/home/deploy", nil },
+		nodeLinkTrust: func() []byte { return replaced },
+	}
+
+	_, err := svc.Deploy(acmeCtx, spec)
+	var mismatch *FleetNodeTrustGenerationError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("Deploy = %v, want the trust-generation refusal", err)
+	}
+	if dialer.seen != nil || up.calls != 0 {
+		t.Fatal("the node was dialed or written for a certificate outside the member trust")
+	}
+	files.mu.Lock()
+	written := len(files.files)
+	files.mu.Unlock()
+	if written != 0 {
+		t.Fatalf("%d files written for a certificate outside the member trust", written)
+	}
+}
+
+// Preflight probes the control plane under the roots the deploy installs as
+// server-ca.crt: the issuer's bundle and every member's CA, so a control
+// plane served by another member is verified as the node will verify it.
+func TestPreflight_ProbesUnderTheInstalledRoots(t *testing.T) {
+	issuing, other := testCertPEM("issuing-ca"), testCertPEM("other-member-ca")
+	node := &fakeNode{}
+	svc := &fleetDeployService{
+		ssh:           &fakeDialer{},
+		upload:        &fakeUploader{},
+		files:         newFakeFileUploader(),
+		systemd:       &fakeSystemd{},
+		nohup:         &fakeNohup{},
+		renderer:      fakeRenderer{},
+		node:          node,
+		certIssuer:    &bundleCertIssuer{bundle: issuing},
+		now:           time.Now,
+		sleep:         func(ctx context.Context, d time.Duration) error { return nil },
+		resolveHome:   func(ctx context.Context, sess sshSession) (string, error) { return "/home/deploy", nil },
+		nodeLinkTrust: func() []byte { return append(append([]byte(nil), issuing...), other...) },
+	}
+	if _, err := svc.Preflight(acmeCtx, validSpec()); err != nil {
+		t.Fatalf("Preflight: %v", err)
+	}
+	if node.preflightIn == nil {
+		t.Fatal("the node preflight did not run")
+	}
+	if want := append(append([]byte(nil), issuing...), other...); !bytes.Equal(node.preflightIn.ServerCAPEM, want) {
+		t.Fatalf("preflight probed under %q, want the installed roots %q", node.preflightIn.ServerCAPEM, want)
+	}
+}
+
+// bundleCertIssuer serves bundle as the CA bundle preflight reads.
+type bundleCertIssuer struct {
+	fakeCertIssuer
+	bundle []byte
+}
+
+func (b *bundleCertIssuer) FleetCABundle(context.Context, string) ([]byte, error) {
+	return b.bundle, nil
 }
 
 // TestDeploy_CertIssuerError surfaces issuer failures without touching

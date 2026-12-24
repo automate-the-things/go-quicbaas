@@ -107,7 +107,6 @@ var barrierToolNames = []string{
 	"qrdb_barrier_unseal",
 	"qrdb_barrier_seal",
 	"qrdb_barrier_status",
-	"qrdb_barrier_shamir_initialize",
 	"qrdb_barrier_recovery_generate",
 	"qrdb_barrier_recovery_delete",
 	"qrdb_barrier_recovery_status",
@@ -119,8 +118,6 @@ func TestBarrierMethodsEndToEnd(t *testing.T) {
 		switch tool {
 		case "qrdb_barrier_status":
 			return map[string]interface{}{"sealed": false, "strategy": "shamir", "hardware_backed": true}
-		case "qrdb_barrier_shamir_initialize":
-			return map[string]interface{}{"threshold": 2, "total_shares": 3, "share_count": 3}
 		case "qrdb_barrier_recovery_generate":
 			return map[string]interface{}{"threshold": 2, "total": 2, "share_count": 2}
 		case "qrdb_barrier_recovery_status":
@@ -147,15 +144,6 @@ func TestBarrierMethodsEndToEnd(t *testing.T) {
 	}
 	if status.Sealed || status.Strategy != "shamir" || !status.HardwareBacked {
 		t.Errorf("status mismatch: %+v", status)
-	}
-
-	shamir, err := tr.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		Threshold: 2, TotalShares: 3})
-	if err != nil {
-		t.Fatalf("BarrierInitializeShamir: %v", err)
-	}
-	if shamir.ShareCount != 3 || shamir.Threshold != 2 || shamir.TotalShares != 3 {
-		t.Errorf("shamir mismatch: %+v", shamir)
 	}
 
 	recovery, err := tr.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})

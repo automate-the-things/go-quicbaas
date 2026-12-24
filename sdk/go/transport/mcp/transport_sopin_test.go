@@ -63,10 +63,6 @@ var sopinCalls = []struct {
 		defer release()
 		return tr.BarrierSeal(ctx)
 	}},
-	{"BarrierInitializeShamir", func(_ *testing.T, tr *Transport) error {
-		_, err := tr.BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{SOPin: qrdbtransport.Secret(testSOPIN)})
-		return err
-	}},
 	{"BarrierGenerateRecoveryKeys", func(_ *testing.T, tr *Transport) error {
 		_, err := tr.BarrierGenerateRecoveryKeys(context.Background(), &qrdbtransport.BarrierGenerateRecoveryKeysRequest{SOPin: qrdbtransport.Secret(testSOPIN)})
 		return err
