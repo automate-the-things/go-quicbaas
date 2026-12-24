@@ -516,10 +516,10 @@ type FleetNodeObservation struct {
 
 	// Devices is the node's accelerator telemetry on this heartbeat — power,
 	// utilisation and memory per GPU, NPU and CPU package — filed as time
-	// series and used to measure local turns' energy (fleet_telemetry.go).
-	// It reconciles nothing on the registration. NIL REPORTS NOTHING; an
-	// empty list is a node with no device it can read.
-	Devices []DeviceSample
+	// series and used to measure local turns' energy (pkg/fleetregistry
+	// telemetry.go). It reconciles nothing on the registration. NIL REPORTS
+	// NOTHING; an empty list is a node with no device it can read.
+	Devices []fleetregistry.DeviceSample
 
 	// HostMetrics is the node's host-wide sample on this heartbeat (CPU,
 	// load, memory, disk), which replaces the one on the record.
