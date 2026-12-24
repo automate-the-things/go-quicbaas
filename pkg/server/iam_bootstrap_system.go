@@ -49,6 +49,22 @@ func (s *Server) runBootstrapSystem(ctx context.Context, deps *qrdbsdk.FirstBoot
 		return nil, &FirstBootBootstrapError{Op: "resolve barrier strategy", Cause: err}
 	}
 
+	// A hardware strategy (tpm2, cloud KMS) initializes and unseals the system
+	// barrier inside the node, with no person and no passphrase, and
+	// BootstrapSystem accepts only none, passphrase and shamir. So first-boot
+	// runs directly — and only over an unsealed barrier: a still-sealed one is
+	// refused rather than bootstrapped under a weaker strategy.
+	if isHardwareStrategy(strategy) {
+		if registry.SystemBarrier().IsSealed() {
+			return nil, &FirstBootBootstrapError{Op: "hardware-sealed system barrier", Cause: ErrHardwareBarrierSealed}
+		}
+		result, fbErr := qrdbsdk.FirstBootInitialize(ctx, *deps)
+		if fbErr != nil {
+			return nil, &FirstBootBootstrapError{Op: "firstboot.Initialize", Cause: fbErr}
+		}
+		return result, nil
+	}
+
 	// BootstrapSystemConfig.Passphrase is a *secure.Buffer as of go-qrdb
 	// v0.19. An unusable buffer must be an ERROR here, never a silent
 	// downgrade: BootstrapSystem would otherwise bring up a StrategyNone
