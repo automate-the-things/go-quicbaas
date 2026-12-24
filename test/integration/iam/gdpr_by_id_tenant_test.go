@@ -96,13 +96,17 @@ func TestIAMGDPRByIDCrossTenant(t *testing.T) {
 	client := iampb.NewIAMServiceClient(base.grpcConn)
 	ctxB := bearerContext(t, adminB)
 
+	// cancelled_by is required, but the server records the authenticated
+	// caller instead of it.
+	const cancelledBy = "1"
+
 	_, err = client.GetExportStatus(ctxB, &iampb.GetExportStatusRequest{ExportId: exportID})
 	require.Equal(t, codes.NotFound, status.Code(err), "gRPC export status of another tenant's export: %v", err)
 
 	_, err = client.GetDeletionStatus(ctxB, &iampb.GetDeletionStatusRequest{DeletionId: deletionID})
 	require.Equal(t, codes.NotFound, status.Code(err), "gRPC deletion status of another tenant's deletion: %v", err)
 
-	_, err = client.CancelDeletion(ctxB, &iampb.CancelDeletionRequest{DeletionId: deletionID})
+	_, err = client.CancelDeletion(ctxB, &iampb.CancelDeletionRequest{DeletionId: deletionID, CancelledBy: cancelledBy})
 	require.Equal(t, codes.NotFound, status.Code(err), "gRPC cancel of another tenant's deletion: %v", err)
 
 	// A's admin still reads both records and cancels its deletion over gRPC.
@@ -119,12 +123,14 @@ func TestIAMGDPRByIDCrossTenant(t *testing.T) {
 	require.Equal(t, iampb.DeletionStatus_DELETION_STATUS_PENDING, gotDeletion.GetStatus(),
 		"B's refused cancel left A's deletion pending")
 
-	_, err = client.CancelDeletion(ctxA, &iampb.CancelDeletionRequest{DeletionId: deletionID})
+	_, err = client.CancelDeletion(ctxA, &iampb.CancelDeletionRequest{DeletionId: deletionID, CancelledBy: cancelledBy})
 	require.NoError(t, err)
 
 	gotDeletion, err = client.GetDeletionStatus(ctxA, &iampb.GetDeletionStatusRequest{DeletionId: deletionID})
 	require.NoError(t, err)
 	require.Equal(t, iampb.DeletionStatus_DELETION_STATUS_CANCELLED, gotDeletion.GetStatus())
+	require.NotContains(t, []string{"", cancelledBy}, gotDeletion.GetCancelledBy(),
+		"the cancellation records the authenticated caller, not the request field")
 }
 
 // bearerContext returns a context whose outgoing gRPC metadata carries the
