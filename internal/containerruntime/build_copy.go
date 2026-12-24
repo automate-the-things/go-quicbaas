@@ -163,7 +163,7 @@ func writeHeredoc(rootfs string, step *buildStep) error {
 	}
 	defer func() { _ = root.Close() }()
 
-	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil { // #nosec G301 -- a directory of the built image, which its non-root users must traverse.
 		return err
 	}
 	file, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -207,10 +207,10 @@ func copyFromRoot(sourceRoot, rootfs string, step *buildStep) error {
 		return err
 	}
 	if intoDir {
-		if err := dst.MkdirAll(dest, 0o755); err != nil {
+		if err := dst.MkdirAll(dest, 0o755); err != nil { // #nosec G301 -- a directory of the built image, which its non-root users must traverse.
 			return err
 		}
-	} else if err := dst.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+	} else if err := dst.MkdirAll(filepath.Dir(dest), 0o755); err != nil { // #nosec G301 -- a directory of the built image, which its non-root users must traverse.
 		return err
 	}
 

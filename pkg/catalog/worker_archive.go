@@ -376,5 +376,5 @@ func decompressData(data []byte) ([]byte, error) {
 	}
 	defer reader.Close()
 
-	return io.ReadAll(reader)
+	return io.ReadAll(reader) // #nosec G110 -- the archive worker compressed this object from data it held whole in memory.
 }

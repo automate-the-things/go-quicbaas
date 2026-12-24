@@ -38,6 +38,9 @@ const (
 	VectorExportCompressionGzip = "gzip"
 	// DefaultVectorExportBatchSize is the batch size used when none is given.
 	DefaultVectorExportBatchSize = 1000
+	// maxVectorImportBatchBytes bounds a gzip batch once decompressed. A
+	// server accepts 10 MiB on the wire, so only a decompression bomb passes it.
+	maxVectorImportBatchBytes = 256 << 20
 )
 
 // VectorExportEntry represents a single vector in export format.
@@ -128,6 +131,18 @@ func (e *ExportChecksumMismatchError) Error() string {
 	return "vector export checksum mismatch: expected " +
 		strconv.FormatUint(uint64(e.Expected), 10) + ", got " +
 		strconv.FormatUint(uint64(e.Actual), 10)
+}
+
+// ExportBatchTooLargeError reports a gzip batch that decompresses to more than
+// Limit bytes.
+type ExportBatchTooLargeError struct {
+	Limit int64
+}
+
+// Error implements error.
+func (e *ExportBatchTooLargeError) Error() string {
+	return "vector export batch decompresses to more than " +
+		strconv.FormatInt(e.Limit, 10) + " bytes"
 }
 
 func invalidExportInput(op string, err error) error {
@@ -313,13 +328,8 @@ func encodeExportBatch(batch *VectorExportBatch, compression string) ([]byte, er
 // decodeExportBatch reverses encodeExportBatch.
 func decodeExportBatch(data []byte, compression string) (*VectorExportBatch, error) {
 	if compression == VectorExportCompressionGzip {
-		gz, err := gzip.NewReader(bytes.NewReader(data))
-		if err != nil {
-			return nil, err
-		}
-		defer gz.Close()
-		data, err = io.ReadAll(gz)
-		if err != nil {
+		var err error
+		if data, err = gunzipExportBatch(data, maxVectorImportBatchBytes); err != nil {
 			return nil, err
 		}
 	}
@@ -328,6 +338,23 @@ func decodeExportBatch(data []byte, compression string) (*VectorExportBatch, err
 		return nil, err
 	}
 	return &batch, nil
+}
+
+// gunzipExportBatch decompresses data, refusing more than limit bytes.
+func gunzipExportBatch(data []byte, limit int64) ([]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer gz.Close()
+	out, err := io.ReadAll(io.LimitReader(gz, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(out)) > limit {
+		return nil, &ExportBatchTooLargeError{Limit: limit}
+	}
+	return out, nil
 }
 
 // vectorDataToExportEntries converts stored vectors to export entries.

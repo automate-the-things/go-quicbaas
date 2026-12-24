@@ -1426,7 +1426,7 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config, current func() *x509.Ce
 		// roots and for server authentication as the handshake would, so a
 		// certificate that does not name the identity is refused with a
 		// RemoteBackendNodeIdentityError rather than a bare hostname error.
-		cfg.InsecureSkipVerify = true
+		cfg.InsecureSkipVerify = true // #nosec G402 -- VerifyConnection below verifies the chain, the identity and the key.
 		cfg.VerifyPeerCertificate = nil
 	}
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {

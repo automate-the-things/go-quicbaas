@@ -156,7 +156,7 @@ func ListenNotify(path string, pid, gid int) (*NotifySocket, error) {
 			return fail("chown", err)
 		}
 	}
-	if err := os.Chmod(path, notifySocketMode); err != nil {
+	if err := os.Chmod(path, notifySocketMode); err != nil { // #nosec G302 -- the unit's group must write to the socket to connect; others cannot.
 		return fail("chmod", err)
 	}
 	s := &NotifySocket{path: path, conn: conn}
