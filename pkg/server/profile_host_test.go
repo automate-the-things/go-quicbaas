@@ -1,3 +1,5 @@
+//go:build !integration
+
 // Copyright (c) 2025 Jeremy Hahn
 // Copyright (c) 2025 Automate The Things, LLC
 //
@@ -16,6 +18,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -251,4 +254,28 @@ func TestProfileHost_RefusesWhatTheNodeDoesNotHave(t *testing.T) {
 	shard, err := profileHost{srv}.PlatformShard()
 	require.NoError(t, err)
 	require.NotNil(t, shard)
+}
+
+// TestOrchestrationStartup_ProfileOrder: enabled profiles register before the
+// engine starts, and start after the embedded agent and before the recovery
+// of interrupted jobs, each in composition order.
+func TestOrchestrationStartup_ProfileOrder(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{}
+	cfg.Orchestration.Enabled = true
+	cfg.Server.EmbeddedFleetNode.Enabled = true
+	opts := withProfiles(&fakeProfile{name: "b", on: true}, &fakeProfile{name: "off"}, &fakeProfile{name: "a", on: true})
+	var got []string
+	for _, step := range (&Server{config: cfg, opts: opts}).orchestrationStartup() {
+		got = append(got, step.name)
+	}
+	want := []string{
+		startupRegisterProfile + ":b", startupRegisterProfile + ":a",
+		startupOrchestration, startupEmbeddedFleetNode,
+		startupProfile + ":b", startupProfile + ":a",
+		startupRecoverJobs, startupTaskDispatcher,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("startup order = %v, want %v", got, want)
+	}
 }
