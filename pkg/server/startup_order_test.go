@@ -51,6 +51,30 @@ func TestOrchestrationStartup_TheEmbeddedAgentIsUpBeforeAnythingDispatches(t *te
 	}
 }
 
+// TestOrchestrationStartup_ProfileOrder: enabled profiles register before the
+// engine starts, and start after the embedded agent and before the recovery
+// of interrupted jobs, each in composition order.
+func TestOrchestrationStartup_ProfileOrder(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{}
+	cfg.Orchestration.Enabled = true
+	cfg.Server.EmbeddedFleetNode.Enabled = true
+	opts := withProfiles(&fakeProfile{name: "b", on: true}, &fakeProfile{name: "off"}, &fakeProfile{name: "a", on: true})
+	var got []string
+	for _, step := range (&Server{config: cfg, opts: opts}).orchestrationStartup() {
+		got = append(got, step.name)
+	}
+	want := []string{
+		startupRegisterProfile + ":b", startupRegisterProfile + ":a",
+		startupOrchestration, startupEmbeddedFleetNode,
+		startupProfile + ":b", startupProfile + ":a",
+		startupRecoverJobs, startupTaskDispatcher,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("startup order = %v, want %v", got, want)
+	}
+}
+
 // TestOrchestrationStartup_RunsOnlyWhatIsEnabled: a disabled component
 // contributes no step, and the rest keep their order.
 func TestOrchestrationStartup_RunsOnlyWhatIsEnabled(t *testing.T) {
