@@ -324,6 +324,55 @@ func TestCreateTenant_RollbackLeaderLossExhaustedIsReported(t *testing.T) {
 	}
 }
 
+// TestCreateTenant_RoleCleanupFailureAcrossRetries proves roles an earlier
+// seed attempt could not remove are reported when the seed finally fails, and
+// are no failure when a later attempt succeeds over them.
+func TestCreateTenant_RoleCleanupFailureAcrossRetries(t *testing.T) {
+	cleanupErr := errors.New("role delete refused")
+	firstAttempt := &RoleSeedCleanupError{
+		TenantID: "generated",
+		Seed:     seedLeaderLoss(&qrdbservice.NotLeaderError{ShardID: 1}),
+		Cleanup:  cleanupErr,
+	}
+
+	t.Run("later_attempt_fails", func(t *testing.T) {
+		mgr, _, _ := newSeedRetryManager()
+		seeder := &scriptedSeeder{errs: []error{firstAttempt, errors.New("role store refused")}}
+		mgr.SetRoleSeeder(seeder)
+
+		_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{Name: "Cleanup retry"})
+		if err == nil {
+			t.Fatal("CreateTenant error = nil, want the seed failure")
+		}
+		if seeder.calls != 2 {
+			t.Errorf("seed calls = %d, want 2", seeder.calls)
+		}
+		var rbErr *TenantRollbackError
+		if !errors.As(err, &rbErr) {
+			t.Errorf("CreateTenant error = %v, want a *TenantRollbackError", err)
+		}
+		if !errors.Is(err, cleanupErr) {
+			t.Errorf("CreateTenant error = %v, want it to wrap the cleanup failure", err)
+		}
+	})
+
+	t.Run("later_attempt_succeeds", func(t *testing.T) {
+		mgr, engine, _ := newSeedRetryManager()
+		seeder := &scriptedSeeder{errs: []error{firstAttempt}}
+		mgr.SetRoleSeeder(seeder)
+
+		if _, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{Name: "Cleanup retry"}); err != nil {
+			t.Fatalf("CreateTenant error = %v, want nil", err)
+		}
+		if seeder.calls != 2 {
+			t.Errorf("seed calls = %d, want 2", seeder.calls)
+		}
+		if engine.deleted {
+			t.Error("engine tenant deleted, want it kept")
+		}
+	})
+}
+
 func TestCreateTenant_SeedLeaderLossOtherErrorNotRetried(t *testing.T) {
 	mgr, engine, waits := newSeedRetryManager()
 	seeder := &scriptedSeeder{errs: []error{errors.New("role store refused")}}
