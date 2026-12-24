@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -306,7 +307,7 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			setup: func(svc *mockIAMService) { svc.On("GetPolicy", mock.Anything, "t-1", "pol").Return(nil, internal) },
 			call: func(srv *IAMServer) error {
 				_, err := srv.UpdatePolicy(ctx, &iampb.UpdatePolicyRequest{
-					TenantId: "t-1", PolicyName: "pol", Description: "never written",
+					TenantId: "t-1", PolicyName: "pol", Description: proto.String("never written"),
 				})
 				return err
 			},
