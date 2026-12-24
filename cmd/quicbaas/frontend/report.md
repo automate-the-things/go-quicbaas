@@ -332,7 +332,6 @@ Registered lines are in `pkg/api/rest/routes.go` unless another file is named.
 | Control (file:line) | SDK method | HTTP + route | Registered | Status |
 |---|---|---|---|---|
 | BarrierView:137 | barrier.status | GET `/api/v1/barrier/status` | :325 | served |
-| BarrierView:141 | barrier.initializeShamir | POST `/api/v1/barrier/shamir/initialize` | :322 | served |
 | BarrierView:153 | barrier.unsealWithShare | POST `/api/v1/barrier/shamir/unseal-share` | :323 | served |
 | CeremonyView:124 | ceremony.claimCertComplete | POST `/api/v1/init/claim-cert/complete` | :398 | not-configured before `quicbaasd init` (same gate as the officers fetch) |
 | CeremonyView:141 | ceremony.claimShareComplete | POST `/api/v1/init/officer-share/complete` | :402 | not-configured before init |
