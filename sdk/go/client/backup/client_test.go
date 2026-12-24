@@ -935,3 +935,194 @@ func TestClient_MultipleBackups(t *testing.T) {
 		}
 	}
 }
+
+func TestClient_Delete(t *testing.T) {
+	var gotService, gotMethod string
+	var gotReq interface{}
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+			gotService, gotMethod, gotReq = service, method, req
+			return &svc.DeleteBackupResponse{Success: true, Message: "deleted"}, nil
+		},
+	}
+	resp, err := NewClient(mockT).Delete(context.Background(), &DeleteRequest{BackupID: "backup-123"})
+	if err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	if gotService != serviceName || gotMethod != "Delete" {
+		t.Errorf("sent %s/%s, want %s/Delete", gotService, gotMethod, serviceName)
+	}
+	if !reflect.DeepEqual(gotReq, &svc.DeleteBackupRequest{BackupID: "backup-123"}) {
+		t.Errorf("sent request %#v", gotReq)
+	}
+	if !resp.Deleted || resp.Message != "deleted" {
+		t.Errorf("Delete() = %+v, want Deleted true, Message %q", resp, "deleted")
+	}
+}
+
+func TestClient_Delete_NotDeletedIsAnAnswer(t *testing.T) {
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+			return &svc.DeleteBackupResponse{Success: false, Message: "in use"}, nil
+		},
+	}
+	resp, err := NewClient(mockT).Delete(context.Background(), &DeleteRequest{BackupID: "backup-123"})
+	if err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	if resp.Deleted || resp.Message != "in use" {
+		t.Errorf("Delete() = %+v, want Deleted false, Message %q", resp, "in use")
+	}
+}
+
+func TestClient_Verify(t *testing.T) {
+	var gotService, gotMethod string
+	var gotReq interface{}
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+			gotService, gotMethod, gotReq = service, method, req
+			return &svc.VerifyBackupResponse{Valid: true, ChecksumMatch: true}, nil
+		},
+	}
+	resp, err := NewClient(mockT).Verify(context.Background(), &VerifyRequest{BackupID: "backup-123"})
+	if err != nil {
+		t.Fatalf("Verify() error = %v", err)
+	}
+	if gotService != serviceName || gotMethod != "Verify" {
+		t.Errorf("sent %s/%s, want %s/Verify", gotService, gotMethod, serviceName)
+	}
+	if !reflect.DeepEqual(gotReq, &svc.VerifyBackupRequest{BackupID: "backup-123"}) {
+		t.Errorf("sent request %#v", gotReq)
+	}
+	if !resp.Valid || !resp.ChecksumMatch || len(resp.Issues) != 0 {
+		t.Errorf("Verify() = %+v, want valid with matching checksum and no issues", resp)
+	}
+}
+
+func TestClient_Verify_InvalidBackupIsAnAnswer(t *testing.T) {
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+			return &svc.VerifyBackupResponse{Valid: false, ChecksumMatch: false, Issues: []string{"checksum mismatch"}}, nil
+		},
+	}
+	resp, err := NewClient(mockT).Verify(context.Background(), &VerifyRequest{BackupID: "backup-123"})
+	if err != nil {
+		t.Fatalf("Verify() error = %v, want an answer", err)
+	}
+	if resp.Valid || resp.ChecksumMatch {
+		t.Errorf("Verify() = %+v, want Valid and ChecksumMatch false", resp)
+	}
+	if !reflect.DeepEqual(resp.Issues, []string{"checksum mismatch"}) {
+		t.Errorf("Issues = %v, want [checksum mismatch]", resp.Issues)
+	}
+}
+
+// backupIDCall runs Delete or Verify with ctx and a request carrying id;
+// nilReq sends a nil request.
+type backupIDCall func(c Client, ctx context.Context, id string, nilReq bool) error
+
+func backupIDCalls() map[string]backupIDCall {
+	return map[string]backupIDCall{
+		"Delete": func(c Client, ctx context.Context, id string, nilReq bool) error {
+			if nilReq {
+				_, err := c.Delete(ctx, nil)
+				return err
+			}
+			_, err := c.Delete(ctx, &DeleteRequest{BackupID: id})
+			return err
+		},
+		"Verify": func(c Client, ctx context.Context, id string, nilReq bool) error {
+			if nilReq {
+				_, err := c.Verify(ctx, nil)
+				return err
+			}
+			_, err := c.Verify(ctx, &VerifyRequest{BackupID: id})
+			return err
+		},
+	}
+}
+
+func TestClient_DeleteVerify_RefusedBeforeCall(t *testing.T) {
+	var nilCtx context.Context
+	cases := []struct {
+		name   string
+		ctx    context.Context
+		id     string
+		nilReq bool
+	}{
+		{"nil context", nilCtx, "backup-123", false},
+		{"nil request", context.Background(), "", true},
+		{"empty backup id", context.Background(), "", false},
+	}
+	for verb, call := range backupIDCalls() {
+		for _, tc := range cases {
+			t.Run(verb+"/"+tc.name, func(t *testing.T) {
+				called := false
+				mockT := &mockTransport{
+					requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+						called = true
+						return nil, nil
+					},
+				}
+				err := call(NewClient(mockT), tc.ctx, tc.id, tc.nilReq)
+				if !errors.IsInvalidInput(err) {
+					t.Errorf("%s() error = %v, want invalid input", verb, err)
+				}
+				if called {
+					t.Errorf("%s() called the transport", verb)
+				}
+			})
+		}
+	}
+}
+
+func TestClient_DeleteVerify_BadAnswers(t *testing.T) {
+	cases := []struct {
+		name    string
+		resp    interface{}
+		err     error
+		errCode errors.ErrorCode
+	}{
+		{"transport error", nil, errors.NewUnavailable("test", "server unavailable"), errors.CodeUnavailable},
+		{"nil response", nil, nil, errors.CodeInternal},
+		{"wrong response type", &svc.RestoreBackupResponse{}, nil, errors.CodeInternal},
+	}
+	for verb, call := range backupIDCalls() {
+		for _, tc := range cases {
+			t.Run(verb+"/"+tc.name, func(t *testing.T) {
+				mockT := &mockTransport{
+					requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+						return tc.resp, tc.err
+					},
+				}
+				err := call(NewClient(mockT), context.Background(), "backup-123", false)
+				if err == nil {
+					t.Fatalf("%s() error = nil, want code %v", verb, tc.errCode)
+				}
+				if errors.Code(err) != tc.errCode {
+					t.Errorf("%s() error code = %v, want %v", verb, errors.Code(err), tc.errCode)
+				}
+			})
+		}
+	}
+}
+
+func TestClient_DeleteVerify_TypedNilResponse(t *testing.T) {
+	answers := map[string]interface{}{
+		"Delete": (*svc.DeleteBackupResponse)(nil),
+		"Verify": (*svc.VerifyBackupResponse)(nil),
+	}
+	for verb, call := range backupIDCalls() {
+		t.Run(verb, func(t *testing.T) {
+			mockT := &mockTransport{
+				requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+					return answers[verb], nil
+				},
+			}
+			err := call(NewClient(mockT), context.Background(), "backup-123", false)
+			if errors.Code(err) != errors.CodeInternal {
+				t.Errorf("%s() error = %v, want internal", verb, err)
+			}
+		})
+	}
+}

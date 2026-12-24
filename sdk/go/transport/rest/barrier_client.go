@@ -9,6 +9,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // BarrierClient serves the qrdb barrier verbs over the SDK's own REST
@@ -289,6 +290,7 @@ func (b *BarrierClient) BarrierRekey(ctx context.Context, req *qrdbtransport.Bar
 
 // BarrierEnableEncryption maps to POST /v1/barrier/enable-encryption.
 func (b *BarrierClient) BarrierEnableEncryption(ctx context.Context, req *qrdbtransport.BarrierEnableEncryptionRequest) (*qrdbtransport.BarrierEnableEncryptionResponse, error) {
+	ctx = bodysecret.With(ctx)
 	var resp qrdbtransport.BarrierEnableEncryptionResponse
 	if err := b.doJSONResult(ctx, "BarrierEnableEncryption", http.MethodPost, "/v1/barrier/enable-encryption", req, &resp); err != nil {
 		return nil, err
@@ -372,6 +374,7 @@ func (b *BarrierClient) ShareClaimComplete(ctx context.Context, req *qrdbtranspo
 
 // ShamirSealVote maps to POST /v1/barrier/shamir/seal-vote.
 func (b *BarrierClient) ShamirSealVote(ctx context.Context, req *qrdbtransport.ShamirSealVoteRequest) (*qrdbtransport.ShamirSealVoteResponse, error) {
+	ctx = bodysecret.With(ctx)
 	var resp qrdbtransport.ShamirSealVoteResponse
 	if err := b.doJSONResult(ctx, "ShamirSealVote", http.MethodPost, "/v1/barrier/shamir/seal-vote", req, &resp); err != nil {
 		return nil, err

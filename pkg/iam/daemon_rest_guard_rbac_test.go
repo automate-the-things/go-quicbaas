@@ -128,7 +128,7 @@ func TestDaemonRESTGuard_RealRBACKeepsTheSODenyList(t *testing.T) {
 	hardware := func(id uint64, roles []string) string {
 		t.Helper()
 		set, err := svc.IssueHardwareTokens(context.Background(), HardwareTokenOptions{
-			User:        &User{ID: id, TenantID: "system", Email: "k@example.com", Name: "K", Roles: roles},
+			User:        &User{ID: id, Lifecycle: LifecycleActive, TenantID: "system", Email: "k@example.com", Name: "K", Roles: roles},
 			AMR:         []string{"webauthn", "hwk"},
 			Attestation: testHardwareAttestation("cb69481e"),
 		})

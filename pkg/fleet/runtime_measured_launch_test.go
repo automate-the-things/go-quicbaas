@@ -146,7 +146,7 @@ func TestRuntime_MeasuredLaunch_SandboxedSpawnExtendsTheTPM(t *testing.T) {
 	tpm := &measuredLaunchTPM{ak: ak}
 
 	engine := &streamJSONContainer{containerID: "quicbaas-agent-measured"}
-	measured, err := orchestration.NewTPMAttestingRuntime(engine, tpm, verifiedHost{}, &testLogger{t: t},
+	measured, err := orchestration.NewTPMAttestingRuntime(engine, tpm, verifiedHost{}, newTestLogger(t),
 		orchestration.WithImageVerifier(acceptingImages{}),
 		orchestration.WithProvenanceVerifier(acceptingProvenance{}),
 		orchestration.WithClusterManifest(listingRelease{}),
@@ -171,7 +171,7 @@ func TestRuntime_MeasuredLaunch_SandboxedSpawnExtendsTheTPM(t *testing.T) {
 		SandboxPolicy:    orchestration.SandboxPolicyRequired,
 		ContainerRuntime: measured,
 		ImageMap:         map[string]string{"claude": "quicbaas-software-factory-worker@" + measuredLaunchDigest},
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{root}},
 	})
 	if err != nil {
