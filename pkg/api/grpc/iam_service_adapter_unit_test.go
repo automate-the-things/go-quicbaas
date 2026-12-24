@@ -495,6 +495,28 @@ func (m *adapter91MockAdminStorage) GetUserAssignments(ctx context.Context, user
 	return []*iam.AdminAssignment{{ID: "a1"}}, nil
 }
 
+// GetAssignmentVersion, SwapAssignment and DeleteAssignmentVersion give the
+// mock the conditional-write capability the AdminManager requires of an
+// update or a delete. The mock keeps no records, so a version always holds.
+func (m *adapter91MockAdminStorage) GetAssignmentVersion(ctx context.Context, id string) (*iam.AdminAssignment, []byte, error) {
+	a, err := m.GetAssignment(ctx, id)
+	return a, []byte(id), err
+}
+
+func (m *adapter91MockAdminStorage) SwapAssignment(ctx context.Context, a *iam.AdminAssignment, version []byte) ([]byte, bool, error) {
+	if err := m.UpdateAssignment(ctx, a); err != nil {
+		return nil, false, err
+	}
+	return version, true, nil
+}
+
+func (m *adapter91MockAdminStorage) DeleteAssignmentVersion(ctx context.Context, id string, _ []byte) (bool, error) {
+	if err := m.DeleteAssignment(ctx, id); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // =============================================================================
 // Mock: ImpersonationStorage
 // =============================================================================
@@ -1674,7 +1696,9 @@ func TestAdapter91_AdminMethods(t *testing.T) {
 			assert.Nil(t, result)
 		}},
 		{"EndImpersonation success", func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
-			assert.NoError(t, a.EndImpersonation(ctx, "session-1"))
+			// The default session names no tenant, so only a system caller
+			// may end it (#2745).
+			assert.NoError(t, a.EndImpersonation(tenantctx.WithSystem(ctx), "session-1"))
 		}},
 		{"GetActiveImpersonations success", func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
 			result, err := a.GetActiveImpersonations(ctx, 30021)

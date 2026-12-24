@@ -1578,7 +1578,7 @@ func TestIAMServer_GetAdminAssignment_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
 	svc.On("GetAdminAssignment", mock.Anything, "a1").
-		Return(&iam.AdminAssignment{ID: "a1", UserID: 30001}, nil)
+		Return(&iam.AdminAssignment{ID: "a1", UserID: 30001, TenantIDs: []string{"t1"}}, nil)
 
 	resp, err := srv.GetAdminAssignment(callerContext("t1"), &iampb.GetAdminAssignmentRequest{Id: "a1"})
 
@@ -1590,6 +1590,8 @@ func TestIAMServer_GetAdminAssignment_Success(t *testing.T) {
 func TestIAMServer_UpdateAdminAssignment_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
+	svc.On("GetAdminAssignment", mock.Anything, "a1").
+		Return(&iam.AdminAssignment{ID: "a1", UserID: 30001, TenantIDs: []string{"t1"}}, nil)
 	svc.On("UpdateAdminAssignment", mock.Anything, "a1", mock.AnythingOfType("iam.UpdateAdminAssignmentOptions")).
 		Return(&iam.AdminAssignment{ID: "a1", UserID: 30001}, nil)
 
@@ -1613,6 +1615,8 @@ func TestIAMServer_UpdateAdminAssignment_Success(t *testing.T) {
 func TestIAMServer_DeleteAdminAssignment_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
+	svc.On("GetAdminAssignment", mock.Anything, "a1").
+		Return(&iam.AdminAssignment{ID: "a1", UserID: 30001, TenantIDs: []string{"t1"}}, nil)
 	svc.On("DeleteAdminAssignment", mock.Anything, "a1").Return(nil)
 
 	resp, err := srv.DeleteAdminAssignment(callerContext("t1"), &iampb.DeleteAdminAssignmentRequest{Id: "a1"})
@@ -1626,7 +1630,7 @@ func TestIAMServer_ListAdminAssignments_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
 	svc.On("ListAdminAssignments", mock.Anything, mock.AnythingOfType("iam.ListAdminAssignmentsOptions")).
-		Return([]*iam.AdminAssignment{{ID: "a1", UserID: 30001}}, nil)
+		Return([]*iam.AdminAssignment{{ID: "a1", UserID: 30001, TenantIDs: []string{"t1"}}}, nil)
 
 	resp, err := srv.ListAdminAssignments(callerContext("t1"), &iampb.ListAdminAssignmentsRequest{
 		UserId: "30001", TenantId: "t1", ActiveOnly: true,
@@ -1689,7 +1693,7 @@ func TestIAMServer_GetActiveImpersonations_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
 	svc.On("GetActiveImpersonations", mock.Anything, uint64(30021)).
-		Return([]*iam.ImpersonationSession{{ID: "s1", AdminUserID: 30021}}, nil)
+		Return([]*iam.ImpersonationSession{{ID: "s1", AdminUserID: 30021, TenantID: "t1"}}, nil)
 
 	resp, err := srv.GetActiveImpersonations(callerContext("t1"), &iampb.GetActiveImpersonationsRequest{AdminUserId: "30021"})
 

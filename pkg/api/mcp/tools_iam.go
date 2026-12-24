@@ -2969,6 +2969,11 @@ func (r *ToolRegistry) requireAuditDeletePermission(ctx context.Context, tenantI
 		ResourceType: "audit",
 	})
 	if err != nil {
+		// A target outside the caller's tenant is refused by the check
+		// itself; it is the same denial as a missing grant.
+		if qberrors.Code(err) == qberrors.ErrForbidden {
+			return api.NewInsufficientPermissionsError(op)
+		}
 		return err
 	}
 	if resp == nil || !resp.Allowed {

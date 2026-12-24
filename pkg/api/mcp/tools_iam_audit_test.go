@@ -128,7 +128,9 @@ func auditDeleteCtx(t *testing.T, reg *ToolRegistry, grant bool) context.Context
 		})
 		require.NoError(t, err)
 	}
-	return mcpCtxWithActor(userID)
+	// The MCP transport binds the caller's tenant from its verified
+	// identity; the admin check refuses a caller with none.
+	return tenantctx.WithTenant(mcpCtxWithActor(userID), auditDeleteTenant)
 }
 
 // =============================================================================

@@ -122,6 +122,74 @@ func (s *BackendAdminStorage) UpdateAssignment(ctx context.Context, assignment *
 	return s.kv.Put(ctx, adminAssignmentKey(assignment.ID), data)
 }
 
+// GetAssignmentVersion reads an assignment with the raw stored record it
+// was decoded from, the version SwapAssignment and DeleteAssignmentVersion
+// commit against.
+func (s *BackendAdminStorage) GetAssignmentVersion(ctx context.Context, id string) (*AdminAssignment, []byte, error) {
+	if id == "" {
+		return nil, nil, &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: "iam.admin_storage.get_assignment"}
+	}
+	raw, err := s.kv.Get(ctx, adminAssignmentKey(id))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, nil, ErrAdminAssignmentNotFound
+		}
+		return nil, nil, err
+	}
+	var a AdminAssignment
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return nil, nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.admin_storage.get_assignment", Err: err}
+	}
+	return &a, raw, nil
+}
+
+// SwapAssignment writes assignment only while the stored record is still
+// version, with the store's CompareAndSwap, so a write decided on one
+// version never lands on another written meanwhile by any server, and
+// returns the version it wrote. It reports false when the record changed or
+// is gone. A store without CompareAndSwap is refused.
+func (s *BackendAdminStorage) SwapAssignment(ctx context.Context, assignment *AdminAssignment, version []byte) ([]byte, bool, error) {
+	const op = "iam.admin_storage.update_assignment"
+	if assignment == nil || assignment.ID == "" {
+		return nil, false, &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: op, Err: ErrAdminAssignmentInvalid}
+	}
+	swapper, ok := s.kv.(assignmentSwapper)
+	if !ok {
+		return nil, false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op,
+			Err: &IAMMessageError{Message: "the admin assignment store has no conditional write"}}
+	}
+	data, err := json.Marshal(assignment)
+	if err != nil {
+		return nil, false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	swapped, err := swapper.CompareAndSwap(ctx, adminAssignmentKey(assignment.ID), version, data)
+	if err != nil || !swapped {
+		return nil, false, err
+	}
+	return data, true, nil
+}
+
+// DeleteAssignmentVersion removes an assignment only while the stored record
+// is still version, with the store's CompareAndDelete; it reports false when
+// the record changed or is gone. A store without CompareAndDelete is refused.
+func (s *BackendAdminStorage) DeleteAssignmentVersion(ctx context.Context, id string, version []byte) (bool, error) {
+	const op = "iam.admin_storage.delete_assignment"
+	deleter, ok := s.kv.(interface {
+		CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+	})
+	if !ok {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op,
+			Err: &IAMMessageError{Message: "the admin assignment store has no conditional delete"}}
+	}
+	return deleter.CompareAndDelete(ctx, adminAssignmentKey(id), version)
+}
+
+// assignmentSwapper is the store's compare-and-swap, which decides a
+// conditional assignment write across servers.
+type assignmentSwapper interface {
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+}
+
 // DeleteAssignment removes an admin assignment.
 func (s *BackendAdminStorage) DeleteAssignment(ctx context.Context, id string) error {
 	if id == "" {
