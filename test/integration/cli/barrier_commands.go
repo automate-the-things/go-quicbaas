@@ -196,7 +196,7 @@ func BarrierInitSoloPinCommand(pinFlag, pinValue string) CommandDef {
 // =============================================================================
 
 // BarrierInitShamirRemovedCommand invokes the removed `quicbaas barrier
-// init-shamir` verb (#1830, owner ruling 142 (a)). The CLI has no such verb,
+// init-shamir` verb (#1830). The CLI has no such verb,
 // so the call must fail before any transport is dialled.
 func BarrierInitShamirRemovedCommand() CommandDef {
 	return CommandDef{

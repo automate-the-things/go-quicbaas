@@ -68,7 +68,7 @@ var qrdbUserSurfaceMethods = map[string]bool{
 // qrdbWithheldMethods lists qrdb.v1.QRDBService methods of a wired family
 // that go-quicbaas withholds: they stay unmapped, so the authz gate
 // default-denies them. BarrierShamirInitialize is the system init-shamir
-// verb, removed from every transport (#1830, owner ruling 142 (a)).
+// verb, removed from every transport (#1830).
 var qrdbWithheldMethods = map[string]bool{
 	"BarrierShamirInitialize": true,
 }

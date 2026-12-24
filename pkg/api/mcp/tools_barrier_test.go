@@ -257,7 +257,7 @@ func TestToolArgNames_LogsNoArgumentValue(t *testing.T) {
 // TestBarrierTools_ForwardPINs pins Codex round-7 finding #1: the
 // so_pin/user_pin/barrier_strategy args the SDK MCP client sends reach the
 // barrier facade on every PIN-gated verb, and the schemas declare them.
-// TestBarrierTools_ShamirInitializeRemoved pins #1830 (owner ruling 142 (a)):
+// TestBarrierTools_ShamirInitializeRemoved pins #1830:
 // go-quicbaas registers no system init-shamir tool, and calling it by name
 // fails without reaching the barrier service.
 func TestBarrierTools_ShamirInitializeRemoved(t *testing.T) {

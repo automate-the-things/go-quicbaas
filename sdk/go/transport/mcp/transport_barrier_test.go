@@ -120,7 +120,7 @@ func TestBarrierInitialize_ForwardsStrategy(t *testing.T) {
 	assertStringArg(t, "qrdb_barrier_initialize", args, "barrier_strategy", "software")
 }
 
-// TestBarrierInitializeShamir_Removed pins #1830 (owner ruling 142 (a)):
+// TestBarrierInitializeShamir_Removed pins #1830:
 // go-quicbaas registers no qrdb_barrier_shamir_initialize tool, so the SDK's
 // MCP BarrierInitializeShamir fails without calling a tool, even against a
 // server that still offers one, and so never sends the secret or a PIN.
