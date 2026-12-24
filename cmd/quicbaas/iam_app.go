@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -135,27 +134,23 @@ func runIAMAppRegisterCommand(cmd *cobra.Command, args []string) error {
 		return formatError(err)
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(app)
-
-	default:
-		fmt.Println("Application registered successfully:")
-		fmt.Printf("  Client ID: %s\n", app.ClientID)
-		fmt.Printf("  Client Secret: %s\n", app.ClientSecret)
-		fmt.Printf("  Name: %s\n", app.Name)
-		fmt.Printf("  Tenant: %s\n", app.TenantID)
-		if len(app.RedirectURIs) > 0 {
-			fmt.Printf("  Redirect URIs:\n")
-			for _, uri := range app.RedirectURIs {
-				fmt.Printf("    - %s\n", uri)
-			}
-		}
-		fmt.Printf("  Created: %s\n", app.CreatedAt.Format("2006-01-02 15:04:05"))
-		fmt.Println("\nWARNING: Store the client secret securely. It will not be shown again.")
+	if done, err := writeClientStructured(app, format, os.Stdout); done || err != nil {
+		return err
 	}
+
+	fmt.Println("Application registered successfully:")
+	fmt.Printf("  Client ID: %s\n", app.ClientID)
+	fmt.Printf("  Client Secret: %s\n", app.ClientSecret)
+	fmt.Printf("  Name: %s\n", app.Name)
+	fmt.Printf("  Tenant: %s\n", app.TenantID)
+	if len(app.RedirectURIs) > 0 {
+		fmt.Printf("  Redirect URIs:\n")
+		for _, uri := range app.RedirectURIs {
+			fmt.Printf("    - %s\n", uri)
+		}
+	}
+	fmt.Printf("  Created: %s\n", app.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Println("\nWARNING: Store the client secret securely. It will not be shown again.")
 
 	return nil
 }
@@ -209,26 +204,22 @@ func runIAMAppGetCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(app)
-
-	default:
-		fmt.Println("Application Details:")
-		fmt.Printf("  Client ID: %s\n", app.ClientID)
-		fmt.Printf("  Name: %s\n", app.Name)
-		fmt.Printf("  Tenant: %s\n", app.TenantID)
-		if len(app.RedirectURIs) > 0 {
-			fmt.Printf("  Redirect URIs:\n")
-			for _, uri := range app.RedirectURIs {
-				fmt.Printf("    - %s\n", uri)
-			}
-		}
-		fmt.Printf("  Created: %s\n", app.CreatedAt.Format("2006-01-02 15:04:05"))
-		fmt.Printf("  Updated: %s\n", app.UpdatedAt.Format("2006-01-02 15:04:05"))
+	if done, err := writeClientStructured(app, format, os.Stdout); done || err != nil {
+		return err
 	}
+
+	fmt.Println("Application Details:")
+	fmt.Printf("  Client ID: %s\n", app.ClientID)
+	fmt.Printf("  Name: %s\n", app.Name)
+	fmt.Printf("  Tenant: %s\n", app.TenantID)
+	if len(app.RedirectURIs) > 0 {
+		fmt.Printf("  Redirect URIs:\n")
+		for _, uri := range app.RedirectURIs {
+			fmt.Printf("    - %s\n", uri)
+		}
+	}
+	fmt.Printf("  Created: %s\n", app.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Printf("  Updated: %s\n", app.UpdatedAt.Format("2006-01-02 15:04:05"))
 
 	return nil
 }
@@ -278,7 +269,8 @@ func runIAMAppUpdateCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Refuse an unknown --output before the server is asked to change anything
-	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
 		return err
 	}
 
@@ -304,6 +296,10 @@ func runIAMAppUpdateCommand(cmd *cobra.Command, args []string) error {
 	app, err := iamClient.App().Update(ctx, globalTenantID, clientID, updateReq)
 	if err != nil {
 		return formatError(err)
+	}
+
+	if done, err := writeClientStructured(app, format, os.Stdout); done || err != nil {
+		return err
 	}
 
 	fmt.Println("Application updated successfully:")
@@ -424,29 +420,25 @@ func runIAMAppListCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(resp.Applications)
-
-	default:
-		if len(resp.Applications) == 0 {
-			fmt.Println("No applications found")
-			return nil
-		}
-
-		fmt.Printf("%-30s %-30s %-20s %s\n", "CLIENT ID", "NAME", "TYPE", "CREATED")
-		fmt.Println(strings.Repeat("-", 110))
-		for _, app := range resp.Applications {
-			fmt.Printf("%-30s %-30s %-20s %s\n",
-				app.ClientID,
-				app.Name,
-				app.Type.String(),
-				app.CreatedAt.Format("2006-01-02 15:04"))
-		}
-		fmt.Printf("\nTotal: %d applications\n", len(resp.Applications))
+	if done, err := writeClientStructured(resp.Applications, format, os.Stdout); done || err != nil {
+		return err
 	}
+
+	if len(resp.Applications) == 0 {
+		fmt.Println("No applications found")
+		return nil
+	}
+
+	fmt.Printf("%-30s %-30s %-20s %s\n", "CLIENT ID", "NAME", "TYPE", "CREATED")
+	fmt.Println(strings.Repeat("-", 110))
+	for _, app := range resp.Applications {
+		fmt.Printf("%-30s %-30s %-20s %s\n",
+			app.ClientID,
+			app.Name,
+			app.Type.String(),
+			app.CreatedAt.Format("2006-01-02 15:04"))
+	}
+	fmt.Printf("\nTotal: %d applications\n", len(resp.Applications))
 
 	return nil
 }
@@ -498,18 +490,14 @@ func runIAMAppRotateSecretCommand(cmd *cobra.Command, args []string) error {
 		return formatError(err)
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(resp)
-
-	default:
-		fmt.Println("Client secret rotated successfully:")
-		fmt.Printf("  Client ID: %s\n", resp.ClientID)
-		fmt.Printf("  New Client Secret: %s\n", resp.ClientSecret)
-		fmt.Println("\nWARNING: Store the new secret securely. The old secret is now invalid.")
+	if done, err := writeClientStructured(resp, format, os.Stdout); done || err != nil {
+		return err
 	}
+
+	fmt.Println("Client secret rotated successfully:")
+	fmt.Printf("  Client ID: %s\n", resp.ClientID)
+	fmt.Printf("  New Client Secret: %s\n", resp.ClientSecret)
+	fmt.Println("\nWARNING: Store the new secret securely. The old secret is now invalid.")
 
 	return nil
 }
