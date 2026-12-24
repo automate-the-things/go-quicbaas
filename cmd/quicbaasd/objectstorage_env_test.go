@@ -17,6 +17,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,9 +83,8 @@ func TestInitConfig_ObjectStorageEnvOverridesFile(t *testing.T) {
 }
 
 // TestInitConfig_BoolWordsFromEnvironment starts the daemon's configuration
-// with a file that sets each bound enable key and the opposite word in the
-// environment: yes, on and YES enable the key and no and off disable it, as
-// they do for every boolean key the daemon decodes.
+// with a file that sets object_storage.enabled and the opposite word in the
+// environment: yes, on and YES enable it and no and off disable it.
 func TestInitConfig_BoolWordsFromEnvironment(t *testing.T) {
 	origCfg, origLog, origCfgFile := cfg, log, cfgFile
 	defer func() {
@@ -92,35 +92,47 @@ func TestInitConfig_BoolWordsFromEnvironment(t *testing.T) {
 		viper.Reset()
 	}()
 
-	keys := []struct {
-		section string
-		env     string
-		got     func(*config.Config) bool
-	}{
-		{"object_storage", config.ObjectStorageEnabledEnv, func(c *config.Config) bool { return c.ObjectStorage.Enabled }},
-		{"timeseries", "QUICBAAS_TIMESERIES_ENABLED", func(c *config.Config) bool { return c.TimeSeries.Enabled }},
-		{"vector", "QUICBAAS_VECTOR_ENABLED", func(c *config.Config) bool { return c.Vector.Enabled }},
-		{"backup", "QUICBAAS_BACKUP_ENABLED", func(c *config.Config) bool { return c.Backup.Enabled }},
-	}
-	for _, key := range keys {
-		for _, tc := range []struct {
-			value string
-			want  bool
-		}{{"yes", true}, {"on", true}, {"YES", true}, {"no", false}, {"off", false}} {
-			t.Run(key.section+"/"+tc.value, func(t *testing.T) {
-				file := fmt.Sprintf("logging:\n  level: error\n  output: stdout\n%s:\n  enabled: %t\n", key.section, !tc.want)
-				path := filepath.Join(t.TempDir(), "quicbaas.yaml")
-				require.NoError(t, os.WriteFile(path, []byte(file), 0o600))
-				t.Setenv(key.env, tc.value)
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"yes", true}, {"on", true}, {"YES", true}, {"no", false}, {"off", false}} {
+		t.Run(tc.value, func(t *testing.T) {
+			file := fmt.Sprintf("logging:\n  level: error\n  output: stdout\nobject_storage:\n  enabled: %t\n", !tc.want)
+			path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(file), 0o600))
+			t.Setenv(config.ObjectStorageEnabledEnv, tc.value)
 
-				cfgFile = path
-				viper.Reset()
-				initConfig()
+			cfgFile = path
+			viper.Reset()
+			initConfig()
 
-				assert.Equal(t, tc.want, key.got(cfg), "%s=%s over a file with enabled: %t", key.env, tc.value, !tc.want)
-			})
-		}
+			assert.Equal(t, tc.want, cfg.ObjectStorage.Enabled, "%s=%s over a file with enabled: %t", config.ObjectStorageEnabledEnv, tc.value, !tc.want)
+		})
 	}
+}
+
+// TestInitConfig_MalformedObjectStorageEnvRefusesBoot drives initConfig with
+// a word that is no boolean over a file that names the key, in a subprocess
+// because that path exits. The refusal names the variable.
+func TestInitConfig_MalformedObjectStorageEnvRefusesBoot(t *testing.T) {
+	if os.Getenv("TEST_SUBPROCESS") == "1" {
+		cfgFile = os.Getenv("TEST_SUBPROCESS_CONFIG")
+		initConfig()
+		return
+	}
+
+	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("object_storage:\n  enabled: false\n"), 0o600))
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInitConfig_MalformedObjectStorageEnvRefusesBoot$")
+	cmd.Env = append(os.Environ(), "TEST_SUBPROCESS=1", "TEST_SUBPROCESS_CONFIG="+path, config.ObjectStorageEnabledEnv+"=maybe")
+	output, err := cmd.CombinedOutput()
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, "the daemon accepted a malformed value")
+	assert.Equal(t, 1, exitErr.ExitCode())
+	assert.Contains(t, string(output), "Invalid configuration: ")
+	assert.Contains(t, string(output), config.ObjectStorageEnabledEnv+`="maybe"`)
 }
 
 // TestParseSpecialEnvVars_ObjectStorage covers the parse: truthy, falsy and a

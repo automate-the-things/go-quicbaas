@@ -19,7 +19,6 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-chi/chi/v5 v5.3.0 // held: v5.5.0 adds the QUERY method to every route (archive/issue/1597b)
 	github.com/go-jose/go-jose/v4 v4.1.9 // held: v4.1.7 released 2026-10-30, under 7 days old (#1704)
-	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/go-webauthn/webauthn v0.17.4 // held: v0.18.2 is not in the lane module cache (#1597)
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/go-containerregistry v0.22.1
@@ -192,6 +191,7 @@ require (
 	github.com/go-playground/locales v0.14.1 // indirect
 	github.com/go-playground/universal-translator v0.18.1 // indirect
 	github.com/go-playground/validator/v10 v10.30.3 // indirect
+	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/go-webauthn/x v0.2.6 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect

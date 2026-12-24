@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -417,7 +418,8 @@ func BindIAMScalarEnv(v *viper.Viper) {
 // under the QUICBAAS prefix with "." replaced by "_", as for every key.
 //
 // It is read in one place, ApplyObjectStorageEnv, which both loaders of the
-// daemon call: pkg/config's Loader and quicbaasd's own global viper. Before,
+// daemon call: pkg/config's Loader and quicbaasd's own global viper. Both call
+// NormalizeObjectStorageEnv before they decode. Before,
 // only the Loader read it (and under another spelling,
 // QUICBAAS_OBJECTSTORAGE_ENABLED), so a node configured by environment alone
 // started with object storage off.
@@ -428,6 +430,32 @@ const ObjectStorageEnabledEnv = "QUICBAAS_OBJECT_STORAGE_ENABLED"
 // value that is not a boolean returns an InvalidEnvValueError naming it.
 func ApplyObjectStorageEnv(cfg *Config) error {
 	return EnvBool(ObjectStorageEnabledEnv, &cfg.ObjectStorage.Enabled)
+}
+
+// NormalizeObjectStorageEnv rewrites ObjectStorageEnabledEnv, when it is set,
+// to the true or false EnvBool reads from it. Both loaders of the daemon call
+// it before they decode: viper's decoder reads the variable too once a
+// configuration file names object_storage.enabled, and it refuses the words
+// yes, on, no and off that EnvBool accepts. No other setting is touched. A
+// value that is not a boolean is left as it is and returns an
+// InvalidEnvValueError naming the variable.
+func NormalizeObjectStorageEnv() error {
+	val := os.Getenv(ObjectStorageEnabledEnv)
+	if val == "" {
+		return nil
+	}
+	var enabled bool
+	if err := EnvBool(ObjectStorageEnabledEnv, &enabled); err != nil {
+		return err
+	}
+	word := strconv.FormatBool(enabled)
+	if word == val {
+		return nil
+	}
+	if err := os.Setenv(ObjectStorageEnabledEnv, word); err != nil {
+		return fmt.Errorf("set %s: %w", ObjectStorageEnabledEnv, err)
+	}
+	return nil
 }
 
 // ConfigValidationError is a typed error for configuration validation failures.

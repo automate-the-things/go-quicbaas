@@ -348,6 +348,12 @@ func initConfig() {
 		os.Exit(1)
 	}
 
+	// The decoder must read a boolean from the object storage variable.
+	if err := config.NormalizeObjectStorageEnv(); err != nil {
+		fmt.Fprintf(os.Stderr, "Invalid configuration: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Unmarshal config into struct, through the decode the Loader shares, so
 	// a bare bootstrap.seed or seed_trust key stays present and is refused.
 	if err := bootstrapdecode.Decode(viper.GetViper(), cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust); err != nil {

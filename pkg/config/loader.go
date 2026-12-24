@@ -297,8 +297,12 @@ func BindStorageDirEnv(v *viper.Viper) {
 
 // decode unmarshals every source v holds into cfg through the decode
 // quicbaasd shares, which keeps the presence of a bare bootstrap.seed or
-// bootstrap.seed_trust key that the decoder alone would read as absent.
+// bootstrap.seed_trust key that the decoder alone would read as absent. The
+// object storage variable is normalized first, so the decoder reads a boolean.
 func decode(v *viper.Viper, cfg *Config) error {
+	if err := NormalizeObjectStorageEnv(); err != nil {
+		return err
+	}
 	return bootstrapdecode.Decode(v, cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust)
 }
 
