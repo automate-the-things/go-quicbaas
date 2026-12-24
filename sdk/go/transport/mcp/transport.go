@@ -927,7 +927,15 @@ func (t *Transport) authenticate(ctx context.Context) error {
 	})
 	password = ""
 	if err != nil {
-		return errors.Wrap(err, errors.CodeUnauthorized, "mcp.authenticate",
+		// Only a refused login reads as wrong credentials: a login that never
+		// got its answer, or that was forbidden, keeps that cause.
+		code := errors.CodeUnauthorized
+		switch cause := errors.Code(err); cause {
+		case errors.CodeCanceled, errors.CodeTimeout, errors.CodeUnavailable,
+			errors.CodeConnection, errors.CodeForbidden:
+			code = cause
+		}
+		return errors.Wrap(err, code, "mcp.authenticate",
 			"failed to authenticate")
 	}
 
