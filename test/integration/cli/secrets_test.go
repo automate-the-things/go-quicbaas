@@ -89,12 +89,10 @@ func TestSecretsVersioning(t *testing.T) {
 		versionsCmd := SecretsVersionsCommand(secretPath)
 		runner.RunAndAssert(versionsCmd)
 
-		// Get specific version
+		// Version 1 still holds the value stored first
 		getV1Cmd := SecretsGetCommand(secretPath, 1)
-		stdout, _, err := runner.Run(getV1Cmd)
-		if err == nil {
-			t.Logf("Version 1: %s", stdout)
-		}
+		getV1Cmd.ExpectOutput = []string{"version-1"}
+		runner.RunAndAssert(getV1Cmd)
 
 		// Cleanup
 		cleanup := SecretsDeleteCommand(secretPath, true)
@@ -141,16 +139,16 @@ func TestSecretsDelete(t *testing.T) {
 		storeCmd := SecretsStoreCommand(secretPath, secretValue)
 		runner.RunAndAssert(storeCmd)
 
+		// The secret is readable before the delete
+		getCmd := SecretsGetCommand(secretPath, 0)
+		runner.RunAndAssert(getCmd)
+
 		// Delete
 		deleteCmd := SecretsDeleteCommand(secretPath, true)
 		runner.RunAndAssert(deleteCmd)
 
-		// Verify deletion - should fail
-		getCmd := SecretsGetCommand(secretPath, 0)
-		getCmd.ExpectSuccess = false // Should fail after deletion
-		stdout, stderr, err := runner.Run(getCmd)
-		if err != nil {
-			t.Logf("Get after delete correctly failed: stdout=%s stderr=%s", stdout, stderr)
-		}
+		// The same read fails after the delete
+		getCmd.ExpectSuccess = false
+		runner.RunAndAssert(getCmd)
 	})
 }
