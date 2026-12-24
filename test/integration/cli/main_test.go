@@ -26,7 +26,7 @@ import (
 // tests passed.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if err := deleteFixtureTenants(); err != nil {
+	if err := DeleteFixtureTenants(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		if code == 0 {
 			code = 1
