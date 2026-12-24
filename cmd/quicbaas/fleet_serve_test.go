@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -173,8 +174,15 @@ func TestStartEventForwarder_DisablesWhenIngestAddrAbsent(t *testing.T) {
 	}
 
 	logger := newCaptureLogger()
-	if err := startEventForwarder(context.Background(), enroller, cfg, rt, &noopTokenSource{}, logger); err != nil {
+	stop, err := startEventForwarder(context.Background(), enroller, cfg, rt, &noopTokenSource{}, logger)
+	if err != nil {
 		t.Fatalf("startEventForwarder: %v", err)
+	}
+	if stop == nil {
+		t.Fatal("startEventForwarder returned a nil stop function with forwarding disabled")
+	}
+	if err := stop(context.Background()); err != nil {
+		t.Fatalf("stop with forwarding disabled: %v", err)
 	}
 
 	// Forwarder install must be skipped on the empty-addr path. The
@@ -223,9 +231,12 @@ func TestStartEventForwarder_MissingCredentialsIsTypedError(t *testing.T) {
 		t.Fatalf("new runtime: %v", err)
 	}
 	logger := newCaptureLogger()
-	err = startEventForwarder(context.Background(), enroller, cfg, rt, &noopTokenSource{}, logger)
+	stop, err := startEventForwarder(context.Background(), enroller, cfg, rt, &noopTokenSource{}, logger)
 	if !errors.Is(err, fleet.ErrEnrollmentMissingCredentials) {
 		t.Fatalf("want ErrEnrollmentMissingCredentials, got %v", err)
+	}
+	if stop != nil {
+		t.Fatal("startEventForwarder returned a stop function alongside an error")
 	}
 }
 
@@ -372,4 +383,57 @@ func loggedContains(logger *captureLogger, substr string) bool {
 		}
 	}
 	return false
+}
+
+// TestStopAgent covers the order, the bound and the error handling of the
+// agent's shutdown: the daemon first, then the event forwarder.
+func TestStopAgent(t *testing.T) {
+	t.Parallel()
+
+	errDaemon := errors.New("daemon stop failed")
+	errForwarder := errors.New("forwarder stop failed")
+	cases := []struct {
+		name         string
+		daemonErr    error
+		forwarderErr error
+		wantWarns    int
+	}{
+		{name: "both stop"},
+		{name: "daemon fails", daemonErr: errDaemon},
+		{name: "forwarder fails", forwarderErr: errForwarder, wantWarns: 1},
+		{name: "both fail", daemonErr: errDaemon, forwarderErr: errForwarder, wantWarns: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logger := newCaptureLogger()
+			var calls []string
+			stopDaemon := func() error {
+				calls = append(calls, "daemon")
+				return tc.daemonErr
+			}
+			stopForwarder := func(ctx context.Context) error {
+				calls = append(calls, "forwarder")
+				if _, ok := ctx.Deadline(); !ok {
+					t.Error("the forwarder's context has no deadline")
+				}
+				return tc.forwarderErr
+			}
+
+			err := stopAgent(stopDaemon, stopForwarder, time.Minute, logger)
+			if !errors.Is(err, tc.daemonErr) {
+				t.Errorf("stopAgent: error = %v, want %v", err, tc.daemonErr)
+			}
+			if got := strings.Join(calls, ","); got != "daemon,forwarder" {
+				t.Errorf("stop order = %q, want %q", got, "daemon,forwarder")
+			}
+			warns := *logger.warns.Load()
+			if len(warns) != tc.wantWarns {
+				t.Fatalf("warnings = %v, want %d", warns, tc.wantWarns)
+			}
+			if tc.wantWarns > 0 && !strings.Contains(warns[0], errForwarder.Error()) {
+				t.Errorf("warning %q does not name the forwarder error", warns[0])
+			}
+		})
+	}
 }
