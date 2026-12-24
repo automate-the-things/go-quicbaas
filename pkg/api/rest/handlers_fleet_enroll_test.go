@@ -396,12 +396,18 @@ func TestHandleAgentRegister_OmitsEventIngestAddr(t *testing.T) {
 // enrollWithCN posts an enrollment whose client certificate carries cn.
 func enrollWithCN(t *testing.T, srv *Server, cn string) *httptest.ResponseRecorder {
 	t.Helper()
+	return enrollWithCert(t, srv, agentRegisterTestPeerCert(t, "acme", cn))
+}
+
+// enrollWithCert posts an enrollment whose client certificate is peer.
+func enrollWithCert(t *testing.T, srv *Server, peer *x509.Certificate) *httptest.ResponseRecorder {
+	t.Helper()
 	body := `{"tenant_id":"acme","bind_addr":"192.0.2.50:9091","hostname":"agent01"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/fleet/enroll", strings.NewReader(body))
 	req.Host = "198.51.100.91:18080"
 	req.Header.Set("Content-Type", "application/json")
 	req.TLS = &tls.ConnectionState{
-		PeerCertificates: []*x509.Certificate{agentRegisterTestPeerCert(t, "acme", cn)},
+		PeerCertificates: []*x509.Certificate{peer},
 	}
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
@@ -410,14 +416,22 @@ func enrollWithCN(t *testing.T, srv *Server, cn string) *httptest.ResponseRecord
 
 // TestHandleFleetEnroll_UnusableCommonNameIs400 asserts a certificate whose
 // CommonName cannot be an identity is the caller's fault: 400, not 500
-// (go-quicbaas#727).
+// (go-quicbaas#727). The certificate's SPIFFE SAN is valid, so only the
+// CommonName can be refused.
 func TestHandleFleetEnroll_UnusableCommonNameIs400(t *testing.T) {
+	const unusableCN = "bad cn!"
 	srv := newFleetEnrollTestServer(t, "https://198.51.100.91:19090")
+	peer := agentRegisterTestPeerCert(t, "acme", "agent01")
+	peer.Subject.CommonName = unusableCN
+	peer.DNSNames = []string{unusableCN}
 
-	w := enrollWithCN(t, srv, "bad cn!")
+	w := enrollWithCert(t, srv, peer)
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "invalid_request") {
+		t.Fatalf("expected invalid_request, got body=%s", w.Body.String())
 	}
 }
 
