@@ -47,7 +47,8 @@ const (
 )
 
 // pinInput names one PIN's sources, in precedence order: the file flag, the
-// environment variables, then the argv flag bound to target.
+// environment variables, then the argv flag bound to target. A nil target
+// means the verb has no argv form of the PIN (the barrier verbs, #226).
 type pinInput struct {
 	label    string
 	flag     string
@@ -75,9 +76,26 @@ func addPINFlags(cmd *cobra.Command, note string, inputs ...pinInput) {
 	for _, in := range inputs {
 		cmd.Flags().StringVar(in.target, in.flag, "",
 			in.label+" ("+note+pinArgvWarning+")")
-		cmd.Flags().String(in.fileFlag, "",
-			"Read the "+in.label+" from this file; - reads standard input")
+		addPINFileFlag(cmd, in)
 	}
+}
+
+// addPINFileFlags registers only the non-argv sources of each PIN: the
+// -file flag (a path, or - for standard input) and the environment. The
+// barrier verbs use it: a PIN has no argv form there (#226). Each input
+// is built with a nil target, so resolvePINs never consults a flag value.
+func addPINFileFlags(cmd *cobra.Command, note string, inputs ...pinInput) {
+	for _, in := range inputs {
+		cmd.Flags().String(in.fileFlag, "",
+			"Read the "+in.label+" from this file; - reads standard input ("+
+				note+"or set "+in.envs[0]+")")
+	}
+}
+
+// addPINFileFlag registers the -file flag of one PIN input.
+func addPINFileFlag(cmd *cobra.Command, in pinInput) {
+	cmd.Flags().String(in.fileFlag, "",
+		"Read the "+in.label+" from this file; - reads standard input")
 }
 
 // resolvedPINs holds each input's PIN in protected memory, in the order
@@ -124,10 +142,10 @@ func resolvePINs(cmd *cobra.Command, op string, inputs ...pinInput) (resolvedPIN
 		buf, err := resolvePIN(cmd, op, in, &stdinClaim)
 		// resolvePIN has copied any argv PIN into protected memory; drop
 		// the string the flag variable holds.
-		*in.target = ""
+		in.clearTarget()
 		if err != nil {
 			for _, rest := range inputs[i:] {
-				*rest.target = ""
+				rest.clearTarget()
 			}
 			release()
 			return nil, func() {}, err
@@ -169,10 +187,18 @@ func resolvePIN(cmd *cobra.Command, op string, in pinInput, stdinClaim *string) 
 			return protectExposedPassphrase(v, op)
 		}
 	}
-	if *in.target != "" {
+	if in.target != nil && *in.target != "" {
 		return protectExposedPassphrase(*in.target, op)
 	}
 	return nil, nil
+}
+
+// clearTarget drops the argv PIN string an input's flag variable holds; an
+// input with no argv flag (a nil target) has none.
+func (in pinInput) clearTarget() {
+	if in.target != nil {
+		*in.target = ""
+	}
 }
 
 // requirePIN turns an empty file read into an error naming the flag: an

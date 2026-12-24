@@ -1283,7 +1283,8 @@ func TestBarrierInitStatusUnseal_AllStrategies(t *testing.T) {
 // of the mutation matrix.
 func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
 	runForBarrierTransports(t, "NoneRejectsPINs", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-		stdout, stderr, err := runner.Run(BarrierInitNoneRejectsPINsCommand("SO123", "USR123"))
+		stdout, stderr, err := runner.Run(BarrierInitNoneRejectsPINsCommand(
+			filepath.Join(t.TempDir(), "so.pin"), filepath.Join(t.TempDir(), "user.pin")))
 		require.Errorf(t, err, "barrier init --barrier-strategy=none with PINs must fail: stdout=%s", stdout)
 		combined := stdout + stderr
 		assert.Containsf(t, combined, "barrier-strategy=none",
@@ -1429,18 +1430,19 @@ func TestBarrierInit_SoftwareMissingSecret(t *testing.T) {
 // TestBarrierInit_SoloPinRejected asserts the dual-control rule.
 func TestBarrierInit_SoloPinRejected(t *testing.T) {
 	cases := []struct {
-		flag  string
-		value string
+		name string
+		so   string
+		user string
 	}{
-		{"--so-pin", "lonely-so"},
-		{"--user-pin", "lonely-user"},
+		{"so-pin", "lonely-so", ""},
+		{"user-pin", "", "lonely-user"},
 	}
 	for _, c := range cases {
 		c := c
-		t.Run(strings.TrimPrefix(c.flag, "--"), func(t *testing.T) {
-			runForBarrierTransports(t, c.flag, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-				stdout, stderr, err := runner.Run(BarrierInitSoloPinCommand(c.flag, c.value))
-				require.Errorf(t, err, "barrier init with solo %s must fail", c.flag)
+		t.Run(c.name, func(t *testing.T) {
+			runForBarrierTransports(t, "--"+c.name, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
+				stdout, stderr, err := runner.Run(BarrierInitSoloPinCommand(c.so, c.user))
+				require.Errorf(t, err, "barrier init with a solo %s must fail", c.name)
 				assert.Containsf(t, stdout+stderr, "requires",
 					"dual-control error missing: stdout=%s stderr=%s", stdout, stderr)
 			})
@@ -1709,7 +1711,7 @@ func TestBarrierRekey_Dispatch(t *testing.T) {
 			noPinOut, noPinErr)
 
 		// The canonical rekey surface is SHARE-FREE: no secret travels on
-		// the request (`barrier rekey [--so-pin] [--threshold N --total M]`).
+		// the request (`barrier rekey [--so-pin-file <path>|-] [--threshold N --total M]`).
 		// Send a well-formed 2-of-3 pair so every transport-side validator
 		// (REST/gRPC handlers require threshold/total > 0) passes and the
 		// request reaches the qrdb backend, which rejects a passphrase

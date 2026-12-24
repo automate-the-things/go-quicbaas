@@ -189,7 +189,7 @@ and an empty request still seals.
 | gRPC / Unix `qrdb.v1.QRDBService/BarrierSeal` (the Go SDK's route) | `x-qrdb-so-pin` metadata, else `BarrierSealRequest.so_pin` |
 | MCP `qrdb_barrier_seal` | `so_pin` tool argument |
 | Go SDK `Security().Barrier().BarrierSeal(ctx)` | bound to `ctx` with `WithSOPIN`; REST and MCP send it, over TLS only |
-| CLI `quicbaas barrier seal` | `--so-pin-stdin`, then `QUICBAAS_BARRIER_SO_PIN`; `--so-pin` is accepted but visible in `ps` |
+| CLI `quicbaas barrier seal` | `--so-pin-stdin`, then `QUICBAAS_BARRIER_SO_PIN`; there is no `--so-pin` (#226) |
 | TypeScript `barrier.seal({ so_pin })` | REST body and MCP tool argument, over `https://` only (`SOPINRequiresTLSError` otherwise) |
 
 The go-qrdb SDK's gRPC and Unix transports call go-qrdb's own `qrdb.v1`

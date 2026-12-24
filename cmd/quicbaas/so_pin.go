@@ -15,7 +15,7 @@
 // verbs whose SDK call carries the PIN on the context (#946).
 //
 // The input surface mirrors the passphrase one in passphrase.go — stdin,
-// then the environment, then the compatibility argv flag — and reuses its
+// then the environment; there is no argv flag (#226) — and reuses its
 // bounded, protected-memory reader, so the PIN never forms a Go string on
 // the preferred path. The resolved PIN is bound to the call with the SDK's
 // WithSOPIN, which seals its own copy and sends it only over TLS.
@@ -41,14 +41,12 @@ const (
 	// PIN when --so-pin-stdin is not used.
 	barrierSOPINEnv = "QUICBAAS_BARRIER_SO_PIN"
 
-	// soPINFlag is the compatibility flag that takes the PIN on argv.
+	// soPINFlag is the argv flag of the SO PIN. Only the init ceremony
+	// verbs still register it; the barrier verbs do not (#226).
 	soPINFlag = "so-pin"
 
 	// soPINStdinFlag selects the preferred standard-input path.
 	soPINStdinFlag = "so-pin-stdin"
-
-	// soPINExposureWarning is appended to the --so-pin help string.
-	soPINExposureWarning = "visible in the process list; use --so-pin-stdin"
 
 	// soPINStdinUsage is the help text for --so-pin-stdin.
 	soPINStdinUsage = "Read the Security Officer PIN from standard input " +
@@ -62,23 +60,22 @@ const (
                        the process list and shell history)
   ` + barrierSOPINEnv + `
                        environment variable
-  --so-pin             accepted for compatibility only; it is visible in
-                       'ps', so do not use it`
+
+There is no argv form of the PIN: a PIN on the command line is visible in
+'ps' and the shell history (#226).`
 )
 
-// addSOPINFlags registers the SO PIN input surface on cmd: --so-pin-stdin
-// plus the compatibility --so-pin bound to target.
-func addSOPINFlags(cmd *cobra.Command, target *string) {
-	cmd.Flags().StringVar(target, soPINFlag, "",
-		"Security Officer PIN ("+soPINExposureWarning+")")
+// addSOPINFlags registers the SO PIN input surface on cmd: --so-pin-stdin.
+// The PIN has no argv flag (#226); the environment is the other source.
+func addSOPINFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool(soPINStdinFlag, false, soPINStdinUsage)
 }
 
 // resolveSOPIN returns the SO PIN from the first source that supplies one:
-// --so-pin-stdin, then QUICBAAS_BARRIER_SO_PIN, then flagValue. It returns
-// a nil buffer when no source does; whether a PIN is needed is the server's
-// call, made against its PIN backend.
-func resolveSOPIN(cmd *cobra.Command, op, flagValue string) (*secure.Buffer, error) {
+// --so-pin-stdin, then QUICBAAS_BARRIER_SO_PIN. It returns a nil buffer
+// when neither does; whether a PIN is needed is the server's call, made
+// against its PIN backend.
+func resolveSOPIN(cmd *cobra.Command, op string) (*secure.Buffer, error) {
 	// A command without the flag registered has no stdin path; that falls
 	// through to the env and the flag, as resolvePassphrase does.
 	fromStdin, err := cmd.Flags().GetBool(soPINStdinFlag)
@@ -90,9 +87,6 @@ func resolveSOPIN(cmd *cobra.Command, op, flagValue string) (*secure.Buffer, err
 	}
 	if fromEnv := os.Getenv(barrierSOPINEnv); fromEnv != "" {
 		return protectExposedPassphrase(fromEnv, op)
-	}
-	if flagValue != "" {
-		return protectExposedPassphrase(flagValue, op)
 	}
 	return nil, nil
 }

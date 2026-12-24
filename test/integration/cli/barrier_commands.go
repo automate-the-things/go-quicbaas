@@ -102,34 +102,48 @@ func BarrierInitWithPINsCommand(strategy, secret, soPin, userPin string) Command
 		"barrier", "init",
 		"--barrier-strategy", strategy,
 		"--passphrase", secret,
-		"--so-pin", soPin,
-		"--user-pin", userPin,
 	}
 	return CommandDef{
 		Name:           fmt.Sprintf("barrier init %s (pinned)", strategy),
 		Args:           args,
+		Env:            barrierPINEnv(soPin, userPin),
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
 }
 
+// barrierPINEnv carries an SO and a User PIN to the CLI in the
+// environment: no barrier verb takes a PIN on argv (#226). An empty PIN is
+// left out.
+func barrierPINEnv(soPin, userPin string) []string {
+	var env []string
+	if soPin != "" {
+		env = append(env, "QUICBAAS_SO_PIN="+soPin)
+	}
+	if userPin != "" {
+		env = append(env, "QUICBAAS_USER_PIN="+userPin)
+	}
+	return env
+}
+
 // BarrierInitNoneRejectsPINsCommand builds the negative-path command
-// asserting that --so-pin/--user-pin are rejected under
+// asserting that --so-pin-file/--user-pin-file are rejected under
 // --barrier-strategy=none. The test asserts ExpectSuccess=false and that
-// the PINsNotAllowedError string surfaces in stderr.
-func BarrierInitNoneRejectsPINsCommand(soPin, userPin string) CommandDef {
+// the PINsNotAllowedError string surfaces in stderr. The CLI refuses the
+// flags before it opens either file, so the paths need not exist.
+func BarrierInitNoneRejectsPINsCommand(soPinFile, userPinFile string) CommandDef {
 	args := []string{
 		"barrier", "init",
 		"--barrier-strategy", "none",
-		"--so-pin", soPin,
-		"--user-pin", userPin,
+		"--so-pin-file", soPinFile,
+		"--user-pin-file", userPinFile,
 	}
 	return CommandDef{
 		Name:           "barrier init none rejects pins",
 		Args:           args,
 		ExpectSuccess:  false,
-		ExpectError:    []string{"--so-pin/--user-pin are not allowed", "barrier-strategy=none"},
+		ExpectError:    []string{"--so-pin-file/--user-pin-file are not allowed", "barrier-strategy=none"},
 		Timeout:        15 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
@@ -168,22 +182,23 @@ func BarrierInitMissingSecretCommand(strategy string) CommandDef {
 	}
 }
 
-// BarrierInitSoloPinCommand asserts the dual-control rule: --so-pin
-// without --user-pin (or vice versa) is rejected.
-func BarrierInitSoloPinCommand(pinFlag, pinValue string) CommandDef {
+// BarrierInitSoloPinCommand asserts the dual-control rule: an SO PIN
+// without a User PIN (or the reverse) is rejected. Pass one of the two
+// empty; the other travels in the environment.
+func BarrierInitSoloPinCommand(soPin, userPin string) CommandDef {
 	args := []string{
 		"barrier", "init",
 		"--barrier-strategy", "passphrase",
 		"--passphrase", "pp",
-		pinFlag, pinValue,
 	}
-	missing := "--user-pin"
-	if pinFlag == "--user-pin" {
-		missing = "--so-pin"
+	given, missing := "SO PIN", "User PIN"
+	if soPin == "" {
+		given, missing = "User PIN", "SO PIN"
 	}
 	return CommandDef{
-		Name:           fmt.Sprintf("barrier init solo %s requires %s", pinFlag, missing),
+		Name:           fmt.Sprintf("barrier init solo %s requires %s", given, missing),
 		Args:           args,
+		Env:            barrierPINEnv(soPin, userPin),
 		ExpectSuccess:  false,
 		ExpectError:    []string{"requires"},
 		Timeout:        10 * time.Second,
@@ -381,35 +396,38 @@ func BarrierSealCancelCommand() CommandDef {
 	}
 }
 
-// BarrierSealWithSOPinCommand builds `barrier seal --so-pin <pin> -y`.
+// BarrierSealWithSOPinCommand builds `barrier seal --so-pin-stdin -y` with
+// the PIN on standard input (there is no argv form, #226).
 // Used by the SO-required path.
 func BarrierSealWithSOPinCommand(soPin string) CommandDef {
 	return CommandDef{
-		Name: "barrier seal --so-pin -y",
+		Name: "barrier seal --so-pin-stdin -y",
 		Args: []string{
 			"barrier", "seal",
-			"--so-pin", soPin,
+			"--so-pin-stdin",
 			"-y",
 		},
+		Stdin:          soPin + "\n",
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
 }
 
-// BarrierSealWithWrongSOPinCommand builds `barrier seal --so-pin <pin> -y`
+// BarrierSealWithWrongSOPinCommand builds `barrier seal --so-pin-stdin -y`
 // with a PIN the daemon did not provision: the server verifies the SO PIN
 // before it seals and refuses this one, so the command must fail. The
 // refusal text differs per transport (REST 403, gRPC Unauthenticated), so
 // the caller proves the refusal by asserting the barrier is still unsealed.
 func BarrierSealWithWrongSOPinCommand(soPin string) CommandDef {
 	return CommandDef{
-		Name: "barrier seal --so-pin <wrong> -y",
+		Name: "barrier seal --so-pin-stdin <wrong> -y",
 		Args: []string{
 			"barrier", "seal",
-			"--so-pin", soPin,
+			"--so-pin-stdin",
 			"-y",
 		},
+		Stdin:          soPin + "\n",
 		ExpectSuccess:  false,
 		Timeout:        30 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
@@ -421,7 +439,8 @@ func BarrierSealWithWrongSOPinCommand(soPin string) CommandDef {
 // =============================================================================
 
 // BarrierRekeyCommand builds the canonical share-free rekey verb:
-// `barrier rekey --so-pin <defaultBarrierSOPin> --threshold <M> --total <N>`.
+// `barrier rekey --so-pin-file - --threshold <M> --total <N>`, with
+// defaultBarrierSOPin on standard input.
 // No secret travels on the request — the server generates a fresh unseal key
 // and seals new shares to the enrolled Security Officers (qrdb
 // pkg/seal/rekey.go). The per-test daemon provisions defaultBarrierSOPin at
@@ -429,13 +448,14 @@ func BarrierSealWithWrongSOPinCommand(soPin string) CommandDef {
 // verb sends the provisioned PIN to reach the backend.
 func BarrierRekeyCommand(threshold, total int) CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("barrier rekey --so-pin <pin> %d-of-%d", threshold, total),
+		Name: fmt.Sprintf("barrier rekey --so-pin-file - %d-of-%d", threshold, total),
 		Args: []string{
 			"barrier", "rekey",
-			"--so-pin", defaultBarrierSOPin,
+			"--so-pin-file", "-",
 			"--threshold", fmt.Sprintf("%d", threshold),
 			"--total", fmt.Sprintf("%d", total),
 		},
+		Stdin:          defaultBarrierSOPin + "\n",
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
@@ -443,7 +463,7 @@ func BarrierRekeyCommand(threshold, total int) CommandDef {
 }
 
 // BarrierRekeyWithoutSOPinCommand builds the rekey verb with the same
-// threshold/total pair as BarrierRekeyCommand but no `--so-pin`. The server
+// threshold/total pair as BarrierRekeyCommand but no SO PIN. The server
 // refuses it at the SO-PIN check, before the request reaches the backend.
 func BarrierRekeyWithoutSOPinCommand(threshold, total int) CommandDef {
 	return CommandDef{
@@ -517,20 +537,21 @@ func BarrierRekeyTotalBelowThresholdCommand() CommandDef {
 // =============================================================================
 
 // BarrierRecoveryGenerateCommand builds the canonical recovery generate verb:
-// `barrier recovery generate --so-pin <defaultBarrierSOPin> --threshold <M>
+// `barrier recovery generate --threshold <M> (defaultBarrierSOPin in
+// QUICBAAS_SO_PIN)
 // --total <N>`. The per-test daemon provisions defaultBarrierSOPin at init and
 // the server verifies the SO PIN on recovery generate as it does on seal and
 // rekey, so the verb sends the provisioned PIN to reach the recovery
 // distributor.
 func BarrierRecoveryGenerateCommand(threshold, total int) CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("barrier recovery generate --so-pin <pin> %d-of-%d", threshold, total),
+		Name: fmt.Sprintf("barrier recovery generate (SO PIN in env) %d-of-%d", threshold, total),
 		Args: []string{
 			"barrier", "recovery", "generate",
-			"--so-pin", defaultBarrierSOPin,
 			"--threshold", fmt.Sprintf("%d", threshold),
 			"--total", fmt.Sprintf("%d", total),
 		},
+		Env:            barrierPINEnv(defaultBarrierSOPin, ""),
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
@@ -539,7 +560,7 @@ func BarrierRecoveryGenerateCommand(threshold, total int) CommandDef {
 
 // BarrierRecoveryGenerateWithoutSOPinCommand builds the recovery generate verb
 // with the same threshold/total pair as BarrierRecoveryGenerateCommand but no
-// `--so-pin`. The server refuses it at the SO-PIN check, before the request
+// SO PIN. The server refuses it at the SO-PIN check, before the request
 // reaches the recovery distributor.
 func BarrierRecoveryGenerateWithoutSOPinCommand(threshold, total int) CommandDef {
 	return CommandDef{
