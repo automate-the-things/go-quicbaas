@@ -18,6 +18,7 @@ import (
 	"sort"
 	"testing"
 
+	pkgsdlc "github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 )
 
@@ -60,6 +61,62 @@ func TestSDLCEmbeddedHandlers_CarryEveryVerb(t *testing.T) {
 		}
 		if !declared[key[len(prefix):]] {
 			t.Errorf("the embedded transport routes %q, which the SDK interface does not declare", key)
+		}
+	}
+}
+
+// TestSDLCParity_BindingHooksRoundTrip proves the in-process hop carries the
+// hook settings in both directions, that the two records share no slice, and
+// that a binding without hooks converts to one without them.
+func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+	settings := func() sdlc.HookConfig {
+		return sdlc.HookConfig{
+			Format:    []string{"make fmt", "gofmt -l ."},
+			Lint:      []string{"make vet", "make lint"},
+			BugLabels: []string{"type:defect", "bug"},
+			TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
+		}
+	}
+	want := settings()
+	domainWant := pkgsdlc.HookConfig(settings())
+
+	// Bind, read back, and bind what was read.
+	sdk := &sdlc.ProjectBinding{ProjectID: "p1", Hooks: settings()}
+	domain := sdlcBindingToDomain(sdk)
+	if !reflect.DeepEqual(domain.Hooks, domainWant) {
+		t.Fatalf("to the module: %+v, want %+v", domain.Hooks, domainWant)
+	}
+	read := sdlcBindingFromDomain(domain)
+	if !reflect.DeepEqual(read.Hooks, want) {
+		t.Fatalf("back to the SDK: %+v, want %+v", read.Hooks, want)
+	}
+	rebound := sdlcBindingToDomain(read)
+	if !reflect.DeepEqual(rebound.Hooks, domainWant) {
+		t.Fatalf("after a rebind: %+v, want %+v", rebound.Hooks, domainWant)
+	}
+
+	// Changing the source of a conversion leaves its copy as it was.
+	for _, list := range [][]string{sdk.Hooks.Format, sdk.Hooks.Lint, sdk.Hooks.BugLabels, sdk.Hooks.TestPaths} {
+		list[0] = "changed"
+	}
+	if !reflect.DeepEqual(domain.Hooks, domainWant) {
+		t.Fatalf("the module's record shares a list with the SDK's: %+v", domain.Hooks)
+	}
+	for _, list := range [][]string{domain.Hooks.Format, domain.Hooks.Lint, domain.Hooks.BugLabels, domain.Hooks.TestPaths} {
+		list[0] = "changed"
+	}
+	if !reflect.DeepEqual(read.Hooks, want) {
+		t.Fatalf("the SDK's record shares a list with the module's: %+v", read.Hooks)
+	}
+
+	// A bind without hooks clears them; an empty list stays nil.
+	for _, hooks := range []sdlc.HookConfig{{}, {Format: []string{}, Lint: []string{}, BugLabels: []string{}, TestPaths: []string{}}} {
+		cleared := sdlcBindingToDomain(&sdlc.ProjectBinding{ProjectID: "p1", Hooks: hooks})
+		if !reflect.DeepEqual(cleared.Hooks, pkgsdlc.HookConfig{}) {
+			t.Fatalf("without hooks, to the module: %+v", cleared.Hooks)
+		}
+		if back := sdlcBindingFromDomain(cleared); !reflect.DeepEqual(back.Hooks, sdlc.HookConfig{}) {
+			t.Fatalf("without hooks, back to the SDK: %+v", back.Hooks)
 		}
 	}
 }
