@@ -309,6 +309,68 @@ func TestControlLoop_BoundJobKeepsItsLeaseForConclusion(t *testing.T) {
 	}
 }
 
+// TestControlLoop_ConclusionAndRunReleaseTheLeaseAtOnce concludes a bound
+// job (the conclusion releases the lease it reads from run.Lease, as
+// concludeLoop does) while the run releases its own lease, both at once,
+// many times. The store writes its result through the pointer it is handed;
+// were that the run's shared pointer, the race detector fails this test.
+func TestControlLoop_ConclusionAndRunReleaseTheLeaseAtOnce(t *testing.T) {
+	store := newScriptedLeaseStore(t, loopTestTTL)
+	base := &controlLoopMockService{
+		backends:    newTestBackends(),
+		decomposeFn: func() (*DecomposeTaskResponse, error) { return nil, errors.New("interrupted") },
+	}
+	svc := &boundTaskMockService{
+		controlLoopMockService: base,
+		task:                   &Task{ID: "task-9", TenantID: "test-tenant"},
+	}
+	leased := jobLaunch{Agents: svc, Leases: store, Node: "node-a", LeaseTTL: loopTestTTL}
+	config := newTestConfig()
+	config.TaskID = "task-9"
+	config.Attempt = 1
+	config.ProjectID = "proj-1"
+	leased.Config = config
+
+	ctx := context.Background()
+	for i := 0; i < 50; i++ {
+		run, err := leased.run(ctx, t)
+		if err == nil {
+			t.Fatal("expected the interrupted decomposition to fail the job")
+		}
+		if lease := run.Lease(); lease == nil || lease.Released {
+			t.Fatalf("iteration %d: a bound job holds its lease for the conclusion: %+v", i, lease)
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			lease := run.Lease()
+			if err := store.Release(ctx, lease); err != nil {
+				t.Errorf("conclusion release: %v", err)
+				return
+			}
+			run.publishLease(lease)
+		}()
+		go func() {
+			defer wg.Done()
+			run.releaseLease()
+		}()
+		wg.Wait()
+
+		if lease := run.Lease(); lease == nil || !lease.Released {
+			t.Fatalf("iteration %d: the run's lease is released after both: %+v", i, lease)
+		}
+		got, err := store.Get(ctx, "test-tenant", "proj-1", JobRunnerWorkflow, "task-9")
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		if !got.Released {
+			t.Fatalf("iteration %d: the stored lease is released: %+v", i, got)
+		}
+	}
+}
+
 // TestControlLoop_UnleasedWithoutAStore proves a loop with no store runs
 // exactly as before: no lease, no heartbeat, no node on the status.
 func TestControlLoop_UnleasedWithoutAStore(t *testing.T) {

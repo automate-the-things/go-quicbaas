@@ -28,6 +28,7 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
+import { INSTALL_TO_RGB } from './fixtures/css_color.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -91,27 +92,6 @@ function relativeLuminance(rgb: string): number | null {
   const b = channelLuminance(parseInt(m[3], 10));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
-
-/**
- * In-browser helper source: normalize ANY CSS color (oklch(), color(srgb …),
- * named, hex, rgb) to a plain "rgb(r, g, b)" string by rendering one pixel to a
- * canvas and reading it back. Chromium's getComputedStyle returns oklch-authored
- * theme colors in oklch()/color() form, which the rgb-only luminance parser
- * above cannot read — this collapses every format to sRGB integers. The source
- * is injected via addInitScript so each spec can call window.__toRgb(color).
- */
-const INSTALL_TO_RGB = (): void => {
-  (window as unknown as { __toRgb: (c: string) => string }).__toRgb = (c: string): string => {
-    const cv = document.createElement('canvas');
-    cv.width = cv.height = 1;
-    const ctx = cv.getContext('2d');
-    if (ctx === null) return c;
-    ctx.fillStyle = c;
-    ctx.fillRect(0, 0, 1, 1);
-    const d = ctx.getImageData(0, 0, 1, 1).data;
-    return `rgb(${d[0]}, ${d[1]}, ${d[2]})`;
-  };
-};
 
 /**
  * WCAG 2.1 contrast ratio between two relative luminances.

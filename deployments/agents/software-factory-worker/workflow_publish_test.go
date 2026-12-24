@@ -116,9 +116,15 @@ func TestWorkflowBuildPublish_Jobs(t *testing.T) {
 	if !strings.Contains(raw, "    - cron: '0 3 * * *'\n") {
 		t.Errorf("%s does not run nightly at 03:00 UTC", workflowPath)
 	}
-	// A version input would build something other than the lock (G3).
-	if inputs := wf.On.WorkflowDispatch.Inputs; len(inputs) != 0 {
-		t.Errorf("workflow_dispatch inputs = %v, want none: the build takes its versions from the lock", inputs)
+	// A version input would build something other than the lock (G3): the
+	// only input is move_current, a boolean that defaults to false
+	// (go-quicbaas#3117).
+	inputs := wf.On.WorkflowDispatch.Inputs
+	moveInput, _ := inputs["move_current"].(map[string]any)
+	if len(inputs) != 1 || moveInput == nil {
+		t.Errorf("workflow_dispatch inputs = %v, want only move_current: the build takes its versions from the lock", inputs)
+	} else if moveInput["type"] != "boolean" || moveInput["default"] != false {
+		t.Errorf("workflow_dispatch input move_current = %v, want type boolean, default false", moveInput)
 	}
 	post, ok := wf.Jobs["post-digest"]
 	if !ok {
@@ -144,6 +150,10 @@ func TestWorkflowBuildPublish_Jobs(t *testing.T) {
 			t.Errorf("move-current permissions = %v, want %v", move.Permissions, wantPerms)
 			break
 		}
+	}
+	wantMoveIf := "${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.move_current)) && needs.build-publish.result == 'success' && needs.post-digest.result == 'success' }}"
+	if move.If != wantMoveIf {
+		t.Errorf("move-current if = %q, want %q", move.If, wantMoveIf)
 	}
 	needs, _ := move.Needs.([]any)
 	gotNeeds := make([]string, 0, len(needs))

@@ -31,6 +31,8 @@ var iamTenantScopedTools = map[string]struct{}{
 	"quicbaas_iam_user_update":     {},
 	"quicbaas_iam_user_delete":     {},
 	"quicbaas_iam_user_list":       {},
+	"quicbaas_iam_user_approve":    {},
+	"quicbaas_iam_user_reject":     {},
 	"quicbaas_iam_role_create":     {},
 	"quicbaas_iam_role_get":        {},
 	"quicbaas_iam_role_update":     {},
@@ -64,6 +66,12 @@ var iamTenantScopedTools = map[string]struct{}{
 	"quicbaas_iam_gdpr_consent_list":         {},
 	"quicbaas_iam_gdpr_export_request":       {},
 	"quicbaas_iam_gdpr_deletion_request":     {},
+
+	// The self-service session tools act on the caller's own tenant; a
+	// tenant_id naming another is refused here.
+	"quicbaas_iam_session_list":          {},
+	"quicbaas_iam_session_revoke_all":    {},
+	"quicbaas_iam_session_revoke_others": {},
 }
 
 // scopeIAMTenant applies the REST cross-tenant rule to an IAM tool call: the
@@ -146,6 +154,10 @@ func (r *ToolRegistry) executeIAMTool(ctx context.Context, name string, args map
 		return r.executeIAMUserAssignRole(ctx, args)
 	case "quicbaas_iam_user_revoke_role":
 		return r.executeIAMUserRevokeRole(ctx, args)
+	case "quicbaas_iam_user_approve":
+		return r.executeIAMUserApprove(ctx, args)
+	case "quicbaas_iam_user_reject":
+		return r.executeIAMUserReject(ctx, args)
 
 	// Role Operations
 	case "quicbaas_iam_role_create":

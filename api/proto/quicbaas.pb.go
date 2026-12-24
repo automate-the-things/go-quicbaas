@@ -264,6 +264,59 @@ func (WatchEventType) EnumDescriptor() ([]byte, []int) {
 	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{3}
 }
 
+// BatchExecuteOpType names the kind of a BatchExecuteOperation.
+type BatchExecuteOpType int32
+
+const (
+	// BATCH_EXECUTE_OP_TYPE_UNSPECIFIED is rejected.
+	BatchExecuteOpType_BATCH_EXECUTE_OP_TYPE_UNSPECIFIED BatchExecuteOpType = 0
+	// BATCH_EXECUTE_OP_TYPE_PUT writes value at key.
+	BatchExecuteOpType_BATCH_EXECUTE_OP_TYPE_PUT BatchExecuteOpType = 1
+	// BATCH_EXECUTE_OP_TYPE_DELETE removes key.
+	BatchExecuteOpType_BATCH_EXECUTE_OP_TYPE_DELETE BatchExecuteOpType = 2
+)
+
+// Enum value maps for BatchExecuteOpType.
+var (
+	BatchExecuteOpType_name = map[int32]string{
+		0: "BATCH_EXECUTE_OP_TYPE_UNSPECIFIED",
+		1: "BATCH_EXECUTE_OP_TYPE_PUT",
+		2: "BATCH_EXECUTE_OP_TYPE_DELETE",
+	}
+	BatchExecuteOpType_value = map[string]int32{
+		"BATCH_EXECUTE_OP_TYPE_UNSPECIFIED": 0,
+		"BATCH_EXECUTE_OP_TYPE_PUT":         1,
+		"BATCH_EXECUTE_OP_TYPE_DELETE":      2,
+	}
+)
+
+func (x BatchExecuteOpType) Enum() *BatchExecuteOpType {
+	p := new(BatchExecuteOpType)
+	*p = x
+	return p
+}
+
+func (x BatchExecuteOpType) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (BatchExecuteOpType) Descriptor() protoreflect.EnumDescriptor {
+	return file_api_proto_quicbaas_proto_enumTypes[4].Descriptor()
+}
+
+func (BatchExecuteOpType) Type() protoreflect.EnumType {
+	return &file_api_proto_quicbaas_proto_enumTypes[4]
+}
+
+func (x BatchExecuteOpType) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use BatchExecuteOpType.Descriptor instead.
+func (BatchExecuteOpType) EnumDescriptor() ([]byte, []int) {
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{4}
+}
+
 // CompareTarget specifies what aspect of an entity to compare.
 type CompareTarget int32
 
@@ -307,11 +360,11 @@ func (x CompareTarget) String() string {
 }
 
 func (CompareTarget) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_quicbaas_proto_enumTypes[4].Descriptor()
+	return file_api_proto_quicbaas_proto_enumTypes[5].Descriptor()
 }
 
 func (CompareTarget) Type() protoreflect.EnumType {
-	return &file_api_proto_quicbaas_proto_enumTypes[4]
+	return &file_api_proto_quicbaas_proto_enumTypes[5]
 }
 
 func (x CompareTarget) Number() protoreflect.EnumNumber {
@@ -320,7 +373,7 @@ func (x CompareTarget) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CompareTarget.Descriptor instead.
 func (CompareTarget) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{4}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{5}
 }
 
 // CompareOperator defines comparison operators.
@@ -369,11 +422,11 @@ func (x CompareOperator) String() string {
 }
 
 func (CompareOperator) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_quicbaas_proto_enumTypes[5].Descriptor()
+	return file_api_proto_quicbaas_proto_enumTypes[6].Descriptor()
 }
 
 func (CompareOperator) Type() protoreflect.EnumType {
-	return &file_api_proto_quicbaas_proto_enumTypes[5]
+	return &file_api_proto_quicbaas_proto_enumTypes[6]
 }
 
 func (x CompareOperator) Number() protoreflect.EnumNumber {
@@ -382,7 +435,7 @@ func (x CompareOperator) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CompareOperator.Descriptor instead.
 func (CompareOperator) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{5}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{6}
 }
 
 // TransactionOpType defines the type of transaction operation.
@@ -422,11 +475,11 @@ func (x TransactionOpType) String() string {
 }
 
 func (TransactionOpType) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_quicbaas_proto_enumTypes[6].Descriptor()
+	return file_api_proto_quicbaas_proto_enumTypes[7].Descriptor()
 }
 
 func (TransactionOpType) Type() protoreflect.EnumType {
-	return &file_api_proto_quicbaas_proto_enumTypes[6]
+	return &file_api_proto_quicbaas_proto_enumTypes[7]
 }
 
 func (x TransactionOpType) Number() protoreflect.EnumNumber {
@@ -435,7 +488,7 @@ func (x TransactionOpType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TransactionOpType.Descriptor instead.
 func (TransactionOpType) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{7}
 }
 
 // BackupType defines the type of backup.
@@ -475,11 +528,11 @@ func (x BackupType) String() string {
 }
 
 func (BackupType) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_quicbaas_proto_enumTypes[7].Descriptor()
+	return file_api_proto_quicbaas_proto_enumTypes[8].Descriptor()
 }
 
 func (BackupType) Type() protoreflect.EnumType {
-	return &file_api_proto_quicbaas_proto_enumTypes[7]
+	return &file_api_proto_quicbaas_proto_enumTypes[8]
 }
 
 func (x BackupType) Number() protoreflect.EnumNumber {
@@ -488,7 +541,7 @@ func (x BackupType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use BackupType.Descriptor instead.
 func (BackupType) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{8}
 }
 
 // CompressionType defines the compression algorithm.
@@ -531,11 +584,11 @@ func (x CompressionType) String() string {
 }
 
 func (CompressionType) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_quicbaas_proto_enumTypes[8].Descriptor()
+	return file_api_proto_quicbaas_proto_enumTypes[9].Descriptor()
 }
 
 func (CompressionType) Type() protoreflect.EnumType {
-	return &file_api_proto_quicbaas_proto_enumTypes[8]
+	return &file_api_proto_quicbaas_proto_enumTypes[9]
 }
 
 func (x CompressionType) Number() protoreflect.EnumNumber {
@@ -544,7 +597,7 @@ func (x CompressionType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CompressionType.Descriptor instead.
 func (CompressionType) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{9}
 }
 
 // EncryptionType defines the encryption algorithm.
@@ -581,11 +634,11 @@ func (x EncryptionType) String() string {
 }
 
 func (EncryptionType) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_quicbaas_proto_enumTypes[9].Descriptor()
+	return file_api_proto_quicbaas_proto_enumTypes[10].Descriptor()
 }
 
 func (EncryptionType) Type() protoreflect.EnumType {
-	return &file_api_proto_quicbaas_proto_enumTypes[9]
+	return &file_api_proto_quicbaas_proto_enumTypes[10]
 }
 
 func (x EncryptionType) Number() protoreflect.EnumNumber {
@@ -594,7 +647,7 @@ func (x EncryptionType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use EncryptionType.Descriptor instead.
 func (EncryptionType) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{10}
 }
 
 // PutRequest stores a key-value pair.
@@ -3399,6 +3452,217 @@ func (x *BatchDeleteResponse) GetTimestamp() int64 {
 	return 0
 }
 
+// BatchExecuteOperation is one put or delete in a BatchExecuteRequest.
+type BatchExecuteOperation struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// type is the kind of operation.
+	Type BatchExecuteOpType `protobuf:"varint,1,opt,name=type,proto3,enum=quicbaas.v1.BatchExecuteOpType" json:"type,omitempty"`
+	// entity_type names the keyspace that holds key.
+	EntityType string `protobuf:"bytes,2,opt,name=entity_type,json=entityType,proto3" json:"entity_type,omitempty"`
+	// key names the entry within the keyspace of entity_type.
+	Key string `protobuf:"bytes,3,opt,name=key,proto3" json:"key,omitempty"`
+	// value is the data to write; empty for a delete.
+	Value         []byte `protobuf:"bytes,4,opt,name=value,proto3" json:"value,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchExecuteOperation) Reset() {
+	*x = BatchExecuteOperation{}
+	mi := &file_api_proto_quicbaas_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchExecuteOperation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchExecuteOperation) ProtoMessage() {}
+
+func (x *BatchExecuteOperation) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_quicbaas_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchExecuteOperation.ProtoReflect.Descriptor instead.
+func (*BatchExecuteOperation) Descriptor() ([]byte, []int) {
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *BatchExecuteOperation) GetType() BatchExecuteOpType {
+	if x != nil {
+		return x.Type
+	}
+	return BatchExecuteOpType_BATCH_EXECUTE_OP_TYPE_UNSPECIFIED
+}
+
+func (x *BatchExecuteOperation) GetEntityType() string {
+	if x != nil {
+		return x.EntityType
+	}
+	return ""
+}
+
+func (x *BatchExecuteOperation) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *BatchExecuteOperation) GetValue() []byte {
+	if x != nil {
+		return x.Value
+	}
+	return nil
+}
+
+// BatchExecuteRequest applies a mixed list of puts and deletes atomically.
+type BatchExecuteRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// operations are applied in order, all or none.
+	Operations    []*BatchExecuteOperation `protobuf:"bytes,1,rep,name=operations,proto3" json:"operations,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchExecuteRequest) Reset() {
+	*x = BatchExecuteRequest{}
+	mi := &file_api_proto_quicbaas_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchExecuteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchExecuteRequest) ProtoMessage() {}
+
+func (x *BatchExecuteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_quicbaas_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchExecuteRequest.ProtoReflect.Descriptor instead.
+func (*BatchExecuteRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *BatchExecuteRequest) GetOperations() []*BatchExecuteOperation {
+	if x != nil {
+		return x.Operations
+	}
+	return nil
+}
+
+// BatchExecuteResult is the outcome of one BatchExecuteOperation.
+type BatchExecuteResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// succeeded reports whether the operation was applied.
+	Succeeded     bool `protobuf:"varint,1,opt,name=succeeded,proto3" json:"succeeded,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchExecuteResult) Reset() {
+	*x = BatchExecuteResult{}
+	mi := &file_api_proto_quicbaas_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchExecuteResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchExecuteResult) ProtoMessage() {}
+
+func (x *BatchExecuteResult) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_quicbaas_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchExecuteResult.ProtoReflect.Descriptor instead.
+func (*BatchExecuteResult) Descriptor() ([]byte, []int) {
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *BatchExecuteResult) GetSucceeded() bool {
+	if x != nil {
+		return x.Succeeded
+	}
+	return false
+}
+
+// BatchExecuteResponse carries one result per operation, in request order.
+type BatchExecuteResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// results holds one entry per operation.
+	Results       []*BatchExecuteResult `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BatchExecuteResponse) Reset() {
+	*x = BatchExecuteResponse{}
+	mi := &file_api_proto_quicbaas_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchExecuteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchExecuteResponse) ProtoMessage() {}
+
+func (x *BatchExecuteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_quicbaas_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchExecuteResponse.ProtoReflect.Descriptor instead.
+func (*BatchExecuteResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *BatchExecuteResponse) GetResults() []*BatchExecuteResult {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
 // StreamBatchPutRequest is sent by client in streaming batch operation.
 type StreamBatchPutRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3414,7 +3678,7 @@ type StreamBatchPutRequest struct {
 
 func (x *StreamBatchPutRequest) Reset() {
 	*x = StreamBatchPutRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[36]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3426,7 +3690,7 @@ func (x *StreamBatchPutRequest) String() string {
 func (*StreamBatchPutRequest) ProtoMessage() {}
 
 func (x *StreamBatchPutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[36]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3439,7 +3703,7 @@ func (x *StreamBatchPutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamBatchPutRequest.ProtoReflect.Descriptor instead.
 func (*StreamBatchPutRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{36}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *StreamBatchPutRequest) GetPayload() isStreamBatchPutRequest_Payload {
@@ -3520,7 +3784,7 @@ type StreamBatchHeader struct {
 
 func (x *StreamBatchHeader) Reset() {
 	*x = StreamBatchHeader{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[37]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3532,7 +3796,7 @@ func (x *StreamBatchHeader) String() string {
 func (*StreamBatchHeader) ProtoMessage() {}
 
 func (x *StreamBatchHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[37]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3545,7 +3809,7 @@ func (x *StreamBatchHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamBatchHeader.ProtoReflect.Descriptor instead.
 func (*StreamBatchHeader) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{37}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *StreamBatchHeader) GetShardId() uint64 {
@@ -3602,7 +3866,7 @@ type BatchCondition struct {
 
 func (x *BatchCondition) Reset() {
 	*x = BatchCondition{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[38]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3614,7 +3878,7 @@ func (x *BatchCondition) String() string {
 func (*BatchCondition) ProtoMessage() {}
 
 func (x *BatchCondition) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[38]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3627,7 +3891,7 @@ func (x *BatchCondition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchCondition.ProtoReflect.Descriptor instead.
 func (*BatchCondition) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{38}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *BatchCondition) GetEntityType() string {
@@ -3678,7 +3942,7 @@ type StreamBatchChunk struct {
 
 func (x *StreamBatchChunk) Reset() {
 	*x = StreamBatchChunk{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[39]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3690,7 +3954,7 @@ func (x *StreamBatchChunk) String() string {
 func (*StreamBatchChunk) ProtoMessage() {}
 
 func (x *StreamBatchChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[39]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3703,7 +3967,7 @@ func (x *StreamBatchChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamBatchChunk.ProtoReflect.Descriptor instead.
 func (*StreamBatchChunk) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{39}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *StreamBatchChunk) GetOperations() []*PutRequest {
@@ -3731,7 +3995,7 @@ type StreamBatchComplete struct {
 
 func (x *StreamBatchComplete) Reset() {
 	*x = StreamBatchComplete{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[40]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3743,7 +4007,7 @@ func (x *StreamBatchComplete) String() string {
 func (*StreamBatchComplete) ProtoMessage() {}
 
 func (x *StreamBatchComplete) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[40]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3756,7 +4020,7 @@ func (x *StreamBatchComplete) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamBatchComplete.ProtoReflect.Descriptor instead.
 func (*StreamBatchComplete) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{40}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *StreamBatchComplete) GetCommit() bool {
@@ -3780,7 +4044,7 @@ type StreamBatchPutResponse struct {
 
 func (x *StreamBatchPutResponse) Reset() {
 	*x = StreamBatchPutResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[41]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3792,7 +4056,7 @@ func (x *StreamBatchPutResponse) String() string {
 func (*StreamBatchPutResponse) ProtoMessage() {}
 
 func (x *StreamBatchPutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[41]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3805,7 +4069,7 @@ func (x *StreamBatchPutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamBatchPutResponse.ProtoReflect.Descriptor instead.
 func (*StreamBatchPutResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{41}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *StreamBatchPutResponse) GetPayload() isStreamBatchPutResponse_Payload {
@@ -3868,7 +4132,7 @@ type StreamBatchProgress struct {
 
 func (x *StreamBatchProgress) Reset() {
 	*x = StreamBatchProgress{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[42]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3880,7 +4144,7 @@ func (x *StreamBatchProgress) String() string {
 func (*StreamBatchProgress) ProtoMessage() {}
 
 func (x *StreamBatchProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[42]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3893,7 +4157,7 @@ func (x *StreamBatchProgress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamBatchProgress.ProtoReflect.Descriptor instead.
 func (*StreamBatchProgress) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{42}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *StreamBatchProgress) GetOperationsReceived() int64 {
@@ -3943,7 +4207,7 @@ type StreamBatchResult struct {
 
 func (x *StreamBatchResult) Reset() {
 	*x = StreamBatchResult{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[43]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3955,7 +4219,7 @@ func (x *StreamBatchResult) String() string {
 func (*StreamBatchResult) ProtoMessage() {}
 
 func (x *StreamBatchResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[43]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3968,7 +4232,7 @@ func (x *StreamBatchResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamBatchResult.ProtoReflect.Descriptor instead.
 func (*StreamBatchResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{43}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *StreamBatchResult) GetSucceeded() bool {
@@ -4017,7 +4281,7 @@ type HealthRequest struct {
 
 func (x *HealthRequest) Reset() {
 	*x = HealthRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[44]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4029,7 +4293,7 @@ func (x *HealthRequest) String() string {
 func (*HealthRequest) ProtoMessage() {}
 
 func (x *HealthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[44]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4042,7 +4306,7 @@ func (x *HealthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthRequest.ProtoReflect.Descriptor instead.
 func (*HealthRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{44}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *HealthRequest) GetIncludeDetails() bool {
@@ -4071,7 +4335,7 @@ type HealthResponse struct {
 
 func (x *HealthResponse) Reset() {
 	*x = HealthResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[45]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4083,7 +4347,7 @@ func (x *HealthResponse) String() string {
 func (*HealthResponse) ProtoMessage() {}
 
 func (x *HealthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[45]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4096,7 +4360,7 @@ func (x *HealthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthResponse.ProtoReflect.Descriptor instead.
 func (*HealthResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{45}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *HealthResponse) GetStatus() HealthStatus {
@@ -4151,7 +4415,7 @@ type ComponentHealth struct {
 
 func (x *ComponentHealth) Reset() {
 	*x = ComponentHealth{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[46]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4163,7 +4427,7 @@ func (x *ComponentHealth) String() string {
 func (*ComponentHealth) ProtoMessage() {}
 
 func (x *ComponentHealth) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[46]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4176,7 +4440,7 @@ func (x *ComponentHealth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ComponentHealth.ProtoReflect.Descriptor instead.
 func (*ComponentHealth) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{46}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ComponentHealth) GetStatus() HealthStatus {
@@ -4230,7 +4494,7 @@ type CompareCondition struct {
 
 func (x *CompareCondition) Reset() {
 	*x = CompareCondition{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[47]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4242,7 +4506,7 @@ func (x *CompareCondition) String() string {
 func (*CompareCondition) ProtoMessage() {}
 
 func (x *CompareCondition) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[47]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4255,7 +4519,7 @@ func (x *CompareCondition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompareCondition.ProtoReflect.Descriptor instead.
 func (*CompareCondition) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{47}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *CompareCondition) GetEntityType() string {
@@ -4326,7 +4590,7 @@ type TransactionOp struct {
 
 func (x *TransactionOp) Reset() {
 	*x = TransactionOp{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[48]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4338,7 +4602,7 @@ func (x *TransactionOp) String() string {
 func (*TransactionOp) ProtoMessage() {}
 
 func (x *TransactionOp) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[48]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4351,7 +4615,7 @@ func (x *TransactionOp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransactionOp.ProtoReflect.Descriptor instead.
 func (*TransactionOp) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{48}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *TransactionOp) GetOpType() TransactionOpType {
@@ -4413,7 +4677,7 @@ type TransactionRequest struct {
 
 func (x *TransactionRequest) Reset() {
 	*x = TransactionRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[49]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4425,7 +4689,7 @@ func (x *TransactionRequest) String() string {
 func (*TransactionRequest) ProtoMessage() {}
 
 func (x *TransactionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[49]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4438,7 +4702,7 @@ func (x *TransactionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransactionRequest.ProtoReflect.Descriptor instead.
 func (*TransactionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{49}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *TransactionRequest) GetCompare() []*CompareCondition {
@@ -4510,7 +4774,7 @@ type TransactionOpResponse struct {
 
 func (x *TransactionOpResponse) Reset() {
 	*x = TransactionOpResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[50]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4522,7 +4786,7 @@ func (x *TransactionOpResponse) String() string {
 func (*TransactionOpResponse) ProtoMessage() {}
 
 func (x *TransactionOpResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[50]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4535,7 +4799,7 @@ func (x *TransactionOpResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransactionOpResponse.ProtoReflect.Descriptor instead.
 func (*TransactionOpResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{50}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *TransactionOpResponse) GetOpType() TransactionOpType {
@@ -4622,7 +4886,7 @@ type TransactionResponse struct {
 
 func (x *TransactionResponse) Reset() {
 	*x = TransactionResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[51]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4634,7 +4898,7 @@ func (x *TransactionResponse) String() string {
 func (*TransactionResponse) ProtoMessage() {}
 
 func (x *TransactionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[51]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4647,7 +4911,7 @@ func (x *TransactionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransactionResponse.ProtoReflect.Descriptor instead.
 func (*TransactionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{51}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *TransactionResponse) GetSucceeded() bool {
@@ -4702,7 +4966,7 @@ type CreateBackupRequest struct {
 
 func (x *CreateBackupRequest) Reset() {
 	*x = CreateBackupRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[52]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4714,7 +4978,7 @@ func (x *CreateBackupRequest) String() string {
 func (*CreateBackupRequest) ProtoMessage() {}
 
 func (x *CreateBackupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[52]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4727,7 +4991,7 @@ func (x *CreateBackupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateBackupRequest.ProtoReflect.Descriptor instead.
 func (*CreateBackupRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{52}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *CreateBackupRequest) GetBackupType() BackupType {
@@ -4775,7 +5039,7 @@ type CreateBackupResponse struct {
 
 func (x *CreateBackupResponse) Reset() {
 	*x = CreateBackupResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[53]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4787,7 +5051,7 @@ func (x *CreateBackupResponse) String() string {
 func (*CreateBackupResponse) ProtoMessage() {}
 
 func (x *CreateBackupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[53]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4800,7 +5064,7 @@ func (x *CreateBackupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateBackupResponse.ProtoReflect.Descriptor instead.
 func (*CreateBackupResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{53}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *CreateBackupResponse) GetBackupId() string {
@@ -4844,7 +5108,7 @@ type ListBackupsRequest struct {
 
 func (x *ListBackupsRequest) Reset() {
 	*x = ListBackupsRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[54]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4856,7 +5120,7 @@ func (x *ListBackupsRequest) String() string {
 func (*ListBackupsRequest) ProtoMessage() {}
 
 func (x *ListBackupsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[54]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4869,7 +5133,7 @@ func (x *ListBackupsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBackupsRequest.ProtoReflect.Descriptor instead.
 func (*ListBackupsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{54}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *ListBackupsRequest) GetLimit() int32 {
@@ -4899,7 +5163,7 @@ type ListBackupsResponse struct {
 
 func (x *ListBackupsResponse) Reset() {
 	*x = ListBackupsResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[55]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4911,7 +5175,7 @@ func (x *ListBackupsResponse) String() string {
 func (*ListBackupsResponse) ProtoMessage() {}
 
 func (x *ListBackupsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[55]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4924,7 +5188,7 @@ func (x *ListBackupsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBackupsResponse.ProtoReflect.Descriptor instead.
 func (*ListBackupsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{55}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *ListBackupsResponse) GetBackups() []*BackupInfo {
@@ -4966,7 +5230,7 @@ type BackupInfo struct {
 
 func (x *BackupInfo) Reset() {
 	*x = BackupInfo{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[56]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4978,7 +5242,7 @@ func (x *BackupInfo) String() string {
 func (*BackupInfo) ProtoMessage() {}
 
 func (x *BackupInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[56]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4991,7 +5255,7 @@ func (x *BackupInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackupInfo.ProtoReflect.Descriptor instead.
 func (*BackupInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{56}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *BackupInfo) GetBackupId() string {
@@ -5067,7 +5331,7 @@ type RestoreBackupRequest struct {
 
 func (x *RestoreBackupRequest) Reset() {
 	*x = RestoreBackupRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[57]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5079,7 +5343,7 @@ func (x *RestoreBackupRequest) String() string {
 func (*RestoreBackupRequest) ProtoMessage() {}
 
 func (x *RestoreBackupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[57]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5092,7 +5356,7 @@ func (x *RestoreBackupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreBackupRequest.ProtoReflect.Descriptor instead.
 func (*RestoreBackupRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{57}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *RestoreBackupRequest) GetBackupId() string {
@@ -5140,7 +5404,7 @@ type RestoreBackupResponse struct {
 
 func (x *RestoreBackupResponse) Reset() {
 	*x = RestoreBackupResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[58]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5152,7 +5416,7 @@ func (x *RestoreBackupResponse) String() string {
 func (*RestoreBackupResponse) ProtoMessage() {}
 
 func (x *RestoreBackupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[58]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5165,7 +5429,7 @@ func (x *RestoreBackupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreBackupResponse.ProtoReflect.Descriptor instead.
 func (*RestoreBackupResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{58}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *RestoreBackupResponse) GetBackupId() string {
@@ -5207,7 +5471,7 @@ type DeleteBackupRequest struct {
 
 func (x *DeleteBackupRequest) Reset() {
 	*x = DeleteBackupRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[59]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5219,7 +5483,7 @@ func (x *DeleteBackupRequest) String() string {
 func (*DeleteBackupRequest) ProtoMessage() {}
 
 func (x *DeleteBackupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[59]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5232,7 +5496,7 @@ func (x *DeleteBackupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteBackupRequest.ProtoReflect.Descriptor instead.
 func (*DeleteBackupRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{59}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *DeleteBackupRequest) GetBackupId() string {
@@ -5253,7 +5517,7 @@ type DeleteBackupResponse struct {
 
 func (x *DeleteBackupResponse) Reset() {
 	*x = DeleteBackupResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[60]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5265,7 +5529,7 @@ func (x *DeleteBackupResponse) String() string {
 func (*DeleteBackupResponse) ProtoMessage() {}
 
 func (x *DeleteBackupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[60]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5278,7 +5542,7 @@ func (x *DeleteBackupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteBackupResponse.ProtoReflect.Descriptor instead.
 func (*DeleteBackupResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{60}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *DeleteBackupResponse) GetSuccess() bool {
@@ -5299,7 +5563,7 @@ type VerifyBackupRequest struct {
 
 func (x *VerifyBackupRequest) Reset() {
 	*x = VerifyBackupRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[61]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5311,7 +5575,7 @@ func (x *VerifyBackupRequest) String() string {
 func (*VerifyBackupRequest) ProtoMessage() {}
 
 func (x *VerifyBackupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[61]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5324,7 +5588,7 @@ func (x *VerifyBackupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyBackupRequest.ProtoReflect.Descriptor instead.
 func (*VerifyBackupRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{61}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *VerifyBackupRequest) GetBackupId() string {
@@ -5349,7 +5613,7 @@ type VerifyBackupResponse struct {
 
 func (x *VerifyBackupResponse) Reset() {
 	*x = VerifyBackupResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[62]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5361,7 +5625,7 @@ func (x *VerifyBackupResponse) String() string {
 func (*VerifyBackupResponse) ProtoMessage() {}
 
 func (x *VerifyBackupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[62]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5374,7 +5638,7 @@ func (x *VerifyBackupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyBackupResponse.ProtoReflect.Descriptor instead.
 func (*VerifyBackupResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{62}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *VerifyBackupResponse) GetValid() bool {
@@ -5411,7 +5675,7 @@ type LoginRequest struct {
 
 func (x *LoginRequest) Reset() {
 	*x = LoginRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[63]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5423,7 +5687,7 @@ func (x *LoginRequest) String() string {
 func (*LoginRequest) ProtoMessage() {}
 
 func (x *LoginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[63]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5436,7 +5700,7 @@ func (x *LoginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoginRequest.ProtoReflect.Descriptor instead.
 func (*LoginRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{63}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *LoginRequest) GetUsername() string {
@@ -5474,7 +5738,7 @@ type LoginResponse struct {
 
 func (x *LoginResponse) Reset() {
 	*x = LoginResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[64]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5486,7 +5750,7 @@ func (x *LoginResponse) String() string {
 func (*LoginResponse) ProtoMessage() {}
 
 func (x *LoginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[64]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5499,7 +5763,7 @@ func (x *LoginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoginResponse.ProtoReflect.Descriptor instead.
 func (*LoginResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{64}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *LoginResponse) GetAccessToken() string {
@@ -5555,7 +5819,7 @@ type LogoutRequest struct {
 
 func (x *LogoutRequest) Reset() {
 	*x = LogoutRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[65]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5567,7 +5831,7 @@ func (x *LogoutRequest) String() string {
 func (*LogoutRequest) ProtoMessage() {}
 
 func (x *LogoutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[65]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5580,7 +5844,7 @@ func (x *LogoutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogoutRequest.ProtoReflect.Descriptor instead.
 func (*LogoutRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{65}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *LogoutRequest) GetAccessToken() string {
@@ -5601,7 +5865,7 @@ type LogoutResponse struct {
 
 func (x *LogoutResponse) Reset() {
 	*x = LogoutResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[66]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5613,7 +5877,7 @@ func (x *LogoutResponse) String() string {
 func (*LogoutResponse) ProtoMessage() {}
 
 func (x *LogoutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[66]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5626,7 +5890,7 @@ func (x *LogoutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogoutResponse.ProtoReflect.Descriptor instead.
 func (*LogoutResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{66}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *LogoutResponse) GetSuccess() bool {
@@ -5647,7 +5911,7 @@ type RefreshTokenRequest struct {
 
 func (x *RefreshTokenRequest) Reset() {
 	*x = RefreshTokenRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[67]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5659,7 +5923,7 @@ func (x *RefreshTokenRequest) String() string {
 func (*RefreshTokenRequest) ProtoMessage() {}
 
 func (x *RefreshTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[67]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5672,7 +5936,7 @@ func (x *RefreshTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshTokenRequest.ProtoReflect.Descriptor instead.
 func (*RefreshTokenRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{67}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *RefreshTokenRequest) GetRefreshToken() string {
@@ -5705,7 +5969,7 @@ type RefreshTokenResponse struct {
 
 func (x *RefreshTokenResponse) Reset() {
 	*x = RefreshTokenResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[68]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5717,7 +5981,7 @@ func (x *RefreshTokenResponse) String() string {
 func (*RefreshTokenResponse) ProtoMessage() {}
 
 func (x *RefreshTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[68]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5730,7 +5994,7 @@ func (x *RefreshTokenResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RefreshTokenResponse.ProtoReflect.Descriptor instead.
 func (*RefreshTokenResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{68}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *RefreshTokenResponse) GetAccessToken() string {
@@ -5779,7 +6043,7 @@ type ValidateTokenRequest struct {
 
 func (x *ValidateTokenRequest) Reset() {
 	*x = ValidateTokenRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[69]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5791,7 +6055,7 @@ func (x *ValidateTokenRequest) String() string {
 func (*ValidateTokenRequest) ProtoMessage() {}
 
 func (x *ValidateTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[69]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5804,7 +6068,7 @@ func (x *ValidateTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateTokenRequest.ProtoReflect.Descriptor instead.
 func (*ValidateTokenRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{69}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *ValidateTokenRequest) GetAccessToken() string {
@@ -5836,7 +6100,7 @@ type ValidateTokenResponse struct {
 
 func (x *ValidateTokenResponse) Reset() {
 	*x = ValidateTokenResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[70]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5848,7 +6112,7 @@ func (x *ValidateTokenResponse) String() string {
 func (*ValidateTokenResponse) ProtoMessage() {}
 
 func (x *ValidateTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[70]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5861,7 +6125,7 @@ func (x *ValidateTokenResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidateTokenResponse.ProtoReflect.Descriptor instead.
 func (*ValidateTokenResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{70}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ValidateTokenResponse) GetValid() bool {
@@ -5917,7 +6181,7 @@ type IntrospectTokenRequest struct {
 
 func (x *IntrospectTokenRequest) Reset() {
 	*x = IntrospectTokenRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[71]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5929,7 +6193,7 @@ func (x *IntrospectTokenRequest) String() string {
 func (*IntrospectTokenRequest) ProtoMessage() {}
 
 func (x *IntrospectTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[71]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5942,7 +6206,7 @@ func (x *IntrospectTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IntrospectTokenRequest.ProtoReflect.Descriptor instead.
 func (*IntrospectTokenRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{71}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *IntrospectTokenRequest) GetToken() string {
@@ -5992,7 +6256,7 @@ type IntrospectTokenResponse struct {
 
 func (x *IntrospectTokenResponse) Reset() {
 	*x = IntrospectTokenResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[72]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6004,7 +6268,7 @@ func (x *IntrospectTokenResponse) String() string {
 func (*IntrospectTokenResponse) ProtoMessage() {}
 
 func (x *IntrospectTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[72]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6017,7 +6281,7 @@ func (x *IntrospectTokenResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IntrospectTokenResponse.ProtoReflect.Descriptor instead.
 func (*IntrospectTokenResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{72}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *IntrospectTokenResponse) GetActive() bool {
@@ -6131,7 +6395,7 @@ type CreateRoleRequest struct {
 
 func (x *CreateRoleRequest) Reset() {
 	*x = CreateRoleRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[73]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6143,7 +6407,7 @@ func (x *CreateRoleRequest) String() string {
 func (*CreateRoleRequest) ProtoMessage() {}
 
 func (x *CreateRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[73]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6156,7 +6420,7 @@ func (x *CreateRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateRoleRequest.ProtoReflect.Descriptor instead.
 func (*CreateRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{73}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *CreateRoleRequest) GetRoleName() string {
@@ -6186,7 +6450,7 @@ type Permission struct {
 
 func (x *Permission) Reset() {
 	*x = Permission{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[74]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6198,7 +6462,7 @@ func (x *Permission) String() string {
 func (*Permission) ProtoMessage() {}
 
 func (x *Permission) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[74]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6211,7 +6475,7 @@ func (x *Permission) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Permission.ProtoReflect.Descriptor instead.
 func (*Permission) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{74}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *Permission) GetResource() string {
@@ -6239,7 +6503,7 @@ type CreateRoleResponse struct {
 
 func (x *CreateRoleResponse) Reset() {
 	*x = CreateRoleResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[75]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6251,7 +6515,7 @@ func (x *CreateRoleResponse) String() string {
 func (*CreateRoleResponse) ProtoMessage() {}
 
 func (x *CreateRoleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[75]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6264,7 +6528,7 @@ func (x *CreateRoleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateRoleResponse.ProtoReflect.Descriptor instead.
 func (*CreateRoleResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{75}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *CreateRoleResponse) GetRoleName() string {
@@ -6285,7 +6549,7 @@ type DeleteRoleRequest struct {
 
 func (x *DeleteRoleRequest) Reset() {
 	*x = DeleteRoleRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[76]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6297,7 +6561,7 @@ func (x *DeleteRoleRequest) String() string {
 func (*DeleteRoleRequest) ProtoMessage() {}
 
 func (x *DeleteRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[76]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6310,7 +6574,7 @@ func (x *DeleteRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRoleRequest.ProtoReflect.Descriptor instead.
 func (*DeleteRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{76}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *DeleteRoleRequest) GetRoleName() string {
@@ -6331,7 +6595,7 @@ type DeleteRoleResponse struct {
 
 func (x *DeleteRoleResponse) Reset() {
 	*x = DeleteRoleResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[77]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6343,7 +6607,7 @@ func (x *DeleteRoleResponse) String() string {
 func (*DeleteRoleResponse) ProtoMessage() {}
 
 func (x *DeleteRoleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[77]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6356,7 +6620,7 @@ func (x *DeleteRoleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRoleResponse.ProtoReflect.Descriptor instead.
 func (*DeleteRoleResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{77}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *DeleteRoleResponse) GetSuccess() bool {
@@ -6375,7 +6639,7 @@ type ListRolesRequest struct {
 
 func (x *ListRolesRequest) Reset() {
 	*x = ListRolesRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[78]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6387,7 +6651,7 @@ func (x *ListRolesRequest) String() string {
 func (*ListRolesRequest) ProtoMessage() {}
 
 func (x *ListRolesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[78]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6400,7 +6664,7 @@ func (x *ListRolesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRolesRequest.ProtoReflect.Descriptor instead.
 func (*ListRolesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{78}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{82}
 }
 
 // ListRolesResponse returns a list of roles.
@@ -6414,7 +6678,7 @@ type ListRolesResponse struct {
 
 func (x *ListRolesResponse) Reset() {
 	*x = ListRolesResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[79]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6426,7 +6690,7 @@ func (x *ListRolesResponse) String() string {
 func (*ListRolesResponse) ProtoMessage() {}
 
 func (x *ListRolesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[79]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6439,7 +6703,7 @@ func (x *ListRolesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRolesResponse.ProtoReflect.Descriptor instead.
 func (*ListRolesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{79}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *ListRolesResponse) GetRoles() []*RoleInfo {
@@ -6462,7 +6726,7 @@ type RoleInfo struct {
 
 func (x *RoleInfo) Reset() {
 	*x = RoleInfo{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[80]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6474,7 +6738,7 @@ func (x *RoleInfo) String() string {
 func (*RoleInfo) ProtoMessage() {}
 
 func (x *RoleInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[80]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6487,7 +6751,7 @@ func (x *RoleInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoleInfo.ProtoReflect.Descriptor instead.
 func (*RoleInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{80}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *RoleInfo) GetRoleName() string {
@@ -6517,7 +6781,7 @@ type AssignRoleRequest struct {
 
 func (x *AssignRoleRequest) Reset() {
 	*x = AssignRoleRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[81]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6529,7 +6793,7 @@ func (x *AssignRoleRequest) String() string {
 func (*AssignRoleRequest) ProtoMessage() {}
 
 func (x *AssignRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[81]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6542,7 +6806,7 @@ func (x *AssignRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssignRoleRequest.ProtoReflect.Descriptor instead.
 func (*AssignRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{81}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *AssignRoleRequest) GetUserId() string {
@@ -6570,7 +6834,7 @@ type AssignRoleResponse struct {
 
 func (x *AssignRoleResponse) Reset() {
 	*x = AssignRoleResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[82]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6582,7 +6846,7 @@ func (x *AssignRoleResponse) String() string {
 func (*AssignRoleResponse) ProtoMessage() {}
 
 func (x *AssignRoleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[82]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6595,7 +6859,7 @@ func (x *AssignRoleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssignRoleResponse.ProtoReflect.Descriptor instead.
 func (*AssignRoleResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{82}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *AssignRoleResponse) GetSuccess() bool {
@@ -6618,7 +6882,7 @@ type RevokeRoleRequest struct {
 
 func (x *RevokeRoleRequest) Reset() {
 	*x = RevokeRoleRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[83]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6630,7 +6894,7 @@ func (x *RevokeRoleRequest) String() string {
 func (*RevokeRoleRequest) ProtoMessage() {}
 
 func (x *RevokeRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[83]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6643,7 +6907,7 @@ func (x *RevokeRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeRoleRequest.ProtoReflect.Descriptor instead.
 func (*RevokeRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{83}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *RevokeRoleRequest) GetUserId() string {
@@ -6671,7 +6935,7 @@ type RevokeRoleResponse struct {
 
 func (x *RevokeRoleResponse) Reset() {
 	*x = RevokeRoleResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[84]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6683,7 +6947,7 @@ func (x *RevokeRoleResponse) String() string {
 func (*RevokeRoleResponse) ProtoMessage() {}
 
 func (x *RevokeRoleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[84]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6696,7 +6960,7 @@ func (x *RevokeRoleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeRoleResponse.ProtoReflect.Descriptor instead.
 func (*RevokeRoleResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{84}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *RevokeRoleResponse) GetSuccess() bool {
@@ -6727,7 +6991,7 @@ type MigrateDataRequest struct {
 
 func (x *MigrateDataRequest) Reset() {
 	*x = MigrateDataRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[85]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6739,7 +7003,7 @@ func (x *MigrateDataRequest) String() string {
 func (*MigrateDataRequest) ProtoMessage() {}
 
 func (x *MigrateDataRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[85]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6752,7 +7016,7 @@ func (x *MigrateDataRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrateDataRequest.ProtoReflect.Descriptor instead.
 func (*MigrateDataRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{85}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *MigrateDataRequest) GetSourceBackend() string {
@@ -6810,7 +7074,7 @@ type MigrateDataResponse struct {
 
 func (x *MigrateDataResponse) Reset() {
 	*x = MigrateDataResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[86]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6822,7 +7086,7 @@ func (x *MigrateDataResponse) String() string {
 func (*MigrateDataResponse) ProtoMessage() {}
 
 func (x *MigrateDataResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[86]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6835,7 +7099,7 @@ func (x *MigrateDataResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrateDataResponse.ProtoReflect.Descriptor instead.
 func (*MigrateDataResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{86}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *MigrateDataResponse) GetOperationId() string {
@@ -6863,7 +7127,7 @@ type GetMigrationProgressRequest struct {
 
 func (x *GetMigrationProgressRequest) Reset() {
 	*x = GetMigrationProgressRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[87]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6875,7 +7139,7 @@ func (x *GetMigrationProgressRequest) String() string {
 func (*GetMigrationProgressRequest) ProtoMessage() {}
 
 func (x *GetMigrationProgressRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[87]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6888,7 +7152,7 @@ func (x *GetMigrationProgressRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMigrationProgressRequest.ProtoReflect.Descriptor instead.
 func (*GetMigrationProgressRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{87}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *GetMigrationProgressRequest) GetOperationId() string {
@@ -6925,7 +7189,7 @@ type GetMigrationProgressResponse struct {
 
 func (x *GetMigrationProgressResponse) Reset() {
 	*x = GetMigrationProgressResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[88]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6937,7 +7201,7 @@ func (x *GetMigrationProgressResponse) String() string {
 func (*GetMigrationProgressResponse) ProtoMessage() {}
 
 func (x *GetMigrationProgressResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[88]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6950,7 +7214,7 @@ func (x *GetMigrationProgressResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMigrationProgressResponse.ProtoReflect.Descriptor instead.
 func (*GetMigrationProgressResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{88}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *GetMigrationProgressResponse) GetOperationId() string {
@@ -7029,7 +7293,7 @@ type RebalanceClusterRequest struct {
 
 func (x *RebalanceClusterRequest) Reset() {
 	*x = RebalanceClusterRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[89]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7041,7 +7305,7 @@ func (x *RebalanceClusterRequest) String() string {
 func (*RebalanceClusterRequest) ProtoMessage() {}
 
 func (x *RebalanceClusterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[89]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7054,7 +7318,7 @@ func (x *RebalanceClusterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RebalanceClusterRequest.ProtoReflect.Descriptor instead.
 func (*RebalanceClusterRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{89}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *RebalanceClusterRequest) GetStrategy() string {
@@ -7084,7 +7348,7 @@ type RebalanceClusterResponse struct {
 
 func (x *RebalanceClusterResponse) Reset() {
 	*x = RebalanceClusterResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[90]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7096,7 +7360,7 @@ func (x *RebalanceClusterResponse) String() string {
 func (*RebalanceClusterResponse) ProtoMessage() {}
 
 func (x *RebalanceClusterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[90]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7109,7 +7373,7 @@ func (x *RebalanceClusterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RebalanceClusterResponse.ProtoReflect.Descriptor instead.
 func (*RebalanceClusterResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{90}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *RebalanceClusterResponse) GetOperationId() string {
@@ -7137,7 +7401,7 @@ type GetRebalanceProgressRequest struct {
 
 func (x *GetRebalanceProgressRequest) Reset() {
 	*x = GetRebalanceProgressRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[91]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7149,7 +7413,7 @@ func (x *GetRebalanceProgressRequest) String() string {
 func (*GetRebalanceProgressRequest) ProtoMessage() {}
 
 func (x *GetRebalanceProgressRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[91]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7162,7 +7426,7 @@ func (x *GetRebalanceProgressRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRebalanceProgressRequest.ProtoReflect.Descriptor instead.
 func (*GetRebalanceProgressRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{91}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *GetRebalanceProgressRequest) GetOperationId() string {
@@ -7193,7 +7457,7 @@ type GetRebalanceProgressResponse struct {
 
 func (x *GetRebalanceProgressResponse) Reset() {
 	*x = GetRebalanceProgressResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[92]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7205,7 +7469,7 @@ func (x *GetRebalanceProgressResponse) String() string {
 func (*GetRebalanceProgressResponse) ProtoMessage() {}
 
 func (x *GetRebalanceProgressResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[92]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7218,7 +7482,7 @@ func (x *GetRebalanceProgressResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRebalanceProgressResponse.ProtoReflect.Descriptor instead.
 func (*GetRebalanceProgressResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{92}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *GetRebalanceProgressResponse) GetOperationId() string {
@@ -7278,7 +7542,7 @@ type ReplaceNodeRequest struct {
 
 func (x *ReplaceNodeRequest) Reset() {
 	*x = ReplaceNodeRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[93]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7290,7 +7554,7 @@ func (x *ReplaceNodeRequest) String() string {
 func (*ReplaceNodeRequest) ProtoMessage() {}
 
 func (x *ReplaceNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[93]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7303,7 +7567,7 @@ func (x *ReplaceNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceNodeRequest.ProtoReflect.Descriptor instead.
 func (*ReplaceNodeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{93}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *ReplaceNodeRequest) GetFailedNodeId() uint64 {
@@ -7340,7 +7604,7 @@ type ReplaceNodeResponse struct {
 
 func (x *ReplaceNodeResponse) Reset() {
 	*x = ReplaceNodeResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[94]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7352,7 +7616,7 @@ func (x *ReplaceNodeResponse) String() string {
 func (*ReplaceNodeResponse) ProtoMessage() {}
 
 func (x *ReplaceNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[94]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7365,7 +7629,7 @@ func (x *ReplaceNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceNodeResponse.ProtoReflect.Descriptor instead.
 func (*ReplaceNodeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{94}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *ReplaceNodeResponse) GetSuccess() bool {
@@ -7395,7 +7659,7 @@ type UpgradeNodeRequest struct {
 
 func (x *UpgradeNodeRequest) Reset() {
 	*x = UpgradeNodeRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[95]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7407,7 +7671,7 @@ func (x *UpgradeNodeRequest) String() string {
 func (*UpgradeNodeRequest) ProtoMessage() {}
 
 func (x *UpgradeNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[95]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7420,7 +7684,7 @@ func (x *UpgradeNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpgradeNodeRequest.ProtoReflect.Descriptor instead.
 func (*UpgradeNodeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{95}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *UpgradeNodeRequest) GetNodeId() uint64 {
@@ -7450,7 +7714,7 @@ type UpgradeNodeResponse struct {
 
 func (x *UpgradeNodeResponse) Reset() {
 	*x = UpgradeNodeResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[96]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7462,7 +7726,7 @@ func (x *UpgradeNodeResponse) String() string {
 func (*UpgradeNodeResponse) ProtoMessage() {}
 
 func (x *UpgradeNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[96]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7475,7 +7739,7 @@ func (x *UpgradeNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpgradeNodeResponse.ProtoReflect.Descriptor instead.
 func (*UpgradeNodeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{96}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *UpgradeNodeResponse) GetOperationId() string {
@@ -7503,7 +7767,7 @@ type GetUpgradeStatusRequest struct {
 
 func (x *GetUpgradeStatusRequest) Reset() {
 	*x = GetUpgradeStatusRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[97]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7515,7 +7779,7 @@ func (x *GetUpgradeStatusRequest) String() string {
 func (*GetUpgradeStatusRequest) ProtoMessage() {}
 
 func (x *GetUpgradeStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[97]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7528,7 +7792,7 @@ func (x *GetUpgradeStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUpgradeStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetUpgradeStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{97}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *GetUpgradeStatusRequest) GetOperationId() string {
@@ -7561,7 +7825,7 @@ type GetUpgradeStatusResponse struct {
 
 func (x *GetUpgradeStatusResponse) Reset() {
 	*x = GetUpgradeStatusResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[98]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7573,7 +7837,7 @@ func (x *GetUpgradeStatusResponse) String() string {
 func (*GetUpgradeStatusResponse) ProtoMessage() {}
 
 func (x *GetUpgradeStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[98]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7586,7 +7850,7 @@ func (x *GetUpgradeStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUpgradeStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetUpgradeStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{98}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *GetUpgradeStatusResponse) GetOperationId() string {
@@ -7647,7 +7911,7 @@ type GetCacheStatsRequest struct {
 
 func (x *GetCacheStatsRequest) Reset() {
 	*x = GetCacheStatsRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[99]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7659,7 +7923,7 @@ func (x *GetCacheStatsRequest) String() string {
 func (*GetCacheStatsRequest) ProtoMessage() {}
 
 func (x *GetCacheStatsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[99]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7672,7 +7936,7 @@ func (x *GetCacheStatsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCacheStatsRequest.ProtoReflect.Descriptor instead.
 func (*GetCacheStatsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{99}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{103}
 }
 
 // GetCacheStatsResponse returns cache statistics.
@@ -7698,7 +7962,7 @@ type GetCacheStatsResponse struct {
 
 func (x *GetCacheStatsResponse) Reset() {
 	*x = GetCacheStatsResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[100]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7710,7 +7974,7 @@ func (x *GetCacheStatsResponse) String() string {
 func (*GetCacheStatsResponse) ProtoMessage() {}
 
 func (x *GetCacheStatsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[100]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7723,7 +7987,7 @@ func (x *GetCacheStatsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCacheStatsResponse.ProtoReflect.Descriptor instead.
 func (*GetCacheStatsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{100}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *GetCacheStatsResponse) GetEnabled() bool {
@@ -7784,7 +8048,7 @@ type ClearCacheRequest struct {
 
 func (x *ClearCacheRequest) Reset() {
 	*x = ClearCacheRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[101]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7796,7 +8060,7 @@ func (x *ClearCacheRequest) String() string {
 func (*ClearCacheRequest) ProtoMessage() {}
 
 func (x *ClearCacheRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[101]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7809,7 +8073,7 @@ func (x *ClearCacheRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearCacheRequest.ProtoReflect.Descriptor instead.
 func (*ClearCacheRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{101}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{105}
 }
 
 // ClearCacheResponse confirms cache clear.
@@ -7825,7 +8089,7 @@ type ClearCacheResponse struct {
 
 func (x *ClearCacheResponse) Reset() {
 	*x = ClearCacheResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[102]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7837,7 +8101,7 @@ func (x *ClearCacheResponse) String() string {
 func (*ClearCacheResponse) ProtoMessage() {}
 
 func (x *ClearCacheResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[102]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7850,7 +8114,7 @@ func (x *ClearCacheResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearCacheResponse.ProtoReflect.Descriptor instead.
 func (*ClearCacheResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{102}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *ClearCacheResponse) GetSuccess() bool {
@@ -7876,7 +8140,7 @@ type GetCacheConfigRequest struct {
 
 func (x *GetCacheConfigRequest) Reset() {
 	*x = GetCacheConfigRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[103]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7888,7 +8152,7 @@ func (x *GetCacheConfigRequest) String() string {
 func (*GetCacheConfigRequest) ProtoMessage() {}
 
 func (x *GetCacheConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[103]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7901,7 +8165,7 @@ func (x *GetCacheConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCacheConfigRequest.ProtoReflect.Descriptor instead.
 func (*GetCacheConfigRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{103}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{107}
 }
 
 // GetCacheConfigResponse returns cache configuration.
@@ -7921,7 +8185,7 @@ type GetCacheConfigResponse struct {
 
 func (x *GetCacheConfigResponse) Reset() {
 	*x = GetCacheConfigResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[104]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7933,7 +8197,7 @@ func (x *GetCacheConfigResponse) String() string {
 func (*GetCacheConfigResponse) ProtoMessage() {}
 
 func (x *GetCacheConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[104]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7946,7 +8210,7 @@ func (x *GetCacheConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCacheConfigResponse.ProtoReflect.Descriptor instead.
 func (*GetCacheConfigResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{104}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *GetCacheConfigResponse) GetEnabled() bool {
@@ -7992,7 +8256,7 @@ type UpdateCacheConfigRequest struct {
 
 func (x *UpdateCacheConfigRequest) Reset() {
 	*x = UpdateCacheConfigRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[105]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8004,7 +8268,7 @@ func (x *UpdateCacheConfigRequest) String() string {
 func (*UpdateCacheConfigRequest) ProtoMessage() {}
 
 func (x *UpdateCacheConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[105]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8017,7 +8281,7 @@ func (x *UpdateCacheConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateCacheConfigRequest.ProtoReflect.Descriptor instead.
 func (*UpdateCacheConfigRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{105}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *UpdateCacheConfigRequest) GetEnabled() bool {
@@ -8054,7 +8318,7 @@ type UpdateCacheConfigResponse struct {
 
 func (x *UpdateCacheConfigResponse) Reset() {
 	*x = UpdateCacheConfigResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[106]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8066,7 +8330,7 @@ func (x *UpdateCacheConfigResponse) String() string {
 func (*UpdateCacheConfigResponse) ProtoMessage() {}
 
 func (x *UpdateCacheConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[106]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8079,7 +8343,7 @@ func (x *UpdateCacheConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateCacheConfigResponse.ProtoReflect.Descriptor instead.
 func (*UpdateCacheConfigResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{106}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *UpdateCacheConfigResponse) GetSuccess() bool {
@@ -8113,7 +8377,7 @@ type TSDataPoint struct {
 
 func (x *TSDataPoint) Reset() {
 	*x = TSDataPoint{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[107]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8125,7 +8389,7 @@ func (x *TSDataPoint) String() string {
 func (*TSDataPoint) ProtoMessage() {}
 
 func (x *TSDataPoint) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[107]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8138,7 +8402,7 @@ func (x *TSDataPoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSDataPoint.ProtoReflect.Descriptor instead.
 func (*TSDataPoint) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{107}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *TSDataPoint) GetMetric() string {
@@ -8184,7 +8448,7 @@ type TSRetentionPolicy struct {
 
 func (x *TSRetentionPolicy) Reset() {
 	*x = TSRetentionPolicy{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[108]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8196,7 +8460,7 @@ func (x *TSRetentionPolicy) String() string {
 func (*TSRetentionPolicy) ProtoMessage() {}
 
 func (x *TSRetentionPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[108]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8209,7 +8473,7 @@ func (x *TSRetentionPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSRetentionPolicy.ProtoReflect.Descriptor instead.
 func (*TSRetentionPolicy) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{108}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *TSRetentionPolicy) GetDurationSeconds() int64 {
@@ -8250,7 +8514,7 @@ type TSWritePointRequest struct {
 
 func (x *TSWritePointRequest) Reset() {
 	*x = TSWritePointRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[109]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8262,7 +8526,7 @@ func (x *TSWritePointRequest) String() string {
 func (*TSWritePointRequest) ProtoMessage() {}
 
 func (x *TSWritePointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[109]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8275,7 +8539,7 @@ func (x *TSWritePointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSWritePointRequest.ProtoReflect.Descriptor instead.
 func (*TSWritePointRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{109}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *TSWritePointRequest) GetMetric() string {
@@ -8319,7 +8583,7 @@ type TSWritePointResponse struct {
 
 func (x *TSWritePointResponse) Reset() {
 	*x = TSWritePointResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[110]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8331,7 +8595,7 @@ func (x *TSWritePointResponse) String() string {
 func (*TSWritePointResponse) ProtoMessage() {}
 
 func (x *TSWritePointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[110]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8344,7 +8608,7 @@ func (x *TSWritePointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSWritePointResponse.ProtoReflect.Descriptor instead.
 func (*TSWritePointResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{110}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *TSWritePointResponse) GetSuccess() bool {
@@ -8372,7 +8636,7 @@ type TSWriteBatchRequest struct {
 
 func (x *TSWriteBatchRequest) Reset() {
 	*x = TSWriteBatchRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[111]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8384,7 +8648,7 @@ func (x *TSWriteBatchRequest) String() string {
 func (*TSWriteBatchRequest) ProtoMessage() {}
 
 func (x *TSWriteBatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[111]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8397,7 +8661,7 @@ func (x *TSWriteBatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSWriteBatchRequest.ProtoReflect.Descriptor instead.
 func (*TSWriteBatchRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{111}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *TSWriteBatchRequest) GetPoints() []*TSDataPoint {
@@ -8422,7 +8686,7 @@ type TSWriteBatchResponse struct {
 
 func (x *TSWriteBatchResponse) Reset() {
 	*x = TSWriteBatchResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[112]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8434,7 +8698,7 @@ func (x *TSWriteBatchResponse) String() string {
 func (*TSWriteBatchResponse) ProtoMessage() {}
 
 func (x *TSWriteBatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[112]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8447,7 +8711,7 @@ func (x *TSWriteBatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSWriteBatchResponse.ProtoReflect.Descriptor instead.
 func (*TSWriteBatchResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{112}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *TSWriteBatchResponse) GetSuccess() bool {
@@ -8498,7 +8762,7 @@ type TSQueryRequest struct {
 
 func (x *TSQueryRequest) Reset() {
 	*x = TSQueryRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[113]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8510,7 +8774,7 @@ func (x *TSQueryRequest) String() string {
 func (*TSQueryRequest) ProtoMessage() {}
 
 func (x *TSQueryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[113]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8523,7 +8787,7 @@ func (x *TSQueryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSQueryRequest.ProtoReflect.Descriptor instead.
 func (*TSQueryRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{113}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *TSQueryRequest) GetMetric() string {
@@ -8606,7 +8870,7 @@ type TSGroupedResult struct {
 
 func (x *TSGroupedResult) Reset() {
 	*x = TSGroupedResult{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[114]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8618,7 +8882,7 @@ func (x *TSGroupedResult) String() string {
 func (*TSGroupedResult) ProtoMessage() {}
 
 func (x *TSGroupedResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[114]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8631,7 +8895,7 @@ func (x *TSGroupedResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSGroupedResult.ProtoReflect.Descriptor instead.
 func (*TSGroupedResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{114}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *TSGroupedResult) GetTags() map[string]string {
@@ -8685,7 +8949,7 @@ type TSQueryResponse struct {
 
 func (x *TSQueryResponse) Reset() {
 	*x = TSQueryResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[115]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8697,7 +8961,7 @@ func (x *TSQueryResponse) String() string {
 func (*TSQueryResponse) ProtoMessage() {}
 
 func (x *TSQueryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[115]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8710,7 +8974,7 @@ func (x *TSQueryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSQueryResponse.ProtoReflect.Descriptor instead.
 func (*TSQueryResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{115}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *TSQueryResponse) GetMetric() string {
@@ -8781,7 +9045,7 @@ type TSDeleteSeriesRequest struct {
 
 func (x *TSDeleteSeriesRequest) Reset() {
 	*x = TSDeleteSeriesRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[116]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8793,7 +9057,7 @@ func (x *TSDeleteSeriesRequest) String() string {
 func (*TSDeleteSeriesRequest) ProtoMessage() {}
 
 func (x *TSDeleteSeriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[116]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8806,7 +9070,7 @@ func (x *TSDeleteSeriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSDeleteSeriesRequest.ProtoReflect.Descriptor instead.
 func (*TSDeleteSeriesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{116}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *TSDeleteSeriesRequest) GetMetric() string {
@@ -8857,7 +9121,7 @@ type TSDeleteSeriesResponse struct {
 
 func (x *TSDeleteSeriesResponse) Reset() {
 	*x = TSDeleteSeriesResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[117]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8869,7 +9133,7 @@ func (x *TSDeleteSeriesResponse) String() string {
 func (*TSDeleteSeriesResponse) ProtoMessage() {}
 
 func (x *TSDeleteSeriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[117]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8882,7 +9146,7 @@ func (x *TSDeleteSeriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSDeleteSeriesResponse.ProtoReflect.Descriptor instead.
 func (*TSDeleteSeriesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{117}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *TSDeleteSeriesResponse) GetSuccess() bool {
@@ -8910,7 +9174,7 @@ type TSGetRetentionPolicyRequest struct {
 
 func (x *TSGetRetentionPolicyRequest) Reset() {
 	*x = TSGetRetentionPolicyRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[118]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8922,7 +9186,7 @@ func (x *TSGetRetentionPolicyRequest) String() string {
 func (*TSGetRetentionPolicyRequest) ProtoMessage() {}
 
 func (x *TSGetRetentionPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[118]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8935,7 +9199,7 @@ func (x *TSGetRetentionPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSGetRetentionPolicyRequest.ProtoReflect.Descriptor instead.
 func (*TSGetRetentionPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{118}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *TSGetRetentionPolicyRequest) GetMetric() string {
@@ -8960,7 +9224,7 @@ type TSGetRetentionPolicyResponse struct {
 
 func (x *TSGetRetentionPolicyResponse) Reset() {
 	*x = TSGetRetentionPolicyResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[119]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8972,7 +9236,7 @@ func (x *TSGetRetentionPolicyResponse) String() string {
 func (*TSGetRetentionPolicyResponse) ProtoMessage() {}
 
 func (x *TSGetRetentionPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[119]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8985,7 +9249,7 @@ func (x *TSGetRetentionPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSGetRetentionPolicyResponse.ProtoReflect.Descriptor instead.
 func (*TSGetRetentionPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{119}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *TSGetRetentionPolicyResponse) GetMetric() string {
@@ -9022,7 +9286,7 @@ type TSSetRetentionPolicyRequest struct {
 
 func (x *TSSetRetentionPolicyRequest) Reset() {
 	*x = TSSetRetentionPolicyRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[120]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9034,7 +9298,7 @@ func (x *TSSetRetentionPolicyRequest) String() string {
 func (*TSSetRetentionPolicyRequest) ProtoMessage() {}
 
 func (x *TSSetRetentionPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[120]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9047,7 +9311,7 @@ func (x *TSSetRetentionPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSSetRetentionPolicyRequest.ProtoReflect.Descriptor instead.
 func (*TSSetRetentionPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{120}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *TSSetRetentionPolicyRequest) GetMetric() string {
@@ -9077,7 +9341,7 @@ type TSSetRetentionPolicyResponse struct {
 
 func (x *TSSetRetentionPolicyResponse) Reset() {
 	*x = TSSetRetentionPolicyResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[121]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9089,7 +9353,7 @@ func (x *TSSetRetentionPolicyResponse) String() string {
 func (*TSSetRetentionPolicyResponse) ProtoMessage() {}
 
 func (x *TSSetRetentionPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[121]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9102,7 +9366,7 @@ func (x *TSSetRetentionPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSSetRetentionPolicyResponse.ProtoReflect.Descriptor instead.
 func (*TSSetRetentionPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{121}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *TSSetRetentionPolicyResponse) GetSuccess() bool {
@@ -9136,7 +9400,7 @@ type TSListMetricsRequest struct {
 
 func (x *TSListMetricsRequest) Reset() {
 	*x = TSListMetricsRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[122]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9148,7 +9412,7 @@ func (x *TSListMetricsRequest) String() string {
 func (*TSListMetricsRequest) ProtoMessage() {}
 
 func (x *TSListMetricsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[122]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9161,7 +9425,7 @@ func (x *TSListMetricsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSListMetricsRequest.ProtoReflect.Descriptor instead.
 func (*TSListMetricsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{122}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *TSListMetricsRequest) GetPrefix() string {
@@ -9207,7 +9471,7 @@ type TSListMetricsResponse struct {
 
 func (x *TSListMetricsResponse) Reset() {
 	*x = TSListMetricsResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[123]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9219,7 +9483,7 @@ func (x *TSListMetricsResponse) String() string {
 func (*TSListMetricsResponse) ProtoMessage() {}
 
 func (x *TSListMetricsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[123]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9232,7 +9496,7 @@ func (x *TSListMetricsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSListMetricsResponse.ProtoReflect.Descriptor instead.
 func (*TSListMetricsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{123}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *TSListMetricsResponse) GetMetrics() []string {
@@ -9515,7 +9779,21 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\bshard_id\x18\x03 \x01(\x04R\ashardId\"n\n" +
 	"\x13BatchDeleteResponse\x129\n" +
 	"\tresponses\x18\x01 \x03(\v2\x1b.quicbaas.v1.DeleteResponseR\tresponses\x12\x1c\n" +
-	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"\xd3\x01\n" +
+	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"\x95\x01\n" +
+	"\x15BatchExecuteOperation\x123\n" +
+	"\x04type\x18\x01 \x01(\x0e2\x1f.quicbaas.v1.BatchExecuteOpTypeR\x04type\x12\x1f\n" +
+	"\ventity_type\x18\x02 \x01(\tR\n" +
+	"entityType\x12\x10\n" +
+	"\x03key\x18\x03 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x04 \x01(\fR\x05value\"Y\n" +
+	"\x13BatchExecuteRequest\x12B\n" +
+	"\n" +
+	"operations\x18\x01 \x03(\v2\".quicbaas.v1.BatchExecuteOperationR\n" +
+	"operations\"2\n" +
+	"\x12BatchExecuteResult\x12\x1c\n" +
+	"\tsucceeded\x18\x01 \x01(\bR\tsucceeded\"Q\n" +
+	"\x14BatchExecuteResponse\x129\n" +
+	"\aresults\x18\x01 \x03(\v2\x1f.quicbaas.v1.BatchExecuteResultR\aresults\"\xd3\x01\n" +
 	"\x15StreamBatchPutRequest\x128\n" +
 	"\x06header\x18\x01 \x01(\v2\x1e.quicbaas.v1.StreamBatchHeaderH\x00R\x06header\x125\n" +
 	"\x05chunk\x18\x02 \x01(\v2\x1d.quicbaas.v1.StreamBatchChunkH\x00R\x05chunk\x12>\n" +
@@ -9994,7 +10272,11 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x0eWatchEventType\x12 \n" +
 	"\x1cWATCH_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14WATCH_EVENT_TYPE_PUT\x10\x01\x12\x1b\n" +
-	"\x17WATCH_EVENT_TYPE_DELETE\x10\x02*\xb3\x01\n" +
+	"\x17WATCH_EVENT_TYPE_DELETE\x10\x02*|\n" +
+	"\x12BatchExecuteOpType\x12%\n" +
+	"!BATCH_EXECUTE_OP_TYPE_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19BATCH_EXECUTE_OP_TYPE_PUT\x10\x01\x12 \n" +
+	"\x1cBATCH_EXECUTE_OP_TYPE_DELETE\x10\x02*\xb3\x01\n" +
 	"\rCompareTarget\x12\x1e\n" +
 	"\x1aCOMPARE_TARGET_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16COMPARE_TARGET_VERSION\x10\x01\x12\x18\n" +
@@ -10030,7 +10312,7 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x0eEncryptionType\x12\x1f\n" +
 	"\x1bENCRYPTION_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14ENCRYPTION_TYPE_NONE\x10\x01\x12\x1a\n" +
-	"\x16ENCRYPTION_TYPE_AES256\x10\x022\xaa+\n" +
+	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x92,\n" +
 	"\bQuicBaaS\x12D\n" +
 	"\x03Put\x12\x17.quicbaas.v1.PutRequest\x1a\x18.quicbaas.v1.PutResponse\"\n" +
 	"\xc2\xf3\x18\x06kv:put\x12D\n" +
@@ -10060,7 +10342,8 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\rTSListMetrics\x12!.quicbaas.v1.TSListMetricsRequest\x1a\".quicbaas.v1.TSListMetricsResponse\"\x1b\xc2\xf3\x18\x17timeseries:list_metrics\x12Z\n" +
 	"\bBatchPut\x12\x1c.quicbaas.v1.BatchPutRequest\x1a\x1d.quicbaas.v1.BatchPutResponse\"\x11\xc2\xf3\x18\rbatch:execute\x12Z\n" +
 	"\bBatchGet\x12\x1c.quicbaas.v1.BatchGetRequest\x1a\x1d.quicbaas.v1.BatchGetResponse\"\x11\xc2\xf3\x18\rbatch:execute\x12c\n" +
-	"\vBatchDelete\x12\x1f.quicbaas.v1.BatchDeleteRequest\x1a .quicbaas.v1.BatchDeleteResponse\"\x11\xc2\xf3\x18\rbatch:execute\x12p\n" +
+	"\vBatchDelete\x12\x1f.quicbaas.v1.BatchDeleteRequest\x1a .quicbaas.v1.BatchDeleteResponse\"\x11\xc2\xf3\x18\rbatch:execute\x12f\n" +
+	"\fBatchExecute\x12 .quicbaas.v1.BatchExecuteRequest\x1a!.quicbaas.v1.BatchExecuteResponse\"\x11\xc2\xf3\x18\rbatch:execute\x12p\n" +
 	"\x0eStreamBatchPut\x12\".quicbaas.v1.StreamBatchPutRequest\x1a#.quicbaas.v1.StreamBatchPutResponse\"\x11\xc2\xf3\x18\rbatch:execute(\x010\x01\x12i\n" +
 	"\vTransaction\x12\x1f.quicbaas.v1.TransactionRequest\x1a .quicbaas.v1.TransactionResponse\"\x17\xc2\xf3\x18\x13transaction:execute\x12A\n" +
 	"\x06Health\x12\x1a.quicbaas.v1.HealthRequest\x1a\x1b.quicbaas.v1.HealthResponse\x12f\n" +
@@ -10109,370 +10392,380 @@ func file_api_proto_quicbaas_proto_rawDescGZIP() []byte {
 	return file_api_proto_quicbaas_proto_rawDescData
 }
 
-var file_api_proto_quicbaas_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
-var file_api_proto_quicbaas_proto_msgTypes = make([]protoimpl.MessageInfo, 144)
+var file_api_proto_quicbaas_proto_enumTypes = make([]protoimpl.EnumInfo, 11)
+var file_api_proto_quicbaas_proto_msgTypes = make([]protoimpl.MessageInfo, 148)
 var file_api_proto_quicbaas_proto_goTypes = []any{
 	(ConsistencyLevel)(0),                // 0: quicbaas.v1.ConsistencyLevel
 	(AggregateFunction)(0),               // 1: quicbaas.v1.AggregateFunction
 	(HealthStatus)(0),                    // 2: quicbaas.v1.HealthStatus
 	(WatchEventType)(0),                  // 3: quicbaas.v1.WatchEventType
-	(CompareTarget)(0),                   // 4: quicbaas.v1.CompareTarget
-	(CompareOperator)(0),                 // 5: quicbaas.v1.CompareOperator
-	(TransactionOpType)(0),               // 6: quicbaas.v1.TransactionOpType
-	(BackupType)(0),                      // 7: quicbaas.v1.BackupType
-	(CompressionType)(0),                 // 8: quicbaas.v1.CompressionType
-	(EncryptionType)(0),                  // 9: quicbaas.v1.EncryptionType
-	(*PutRequest)(nil),                   // 10: quicbaas.v1.PutRequest
-	(*PutResponse)(nil),                  // 11: quicbaas.v1.PutResponse
-	(*GetRequest)(nil),                   // 12: quicbaas.v1.GetRequest
-	(*GetResponse)(nil),                  // 13: quicbaas.v1.GetResponse
-	(*DeleteRequest)(nil),                // 14: quicbaas.v1.DeleteRequest
-	(*DeleteResponse)(nil),               // 15: quicbaas.v1.DeleteResponse
-	(*ListRequest)(nil),                  // 16: quicbaas.v1.ListRequest
-	(*ListResponse)(nil),                 // 17: quicbaas.v1.ListResponse
-	(*ListEntityTypesRequest)(nil),       // 18: quicbaas.v1.ListEntityTypesRequest
-	(*ListEntityTypesResponse)(nil),      // 19: quicbaas.v1.ListEntityTypesResponse
-	(*Entity)(nil),                       // 20: quicbaas.v1.Entity
-	(*WatchRequest)(nil),                 // 21: quicbaas.v1.WatchRequest
-	(*WatchEvent)(nil),                   // 22: quicbaas.v1.WatchEvent
-	(*WatchResponse)(nil),                // 23: quicbaas.v1.WatchResponse
-	(*QueryRequest)(nil),                 // 24: quicbaas.v1.QueryRequest
-	(*QueryResponse)(nil),                // 25: quicbaas.v1.QueryResponse
-	(*ScanRequest)(nil),                  // 26: quicbaas.v1.ScanRequest
-	(*ScanResponse)(nil),                 // 27: quicbaas.v1.ScanResponse
-	(*ClusterStatusRequest)(nil),         // 28: quicbaas.v1.ClusterStatusRequest
-	(*ClusterStatusResponse)(nil),        // 29: quicbaas.v1.ClusterStatusResponse
-	(*NodeInfo)(nil),                     // 30: quicbaas.v1.NodeInfo
-	(*ShardInfo)(nil),                    // 31: quicbaas.v1.ShardInfo
-	(*GetLeaderRequest)(nil),             // 32: quicbaas.v1.GetLeaderRequest
-	(*GetLeaderResponse)(nil),            // 33: quicbaas.v1.GetLeaderResponse
-	(*AggregateRequest)(nil),             // 34: quicbaas.v1.AggregateRequest
-	(*AggregateResponse)(nil),            // 35: quicbaas.v1.AggregateResponse
-	(*GroupedResult)(nil),                // 36: quicbaas.v1.GroupedResult
-	(*TimeSeriesQueryRequest)(nil),       // 37: quicbaas.v1.TimeSeriesQueryRequest
-	(*TimeSeriesQueryResponse)(nil),      // 38: quicbaas.v1.TimeSeriesQueryResponse
-	(*TimeSeriesPoint)(nil),              // 39: quicbaas.v1.TimeSeriesPoint
-	(*BatchPutRequest)(nil),              // 40: quicbaas.v1.BatchPutRequest
-	(*BatchPutResponse)(nil),             // 41: quicbaas.v1.BatchPutResponse
-	(*BatchGetRequest)(nil),              // 42: quicbaas.v1.BatchGetRequest
-	(*BatchGetResponse)(nil),             // 43: quicbaas.v1.BatchGetResponse
-	(*BatchDeleteRequest)(nil),           // 44: quicbaas.v1.BatchDeleteRequest
-	(*BatchDeleteResponse)(nil),          // 45: quicbaas.v1.BatchDeleteResponse
-	(*StreamBatchPutRequest)(nil),        // 46: quicbaas.v1.StreamBatchPutRequest
-	(*StreamBatchHeader)(nil),            // 47: quicbaas.v1.StreamBatchHeader
-	(*BatchCondition)(nil),               // 48: quicbaas.v1.BatchCondition
-	(*StreamBatchChunk)(nil),             // 49: quicbaas.v1.StreamBatchChunk
-	(*StreamBatchComplete)(nil),          // 50: quicbaas.v1.StreamBatchComplete
-	(*StreamBatchPutResponse)(nil),       // 51: quicbaas.v1.StreamBatchPutResponse
-	(*StreamBatchProgress)(nil),          // 52: quicbaas.v1.StreamBatchProgress
-	(*StreamBatchResult)(nil),            // 53: quicbaas.v1.StreamBatchResult
-	(*HealthRequest)(nil),                // 54: quicbaas.v1.HealthRequest
-	(*HealthResponse)(nil),               // 55: quicbaas.v1.HealthResponse
-	(*ComponentHealth)(nil),              // 56: quicbaas.v1.ComponentHealth
-	(*CompareCondition)(nil),             // 57: quicbaas.v1.CompareCondition
-	(*TransactionOp)(nil),                // 58: quicbaas.v1.TransactionOp
-	(*TransactionRequest)(nil),           // 59: quicbaas.v1.TransactionRequest
-	(*TransactionOpResponse)(nil),        // 60: quicbaas.v1.TransactionOpResponse
-	(*TransactionResponse)(nil),          // 61: quicbaas.v1.TransactionResponse
-	(*CreateBackupRequest)(nil),          // 62: quicbaas.v1.CreateBackupRequest
-	(*CreateBackupResponse)(nil),         // 63: quicbaas.v1.CreateBackupResponse
-	(*ListBackupsRequest)(nil),           // 64: quicbaas.v1.ListBackupsRequest
-	(*ListBackupsResponse)(nil),          // 65: quicbaas.v1.ListBackupsResponse
-	(*BackupInfo)(nil),                   // 66: quicbaas.v1.BackupInfo
-	(*RestoreBackupRequest)(nil),         // 67: quicbaas.v1.RestoreBackupRequest
-	(*RestoreBackupResponse)(nil),        // 68: quicbaas.v1.RestoreBackupResponse
-	(*DeleteBackupRequest)(nil),          // 69: quicbaas.v1.DeleteBackupRequest
-	(*DeleteBackupResponse)(nil),         // 70: quicbaas.v1.DeleteBackupResponse
-	(*VerifyBackupRequest)(nil),          // 71: quicbaas.v1.VerifyBackupRequest
-	(*VerifyBackupResponse)(nil),         // 72: quicbaas.v1.VerifyBackupResponse
-	(*LoginRequest)(nil),                 // 73: quicbaas.v1.LoginRequest
-	(*LoginResponse)(nil),                // 74: quicbaas.v1.LoginResponse
-	(*LogoutRequest)(nil),                // 75: quicbaas.v1.LogoutRequest
-	(*LogoutResponse)(nil),               // 76: quicbaas.v1.LogoutResponse
-	(*RefreshTokenRequest)(nil),          // 77: quicbaas.v1.RefreshTokenRequest
-	(*RefreshTokenResponse)(nil),         // 78: quicbaas.v1.RefreshTokenResponse
-	(*ValidateTokenRequest)(nil),         // 79: quicbaas.v1.ValidateTokenRequest
-	(*ValidateTokenResponse)(nil),        // 80: quicbaas.v1.ValidateTokenResponse
-	(*IntrospectTokenRequest)(nil),       // 81: quicbaas.v1.IntrospectTokenRequest
-	(*IntrospectTokenResponse)(nil),      // 82: quicbaas.v1.IntrospectTokenResponse
-	(*CreateRoleRequest)(nil),            // 83: quicbaas.v1.CreateRoleRequest
-	(*Permission)(nil),                   // 84: quicbaas.v1.Permission
-	(*CreateRoleResponse)(nil),           // 85: quicbaas.v1.CreateRoleResponse
-	(*DeleteRoleRequest)(nil),            // 86: quicbaas.v1.DeleteRoleRequest
-	(*DeleteRoleResponse)(nil),           // 87: quicbaas.v1.DeleteRoleResponse
-	(*ListRolesRequest)(nil),             // 88: quicbaas.v1.ListRolesRequest
-	(*ListRolesResponse)(nil),            // 89: quicbaas.v1.ListRolesResponse
-	(*RoleInfo)(nil),                     // 90: quicbaas.v1.RoleInfo
-	(*AssignRoleRequest)(nil),            // 91: quicbaas.v1.AssignRoleRequest
-	(*AssignRoleResponse)(nil),           // 92: quicbaas.v1.AssignRoleResponse
-	(*RevokeRoleRequest)(nil),            // 93: quicbaas.v1.RevokeRoleRequest
-	(*RevokeRoleResponse)(nil),           // 94: quicbaas.v1.RevokeRoleResponse
-	(*MigrateDataRequest)(nil),           // 95: quicbaas.v1.MigrateDataRequest
-	(*MigrateDataResponse)(nil),          // 96: quicbaas.v1.MigrateDataResponse
-	(*GetMigrationProgressRequest)(nil),  // 97: quicbaas.v1.GetMigrationProgressRequest
-	(*GetMigrationProgressResponse)(nil), // 98: quicbaas.v1.GetMigrationProgressResponse
-	(*RebalanceClusterRequest)(nil),      // 99: quicbaas.v1.RebalanceClusterRequest
-	(*RebalanceClusterResponse)(nil),     // 100: quicbaas.v1.RebalanceClusterResponse
-	(*GetRebalanceProgressRequest)(nil),  // 101: quicbaas.v1.GetRebalanceProgressRequest
-	(*GetRebalanceProgressResponse)(nil), // 102: quicbaas.v1.GetRebalanceProgressResponse
-	(*ReplaceNodeRequest)(nil),           // 103: quicbaas.v1.ReplaceNodeRequest
-	(*ReplaceNodeResponse)(nil),          // 104: quicbaas.v1.ReplaceNodeResponse
-	(*UpgradeNodeRequest)(nil),           // 105: quicbaas.v1.UpgradeNodeRequest
-	(*UpgradeNodeResponse)(nil),          // 106: quicbaas.v1.UpgradeNodeResponse
-	(*GetUpgradeStatusRequest)(nil),      // 107: quicbaas.v1.GetUpgradeStatusRequest
-	(*GetUpgradeStatusResponse)(nil),     // 108: quicbaas.v1.GetUpgradeStatusResponse
-	(*GetCacheStatsRequest)(nil),         // 109: quicbaas.v1.GetCacheStatsRequest
-	(*GetCacheStatsResponse)(nil),        // 110: quicbaas.v1.GetCacheStatsResponse
-	(*ClearCacheRequest)(nil),            // 111: quicbaas.v1.ClearCacheRequest
-	(*ClearCacheResponse)(nil),           // 112: quicbaas.v1.ClearCacheResponse
-	(*GetCacheConfigRequest)(nil),        // 113: quicbaas.v1.GetCacheConfigRequest
-	(*GetCacheConfigResponse)(nil),       // 114: quicbaas.v1.GetCacheConfigResponse
-	(*UpdateCacheConfigRequest)(nil),     // 115: quicbaas.v1.UpdateCacheConfigRequest
-	(*UpdateCacheConfigResponse)(nil),    // 116: quicbaas.v1.UpdateCacheConfigResponse
-	(*TSDataPoint)(nil),                  // 117: quicbaas.v1.TSDataPoint
-	(*TSRetentionPolicy)(nil),            // 118: quicbaas.v1.TSRetentionPolicy
-	(*TSWritePointRequest)(nil),          // 119: quicbaas.v1.TSWritePointRequest
-	(*TSWritePointResponse)(nil),         // 120: quicbaas.v1.TSWritePointResponse
-	(*TSWriteBatchRequest)(nil),          // 121: quicbaas.v1.TSWriteBatchRequest
-	(*TSWriteBatchResponse)(nil),         // 122: quicbaas.v1.TSWriteBatchResponse
-	(*TSQueryRequest)(nil),               // 123: quicbaas.v1.TSQueryRequest
-	(*TSGroupedResult)(nil),              // 124: quicbaas.v1.TSGroupedResult
-	(*TSQueryResponse)(nil),              // 125: quicbaas.v1.TSQueryResponse
-	(*TSDeleteSeriesRequest)(nil),        // 126: quicbaas.v1.TSDeleteSeriesRequest
-	(*TSDeleteSeriesResponse)(nil),       // 127: quicbaas.v1.TSDeleteSeriesResponse
-	(*TSGetRetentionPolicyRequest)(nil),  // 128: quicbaas.v1.TSGetRetentionPolicyRequest
-	(*TSGetRetentionPolicyResponse)(nil), // 129: quicbaas.v1.TSGetRetentionPolicyResponse
-	(*TSSetRetentionPolicyRequest)(nil),  // 130: quicbaas.v1.TSSetRetentionPolicyRequest
-	(*TSSetRetentionPolicyResponse)(nil), // 131: quicbaas.v1.TSSetRetentionPolicyResponse
-	(*TSListMetricsRequest)(nil),         // 132: quicbaas.v1.TSListMetricsRequest
-	(*TSListMetricsResponse)(nil),        // 133: quicbaas.v1.TSListMetricsResponse
-	nil,                                  // 134: quicbaas.v1.PutRequest.MetadataEntry
-	nil,                                  // 135: quicbaas.v1.GetResponse.MetadataEntry
-	nil,                                  // 136: quicbaas.v1.Entity.MetadataEntry
-	nil,                                  // 137: quicbaas.v1.NodeInfo.MetricsEntry
-	nil,                                  // 138: quicbaas.v1.ShardInfo.MetricsEntry
-	nil,                                  // 139: quicbaas.v1.TimeSeriesPoint.MetadataEntry
-	nil,                                  // 140: quicbaas.v1.HealthResponse.DetailsEntry
-	nil,                                  // 141: quicbaas.v1.ComponentHealth.MetricsEntry
-	nil,                                  // 142: quicbaas.v1.TransactionOp.MetadataEntry
-	nil,                                  // 143: quicbaas.v1.TransactionOpResponse.MetadataEntry
-	nil,                                  // 144: quicbaas.v1.CreateBackupRequest.TagsEntry
-	nil,                                  // 145: quicbaas.v1.BackupInfo.TagsEntry
-	nil,                                  // 146: quicbaas.v1.RebalanceClusterRequest.TargetDistributionEntry
-	nil,                                  // 147: quicbaas.v1.TSDataPoint.TagsEntry
-	nil,                                  // 148: quicbaas.v1.TSWritePointRequest.TagsEntry
-	nil,                                  // 149: quicbaas.v1.TSQueryRequest.TagsEntry
-	nil,                                  // 150: quicbaas.v1.TSGroupedResult.TagsEntry
-	nil,                                  // 151: quicbaas.v1.TSQueryResponse.TagsEntry
-	nil,                                  // 152: quicbaas.v1.TSDeleteSeriesRequest.TagsEntry
-	nil,                                  // 153: quicbaas.v1.TSListMetricsRequest.TagsEntry
-	(*AddNodeRequest)(nil),               // 154: quicbaas.v1.AddNodeRequest
-	(*RemoveNodeRequest)(nil),            // 155: quicbaas.v1.RemoveNodeRequest
-	(*CreateShardRequest)(nil),           // 156: quicbaas.v1.CreateShardRequest
-	(*AddNodeResponse)(nil),              // 157: quicbaas.v1.AddNodeResponse
-	(*RemoveNodeResponse)(nil),           // 158: quicbaas.v1.RemoveNodeResponse
-	(*CreateShardResponse)(nil),          // 159: quicbaas.v1.CreateShardResponse
+	(BatchExecuteOpType)(0),              // 4: quicbaas.v1.BatchExecuteOpType
+	(CompareTarget)(0),                   // 5: quicbaas.v1.CompareTarget
+	(CompareOperator)(0),                 // 6: quicbaas.v1.CompareOperator
+	(TransactionOpType)(0),               // 7: quicbaas.v1.TransactionOpType
+	(BackupType)(0),                      // 8: quicbaas.v1.BackupType
+	(CompressionType)(0),                 // 9: quicbaas.v1.CompressionType
+	(EncryptionType)(0),                  // 10: quicbaas.v1.EncryptionType
+	(*PutRequest)(nil),                   // 11: quicbaas.v1.PutRequest
+	(*PutResponse)(nil),                  // 12: quicbaas.v1.PutResponse
+	(*GetRequest)(nil),                   // 13: quicbaas.v1.GetRequest
+	(*GetResponse)(nil),                  // 14: quicbaas.v1.GetResponse
+	(*DeleteRequest)(nil),                // 15: quicbaas.v1.DeleteRequest
+	(*DeleteResponse)(nil),               // 16: quicbaas.v1.DeleteResponse
+	(*ListRequest)(nil),                  // 17: quicbaas.v1.ListRequest
+	(*ListResponse)(nil),                 // 18: quicbaas.v1.ListResponse
+	(*ListEntityTypesRequest)(nil),       // 19: quicbaas.v1.ListEntityTypesRequest
+	(*ListEntityTypesResponse)(nil),      // 20: quicbaas.v1.ListEntityTypesResponse
+	(*Entity)(nil),                       // 21: quicbaas.v1.Entity
+	(*WatchRequest)(nil),                 // 22: quicbaas.v1.WatchRequest
+	(*WatchEvent)(nil),                   // 23: quicbaas.v1.WatchEvent
+	(*WatchResponse)(nil),                // 24: quicbaas.v1.WatchResponse
+	(*QueryRequest)(nil),                 // 25: quicbaas.v1.QueryRequest
+	(*QueryResponse)(nil),                // 26: quicbaas.v1.QueryResponse
+	(*ScanRequest)(nil),                  // 27: quicbaas.v1.ScanRequest
+	(*ScanResponse)(nil),                 // 28: quicbaas.v1.ScanResponse
+	(*ClusterStatusRequest)(nil),         // 29: quicbaas.v1.ClusterStatusRequest
+	(*ClusterStatusResponse)(nil),        // 30: quicbaas.v1.ClusterStatusResponse
+	(*NodeInfo)(nil),                     // 31: quicbaas.v1.NodeInfo
+	(*ShardInfo)(nil),                    // 32: quicbaas.v1.ShardInfo
+	(*GetLeaderRequest)(nil),             // 33: quicbaas.v1.GetLeaderRequest
+	(*GetLeaderResponse)(nil),            // 34: quicbaas.v1.GetLeaderResponse
+	(*AggregateRequest)(nil),             // 35: quicbaas.v1.AggregateRequest
+	(*AggregateResponse)(nil),            // 36: quicbaas.v1.AggregateResponse
+	(*GroupedResult)(nil),                // 37: quicbaas.v1.GroupedResult
+	(*TimeSeriesQueryRequest)(nil),       // 38: quicbaas.v1.TimeSeriesQueryRequest
+	(*TimeSeriesQueryResponse)(nil),      // 39: quicbaas.v1.TimeSeriesQueryResponse
+	(*TimeSeriesPoint)(nil),              // 40: quicbaas.v1.TimeSeriesPoint
+	(*BatchPutRequest)(nil),              // 41: quicbaas.v1.BatchPutRequest
+	(*BatchPutResponse)(nil),             // 42: quicbaas.v1.BatchPutResponse
+	(*BatchGetRequest)(nil),              // 43: quicbaas.v1.BatchGetRequest
+	(*BatchGetResponse)(nil),             // 44: quicbaas.v1.BatchGetResponse
+	(*BatchDeleteRequest)(nil),           // 45: quicbaas.v1.BatchDeleteRequest
+	(*BatchDeleteResponse)(nil),          // 46: quicbaas.v1.BatchDeleteResponse
+	(*BatchExecuteOperation)(nil),        // 47: quicbaas.v1.BatchExecuteOperation
+	(*BatchExecuteRequest)(nil),          // 48: quicbaas.v1.BatchExecuteRequest
+	(*BatchExecuteResult)(nil),           // 49: quicbaas.v1.BatchExecuteResult
+	(*BatchExecuteResponse)(nil),         // 50: quicbaas.v1.BatchExecuteResponse
+	(*StreamBatchPutRequest)(nil),        // 51: quicbaas.v1.StreamBatchPutRequest
+	(*StreamBatchHeader)(nil),            // 52: quicbaas.v1.StreamBatchHeader
+	(*BatchCondition)(nil),               // 53: quicbaas.v1.BatchCondition
+	(*StreamBatchChunk)(nil),             // 54: quicbaas.v1.StreamBatchChunk
+	(*StreamBatchComplete)(nil),          // 55: quicbaas.v1.StreamBatchComplete
+	(*StreamBatchPutResponse)(nil),       // 56: quicbaas.v1.StreamBatchPutResponse
+	(*StreamBatchProgress)(nil),          // 57: quicbaas.v1.StreamBatchProgress
+	(*StreamBatchResult)(nil),            // 58: quicbaas.v1.StreamBatchResult
+	(*HealthRequest)(nil),                // 59: quicbaas.v1.HealthRequest
+	(*HealthResponse)(nil),               // 60: quicbaas.v1.HealthResponse
+	(*ComponentHealth)(nil),              // 61: quicbaas.v1.ComponentHealth
+	(*CompareCondition)(nil),             // 62: quicbaas.v1.CompareCondition
+	(*TransactionOp)(nil),                // 63: quicbaas.v1.TransactionOp
+	(*TransactionRequest)(nil),           // 64: quicbaas.v1.TransactionRequest
+	(*TransactionOpResponse)(nil),        // 65: quicbaas.v1.TransactionOpResponse
+	(*TransactionResponse)(nil),          // 66: quicbaas.v1.TransactionResponse
+	(*CreateBackupRequest)(nil),          // 67: quicbaas.v1.CreateBackupRequest
+	(*CreateBackupResponse)(nil),         // 68: quicbaas.v1.CreateBackupResponse
+	(*ListBackupsRequest)(nil),           // 69: quicbaas.v1.ListBackupsRequest
+	(*ListBackupsResponse)(nil),          // 70: quicbaas.v1.ListBackupsResponse
+	(*BackupInfo)(nil),                   // 71: quicbaas.v1.BackupInfo
+	(*RestoreBackupRequest)(nil),         // 72: quicbaas.v1.RestoreBackupRequest
+	(*RestoreBackupResponse)(nil),        // 73: quicbaas.v1.RestoreBackupResponse
+	(*DeleteBackupRequest)(nil),          // 74: quicbaas.v1.DeleteBackupRequest
+	(*DeleteBackupResponse)(nil),         // 75: quicbaas.v1.DeleteBackupResponse
+	(*VerifyBackupRequest)(nil),          // 76: quicbaas.v1.VerifyBackupRequest
+	(*VerifyBackupResponse)(nil),         // 77: quicbaas.v1.VerifyBackupResponse
+	(*LoginRequest)(nil),                 // 78: quicbaas.v1.LoginRequest
+	(*LoginResponse)(nil),                // 79: quicbaas.v1.LoginResponse
+	(*LogoutRequest)(nil),                // 80: quicbaas.v1.LogoutRequest
+	(*LogoutResponse)(nil),               // 81: quicbaas.v1.LogoutResponse
+	(*RefreshTokenRequest)(nil),          // 82: quicbaas.v1.RefreshTokenRequest
+	(*RefreshTokenResponse)(nil),         // 83: quicbaas.v1.RefreshTokenResponse
+	(*ValidateTokenRequest)(nil),         // 84: quicbaas.v1.ValidateTokenRequest
+	(*ValidateTokenResponse)(nil),        // 85: quicbaas.v1.ValidateTokenResponse
+	(*IntrospectTokenRequest)(nil),       // 86: quicbaas.v1.IntrospectTokenRequest
+	(*IntrospectTokenResponse)(nil),      // 87: quicbaas.v1.IntrospectTokenResponse
+	(*CreateRoleRequest)(nil),            // 88: quicbaas.v1.CreateRoleRequest
+	(*Permission)(nil),                   // 89: quicbaas.v1.Permission
+	(*CreateRoleResponse)(nil),           // 90: quicbaas.v1.CreateRoleResponse
+	(*DeleteRoleRequest)(nil),            // 91: quicbaas.v1.DeleteRoleRequest
+	(*DeleteRoleResponse)(nil),           // 92: quicbaas.v1.DeleteRoleResponse
+	(*ListRolesRequest)(nil),             // 93: quicbaas.v1.ListRolesRequest
+	(*ListRolesResponse)(nil),            // 94: quicbaas.v1.ListRolesResponse
+	(*RoleInfo)(nil),                     // 95: quicbaas.v1.RoleInfo
+	(*AssignRoleRequest)(nil),            // 96: quicbaas.v1.AssignRoleRequest
+	(*AssignRoleResponse)(nil),           // 97: quicbaas.v1.AssignRoleResponse
+	(*RevokeRoleRequest)(nil),            // 98: quicbaas.v1.RevokeRoleRequest
+	(*RevokeRoleResponse)(nil),           // 99: quicbaas.v1.RevokeRoleResponse
+	(*MigrateDataRequest)(nil),           // 100: quicbaas.v1.MigrateDataRequest
+	(*MigrateDataResponse)(nil),          // 101: quicbaas.v1.MigrateDataResponse
+	(*GetMigrationProgressRequest)(nil),  // 102: quicbaas.v1.GetMigrationProgressRequest
+	(*GetMigrationProgressResponse)(nil), // 103: quicbaas.v1.GetMigrationProgressResponse
+	(*RebalanceClusterRequest)(nil),      // 104: quicbaas.v1.RebalanceClusterRequest
+	(*RebalanceClusterResponse)(nil),     // 105: quicbaas.v1.RebalanceClusterResponse
+	(*GetRebalanceProgressRequest)(nil),  // 106: quicbaas.v1.GetRebalanceProgressRequest
+	(*GetRebalanceProgressResponse)(nil), // 107: quicbaas.v1.GetRebalanceProgressResponse
+	(*ReplaceNodeRequest)(nil),           // 108: quicbaas.v1.ReplaceNodeRequest
+	(*ReplaceNodeResponse)(nil),          // 109: quicbaas.v1.ReplaceNodeResponse
+	(*UpgradeNodeRequest)(nil),           // 110: quicbaas.v1.UpgradeNodeRequest
+	(*UpgradeNodeResponse)(nil),          // 111: quicbaas.v1.UpgradeNodeResponse
+	(*GetUpgradeStatusRequest)(nil),      // 112: quicbaas.v1.GetUpgradeStatusRequest
+	(*GetUpgradeStatusResponse)(nil),     // 113: quicbaas.v1.GetUpgradeStatusResponse
+	(*GetCacheStatsRequest)(nil),         // 114: quicbaas.v1.GetCacheStatsRequest
+	(*GetCacheStatsResponse)(nil),        // 115: quicbaas.v1.GetCacheStatsResponse
+	(*ClearCacheRequest)(nil),            // 116: quicbaas.v1.ClearCacheRequest
+	(*ClearCacheResponse)(nil),           // 117: quicbaas.v1.ClearCacheResponse
+	(*GetCacheConfigRequest)(nil),        // 118: quicbaas.v1.GetCacheConfigRequest
+	(*GetCacheConfigResponse)(nil),       // 119: quicbaas.v1.GetCacheConfigResponse
+	(*UpdateCacheConfigRequest)(nil),     // 120: quicbaas.v1.UpdateCacheConfigRequest
+	(*UpdateCacheConfigResponse)(nil),    // 121: quicbaas.v1.UpdateCacheConfigResponse
+	(*TSDataPoint)(nil),                  // 122: quicbaas.v1.TSDataPoint
+	(*TSRetentionPolicy)(nil),            // 123: quicbaas.v1.TSRetentionPolicy
+	(*TSWritePointRequest)(nil),          // 124: quicbaas.v1.TSWritePointRequest
+	(*TSWritePointResponse)(nil),         // 125: quicbaas.v1.TSWritePointResponse
+	(*TSWriteBatchRequest)(nil),          // 126: quicbaas.v1.TSWriteBatchRequest
+	(*TSWriteBatchResponse)(nil),         // 127: quicbaas.v1.TSWriteBatchResponse
+	(*TSQueryRequest)(nil),               // 128: quicbaas.v1.TSQueryRequest
+	(*TSGroupedResult)(nil),              // 129: quicbaas.v1.TSGroupedResult
+	(*TSQueryResponse)(nil),              // 130: quicbaas.v1.TSQueryResponse
+	(*TSDeleteSeriesRequest)(nil),        // 131: quicbaas.v1.TSDeleteSeriesRequest
+	(*TSDeleteSeriesResponse)(nil),       // 132: quicbaas.v1.TSDeleteSeriesResponse
+	(*TSGetRetentionPolicyRequest)(nil),  // 133: quicbaas.v1.TSGetRetentionPolicyRequest
+	(*TSGetRetentionPolicyResponse)(nil), // 134: quicbaas.v1.TSGetRetentionPolicyResponse
+	(*TSSetRetentionPolicyRequest)(nil),  // 135: quicbaas.v1.TSSetRetentionPolicyRequest
+	(*TSSetRetentionPolicyResponse)(nil), // 136: quicbaas.v1.TSSetRetentionPolicyResponse
+	(*TSListMetricsRequest)(nil),         // 137: quicbaas.v1.TSListMetricsRequest
+	(*TSListMetricsResponse)(nil),        // 138: quicbaas.v1.TSListMetricsResponse
+	nil,                                  // 139: quicbaas.v1.PutRequest.MetadataEntry
+	nil,                                  // 140: quicbaas.v1.GetResponse.MetadataEntry
+	nil,                                  // 141: quicbaas.v1.Entity.MetadataEntry
+	nil,                                  // 142: quicbaas.v1.NodeInfo.MetricsEntry
+	nil,                                  // 143: quicbaas.v1.ShardInfo.MetricsEntry
+	nil,                                  // 144: quicbaas.v1.TimeSeriesPoint.MetadataEntry
+	nil,                                  // 145: quicbaas.v1.HealthResponse.DetailsEntry
+	nil,                                  // 146: quicbaas.v1.ComponentHealth.MetricsEntry
+	nil,                                  // 147: quicbaas.v1.TransactionOp.MetadataEntry
+	nil,                                  // 148: quicbaas.v1.TransactionOpResponse.MetadataEntry
+	nil,                                  // 149: quicbaas.v1.CreateBackupRequest.TagsEntry
+	nil,                                  // 150: quicbaas.v1.BackupInfo.TagsEntry
+	nil,                                  // 151: quicbaas.v1.RebalanceClusterRequest.TargetDistributionEntry
+	nil,                                  // 152: quicbaas.v1.TSDataPoint.TagsEntry
+	nil,                                  // 153: quicbaas.v1.TSWritePointRequest.TagsEntry
+	nil,                                  // 154: quicbaas.v1.TSQueryRequest.TagsEntry
+	nil,                                  // 155: quicbaas.v1.TSGroupedResult.TagsEntry
+	nil,                                  // 156: quicbaas.v1.TSQueryResponse.TagsEntry
+	nil,                                  // 157: quicbaas.v1.TSDeleteSeriesRequest.TagsEntry
+	nil,                                  // 158: quicbaas.v1.TSListMetricsRequest.TagsEntry
+	(*AddNodeRequest)(nil),               // 159: quicbaas.v1.AddNodeRequest
+	(*RemoveNodeRequest)(nil),            // 160: quicbaas.v1.RemoveNodeRequest
+	(*CreateShardRequest)(nil),           // 161: quicbaas.v1.CreateShardRequest
+	(*AddNodeResponse)(nil),              // 162: quicbaas.v1.AddNodeResponse
+	(*RemoveNodeResponse)(nil),           // 163: quicbaas.v1.RemoveNodeResponse
+	(*CreateShardResponse)(nil),          // 164: quicbaas.v1.CreateShardResponse
 }
 var file_api_proto_quicbaas_proto_depIdxs = []int32{
 	0,   // 0: quicbaas.v1.PutRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	134, // 1: quicbaas.v1.PutRequest.metadata:type_name -> quicbaas.v1.PutRequest.MetadataEntry
+	139, // 1: quicbaas.v1.PutRequest.metadata:type_name -> quicbaas.v1.PutRequest.MetadataEntry
 	0,   // 2: quicbaas.v1.GetRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	135, // 3: quicbaas.v1.GetResponse.metadata:type_name -> quicbaas.v1.GetResponse.MetadataEntry
+	140, // 3: quicbaas.v1.GetResponse.metadata:type_name -> quicbaas.v1.GetResponse.MetadataEntry
 	0,   // 4: quicbaas.v1.DeleteRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
 	0,   // 5: quicbaas.v1.ListRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	20,  // 6: quicbaas.v1.ListResponse.entities:type_name -> quicbaas.v1.Entity
+	21,  // 6: quicbaas.v1.ListResponse.entities:type_name -> quicbaas.v1.Entity
 	0,   // 7: quicbaas.v1.ListEntityTypesRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	136, // 8: quicbaas.v1.Entity.metadata:type_name -> quicbaas.v1.Entity.MetadataEntry
+	141, // 8: quicbaas.v1.Entity.metadata:type_name -> quicbaas.v1.Entity.MetadataEntry
 	3,   // 9: quicbaas.v1.WatchRequest.filters:type_name -> quicbaas.v1.WatchEventType
 	3,   // 10: quicbaas.v1.WatchEvent.type:type_name -> quicbaas.v1.WatchEventType
-	22,  // 11: quicbaas.v1.WatchResponse.events:type_name -> quicbaas.v1.WatchEvent
+	23,  // 11: quicbaas.v1.WatchResponse.events:type_name -> quicbaas.v1.WatchEvent
 	0,   // 12: quicbaas.v1.QueryRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	20,  // 13: quicbaas.v1.QueryResponse.entities:type_name -> quicbaas.v1.Entity
+	21,  // 13: quicbaas.v1.QueryResponse.entities:type_name -> quicbaas.v1.Entity
 	0,   // 14: quicbaas.v1.ScanRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	20,  // 15: quicbaas.v1.ScanResponse.entities:type_name -> quicbaas.v1.Entity
-	30,  // 16: quicbaas.v1.ClusterStatusResponse.nodes:type_name -> quicbaas.v1.NodeInfo
-	31,  // 17: quicbaas.v1.ClusterStatusResponse.shards:type_name -> quicbaas.v1.ShardInfo
+	21,  // 15: quicbaas.v1.ScanResponse.entities:type_name -> quicbaas.v1.Entity
+	31,  // 16: quicbaas.v1.ClusterStatusResponse.nodes:type_name -> quicbaas.v1.NodeInfo
+	32,  // 17: quicbaas.v1.ClusterStatusResponse.shards:type_name -> quicbaas.v1.ShardInfo
 	2,   // 18: quicbaas.v1.NodeInfo.health_status:type_name -> quicbaas.v1.HealthStatus
-	137, // 19: quicbaas.v1.NodeInfo.metrics:type_name -> quicbaas.v1.NodeInfo.MetricsEntry
+	142, // 19: quicbaas.v1.NodeInfo.metrics:type_name -> quicbaas.v1.NodeInfo.MetricsEntry
 	2,   // 20: quicbaas.v1.ShardInfo.status:type_name -> quicbaas.v1.HealthStatus
-	138, // 21: quicbaas.v1.ShardInfo.metrics:type_name -> quicbaas.v1.ShardInfo.MetricsEntry
+	143, // 21: quicbaas.v1.ShardInfo.metrics:type_name -> quicbaas.v1.ShardInfo.MetricsEntry
 	1,   // 22: quicbaas.v1.AggregateRequest.function:type_name -> quicbaas.v1.AggregateFunction
 	0,   // 23: quicbaas.v1.AggregateRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	36,  // 24: quicbaas.v1.AggregateResponse.grouped_results:type_name -> quicbaas.v1.GroupedResult
+	37,  // 24: quicbaas.v1.AggregateResponse.grouped_results:type_name -> quicbaas.v1.GroupedResult
 	0,   // 25: quicbaas.v1.TimeSeriesQueryRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	39,  // 26: quicbaas.v1.TimeSeriesQueryResponse.data_points:type_name -> quicbaas.v1.TimeSeriesPoint
-	139, // 27: quicbaas.v1.TimeSeriesPoint.metadata:type_name -> quicbaas.v1.TimeSeriesPoint.MetadataEntry
-	10,  // 28: quicbaas.v1.BatchPutRequest.requests:type_name -> quicbaas.v1.PutRequest
+	40,  // 26: quicbaas.v1.TimeSeriesQueryResponse.data_points:type_name -> quicbaas.v1.TimeSeriesPoint
+	144, // 27: quicbaas.v1.TimeSeriesPoint.metadata:type_name -> quicbaas.v1.TimeSeriesPoint.MetadataEntry
+	11,  // 28: quicbaas.v1.BatchPutRequest.requests:type_name -> quicbaas.v1.PutRequest
 	0,   // 29: quicbaas.v1.BatchPutRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	11,  // 30: quicbaas.v1.BatchPutResponse.responses:type_name -> quicbaas.v1.PutResponse
-	12,  // 31: quicbaas.v1.BatchGetRequest.requests:type_name -> quicbaas.v1.GetRequest
-	13,  // 32: quicbaas.v1.BatchGetResponse.responses:type_name -> quicbaas.v1.GetResponse
-	14,  // 33: quicbaas.v1.BatchDeleteRequest.requests:type_name -> quicbaas.v1.DeleteRequest
+	12,  // 30: quicbaas.v1.BatchPutResponse.responses:type_name -> quicbaas.v1.PutResponse
+	13,  // 31: quicbaas.v1.BatchGetRequest.requests:type_name -> quicbaas.v1.GetRequest
+	14,  // 32: quicbaas.v1.BatchGetResponse.responses:type_name -> quicbaas.v1.GetResponse
+	15,  // 33: quicbaas.v1.BatchDeleteRequest.requests:type_name -> quicbaas.v1.DeleteRequest
 	0,   // 34: quicbaas.v1.BatchDeleteRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	15,  // 35: quicbaas.v1.BatchDeleteResponse.responses:type_name -> quicbaas.v1.DeleteResponse
-	47,  // 36: quicbaas.v1.StreamBatchPutRequest.header:type_name -> quicbaas.v1.StreamBatchHeader
-	49,  // 37: quicbaas.v1.StreamBatchPutRequest.chunk:type_name -> quicbaas.v1.StreamBatchChunk
-	50,  // 38: quicbaas.v1.StreamBatchPutRequest.complete:type_name -> quicbaas.v1.StreamBatchComplete
-	48,  // 39: quicbaas.v1.StreamBatchHeader.conditions:type_name -> quicbaas.v1.BatchCondition
-	0,   // 40: quicbaas.v1.StreamBatchHeader.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	10,  // 41: quicbaas.v1.StreamBatchChunk.operations:type_name -> quicbaas.v1.PutRequest
-	52,  // 42: quicbaas.v1.StreamBatchPutResponse.progress:type_name -> quicbaas.v1.StreamBatchProgress
-	53,  // 43: quicbaas.v1.StreamBatchPutResponse.result:type_name -> quicbaas.v1.StreamBatchResult
-	2,   // 44: quicbaas.v1.HealthResponse.status:type_name -> quicbaas.v1.HealthStatus
-	140, // 45: quicbaas.v1.HealthResponse.details:type_name -> quicbaas.v1.HealthResponse.DetailsEntry
-	2,   // 46: quicbaas.v1.ComponentHealth.status:type_name -> quicbaas.v1.HealthStatus
-	141, // 47: quicbaas.v1.ComponentHealth.metrics:type_name -> quicbaas.v1.ComponentHealth.MetricsEntry
-	4,   // 48: quicbaas.v1.CompareCondition.target:type_name -> quicbaas.v1.CompareTarget
-	5,   // 49: quicbaas.v1.CompareCondition.operator:type_name -> quicbaas.v1.CompareOperator
-	6,   // 50: quicbaas.v1.TransactionOp.op_type:type_name -> quicbaas.v1.TransactionOpType
-	142, // 51: quicbaas.v1.TransactionOp.metadata:type_name -> quicbaas.v1.TransactionOp.MetadataEntry
-	57,  // 52: quicbaas.v1.TransactionRequest.compare:type_name -> quicbaas.v1.CompareCondition
-	58,  // 53: quicbaas.v1.TransactionRequest.success:type_name -> quicbaas.v1.TransactionOp
-	58,  // 54: quicbaas.v1.TransactionRequest.failure:type_name -> quicbaas.v1.TransactionOp
-	0,   // 55: quicbaas.v1.TransactionRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	6,   // 56: quicbaas.v1.TransactionOpResponse.op_type:type_name -> quicbaas.v1.TransactionOpType
-	143, // 57: quicbaas.v1.TransactionOpResponse.metadata:type_name -> quicbaas.v1.TransactionOpResponse.MetadataEntry
-	60,  // 58: quicbaas.v1.TransactionResponse.responses:type_name -> quicbaas.v1.TransactionOpResponse
-	7,   // 59: quicbaas.v1.CreateBackupRequest.backup_type:type_name -> quicbaas.v1.BackupType
-	8,   // 60: quicbaas.v1.CreateBackupRequest.compression:type_name -> quicbaas.v1.CompressionType
-	9,   // 61: quicbaas.v1.CreateBackupRequest.encryption:type_name -> quicbaas.v1.EncryptionType
-	144, // 62: quicbaas.v1.CreateBackupRequest.tags:type_name -> quicbaas.v1.CreateBackupRequest.TagsEntry
-	66,  // 63: quicbaas.v1.ListBackupsResponse.backups:type_name -> quicbaas.v1.BackupInfo
-	7,   // 64: quicbaas.v1.BackupInfo.backup_type:type_name -> quicbaas.v1.BackupType
-	8,   // 65: quicbaas.v1.BackupInfo.compression:type_name -> quicbaas.v1.CompressionType
-	9,   // 66: quicbaas.v1.BackupInfo.encryption:type_name -> quicbaas.v1.EncryptionType
-	145, // 67: quicbaas.v1.BackupInfo.tags:type_name -> quicbaas.v1.BackupInfo.TagsEntry
-	84,  // 68: quicbaas.v1.CreateRoleRequest.permissions:type_name -> quicbaas.v1.Permission
-	90,  // 69: quicbaas.v1.ListRolesResponse.roles:type_name -> quicbaas.v1.RoleInfo
-	84,  // 70: quicbaas.v1.RoleInfo.permissions:type_name -> quicbaas.v1.Permission
-	146, // 71: quicbaas.v1.RebalanceClusterRequest.target_distribution:type_name -> quicbaas.v1.RebalanceClusterRequest.TargetDistributionEntry
-	147, // 72: quicbaas.v1.TSDataPoint.tags:type_name -> quicbaas.v1.TSDataPoint.TagsEntry
-	148, // 73: quicbaas.v1.TSWritePointRequest.tags:type_name -> quicbaas.v1.TSWritePointRequest.TagsEntry
-	117, // 74: quicbaas.v1.TSWriteBatchRequest.points:type_name -> quicbaas.v1.TSDataPoint
-	149, // 75: quicbaas.v1.TSQueryRequest.tags:type_name -> quicbaas.v1.TSQueryRequest.TagsEntry
-	150, // 76: quicbaas.v1.TSGroupedResult.tags:type_name -> quicbaas.v1.TSGroupedResult.TagsEntry
-	117, // 77: quicbaas.v1.TSGroupedResult.points:type_name -> quicbaas.v1.TSDataPoint
-	151, // 78: quicbaas.v1.TSQueryResponse.tags:type_name -> quicbaas.v1.TSQueryResponse.TagsEntry
-	117, // 79: quicbaas.v1.TSQueryResponse.points:type_name -> quicbaas.v1.TSDataPoint
-	124, // 80: quicbaas.v1.TSQueryResponse.grouped_results:type_name -> quicbaas.v1.TSGroupedResult
-	152, // 81: quicbaas.v1.TSDeleteSeriesRequest.tags:type_name -> quicbaas.v1.TSDeleteSeriesRequest.TagsEntry
-	118, // 82: quicbaas.v1.TSGetRetentionPolicyResponse.policy:type_name -> quicbaas.v1.TSRetentionPolicy
-	118, // 83: quicbaas.v1.TSSetRetentionPolicyRequest.policy:type_name -> quicbaas.v1.TSRetentionPolicy
-	153, // 84: quicbaas.v1.TSListMetricsRequest.tags:type_name -> quicbaas.v1.TSListMetricsRequest.TagsEntry
-	56,  // 85: quicbaas.v1.HealthResponse.DetailsEntry.value:type_name -> quicbaas.v1.ComponentHealth
-	10,  // 86: quicbaas.v1.QuicBaaS.Put:input_type -> quicbaas.v1.PutRequest
-	12,  // 87: quicbaas.v1.QuicBaaS.Get:input_type -> quicbaas.v1.GetRequest
-	14,  // 88: quicbaas.v1.QuicBaaS.Delete:input_type -> quicbaas.v1.DeleteRequest
-	16,  // 89: quicbaas.v1.QuicBaaS.List:input_type -> quicbaas.v1.ListRequest
-	18,  // 90: quicbaas.v1.QuicBaaS.ListEntityTypes:input_type -> quicbaas.v1.ListEntityTypesRequest
-	21,  // 91: quicbaas.v1.QuicBaaS.Watch:input_type -> quicbaas.v1.WatchRequest
-	24,  // 92: quicbaas.v1.QuicBaaS.Query:input_type -> quicbaas.v1.QueryRequest
-	26,  // 93: quicbaas.v1.QuicBaaS.ScanIndex:input_type -> quicbaas.v1.ScanRequest
-	28,  // 94: quicbaas.v1.QuicBaaS.ClusterStatus:input_type -> quicbaas.v1.ClusterStatusRequest
-	32,  // 95: quicbaas.v1.QuicBaaS.GetLeader:input_type -> quicbaas.v1.GetLeaderRequest
-	154, // 96: quicbaas.v1.QuicBaaS.AddNode:input_type -> quicbaas.v1.AddNodeRequest
-	155, // 97: quicbaas.v1.QuicBaaS.RemoveNode:input_type -> quicbaas.v1.RemoveNodeRequest
-	156, // 98: quicbaas.v1.QuicBaaS.CreateShard:input_type -> quicbaas.v1.CreateShardRequest
-	34,  // 99: quicbaas.v1.QuicBaaS.Aggregate:input_type -> quicbaas.v1.AggregateRequest
-	37,  // 100: quicbaas.v1.QuicBaaS.TimeSeriesQuery:input_type -> quicbaas.v1.TimeSeriesQueryRequest
-	119, // 101: quicbaas.v1.QuicBaaS.TSWritePoint:input_type -> quicbaas.v1.TSWritePointRequest
-	121, // 102: quicbaas.v1.QuicBaaS.TSWriteBatch:input_type -> quicbaas.v1.TSWriteBatchRequest
-	123, // 103: quicbaas.v1.QuicBaaS.TSQuery:input_type -> quicbaas.v1.TSQueryRequest
-	126, // 104: quicbaas.v1.QuicBaaS.TSDeleteSeries:input_type -> quicbaas.v1.TSDeleteSeriesRequest
-	128, // 105: quicbaas.v1.QuicBaaS.TSGetRetentionPolicy:input_type -> quicbaas.v1.TSGetRetentionPolicyRequest
-	130, // 106: quicbaas.v1.QuicBaaS.TSSetRetentionPolicy:input_type -> quicbaas.v1.TSSetRetentionPolicyRequest
-	132, // 107: quicbaas.v1.QuicBaaS.TSListMetrics:input_type -> quicbaas.v1.TSListMetricsRequest
-	40,  // 108: quicbaas.v1.QuicBaaS.BatchPut:input_type -> quicbaas.v1.BatchPutRequest
-	42,  // 109: quicbaas.v1.QuicBaaS.BatchGet:input_type -> quicbaas.v1.BatchGetRequest
-	44,  // 110: quicbaas.v1.QuicBaaS.BatchDelete:input_type -> quicbaas.v1.BatchDeleteRequest
-	46,  // 111: quicbaas.v1.QuicBaaS.StreamBatchPut:input_type -> quicbaas.v1.StreamBatchPutRequest
-	59,  // 112: quicbaas.v1.QuicBaaS.Transaction:input_type -> quicbaas.v1.TransactionRequest
-	54,  // 113: quicbaas.v1.QuicBaaS.Health:input_type -> quicbaas.v1.HealthRequest
-	62,  // 114: quicbaas.v1.QuicBaaS.CreateBackup:input_type -> quicbaas.v1.CreateBackupRequest
-	64,  // 115: quicbaas.v1.QuicBaaS.ListBackups:input_type -> quicbaas.v1.ListBackupsRequest
-	67,  // 116: quicbaas.v1.QuicBaaS.RestoreBackup:input_type -> quicbaas.v1.RestoreBackupRequest
-	69,  // 117: quicbaas.v1.QuicBaaS.DeleteBackup:input_type -> quicbaas.v1.DeleteBackupRequest
-	71,  // 118: quicbaas.v1.QuicBaaS.VerifyBackup:input_type -> quicbaas.v1.VerifyBackupRequest
-	73,  // 119: quicbaas.v1.QuicBaaS.Login:input_type -> quicbaas.v1.LoginRequest
-	75,  // 120: quicbaas.v1.QuicBaaS.Logout:input_type -> quicbaas.v1.LogoutRequest
-	77,  // 121: quicbaas.v1.QuicBaaS.RefreshToken:input_type -> quicbaas.v1.RefreshTokenRequest
-	79,  // 122: quicbaas.v1.QuicBaaS.ValidateToken:input_type -> quicbaas.v1.ValidateTokenRequest
-	81,  // 123: quicbaas.v1.QuicBaaS.IntrospectToken:input_type -> quicbaas.v1.IntrospectTokenRequest
-	83,  // 124: quicbaas.v1.QuicBaaS.CreateRole:input_type -> quicbaas.v1.CreateRoleRequest
-	86,  // 125: quicbaas.v1.QuicBaaS.DeleteRole:input_type -> quicbaas.v1.DeleteRoleRequest
-	88,  // 126: quicbaas.v1.QuicBaaS.ListRoles:input_type -> quicbaas.v1.ListRolesRequest
-	91,  // 127: quicbaas.v1.QuicBaaS.AssignRole:input_type -> quicbaas.v1.AssignRoleRequest
-	93,  // 128: quicbaas.v1.QuicBaaS.RevokeRole:input_type -> quicbaas.v1.RevokeRoleRequest
-	95,  // 129: quicbaas.v1.QuicBaaS.MigrateData:input_type -> quicbaas.v1.MigrateDataRequest
-	97,  // 130: quicbaas.v1.QuicBaaS.GetMigrationProgress:input_type -> quicbaas.v1.GetMigrationProgressRequest
-	99,  // 131: quicbaas.v1.QuicBaaS.RebalanceCluster:input_type -> quicbaas.v1.RebalanceClusterRequest
-	101, // 132: quicbaas.v1.QuicBaaS.GetRebalanceProgress:input_type -> quicbaas.v1.GetRebalanceProgressRequest
-	103, // 133: quicbaas.v1.QuicBaaS.ReplaceNode:input_type -> quicbaas.v1.ReplaceNodeRequest
-	105, // 134: quicbaas.v1.QuicBaaS.UpgradeNode:input_type -> quicbaas.v1.UpgradeNodeRequest
-	107, // 135: quicbaas.v1.QuicBaaS.GetUpgradeStatus:input_type -> quicbaas.v1.GetUpgradeStatusRequest
-	109, // 136: quicbaas.v1.QuicBaaS.GetCacheStats:input_type -> quicbaas.v1.GetCacheStatsRequest
-	111, // 137: quicbaas.v1.QuicBaaS.ClearCache:input_type -> quicbaas.v1.ClearCacheRequest
-	113, // 138: quicbaas.v1.QuicBaaS.GetCacheConfig:input_type -> quicbaas.v1.GetCacheConfigRequest
-	115, // 139: quicbaas.v1.QuicBaaS.UpdateCacheConfig:input_type -> quicbaas.v1.UpdateCacheConfigRequest
-	11,  // 140: quicbaas.v1.QuicBaaS.Put:output_type -> quicbaas.v1.PutResponse
-	13,  // 141: quicbaas.v1.QuicBaaS.Get:output_type -> quicbaas.v1.GetResponse
-	15,  // 142: quicbaas.v1.QuicBaaS.Delete:output_type -> quicbaas.v1.DeleteResponse
-	17,  // 143: quicbaas.v1.QuicBaaS.List:output_type -> quicbaas.v1.ListResponse
-	19,  // 144: quicbaas.v1.QuicBaaS.ListEntityTypes:output_type -> quicbaas.v1.ListEntityTypesResponse
-	23,  // 145: quicbaas.v1.QuicBaaS.Watch:output_type -> quicbaas.v1.WatchResponse
-	25,  // 146: quicbaas.v1.QuicBaaS.Query:output_type -> quicbaas.v1.QueryResponse
-	27,  // 147: quicbaas.v1.QuicBaaS.ScanIndex:output_type -> quicbaas.v1.ScanResponse
-	29,  // 148: quicbaas.v1.QuicBaaS.ClusterStatus:output_type -> quicbaas.v1.ClusterStatusResponse
-	33,  // 149: quicbaas.v1.QuicBaaS.GetLeader:output_type -> quicbaas.v1.GetLeaderResponse
-	157, // 150: quicbaas.v1.QuicBaaS.AddNode:output_type -> quicbaas.v1.AddNodeResponse
-	158, // 151: quicbaas.v1.QuicBaaS.RemoveNode:output_type -> quicbaas.v1.RemoveNodeResponse
-	159, // 152: quicbaas.v1.QuicBaaS.CreateShard:output_type -> quicbaas.v1.CreateShardResponse
-	35,  // 153: quicbaas.v1.QuicBaaS.Aggregate:output_type -> quicbaas.v1.AggregateResponse
-	38,  // 154: quicbaas.v1.QuicBaaS.TimeSeriesQuery:output_type -> quicbaas.v1.TimeSeriesQueryResponse
-	120, // 155: quicbaas.v1.QuicBaaS.TSWritePoint:output_type -> quicbaas.v1.TSWritePointResponse
-	122, // 156: quicbaas.v1.QuicBaaS.TSWriteBatch:output_type -> quicbaas.v1.TSWriteBatchResponse
-	125, // 157: quicbaas.v1.QuicBaaS.TSQuery:output_type -> quicbaas.v1.TSQueryResponse
-	127, // 158: quicbaas.v1.QuicBaaS.TSDeleteSeries:output_type -> quicbaas.v1.TSDeleteSeriesResponse
-	129, // 159: quicbaas.v1.QuicBaaS.TSGetRetentionPolicy:output_type -> quicbaas.v1.TSGetRetentionPolicyResponse
-	131, // 160: quicbaas.v1.QuicBaaS.TSSetRetentionPolicy:output_type -> quicbaas.v1.TSSetRetentionPolicyResponse
-	133, // 161: quicbaas.v1.QuicBaaS.TSListMetrics:output_type -> quicbaas.v1.TSListMetricsResponse
-	41,  // 162: quicbaas.v1.QuicBaaS.BatchPut:output_type -> quicbaas.v1.BatchPutResponse
-	43,  // 163: quicbaas.v1.QuicBaaS.BatchGet:output_type -> quicbaas.v1.BatchGetResponse
-	45,  // 164: quicbaas.v1.QuicBaaS.BatchDelete:output_type -> quicbaas.v1.BatchDeleteResponse
-	51,  // 165: quicbaas.v1.QuicBaaS.StreamBatchPut:output_type -> quicbaas.v1.StreamBatchPutResponse
-	61,  // 166: quicbaas.v1.QuicBaaS.Transaction:output_type -> quicbaas.v1.TransactionResponse
-	55,  // 167: quicbaas.v1.QuicBaaS.Health:output_type -> quicbaas.v1.HealthResponse
-	63,  // 168: quicbaas.v1.QuicBaaS.CreateBackup:output_type -> quicbaas.v1.CreateBackupResponse
-	65,  // 169: quicbaas.v1.QuicBaaS.ListBackups:output_type -> quicbaas.v1.ListBackupsResponse
-	68,  // 170: quicbaas.v1.QuicBaaS.RestoreBackup:output_type -> quicbaas.v1.RestoreBackupResponse
-	70,  // 171: quicbaas.v1.QuicBaaS.DeleteBackup:output_type -> quicbaas.v1.DeleteBackupResponse
-	72,  // 172: quicbaas.v1.QuicBaaS.VerifyBackup:output_type -> quicbaas.v1.VerifyBackupResponse
-	74,  // 173: quicbaas.v1.QuicBaaS.Login:output_type -> quicbaas.v1.LoginResponse
-	76,  // 174: quicbaas.v1.QuicBaaS.Logout:output_type -> quicbaas.v1.LogoutResponse
-	78,  // 175: quicbaas.v1.QuicBaaS.RefreshToken:output_type -> quicbaas.v1.RefreshTokenResponse
-	80,  // 176: quicbaas.v1.QuicBaaS.ValidateToken:output_type -> quicbaas.v1.ValidateTokenResponse
-	82,  // 177: quicbaas.v1.QuicBaaS.IntrospectToken:output_type -> quicbaas.v1.IntrospectTokenResponse
-	85,  // 178: quicbaas.v1.QuicBaaS.CreateRole:output_type -> quicbaas.v1.CreateRoleResponse
-	87,  // 179: quicbaas.v1.QuicBaaS.DeleteRole:output_type -> quicbaas.v1.DeleteRoleResponse
-	89,  // 180: quicbaas.v1.QuicBaaS.ListRoles:output_type -> quicbaas.v1.ListRolesResponse
-	92,  // 181: quicbaas.v1.QuicBaaS.AssignRole:output_type -> quicbaas.v1.AssignRoleResponse
-	94,  // 182: quicbaas.v1.QuicBaaS.RevokeRole:output_type -> quicbaas.v1.RevokeRoleResponse
-	96,  // 183: quicbaas.v1.QuicBaaS.MigrateData:output_type -> quicbaas.v1.MigrateDataResponse
-	98,  // 184: quicbaas.v1.QuicBaaS.GetMigrationProgress:output_type -> quicbaas.v1.GetMigrationProgressResponse
-	100, // 185: quicbaas.v1.QuicBaaS.RebalanceCluster:output_type -> quicbaas.v1.RebalanceClusterResponse
-	102, // 186: quicbaas.v1.QuicBaaS.GetRebalanceProgress:output_type -> quicbaas.v1.GetRebalanceProgressResponse
-	104, // 187: quicbaas.v1.QuicBaaS.ReplaceNode:output_type -> quicbaas.v1.ReplaceNodeResponse
-	106, // 188: quicbaas.v1.QuicBaaS.UpgradeNode:output_type -> quicbaas.v1.UpgradeNodeResponse
-	108, // 189: quicbaas.v1.QuicBaaS.GetUpgradeStatus:output_type -> quicbaas.v1.GetUpgradeStatusResponse
-	110, // 190: quicbaas.v1.QuicBaaS.GetCacheStats:output_type -> quicbaas.v1.GetCacheStatsResponse
-	112, // 191: quicbaas.v1.QuicBaaS.ClearCache:output_type -> quicbaas.v1.ClearCacheResponse
-	114, // 192: quicbaas.v1.QuicBaaS.GetCacheConfig:output_type -> quicbaas.v1.GetCacheConfigResponse
-	116, // 193: quicbaas.v1.QuicBaaS.UpdateCacheConfig:output_type -> quicbaas.v1.UpdateCacheConfigResponse
-	140, // [140:194] is the sub-list for method output_type
-	86,  // [86:140] is the sub-list for method input_type
-	86,  // [86:86] is the sub-list for extension type_name
-	86,  // [86:86] is the sub-list for extension extendee
-	0,   // [0:86] is the sub-list for field type_name
+	16,  // 35: quicbaas.v1.BatchDeleteResponse.responses:type_name -> quicbaas.v1.DeleteResponse
+	4,   // 36: quicbaas.v1.BatchExecuteOperation.type:type_name -> quicbaas.v1.BatchExecuteOpType
+	47,  // 37: quicbaas.v1.BatchExecuteRequest.operations:type_name -> quicbaas.v1.BatchExecuteOperation
+	49,  // 38: quicbaas.v1.BatchExecuteResponse.results:type_name -> quicbaas.v1.BatchExecuteResult
+	52,  // 39: quicbaas.v1.StreamBatchPutRequest.header:type_name -> quicbaas.v1.StreamBatchHeader
+	54,  // 40: quicbaas.v1.StreamBatchPutRequest.chunk:type_name -> quicbaas.v1.StreamBatchChunk
+	55,  // 41: quicbaas.v1.StreamBatchPutRequest.complete:type_name -> quicbaas.v1.StreamBatchComplete
+	53,  // 42: quicbaas.v1.StreamBatchHeader.conditions:type_name -> quicbaas.v1.BatchCondition
+	0,   // 43: quicbaas.v1.StreamBatchHeader.consistency:type_name -> quicbaas.v1.ConsistencyLevel
+	11,  // 44: quicbaas.v1.StreamBatchChunk.operations:type_name -> quicbaas.v1.PutRequest
+	57,  // 45: quicbaas.v1.StreamBatchPutResponse.progress:type_name -> quicbaas.v1.StreamBatchProgress
+	58,  // 46: quicbaas.v1.StreamBatchPutResponse.result:type_name -> quicbaas.v1.StreamBatchResult
+	2,   // 47: quicbaas.v1.HealthResponse.status:type_name -> quicbaas.v1.HealthStatus
+	145, // 48: quicbaas.v1.HealthResponse.details:type_name -> quicbaas.v1.HealthResponse.DetailsEntry
+	2,   // 49: quicbaas.v1.ComponentHealth.status:type_name -> quicbaas.v1.HealthStatus
+	146, // 50: quicbaas.v1.ComponentHealth.metrics:type_name -> quicbaas.v1.ComponentHealth.MetricsEntry
+	5,   // 51: quicbaas.v1.CompareCondition.target:type_name -> quicbaas.v1.CompareTarget
+	6,   // 52: quicbaas.v1.CompareCondition.operator:type_name -> quicbaas.v1.CompareOperator
+	7,   // 53: quicbaas.v1.TransactionOp.op_type:type_name -> quicbaas.v1.TransactionOpType
+	147, // 54: quicbaas.v1.TransactionOp.metadata:type_name -> quicbaas.v1.TransactionOp.MetadataEntry
+	62,  // 55: quicbaas.v1.TransactionRequest.compare:type_name -> quicbaas.v1.CompareCondition
+	63,  // 56: quicbaas.v1.TransactionRequest.success:type_name -> quicbaas.v1.TransactionOp
+	63,  // 57: quicbaas.v1.TransactionRequest.failure:type_name -> quicbaas.v1.TransactionOp
+	0,   // 58: quicbaas.v1.TransactionRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
+	7,   // 59: quicbaas.v1.TransactionOpResponse.op_type:type_name -> quicbaas.v1.TransactionOpType
+	148, // 60: quicbaas.v1.TransactionOpResponse.metadata:type_name -> quicbaas.v1.TransactionOpResponse.MetadataEntry
+	65,  // 61: quicbaas.v1.TransactionResponse.responses:type_name -> quicbaas.v1.TransactionOpResponse
+	8,   // 62: quicbaas.v1.CreateBackupRequest.backup_type:type_name -> quicbaas.v1.BackupType
+	9,   // 63: quicbaas.v1.CreateBackupRequest.compression:type_name -> quicbaas.v1.CompressionType
+	10,  // 64: quicbaas.v1.CreateBackupRequest.encryption:type_name -> quicbaas.v1.EncryptionType
+	149, // 65: quicbaas.v1.CreateBackupRequest.tags:type_name -> quicbaas.v1.CreateBackupRequest.TagsEntry
+	71,  // 66: quicbaas.v1.ListBackupsResponse.backups:type_name -> quicbaas.v1.BackupInfo
+	8,   // 67: quicbaas.v1.BackupInfo.backup_type:type_name -> quicbaas.v1.BackupType
+	9,   // 68: quicbaas.v1.BackupInfo.compression:type_name -> quicbaas.v1.CompressionType
+	10,  // 69: quicbaas.v1.BackupInfo.encryption:type_name -> quicbaas.v1.EncryptionType
+	150, // 70: quicbaas.v1.BackupInfo.tags:type_name -> quicbaas.v1.BackupInfo.TagsEntry
+	89,  // 71: quicbaas.v1.CreateRoleRequest.permissions:type_name -> quicbaas.v1.Permission
+	95,  // 72: quicbaas.v1.ListRolesResponse.roles:type_name -> quicbaas.v1.RoleInfo
+	89,  // 73: quicbaas.v1.RoleInfo.permissions:type_name -> quicbaas.v1.Permission
+	151, // 74: quicbaas.v1.RebalanceClusterRequest.target_distribution:type_name -> quicbaas.v1.RebalanceClusterRequest.TargetDistributionEntry
+	152, // 75: quicbaas.v1.TSDataPoint.tags:type_name -> quicbaas.v1.TSDataPoint.TagsEntry
+	153, // 76: quicbaas.v1.TSWritePointRequest.tags:type_name -> quicbaas.v1.TSWritePointRequest.TagsEntry
+	122, // 77: quicbaas.v1.TSWriteBatchRequest.points:type_name -> quicbaas.v1.TSDataPoint
+	154, // 78: quicbaas.v1.TSQueryRequest.tags:type_name -> quicbaas.v1.TSQueryRequest.TagsEntry
+	155, // 79: quicbaas.v1.TSGroupedResult.tags:type_name -> quicbaas.v1.TSGroupedResult.TagsEntry
+	122, // 80: quicbaas.v1.TSGroupedResult.points:type_name -> quicbaas.v1.TSDataPoint
+	156, // 81: quicbaas.v1.TSQueryResponse.tags:type_name -> quicbaas.v1.TSQueryResponse.TagsEntry
+	122, // 82: quicbaas.v1.TSQueryResponse.points:type_name -> quicbaas.v1.TSDataPoint
+	129, // 83: quicbaas.v1.TSQueryResponse.grouped_results:type_name -> quicbaas.v1.TSGroupedResult
+	157, // 84: quicbaas.v1.TSDeleteSeriesRequest.tags:type_name -> quicbaas.v1.TSDeleteSeriesRequest.TagsEntry
+	123, // 85: quicbaas.v1.TSGetRetentionPolicyResponse.policy:type_name -> quicbaas.v1.TSRetentionPolicy
+	123, // 86: quicbaas.v1.TSSetRetentionPolicyRequest.policy:type_name -> quicbaas.v1.TSRetentionPolicy
+	158, // 87: quicbaas.v1.TSListMetricsRequest.tags:type_name -> quicbaas.v1.TSListMetricsRequest.TagsEntry
+	61,  // 88: quicbaas.v1.HealthResponse.DetailsEntry.value:type_name -> quicbaas.v1.ComponentHealth
+	11,  // 89: quicbaas.v1.QuicBaaS.Put:input_type -> quicbaas.v1.PutRequest
+	13,  // 90: quicbaas.v1.QuicBaaS.Get:input_type -> quicbaas.v1.GetRequest
+	15,  // 91: quicbaas.v1.QuicBaaS.Delete:input_type -> quicbaas.v1.DeleteRequest
+	17,  // 92: quicbaas.v1.QuicBaaS.List:input_type -> quicbaas.v1.ListRequest
+	19,  // 93: quicbaas.v1.QuicBaaS.ListEntityTypes:input_type -> quicbaas.v1.ListEntityTypesRequest
+	22,  // 94: quicbaas.v1.QuicBaaS.Watch:input_type -> quicbaas.v1.WatchRequest
+	25,  // 95: quicbaas.v1.QuicBaaS.Query:input_type -> quicbaas.v1.QueryRequest
+	27,  // 96: quicbaas.v1.QuicBaaS.ScanIndex:input_type -> quicbaas.v1.ScanRequest
+	29,  // 97: quicbaas.v1.QuicBaaS.ClusterStatus:input_type -> quicbaas.v1.ClusterStatusRequest
+	33,  // 98: quicbaas.v1.QuicBaaS.GetLeader:input_type -> quicbaas.v1.GetLeaderRequest
+	159, // 99: quicbaas.v1.QuicBaaS.AddNode:input_type -> quicbaas.v1.AddNodeRequest
+	160, // 100: quicbaas.v1.QuicBaaS.RemoveNode:input_type -> quicbaas.v1.RemoveNodeRequest
+	161, // 101: quicbaas.v1.QuicBaaS.CreateShard:input_type -> quicbaas.v1.CreateShardRequest
+	35,  // 102: quicbaas.v1.QuicBaaS.Aggregate:input_type -> quicbaas.v1.AggregateRequest
+	38,  // 103: quicbaas.v1.QuicBaaS.TimeSeriesQuery:input_type -> quicbaas.v1.TimeSeriesQueryRequest
+	124, // 104: quicbaas.v1.QuicBaaS.TSWritePoint:input_type -> quicbaas.v1.TSWritePointRequest
+	126, // 105: quicbaas.v1.QuicBaaS.TSWriteBatch:input_type -> quicbaas.v1.TSWriteBatchRequest
+	128, // 106: quicbaas.v1.QuicBaaS.TSQuery:input_type -> quicbaas.v1.TSQueryRequest
+	131, // 107: quicbaas.v1.QuicBaaS.TSDeleteSeries:input_type -> quicbaas.v1.TSDeleteSeriesRequest
+	133, // 108: quicbaas.v1.QuicBaaS.TSGetRetentionPolicy:input_type -> quicbaas.v1.TSGetRetentionPolicyRequest
+	135, // 109: quicbaas.v1.QuicBaaS.TSSetRetentionPolicy:input_type -> quicbaas.v1.TSSetRetentionPolicyRequest
+	137, // 110: quicbaas.v1.QuicBaaS.TSListMetrics:input_type -> quicbaas.v1.TSListMetricsRequest
+	41,  // 111: quicbaas.v1.QuicBaaS.BatchPut:input_type -> quicbaas.v1.BatchPutRequest
+	43,  // 112: quicbaas.v1.QuicBaaS.BatchGet:input_type -> quicbaas.v1.BatchGetRequest
+	45,  // 113: quicbaas.v1.QuicBaaS.BatchDelete:input_type -> quicbaas.v1.BatchDeleteRequest
+	48,  // 114: quicbaas.v1.QuicBaaS.BatchExecute:input_type -> quicbaas.v1.BatchExecuteRequest
+	51,  // 115: quicbaas.v1.QuicBaaS.StreamBatchPut:input_type -> quicbaas.v1.StreamBatchPutRequest
+	64,  // 116: quicbaas.v1.QuicBaaS.Transaction:input_type -> quicbaas.v1.TransactionRequest
+	59,  // 117: quicbaas.v1.QuicBaaS.Health:input_type -> quicbaas.v1.HealthRequest
+	67,  // 118: quicbaas.v1.QuicBaaS.CreateBackup:input_type -> quicbaas.v1.CreateBackupRequest
+	69,  // 119: quicbaas.v1.QuicBaaS.ListBackups:input_type -> quicbaas.v1.ListBackupsRequest
+	72,  // 120: quicbaas.v1.QuicBaaS.RestoreBackup:input_type -> quicbaas.v1.RestoreBackupRequest
+	74,  // 121: quicbaas.v1.QuicBaaS.DeleteBackup:input_type -> quicbaas.v1.DeleteBackupRequest
+	76,  // 122: quicbaas.v1.QuicBaaS.VerifyBackup:input_type -> quicbaas.v1.VerifyBackupRequest
+	78,  // 123: quicbaas.v1.QuicBaaS.Login:input_type -> quicbaas.v1.LoginRequest
+	80,  // 124: quicbaas.v1.QuicBaaS.Logout:input_type -> quicbaas.v1.LogoutRequest
+	82,  // 125: quicbaas.v1.QuicBaaS.RefreshToken:input_type -> quicbaas.v1.RefreshTokenRequest
+	84,  // 126: quicbaas.v1.QuicBaaS.ValidateToken:input_type -> quicbaas.v1.ValidateTokenRequest
+	86,  // 127: quicbaas.v1.QuicBaaS.IntrospectToken:input_type -> quicbaas.v1.IntrospectTokenRequest
+	88,  // 128: quicbaas.v1.QuicBaaS.CreateRole:input_type -> quicbaas.v1.CreateRoleRequest
+	91,  // 129: quicbaas.v1.QuicBaaS.DeleteRole:input_type -> quicbaas.v1.DeleteRoleRequest
+	93,  // 130: quicbaas.v1.QuicBaaS.ListRoles:input_type -> quicbaas.v1.ListRolesRequest
+	96,  // 131: quicbaas.v1.QuicBaaS.AssignRole:input_type -> quicbaas.v1.AssignRoleRequest
+	98,  // 132: quicbaas.v1.QuicBaaS.RevokeRole:input_type -> quicbaas.v1.RevokeRoleRequest
+	100, // 133: quicbaas.v1.QuicBaaS.MigrateData:input_type -> quicbaas.v1.MigrateDataRequest
+	102, // 134: quicbaas.v1.QuicBaaS.GetMigrationProgress:input_type -> quicbaas.v1.GetMigrationProgressRequest
+	104, // 135: quicbaas.v1.QuicBaaS.RebalanceCluster:input_type -> quicbaas.v1.RebalanceClusterRequest
+	106, // 136: quicbaas.v1.QuicBaaS.GetRebalanceProgress:input_type -> quicbaas.v1.GetRebalanceProgressRequest
+	108, // 137: quicbaas.v1.QuicBaaS.ReplaceNode:input_type -> quicbaas.v1.ReplaceNodeRequest
+	110, // 138: quicbaas.v1.QuicBaaS.UpgradeNode:input_type -> quicbaas.v1.UpgradeNodeRequest
+	112, // 139: quicbaas.v1.QuicBaaS.GetUpgradeStatus:input_type -> quicbaas.v1.GetUpgradeStatusRequest
+	114, // 140: quicbaas.v1.QuicBaaS.GetCacheStats:input_type -> quicbaas.v1.GetCacheStatsRequest
+	116, // 141: quicbaas.v1.QuicBaaS.ClearCache:input_type -> quicbaas.v1.ClearCacheRequest
+	118, // 142: quicbaas.v1.QuicBaaS.GetCacheConfig:input_type -> quicbaas.v1.GetCacheConfigRequest
+	120, // 143: quicbaas.v1.QuicBaaS.UpdateCacheConfig:input_type -> quicbaas.v1.UpdateCacheConfigRequest
+	12,  // 144: quicbaas.v1.QuicBaaS.Put:output_type -> quicbaas.v1.PutResponse
+	14,  // 145: quicbaas.v1.QuicBaaS.Get:output_type -> quicbaas.v1.GetResponse
+	16,  // 146: quicbaas.v1.QuicBaaS.Delete:output_type -> quicbaas.v1.DeleteResponse
+	18,  // 147: quicbaas.v1.QuicBaaS.List:output_type -> quicbaas.v1.ListResponse
+	20,  // 148: quicbaas.v1.QuicBaaS.ListEntityTypes:output_type -> quicbaas.v1.ListEntityTypesResponse
+	24,  // 149: quicbaas.v1.QuicBaaS.Watch:output_type -> quicbaas.v1.WatchResponse
+	26,  // 150: quicbaas.v1.QuicBaaS.Query:output_type -> quicbaas.v1.QueryResponse
+	28,  // 151: quicbaas.v1.QuicBaaS.ScanIndex:output_type -> quicbaas.v1.ScanResponse
+	30,  // 152: quicbaas.v1.QuicBaaS.ClusterStatus:output_type -> quicbaas.v1.ClusterStatusResponse
+	34,  // 153: quicbaas.v1.QuicBaaS.GetLeader:output_type -> quicbaas.v1.GetLeaderResponse
+	162, // 154: quicbaas.v1.QuicBaaS.AddNode:output_type -> quicbaas.v1.AddNodeResponse
+	163, // 155: quicbaas.v1.QuicBaaS.RemoveNode:output_type -> quicbaas.v1.RemoveNodeResponse
+	164, // 156: quicbaas.v1.QuicBaaS.CreateShard:output_type -> quicbaas.v1.CreateShardResponse
+	36,  // 157: quicbaas.v1.QuicBaaS.Aggregate:output_type -> quicbaas.v1.AggregateResponse
+	39,  // 158: quicbaas.v1.QuicBaaS.TimeSeriesQuery:output_type -> quicbaas.v1.TimeSeriesQueryResponse
+	125, // 159: quicbaas.v1.QuicBaaS.TSWritePoint:output_type -> quicbaas.v1.TSWritePointResponse
+	127, // 160: quicbaas.v1.QuicBaaS.TSWriteBatch:output_type -> quicbaas.v1.TSWriteBatchResponse
+	130, // 161: quicbaas.v1.QuicBaaS.TSQuery:output_type -> quicbaas.v1.TSQueryResponse
+	132, // 162: quicbaas.v1.QuicBaaS.TSDeleteSeries:output_type -> quicbaas.v1.TSDeleteSeriesResponse
+	134, // 163: quicbaas.v1.QuicBaaS.TSGetRetentionPolicy:output_type -> quicbaas.v1.TSGetRetentionPolicyResponse
+	136, // 164: quicbaas.v1.QuicBaaS.TSSetRetentionPolicy:output_type -> quicbaas.v1.TSSetRetentionPolicyResponse
+	138, // 165: quicbaas.v1.QuicBaaS.TSListMetrics:output_type -> quicbaas.v1.TSListMetricsResponse
+	42,  // 166: quicbaas.v1.QuicBaaS.BatchPut:output_type -> quicbaas.v1.BatchPutResponse
+	44,  // 167: quicbaas.v1.QuicBaaS.BatchGet:output_type -> quicbaas.v1.BatchGetResponse
+	46,  // 168: quicbaas.v1.QuicBaaS.BatchDelete:output_type -> quicbaas.v1.BatchDeleteResponse
+	50,  // 169: quicbaas.v1.QuicBaaS.BatchExecute:output_type -> quicbaas.v1.BatchExecuteResponse
+	56,  // 170: quicbaas.v1.QuicBaaS.StreamBatchPut:output_type -> quicbaas.v1.StreamBatchPutResponse
+	66,  // 171: quicbaas.v1.QuicBaaS.Transaction:output_type -> quicbaas.v1.TransactionResponse
+	60,  // 172: quicbaas.v1.QuicBaaS.Health:output_type -> quicbaas.v1.HealthResponse
+	68,  // 173: quicbaas.v1.QuicBaaS.CreateBackup:output_type -> quicbaas.v1.CreateBackupResponse
+	70,  // 174: quicbaas.v1.QuicBaaS.ListBackups:output_type -> quicbaas.v1.ListBackupsResponse
+	73,  // 175: quicbaas.v1.QuicBaaS.RestoreBackup:output_type -> quicbaas.v1.RestoreBackupResponse
+	75,  // 176: quicbaas.v1.QuicBaaS.DeleteBackup:output_type -> quicbaas.v1.DeleteBackupResponse
+	77,  // 177: quicbaas.v1.QuicBaaS.VerifyBackup:output_type -> quicbaas.v1.VerifyBackupResponse
+	79,  // 178: quicbaas.v1.QuicBaaS.Login:output_type -> quicbaas.v1.LoginResponse
+	81,  // 179: quicbaas.v1.QuicBaaS.Logout:output_type -> quicbaas.v1.LogoutResponse
+	83,  // 180: quicbaas.v1.QuicBaaS.RefreshToken:output_type -> quicbaas.v1.RefreshTokenResponse
+	85,  // 181: quicbaas.v1.QuicBaaS.ValidateToken:output_type -> quicbaas.v1.ValidateTokenResponse
+	87,  // 182: quicbaas.v1.QuicBaaS.IntrospectToken:output_type -> quicbaas.v1.IntrospectTokenResponse
+	90,  // 183: quicbaas.v1.QuicBaaS.CreateRole:output_type -> quicbaas.v1.CreateRoleResponse
+	92,  // 184: quicbaas.v1.QuicBaaS.DeleteRole:output_type -> quicbaas.v1.DeleteRoleResponse
+	94,  // 185: quicbaas.v1.QuicBaaS.ListRoles:output_type -> quicbaas.v1.ListRolesResponse
+	97,  // 186: quicbaas.v1.QuicBaaS.AssignRole:output_type -> quicbaas.v1.AssignRoleResponse
+	99,  // 187: quicbaas.v1.QuicBaaS.RevokeRole:output_type -> quicbaas.v1.RevokeRoleResponse
+	101, // 188: quicbaas.v1.QuicBaaS.MigrateData:output_type -> quicbaas.v1.MigrateDataResponse
+	103, // 189: quicbaas.v1.QuicBaaS.GetMigrationProgress:output_type -> quicbaas.v1.GetMigrationProgressResponse
+	105, // 190: quicbaas.v1.QuicBaaS.RebalanceCluster:output_type -> quicbaas.v1.RebalanceClusterResponse
+	107, // 191: quicbaas.v1.QuicBaaS.GetRebalanceProgress:output_type -> quicbaas.v1.GetRebalanceProgressResponse
+	109, // 192: quicbaas.v1.QuicBaaS.ReplaceNode:output_type -> quicbaas.v1.ReplaceNodeResponse
+	111, // 193: quicbaas.v1.QuicBaaS.UpgradeNode:output_type -> quicbaas.v1.UpgradeNodeResponse
+	113, // 194: quicbaas.v1.QuicBaaS.GetUpgradeStatus:output_type -> quicbaas.v1.GetUpgradeStatusResponse
+	115, // 195: quicbaas.v1.QuicBaaS.GetCacheStats:output_type -> quicbaas.v1.GetCacheStatsResponse
+	117, // 196: quicbaas.v1.QuicBaaS.ClearCache:output_type -> quicbaas.v1.ClearCacheResponse
+	119, // 197: quicbaas.v1.QuicBaaS.GetCacheConfig:output_type -> quicbaas.v1.GetCacheConfigResponse
+	121, // 198: quicbaas.v1.QuicBaaS.UpdateCacheConfig:output_type -> quicbaas.v1.UpdateCacheConfigResponse
+	144, // [144:199] is the sub-list for method output_type
+	89,  // [89:144] is the sub-list for method input_type
+	89,  // [89:89] is the sub-list for extension type_name
+	89,  // [89:89] is the sub-list for extension extendee
+	0,   // [0:89] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_quicbaas_proto_init() }
@@ -10481,12 +10774,12 @@ func file_api_proto_quicbaas_proto_init() {
 		return
 	}
 	file_api_proto_cluster_proto_init()
-	file_api_proto_quicbaas_proto_msgTypes[36].OneofWrappers = []any{
+	file_api_proto_quicbaas_proto_msgTypes[40].OneofWrappers = []any{
 		(*StreamBatchPutRequest_Header)(nil),
 		(*StreamBatchPutRequest_Chunk)(nil),
 		(*StreamBatchPutRequest_Complete)(nil),
 	}
-	file_api_proto_quicbaas_proto_msgTypes[41].OneofWrappers = []any{
+	file_api_proto_quicbaas_proto_msgTypes[45].OneofWrappers = []any{
 		(*StreamBatchPutResponse_Progress)(nil),
 		(*StreamBatchPutResponse_Result)(nil),
 	}
@@ -10495,8 +10788,8 @@ func file_api_proto_quicbaas_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_quicbaas_proto_rawDesc), len(file_api_proto_quicbaas_proto_rawDesc)),
-			NumEnums:      10,
-			NumMessages:   144,
+			NumEnums:      11,
+			NumMessages:   148,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

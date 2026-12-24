@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // AttestationService is the verify-and-compose surface QuicBaaS exposes under
@@ -295,7 +296,12 @@ type AttestContainerResponse struct {
 	MeasurementPCR    int               `json:"measurement_pcr,omitempty"`
 	MeasurementBank   string            `json:"measurement_bank,omitempty"`
 	LaunchMeasurement []byte            `json:"launch_measurement,omitempty"`
-	AttestedAt        time.Time         `json:"attested_at"`
+	// PCRBank names the bank the quoted PCRs were read from.
+	PCRBank string `json:"pcr_bank,omitempty"`
+	// MeasurementLog is the node measurement log the Verifier replayed
+	// against the quoted MeasurementPCR. Empty below the measured tier.
+	MeasurementLog []orchestration.MeasurementLogEntry `json:"measurement_log,omitempty"`
+	AttestedAt     time.Time                           `json:"attested_at"`
 }
 
 // =============================================================================
@@ -440,6 +446,8 @@ func (a *runtimeContainerAttestor) AttestContainer(ctx context.Context, req *Att
 		MeasurementPCR:    evidence.MeasurementPCR,
 		MeasurementBank:   evidence.MeasurementBank,
 		LaunchMeasurement: evidence.LaunchMeasurement,
+		PCRBank:           evidence.PCRBank,
+		MeasurementLog:    evidence.MeasurementLog,
 		AttestedAt:        evidence.AttestedAt,
 	}, nil
 }
@@ -596,6 +604,19 @@ func (s *attestationService) AttestContainer(ctx context.Context, req *AttestCon
 			Op:   "AttestationService.AttestContainer",
 			Err:  stderrors.New("attestor returned no evidence"),
 		}
+	}
+	// The measurement log is node-wide: it records every launch on the
+	// node, for every tenant (image, digest, policy and trust label), and
+	// its hash chain forbids filtering or redacting entries. Handing it to
+	// any caller but the platform would disclose other tenants' workloads,
+	// so only a caller bound to the system tenant keeps it: a tenant, an
+	// identity-only or an unbound caller gets the response without it.
+	// Server-side appraisal reads the host evidence, not this response, so
+	// no check is lost. The attestor's value is copied, never mutated.
+	if tenantID, err := tenantctx.FromContext(ctx, "AttestationService.AttestContainer"); err != nil || !tenantctx.IsSystem(tenantID) {
+		out := *resp
+		out.MeasurementLog = nil
+		resp = &out
 	}
 	return resp, nil
 }

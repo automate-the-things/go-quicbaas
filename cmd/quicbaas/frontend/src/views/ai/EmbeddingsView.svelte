@@ -23,8 +23,13 @@
   import type { Column } from '../../lib/dataTable.ts';
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import { showToast } from '../../stores/toast.svelte.ts';
-  import type { EmbeddingProviderInfo, GenerateEmbeddingResponse } from '@quicbaas/sdk';
-  import { Cpu, RefreshCw, Zap, Layers, Star } from 'lucide-svelte';
+  import type {
+    EmbeddingCacheStats,
+    EmbeddingProviderDetails,
+    EmbeddingProviderInfo,
+    GenerateEmbeddingResponse,
+  } from '@quicbaas/sdk';
+  import { Cpu, RefreshCw, Zap, Layers, Star, Trash2 } from 'lucide-svelte';
 
   // ---------------------------------------------------------------------------
   // Provider list state
@@ -80,7 +85,86 @@
     }
   }
 
-  $effect(() => { void fetchProviders(); });
+  // ---------------------------------------------------------------------------
+  // Cache statistics state
+  // ---------------------------------------------------------------------------
+
+  let cacheStats = $state<EmbeddingCacheStats | null>(null);
+  let loadingCache = $state(false);
+  let cacheError = $state('');
+  let cacheNotConfigured = $state(false);
+
+  // isServiceUnavailable duck-types the SDK's APIError: a 503 means the
+  // server has no embedding service configured.
+  function isServiceUnavailable(err: unknown): boolean {
+    return (err as { status?: number } | null)?.status === 503;
+  }
+
+  async function fetchCacheStats(): Promise<void> {
+    loadingCache = true;
+    cacheError = '';
+    const timeout = setTimeout(() => {
+      if (loadingCache) {
+        loadingCache = false;
+        cacheError = 'Cache statistics timed out. Use Refresh to reload.';
+      }
+    }, LOAD_TIMEOUT_MS);
+    try {
+      const client = await getSDKClient();
+      cacheStats = await client.embeddings.getCacheStats();
+      cacheNotConfigured = false;
+    } catch (err: unknown) {
+      cacheStats = null;
+      if (isServiceUnavailable(err)) {
+        cacheNotConfigured = true;
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        cacheError = `Failed to load cache statistics: ${msg}`;
+      }
+    } finally {
+      clearTimeout(timeout);
+      loadingCache = false;
+    }
+  }
+
+  function formatBytes(bytes: number): string {
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Clear cache
+  // ---------------------------------------------------------------------------
+
+  let showClearConfirm = $state(false);
+  let clearingCache = $state(false);
+
+  async function confirmClearCache(): Promise<void> {
+    clearingCache = true;
+    try {
+      const client = await getSDKClient();
+      const resp = await client.embeddings.clearCache({ all: true });
+      showToast({ type: 'success', message: `Cache cleared (${resp.entries_cleared} entries).` });
+      showClearConfirm = false;
+      await fetchCacheStats();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast({ type: 'error', message: `Failed to clear cache: ${msg}` });
+    } finally {
+      clearingCache = false;
+    }
+  }
+
+  function refreshAll(): void {
+    void fetchProviders();
+    void fetchCacheStats();
+  }
+
+  $effect(() => {
+    void fetchProviders();
+    void fetchCacheStats();
+  });
 
   // ---------------------------------------------------------------------------
   // Generate embedding state
@@ -192,6 +276,55 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Provider details
+  // ---------------------------------------------------------------------------
+
+  let detailsName = $state<string | null>(null);
+  let providerDetails = $state<EmbeddingProviderDetails | null>(null);
+  let loadingDetails = $state(false);
+  let detailsError = $state('');
+
+  async function loadProviderDetails(name: string): Promise<void> {
+    loadingDetails = true;
+    detailsError = '';
+    try {
+      const client = await getSDKClient();
+      const details = await client.embeddings.getProvider(name);
+      // Ignore a late response for a modal that was closed or switched.
+      if (detailsName === name) providerDetails = details;
+    } catch (err: unknown) {
+      if (detailsName === name) {
+        const msg = err instanceof Error ? err.message : String(err);
+        detailsError = `Failed to load provider details: ${msg}`;
+      }
+    } finally {
+      loadingDetails = false;
+    }
+  }
+
+  function openProviderDetails(name: string): void {
+    detailsName = name;
+    providerDetails = null;
+    void loadProviderDetails(name);
+  }
+
+  function closeProviderDetails(): void {
+    detailsName = null;
+    providerDetails = null;
+    detailsError = '';
+  }
+
+  async function detailsSetDefault(name: string): Promise<void> {
+    await setDefaultProvider(name);
+    if (detailsName === name) await loadProviderDetails(name);
+  }
+
+  async function detailsToggleStatus(p: EmbeddingProviderDetails): Promise<void> {
+    await toggleProviderStatus(p);
+    if (detailsName === p.name) await loadProviderDetails(p.name);
+  }
+
   function previewValues(embedding: number[]): string {
     const values = embedding.slice(0, PREVIEW_COUNT).map((v) => v.toFixed(6));
     if (embedding.length > PREVIEW_COUNT) {
@@ -207,7 +340,7 @@
       {#snippet children()}
         <button
           class="btn btn-ghost btn-sm gap-2"
-          onclick={fetchProviders}
+          onclick={refreshAll}
           disabled={loadingProviders}
           aria-label="Refresh providers"
         >
@@ -250,7 +383,15 @@
 
             {#snippet row(p: EmbeddingProviderInfo)}
               <tr class={p.name === defaultProvider ? 'bg-primary/5' : ''}>
-                <td class="font-mono text-xs">{p.name}</td>
+                <td>
+                  <button
+                    class="link link-hover font-mono text-xs"
+                    onclick={() => openProviderDetails(p.name)}
+                    aria-label={`View details for ${p.name}`}
+                  >
+                    {p.name}
+                  </button>
+                </td>
                 <td>{p.type}</td>
                 <td class="font-mono text-xs">{p.model}</td>
                 <td>{p.dimensions.toLocaleString()}</td>
@@ -307,6 +448,66 @@
               </tr>
             {/snippet}
           </DataTable>
+        {/if}
+      </div>
+    </section>
+
+    <!-- Cache Statistics -->
+    <section class="card bg-base-200 shadow-sm" aria-label="Cache Statistics">
+      <div class="card-body">
+        <div class="flex items-center justify-between">
+          <h2 class="card-title text-base">Cache Statistics</h2>
+          <button
+            class="btn btn-error btn-sm btn-outline gap-2"
+            onclick={() => { showClearConfirm = true; }}
+            disabled={cacheNotConfigured}
+            aria-label="Clear Cache"
+          >
+            <Trash2 class="h-4 w-4" />
+            Clear Cache
+          </button>
+        </div>
+
+        {#if cacheNotConfigured}
+          <div class="text-sm text-base-content/60">Cache not configured</div>
+        {:else if cacheError}
+          <div class="alert alert-error text-sm">{cacheError}</div>
+        {:else if loadingCache && !cacheStats}
+          <div class="flex justify-center py-6">
+            <span class="loading loading-spinner loading-md"></span>
+          </div>
+        {:else if cacheStats}
+          {#if !cacheStats.enabled}
+            <div class="badge badge-warning badge-sm">Cache disabled</div>
+          {/if}
+          <dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
+            <div>
+              <dt class="text-base-content/60">Entries</dt>
+              <dd class="font-mono">{cacheStats.size.toLocaleString()} / {cacheStats.capacity.toLocaleString()}</dd>
+            </div>
+            <div>
+              <dt class="text-base-content/60">Hit rate</dt>
+              <dd class="font-mono">{(cacheStats.hit_rate * 100).toFixed(1)}%</dd>
+            </div>
+            <div>
+              <dt class="text-base-content/60">Hits</dt>
+              <dd class="font-mono">{cacheStats.hits.toLocaleString()}</dd>
+            </div>
+            <div>
+              <dt class="text-base-content/60">Misses</dt>
+              <dd class="font-mono">{cacheStats.misses.toLocaleString()}</dd>
+            </div>
+            <div>
+              <dt class="text-base-content/60">Evictions</dt>
+              <dd class="font-mono">{cacheStats.evictions.toLocaleString()}</dd>
+            </div>
+            {#if cacheStats.memory_bytes !== undefined}
+              <div>
+                <dt class="text-base-content/60">Memory</dt>
+                <dd class="font-mono">{formatBytes(cacheStats.memory_bytes)}</dd>
+              </div>
+            {/if}
+          </dl>
         {/if}
       </div>
     </section>
@@ -397,3 +598,85 @@
 
   </div>
 </div>
+
+<!-- Provider details -->
+{#if detailsName !== null}
+  <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Provider details">
+    <div class="modal-box">
+      <h3 class="text-base font-semibold mb-3">
+        Provider <span class="font-mono text-primary">{detailsName}</span>
+      </h3>
+      {#if detailsError}
+        <div class="alert alert-error text-sm">{detailsError}</div>
+      {:else if loadingDetails && !providerDetails}
+        <div class="flex justify-center py-6">
+          <span class="loading loading-spinner loading-md"></span>
+        </div>
+      {:else if providerDetails}
+        {@const d = providerDetails}
+        <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+          <dt class="text-base-content/60">Name</dt><dd class="font-mono">{d.name}</dd>
+          <dt class="text-base-content/60">Type</dt><dd>{d.type}</dd>
+          <dt class="text-base-content/60">Model</dt><dd class="font-mono">{d.model}</dd>
+          <dt class="text-base-content/60">Dimensions</dt><dd>{d.dimensions?.toLocaleString()}</dd>
+          <dt class="text-base-content/60">Max tokens</dt><dd>{d.max_tokens?.toLocaleString()}</dd>
+          <dt class="text-base-content/60">Max batch size</dt><dd>{d.max_batch_size?.toLocaleString()}</dd>
+          <dt class="text-base-content/60">Status</dt><dd>{d.status}{d.is_default ? ' (default)' : ''}</dd>
+          <dt class="text-base-content/60">API URL</dt><dd class="font-mono break-all">{d.api_url}</dd>
+          {#if d.rate_limit_per_minute}
+            <dt class="text-base-content/60">Rate limit/min</dt><dd>{d.rate_limit_per_minute.toLocaleString()}</dd>
+          {/if}
+          <dt class="text-base-content/60">Timeout</dt><dd class="font-mono">{d.timeout}</dd>
+          <dt class="text-base-content/60">Avg latency</dt><dd class="font-mono">{d.avg_latency}</dd>
+          <dt class="text-base-content/60">Success count</dt><dd>{d.success_count?.toLocaleString()}</dd>
+          <dt class="text-base-content/60">Error count</dt><dd>{d.error_count?.toLocaleString()}</dd>
+          {#if d.last_error}
+            <dt class="text-base-content/60">Last error</dt>
+            <dd class="break-all">{d.last_error}{d.last_error_time ? ` (${d.last_error_time})` : ''}</dd>
+          {/if}
+        </dl>
+      {/if}
+      <div class="modal-action">
+        {#if providerDetails && !providerDetails.is_default && providerDetails.name !== defaultProvider}
+          <button
+            class="btn btn-ghost btn-sm gap-2"
+            disabled={settingDefault === providerDetails.name}
+            onclick={() => providerDetails && void detailsSetDefault(providerDetails.name)}
+          >
+            <Star class="h-4 w-4" />
+            Set as Default
+          </button>
+        {/if}
+        {#if providerDetails}
+          <button
+            class="btn btn-ghost btn-sm"
+            disabled={togglingProvider === providerDetails.name}
+            onclick={() => providerDetails && void detailsToggleStatus(providerDetails)}
+          >
+            {providerDetails.status === 'available' ? 'Disable' : 'Enable'}
+          </button>
+        {/if}
+        <button class="btn btn-sm" onclick={closeProviderDetails}>Close</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Clear Cache confirmation -->
+{#if showClearConfirm}
+  <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Clear cache confirmation">
+    <div class="modal-box max-w-sm">
+      <h3 class="text-base font-semibold mb-2">Clear Cache?</h3>
+      <p class="text-sm text-base-content/70">
+        Clear the embedding cache? Cached embeddings are recalculated on next use.
+      </p>
+      <div class="modal-action">
+        <button class="btn btn-ghost" onclick={() => { showClearConfirm = false; }}>Cancel</button>
+        <button class="btn btn-error gap-2" onclick={() => void confirmClearCache()} disabled={clearingCache}>
+          {#if clearingCache}<span class="loading loading-spinner loading-xs"></span>{/if}
+          Clear
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

@@ -188,6 +188,9 @@ func (m *mergeResult) Note() string {
 // have verification judge a tree it never counted — the same confusion one
 // layer down.
 func (p *publisher) FetchBase(plan publishPlan) (string, error) {
+	if err := p.refreshCredential(); err != nil {
+		return "", err
+	}
 	args := credentialHelperArgs(p.project.Git.RepoURL)
 	args = append(args, "fetch", gitRemote, plan.Base)
 	if _, err := p.git(plan, args...); err != nil {
@@ -611,11 +614,12 @@ func (p *publisher) mergeFailure(plan, inWorktree publishPlan, base string, resu
 	conflicts, probeErr := p.conflictPaths(inWorktree)
 	if probeErr == nil && len(conflicts) > 0 {
 		return &MergeResultConflictError{
-			TaskID: p.taskID,
-			Branch: plan.Branch,
-			Base:   gitRemote + "/" + plan.Base,
-			Paths:  conflicts,
-			Output: strings.TrimSpace(result.Stderr + "\n" + result.Stdout),
+			TaskID:   p.taskID,
+			Branch:   plan.Branch,
+			Base:     gitRemote + "/" + plan.Base,
+			Paths:    conflicts,
+			Output:   strings.TrimSpace(result.Stderr + "\n" + result.Stdout),
+			ExitCode: result.ExitCode,
 		}
 	}
 	failed := &PublishCommandError{

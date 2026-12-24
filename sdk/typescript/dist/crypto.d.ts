@@ -60,7 +60,15 @@ export interface CryptoSignRequest {
     hash_algorithm?: HashAlgorithm;
     /** pre_hashed indicates message is already a hash digest. */
     pre_hashed?: boolean;
+    /** padding is the RSA signature padding; omitted means PKCS1V15. */
+    padding?: SignaturePadding;
+    /** pss_salt_length is the RSA-PSS salt length in bytes; 0 means the hash length. */
+    pss_salt_length?: number;
+    /** mgf1_hash is the RSA-PSS MGF1 hash; omitted or equal to hash_algorithm. */
+    mgf1_hash?: HashAlgorithm;
 }
+/** SignaturePadding selects the RSA signature padding scheme. */
+export type SignaturePadding = 'PKCS1V15' | 'PSS';
 /** CryptoSignResponse returns the signature. */
 export interface CryptoSignResponse {
     key_id: string;
@@ -69,6 +77,13 @@ export interface CryptoSignResponse {
     signature: string;
     hash_algorithm: HashAlgorithm;
     timestamp: string;
+    /**
+     * padding is the RSA padding the server applied. A server that predates
+     * this field leaves it unset; sign() refuses such a reply for a PSS request.
+     */
+    padding?: SignaturePadding;
+    /** pss_salt_length is the PSS salt rule the server applied (0 = hash length). */
+    pss_salt_length?: number;
 }
 /** CryptoVerifyRequest requests signature verification. */
 export interface CryptoVerifyRequest {

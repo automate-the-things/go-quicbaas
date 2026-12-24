@@ -145,7 +145,28 @@ func (s *SDLCService) onboardSigningKey(ctx context.Context, o *repoOnboarding) 
 
 // onboardForgeToken checks the repository's forge token is stored. The
 // operator stores it: the forge user and token are made outside the module.
+// A forge type with a node token command has no secret to check.
 func (s *SDLCService) onboardForgeToken(ctx context.Context, o *repoOnboarding) error {
+	// When the forge type has a node token command, the node's grant is
+	// always checked: the agent's forge calls go through that command even
+	// when a managed HTTPS clone also reads the forge token secret, so a
+	// missing grant is reported before the project exists.
+	if _, ok := s.forgeTokens[o.like.Forge.Type]; ok {
+		owner := o.like.Forge.Owner
+		if !s.forgeGrants[o.like.Forge.Type].AllowsAt(o.tenantID, o.like.Forge.BaseURL, owner, o.req.Repo) {
+			o.finding(sdlc.OnboardStepForgeToken,
+				"the node's forge token command is not granted to this tenant for "+owner+"/"+o.req.Repo,
+				"ask the node's operator to add the repository to sdlc.forge.token_commands."+
+					string(o.like.Forge.Type)+".grants for this tenant")
+			return nil
+		}
+		if !o.clonesWithForgeToken() {
+			o.record(sdlc.OnboardStepForgeToken, sdlc.OnboardUnchanged, "the forge token comes from the node's token command", "")
+			return nil
+		}
+	}
+	// A managed HTTPS clone still reads the forge token secret: project
+	// provisioning does not use the node's command.
 	ref := sdlc.ForgeTokenRef(o.req.Repo)
 	token, err := requireSecretRef(ctx, s.secrets, o.tenantID, "forge.token_secret_ref", ref)
 	var notFound *quicbaaserrors.ReferenceNotFoundError
@@ -163,7 +184,14 @@ func (s *SDLCService) onboardForgeToken(ctx context.Context, o *repoOnboarding) 
 
 // onboardWebhookSecret generates the repository's webhook HMAC key when it is
 // missing, in the tenant's own keyspace.
+//
+// A poll-only template names no webhook secret, and neither does the binding
+// copied from it, so no secret is generated for it.
 func (s *SDLCService) onboardWebhookSecret(ctx context.Context, o *repoOnboarding) error {
+	if o.pollOnly() {
+		o.record(sdlc.OnboardStepWebhookSecret, sdlc.OnboardUnchanged, "the template is poll-only; no webhook secret is needed", "")
+		return nil
+	}
 	ref := sdlc.WebhookSecretRef(o.req.Repo)
 	tenantCtx := tenantctx.WithTenant(ctx, o.tenantID)
 	_, err := s.secrets.GetSecret(tenantCtx, &GetSecretRequest{SecretID: ref})
@@ -425,6 +453,16 @@ func (o *repoOnboarding) signingKey() orchestration.KMSKeyRef {
 // swapped in: the same workspace root, context repositories, quotas and
 // defaults, its own repository URL, author and signing key, and autonomy off
 // until the bind turns it on.
+// clonesWithForgeToken reports whether the new project's workspace is cloned
+// by the server over HTTPS with the repository's forge token secret: a
+// managed workspace on an https repository URL with no SSH key. The swapped
+// repository URL keeps the template's scheme.
+func (o *repoOnboarding) clonesWithForgeToken() bool {
+	return o.template.Provisioning.Managed &&
+		strings.HasPrefix(o.template.Git.RepoURL, "https://") &&
+		o.template.Git.SSHKey.Name == ""
+}
+
 func (o *repoOnboarding) createProjectRequest() (*CreateProjectRequest, error) {
 	t := o.template
 	oldRepo, newRepo := o.like.Forge.Repo, o.req.Repo
@@ -474,7 +512,7 @@ func (o *repoOnboarding) createProjectRequest() (*CreateProjectRequest, error) {
 	case t.Provisioning.Managed:
 		// A managed workspace is cloned by the server, over HTTPS with the
 		// repository's own forge token.
-		if strings.HasPrefix(repoURL, "https://") && req.GitSSHKeyName == "" {
+		if o.clonesWithForgeToken() {
 			req.GitCredentialSecretRef = sdlc.ForgeTokenRef(newRepo)
 		}
 	case t.Workspace.Path != "":
@@ -485,6 +523,11 @@ func (o *repoOnboarding) createProjectRequest() (*CreateProjectRequest, error) {
 		req.WorkspacePath = workspace
 	}
 	return req, nil
+}
+
+// pollOnly reports whether the template binding declares no webhook delivery.
+func (o *repoOnboarding) pollOnly() bool {
+	return strings.TrimSpace(o.like.Forge.WebhookSecretRef) == ""
 }
 
 // bindingFor is the template's binding pointed at the repository: its own
@@ -498,7 +541,11 @@ func (o *repoOnboarding) bindingFor() *sdlc.ProjectBinding {
 	binding.ProjectID = o.project.ID
 	binding.Forge.Repo = o.req.Repo
 	binding.Forge.TokenSecretRef = sdlc.ForgeTokenRef(o.req.Repo)
-	binding.Forge.WebhookSecretRef = sdlc.WebhookSecretRef(o.req.Repo)
+	// A poll-only template stays poll-only: an empty webhook reference is the
+	// template's declaration, not a gap to fill.
+	if !o.pollOnly() {
+		binding.Forge.WebhookSecretRef = sdlc.WebhookSecretRef(o.req.Repo)
+	}
 	contexts := slices.Clone(o.like.Onboarding.StatusContexts())
 	for _, required := range sdlc.RepoOnboardStatusContexts {
 		if !slices.Contains(contexts, required) {

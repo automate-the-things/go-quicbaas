@@ -14,7 +14,8 @@
 package server
 
 import (
-	"fmt"
+	"net"
+	"strconv"
 
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 
@@ -95,11 +96,12 @@ func (s *Server) acmeBaseURI() string {
 	if !s.config.Server.REST.Enabled || s.config.Server.REST.Port <= 0 {
 		return ""
 	}
-	host := s.config.Server.Host
+	host := advertisedRESTHost(s.config)
 	if host == "" || host == "0.0.0.0" {
 		host = "localhost"
 	}
-	return fmt.Sprintf("https://%s:%d", host, s.config.Server.REST.Port)
+	// JoinHostPort brackets an IPv6 host so the URL stays valid.
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(s.config.Server.REST.Port))
 }
 
 // ACMECAAssertError is returned when the configured TrustedCA does not

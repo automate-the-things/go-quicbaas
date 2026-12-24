@@ -10,15 +10,28 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 // ---------------------------------------------------------------------------
 // Mock SDK client
 // ---------------------------------------------------------------------------
 
-const { mockGenerate, mockListProviders } = vi.hoisted(() => ({
+const {
+  mockGenerate,
+  mockListProviders,
+  mockGetCacheStats,
+  mockClearCache,
+  mockGetProvider,
+  mockSetDefaultProvider,
+  mockSetProviderStatus,
+} = vi.hoisted(() => ({
   mockGenerate: vi.fn(),
   mockListProviders: vi.fn(),
+  mockGetCacheStats: vi.fn(),
+  mockClearCache: vi.fn(),
+  mockGetProvider: vi.fn(),
+  mockSetDefaultProvider: vi.fn(),
+  mockSetProviderStatus: vi.fn(),
 }));
 
 vi.mock('../src/stores/sdkClient.ts', () => ({
@@ -26,6 +39,11 @@ vi.mock('../src/stores/sdkClient.ts', () => ({
     embeddings: {
       generate: mockGenerate,
       listProviders: mockListProviders,
+      getCacheStats: mockGetCacheStats,
+      clearCache: mockClearCache,
+      getProvider: mockGetProvider,
+      setDefaultProvider: mockSetDefaultProvider,
+      setProviderStatus: mockSetProviderStatus,
     },
   }),
 }));
@@ -64,8 +82,31 @@ describe('EmbeddingsView', () => {
         cache_hit: false,
       },
     });
+    mockGetCacheStats.mockResolvedValue({
+      enabled: true,
+      size: 12450,
+      capacity: 50000,
+      hits: 8730,
+      misses: 1270,
+      hit_rate: 0.873,
+      evictions: 12,
+      memory_bytes: 5 * 1024 * 1024,
+      compression_enabled: false,
+      timestamp: '2026-12-03T00:00:00Z',
+    });
+    mockClearCache.mockResolvedValue({ entries_cleared: 12450, timestamp: '2026-12-03T00:00:00Z' });
+    mockSetDefaultProvider.mockResolvedValue(undefined);
+    mockSetProviderStatus.mockResolvedValue({ name: 'local-minilm', enabled: false, timestamp: 't' });
     vi.mocked(getSDKClient).mockResolvedValue({
-      embeddings: { generate: mockGenerate, listProviders: mockListProviders },
+      embeddings: {
+        generate: mockGenerate,
+        listProviders: mockListProviders,
+        getCacheStats: mockGetCacheStats,
+        clearCache: mockClearCache,
+        getProvider: mockGetProvider,
+        setDefaultProvider: mockSetDefaultProvider,
+        setProviderStatus: mockSetProviderStatus,
+      },
     } as never);
   });
 
@@ -187,5 +228,109 @@ describe('EmbeddingsView', () => {
     // The badge must still be visually marked — assert at least one
     // non-destructive style hook is present.
     expect(cls).toMatch(/\bbadge-success\b|\bbadge-outline\b|\bbadge-ghost\b|\bbadge-neutral\b/);
+  });
+
+  // -------------------------------------------------------------------------
+  // Cache Statistics (#3016)
+  // -------------------------------------------------------------------------
+
+  it('calls getCacheStats on mount and renders the cache statistics', async () => {
+    render(EmbeddingsView);
+    await waitFor(() => {
+      expect(mockGetCacheStats).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('87.3%')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/12,450/)).toBeInTheDocument();
+    expect(screen.getByText('8,730')).toBeInTheDocument();
+    expect(screen.getByText('5.0 MB')).toBeInTheDocument();
+  });
+
+  it('shows "Cache not configured" on a 503 without an error toast', async () => {
+    const { showToast } = await import('../src/stores/toast.svelte.ts');
+    mockGetCacheStats.mockRejectedValue(
+      Object.assign(new Error('embedding service not configured'), { status: 503 }),
+    );
+    render(EmbeddingsView);
+    await waitFor(() => {
+      expect(screen.getByText(/cache not configured/i)).toBeInTheDocument();
+    });
+    expect(showToast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('Clear Cache asks for confirmation, then clears all and refetches the stats', async () => {
+    render(EmbeddingsView);
+    await waitFor(() => expect(screen.getByText('87.3%')).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear Cache' }));
+    expect(mockClearCache).not.toHaveBeenCalled();
+
+    const dialog = screen.getByRole('dialog', { name: 'Clear cache confirmation' });
+    expect(dialog).toHaveTextContent(/Cached embeddings are recalculated on next use/);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Clear' }));
+
+    await waitFor(() => {
+      expect(mockClearCache).toHaveBeenCalledTimes(1);
+      expect(mockClearCache).toHaveBeenCalledWith({ all: true });
+      expect(mockGetCacheStats).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByRole('dialog', { name: 'Clear cache confirmation' })).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // Provider details (#3016)
+  // -------------------------------------------------------------------------
+
+  function providerDetails(name: string, isDefault: boolean) {
+    return {
+      name,
+      type: 'openai',
+      model: 'text-embedding-ada-002',
+      dimensions: 1536,
+      max_tokens: 8191,
+      max_batch_size: 100,
+      status: 'available',
+      api_url: `https://${name}.example.test/v1`,
+      rate_limit_per_minute: 3000,
+      is_default: isDefault,
+      success_count: 42,
+      error_count: 1,
+      timeout: '30s',
+      avg_latency: '123ms',
+      timestamp: '2026-12-03T00:00:00Z',
+    };
+  }
+
+  it('opens the provider details dialog from the provider name', async () => {
+    mockGetProvider.mockResolvedValue(providerDetails('openai-ada', true));
+    render(EmbeddingsView);
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'View details for openai-ada' }));
+    expect(mockGetProvider).toHaveBeenCalledWith('openai-ada');
+
+    const dialog = await screen.findByRole('dialog', { name: 'Provider details' });
+    await waitFor(() => {
+      expect(within(dialog).getByText('https://openai-ada.example.test/v1')).toBeInTheDocument();
+      expect(within(dialog).getByText('123ms')).toBeInTheDocument();
+    });
+    // The default provider offers no Set as Default.
+    expect(within(dialog).queryByRole('button', { name: /Set as Default/i })).not.toBeInTheDocument();
+
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog', { name: 'Provider details' })).not.toBeInTheDocument();
+  });
+
+  it('Set as Default in the provider details calls setDefaultProvider and refetches the details', async () => {
+    mockGetProvider.mockResolvedValue(providerDetails('local-minilm', false));
+    render(EmbeddingsView);
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'View details for local-minilm' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Provider details' });
+    const setDefault = await within(dialog).findByRole('button', { name: /Set as Default/i });
+    await fireEvent.click(setDefault);
+
+    await waitFor(() => {
+      expect(mockSetDefaultProvider).toHaveBeenCalledWith('local-minilm');
+      expect(mockGetProvider).toHaveBeenCalledTimes(2);
+    });
   });
 });

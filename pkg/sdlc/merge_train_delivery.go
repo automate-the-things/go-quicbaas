@@ -464,6 +464,14 @@ func (s *runnerRun) trainEjected(ctx context.Context, entry *TrainEntry) (orches
 				" The factory never rewrites a pushed branch. Record the signing key in the project's trusted signing "+
 				"history if it was the project's, or replace the commit, then readmit the task.",
 			orchestration.FaultUntrustedSigner), nil
+	case TrainEjectAttribution:
+		// Held as a refused push is (runner.go): the gate would approve the
+		// same head and the next train would eject it again.
+		return s.park(orchestration.TaskBlockKindEscalated,
+			"Merge train #"+strconv.Itoa(ejection.Train)+" could not carry this pull request: "+ejection.Detail+
+				" The factory never rewrites a pushed branch. Replace the commit with one whose message carries no "+
+				"attribution trailer, then readmit the task.",
+			orchestration.FaultUntrustedSigner), nil
 	case TrainEjectConflict:
 		return s.mergeRound(ctx, &MergeConflictError{
 			Subject:  s.delivery.Subject(s.attempt.repo),

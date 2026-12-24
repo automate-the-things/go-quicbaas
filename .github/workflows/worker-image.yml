@@ -6,6 +6,11 @@ on:
     - cron: '0 3 * * *'
   # A dispatch builds the same locked versions; change versions.lock by PR.
   workflow_dispatch:
+    inputs:
+      move_current:
+        description: move current to this run's digest after both jobs succeed
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -298,11 +303,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           { echo "ref=$REF"; echo "digest=$DIGEST"; } >> "$GITHUB_OUTPUT"
 
-  # Moves `current` to this run's digest, on a scheduled run only and after both jobs above succeed.
+  # Moves `current` to this run's digest, on a scheduled run or a dispatch with move_current set, and only after both jobs above succeed.
   move-current:
     name: Move current to the green nightly
     needs: [build-publish, post-digest]
-    if: ${{ github.event_name == 'schedule' && needs.build-publish.result == 'success' && needs.post-digest.result == 'success' }}
+    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.move_current)) && needs.build-publish.result == 'success' && needs.post-digest.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

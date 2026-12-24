@@ -35,6 +35,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -152,6 +153,14 @@ func (s *Server) SetTenantBarrierService(svc service.TenantBarrierServicer) {
 	}
 }
 
+// SetCAService wires the xkms CA servicer (pkg/api/xkmsca, the adapter the
+// REST CA routes use) behind the xkms.ca.* tools. nil takes them offline.
+func (s *Server) SetCAService(svc xkmsca.Servicer) {
+	if s.tools != nil {
+		s.tools.SetCAService(svc)
+	}
+}
+
 // SetTenantGovernance installs the mcpTenantGovernancer used by the
 // qrdb_tenant_update_quotas and qrdb_tenant_update_entitlements MCP tools.
 // Lifecycle wiring calls this once the iam.DefaultTenantManager is online.
@@ -160,5 +169,15 @@ func (s *Server) SetTenantBarrierService(svc service.TenantBarrierServicer) {
 func (s *Server) SetTenantGovernance(g mcpTenantGovernancer) {
 	if s.tools != nil {
 		s.tools.SetTenantGovernance(g)
+	}
+}
+
+// SetCallerGrantAuthorizer wires the authorizer that decides further caller
+// permissions a tool needs, such as roles:assign for deleting a provider
+// with linked accounts. Nil leaves those decisions undecidable, so a linked
+// provider delete is refused.
+func (s *Server) SetCallerGrantAuthorizer(authz qrdbsdk.Authorizer) {
+	if s.tools != nil {
+		s.tools.grantAuthorizer = authz
 	}
 }

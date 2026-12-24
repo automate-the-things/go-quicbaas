@@ -466,62 +466,75 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Keep the stored identity source to compare against after the update,
-	// and apply the update to a copy: the manager may return the provider it
-	// holds, and a refused update must leave that untouched.
+	// Keep the stored provider as the baseline the further-grant decision and
+	// the identity-source check below compare against, and apply the update to
+	// a copy: the manager may return the provider it holds, and a refused
+	// update must leave that untouched.
 	before := *existing
 	if existing.ClaimMappings != nil {
 		mappings := *existing.ClaimMappings
 		before.ClaimMappings = &mappings
 	}
-	working := before
+	updated := before
 	if before.ClaimMappings != nil {
 		mappings := *before.ClaimMappings
-		working.ClaimMappings = &mappings
+		updated.ClaimMappings = &mappings
 	}
-	existing = &working
+	existing = &before
 
-	// Apply updates to existing provider
 	if req.Name != nil {
-		existing.Name = *req.Name
+		updated.Name = *req.Name
 	}
 	if req.Enabled != nil {
-		existing.Enabled = *req.Enabled
+		updated.Enabled = *req.Enabled
 	}
 	if req.ClientID != nil {
-		existing.ClientID = *req.ClientID
+		updated.ClientID = *req.ClientID
 	}
 	if req.ClientSecret != nil {
-		existing.ClientSecret = *req.ClientSecret
+		updated.ClientSecret = *req.ClientSecret
 	}
 	if req.Issuer != nil {
-		existing.IssuerURL = *req.Issuer
+		updated.IssuerURL = *req.Issuer
 	}
 	if req.AuthURL != nil {
-		existing.AuthURL = *req.AuthURL
+		updated.AuthURL = *req.AuthURL
 	}
 	if req.TokenURL != nil {
-		existing.TokenURL = *req.TokenURL
+		updated.TokenURL = *req.TokenURL
 	}
 	if req.UserInfoURL != nil {
-		existing.UserInfoURL = *req.UserInfoURL
+		updated.UserInfoURL = *req.UserInfoURL
 	}
 	if req.Scopes != nil {
-		existing.Scopes = *req.Scopes
+		updated.Scopes = *req.Scopes
 	}
-	existing.Updated = time.Now()
+
+	// An update that rebinds a provider which grants roles or already has
+	// linked accounts also takes roles:assign. The decision fails closed: an
+	// error refuses the update.
+	needsRoleAssign, err := iam.ProviderUpdateNeedsRoleAssign(ctx, mgr, existing, &updated)
+	if err != nil {
+		RespondError(w, r, http.StatusForbidden, &ForbiddenError{
+			Reason: "the grant this provider update takes could not be decided",
+		})
+		return
+	}
+	if needsRoleAssign && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
+		return
+	}
 
 	// On a link-enabled provider the identity source decides which accounts
 	// can be linked. Changing it needs the federation linking permission,
 	// which REST does not carry, so REST always refuses it.
-	if before.AllowLinking && iam.IdentitySourceChanged(&before, existing) {
+	if before.AllowLinking && iam.IdentitySourceChanged(&before, &updated) {
 		RespondIAMError(w, r, http.StatusForbidden,
 			NewIAMAPIError(ErrForbidden, "changing the identity source of a link-enabled provider requires the federation linking permission, which REST does not carry"))
 		return
 	}
 
 	// Update provider
-	if err := mgr.UpdateProvider(ctx, existing); err != nil {
+	if err := mgr.UpdateProvider(ctx, &updated); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -532,11 +545,11 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		iam.AuditCategoryAdministration,
 		"update_provider",
 		iam.AuditOutcomeSuccess,
-		&iam.AuditResource{Type: "federation_provider", ID: existing.ID, Name: existing.Name},
+		&iam.AuditResource{Type: "federation_provider", ID: updated.ID, Name: updated.Name},
 		map[string]interface{}{"provider_id": providerID},
 	)
 
-	RespondJSON(w, r, http.StatusOK, existing.Redacted())
+	RespondJSON(w, r, http.StatusOK, updated.Redacted())
 }
 
 // DeleteProvider handles DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id} - Delete a provider.
@@ -566,9 +579,12 @@ func (h *IAMHandler) DeleteProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Delete provider
+	// Deleting a provider that has linked accounts removes those links, so it
+	// also takes roles:assign. The manager decides that with the decider bound
+	// here, and refuses the delete when it cannot.
+	ctx = iam.WithCallerGrantDecider(ctx, h.server.tenantGrantDecider(tenantID))
 	if err := mgr.DeleteProvider(ctx, tenantID, providerID); err != nil {
-		h.server.handleServiceError(w, r, err)
+		h.server.respondGrantDecisionError(w, r, err)
 		return
 	}
 
@@ -832,6 +848,13 @@ func (h *IAMHandler) UnlinkAccount(w http.ResponseWriter, r *http.Request) {
 
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	// Removing a federated sign-in is a credential change: the route grant
+	// (users:update) admits the verified account owner, and another user's
+	// link takes main's tenant-admin delete grant (tenants:delete), so a
+	// user-profile editor (users:update) is still refused.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
 		return
 	}
 

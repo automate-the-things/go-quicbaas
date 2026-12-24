@@ -30,6 +30,10 @@ var (
 	// ErrRequestNil indicates a nil request was provided.
 	ErrRequestNil = stderrors.New("request cannot be nil")
 
+	// ErrPSSNotConfirmed is returned when a sign reply to an RSA-PSS
+	// request does not confirm PSS and the requested salt.
+	ErrPSSNotConfirmed = stderrors.New("server did not confirm RSA-PSS with the requested salt length")
+
 	// ErrSealNotInitialized indicates the seal manager is not initialized.
 	ErrSealNotInitialized = stderrors.New("not initialized")
 

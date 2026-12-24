@@ -61,7 +61,28 @@ func (r *JobRun) SetJobLeasing(store JobLeaseStore, node string, ttl time.Durati
 
 // Lease returns the lease the run holds, or nil before it is taken.
 func (r *JobRun) Lease() *JobLease {
-	return r.lease.Load()
+	held := r.lease.Load()
+	if held == nil {
+		return nil
+	}
+	// A COPY, never the run's own pointer: a store writes its result
+	// through the pointer it is handed (Release, Heartbeat), and the run's
+	// heartbeat and release read the held value without a lock. Whoever
+	// changes the lease publishes the result back with publishLease.
+	lease := *held
+	return &lease
+}
+
+// publishLease makes a lease a caller wrote through the store (the
+// conclusion's release) the run's own. The run keeps its own copy, so the
+// caller's value stays the caller's. Only a released lease is published: a
+// conclusion that did not release has nothing newer to say.
+func (r *JobRun) publishLease(lease *JobLease) {
+	if lease == nil || !lease.Released {
+		return
+	}
+	held := *lease
+	r.lease.Store(&held)
 }
 
 // Finished reports whether the run has returned from execute.
@@ -463,12 +484,15 @@ func (r *JobRun) releaseLease() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), jobLeaseWriteTimeout)
 	defer cancel()
+	// The store is handed a copy; the held value is never written through.
 	release := *lease
 	if err := r.leases.Release(ctx, &release); err != nil {
 		r.Logger.Warnf("job run: job %s lease release failed: %s", r.JobID, err.Error())
 		return
 	}
-	r.lease.Store(&release)
+	// Publish only over the value read: a conclusion that released the
+	// lease meanwhile (publishLease) is newer, and stays.
+	r.lease.CompareAndSwap(lease, &release)
 }
 
 // releaseOwnLease is the run-exit release, which applies only to a job bound

@@ -98,4 +98,52 @@ export interface EmbeddingsClient {
   // setProviderStatus enables or disables an embedding provider.
   // PUT /api/v1/embedding/providers/{name}/status
   setProviderStatus(name: string, enabled: boolean): Promise<SetProviderStatusResponse>;
+
+  // getCacheStats returns the embedding cache statistics.
+  // GET /api/v1/embedding/cache/stats
+  getCacheStats(): Promise<EmbeddingCacheStats>;
+
+  // clearCache clears the embedding cache, for one provider or all of it.
+  // DELETE /api/v1/embedding/cache
+  clearCache(req?: ClearEmbeddingCacheRequest): Promise<ClearEmbeddingCacheResponse>;
+
+  // getProvider returns the details of one embedding provider.
+  // GET /api/v1/embedding/providers/{provider}
+  getProvider(name: string): Promise<EmbeddingProviderDetails>;
+}
+
+// EmbeddingCacheStats is the response of GET /api/v1/embedding/cache/stats.
+export interface EmbeddingCacheStats {
+  enabled: boolean;
+  size: number;
+  capacity: number;
+  hits: number;
+  misses: number;
+  hit_rate: number;
+  evictions: number;
+  memory_bytes?: number;
+  compression_enabled: boolean;
+  compression_ratio?: number;
+  timestamp: string;
+}
+
+// ClearEmbeddingCacheRequest is the optional body of DELETE /api/v1/embedding/cache.
+export interface ClearEmbeddingCacheRequest {
+  provider?: string;
+  all?: boolean;
+}
+
+// ClearEmbeddingCacheResponse is the response of DELETE /api/v1/embedding/cache.
+export interface ClearEmbeddingCacheResponse {
+  entries_cleared: number;
+  provider?: string;
+  timestamp: string;
+}
+
+// EmbeddingProviderDetails is the response of GET /api/v1/embedding/providers/{provider}.
+export interface EmbeddingProviderDetails extends EmbeddingProviderInfo {
+  timeout: string;
+  avg_latency: string;
+  last_error_time?: string;
+  timestamp: string;
 }

@@ -17,6 +17,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -533,6 +534,26 @@ func TestSecretsToolsSuccess(t *testing.T) {
 }
 
 // TestCryptoToolsSuccess tests successful execution paths for all Crypto tools.
+// pssSaltArgs returns crypto_sign arguments for a PSS request with the given
+// pss_salt_length value.
+func pssSaltArgs(salt interface{}) map[string]interface{} {
+	return map[string]interface{}{
+		"key_id":          "key-123",
+		"message":         "bWVzc2FnZSB0byBzaWdu", // base64 of "message to sign"
+		"hash_algorithm":  "SHA256",
+		"padding":         "PSS",
+		"pss_salt_length": salt,
+		"mgf1_hash":       "SHA256",
+	}
+}
+
+// assertIntArgError checks that a tool call failed with a strictIntArgError.
+func assertIntArgError(t *testing.T, _ interface{}, err error) {
+	require.Error(t, err)
+	var argErr *strictIntArgError
+	assert.True(t, errors.As(err, &argErr), "want *strictIntArgError, got %T: %v", err, err)
+}
+
 func TestCryptoToolsSuccess(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -629,6 +650,72 @@ func TestCryptoToolsSuccess(t *testing.T) {
 				assert.NoError(t, err)
 				assert.NotNil(t, result)
 			},
+		},
+		{
+			name:     "Sign with PSS padding",
+			toolName: "quicbaas_crypto_sign",
+			args: map[string]interface{}{
+				"key_id":          "key-123",
+				"message":         "bWVzc2FnZSB0byBzaWdu", // base64 of "message to sign"
+				"hash_algorithm":  "SHA256",
+				"padding":         "PSS",
+				"pss_salt_length": float64(32),
+				"mgf1_hash":       "SHA256",
+			},
+			setupMock: func(m *testutil.MockQuicBaaS) {
+				m.On("Sign", mock.Anything, mock.MatchedBy(func(r *service.SignRequest) bool {
+					return r.Padding == service.SignaturePaddingPSS && r.PSSSaltLength == 32 && r.MGF1Hash == "SHA256"
+				})).Return(&service.SignResponse{
+					KeyID:      "key-123",
+					KeyVersion: 1,
+					Signature:  []byte("signature-data"),
+					Timestamp:  time.Now(),
+				}, nil)
+			},
+			validateFn: func(t *testing.T, result interface{}, err error) {
+				assert.NoError(t, err)
+				assert.NotNil(t, result)
+			},
+		},
+		{
+			name:     "Sign refuses a negative fractional PSS salt length",
+			toolName: "quicbaas_crypto_sign",
+			args:     pssSaltArgs(float64(-0.5)),
+			setupMock: func(m *testutil.MockQuicBaaS) {
+			},
+			validateFn: assertIntArgError,
+		},
+		{
+			name:     "Sign refuses a fractional PSS salt length",
+			toolName: "quicbaas_crypto_sign",
+			args:     pssSaltArgs(float64(20.9)),
+			setupMock: func(m *testutil.MockQuicBaaS) {
+			},
+			validateFn: assertIntArgError,
+		},
+		{
+			name:     "Sign refuses a non-numeric PSS salt length",
+			toolName: "quicbaas_crypto_sign",
+			args:     pssSaltArgs("abc"),
+			setupMock: func(m *testutil.MockQuicBaaS) {
+			},
+			validateFn: assertIntArgError,
+		},
+		{
+			name:     "Sign refuses an out-of-range PSS salt length",
+			toolName: "quicbaas_crypto_sign",
+			args:     pssSaltArgs(float64(1e300)),
+			setupMock: func(m *testutil.MockQuicBaaS) {
+			},
+			validateFn: assertIntArgError,
+		},
+		{
+			name:     "Sign refuses a boolean PSS salt length",
+			toolName: "quicbaas_crypto_sign",
+			args:     pssSaltArgs(true),
+			setupMock: func(m *testutil.MockQuicBaaS) {
+			},
+			validateFn: assertIntArgError,
 		},
 		{
 			name:     "Verify success",

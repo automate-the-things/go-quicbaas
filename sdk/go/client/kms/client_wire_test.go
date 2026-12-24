@@ -128,3 +128,76 @@ func TestInternalKeyIDRequests_InvalidWireShape(t *testing.T) {
 		t.Errorf("wire still carries PascalCase KeyID: %s", raw)
 	}
 }
+
+// TestGetPublicKeyVersion_WireShape proves GetPublicKeyVersion sends the
+// version on the GetPublicKey request, which the server reads as
+// service.GetPublicKeyRequest.Version, and GetPublicKey still sends none.
+func TestGetPublicKeyVersion_WireShape(t *testing.T) {
+	var captured []interface{}
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, svc, method string, req interface{}) (interface{}, error) {
+			if method != "GetPublicKey" {
+				t.Errorf("method = %q, want GetPublicKey", method)
+			}
+			captured = append(captured, req)
+			return &service.GetPublicKeyResponse{KeyID: "k1", PublicKey: []byte("pk"), Version: 2}, nil
+		},
+	}
+	client := NewClient(mockT)
+	getter, ok := client.(PublicKeyVersionGetter)
+	if !ok {
+		t.Fatalf("client %T does not implement PublicKeyVersionGetter", client)
+	}
+
+	resp, err := getter.GetPublicKeyVersion(context.Background(), "k1", 2)
+	if err != nil {
+		t.Fatalf("GetPublicKeyVersion: %v", err)
+	}
+	if resp.Version != 2 {
+		t.Errorf("response Version = %d, want 2", resp.Version)
+	}
+	if len(captured) != 1 {
+		t.Fatalf("captured %d requests, want 1", len(captured))
+	}
+	req, ok := captured[0].(*getPublicKeyRequest)
+	if !ok {
+		t.Fatalf("unexpected request type %T", captured[0])
+	}
+	if req.KeyID != "k1" || req.Version != 2 {
+		t.Errorf("request = %+v, want KeyID k1, Version 2", req)
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var svcReq service.GetPublicKeyRequest
+	if err := json.Unmarshal(raw, &svcReq); err != nil {
+		t.Fatalf("unmarshal into service request: %v", err)
+	}
+	if svcReq.KeyID != "k1" || svcReq.Version != 2 {
+		t.Errorf("service request = %+v, want KeyID k1, Version 2", svcReq)
+	}
+
+	captured = nil
+	if _, err := client.GetPublicKey(context.Background(), "k1"); err != nil {
+		t.Fatalf("GetPublicKey: %v", err)
+	}
+	if len(captured) != 1 {
+		t.Fatalf("captured %d requests, want 1", len(captured))
+	}
+	raw, err = json.Marshal(captured[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(raw) != `{"key_id":"k1"}` {
+		t.Errorf("GetPublicKey wire = %s, want {\"key_id\":\"k1\"}", raw)
+	}
+
+	captured = nil
+	if _, err := getter.GetPublicKeyVersion(context.Background(), "k1", 0); err == nil {
+		t.Error("GetPublicKeyVersion with version 0 succeeded, want an error")
+	}
+	if len(captured) != 0 {
+		t.Errorf("version 0 sent %d requests, want none", len(captured))
+	}
+}

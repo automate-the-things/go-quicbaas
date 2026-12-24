@@ -155,7 +155,7 @@ func resolvePIN(cmd *cobra.Command, op string, in pinInput, stdinClaim *string) 
 		return requirePIN(buf, err, op, in)
 	}
 	if path != "" {
-		f, err := os.Open(path) // #nosec G304 -- operator-named secret file
+		f, err := os.Open(path)
 		if err != nil {
 			return nil, errors.Wrapf(err, errors.ErrInvalidInput, op,
 				"failed to open --%s", in.fileFlag)

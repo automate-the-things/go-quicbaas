@@ -83,7 +83,7 @@ func newReviewRunnerRig(t *testing.T) *reviewRunnerRig {
 	// The independence rule is on by default in testBinding, so the reviewer
 	// has to be recorded as a family the gate can tell from the worker's.
 	binding.Review.Reviewers[fakeReviewerLogin] = ModelFamilyOpenAI
-	if err := store.PutBinding(context.Background(), testTenant, binding); err != nil {
+	if _, err := store.PutBinding(context.Background(), testTenant, binding); err != nil {
 		t.Fatal(err)
 	}
 
@@ -147,7 +147,7 @@ func (r *reviewRunnerRig) rebind(edit func(*ProjectBinding)) {
 		r.t.Fatal(err)
 	}
 	edit(binding)
-	if err := r.store.PutBinding(context.Background(), testTenant, binding); err != nil {
+	if _, err := r.store.PutBinding(context.Background(), testTenant, binding); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -166,6 +166,7 @@ func (r *reviewRunnerRig) jobAs(jobID string, pullRequest int) *orchestration.Jo
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	r.agents.admit(guard)
 	base, err := logger.New(logger.LogConfig{Level: "error", Output: "stdout", Format: "console"})
 	if err != nil {
 		r.t.Fatal(err)
@@ -185,7 +186,6 @@ func (r *reviewRunnerRig) jobAs(jobID string, pullRequest int) *orchestration.Jo
 		Project: project,
 		Agents:  r.agents,
 		Logger:  logger.NewAdapter(base),
-		Policy:  &orchestration.JobLifecyclePolicy{Guard: guard},
 		AuditFn: func(eventType, details string) {
 			r.auditMu.Lock()
 			r.audits = append(r.audits, orchestration.JobAuditEvent{Type: eventType, Details: details})
@@ -401,7 +401,7 @@ func TestEvaluateReviewGate_ADraftNeverClears(t *testing.T) {
 	// The gate's half of the same property: even fully approved and green, a
 	// draft may not land.
 	in := GateInput{
-		Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h",
+		Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author",
 		AuthorModelFamilies: []string{ModelFamilyAnthropic},
 		Reviews:             []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)},
 		Checks:              []CheckRecord{green("ci", "h")},

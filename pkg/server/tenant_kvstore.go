@@ -445,6 +445,24 @@ func (s *tenantRoutingKVStore) CompareAndSwap(ctx context.Context, key string, e
 	return store.CompareAndSwap(ctx, key, expected, next)
 }
 
+// CommitIfCurrent routes a guarded multi-key commit to the context tenant's
+// store. The commit is go-qrdb's own transaction on that store; a tenant store
+// without one refuses with orchestration.ErrNoTransaction rather than having
+// the commit emulated from single-key writes.
+func (s *tenantRoutingKVStore) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	store, err := s.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	tx, ok := store.(interface {
+		CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error)
+	})
+	if !ok {
+		return false, orchestration.ErrNoTransaction
+	}
+	return tx.CommitIfCurrent(ctx, guards, puts)
+}
+
 // InviteStoreError reports a failure constructing the per-tenant invitation
 // store.
 type InviteStoreError struct {

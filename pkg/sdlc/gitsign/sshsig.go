@@ -15,7 +15,9 @@ package gitsign
 
 import (
 	"bytes"
+	"crypto/sha512"
 	"encoding/base64"
+	"strings"
 
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -79,4 +81,27 @@ func armor(blob []byte) []byte {
 	out.WriteString(encoded + "\n")
 	out.WriteString(armorEnd + "\n")
 	return out.Bytes()
+}
+
+// SignCommit signs a commit object's payload (git cat-file's form, with no
+// gpgsig header) in the "git" namespace. It answers the signed object, with
+// the armored SSHSIG as a gpgsig header after the committer line, and the
+// armored signature alone.
+func SignCommit(signer gossh.Signer, payload []byte) (signed, armored []byte, err error) {
+	headerEnd := bytes.Index(payload, []byte("\n\n"))
+	if headerEnd < 0 {
+		return nil, nil, &SignError{Message: "the commit payload has no end of headers"}
+	}
+	digest := sha512.Sum512(payload)
+	sig, err := signRemote(signer, signer.PublicKey(), signedData(GitNamespace, digest[:]))
+	if err != nil {
+		return nil, nil, err
+	}
+	armored = armor(encodeSignature(signer.PublicKey(), GitNamespace, sig))
+	header := "gpgsig " + strings.ReplaceAll(strings.TrimSuffix(string(armored), "\n"), "\n", "\n ") + "\n"
+	signed = make([]byte, 0, len(payload)+len(header))
+	signed = append(signed, payload[:headerEnd+1]...)
+	signed = append(signed, header...)
+	signed = append(signed, payload[headerEnd+1:]...)
+	return signed, armored, nil
 }

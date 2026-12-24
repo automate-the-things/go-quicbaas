@@ -619,6 +619,37 @@ func (m *MemoryStorage) UpdateUser(ctx context.Context, user *User) error {
 	return nil
 }
 
+// SwapUserRoles implements UserRolesSwapper: under the store lock it replaces
+// the user's role list with next only when the stored list equals prev.
+func (m *MemoryStorage) SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := userKey{tenantID: tenantID, id: userID}
+	oldUser, exists := m.users[key]
+	if !exists {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.user.update"}
+	}
+	if !slices.Equal(oldUser.Roles, prev) {
+		return false, nil
+	}
+
+	// Replace the record with a copy so a reader holding the old pointer
+	// never sees the list change under it. The secondary indexes point at
+	// the record, so they move to the copy too.
+	u := *oldUser
+	u.Roles = slices.Clone(next)
+	u.Updated = time.Now()
+	m.users[key] = &u
+	if u.Email != "" {
+		m.usersByEmail[makeKey(u.TenantID, u.Email)] = &u
+	}
+	for _, tp := range u.PIVThumbprints() {
+		m.usersByPIVThumbprint[tp] = &u
+	}
+	return true, nil
+}
+
 // MarkUserDeleting claims the record for deletion. Marking an already-marked
 // record is a no-op, which is what makes a retried deletion resumable.
 func (m *MemoryStorage) MarkUserDeleting(ctx context.Context, tenantID string, userID uint64) error {

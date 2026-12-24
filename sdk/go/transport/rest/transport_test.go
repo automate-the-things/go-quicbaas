@@ -1094,6 +1094,7 @@ func TestStatusCodeMapping(t *testing.T) {
 		{http.StatusPreconditionFailed, errors.CodePreconditionFailed},
 		{http.StatusTooManyRequests, errors.CodeRateLimited},
 		{http.StatusInternalServerError, errors.CodeInternal},
+		{http.StatusNotImplemented, errors.CodeUnimplemented},
 		{http.StatusBadGateway, errors.CodeUnavailable},
 		{http.StatusServiceUnavailable, errors.CodeUnavailable},
 		{http.StatusGatewayTimeout, errors.CodeTimeout},

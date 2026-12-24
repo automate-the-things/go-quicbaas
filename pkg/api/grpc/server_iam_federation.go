@@ -16,6 +16,8 @@ package grpc
 import (
 	"context"
 	stderrors "errors"
+	"maps"
+	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -64,6 +66,14 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	}
 	if req.ClientId == "" {
 		return nil, status.Error(codes.InvalidArgument, "client_id is required")
+	}
+	// The provisioning settings take roles:assign here as well as in the
+	// interceptor, so a transport that reaches this handler without the
+	// interceptor fails closed.
+	for _, p := range providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles()) {
+		if err := requireCallerGrant(ctx, p.resource, p.action); err != nil {
+			return nil, err
+		}
 	}
 
 	provider := convertProtoToExternalProvider(req)
@@ -135,6 +145,16 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 			"changing the identity source of a link-enabled provider requires allow_linking and the federation linking permission")
 	}
 
+	for _, p := range providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles()) {
+		if err := requireCallerGrant(ctx, p.resource, p.action); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := s.requireProviderRebindGrant(ctx, existing, provider); err != nil {
+		return nil, err
+	}
+
 	if err := s.federationManager.UpdateProvider(ctx, provider); err != nil {
 		return nil, convertFederationError(err)
 	}
@@ -148,7 +168,25 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	return convertExternalProviderToProto(updated), nil
 }
 
-// DeleteProvider removes an external provider.
+// requireProviderRebindGrant refuses an update that rebinds a provider which
+// grants roles or already has linked accounts unless the caller also holds
+// roles:assign (iam.ProviderUpdateNeedsRoleAssign). It fails closed: a
+// decision that errors refuses the update.
+func (s *FederationServer) requireProviderRebindGrant(ctx context.Context, stored, updated *iam.ExternalProvider) error {
+	needs, err := iam.ProviderUpdateNeedsRoleAssign(ctx, s.federationManager, stored, updated)
+	if err != nil {
+		s.logger.WithError(err).Warn("Refused provider update: its further grant could not be decided")
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	if !needs {
+		return nil
+	}
+	return requireCallerGrant(ctx, "roles", "assign")
+}
+
+// DeleteProvider removes an external provider and its account links. A
+// provider with linked accounts also takes roles:assign, which the manager
+// decides with the grant checker the authorization interceptor binds.
 func (s *FederationServer) DeleteProvider(ctx context.Context, req *iampb.DeleteProviderRequest) (*iampb.DeleteProviderResponse, error) {
 	s.logger.WithFields(map[string]interface{}{
 		"tenant_id":   req.TenantId,
@@ -490,17 +528,32 @@ func mergeProtoUpdateToExternalProvider(req *iampb.UpdateProviderRequest, existi
 		provider.DefaultRoles = req.DefaultRoles
 	}
 	if req.ClaimMappings != nil {
-		provider.ClaimMappings = &iam.ClaimMappings{
-			Subject:    req.ClaimMappings.Subject,
-			Email:      req.ClaimMappings.Email,
-			Name:       req.ClaimMappings.Name,
-			Groups:     req.ClaimMappings.Groups,
-			Roles:      req.ClaimMappings.Roles,
-			Attributes: req.ClaimMappings.Attributes,
-		}
+		provider.ClaimMappings = mergeProtoClaimMappings(req.ClaimMappings, existing.ClaimMappings)
 	}
 
 	return &provider
+}
+
+// mergeProtoClaimMappings builds the claim mappings of an update that sends
+// them: Subject, Email, Name, Groups, Roles and Attributes come from the
+// request as sent, so an empty field or a missing attribute map clears the
+// stored value. The group-to-role and group-to-scope mappings, which the
+// proto does not carry, are kept from the stored mappings, cloned so the
+// stored mappings are not modified.
+func mergeProtoClaimMappings(req *iampb.ClaimMappings, stored *iam.ClaimMappings) *iam.ClaimMappings {
+	merged := iam.ClaimMappings{
+		Subject:    req.GetSubject(),
+		Email:      req.GetEmail(),
+		Name:       req.GetName(),
+		Groups:     req.GetGroups(),
+		Roles:      req.GetRoles(),
+		Attributes: maps.Clone(req.GetAttributes()),
+	}
+	if stored != nil {
+		merged.GroupRoleMappings = slices.Clone(stored.GroupRoleMappings)
+		merged.GroupScopeMappings = slices.Clone(stored.GroupScopeMappings)
+	}
+	return &merged
 }
 
 // convertExternalProviderToProto converts a domain ExternalProvider to proto.

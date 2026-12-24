@@ -112,6 +112,10 @@ func (k *nodeProjectKV) CompareAndDelete(ctx context.Context, key string, expect
 	return k.svc.CompareAndDelete(ctx, key, expected)
 }
 
+func (k *nodeProjectKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return k.svc.CompareAndSwap(ctx, key, expected, next)
+}
+
 // uniqueProjectTenant hands each test its own tenant, so tests sharing the node
 // cannot contend for one another's names.
 func uniqueProjectTenant() string {

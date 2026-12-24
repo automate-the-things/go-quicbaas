@@ -21,6 +21,8 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // =============================================================================
@@ -50,6 +52,56 @@ type IdentityServiceUnavailableError struct {
 // Error returns the error message.
 func (e *IdentityServiceUnavailableError) Error() string {
 	return fmt.Sprintf("identity service unavailable: %s", e.Reason)
+}
+
+// CallerGrantAuthorizerUnavailableError reports that a further caller
+// permission could not be decided because no authorizer is wired.
+type CallerGrantAuthorizerUnavailableError struct {
+	Reason string
+}
+
+// Error returns the error message.
+func (e *CallerGrantAuthorizerUnavailableError) Error() string {
+	return fmt.Sprintf("caller grant authorizer unavailable: %s", e.Reason)
+}
+
+// CallerGrantDeniedError reports that the caller does not hold a further
+// permission the request needs.
+type CallerGrantDeniedError struct {
+	Resource string
+	Action   string
+	Reason   string
+}
+
+// Error returns the error message.
+func (e *CallerGrantDeniedError) Error() string {
+	return fmt.Sprintf("%s:%s denied: %s", e.Resource, e.Action, e.Reason)
+}
+
+// tenantGrantDecider decides a further permission for the authenticated
+// caller in tenantID through the node authorizer. It fails closed when no
+// authorizer is wired or the caller is not authenticated.
+func (r *ToolRegistry) tenantGrantDecider(tenantID string) iam.CallerGrantDecider {
+	return func(ctx context.Context, resource, action string) error {
+		if r.grantAuthorizer == nil {
+			return &CallerGrantAuthorizerUnavailableError{Reason: "not configured"}
+		}
+		identity := qrdbsdk.IdentityFromContext(ctx)
+		if identity == nil {
+			return &CallerGrantDeniedError{Resource: resource, Action: action, Reason: "authentication required"}
+		}
+		if err := r.grantAuthorizer.Authorize(qrdbsdk.ContextWithTenant(ctx, tenantID), identity, resource, action); err != nil {
+			return &CallerGrantDeniedError{Resource: resource, Action: action, Reason: resource + ":" + action + " is required in the requested tenant"}
+		}
+		return nil
+	}
+}
+
+// requireTenantGrant decides resource:action for the authenticated MCP
+// caller in tenantID with the same decider the provider delete binds.
+// It fails closed.
+func (r *ToolRegistry) requireTenantGrant(ctx context.Context, tenantID, resource, action string) error {
+	return iam.RequireCallerGrant(iam.WithCallerGrantDecider(ctx, r.tenantGrantDecider(tenantID)), resource, action)
 }
 
 // getFederationManager retrieves the federation manager from the QuicBaaS service.
@@ -486,6 +538,15 @@ func (r *ToolRegistry) executeIAMFederationCreateProvider(ctx context.Context, a
 		}
 	}
 
+	// A provider that provisions users, links them by email or hands out
+	// default roles grants role membership, so it takes roles:assign as
+	// the gRPC and REST create do.
+	if iam.ProviderGrantsRoles(provider) {
+		if err := r.requireTenantGrant(ctx, provider.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
+	}
+
 	provider.ApplyDefaults()
 
 	if err := fedMgr.RegisterProvider(ctx, provider); err != nil {
@@ -513,41 +574,62 @@ func (r *ToolRegistry) executeIAMFederationUpdateProvider(ctx context.Context, a
 		return nil, err
 	}
 
-	// Get existing provider to apply partial updates
-	provider, err := fedMgr.GetProvider(ctx, getString(args, "tenant_id"), getProviderIDFromArgs(args))
+	// Get existing provider to apply partial updates to a copy, so the
+	// stored provider stays the baseline the rebind decision compares.
+	existing, err := fedMgr.GetProvider(ctx, getString(args, "tenant_id"), getProviderIDFromArgs(args))
 	if err != nil {
 		return nil, err
 	}
+	updated := *existing
 
 	if name := getString(args, "name"); name != "" {
-		provider.Name = name
+		updated.Name = name
 	}
 	if _, ok := args["enabled"]; ok {
-		provider.Enabled = getBool(args, "enabled")
+		updated.Enabled = getBool(args, "enabled")
 	}
 	if clientID := getString(args, "client_id"); clientID != "" {
-		provider.ClientID = clientID
+		updated.ClientID = clientID
 	}
 	if clientSecret := getString(args, "client_secret"); clientSecret != "" {
-		provider.ClientSecret = clientSecret
+		updated.ClientSecret = clientSecret
 	}
 	if issuerURL := getString(args, "issuer_url"); issuerURL != "" {
-		provider.IssuerURL = issuerURL
+		updated.IssuerURL = issuerURL
 	}
 	if scopes := getStringSlice(args, "scopes"); len(scopes) > 0 {
-		provider.Scopes = scopes
+		updated.Scopes = scopes
 	}
 	if _, ok := args["auto_provision"]; ok {
-		provider.AutoProvision = getBool(args, "auto_provision")
+		updated.AutoProvision = getBool(args, "auto_provision")
 	}
 	if _, ok := args["allow_linking"]; ok {
-		provider.AllowLinking = getBool(args, "allow_linking")
+		updated.AllowLinking = getBool(args, "allow_linking")
 	}
 
-	if err := fedMgr.UpdateProvider(ctx, provider); err != nil {
+	// Setting provisioning or linking grants role membership, as the gRPC
+	// update decides for the request's settings.
+	if iam.ProviderGrantsRoles(&iam.ExternalProvider{AutoProvision: getBool(args, "auto_provision"), AllowLinking: getBool(args, "allow_linking")}) {
+		if err := r.requireTenantGrant(ctx, existing.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
+	}
+	// Re-pointing a role-granting or linked provider takes roles:assign, as
+	// the REST and gRPC update do. An undecided rebind fails closed.
+	needs, err := iam.ProviderUpdateNeedsRoleAssign(ctx, fedMgr, existing, &updated)
+	if err != nil {
 		return nil, err
 	}
-	return marshalResult(provider.Redacted())
+	if needs {
+		if err := r.requireTenantGrant(ctx, existing.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := fedMgr.UpdateProvider(ctx, &updated); err != nil {
+		return nil, err
+	}
+	return marshalResult(updated.Redacted())
 }
 
 func (r *ToolRegistry) executeIAMFederationDeleteProvider(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -556,7 +638,9 @@ func (r *ToolRegistry) executeIAMFederationDeleteProvider(ctx context.Context, a
 		return nil, err
 	}
 
-	if err := fedMgr.DeleteProvider(ctx, getString(args, "tenant_id"), getProviderIDFromArgs(args)); err != nil {
+	tenantID := getString(args, "tenant_id")
+	ctx = iam.WithCallerGrantDecider(ctx, r.tenantGrantDecider(tenantID))
+	if err := fedMgr.DeleteProvider(ctx, tenantID, getProviderIDFromArgs(args)); err != nil {
 		return nil, err
 	}
 	return marshalResult(map[string]interface{}{"status": "deleted"})
@@ -652,6 +736,13 @@ func (r *ToolRegistry) executeIAMFederationUnlinkAccount(ctx context.Context, ar
 
 	userID, err := getUserID(args)
 	if err != nil {
+		return nil, err
+	}
+	// Removing a federated sign-in is a credential change on a
+	// caller-supplied user ID: it takes main's tenant-admin delete grant
+	// (tenants:delete), as gRPC does (MCP has no verified-self exemption), so
+	// a user-profile editor (users:update) is still refused.
+	if err := r.authorizeUserWrite(ctx, getString(args, "tenant_id"), "tenants", "delete"); err != nil {
 		return nil, err
 	}
 	if err := fedMgr.UnlinkAccount(ctx,

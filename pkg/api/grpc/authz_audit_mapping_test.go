@@ -50,12 +50,16 @@ func TestAuditRPCs_HolderOfPermissionIsAllowed(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return "ok", nil }
 
-			resp, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil,
+			rbac := &recordingRBACAuthorizer{}
+
+			resp, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(rbac))(ctxWithBearer("good"), nil,
 				&grpc.UnaryServerInfo{FullMethod: tc.method}, handler)
 			require.NoError(t, err)
 			assert.Equal(t, "ok", resp)
 			assert.True(t, called, "a caller holding %s must reach the handler", tc.perm)
 			assert.Equal(t, tc.perm, authorizer.lastPerm)
+			require.Len(t, rbac.calls, 1)
+			assert.Equal(t, tc.perm, rbac.calls[0].resource+":"+rbac.calls[0].action)
 		})
 	}
 }

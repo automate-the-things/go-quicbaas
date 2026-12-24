@@ -90,10 +90,18 @@ type onboardRig struct {
 // key and forge token exist and the branch protection conforms.
 func newOnboardRig(t *testing.T) *onboardRig {
 	t.Helper()
-	rig := &onboardRig{sdlcServiceRig: newSDLCServiceRig(t), web: giteafake.New(t, "acme", onboardTestRepo)}
+	return newOnboardRigFrom(t, sdlcTestPublicURL, func(*sdlc.ProjectBinding) {})
+}
+
+// newOnboardRigFrom is newOnboardRig on a node whose public URL is publicURL,
+// with the template binding changed by edit before it is stored.
+func newOnboardRigFrom(t *testing.T, publicURL string, edit func(*sdlc.ProjectBinding)) *onboardRig {
+	t.Helper()
+	rig := &onboardRig{sdlcServiceRig: newSDLCServiceRigAt(t, publicURL), web: giteafake.New(t, "acme", onboardTestRepo)}
 	template := rig.binding()
+	edit(template)
 	template.Forge.BaseURL = rig.web.APIURL()
-	if err := rig.store.PutBinding(context.Background(), sdlcTestTenant, template); err != nil {
+	if _, err := rig.store.PutBinding(context.Background(), sdlcTestTenant, template); err != nil {
 		t.Fatal(err)
 	}
 	rig.sshKeys.keys[onboardTestSigningKey] = true
@@ -325,6 +333,91 @@ func TestOnboardRepo_MissingTokenIsAFindingAndBlocksTheProject(t *testing.T) {
 	}
 }
 
+func TestOnboardRepo_NodeTokenCommandNotGrantedIsAFinding(t *testing.T) {
+	// The node's credential is the node's forge account: a tenant onboarding
+	// a repository its grants do not name gets a finding, not the token.
+	rig := newOnboardRig(t)
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{
+		rig.binding().Forge.Type: &sdlcFakeTokenSource{token: "web-token"},
+	}
+	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
+		rig.binding().Forge.Type: {{TenantID: sdlcTestTenant, BaseURL: rig.web.APIURL(), Repositories: []string{rig.binding().Forge.Owner + "/other"}}},
+	}
+
+	report := rig.onboard(t, onboardRequest())
+
+	step := requireStep(t, report, sdlc.OnboardStepForgeToken, sdlc.OnboardFinding)
+	if !strings.Contains(step.Detail, "not granted") {
+		t.Fatalf("detail = %q, want it to say the command is not granted", step.Detail)
+	}
+	if rig.projects.created != 0 {
+		t.Fatal("a project was created for a repository the node's token is not granted for")
+	}
+}
+
+func TestOnboardRepo_NodeTokenCommandNeedsNoForgeTokenSecret(t *testing.T) {
+	rig := newOnboardRig(t)
+	delete(rig.secrets.secrets, sdlc.ForgeTokenRef(onboardTestRepo))
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{
+		rig.binding().Forge.Type: &sdlcFakeTokenSource{token: "web-token"},
+	}
+	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
+		rig.binding().Forge.Type: {{TenantID: sdlcTestTenant, BaseURL: rig.web.APIURL(), Repositories: []string{rig.binding().Forge.Owner + "/" + onboardTestRepo}}},
+	}
+
+	report := rig.onboard(t, onboardRequest())
+
+	step := requireStep(t, report, sdlc.OnboardStepForgeToken, sdlc.OnboardUnchanged)
+	if !strings.Contains(step.Detail, "node's token command") {
+		t.Fatalf("detail = %q, want it to name the node's token command", step.Detail)
+	}
+	if rig.projects.created != 1 {
+		t.Fatalf("projects created = %d, want 1", rig.projects.created)
+	}
+}
+
+func TestOnboardRepo_NodeTokenCommandStillNeedsTheSecretForAManagedHTTPSClone(t *testing.T) {
+	// The server clones a managed workspace with the forge token secret, not
+	// the node's command, so onboarding without it would fail late.
+	rig := newOnboardRig(t)
+	rig.projects.projects[sdlcTestProject].Provisioning.Managed = true
+	delete(rig.secrets.secrets, sdlc.ForgeTokenRef(onboardTestRepo))
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{
+		rig.binding().Forge.Type: &sdlcFakeTokenSource{token: "web-token"},
+	}
+
+	report := rig.onboard(t, onboardRequest())
+
+	requireStep(t, report, sdlc.OnboardStepForgeToken, sdlc.OnboardFinding)
+	if rig.projects.created != 0 {
+		t.Fatal("a managed HTTPS project was created without its forge token secret")
+	}
+}
+
+func TestOnboardRepo_ManagedHTTPSCloneStillNeedsTheNodeGrant(t *testing.T) {
+	// A managed HTTPS clone reads the forge token secret, but the agent's
+	// forge calls still go through the node's command: a valid secret does
+	// not stand in for the node's grant.
+	rig := newOnboardRig(t)
+	rig.projects.projects[sdlcTestProject].Provisioning.Managed = true
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{
+		rig.binding().Forge.Type: &sdlcFakeTokenSource{token: "web-token"},
+	}
+	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
+		rig.binding().Forge.Type: {{TenantID: sdlcTestTenant, BaseURL: rig.web.APIURL(), Repositories: []string{rig.binding().Forge.Owner + "/other"}}},
+	}
+
+	report := rig.onboard(t, onboardRequest())
+
+	step := requireStep(t, report, sdlc.OnboardStepForgeToken, sdlc.OnboardFinding)
+	if !strings.Contains(step.Detail, "not granted") {
+		t.Fatalf("detail = %q, want it to say the command is not granted", step.Detail)
+	}
+	if rig.projects.created != 0 {
+		t.Fatal("a managed HTTPS project was created though the node's token is not granted for it")
+	}
+}
+
 func TestOnboardRepo_MissingSigningKeyIsAFinding(t *testing.T) {
 	rig := newOnboardRig(t)
 	delete(rig.sshKeys.keys, onboardTestSigningKey)
@@ -472,5 +565,31 @@ func TestSwapEmailLocalPart(t *testing.T) {
 	}
 	if got := swapEmailLocalPart("agent-api", "api", "web"); got != "agent-web" {
 		t.Fatalf("swapEmailLocalPart = %q, want agent-web", got)
+	}
+}
+
+// TestOnboardRepo_APollOnlyTemplateOnboardsOnANodeWithNoPublicURL: the copied
+// binding keeps the template's empty webhook reference, so no webhook secret
+// is generated, no delivery is provisioned, and onboarding completes on a node
+// that takes no deliveries.
+func TestOnboardRepo_APollOnlyTemplateOnboardsOnANodeWithNoPublicURL(t *testing.T) {
+	rig := newOnboardRigFrom(t, "", func(b *sdlc.ProjectBinding) { b.Forge.WebhookSecretRef = "" })
+
+	report := rig.onboard(t, onboardRequest())
+
+	requireStep(t, report, sdlc.OnboardStepWebhookSecret, sdlc.OnboardUnchanged)
+	requireStep(t, report, sdlc.OnboardStepBinding, sdlc.OnboardCreated)
+	if len(rig.secrets.ensured) != 0 {
+		t.Fatalf("generated %+v, want no webhook secret for a poll-only template", rig.secrets.ensured)
+	}
+	binding, err := rig.store.GetBinding(context.Background(), sdlcTestTenant, report.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binding.Forge.WebhookSecretRef != "" {
+		t.Fatalf("webhook secret ref = %q, want the template's empty one", binding.Forge.WebhookSecretRef)
+	}
+	if hooks := rig.web.HookURLs(); len(hooks) != 0 {
+		t.Fatalf("hooks = %v, want none for a poll-only repository", hooks)
 	}
 }

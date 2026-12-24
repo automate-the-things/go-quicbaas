@@ -145,3 +145,57 @@ func TestIAMHandler_CreateUserWithRolesRequiresRolesAssign(t *testing.T) {
 		}
 	})
 }
+
+// TestIAMRoleAssignment_StoredCallerRecheckDenies pins that assign and revoke
+// recheck the caller's stored grants: a denial at the handler answers 403 and
+// leaves the stored roles unchanged, whatever the route permission allowed.
+func TestIAMRoleAssignment_StoredCallerRecheckDenies(t *testing.T) {
+	setup := func(t *testing.T) (*iam.MemoryStorage, *IAMHandler, *scopeAuthorizerStub) {
+		t.Helper()
+		server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+		t.Cleanup(cleanup)
+		ctx := context.Background()
+		_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+		require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "admin", TenantID: "tenant1", Name: "Admin"}))
+		require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "viewer", TenantID: "tenant1", Name: "Viewer"}))
+		require.NoError(t, memStorage.CreateUser(ctx, &iam.User{ID: 11, TenantID: "tenant1", Email: "user1@example.com", Name: "User 1", Roles: []string{"viewer"}}))
+		authz := &scopeAuthorizerStub{err: &ForbiddenError{Reason: "role grant revoked"}}
+		server.SetBarrierScopeAuthorizer(authz)
+		return memStorage, handler, authz
+	}
+	withCaller := func(req *http.Request) *http.Request {
+		return req.WithContext(qrdbsdk.WithIdentity(req.Context(),
+			&qrdbsdk.Identity{Subject: "creator", TenantID: "tenant1"}))
+	}
+	storedRoles := func(t *testing.T, memStorage *iam.MemoryStorage) []string {
+		t.Helper()
+		u, err := memStorage.GetUser(context.Background(), "tenant1", 11)
+		require.NoError(t, err)
+		return u.Roles
+	}
+
+	t.Run("assign", func(t *testing.T) {
+		memStorage, handler, _ := setup(t)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users/11/roles", bytes.NewReader([]byte(`{"role_id": "admin"}`)))
+		req.Header.Set("Content-Type", "application/json")
+		req = withCaller(withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11"}))
+		w := httptest.NewRecorder()
+
+		handler.AssignRole(w, req)
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		assert.Equal(t, []string{"viewer"}, storedRoles(t, memStorage))
+	})
+
+	t.Run("revoke", func(t *testing.T) {
+		memStorage, handler, _ := setup(t)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/tenant1/users/11/roles/viewer", nil)
+		req = withCaller(withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11", "role": "viewer"}))
+		w := httptest.NewRecorder()
+
+		handler.RevokeRole(w, req)
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		assert.Equal(t, []string{"viewer"}, storedRoles(t, memStorage))
+	})
+}

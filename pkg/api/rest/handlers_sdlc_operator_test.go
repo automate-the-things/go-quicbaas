@@ -52,7 +52,7 @@ var sdlcRESTAudit *sdlcRESTIssueAuditor
 func TestSDLCFileIssue_FilesOnTheBoundRepository(t *testing.T) {
 	server, svc := setupSDLCServer(t)
 	binding := restBinding("p1")
-	require.NoError(t, svc.Store().PutBinding(context.Background(), "tenant-a", &binding))
+	require.NoError(t, putErr(svc.Store().PutBinding(context.Background(), "tenant-a", &binding)))
 	sdlcRESTForge.PutLabel("task:ready", "00ff00", "")
 	sdlcRESTForge.PutIssue(12, "parent")
 
@@ -70,7 +70,7 @@ func TestSDLCFileIssue_FilesOnTheBoundRepository(t *testing.T) {
 func TestSDLCFileIssue_Refusals(t *testing.T) {
 	server, svc := setupSDLCServer(t)
 	binding := restBinding("p1")
-	require.NoError(t, svc.Store().PutBinding(context.Background(), "tenant-a", &binding))
+	require.NoError(t, putErr(svc.Store().PutBinding(context.Background(), "tenant-a", &binding)))
 
 	cases := []struct {
 		name, tenant, path string
@@ -96,7 +96,7 @@ func TestSDLCFileIssue_Refusals(t *testing.T) {
 func TestSDLCCollaborators_ListsTheOwnerThenCollaborators(t *testing.T) {
 	server, svc := setupSDLCServer(t)
 	binding := restBinding("p1")
-	require.NoError(t, svc.Store().PutBinding(context.Background(), "tenant-a", &binding))
+	require.NoError(t, putErr(svc.Store().PutBinding(context.Background(), "tenant-a", &binding)))
 	sdlcRESTForge.PutCollaborator("lead-agent")
 
 	rec := sdlcCall(t, server, "tenant-a", http.MethodGet, "/api/v1/sdlc/projects/p1/collaborators", nil)
@@ -133,6 +133,31 @@ func TestSDLCBinding_RulersSurviveARebindAndAreChecked(t *testing.T) {
 	rec = sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", binding)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	binding.Rulers = []string{"not a login"}
+	rec = sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", binding)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+}
+
+func TestSDLCBinding_ProfileSurvivesARebindAndIsChecked(t *testing.T) {
+	server, _ := setupSDLCServer(t)
+	seedBindableProject("p1")
+
+	binding := restBinding("p1")
+	binding.Profile = sdlc.ProfileAINative
+	binding.Reviewer = sdlc.ReviewerConfig{Agent: "codex-reviewer", Login: "codex", TokenSecretRef: "codex-tok"}
+	binding.Review.RequireIndependentReviewer = true
+	binding.Review.RequireGreenChecks = true
+	binding.Readiness.RequireAcceptanceCriteria = true
+	rec := sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", binding)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var bound sdlc.ProjectBinding
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bound))
+	assert.Equal(t, sdlc.ProfileAINative, bound.Profile)
+
+	binding.MergeTrain.Disabled = true
+	rec = sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", binding)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	binding.MergeTrain.Disabled = false
+	binding.Profile = "yolo"
 	rec = sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", binding)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }
