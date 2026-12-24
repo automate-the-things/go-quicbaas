@@ -684,7 +684,9 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 // /api/v1/tenants/{tenant_id}/users/{user_id}/sessions — NOT the self-scoped
 // /api/v1/iam/sessions surface, which derives identity exclusively from the
 // authenticated Subject and rejects user_id / tenant_id parameters that name
-// anyone else. Get / Revoke / RevokeOther remain self-scoped.
+// anyone else. Get / Revoke / RevokeOthers (also accepted as RevokeOther)
+// remain self-scoped; RevokeOthers sends only keep_session_id, because the
+// route takes the tenant from the authenticated caller.
 func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
 	reqMap, _ := toMap(req)
 
@@ -737,9 +739,14 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 		}
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID+"/sessions", nil)
 
-	case "RevokeOther":
+	case "RevokeOther", "RevokeOthers":
 		// POST /api/v1/iam/sessions/revoke-others
-		return h.doRequest(ctx, http.MethodPost, "/api/v1/iam/sessions/revoke-others", nil)
+		keepSessionID := getString(reqMap, "keep_session_id")
+		if keepSessionID == "" {
+			return nil, errors.NewInvalidInput("iamRESTHandler.handleSessionRequest", "keep_session_id is required")
+		}
+		return h.doRequest(ctx, http.MethodPost, "/api/v1/iam/sessions/revoke-others",
+			map[string]interface{}{"keep_session_id": keepSessionID})
 
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleSessionRequest", "unsupported method: "+method)
