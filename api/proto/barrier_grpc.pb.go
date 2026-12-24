@@ -37,7 +37,6 @@ const (
 	Barrier_BarrierUnseal_FullMethodName           = "/quicbaas.barrier.v1.Barrier/BarrierUnseal"
 	Barrier_BarrierSeal_FullMethodName             = "/quicbaas.barrier.v1.Barrier/BarrierSeal"
 	Barrier_BarrierStatus_FullMethodName           = "/quicbaas.barrier.v1.Barrier/BarrierStatus"
-	Barrier_BarrierShamirInitialize_FullMethodName = "/quicbaas.barrier.v1.Barrier/BarrierShamirInitialize"
 	Barrier_BarrierRecoveryGenerate_FullMethodName = "/quicbaas.barrier.v1.Barrier/BarrierRecoveryGenerate"
 	Barrier_BarrierRecoveryDelete_FullMethodName   = "/quicbaas.barrier.v1.Barrier/BarrierRecoveryDelete"
 	Barrier_BarrierRecoveryStatus_FullMethodName   = "/quicbaas.barrier.v1.Barrier/BarrierRecoveryStatus"
@@ -65,9 +64,6 @@ type BarrierClient interface {
 	// BarrierStatus reports the current barrier state including the active
 	// sealing strategy, hardware backing, and initialization timestamp.
 	BarrierStatus(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*BarrierStatusResponse, error)
-	// BarrierShamirInitialize initializes the barrier with Shamir secret
-	// sharing, splitting the root key into threshold-of-total shares.
-	BarrierShamirInitialize(ctx context.Context, in *BarrierShamirInitializeRequest, opts ...grpc.CallOption) (*BarrierShamirInitializeResponse, error)
 	// BarrierRecoveryGenerate generates a fresh set of recovery shares for
 	// disaster recovery.
 	BarrierRecoveryGenerate(ctx context.Context, in *BarrierRecoveryGenerateRequest, opts ...grpc.CallOption) (*BarrierRecoveryKeysResponse, error)
@@ -124,16 +120,6 @@ func (c *barrierClient) BarrierStatus(ctx context.Context, in *emptypb.Empty, op
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(BarrierStatusResponse)
 	err := c.cc.Invoke(ctx, Barrier_BarrierStatus_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *barrierClient) BarrierShamirInitialize(ctx context.Context, in *BarrierShamirInitializeRequest, opts ...grpc.CallOption) (*BarrierShamirInitializeResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BarrierShamirInitializeResponse)
-	err := c.cc.Invoke(ctx, Barrier_BarrierShamirInitialize_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -201,9 +187,6 @@ type BarrierServer interface {
 	// BarrierStatus reports the current barrier state including the active
 	// sealing strategy, hardware backing, and initialization timestamp.
 	BarrierStatus(context.Context, *emptypb.Empty) (*BarrierStatusResponse, error)
-	// BarrierShamirInitialize initializes the barrier with Shamir secret
-	// sharing, splitting the root key into threshold-of-total shares.
-	BarrierShamirInitialize(context.Context, *BarrierShamirInitializeRequest) (*BarrierShamirInitializeResponse, error)
 	// BarrierRecoveryGenerate generates a fresh set of recovery shares for
 	// disaster recovery.
 	BarrierRecoveryGenerate(context.Context, *BarrierRecoveryGenerateRequest) (*BarrierRecoveryKeysResponse, error)
@@ -236,9 +219,6 @@ func (UnimplementedBarrierServer) BarrierSeal(context.Context, *BarrierSealReque
 }
 func (UnimplementedBarrierServer) BarrierStatus(context.Context, *emptypb.Empty) (*BarrierStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BarrierStatus not implemented")
-}
-func (UnimplementedBarrierServer) BarrierShamirInitialize(context.Context, *BarrierShamirInitializeRequest) (*BarrierShamirInitializeResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method BarrierShamirInitialize not implemented")
 }
 func (UnimplementedBarrierServer) BarrierRecoveryGenerate(context.Context, *BarrierRecoveryGenerateRequest) (*BarrierRecoveryKeysResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BarrierRecoveryGenerate not implemented")
@@ -344,24 +324,6 @@ func _Barrier_BarrierStatus_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Barrier_BarrierShamirInitialize_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BarrierShamirInitializeRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(BarrierServer).BarrierShamirInitialize(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Barrier_BarrierShamirInitialize_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(BarrierServer).BarrierShamirInitialize(ctx, req.(*BarrierShamirInitializeRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _Barrier_BarrierRecoveryGenerate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BarrierRecoveryGenerateRequest)
 	if err := dec(in); err != nil {
@@ -456,10 +418,6 @@ var Barrier_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BarrierStatus",
 			Handler:    _Barrier_BarrierStatus_Handler,
-		},
-		{
-			MethodName: "BarrierShamirInitialize",
-			Handler:    _Barrier_BarrierShamirInitialize_Handler,
 		},
 		{
 			MethodName: "BarrierRecoveryGenerate",

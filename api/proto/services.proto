@@ -19,7 +19,7 @@ package quicbaas.services.v1;
 
 option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
-import "pkg/api/grpc/proto/qrdbv1/authz.proto";
+import "qrdb/v1/permission.proto";
 
 // ServicesService serves the service plane's seven lifecycle verbs
 // (docs/service-plane/architecture.md). A service is a signed

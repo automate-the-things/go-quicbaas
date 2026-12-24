@@ -719,12 +719,12 @@ proto-format: ## Format proto files
 PROTO_PUBLISH_VERSION ?= $(VERSION)
 PROTO_PUBLISH_OUT ?= go-quicbaas-protos-$(PROTO_PUBLISH_VERSION).tgz
 proto-publish: check-proto-tools ## Pack the API protos and their imports as the release proto artifact
-	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
-		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
-		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+	@if [ ! -f "$(PROTO_QRDB_DIR)/proto/qrdb/v1/permission.proto" ]; then \
+		echo "$(RED)qrdb permission.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb/sdk/go$(NC)"; \
 		exit 1; \
 	fi
-	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)" -protoc $(PROTOC) \
+	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)/proto" -protoc $(PROTOC) \
 		-version "$(PROTO_PUBLISH_VERSION)" -out "$(PROTO_PUBLISH_OUT)"
 
 .PHONY: proto-clean
