@@ -82,6 +82,7 @@ RUN --mount=type=secret,id=goproxy \
     go install "golang.org/x/vuln/cmd/govulncheck@$(pin GOVULNCHECK_VERSION)"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@$(pin ACTIONLINT_VERSION)"; \
     # gosec as `make install-gosec` builds it, with the GO_TOOL_DEPENDENCY_FLOORS raised.
+    # The tool is resolved again after its floors: a raised module can import a module go.sum does not have yet.
     gosec_version="$(pin GOSEC_VERSION)"; \
     mkdir /tmp/gosec; cd /tmp/gosec; \
     go mod init build.local/gosec; \
@@ -89,6 +90,7 @@ RUN --mount=type=secret,id=goproxy \
     for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
         if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
     done; \
+    go get "github.com/securego/gosec/v2/cmd/gosec@${gosec_version}"; \
     go build -ldflags "-X main.Version=${gosec_version}" -o "${GOBIN}/gosec" github.com/securego/gosec/v2/cmd/gosec; \
     cd /; rm -rf /tmp/gosec; \
     "${GOBIN}/gosec" -version; \
@@ -100,6 +102,7 @@ RUN --mount=type=secret,id=goproxy \
     for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
         if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
     done; \
+    go get "github.com/aquasecurity/trivy/cmd/trivy@${trivy_version}"; \
     go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${trivy_version#v}" -o "${GOBIN}/trivy" github.com/aquasecurity/trivy/cmd/trivy; \
     cd /; rm -rf /tmp/trivy /tmp/tools-mod; \
     "${GOBIN}/trivy" --version
@@ -126,15 +129,40 @@ RUN set -eu; \
 FROM base AS toolchain
 
 # jq, make, bash and git for the Makefile's recipes; the golang image carries make, bash, git and gcc.
+# libssl-dev because the tests link against libcrypto (-lcrypto).
 RUN --mount=type=secret,id=devcache_apt_proxy \
     set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends jq xz-utils libnss-wrapper \
-        nodejs npm rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev; \
+        rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev; \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/99devcache-proxy
+
+# Node.js and npm from the nodejs.org release tarball at the pkg/version/toolchain.mk
+# pin, checked against the SHA-256 pinned beside it, not Debian's older nodejs.
+COPY pkg/version/toolchain.mk /tmp/toolchain.mk
+RUN set -eu; \
+    pin() { v="$(sed -n "s/^$1 := //p" /tmp/toolchain.mk)"; \
+        [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
+        printf '%s' "$v"; }; \
+    case "$(uname -m)" in \
+        x86_64) arch=X86_64; platform=linux-x64 ;; \
+        aarch64) arch=AARCH64; platform=linux-arm64 ;; \
+        *) echo "no pinned node release for $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    node_version="$(pin NODE_VERSION)"; \
+    tarball="node-${node_version}-${platform}.tar.xz"; \
+    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${tarball}" "https://nodejs.org/dist/${node_version}/${tarball}"; \
+    echo "$(pin NODE_SHA256_${arch})  /tmp/${tarball}" | sha256sum -c -; \
+    tar -xJf "/tmp/${tarball}" -C /usr/local --strip-components=1 --no-same-owner; \
+    rm -f "/tmp/${tarball}" /tmp/toolchain.mk /usr/local/CHANGELOG.md /usr/local/README.md /usr/local/LICENSE; \
+    test "$(node --version)" = "${node_version}"; \
+    npm --version
+
+# Node 26's global localStorage shadows jsdom's window.localStorage in the web tests.
+ENV NODE_OPTIONS=--no-experimental-webstorage
 
 COPY --from=tools /opt/tools/bin/ /opt/go/bin/
 

@@ -324,7 +324,7 @@ func newInferTestRuntime(t *testing.T, backends map[string]orchestration.AgentBa
 	t.Helper()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: backends,
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -338,7 +338,7 @@ func newInferTestRuntimeWithForwarder(t *testing.T, backends map[string]orchestr
 	t.Helper()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:       backends,
-		Logger:         &testLogger{t: t},
+		Logger:         newTestLogger(t),
 		EventForwarder: fwd,
 	})
 	if err != nil {
@@ -354,7 +354,7 @@ func newQueueOnlyForwarder(t *testing.T) *EventForwarder {
 	t.Helper()
 	fwd, err := NewEventForwarder(EventForwarderConfig{
 		ServerAddr: "test-only:0",
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewEventForwarder: %v", err)
