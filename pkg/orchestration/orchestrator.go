@@ -356,6 +356,37 @@ type eventSubscriber struct {
 	ch      chan *JobEvent
 	done    chan struct{}
 	endOnce sync.Once
+
+	// mu guards closed and every send on and close of ch, so an event never
+	// meets a closed channel.
+	mu     sync.Mutex
+	closed bool
+}
+
+// send delivers evt without blocking. The event is dropped when the
+// subscriber is slow or its channel is closed.
+func (e *eventSubscriber) send(evt *JobEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	select {
+	case e.ch <- evt:
+	default:
+	}
+}
+
+// closeChannel closes the subscriber's channel; events sent after it are
+// dropped.
+func (e *eventSubscriber) closeChannel() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.closed = true
+	close(e.ch)
 }
 
 // end closes the done signal, once however many callers end the subscriber.
@@ -4790,11 +4821,7 @@ func (s *agentServiceImpl) publishEvent(ctx context.Context, tenantID, eventType
 				Timestamp: time.Now().UnixNano(),
 			}
 			for _, sub := range sl.subs {
-				select {
-				case sub.ch <- evt:
-				default:
-					// Drop if subscriber is slow; non-blocking.
-				}
+				sub.send(evt)
 			}
 		}
 	}
@@ -6491,7 +6518,7 @@ func (s *agentServiceImpl) SubscribeJobEvents(ctx context.Context, tenantID, job
 		case <-sub.done:
 		}
 		s.removeSubscriber(jobKey, sub)
-		close(sub.ch)
+		sub.closeChannel()
 	}()
 
 	// The job may have ended its subscribers before this one was added.
