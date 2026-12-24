@@ -23,3 +23,6 @@
   once and retry only reads.
 - MCP `object_delete` refuses a `permanent` argument that is present and not
   `true`.
+- `QUICBAAS_OBJECT_STORAGE_ENABLED` is the one environment variable that turns
+  object storage on or off. The spelling `QUICBAAS_OBJECTSTORAGE_ENABLED` is no
+  longer read; rename it in a node's environment.
