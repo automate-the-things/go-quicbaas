@@ -36,7 +36,7 @@ func TestBarrierStatus_REST_SendsPlatformBearer(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t-2538"))
+	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t-2538"), WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}

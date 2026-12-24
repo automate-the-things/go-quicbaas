@@ -19,10 +19,11 @@ import (
 	"context"
 	"fmt"
 
-	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // =============================================================================
@@ -71,6 +72,12 @@ type CallerGrantDeniedError struct {
 	Resource string
 	Action   string
 	Reason   string
+}
+
+// ErrorCode classifies the refusal as forbidden, so a tool call answers
+// permission denied rather than an internal error.
+func (e *CallerGrantDeniedError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrForbidden
 }
 
 // Error returns the error message.

@@ -509,6 +509,9 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.Scopes != nil {
 		updated.Scopes = *req.Scopes
 	}
+	// updated keeps the Created and Updated read above: the manager refuses
+	// an update that does not carry the version it reads, and stamps
+	// Updated itself.
 
 	// An update that rebinds a provider which grants roles or already has
 	// linked accounts also takes roles:assign. The decision fails closed: an

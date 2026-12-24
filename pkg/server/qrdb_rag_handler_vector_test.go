@@ -114,7 +114,7 @@ func TestQRDBRAG_SDKRESTThroughGoQRDBHandler(t *testing.T) {
 	qrdbRAGTestBindKV(t, svc, kv)
 	srv := httptest.NewServer(qrdbapirest.NewServer(nil, nil, "", qrdbapirest.WithRAG(svc)).Handler())
 	t.Cleanup(srv.Close)
-	tr, err := sdkrest.New(&transport.Config{Address: srv.URL, MaxRetries: 0}, sdkrest.WithAuthToken("tok-rag"))
+	tr, err := sdkrest.New(&transport.Config{Address: srv.URL, MaxRetries: 0}, sdkrest.WithAuthToken("tok-rag"), sdkrest.WithInsecurePlaintextCredentials())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tr.Close() })
 	c := tr.QRDBRAG()

@@ -112,7 +112,7 @@ func TestCreateAdminAssignment(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.CreateAdminAssignment(rr, req)
+	handler.CreateAdminAssignment(rr, req.WithContext(tenantctx.WithSystem(req.Context())))
 
 	// Verify response
 	assert.Equal(t, http.StatusCreated, rr.Code)
@@ -154,7 +154,7 @@ func TestListAdminAssignments(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.ListAdminAssignments(rr, req)
+	handler.ListAdminAssignments(rr, req.WithContext(tenantctx.WithSystem(req.Context())))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -220,7 +220,7 @@ func TestGetAdminAssignment(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetAdminAssignment(rr, req)
+	handler.GetAdminAssignment(rr, req.WithContext(tenantctx.WithSystem(req.Context())))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -268,7 +268,7 @@ func TestUpdateAdminAssignment(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.UpdateAdminAssignment(rr, req)
+	handler.UpdateAdminAssignment(rr, req.WithContext(tenantctx.WithSystem(req.Context())))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -305,7 +305,7 @@ func TestDeleteAdminAssignment(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.DeleteAdminAssignment(rr, req)
+	handler.DeleteAdminAssignment(rr, req.WithContext(tenantctx.WithSystem(req.Context())))
 
 	// Verify response - should be 204 No Content
 	assert.Equal(t, http.StatusNoContent, rr.Code)
@@ -355,7 +355,7 @@ func TestGetUserAssignments(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetUserAssignments(rr, req)
+	handler.GetUserAssignments(rr, req.WithContext(tenantctx.WithSystem(req.Context())))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -921,7 +921,7 @@ func TestGetAdminAssignment_NotFound(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetAdminAssignment(rr, req)
+	handler.GetAdminAssignment(rr, req.WithContext(tenantctx.WithSystem(req.Context())))
 
 	// Verify response - should indicate not found
 	assert.True(t, rr.Code == http.StatusNotFound || rr.Code == http.StatusInternalServerError)

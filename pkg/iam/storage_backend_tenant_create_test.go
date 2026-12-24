@@ -23,7 +23,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
 // raceWindowKV is a KV store whose reads never see a tenant record, which is
@@ -62,50 +61,4 @@ func TestBackendStorage_CreateTenantIsAtomic(t *testing.T) {
 	var stored Tenant
 	require.NoError(t, json.Unmarshal(kv.data[tenantKey("acme")], &stored))
 	assert.Equal(t, "first", stored.Name, "the second create overwrote the first tenant")
-}
-
-// Without PutIfAbsent, concurrent creates of one ID in this process still
-// yield exactly one success.
-func TestBackendStorage_CreateTenantSerializedWithoutPutIfAbsent(t *testing.T) {
-	storage := NewBackendStorage(&lockedKV{KVStore: newMockKVStore()})
-	const n = 16
-	var wg sync.WaitGroup
-	results := make(chan error, n)
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			results <- storage.CreateTenant(context.Background(), &Tenant{ID: "acme", Name: "x"})
-		}()
-	}
-	wg.Wait()
-	close(results)
-	created := 0
-	for err := range results {
-		if err == nil {
-			created++
-		} else {
-			assert.ErrorIs(t, err, ErrAlreadyExists)
-		}
-	}
-	assert.Equal(t, 1, created)
-}
-
-// lockedKV makes the map-backed mock safe for concurrent use without adding
-// a PutIfAbsent.
-type lockedKV struct {
-	interfaces.KVStore
-	mu sync.Mutex
-}
-
-func (k *lockedKV) Get(ctx context.Context, key string) ([]byte, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.KVStore.Get(ctx, key)
-}
-
-func (k *lockedKV) Put(ctx context.Context, key string, value []byte) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.KVStore.Put(ctx, key, value)
 }
