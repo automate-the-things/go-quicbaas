@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"sort"
 	"strings"
@@ -24,6 +25,8 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // =============================================================================
@@ -430,14 +433,16 @@ func TestFactorEnrollment_NotResolvableForDifferentUser(t *testing.T) {
 }
 
 // TestFactorEnrollment_FIDO2CredentialIDIsLookupKey proves the fido2 path
-// stores the WebAuthn credentialID as the credential bytes so login (whose
-// lookup key is []byte(credentialID)) resolves the same factor.
+// stores the raw WebAuthn credential ID, decoded from the base64url text of the
+// request, so login (whose lookup key is the decoded ID) resolves the same
+// factor.
 func TestFactorEnrollment_FIDO2CredentialIDIsLookupKey(t *testing.T) {
 	const tenant = "acme"
 	dir := newDirectory(testUser{id: 7, tenantID: tenant, username: "carol"})
 	c, loginStore := buildLoginFactorRoundtrip(t, dir)
 
-	credentialID := "AQIDBAUGBwgJCgsMDQ4PEA" // base64url-ish WebAuthn credential id
+	rawID := []byte{0xfb, 0xff, 0x00, 0x01, 0x7e}
+	credentialID := base64.RawURLEncoding.EncodeToString(rawID)
 
 	if _, err := c.Security().Auth().Factors().Add(context.Background(), &AuthFactorEnrollRequest{
 		FactorName: "fido2",
@@ -452,15 +457,50 @@ func TestFactorEnrollment_FIDO2CredentialIDIsLookupKey(t *testing.T) {
 		t.Fatalf("enroll fido2: %v", err)
 	}
 
-	got, err := loginStore.LookupByCredentialKey(context.Background(), qrdbsdk.AuthFactorFIDO2, []byte(credentialID))
+	got, err := loginStore.LookupByCredentialKey(context.Background(), qrdbsdk.AuthFactorFIDO2, rawID)
 	if err != nil {
 		t.Fatalf("fido2 login lookup: %v", err)
 	}
 	if got.UserID != 7 {
 		t.Errorf("fido2 factor resolved to user %d, want 7", got.UserID)
 	}
-	if string(got.Credential) != credentialID {
-		t.Errorf("stored fido2 Credential = %q, want credentialID %q", string(got.Credential), credentialID)
+	if !bytes.Equal(got.Credential, rawID) {
+		t.Errorf("stored fido2 Credential = %q, want the raw credential ID %q", got.Credential, rawID)
+	}
+}
+
+// TestFactorEnrollment_FIDO2RefusesNonBase64URLCredentialID proves a
+// credential_id that is not unpadded base64url text is refused as invalid
+// input and stores nothing, neither under the text nor under the decoded ID.
+func TestFactorEnrollment_FIDO2RefusesNonBase64URLCredentialID(t *testing.T) {
+	const tenant = "acme"
+	rawID := []byte{0xfb, 0xff, 0x00, 0x01, 0x7e}
+	for name, credentialID := range map[string]string{
+		"padded":            base64.URLEncoding.EncodeToString(rawID),
+		"standard alphabet": base64.RawStdEncoding.EncodeToString(rawID),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := newDirectory(testUser{id: 7, tenantID: tenant, username: "carol"})
+			c, loginStore := buildLoginFactorRoundtrip(t, dir)
+
+			_, err := c.Security().Auth().Factors().Add(context.Background(), &AuthFactorEnrollRequest{
+				FactorName: "fido2",
+				Subject:    "carol",
+				TenantID:   tenant,
+				MethodParams: map[string]any{
+					"label":         "carol-passkey",
+					"credential_id": credentialID,
+				},
+			})
+			if !sdkerrors.IsInvalidInput(err) {
+				t.Errorf("Add error = %v, want invalid input", err)
+			}
+			for _, key := range [][]byte{[]byte(credentialID), rawID} {
+				if got, lookErr := loginStore.LookupByCredentialKey(context.Background(), qrdbsdk.AuthFactorFIDO2, key); lookErr == nil {
+					t.Errorf("a refused enrollment stored factor %q under %q", got.ID, key)
+				}
+			}
+		})
 	}
 }
 
