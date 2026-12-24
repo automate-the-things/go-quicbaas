@@ -349,6 +349,67 @@ func TestSubscribeJobEvents_RunningJobStaysOpenUntilItEnds(t *testing.T) {
 	}
 }
 
+// TestSubscribeJobEvents_PublishWhileSubscriptionsClose proves events
+// published while clients come and go never reach a closed channel: such a
+// send panics and takes the process down.
+// TestEventSubscriber_SendAfterCloseIsDropped proves an event sent before the
+// close is still read, and one sent after it is dropped without a panic.
+func TestEventSubscriber_SendAfterCloseIsDropped(t *testing.T) {
+	t.Parallel()
+	sub := &eventSubscriber{ch: make(chan *JobEvent, 2), done: make(chan struct{})}
+	before := &JobEvent{Type: "before"}
+	sub.send(before)
+	sub.closeChannel()
+	sub.send(&JobEvent{Type: "after"})
+
+	if got, open := <-sub.ch; !open || got != before {
+		t.Fatalf("first read = %v (open=%t), want the event sent before the close", got, open)
+	}
+	if got, open := <-sub.ch; open {
+		t.Fatalf("second read = %v, want a closed channel", got)
+	}
+}
+
+func TestSubscribeJobEvents_PublishWhileSubscriptionsClose(t *testing.T) {
+	const publishers, subscribers = 4, 4
+	svc := newTestService(t)
+	jobID, _ := startBlockedJob(t, svc, "publish-while-closing")
+	tenantCtx := ContextWithTenant(context.Background(), "acme")
+	stop, cancel := context.WithTimeout(tenantCtx, time.Second)
+	defer cancel()
+
+	var workers sync.WaitGroup
+	for range publishers {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for stop.Err() == nil {
+				svc.publishEvent(tenantCtx, "acme", "progress", map[string]string{"job_id": jobID})
+			}
+		}()
+	}
+	for range subscribers {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for stop.Err() == nil {
+				ctx, leave := context.WithCancel(tenantCtx)
+				events, err := svc.SubscribeJobEvents(ctx, "acme", jobID)
+				leave()
+				if err != nil {
+					t.Errorf("SubscribeJobEvents: %v", err)
+					return
+				}
+				if !closedWithin(events, drainTestGrace) {
+					t.Error("the channel of a cancelled subscription was not closed")
+					return
+				}
+			}
+		}()
+	}
+	workers.Wait()
+}
+
 func TestShutdown_RefusesToStartNewWork(t *testing.T) {
 	svc := newTestService(t)
 	if err := svc.Shutdown(context.Background()); err != nil {
