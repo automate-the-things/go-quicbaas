@@ -31,6 +31,7 @@ import (
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/iamlist"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyloaderror"
 )
 
@@ -170,8 +171,19 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/users
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users", nil)
+		// GET /api/v1/tenants/{tenant_id}/users?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleUserRequest", getMap(reqMap, "request"))
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "users"), nil
 
 	case "AssignRole":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles
@@ -317,8 +329,19 @@ func (h *iamRESTHandler) handleTenantRequest(ctx context.Context, method string,
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID, nil)
 
 	case "List":
-		// GET /api/v1/tenants
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants", nil)
+		// GET /api/v1/tenants?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleTenantRequest", reqMap)
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "tenants"), nil
 
 	case "Provision":
 		// POST /api/v1/tenants/{tenant_id}/provision
@@ -377,8 +400,19 @@ func (h *iamRESTHandler) handleRoleRequest(ctx context.Context, method string, r
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/roles/"+roleID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/roles
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles", nil)
+		// GET /api/v1/tenants/{tenant_id}/roles?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleRoleRequest", getMap(reqMap, "request"))
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "roles"), nil
 
 	case "Reconcile":
 		// POST /api/v1/tenants/{tenant_id}/roles/reconcile
