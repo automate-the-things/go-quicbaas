@@ -47,6 +47,9 @@ type fakeSecurityOfficerCluster struct {
 	pages map[string]string
 
 	offsets []string
+	// failDeletes is how many user deletes are answered 500 before the
+	// deletes succeed.
+	failDeletes int
 
 	mu      sync.Mutex
 	deletes []string
@@ -80,7 +83,15 @@ func (f *fakeSecurityOfficerCluster) handler() http.Handler {
 		f.record(r)
 		f.mu.Lock()
 		f.deletes = append(f.deletes, r.PathValue("tenant")+"/"+r.PathValue("user"))
+		fail := f.failDeletes > 0
+		if fail {
+			f.failDeletes--
+		}
 		f.mu.Unlock()
+		if fail {
+			http.Error(w, "transient", http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
@@ -300,6 +311,37 @@ func TestSecurityOfficerRelease_DeletesTheEnrolledUser(t *testing.T) {
 
 	require.NoError(t, registry.releaseEach(context.Background(), "delete user", steps.deleteEnrolled))
 	require.Len(t, f.deletes, 1, "a second release deletes nothing")
+}
+
+// A user whose activation failed and whose rollback delete failed too is kept
+// for release, and kept again by a release whose delete fails, until a delete
+// succeeds.
+func TestSecurityOfficerRelease_DeletesTheUserAFailedRollbackLeft(t *testing.T) {
+	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID), failDeletes: 2}
+	baseURL := f.start(t)
+	activation := errors.New("activation refused")
+	steps := fakeSecurityOfficerSteps(&fakeSOEnrollment{userID: soTestUserID, err: activation})
+	registry := newPrincipalRegistry(securityOfficerName, steps.enroll, nil)
+	user := qrdbsdk.SystemTenantID + "/" + soTestUserID
+
+	_, err := registry.bearer(context.Background(), baseURL)
+	require.ErrorIs(t, err, activation)
+	require.ErrorContains(t, err, "roll back user "+soTestUserID)
+	require.Equal(t, []string{user}, f.deletes, "the rollback delete was tried")
+	require.Empty(t, registry.principals)
+
+	err = registry.releaseEach(context.Background(), "delete user", steps.deleteEnrolled)
+	var authErr *PrincipalAuthError
+	require.ErrorAs(t, err, &authErr)
+	require.Equal(t, "delete user", authErr.Step)
+	require.Equal(t, []string{user, user}, f.deletes, "release deletes the user the rollback left")
+
+	require.NoError(t, registry.releaseEach(context.Background(), "delete user", steps.deleteEnrolled))
+	require.Equal(t, []string{user, user, user}, f.deletes, "a failed release keeps the user for the next")
+	require.Empty(t, registry.leftovers)
+
+	require.NoError(t, registry.releaseEach(context.Background(), "delete user", steps.deleteEnrolled))
+	require.Len(t, f.deletes, 3, "a released user is not deleted again")
 }
 
 // Suite processes sharing a cluster enrol Security Officers under distinct

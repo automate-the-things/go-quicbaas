@@ -115,7 +115,8 @@ func ExitCodeAfterSecurityOfficerRelease(code int, releaseErr error) int {
 // which does not hold the shared-state permission. User create names the
 // user's role, so the stored Security Officer role is resolved first: a
 // system tenant without one creates no user. A user created and then not
-// activated is deleted again.
+// activated is deleted again; when that delete fails too, the user is
+// returned with the error, so the registry keeps it for release to delete.
 func (st securityOfficerSteps) enroll(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
 	tenantID := qrdbsdk.SystemTenantID
 
@@ -137,12 +138,14 @@ func (st securityOfficerSteps) enroll(ctx context.Context, baseURL string) (*enr
 		// A user created and then not activated is deleted too: left in
 		// place it holds the fixture's name, and no release records it.
 		cause := err
+		var leftover *enrolledPrincipal
 		if userID != "" {
 			if derr := deleteSystemUser(ctx, baseURL, systemBearer, userID); derr != nil {
 				cause = errors.Join(err, &PrincipalAuthError{Principal: securityOfficerName, Step: "roll back user " + userID, TenantID: tenantID, Cause: derr})
+				leftover = &enrolledPrincipal{tenantID: tenantID, userID: userID}
 			}
 		}
-		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "enroll PIV user with SO role " + roleID, TenantID: tenantID, Cause: cause}
+		return leftover, &PrincipalAuthError{Principal: securityOfficerName, Step: "enroll PIV user with SO role " + roleID, TenantID: tenantID, Cause: cause}
 	}
 
 	return &enrolledPrincipal{tenantID: tenantID, userID: userID, certPEM: certPEM, keyPEM: keyPEM}, nil
