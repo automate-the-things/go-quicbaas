@@ -19,6 +19,7 @@ package iam_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -90,13 +91,15 @@ func TestPEPSingleCheck(t *testing.T) {
 	assert.NotZero(t, response.EvaluationTimeNs)
 }
 
-// TestPEPCheck_TenantCallerNamingSystemSubject_NamesWithheld drives the REST
-// PEP check as a tenant caller whose request names a subject of the system
-// tenant, allowed by a system-tenant policy. Who sees the policy's names
-// follows the authenticated caller, not the subject the body names, so the
-// response carries the system-policy label, no rule and no policy name in
-// the reason (#2944).
-func TestPEPCheck_TenantCallerNamingSystemSubject_NamesWithheld(t *testing.T) {
+// TestPEPCheck_TenantCallerGrantedBySystemPolicy_NamesWithheld drives the
+// REST PEP check as a tenant caller whose subject, of the caller's own
+// tenant, is allowed by a system-tenant policy: a system-tenant policy
+// applies to every tenant. Who sees the policy's names follows the
+// authenticated caller, so the response carries the system-policy label, no
+// rule and no policy name in the reason (#2944). A check that names a
+// subject of the system tenant is refused with 403: a check is answered only
+// for the caller's own tenant (#2745).
+func TestPEPCheck_TenantCallerGrantedBySystemPolicy_NamesWithheld(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 	admin := cluster.asSystemAdmin()
@@ -137,7 +140,7 @@ func TestPEPCheck_TenantCallerNamingSystemSubject_NamesWithheld(t *testing.T) {
 	checkReq := map[string]interface{}{
 		"subject": map[string]interface{}{
 			"id":            "platform-user",
-			"tenant_id":     iam.SystemTenantID,
+			"tenant_id":     tenantID,
 			"authenticated": true,
 		},
 		"action":   "read",
@@ -150,6 +153,21 @@ func TestPEPCheck_TenantCallerNamingSystemSubject_NamesWithheld(t *testing.T) {
 	assert.Equal(t, "(system tenant policy)", response.MatchedPolicy)
 	assert.Empty(t, response.MatchedRule)
 	assert.NotContains(t, response.Reason, policyName)
+
+	// A check naming a subject of the system tenant is refused.
+	systemCheckReq := map[string]interface{}{
+		"subject": map[string]interface{}{
+			"id":            "platform-user",
+			"tenant_id":     iam.SystemTenantID,
+			"authenticated": true,
+		},
+		"action":   "read",
+		"resource": resourcePrefix + "file.txt",
+	}
+	resp, err := resolver.doHTTPRequest(http.MethodPost, "/api/v1/iam/check", systemCheckReq)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, "a check is answered only for the caller's own tenant")
 }
 
 // TestPEPBatchCheck tests batch policy enforcement checks.

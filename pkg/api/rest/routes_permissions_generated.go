@@ -71,10 +71,11 @@ import (
 var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermission{
 	// Account-link create keeps tenants:create; tenant-level, so not in pkg/authzmap.
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/": {auth: RouteAuthPermission, resource: "tenants", action: "create"},
-	// Backup-code regeneration and GDPR export keep main's tenant-admin grants (#3130),
-	// the grants MCP and gRPC carry for the same verbs.
-	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":                {auth: RouteAuthPermission, resource: "tenants", action: "create"},
-	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export":                     {auth: RouteAuthPermission, resource: "tenants", action: "create"},
+	// Backup-code regeneration and the GDPR export request are REST only (gRPC
+	// and MCP leave them unmapped), so not in pkg/authzmap. Their handlers ask
+	// tenants:delete too when the user is not the caller (#2945).
+	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":                {auth: RouteAuthPermission, resource: "users", action: "update"},
+	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export":                     {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}":          {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download": {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"DELETE /api/v1/admin/assignments/{assignment_id}":                                 {auth: RouteAuthPermission, resource: "roles", action: "unassign"},
@@ -407,7 +408,6 @@ var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermissio
 	"POST /api/v1/barrier/rekey":                                         permEntry(qrdbsdk.PermissionSealRekey),
 	"POST /api/v1/barrier/root-token":                                    permEntry(qrdbsdk.PermissionSealBootstrap),
 	"POST /api/v1/barrier/seal":                                          {auth: RouteAuthPermission, resource: "tenant_barrier", action: "seal"},
-	"POST /api/v1/barrier/shamir/initialize":                             permEntry(qrdbsdk.PermissionSealInitializeShamir),
 	"POST /api/v1/barrier/shamir/unseal-share":                           permEntry(qrdbsdk.PermissionBarrierUnsealShare),
 	"POST /api/v1/barrier/shamir/unseal-shares":                          permEntry(qrdbsdk.PermissionBarrierUnsealShare),
 	"POST /api/v1/barrier/unseal":                                        {auth: RouteAuthPermission, resource: "tenant_barrier", action: "unseal"},
@@ -419,7 +419,7 @@ var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermissio
 	"POST /api/v1/bootstrap/dane":                                        {auth: RouteAuthPermission, resource: "trust", action: "write"},
 	"POST /api/v1/bootstrap/noise":                                       {auth: RouteAuthPermission, resource: "trust", action: "write"},
 	"POST /api/v1/bootstrap/spki":                                        {auth: RouteAuthPermission, resource: "trust", action: "write"},
-	"POST /api/v1/cache/clear":                                           {auth: RouteAuthPermission, resource: "admin", action: "capabilities"},
+	"POST /api/v1/cache/clear":                                           {auth: RouteAuthPermission, resource: "shared_state", action: "manage"},
 	"POST /api/v1/certificate/chain":                                     {auth: RouteAuthPermission, resource: "certs", action: "generate"},
 	"POST /api/v1/certificate/cross-sign":                                permEntry(qrdbsdk.PermissionCACreate),
 	"POST /api/v1/certificate/device-identity":                           {auth: RouteAuthPermission, resource: "certs", action: "generate"},
@@ -659,7 +659,6 @@ var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermissio
 	"POST /v1/barrier/rekey":                                          permEntry(qrdbsdk.PermissionSealRekey),
 	"POST /v1/barrier/root-token":                                     permEntry(qrdbsdk.PermissionSealBootstrap),
 	"POST /v1/barrier/seal":                                           {auth: RouteAuthPermission, resource: "tenant_barrier", action: "seal"},
-	"POST /v1/barrier/shamir/initialize":                              permEntry(qrdbsdk.PermissionSealInitializeShamir),
 	"POST /v1/barrier/shamir/unseal-share":                            permEntry(qrdbsdk.PermissionBarrierUnsealShare),
 	"POST /v1/barrier/shamir/unseal-shares":                           permEntry(qrdbsdk.PermissionBarrierUnsealShare),
 	"POST /v1/barrier/unseal":                                         {auth: RouteAuthPermission, resource: "tenant_barrier", action: "unseal"},

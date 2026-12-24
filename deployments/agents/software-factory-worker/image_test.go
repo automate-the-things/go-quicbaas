@@ -184,6 +184,7 @@ func TestDockerfile_DeclaresEveryBuildArgAndLabel(t *testing.T) {
 	for arg, id := range map[string]string{
 		"DEVCACHE_GOPROXY":      "devcache_goproxy",
 		"DEVCACHE_NPM_REGISTRY": "devcache_npm_registry",
+		"DEVCACHE_APT_PROXY":    "devcache_apt_proxy",
 	} {
 		if strings.Contains(dockerfile, "ARG "+arg) {
 			t.Errorf("the Dockerfile must never declare ARG %s: a build arg is recorded in the image history", arg)
