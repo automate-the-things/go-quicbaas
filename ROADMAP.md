@@ -84,7 +84,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **unit-supervision** — the node agent supervises every unit; each stops, starts and restarts alone, with one runtime contract (notify socket, identity files, host socket) — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **unit-process-class** — a signed host binary as a unit, confined by its signed policy and measured — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **static-units** — units started from a signed package manifest in the node package before the store is reachable — DC: [docs/SPEC.md](docs/SPEC.md) — open
-- **measurement-register** — one launch-measurement register interface over a TPM PCR, an SEV-SNP-bound vTPM or a TDX runtime register — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **measurement-register** — the launch path on go-xkms's register, with its four backends (`tpm`, `svsm-vtpm`, `report-bound`, `tdx-rtmr`); evidence names the backend and its boundary — DC: [#3416](../../issues/3416), [docs/plans/3416.md](docs/plans/3416.md) — open: slice `identified-log-hash`; the rest waits on go-xkms `measurement-register`
 - **unit-identity** — an instance's identity and secrets released only on its attested launch measurement — DC: [docs/unit-identity/](docs/unit-identity/) — open
 - **unit-config** — parameters and secrets as environment or files, resolved at launch — DC: [docs/unit-config/](docs/unit-config/) — open
 - **unit-composition** — init, main and sidecar containers in one sandbox, each a measured launch — DC: [docs/unit-composition/](docs/unit-composition/) — open
