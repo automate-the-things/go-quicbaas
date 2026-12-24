@@ -407,7 +407,7 @@ func TestBarrierSeal_SOPIN(t *testing.T) {
 				},
 			}
 			srv := newTestBarrierServer(mock)
-			_, err := srv.BarrierSeal(context.Background(), &pb.BarrierSealRequest{SoPin: tt.pin})
+			_, err := srv.BarrierSeal(context.Background(), &pb.BarrierSealRequest{SoPin: []byte(tt.pin)})
 			if code := status.Code(err); code != tt.wantCode {
 				t.Fatalf("expected %v, got %v (%v)", tt.wantCode, code, err)
 			}
@@ -600,7 +600,7 @@ func TestBarrierShamirUnsealShare_Success(t *testing.T) {
 		},
 	}
 	srv := newTestBarrierServer(mock)
-	resp, err := srv.BarrierShamirUnsealShare(context.Background(), &pb.BarrierShamirUnsealShareRequest{Share: "abc"})
+	resp, err := srv.BarrierShamirUnsealShare(context.Background(), &pb.BarrierShamirUnsealShareRequest{Share: []byte("abc")})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -611,7 +611,7 @@ func TestBarrierShamirUnsealShare_Success(t *testing.T) {
 
 func TestBarrierShamirUnsealShare_EmptyShareRejected(t *testing.T) {
 	srv := newTestBarrierServer(&mockBarrierService{})
-	_, err := srv.BarrierShamirUnsealShare(context.Background(), &pb.BarrierShamirUnsealShareRequest{Share: ""})
+	_, err := srv.BarrierShamirUnsealShare(context.Background(), &pb.BarrierShamirUnsealShareRequest{Share: []byte("")})
 	assertGRPCCode(t, err, codes.InvalidArgument)
 }
 
@@ -630,7 +630,7 @@ func TestBarrierShamirUnsealShares_Success(t *testing.T) {
 		},
 	}
 	srv := newTestBarrierServer(mock)
-	_, err := srv.BarrierShamirUnsealShares(context.Background(), &pb.BarrierShamirUnsealSharesRequest{Shares: []string{"a", "b"}})
+	_, err := srv.BarrierShamirUnsealShares(context.Background(), &pb.BarrierShamirUnsealSharesRequest{Shares: [][]byte{[]byte("a"), []byte("b")}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -752,7 +752,7 @@ func TestBarrierRecoveryRecover_Success(t *testing.T) {
 		},
 	}
 	srv := newTestBarrierServer(mock)
-	_, err := srv.BarrierRecoveryRecover(context.Background(), &pb.BarrierRecoveryRecoverRequest{Keys: []string{"k1", "k2"}})
+	_, err := srv.BarrierRecoveryRecover(context.Background(), &pb.BarrierRecoveryRecoverRequest{Keys: [][]byte{[]byte("k1"), []byte("k2")}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -824,7 +824,7 @@ func TestBarrierRootToken_Success(t *testing.T) {
 		},
 	}
 	srv := newTestBarrierServer(mock)
-	resp, err := srv.BarrierRootToken(context.Background(), &pb.BarrierRootTokenRequest{Shares: []string{"a", "b"}})
+	resp, err := srv.BarrierRootToken(context.Background(), &pb.BarrierRootTokenRequest{Shares: [][]byte{[]byte("a"), []byte("b")}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -902,11 +902,11 @@ func TestBarrier_AllHandlersReturnUnavailableWhenUnwired(t *testing.T) {
 			return err
 		}},
 		{"BarrierShamirUnsealShare", func() error {
-			_, err := srv.BarrierShamirUnsealShare(ctx, &pb.BarrierShamirUnsealShareRequest{Share: "abc"})
+			_, err := srv.BarrierShamirUnsealShare(ctx, &pb.BarrierShamirUnsealShareRequest{Share: []byte("abc")})
 			return err
 		}},
 		{"BarrierShamirUnsealShares", func() error {
-			_, err := srv.BarrierShamirUnsealShares(ctx, &pb.BarrierShamirUnsealSharesRequest{Shares: []string{"a"}})
+			_, err := srv.BarrierShamirUnsealShares(ctx, &pb.BarrierShamirUnsealSharesRequest{Shares: [][]byte{[]byte("a")}})
 			return err
 		}},
 		{"BarrierRekey", func() error {
@@ -918,7 +918,7 @@ func TestBarrier_AllHandlersReturnUnavailableWhenUnwired(t *testing.T) {
 			return err
 		}},
 		{"BarrierRecoveryRecover", func() error {
-			_, err := srv.BarrierRecoveryRecover(ctx, &pb.BarrierRecoveryRecoverRequest{Keys: []string{"k"}})
+			_, err := srv.BarrierRecoveryRecover(ctx, &pb.BarrierRecoveryRecoverRequest{Keys: [][]byte{[]byte("k")}})
 			return err
 		}},
 		{"BarrierRecoveryDelete", func() error {
@@ -930,7 +930,7 @@ func TestBarrier_AllHandlersReturnUnavailableWhenUnwired(t *testing.T) {
 			return err
 		}},
 		{"BarrierRootToken", func() error {
-			_, err := srv.BarrierRootToken(ctx, &pb.BarrierRootTokenRequest{Shares: []string{"s"}})
+			_, err := srv.BarrierRootToken(ctx, &pb.BarrierRootTokenRequest{Shares: [][]byte{[]byte("s")}})
 			return err
 		}},
 	}

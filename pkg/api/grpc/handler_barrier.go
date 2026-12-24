@@ -120,6 +120,26 @@ const barrierTimeFormat = time.RFC3339Nano
 
 // formatTime renders a time as RFC3339Nano (UTC) or returns the empty string
 // when the value is zero. The REST handler uses the same encoding.
+// wipeShares zeroes every Shamir share or recovery key a barrier request
+// carried, once the handler is done with them.
+func wipeShares(in [][]byte) {
+	for _, b := range in {
+		secure.Wipe(b)
+	}
+}
+
+// shareStrings is the one bytes-to-string conversion of the Shamir shares
+// and recovery keys a barrier request carries, for the facade that takes
+// them as strings. The request bytes stay wipeable (wipeShares).
+func shareStrings(in [][]byte) []string {
+	out := make([]string, len(in))
+	for i, b := range in {
+		//secure:unwiped injected-interface the BarrierServicer facade and the go-qrdb sdk/go transport take shares and recovery keys as strings, so the copy passed on is unwipeable.
+		out[i] = string(b)
+	}
+	return out
+}
+
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -179,7 +199,7 @@ func (s *BarrierServer) BarrierSeal(ctx context.Context, req *pb.BarrierSealRequ
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
-	soPIN := []byte(req.GetSoPin())
+	soPIN := req.GetSoPin()
 	defer secure.Wipe(soPIN)
 	if err := s.barrierSvc.BarrierSeal(ctx, &service.BarrierSealRequest{SOPIN: soPIN}); err != nil {
 		return nil, mapBarrierError(err)
@@ -260,10 +280,14 @@ func (s *BarrierServer) BarrierShamirUnsealShare(ctx context.Context, req *pb.Ba
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	if req.GetShare() == "" {
+	share := req.GetShare()
+	defer secure.Wipe(share)
+	if len(share) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "share is required")
 	}
-	progress, err := s.barrierSvc.BarrierUnsealWithShare(ctx, req.GetShare())
+	progress, err := s.barrierSvc.BarrierUnsealWithShare(ctx,
+		//secure:unwiped injected-interface the BarrierServicer facade and the go-qrdb sdk/go transport take shares and recovery keys as strings, so the copy passed on is unwipeable.
+		string(share))
 	if err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -283,10 +307,12 @@ func (s *BarrierServer) BarrierShamirUnsealShares(ctx context.Context, req *pb.B
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	if len(req.GetShares()) == 0 {
+	shares := req.GetShares()
+	defer wipeShares(shares)
+	if len(shares) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "shares is required")
 	}
-	if err := s.barrierSvc.BarrierUnsealWithShares(ctx, req.GetShares()); err != nil {
+	if err := s.barrierSvc.BarrierUnsealWithShares(ctx, shareStrings(shares)); err != nil {
 		return nil, mapBarrierError(err)
 	}
 	return &emptypb.Empty{}, nil
@@ -374,10 +400,12 @@ func (s *BarrierServer) BarrierRecoveryRecover(ctx context.Context, req *pb.Barr
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	if len(req.GetKeys()) == 0 {
+	keys := req.GetKeys()
+	defer wipeShares(keys)
+	if len(keys) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "keys is required")
 	}
-	if err := s.barrierSvc.BarrierRecoverWithKeys(ctx, req.GetKeys()); err != nil {
+	if err := s.barrierSvc.BarrierRecoverWithKeys(ctx, shareStrings(keys)); err != nil {
 		return nil, mapBarrierError(err)
 	}
 	return &emptypb.Empty{}, nil
@@ -415,10 +443,12 @@ func (s *BarrierServer) BarrierRootToken(ctx context.Context, req *pb.BarrierRoo
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	if len(req.GetShares()) == 0 {
+	shares := req.GetShares()
+	defer wipeShares(shares)
+	if len(shares) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "shares is required")
 	}
-	info, err := s.barrierSvc.BarrierGenerateRootToken(ctx, req.GetShares())
+	info, err := s.barrierSvc.BarrierGenerateRootToken(ctx, shareStrings(shares))
 	if err != nil {
 		return nil, mapBarrierError(err)
 	}
