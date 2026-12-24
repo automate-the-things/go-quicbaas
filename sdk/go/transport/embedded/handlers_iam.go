@@ -151,6 +151,9 @@ func handleIAMTenantCreate(ctx context.Context, svc service.QuicBaaS, req interf
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Tenant", "Create",
 			"*iam.CreateTenantRequest", typeNameOf(req))
 	}
+	if err := iam.CheckTenantFieldsStored(r.Description != "", len(r.Metadata) > 0, false); err != nil {
+		return nil, err
+	}
 	// EngineQuotas is the limits-only create-time view; Quotas() widens it to
 	// the engine struct with every usage counter left at zero, which is what
 	// the tenant manager expects.
