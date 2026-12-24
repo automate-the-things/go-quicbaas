@@ -17,6 +17,8 @@
 // Management-API client: onboarding creates or updates the OAuth app, creates
 // the role groups, assigns them to the app, and configures the groups
 // scope, claim and access policy on the default Custom Authorization Server.
+// Offboarding deletes the app, its access policy and the groups onboarding
+// created.
 //
 // The provider keeps no credential: the Management-API token comes from each
 // call's input, and the HTTP client from the host that builds the Server. App
