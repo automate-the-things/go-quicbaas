@@ -482,9 +482,10 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	assert.Nil(t, missing.DeletedAt)
 	assert.False(t, missing.Permanent)
 
+	created := ns - int64(time.Hour) // unlike ModifiedAt, so the two cannot be swapped
 	head := objectHeadRespToProto(&objectstorage.HeadObjectResponse{
 		Key: "ns:a", Exists: true, Size: 4, Checksum: []byte{3}, ContentType: "a/b", Version: 4,
-		ModifiedAt: ns, Tags: tags, Status: "archived",
+		CreatedAt: created, ModifiedAt: ns, Tags: tags, Status: "archived",
 	})
 	assert.Equal(t, "ns/a", head.Key)
 	assert.True(t, head.Exists)
@@ -492,6 +493,7 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	assert.Equal(t, []byte{3}, head.Checksum)
 	assert.Equal(t, "a/b", head.ContentType)
 	assert.Equal(t, uint64(4), head.Version)
+	assert.Equal(t, created, head.CreatedAt.AsTime().UnixNano())
 	assert.Equal(t, ts, head.ModifiedAt.AsTime())
 	assert.Equal(t, tags, head.Tags)
 	assert.Equal(t, pb.ObjectStatus_OBJECT_STATUS_ARCHIVED, head.Status)
