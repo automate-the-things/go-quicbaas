@@ -72,16 +72,13 @@ be used for OAuth authentication flows.
 
 Examples:
   # Register basic application
-  quicbaas iam app register --name my-app --tenant acme-corp
-
-  # Register with single redirect URI
   quicbaas iam app register --name my-app --tenant acme-corp --redirect-uri "https://app.com/callback"
 
   # Register with multiple redirect URIs
   quicbaas iam app register --name my-app --tenant acme-corp --redirect-uris "https://app.com/callback,https://app.com/callback2"
 
   # Register with resource prefix
-  quicbaas iam app register --name order-service --tenant acme-corp --resource-prefix "orders://"`,
+  quicbaas iam app register --name order-service --tenant acme-corp --resource-prefix "orders://" --redirect-uri "https://orders.acme.com/callback"`,
 		RunE: runIAMAppRegisterCommand,
 	}
 
