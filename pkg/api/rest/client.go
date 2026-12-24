@@ -801,7 +801,7 @@ func watchStatusError(resp *http.Response) error {
 	if err != nil {
 		detail = []byte(err.Error())
 	}
-	return api.NewHTTPStatusError("RESTClient.WatchSecretsByPrefix", errors.ErrInternal, resp.StatusCode, string(detail))
+	return api.NewHTTPStatusError("RESTClient.WatchSecretsByPrefix", errorCodeForStatus(resp.StatusCode), resp.StatusCode, string(detail))
 }
 
 // readSecretChanges sends each "change" event of the SSE stream in body to
@@ -1336,7 +1336,7 @@ func (c *RESTClient) doRequest(ctx context.Context, method, path string, reqBody
 		}
 
 		// Fallback to generic error
-		return api.NewHTTPStatusError("RESTClient.doRequest", errors.ErrInternal, resp.StatusCode, string(respData))
+		return api.NewHTTPStatusError("RESTClient.doRequest", errorCodeForStatus(resp.StatusCode), resp.StatusCode, string(respData))
 	}
 
 	// Unmarshal response body if output is provided
@@ -1351,32 +1351,35 @@ func (c *RESTClient) doRequest(ctx context.Context, method, path string, reqBody
 
 // convertErrorResponse converts REST error to QBError.
 func (c *RESTClient) convertErrorResponse(errResp *ErrorResponse, statusCode int) error {
-	var code errors.ErrorCode
+	return api.NewRemoteError("RESTClient", errorCodeForStatus(statusCode), errResp.Error)
+}
 
+// errorCodeForStatus returns the error code of an HTTP error status.
+func errorCodeForStatus(statusCode int) errors.ErrorCode {
 	switch statusCode {
 	case http.StatusBadRequest:
-		code = errors.ErrInvalidInput
+		return errors.ErrInvalidInput
 	case http.StatusUnauthorized:
-		code = errors.ErrUnauthorized
+		return errors.ErrUnauthorized
 	case http.StatusForbidden:
-		code = errors.ErrForbidden
+		return errors.ErrForbidden
 	case http.StatusNotFound:
-		code = errors.ErrNotFound
+		return errors.ErrNotFound
 	case http.StatusConflict:
-		code = errors.ErrAlreadyExists
+		return errors.ErrAlreadyExists
+	case http.StatusPreconditionFailed:
+		return errors.ErrPreconditionFailed
 	case http.StatusRequestTimeout:
-		code = errors.ErrTimeout
+		return errors.ErrTimeout
 	case http.StatusTooManyRequests:
-		code = errors.ErrResourceExhausted
+		return errors.ErrResourceExhausted
 	case http.StatusServiceUnavailable:
-		code = errors.ErrLeaderNotAvailable
+		return errors.ErrLeaderNotAvailable
 	case http.StatusNotImplemented:
-		code = errors.ErrNotImplemented
+		return errors.ErrNotImplemented
 	default:
-		code = errors.ErrInternal
+		return errors.ErrInternal
 	}
-
-	return api.NewRemoteError("RESTClient", code, errResp.Error)
 }
 
 // TSWritePoint writes a single time series data point.
