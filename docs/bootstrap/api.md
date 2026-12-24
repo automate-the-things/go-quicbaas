@@ -20,7 +20,7 @@ other features does not apply. The rows below are the server route table in
 |---|---|---|
 | `GET /api/v1/init/status` | `HandleCeremonyStatus` | Where the ceremony has got to |
 | `POST /api/v1/init/initialize` | `HandleCeremonyInitialize` | Start the ceremony |
-| `GET /api/v1/init/officers` | `HandleCeremonyListOfficers` | Enrolled Shamir officers |
+| `GET /api/v1/init/officers` | `HandleCeremonyListOfficers` | Enrolled Shamir officers. Needs an authenticated caller and an unsealed barrier |
 | `POST /api/v1/init/enroll-external-officer` | `HandleCeremonyEnrollExternalOfficer` | Enrol an officer who is not a local principal |
 | `POST /api/v1/init/claim-cert/begin` | `HandleCeremonyClaimCertBegin` | Begin claiming an operator certificate |
 | `POST /api/v1/init/claim-cert/complete` | `HandleCeremonyClaimCertComplete` | Complete it |
@@ -31,6 +31,23 @@ other features does not apply. The rows below are the server route table in
 The two-phase `begin`/`complete` pairs exist because both flows involve a
 hardware credential — a FIDO2 authenticator or a PIV card — and the ceremony
 cannot be a single round trip when a human has to touch a device in the middle.
+
+### The officer list
+
+`GET /api/v1/init/officers`, the gRPC `CeremonyListOfficers` RPC and the MCP
+tool `quicbaas_ceremony_list_officers` return the officers enrolled into the
+ceremony:
+
+```json
+{"officers": [{"username": "alice", "auth_factor": "mtls", "share_index": 1}]}
+```
+
+The list is empty before any officer is enrolled. A server with no officer
+roster to read answers **503**, never an empty list.
+
+The officers are named people, so the list is not one of the calls open during
+the sealed window. It needs an authenticated caller with `ceremony:status`, and
+a sealed node refuses it on every transport.
 
 ## `/api/v1/bootstrap` — trust bootstrap
 
@@ -57,7 +74,8 @@ run, or no usable suite at all is a client error and answers **400**.
 
 ## The sealed window
 
-These routes are reachable **before** the barrier is unsealed, which is the
+Except for `init/officers`, the ceremony routes are reachable **before** the
+barrier is unsealed, which is the
 whole point and also the security consideration. `ServerConfig.SealedBindHost`
 exists precisely for this: it binds the pre-unseal listeners independently of
 every other `bind_address`, defaulting to loopback.
@@ -70,7 +88,8 @@ ceremony during the sealed window. A deployment that binds its full API on
 
 The ceremony's authentication is the ceremony itself — hardware credentials,
 Shamir shares, and the claim flows above. There is no bearer token yet, because
-the thing that issues tokens has not started.
+the thing that issues tokens has not started. The exception is `init/officers`,
+which is an ordinary authenticated read (see "The officer list").
 
 `pkg/api/sealedwindow/` holds the sealed-window request handling; see
 `engineering.md`.
