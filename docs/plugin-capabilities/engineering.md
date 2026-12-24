@@ -26,14 +26,18 @@ cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
 - A plugin of scope `system` is granted by the operator. It acts inside a
   tenant only on that tenant's delegation, which the tenant can narrow and
   revoke.
+- A unit placed one per node ([manifest](../plugin-manifest/engineering.md)
+  §3) is scope `system` only and is granted by the operator: a tenant cannot
+  enable code onto every node. The operator's grant may narrow the unit's
+  node selector, never widen it. The floors of §6 hold.
 - Every request is shown in full to the one who approves it before anything
   runs.
 - Tenants are go-qrdb's tenants. The host keeps no tenant model of its own.
 
 ## 2. Request
 
-The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation` and
-`tenancy` fields name what the plugin asks for
+The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
+`tenancy` and `units` fields name what the plugin asks for
 ([manifest](../plugin-manifest/engineering.md) §3):
 
 | Class | Named as | Default when not requested | Approved by |
@@ -49,6 +53,7 @@ The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation` and
 | Mounts | paths and modes | none | operator at install |
 | Isolation | a minimum isolation class | the floor of §6 | operator; never below the floor |
 | Tenancy | `tenancy: shared` | one instance per enabling tenant | operator policy; a strict tenant never shares |
+| Placement | a unit's `scale.perNode`: one instance per node matching a node selector | a service | operator, for scope `system` only; the grant may narrow the node selector, never widen it |
 
 ## 3. Grant record
 
@@ -63,6 +68,7 @@ audited:
 | capabilities | The approved subset, by the classes of §2 |
 | isolation | The class the instance runs in: the manifest's minimum, raised by the operator or by the admission floor |
 | tenancy | `tenant`, or `shared` where the operator's policy allows it |
+| placement | For a unit placed one per node, the node selector granted: the manifest's or a narrower one |
 | grantor | The subject that approved, and the time |
 | signature | The grantor's signature over the record |
 

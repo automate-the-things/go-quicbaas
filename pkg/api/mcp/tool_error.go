@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -91,7 +92,7 @@ func ToolErrorResult(log *logger.Logger, tool string, err error) *mcpgo.CallTool
 // classification REST applies (qberrors.DescribesRequest). An error with no
 // class answers internal error, so it is sanitized like any server failure.
 func toolErrorMessage(log *logger.Logger, tool string, err error) string {
-	if caTenantRefusal(err) {
+	if caTenantRefusal(err) || pluginset.AsNotCompiled(err) != nil {
 		return err.Error()
 	}
 	var qbErr *qberrors.QBError
@@ -117,6 +118,10 @@ func toolErrorMessage(log *logger.Logger, tool string, err error) string {
 func toolErrorCode(err error) int {
 	if caTenantRefusal(err) {
 		return toolErrorCodeOf(qberrors.ErrNotFound)
+	}
+	// A plugin compiled out answers Unimplemented, whatever wraps it.
+	if nc := pluginset.AsNotCompiled(err); nc != nil {
+		return toolErrorCodeOf(nc.ErrorCode())
 	}
 	var qbErr *qberrors.QBError
 	if qberrors.As(err, &qbErr) {
