@@ -146,6 +146,11 @@ type agentServiceImpl struct {
 	// loop writes to do not go away underneath it; see shutdown.go.
 	jobsInFlight sync.WaitGroup
 
+	// jobGoroutines names those goroutines: key *runningJob, value the string
+	// "tenant/job", present from before the goroutine starts until its run is
+	// concluded.
+	jobGoroutines sync.Map
+
 	// draining is set by Shutdown and never cleared: the service refuses to
 	// start work it has no time left to do.
 	draining atomic.Bool
