@@ -688,6 +688,52 @@ func (b *ProjectBinding) CheckVerification(guard orchestration.ExecutionGuard) e
 	return nil
 }
 
+// hookCommandRefusedError reports a hook command the operator's allowlist
+// (orchestration.verification_commands) does not carry.
+type hookCommandRefusedError struct {
+	// Field is the hook list, hooks.format or hooks.lint.
+	Field string
+
+	// Index is the command's position in that list.
+	Index int
+
+	// Command is the refused command, trimmed.
+	Command string
+}
+
+// Error implements the error interface.
+func (e *hookCommandRefusedError) Error() string {
+	return "sdlc: " + e.Field + "[" + strconv.Itoa(e.Index) + "] " + strconv.Quote(e.Command) +
+		" is not in the operator allowlist (orchestration.verification_commands)"
+}
+
+// Unwrap returns both sentinels, as VerificationCommandRefusedError does.
+func (e *hookCommandRefusedError) Unwrap() []error {
+	return []error{ErrInvalidInput, orchestration.ErrCommandRefused}
+}
+
+// checkHookCommands refuses a binding whose format or lint hooks name a
+// command the operator's allowlist does not carry, naming the first such
+// command. It is checked where the binding's work starts and not where the
+// binding is saved: a bind is not refused for it.
+func (b *ProjectBinding) checkHookCommands(guard orchestration.ExecutionGuard) error {
+	for _, hook := range []struct {
+		field    string
+		commands []string
+	}{
+		{"hooks.format", b.Hooks.Format},
+		{"hooks.lint", b.Hooks.Lint},
+	} {
+		for i, command := range hook.commands {
+			trimmed := strings.TrimSpace(command)
+			if err := guard.CheckCommand(trimmed, trimmed); err != nil {
+				return &hookCommandRefusedError{Field: hook.field, Index: i, Command: trimmed}
+			}
+		}
+	}
+	return nil
+}
+
 // ReviewRounds returns the configured bound or the default.
 func (b *ProjectBinding) ReviewRounds() int {
 	if b.MaxReviewRounds <= 0 {
