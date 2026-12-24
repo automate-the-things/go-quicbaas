@@ -105,7 +105,26 @@ func TestObjectStorageError_WrappedReference(t *testing.T) {
 			if !strings.Contains(body.Error, "accessKey_secret_ref") {
 				t.Fatalf("message %q does not name the setting", body.Error)
 			}
+			if strings.Contains(w.Body.String(), "barrier sealed") {
+				t.Fatalf("body %q holds the store's own message", w.Body.String())
+			}
 		})
+	}
+}
+
+// A denied secret read is no outage: it answers 403, which a client does not
+// retry.
+func TestObjectStorageError_DeniedSecretRead(t *testing.T) {
+	for _, code := range []quicbaaserrors.ErrorCode{quicbaaserrors.ErrForbidden, quicbaaserrors.ErrCrossTenantAccess} {
+		w := httptest.NewRecorder()
+		(&Server{}).handleObjectStorageError(w, httptest.NewRequest(http.MethodPost, "/", nil),
+			&quicbaaserrors.QBError{Code: code, Op: "admin.resolveBackendSecrets", Err: stderrors.New("reading the secret was denied")})
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%v: status = %d, want %d", code, w.Code, http.StatusForbidden)
+		}
+		if strings.Contains(w.Body.String(), referenceUnavailableCode) {
+			t.Fatalf("%v: body %q answers as an outage", code, w.Body.String())
+		}
 	}
 }
 

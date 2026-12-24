@@ -18,6 +18,9 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -428,17 +431,25 @@ func TestUpdateBackend_AnotherTenantsReferenceRefused(t *testing.T) {
 }
 
 func TestSetBackendStatus_DisablesWithoutReadingSecrets(t *testing.T) {
-	// The secret the backend names has been revoked.
-	svc, backendMgr, calls := newBackendSecretsAdmin(t, &tenantSecrets{})
-	addTenant1Backend(backendMgr)
-	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
+	for name, secrets := range map[string]SecretsService{
+		"the secret is gone":              &tenantSecrets{},
+		"the secrets store cannot answer": &referenceSecrets{err: errReferenceStoreSealed},
+		"no secrets service":              nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, backendMgr, calls := newBackendSecretsAdmin(t, secrets)
+			addTenant1Backend(backendMgr)
+			ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
 
-	_, err := svc.SetBackendStatus(ctx, &SetBackendStatusRequest{Name: "b1", Enabled: false})
-	require.NoError(t, err)
-	assert.Empty(t, calls.registers)
-	cfg, err := backendMgr.GetBackendConfig("b1")
-	require.NoError(t, err)
-	assert.False(t, cfg.Enabled)
+			_, err := svc.SetBackendStatus(ctx, &SetBackendStatusRequest{Name: "b1", Enabled: false})
+			require.NoError(t, err)
+			assert.Empty(t, calls.registers, "the store must not be opened again")
+			cfg, err := backendMgr.GetBackendConfig("b1")
+			require.NoError(t, err)
+			assert.False(t, cfg.Enabled)
+			assert.Equal(t, "tenant-1", cfg.SecretTenant)
+		})
+	}
 }
 
 func TestUpdateBackend_FailedReplacementKeepsThePrevious(t *testing.T) {
@@ -544,5 +555,152 @@ func TestBackendSecrets_CallerMustHoldSecretsRead(t *testing.T) {
 		svc, _, calls := newBackendSecretsAdminWith(t, backendSecrets{service: twoTenantSecrets()})
 		require.NoError(t, operations[0].call(auth.NewSystemContext(tenant1), svc))
 		require.Len(t, calls.registers, 1)
+	})
+}
+
+// =============================================================================
+// Replacing and migrating a backend
+// =============================================================================
+
+// A failed replacement, run on the catalog's own manager, leaves the store
+// serving.
+func TestUpdateBackend_FailedReplacementKeepsTheStoreUsable(t *testing.T) {
+	backendMgr, err := catalog.NewBackendManager(nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backendMgr.Close() })
+	svc, err := newObjectStorageAdminService(newAdminMockCatalogManager(), backendMgr, nil, newObjstoreMockLogger(), backendSecrets{})
+	require.NoError(t, err)
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+
+	dir := t.TempDir()
+	_, err = svc.CreateBackend(ctx, &CreateBackendRequest{
+		Name: "b1", Type: BackendTypeLocal, Tier: StorageTierHot, Enabled: true,
+		Config: map[string]string{"path": filepath.Join(dir, "objects")},
+	})
+	require.NoError(t, err)
+	before, err := backendMgr.GetBackend("b1")
+	require.NoError(t, err)
+
+	// A path below a regular file cannot be created.
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err = svc.UpdateBackend(ctx, &UpdateBackendRequest{
+		Name: "b1", Config: map[string]string{"path": filepath.Join(file, "objects")},
+	})
+	require.Error(t, err)
+
+	after, err := backendMgr.GetBackend("b1")
+	require.NoError(t, err)
+	assert.Same(t, before, after)
+	require.NoError(t, after.PutWithContext(ctx, "k", strings.NewReader("v")))
+	cfg, err := backendMgr.GetBackendConfig("b1")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "objects"), cfg.Settings["path"])
+}
+
+func TestUpdateBackend_CloseFailureOfTheReplacedStoreIsNotAnError(t *testing.T) {
+	svc, backendMgr, _ := newBackendSecretsAdmin(t, twoTenantSecrets())
+	addTenant1Backend(backendMgr)
+	register := backendMgr.registerBackendFn
+	backendMgr.registerBackendFn = func(name string, cfg *catalog.BackendConfig) error {
+		if err := register(name, cfg); err != nil {
+			return err
+		}
+		return catalog.NewBackendCloseError(name, errors.New("close failed"))
+	}
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
+
+	_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{Name: "b1", Config: map[string]string{"region": "eu-west-1"}})
+	require.NoError(t, err)
+	cfg, err := backendMgr.GetBackendConfig("b1")
+	require.NoError(t, err)
+	assert.Equal(t, "eu-west-1", cfg.Settings["region"])
+}
+
+func TestUpdateBackend_PartialCredentialMigrationRefused(t *testing.T) {
+	secrets := twoTenantSecrets()
+	svc, backendMgr, calls := newBackendSecretsAdmin(t, secrets)
+	plain := map[string]string{"bucket": "b", "accessKey": "AKID-config-file", "secretKey": "SK-config-file"}
+	backendMgr.AddBackend("b1", nil, &catalog.BackendConfig{
+		Type: "s3", Enabled: true, Tier: catalog.TierHot, Settings: copyBackendSettings(plain),
+	})
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
+
+	_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{
+		Name: "b1", Tier: StorageTierWarm, Config: map[string]string{"accessKey_secret_ref": "s3/id"},
+	})
+	requireQBCode(t, err, dberrors.ErrInvalidInput)
+	assert.Contains(t, err.Error(), `"secretKey_secret_ref"`)
+	assert.NotContains(t, err.Error(), "SK-config-file")
+	assert.Zero(t, secrets.reads)
+	assert.Empty(t, calls.registers)
+	cfg, err := backendMgr.GetBackendConfig("b1")
+	require.NoError(t, err)
+	assert.Equal(t, plain, cfg.Settings)
+	assert.Equal(t, catalog.TierHot, cfg.Tier)
+
+	refs := map[string]string{"accessKey_secret_ref": "s3/id", "secretKey_secret_ref": "s3/secret"}
+	_, err = svc.UpdateBackend(ctx, &UpdateBackendRequest{Name: "b1", Config: refs})
+	require.NoError(t, err)
+	require.Len(t, calls.registers, 1)
+	assert.Equal(t, map[string]string{
+		"bucket": "b", "accessKey_secret_ref": "s3/id", "secretKey_secret_ref": "s3/secret",
+	}, calls.registers[0].settings)
+}
+
+// =============================================================================
+// Denied reads and removed references
+// =============================================================================
+
+func TestCreateBackend_DeniedSecretReadIsForbidden(t *testing.T) {
+	for _, code := range []dberrors.ErrorCode{dberrors.ErrForbidden, dberrors.ErrCrossTenantAccess} {
+		svc, _, calls := newBackendSecretsAdmin(t, &referenceSecrets{err: &dberrors.QBError{Code: code, Op: "secrets.GetSecret"}})
+		ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
+		_, err := svc.CreateBackend(ctx, &CreateBackendRequest{
+			Name: "b1", Type: BackendTypeS3, Tier: StorageTierHot,
+			Config: map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"},
+		})
+		requireQBCode(t, err, code)
+		assert.Contains(t, err.Error(), "accessKey_secret_ref")
+		var unavailable *dberrors.ReferenceUnavailableError
+		assert.False(t, errors.As(err, &unavailable), "a denial must not answer as an outage")
+		assert.Empty(t, calls.registers)
+	}
+}
+
+func TestBackend_EmptyReferenceRemovesItOnUpdateOnly(t *testing.T) {
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
+
+	t.Run("refused on create", func(t *testing.T) {
+		svc, _, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
+		_, err := svc.CreateBackend(ctx, &CreateBackendRequest{
+			Name: "b1", Type: BackendTypeS3, Tier: StorageTierHot,
+			Config: map[string]string{"bucket": "b", "accessKey_secret_ref": ""},
+		})
+		requireQBCode(t, err, dberrors.ErrInvalidInput)
+		assert.Contains(t, err.Error(), "accessKey_secret_ref")
+		assert.Empty(t, calls.registers)
+	})
+
+	t.Run("the tenant goes with the last reference", func(t *testing.T) {
+		svc, backendMgr, _ := newBackendSecretsAdmin(t, twoTenantSecrets())
+		backendMgr.AddBackend("b1", nil, &catalog.BackendConfig{
+			Type: "s3", Enabled: true, Tier: catalog.TierHot, SecretTenant: "tenant-1",
+			Settings: map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id", "secretKey_secret_ref": "s3/secret"},
+		})
+
+		_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{Name: "b1", Config: map[string]string{"secretKey_secret_ref": ""}})
+		require.NoError(t, err)
+		cfg, err := backendMgr.GetBackendConfig("b1")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}, cfg.Settings)
+		assert.Equal(t, "tenant-1", cfg.SecretTenant)
+
+		_, err = svc.UpdateBackend(ctx, &UpdateBackendRequest{Name: "b1", Config: map[string]string{"accessKey_secret_ref": ""}})
+		require.NoError(t, err)
+		cfg, err = backendMgr.GetBackendConfig("b1")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"bucket": "b"}, cfg.Settings)
+		assert.Empty(t, cfg.SecretTenant)
 	})
 }

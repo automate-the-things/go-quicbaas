@@ -19,6 +19,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -617,6 +618,188 @@ func TestBackendManager_OpenSettingsReachTheStoreOnly(t *testing.T) {
 
 	assert.Equal(t, map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}, settings,
 		"the caller's settings must not be written into")
+}
+
+// closeCountingStore counts the calls to Close.
+type closeCountingStore struct {
+	*testStorage
+	closes atomic.Int32
+}
+
+func (s *closeCountingStore) Close() error {
+	s.closes.Add(1)
+	return s.testStorage.Close()
+}
+
+// newReplaceableBackend returns a manager with backend b1 registered on the
+// returned store. Each later open calls openNext.
+func newReplaceableBackend(t *testing.T, openNext func() (objectstore.Store, error)) (*backendManager, *closeCountingStore) {
+	t.Helper()
+	m, err := NewBackendManager(nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.Close() })
+
+	mgr := m.(*backendManager)
+	first := &closeCountingStore{testStorage: newTestStorage()}
+	mgr.open = func(string, map[string]string) (objectstore.Store, error) { return first, nil }
+	require.NoError(t, mgr.RegisterBackend("b1", &BackendConfig{
+		Type: "s3", Enabled: true, Tier: TierHot, Settings: map[string]string{"bucket": "one"},
+	}))
+	mgr.open = func(string, map[string]string) (objectstore.Store, error) { return openNext() }
+	return mgr, first
+}
+
+func requireBackendNotFound(t *testing.T, err error) {
+	t.Helper()
+	var ce *CatalogError
+	require.ErrorAs(t, err, &ce)
+	assert.Equal(t, ErrCodeBackendNotFound, ce.Code)
+}
+
+func TestBackendManager_ReplaceBackend(t *testing.T) {
+	next := &BackendConfig{Type: "s3", Enabled: true, Tier: TierWarm, Settings: map[string]string{"bucket": "two"}}
+
+	t.Run("a failed open leaves the registered store in place", func(t *testing.T) {
+		refused := errors.New("store could not be opened")
+		mgr, first := newReplaceableBackend(t, func() (objectstore.Store, error) { return nil, refused })
+
+		require.ErrorIs(t, mgr.ReplaceBackend("b1", next), refused)
+
+		store, err := mgr.GetBackend("b1")
+		require.NoError(t, err)
+		assert.Same(t, first, store)
+		assert.Zero(t, first.closes.Load())
+		require.NoError(t, store.PutWithContext(context.Background(), "k", strings.NewReader("v")))
+		cfg, err := mgr.GetBackendConfig("b1")
+		require.NoError(t, err)
+		assert.Equal(t, "one", cfg.Settings["bucket"])
+		assert.Equal(t, TierHot, cfg.Tier)
+	})
+
+	t.Run("the replaced store is closed once", func(t *testing.T) {
+		second := &closeCountingStore{testStorage: newTestStorage()}
+		mgr, first := newReplaceableBackend(t, func() (objectstore.Store, error) { return second, nil })
+
+		require.NoError(t, mgr.ReplaceBackend("b1", next))
+
+		store, err := mgr.GetBackend("b1")
+		require.NoError(t, err)
+		assert.Same(t, second, store)
+		cfg, err := mgr.GetBackendConfig("b1")
+		require.NoError(t, err)
+		assert.Equal(t, "two", cfg.Settings["bucket"])
+
+		require.NoError(t, mgr.Close())
+		assert.EqualValues(t, 1, first.closes.Load())
+		assert.EqualValues(t, 1, second.closes.Load())
+	})
+
+	t.Run("a close failure is told apart and keeps the new store", func(t *testing.T) {
+		second := &closeCountingStore{testStorage: newTestStorage()}
+		mgr, first := newReplaceableBackend(t, func() (objectstore.Store, error) { return second, nil })
+		first.closeError = errors.New("close failed")
+
+		err := mgr.ReplaceBackend("b1", next)
+		require.ErrorIs(t, err, first.closeError)
+		assert.True(t, IsBackendCloseFailed(err))
+
+		store, err := mgr.GetBackend("b1")
+		require.NoError(t, err)
+		assert.Same(t, second, store)
+		assert.EqualValues(t, 1, first.closes.Load())
+	})
+
+	t.Run("an unknown name opens nothing", func(t *testing.T) {
+		opens := 0
+		mgr, _ := newReplaceableBackend(t, func() (objectstore.Store, error) { opens++; return newTestStorage(), nil })
+		requireBackendNotFound(t, mgr.ReplaceBackend("b2", next))
+		assert.Zero(t, opens)
+	})
+}
+
+func TestBackendManager_SetBackendAttributesKeepsTheStoreOpen(t *testing.T) {
+	opens := 0
+	mgr, first := newReplaceableBackend(t, func() (objectstore.Store, error) { opens++; return newTestStorage(), nil })
+	before, err := mgr.GetBackendConfig("b1")
+	require.NoError(t, err)
+
+	require.NoError(t, mgr.SetBackendAttributes("b1", false, TierWarm))
+	_, err = mgr.GetBackend("b1")
+	assert.True(t, IsBackendDisabled(err))
+	assert.True(t, before.Enabled, "a config handed out earlier must not change")
+
+	require.NoError(t, mgr.SetBackendAttributes("b1", true, TierWarm))
+	store, err := mgr.GetBackend("b1")
+	require.NoError(t, err)
+	assert.Same(t, first, store)
+	assert.Zero(t, opens)
+	assert.Zero(t, first.closes.Load())
+
+	requireBackendNotFound(t, mgr.SetBackendAttributes("b2", true, TierHot))
+	assert.ErrorIs(t, mgr.SetBackendAttributes("b1", true, StorageTier("frozen")), ErrInvalidStorageTier)
+}
+
+func TestBackendManager_ReplaceAndSetAttributesConcurrently(t *testing.T) {
+	const rounds = 50
+	var mu sync.Mutex
+	var opened []*closeCountingStore
+	mgr, first := newReplaceableBackend(t, func() (objectstore.Store, error) {
+		store := &closeCountingStore{testStorage: newTestStorage()}
+		mu.Lock()
+		defer mu.Unlock()
+		opened = append(opened, store)
+		return store, nil
+	})
+
+	var wg sync.WaitGroup
+	run := func(step func(i int) error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < rounds; i++ {
+				if err := step(i); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	for w := 0; w < 2; w++ {
+		run(func(int) error {
+			return mgr.ReplaceBackend("b1", &BackendConfig{
+				Type: "s3", Enabled: true, Tier: TierHot, Settings: map[string]string{"bucket": "two"},
+			})
+		})
+		run(func(i int) error { return mgr.SetBackendAttributes("b1", i%2 == 0, TierWarm) })
+		run(func(int) error {
+			if _, err := mgr.GetBackend("b1"); err != nil && !IsBackendDisabled(err) {
+				return err
+			}
+			cfg, err := mgr.GetBackendConfig("b1")
+			if err != nil {
+				return err
+			}
+			if cfg.Settings["bucket"] == "" {
+				return errors.New("a config was read without its settings")
+			}
+			mgr.ListBackends()
+			return nil
+		})
+	}
+	wg.Wait()
+
+	require.NoError(t, mgr.SetBackendAttributes("b1", true, TierHot))
+	current, err := mgr.GetBackend("b1")
+	require.NoError(t, err)
+	require.Len(t, opened, 2*rounds)
+	assert.EqualValues(t, 1, first.closes.Load())
+	for _, store := range opened {
+		if objectstore.Store(store) == current {
+			assert.Zero(t, store.closes.Load(), "the registered store must stay open")
+			continue
+		}
+		assert.EqualValues(t, 1, store.closes.Load(), "a replaced store is closed once")
+	}
 }
 
 func TestBackendConfig_CloneLeavesOpenSettingsOut(t *testing.T) {
