@@ -176,8 +176,6 @@ import type {
   BarrierInitRequest,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierUnsealShareRequest,
   BarrierUnsealShareResponse,
   BarrierUnsealSharesRequest,
@@ -2385,9 +2383,6 @@ export interface BarrierClient {
   // Maps to POST /api/v1/barrier/seal.
   seal(req?: BarrierSealRequest): Promise<void>;
 
-  // initializeShamir initialises the barrier with Shamir secret sharing.
-  // Maps to POST /api/v1/barrier/shamir/initialize.
-  initializeShamir(req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse>;
 
   // unsealWithShare submits a single Shamir share toward the unseal threshold.
   // Maps to POST /api/v1/barrier/shamir/unseal-share.

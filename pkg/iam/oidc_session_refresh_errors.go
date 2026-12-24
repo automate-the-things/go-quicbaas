@@ -13,6 +13,8 @@
 
 package iam
 
+import "fmt"
+
 // Session-refresh error types.
 //
 // The rejection errors deliberately carry a coarse reason: a client learns that
@@ -26,6 +28,54 @@ type SessionRefreshUnavailableError struct{}
 func (e *SessionRefreshUnavailableError) Error() string {
 	return "iam: session refresh unavailable: token service not configured"
 }
+
+// sessionRefreshStoreError reports that session refresh could not read or
+// rotate the credential because the token store failed. It says nothing
+// about the credential, so the refresh route answers unavailable rather than
+// logging the user out.
+type sessionRefreshStoreError struct {
+	Cause error
+}
+
+func (e *sessionRefreshStoreError) Error() string {
+	cause := "<nil>"
+	if e.Cause != nil {
+		cause = e.Cause.Error()
+	}
+	return "iam: session refresh store unavailable: " + cause
+}
+
+// Unwrap returns the store failure.
+func (e *sessionRefreshStoreError) Unwrap() error { return e.Cause }
+
+// SessionRefreshRotationUnsupportedError reports that the token storage has
+// no conditional revocation (ConditionalTokenRevoker), so a refresh
+// credential cannot be spent without risking two redemptions. The refresh is
+// refused as unavailable; the credential is left as it was.
+type SessionRefreshRotationUnsupportedError struct{}
+
+func (e *SessionRefreshRotationUnsupportedError) Error() string {
+	return "iam: session refresh unavailable: token storage does not support conditional revocation"
+}
+
+// SessionRefreshPrincipalLookupError reports that the identity store could
+// not be read to establish whether the session's principal is still live. It
+// says nothing about the credential: the refresh route answers unavailable,
+// so the client keeps its session and retries.
+type SessionRefreshPrincipalLookupError struct {
+	// TenantID and Subject name the session's principal.
+	TenantID string
+	Subject  string
+	// Cause is the identity store's failure.
+	Cause error
+}
+
+func (e *SessionRefreshPrincipalLookupError) Error() string {
+	return fmt.Sprintf("iam: session refresh: look up principal %q in tenant %q: %v", e.Subject, e.TenantID, e.Cause)
+}
+
+// Unwrap returns the identity store's failure.
+func (e *SessionRefreshPrincipalLookupError) Unwrap() error { return e.Cause }
 
 // SessionRefreshTokenRequiredError reports a refresh attempt with no credential.
 type SessionRefreshTokenRequiredError struct{}
