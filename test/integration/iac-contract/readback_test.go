@@ -88,6 +88,7 @@ func runCLI(t *testing.T, k Kind, runner *cli.TestRunner) {
 	assert.Equal(t, id, gotID, "%s: lookup by name finds the object", k.Name)
 
 	run("delete", k.CLI.Delete(tenant, id))
-	_, _, err = runner.Run(command("get", k.CLI.Get(tenant, id)))
+	stdout, stderr, err := runner.Run(command("get", k.CLI.Get(tenant, id)))
 	require.Error(t, err, "%s: a deleted object is not found", k.Name)
+	assert.Contains(t, stderr, "NOT_FOUND", "%s: a get of a deleted object answers not found: stdout=%s", k.Name, stdout)
 }

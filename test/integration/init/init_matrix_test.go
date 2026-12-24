@@ -125,8 +125,9 @@ func runMatrixCell(t *testing.T, binary, cliBinary, strategy, transport string) 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	// A passphrase cell seals with a passphrase generated here; start
-	// (phase 2) auto-unseals with the same value.
+	// A passphrase cell seals with a passphrase generated here; the daemon
+	// boots sealed (it reads no seal passphrase) and phase 2 unseals it with
+	// the same value over the API.
 	var passphrase string
 	if strategy == strategyPassphrase {
 		passphrase = testSecret(t, "seal-")
@@ -145,7 +146,10 @@ func runMatrixCell(t *testing.T, binary, cliBinary, strategy, transport string) 
 
 	// Phase 2: start daemon + wait for transport readiness.
 	ports := allocPortBundle(t, transport, dataDir)
-	daemon := startDaemonWithConfig(t, binary, dataDir, "", strategy, transport, ports, passphrase)
+	daemon := startDaemonWithConfig(t, binary, dataDir, "", strategy, transport, ports)
+	if strategy == strategyPassphrase {
+		unsealOverAPI(ctx, t, cliBinary, daemon, ports, dataDir, passphrase)
+	}
 	if err := waitForTransportReady(ctx, t, daemon, transport, ports, dataDir); err != nil {
 		t.Fatalf("transport %q for strategy %q never became ready: %v",
 			transport, strategy, err)

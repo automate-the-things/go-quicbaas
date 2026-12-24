@@ -22,7 +22,7 @@ func newSessionStoreRuntime(t *testing.T, workDir string) *Runtime {
 	t.Helper()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
