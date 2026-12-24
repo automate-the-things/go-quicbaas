@@ -855,6 +855,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return transformBackupResponse(method, result)
 	}
 
+	// Decode the version list into the service response the secrets client
+	// accepts.
+	if method == "ListVersions" && isMCPSecretsService(service) {
+		return decodeSecretVersions(result)
+	}
+
 	return result, nil
 }
 
@@ -1326,6 +1332,9 @@ func ToolName(service, method string) string {
 		if verb, ok := objectTransferVerbs[method]; ok {
 			return verb.tool
 		}
+	}
+	if method == "ListVersions" && isMCPSecretsService(service) {
+		return secretVersionsTool
 	}
 
 	// Extract service name without package prefix

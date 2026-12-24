@@ -19,13 +19,16 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	otclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objecttransfer"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 const (
@@ -380,5 +383,110 @@ func TestToolNameMCP_FetchObjectShardUnrounded(t *testing.T) {
 	const want = `{"object_ref":"bucket:key","shard_id":9007199254740993}`
 	if string(encoded) != want {
 		t.Errorf("encoded arguments = %s, want %s", encoded, want)
+	}
+}
+
+// TestToolNameMCP_SecretListVersions drives ListVersions through the secrets
+// client to the tool the server registers.
+func TestToolNameMCP_SecretListVersions(t *testing.T) {
+	const tool = "quicbaas_secrets_versions"
+	created := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	ownTenant := map[string]interface{}{"secret_id": "app/db"}
+
+	cases := []struct {
+		name     string
+		tenant   string
+		args     map[string]interface{}
+		result   map[string]interface{}
+		want     []secrets.SecretVersionInfo
+		wantCode sdkerrors.ErrorCode
+	}{
+		{
+			name: "two versions", args: ownTenant,
+			result: map[string]interface{}{
+				"versions": []interface{}{
+					map[string]interface{}{
+						"secret_id": "app/db", "version": 1, "data": "b25l",
+						"metadata":   map[string]interface{}{"env": "dev"},
+						"created_at": "2026-12-24T10:00:00Z", "created_by": "alice",
+					},
+					map[string]interface{}{
+						"secret_id": "app/db", "version": 2, "data": "dHdv",
+						"metadata":   map[string]interface{}{"env": "prod"},
+						"created_at": "2026-12-24T11:00:00Z", "created_by": "bob",
+					},
+				},
+				"has_more": false, "timestamp": toolNameTimestamp,
+			},
+			want: []secrets.SecretVersionInfo{
+				{
+					SecretID: "app/db", Version: 1, Data: []byte("one"),
+					Metadata: map[string]string{"env": "dev"}, CreatedAt: created, CreatedBy: "alice",
+				},
+				{
+					SecretID: "app/db", Version: 2, Data: []byte("two"),
+					Metadata:  map[string]string{"env": "prod"},
+					CreatedAt: created.Add(time.Hour), CreatedBy: "bob",
+				},
+			},
+		},
+		{
+			name: "no versions", args: ownTenant,
+			result: map[string]interface{}{
+				"versions": []interface{}{}, "has_more": false, "timestamp": toolNameTimestamp,
+			},
+			want: []secrets.SecretVersionInfo{},
+		},
+		{
+			name: "named tenant", tenant: "tenant-a",
+			args: map[string]interface{}{"secret_id": "app/db", "tenant_id": "tenant-a"},
+			result: map[string]interface{}{
+				"versions": []interface{}{}, "has_more": false, "timestamp": toolNameTimestamp,
+			},
+			want: []secrets.SecretVersionInfo{},
+		},
+		{
+			// The client response has no cursor, so a partial list must not
+			// pass for the whole one.
+			name: "more versions than returned", args: ownTenant,
+			result: map[string]interface{}{
+				"versions": []interface{}{}, "has_more": true, "next_cursor": "c1",
+				"timestamp": toolNameTimestamp,
+			},
+			wantCode: sdkerrors.CodeInternal,
+		},
+		{
+			name: "null version", args: ownTenant,
+			result: map[string]interface{}{
+				"versions": []interface{}{nil}, "has_more": false, "timestamp": toolNameTimestamp,
+			},
+			wantCode: sdkerrors.CodeInternal,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+				wantTool: tool, assertArgs: wantToolArgs(tc.args), result: tc.result,
+			})
+			defer cleanup()
+
+			ctx := context.Background()
+			if tc.tenant != "" {
+				ctx = transport.ContextWithTenant(ctx, tc.tenant)
+			}
+			got, err := secrets.NewClient(tr).ListVersions(ctx, "app/db")
+			if tc.wantCode != sdkerrors.CodeUnknown {
+				if sdkerrors.Code(err) != tc.wantCode || strings.Contains(err.Error(), "not found") {
+					t.Fatalf("response = %+v, err = %v, want %s from the reply", got, err, tc.wantCode)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ListVersions: %v", err)
+			}
+			if !reflect.DeepEqual(got.Versions, tc.want) {
+				t.Errorf("versions = %+v, want %+v", got.Versions, tc.want)
+			}
+		})
 	}
 }
