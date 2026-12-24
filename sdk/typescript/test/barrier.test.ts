@@ -8,10 +8,12 @@
 // response shapes for each method.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { RestClient } from '../src/rest';
+import { RestBarrierClient, RestClient } from '../src/rest';
+import { QuicBarrierClient } from '../src/quic';
+import { GrpcWebBarrierClient } from '../src/grpc_web';
 import { APIError, McpError, SOPINRequiresTLSError } from '../src/errors';
 import { createBarrierClient } from '../src/factory';
-import { McpClient } from '../src/mcp';
+import { McpBarrierClient, McpClient } from '../src/mcp';
 import { jsonReply, scriptServer, toolCalls, toolText } from './mcp_server';
 
 // ---------------------------------------------------------------------------
@@ -543,4 +545,26 @@ describe('McpBarrierClient.seal', () => {
 
     await expect(new McpClient(tlsEndpoint).barrier.seal({ so_pin: 'wrong' })).rejects.toBeInstanceOf(McpError);
   });
+});
+
+// =============================================================================
+// The never-served Shamir share verbs are gone from every transport (#1650 R6)
+// =============================================================================
+
+describe('BarrierClient share-management verbs', () => {
+  const removed = ['listShares', 'deleteShare', 'deleteAllShares', 'verifyShare'];
+  const clients = {
+    rest: RestBarrierClient,
+    mcp: McpBarrierClient,
+    quic: QuicBarrierClient,
+    grpc_web: GrpcWebBarrierClient,
+  };
+
+  for (const [transport, cls] of Object.entries(clients)) {
+    it(`${transport} barrier client has none of the removed share verbs`, () => {
+      for (const verb of removed) {
+        expect(verb in cls.prototype, `${transport}: ${verb}`).toBe(false);
+      }
+    });
+  }
 });
