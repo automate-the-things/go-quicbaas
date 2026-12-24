@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -234,12 +235,8 @@ func TestSessionStore_AnUnreadableRecordIsReported(t *testing.T) {
 func TestSessionStore_UnopenableStoreIsTyped(t *testing.T) {
 	t.Parallel()
 	workDir := t.TempDir()
-	stg, err := qrdbstorage.NewFileStorage(workDir)
-	if err != nil {
-		t.Fatalf("NewFileStorage: %v", err)
-	}
-	if err := stg.Set([]byte("sessions"), []byte("a file, not a directory")); err != nil {
-		t.Fatalf("Set: %v", err)
+	if err := os.WriteFile(filepath.Join(workDir, "sessions"), []byte("a file, not a directory"), 0o600); err != nil {
+		t.Fatalf("write the sessions file: %v", err)
 	}
 	rt := newSessionStoreRuntime(t, workDir)
 

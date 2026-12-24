@@ -39,7 +39,7 @@ func (c *failingFactorListClient) ListAuthFactors(context.Context, *qrdbtranspor
 func TestCheckActiveWebAuthnLoginFactor_RevokedFactorWithReadableCredential(t *testing.T) {
 	kv := newRoutingTestKV()
 	kv.barrierTenant(testWriteThroughTenant)
-	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: kv})
+	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: &absentAsNilKV{routingTestKV: kv}})
 	if err != nil {
 		t.Fatalf("NewUserAuthFactorService: %v", err)
 	}

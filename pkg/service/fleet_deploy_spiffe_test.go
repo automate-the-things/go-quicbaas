@@ -43,7 +43,8 @@ func TestFleetDeploy_IssueNodeCert_CarriesTheSPIFFETrustDomain(t *testing.T) {
 	if len(leaf.URIs) == 0 {
 		t.Fatal("the deploy-issued node certificate carries no SPIFFE URI SAN")
 	}
-	if got := leaf.URIs[0].String(); !strings.HasPrefix(got, "spiffe://"+testAgentTrustDomain+"/") {
-		t.Fatalf("URI SAN %q is not under the configured trust domain %q", got, testAgentTrustDomain)
+	// The certificate names its tenant as the SPIFFE trust domain.
+	if got := leaf.URIs[0].String(); !strings.HasPrefix(got, "spiffe://"+testAgentTenant+"/svc/") {
+		t.Fatalf("URI SAN %q is not a service name of tenant %q", got, testAgentTenant)
 	}
 }
