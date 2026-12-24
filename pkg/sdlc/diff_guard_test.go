@@ -188,7 +188,6 @@ func rebindAINative(t *testing.T, rig *runnerRig, mutate func(*ProjectBinding)) 
 		b.Reviewer = ai.Reviewer
 		b.Review.RequireIndependentReviewer = true
 		b.Review.RequireGreenChecks = true
-		b.MergeTrain.Disabled = false
 		b.Readiness.RequireAcceptanceCriteria = true
 		b.Readiness.SkipDependencies = false
 		if mutate != nil {

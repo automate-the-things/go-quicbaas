@@ -1,6 +1,6 @@
 # Codex agent container: Alpine, Node.js and the codex CLI; non-root, workspace at /workspace.
 
-FROM alpine:3.21 AS base
+FROM alpine:3.25 AS base
 
 # Install Node.js 20 LTS and runtime dependencies
 RUN apk add --no-cache \

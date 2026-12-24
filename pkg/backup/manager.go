@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -131,6 +132,12 @@ func NewBackupManager(
 	prefix := config.StorageConfig["prefix"]
 	if prefix == "" {
 		prefix = "backups"
+	}
+	if err := ValidateBackupPrefix(prefix); err != nil {
+		if closer, ok := backend.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		return nil, &InvalidConfigError{Field: "storage_config.prefix", Message: "invalid prefix", Cause: err}
 	}
 
 	bm := &BackupManager{
@@ -314,47 +321,49 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	// Serialize backup to buffer
 	var buf bytes.Buffer
 
-	// Apply compression
-	compressor, err := NewCompressor(backup.Compression)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create compressor", err)
-	}
-
-	compressedWriter, err := compressor.Compress(&buf)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create compressed writer", err)
-	}
-
-	// Apply encryption
+	// Compress, then encrypt: the stored object is encrypt(compress(payload)),
+	// which RestoreBackup and VerifyBackup undo as decompress(decrypt(object)).
 	encryptor, err := NewEncryptor(backup.Encryption, m.config.EncryptionKey)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create encryptor", err)
 	}
 
-	encryptedWriter, err := encryptor.Encrypt(compressedWriter)
+	encryptedWriter, err := encryptor.Encrypt(&buf)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create encrypted writer", err)
 	}
 
+	compressor, err := NewCompressor(backup.Compression)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create compressor", err)
+	}
+
+	compressedWriter, err := compressor.Compress(encryptedWriter)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create compressed writer", err)
+	}
+
 	// Write backup data
-	encoder := json.NewEncoder(encryptedWriter)
+	encoder := json.NewEncoder(compressedWriter)
 	if err := encoder.Encode(backup); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewEncodeError("backup.CreateBackup", "backup", err)
 	}
 
-	if err := encryptedWriter.Close(); err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("close encrypted writer", err)
-	}
-
+	// Close the compressor first so its trailer reaches the encryptor, then the
+	// encryptor, which seals everything it buffered into buf.
 	if err := compressedWriter.Close(); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("close compressed writer", err)
+	}
+
+	if err := encryptedWriter.Close(); err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("close encrypted writer", err)
 	}
 
 	// Compute checksum
@@ -461,6 +470,10 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 		return &ManagerClosedError{Op: "RestoreBackup"}
 	}
 	m.mu.RUnlock()
+
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
 
 	if opts == nil {
 		opts = &RestoreOptions{
@@ -653,6 +666,10 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 	}
 	m.mu.RUnlock()
 
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
+	}
+
 	m.logger.WithField("backup_id", backupID).Info("Starting backup verification")
 
 	result := &VerificationResult{
@@ -838,6 +855,10 @@ func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error
 		return &ManagerClosedError{Op: "DeleteBackup"}
 	}
 	m.mu.RUnlock()
+
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
 
 	m.logger.WithField("backup_id", backupID).Info("Deleting backup")
 
@@ -1179,6 +1200,48 @@ func readUint32(r io.Reader) (uint32, error) {
 
 // Storage helper methods over the backup ObjectStore
 
+// backupIDPattern accepts every ID the manager generates (backup-<uuid>) and every simple name, and nothing that path.Join could resolve outside the prefix.
+var backupIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ValidateBackupID returns an *InvalidBackupIDError unless id is a single safe name.
+func ValidateBackupID(id string) error {
+	if !backupIDPattern.MatchString(id) {
+		return &InvalidBackupIDError{ID: id}
+	}
+	return nil
+}
+
+// ValidateBackupPrefix returns an *InvalidBackupPrefixError unless every '/'-separated part of prefix is a safe name.
+func ValidateBackupPrefix(prefix string) error {
+	if prefix == "" {
+		return &InvalidBackupPrefixError{Prefix: prefix}
+	}
+	for _, part := range strings.Split(prefix, "/") {
+		if !backupIDPattern.MatchString(part) {
+			return &InvalidBackupPrefixError{Prefix: prefix}
+		}
+	}
+	return nil
+}
+
+// backupMetadataOnly returns the copy of a backup that is stored as metadata.json: every shard keeps its ID, index, term, checksum and size but not its Data, which is stored only in the data object (encrypted when the backup is). It never modifies b.
+func backupMetadataOnly(b *Backup) *Backup {
+	meta := *b
+	if b.Shards != nil {
+		meta.Shards = make(map[uint64]*ShardSnapshot, len(b.Shards))
+		for id, shard := range b.Shards {
+			if shard == nil {
+				meta.Shards[id] = nil
+				continue
+			}
+			copied := *shard
+			copied.Data = nil
+			meta.Shards[id] = &copied
+		}
+	}
+	return &meta
+}
+
 // dataKey returns the storage key for backup data.
 func (m *BackupManager) dataKey(backupID string) string {
 	return path.Join(m.prefix, backupID, "data")
@@ -1194,6 +1257,9 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	if backup == nil {
 		return api.NewRequiredFieldError("backup")
 	}
+	if err := ValidateBackupID(backup.ID); err != nil {
+		return err
+	}
 	if reader == nil {
 		return api.NewRequiredFieldError("reader")
 	}
@@ -1204,7 +1270,7 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	}
 
 	// Upload metadata
-	metadataBytes, err := json.Marshal(backup)
+	metadataBytes, err := json.Marshal(backupMetadataOnly(backup))
 	if err != nil {
 		return api.NewOperationFailedError("marshal backup metadata", err)
 	}
@@ -1230,6 +1296,9 @@ func (m *BackupManager) downloadBackup(ctx context.Context, backupID string) (io
 	if backupID == "" {
 		return nil, api.NewRequiredFieldError("backup ID")
 	}
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
+	}
 
 	reader, err := m.backend.GetWithContext(ctx, m.dataKey(backupID))
 	if err != nil {
@@ -1244,10 +1313,18 @@ func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error
 	if backupID == "" {
 		return api.NewRequiredFieldError("backup ID")
 	}
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
 
 	// Delete metadata first, then data
 	if err := m.backend.DeleteWithContext(ctx, m.metadataKey(backupID)); err != nil {
-		m.logger.WithError(err).Warn("Failed to delete backup metadata")
+		// Keep the data while the metadata still lists the backup; only an already absent metadata object lets the data delete go on.
+		exists, existsErr := m.objectExists(ctx, m.metadataKey(backupID))
+		if existsErr != nil || exists {
+			return api.NewOperationFailedError("delete backup metadata", err)
+		}
+		m.logger.WithError(err).Warn("Backup metadata already absent, deleting backup data")
 	}
 
 	if err := m.backend.DeleteWithContext(ctx, m.dataKey(backupID)); err != nil {
@@ -1257,8 +1334,31 @@ func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error
 	return nil
 }
 
+// objectExists reports whether the backup store holds an object at key.
+// The store has no existence call, so it lists the key as a prefix and
+// looks for an exact match.
+func (m *BackupManager) objectExists(ctx context.Context, key string) (bool, error) {
+	keys, err := m.backend.ListWithContext(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	for _, k := range keys {
+		if k == key {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // listBackups returns a list of available backups.
 func (m *BackupManager) listBackups(ctx context.Context, limit int, nextToken string) (*BackupList, error) {
+	// NewBackupManager never leaves the prefix empty; a manager built
+	// without one lists from the store root, which needs no check.
+	if m.prefix != "" {
+		if err := ValidateBackupPrefix(m.prefix); err != nil {
+			return nil, err
+		}
+	}
 	// List all metadata files
 	prefix := m.prefix
 	if prefix != "" && !strings.HasSuffix(prefix, "/") {
@@ -1333,6 +1433,9 @@ func (m *BackupManager) listBackups(ctx context.Context, limit int, nextToken st
 func (m *BackupManager) getBackupMetadata(ctx context.Context, backupID string) (*Backup, error) {
 	if backupID == "" {
 		return nil, api.NewRequiredFieldError("backup ID")
+	}
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
 	}
 
 	reader, err := m.backend.GetWithContext(ctx, m.metadataKey(backupID))

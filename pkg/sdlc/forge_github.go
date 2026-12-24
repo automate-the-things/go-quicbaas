@@ -137,7 +137,7 @@ func (g *GitHubBackend) Type() ForgeType { return ForgeGitHub }
 //
 //   - NativeMergeQueue: GitHub's merge queue is configured through branch
 //     rulesets, and REST v3 publishes no route to enqueue a pull request or
-//     read its position. The merge train stays quicbaas's own.
+//     read its position.
 //
 // CancelCheckRuns, RerunCheckRuns and CheckRunLogs hold for GitHub Actions
 // jobs, whose ids are their check runs' ids. A check run some other app

@@ -68,6 +68,9 @@ var nonGatingJobs = map[string]bool{
 	// ci-template v1.81: the failure-issue job calls failure-issue.yml on a
 	// schedule run only; it is not in CI Gate's needs and is not required.
 	"failure-issue": true,
+	// ci-template v1.86.0: the merge queue sweep (merge_group only; it
+	// cancels superseded group runs) is outside the gate.
+	"queue-sweep": true,
 }
 
 // gateNeeds returns the jobs listed in the gate job's `needs: [...]` line.

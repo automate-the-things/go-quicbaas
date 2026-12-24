@@ -2200,6 +2200,10 @@ func (s *Server) startService() error {
 	// at which point AttestContainer stops returning the typed
 	// not-configured error. This mirrors the DANE publisher seam above.
 	builder = builder.WithAttestationTrustAnchors(s.opts.attestationTrustAnchors)
+	builder = builder.WithAttestationVerifier(s.opts.attestationVerifier)
+	if s.opts.attestationVerifier != nil {
+		s.logger.Info("Attestation verifier attached to service builder: the Verifier verbs delegate to it")
+	}
 	if s.opts.containerAttestor != nil {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")
@@ -2389,6 +2393,7 @@ func (s *Server) startService() error {
 	if err := s.attachPromptService(svc); err != nil {
 		return err
 	}
+	s.attachPolicyDocumentService(svc)
 
 	// Tenant barrier lifecycle is owned by the qrdb node's TenantServicer.
 	// When the qrdb node is initialized (initStandaloneQRDBNode/initClusteredQRDBNode),
@@ -2709,6 +2714,9 @@ func (s *Server) startGRPCServer() error {
 
 	// Register Ollama service (no-op when rag build tag is not set)
 	s.registerOllamaService(grpcServer)
+
+	// Register RAG service (no-op when rag build tag is not set)
+	s.registerRAGService(grpcServer)
 
 	// Register CertificateService (CA) gRPC handlers. They live on the same
 	// *grpcapi.Server that backs QuicBaaS and delegate to service.Certificate()

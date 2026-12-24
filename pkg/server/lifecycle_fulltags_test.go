@@ -1414,6 +1414,7 @@ func TestFinal91Extra_RegisterIAMService_FullPath(t *testing.T) {
 		"quicbaas.iam.v1.MFAService",
 		"quicbaas.iam.v1.PEPService",
 		"quicbaas.iam.v1.SessionService",
+		"quicbaas.policydocs.v1.PolicyDocumentService",
 	}, serviceNames(grpcServer))
 }
 
@@ -1449,6 +1450,7 @@ func TestFinal91Extra_RegisterIAMService_FallbackPath(t *testing.T) {
 		"quicbaas.iam.v1.IAMService",
 		"quicbaas.iam.v1.PEPService",
 		"quicbaas.iam.v1.SessionService",
+		"quicbaas.policydocs.v1.PolicyDocumentService",
 	}, serviceNames(grpcServer))
 }
 

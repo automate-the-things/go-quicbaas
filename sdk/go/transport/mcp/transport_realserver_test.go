@@ -35,6 +35,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -59,7 +60,7 @@ func TestTransport_Request_Success(t *testing.T) {
 			"data":  "dGVzdA==",
 		}))), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
@@ -117,7 +118,7 @@ func TestTransport_Request_KVPutReachesEntityTool(t *testing.T) {
 		return mcpgo.NewToolResultText(`{"entities":[{"entity_type":"users","id":7,"data":"dGVzdA==","version":3}],` +
 			`"count":1,"nextPageToken":"c2","totalCount":9}`), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
@@ -164,7 +165,7 @@ func TestTransport_Request_ToolError(t *testing.T) {
 	srv.AddTool(mcpgo.NewTool("quicbaas_kv_get"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		return mcpgo.NewToolResultError("Key not found"), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second, MaxRetries: 0})
@@ -224,7 +225,7 @@ func TestTransport_Request_ContextCancellation(t *testing.T) {
 		}
 		return mcpgo.NewToolResultText("{}"), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 10 * time.Second, MaxRetries: 0})
@@ -256,7 +257,7 @@ func newInitTestTransport(t *testing.T) *Transport {
 	srv.AddTool(mcpgo.NewTool("qrdb_get"), func(_ context.Context, _ mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		return mcpgo.NewToolResultText("{}"), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	t.Cleanup(httpSrv.Close)
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 10 * time.Second, MaxRetries: 0})
@@ -337,7 +338,7 @@ func TestTransport_AuthSession(t *testing.T) {
 		return mcpgo.NewToolResultText("{}"), nil
 	})
 
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv,
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv,
 		mcpserver.WithHTTPContextFunc(func(ctx context.Context, r *http.Request) context.Context {
 			return context.WithValue(ctx, authHeaderKey{}, r.Header.Get("Authorization"))
 		}),
@@ -385,7 +386,7 @@ func TestTransport_EnsureAuthenticatedRacesWithClose(t *testing.T) {
 			"access_token": "tok-123",
 		}))), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second},

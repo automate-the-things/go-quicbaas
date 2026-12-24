@@ -45,6 +45,7 @@ function fullBinding(): ProjectBinding {
       reviewers: { codex: 'gpt' },
     },
     max_review_rounds: 4,
+    open_pr_cap: 3,
     ranking: {
       default_priority: 5,
       analyzer_name: 'declared',
@@ -76,6 +77,7 @@ describe('bindingFormFrom', () => {
     expect(form.requireGreenChecks).toBe(true);
     expect(form.reviewers).toEqual([{ login: 'codex', family: 'gpt' }]);
     expect(form.maxReviewRounds).toBe(4);
+    expect(form.openPRCap).toBe(3);
     expect(form.rankingDefaultPriority).toBe(5);
     expect(form.rankingAnalyzerName).toBe('declared');
     expect(form.rankingDeclaredDependents).toBe('go-xkms, go-quicbaas');
@@ -195,6 +197,31 @@ describe('validateBindingForm', () => {
     const rounds = valid();
     rounds.maxReviewRounds = -1;
     expect(validateBindingForm(rounds, ['gitea'])).toMatch(/must not be negative/i);
+  });
+
+  it('refuses a missing, zero, negative or fractional open-PR cap, as the module does (SF-TR-01)', () => {
+    for (const cap of [0, -1, 1.5, Number.NaN]) {
+      const form = valid();
+      form.openPRCap = cap;
+      expect(validateBindingForm(form, ['gitea'])).toMatch(/open-PR cap must be at least one/i);
+    }
+    const one = valid();
+    one.openPRCap = 1;
+    expect(validateBindingForm(one, ['gitea'])).toBe('');
+  });
+
+  it('starts an unbound project with no cap, so the operator must set one', () => {
+    const form = emptyBindingForm();
+    expect(form.openPRCap).toBe(0);
+    form.baseUrl = 'https://git.example/api/v1';
+    form.owner = 'o';
+    form.repo = 'r';
+    form.tokenSecretRef = 'forge-token';
+    form.worker = 'pool:coders';
+    expect(validateBindingForm(form, ['gitea'])).toMatch(/open-PR cap/i);
+    form.openPRCap = 2;
+    expect(validateBindingForm(form, ['gitea'])).toBe('');
+    expect(bindingFrom('proj-1', form).open_pr_cap).toBe(2);
   });
 });
 

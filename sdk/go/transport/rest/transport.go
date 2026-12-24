@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -421,6 +422,9 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	if isPromptsService(service) {
 		return t.promptHandler.handleRequest(ctx, method, req)
 	}
+	if isPolicyDocumentsService(service) {
+		return t.requestPolicyDocument(ctx, method, req)
+	}
 	if isBatchService(service) {
 		return t.batchHandler.handleRequest(ctx, method, req)
 	}
@@ -447,6 +451,15 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// {name} are substituted and responses are decoded into service types.
 	if isKMSService(service) {
 		return t.kmsHandler.handleRequest(ctx, method, req)
+	}
+
+	// The CLI's kms backend and safety verbs call their own services; route
+	// them to the /api/v1/kms backend and safety routes with typed replies.
+	if isKMSBackendService(service) {
+		return t.kmsHandler.handleBackendRequest(ctx, method, req)
+	}
+	if isKMSSafetyService(service) {
+		return t.kmsHandler.handleSafetyRequest(ctx, method, req)
 	}
 
 	// Route DEK requests through the DEK handler.
@@ -485,6 +498,10 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// parameters the generic service/method mapping cannot express.
 	if isRegistryService(service) {
 		return t.handleRegistryRequest(ctx, method, req)
+	}
+	// The OCI registry's /v2 exchange, sent as the /v2 request itself.
+	if service == images.ServiceName {
+		return t.handleOCIRegistryRequest(ctx, method, req)
 	}
 
 	// Route Async().Scheduler() — jobs and workload placement — through the

@@ -789,7 +789,8 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "provider_id is required"))
 		return
 	}
-	if req.ExternalID == "" {
+	// The manager derives the external ID from the token's claims, so a request carrying the token needs no external_id.
+	if req.ExternalID == "" && req.AccessToken == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "external_id is required"))
 		return
