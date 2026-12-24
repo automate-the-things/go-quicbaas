@@ -179,11 +179,13 @@ func TestRemoteBackend_NoTLSConfigRefused(t *testing.T) {
 			Backend:  "acp",
 			Kind:     FleetNodeKindDaemon,
 		},
-		Backend: "acp",
-		Logger:  &peerTestLogger{},
+		Backend:     "acp",
+		Logger:      &peerTestLogger{},
+		TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
 	})
-	if err == nil {
-		t.Fatal("a remote backend with neither TLS nor an in-process dialer was built; want it refused")
+	var required *RemoteBackendTLSRequiredError
+	if !errors.As(err, &required) {
+		t.Fatalf("a remote backend with neither TLS nor an in-process dialer: error = %v, want *RemoteBackendTLSRequiredError", err)
 	}
 }
 
@@ -366,6 +368,7 @@ func TestRemoteBackend_TLSConfigWithoutControlPlaneCertificateRefused(t *testing
 		},
 		Backend:         "acp",
 		Logger:          &peerTestLogger{},
+		TokenSource:     &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
 		ClientTLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool},
 	})
 	var required *RemoteBackendTLSRequiredError
