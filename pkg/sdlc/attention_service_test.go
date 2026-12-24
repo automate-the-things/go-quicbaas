@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -606,18 +608,22 @@ func (f *fakeAttentionAccounts) ListByTenant(_ context.Context, _ string, _ orch
 	return f.accounts, nil
 }
 
+// go-qrdb's public tenant client (sdk/go's QRDBTenantClient, served on every
+// transport by Client.TenantMgmt) is an AttentionBarrierReader as it is.
+var _ AttentionBarrierReader = qrdbtransport.TenantClient(nil)
+
 // fakeAttentionBarrier is an AttentionBarrierReader returning a fixed status,
 // and records the tenant id it was asked about so a test can prove the
 // inbox reads the CALLING tenant's own barrier, not some fixed scope.
 type fakeAttentionBarrier struct {
-	status AttentionBarrierStatus
+	status *qrdbtransport.TenantBarrierStatusResponse
 	err    error
 
 	gotTenantID string
 }
 
-func (f *fakeAttentionBarrier) BarrierStatus(_ context.Context, tenantID string) (AttentionBarrierStatus, error) {
-	f.gotTenantID = tenantID
+func (f *fakeAttentionBarrier) TenantBarrierStatus(_ context.Context, req *qrdbtransport.TenantBarrierStatusRequest) (*qrdbtransport.TenantBarrierStatusResponse, error) {
+	f.gotTenantID = req.TenantID
 	return f.status, f.err
 }
 
@@ -689,7 +695,7 @@ func TestAttentionService_List_ARejectedLoginAsksForARelogin(t *testing.T) {
 
 func TestAttentionService_List_ReportsBarrierSealedAlertOnlyWhenSealed(t *testing.T) {
 	f := newAttentionFixture(t)
-	unsealed := &fakeAttentionBarrier{status: AttentionBarrierStatus{Scope: testTenant, Sealed: false}}
+	unsealed := &fakeAttentionBarrier{status: &qrdbtransport.TenantBarrierStatusResponse{TenantID: testTenant, Sealed: false}}
 	f.service.barrier = unsealed
 
 	page, err := f.service.List(context.Background(), testTenant, AttentionFilter{}, &orchestration.Page{})
@@ -703,7 +709,7 @@ func TestAttentionService_List_ReportsBarrierSealedAlertOnlyWhenSealed(t *testin
 		t.Errorf("BarrierStatus asked about tenant %q, want the calling tenant %q", unsealed.gotTenantID, testTenant)
 	}
 
-	sealed := &fakeAttentionBarrier{status: AttentionBarrierStatus{Scope: testTenant, Initialized: true, Sealed: true}}
+	sealed := &fakeAttentionBarrier{status: &qrdbtransport.TenantBarrierStatusResponse{TenantID: testTenant, Initialized: true, Sealed: true}}
 	f.service.barrier = sealed
 	page, err = f.service.List(context.Background(), testTenant, AttentionFilter{}, &orchestration.Page{})
 	if err != nil {
@@ -723,7 +729,7 @@ func TestAttentionService_List_ReportsBarrierSealedAlertOnlyWhenSealed(t *testin
 // so no alert.
 func TestAttentionService_List_ATenantWithNoBarrierOfItsOwnIsNotSealed(t *testing.T) {
 	f := newAttentionFixture(t)
-	f.service.barrier = &fakeAttentionBarrier{status: AttentionBarrierStatus{Scope: testTenant, Initialized: false, Sealed: true}}
+	f.service.barrier = &fakeAttentionBarrier{status: &qrdbtransport.TenantBarrierStatusResponse{TenantID: testTenant, Initialized: false, Sealed: true}}
 
 	page, err := f.service.List(context.Background(), testTenant, AttentionFilter{Kind: AttentionBarrierSealed}, &orchestration.Page{})
 	if err != nil {
@@ -746,6 +752,20 @@ func TestAttentionService_List_BarrierReaderErrorIsSurfacedNotSwallowed(t *testi
 	_, err := f.service.List(context.Background(), testTenant, AttentionFilter{}, &orchestration.Page{})
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("List error = %v, want it to wrap %v", err, wantErr)
+	}
+}
+
+// TestAttentionService_List_ABarrierReadWithNoStatusIsUnavailable is the
+// fail-closed side: a read that answers no status and no error has not
+// said the barrier is open, so List refuses rather than render an inbox
+// without the alert.
+func TestAttentionService_List_ABarrierReadWithNoStatusIsUnavailable(t *testing.T) {
+	f := newAttentionFixture(t)
+	f.service.barrier = &fakeAttentionBarrier{}
+
+	_, err := f.service.List(context.Background(), testTenant, AttentionFilter{}, &orchestration.Page{})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("List error = %v, want ErrUnavailable for a barrier read with no status", err)
 	}
 }
 

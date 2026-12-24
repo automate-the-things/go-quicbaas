@@ -243,6 +243,7 @@ func (s *Server) startOrchestration() error {
 		SetAccountCredentialLeaser(leases orchestration.AccountCredentialLeaser)
 		SetJobLifecyclePolicy(policy orchestration.JobLifecyclePolicy)
 		SetNode(node string)
+		SetStoreAuditor(auditor orchestration.StoreAuditor)
 		SetJobLeaseStore(store orchestration.JobLeaseStore, ttl time.Duration)
 		SetIdleThresholds(thresholds orchestration.JobIdleThresholds)
 		SetFleetHeartbeatTimeout(timeout time.Duration)
@@ -540,6 +541,7 @@ func (s *Server) startOrchestration() error {
 		s.orchJobLeaseStore = admitted
 		s.orchLeaseTTL = leaseTTL
 		wirer.SetNode(node)
+		wirer.SetStoreAuditor(storeAuditor)
 		wirer.SetJobLeaseStore(admitted, leaseTTL)
 		wirer.SetIdleThresholds(idle)
 		// The age past which a registered agent's silence counts as absence.
@@ -551,14 +553,6 @@ func (s *Server) startOrchestration() error {
 
 		// Interrupted jobs are recovered by recoverOrchestrationJobs, once
 		// every module has registered its hooks; see Server.Start.
-
-		// The maintenance sweep: the reaper concludes jobs whose node died,
-		// the stall detector ends jobs nothing is working. Both run on the
-		// heartbeat cadence, a third of the lease TTL, so a dead node is
-		// noticed within one TTL of its last heartbeat.
-		if sweeper, sweepOK := agentSvc.(jobSweeper); sweepOK {
-			s.startOrchestrationSweeps(sweeper, leaseTTL/3)
-		}
 
 		// Sessions run in containers only on the fleet node agent co-located
 		// with this server, which holds the one in-process runtime. The
@@ -1018,6 +1012,17 @@ func (s *Server) startOrchestration() error {
 		// Wire the lead agent if configured: the system tenant's Agent or
 		// pool, spawned by reference so it fails over like any other slot.
 		s.startLeadAgent(agentSvc, wirer)
+
+		// The maintenance sweep: the reaper concludes jobs whose node died,
+		// the stall detector ends jobs nothing is working, and the node's
+		// presence is beaten. All run on the heartbeat cadence, a third of
+		// the lease TTL, so a dead node is noticed within one TTL of its last
+		// heartbeat. It starts last, once every dependency it reads, the
+		// consumption ledger among them, is installed: the setters are not
+		// synchronized against the sweep goroutine.
+		if sweeper, sweepOK := agentSvc.(jobSweeper); sweepOK {
+			s.startOrchestrationSweeps(sweeper, leaseTTL/3)
+		}
 	}
 
 	// Attach to the QuicBaaS facade.
@@ -1157,6 +1162,9 @@ func (s *Server) startOrchestrationSweeps(sweeper jobSweeper, interval time.Dura
 	ctx, stop := context.WithCancel(context.Background())
 	sweeps := &orchestrationSweeps{stop: stop, done: make(chan struct{})}
 	s.orchSweeps = sweeps
+	if s.orchSweepStarting != nil {
+		s.orchSweepStarting(sweeper)
+	}
 	go func() {
 		defer close(sweeps.done)
 		ticker := time.NewTicker(interval)

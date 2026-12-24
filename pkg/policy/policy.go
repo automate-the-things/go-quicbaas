@@ -159,6 +159,16 @@ type Evaluator interface {
 	Evaluate(ctx context.Context, spec json.RawMessage, input any) (Decision, error)
 }
 
+// TenantEvaluator is an Evaluator whose validation and decisions are bound to
+// the verified document's tenant (a kind that names units or identities of
+// the tenant). The engine calls ValidateFor and EvaluateFor in place of
+// Validate and Evaluate, passing the tenant the document was verified for.
+type TenantEvaluator interface {
+	Evaluator
+	ValidateFor(tenant string, spec json.RawMessage) error
+	EvaluateFor(ctx context.Context, tenant string, spec json.RawMessage, input any) (Decision, error)
+}
+
 // ReadOnlyEvaluator is an Evaluator whose kind keeps deciding the documents
 // already stored under it but accepts no new ones: Store.Put refuses its kind.
 type ReadOnlyEvaluator interface {
@@ -301,10 +311,11 @@ func (e *Engine) load(ctx context.Context, tenant string, sd SignedDocument, che
 	if err := CheckSpecObject(doc.Spec); err != nil {
 		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
 	}
-	if err := ev.Validate(doc.Spec); err != nil {
-		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
+	validate := ev.Validate
+	if tev, ok := ev.(TenantEvaluator); ok {
+		validate = func(spec json.RawMessage) error { return tev.ValidateFor(doc.Tenant, spec) }
 	}
-	if err := checkPeerIdentityTenant(doc); err != nil {
+	if err := validate(doc.Spec); err != nil {
 		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
 	}
 	return &Loaded{doc: doc, engine: e}, nil
@@ -319,54 +330,18 @@ func (e *Engine) Evaluate(ctx context.Context, l *Loaded, input any) (Decision, 
 	if err != nil {
 		return Decision{}, err
 	}
-	d, err := ev.Evaluate(ctx, l.doc.Spec, input)
+	var d Decision
+	if tev, ok := ev.(TenantEvaluator); ok {
+		d, err = tev.EvaluateFor(ctx, l.doc.Tenant, l.doc.Spec, input)
+	} else {
+		d, err = ev.Evaluate(ctx, l.doc.Spec, input)
+	}
 	if err != nil {
 		return Decision{}, fmt.Errorf("policy: evaluate %s/%s: %w", l.doc.Kind, l.doc.Name, err)
 	}
 	d.Kind = l.doc.Kind
 	d.Policy = l.doc.Name
 	return d, nil
-}
-
-// peerIdentityRules is the part of a workload-network spec that names peers
-// by service identity.
-type peerIdentityRules struct {
-	Ingress []peerIdentityRule `json:"ingress"`
-	Egress  []peerIdentityRule `json:"egress"`
-}
-
-type peerIdentityRule struct {
-	Peers []struct {
-		Identity string `json:"identity"`
-	} `json:"peers"`
-}
-
-// checkPeerIdentityTenant refuses a workload-network document whose peer
-// service identity (spiffe://<tenant>/svc/<name>.<namespace>) names a tenant
-// other than the document's.
-func checkPeerIdentityTenant(doc Document) error {
-	if doc.Kind != KindWorkloadNetwork {
-		return nil
-	}
-	var spec peerIdentityRules
-	if err := json.Unmarshal(doc.Spec, &spec); err != nil {
-		return err
-	}
-	for _, rules := range [][]peerIdentityRule{spec.Ingress, spec.Egress} {
-		for _, r := range rules {
-			for _, p := range r.Peers {
-				if p.Identity == "" {
-					continue
-				}
-				rest, _ := strings.CutPrefix(p.Identity, "spiffe://")
-				domain, _, _ := strings.Cut(rest, "/")
-				if domain != doc.Tenant {
-					return fmt.Errorf("peer identity %q is not tenant %q's", p.Identity, doc.Tenant)
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func isIAMKind(k Kind) bool {

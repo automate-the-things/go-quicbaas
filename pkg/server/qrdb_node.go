@@ -731,10 +731,11 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 		// (pkg/api/rest NewHostServer) around the resolved XKMSService when
 		// these options are supplied instead.
 		xkmssdk.WithServiceModuleQRDBClient(func() *qrdbsdk.Client { return s.GetQRDBNodeClient() }),
-		xkmssdk.WithServiceModuleWebAuthn(quicbaasWebAuthnConfigToXKMS(
-			s.config.IAM.WebAuthn, s.config.IAM.SelfServiceRegistration.Enabled)),
+		xkmssdk.WithServiceModuleWebAuthn(quicbaasWebAuthnConfigToXKMS(s.config.IAM.WebAuthn)),
 		xkmssdk.WithServiceModuleWebAuthnCredentialStoreDecorator(webauthnCredentialStoreDecorator),
-		xkmssdk.WithServiceModuleSession(&xkmssdk.ServiceModuleSessionOptions{}),
+		// The session options (issuer, token lifetimes, login rate) come
+		// from quicbaas config.
+		xkmssdk.WithServiceModuleSession(s.xkmsModuleSessionOptions()),
 		// The xkms module serves its OWN PIV login at /api/v1/auth/login/piv.
 		// Since go-xkms v0.49.0-alpha it checks the slot attestation itself,
 		// so it has to be told that the operator accepted unattested login.
@@ -819,10 +820,15 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 // composed list is merged into that default before the options are returned.
 // With the seal disabled the node also has no credential servicer, so the
 // credential proxy serves the bootstrap credential service startService
-// publishes.
+// publishes. With the seal enabled the credential proxy replaces the node's
+// own credential servicer on the native listeners and serves it, once
+// published, behind the dynamic-credential lease check, so a native read of
+// an expired generated credential is refused before the reaper deletes it.
 func (s *Server) nodeBarrierServerOptions(sealEnabled bool) []qrdbsdk.ServerOption {
 	if sealEnabled {
-		return nil
+		return []qrdbsdk.ServerOption{
+			qrdbserver.WithCredentialService(newQRDBCredentialServicerProxy(s)),
+		}
 	}
 	installComposedRESTSealedAllowlist()
 	installComposedGRPCSealedAllowlist()
@@ -950,15 +956,15 @@ func (s *Server) newQuicBaaSModule() (*apimodule.Module, error) {
 // operator supplies none (see webauthnFactoryConfigFromOperator), but the
 // composed xkms module's separate surface is mounted only on an explicit
 // opt-in.
-func quicbaasWebAuthnConfigToXKMS(c config.IAMWebAuthnConfig, allowPublicRegistration bool) *xkmssdk.ServiceModuleWebAuthnConfig {
+func quicbaasWebAuthnConfigToXKMS(c config.IAMWebAuthnConfig) *xkmssdk.ServiceModuleWebAuthnConfig {
+	closed := false
 	return &xkmssdk.ServiceModuleWebAuthnConfig{
 		Enabled: c.RPID != "",
-		// ONE decision drives both relying parties. Without this the module's
-		// ceremony routes would refuse an unknown email on a node whose
-		// operator has switched self-service registration on, while
-		// quicbaas's own surface accepted it — the two registration lanes
-		// disagreeing again, which is the class of defect this PR closes.
-		AllowPublicRegistration: &allowPublicRegistration,
+		// The module's ceremony never creates an account, exactly as quicbaas's
+		// own relying party never does: accounts are the broker's, and a
+		// ceremony only binds a credential to one (ruling 189, #482). Written
+		// explicitly rather than left to go-xkms's nil default.
+		AllowPublicRegistration: &closed,
 		RPID:                    c.RPID,
 		RPOrigins:               c.RPOrigins,
 		RPDisplayName:           c.RPDisplayName,
@@ -1565,11 +1571,19 @@ func (s *Server) pivLoginModuleOptions() *xkmssdk.ServiceModulePIVLoginOptions {
 // route precedence (apimodule.XKMSRouteExclusions), then the tenant binding of
 // xkms's certificate login (apimodule.XKMSCertLoginRoutes), so a tenant
 // admin's certificate is looked up in the tenant its SPIFFE SAN names rather
-// than in the system tenant.
+// than in the system tenant. Both of xkms's login surfaces, the certificate
+// login and the passkey (FIDO2) login (xkmsPasskeyLoginRoutes), are then
+// answered on success with platform tokens the node's own OIDC provider
+// issues, so the node's current signing key signs every token it accepts and
+// every login token's kid is in the published JWKS.
 func (s *Server) hostXKMSModule(xkmsModule qrdbsdk.ServiceModule) (qrdbsdk.ServiceModule, error) {
 	hosted, err := apimodule.NewRouteExcludingModule(xkmsModule, apimodule.XKMSRouteExclusions)
 	if err != nil {
 		return nil, &QRDBNodeError{Stage: "compose xkms module route precedence", Cause: err}
+	}
+	hosted, err = newXKMSLoginPlatformTokenModule(s, hosted, apimodule.XKMSCertLoginRoutes, xkmsPasskeyLoginRoutes)
+	if err != nil {
+		return nil, &QRDBNodeError{Stage: "exchange xkms login for platform tokens", Cause: err}
 	}
 	hosted, err = apimodule.NewCertLoginTenantModule(hosted, s.config.IAM.SPIFFETrustDomain,
 		apimodule.XKMSCertLoginRoutes, &caRevocationChecker{server: s})

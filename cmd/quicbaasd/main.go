@@ -427,7 +427,7 @@ func bindEnvVars() {
 	config.BindSDLCLabelReconcileEnv(viper.GetViper())
 	config.BindSDLCWorkerImageEnv(viper.GetViper())
 	config.BindIAMSelfServiceRegistrationEnv(viper.GetViper())
-	config.BindIAMTrustDomainEnv(viper.GetViper())
+	config.BindIAMScalarEnv(viper.GetViper())
 
 	// Server configuration - nested protocol configs. server.host and the
 	// other address keys are bound by bindAddressKeys.
@@ -606,6 +606,7 @@ func parseSpecialEnvVars() error {
 		config.EnvBool("QUICBAAS_TIMESERIES_ENABLED", &cfg.TimeSeries.Enabled),
 		config.EnvBool("QUICBAAS_VECTOR_ENABLED", &cfg.Vector.Enabled),
 		config.EnvBool("QUICBAAS_BACKUP_ENABLED", &cfg.Backup.Enabled),
+		config.EnvBool("QUICBAAS_OBJECTSTORAGE_ENABLED", &cfg.ObjectStorage.Enabled),
 	)
 }
 

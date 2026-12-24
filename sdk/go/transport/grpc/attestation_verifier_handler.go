@@ -135,6 +135,10 @@ func verifierAppraiseQuote(ctx context.Context, client pb.AttestationServiceClie
 	if !ok || r == nil {
 		return nil, invalidVerifierRequest("AppraiseQuote", "*attestation.AppraiseQuoteRequest")
 	}
+	launchLog, err := launchLogToProto(r.LaunchLog)
+	if err != nil {
+		return nil, err
+	}
 	result, err := client.AppraiseQuote(ctx, &pb.AppraiseQuoteRequest{
 		AkCertificatePem: r.AKCertificatePEM,
 		Quote:            r.Quote,
@@ -143,6 +147,8 @@ func verifierAppraiseQuote(ctx context.Context, client pb.AttestationServiceClie
 		Pcrs:             r.PCRs,
 		EventLog:         r.EventLog,
 		ReferenceValues:  r.ReferenceValues,
+		PcrBank:          r.PCRBank,
+		LaunchLog:        launchLog,
 	})
 	if err != nil {
 		return nil, convertGRPCError(err, "attestationHandler.AppraiseQuote")
@@ -159,6 +165,43 @@ func verifierAppraiseQuote(ctx context.Context, client pb.AttestationServiceClie
 	}
 	for _, check := range result.Checks {
 		out.Checks = append(out.Checks, attestationclient.AppraisalCheck{Name: check.Name, Outcome: check.Outcome, Reason: check.Reason})
+	}
+	return out, nil
+}
+
+// launchLogToProto is the inverse of the measurement-log conversion of
+// AttestContainer. An empty RecordedAt leaves the timestamp nil; any other
+// must be RFC 3339.
+func launchLogToProto(log []attestationclient.MeasurementLogEntry) ([]*pb.MeasurementLogEntry, error) {
+	if len(log) == 0 {
+		return nil, nil
+	}
+	out := make([]*pb.MeasurementLogEntry, 0, len(log))
+	for i := range log {
+		e := &log[i]
+		entry := &pb.MeasurementLogEntry{
+			Sequence:      e.Sequence,
+			Kind:          e.Kind,
+			Base:          e.Base,
+			Image:         e.Image,
+			ImageDigest:   e.ImageDigest,
+			ConfigDigest:  e.ConfigDigest,
+			PolicyDigest:  e.PolicyDigest,
+			TrustLabel:    e.TrustLabel,
+			AllowUnsigned: e.AllowUnsigned,
+			Pcr:           int32(e.PCR),
+			Bank:          e.Bank,
+			Measurement:   e.Measurement,
+			Chain:         e.Chain,
+		}
+		if e.RecordedAt != "" {
+			at, err := time.Parse(time.RFC3339Nano, e.RecordedAt)
+			if err != nil {
+				return nil, errors.NewInvalidInput("attestationHandler.AppraiseQuote", "launch_log recorded_at is not RFC 3339: "+err.Error())
+			}
+			entry.RecordedAt = timestamppb.New(at)
+		}
+		out = append(out, entry)
 	}
 	return out, nil
 }

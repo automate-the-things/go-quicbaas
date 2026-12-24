@@ -103,7 +103,7 @@ func TestSpawnSession_TenantSandboxNetworkPolicyDeniesRefuses(t *testing.T) {
 	policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "bridge is not listed"}}
 	impl.SetTenantPolicyProvider(policies)
 
-	ctx := context.WithValue(context.Background(), tenantContextKey{}, "acme")
+	ctx := ContextWithTenant(context.Background(), "acme")
 	_, err := svc.SpawnSession(ctx, &SpawnSessionRequest{Backend: "mock", SandboxMode: SandboxModeRequired})
 	var denied *TenantSandboxNetworkDeniedError
 	if !errors.As(err, &denied) {
