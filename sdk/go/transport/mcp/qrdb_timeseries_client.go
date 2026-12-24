@@ -13,6 +13,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // QRDBTimeSeriesClient is go-qrdb's TimeSeriesClient served over this
@@ -52,6 +53,9 @@ func (t *Transport) callQRDBTool(ctx context.Context, name string, args map[stri
 // callToolText is callTool's sibling that returns the raw text content
 // instead of a JSON-decoded value. Error handling is the same.
 func (t *Transport) callToolText(ctx context.Context, name string, arguments map[string]interface{}) (string, error) {
+	if bodySecretTools[name] {
+		ctx = bodysecret.With(ctx)
+	}
 	result, err := t.mcpClient.CallTool(ctx, mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      name,

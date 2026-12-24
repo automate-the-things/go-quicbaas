@@ -115,10 +115,7 @@ func validateCryptoBackend(field string, bt BackendType) error {
 		return nil
 	}
 	if !IsValidBackendType(bt) {
-		return &ValidationError{
-			Field:   field,
-			Message: "unknown crypto backend type: " + string(bt),
-		}
+		return backendTypeError(field, "unknown crypto backend type: ", bt)
 	}
 	return nil
 }

@@ -75,6 +75,19 @@ func TestBackendResolver_ResolveUnknownBackend(t *testing.T) {
 	}
 }
 
+// TestBackendResolver_ResolveUnservedBackend proves the go-xkms names no
+// factory in this server builds resolve as unknown backends.
+func TestBackendResolver_ResolveUnservedBackend(t *testing.T) {
+	r := NewBackendResolver(noHardwareConfig())
+	for _, bt := range []config.BackendType{config.BackendTypeSymmetric, config.BackendTypePhone} {
+		_, err := r.Resolve(BackendSpec{Backend: bt})
+		var unknown *UnknownBackendError
+		if !errors.As(err, &unknown) {
+			t.Fatalf("Resolve(%q) error = %v, want *UnknownBackendError", bt, err)
+		}
+	}
+}
+
 // tagGatedBackends lists every backend whose factory is compiled only under
 // its build tag, with that tag.
 var tagGatedBackends = []struct {
