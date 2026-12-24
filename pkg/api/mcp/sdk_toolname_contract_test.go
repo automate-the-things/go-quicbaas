@@ -178,9 +178,8 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Operations", "GetUpgradeStatus"}:     gapNoTool,
 
 	// --- Secrets -----------------------------------------------------------
-	{"quicbaas.Secrets", "ListVersions"}: gapNameDrift + "quicbaas_secrets_versions",
-	{"quicbaas.Secrets", "GetVersion"}:   gapNoTool,
-	{"quicbaas.Secrets", "GetData"}:      gapRefusedOverMCP,
+	{"quicbaas.Secrets", "GetVersion"}: gapNoTool,
+	{"quicbaas.Secrets", "GetData"}:    gapRefusedOverMCP,
 
 	// --- Vector ------------------------------------------------------------
 	{"quicbaas.Vector", "Compact"}:               gapNameDrift + "quicbaas_vector_admin_compact_namespace",

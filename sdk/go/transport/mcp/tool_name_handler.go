@@ -11,11 +11,11 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// tool_name_handler.go adapts the Crypto and ObjectTransfer verbs whose MCP
-// tool is registered under a name the generic derivation does not produce.
-// Binary arguments travel as standard base64, and the results decode into the
-// types the SDK clients type-assert on. The other Crypto verbs keep the
-// generic path.
+// tool_name_handler.go adapts the Crypto, ObjectTransfer and Secrets verbs
+// whose MCP tool is registered under a name the generic derivation does not
+// produce. Binary arguments travel as standard base64, and the results decode
+// into the types the SDK clients type-assert on. The other Crypto and Secrets
+// verbs keep the generic path.
 
 package mcp
 
@@ -80,6 +80,29 @@ var objectTransferVerbs = map[string]toolVerb{
 		check:  checkFetchObjectResult,
 		decode: decodeFetchObject,
 	},
+}
+
+// secretVersionsTool serves Secrets ListVersions. The verb is not a toolVerb:
+// its arguments take the secrets path, which adds the named tenant.
+const secretVersionsTool = "quicbaas_secrets_versions"
+
+// decodeSecretVersions decodes the version list. The client response has no
+// cursor, so a partial list is an error rather than a list that looks whole.
+func decodeSecretVersions(result interface{}) (interface{}, error) {
+	const op = "mcp.secrets.ListVersions"
+	resp := &service.ListSecretVersionsResponse{}
+	if err := decodeToolResult(op, result, resp); err != nil {
+		return nil, err
+	}
+	if resp.HasMore {
+		return nil, errors.NewInternal(op, "the secret has more versions than the tool returned")
+	}
+	for _, version := range resp.Versions {
+		if version == nil {
+			return nil, errors.NewInternal(op, "tool result has a null version")
+		}
+	}
+	return resp, nil
 }
 
 // typedVerbRequest asserts the SDK request type of the verb op names.
