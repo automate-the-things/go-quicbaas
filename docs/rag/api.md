@@ -119,9 +119,10 @@ and deletes whole documents in the caller's own database. In the Go SDK, built
 with the tag `qrdb_vector`, `quicbaas.QRDBRAG(client)` returns its client on every
 transport. This project adds two limits:
 
-- On a cluster, storing and deleting a document is refused with
-  `FailedPrecondition`. Queries and lists work.
-- Over MCP, a request with `ChunkMinSize` is refused with
-  `QRDBRAGUnsupportedFieldError`.
+- On a clustered node `RAGIngestDocument` and `RAGDeleteDocument` are refused
+  with `FailedPrecondition` before any write. Queries and lists work.
+- Over MCP an ingest with a nonzero `ChunkMinSize` is refused with
+  `QRDBRAGUnsupportedFieldError` before any tool call. The other transports
+  forward the field.
 
 See [go-qrdb's API page](https://github.com/automate-the-things/go-qrdb/blob/main/docs/rag/api.md).
