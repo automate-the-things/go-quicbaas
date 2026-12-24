@@ -426,6 +426,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return servicesResult(method, result)
 	}
 
+	// These Crypto verbs decode into the service types the client accepts; a
+	// map or nil body and the other verbs keep the generic path below.
+	if decode, ok := cryptoReplyVerbs[method]; ok && isCryptoReplyService(service) && isCryptoReplyRequest(reqBody) {
+		return t.requestCryptoReply(ctx, method, toolName, decode, reqBody)
+	}
+
 	// The parameter store is a closed set of string-typed tools with typed
 	// answers; a method with no tool fails fast.
 	if isMCPParameterStoreService(service) {
