@@ -642,7 +642,7 @@ func (c *appClient) Register(ctx context.Context, tenantID string, req *Register
 	}
 
 	// Handle map[string]interface{} response from REST/MCP transports.
-	return convertMapResponse[Application](resp, "iam.app.Register")
+	return convertMapResponse[Application](withAppTimestamps(resp), "iam.app.Register")
 }
 
 // Get retrieves an application by client ID.
@@ -676,7 +676,7 @@ func (c *appClient) Get(ctx context.Context, tenantID, clientID string) (*Applic
 	}
 
 	// Handle map[string]interface{} response from REST/MCP transports.
-	return convertMapResponse[Application](resp, "iam.app.Get")
+	return convertMapResponse[Application](withAppTimestamps(resp), "iam.app.Get")
 }
 
 // Update modifies an existing application.
@@ -714,7 +714,7 @@ func (c *appClient) Update(ctx context.Context, tenantID, clientID string, req *
 	}
 
 	// Handle map[string]interface{} response from REST/MCP transports.
-	return convertMapResponse[Application](resp, "iam.app.Update")
+	return convertMapResponse[Application](withAppTimestamps(resp), "iam.app.Update")
 }
 
 // Delete removes an application.
@@ -783,7 +783,7 @@ func (c *appClient) List(ctx context.Context, tenantID string) (*ListAppsRespons
 	}
 
 	// Handle map[string]interface{} response from REST/MCP transports.
-	return convertMapResponse[ListAppsResponse](resp, "iam.app.List")
+	return convertMapResponse[ListAppsResponse](withAppTimestamps(resp), "iam.app.List")
 }
 
 // RotateSecret generates a new client secret for an application.
@@ -818,6 +818,29 @@ func (c *appClient) RotateSecret(ctx context.Context, tenantID, clientID string)
 
 	// Handle map[string]interface{} response from REST/MCP transports.
 	return convertMapResponse[RotateSecretResponse](resp, "iam.app.RotateSecret")
+}
+
+// withAppTimestamps gives a map response the created_at and updated_at keys that
+// Application reads: REST names these times created and updated. A present _at
+// key is kept, the maps of an applications list are treated alike, and a
+// response of any other type is returned unchanged.
+func withAppTimestamps(resp interface{}) interface{} {
+	fields, ok := resp.(map[string]interface{})
+	if !ok {
+		return resp
+	}
+	for _, key := range []string{"created", "updated"} {
+		value, sent := fields[key]
+		if _, present := fields[key+"_at"]; sent && !present {
+			fields[key+"_at"] = value
+		}
+	}
+	if apps, ok := fields["applications"].([]interface{}); ok {
+		for _, app := range apps {
+			withAppTimestamps(app)
+		}
+	}
+	return fields
 }
 
 // Validation functions.
