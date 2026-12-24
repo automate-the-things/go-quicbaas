@@ -120,7 +120,7 @@ func (r *ToolRegistry) registerSecretsTools() {
 				},
 				"filter": map[string]interface{}{
 					"type":        "object",
-					"description": "Filter by tags, owner, etc.",
+					"description": "Path prefix under the key \"prefix\"; no other key is applied",
 				},
 			},
 		},

@@ -982,7 +982,8 @@ type ListSecretsRequest struct {
 	// Cursor is the pagination cursor
 	Cursor string `json:"cursor,omitempty"`
 
-	// Filter optionally filters by tags, owner, etc.
+	// Filter carries the path prefix under ListSecretsFilterPrefix when Prefix
+	// is empty. No other key is applied.
 	Filter map[string]string `json:"filter,omitempty"`
 }
 

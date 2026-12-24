@@ -84,6 +84,22 @@ func TestListSecrets_PagesReturnEachSecretOnce(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
+// TestListSecrets_PrefixFromTheFilter: gRPC and MCP carry the prefix in the
+// filter, and the list keeps to it.
+func TestListSecrets_PrefixFromTheFilter(t *testing.T) {
+	svc, _ := newRotationTestService(t)
+	ctx := tenantCtx1655("tenant-a")
+	for _, id := range []string{"app/a", "db/b"} {
+		_, err := svc.StoreSecret(ctx, &StoreSecretRequest{SecretID: id, Data: []byte("v")})
+		require.NoError(t, err)
+	}
+
+	resp, err := svc.ListSecrets(ctx, &ListSecretsRequest{Filter: map[string]string{ListSecretsFilterPrefix: "db/"}})
+	require.NoError(t, err)
+	require.Len(t, resp.Secrets, 1)
+	assert.Equal(t, "db/b", resp.Secrets[0].SecretID)
+}
+
 // TestGetSecretsByPrefix_PagesReturnEachSecretOnce does the same for the
 // prefix read, whose limit counts only secrets the caller may see.
 func TestGetSecretsByPrefix_PagesReturnEachSecretOnce(t *testing.T) {
