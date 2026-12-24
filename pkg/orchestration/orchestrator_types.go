@@ -399,7 +399,8 @@ type AgentService interface {
 	// Requires permission: agent:job
 	ListJobsPage(ctx context.Context, tenantID string, filter *JobFilter, page *Page) (*PageResult[*JobStatus], error)
 
-	// CancelJob cancels a running orchestration job.
+	// CancelJob cancels a running orchestration job. Cancelling a job that has
+	// already ended leaves its record unchanged.
 	// Requires permission: agent:job
 	// Parameters:
 	//   - ctx: Request context with timeout and metadata
