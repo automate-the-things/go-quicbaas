@@ -630,7 +630,7 @@ func TestIAMAdminAssignmentCrossTenant(t *testing.T) {
 		tenantA := UniqueKey("asga")
 		tenantB := UniqueKey("asgb")
 		runner.ActAsTenantAdmin(tenantA)
-		userID := uniqueNumericUserID()
+		userID := createTenantUserID(t, runner, tenantA, "asga-user")
 
 		createCmd := IAMAdminAssignmentCreateCommand(userID, "tenant_admin", "admin", []string{tenantA})
 		createCmd.Name += " json"
