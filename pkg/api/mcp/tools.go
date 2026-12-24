@@ -22,6 +22,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -918,70 +920,19 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 	r.tenantGovernance = g
 }
 
-// credentialArgNames is the set of tool argument names that carry a
-// credential (a PIN, a Shamir share, a recovery key, a secret value, a
-// password or a token). redactToolArgs replaces their values before the
-// arguments reach a log.
-var credentialArgNames = map[string]struct{}{
-	"secret":     {},
-	"passphrase": {},
-	"so_pin":     {},
-	"user_pin":   {},
-	"pin":        {},
-	"share":      {},
-	"shares":     {},
-	"keys":       {},
-	"password":   {},
-	"token":      {},
-	"files":      {},
-	"credential": {},
-}
-
-// redactToolArgs returns a new map holding args with the value of every
-// credential argument (credentialArgNames) replaced by "[REDACTED]", at any
-// depth of nested objects and lists, and every other value as is, so tool
-// arguments can be logged without leaking a credential. The caller's map
-// (and every nested map or list) is never modified; nil gives nil.
-func redactToolArgs(args map[string]interface{}) map[string]interface{} {
-	if args == nil {
-		return nil
-	}
-	out := make(map[string]interface{}, len(args))
-	for k, v := range args {
-		if _, secret := credentialArgNames[k]; secret {
-			out[k] = "[REDACTED]"
-			continue
-		}
-		out[k] = redactToolArgValue(v)
-	}
-	return out
-}
-
-// redactToolArgValue returns a redacted copy of a nested object or list
-// (redactToolArgs on each object) and any other value as is.
-func redactToolArgValue(v interface{}) interface{} {
-	switch t := v.(type) {
-	case map[string]interface{}:
-		return redactToolArgs(t)
-	case []interface{}:
-		if t == nil {
-			return []interface{}(nil)
-		}
-		out := make([]interface{}, len(t))
-		for i, e := range t {
-			out[i] = redactToolArgValue(e)
-		}
-		return out
-	default:
-		return v
-	}
+// toolArgNames returns the sorted top-level argument names of a tool call,
+// never a value: an argument may carry a PIN, a share, a secret or a
+// credential under any name, so a log holds the names only. nil gives an
+// empty list.
+func toolArgNames(args map[string]interface{}) []string {
+	return slices.Sorted(maps.Keys(args))
 }
 
 // ExecuteTool executes a tool by name with the given arguments.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	r.logger.WithFields(map[string]interface{}{
-		"tool": name,
-		"args": redactToolArgs(args),
+		"tool":      name,
+		"arg_names": toolArgNames(args),
 	}).Debug("Executing tool")
 
 	// Add timeout to context if not present

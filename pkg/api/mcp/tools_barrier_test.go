@@ -231,70 +231,27 @@ func newBarrierTestRegistry(t *testing.T, fake service.BarrierServicer) *ToolReg
 	return r
 }
 
-// TestRedactToolArgs_HidesCredentialArgs pins that the Debug log of a tool
-// call never carries a PIN, share, recovery key, secret or passphrase, and
-// that redaction copies: the map the tool runs with keeps its values.
-func TestRedactToolArgs_HidesCredentialArgs(t *testing.T) {
-	shares := []interface{}{"s1", "s2"}
+// TestToolArgNames_LogsNoArgumentValue pins that the Debug log of a tool
+// call carries the sorted top-level argument names only: no value, whatever
+// the name (data, new_data, client_secret) or depth, reaches the log.
+func TestToolArgNames_LogsNoArgumentValue(t *testing.T) {
 	args := map[string]interface{}{
-		"so_pin":     "so-secret",
-		"user_pin":   "user-secret",
-		"secret":     "root-secret",
-		"share":      "share-1",
-		"shares":     shares,
-		"keys":       []interface{}{"k1"},
-		"passphrase": "pass",
-		"threshold":  float64(3),
-	}
-	credential := []string{"so_pin", "user_pin", "secret", "share", "shares", "keys", "passphrase"}
-
-	got := redactToolArgs(args)
-	require.Len(t, got, len(args))
-	for _, k := range credential {
-		assert.Equal(t, "[REDACTED]", got[k], "credential arg %s must be redacted", k)
-	}
-	assert.Equal(t, float64(3), got["threshold"], "non-credential arg must be kept")
-
-	// The caller's map is untouched (compare without printing values).
-	assert.True(t, args["so_pin"] == "so-secret", "so_pin changed in the input map")
-	assert.True(t, args["user_pin"] == "user-secret", "user_pin changed in the input map")
-	assert.True(t, args["secret"] == "root-secret", "secret changed in the input map")
-	assert.True(t, args["share"] == "share-1", "share changed in the input map")
-	gotShares, ok := args["shares"].([]interface{})
-	assert.True(t, ok && len(gotShares) == 2 && gotShares[0] == "s1", "shares changed in the input map")
-	gotKeys, ok := args["keys"].([]interface{})
-	assert.True(t, ok && len(gotKeys) == 1 && gotKeys[0] == "k1", "keys changed in the input map")
-	assert.True(t, args["passphrase"] == "pass", "passphrase changed in the input map")
-
-	assert.Nil(t, redactToolArgs(nil))
-}
-
-func TestRedactToolArgs_HidesNestedCredentials(t *testing.T) {
-	args := map[string]interface{}{
-		"credential": map[string]interface{}{"access_token": "tok"},
-		"items":      []interface{}{map[string]interface{}{"password": "p", "name": "n"}},
-		"tenant":     "t1",
+		"data":          "data-value-1650",
+		"new_data":      "new-data-value-1650",
+		"client_secret": "client-secret-1650",
+		"options":       map[string]interface{}{"password": "nested-value-1650"},
+		"threshold":     float64(3),
 	}
 
-	got := redactToolArgs(args)
+	got := toolArgNames(args)
+	assert.Equal(t, []string{"client_secret", "data", "new_data", "options", "threshold"}, got)
 	rendered := fmt.Sprintf("%v", got)
-	assert.NotContains(t, rendered, "tok", "a credential object must not be logged")
-	assert.NotContains(t, rendered, ":p ", "a nested password must not be logged")
-	assert.NotContains(t, rendered, ":p]", "a nested password must not be logged")
-	assert.Equal(t, "[REDACTED]", got["credential"])
-	items, ok := got["items"].([]interface{})
-	require.True(t, ok && len(items) == 1, "items must stay a one-element list")
-	item, ok := items[0].(map[string]interface{})
-	require.True(t, ok, "items[0] must stay an object")
-	assert.Equal(t, "[REDACTED]", item["password"])
-	assert.Equal(t, "n", item["name"], "a nested non-credential value must be kept")
-	assert.Equal(t, "t1", got["tenant"])
+	for _, v := range []string{"data-value-1650", "new-data-value-1650", "client-secret-1650", "nested-value-1650", "password", "3"} {
+		assert.NotContains(t, rendered, v, "a tool argument value must not be logged")
+	}
+	assert.Len(t, args, 5, "the caller's arguments must be untouched")
 
-	// The caller's nested values are untouched (compare without printing).
-	inItem := args["items"].([]interface{})[0].(map[string]interface{})
-	assert.True(t, inItem["password"] == "p", "nested password changed in the input map")
-	inCred := args["credential"].(map[string]interface{})
-	assert.True(t, inCred["access_token"] == "tok", "credential changed in the input map")
+	assert.Empty(t, toolArgNames(nil))
 }
 
 // TestBarrierTools_ForwardPINs pins Codex round-7 finding #1: the
