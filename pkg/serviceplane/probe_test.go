@@ -414,6 +414,7 @@ func TestVerify_RefusesANullProbeOrPolicy(t *testing.T) {
 		{"null in exec.command", []string{"containers", "2", "readinessProbe", "exec", "command"}, `[null,"--now"]`, "containers[2].readinessProbe.exec.command[0]", true},
 		{"null argument in exec.command", []string{"containers", "2", "readinessProbe", "exec", "command"}, `["/bin/ready",null]`, "containers[2].readinessProbe.exec.command[1]", true},
 		{"null restart policy", []string{"restartPolicy"}, `null`, "restartPolicy", false},
+		{"null isolation class", []string{"isolationClass"}, `null`, "isolationClass", false},
 	}
 	for _, f := range forms {
 		if err := f.verify(f.base); err != nil {

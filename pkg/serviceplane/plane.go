@@ -1021,9 +1021,19 @@ func (p *Plane) admitLaunch(op, tenant string, m *Manifest) error {
 		return nil
 	}
 	if err := a.AdmitManifest(m); err != nil {
-		return &ServiceError{Op: op, Tenant: tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
+		return &ServiceError{Op: op, Tenant: tenant, Name: m.Name, Sentinel: admitSentinel(err), Cause: err}
 	}
 	return nil
+}
+
+// admitSentinel is the sentinel a launcher's admission refusal is reported
+// under: ErrSandboxProvider when the manifest is valid and this node lacks
+// the sandbox provider it needs, otherwise ErrInvalidManifest.
+func admitSentinel(err error) error {
+	if errors.Is(err, ErrSandboxProvider) {
+		return ErrSandboxProvider
+	}
+	return ErrInvalidManifest
 }
 
 // scaleServed refuses the scale and rollout fields the plane does not serve
