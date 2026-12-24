@@ -21,6 +21,7 @@ import (
 	"time"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -235,6 +236,91 @@ func TestCreateTenant_RollbackLeaderLossIsRetried(t *testing.T) {
 	var rbErr *TenantRollbackError
 	if errors.As(err, &rbErr) {
 		t.Errorf("error %v is a *TenantRollbackError, want the rollback to have succeeded", err)
+	}
+}
+
+// TestCreateTenant_RollbackRetriesOnLeaderChange proves the rollback of every
+// step after the engine tenant's creation repeats an engine delete that met a
+// leader election, and so ends clean.
+func TestCreateTenant_RollbackRetriesOnLeaderChange(t *testing.T) {
+	stepErr := errors.New("step refused")
+	points := []struct {
+		name  string
+		setup func(m *DefaultTenantManager, e *faultyEngine, opts *CreateTenantOptions)
+	}{
+		{"quotas", func(_ *DefaultTenantManager, e *faultyEngine, opts *CreateTenantOptions) {
+			e.quotasErr = stepErr
+			opts.EngineQuotas = &qrdbsdk.Quotas{}
+		}},
+		{"entitlements", func(_ *DefaultTenantManager, e *faultyEngine, opts *CreateTenantOptions) {
+			e.entitlementsErr = stepErr
+			opts.EngineEntitlements = &qrdbsdk.Entitlements{}
+		}},
+		{"database_provision", func(m *DefaultTenantManager, _ *faultyEngine, _ *CreateTenantOptions) {
+			m.SetProvisioner(faultyDBProvisioner{err: stepErr})
+		}},
+		{"dek", func(m *DefaultTenantManager, _ *faultyEngine, _ *CreateTenantOptions) {
+			m.SetDEKProvisioner(faultyDEKProvisioner{err: stepErr})
+		}},
+		{"role_seed", func(m *DefaultTenantManager, _ *faultyEngine, _ *CreateTenantOptions) {
+			m.SetRoleSeeder(failingRoleSeeder{err: stepErr})
+		}},
+		{"prompt_seed", func(m *DefaultTenantManager, _ *faultyEngine, _ *CreateTenantOptions) {
+			m.SetPromptSeeder(failingPromptSeeder{err: stepErr})
+		}},
+	}
+	for _, p := range points {
+		t.Run(p.name, func(t *testing.T) {
+			mgr, base, waits := newSeedRetryManager()
+			engine := &scriptedDeleteEngine{faultyEngine: base, errs: []error{recordLeaderLoss()}}
+			mgr.SetQRDBTenantProvisioner(engine)
+			opts := CreateTenantOptions{ID: "rollbackretry", Name: "Rollback retry"}
+			p.setup(mgr, base, &opts)
+
+			_, err := mgr.CreateTenant(context.Background(), opts)
+			if !errors.Is(err, stepErr) {
+				t.Fatalf("CreateTenant error = %v, want it to wrap the step failure", err)
+			}
+			if engine.deletes != 2 {
+				t.Errorf("engine deletes = %d, want 2", engine.deletes)
+			}
+			if *waits != 1 {
+				t.Errorf("waits = %d, want 1", *waits)
+			}
+			var rbErr *TenantRollbackError
+			if errors.As(err, &rbErr) {
+				t.Errorf("error %v is a *TenantRollbackError, want the rollback to have succeeded", err)
+			}
+		})
+	}
+}
+
+// TestCreateTenant_RollbackLeaderLossExhaustedIsReported proves an engine
+// delete that never finds a leader ends the retry and is reported as a failed
+// rollback.
+func TestCreateTenant_RollbackLeaderLossExhaustedIsReported(t *testing.T) {
+	mgr, base, _ := newSeedRetryManager()
+	errs := make([]error, tenantSeedAttempts)
+	for i := range errs {
+		errs[i] = recordLeaderLoss()
+	}
+	engine := &scriptedDeleteEngine{faultyEngine: base, errs: errs}
+	mgr.SetQRDBTenantProvisioner(engine)
+	mgr.SetRoleSeeder(failingRoleSeeder{err: errors.New("role store refused")})
+
+	_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{ID: "rollbackretry", Name: "Rollback retry"})
+	if err == nil {
+		t.Fatal("CreateTenant error = nil, want the seed failure")
+	}
+	if engine.deletes != tenantSeedAttempts {
+		t.Errorf("engine deletes = %d, want %d", engine.deletes, tenantSeedAttempts)
+	}
+	var rbErr *TenantRollbackError
+	if !errors.As(err, &rbErr) {
+		t.Errorf("CreateTenant error = %v, want a *TenantRollbackError", err)
+	}
+	if !IsReplayUnsafe(err) {
+		t.Errorf("IsReplayUnsafe(%v) = false, want true", err)
 	}
 }
 

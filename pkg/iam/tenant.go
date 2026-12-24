@@ -848,7 +848,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			if err := m.qrdbProvisioner.UpdateQuotas(ctx, tenantID, *opts.EngineQuotas); err != nil {
 				rbCtx, cancel := rollbackContext(ctx)
 				defer cancel()
-				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
+				rollback := m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID)
 				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.quotas", err), m.createRollbackMarker(tenantID, idGenerated, err, rollback))
 			}
 		}
@@ -859,7 +859,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			if err := m.qrdbProvisioner.UpdateEntitlements(ctx, tenantID, *opts.EngineEntitlements); err != nil {
 				rbCtx, cancel := rollbackContext(ctx)
 				defer cancel()
-				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
+				rollback := m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID)
 				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.entitlements", err), m.createRollbackMarker(tenantID, idGenerated, err, rollback))
 			}
 		}
@@ -897,7 +897,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			defer cancel()
 			rollback := []error{m.storage.DeleteTenant(rbCtx, tenantID)}
 			if m.qrdbProvisioner != nil {
-				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
+				rollback = append(rollback, m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID))
 			}
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
 		}
@@ -915,7 +915,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			}
 			rollback = append(rollback, m.storage.DeleteTenant(rbCtx, tenantID))
 			if m.qrdbProvisioner != nil {
-				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
+				rollback = append(rollback, m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID))
 			}
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
 		}
@@ -1002,7 +1002,7 @@ func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID stri
 	}
 	errs = append(errs, m.storage.DeleteTenant(ctx, tenantID))
 	if m.qrdbProvisioner != nil {
-		errs = append(errs, m.qrdbProvisioner.DeleteTenant(ctx, tenantID))
+		errs = append(errs, m.deleteEngineTenantWithLeaderRetry(ctx, tenantID))
 	}
 	return errors.Join(errs...)
 }
