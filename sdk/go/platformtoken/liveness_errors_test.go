@@ -23,6 +23,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -38,7 +39,7 @@ func TestIsStoreUnavailable(t *testing.T) {
 	// introspect returns the error the HTTP introspection checker gives
 	// when the endpoint answers with code.
 	introspect := func(code int) error {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(code)
 		}))
 		defer srv.Close()
@@ -49,14 +50,39 @@ func TestIsStoreUnavailable(t *testing.T) {
 		return err
 	}
 	// refused checks a token against an introspection endpoint that is no
-	// longer listening: the server's address is taken, then it is closed.
+	// longer listening: the server's address and client are taken, then it
+	// is closed.
 	refused := func() error {
-		srv := httptest.NewServer(http.NotFoundHandler())
-		addr := srv.URL
+		srv := httptest.NewTLSServer(http.NotFoundHandler())
+		addr, client := srv.URL, srv.Client()
 		srv.Close()
-		_, err := NewIntrospectionLivenessChecker(addr, http.DefaultClient).CheckLiveness(context.Background(), "tok", nil)
+		_, err := NewIntrospectionLivenessChecker(addr, client).CheckLiveness(context.Background(), "tok", nil)
 		if err == nil {
 			t.Fatal("CheckLiveness against a closed endpoint = nil error, want one")
+		}
+		return err
+	}
+	// plaintext checks a token against a plain http endpoint, which the
+	// checker refuses before sending anything.
+	plaintext := func() error {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		defer srv.Close()
+		_, err := NewIntrospectionLivenessChecker(srv.URL, srv.Client()).CheckLiveness(context.Background(), "tok", nil)
+		if !errors.Is(err, errPlaintextIntrospection) {
+			t.Fatalf("CheckLiveness against plain http = %v, want errPlaintextIntrospection", err)
+		}
+		return err
+	}
+	// insecureRedirect checks a token against an https endpoint that
+	// redirects to plain http, which the checker refuses to follow.
+	insecureRedirect := func() error {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://"+r.Host+"/introspect", http.StatusTemporaryRedirect)
+		}))
+		defer srv.Close()
+		_, err := NewIntrospectionLivenessChecker(srv.URL, srv.Client()).CheckLiveness(context.Background(), "tok", nil)
+		if !errors.Is(err, sdktransport.ErrInsecureRedirect) {
+			t.Fatalf("CheckLiveness redirected to http = %v, want ErrInsecureRedirect", err)
 		}
 		return err
 	}
@@ -109,6 +135,8 @@ func TestIsStoreUnavailable(t *testing.T) {
 		{"internal code", live(coded(qrdbsdk.ErrInternal)), false},
 		{"introspection HTTP 500", introspect(http.StatusInternalServerError), false},
 		{"introspection HTTP 401", introspect(http.StatusUnauthorized), false},
+		{"introspection over plain http refused", plaintext(), false},
+		{"introspection redirect to http refused", insecureRedirect(), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
