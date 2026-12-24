@@ -1,7 +1,10 @@
-### Changed
+### Breaking
 
-- The `quicbaas object` verbs run through the Go SDK on every transport
-  (#1673). Breaking CLI changes:
+- The node's environment variable for object storage is
+  `QUICBAAS_OBJECT_STORAGE_ENABLED` and no other (#1673). The spelling
+  `QUICBAAS_OBJECTSTORAGE_ENABLED` is no longer read, and a node that still
+  sets it gets no warning: rename it in the node's environment.
+- `quicbaas object` changes with the move to the Go SDK (#1673):
   - `object delete` needs `--permanent`. The server keeps no soft-deleted
     copy, so a delete without the flag is refused before anything is deleted.
   - The object-level `--tls`, `--tls-cert`, `--tls-key` and `--tls-ca` flags
@@ -11,6 +14,22 @@
     within the bucket.
   - `object list-by-tenant` needs an explicit `--tenant`.
   - Keys are typed and shown as `<bucket>/<key>`.
+
+### Changed
+
+- Six `quicbaas object` verbs run through the Go SDK on every transport
+  (#1673): `put`, `get`, `delete`, `head`, `list` and `list-by-tenant`. The
+  other verbs are not served yet and answer with an unsupported-transport
+  error: `list-by-tag`, `metadata get`, `metadata update`, `copy`, `archive`,
+  `restore`, `verify`, `replicate`, `migrate`, `stats`, `lifecycle set` and
+  `lifecycle get`.
+- With `--transport embedded` the object verbs keep their objects under the
+  configured `storage.data_dir` (`--data-dir`, `QUICBAAS_STORAGE_DATA_DIR` or
+  the config file).
+- The SDK's object `ListByTenant` lists the tenant bound to the context when
+  the request names none, and refuses a request that names another one.
+- The SDK's REST and MCP object transports refuse a redirect that leaves the
+  configured server.
 - The REST `GET /api/v1/objects/by-tenant/{tenant}` route needs `objstore:list` instead of
   `objstore:get`.
 - GetObject and HeadObject carry the tenant, the times, the backend and the
@@ -23,6 +42,6 @@
   once and retry only reads.
 - MCP `object_delete` refuses a `permanent` argument that is present and not
   `true`.
-- `QUICBAAS_OBJECT_STORAGE_ENABLED` is the one environment variable that turns
-  object storage on or off. The spelling `QUICBAAS_OBJECTSTORAGE_ENABLED` is no
-  longer read; rename it in a node's environment.
+- `QUICBAAS_OBJECT_STORAGE_ENABLED` accepts `yes`, `on`, `no` and `off` in any
+  case besides `true`, `1`, `false` and `0`, also over a config file that sets
+  `object_storage.enabled`. Any other value refuses the start.
