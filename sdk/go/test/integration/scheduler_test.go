@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -189,6 +190,7 @@ type schedulerStatusResponse struct {
 func TestSchedulerCreateJob(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("create one-shot job", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -200,7 +202,7 @@ func TestSchedulerCreateJob(t *testing.T) {
 			Type:        JobTypeOneShot,
 			Handler:     testJobHandler,
 			ExecuteAt:   time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339),
-			OwnerType:   OwnerTypeSystem,
+			OwnerType:   OwnerTypeTenant,
 			Description: "Test one-shot job",
 			Payload:     map[string]interface{}{"task": "run_once", "priority": 1},
 		}
@@ -235,7 +237,6 @@ func TestSchedulerCreateJob(t *testing.T) {
 			Handler:     testJobHandler,
 			Schedule:    "*/5 * * * *", // Every 5 minutes
 			OwnerType:   OwnerTypeTenant,
-			OwnerID:     "tenant-123",
 			Description: "Test recurring job",
 			Payload:     map[string]interface{}{"task": "run_periodic"},
 			Labels:      map[string]string{"env": "test", "kind": "recurring"},
@@ -269,7 +270,7 @@ func TestSchedulerCreateJob(t *testing.T) {
 			Type:        JobTypeDelayed,
 			Handler:     testJobHandler,
 			Delay:       1 * time.Hour,
-			OwnerType:   OwnerTypeDelegated,
+			OwnerType:   OwnerTypeTenant,
 			Description: "Test delayed job",
 			Payload:     map[string]interface{}{"task": "run_later"},
 		}
@@ -353,12 +354,50 @@ func TestSchedulerCreateJob(t *testing.T) {
 		}
 		t.Logf("create recurring without schedule returned error (expected): %v", err)
 	})
+
+	t.Run("create job with system owner is refused", func(t *testing.T) {
+		requireOwnerRefused(t, OwnerTypeSystem, "")
+	})
+
+	t.Run("create job with delegated owner is refused", func(t *testing.T) {
+		requireOwnerRefused(t, OwnerTypeDelegated, "")
+	})
+
+	t.Run("create job owned by another tenant is refused", func(t *testing.T) {
+		requireOwnerRefused(t, OwnerTypeTenant, "tenant-123")
+	})
+}
+
+// requireOwnerRefused asserts that the tenant operator may not create a job
+// with the given owner. The request is otherwise valid, so the owner is the
+// only reason to refuse it.
+func requireOwnerRefused(t *testing.T, ownerType, ownerID string) {
+	t.Helper()
+	ctx, cancel := DefaultContext(t)
+	defer cancel()
+
+	job, err := schedulerCreateJob(ctx, createJobRequest{
+		Name:      fmt.Sprintf("refused_owner_test_%d", time.Now().UnixNano()),
+		Type:      JobTypeOneShot,
+		Handler:   testJobHandler,
+		ExecuteAt: time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339),
+		OwnerType: ownerType,
+		OwnerID:   ownerID,
+	})
+	if err == nil {
+		cleanupJob(ctx, job.ID)
+		t.Fatalf("a tenant created job %d with owner type %q, owner ID %q", job.ID, ownerType, ownerID)
+	}
+	if !strings.Contains(err.Error(), "status 403") {
+		t.Fatalf("expected a status 403 refusal, got: %v", err)
+	}
 }
 
 // TestSchedulerGetJob tests getting a job by ID.
 func TestSchedulerGetJob(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("get existing job", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -410,6 +449,7 @@ func TestSchedulerGetJob(t *testing.T) {
 func TestSchedulerUpdateJob(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("update job name and description", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -499,6 +539,7 @@ func TestSchedulerUpdateJob(t *testing.T) {
 func TestSchedulerListJobs(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("list all jobs", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -596,6 +637,7 @@ func TestSchedulerListJobs(t *testing.T) {
 func TestSchedulerTriggerJob(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("trigger job immediately", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -644,6 +686,7 @@ func TestSchedulerTriggerJob(t *testing.T) {
 func TestSchedulerPauseResumeJob(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("pause and resume job", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -713,6 +756,7 @@ func TestSchedulerPauseResumeJob(t *testing.T) {
 func TestSchedulerCancelJob(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("cancel job", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -760,6 +804,7 @@ func TestSchedulerCancelJob(t *testing.T) {
 func TestSchedulerDeleteJob(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("delete job", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -806,6 +851,7 @@ func TestSchedulerDeleteJob(t *testing.T) {
 func TestSchedulerJobHistory(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("get job history", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -853,6 +899,7 @@ func TestSchedulerJobHistory(t *testing.T) {
 func TestSchedulerStatus(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("get scheduler status", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -871,12 +918,37 @@ func TestSchedulerStatus(t *testing.T) {
 			status.Running, status.Stats.JobCount, status.Stats.RunningJobs,
 			status.Stats.SuccessCount, status.Stats.FailureCount)
 	})
+
+	// The scheduler permissions are tenant-only: the suite's platform token
+	// belongs to a client of the system tenant and must be refused.
+	t.Run("system tenant is refused", func(t *testing.T) {
+		ctx, cancel := DefaultContext(t)
+		defer cancel()
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+			GetRESTAddress()+"/api/v1/scheduler/jobs", nil)
+		if err != nil {
+			t.Fatalf("create request failed: %v", err)
+		}
+		authorize(req)
+
+		resp, err := newHTTPClient(10 * time.Second).Do(req)
+		if err != nil {
+			t.Fatalf("list jobs request failed: %v", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected status %d for a system-tenant token, got %d", http.StatusForbidden, resp.StatusCode)
+		}
+	})
 }
 
 // TestSchedulerJobLifecycle tests the full job lifecycle.
 func TestSchedulerJobLifecycle(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("full job lifecycle", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -971,6 +1043,7 @@ func TestSchedulerJobLifecycle(t *testing.T) {
 func TestSchedulerConcurrent(t *testing.T) {
 	SkipIfNoDocker(t)
 	SkipIfNoServer(t)
+	requireSchedulerOperator(t)
 
 	t.Run("concurrent job creation", func(t *testing.T) {
 		ctx, cancel := DefaultContext(t)
@@ -1305,9 +1378,11 @@ func doSchedulerRequest(ctx context.Context, method, reqURL string, body []byte,
 	if body != nil {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
-	authorize(httpReq)
 
-	client := newHTTPClient(10 * time.Second)
+	client, err := schedulerOperatorClient(ctx)
+	if err != nil {
+		return nil, &qberrors.WrappedMessageError{Message: "failed to build the tenant operator's client", Cause: err}
+	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, &qberrors.WrappedMessageError{Message: "request failed", Cause: err}
