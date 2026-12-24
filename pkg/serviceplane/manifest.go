@@ -69,6 +69,13 @@ type Manifest struct {
 	// JobManifest.RestartPolicy, and refuses this one. Absent leaves the
 	// signed payload as it was before the policy existed.
 	RestartPolicy RestartPolicy `json:"restartPolicy,omitempty"`
+	// IsolationClass is the isolation the unit runs in: node or
+	// confidential-vm. kata-qemu-snp and kata-qemu-tdx are accepted for
+	// confidential-vm; empty is node. The field stays as it was signed:
+	// ResolveIsolationClass answers the class it names. Absent leaves the
+	// signed payload as it was before the field existed. The launcher does
+	// not act on the class yet.
+	IsolationClass IsolationClass `json:"isolationClass,omitempty"`
 }
 
 // restartPolicyOrDefault is the service's restart policy.
@@ -518,6 +525,9 @@ func (m *Manifest) Validate() error {
 	case RestartAlways, RestartOnFailure, RestartNever:
 	default:
 		return &ManifestError{Field: "restartPolicy", Reason: "must be Always, OnFailure or Never"}
+	}
+	if _, err := ResolveIsolationClass(m.IsolationClass); err != nil {
+		return err
 	}
 	// The ports come before the containers: a probe names its port, and a
 	// repeated name is reported as such, never as a probe fault.
