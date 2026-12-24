@@ -1527,7 +1527,7 @@ IAM_TEST_TAGS := $(TEST_TAGS)
 # TEST_CHECKS are the repository validations every unit-test pass runs first.
 # Both `test` and `coverage` (the CI test stage) list this one variable, so
 # CI cannot drop a check that `make test` runs.
-TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare
+TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare check-repro-putback
 
 .PHONY: test
 test: $(TEST_CHECKS) ## Run unit tests (excludes integration tests)
@@ -1673,6 +1673,28 @@ check-release-build: ## Prove scripts/release-build.sh builds a release leg as a
 check-repro-compare: ## Prove scripts/repro-compare.sh names every file two builds disagree on or leak a builder into
 	@echo "$(BLUE)Checking the build comparison names every differing file...$(NC)"
 	@bash scripts/repro-compare_test.sh
+
+.PHONY: check-repro-putback
+# scripts/repro-check_test.sh proves scripts/repro-leg.sh (one leg of the
+# double build and its builder identity) and scripts/repro-check.sh (two
+# legs from two exports of HEAD, compared) on one linux leg, and that the
+# comparison fails naming quicbaasd-<version>-linux-<arch> when BuildTime is
+# put back to the clock (SPEC row reproducible-builds).
+check-repro-putback: ## Prove a double build of HEAD compares identical and fails naming the binary when a clock stamp is put back
+	@echo "$(BLUE)Checking a double build compares identical and a clock stamp fails it...$(NC)"
+	@bash scripts/repro-check_test.sh
+
+.PHONY: repro-check
+# Every release binary target of COMMIT (default HEAD) built twice on this
+# machine from two exports, the second in another path, umask, time zone and
+# locale, then compared by scripts/repro-compare.sh: exit 1 names each file
+# that differs or holds a builder's path or host. Cross-compiles twelve
+# binaries per leg; REPRO_TARGETS and RELEASE_BUILD_CMDS narrow it. Leg B
+# compiles from an empty build cache (with -trimpath a shared cache would let
+# it only link again), so a full run needs the time and the disk space, under
+# TMPDIR, of a cold build of every target.
+repro-check: ## Build every release target of COMMIT (default HEAD) twice and fail naming each file that differs
+	@sh scripts/repro-check.sh $(COMMIT)
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
@@ -1865,6 +1887,26 @@ interop-test: $(addprefix interop-test-,$(INTEROP_LEGS)) ## Run every external-i
 $(addprefix interop-test-,$(INTEROP_LEGS)): interop-test-%: ## Run one interop leg: its baseline first, then its tests
 	@echo "$(BLUE)Running the $* interop leg...$(NC)"
 	INTEROP_TAGS='$(TEST_TAGS)' ./scripts/interop-legs.sh run $*
+
+# INTEGRATION_TAGGED_PKGS: packages outside test/integration whose
+# integration-tagged tests need no cluster, container runtime or cloud service
+# (#3438). No other target builds them with the integration tag: the
+# integration shards run test/integration/... and cmd/quicbaasd only.
+# unit-pass-integration-tagged runs them, as a CI unit-pass leg (make
+# test-integration-tagged, the older target, builds every package with the
+# integration tag alone and no CI job runs it). The integration
+# tag drops each package's !integration unit files, which the race shards run.
+# The packages with such tests not confirmed to pass yet are listed in
+# test/buildgates/ci_integration_tagged_test.go.
+# docs/testing/ci-coverage.md names the job of every other suite, or why it
+# stays out of CI.
+INTEGRATION_TAGGED_PKGS := ./cmd/quicbaas/ ./pkg/api/grpc/ ./pkg/backup/ ./pkg/cache/
+INTEGRATION_TAGGED_TEST_TAGS := integration $(filter-out !integration,$(TEST_TAGS))
+
+.PHONY: unit-pass-integration-tagged
+unit-pass-integration-tagged: check-build-tags ## CI unit-passes leg: the integration-tagged tests beside their packages that need no cluster (#3438)
+	@echo "$(BLUE)Running the integration-tagged package tests...$(NC)"
+	$(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -tags '$(INTEGRATION_TAGGED_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) $(INTEGRATION_TAGGED_PKGS)
 
 .PHONY: test-tooling
 test-tooling: ## Run the unit tests of the repository tooling (scripts, build gates)
@@ -2120,8 +2162,8 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
-	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag plugin-namespace plugin-ingress
+	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
+	workerimage kubernetes-build-tag plugin-namespace plugin-ingress node-package
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2145,6 +2187,7 @@ FEATURE_PATHS_forge-github      := pkg/sdlc/forge_github_live_test.go
 FEATURE_PATHS_iac-contract      := test/integration/iac-contract/
 FEATURE_PATHS_iam               := test/integration/iam/
 FEATURE_PATHS_init              := test/integration/init/
+FEATURE_PATHS_node-package      := test/integration/node-package/
 FEATURE_PATHS_kms               := test/integration/kms/
 FEATURE_PATHS_lifecycle         := test/integration/lifecycle/
 FEATURE_PATHS_login             := test/integration/login/
@@ -2177,6 +2220,7 @@ FEATURE_PATHS_services          := test/integration/services/
 FEATURE_PATHS_session-attach    := test/integration/session_attach/
 FEATURE_PATHS_signalbridge      := test/integration/signalbridge/ pkg/signalbridge/
 FEATURE_PATHS_standalone        := test/integration/standalone/
+FEATURE_PATHS_state-backend     := test/integration/state-backend/
 FEATURE_PATHS_storage           := test/integration/storage/
 FEATURE_PATHS_storage-file      := pkg/storage/file/integration_test.go
 FEATURE_PATHS_tenantbarrier     := test/integration/tenantbarrier/
@@ -2608,6 +2652,8 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	echo "$(YELLOW)Waiting for all 3 cluster nodes to become ready (up to 120s)...$(NC)"; \
 	NODE_URLS="https://localhost:$$NODE1_HTTP_PORT https://localhost:$$NODE2_HTTP_PORT https://localhost:$$NODE3_HTTP_PORT"; \
 	WAIT_STACK_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; export WAIT_STACK_CA; \
+	WAIT_STACK_SEAL_PASSPHRASE=cluster-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	bash test/integration/wait_stack.sh unseal "cluster nodes 1-3" 120 $$NODE_URLS || exit 1; \
 	bash test/integration/wait_stack.sh ready "cluster nodes 1-3" 120 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Granting host read access to node data dirs (test runner needs to walk SST files)...$(NC)"; \
 	docker run --rm -v "$$PWD/$$CLUSTER_DIR/cluster-data:/data" alpine sh -c \
@@ -2621,6 +2667,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	if [ -z "$$NODE4_GRPC_PORT" ]; then \
 		echo "$(RED)Error: node4 published no gRPC port$(NC)"; exit 1; \
 	fi; \
+	bash test/integration/wait_stack.sh unseal node4 90 https://localhost:$$NODE4_HTTP_PORT || exit 1; \
 	echo "$(YELLOW)Adding node4 to the Raft cluster via REST AddNode API (trying all nodes to find the leader)...$(NC)"; \
 	NODE4_IDENTITY=spki:$$(openssl x509 -in $$CLUSTER_DIR/cluster-certs/node4.crt -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1); \
 	WAIT_STACK_ADMIN_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
@@ -2653,6 +2700,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt" \
 	QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key" \
 	QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt" \
+	QUICBAAS_TEST_SEAL_PASSPHRASE="$$WAIT_STACK_SEAL_PASSPHRASE" \
 	$(GOTEST) -v -tags integration -timeout 900s ./test/integration/cluster/...; \
 	RESULT=$$?; \
 	echo "$(BLUE)Stopping cluster stack...$(NC)"; \
@@ -2720,6 +2768,8 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
 	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
 	export QUICBAAS_DEPLOYMENT_PROOF_STATE="$$STATE_FILE"; \
+	export WAIT_STACK_SEAL_PASSPHRASE=cluster-integration-test-passphrase QUICBAAS_TEST_SEAL_PASSPHRASE=cluster-integration-test-passphrase; \
+	bash test/integration/wait_stack.sh unseal "cluster nodes 1-3" 120 $$QUICBAAS_NODE1_URL $$QUICBAAS_NODE2_URL $$QUICBAAS_NODE3_URL || exit 1; \
 	export QUICBAAS_EXPECTED_VERSION="$(VERSION)"; \
 	export QUICBAAS_EXPECTED_COMMIT="$(GIT_COMMIT)"; \
 	echo "$(YELLOW)One build, formation and smoke on all three nodes...$(NC)"; \
@@ -2794,6 +2844,8 @@ integration-test-cluster-scheduler: ## #105: Prove leader-gated scheduler firing
 	export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
 	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
 	export QUICBAAS_SCHEDULER_PROOF_STATE="$$STATE_FILE"; \
+	export WAIT_STACK_SEAL_PASSPHRASE=cluster-integration-test-passphrase QUICBAAS_TEST_SEAL_PASSPHRASE=cluster-integration-test-passphrase; \
+	bash test/integration/wait_stack.sh unseal "cluster nodes 1-3" 120 $$QUICBAAS_NODE1_URL $$QUICBAAS_NODE2_URL $$QUICBAAS_NODE3_URL || exit 1; \
 	echo "$(YELLOW)Control: a job pinned to one follower runs only there...$(NC)"; \
 	$(GOTEST) -v -tags 'integration scheduler_proof' -timeout 300s -run '^TestSchedulerLeaderFiring_NodeAffinity$$' ./test/integration/cluster/ || exit $$?; \
 	echo "$(YELLOW)Steady state: one run per firing, identical history on every node...$(NC)"; \
@@ -2861,7 +2913,7 @@ integration-test-tenantbarrier: ## Run per-tenant barrier integration tests agai
 	echo "$(YELLOW)Building tenantbarrier images (seal-enabled quicbaasd node + test runner)...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build tenantbarrier-node tenantbarrier-test 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
 	$(GOMODAUTH_CLEAR); \
-	echo "$(YELLOW)Starting seal-enabled node (passphrase auto-unseal)...$(NC)"; \
+	echo "$(YELLOW)Starting seal-enabled node (starts sealed; the runner unseals it over the API)...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d tenantbarrier-node; \
 	echo "$(YELLOW)Running per-tenant barrier integration tests...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T tenantbarrier-test; \
@@ -3965,7 +4017,7 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # TEST_CHECKS validations) plus one leg per UNIT_PASSES target, each
 # `make <target>`. UNIT_PASSES is COVERAGE_PASSES with the minimal, standard
 # and lean tag passes replaced by the filtered unit-pass-<set> targets, in the
-# same order.
+# same order, and with unit-pass-integration-tagged added at the end (#3438).
 # The race shards (coverage-shard) already test every COVER_PKGS package
 # under TEST_TAGS with -race, so a tag pass over a package whose test binary
 # compiles from the same files repeats that run exactly. A tag leg tests only
@@ -3976,7 +4028,7 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # pass: every package compiles as in the race run. The filter itself fails on
 # any go list error. make coverage and coverage-passes still run the
 # unfiltered passes; the coverage profile comes only from the race shards.
-UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
+UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker unit-pass-integration-tagged
 
 .PHONY: unit-pass-list
 unit-pass-list: ## Print UNIT_PASSES, the CI unit-pass matrix legs besides checks (make <target>)
@@ -4747,6 +4799,7 @@ deploy-prod: ## Deploy to production environment
 # the pin exists to stop. main.Version is stamped because a bare build reports
 # "Version: dev" (go-luks2#21). The floors go to one `go get`, so a floor list
 # that disagrees with itself fails here instead of shipping a lowered floor.
+# gosec is then resolved again: a raised module can import a module go.sum lacks.
 .PHONY: install-gosec
 install-gosec: ## Build and install gosec at GOSEC_VERSION with GO_TOOL_DEPENDENCY_FLOORS
 	@echo "$(BLUE)Building gosec $(GOSEC_VERSION) with $(GO_TOOL_DEPENDENCY_FLOORS)...$(NC)"
@@ -4761,7 +4814,7 @@ install-gosec: ## Build and install gosec at GOSEC_VERSION with GO_TOOL_DEPENDEN
 	for floor in $(GO_TOOL_DEPENDENCY_FLOORS); do \
 		if go list -m "$${floor%@*}" >/dev/null 2>&1; then floors="$$floors $$floor"; fi; \
 	done; \
-	if [ -n "$$floors" ]; then go get $$floors; fi; \
+	if [ -n "$$floors" ]; then go get $$floors; go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION); fi; \
 	CGO_ENABLED=0 go build -ldflags "-X main.Version=$(GOSEC_VERSION)" -o "$$gobin/gosec" github.com/securego/gosec/v2/cmd/gosec; \
 	"$$gobin/gosec" -version
 	@echo "$(GREEN)gosec installed$(NC)"
@@ -5247,6 +5300,11 @@ integration-test-timeseries: ## Run Time Series integration tests (requires time
 	@echo "$(BLUE)Running Time Series integration tests...$(NC)"
 	@QUICBAAS_TEST_FILTER="./test/integration/timeseries/..." WITH_RAFT=1 WITH_REST=1 WITH_TIMESERIES=1 $(MAKE) integration-test
 
+.PHONY: integration-test-state-backend
+integration-test-state-backend: ## Run the OpenTofu http state backend E2E (stock tofu over REST with mTLS: apply, lock contention, delete, refusals)
+	@echo "$(BLUE)Running state backend integration tests...$(NC)"
+	@QUICBAAS_TEST_FILTER="./test/integration/state-backend/..." WITH_RAFT=1 WITH_REST=1 $(MAKE) integration-test
+
 .PHONY: integration-test-backup
 integration-test-backup: ## Run Backup multi-backend integration tests
 	@echo "$(BLUE)Running Backup multi-backend integration tests...$(NC)"
@@ -5325,6 +5383,24 @@ integration-test-init: build-daemon ## Run canonical init/start/transport matrix
 	@echo "$(BLUE)Running canonical init matrix integration tests...$(NC)"
 	@INTEGRATION_TEST=1 QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
 		go test -v -tags integration -timeout 5m -count 1 ./test/integration/init/...
+
+# integration-test-node-package (#3522): the real quicbaasd starts from one
+# configuration file on an empty data directory, with no `quicbaasd init`.
+# The virtual-TPM test needs the in-process TPM simulator (tag tpm_simulator,
+# cgo); the no-hardware test uses the release build. The CLI is built without
+# the desktop GUI, so the target needs no webkit.
+NODE_PACKAGE_BIN_DIR := $(BIN_DIR)/node-package
+.PHONY: integration-test-node-package
+integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, mTLS; all five transports)
+	@echo "$(BLUE)Running node-package first-start integration tests...$(NC)"
+	@mkdir -p $(NODE_PACKAGE_BIN_DIR)
+	CGO_ENABLED=1 $(GOBUILD) -tags '$(strip $(BUILD_TAGS)) tpm_simulator' -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim ./$(DAEMON_CMD_DIR)
+	CGO_ENABLED=0 $(GOBUILD) $(BUILD_TAGS_ARG) -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME) ./$(CMD_DIR)
+	@INTEGRATION_TEST=1 \
+		QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
+		QUICBAASD_TPMSIM_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim)" \
+		QUICBAAS_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME))" \
+		go test -v -tags integration -timeout 10m -count 1 ./test/integration/node-package/...
 
 .PHONY: integration-test-agent
 integration-test-agent: ## Run agent orchestration integration tests (requires Docker + Ollama)
@@ -5726,6 +5802,8 @@ test-sdk-go: ## Run Go SDK unit tests (excludes integration tests)
 	CGO_ENABLED=1 $(TEST_CPU_ENV) go test -v -race -count=1 $(TEST_CPU_FLAGS) $$pkgs
 	@# go-qrdb builds its RAG client only under qrdb_vector, so the re-export of it (qrdb_rag.go and the REST and MCP adapters, #1672) needs a tagged pass.
 	cd sdk/go && CGO_ENABLED=1 $(TEST_CPU_ENV) go test -race -count=1 $(TEST_CPU_FLAGS) -tags qrdb_vector -run 'QRDBRAG' . ./transport/rest/ ./transport/mcp/
+	@# The mock-transport suite (#3438): no build tag and no server, so it runs here; go_packages above drops every /test/ package.
+	cd sdk/go && CGO_ENABLED=1 $(TEST_CPU_ENV) go test -race -count=1 $(TEST_CPU_FLAGS) ./test/mock/...
 	@echo "$(GREEN)✓ Go SDK unit tests passed$(NC)"
 
 .PHONY: test-sdk-go-coverage
