@@ -234,12 +234,19 @@ func (r *Runtime) AdoptLeftover(id string) error {
 }
 
 // readContainerRecord reads the container record in a bundle, which must
-// name the bundle's container.
+// name the bundle's container. Like the unit state file it is read only as a
+// regular file in the bundle: a FIFO never blocks the sweep, and a symbolic
+// link is not followed. A missing record is fs.ErrNotExist, and anything but
+// a regular file errNotRegularFile.
 func readContainerRecord(bundleDir, id string) (LeftoverContainer, error) {
 	var record LeftoverContainer
-	data, err := os.ReadFile(filepath.Join(bundleDir, containerRecordFile)) // #nosec G304 -- the path is in the runtime's own bundle directory.
+	file, err := openBundleFileForRead(filepath.Join(bundleDir, containerRecordFile))
 	if err != nil {
 		return record, err
+	}
+	data, err := io.ReadAll(file)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return record, fmt.Errorf("bundle %s: read %s: %w", id, containerRecordFile, err)
 	}
 	if err := json.Unmarshal(data, &record); err != nil {
 		return record, fmt.Errorf("bundle %s: %w", id, err)
