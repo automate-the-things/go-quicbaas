@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -274,7 +275,7 @@ func TestSpawn_RetiredSpawnRetryOnAOneSlotNodeIsNotReadmitted(t *testing.T) {
 
 	// Never dialled successfully: the RPC fails fast, after the retry.
 	agent := seenAgo("agent-oneslot", "127.0.0.1:19998", time.Second)
-	agent.HostMetrics.CPUCount = orchestration.Measured(2) // (0.90-0.25)*2 cores: room for one
+	agent.HostMetrics.CPUCount = measure.Measured(2) // (0.90-0.25)*2 cores: room for one
 	pool := balancingPool(map[string]int{}, agent)
 	pool.nodeLinkTLS = constructionNodeLinkTLS
 	var generation atomic.Value

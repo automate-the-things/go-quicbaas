@@ -76,15 +76,14 @@ func TestBarrierSeal_ForwardsTheSOPIN(t *testing.T) {
 	}{
 		{name: "stdin", stdin: "stdin-pin\n", args: []string{"--so-pin-stdin", "-y"}, want: "stdin-pin"},
 		{name: "env", env: "env-pin", args: []string{"-y"}, want: "env-pin"},
-		{name: "flag", args: []string{"--so-pin", "flag-pin", "-y"}, want: "flag-pin"},
 		{
-			name: "stdin wins over env and flag", env: "env-pin", stdin: "stdin-pin",
-			args: []string{"--so-pin-stdin", "--so-pin", "flag-pin", "-y"}, want: "stdin-pin",
+			name: "stdin wins over env", env: "env-pin", stdin: "stdin-pin",
+			args: []string{"--so-pin-stdin", "-y"}, want: "stdin-pin",
 		},
-		{name: "env wins over flag", env: "env-pin", args: []string{"--so-pin", "flag-pin", "-y"}, want: "env-pin"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(soPINEnv, "")
 			t.Setenv(barrierSOPINEnv, tc.env)
 			probe := &sealPINProbe{}
 
@@ -96,7 +95,50 @@ func TestBarrierSeal_ForwardsTheSOPIN(t *testing.T) {
 	}
 }
 
+// TestResolveSOPIN_ReadsEitherEnvName holds seal to the precedence of the
+// other barrier verbs: stdin, then QUICBAAS_SO_PIN, then
+// QUICBAAS_BARRIER_SO_PIN.
+func TestResolveSOPIN_ReadsEitherEnvName(t *testing.T) {
+	cases := []struct {
+		name      string
+		soEnv     string
+		barrier   string
+		stdin     string
+		args      []string
+		wantBound bool
+		want      string
+	}{
+		{name: "only QUICBAAS_SO_PIN", soEnv: "so-pin", args: []string{"-y"}, wantBound: true, want: "so-pin"},
+		{
+			name: "only QUICBAAS_BARRIER_SO_PIN", barrier: "barrier-pin", args: []string{"-y"},
+			wantBound: true, want: "barrier-pin",
+		},
+		{
+			name: "both set, QUICBAAS_SO_PIN wins", soEnv: "so-pin", barrier: "barrier-pin",
+			args: []string{"-y"}, wantBound: true, want: "so-pin",
+		},
+		{name: "neither set", args: []string{"-y"}},
+		{
+			name: "stdin wins over both", soEnv: "so-pin", barrier: "barrier-pin", stdin: "stdin-pin\n",
+			args: []string{"--so-pin-stdin", "-y"}, wantBound: true, want: "stdin-pin",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(soPINEnv, tc.soEnv)
+			t.Setenv(barrierSOPINEnv, tc.barrier)
+			probe := &sealPINProbe{}
+
+			require.NoError(t, runSeal(t, probe, tc.stdin, tc.args...))
+			require.True(t, probe.called)
+			assert.Equal(t, tc.wantBound, probe.bound)
+			assert.Equal(t, tc.want, probe.pin)
+		})
+	}
+}
+
 func TestBarrierSeal_NoSOPINBindsNone(t *testing.T) {
+	t.Setenv(soPINEnv, "")
 	t.Setenv(barrierSOPINEnv, "")
 	probe := &sealPINProbe{}
 
@@ -106,6 +148,7 @@ func TestBarrierSeal_NoSOPINBindsNone(t *testing.T) {
 }
 
 func TestBarrierSeal_SOPINIsReleasedAfterTheCall(t *testing.T) {
+	t.Setenv(soPINEnv, "")
 	t.Setenv(barrierSOPINEnv, "")
 	probe := &sealPINProbe{}
 
@@ -118,6 +161,7 @@ func TestBarrierSeal_SOPINIsReleasedAfterTheCall(t *testing.T) {
 }
 
 func TestBarrierSeal_SOPINStdinOverLimitDoesNotSeal(t *testing.T) {
+	t.Setenv(soPINEnv, "")
 	t.Setenv(barrierSOPINEnv, "")
 	probe := &sealPINProbe{}
 
@@ -128,6 +172,7 @@ func TestBarrierSeal_SOPINStdinOverLimitDoesNotSeal(t *testing.T) {
 }
 
 func TestBarrierSeal_ServerRefusalSurfaces(t *testing.T) {
+	t.Setenv(soPINEnv, "")
 	t.Setenv(barrierSOPINEnv, "")
 	t.Cleanup(resetBarrierFlags)
 	t.Cleanup(withFakeBarrier(&fakeBarrierClient{sealFunc: func(context.Context) error {
@@ -199,14 +244,13 @@ func TestBindSOPIN_BindsAndReleases(t *testing.T) {
 	assert.False(t, ok, "release must destroy the bound PIN")
 }
 
-func TestAddSOPINFlags_RegistersBothPaths(t *testing.T) {
+func TestAddSOPINFlags_RegistersStdinOnly(t *testing.T) {
 	cmd := newBarrierSealCommand()
 
 	stdin := cmd.Flags().Lookup(soPINStdinFlag)
 	require.NotNil(t, stdin, "--so-pin-stdin must be registered")
 	assert.Contains(t, stdin.Usage, "standard input")
 
-	flag := cmd.Flags().Lookup(soPINFlag)
-	require.NotNil(t, flag, "--so-pin stays accepted")
-	assert.Contains(t, flag.Usage, soPINExposureWarning)
+	assert.Nil(t, cmd.Flags().Lookup(soPINFlag),
+		"--so-pin must not be registered: a PIN on argv is visible in ps (#226)")
 }

@@ -123,7 +123,7 @@ func TestQRDBPEPRBACAuthorizer_SDKTenantctxBinding(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			err := pep.Authorize(tt.ctx, tt.subject, "kv/orders", "read")
 			if tt.wantErr {
-				assert.Error(t, err)
+				assert.True(t, isQRDBDenial(err), "want a qrdb denial, got: %v (%T)", err, err)
 				return
 			}
 			assert.NoError(t, err)

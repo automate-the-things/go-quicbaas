@@ -3,6 +3,8 @@ package sdlc
 import (
 	"context"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // A DELETE FENCE closes the window between a project delete's binding check
@@ -25,7 +27,7 @@ import (
 // THE PROTOCOL'S RULES, each closing a race the plain fence left open:
 //
 //   - ONE DELETE AT A TIME. FenceProjectDelete refuses with
-//     DeleteInProgressError while a live (younger than DeleteFenceTTL) fence
+//     orchestration.ProjectDeleteInProgressError while a live (younger than DeleteFenceTTL) fence
 //     is held; only an absent or stale fence is replaced. A second delete
 //     replacing the first's fence would let the first's clear, or the
 //     second's refusal, drop the fence the other still relies on.
@@ -58,7 +60,8 @@ const (
 	// project that survived a crashed delete can be bound or deleted again.
 	// A stale fence is never renewed, so a delete that stalled past it stops.
 	// A tombstone never goes stale.
-	DeleteFenceTTL = 10 * time.Minute
+	// It is the engine's orchestration.ProjectDeleteFenceTTL.
+	DeleteFenceTTL = orchestration.ProjectDeleteFenceTTL
 
 	// fenceWriteAttempts bounds the rounds a fence write retries after losing
 	// the slot to another writer.
@@ -99,11 +102,11 @@ func deleteFenceKey(projectID string) string {
 // ClearProjectDeleteFence (the delete was refused or failed).
 //
 // A live fence held by another delete refuses this one with
-// *DeleteInProgressError, whether or not it is unsettled; a stale fence (a
+// *orchestration.ProjectDeleteInProgressError, whether or not it is unsettled; a stale fence (a
 // crashed delete's) is replaced. A stale unsettled fence is taken over and
 // stays unsettled: its delete may still apply, so only the new holder's
 // settlement removes it. A tombstone means the project is already deleted, and is reported as
-// *NotFoundError.
+// a *NotFoundError that also matches orchestration.ErrProjectNotFound.
 func (s *Store) FenceProjectDelete(ctx context.Context, tenantID, projectID string) (string, error) {
 	if err := validateKeySegment("project_id", projectID); err != nil {
 		return "", err
@@ -125,10 +128,10 @@ func (s *Store) FenceProjectDelete(ctx context.Context, tenantID, projectID stri
 		now := s.now()
 		if held != nil && held.ProjectID == projectID {
 			if held.Deleted {
-				return "", &NotFoundError{Entity: deletedProjectEntity, TenantID: tenantID, ID: projectID}
+				return "", &projectTombstoneError{NotFoundError{Entity: deletedProjectEntity, TenantID: tenantID, ID: projectID}}
 			}
 			if now.Sub(held.CreatedAt) < DeleteFenceTTL {
-				return "", &DeleteInProgressError{TenantID: tenantID, ProjectID: projectID}
+				return "", &deleteInProgressError{orchestration.ProjectDeleteInProgressError{TenantID: tenantID, ProjectID: projectID}}
 			}
 		}
 		fence := &deleteFence{

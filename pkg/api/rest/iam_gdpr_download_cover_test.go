@@ -90,8 +90,8 @@ func TestDownloadExport_NotReady(t *testing.T) {
 	// Create an export (status pending/processing).
 	w := httptest.NewRecorder()
 	body, _ := json.Marshal(map[string]interface{}{"format": "json"})
-	handler.RequestDataExport(w, withChiParams(
-		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams))
+	handler.RequestDataExport(w, asAccountOwner(withChiParams(
+		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams)))
 	require.Equal(t, http.StatusAccepted, w.Code)
 	var exp map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&exp))
@@ -112,8 +112,8 @@ func TestDownloadExport_Completed(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	body, _ := json.Marshal(map[string]interface{}{"format": "json"})
-	handler.RequestDataExport(w, withChiParams(
-		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams))
+	handler.RequestDataExport(w, asAccountOwner(withChiParams(
+		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams)))
 	require.Equal(t, http.StatusAccepted, w.Code)
 	var exp map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&exp))
@@ -139,8 +139,8 @@ func TestDownloadExport_WrongUser(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	body, _ := json.Marshal(map[string]interface{}{"format": "json"})
-	handler.RequestDataExport(w, withChiParams(
-		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams))
+	handler.RequestDataExport(w, asAccountOwner(withChiParams(
+		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams)))
 	require.Equal(t, http.StatusAccepted, w.Code)
 	var exp map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&exp))
@@ -163,9 +163,9 @@ func TestRequestDataExport_RefusesNonJSONFormats(t *testing.T) {
 			w := httptest.NewRecorder()
 			body, err := json.Marshal(map[string]interface{}{"format": format})
 			require.NoError(t, err)
-			handler.RequestDataExport(w, withChiParams(
+			handler.RequestDataExport(w, asAccountOwner(withChiParams(
 				httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)),
-				map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser}))
+				map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser})))
 			assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
 		})
 	}
@@ -182,8 +182,8 @@ func TestDownloadExport_StoredCSVFormatDownloadsAsJSON(t *testing.T) {
 	w := httptest.NewRecorder()
 	body, err := json.Marshal(map[string]interface{}{"format": "json"})
 	require.NoError(t, err)
-	handler.RequestDataExport(w, withChiParams(
-		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams))
+	handler.RequestDataExport(w, asAccountOwner(withChiParams(
+		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams)))
 	require.Equal(t, http.StatusAccepted, w.Code)
 	var exp map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&exp))
@@ -241,8 +241,8 @@ func TestDownloadExport_Conflict(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	body, _ := json.Marshal(map[string]interface{}{"format": "json"})
-	handler.RequestDataExport(w, withChiParams(
-		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams))
+	handler.RequestDataExport(w, asAccountOwner(withChiParams(
+		httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body)), userParams)))
 	require.Equal(t, http.StatusAccepted, w.Code)
 	var exp map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&exp))
