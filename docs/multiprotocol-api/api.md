@@ -676,7 +676,7 @@ Response:
 ### Cluster Status
 
 Cluster status and membership are go-qrdb's; QuicBaaS serves no
-`/api/v1/cluster/...` routes. go-qrdb answers `GET /status` on the node:
+status or membership route under `/api/v1/cluster/`. go-qrdb answers `GET /status` on the node:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" https://localhost:8443/status
