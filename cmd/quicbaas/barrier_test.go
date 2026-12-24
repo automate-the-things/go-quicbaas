@@ -18,7 +18,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,6 +66,24 @@ type fakeBarrierClient struct {
 	officerListFunc        func(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error)
 	officerClaimStatusFunc func(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error)
 	lastOfficerRegisterReq *qrdbtransport.OfficerRegisterRequest
+
+	hasRecoveryFunc     func(ctx context.Context) (*qrdbtransport.BarrierHasRecoveryKeysResponse, error)
+	deleteRecoveryErr   error
+	deleteRecoveryCalls int
+}
+
+// BarrierHasRecoveryKeys delegates to the injected func.
+func (f *fakeBarrierClient) BarrierHasRecoveryKeys(ctx context.Context) (*qrdbtransport.BarrierHasRecoveryKeysResponse, error) {
+	if f.hasRecoveryFunc != nil {
+		return f.hasRecoveryFunc(ctx)
+	}
+	return &qrdbtransport.BarrierHasRecoveryKeysResponse{}, nil
+}
+
+// BarrierDeleteRecoveryKeys counts the call and returns the injected error.
+func (f *fakeBarrierClient) BarrierDeleteRecoveryKeys(context.Context) error {
+	f.deleteRecoveryCalls++
+	return f.deleteRecoveryErr
 }
 
 // BarrierGenerateRootToken records the request and delegates to the injected func.
@@ -897,6 +917,98 @@ func TestBarrierRecoveryRecover_ReadsSharesFile(t *testing.T) {
 	require.NotNil(t, fc.lastRecoverReq)
 	assert.Equal(t, []string{"key-a", "key-b", "key-c"}, fc.lastRecoverReq.Keys,
 		"--shares-file was accepted but its keys did not reach the SDK")
+}
+
+// =============================================================================
+// recovery status / recovery delete
+// =============================================================================
+
+// runBarrierGroup runs one `barrier ...` command line against fc, through the
+// command tree, and returns what it printed.
+func runBarrierGroup(t *testing.T, fc *fakeBarrierClient, stdin string, args ...string) (string, error) {
+	t.Helper()
+	defer resetBarrierFlags()
+	defer withFakeBarrier(fc)()
+
+	cmd := newBarrierCommand()
+	cmd.SilenceUsage = true
+	cmd.SetArgs(args)
+	cmd.SetIn(strings.NewReader(stdin))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+// TestBarrierRecoveryStatus_PrintsTheServersAnswer proves both answers reach
+// the operator, so a constant would fail.
+func TestBarrierRecoveryStatus_PrintsTheServersAnswer(t *testing.T) {
+	for _, has := range []bool{true, false} {
+		fc := &fakeBarrierClient{hasRecoveryFunc: func(context.Context) (*qrdbtransport.BarrierHasRecoveryKeysResponse, error) {
+			return &qrdbtransport.BarrierHasRecoveryKeysResponse{HasKeys: has}, nil
+		}}
+
+		out, err := runBarrierGroup(t, fc, "", "recovery", "status", "--output", "json")
+		require.NoError(t, err)
+		var got map[string]bool
+		require.NoError(t, json.Unmarshal([]byte(out), &got), "output: %s", out)
+		assert.Equal(t, map[string]bool{"has_recovery_keys": has}, got)
+
+		out, err = runBarrierGroup(t, fc, "", "recovery", "status")
+		require.NoError(t, err)
+		assert.Regexp(t, fmt.Sprintf(`Recovery Keys Exist:\s+%t`, has), out)
+	}
+}
+
+// TestBarrierRecoveryStatus_ServerErrorIsReturned proves a refused status is
+// an error, never a "no recovery keys" answer.
+func TestBarrierRecoveryStatus_ServerErrorIsReturned(t *testing.T) {
+	fc := &fakeBarrierClient{hasRecoveryFunc: func(context.Context) (*qrdbtransport.BarrierHasRecoveryKeysResponse, error) {
+		return nil, errors.New("permission denied")
+	}}
+	out, err := runBarrierGroup(t, fc, "", "recovery", "status")
+	require.ErrorContains(t, err, "permission denied")
+	assert.NotContains(t, out, "Recovery Keys Exist")
+}
+
+// TestBarrierRecoveryDelete covers the confirmation: only "yes" or -y deletes.
+func TestBarrierRecoveryDelete(t *testing.T) {
+	cases := []struct {
+		name      string
+		stdin     string
+		args      []string
+		wantCalls int
+		wantOut   string
+		wantErr   string
+	}{
+		{name: "assume yes", args: []string{"-y"}, wantCalls: 1, wantOut: "Recovery keys deleted"},
+		{name: "answered yes", stdin: "yes\n", wantCalls: 1, wantOut: "Recovery keys deleted"},
+		{name: "answered no", stdin: "no\n", wantOut: "Delete cancelled"},
+		{name: "no answer", wantErr: "failed to read confirmation"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeBarrierClient{}
+			out, err := runBarrierGroup(t, fc, tc.stdin, append([]string{"recovery", "delete"}, tc.args...)...)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantCalls, fc.deleteRecoveryCalls)
+			assert.Contains(t, out, tc.wantOut)
+		})
+	}
+}
+
+// TestBarrierRecoveryDelete_ServerErrorIsReturned proves a refused delete is
+// not reported as done.
+func TestBarrierRecoveryDelete_ServerErrorIsReturned(t *testing.T) {
+	fc := &fakeBarrierClient{deleteRecoveryErr: errors.New("permission denied")}
+	out, err := runBarrierGroup(t, fc, "", "recovery", "delete", "-y")
+	require.ErrorContains(t, err, "permission denied")
+	assert.NotContains(t, out, "Recovery keys deleted")
 }
 
 // TestBarrierRecoveryRecover_MutuallyExclusive rejects --share + --shares-file,

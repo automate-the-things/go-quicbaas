@@ -1383,6 +1383,8 @@ func TestBarrierEmbeddedDispatch(t *testing.T) {
 		{"recovery_recover", func(*testing.T) CommandDef {
 			return BarrierRecoveryRecoverCommand([]string{"a2V5MQ==", "a2V5Mg=="})
 		}},
+		{"recovery_status", func(*testing.T) CommandDef { return BarrierRecoveryStatusCommand() }},
+		{"recovery_delete", func(*testing.T) CommandDef { return BarrierRecoveryDeleteCommand() }},
 	}
 	for _, tc := range refused {
 		tc := tc
@@ -1770,7 +1772,25 @@ func TestBarrierRekey_ValidationErrors(t *testing.T) {
 // Tests: recovery generate + recover (per-test daemon)
 // =============================================================================
 
-// TestBarrierRecovery_Dispatch verifies the recovery generate/recover
+// assertRecoveryKeysExist runs `barrier recovery status --output json` and
+// checks the daemon's answer.
+func assertRecoveryKeysExist(t *testing.T, runner *TestRunner, want bool) {
+	t.Helper()
+	stdout, stderr, err := runner.Run(BarrierRecoveryStatusCommand())
+	require.NoErrorf(t, err, "barrier recovery status: stdout=%s stderr=%s", stdout, stderr)
+	start := strings.Index(stdout, "{")
+	require.GreaterOrEqualf(t, start, 0, "recovery status printed no JSON object: %s", stdout)
+	var got struct {
+		HasRecoveryKeys *bool `json:"has_recovery_keys"`
+	}
+	require.NoErrorf(t, json.Unmarshal(bytes.TrimSpace([]byte(stdout[start:])), &got),
+		"decode JSON: %s", stdout)
+	require.NotNilf(t, got.HasRecoveryKeys, "recovery status has no has_recovery_keys field: %s", stdout)
+	assert.Equalf(t, want, *got.HasRecoveryKeys, "recovery status: %s", stdout)
+}
+
+// TestBarrierRecovery_Dispatch verifies the recovery
+// generate/status/delete/recover
 // request wiring across every transport against a SERVER-INITIALISED
 // software daemon.
 //
@@ -1789,7 +1809,7 @@ func TestBarrierRekey_ValidationErrors(t *testing.T) {
 // require bypassing the officer-enrollment ceremony — forbidden. The
 // end-to-end recovery lifecycle belongs to the ceremony suite.
 //
-// What this test DOES guarantee is that both verbs dispatch over every
+// What this test DOES guarantee is that the recovery verbs dispatch over every
 // transport and the daemon's canonical rejection is surfaced (not a CLI
 // crash or a malformed-envelope decode failure), so a regression in any
 // transport's recovery marshalling/decoding still fails in exactly one
@@ -1826,22 +1846,25 @@ func TestBarrierRecovery_Dispatch(t *testing.T) {
 			"recovery generate must surface the canonical officers rejection: stdout=%s stderr=%s",
 			stdout, stderr)
 
-		// 4. Seal, then recovery recover with placeholder keys → rejected.
-		//    GenerateRecoveryKeys persists the recovery METADATA before the
+		// 4. GenerateRecoveryKeys persists the recovery METADATA before the
 		//    distributor runs, so after the officers rejection above the
 		//    daemon carries a 2-of-3 recovery meta with NO distributed
-		//    shares: bogus share values fail the Shamir combine ("failed to
-		//    combine shares"). A daemon whose generate never persisted meta
-		//    would reject with "recovery keys not found" instead — both are
-		//    canonical daemon-side rejections proving the verb dispatched.
+		//    shares. `recovery status` reports it, `recovery delete` removes
+		//    it, and `recovery status` then reports none.
+		assertRecoveryKeysExist(t, runner, true)
+		runner.RunAndAssert(BarrierRecoveryDeleteCommand())
+		assertRecoveryKeysExist(t, runner, false)
+
+		// 5. Seal, then recovery recover with placeholder keys → rejected.
+		//    The delete removed the metadata, so the canonical daemon-side
+		//    rejection is "recovery keys not found".
 		runner.RunAndAssert(BarrierSealAssumeYesCommand())
 		stdout, stderr, err = runner.Run(BarrierRecoveryRecoverCommand([]string{"key-a", "key-b"}))
 		combined = stdout + stderr
 		require.Errorf(t, err,
 			"recovery recover without distributed recovery keys must be rejected: stdout=%s stderr=%s",
 			stdout, stderr)
-		recoverRejected := strings.Contains(combined, "failed to combine shares") ||
-			strings.Contains(combined, "recovery keys not found") ||
+		recoverRejected := strings.Contains(combined, "recovery keys not found") ||
 			strings.Contains(combined, "qrdb_barrier_recovery_recover")
 		assert.Truef(t, recoverRejected,
 			"recovery recover must surface a canonical daemon-side rejection: stdout=%s stderr=%s",
