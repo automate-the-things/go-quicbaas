@@ -378,6 +378,9 @@ func (l *Loader) applyEnvironmentOverrides(cfg *Config) error {
 		EnvDuration("QUICBAAS_MESSAGING_DEDUP_WINDOW", &cfg.Messaging.DedupWindow),
 		EnvBool("QUICBAAS_MESSAGING_WATCH_BRIDGE_ENABLED", &cfg.Messaging.WatchBridge.Enabled),
 
+		// Plugin host
+		EnvBool("QUICBAAS_PLUGIN_HOST_ENABLED", &cfg.PluginHost.Enabled),
+
 		// Orchestration
 		EnvBool("QUICBAAS_ORCHESTRATION_ENABLED", &cfg.Orchestration.Enabled),
 		EnvDuration("QUICBAAS_ORCHESTRATION_HEARTBEAT_TIMEOUT", &cfg.Orchestration.HeartbeatTimeout),

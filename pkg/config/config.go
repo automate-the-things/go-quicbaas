@@ -512,6 +512,7 @@ type Config struct {
 	RAG           RAGConfig           `mapstructure:"rag"`
 	Scheduler     SchedulerConfig     `mapstructure:"scheduler"`
 	Messaging     MessagingConfig     `mapstructure:"messaging"`
+	PluginHost    PluginHostConfig    `mapstructure:"plugin_host"`
 	Orchestration OrchestrationConfig `mapstructure:"orchestration"`
 	SDLC          SDLCConfig          `mapstructure:"sdlc"`
 	Seal          SealConfig          `mapstructure:"seal"`
@@ -732,6 +733,14 @@ type SchedulerConfig struct {
 	// MaxConcurrentJobs limits parallel job execution.
 	// Default: 10
 	MaxConcurrentJobs int `mapstructure:"max_concurrent_jobs"`
+}
+
+// PluginHostConfig switches the host for sandboxed plugins on.
+type PluginHostConfig struct {
+	// Enabled switches the plugin host on. A build without the build tag
+	// quicbaas_plugin_host refuses to start with it set.
+	// Default: false
+	Enabled bool `mapstructure:"enabled"`
 }
 
 // MessagingConfig contains messaging and watch bridge configuration.
@@ -3191,6 +3200,7 @@ func (c *Config) Clone() *Config {
 		Scheduler:  c.Scheduler,
 		TimeSeries: c.TimeSeries,
 		Messaging:  c.Messaging,
+		PluginHost: c.PluginHost,
 		Seal:       c.Seal,
 		CA:         c.CA,
 		Crypto:     c.Crypto,

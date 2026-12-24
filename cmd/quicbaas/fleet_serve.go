@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 )
 
 // =============================================================================
@@ -200,6 +201,13 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	}
 
 	logger := cliLoggerForFleetServe()
+
+	if cfg.PluginHost.Enabled {
+		if err := pluginhost.Require(); err != nil {
+			return formatError(fmt.Errorf("plugin_host.enabled: %w", err))
+		}
+		logger.Warnf("plugin_host.enabled is set, but this build serves no plugin channel yet")
+	}
 
 	// The work dir is the owner label the runtime stamps on its containers
 	// and sweeps by, so a second runtime on it would reap this one's

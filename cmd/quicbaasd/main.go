@@ -537,6 +537,9 @@ func bindEnvVars() {
 	_ = viper.BindEnv("messaging.dedup_window")
 	_ = viper.BindEnv("messaging.watch_bridge.enabled")
 
+	// Plugin host configuration.
+	_ = viper.BindEnv("plugin_host.enabled")
+
 	// Orchestration configuration.
 	_ = viper.BindEnv("orchestration.enabled")
 
