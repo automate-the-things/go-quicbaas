@@ -14,27 +14,36 @@
 package server
 
 import (
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"context"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
-// secretsAtRestEncrypted reports whether the node's barrier encrypts stored secrets, resolved the way buildQRDBConfig resolves the seal: seal.enabled, or a strategy taken from the init marker, with a strategy other than none.
-func secretsAtRestEncrypted(cfg *config.Config) (bool, error) {
-	enabled := cfg.Seal.Enabled
-	strategy := qrdbsdk.StrategyID(cfg.Seal.Strategy)
-	if strategy == "" {
-		strategy = qrdbsdk.StrategyPassphrase
+// nodeBarrier returns the barrier that encrypts the embedded qrdb node's store,
+// or nil when the node runs without one. The ceremony services are not a
+// substitute: with the seal disabled they carry a barrier of their own that
+// encrypts none of the node's data.
+func (s *Server) nodeBarrier() barrierStatusReader {
+	svcs := s.qrdbNodeServices()
+	if svcs == nil || svcs.Barrier == nil {
+		return nil
 	}
-	resolved, _, _, fromMarker, err := resolveBarrierStrategy(cfg, cfg.Seal.StrategyExplicit)
+	return svcs.Barrier
+}
+
+// secretsAtRestEncrypted reports whether barrier, the running node's own,
+// encrypts stored secrets: it exists and its active strategy is not none. The
+// configuration is not asked, because it can disagree with the node.
+func secretsAtRestEncrypted(ctx context.Context, barrier barrierStatusReader) (bool, error) {
+	if barrier == nil {
+		return false, nil
+	}
+	status, err := barrier.BarrierStatus(ctx)
 	if err != nil {
 		return false, err
 	}
-	if resolved != "" {
-		strategy = resolved
-		if fromMarker && resolved != qrdbsdk.StrategyNone {
-			enabled = true
-		}
+	if status == nil {
+		return false, nil
 	}
-	return enabled && strategy != qrdbsdk.StrategyNone, nil
+	return status.Strategy != "" && status.Strategy != string(qrdbsdk.StrategyNone), nil
 }

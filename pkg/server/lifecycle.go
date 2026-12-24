@@ -1353,7 +1353,7 @@ func (s *Server) startSecrets() error {
 	// process-local sync.Mutex keyed by secret path, which is correct for
 	// single-node deployments. Distributed locking via qrdb's lock.Service
 	// can be wired here in a future phase for multi-node cluster mode.
-	atRestEncrypted, err := secretsAtRestEncrypted(s.config)
+	atRestEncrypted, err := secretsAtRestEncrypted(context.Background(), s.nodeBarrier())
 	if err != nil {
 		return api.NewOperationFailedError("resolve secrets seal state", err)
 	}

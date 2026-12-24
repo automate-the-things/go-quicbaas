@@ -19,35 +19,57 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 )
 
+// stubBarrier answers BarrierStatus with fixed values.
+type stubBarrier struct {
+	status *qrdbsdk.BarrierStatusInfo
+	err    error
+}
+
+func (b stubBarrier) BarrierStatus(context.Context) (*qrdbsdk.BarrierStatusInfo, error) {
+	return b.status, b.err
+}
+
 func TestSecretsAtRestEncrypted(t *testing.T) {
+	strategy := func(id string) stubBarrier {
+		return stubBarrier{status: &qrdbsdk.BarrierStatusInfo{Strategy: id}}
+	}
 	tests := []struct {
-		name     string
-		enabled  bool
-		strategy string
-		want     bool
+		name    string
+		barrier barrierStatusReader
+		want    bool
+		wantErr error
 	}{
-		{"seal off", false, "passphrase", false},
-		{"seal on with passphrase", true, "passphrase", true},
-		{"seal on with default strategy", true, "", true},
-		{"seal on with strategy none", true, "none", false},
-		{"seal off with strategy none", false, "none", false},
+		{name: "no barrier"},
+		{name: "status error", barrier: stubBarrier{err: assert.AnError}, wantErr: assert.AnError},
+		{name: "nil status", barrier: stubBarrier{}},
+		{name: "empty strategy", barrier: strategy("")},
+		{name: "strategy none", barrier: strategy(string(qrdbsdk.StrategyNone))},
+		{name: "strategy passphrase", barrier: strategy(string(qrdbsdk.StrategyPassphrase)), want: true},
+		{name: "another strategy", barrier: strategy("tpm2"), want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := createTestConfig(t)
-			cfg.Seal.Enabled = tt.enabled
-			cfg.Seal.Strategy = tt.strategy
-			got, err := secretsAtRestEncrypted(cfg)
-			require.NoError(t, err)
+			got, err := secretsAtRestEncrypted(context.Background(), tt.barrier)
+			require.ErrorIs(t, err, tt.wantErr)
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// TestNodeBarrier_AbsentIsNil: without a node, and with a node that runs
+// without a seal, the barrier is a plain nil and not a nil inside an interface.
+func TestNodeBarrier_AbsentIsNil(t *testing.T) {
+	srv := withTempServer(t)
+	assert.True(t, srv.nodeBarrier() == nil, "no node")
+	withSecretsTestNode(t, srv)
+	assert.True(t, srv.nodeBarrier() == nil, "a node without a seal")
 }
 
 func TestStartSecrets_WithoutSealRefuses(t *testing.T) {
@@ -63,10 +85,43 @@ func TestStartSecrets_WithoutSealRefuses(t *testing.T) {
 	require.ErrorIs(t, err, secrets.ErrAtRestEncryptionRequired)
 }
 
-func TestStartSecrets_WithSealStores(t *testing.T) {
+// withSealedSecretsTestNode starts a really sealed node, as startService
+// leaves it when it calls startSecrets.
+func withSealedSecretsTestNode(t *testing.T) *Server {
+	t.Helper()
+	srv := newSealedStandaloneServer(t)
+	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
+	return srv
+}
+
+// TestStartSecrets_ConfigCannotClaimASeal: the node runs without a barrier, so
+// a configuration that says otherwise does not let secrets through.
+func TestStartSecrets_ConfigCannotClaimASeal(t *testing.T) {
 	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Seal.Enabled = true
 	srv.config.Seal.Strategy = "passphrase"
+	require.NoError(t, srv.startSecrets())
+
+	err := srv.secretsManager.Store(context.Background(), "app/db", map[string][]byte{"password": []byte("v")}, nil)
+	require.ErrorIs(t, err, secrets.ErrAtRestEncryptionRequired)
+}
+
+// TestStartSecrets_TheNodesSealCounts: the node's barrier encrypts its store,
+// so secrets work whatever the configuration says.
+func TestStartSecrets_TheNodesSealCounts(t *testing.T) {
+	srv := withSealedSecretsTestNode(t)
+	srv.config.Seal.Enabled = false
+	require.NoError(t, srv.startSecrets())
+
+	ctx := context.Background()
+	require.NoError(t, srv.secretsManager.Store(ctx, "app/db", map[string][]byte{"password": []byte("v")}, nil))
+	data, _, err := srv.secretsManager.Get(ctx, "app/db")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("v"), data["password"])
+}
+
+func TestStartSecrets_WithSealStores(t *testing.T) {
+	srv := withSealedSecretsTestNode(t)
 	require.NoError(t, srv.startSecrets())
 
 	ctx := context.Background()
