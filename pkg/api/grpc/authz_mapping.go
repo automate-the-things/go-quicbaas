@@ -361,14 +361,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.v1.QuicBaaS/UpgradeNode":          {"admin", "drain"},
 	"/quicbaas.v1.QuicBaaS/GetUpgradeStatus":     {"admin", "status"},
 
-	// ---- quicbaas.v1.QuicBaaS: cache (admin capabilities) ----
+	// ---- quicbaas.v1.QuicBaaS: cache ----
 	"/quicbaas.v1.QuicBaaS/GetCacheStats":  {"admin", "status"},
 	"/quicbaas.v1.QuicBaaS/GetCacheConfig": {"admin", "status"},
-	// The cache is one store every tenant shares, so its flush is a
-	// cross-tenant operation on shared state: the Security Officer's alone
-	// (permission.SharedStateManage, #1656).
+	// The cache is one store every tenant shares, so its flush and its config
+	// update are cross-tenant operations on shared state: the Security
+	// Officer's alone (permission.SharedStateManage, #1656, #3156).
 	"/quicbaas.v1.QuicBaaS/ClearCache":        {"shared_state", "manage"},
-	"/quicbaas.v1.QuicBaaS/UpdateCacheConfig": {"admin", "capabilities"},
+	"/quicbaas.v1.QuicBaaS/UpdateCacheConfig": {"shared_state", "manage"},
 
 	// ---- quicbaas.v1.QuicBaaS: backup ----
 	"/quicbaas.v1.QuicBaaS/CreateBackup":  {"backup", "create"},
@@ -1266,12 +1266,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.rag.v1.RAGService/BuildContext": {"rag", "query"},
 
 	// ---- quicbaas.embedding.v1.EmbeddingService ----
+	// The cache flush and the default-provider change act on state every
+	// tenant shares: shared_state:manage, system tenant only (#3156).
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate":           {"embedding", "embed"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingBatchGenerate":      {"embedding", "embed"},
-	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache":         {"admin", "capabilities"},
+	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache":         {"shared_state", "manage"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingListProviders":      {"embedding", "list_models"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetProviderInfo":    {"embedding", "list_models"},
-	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider": {"admin", "capabilities"},
+	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider": {"shared_state", "manage"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetCacheStats":      {"embedding", "list_models"},
 
 	// ==== qrdb.v1 composition surface ====

@@ -24,10 +24,10 @@ import (
 )
 
 // TestMain releases the tenant the multiprotocol suite's tenant principal is
-// provisioned in, and the Security Officer user its cache flushes run as.
-// Both outlive every test, so no t.Cleanup can delete them. It carries the
-// build constraint of multiprotocol_test.go, the only file of this package
-// that enrols a principal.
+// provisioned in, and the system-tenant principals: the Security Officer its
+// cache writes run as and the Admin-only user the refusal tests run as. They
+// outlive every test, so no t.Cleanup can delete them. It carries the build
+// constraint of the files of this package that enrol a principal.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if err := helpers.ReleaseDataPlaneTenants(); err != nil {
@@ -35,6 +35,9 @@ func TestMain(m *testing.M) {
 	}
 	if err := helpers.ReleaseSecurityOfficer(); err != nil {
 		fmt.Fprintf(os.Stderr, "release security officer: %v\n", err)
+	}
+	if err := helpers.ReleaseSystemAdminOnly(); err != nil {
+		fmt.Fprintf(os.Stderr, "release system admin-only principal: %v\n", err)
 	}
 	os.Exit(code)
 }
