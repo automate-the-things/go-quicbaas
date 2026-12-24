@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -664,6 +666,12 @@ func formatSecretsStoreResponse(resp *service.StoreSecretResponse, format string
 	}
 }
 
+// formatSecretsGetResponse writes a secret in the requested format. A payload
+// that decodes into a non-nil JSON object is written as that object. Any other
+// payload, including null, a JSON array, a JSON string and an empty one, is a
+// raw value: JSON and YAML give its bytes as a base64 string in "data", the
+// table prints it as text when it is valid UTF-8 and as base64 otherwise, and
+// the raw format writes the bytes unchanged.
 func formatSecretsGetResponse(resp *service.GetSecretResponse, format string, w io.Writer) error {
 	outputFormat, err := cli.ParseOutputFormat(format)
 	if err != nil {
@@ -671,9 +679,7 @@ func formatSecretsGetResponse(resp *service.GetSecretResponse, format string, w 
 	}
 
 	var dataMap map[string]interface{}
-	if err := json.Unmarshal(resp.Data, &dataMap); err != nil {
-		return errors.Wrapf(err, errors.ErrInternal, "secrets.get", "failed to unmarshal secret data")
-	}
+	isObject := json.Unmarshal(resp.Data, &dataMap) == nil && dataMap != nil
 
 	switch outputFormat {
 	case cli.OutputFormatYAML, cli.OutputFormatJSON:
@@ -682,6 +688,9 @@ func formatSecretsGetResponse(resp *service.GetSecretResponse, format string, w 
 			"version":   resp.Version,
 			"data":      dataMap,
 			"created":   resp.CreatedAt.Format(time.RFC3339),
+		}
+		if !isObject {
+			output["data"] = base64.StdEncoding.EncodeToString(resp.Data)
 		}
 		if outputFormat == cli.OutputFormatYAML {
 			return writeSecretsYAML(w, output)
@@ -696,12 +705,28 @@ func formatSecretsGetResponse(resp *service.GetSecretResponse, format string, w 
 		fmt.Fprintf(tw, "Version:\t%d\n", resp.Version)
 		fmt.Fprintf(tw, "Created:\t%s\n", resp.CreatedAt.Format(time.RFC3339))
 		fmt.Fprintf(tw, "\nData:\n")
+		if !isObject {
+			// The value goes past the tabwriter, which would rewrite its tabs.
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			value := string(resp.Data)
+			if !utf8.Valid(resp.Data) {
+				value = base64.StdEncoding.EncodeToString(resp.Data)
+			}
+			_, err := fmt.Fprintf(w, "  %s\n", value)
+			return err
+		}
 		for k, v := range dataMap {
 			fmt.Fprintf(tw, "  %s:\t%v\n", k, v)
 		}
 		return tw.Flush()
 
 	default:
+		if !isObject {
+			_, err := w.Write(resp.Data)
+			return err
+		}
 		for k, v := range dataMap {
 			fmt.Fprintf(w, "%s=%v\n", k, v)
 		}
