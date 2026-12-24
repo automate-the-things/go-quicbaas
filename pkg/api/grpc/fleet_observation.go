@@ -15,6 +15,7 @@ package grpc
 
 import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -59,11 +60,11 @@ func fleetObservationFromProto(in *pb.FleetNodeObservation) *orchestration.Fleet
 	return report.Observation()
 }
 
-func hostMetricsFromProto(in *pb.FleetHostMetrics) *orchestration.HostMetrics {
+func hostMetricsFromProto(in *pb.FleetHostMetrics) *fleetregistry.HostMetrics {
 	if in == nil {
 		return nil
 	}
-	sample := &orchestration.HostMetrics{
+	sample := &fleetregistry.HostMetrics{
 		CPUUtilization:     readingFromProto(in.GetCpuUtilization()),
 		CPUCount:           readingFromProto(in.GetCpuCount()),
 		Load1:              readingFromProto(in.GetLoad1()),

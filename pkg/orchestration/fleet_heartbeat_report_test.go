@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
@@ -39,7 +40,7 @@ func TestFleetHeartbeatReport_ObservationCopiesEveryField(t *testing.T) {
 	agents := []string{}
 	images := []string{"img:1"}
 	relay := true
-	sample := &HostMetrics{CollectedAt: time.Unix(100, 0), CPUCount: measure.Measured(8)}
+	sample := &fleetregistry.HostMetrics{CollectedAt: time.Unix(100, 0), CPUCount: measure.Measured(8)}
 	report := &FleetHeartbeatReport{
 		Backends:          &backends,
 		MaxConcurrentJobs: 2,
