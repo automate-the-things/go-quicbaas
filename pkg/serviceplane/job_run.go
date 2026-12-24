@@ -103,7 +103,7 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 	// before the job is stored or granted anything.
 	if a, ok := p.launcher.(ManifestAdmitter); ok {
 		if err := a.AdmitManifest(&j.Manifest); err != nil {
-			return nil, p.jobFail("deploy", tenant, j.Name, "", ErrInvalidManifest, err)
+			return nil, p.jobFail("deploy", tenant, j.Name, "", admitSentinel(err), err)
 		}
 	}
 	gen, err := newGeneration()

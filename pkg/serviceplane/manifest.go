@@ -73,8 +73,9 @@ type Manifest struct {
 	// confidential-vm. kata-qemu-snp and kata-qemu-tdx are accepted for
 	// confidential-vm; empty is node. The field stays as it was signed:
 	// ResolveIsolationClass answers the class it names. Absent leaves the
-	// signed payload as it was before the field existed. The launcher does
-	// not act on the class yet.
+	// signed payload as it was before the field existed. A confidential-vm
+	// unit runs through the node's sandbox provider, and is refused with
+	// ErrSandboxProvider where there is none.
 	IsolationClass IsolationClass `json:"isolationClass,omitempty"`
 }
 
