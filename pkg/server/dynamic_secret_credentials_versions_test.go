@@ -22,6 +22,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // dscPlainSystemStore is a system credential service that cannot read
@@ -60,18 +63,20 @@ func (s *dscVersionedSystemStore) CredentialRetrieveVersion(_ context.Context, n
 }
 
 // The system adapter reads a credential's retained versions through the
-// system service, and refuses when that service cannot read them.
+// system service. Over a service that cannot read them it is no version
+// reader at all, so the generator's teardown check sees what it lacks.
 func TestSystemStoreAdapter_Versions(t *testing.T) {
 	ctx := context.Background()
 
-	plain := systemStoreAdapter{svc: dscPlainSystemStore{}}
-	_, err := plain.ListVersions(ctx, "n")
-	require.ErrorIs(t, err, errNoSystemCredentialVersions)
-	_, err = plain.RetrieveVersion(ctx, "n", 1)
-	require.ErrorIs(t, err, errNoSystemCredentialVersions)
+	plain := systemStoreFor(dscPlainSystemStore{})
+	_, isReader := plain.(credstore.VersionReader)
+	require.False(t, isReader, "a system store that cannot read versions claims it can")
+	_, isRetriever := plain.(credstore.Retriever)
+	require.True(t, isRetriever)
 
 	sys := &dscVersionedSystemStore{}
-	versioned := systemStoreAdapter{svc: sys}
+	versioned, ok := systemStoreFor(sys).(credstore.VersionReader)
+	require.True(t, ok, "a system store that reads versions is no version reader")
 	versions, err := versioned.ListVersions(ctx, "cred-a")
 	require.NoError(t, err)
 	require.Len(t, versions, 2)
@@ -88,4 +93,35 @@ func TestSystemStoreAdapter_Versions(t *testing.T) {
 	require.ErrorIs(t, err, sys.err)
 	_, err = versioned.RetrieveVersion(ctx, "cred-a", 1)
 	require.ErrorIs(t, err, sys.err)
+}
+
+// dscCountingPlainSystemStore is a system credential service that cannot read
+// retained versions, and counts the values written to it.
+type dscCountingPlainSystemStore struct {
+	dscPlainSystemStore
+	puts int
+}
+
+func (s *dscCountingPlainSystemStore) CredentialStore(context.Context, string, []byte) error {
+	s.puts++
+	return nil
+}
+
+// A system-scope mint into a system credential service that cannot read
+// retained versions is refused before anything is written: the generator
+// could not finish that credential's teardown.
+func TestDynamicSecretCredentials_SystemStoreWithoutVersionsIsRefused(t *testing.T) {
+	sys := &dscCountingPlainSystemStore{}
+	gen, err := credstore.NewGenerator(dynamicCredentialStores(nil, sys, credentialTenantScope))
+	require.NoError(t, err)
+
+	_, err = gen.Generate(tenantctx.WithSystem(context.Background()), dscRole())
+	require.ErrorIs(t, err, credstore.ErrStoreCannotTearDown)
+	require.Zero(t, sys.puts, "a credential was minted into a store that cannot tear it down")
+
+	versioned := &dscVersionedSystemStore{}
+	gen, err = credstore.NewGenerator(dynamicCredentialStores(nil, versioned, credentialTenantScope))
+	require.NoError(t, err)
+	_, err = gen.Generate(tenantctx.WithSystem(context.Background()), dscRole())
+	require.NoError(t, err, "a system store that reads versions was refused")
 }
