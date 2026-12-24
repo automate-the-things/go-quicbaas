@@ -19,7 +19,10 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"slices"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // Token endpoint auth method constants (RFC 8705).
@@ -87,14 +90,33 @@ func ValidateCertThumbprint(thumbprint string) error {
 // trusted root pool and whose Subject DN or SAN dNSName matches the registered
 // client metadata (RFC 8705 §2.1).
 type pkiClientAuth struct {
-	roots   *x509.CertPool
-	storage AppStorage
+	roots       *x509.CertPool
+	rootsSource func() *x509.CertPool
+	storage     AppStorage
 }
 
 // NewPKIClientAuth creates a PKI-based client authenticator.
 // roots is the operator-managed pool of trusted CA certificates.
 func NewPKIClientAuth(roots *x509.CertPool, storage AppStorage) MTLSClientAuthenticator {
 	return &pkiClientAuth{roots: roots, storage: storage}
+}
+
+// NewPKIClientAuthFromSource creates a PKI-based client authenticator that
+// reads the trusted pool from source at each authentication, so a trust set
+// that changes while the server runs (a cluster's member CAs) is the one each
+// chain is verified against. A nil pool from source falls back to roots.
+func NewPKIClientAuthFromSource(roots *x509.CertPool, source func() *x509.CertPool, storage AppStorage) MTLSClientAuthenticator {
+	return &pkiClientAuth{roots: roots, rootsSource: source, storage: storage}
+}
+
+// trustedRoots returns the pool a client chain is verified against.
+func (a *pkiClientAuth) trustedRoots() *x509.CertPool {
+	if a.rootsSource != nil {
+		if pool := a.rootsSource(); pool != nil {
+			return pool
+		}
+	}
+	return a.roots
 }
 
 // AuthenticateClient verifies the cert chain and resolves the OAuth2 client by
@@ -106,7 +128,7 @@ func (a *pkiClientAuth) AuthenticateClient(ctx context.Context, cert *x509.Certi
 
 	// Verify the certificate chain against the trusted root pool.
 	opts := x509.VerifyOptions{
-		Roots:     a.roots,
+		Roots:     a.trustedRoots(),
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
 	if _, err := cert.Verify(opts); err != nil {
@@ -115,7 +137,12 @@ func (a *pkiClientAuth) AuthenticateClient(ctx context.Context, cert *x509.Certi
 
 	app, err := a.storage.GetApp(ctx, clientID)
 	if err != nil {
-		return nil, ErrMTLSClientNotFound
+		// An unknown or undecodable client is a credential failure; a store
+		// fault says nothing about the client and answers unavailable.
+		if dberrors.IsNotFound(err) || errors.As(err, new(*appRecordCorruptError)) {
+			return nil, ErrMTLSClientNotFound
+		}
+		return nil, dberrors.Wrap(&clientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
 	}
 
 	if app.TokenEndpointAuthMethod != AuthMethodTLSClientAuth {
@@ -166,7 +193,12 @@ func (a *selfSignedClientAuth) AuthenticateClient(ctx context.Context, cert *x50
 
 	app, err := a.storage.GetApp(ctx, clientID)
 	if err != nil {
-		return nil, ErrMTLSClientNotFound
+		// An unknown or undecodable client is a credential failure; a store
+		// fault says nothing about the client and answers unavailable.
+		if dberrors.IsNotFound(err) || errors.As(err, new(*appRecordCorruptError)) {
+			return nil, ErrMTLSClientNotFound
+		}
+		return nil, dberrors.Wrap(&clientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
 	}
 
 	if app.TokenEndpointAuthMethod != AuthMethodSelfSignedTLSClientAuth {

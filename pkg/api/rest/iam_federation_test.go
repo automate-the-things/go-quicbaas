@@ -45,10 +45,13 @@ type mockFederationManager struct {
 	handleCallbackErr   error
 	linkAccountErr      error
 	linkAccountToken    string
+	linkAccountCode     string
 	unlinkAccountErr    error
 	getUserLinksErr     error
-	beginLoginRedirect  *iam.LoginRedirect
-	callbackResult      *iam.FederationResult
+	// userLinks is what GetUserLinks answers.
+	userLinks          []*iam.FederatedIdentity
+	beginLoginRedirect *iam.LoginRedirect
+	callbackResult     *iam.FederationResult
 	// linkedProviders names the provider IDs that have linked accounts.
 	linkedProviders map[string]bool
 	hasLinksErr     error
@@ -194,6 +197,12 @@ func (m *mockFederationManager) LinkAccount(ctx context.Context, userID uint64, 
 	return nil
 }
 
+// LinkAccountWithCode records the auth code it is asked to exchange and link.
+func (m *mockFederationManager) LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error {
+	m.linkAccountCode = authCode
+	return m.linkAccountErr
+}
+
 func (m *mockFederationManager) UnlinkAccount(ctx context.Context, userID uint64, tenantID, providerID string) error {
 	if m.unlinkAccountErr != nil {
 		return m.unlinkAccountErr
@@ -212,6 +221,9 @@ func (m *mockFederationManager) HasProviderLinks(_ context.Context, _, providerI
 func (m *mockFederationManager) GetUserLinks(ctx context.Context, userID uint64, tenantID string) ([]*iam.FederatedIdentity, error) {
 	if m.getUserLinksErr != nil {
 		return nil, m.getUserLinksErr
+	}
+	if m.userLinks != nil {
+		return m.userLinks, nil
 	}
 	return []*iam.FederatedIdentity{}, nil
 }
@@ -298,6 +310,7 @@ func TestRegisterProvider_Success(t *testing.T) {
 		ClientID:     "google-client-id",
 		ClientSecret: "google-secret",
 		Issuer:       "https://accounts.google.com",
+		JWKSURL:      "https://www.googleapis.com/oauth2/v3/certs",
 		Scopes:       []string{"openid", "email", "profile"},
 	}
 	bodyBytes, _ := json.Marshal(body)
@@ -322,6 +335,14 @@ func TestRegisterProvider_Success(t *testing.T) {
 	assert.Equal(t, string(ProviderTypeOIDC), string(resp.Type))
 	assert.Equal(t, "tenant123", resp.TenantID)
 	assert.Equal(t, "google-client-id", resp.ClientID)
+	assert.Equal(t, "https://www.googleapis.com/oauth2/v3/certs", resp.JWKSURL)
+
+	var stored *iam.ExternalProvider
+	for _, p := range fedMgr.providers {
+		stored = p
+	}
+	require.NotNil(t, stored)
+	assert.Equal(t, "https://www.googleapis.com/oauth2/v3/certs", stored.JWKSURL, "the stored provider must carry the registered JWKS URL")
 }
 
 // TestRegisterProvider_MissingTenantID tests provider registration with missing tenant ID.
@@ -1773,6 +1794,60 @@ func TestHandleFederatedCallback_ServiceError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
+// failingTakeKV refuses every guarded delete with a backend error whose text
+// must never reach a caller.
+type failingTakeKV struct {
+	*introspectMemKV
+	err error
+}
+
+func (k *failingTakeKV) CompareAndDelete(context.Context, string, []byte) (bool, error) {
+	return false, k.err
+}
+
+// TestHandleFederatedCallback_FailedStateTakeIsSanitized drives a real
+// federation manager whose state store cannot consume the state: the callback
+// answers a server error with a stable sentence, and the backend's text stays
+// out of the response (#3661).
+func TestHandleFederatedCallback_FailedStateTakeIsSanitized(t *testing.T) {
+	const backendText = "shard 7 raft log corrupt at /var/lib/quicbaas/secret-path"
+	states := iam.NewBackendStateStorage(&failingTakeKV{introspectMemKV: newIntrospectMemKV(), err: errors.New(backendText)}, nil)
+	realMgr, err := iam.NewFederationManager(
+		iam.WithProviderStorage(iam.NewMemoryProviderStorage()),
+		iam.WithLinkStorage(iam.NewMemoryFederationStorage()),
+		iam.WithStateStorage(states),
+		iam.WithFederationIdentityStore(&iam.IdentityStore{}),
+	)
+	require.NoError(t, err)
+	state := &iam.LoginState{
+		Nonce:      "state-take-fails",
+		TenantID:   "tenant123",
+		ProviderID: "provider-1",
+		ExpiresAt:  time.Now().Add(5 * time.Minute),
+	}
+	require.NoError(t, states.SaveState(context.Background(), state))
+
+	_, callbackErr := realMgr.HandleCallback(context.Background(), state.Nonce, "auth_code_123")
+	require.Error(t, callbackErr)
+
+	fedMgr := newMockFederationManager()
+	fedMgr.handleCallbackErr = callbackErr
+	handler, _ := createFederationTestHandler(fedMgr)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers/tenant123/google/callback?code=auth_code_123&state="+state.Nonce, nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("tenant_id", "tenant123")
+	rctx.URLParams.Add("provider_name", "google")
+	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+
+	rec := httptest.NewRecorder()
+	handler.HandleFederatedCallback(rec, req)
+
+	assert.GreaterOrEqual(t, rec.Code, http.StatusInternalServerError)
+	assert.NotContains(t, rec.Body.String(), backendText)
+	assert.NotContains(t, rec.Body.String(), "raft log corrupt")
+}
+
 // TestLinkAccount_ServiceError tests account linking with service error.
 func TestLinkAccount_ServiceError(t *testing.T) {
 	fedMgr := newMockFederationManager()
@@ -2001,7 +2076,7 @@ func TestUpdateProvider_AllFields(t *testing.T) {
 	newAuthURL := "https://new-issuer.com/auth"
 	newTokenURL := "https://new-issuer.com/token"
 	newUserInfoURL := "https://new-issuer.com/userinfo"
-	_ = "https://new-issuer.com/.well-known/jwks.json"
+	newJWKSURL := "https://new-issuer.com/.well-known/jwks.json"
 	newScopes := []string{"openid", "email"}
 	newClaimMapping := map[string]string{"email": "e_mail"}
 	_ = map[string]interface{}{"key": "value"}
@@ -2015,8 +2090,8 @@ func TestUpdateProvider_AllFields(t *testing.T) {
 		AuthURL:      &newAuthURL,
 		TokenURL:     &newTokenURL,
 		UserInfoURL:  &newUserInfoURL,
-		// JWKSURL:      &newJWKSURL,
-		Scopes: &newScopes,
+		JWKSURL:      &newJWKSURL,
+		Scopes:       &newScopes,
 		// ClaimMapping: &newClaimMapping,
 		// Metadata:     &newMetadata,
 	}
@@ -2046,6 +2121,8 @@ func TestUpdateProvider_AllFields(t *testing.T) {
 	stored, err := fedMgr.GetProvider(context.Background(), "tenant123", "prov_google")
 	require.NoError(t, err)
 	assert.Equal(t, "new-secret", stored.ClientSecret, "the stored provider must keep the secret")
+	assert.Equal(t, newJWKSURL, stored.JWKSURL, "the stored provider must carry the new JWKS URL")
+	assert.Equal(t, newJWKSURL, resp.JWKSURL)
 	assert.Equal(t, "https://new-issuer.com", resp.IssuerURL)
 	assert.Equal(t, "https://new-issuer.com/auth", resp.AuthURL)
 	assert.Equal(t, "https://new-issuer.com/token", resp.TokenURL)

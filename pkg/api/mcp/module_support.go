@@ -107,7 +107,6 @@ var qrdbNativeDuplicateTools = map[string]struct{}{
 	"qrdb_barrier_rekey":                 {},
 	"qrdb_barrier_root_token":            {},
 	"qrdb_barrier_seal":                  {},
-	"qrdb_barrier_shamir_initialize":     {},
 	"qrdb_barrier_shamir_unseal_share":   {},
 	"qrdb_barrier_shamir_unseal_shares":  {},
 	"qrdb_barrier_status":                {},

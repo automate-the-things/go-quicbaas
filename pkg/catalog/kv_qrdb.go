@@ -131,9 +131,14 @@ func pageSortedKeys(keys []string, after []byte, limit int) ([][]byte, bool) {
 }
 
 // Apply sends the whole batch as one go-qrdb transaction, so an entry and
-// its index keys commit together. A batch is never split.
+// its index keys commit together. A batch is never split. The batch's
+// conditions become the transaction's compares: an expected value compares
+// the stored value, an expected absence compares the key's version with 0
+// (a missing key has version 0), and a failed compare is a
+// *KVConflictError. go-qrdb compares a missing key's value as empty, so an
+// expected empty value also gets an existence guard: version greater than 0.
 func (q *qrdbKV) Apply(ctx context.Context, batch *KVBatch) error {
-	if batch == nil || batch.Len() == 0 {
+	if batch.empty() {
 		return nil
 	}
 	ops := make([]transport.Op, 0, batch.Len())
@@ -145,9 +150,27 @@ func (q *qrdbKV) Apply(ctx context.Context, batch *KVBatch) error {
 		}
 		ops = append(ops, transport.Op{Type: transport.OpPut, Key: key, Value: op.Value})
 	}
-	resp, err := q.txn.ExecuteTransaction(ctx, &transport.TransactionRequest{SuccessOps: ops})
+	conds := batch.Conditions()
+	var compares []transport.Compare
+	for _, c := range conds {
+		key := []byte(q.namespace + string(c.Key))
+		if c.Absent {
+			compares = append(compares, transport.Compare{Key: key, Target: transport.CompareVersion, Result: transport.CompareEqual, Version: 0})
+			continue
+		}
+		compares = append(compares, transport.Compare{Key: key, Target: transport.CompareValue, Result: transport.CompareEqual, Value: c.Value})
+		if len(c.Value) == 0 {
+			// go-qrdb compares a missing key's value as empty, so an
+			// expected empty value also needs the key to exist.
+			compares = append(compares, transport.Compare{Key: key, Target: transport.CompareVersion, Result: transport.CompareGreater, Version: 0})
+		}
+	}
+	resp, err := q.txn.ExecuteTransaction(ctx, &transport.TransactionRequest{Compares: compares, SuccessOps: ops})
 	if err != nil {
 		return NewStorageError("apply", err)
+	}
+	if resp != nil && !resp.Succeeded && len(conds) > 0 {
+		return &KVConflictError{Key: string(conds[0].Key)}
 	}
 	if resp == nil || !resp.Succeeded {
 		return NewStorageError("apply", errors.New("go-qrdb transaction did not succeed"))

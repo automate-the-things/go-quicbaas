@@ -1466,6 +1466,27 @@ func (e *AuthorizeDirectError) Unwrap() error {
 	return e.OAuthError
 }
 
+// AuthorizeTenantMismatchError is returned by OIDCProvider.Authorize when the
+// authenticated end user is not in the client's tenant (#1922). The client
+// and redirect URI are already validated, so it carries access_denied and the
+// transport redirects it to the client (RFC 6749 §4.1.2.1). The description
+// names neither tenant.
+type AuthorizeTenantMismatchError struct {
+	*OAuthError
+}
+
+// newAuthorizeTenantMismatchError builds the access_denied refusal.
+func newAuthorizeTenantMismatchError() *AuthorizeTenantMismatchError {
+	return &AuthorizeTenantMismatchError{
+		OAuthError: NewOAuthError(ErrOAuthAccessDenied, "the end user is not in the client's tenant"),
+	}
+}
+
+// Unwrap returns the OAuth error, so errors.As reaches it.
+func (e *AuthorizeTenantMismatchError) Unwrap() error {
+	return e.OAuthError
+}
+
 // ErrPKCEPlainMethodNotAllowed is returned when the plain PKCE method is used.
 // OAuth 2.1 prohibits the plain method; only S256 is allowed.
 var ErrPKCEPlainMethodNotAllowed = &OAuthError{
@@ -1560,7 +1581,10 @@ func (e *HRDNotFoundError) Error() string {
 }
 
 // HRDConflictError is returned when a domain/host is already registered to a
-// different tenant, or an unregister is attempted by a non-owner.
+// different tenant, or an unregister is attempted by a non-owner. On
+// registration, Owner is the holder the store confirmed with a guarded swap;
+// it is empty when the name stayed bound to another tenant but no read named
+// a holder the store confirmed.
 type HRDConflictError struct {
 	Owner string
 }
@@ -1568,6 +1592,20 @@ type HRDConflictError struct {
 // Error implements the error interface.
 func (e *HRDConflictError) Error() string {
 	return "home-realm directory: routing entry owned by another tenant"
+}
+
+// HRDRegistrationContendedError is returned when a domain/host registration
+// could not settle who owns the name: the guarded create found the name bound,
+// yet a later read found it unbound, because the binding kept changing
+// between the two. A name that stays bound to another tenant is an
+// *HRDConflictError instead.
+type HRDRegistrationContendedError struct {
+	Attempts int
+}
+
+// Error implements the error interface.
+func (e *HRDRegistrationContendedError) Error() string {
+	return "home-realm directory: registration contended: ownership unsettled after " + strconv.Itoa(e.Attempts) + " attempts"
 }
 
 // SyncInProgressError is returned when a sync is already in progress.
