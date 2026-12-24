@@ -191,6 +191,7 @@ There is no get-by-name tool, and the SDK's MCP transport answers
 | `ProjectAlreadyExistsError` (name taken) | `409` | `AlreadyExists` |
 | `ProjectBoundError` (delete of a bound project) | `409` | `FailedPrecondition` |
 | `service.ProjectDeleteInProgressError` (another delete of the project is in flight) | `409` | `FailedPrecondition` |
+| `writerclass.RefusedError` (another writer class manages the project: update, delete, grant, revoke) | `409` | `AlreadyExists` |
 | `ProjectDeleteUnsettledError` (the project is deleted, but its tombstone could not be written) | `500` | `Internal` |
 | `ProjectInvalidError` | `400` | `InvalidArgument` |
 | `ProjectAccessDeniedError` | `403` | `Internal` (gap) |
