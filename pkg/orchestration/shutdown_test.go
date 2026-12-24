@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -148,6 +149,108 @@ func TestShutdown_LeavesAJobItCouldNotDrainForRecovery(t *testing.T) {
 // TestShutdown_RefusesToStartNewWork proves the drain is a one-way door: a
 // job launched after it began would be work the daemon has no time left to
 // do, and the transports are still accepting requests at that point.
+// waitForRunningJobs polls until the service lists exactly want as running.
+func waitForRunningJobs(t *testing.T, svc *agentServiceImpl, want []string) {
+	t.Helper()
+	deadline := time.NewTimer(drainTestGrace)
+	defer deadline.Stop()
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
+	for {
+		got := svc.runningJobIDs()
+		if slices.Equal(got, want) {
+			return
+		}
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			t.Fatalf("runningJobIDs() = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestShutdown_NamesOnlyJobsThatStillRun proves a finished job, whose record
+// the service keeps, is not reported as one the drain left running.
+func TestShutdown_NamesOnlyJobsThatStillRun(t *testing.T) {
+	svc := newTestService(t)
+	firstID, releaseFirst := startBlockedJob(t, svc, "drain-finished-before")
+	secondID, _ := startBlockedJob(t, svc, "drain-still-running")
+	want := []string{"acme/" + secondID}
+
+	releaseFirst()
+	waitForRunningJobs(t, svc, want)
+
+	ctx, cancel := context.WithTimeout(context.Background(), drainTestBound)
+	defer cancel()
+	err := svc.Shutdown(ctx)
+
+	var timedOut *DrainTimeoutError
+	if !errors.As(err, &timedOut) {
+		t.Fatalf("Shutdown() = %v, want a DrainTimeoutError", err)
+	}
+	if !slices.Equal(timedOut.Running, want) {
+		t.Fatalf("DrainTimeoutError running = %v, want exactly %v", timedOut.Running, want)
+	}
+
+	status, err := svc.GetJobStatus(ContextWithTenant(context.Background(), "acme"), "acme", firstID)
+	if err != nil {
+		t.Fatalf("GetJobStatus of the finished job: %v", err)
+	}
+	if status.JobID != firstID {
+		t.Fatalf("GetJobStatus returned job %q, want %q", status.JobID, firstID)
+	}
+}
+
+// TestShutdown_NamesACancelledJobThatHasNotReturned proves a cancelled job is
+// named for as long as its goroutine holds the drain, although its record is
+// already gone.
+func TestShutdown_NamesACancelledJobThatHasNotReturned(t *testing.T) {
+	svc := newTestService(t)
+	held := make(chan struct{})
+	running := make(chan struct{})
+	runner := &fakeRunner{name: "drain-ignores-cancel", run: func(context.Context, *JobRun) error {
+		close(running)
+		<-held
+		return nil
+	}}
+	registerJobRunnerForTest(t, runner)
+	t.Cleanup(func() {
+		close(held)
+		select {
+		case <-waitGroupDone(&svc.jobsInFlight):
+		case <-time.After(drainTestGrace):
+			t.Error("the job goroutine did not return after the runner was released")
+		}
+	})
+
+	jobID, err := svc.launchJob(context.Background(), &JobConfig{
+		TenantID: "acme", Description: "ignores its cancellation", Runner: runner.Name(),
+	}, "", nil)
+	if err != nil {
+		t.Fatalf("launchJob: %v", err)
+	}
+	select {
+	case <-running:
+	case <-time.After(drainTestGrace):
+		t.Fatal("the job's runner never started")
+	}
+	if err := svc.CancelJob(ContextWithTenant(context.Background(), "acme"), "acme", jobID); err != nil {
+		t.Fatalf("CancelJob: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), drainTestBound)
+	defer cancel()
+	err = svc.Shutdown(ctx)
+
+	var timedOut *DrainTimeoutError
+	if !errors.As(err, &timedOut) {
+		t.Fatalf("Shutdown() = %v, want a DrainTimeoutError", err)
+	}
+	if want := []string{"acme/" + jobID}; !slices.Equal(timedOut.Running, want) {
+		t.Fatalf("DrainTimeoutError running = %v, want %v", timedOut.Running, want)
+	}
+}
+
 func TestShutdown_RefusesToStartNewWork(t *testing.T) {
 	svc := newTestService(t)
 	if err := svc.Shutdown(context.Background()); err != nil {
