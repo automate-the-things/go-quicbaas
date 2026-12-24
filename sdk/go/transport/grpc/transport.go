@@ -434,6 +434,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	if isRegistryService(service) {
 		return handleRegistryRequest(ctx, conn, method, req)
 	}
+	// The service plane (#1687): SDK structs to the generated
+	// ServicesService types. This branch also serves the Unix transport.
+	if isServicesService(service) {
+		return handleServicesRequest(ctx, conn, method, req)
+	}
 
 	// The OCI registry's /v2 exchange, over the same connection.
 	if service == images.ServiceName {

@@ -130,6 +130,11 @@ type QuicBaaS interface {
 	// configured; a store that cannot be reached is reported per call.
 	Registry() RegistryService
 
+	// Services returns the service plane: signed service manifests and the
+	// seven lifecycle verbs. It is always non-nil; a node with no
+	// ServicePlaneRuntime answers ErrServicePlaneNotConfigured per call.
+	Services() ServicesService
+
 	// PIV returns the backend-scoped PIV composition service surfaced
 	// under Security().Auth().PIV(). Always configured: every verb
 	// delegates to the composed go-xkms service, whose typed errors
@@ -1773,6 +1778,10 @@ type ServiceBuilder interface {
 	// returns a typed not-configured error.
 	WithContainerAttestor(attestor ContainerAttestor) ServiceBuilder
 
+	// WithServicePlane sets the resolver of the node's service plane. When
+	// unset, every Services() verb answers ErrServicePlaneNotConfigured.
+	WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder
+
 	// WithMeasuredLaunch fills the container attestor seam with the
 	// measured-launch runtime (NewMeasuredLaunchRuntime) over the
 	// Verifier's own store, extending through the host's HostTPM. It and
@@ -1866,6 +1875,7 @@ type serviceBuilder struct {
 	caService                 interface{}
 	danePublisher             DANEPublisher
 	containerAttestor         ContainerAttestor
+	servicePlane              ServicePlaneResolver
 	measuredLaunch            *MeasuredLaunchConfig
 	attestationTrustAnchors   []*x509.Certificate
 	attestationVerifier       AttestationVerifier
@@ -1969,6 +1979,11 @@ func (b *serviceBuilder) WithCAService(caService interface{}) ServiceBuilder {
 
 func (b *serviceBuilder) WithDANEPublisher(publisher DANEPublisher) ServiceBuilder {
 	b.danePublisher = publisher
+	return b
+}
+
+func (b *serviceBuilder) WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder {
+	b.servicePlane = resolve
 	return b
 }
 

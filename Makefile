@@ -854,16 +854,6 @@ build-git-sign: ## Build the worker git signing helper (quicbaas-git-sign, git's
 	CGO_ENABLED=0 $(GOBUILD) $(BUILD_TAGS_ARG) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)-git-sign ./cmd/$(APP_NAME)-git-sign
 	@echo "$(GREEN)Build successful: $(BIN_DIR)/$(APP_NAME)-git-sign$(NC)"
 
-# Frontend build configuration
-# The frontend is built outside the checkout (Node.js worker threads hit EPERM
-# on NFS). FE_BUILD_ROOT mirrors the repository layout -- the frontend at
-# cmd/quicbaas/frontend, sdk/ as a symlink to the checkout's sdk/ -- so the
-# tracked lock's file:../../../sdk/typescript entries resolve and npm ci can
-# install it unchanged. The suffix hashes $(CURDIR), so every checkout gets
-# its own build root and concurrent worktrees never share one.
-FE_BUILD_ROOT ?= /tmp/fe-build-$(shell whoami)-$(shell printf '%s' '$(CURDIR)' | sha256sum | cut -c1-12)
-FE_BUILD_DIR := $(FE_BUILD_ROOT)/cmd/quicbaas/frontend
-
 .PHONY: _build-sdk-typescript
 
 # npm ci, not npm install — see build-sdk-typescript below.
@@ -884,34 +874,6 @@ build-sdk-typescript: ## Build TypeScript SDK (direct compilation)
 	@cd sdk/typescript && npm ci --silent && node ./node_modules/typescript/bin/tsc
 	@echo "$(GREEN)TypeScript SDK built$(NC)"
 
-.PHONY: build-frontend
-build-frontend: build-sdk-typescript ## Build frontend (handles NFS EPERM via temp dir)
-	@echo "$(BLUE)Building frontend...$(NC)"
-	@mkdir -p $(FE_BUILD_DIR)
-	@ln -sfn $(abspath sdk) $(FE_BUILD_ROOT)/sdk
-	@echo "$(YELLOW)Syncing sources to $(FE_BUILD_DIR)...$(NC)"
-	@rsync -a --delete cmd/quicbaas/frontend/ $(FE_BUILD_DIR)/ --exclude node_modules --exclude dist || exit 1
-	@echo "$(YELLOW)Running npm ci...$(NC)"
-	@cd $(FE_BUILD_DIR) && npm ci --silent
-	@test -e $(FE_BUILD_DIR)/node_modules/@quicbaas/sdk/dist/index.js \
-		|| (echo "$(RED)@quicbaas/sdk link broken — dist/index.js not reachable$(NC)" && exit 1)
-	@test -e $(FE_BUILD_DIR)/node_modules/@quicbaas/svelte-security/src/index.ts \
-		|| (echo "$(RED)@quicbaas/svelte-security link broken — src/index.ts not reachable$(NC)" && exit 1)
-	@rm -rf $(FE_BUILD_DIR)/dist
-	@echo "$(YELLOW)Running vite build...$(NC)"
-	@cd $(FE_BUILD_DIR) && bash -c "set -o pipefail; npm run build 2>&1 | tail -10" \
-		|| (echo "$(RED)Frontend build failed — see errors above$(NC)" && exit 1)
-	@test -f $(FE_BUILD_DIR)/dist/index.html \
-		|| (echo "$(RED)Frontend build produced no dist/index.html — aborting$(NC)" && exit 1)
-	@echo "$(BLUE)Copying dist back to embed location + frontend tree...$(NC)"
-	@rm -rf pkg/api/rest/ui/dist cmd/quicbaas/frontend/dist
-	@cp -r $(FE_BUILD_DIR)/dist pkg/api/rest/ui/dist
-	@cp -r $(FE_BUILD_DIR)/dist cmd/quicbaas/frontend/dist
-	@echo "$(GREEN)Frontend built$(NC)"
-
-.PHONY: build-ui
-build-ui: build-sdk-typescript build-frontend ## Build both SDK and frontend
-
 # The client binary (quicbaas) is ALWAYS built with the desktop GUI
 # embedded — matches go-qrdb and go-xkms conventions. Launch dispatch:
 #   ./bin/quicbaas              → GUI when display is present, else CLI
@@ -924,7 +886,7 @@ build-ui: build-sdk-typescript build-frontend ## Build both SDK and frontend
 CLI_DESKTOP_TAGS := desktop production webkit2_41
 
 .PHONY: build-cli
-build-cli: build-ui ## Build the client (quicbaas) — single binary with embedded desktop GUI and CLI dispatch
+build-cli: ## Build the client (quicbaas) — single binary with embedded desktop GUI and CLI dispatch
 	@echo "$(BLUE)Building $(APP_NAME) client (CLI + embedded desktop GUI)...$(NC)"
 	@if ! pkg-config --exists webkit2gtk-4.1; then \
 		echo "$(RED)Error: libwebkit2gtk-4.1-dev not found$(NC)"; \
@@ -950,9 +912,10 @@ DEPLOY_REST_PORT ?= 18444
 
 .PHONY: redeploy
 redeploy: ## Rebuild client + daemon (embedded web UI) and restart the local dev daemon
-	@# build-cli FIRST: it regenerates the frontend dist that build-daemon
-	@# embeds (pkg/api/rest/ui/dist via go:embed). The reverse order ships a
-	@# daemon whose web UI is one build stale.
+	@# Neither build regenerates the web console. It is built in
+	@# automate-the-things/quicbaas-console; copy its dist/ by hand into
+	@# pkg/api/rest/ui/dist and cmd/quicbaas/frontend/dist before this target,
+	@# and both go:embed directives pick it up.
 	@$(MAKE) build-cli
 	@$(MAKE) build-daemon
 	@echo "$(BLUE)Stopping $(APP_NAME)d (config: $(DEPLOY_CONFIG))...$(NC)"
@@ -2029,7 +1992,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier
 	fleet-enrollment fleet-runtime forge-gitea forge-github iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
-	seal-hardware secrets secrets-resolver server session-attach signalbridge \
+	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
 	workerimage
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
@@ -2082,6 +2045,7 @@ FEATURE_PATHS_seal-hardware     := test/integration/seal/
 FEATURE_PATHS_secrets           := test/integration/secrets/
 FEATURE_PATHS_secrets-resolver  := test/integration/secrets-resolver/
 FEATURE_PATHS_server            := test/integration/server/
+FEATURE_PATHS_services          := test/integration/services/
 FEATURE_PATHS_session-attach    := test/integration/session_attach/
 FEATURE_PATHS_signalbridge      := test/integration/signalbridge/ pkg/signalbridge/
 FEATURE_PATHS_standalone        := test/integration/standalone/
@@ -2416,9 +2380,6 @@ integration-test-session-attach: build-daemon ## Run session attach integration 
 integration-test-multiprotocol: build-daemon build-cli ## Run multiprotocol integration tests (the package starts its own daemon: REST, gRPC, QUIC, MCP, Unix)
 	@echo "$(BLUE)Running multiprotocol integration tests...$(NC)"
 	$(GOTEST) -v -tags integration -timeout=15m ./test/integration/multiprotocol/...
-
-.PHONY: integration-test-gui
-integration-test-gui: test-e2e ## Run GUI Playwright tests — alias for test-e2e
 
 .PHONY: integration-test-signalbridge
 integration-test-signalbridge: ## Run Signal Bridge integration tests (docker-compose: go-signal + quicbaasd + signalbridge)
@@ -3534,180 +3495,8 @@ test-sdk-js: ## Run JavaScript SDK unit tests and lint
 	@cd sdk/javascript && npm ci --silent && npm test && npm run lint
 	@echo "$(GREEN)JavaScript SDK tests and lint passed$(NC)"
 
-# npm ci installs exactly cmd/quicbaas/frontend/package-lock.json and never
-# rewrites it, so a fresh checkout (a clean CI runner) can run the suite.
-.PHONY: install-frontend
-install-frontend: ## Install frontend dependencies from the tracked lockfile
-	@echo "$(BLUE)Installing frontend dependencies...$(NC)"
-	@cd cmd/quicbaas/frontend && npm ci --silent
-
-.PHONY: test-frontend
-test-frontend: install-frontend ## Run frontend unit tests
-	@echo "$(BLUE)Running frontend tests...$(NC)"
-	@cd cmd/quicbaas/frontend && npm test
-	@echo "$(GREEN)Frontend tests passed$(NC)"
-
-.PHONY: test-e2e
-test-e2e: build-ui build-daemon ## Run Playwright E2E tests — no ACP backend required (0 skipped, 0 failed)
-	@echo "$(BLUE)Running Playwright E2E tests (chromium-no-backend project)...$(NC)"
-	@$(MAKE) stop-local >/dev/null 2>&1 || true
-	@rm -rf /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data && mkdir -p /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data
-	@rm -f /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock
-	@nohup ./bin/quicbaasd start --http-port 18080 --grpc-port 0 \
-		--unix-socket /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock \
-		--data-dir /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data --log-level warn \
-		--embedded-fleet-node --embedded-fleet-node-backend ollama \
-		>/tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-e2e.log 2>&1 & \
-	echo $$! > /tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-e2e.pid
-	@echo "$(YELLOW)Waiting for daemon readiness (up to 75s cold boot)...$(NC)"
-	@for i in $$(seq 1 75); do \
-		if curl -sk -o /dev/null -w "%{http_code}" https://localhost:18080/api/v1/health/ready 2>/dev/null | grep -q 200; then \
-			echo "$(GREEN)daemon ready$(NC)"; break; \
-		fi; sleep 1; \
-	done
-	@cd cmd/quicbaas/frontend && \
-		NODE_EXTRA_CA_CERTS=/tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data/certs/ca-chain.crt \
-		QUICBAAS_UI_URL=https://localhost:18080/ui/ \
-		QUICBAAS_DAEMON_LOG=/tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-e2e.log \
-		npx playwright test --project=chromium-no-backend; \
-		TEST_RESULT=$$?; \
-		kill -9 $$(cat /tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-e2e.pid 2>/dev/null) 2>/dev/null || true; \
-		$(MAKE) stop-local >/dev/null 2>&1 || true; \
-		exit $$TEST_RESULT
-
-.PHONY: test-e2e-acp
-test-e2e-acp: build-ui build-daemon ## Run Playwright session lifecycle tests — requires claude/codex/opencode on PATH
-	@echo "$(BLUE)Running Playwright ACP session lifecycle tests (chromium-acp project)...$(NC)"
-	@for backend in claude codex opencode; do \
-		if command -v $$backend >/dev/null 2>&1; then \
-			ACP_BACKEND=$$backend; break; \
-		fi; \
-	done; \
-	if [ -z "$$ACP_BACKEND" ]; then \
-		echo "$(RED)Error: no ACP backend found on PATH. Install claude, codex, or opencode first.$(NC)"; \
-		exit 1; \
-	fi; \
-	echo "$(GREEN)Found ACP backend: $$ACP_BACKEND$(NC)"
-	@$(MAKE) stop-local >/dev/null 2>&1 || true
-	@rm -rf /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data && mkdir -p /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data
-	@rm -f /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock
-	@nohup ./bin/quicbaasd start --http-port 18080 --grpc-port 0 \
-		--unix-socket /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock \
-		--data-dir /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data --log-level info \
-		--embedded-fleet-node --embedded-fleet-node-backend claude \
-		>/tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-e2e-acp.log 2>&1 & \
-	echo $$! > /tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-e2e-acp.pid
-	@echo "$(YELLOW)Waiting for daemon readiness (up to 75s cold boot)...$(NC)"
-	@for i in $$(seq 1 75); do \
-		if curl -sk -o /dev/null -w "%{http_code}" https://localhost:18080/api/v1/health/ready 2>/dev/null | grep -q 200; then \
-			echo "$(GREEN)daemon ready$(NC)"; break; \
-		fi; sleep 1; \
-	done
-	@cd cmd/quicbaas/frontend && \
-		NODE_EXTRA_CA_CERTS=/tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data/certs/ca-chain.crt \
-		QUICBAAS_UI_URL=https://localhost:18080/ui/ \
-		QUICBAAS_DAEMON_LOG=/tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-e2e-acp.log \
-		QUICBAAS_E2E_BACKEND=acp \
-		npx playwright test --project=chromium-acp; \
-		TEST_RESULT=$$?; \
-		kill -9 $$(cat /tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-e2e-acp.pid 2>/dev/null) 2>/dev/null || true; \
-		$(MAKE) stop-local >/dev/null 2>&1 || true; \
-		exit $$TEST_RESULT
-
-# E2E_SPEC optionally narrows test-e2e-live to one spec, e.g.
-#   make test-e2e-live E2E_SPEC=test/e2e/projects.spec.ts
-E2E_SPEC ?=
-
-.PHONY: test-e2e-live
-test-e2e-live: ## Run Playwright E2E against an ALREADY-RUNNING node as an existing tenant user
-	@echo "$(BLUE)Running Playwright E2E against a live node...$(NC)"
-	@missing=""; \
-	for v in QUICBAAS_UI_URL QUICBAAS_E2E_TENANT QUICBAAS_E2E_USER_EMAIL \
-	         QUICBAAS_E2E_ADMIN_CERT QUICBAAS_E2E_ADMIN_KEY QUICBAAS_E2E_CA; do \
-		if [ -z "$$(printenv $$v)" ]; then missing="$$missing $$v"; fi; \
-	done; \
-	if [ -n "$$missing" ]; then \
-		echo "$(RED)Error: test-e2e-live needs these in the environment:$$missing$(NC)"; \
-		echo "  QUICBAAS_UI_URL         https://<host>:<port>/ui/ of the running node"; \
-		echo "  QUICBAAS_E2E_TENANT     tenant the user belongs to"; \
-		echo "  QUICBAAS_E2E_USER_EMAIL the existing user to sign in as"; \
-		echo "  QUICBAAS_E2E_ADMIN_CERT admin client cert (enrols the user's passkey)"; \
-		echo "  QUICBAAS_E2E_ADMIN_KEY  its private key"; \
-		echo "  QUICBAAS_E2E_CA         CA the node's serving certificate chains to"; \
-		exit 1; \
-	fi; \
-	base=$$(echo "$$QUICBAAS_UI_URL" | sed -E 's#/ui/?$$##'); \
-	code=$$(curl -s --cacert "$$QUICBAAS_E2E_CA" -o /dev/null -w '%{http_code}' \
-		"$$base/api/v1/health/ready" 2>/dev/null || true); \
-	if [ "$$code" != "200" ]; then \
-		echo "$(RED)Error: $$base/api/v1/health/ready answered '$$code' with CA $$QUICBAAS_E2E_CA.$(NC)"; \
-		echo "$(RED)This target does not start a node — bring one up first.$(NC)"; \
-		exit 1; \
-	fi; \
-	echo "$(GREEN)live node ready at $$base$(NC)"; \
-	cd cmd/quicbaas/frontend && \
-		NODE_EXTRA_CA_CERTS="$$QUICBAAS_E2E_CA" \
-		npx playwright test --project=chromium-no-backend $(E2E_SPEC)
-
-.PHONY: test-e2e-docker
-test-e2e-docker: ## Run the Playwright e2e suite fully in Docker (host needs only Docker)
-	@echo "$(BLUE)Running dockerized Playwright e2e (chromium-no-backend)...$(NC)"
-	@$(MAKE) --no-print-directory stage-gomodauth
-	@COMPOSE_FILE="test/e2e/docker-compose.e2e.yml"; \
-	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_E2E)"; \
-	trap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
-	set -o pipefail; \
-	if ! $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build e2e 2>&1 | while IFS= read -r line; do echo "  $$line"; done; then \
-		echo "$(RED)Image build FAILED — refusing to run e2e against a stale cached image.$(NC)"; \
-		exit 1; \
-	fi; \
-	$(GOMODAUTH_CLEAR); \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm e2e; \
-	RESULT=$$?; \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; \
-	exit $$RESULT
-
-.PHONY: test-e2e-acp-docker
-test-e2e-acp-docker: ## Run the Playwright ACP live suite in Docker (opencode + ollama on a GPU host). Requires GPU_HOST=<host>.
-	@if [ -z "$(strip $(GPU_HOST))" ]; then \
-		echo "$(RED)Error: GPU_HOST is required (e.g. GPU_HOST=198.51.100.10). The ACP suite runs opencode against a remote ollama.$(NC)"; \
-		exit 1; \
-	fi; \
-	GPU_HOST="$(strip $(GPU_HOST))"; \
-	case "$$GPU_HOST" in *:*) : ;; *) GPU_HOST="$$GPU_HOST:11434" ;; esac; \
-	echo "$(BLUE)Running dockerized Playwright ACP e2e (opencode + ollama @ $$GPU_HOST)...$(NC)"; \
-	export QUICBAAS_E2E_SANDBOX="$(strip $(QUICBAAS_E2E_SANDBOX))"; \
-	export QUICBAAS_E2E_SANDBOX="$${QUICBAAS_E2E_SANDBOX:-0}"; \
-	export QUICBAAS_E2E_SANDBOX_IMAGE="$(QUICBAAS_E2E_SANDBOX_IMAGE)"; \
-	if [ "$$QUICBAAS_E2E_SANDBOX" = "1" ]; then \
-		echo "$(BLUE)Container-sandbox mode: building sandbox agent image $$QUICBAAS_E2E_SANDBOX_IMAGE (opencode + ollama @ $$GPU_HOST)...$(NC)"; \
-		docker build -f test/e2e/Dockerfile.sandbox-agent \
-			--label $(DOCKER_RUN_LABEL) \
-			--build-arg OLLAMA_URL="http://$$GPU_HOST" \
-			--build-arg OPENCODE_MODEL="qwen3:1.7b" \
-			-t "$(QUICBAAS_E2E_SANDBOX_IMAGE)" test/e2e \
-			2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
-	fi; \
-	COMPOSE_FILE="test/e2e/docker-compose.e2e.yml"; \
-	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_E2E)"; \
-	$(MAKE) --no-print-directory stage-gomodauth || exit 1; \
-	trap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
-	E2E_PROJECT=chromium-acp E2E_BACKEND=opencode E2E_OLLAMA_URL="http://$$GPU_HOST" \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE -f test/e2e/docker-compose.e2e-acp.yml build e2e 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
-	$(GOMODAUTH_CLEAR); \
-	E2E_PROJECT=chromium-acp E2E_BACKEND=opencode E2E_OLLAMA_URL="http://$$GPU_HOST" \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE -f test/e2e/docker-compose.e2e-acp.yml run --rm e2e; \
-	RESULT=$$?; \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; \
-	exit $$RESULT
-
-.PHONY: e2e-test
-e2e-test: ## Run end-to-end tests
-	@echo "$(BLUE)Running E2E tests...$(NC)"
-	$(GOTEST) -v -race -tags e2e ./$(TEST_DIR)/e2e/...
-
 .PHONY: test-all
-test-all: test integration-test e2e-test ## Run all tests (except FIPS - use 'make test-fips' separately)
+test-all: test integration-test ## Run all tests (except FIPS - use 'make test-fips' separately)
 	@echo "$(GREEN)✓ All tests passed!$(NC)"
 
 .PHONY: benchmark
@@ -5064,11 +4853,6 @@ dev-down: ## Stop development environment
 	@echo "$(BLUE)Stopping development environment...$(NC)"
 	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT) down --volumes --remove-orphans --rmi local
 
-.PHONY: dev-gui
-dev-gui: _build-sdk-typescript ## Launch Wails desktop GUI in development mode (hot reload)
-	@echo "$(BLUE)Starting QuicBaaS GUI in development mode...$(NC)"
-	cd cmd/quicbaas && wails dev -tags 'desktop webkit2_41 $(strip $(BUILD_TAGS))'
-
 .PHONY: watch
 watch: ## Watch for changes and rebuild
 	@echo "$(BLUE)Watching for changes...$(NC)"
@@ -5669,6 +5453,10 @@ bench-registry: ## Run service registry benchmarks
 .PHONY: integration-test-registry
 integration-test-registry: ## Run service registry CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestServiceRegistry ./test/integration/cli/..."
+
+.PHONY: integration-test-services
+integration-test-services: ## Run service plane integration tests (a real node started WithServicePlane, in the devcontainer)
+	@$(MAKE) integration-test QUICBAAS_TEST_FILTER="./test/integration/services/..."
 
 .PHONY: test-attestation
 test-attestation: ## Run attestation Verifier unit tests (service, every transport, SDK, CLI)
@@ -6305,7 +6093,6 @@ DEVCONTAINER_DIR := build/docker/devcontainer
 DEVCONTAINER_REPO := $(APP_NAME)-devcontainer
 DEVCONTAINER_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile pkg/version/toolchain.mk go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
 	sdk/typescript/package.json sdk/typescript/package-lock.json sdk/typescript/svelte-security/package.json \
-	cmd/quicbaas/frontend/package.json cmd/quicbaas/frontend/package-lock.json \
 	sdk/javascript/package.json sdk/javascript/package-lock.json
 DEVCONTAINER_HASH = $(shell cat $(DEVCONTAINER_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = $(DEVCONTAINER_REPO):toolchain-$(DEVCONTAINER_HASH)

@@ -499,6 +499,11 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	if isRegistryService(service) {
 		return t.handleRegistryRequest(ctx, method, req)
 	}
+	// The service plane (#1687): its routes carry the service name in the
+	// path.
+	if isServicesService(service) {
+		return t.handleServicesRequest(ctx, method, req)
+	}
 	// The OCI registry's /v2 exchange, sent as the /v2 request itself.
 	if service == images.ServiceName {
 		return t.handleOCIRegistryRequest(ctx, method, req)
