@@ -22,6 +22,8 @@ import (
 // TestKMSConfig_EnabledBackends proves every name in kms.enabled_backends must
 // be a backend type, so a misspelt name fails validation with a typed error.
 func TestKMSConfig_EnabledBackends(t *testing.T) {
+	// The software backend's name without its "t", as an operator may mistype it
+	misspelt := strings.Replace(string(BackendTypeSoftware), "t", "", 1)
 	cases := map[string]struct {
 		disabled bool
 		backends []BackendType
@@ -30,9 +32,9 @@ func TestKMSConfig_EnabledBackends(t *testing.T) {
 	}{
 		"known names":           {backends: []BackendType{BackendTypeSoftware, BackendTypeTPM2}},
 		"nil list":              {},
-		"misspelt name":         {backends: []BackendType{BackendTypeSoftware, "sofware"}, wantErr: true, wantName: "sofware"},
+		"misspelt name":         {backends: []BackendType{BackendTypeSoftware, BackendType(misspelt)}, wantErr: true, wantName: misspelt},
 		"empty name":            {backends: []BackendType{""}, wantErr: true},
-		"disabled unknown name": {disabled: true, backends: []BackendType{"sofware"}},
+		"disabled unknown name": {disabled: true, backends: []BackendType{BackendType(misspelt)}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
