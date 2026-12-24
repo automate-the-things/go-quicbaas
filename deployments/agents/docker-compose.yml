@@ -26,6 +26,10 @@ services:
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
+      # Secrets require a seal.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=agents-test-passphrase
     volumes:
       - quicbaas-agents-data:/data
       - quicbaas-agents-logs:/var/log/quicbaas
