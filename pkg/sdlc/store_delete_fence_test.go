@@ -52,8 +52,8 @@ func TestDeleteFence_SecondDeleteRefusedWhileLive(t *testing.T) {
 	}
 	_, err = store.FenceProjectDelete(ctx, fenceTenant, "p1")
 	var inProgress *orchestration.ProjectDeleteInProgressError
-	if !errors.As(err, &inProgress) || !errors.Is(err, orchestration.ErrProjectDeleteInProgress) {
-		t.Fatalf("second FenceProjectDelete = %v, want *orchestration.ProjectDeleteInProgressError", err)
+	if !errors.As(err, &inProgress) || !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("second FenceProjectDelete = %v, want *orchestration.ProjectDeleteInProgressError (a version conflict)", err)
 	}
 	if inProgress.TenantID != fenceTenant || inProgress.ProjectID != "p1" {
 		t.Fatalf("ProjectDeleteInProgressError = %+v", inProgress)
@@ -170,7 +170,7 @@ func TestDeleteFence_TombstoneHoldsForever(t *testing.T) {
 	if fenced, err := store.ProjectDeleteFenced(ctx, fenceTenant, "p1"); err != nil || !fenced {
 		t.Fatalf("tombstone: fenced=%v err=%v, want true whatever its age and after a clear", fenced, err)
 	}
-	if _, err := store.FenceProjectDelete(ctx, fenceTenant, "p1"); !errors.Is(err, orchestration.ErrProjectNotFound) {
+	if _, err := store.FenceProjectDelete(ctx, fenceTenant, "p1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("FenceProjectDelete over a tombstone = %v, want not found", err)
 	}
 }
@@ -310,8 +310,8 @@ func TestDeleteFence_UnsettledBecomesATombstone(t *testing.T) {
 	if err := store.MarkProjectDeleted(ctx, fenceTenant, "p1", t1); err != nil {
 		t.Fatalf("MarkProjectDeleted = %v", err)
 	}
-	if _, err := store.FenceProjectDelete(ctx, fenceTenant, "p1"); !errors.Is(err, orchestration.ErrProjectNotFound) {
-		t.Fatalf("fence over a tombstone = %v, want orchestration.ErrProjectNotFound", err)
+	if _, err := store.FenceProjectDelete(ctx, fenceTenant, "p1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("fence over a tombstone = %v, want ErrNotFound", err)
 	}
 	if err := store.ReleaseProjectDeleteFence(ctx, fenceTenant, "p1", t1); err != nil {
 		t.Fatalf("release of a tombstone = %v", err)

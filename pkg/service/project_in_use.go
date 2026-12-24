@@ -19,36 +19,34 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
-// A PROJECT IN USE is one a layer above the engine still holds, such as an
-// SDLC binding: deleting it would pull the project out from under that
-// layer, so DeleteProject refuses it (go-quicbaas#891). The engine knows no
-// such layer. It asks one ProjectInUseChecker, which may also seal the
-// project (ProjectInUseSealer) and fence the delete (ProjectDeleteFence);
-// the SDLC store implements all three (engine-profiles R2).
-
-// ProjectInUseChecker reports whether a project is in use, so DeleteProject
-// refuses it. An error means it cannot tell, and the delete is refused: an
-// unreadable store does not prove the project is free.
+// ProjectInUseChecker reports whether an engine profile still uses a project
+// (engine-profiles R2). DeleteProject refuses a project in use with
+// *ProjectBoundError. The SDLC's binding store is the first implementation:
+// a bound project is in use.
+//
+// ProjectInUse answers (false, nil) only when the project is known not to be
+// in use; a store that cannot answer returns its error, and the delete is
+// refused, because an unreadable store does not prove the project unused.
 type ProjectInUseChecker interface {
 	ProjectInUse(ctx context.Context, tenantID, projectID string) (bool, error)
 }
 
-// ProjectInUseSealer is a checker's seal of a project that is not in use, so
-// a use pending from before the delete cannot apply. It reports true, with
-// nothing written, when the project is in use.
+// ProjectInUseSealer is the checker's seal of a project's empty use slot,
+// taken under the delete fence, so a use pending from before the fence cannot
+// apply. It reports whether the slot was found in use. A checker without it
+// gets the unsealed check.
 type ProjectInUseSealer interface {
 	SealProjectInUse(ctx context.Context, tenantID, projectID string) (bool, error)
 }
 
 // ProjectDeleteFence is the delete's half of the fence that closes the window
-// between its in-use check and the delete (go-quicbaas#1303). A checker
-// implements it beside the check; a checker without it gets the unfenced
-// check.
+// between its in-use check and the delete (go-quicbaas#1303). A checker that
+// implements it beside its records gets the fenced delete; one without it
+// gets the unfenced check.
 //
-// FenceProjectDelete refuses with *ProjectDeleteInProgressError while
-// another delete holds a live fence, and reports a project already deleted
-// under the fence with an error matching orchestration.ErrProjectNotFound.
-// A fence lives ProjectDeleteFenceTTL after it was placed or last renewed.
+// FenceProjectDelete refuses with *ProjectDeleteInProgressError while another
+// delete holds a live fence, and with an error matching
+// orchestration.ErrProjectNotFound when it finds the project's tombstone.
 type ProjectDeleteFence interface {
 	FenceProjectDelete(ctx context.Context, tenantID, projectID string) (string, error)
 	ClearProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error
@@ -58,57 +56,9 @@ type ProjectDeleteFence interface {
 	ReleaseProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error
 }
 
-// ProjectDeleteInProgressError refuses a project delete while another delete
-// of the same project holds a live fence. Every transport answers it as a
-// conflict: the caller retries once the other delete settles.
+// ProjectDeleteInProgressError refuses a project delete or update while
+// another delete of the same project is in flight.
 type ProjectDeleteInProgressError = orchestration.ProjectDeleteInProgressError
 
-// ProjectDeleteFenceTTL is how long a delete fence holds after it was placed
-// or last renewed.
-const ProjectDeleteFenceTTL = orchestration.ProjectDeleteFenceTTL
-
 // deleteFenceRenewEvery is how often a delete in flight renews its fence.
-const deleteFenceRenewEvery = ProjectDeleteFenceTTL / 3
-
-// SetInUseChecker wires the checker DeleteProject consults. The server wires
-// it on every node whose qrdb node has a tenant store resolver, whether or
-// not the layer that uses projects runs there, because its records persist
-// in the tenant keyspace either way. Without a checker no project is in use,
-// and a delete proceeds.
-func (s *projectServiceImpl) SetInUseChecker(checker ProjectInUseChecker) {
-	s.inUse = checker
-}
-
-// refuseInUse returns a *ProjectBoundError when the project is in use, and a
-// *ProjectBindingCheckError when the checker cannot tell.
-func (s *projectServiceImpl) refuseInUse(ctx context.Context, tenantID, projectID string) error {
-	if s.inUse == nil {
-		return nil
-	}
-	inUse, err := s.inUse.ProjectInUse(ctx, tenantID, projectID)
-	if err != nil {
-		return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
-	}
-	if inUse {
-		return &ProjectBoundError{TenantID: tenantID, ProjectID: projectID}
-	}
-	return nil
-}
-
-// sealInUse seals projectID under the delete fence: a project found in use
-// refuses the delete with *ProjectBoundError, and a seal that fails refuses
-// it as an unreadable checker does.
-func (s *projectServiceImpl) sealInUse(ctx context.Context, tenantID, projectID string) error {
-	sealer, ok := s.inUse.(ProjectInUseSealer)
-	if !ok || sealer == nil {
-		return nil
-	}
-	inUse, err := sealer.SealProjectInUse(ctx, tenantID, projectID)
-	if err != nil {
-		return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
-	}
-	if inUse {
-		return &ProjectBoundError{TenantID: tenantID, ProjectID: projectID}
-	}
-	return nil
-}
+const deleteFenceRenewEvery = orchestration.ProjectDeleteFenceTTL / 3

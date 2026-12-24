@@ -87,13 +87,6 @@ type ProjectDeletingMarker interface {
 	MarkDeleting(ctx context.Context, tenantID, projectID string, readAt time.Time) (time.Time, error)
 }
 
-// ProjectDeleteFenceTTL is how long a project's delete fence holds after it
-// was last placed or renewed. A live delete renews its fence well inside it;
-// a fence a crashed delete left behind stops holding after it, so a project
-// that survived the crash can be bound or deleted again. A tombstone never
-// goes stale.
-const ProjectDeleteFenceTTL = 10 * time.Minute
-
 // ProjectDeletingError refuses an update of a project a delete has marked
 // deleting: its workspace is being torn down, so the change could never
 // apply to a live project. The caller finds the project gone once the

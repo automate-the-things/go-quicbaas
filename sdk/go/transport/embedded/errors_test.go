@@ -174,7 +174,6 @@ func TestClassifyServiceError_CodesProjectAndSDLCErrors(t *testing.T) {
 		{"project not found", &service.ProjectNotFoundError{TenantID: "t", ProjectID: "p"}, sdkerrors.CodeNotFound},
 		{"project already exists", &service.ProjectAlreadyExistsError{TenantID: "t", Name: "p"}, sdkerrors.CodeAlreadyExists},
 		{"project access denied", &service.ProjectAccessDeniedError{}, sdkerrors.CodeForbidden},
-		{"project delete in progress", &service.ProjectDeleteInProgressError{TenantID: "t", ProjectID: "p"}, sdkerrors.CodeAlreadyExists},
 		{"binding not found", pkgsdlc.ErrNotFound, sdkerrors.CodeNotFound},
 		{"binding invalid", &pkgsdlc.InvalidInputError{Field: "binding", Message: "is required"}, sdkerrors.CodeInvalidInput},
 		{"adoption refused", pkgsdlc.ErrAdoptionRefused, sdkerrors.CodePreconditionFailed},

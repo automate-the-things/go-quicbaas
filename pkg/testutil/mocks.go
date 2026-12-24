@@ -760,9 +760,9 @@ func (m *MockQuicBaaS) SetPromptService(svc *service.PromptService) {
 	m.promptService = svc
 }
 
-// SetProjectInUseChecker is a no-op: a test that needs a delete checked
-// against a checker wires it onto its own project service.
-func (m *MockQuicBaaS) SetProjectInUseChecker(service.ProjectInUseChecker) {}
+// SetProjectBindingReader is a no-op: a test that needs a delete checked
+// against bindings wires the reader onto its own project service.
+func (m *MockQuicBaaS) SetProjectBindingReader(service.ProjectInUseChecker) {}
 
 // Database returns nil for the mock.
 func (m *MockQuicBaaS) Database() service.DatabaseService {

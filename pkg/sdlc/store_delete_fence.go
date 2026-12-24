@@ -51,6 +51,7 @@ import (
 const (
 	deleteFenceEntityType = "sdlc_delete_fence"
 	deleteFenceEntityName = "project delete fence"
+	deletedProjectEntity  = "project"
 
 	// DeleteFenceTTL is how long a fence holds after it was last placed or
 	// renewed. A live delete renews it well inside this; a delete that
@@ -59,6 +60,7 @@ const (
 	// project that survived a crashed delete can be bound or deleted again.
 	// A stale fence is never renewed, so a delete that stalled past it stops.
 	// A tombstone never goes stale.
+	// It is the engine's orchestration.ProjectDeleteFenceTTL.
 	DeleteFenceTTL = orchestration.ProjectDeleteFenceTTL
 
 	// fenceWriteAttempts bounds the rounds a fence write retries after losing
@@ -99,13 +101,12 @@ func deleteFenceKey(projectID string) string {
 // MarkProjectDeleted (the project is gone) or removes it with
 // ClearProjectDeleteFence (the delete was refused or failed).
 //
-// A live fence held by another delete refuses this one with the engine's
-// *orchestration.ProjectDeleteInProgressError, whether or not it is
-// unsettled; a stale fence (a crashed delete's) is replaced. A stale
-// unsettled fence is taken over and stays unsettled: its delete may still
-// apply, so only the new holder's settlement removes it. A tombstone means
-// the project is already deleted, and is reported as the engine's
-// *orchestration.ProjectStoreNotFoundError.
+// A live fence held by another delete refuses this one with
+// *orchestration.ProjectDeleteInProgressError, whether or not it is unsettled; a stale fence (a
+// crashed delete's) is replaced. A stale unsettled fence is taken over and
+// stays unsettled: its delete may still apply, so only the new holder's
+// settlement removes it. A tombstone means the project is already deleted, and is reported as
+// a *NotFoundError that also matches orchestration.ErrProjectNotFound.
 func (s *Store) FenceProjectDelete(ctx context.Context, tenantID, projectID string) (string, error) {
 	if err := validateKeySegment("project_id", projectID); err != nil {
 		return "", err
@@ -127,10 +128,10 @@ func (s *Store) FenceProjectDelete(ctx context.Context, tenantID, projectID stri
 		now := s.now()
 		if held != nil && held.ProjectID == projectID {
 			if held.Deleted {
-				return "", &orchestration.ProjectStoreNotFoundError{TenantID: tenantID, ProjectID: projectID}
+				return "", &projectTombstoneError{NotFoundError{Entity: deletedProjectEntity, TenantID: tenantID, ID: projectID}}
 			}
 			if now.Sub(held.CreatedAt) < DeleteFenceTTL {
-				return "", &orchestration.ProjectDeleteInProgressError{TenantID: tenantID, ProjectID: projectID}
+				return "", &deleteInProgressError{orchestration.ProjectDeleteInProgressError{TenantID: tenantID, ProjectID: projectID}}
 			}
 		}
 		fence := &deleteFence{

@@ -19,10 +19,12 @@ import (
 )
 
 // nodeAuthorizerCapture returns the qrdbnode.WithAuthorizerWrapper option
-// that records the embedded node's composed RBAC[+ABAC] authorizer — the ONE
-// instance qrdb's transports and its REST middleware decide every
-// registration-site permission with — and hands it back UNCHANGED, so the
-// node's decisions are exactly what they were without the option.
+// that decorates the embedded node's composed RBAC[+ABAC] authorizer — the
+// ONE instance qrdb's transports and its REST middleware decide every
+// registration-site permission with — and records the result. The one
+// decoration is securityOfficerOnlyAuthorizer: a permission reserved for the
+// Security Officer (shared_state:manage, #1656) also needs the system
+// Security Officer role. Every other decision is the node's, unchanged.
 //
 // The recorded authorizer is the qrdb seam that takes a full qrdbsdk.Identity,
 // ScopePermissions included. node.Client().RBAC() reaches the same instance
@@ -31,10 +33,15 @@ import (
 // there (go-quicbaas#990).
 func (s *Server) nodeAuthorizerCapture() qrdbnode.NodeOption {
 	return qrdbnode.WithAuthorizerWrapper(func(inner qrdbsdk.Authorizer) qrdbsdk.Authorizer {
-		if inner != nil {
-			s.nodeAuthorizer.Store(&inner)
+		if inner == nil {
+			return nil
 		}
-		return inner
+		var wrapped qrdbsdk.Authorizer = &securityOfficerOnlyAuthorizer{
+			inner: inner,
+			roles: s.securityOfficerRoleResolver,
+		}
+		s.nodeAuthorizer.Store(&wrapped)
+		return wrapped
 	})
 }
 

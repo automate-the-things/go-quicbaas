@@ -423,7 +423,7 @@ func TestDeleteProject_SecondDeleteRefusedWhileFirstInFlight(t *testing.T) {
 		t.Fatalf("first DeleteProject: %v", err)
 	}
 	var inProgress *ProjectDeleteInProgressError
-	if !errors.As(secondErr, &inProgress) || !errors.Is(secondErr, orchestration.ErrProjectDeleteInProgress) {
+	if !errors.As(secondErr, &inProgress) || !errors.Is(secondErr, sdlc.ErrVersionConflict) {
 		t.Fatalf("second DeleteProject = %v, want *ProjectDeleteInProgressError", secondErr)
 	}
 }
@@ -858,7 +858,7 @@ func TestDeleteProject_DeleteThatRemovedThenFailedLeavesATombstone(t *testing.T)
 	if fenced, err := bindings.ProjectDeleteFenced(ctx, sdlcTestTenant, projectID); err != nil || !fenced {
 		t.Fatalf("after the failed delete: fenced=%v err=%v, want a tombstone", fenced, err)
 	}
-	if _, err := bindings.FenceProjectDelete(ctx, sdlcTestTenant, projectID); !errors.Is(err, orchestration.ErrProjectNotFound) {
+	if _, err := bindings.FenceProjectDelete(ctx, sdlcTestTenant, projectID); !errors.Is(err, sdlc.ErrNotFound) {
 		t.Fatalf("FenceProjectDelete after the failed delete = %v, want the tombstone's not found", err)
 	}
 }
@@ -970,7 +970,7 @@ func TestDeleteProject_RetriedDeleteSettlesAnUnsettledDelete(t *testing.T) {
 	if _, err := svc2.DeleteProject(ctx, &DeleteProjectRequest{TenantID: sdlcTestTenant, ProjectID: projectID}); err != nil {
 		t.Fatalf("retried DeleteProject: %v", err)
 	}
-	if _, err := rig.store.FenceProjectDelete(ctx, sdlcTestTenant, projectID); !errors.Is(err, orchestration.ErrProjectNotFound) {
+	if _, err := rig.store.FenceProjectDelete(ctx, sdlcTestTenant, projectID); !errors.Is(err, sdlc.ErrNotFound) {
 		t.Fatalf("FenceProjectDelete after the retried delete = %v, want a tombstone", err)
 	}
 	if kv.commit(t) {

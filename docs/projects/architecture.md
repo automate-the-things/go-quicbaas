@@ -100,20 +100,17 @@ A project with an SDLC binding is refused with `ProjectBoundError`, before
 anything is torn down. Delete never cascades into offboarding: unbind first
 (`quicbaas sdlc unbind <project-id>`), then delete. A binding store that
 cannot be read also refuses the delete (`ProjectBindingCheckError`). The
-project service names no SDLC type: it asks a `service.ProjectInUseChecker`
-whether the project is in use, and the SDLC store is that checker (it also
-seals the project, `ProjectInUseSealer`, and fences the delete,
-`ProjectDeleteFence`). The checker is wired on every node with a tenant store
-resolver, whether or not the SDLC module is enabled. A node without a resolver
-has no binding store, so no binding can exist, and the delete goes ahead.
+project service asks a neutral `service.ProjectInUseChecker`, never an SDLC
+type; the SDLC binding store is that checker, and it is wired on every node with a tenant store resolver, whether
+or not the SDLC module is enabled. A node without a resolver has no binding
+store, so no binding can exist, and the delete goes ahead.
 
 The check and the delete are separate writes, so a delete **fences** the
 project first (go-quicbaas#1303). It writes a delete fence into the tenant's
 SDLC store, beside the bindings, then checks for a binding, then tears down
 and deletes. One delete runs at a time: while another delete's live fence is
 held, a second delete is refused with `service.ProjectDeleteInProgressError`
-(the engine's `orchestration.ProjectDeleteInProgressError`), a conflict
-(`409`). A refused or failed delete clears its own fence; a completed
+(an SDLC version conflict too), `409`. A refused or failed delete clears its own fence; a completed
 delete turns its fence into a **tombstone**, which never goes stale and is
 never cleared (project IDs are uuids and never reused).
 
@@ -128,8 +125,7 @@ logged and returned as `sdlc.BindWithdrawError`. Each side writes its own mark
 and then reads the other's, so at least one of them sees the other: a delete
 and a bind can both refuse, and a retry settles it, but they never both
 succeed. A fence a crashed delete leaves behind stops holding after
-`orchestration.ProjectDeleteFenceTTL` (10 minutes) and the next delete
-replaces it. A fence
+`sdlc.DeleteFenceTTL` (10 minutes) and the next delete replaces it. A fence
 that cannot be written refuses the delete with `ProjectBindingCheckError`.
 No live fence is not proof the project stands: a bind that finds none re-reads
 the project after its write and, if the project is gone, withdraws its write

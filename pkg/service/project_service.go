@@ -563,9 +563,8 @@ type projectServiceImpl struct {
 	fleet   orchestration.FleetNodeLister
 	agents  AgentRefChecker
 
-	// inUse is read by DeleteProject: a project in use is refused. It may
-	// also seal the project and fence the delete (ProjectInUseSealer,
-	// ProjectDeleteFence).
+	// inUse is read by DeleteProject: a project an engine profile still uses
+	// is refused.
 	inUse ProjectInUseChecker
 
 	// fenceRenewTicks is a test seam: the ticks a delete renews its fence
@@ -675,6 +674,51 @@ type AgentRefChecker interface {
 // refused rather than stored unverified.
 func (s *projectServiceImpl) SetAgentRefChecker(checker AgentRefChecker) {
 	s.agents = checker
+}
+
+// SetInUseChecker wires the checker DeleteProject consults: a project an
+// engine profile still uses is refused. The server binds the SDLC's binding
+// store on every node whose qrdb node has a tenant store resolver, whether or
+// not the SDLC module runs there, because bindings persist in the tenant
+// keyspace either way. A node with no resolver has no binding store, so no
+// binding can exist; without a checker a delete proceeds.
+func (s *projectServiceImpl) SetInUseChecker(checker ProjectInUseChecker) {
+	s.inUse = checker
+}
+
+// refuseBound returns a *ProjectBoundError when an engine profile still uses
+// the project, and the read error when the checker cannot answer: a store
+// that cannot answer does not prove the project unused.
+func (s *projectServiceImpl) refuseBound(ctx context.Context, tenantID, projectID string) error {
+	if s.inUse == nil {
+		return nil
+	}
+	inUse, err := s.inUse.ProjectInUse(ctx, tenantID, projectID)
+	if err != nil {
+		return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+	}
+	if inUse {
+		return &ProjectBoundError{TenantID: tenantID, ProjectID: projectID}
+	}
+	return nil
+}
+
+// sealBindings seals projectID's use slot under the delete fence: a use
+// found there refuses the delete with *ProjectBoundError, and a seal that
+// fails refuses it as an unreadable checker does.
+func (s *projectServiceImpl) sealBindings(ctx context.Context, tenantID, projectID string) error {
+	sealer, ok := s.inUse.(ProjectInUseSealer)
+	if !ok || sealer == nil {
+		return nil
+	}
+	inUse, err := sealer.SealProjectInUse(ctx, tenantID, projectID)
+	if err != nil {
+		return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+	}
+	if inUse {
+		return &ProjectBoundError{TenantID: tenantID, ProjectID: projectID}
+	}
+	return nil
 }
 
 // fenceSettleTimeout bounds the detached write that settles a delete's fence.
@@ -1444,7 +1488,7 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 		return nil, s.convertStoreError(err)
 	}
 
-	// Fenced BEFORE the in-use check, so a bind that commits after the check
+	// Fenced BEFORE the binding check, so a bind that commits after the check
 	// sees the fence and withdraws (go-quicbaas#1303).
 	settle, check, pend, err := s.fenceDelete(ctx, req.TenantID, req.ProjectID)
 	if err != nil {
@@ -1461,13 +1505,13 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 	// The slot is sealed under the fence, so a binding write still pending
 	// from an abandoned bind cannot land after this delete
 	// (go-quicbaas#1303).
-	if err := s.sealInUse(ctx, req.TenantID, req.ProjectID); err != nil {
+	if err := s.sealBindings(ctx, req.TenantID, req.ProjectID); err != nil {
 		return nil, err
 	}
 
 	// Refused before the teardown, so a refused delete leaves the managed
 	// workspace intact.
-	if err := s.refuseInUse(ctx, req.TenantID, req.ProjectID); err != nil {
+	if err := s.refuseBound(ctx, req.TenantID, req.ProjectID); err != nil {
 		return nil, err
 	}
 

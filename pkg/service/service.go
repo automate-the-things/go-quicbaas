@@ -251,11 +251,11 @@ type QuicBaaS interface {
 	// the prompt store is mounted.
 	SetPromptService(svc *PromptService)
 
-	// SetProjectInUseChecker attaches the checker a project delete is
-	// checked against: a project in use is refused. Called by the server on
-	// every node whose qrdb node has a tenant store resolver, with or without
-	// the SDLC module.
-	SetProjectInUseChecker(checker ProjectInUseChecker)
+	// SetProjectBindingReader attaches the project-in-use checker a project
+	// delete is checked against (the SDLC's binding store). Called by the
+	// server on every node whose qrdb node has a tenant store resolver, with
+	// or without the SDLC module.
+	SetProjectBindingReader(checker ProjectInUseChecker)
 
 	// SetDatabaseService sets the Database lifecycle management service.
 	// This is called after the database manager is initialized.
