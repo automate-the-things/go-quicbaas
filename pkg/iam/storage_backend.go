@@ -482,6 +482,7 @@ func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error
 		}
 		next := *tenant
 		next.SelfRegistration = cur.SelfRegistration
+		next.Provisioning = cur.Provisioning // CreateTenant's, in the same way
 		data, err := json.Marshal(&next)
 		if err != nil {
 			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
