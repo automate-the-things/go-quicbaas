@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -248,6 +249,103 @@ func TestShutdown_NamesACancelledJobThatHasNotReturned(t *testing.T) {
 	}
 	if want := []string{"acme/" + jobID}; !slices.Equal(timedOut.Running, want) {
 		t.Fatalf("DrainTimeoutError running = %v, want %v", timedOut.Running, want)
+	}
+}
+
+// subscribeForTest subscribes to a job's events until the test ends.
+func subscribeForTest(t *testing.T, svc *agentServiceImpl, tenantID, jobID string) <-chan *JobEvent {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ContextWithTenant(context.Background(), tenantID))
+	t.Cleanup(cancel)
+	events, err := svc.SubscribeJobEvents(ctx, tenantID, jobID)
+	if err != nil {
+		t.Fatalf("SubscribeJobEvents: %v", err)
+	}
+	return events
+}
+
+// closedWithin reports whether events is closed before the bound expires,
+// reading past any event that is delivered first.
+func closedWithin(events <-chan *JobEvent, bound time.Duration) bool {
+	deadline := time.NewTimer(bound)
+	defer deadline.Stop()
+	for {
+		select {
+		case _, open := <-events:
+			if !open {
+				return true
+			}
+		case <-deadline.C:
+			return false
+		}
+	}
+}
+
+// newStoredJobService builds a service that knows one job, in the given
+// state, from its stored record only.
+func newStoredJobService(t *testing.T, state JobState) (svc *agentServiceImpl, tenantID, jobID string) {
+	t.Helper()
+	kv := newMockKVStore()
+	status := &JobStatus{JobID: "job-stored", TenantID: "tenant-1", State: state}
+	data, err := json.Marshal(status)
+	if err != nil {
+		t.Fatalf("marshal the stored job: %v", err)
+	}
+	if err := kv.Put(context.Background(), jobPersistenceKey(status.TenantID, status.JobID), data); err != nil {
+		t.Fatalf("store the job: %v", err)
+	}
+	return &agentServiceImpl{kvStore: kv, logger: &controlLoopMockLogger{}}, status.TenantID, status.JobID
+}
+
+// TestSubscribeJobEvents_FinishedJobEndsAtOnce proves a subscriber that
+// arrives after the job concluded is ended, not left waiting for a cleanup
+// that has already run.
+func TestSubscribeJobEvents_FinishedJobEndsAtOnce(t *testing.T) {
+	svc := newTestService(t)
+	jobID, release := startBlockedJob(t, svc, "subscribe-after-finish")
+	release()
+	select {
+	case <-waitGroupDone(&svc.jobsInFlight):
+	case <-time.After(drainTestGrace):
+		t.Fatal("the job goroutine did not return after the runner was released")
+	}
+
+	if !closedWithin(subscribeForTest(t, svc, "acme", jobID), drainTestGrace) {
+		t.Fatal("the channel of a finished job was not closed")
+	}
+}
+
+// TestSubscribeJobEvents_StoredTerminalJobEndsAtOnce proves the same for a
+// finished job known only from its stored record.
+func TestSubscribeJobEvents_StoredTerminalJobEndsAtOnce(t *testing.T) {
+	svc, tenantID, jobID := newStoredJobService(t, JobStateCompleted)
+	if !closedWithin(subscribeForTest(t, svc, tenantID, jobID), drainTestGrace) {
+		t.Fatal("the channel of a stored completed job was not closed")
+	}
+}
+
+// TestSubscribeJobEvents_StoredExecutingJobStaysOpen proves a stored job that
+// is not over keeps its subscriber.
+func TestSubscribeJobEvents_StoredExecutingJobStaysOpen(t *testing.T) {
+	svc, tenantID, jobID := newStoredJobService(t, JobStateExecuting)
+	if closedWithin(subscribeForTest(t, svc, tenantID, jobID), drainTestBound) {
+		t.Fatal("the channel of a stored executing job was closed")
+	}
+}
+
+// TestSubscribeJobEvents_RunningJobStaysOpenUntilItEnds proves a running
+// job's subscriber is kept while the job runs and ended when it concludes.
+func TestSubscribeJobEvents_RunningJobStaysOpenUntilItEnds(t *testing.T) {
+	svc := newTestService(t)
+	jobID, release := startBlockedJob(t, svc, "subscribe-while-running")
+	events := subscribeForTest(t, svc, "acme", jobID)
+	if closedWithin(events, drainTestBound) {
+		t.Fatal("the channel was closed while the job was still running")
+	}
+
+	release()
+	if !closedWithin(events, drainTestGrace) {
+		t.Fatal("the channel was not closed after the job finished")
 	}
 }
 
