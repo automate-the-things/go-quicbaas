@@ -14,15 +14,20 @@
 package service
 
 import (
+	"context"
 	stderrors "errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // newUnsealedSecretsService builds a real secretsService over a Manager
@@ -108,4 +113,117 @@ func TestSecretsService_WithoutSealRefusesWithPrecondition(t *testing.T) {
 			requireSealRefusal(t, tc.call(newUnsealedSecretsService(t)))
 		})
 	}
+}
+
+// serviceSecretsWithoutSeal stores a bound service "web", a service "old"
+// whose binding was deleted, and a service "db" without a binding, then opens
+// the same backend through a node that has no seal.
+func serviceSecretsWithoutSeal(t *testing.T) (svc *secretsService, as func(id string) context.Context) {
+	t.Helper()
+	backend := secrets.NewMemoryBackend()
+	sealed, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: backend})
+	require.NoError(t, err)
+
+	base := tenantctx.WithSystem(context.Background())
+	tenantID, err := secretsScopedTenant(base, "", "test")
+	require.NoError(t, err)
+	seed := func(id string, meta map[string]string) {
+		require.NoError(t, sealed.Store(base, secretsTenantScopedID(tenantID, id), map[string][]byte{"data": []byte("k-" + id)}, meta))
+	}
+	seed("services/web/binding", map[string]string{serviceBindingMeta: boundServiceIdentity})
+	seed("services/web/app-config", nil)
+	seed("services/old/binding", map[string]string{serviceBindingMeta: boundServiceIdentity})
+	seed("services/old/app-config", nil)
+	require.NoError(t, sealed.Delete(base, secretsTenantScopedID(tenantID, "services/old/binding")))
+	seed("services/db/app-config", nil)
+	for _, key := range []string{"svid", "tls"} {
+		seed("services/db/"+key, nil)
+	}
+
+	unsealed, err := secrets.NewManager(&secrets.ManagerOptions{Backend: backend})
+	require.NoError(t, err)
+	return newSecretsService(unsealed, newMockLogger()), func(id string) context.Context {
+		return auth.SubjectIntoContext(base, interfaces.Subject{ID: id, Authenticated: true})
+	}
+}
+
+const boundServiceIdentity = "spiffe://example.org/tenant/acme/svc/web"
+
+// cleanupCalls are the calls that read no secret value: they work without a
+// seal, so that an operator can remove what an unsealed node stored.
+var cleanupCalls = []struct {
+	name string
+	call func(s *secretsService, ctx context.Context, id string) error
+}{
+	{"list versions", func(s *secretsService, ctx context.Context, id string) error {
+		resp, err := s.ListSecretVersions(ctx, &ListSecretVersionsRequest{SecretID: id})
+		if err == nil && len(resp.Versions) != 1 {
+			return fmt.Errorf("listed %d versions, want 1", len(resp.Versions))
+		}
+		return err
+	}},
+	{"delete", func(s *secretsService, ctx context.Context, id string) error {
+		_, err := s.DeleteSecret(ctx, &DeleteSecretRequest{SecretID: id})
+		return err
+	}},
+	{"destroy", func(s *secretsService, ctx context.Context, id string) error {
+		_, err := s.DeleteSecret(ctx, &DeleteSecretRequest{SecretID: id, PermanentlyDelete: true})
+		return err
+	}},
+}
+
+func TestSecretsService_WithoutSealUnboundServiceCanBeCleanedUp(t *testing.T) {
+	for _, tc := range cleanupCalls {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, as := serviceSecretsWithoutSeal(t)
+			require.NoError(t, tc.call(svc, as("operator"), "services/db/app-config"))
+		})
+		t.Run(tc.name+" a platform key", func(t *testing.T) {
+			svc, as := serviceSecretsWithoutSeal(t)
+			for _, key := range []string{"svid", "tls", "binding"} {
+				requireBindingForbidden(t, tc.call(svc, as("operator"), "services/db/"+key), key)
+			}
+		})
+	}
+}
+
+// TestSecretsService_WithoutSealBoundServiceStaysRefused: who a service is
+// bound to cannot be read without a seal, so its secrets are refused to
+// everyone, also when the binding's versions are deleted.
+func TestSecretsService_WithoutSealBoundServiceStaysRefused(t *testing.T) {
+	for _, tc := range cleanupCalls {
+		for _, service := range []string{"web", "old"} {
+			for _, id := range []string{boundServiceIdentity, "operator"} {
+				t.Run(tc.name+" "+service+" as "+id, func(t *testing.T) {
+					svc, as := serviceSecretsWithoutSeal(t)
+					requireSealRefusal(t, tc.call(svc, as(id), "services/"+service+"/app-config"))
+				})
+			}
+		}
+	}
+}
+
+func TestSecretsService_WithoutSealUnboundServiceValuesStayRefused(t *testing.T) {
+	const id = "services/db/app-config"
+	svc, as := serviceSecretsWithoutSeal(t)
+
+	got, err := svc.GetSecret(as("operator"), &GetSecretRequest{SecretID: id})
+	requireSealRefusal(t, err)
+	require.Nil(t, got)
+	_, err = svc.StoreSecret(as("operator"), &StoreSecretRequest{SecretID: id, Name: "app-config", Data: []byte("v2")})
+	requireSealRefusal(t, err)
+}
+
+// TestSecretsService_WithoutSealBindingLookupErrorStaysRefused: a binding
+// whose versions cannot be listed is not taken for a missing one.
+func TestSecretsService_WithoutSealBindingLookupErrorStaysRefused(t *testing.T) {
+	svc, as := serviceSecretsWithoutSeal(t)
+	svc.secretsManager = versionListFails{svc.secretsManager}
+	requireSealRefusal(t, cleanupCalls[1].call(svc, as("operator"), "services/db/app-config"))
+}
+
+type versionListFails struct{ interfaces.SecretsManager }
+
+func (versionListFails) ListVersions(context.Context, string) ([]*interfaces.SecretVersionMetadata, error) {
+	return nil, stderrors.New("the store is not available")
 }
