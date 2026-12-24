@@ -589,6 +589,7 @@ func TestKMSMCP_ImportKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 				wantTool:   "quicbaas_kms_import_key",
+				opts:       []Option{WithInsecurePlaintextCredentials()},
 				assertArgs: assertKMSImportArgs(tc.wantArgs),
 				result: map[string]interface{}{
 					"key_id": "imported", "name": "imported", "algorithm": "ED25519",
@@ -793,7 +794,8 @@ func TestKMSMCP_WriteVerbs_MissingKeyID(t *testing.T) {
 	}
 	for tool, call := range kmsWriteVerbCalls {
 		t.Run(tool, func(t *testing.T) {
-			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{wantTool: tool, result: results[tool]})
+			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{wantTool: tool, result: results[tool],
+				opts: []Option{WithInsecurePlaintextCredentials()}})
 			defer cleanup()
 
 			if err := call(kmsclient.NewClient(tr)); sdkerrors.Code(err) != sdkerrors.CodeInternal {
@@ -822,6 +824,7 @@ func TestKMSMCP_WriteVerbs_ToolError(t *testing.T) {
 		t.Run(tool, func(t *testing.T) {
 			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 				wantTool:      tool,
+				opts:          []Option{WithInsecurePlaintextCredentials()},
 				result:        map[string]interface{}{"error": "key not found"},
 				toolError:     true,
 				toolErrorCode: MCPResourceNotFound,

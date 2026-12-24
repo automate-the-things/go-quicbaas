@@ -10,6 +10,7 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -97,6 +98,10 @@ type ServicePlaneRuntime struct {
 	// Nil leaves the node choice to the Launcher, which runs the instance
 	// on the node that serves the deploy.
 	Placer serviceplane.Placer
+	// Volumes is the provider the node's own launcher attaches manifest
+	// volumes with. The zero value has none, and a service that declares a
+	// volume is then refused. Unused when Launcher is set.
+	Volumes fleet.VolumeConfig
 }
 
 // ServicePlaneResolver answers the node's plane, built on first use, or why
