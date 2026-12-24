@@ -255,7 +255,8 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 - `qrdb_barrier_*` — barrier status, seal, unseal, Shamir shares, rekey and
   recovery, served by go-qrdb
 - `qrdb_ceremony_*` — key ceremonies and officer enrolment
-- `quicbaas_ceremony_list_officers` — list ceremony officers
+- `quicbaas_ceremony_list_officers` — list the officers enrolled into the
+  ceremony; needs an authenticated caller and an unsealed barrier
 
 ### Keys, secrets and certificates
 
