@@ -220,7 +220,7 @@ var iamExtraCases = []iamCase{
 	{"GetAudit", "quicbaas.IAM.Audit", "Get", map[string]interface{}{"tenant_id": "t1", "event_id": "e1"}},
 	// PEP.
 	{"PEPCheck", "quicbaas.IAM.PEP", "Check", map[string]interface{}{"request": map[string]interface{}{"subject": map[string]interface{}{"id": "u1"}, "action": "read", "resource": "doc"}}},
-	{"PEPCheckBatch", "quicbaas.IAM.PEP", "CheckBatch", map[string]interface{}{"request": map[string]interface{}{"requests": []interface{}{map[string]interface{}{"subject": map[string]interface{}{"id": "u1"}, "action": "read", "resource": "a"}, map[string]interface{}{"resource": "b"}}}}},
+	{"PEPCheckBatch", "quicbaas.IAM.PEP", "CheckBatch", map[string]interface{}{"request": map[string]interface{}{"requests": []interface{}{map[string]interface{}{"subject": map[string]interface{}{"id": "u1"}, "action": "read", "resource": "a"}, map[string]interface{}{"subject": map[string]interface{}{"id": "u1"}, "action": "read", "resource": "b"}}}}},
 	// MFA.
 	{"BeginMFAEnrollment", "quicbaas.IAM.MFA", "BeginEnrollment", map[string]interface{}{"tenant_id": "t1", "user_id": "u1", "method": 1}},
 	{"CompleteMFAEnrollment", "quicbaas.IAM.MFA", "CompleteEnrollment", map[string]interface{}{"enrollment_id": "en1", "code": "123456"}},
