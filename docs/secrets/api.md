@@ -326,7 +326,7 @@ GET /api/v1/secrets/prefix/{prefix}
 | Field | Type | Description |
 |-------|------|-------------|
 | `secrets` | object | Map of path to secret data |
-| `next_cursor` | string | Pagination cursor for next page |
+| `next_cursor` | string | Opaque cursor of the next page, empty on the last one; pass it as `cursor` with the same prefix. A secret that is there for the whole walk is returned once |
 | `has_more` | bool | Whether more results exist |
 | `total_count` | int | Total matching secrets |
 | `timestamp` | string | Response timestamp (RFC3339) |
@@ -358,7 +358,7 @@ GET /api/v1/secrets/watch/{prefix}
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `start_version` | int64 | No | 0 | Start from this version |
+| `start_version` | int64 | No | 0 | Must be 0: a watch starts from the current state, and any other value is refused |
 
 #### Response
 
@@ -700,7 +700,7 @@ GET /api/v1/secrets-watch/{prefix}
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `start_version` | integer | No | 0 | Start watching from version |
+| `start_version` | integer | No | 0 | Must be 0: a watch starts from the current state, and any other value is refused |
 
 #### Response Headers
 
@@ -875,7 +875,7 @@ Stream real-time changes for secrets matching a prefix. Returns a server-side st
 ```protobuf
 message WatchSecretsRequest {
   string prefix = 1;              // Required: path prefix to watch
-  int64 start_version = 2;        // Optional: start from this version
+  int64 start_version = 2;        // Must be 0: a watch starts from the current state
 }
 
 message SecretChange {
@@ -1062,7 +1062,7 @@ Store a secret with automatic encryption.
     },
     "expires_at": {
       "type": "string",
-      "description": "ISO 8601 expiration timestamp"
+      "description": "RFC 3339 time after which the secret is not returned"
     },
     "tenant_id": {
       "type": "string",

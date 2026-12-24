@@ -1101,13 +1101,13 @@ func (b *KVBackend) ListVersions(ctx context.Context, path string) ([]*VersionMe
 	return versions, nil
 }
 
-// Rollback restores a previous version as the current version.
-func (b *KVBackend) Rollback(ctx context.Context, path string, version int) error {
+// RollbackVersion returns the version it stored. It restores a previous version as the current version.
+func (b *KVBackend) RollbackVersion(ctx context.Context, path string, version int) (int, error) {
 	if path == "" {
-		return ErrInvalidPath
+		return 0, ErrInvalidPath
 	}
 	if version <= 0 {
-		return ErrVersionMustBePositive
+		return 0, ErrVersionMustBePositive
 	}
 	lock := b.lockPath(path)
 	lock.Lock()
@@ -1115,22 +1115,22 @@ func (b *KVBackend) Rollback(ctx context.Context, path string, version int) erro
 
 	cur, observedRaw, err := b.loadCurrentRaw(ctx, path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if cur.Version == 0 {
-		return ErrSecretNotFound
+		return 0, ErrSecretNotFound
 	}
 	if version > cur.Version {
-		return ErrVersionNotFound
+		return 0, ErrVersionNotFound
 	}
 	if visible, err := b.versionVisible(ctx, path, cur, version); errors.Is(err, errHistoryMoved) {
 		// The rollback publishes conditionally on the pointer it read,
 		// which has moved: it would lose that swap.
-		return &SecretsSentinelCauseError{Sentinel: ErrWriteConflict, Cause: err}
+		return 0, &SecretsSentinelCauseError{Sentinel: ErrWriteConflict, Cause: err}
 	} else if err != nil {
-		return err
+		return 0, err
 	} else if !visible {
-		return ErrVersionNotFound
+		return 0, ErrVersionNotFound
 	}
 
 	// Load the target version to get its data. Only ABSENCE is
@@ -1140,22 +1140,22 @@ func (b *KVBackend) Rollback(ctx context.Context, path string, version int) erro
 	raw, err := b.store.Get(ctx, versionKey(path, version))
 	if err != nil {
 		if qberrors.IsNotFound(err) {
-			return ErrVersionNotFound
+			return 0, ErrVersionNotFound
 		}
-		return &SecretsCauseError{Message: "load rollback target", Cause: err}
+		return 0, &SecretsCauseError{Message: "load rollback target", Cause: err}
 	}
 	if raw == nil {
-		return ErrVersionNotFound
+		return 0, ErrVersionNotFound
 	}
 	var oldEntry kvEntry
 	if err := json.Unmarshal(raw, &oldEntry); err != nil {
-		return &SecretsSentinelCauseError{Sentinel: ErrDeserializationFailed, Cause: err}
+		return 0, &SecretsSentinelCauseError{Sentinel: ErrDeserializationFailed, Cause: err}
 	}
 	if oldEntry.Pruned {
-		return ErrVersionNotFound // retention removed it; its tombstone holds no payload
+		return 0, ErrVersionNotFound // retention removed it; its tombstone holds no payload
 	}
 	if oldEntry.Destroyed {
-		return ErrVersionDestroyed
+		return 0, ErrVersionDestroyed
 	}
 
 	// Write as a new version, allocated by the same never-reuse rule Store
@@ -1177,7 +1177,7 @@ func (b *KVBackend) Rollback(ctx context.Context, path string, version int) erro
 		}
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	cur.Version = nextVer
 	cur.Deleted = false
@@ -1187,12 +1187,18 @@ func (b *KVBackend) Rollback(ctx context.Context, path string, version int) erro
 	// unreserve-on-failure applies (review 995).
 	if err := b.writeCurrent(ctx, path, cur, observedRaw); err != nil {
 		if delErr := b.store.Delete(ctx, versionKey(path, nextVer)); delErr != nil && !qberrors.IsNotFound(delErr) {
-			return errors.Join(err, &SecretsCauseError{
+			return 0, errors.Join(err, &SecretsCauseError{
 				Message: "unreserve version " + strconv.Itoa(nextVer) + " after failed publication", Cause: delErr})
 		}
-		return err
+		return 0, err
 	}
-	return nil
+	return nextVer, nil
+}
+
+// Rollback restores a previous version as RollbackVersion does.
+func (b *KVBackend) Rollback(ctx context.Context, path string, version int) error {
+	_, err := b.RollbackVersion(ctx, path, version)
+	return err
 }
 
 // Type returns the backend type identifier.

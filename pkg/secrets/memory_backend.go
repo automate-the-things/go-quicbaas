@@ -481,14 +481,14 @@ func (mb *MemoryBackend) ListVersions(ctx context.Context, path string) ([]*Vers
 	return versions, nil
 }
 
-// Rollback restores a previous version as the current version.
-func (mb *MemoryBackend) Rollback(ctx context.Context, path string, version int) error {
+// RollbackVersion returns the version it stored. It restores a previous version as the current version.
+func (mb *MemoryBackend) RollbackVersion(ctx context.Context, path string, version int) (int, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 
 	if path == "" {
-		return ErrInvalidPath
+		return 0, ErrInvalidPath
 	}
 
 	mb.mu.Lock()
@@ -496,16 +496,16 @@ func (mb *MemoryBackend) Rollback(ctx context.Context, path string, version int)
 
 	store, exists := mb.secrets[path]
 	if !exists || len(store.versions) == 0 {
-		return ErrSecretNotFound
+		return 0, ErrSecretNotFound
 	}
 
 	if version < 1 || version > store.latest {
-		return ErrVersionNotFound
+		return 0, ErrVersionNotFound
 	}
 
 	oldEntry := store.find(version)
 	if oldEntry == nil || oldEntry.Deleted {
-		return ErrVersionDestroyed
+		return 0, ErrVersionDestroyed
 	}
 
 	// Create a new version with the old entry's data
@@ -526,7 +526,13 @@ func (mb *MemoryBackend) Rollback(ctx context.Context, path string, version int)
 	store.latest = newVersion
 	store.deleted = false
 
-	return nil
+	return newVersion, nil
+}
+
+// Rollback restores a previous version as RollbackVersion does.
+func (mb *MemoryBackend) Rollback(ctx context.Context, path string, version int) error {
+	_, err := mb.RollbackVersion(ctx, path, version)
+	return err
 }
 
 // Type returns the backend type identifier.
