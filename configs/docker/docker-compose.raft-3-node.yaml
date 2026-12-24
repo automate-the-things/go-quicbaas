@@ -14,6 +14,11 @@ services:
       - node1-data:/data/quicbaas
       - ../raft-3-node/node1.yaml:/etc/quicbaas/config.yaml:ro
     command: ["quicbaasd", "--config", "/etc/quicbaas/config.yaml"]
+    environment:
+      # Secrets require a seal; supply the passphrase from the host environment.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=${QUICBAAS_SEAL_PASSPHRASE:?set QUICBAAS_SEAL_PASSPHRASE: secrets require a seal}
     networks:
       - quicbaas-cluster
     healthcheck:
@@ -40,6 +45,11 @@ services:
       - node2-data:/data/quicbaas
       - ../raft-3-node/node2.yaml:/etc/quicbaas/config.yaml:ro
     command: ["quicbaasd", "--config", "/etc/quicbaas/config.yaml"]
+    environment:
+      # Secrets require a seal; supply the passphrase from the host environment.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=${QUICBAAS_SEAL_PASSPHRASE:?set QUICBAAS_SEAL_PASSPHRASE: secrets require a seal}
     networks:
       - quicbaas-cluster
     healthcheck:
@@ -63,6 +73,11 @@ services:
       - node3-data:/data/quicbaas
       - ../raft-3-node/node3.yaml:/etc/quicbaas/config.yaml:ro
     command: ["quicbaasd", "--config", "/etc/quicbaas/config.yaml"]
+    environment:
+      # Secrets require a seal; supply the passphrase from the host environment.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=${QUICBAAS_SEAL_PASSPHRASE:?set QUICBAAS_SEAL_PASSPHRASE: secrets require a seal}
     networks:
       - quicbaas-cluster
     healthcheck:
