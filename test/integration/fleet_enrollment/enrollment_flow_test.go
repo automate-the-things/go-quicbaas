@@ -107,10 +107,12 @@ func (f *enrollmentFixture) registerRaw(t *testing.T, cert *x509.Certificate, ba
 func (f *enrollmentFixture) authorizedHeartbeat(t *testing.T) http.Handler {
 	t.Helper()
 
+	roles := &enrolledRoles{records: f.identity, tenant: enrollTenant}
 	authMiddleware := qrdbmiddleware.New(
-		qrdbrbac.New(&enrolledRoles{records: f.identity, tenant: enrollTenant}),
+		qrdbrbac.New(roles),
 		qrdbmiddleware.WithAuthenticator(qrdbauth.NewMTLSAuthenticator()),
 		qrdbmiddleware.WithUserService(&enrolledUsers{records: f.identity}),
+		qrdbmiddleware.WithRoleResolver(roles),
 	)
 
 	routes := qrdbmiddleware.NewRESTRouteRegistry()
