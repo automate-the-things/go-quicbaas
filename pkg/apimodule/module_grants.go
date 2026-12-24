@@ -107,17 +107,19 @@ var builtInRoleNames = []string{
 // agent_accounts:* family (pkg/permission, go-quicbaas#734 and #1355).
 func registerRoleGrants() {
 	roleGrantOnce.Do(func() {
-		// The Security-Officer-only permissions first, with the scope, duty
-		// and Security Officer placement their author declared. A host may
-		// build this module without server.NewServer, the caller of
-		// permission.Register; the derivation below would then meet
-		// shared_state:manage as novel, declare it self-scope and grant it to
-		// Admin and Owner, handing a tenant Admin what only the Security
-		// Officer may hold (#1656). Only those: the rest of QuicBaaS's
-		// placements (placement:place on Operator, for one) would change who
-		// may do what on such a host, which this module does not decide
-		// (#3453). Both registrations are idempotent.
-		quicbaaspermission.RegisterSecurityOfficerOnly()
+		// QuicBaaS's own vocabulary first, with the scope and duty its
+		// author declared and the Security Officer placement of the
+		// Security-Officer-only permissions. A host may build this module
+		// without server.NewServer, the caller of permission.Register; the
+		// derivation below would then meet QuicBaaS's permissions as novel,
+		// declare them self-scope and grant them to Admin and Owner: a tenant
+		// Admin could flush the cache every tenant shares (#1656) or drive the
+		// host-wide worker-image refresher, and a permission no annotation
+		// names (federation_linking:manage) would not be registered at all.
+		// No other role placement: placement:place on Operator, for one,
+		// would change who may do what on such a host, which this module does
+		// not decide (#3453). Both registrations are idempotent.
+		quicbaaspermission.RegisterVocabulary()
 
 		perms := derivedPermissions()
 
@@ -152,7 +154,7 @@ func registerRoleGrants() {
 			qrdbsdk.RegisterPermissionScope(qrdbsdk.PermissionScopeSelf, novel...)
 		}
 
-		gaps := roleGrantGaps(perms, hasAnyBuiltInGrant)
+		gaps := roleGrantGaps(perms, placedByItsAuthor)
 		if len(gaps) == 0 {
 			return
 		}
@@ -229,6 +231,15 @@ func roleGrantGaps(perms []qrdbsdk.Permission, heldByBuiltInRole func(qrdbsdk.Pe
 
 // hasAnyBuiltInGrant reports whether p is already placed on at least one of
 // qrdb's five built-in roles.
+// placedByItsAuthor reports whether p's role placement is decided elsewhere:
+// QuicBaaS's permission package declares p, whose placement on this host is
+// the host's (permission.Register on a broker, nothing on a standalone host),
+// or a built-in role already holds it. Only a permission neither covers is a
+// gap this module fills.
+func placedByItsAuthor(p qrdbsdk.Permission) bool {
+	return quicbaaspermission.Declares(p) || hasAnyBuiltInGrant(p)
+}
+
 func hasAnyBuiltInGrant(p qrdbsdk.Permission) bool {
 	for _, role := range builtInRoleNames {
 		if qrdbsdk.HasPermissionRoleGrant(role, p) {

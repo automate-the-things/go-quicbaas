@@ -49,7 +49,7 @@ type seededRoleStore struct {
 func newSeededRoleStore(t *testing.T) *seededRoleStore {
 	t.Helper()
 	// What NewModule registers on a host that never calls server.NewServer.
-	quicbaaspermission.RegisterSecurityOfficerOnly()
+	quicbaaspermission.RegisterVocabulary()
 	store := &seededRoleStore{byID: map[string]*role.Role{}, byName: map[string]*role.Role{}}
 	for _, r := range append(role.BuiltInRoles(qrdbsdk.SystemTenantID), role.OwnerRole(qrdbsdk.SystemTenantID)) {
 		store.byID[r.ID] = r
