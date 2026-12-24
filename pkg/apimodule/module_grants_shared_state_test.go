@@ -88,4 +88,26 @@ func assertFreshModuleKeepsSharedStateWithSO(t *testing.T) {
 		"NewModule alone must not give Operator %s", quicbaaspermission.PlacementPlace)
 	assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleOperator, quicbaaspermission.PlacementRead),
 		"NewModule alone must not give Operator %s", quicbaaspermission.PlacementRead)
+
+	// The rest of QuicBaaS's vocabulary arrives with its declared scope and
+	// no gap-fill grant. The worker-image verbs drive a host-wide refresher:
+	// derived as novel they were self-scope and granted to Admin, so a tenant
+	// Admin could refresh every tenant's worker images.
+	// federation_linking:manage is checked on a request field and named by
+	// no annotation, so the derivation never registered it and role
+	// validation refused a custom role carrying it.
+	for perm, want := range map[qrdbsdk.Permission]qrdbsdk.PermissionScope{
+		quicbaaspermission.WorkerImageRead:         qrdbsdk.PermissionScopeCross,
+		quicbaaspermission.WorkerImageRefresh:      qrdbsdk.PermissionScopeCross,
+		quicbaaspermission.FederationLinkingManage: qrdbsdk.PermissionScopeSelf,
+	} {
+		require.True(t, qrdbsdk.IsPermissionRegistered(perm), "%s is registered", perm)
+		scope, err := resolver.Scope(context.Background(), perm)
+		require.NoError(t, err)
+		assert.Equal(t, want, scope, "%s keeps its declared scope", perm)
+		assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perm),
+			"a tenant Admin must not receive %s as a gap fill", perm)
+		assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.RoleNameOwner, perm),
+			"Owner must not receive %s as a gap fill", perm)
+	}
 }

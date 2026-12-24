@@ -911,28 +911,39 @@ func SecurityOfficerOnly(p qrdbsdk.Permission) bool {
 // its role placement exist before any role is seeded, any role create/update is
 // validated, and any transport PEP resolves a permission.
 func Register() {
-	registerContributions(contributions)
+	registerContributions(contributions, nil)
 }
 
-// RegisterSecurityOfficerOnly registers, as Register does, only the
-// permissions SecurityOfficerOnly names, with their scope, duty and Security
-// Officer placement. A host that mounts the API module without
-// server.NewServer calls it through the module: it keeps shared_state:manage
-// with the Security Officer and leaves every other built-in role grant as the
-// host composed it (#3453). Register stays the composition root's call.
-func RegisterSecurityOfficerOnly() {
-	var reserved []contribution
+// RegisterVocabulary registers every QuicBaaS-contributed permission with its
+// declared scope and duty, as Register does, but records only the Security
+// Officer placement of the permissions SecurityOfficerOnly names. A host that
+// mounts the API module without server.NewServer calls it through the module.
+// The scopes are the point: a permission such as worker_images:refresh is
+// cross-tenant because the refresher it drives is host-wide, and a permission
+// no transport annotation names (federation_linking:manage, checked on a
+// request field) must still be admitted by role validation. Every other
+// built-in role grant stays as the host composed it (#3453). Register stays
+// the composition root's call.
+func RegisterVocabulary() {
+	registerContributions(contributions, func(c contribution) bool { return c.securityOfficerOnly })
+}
+
+// Declares reports whether p is one of the permissions QuicBaaS contributes,
+// whose scope, duty and role placement are therefore this package's
+// decision and not a module's derivation.
+func Declares(p qrdbsdk.Permission) bool {
 	for _, c := range contributions {
-		if c.securityOfficerOnly {
-			reserved = append(reserved, c)
+		if c.permission == p {
+			return true
 		}
 	}
-	registerContributions(reserved)
+	return false
 }
 
 // registerContributions registers cs in Register's order: permissions, then
-// scopes, then duties, then role grants.
-func registerContributions(cs []contribution) {
+// scopes, then duties, then role grants. A nil placed records every role
+// grant; otherwise only those of the contributions placed reports.
+func registerContributions(cs []contribution, placed func(contribution) bool) {
 	perms := make([]qrdbsdk.Permission, 0, len(cs))
 	for _, c := range cs {
 		perms = append(perms, c.permission)
@@ -952,6 +963,9 @@ func registerContributions(cs []contribution) {
 		}
 	}
 	for _, c := range cs {
+		if placed != nil && !placed(c) {
+			continue
+		}
 		for _, role := range c.roles {
 			qrdbsdk.RegisterPermissionRoleGrant(role, c.permission)
 		}
