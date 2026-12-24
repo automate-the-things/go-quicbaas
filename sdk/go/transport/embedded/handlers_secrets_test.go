@@ -21,8 +21,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	pkgsecrets "github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	secrets "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // =============================================================================
@@ -195,6 +198,39 @@ func TestHandleSecretsStore_Success(t *testing.T) {
 	storeResp, ok := resp.(*secrets.StoreSecretResponse)
 	require.True(t, ok)
 	assert.Equal(t, 1, storeResp.Version)
+}
+
+// TestHandleSecrets_SealRefusalIsTyped: a node without a seal refuses a store
+// and a get; the caller gets the sentinel and the precondition code.
+func TestHandleSecrets_SealRefusalIsTyped(t *testing.T) {
+	refusal := func(op string) error {
+		return &pkgerrors.QBError{Code: pkgerrors.ErrPreconditionFailed, Op: op, Err: pkgsecrets.ErrAtRestEncryptionRequired}
+	}
+	tr, err := New(&mockQuicBaaS{secretsService: &mockSecretsService{
+		storeFunc: func(context.Context, *service.StoreSecretRequest) (*service.StoreSecretResponse, error) {
+			return nil, refusal("Manager.Store")
+		},
+		getFunc: func(context.Context, *service.GetSecretRequest) (*service.GetSecretResponse, error) {
+			return nil, refusal("Manager.Get")
+		},
+	}})
+	require.NoError(t, err)
+
+	for method, req := range map[string]interface{}{
+		"Store": &secrets.StoreSecretRequest{Path: "app/db", Data: map[string]interface{}{"password": "v"}},
+		"Get": &struct {
+			Path    string
+			Version int
+		}{Path: "app/db"},
+	} {
+		t.Run(method, func(t *testing.T) {
+			resp, err := tr.Request(context.Background(), "quicbaas.Secrets", method, req)
+			assert.Nil(t, resp)
+			require.ErrorIs(t, err, pkgsecrets.ErrAtRestEncryptionRequired)
+			assert.Equal(t, sdkerrors.CodePreconditionFailed, sdkerrors.Code(err))
+			assert.ErrorContains(t, err, "seal.enabled")
+		})
+	}
 }
 
 func TestHandleSecretsStore_ServiceNotConfigured(t *testing.T) {
