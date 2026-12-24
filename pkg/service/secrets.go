@@ -2233,21 +2233,26 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 	// Create the change channel
 	changes := make(chan *SecretChange, 100)
 
+	// Get initial list of secrets for comparison using tenant-scoped prefix.
+	// It is read before the watch starts, so that a refusal reaches the caller.
+	initialPaths, err := s.secretsManager.List(ctx, scopedPrefix)
+	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
+		if s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"prefix": req.Prefix,
+				"error":  err.Error(),
+			}).Error("Failed to get initial secrets for watch")
+		}
+		close(changes)
+		return changes, nil
+	}
+
 	// Start a goroutine to watch for changes
 	go func() {
 		defer close(changes)
-
-		// Get initial list of secrets for comparison using tenant-scoped prefix
-		initialPaths, err := s.secretsManager.List(ctx, scopedPrefix)
-		if err != nil {
-			if s.logger != nil {
-				s.logger.WithFields(map[string]interface{}{
-					"prefix": req.Prefix,
-					"error":  err.Error(),
-				}).Error("Failed to get initial secrets for watch")
-			}
-			return
-		}
 
 		// Track known secrets and their versions
 		knownSecrets := make(map[string]string) // path -> version
@@ -2260,6 +2265,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 				continue
 			}
 			visible, lookupErr := s.serviceBindingVisible(ctx, tenantID, path)
+			if sealRefusal(lookupErr) {
+				return
+			}
 			if lookupErr != nil {
 				unresolved[path] = true
 				continue
@@ -2268,6 +2276,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 				continue
 			}
 			_, meta, err := s.secretsManager.Get(ctx, path)
+			if sealRefusal(err) {
+				return
+			}
 			if err == nil {
 				knownSecrets[path] = meta["version"]
 			}
@@ -2284,6 +2295,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 			case <-ticker.C:
 				// Check for new/updated/deleted secrets using tenant-scoped prefix
 				currentPaths, err := s.secretsManager.List(ctx, scopedPrefix)
+				if sealRefusal(err) {
+					return
+				}
 				if err != nil {
 					continue
 				}
@@ -2295,6 +2309,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 						continue
 					}
 					visible, lookupErr := s.serviceBindingVisible(ctx, tenantID, path)
+					if sealRefusal(lookupErr) {
+						return
+					}
 					if lookupErr != nil {
 						// The binding could not be read this tick: keep
 						// the path at its known version and emit nothing.
@@ -2308,6 +2325,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 					currentPathsSet[path] = true
 
 					data, meta, err := s.secretsManager.Get(ctx, path)
+					if sealRefusal(err) {
+						return
+					}
 					if err != nil {
 						continue
 					}

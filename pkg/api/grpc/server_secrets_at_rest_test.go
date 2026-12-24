@@ -43,6 +43,9 @@ func TestSecretsServer_SealRequired(t *testing.T) {
 		getSecretFunc: func(_ context.Context, _ *service.GetSecretRequest) (*service.GetSecretResponse, error) {
 			return nil, refusal("Manager.Get")
 		},
+		watchSecretsByPrefixFunc: func(_ context.Context, _ *service.WatchSecretsRequest) (<-chan *service.SecretChange, error) {
+			return nil, refusal("Manager.List")
+		},
 	}
 	srv := newTestSecretsServerForErrors(t, mock)
 
@@ -55,6 +58,13 @@ func TestSecretsServer_SealRequired(t *testing.T) {
 
 	t.Run("GetSecret", func(t *testing.T) {
 		_, err := srv.GetSecret(ctx, &pb.GetSecretRequest{SecretId: "app/db-password"})
+		require.Error(t, err)
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+		assert.Contains(t, status.Convert(err).Message(), "seal.enabled")
+	})
+
+	t.Run("WatchSecretsByPrefix", func(t *testing.T) {
+		err := srv.WatchSecretsByPrefix(&pb.WatchSecretsRequest{Prefix: "app/"}, &stubWatchSecretsStream{ctx: ctx})
 		require.Error(t, err)
 		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 		assert.Contains(t, status.Convert(err).Message(), "seal.enabled")

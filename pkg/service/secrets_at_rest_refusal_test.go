@@ -17,6 +17,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +106,13 @@ func TestSecretsService_WithoutSealRefusesWithPrecondition(t *testing.T) {
 		}},
 		{"EnsureSecret", func(s *secretsService) error {
 			_, err := s.EnsureSecret(secretsScopeCtx("t1"), &EnsureSecretRequest{SecretID: id, Length: 32, Encoding: "base64"})
+			return err
+		}},
+		{"WatchSecretsByPrefix", func(s *secretsService) error {
+			ch, err := s.WatchSecretsByPrefix(secretsScopeCtx("t1"), &WatchSecretsRequest{Prefix: "app/"})
+			if err != nil && ch != nil {
+				return stderrors.New("a refused watch returned a channel")
+			}
 			return err
 		}},
 	}
@@ -226,4 +234,47 @@ type versionListFails struct{ interfaces.SecretsManager }
 
 func (versionListFails) ListVersions(context.Context, string) ([]*interfaces.SecretVersionMetadata, error) {
 	return nil, stderrors.New("the store is not available")
+}
+
+// TestSecretsService_WithoutSealEndsARunningWatch: a refusal that shows up
+// after the watch began closes the channel instead of leaving it silent.
+func TestSecretsService_WithoutSealEndsARunningWatch(t *testing.T) {
+	refusal := &qberrors.QBError{Code: qberrors.ErrPreconditionFailed, Op: "Manager", Err: secrets.ErrAtRestEncryptionRequired}
+	tests := []struct {
+		name string
+		prep func(m *mockSecretsManager)
+	}{
+		{"on the poll's listing", func(m *mockSecretsManager) {
+			var lists atomic.Int64
+			m.listFn = func(context.Context, string) ([]string, error) {
+				if lists.Add(1) == 1 {
+					return nil, nil
+				}
+				return nil, refusal
+			}
+		}},
+		{"on the read of a secret", func(m *mockSecretsManager) {
+			m.listFn = func(context.Context, string) ([]string, error) { return []string{"app/db"}, nil }
+			m.getFn = func(context.Context, string) (map[string][]byte, map[string]string, error) {
+				return nil, nil, refusal
+			}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mgr := newMockSecretsManager()
+			tc.prep(mgr)
+			ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
+			defer cancel()
+			ch, err := newSecretsService(mgr, newMockLogger()).WatchSecretsByPrefix(ctx, &WatchSecretsRequest{Prefix: "app/"})
+			require.NoError(t, err)
+			select {
+			case change, open := <-ch:
+				require.False(t, open, "unexpected change %+v", change)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the watch stayed open after a seal refusal")
+			}
+		})
+	}
 }

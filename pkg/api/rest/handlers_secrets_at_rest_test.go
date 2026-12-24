@@ -60,6 +60,12 @@ func TestHandleSecrets_SealRequired(t *testing.T) {
 			mock:   "GetSecret",
 			handle: func(s *Server, w http.ResponseWriter, r *http.Request) { s.HandleGetSecret(w, r) },
 		},
+		{
+			name:   "watch",
+			method: http.MethodGet,
+			mock:   "WatchSecretsByPrefix",
+			handle: func(s *Server, w http.ResponseWriter, r *http.Request) { s.HandleWatchSecrets(w, r) },
+		},
 	}
 
 	for _, tt := range tests {
@@ -77,6 +83,7 @@ func TestHandleSecrets_SealRequired(t *testing.T) {
 			tt.handle(server, w, req)
 
 			assert.Equal(t, http.StatusPreconditionFailed, w.Code)
+			assert.NotContains(t, w.Header().Get("Content-Type"), "event-stream")
 			body := w.Body.String()
 			assert.Contains(t, body, "seal.enabled")
 			assert.Contains(t, body, "precondition_failed")
