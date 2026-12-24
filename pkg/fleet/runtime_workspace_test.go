@@ -64,7 +64,7 @@ func newWorkspaceRuntimeFixture(t *testing.T, withWorkspaces bool) *workspaceRun
 		SandboxPolicy:    orchestration.SandboxPolicyRequired,
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		MountPolicy:      cfg.MountPolicy(),
 	}
 	if withWorkspaces {
@@ -367,7 +367,7 @@ func TestRuntime_ARestartLeavesNoSpecOnDisk(t *testing.T) {
 			SandboxPolicy:    orchestration.SandboxPolicyRequired,
 			ContainerRuntime: &fakeContainerRuntime{available: true},
 			ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
-			Logger:           &testLogger{t: t},
+			Logger:           newTestLogger(t),
 			WorkDir:          workDir,
 			MountPolicy:      &orchestration.MountPolicy{ProjectsRoot: projects},
 			Workspaces:       manager,
