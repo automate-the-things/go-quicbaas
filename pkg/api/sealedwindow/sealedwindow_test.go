@@ -421,9 +421,6 @@ func TestRESTAllowlist_ExactSet(t *testing.T) {
 		"/api/v1/barrier/initialize",
 		"/v1/barrier/unseal",
 		"/api/v1/barrier/unseal",
-		"/v1/barrier/shamir/initialize",
-		"/api/v1/barrier/shamir/initialize",
-
 		// Officer and recovery-officer registries: qrdb's exact
 		// method-qualified {username} patterns, never a path prefix.
 		"POST /v1/barrier/officers",

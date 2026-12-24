@@ -15,7 +15,6 @@ DELETE /api/v1/entities/{type}/{id} permission kv:delete
 DELETE /api/v1/iam/audit permission audit_events:delete
 DELETE /api/v1/iam/sessions permission users:update
 DELETE /api/v1/iam/sessions/{id} permission users:update
-DELETE /api/v1/kms/deks/* permission keys:delete
 DELETE /api/v1/kms/keys/{name} permission keys:delete
 DELETE /api/v1/kms/keys/{name}/rotation-policy permission keys:delete
 DELETE /api/v1/kms/keys/{name}/safety permission keys:delete
@@ -23,6 +22,7 @@ DELETE /api/v1/kv/{type}/{key} permission kv:delete
 DELETE /api/v1/messaging/channels/{name} permission messaging:channel_delete
 DELETE /api/v1/messaging/subscribe/{id} permission messaging:unsubscribe
 DELETE /api/v1/objects/* permission objstore:delete
+DELETE /api/v1/state/{name} permission objstore:delete
 DELETE /api/v1/fleet/placements/{name} permission placement:manage
 DELETE /api/v1/fleet/{nodeID} permission orchestrator:close
 DELETE /api/v1/orchestrator/jobs/{jobID} permission orchestrator:close
@@ -141,8 +141,6 @@ GET /api/v1/init/officers permission ceremony:status
 GET /api/v1/init/status permission ceremony:status
 GET /api/v1/kms/algorithms permission keys:list
 GET /api/v1/kms/backend/status permission keys:get
-GET /api/v1/kms/deks/ permission keys:get
-GET /api/v1/kms/deks/* permission keys:get
 GET /api/v1/kms/keys permission keys:get
 GET /api/v1/kms/keys/{name} permission keys:get
 GET /api/v1/kms/keys/{name}/metadata permission keys:get
@@ -165,6 +163,7 @@ GET /api/v1/object-backends permission objstore:read_backend
 GET /api/v1/object-backends/{name}/health permission objstore:read_backend
 GET /api/v1/objects/ permission objstore:list
 GET /api/v1/objects/* permission objstore:get
+GET /api/v1/state/{name} permission objstore:get
 GET /api/v1/objects/by-tag permission objstore:get
 GET /api/v1/objects/by-tenant/{tenant} permission objstore:get
 GET /api/v1/ollama/health permission ollama:health
@@ -284,6 +283,7 @@ GET /api/v1/xkms/backends permission backends:list
 GET /api/v1/xkms/backends/{id} permission backends:read
 GET /api/v1/xkms/ca/bundle permission ca:read
 GET /api/v1/xkms/ca/cert permission ca:read
+GET /api/v1/xkms/ca/node-link-trust permission ca:read
 GET /api/v1/xkms/ca/revoked/{serial} permission certs:read
 GET /api/v1/xkms/certs permission certs:list
 GET /api/v1/xkms/certs/{id} permission certs:read
@@ -318,6 +318,7 @@ GET /v2/* public -:-
 HEAD /acme/directory public -:-
 HEAD /acme/new-nonce public -:-
 HEAD /api/v1/objects/* permission objstore:head
+LOCK /api/v1/state/{name} permission objstore:put
 HEAD /api/v1/xkms/certs/{id} permission certs:read
 HEAD /v2 public -:-
 HEAD /v2/* public -:-
@@ -372,7 +373,6 @@ POST /api/v1/barrier/enable-encryption permission seal:enable_encryption
 POST /api/v1/barrier/initialize permission tenant_barrier:init
 POST /api/v1/barrier/recovery/generate permission seal:generate_recovery
 POST /api/v1/barrier/seal permission tenant_barrier:seal
-POST /api/v1/barrier/shamir/initialize permission seal:initialize_shamir
 POST /api/v1/barrier/unseal permission tenant_barrier:unseal
 POST /api/v1/batch/delete permission batch:execute
 POST /api/v1/batch/execute permission batch:execute
@@ -382,7 +382,7 @@ POST /api/v1/bootstrap/auto permission trust:write
 POST /api/v1/bootstrap/dane permission trust:write
 POST /api/v1/bootstrap/noise permission trust:write
 POST /api/v1/bootstrap/spki permission trust:write
-POST /api/v1/cache/clear permission admin:capabilities
+POST /api/v1/cache/clear permission shared_state:manage
 POST /api/v1/certificate/chain permission trust:write
 POST /api/v1/certificate/cross-sign permission ca:create
 POST /api/v1/certificate/device-identity permission certs:issue
@@ -435,8 +435,6 @@ POST /api/v1/init/initialize permission ceremony:initialize
 POST /api/v1/init/sign-csr permission ceremony:sign_csr
 POST /api/v1/kms/backend/test permission keys:create
 POST /api/v1/kms/decrypt/{name} permission keys:create
-POST /api/v1/kms/deks/ permission keys:create
-POST /api/v1/kms/deks/* permission keys:create
 POST /api/v1/kms/encrypt/{name} permission keys:create
 POST /api/v1/kms/keys permission keys:create
 POST /api/v1/kms/keys/import permission keys:create
@@ -453,6 +451,7 @@ POST /api/v1/messaging/watch permission messaging:watch
 POST /api/v1/object-transfer/fetch permission objstore:get
 POST /api/v1/object-transfer/stream-fetch permission objstore:get
 POST /api/v1/objects/* permission objstore:put
+POST /api/v1/state/{name} permission objstore:put
 POST /api/v1/objects/batch permission objstore:batch
 POST /api/v1/objects/batch/delete permission objstore:batch
 POST /api/v1/objects/batch/get permission objstore:batch
@@ -536,9 +535,9 @@ POST /api/v1/tenants/{tenant_id}/roles/reconcile permission tenants:create
 POST /api/v1/tenants/{tenant_id}/users/ permission users:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion permission users:delete
-POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export permission tenants:create
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export permission users:read
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission tenants:create
-POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission tenants:create
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify permission users:update
@@ -611,7 +610,6 @@ POST /v1/barrier/enable-encryption session -:-
 POST /v1/barrier/initialize permission tenant_barrier:init
 POST /v1/barrier/recovery/generate permission seal:generate_recovery
 POST /v1/barrier/seal permission tenant_barrier:seal
-POST /v1/barrier/shamir/initialize permission seal:initialize_shamir
 POST /v1/barrier/unseal permission tenant_barrier:unseal
 POST /v1/ceremony/initialize permission ceremony:initialize
 POST /v1/ceremony/sign-csr permission ceremony:sign_csr
@@ -630,8 +628,6 @@ PUT /api/v1/embedding/providers/default permission admin:capabilities
 PUT /api/v1/embedding/providers/{name}/status permission admin:capabilities
 PUT /api/v1/entities/{type}/{id} permission kv:put
 PUT /api/v1/fleet/placements/{name} permission placement:manage
-PUT /api/v1/kms/deks/* permission keys:create
-PUT /api/v1/kms/deks/default permission keys:create
 PUT /api/v1/kms/keys/{name}/default permission keys:create
 PUT /api/v1/kms/keys/{name}/metadata permission keys:rotate
 PUT /api/v1/kms/keys/{name}/policy permission keys:create
@@ -682,3 +678,4 @@ GET /api/v1/scheduler/placements/{id} permission placement:read
 DELETE /api/v1/scheduler/placements/{id} permission placement:place
 GET /api/v1/scheduler/remote-runs permission scheduler:read
 POST /api/v1/scheduler/remote-runs/complete permission scheduler:trigger
+UNLOCK /api/v1/state/{name} permission objstore:put

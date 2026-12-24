@@ -15,11 +15,16 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ErrKMSUnavailableError is returned by the lazy kms:// resolver when the
@@ -97,9 +102,7 @@ func (c *lazyKMSSecretsClient) EnsureSecret(ctx context.Context, secretID string
 // the service has been started.
 //
 // Registration order:
-//  1. credential:// — the embedded qrdb node's credential servicer, which
-//     routes each call to the caller's tenant store (system store for no
-//     tenant) and never falls back from a tenant to the system store.
+//  1. credential:// — system-scoped credential store via the embedded qrdb node.
 //     Usable immediately after node init. Returns ErrNilContext / ResolutionFailedError.
 //  2. kms:// — local KMS via a lazy SecretsClient that returns ErrKMSUnavailableError
 //     before startSecrets completes. After startSecrets the full KMS is available.
@@ -115,19 +118,29 @@ func (c *lazyKMSSecretsClient) EnsureSecret(ctx context.Context, secretID string
 func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 	reg := qrdbsecret.NewResolverRegistry()
 
-	// 1. credential:// — backed by the node's credential servicer, which
-	// routes by tenant on its own (go-qrdb v0.58.7): a context with no tenant,
-	// or the system tenant, reads the node-wide store; any other tenant reads
-	// its own barrier-backed home store, or gets an error when it has no
-	// dedicated barrier or the barrier is sealed. It never falls back to the
-	// system store.
+	// 1. credential:// — the caller's tenant's barrier-backed store, or the
+	// system store for a system caller; a tenant caller is refused while the
+	// node has no barrier registry (seal disabled, or sealed before Unseal).
 	//
 	// Guard against a nil qrdbNode (test-stub / external-CA path where the
 	// node is not built): no credential resolver is registered in that case,
 	// so credential:// URIs fall through to the literal strategy.
 	if node := s.getQRDBNode(); node != nil {
 		if svcs := node.Services(); svcs != nil && svcs.Credential != nil {
-			reg.Register(qrdbsecret.CredentialResolverFromServicer(svcs.Credential))
+			// The store and the lease scope are resolved together on
+			// every call (resolveCredentialRead): a tenant read goes to the
+			// tenant's barrier-backed store, and its lease is looked up in
+			// that tenant; a system read goes to the system store, and its
+			// lease is looked up in system scope. A tenant read while the
+			// node has no barrier registry (seal disabled, or sealed before
+			// Unseal completes) is refused, never served from the system
+			// store. The barrier registry and system credential service are
+			// read from the node on every call, as the generator reads them,
+			// so a graph replacement never leaves reads on the store it
+			// replaced.
+			reg.Register(qrdbsecret.NewCredentialResolver(
+				resolveCredentialRead(s.currentBarrierRegistry, s.currentSystemCredentialRetriever, s.dynamicCredentialLeaseValidator),
+			))
 		}
 	}
 
@@ -150,4 +163,100 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 // returned to obtain a fully-populated registry.
 func (s *Server) GetSecretRegistry() *qrdbsecret.ResolverRegistry {
 	return s.secretRegistry
+}
+
+// currentSystemCredentialRetriever is the node's system credential service as
+// it is now, or nil when the node has none.
+func (s *Server) currentSystemCredentialRetriever() qrdbsecret.CredentialRetriever {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
+}
+
+// credentialRetrieveFrom is the tenant-scoped credential:// read over
+// resolvers that are asked on every call for the node's current barrier
+// registry and system credential service, as dynamicCredentialStoresFrom
+// asks them for minting: a re-unseal or an encryption migration replaces the
+// node's service graph and closes the old storage, so neither is captured.
+// The node's credential service reads the store of the tenant bound on the
+// request context (go-qrdb's tenantctx binding), so a tenant caller's read is
+// made with its tenant bound and a system caller's with none. A tenant read
+// while there is no barrier registry, or for a tenant with no barrier in it,
+// is refused, never served from the
+// system store. A call made while there is no system credential service
+// answers qrdbsecret.ErrNilSystemCredentialService.
+func credentialRetrieveFrom(
+	registry func() *qrdbsdk.BarrierRegistry,
+	system func() qrdbsecret.CredentialRetriever,
+) qrdbsecret.CredentialRetrieveFunc {
+	return func(ctx context.Context, name string) (*qrdbsecure.Buffer, error) {
+		var svc qrdbsecret.CredentialRetriever
+		if system != nil {
+			svc = system()
+		}
+		if svc == nil {
+			return nil, qrdbsecret.ErrNilSystemCredentialService
+		}
+		if tid, ok := credentialTenant(ctx); ok {
+			var br *qrdbsdk.BarrierRegistry
+			if registry != nil {
+				br = registry()
+			}
+			if br == nil {
+				return nil, fmt.Errorf("%w: tenant %q, credential %q", errTenantCredentialStoreUnavailable, tid, name)
+			}
+			// A tenant with no barrier of its own has no store, as the
+			// credential generator finds: it is refused here, before the
+			// node's credential service is asked.
+			if _, err := br.GetTenant(tid); err != nil {
+				return nil, fmt.Errorf("%w: tenant %q, credential %q: %w", errTenantCredentialStoreUnavailable, tid, name, err)
+			}
+			ctx = tenantctx.WithTenant(ctx, tid)
+		}
+		return svc.CredentialRetrieveBuffer(ctx, name)
+	}
+}
+
+// errTenantCredentialStoreUnavailable refuses a tenant's credential:// read
+// while the node has no barrier registry to reach the tenant's store.
+var errTenantCredentialStoreUnavailable = errors.New("credential: the tenant's credential store is unavailable")
+
+// resolveCredentialRead is the credential:// read. On every call it resolves
+// the caller's tenant (refusing one that does not resolve), then the store
+// for that tenant and the lease scope for it together: a tenant caller's
+// store is its barrier-backed store, and the lease of a generated
+// credential is looked up in that tenant; a system caller's store is the
+// system credential service, and the lease is looked up in system scope.
+// A tenant caller is refused while there is no barrier registry, so its
+// read never reaches the system store under a lease lookup made in its own
+// tenant.
+func resolveCredentialRead(
+	registry func() *qrdbsdk.BarrierRegistry,
+	system func() qrdbsecret.CredentialRetriever,
+	validator func() service.DynamicCredentialLeaseValidator,
+) qrdbsecret.CredentialRetrieveFunc {
+	return func(ctx context.Context, name string) (*qrdbsecure.Buffer, error) {
+		tid, err := credentialReadTenantScope(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var br *qrdbsdk.BarrierRegistry
+		if registry != nil {
+			br = registry()
+		}
+		if br == nil && tid != "" {
+			return nil, fmt.Errorf("%w: tenant %q, credential %q", errTenantCredentialStoreUnavailable, tid, name)
+		}
+		scope := func(context.Context) (string, error) { return tid, nil }
+		if err := checkDynamicCredentialLease(ctx, validator, scope, credentialTenantScope, name); err != nil {
+			return nil, err
+		}
+		return credentialRetrieveFrom(func() *qrdbsdk.BarrierRegistry { return br }, system)(ctx, name)
+	}
 }

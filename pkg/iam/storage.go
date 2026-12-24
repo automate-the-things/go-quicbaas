@@ -211,16 +211,28 @@ type AppStorage interface {
 	ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 
-// guardedDeleteUnsupportedError reports a store that cannot delete a key only
-// while it holds an expected value. A one-time record is never taken from such
-// a store: a read followed by a plain delete cannot decide which caller took it.
+// guardedDeleteUnsupportedError reports a store without a guarded write an
+// operation needs: a delete, create or replace that acts only while the key
+// holds what the caller expects. A one-time record is never taken from such a
+// store: a read followed by a plain delete cannot decide which caller took it.
 type guardedDeleteUnsupportedError struct {
 	op string
 }
 
 // Error implements the error interface.
 func (e *guardedDeleteUnsupportedError) Error() string {
-	return e.op + ": the store has no guarded delete"
+	return e.op + ": the store has no guarded writes"
+}
+
+// ConditionalTokenRevoker is the optional TokenStorage capability session
+// refresh rotation needs. RevokeTokenIfLive marks the token revoked only if
+// it is not already, and reports whether this call did it: of two concurrent
+// calls for one token exactly one returns true. A TokenStorage without it
+// still serves every other flow; OIDCProvider.RefreshSession refuses with
+// SessionRefreshRotationUnsupportedError rather than rotate unguarded.
+// MemoryStorage and BackendStorage implement it.
+type ConditionalTokenRevoker interface {
+	RevokeTokenIfLive(ctx context.Context, jti string) (revoked bool, err error)
 }
 
 // TokenStorage defines the interface for OAuth2 token persistence.
@@ -259,6 +271,11 @@ type TokenStorage interface {
 
 	// ListTokensByUser retrieves tokens for a user.
 	ListTokensByUser(ctx context.Context, userID string) ([]*Token, error)
+
+	// ListTokensByOwner lists the tokens issued to the account with qrdb
+	// user id uid in tenantID, whatever subject each login method put on
+	// them. uid must be non-zero.
+	ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error)
 
 	// RevokeUserTokens revokes all tokens for a user.
 	RevokeUserTokens(ctx context.Context, userID string) error
@@ -352,6 +369,11 @@ type CreateTenantOptions struct {
 	// QRDBTenantProvisioner.UpdateEntitlements immediately after engine-side
 	// CreateTenant succeeds.
 	EngineEntitlements *qrdbsdk.Entitlements
+
+	// SelfRegistration, when set, records on the tenant that self-service
+	// registration created it and has not finished. Only the self-registration
+	// broker sets it; see Tenant.SelfRegistration.
+	SelfRegistration *TenantSelfRegistration
 }
 
 // UpdateTenantOptions contains options for updating a tenant.

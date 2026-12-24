@@ -26,6 +26,8 @@ import (
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -341,6 +343,14 @@ func (s *projectStore) create(ctx context.Context, project *Project) error {
 	if project == nil {
 		return &ProjectInvalidError{Message: "project must not be nil"}
 	}
+
+	// A create is a class write: the writer the code path set becomes the
+	// project's manager, and a write with no class is refused. Whatever
+	// record the caller put on the project is replaced, never stored.
+	if err := checkProjectWriter(ctx, writerclass.Record{}, writerclass.OpCreate, project.Name); err != nil {
+		return err
+	}
+	project.Writer, _ = writerclass.WriterFrom(ctx)
 
 	recordKey, err := projectRecordKey(project.TenantID, project.ID)
 	if err != nil {
@@ -989,6 +999,15 @@ func (s *projectStore) update(ctx context.Context, project *Project) error {
 		if current.Provisioning.State == ProvisioningStateDeleting {
 			return &ProjectDeletingError{TenantID: project.TenantID, ProjectID: project.ID}
 		}
+		// A change of declared state is a class write by the project's
+		// manager only; a platform status write is not one. Neither changes
+		// the recorded class.
+		if !projectPlatformWrite(ctx) {
+			if err := checkProjectWriter(ctx, current.Writer, writerclass.OpUpdate, current.Name); err != nil {
+				return err
+			}
+		}
+		project.Writer = current.Writer
 
 		// An empty name means "leave the name alone". Adopting the stored
 		// name keeps the record and its index entry in agreement.
@@ -1072,7 +1091,7 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 		return false, err
 	}
 	if s.transactor == nil {
-		return false, ErrNoTransaction
+		return false, kvstore.ErrNoTransaction
 	}
 
 	token, err := newRenameToken()
@@ -1228,6 +1247,11 @@ func (s *projectStore) MarkDeleting(ctx context.Context, tenantID, projectID str
 	if err != nil {
 		return time.Time{}, err
 	}
+	// Marking a project deleting begins its delete: a class write by its
+	// manager only.
+	if err := checkProjectWriter(ctx, current.Writer, writerclass.OpDelete, current.Name); err != nil {
+		return time.Time{}, err
+	}
 	if current.Provisioning.State != ProvisioningStateDeleting && !current.UpdatedAt.Equal(readAt) {
 		return time.Time{}, &ProjectStoreError{Message: "project changed after the delete read it; retry the delete"}
 	}
@@ -1280,6 +1304,10 @@ func (s *projectStore) remove(ctx context.Context, tenantID, projectID string, r
 
 	current, raw, err := s.loadRaw(ctx, recordKey, tenantID, projectID)
 	if err != nil {
+		return err
+	}
+	// A delete is a class write by the project's manager only.
+	if err := checkProjectWriter(ctx, current.Writer, writerclass.OpDelete, current.Name); err != nil {
 		return err
 	}
 	// A delete whose fence was taken over while it stalled must not remove a

@@ -104,7 +104,6 @@ var qrdbNativeDuplicateTools = map[string]struct{}{
 	"qrdb_barrier_recovery_generate":   {},
 	"qrdb_barrier_recovery_status":     {},
 	"qrdb_barrier_seal":                {},
-	"qrdb_barrier_shamir_initialize":   {},
 	"qrdb_barrier_status":              {},
 	"qrdb_barrier_unseal":              {},
 	"qrdb_ceremony_initialize":         {},

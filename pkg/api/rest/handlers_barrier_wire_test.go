@@ -142,36 +142,6 @@ func TestBarrierWire_InitializeCarriesExactSecretBytes(t *testing.T) {
 	}
 }
 
-// TestBarrierWire_ShamirInitializeCarriesQuorum asserts that the M-of-N
-// parameters of `barrier init-shamir` survive the qrdb REST round trip.
-func TestBarrierWire_ShamirInitializeCarriesQuorum(t *testing.T) {
-	var (
-		gotThr, gotTotal   int
-		wantThr, wantTotal = 2, 3
-	)
-	svc := &fakeBarrierService{
-		initShamirFn: func(_ context.Context, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-			gotThr, gotTotal = threshold, total
-			return &qrdbtransport.BarrierInitializeShamirResponse{Threshold: threshold, TotalShares: total, ShareCount: total}, nil
-		},
-	}
-	client := newQRDBRESTClient(t, barrierServer(t, svc))
-
-	resp, err := client.BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{
-		Threshold:   wantThr,
-		TotalShares: wantTotal,
-	})
-	if err != nil {
-		t.Fatalf("BarrierInitializeShamir over the qrdb REST transport: %v", err)
-	}
-	if gotThr != wantThr || gotTotal != wantTotal {
-		t.Fatalf("quorum reached the service as %d-of-%d, want %d-of-%d", gotThr, gotTotal, wantThr, wantTotal)
-	}
-	if resp.Threshold != wantThr || resp.TotalShares != wantTotal {
-		t.Fatalf("response decoded as %d-of-%d, want %d-of-%d", resp.Threshold, resp.TotalShares, wantThr, wantTotal)
-	}
-}
-
 // TestBarrierWire_QuorumVerbsCarryCounts covers recovery-key generation, a
 // barrier verb that carries no credential. It shares this file because they share the wire
 // contract: each request shape is an alias of the go-qrdb transport type, so a
@@ -461,7 +431,6 @@ func TestBarrierRequestShapesAreQRDBAliases(t *testing.T) {
 	}{
 		{"initialize", barrierInitializeRequest{}, qrdbtransport.BarrierInitializeRequest{}},
 		{"unseal", barrierUnsealRequest{}, qrdbtransport.BarrierUnsealRequest{}},
-		{"shamir initialize", barrierShamirInitializeRequest{}, qrdbtransport.BarrierInitializeShamirRequest{}},
 		{"recovery generate", barrierRecoveryGenerateRequest{}, qrdbtransport.BarrierGenerateRecoveryKeysRequest{}},
 		{"tenant init", tenantBarrierInitBody{}, qrdbtransport.TenantBarrierInitRequest{}},
 		{"tenant unseal", tenantBarrierUnsealBody{}, qrdbtransport.TenantBarrierUnsealRequest{}},
@@ -484,15 +453,15 @@ func TestBarrierRequestShapesAreQRDBAliases(t *testing.T) {
 // cleanup contract: the closure must wipe the slice the decode left behind,
 // not the nil slice that existed when the closure was registered.
 //
-// The body below is the exact hazard — `secret` is well-formed and
-// `barrier_strategy` is not, so encoding/json populates the credential and
-// THEN reports an error. The request is refused, the service is never called,
-// and without this cleanup the plaintext stays on the heap.
+// The body below is the exact hazard — `secret` is well-formed and `so_pin`
+// is not, so encoding/json populates the credential and THEN reports an error.
+// The request is refused, the service is never called, and without this
+// cleanup the plaintext stays on the heap.
 func TestWipeCredential_ZeroesWhatTheDecodeProduced(t *testing.T) {
 	var req barrierInitializeRequest
 	cleanup := wipeCredential(&req.Secret)
 
-	if err := json.Unmarshal([]byte(`{"secret":"aHVudGVyMg==","barrier_strategy":42}`), &req); err == nil {
+	if err := json.Unmarshal([]byte(`{"secret":"aHVudGVyMg==","so_pin":7}`), &req); err == nil {
 		t.Fatal("precondition: this body must fail to decode")
 	}
 	if !bytes.Equal(req.Secret, []byte("hunter2")) {
@@ -594,21 +563,15 @@ func TestBarrierWire_RejectedRequestsNeverReachTheService(t *testing.T) {
 	cases := []struct {
 		name, path, body string
 	}{
-		{"malformed body", "/v1/barrier/shamir/initialize", `{"secret":"aHVudGVyMg==","threshold":"not-a-number"}`},
-		{"zero threshold", "/v1/barrier/shamir/initialize", `{"secret":"aHVudGVyMg==","threshold":0,"total_shares":3}`},
-		{"zero total", "/v1/barrier/shamir/initialize", `{"secret":"aHVudGVyMg==","threshold":2,"total_shares":0}`},
-		{"threshold above total", "/v1/barrier/shamir/initialize", `{"secret":"aHVudGVyMg==","threshold":4,"total_shares":3}`},
+		{"malformed body", "/v1/barrier/initialize", `{"secret":"aHVudGVyMg==","so_pin":7}`},
 		{"malformed base64 secret", "/v1/barrier/unseal", `{"secret":"s3cr3t"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			svc := &fakeBarrierService{
-				initShamirFn: func(context.Context, int, int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-					called = true
-					return &qrdbtransport.BarrierInitializeShamirResponse{}, nil
-				},
-				unsealFn: func(context.Context, []byte) error { called = true; return nil },
+				initializeFn: func(context.Context, []byte) error { called = true; return nil },
+				unsealFn:     func(context.Context, []byte) error { called = true; return nil },
 			}
 			w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, tc.path, tc.body)
 			if w.Code != http.StatusBadRequest {

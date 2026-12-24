@@ -31,6 +31,9 @@ func TestGetToolQRDBPermission_Mapped(t *testing.T) {
 		{"qrdb_get", "kv", "get"},
 		{"qrdb_put", "kv", "put"},
 		{"qrdb_delete", "kv", "delete"},
+		{"quicbaas_kv_get", "kv", "get"},
+		{"quicbaas_kv_put", "kv", "put"},
+		{"quicbaas_kv_delete", "kv", "delete"},
 		{"quicbaas_batch_put", "batch", "execute"},
 		{"quicbaas_batch_execute", "batch", "execute"},
 		// User administration is the quicbaas_iam_user_* family; the
@@ -122,7 +125,6 @@ func TestBarrierToolsGranularAuthzMapping(t *testing.T) {
 		"qrdb_barrier_initialize":               {"tenant_barrier", "init"},
 		"qrdb_barrier_unseal":                   {"tenant_barrier", "unseal"},
 		"qrdb_barrier_seal":                     {"tenant_barrier", "seal"},
-		"qrdb_barrier_shamir_initialize":        {"seal", "initialize_shamir"},
 		"qrdb_barrier_recovery_generate":        {"seal", "generate_recovery"},
 		"qrdb_barrier_recovery_delete":          {"seal", "generate_recovery"},
 		"qrdb_barrier_recovery_status":          {"seal", "status"},

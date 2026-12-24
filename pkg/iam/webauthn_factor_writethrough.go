@@ -686,7 +686,9 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 
 // registrantHoldsFactor reports whether the registrant's own fido2 factors
 // hold the credential, compared in the stored form webAuthnFactorCredential
-// derives. A listing that fails, or answers with no result, reports false
+// derives. A revoked factor does not count: the factor store keeps its
+// credential index, so it answers "already enrolled" for a credential the
+// registrant no longer holds. A listing that fails, or answers with no result, reports false
 // with the cause, so the caller fails closed: absence of the registrant's
 // factor has to be read, not inferred.
 func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, userID uint64, credentialID []byte) (bool, error) {
@@ -699,7 +701,7 @@ func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, 
 	}
 	want := webAuthnFactorCredential(credentialID)
 	for _, factor := range list.Factors {
-		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && bytes.Equal(factor.Credential, want) {
+		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && factor.RevokedAt == nil && bytes.Equal(factor.Credential, want) {
 			return true, nil
 		}
 	}
@@ -949,7 +951,14 @@ func (s *webAuthnFactorWriteThrough) DeleteByUserID(ctx context.Context, userID 
 // credential that factor points at is being deleted regardless. Leaving the
 // factor behind would not keep the user logged in; it would only leave a factor
 // resolving at login to a passkey that no longer exists.
+//
+// The factor lives in this store's tenant, so the listing and the removal are
+// bound to s.tenantID and not to whatever tenant the caller's context carries:
+// a system administrator deleting a tenant sweeps its users' credentials with
+// the administrator's tenant on the context, and a removal resolved there
+// answers "factor not found" for a factor the listing just returned.
 func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkmswebauthn.Credential) error {
+	ctx = qrdbsdk.ContextWithTenant(ctx, s.tenantID)
 	lookupKey := webAuthnCredentialLookupKey(cred.ID)
 	userID, err := xkmswebauthn.UserIDFromHandle(cred.UserID)
 	if err != nil {

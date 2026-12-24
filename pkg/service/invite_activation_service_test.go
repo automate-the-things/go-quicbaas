@@ -70,11 +70,11 @@ func (m *recordingWebAuthnManager) BeginInviteRegistration(ctx context.Context, 
 	return map[string]interface{}{"challenge": "c"}, nil
 }
 
-func (m *recordingWebAuthnManager) FinishInviteRegistration(ctx context.Context, _, email string, _ map[string]interface{}) error {
+func (m *recordingWebAuthnManager) FinishInviteRegistration(ctx context.Context, _, email string, _ map[string]interface{}) (*iam.AttestationResult, error) {
 	m.calls++
 	m.finishEmail = email
 	m.finishTenant, _ = tenantctx.Lookup(ctx)
-	return m.finishErr
+	return nil, m.finishErr
 }
 
 // fixedInviteStore returns one record from Lookup whatever it holds, and
