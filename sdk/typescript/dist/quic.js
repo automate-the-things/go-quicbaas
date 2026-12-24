@@ -225,7 +225,6 @@ export class QuicClient {
     ceremony;
     cluster = unsupportedClient('quic', 'cluster', quicUnsupported);
     backups = unsupportedClient('quic', 'backups', quicUnsupported);
-    seal = unsupportedClient('quic', 'seal', quicUnsupported);
     sshKeys = unsupportedClient('quic', 'sshKeys', quicUnsupported);
     ssh = {
         keys: this.sshKeys,

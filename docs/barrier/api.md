@@ -149,10 +149,12 @@ protocol, so the server converts it to bytes in one function (`credentialArg`)
 and wipes the result after use.
 
 `enable-encryption` on `/api/v1` is the one shape that is NOT an alias: the
-migration is a QuicBaaS-native verb served on four QuicBaaS surfaces (REST
-system, REST per-tenant, gRPC, MCP) that all name the target
-`target_strategy`, and go-qrdb has no per-tenant counterpart, so renaming only
-the REST copy would de-align it from its siblings. Its `passphrase` still
+migration is a QuicBaaS-native verb served on three QuicBaaS surfaces (REST
+system, REST per-tenant, gRPC) that all name the target `target_strategy`, and
+go-qrdb has no per-tenant counterpart, so renaming only the REST copy would
+de-align it from its siblings. The MCP enable-encryption tools are not among
+them: they take go-qrdb's native `strategy` only, the argument go-qrdb's own
+tool and both SDKs send (#1465). Its `passphrase` still
 follows the byte rule above. The go-qrdb wire mount
 `POST /v1/barrier/enable-encryption` is served by a separate handler,
 `HandleBarrierWireEnableEncryption`, whose request IS the alias
