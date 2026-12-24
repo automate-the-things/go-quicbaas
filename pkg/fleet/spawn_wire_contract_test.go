@@ -332,7 +332,7 @@ func newContractBoundary(
 		SandboxPolicy:    orchestration.SandboxPolicyOptIn,
 		MountPolicy:      mountPolicy,
 		ContainerRuntime: containerRuntime,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		Workspaces:       workspaces,
 	})
 	if err != nil {
@@ -343,7 +343,7 @@ func newContractBoundary(
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:           rt,
 		BindAddr:          "bufnet",
-		Logger:            &testLogger{t: t},
+		Logger:            newTestLogger(t),
 		InProcessListener: lis,
 	})
 	if err != nil {
@@ -365,7 +365,7 @@ func newContractBoundary(
 			Status:   orchestration.FleetNodeStatusRunning,
 		},
 		Backend:           "acp",
-		Logger:            &testLogger{t: t},
+		Logger:            newTestLogger(t),
 		InProcessListener: lis,
 	})
 	if err != nil {

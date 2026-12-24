@@ -360,15 +360,16 @@ jobs:
 
           echo "Building for darwin/${{ matrix.arch }} with CGO_ENABLED=0"
 
+          # gms_pure_go: the same tag as the linux binaries of this release.
           # Build daemon
           echo "Building quicbaasd..."
-          go build -buildvcs=false -ldflags="${LDFLAGS}" \
+          go build -tags gms_pure_go -buildvcs=false -ldflags="${LDFLAGS}" \
             -o dist/quicbaasd \
             ./cmd/quicbaasd
 
           # Build CLI
           echo "Building quicbaas..."
-          go build -buildvcs=false -ldflags="${LDFLAGS}" \
+          go build -tags gms_pure_go -buildvcs=false -ldflags="${LDFLAGS}" \
             -o dist/quicbaas \
             ./cmd/quicbaas
 
@@ -469,8 +470,6 @@ jobs:
             DATE=${{ github.event.repository.updated_at }}
           secret-files: |
             gomodauth=./gomodauth.env
-          cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
 
       - name: Trivy image gate (fail on CRITICAL/HIGH)
         run: |
@@ -503,8 +502,6 @@ jobs:
             DATE=${{ github.event.repository.updated_at }}
           secret-files: |
             gomodauth=./gomodauth.env
-          cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
 
   build-docker-cli:
     timeout-minutes: 120
@@ -563,8 +560,6 @@ jobs:
             DATE=${{ github.event.repository.updated_at }}
           secret-files: |
             gomodauth=./gomodauth.env
-          cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
 
       - name: Trivy image gate (fail on CRITICAL/HIGH)
         run: |
@@ -597,8 +592,6 @@ jobs:
             DATE=${{ github.event.repository.updated_at }}
           secret-files: |
             gomodauth=./gomodauth.env
-          cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
 
   build-docker-fips:
     timeout-minutes: 120
@@ -624,13 +617,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A raw tag, not a semver pattern: for a prerelease the action drops the
+      # text around {{version}}, and the image would take the standard
+      # image's tag.
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}
           tags: |
-            type=semver,pattern={{version}}-fips
+            type=raw,value=${{ needs.create-release.outputs.version }}-fips
             type=raw,value=latest-fips,enable={{is_default_branch}}
 
       # The empty gomodauth secret, as in the daemon job.
@@ -655,8 +651,6 @@ jobs:
             DATE=${{ github.event.repository.updated_at }}
           secret-files: |
             gomodauth=./gomodauth.env
-          cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
 
       - name: Trivy image gate (fail on CRITICAL/HIGH)
         run: |
@@ -689,8 +683,6 @@ jobs:
             DATE=${{ github.event.repository.updated_at }}
           secret-files: |
             gomodauth=./gomodauth.env
-          cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
 
   # The TypeScript SDK (@quicbaas/sdk) as an npm tarball on the release, not
   # on a registry. package.json's files field limits the pack to dist;
@@ -761,17 +753,34 @@ jobs:
           # Get the tag name
           TAG_NAME=${GITHUB_REF#refs/tags/}
 
-          # Download all release assets
-          gh release download "${TAG_NAME}" --pattern "*.sha256" --dir checksums || true
+          # Download every checksum file. A failed download fails the release.
+          gh release download "${TAG_NAME}" --pattern "*.sha256" --dir checksums
 
+      # One line per published file. The list is the release's: a file that is
+      # missing or empty fails the job instead of leaving a short manifest.
       - name: Create master checksums file
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
         run: |
-          if [ -d checksums ]; then
-            cd checksums
-            cat ./*.sha256 > ../checksums.txt 2>/dev/null || echo "No checksums found" > ../checksums.txt
-            cd ..
-          else
-            echo "No checksums directory found" > checksums.txt
+          files=("go-quicbaas-sdk-${VERSION}.tgz.sha256")
+          for binary in quicbaasd quicbaas; do
+            for target in linux-amd64 linux-arm64 linux-amd64-fips linux-arm64-fips darwin-amd64 darwin-arm64; do
+              files+=("${binary}-${VERSION}-${target}.sha256")
+            done
+          done
+
+          missing=0
+          : > checksums.txt
+          for file in "${files[@]}"; do
+            if [ -s "checksums/${file}" ]; then
+              cat "checksums/${file}" >> checksums.txt
+            else
+              echo "::error::the release has no ${file}, or it is empty"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
           fi
 
           echo "Master checksums file created:"

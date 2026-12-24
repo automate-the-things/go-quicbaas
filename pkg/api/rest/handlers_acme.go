@@ -234,8 +234,9 @@ func (s *Server) HandleACMEFinalizeOrder(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// HandleACMERenew handles POST /api/v1/acme/renew — resolves (and optionally
-// revokes) an existing certificate by serial. Renewal in the broker-as-CA
+// HandleACMERenew handles POST /api/v1/acme/renew — resolves an existing
+// certificate by serial and leaves it valid; revoke is accepted and not acted
+// on, and revoked is always false. Renewal in the broker-as-CA
 // model requires a fresh CSR via new-order/finalize; the service returns
 // ErrACMERenewNeedsCSR which surfaces as a 400 with the resolved cert omitted.
 func (s *Server) HandleACMERenew(w http.ResponseWriter, r *http.Request) {
