@@ -28,11 +28,35 @@ import (
 )
 
 // recordingRoleService is the node's in-process role service double: it
-// records the tenant each create's context binds.
+// records the tenant each call's context binds, and the identity each read's
+// context carries.
 type recordingRoleService struct {
 	role.RoleServicer
-	creates   int
-	gotTenant string
+	creates     int
+	reads       []string
+	gotTenant   string
+	gotIdentity *qrdbsdk.Identity
+}
+
+func (s *recordingRoleService) recordRead(ctx context.Context, name string) {
+	s.reads = append(s.reads, name)
+	s.gotTenant, _ = qrdbsdk.TenantFromContext(ctx)
+	s.gotIdentity = qrdbsdk.IdentityFromContext(ctx)
+}
+
+func (s *recordingRoleService) GetRole(ctx context.Context, id string) (*role.Role, error) {
+	s.recordRead(ctx, "GetRole")
+	return &role.Role{ID: id, TenantID: s.gotTenant}, nil
+}
+
+func (s *recordingRoleService) GetRoleByName(ctx context.Context, tenantID, name string) (*role.Role, error) {
+	s.recordRead(ctx, "GetRoleByName")
+	return &role.Role{ID: "r1", Name: name, TenantID: tenantID}, nil
+}
+
+func (s *recordingRoleService) ListRoles(ctx context.Context, req *role.ListRolesRequest) (*role.ListRolesResponse, error) {
+	s.recordRead(ctx, "ListRoles")
+	return &role.ListRolesResponse{Roles: []*role.Role{{ID: "r1", TenantID: req.TenantID}}, Total: 1}, nil
 }
 
 func (s *recordingRoleService) CreateRole(ctx context.Context, req *role.CreateRoleRequest) (*role.Role, error) {
@@ -45,6 +69,22 @@ func (s *recordingRoleService) CreateRole(ctx context.Context, req *role.CreateR
 type recordingTransportRoleClient struct {
 	transport.RoleClient
 	creates int
+	reads   []string
+}
+
+func (c *recordingTransportRoleClient) GetRole(_ context.Context, id string) (*transport.Role, error) {
+	c.reads = append(c.reads, "GetRole")
+	return &transport.Role{ID: id, TenantID: "tenant-a"}, nil
+}
+
+func (c *recordingTransportRoleClient) GetRoleByName(_ context.Context, req *transport.GetRoleByNameRequest) (*transport.Role, error) {
+	c.reads = append(c.reads, "GetRoleByName")
+	return &transport.Role{ID: "r1", Name: req.Name, TenantID: req.TenantID}, nil
+}
+
+func (c *recordingTransportRoleClient) ListRoles(_ context.Context, req *transport.ListRolesRequest) (*transport.ListRolesResponse, error) {
+	c.reads = append(c.reads, "ListRoles")
+	return &transport.ListRolesResponse{Roles: []*transport.Role{{ID: "r1", TenantID: req.TenantID}}, Total: 1}, nil
 }
 
 func (c *recordingTransportRoleClient) CreateRole(_ context.Context, req *transport.CreateRoleRequest) (*transport.Role, error) {
@@ -144,4 +184,87 @@ func TestServiceRoleClient_NoInProcessServiceRefusesWhenTheBindFails(t *testing.
 	_, err := c.CreateRole(context.Background(), &transport.CreateRoleRequest{ID: "r1", TenantID: "tenant-a"})
 	require.ErrorIs(t, err, bindErr)
 	assert.Zero(t, inner.creates)
+}
+
+// serviceRoleReads are the role reads of serviceRoleClient; each returns the
+// ID and tenant of the role it read.
+var serviceRoleReads = []struct {
+	name string
+	read func(ctx context.Context, c *serviceRoleClient) (*transport.Role, error)
+}{
+	{"GetRole", func(ctx context.Context, c *serviceRoleClient) (*transport.Role, error) {
+		return c.GetRole(ctx, "r1")
+	}},
+	{"GetRoleByName", func(ctx context.Context, c *serviceRoleClient) (*transport.Role, error) {
+		return c.GetRoleByName(ctx, &transport.GetRoleByNameRequest{TenantID: "tenant-a", Name: "reader"})
+	}},
+	{"ListRoles", func(ctx context.Context, c *serviceRoleClient) (*transport.Role, error) {
+		resp, err := c.ListRoles(ctx, &transport.ListRolesRequest{TenantID: "tenant-a"})
+		if err != nil {
+			return nil, err
+		}
+		return resp.Roles[0], nil
+	}},
+}
+
+// TestServiceRoleClient_ReadRunsInProcessInTheCallersTenant proves a role
+// read made for a signed-in caller runs on the in-process role service in the
+// tenant the context binds, with the caller's principal dropped, and not as
+// the service principal, which go-qrdb refuses in every other tenant.
+func TestServiceRoleClient_ReadRunsInProcessInTheCallersTenant(t *testing.T) {
+	for _, tc := range serviceRoleReads {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &recordingRoleService{}
+			inner := &recordingTransportRoleClient{}
+			bound := 0
+			c := newRecordingServiceRoleClient(svc, inner, func(ctx context.Context) (context.Context, error) {
+				bound++
+				return ctx, nil
+			})
+
+			ctx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{TenantID: "tenant-a"})
+			ctx = qrdbsdk.ContextWithTenant(ctx, "tenant-a")
+			got, err := tc.read(ctx, c)
+			require.NoError(t, err)
+			assert.Equal(t, "r1", got.ID)
+			assert.Equal(t, "tenant-a", got.TenantID)
+			assert.Equal(t, []string{tc.name}, svc.reads, "the read must reach the in-process role service once")
+			assert.Equal(t, "tenant-a", svc.gotTenant, "the read must run in the caller's tenant")
+			assert.Nil(t, svc.gotIdentity, "the read must carry no principal")
+			assert.Empty(t, inner.reads, "the read must not reach the service principal's client")
+			assert.Zero(t, bound, "the service principal must not be bound")
+		})
+	}
+}
+
+// TestServiceRoleClient_ReadWithNoInProcessServiceRunsAsTheServicePrincipal
+// proves a role read on a client with no in-process role service binds the
+// service principal and reaches the node's client.
+func TestServiceRoleClient_ReadWithNoInProcessServiceRunsAsTheServicePrincipal(t *testing.T) {
+	systems := map[string]systemRoleServiceFunc{
+		"no service source": nil,
+		"no service":        func() role.RoleServicer { return nil },
+	}
+	for _, tc := range serviceRoleReads {
+		for name, system := range systems {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				inner := &recordingTransportRoleClient{}
+				bound := 0
+				c := &serviceRoleClient{
+					inner: inner,
+					bind: func(ctx context.Context) (context.Context, error) {
+						bound++
+						return ctx, nil
+					},
+					system: system,
+				}
+
+				got, err := tc.read(qrdbsdk.ContextWithTenant(context.Background(), "tenant-a"), c)
+				require.NoError(t, err)
+				assert.Equal(t, "r1", got.ID)
+				assert.Equal(t, 1, bound, "the read must bind the service principal")
+				assert.Equal(t, []string{tc.name}, inner.reads, "the read must reach the node's client once")
+			})
+		}
+	}
 }
