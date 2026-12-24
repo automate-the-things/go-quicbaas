@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -29,8 +30,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 )
 
 // clearCacheMethod is the gRPC flush of the response cache every tenant
@@ -153,4 +156,63 @@ func TestStandaloneModule_NoRoleStoreFailsClosed(t *testing.T) {
 		t.Fatal("served without a decision")
 	})(rec, httptest.NewRequest(http.MethodPost, "/api/v1/cache/clear", nil).WithContext(store.caller(t, qrdbsdk.RoleNameSO)))
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+}
+
+// countingFacade is a QuicBaaS facade that counts the cache flushes that
+// reach it.
+func countingFacade(flushes *int) *mocks.MockQuicBaaS {
+	return &mocks.MockQuicBaaS{
+		ClearCacheFunc: func(context.Context, *service.ClearCacheRequest) (*service.ClearCacheResponse, error) {
+			*flushes++
+			return &service.ClearCacheResponse{}, nil
+		},
+	}
+}
+
+// callClearCache invokes the ClearCache method reg holds as the host's
+// server dispatches it once its own authorizer admitted the call: with no
+// interceptor chain, as the QUIC projection calls it, and through a chain
+// that only continues, as a gRPC server with interceptors does.
+func callClearCache(t *testing.T, reg *capturingRegistrar, ctx context.Context, chained bool) error {
+	t.Helper()
+	md, ok := reg.method(pb.QuicBaaS_ServiceDesc.ServiceName, "ClearCache")
+	require.True(t, ok, "ClearCache is not registered")
+	var chain grpc.UnaryServerInterceptor
+	if chained {
+		chain = func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			return handler(ctx, req)
+		}
+	}
+	_, err := md.Handler(nil, ctx, func(any) error { return nil }, chain)
+	return err
+}
+
+// The flush the module registers on gRPC and on QUIC reaches the backend for
+// the Security Officer alone: the seeded Owner, whom the host's RBAC
+// decision admits, is refused at the registered method itself.
+func TestStandaloneModule_RegisteredGRPCAndQUICFlushNeedTheSecurityOfficer(t *testing.T) {
+	store := newSeededRoleStore(t)
+	flushes := 0
+	facade := countingFacade(&flushes)
+	m, err := NewModule(func() service.QuicBaaS { return facade }, testLogger(t),
+		WithSecurityOfficerRoles(func() qrdbsdk.RoleNameResolver { return store }))
+	require.NoError(t, err)
+
+	for name, register := range map[string]func(grpc.ServiceRegistrar){
+		"grpc": m.RegisterGRPC,
+		"quic": m.RegisterQUIC,
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := &capturingRegistrar{}
+			register(reg)
+			for _, chained := range []bool{false, true} {
+				flushes = 0
+				assert.Equal(t, codes.PermissionDenied,
+					status.Code(callClearCache(t, reg, store.caller(t, qrdbsdk.RoleNameOwner), chained)))
+				assert.Zero(t, flushes, "the Owner's flush must not reach the backend")
+				require.NoError(t, callClearCache(t, reg, store.caller(t, qrdbsdk.RoleNameSO), chained))
+				assert.Equal(t, 1, flushes, "the Security Officer's flush reaches the backend")
+			}
+		})
+	}
 }
