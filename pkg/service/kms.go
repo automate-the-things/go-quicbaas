@@ -10,6 +10,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1201,19 +1202,38 @@ func (k *kmsServiceImpl) ListKeys(ctx context.Context, req *ListKeysRequest) (*L
 		}
 	}
 
-	// Apply limit if specified
-	limit := req.Limit
+	// Pages are in key ID order, so a cursor names the same position in every call.
+	slices.SortStableFunc(keyHandles, func(a, b *KeyHandle) int {
+		return strings.Compare(a.KeyID, b.KeyID)
+	})
+
+	limit, cursor := 0, ""
+	if req != nil {
+		limit, cursor = req.Limit, req.Cursor
+	}
 	if limit <= 0 {
 		limit = 100 // Default limit
 	}
-	if len(keyHandles) > limit {
+
+	// The cursor is the last key ID of the previous page. The page starts at the
+	// first greater key ID, so a cursor whose key was deleted still works.
+	if cursor != "" {
+		keyHandles = slices.DeleteFunc(keyHandles, func(handle *KeyHandle) bool {
+			return handle.KeyID <= cursor
+		})
+	}
+
+	hasMore := len(keyHandles) > limit
+	nextCursor := ""
+	if hasMore {
 		keyHandles = keyHandles[:limit]
+		nextCursor = keyHandles[limit-1].KeyID
 	}
 
 	resp := &ListKeysResponse{
 		Keys:       keyHandles,
-		NextCursor: "",
-		HasMore:    len(keys) > limit,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
 		TotalCount: len(keys),
 		Timestamp:  time.Now(),
 	}
