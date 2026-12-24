@@ -1581,6 +1581,8 @@ export interface BarrierRekeyRequest {
     threshold: number;
     /** New total share count. */
     total: number;
+    /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
+    so_pin?: string;
 }
 export interface BarrierRekeyResponse {
     /** New threshold value. */
@@ -1647,6 +1649,8 @@ export interface BarrierGenerateRecoveryKeysRequest {
     threshold: number;
     /** Total recovery keys to generate. */
     total: number;
+    /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
+    so_pin?: string;
 }
 export interface BarrierRecoveryKeysResponse {
     /** Threshold required for recovery. */
