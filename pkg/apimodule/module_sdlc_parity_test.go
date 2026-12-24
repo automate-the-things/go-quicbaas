@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/giteafake"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/qrdbnode"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
 	sdlcclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -134,7 +135,7 @@ func sdlcParityService(t *testing.T) (*service.SDLCService, string) {
 	taskWirer.SetTaskStore(orchestration.NewInMemoryTaskStore())
 
 	projects := orchestration.NewInMemoryProjectStore()
-	require.NoError(t, projects.Create(ctx, &orchestration.Project{
+	require.NoError(t, projects.Create(writerclass.WithWriter(ctx, writerclass.Record{Class: writerclass.ClassAPI}), &orchestration.Project{
 		ID: sdlcParityProject, TenantID: parityProjectTenant, Name: sdlcParityProject,
 		Git: orchestration.ProjectGit{
 			RepoURL: "https://forge.test/acme/" + sdlcParityProject + ".git",
@@ -304,6 +305,53 @@ func TestSDLCTransportParity_UnknownProject(t *testing.T) {
 			assert.Equal(t, sdkerrors.CodeNotFound, sdkerrors.Code(err), "Reviewer: %v", err)
 			_, err = client.Delivery(ctx, parityProjectTenant, "no-such-task")
 			assert.Equal(t, sdkerrors.CodeNotFound, sdkerrors.Code(err), "Delivery: %v", err)
+		})
+	}
+}
+
+// TestSDLCParity_BindingHooksRoundTrip binds the hook settings through every
+// transport to the real service, reads them back, binds what it read and
+// requires them unchanged, then requires a bind without them to clear them.
+func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+	svc, forgeURL := sdlcParityService(t)
+	ctx := context.Background()
+
+	for name, tr := range sdlcParityTransports(t, svc) {
+		t.Run(name, func(t *testing.T) {
+			client := sdlcclient.NewClient(tr)
+			bind := func(binding sdlcclient.ProjectBinding) {
+				t.Helper()
+				_, err := client.Bind(ctx, &sdlcclient.BindRequest{
+					TenantID: parityProjectTenant, ProjectID: sdlcParityProject, Binding: binding,
+				})
+				require.NoError(t, err, "Bind")
+			}
+			read := func() *sdlcclient.ProjectBinding {
+				t.Helper()
+				binding, err := client.Binding(ctx, parityProjectTenant, sdlcParityProject)
+				require.NoError(t, err, "Binding")
+				return binding
+			}
+			defer func() {
+				assert.NoError(t, client.Unbind(ctx, parityProjectTenant, sdlcParityProject), "Unbind")
+			}()
+
+			want := sdlcclient.HookConfig{
+				Format:    []string{"make fmt", "gofmt -l ."},
+				Lint:      []string{"make vet", "make lint"},
+				BugLabels: []string{"type:defect", "bug"},
+				TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
+			}
+			binding := sdlcParityBinding(forgeURL)
+			binding.Hooks = want
+			bind(binding)
+			first := read()
+			require.Equal(t, want, first.Hooks, "read back")
+			bind(*first)
+			require.Equal(t, want, read().Hooks, "after a rebind")
+
+			bind(sdlcParityBinding(forgeURL))
+			require.Equal(t, sdlcclient.HookConfig{}, read().Hooks, "after a bind without hooks")
 		})
 	}
 }
