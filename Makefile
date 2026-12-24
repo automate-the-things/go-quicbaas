@@ -1325,7 +1325,12 @@ install: build ## Install the binary
 # (pkg/kubernetes/, SPEC row kubernetes-build-tag) into the maximal pass; the
 # minimal pass, built from BUILD_TAGS, compiles their !kubernetes stubs. It is
 # off in every shipped binary by default: GO_BUILD_TAGS=kubernetes builds it in.
-TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes $(CONTAINER_LIB_TAGS)
+#
+# quicbaas_plugin_host compiles the sandboxed-plugin host (pkg/pluginhost, SPEC
+# row plugin-host) into the maximal pass; the minimal pass, built from
+# BUILD_TAGS, compiles host_off.go. It is off in every shipped binary by
+# default: GO_BUILD_TAGS=quicbaas_plugin_host builds it in.
+TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes quicbaas_plugin_host $(CONTAINER_LIB_TAGS)
 
 # Note: Go 1.25+ requires space-separated tags, not comma-separated.
 # The leading !integration is documentation: `integration` is simply absent
@@ -2163,7 +2168,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag plugin-namespace plugin-ingress node-package
+	workerimage kubernetes-build-tag plugin-namespace plugin-ingress plugin-host node-package
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2233,6 +2238,7 @@ FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg
 FEATURE_PATHS_plugin-namespace  := test/integration/plugin_namespace/ pkg/pluginns/ pkg/apimodule/plugin_namespace*_test.go \
 	pkg/permission/plugin_namespace_test.go pkg/server/module_host_plugin_namespace_test.go test/buildgates/plugin_namespace_test.go
 FEATURE_PATHS_plugin-ingress    := test/integration/plugin_ingress/ pkg/pluginingress/
+FEATURE_PATHS_plugin-host       := test/integration/plugin_host/ pkg/pluginhost/
 # Support code every feature uses: a change here runs every feature, and its
 # own tests belong to every feature (they run in `make integration-test`).
 INTEGRATION_SHARED_PATHS := test/integration/helpers/ test/integration/certfixture/ test/integration/authzfake/
@@ -5760,6 +5766,14 @@ integration-test-plugin-namespace: ## Run the plugin namespace guard suite (guar
 integration-test-plugin-ingress: ## Run the plugin ingress host listener suite (TCP and UDP on loopback: client address delivered, rate limit, removed port). No Docker.
 	@echo "$(BLUE)Running plugin ingress host listener integration tests...$(NC)"
 	GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 10m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_ingress/...
+
+# The build gate of SPEC row plugin-host: it drives the Go toolchain on the
+# default tag set (BUILD_TAGS, without quicbaas_plugin_host) and on it plus
+# that tag, and runs the binaries it built.
+.PHONY: integration-test-plugin-host
+integration-test-plugin-host: ## Run the plugin host suite (default build links no host code and refuses the host turned on; the tagged build links it). No Docker.
+	@echo "$(BLUE)Running plugin host integration tests...$(NC)"
+	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_host/...
 
 # =============================================================================
 # KV Store Adapter Tests

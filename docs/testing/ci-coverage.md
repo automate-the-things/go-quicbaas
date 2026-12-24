@@ -77,7 +77,7 @@ tag does not compile in a shard, so no shard runs it.
 - **Packages the shards already run, under a narrower filter:**
   `account`, `attestation`, `backup`, `durability`, `fleet-enrollment`, `iam`,
   `init`, `kubernetes-build-tag`, `login`, `multiprotocol`, `ociregistry`,
-  `placement`, `quicbaasd`, `registry`, `services`, `session-attach`,
+  `placement`, `plugin-host`, `quicbaasd`, `registry`, `services`, `session-attach`,
   `timeseries` and `cluster-membership`. Each target is a local shortcut to
   part of what the integration shards run.
 - **Cluster stacks:** `cluster`, `cluster-scheduler` and `cluster-failover`

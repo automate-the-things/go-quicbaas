@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 )
 
 // =============================================================================
@@ -75,6 +76,7 @@ var (
 	serveProjectsRoot     string
 	serveSocketsRoot      string
 	serveGoCacheDir       string
+	servePluginHost       pluginhost.Config
 	serveNodeCertFile     string
 	serveNodeKeyFile      string
 	serveServerCAFile     string
@@ -156,6 +158,7 @@ Examples:
 	cmd.Flags().StringVar(&serveWorkDir, "work-dir", "/var/lib/quicbaas-agent", "Working directory for state, scratch, and session workspaces")
 	cmd.Flags().StringVar(&serveProjectsRoot, "projects-root", "", "Absolute directory this agent provisions job workspaces under (<root>/<tenant>/<project>/workspace/<key>); the checkouts live here and a job's later sessions are pinned back to them, so it must persist across restarts. Admitted for mounts tenant-scoped, like the server's own projects root. Empty takes <work-dir>/projects.")
 	cmd.Flags().StringVar(&serveGoCacheDir, "go-cache-dir", "", "Absolute host directory holding the Go module and build caches every sandbox container shares, one pair per tenant (<dir>/<tenant>/{mod,build}). Empty takes <work-dir>/cache/go. Must lie outside the projects root and every --allowed-mount-root.")
+	cmd.Flags().BoolVar(&servePluginHost.Enabled, "plugin-host", false, "Run the sandboxed-plugin host on this node. Off by default; refused by a build without the "+pluginhost.BuildTag+" build tag.")
 	cmd.Flags().StringVar(&serveSocketsRoot, "sockets-root", "", "Absolute directory this agent binds relayed signing sockets under (go-quicbaas#1013): a session that signs commits or clones an ssh remote mounts one, and its signatures travel over this agent's link to the control plane's KMS. Must be short enough to bind a unix socket under and private to this user. Empty derives it as the server does: $XDG_RUNTIME_DIR/quicbaas/<instance>, or <work-dir>/s.")
 	cmd.Flags().StringVar(&serveNodeCertFile, "node-cert", "", "Path to the daemon's PEM-encoded mTLS client certificate (required)")
 	cmd.Flags().StringVar(&serveNodeKeyFile, "node-key", "", "Path to the daemon's PEM-encoded mTLS private key (required)")
@@ -214,6 +217,19 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 			logger.Warnf("fleet node daemon: %v", err)
 		}
 	}()
+
+	plugins, phErr := pluginhost.Open(cfg.PluginHost, pluginhost.Node)
+	if phErr != nil {
+		return formatError(phErr)
+	}
+	defer func() {
+		if err := plugins.Close(); err != nil {
+			logger.Warnf("fleet node daemon: close plugin host: %v", err)
+		}
+	}()
+	if plugins.On() {
+		logger.Infof("fleet node daemon: plugin host is on")
+	}
 
 	backends, buildErr := buildFleetBackends(cfg, logger)
 	if buildErr != nil {
@@ -761,6 +777,7 @@ func buildServeConfig() (*fleet.Config, error) {
 		ProjectsRoot:             serveProjectsRoot,
 		SocketsRoot:              serveSocketsRoot,
 		GoCacheDir:               serveGoCacheDir,
+		PluginHost:               servePluginHost,
 		NodeCertFile:             serveNodeCertFile,
 		NodeKeyFile:              serveNodeKeyFile,
 		ServerCAFile:             serveServerCAFile,

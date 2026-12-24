@@ -32,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 )
 
 // ContainerRuntimeSelector picks which OCI runtime the daemon uses for
@@ -134,6 +135,10 @@ type Config struct {
 	// be absolute and lie outside the projects root and every allowed mount
 	// root, so no spawn can name a cache as a bind mount of its own.
 	GoCacheDir string `json:"go_cache_dir,omitempty" yaml:"go_cache_dir,omitempty"`
+
+	// PluginHost turns the sandboxed-plugin host on in this node agent. It is
+	// off by default, and Validate refuses it on in a build without the host.
+	PluginHost pluginhost.Config `json:"plugin_host,omitempty" yaml:"plugin_host,omitempty"`
 
 	// NodeCertFile is the path to the daemon's PEM-encoded mTLS client
 	// certificate issued by the QuicBaaS server's CA. Required.
@@ -436,7 +441,7 @@ func (c *Config) Validate() error {
 	if err := c.GoBuildCache().Validate(c.MountPolicy()); err != nil {
 		return &SentinelDetailError{Sentinel: ErrConfigGoCacheDir, Detail: err.Error()}
 	}
-	return nil
+	return c.PluginHost.Validate()
 }
 
 // defaultGoCacheDirName is the shared Go cache's directory under the work

@@ -85,6 +85,7 @@ quicbaas fleet serve \
 | `--work-dir` | `/var/lib/quicbaas-agent` | Daemon state. |
 | `--projects-root` | `<work-dir>/projects` | Job workspaces (`<root>/<tenant>/<project>/workspace/<key>`); must persist across restarts. |
 | `--go-cache-dir` | `<work-dir>/cache/go` | Shared per-tenant Go module and build caches. |
+| `--plugin-host` | `false` | Run the sandboxed-plugin host on this node; refused by a build without the `quicbaas_plugin_host` tag ([plugin host](../plugin-host/engineering.md)). |
 | `--sockets-root` | | Relayed signing sockets. |
 | `--allowed-mount-root` | | Extra bind-mount root; repeatable. |
 | `--heartbeat-interval` | `30s` | Heartbeat period. |
