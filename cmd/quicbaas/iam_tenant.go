@@ -115,6 +115,11 @@ func runIAMTenantCreateCommand(cmd *cobra.Command, args []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "iam.tenant.create", "tenant ID is required")
 	}
 
+	// Refuse an unknown --output before anything is written
+	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
+		return err
+	}
+
 	// Create IAM client
 	iamClient, err := createIAMClient()
 	if err != nil {
@@ -486,6 +491,11 @@ func runIAMTenantUpdateCommand(cmd *cobra.Command, args []string) error {
 	// Check if at least one update flag is provided
 	if !cmd.Flags().Changed("name") && !cmd.Flags().Changed("max-users") && !cmd.Flags().Changed("mfa-required") {
 		return errors.Newf(errors.ErrInvalidInput, "iam.tenant.update", "at least one of --name, --max-users, or --mfa-required must be specified")
+	}
+
+	// Refuse an unknown --output before anything is written
+	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
+		return err
 	}
 
 	// Create IAM client

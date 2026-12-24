@@ -219,6 +219,11 @@ func runIAMUserCreateCommand(cmd *cobra.Command, args []string) error {
 		roles = append(roles, iamUserRole)
 	}
 
+	// Refuse an unknown --output before anything is written
+	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
+		return err
+	}
+
 	// Create IAM client
 	iamClient, err := createIAMClient()
 	if err != nil {
@@ -398,6 +403,11 @@ func runIAMUserUpdateCommand(cmd *cobra.Command, args []string) error {
 	// Check if at least one update flag is provided
 	if !cmd.Flags().Changed("name") && !cmd.Flags().Changed("roles") {
 		return errors.Newf(errors.ErrInvalidInput, "iam.user.update", "at least one of --name or --roles must be specified")
+	}
+
+	// Refuse an unknown --output before anything is written
+	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
+		return err
 	}
 
 	// Create IAM client
