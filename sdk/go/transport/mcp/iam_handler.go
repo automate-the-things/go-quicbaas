@@ -1042,9 +1042,11 @@ func transformPEPCheckArguments(args map[string]interface{}) map[string]interfac
 		}
 	}
 
-	// Extract subject.tenant_id and promote to top-level if not already set
+	// Promote subject.tenant_id to the top level unless a tenant is already
+	// set there. The SDK request always carries tenant_id, empty when unset,
+	// so an empty value counts as not set.
 	if tid, ok := subjectMap["tenant_id"].(string); ok && tid != "" {
-		if _, hasTID := args["tenant_id"]; !hasTID {
+		if cur, _ := args["tenant_id"].(string); cur == "" {
 			args["tenant_id"] = tid
 		}
 	}
