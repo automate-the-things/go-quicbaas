@@ -150,7 +150,7 @@ func TestCertLoginTenantModule_RefusesAForeignTrustDomain(t *testing.T) {
 // than the SAN's is refused.
 func TestCertLoginTenantModule_RefusesAnOUNamingAnotherTenant(t *testing.T) {
 	router := certLoginRouter(t, fixtureTrustDomain)
-	state := verifiedLeaf(t, "spiffe://"+fixtureTrustDomain+"/tenant/acme/user/admin")
+	state := verifiedLeaf(t, "spiffe://acme/user/admin", "acme")
 	state.VerifiedChains[0][0].Subject.OrganizationalUnit = []string{"globex"}
 
 	rec := serveCertLogin(router, certLoginRoute, state)
@@ -159,11 +159,11 @@ func TestCertLoginTenantModule_RefusesAnOUNamingAnotherTenant(t *testing.T) {
 }
 
 func TestCertLoginTenantModule_RefusesARevokedCertificate(t *testing.T) {
-	tenantSAN := "spiffe://" + fixtureTrustDomain + "/tenant/acme/user/admin"
+	tenantSAN := "spiffe://acme/user/admin"
 	for _, trustDomain := range []string{fixtureTrustDomain, ""} {
 		t.Run("trust domain "+trustDomain, func(t *testing.T) {
 			revocation := &revocationAnswer{revoked: true}
-			state := verifiedLeaf(t, tenantSAN)
+			state := verifiedLeaf(t, tenantSAN, "acme")
 
 			rec := serveCertLogin(certLoginRouterWith(t, trustDomain, revocation), certLoginRoute, state)
 
@@ -176,7 +176,7 @@ func TestCertLoginTenantModule_RefusesARevokedCertificate(t *testing.T) {
 
 func TestCertLoginTenantModule_FailsClosedWhenRevocationLookupFails(t *testing.T) {
 	revocation := &revocationAnswer{err: errRevocationLookup}
-	state := verifiedLeaf(t, "spiffe://"+fixtureTrustDomain+"/tenant/acme/user/admin")
+	state := verifiedLeaf(t, "spiffe://acme/user/admin", "acme")
 
 	rec := serveCertLogin(certLoginRouterWith(t, fixtureTrustDomain, revocation), certLoginRoute, state)
 
@@ -186,7 +186,7 @@ func TestCertLoginTenantModule_FailsClosedWhenRevocationLookupFails(t *testing.T
 
 func TestCertLoginTenantModule_ChecksRevocationOnlyOnCertLoginRoutes(t *testing.T) {
 	revocation := &revocationAnswer{revoked: true}
-	state := verifiedLeaf(t, "spiffe://"+fixtureTrustDomain+"/tenant/acme/user/admin")
+	state := verifiedLeaf(t, "spiffe://acme/user/admin", "acme")
 
 	rec := serveCertLogin(certLoginRouterWith(t, fixtureTrustDomain, revocation), otherPublic, state)
 
@@ -195,7 +195,7 @@ func TestCertLoginTenantModule_ChecksRevocationOnlyOnCertLoginRoutes(t *testing.
 }
 
 func TestCertLoginTenantModule_PassesThrough(t *testing.T) {
-	tenantSAN := "spiffe://" + fixtureTrustDomain + "/tenant/acme/user/admin"
+	tenantSAN := "spiffe://acme/user/admin"
 	tests := []struct {
 		name        string
 		trustDomain string
@@ -204,8 +204,8 @@ func TestCertLoginTenantModule_PassesThrough(t *testing.T) {
 	}{
 		{name: "no TLS", trustDomain: fixtureTrustDomain, path: certLoginRoute},
 		{name: "unverified client", trustDomain: fixtureTrustDomain, path: certLoginRoute, state: &tls.ConnectionState{}},
-		{name: "route not listed", trustDomain: fixtureTrustDomain, path: otherPublic, state: verifiedLeaf(t, tenantSAN)},
-		{name: "no trust domain", path: certLoginRoute, state: verifiedLeaf(t, tenantSAN)},
+		{name: "route not listed", trustDomain: fixtureTrustDomain, path: otherPublic, state: verifiedLeaf(t, tenantSAN, "acme")},
+		{name: "no trust domain", path: certLoginRoute, state: verifiedLeaf(t, tenantSAN, "acme")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -421,7 +421,7 @@ func validateHostModules(modules []qrdbsdksrv.ServiceModule) error {
 // recording registrar, as the route guard dry-runs RegisterHTTP. Its routes
 // and route permissions are checked by the route guard
 // (assertNoHostModuleRouteConflicts).
-func checkHostModuleNamespaces(m qrdbsdk.ServiceModule) error {
+func checkHostModuleNamespaces(m qrdbsdksrv.ServiceModule) error {
 	name := m.Name()
 	owner := "host module " + name
 	if err := pluginns.CheckCore(pluginns.SurfaceModule, name, owner); err != nil {
@@ -461,7 +461,7 @@ func (r *grpcServiceRecorder) RegisterService(desc *grpc.ServiceDesc, _ any) {
 
 // captureModuleGRPCServices dry-runs m.RegisterGRPC and returns the full
 // service names it registers. A panic in the registration is a typed error.
-func captureModuleGRPCServices(m qrdbsdk.ServiceModule) (names []string, err error) {
+func captureModuleGRPCServices(m qrdbsdksrv.ServiceModule) (names []string, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			names, err = nil, &HostModuleProbeError{Module: m.Name(), Surface: "gRPC", Reason: fmt.Sprint(rec)}
@@ -474,7 +474,7 @@ func captureModuleGRPCServices(m qrdbsdk.ServiceModule) (names []string, err err
 
 // captureModuleMCPTools dry-runs m.RegisterMCP on a scratch MCP server and
 // returns the tool names it adds, sorted. A panic is a typed error.
-func captureModuleMCPTools(m qrdbsdk.ServiceModule) (names []string, err error) {
+func captureModuleMCPTools(m qrdbsdksrv.ServiceModule) (names []string, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			names, err = nil, &HostModuleProbeError{Module: m.Name(), Surface: "MCP", Reason: fmt.Sprint(rec)}

@@ -9,7 +9,7 @@ import (
 // another tenant is refused before deploy installs it; enrollment would
 // reject it.
 func TestCheckFleetNodeCertIdentity_RequiresTheTenantOU(t *testing.T) {
-	san := "spiffe://quicbaas.test/tenant/" + sdkIssuerTenant + "/svc/agent-1"
+	san := "spiffe://" + sdkIssuerTenant + "/svc/agent-1"
 	for _, tc := range []struct {
 		name   string
 		ou     []string

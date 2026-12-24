@@ -15,7 +15,6 @@ package server
 
 import (
 	"context"
-	"slices"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -64,8 +63,8 @@ func (e *SecurityOfficerRoleUnresolvedError) Unwrap() error { return e.Cause }
 // cross-tenant scope (#1656).
 //
 // The role is matched by identifier, resolved by name from the role store:
-// qrdbsdk.SystemRoleIDs returns the derived identifier and, on a cluster
-// seeded before system role identifiers moved, the legacy one still stored.
+// qrdbsdk.HoldsSystemRole matches the identifier the store persists, which on
+// a cluster seeded before system role identifiers moved is the legacy one.
 type securityOfficerOnlyAuthorizer struct {
 	inner qrdbsdk.Authorizer
 	// roles returns the role store to resolve the Security Officer role
@@ -109,11 +108,11 @@ func (a *securityOfficerOnlyAuthorizer) requireSecurityOfficer(ctx context.Conte
 		return &SecurityOfficerRoleUnresolvedError{}
 	}
 	lookupCtx := tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
-	ids, err := qrdbsdk.SystemRoleIDs(lookupCtx, resolver, qrdbsdk.SystemTenantID, qrdbsdk.RoleNameSO)
+	holds, err := qrdbsdk.HoldsSystemRole(lookupCtx, resolver, qrdbsdk.SystemTenantID, identity.Roles, qrdbsdk.RoleNameSO)
 	if err != nil {
 		return &SecurityOfficerRoleUnresolvedError{Cause: err}
 	}
-	if holdsAny(identity.Roles, ids) {
+	if holds {
 		return nil
 	}
 	// A platform bearer reaches the node's authorizer with the scp its
@@ -130,20 +129,14 @@ func (a *securityOfficerOnlyAuthorizer) requireSecurityOfficer(ctx context.Conte
 	if err != nil {
 		return &SecurityOfficerRoleUnresolvedError{Cause: err}
 	}
-	if holdsAny(held, ids) {
+	holds, err = qrdbsdk.HoldsSystemRole(lookupCtx, resolver, qrdbsdk.SystemTenantID, held, qrdbsdk.RoleNameSO)
+	if err != nil {
+		return &SecurityOfficerRoleUnresolvedError{Cause: err}
+	}
+	if holds {
 		return nil
 	}
 	return deny(identity.Subject, securityOfficerOnlyRoleMissing)
-}
-
-// holdsAny reports whether held contains any of ids.
-func holdsAny(held, ids []string) bool {
-	for _, id := range ids {
-		if slices.Contains(held, id) {
-			return true
-		}
-	}
-	return false
 }
 
 // securityOfficerStoredRoles is the part of the role store that reads the

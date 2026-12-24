@@ -215,6 +215,9 @@ func TestTable_RolesAreStored(t *testing.T) {
 		t.Fatalf("StoreRoles: %v", err)
 	}
 	ids := map[string]string{}
+	// go-qrdb confines a role read to the caller's tenant, so the read in
+	// acme is made in acme.
+	acme := qrdbsdk.ContextWithTenant(ctx, "acme")
 	for _, u := range units {
 		r, err := roles.GetRoleByName(ctx, &qrdbtransport.GetRoleByNameRequest{TenantID: qrdbsdk.SystemTenantID, Name: u.Role})
 		if err != nil {
@@ -227,7 +230,7 @@ func TestTable_RolesAreStored(t *testing.T) {
 			t.Fatalf("role %q is the tenant %q's", u.Role, r.TenantID)
 		}
 		ids[u.Role] = r.ID
-		if _, err := roles.GetRoleByName(ctx, &qrdbtransport.GetRoleByNameRequest{TenantID: "acme", Name: u.Role}); !isRoleNotFound(err) {
+		if _, err := roles.GetRoleByName(acme, &qrdbtransport.GetRoleByNameRequest{TenantID: "acme", Name: u.Role}); !isRoleNotFound(err) {
 			t.Fatalf("role %q in tenant acme: %v, want not found", u.Role, err)
 		}
 	}
@@ -320,7 +323,10 @@ func newNodeRoles(t *testing.T) qrdbtransport.RoleClient {
 	t.Helper()
 	cfg := &qrdbsdk.DaemonConfig{}
 	cfg.Raft.DataDir = t.TempDir()
-	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Engine: "mvcc", Backend: "memory"}}
+	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "memory"}}
+	// The embedded client carries no caller, so the node answers it as with
+	// authorization off: StoreRoles is checked against the role store.
+	cfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 	node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatalf("start an embedded node: %v", err)

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -102,7 +102,7 @@ func TestPIVLogin_CertProvisionedTenantAdminBearerRefusedForOtherTenant(t *testi
 
 // hostedXKMSPIVLoginModule hosts the xkms PIV login module the way the node
 // does, so its login route and its bearer validator are the production ones.
-func hostedXKMSPIVLoginModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule {
+func hostedXKMSPIVLoginModule(t *testing.T, srv *Server) qrdbsdksrv.ServiceModule {
 	t.Helper()
 	hosted, err := srv.hostXKMSModule(newXKMSPIVLoginModule(t, srv))
 	require.NoError(t, err)
@@ -113,7 +113,7 @@ func hostedXKMSPIVLoginModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule {
 // through the module's own bearer fallback, the validator qrdb's middleware
 // consults, and binds the resulting Subject's tenant into a context exactly
 // as the REST layer's injectPrincipal does.
-func tenantBoundBearerContext(t *testing.T, hosted qrdbsdk.ServiceModule, loginBody string) context.Context {
+func tenantBoundBearerContext(t *testing.T, hosted qrdbsdksrv.ServiceModule, loginBody string) context.Context {
 	t.Helper()
 	var tokens struct {
 		AccessToken string `json:"access_token"`
@@ -121,7 +121,7 @@ func tenantBoundBearerContext(t *testing.T, hosted qrdbsdk.ServiceModule, loginB
 	require.NoError(t, json.Unmarshal([]byte(loginBody), &tokens))
 	require.NotEmpty(t, tokens.AccessToken)
 
-	fallback, ok := hosted.(qrdbsdk.ModuleAuthFallback)
+	fallback, ok := hosted.(qrdbsdksrv.ModuleAuthFallback)
 	require.True(t, ok, "the hosted xkms module validates its own bearers")
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/acme/users", nil)
 	req.Header.Set("Authorization", "Bearer "+tokens.AccessToken)

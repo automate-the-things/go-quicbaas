@@ -192,7 +192,7 @@ func TestBarrierService_NilClient_ReturnsMissingError(t *testing.T) {
 	assertMissing(svc.BarrierUnseal(ctx, []byte("secret")))
 	assertMissing(svc.BarrierSeal(ctx, &service.BarrierSealRequest{}))
 
-	_, err := svc.BarrierGenerateRecoveryKeys(ctx, &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
+	_, err = svc.BarrierGenerateRecoveryKeys(ctx, &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 	assertMissing(err)
 
 	assertMissing(svc.BarrierDeleteRecoveryKeys(ctx))

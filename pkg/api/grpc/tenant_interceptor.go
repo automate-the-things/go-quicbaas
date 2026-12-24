@@ -28,7 +28,7 @@ import (
 func tenantContextFromClientCert(ctx context.Context, cert *x509.Certificate, trustDomain string) (context.Context, error) {
 	tenantID, err := qrdbsdk.TenantFromClientCert(cert, trustDomain)
 	if err != nil {
-		return ctx, err
+		return ctx, iam.CertTenantError(err)
 	}
 	if tenantID == "" {
 		return ctx, qrdbsdk.ErrInvalidClientCertificate
