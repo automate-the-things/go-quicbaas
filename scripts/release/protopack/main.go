@@ -16,8 +16,8 @@
 // API protos from the release and needs no SDK of ours.
 //
 // It collects every .proto under <root>/api/proto and, transitively, every
-// file they import, from the repository root or the go-qrdb source tree
-// (-qrdb, the release go.mod pins), keeping each at its import path so
+// file they import, from the repository root or the go-qrdb SDK module's
+// proto directory (-qrdb, at the version go.mod pins), keeping each at its import path so
 // `protoc -I <unpacked>` resolves it. google/protobuf/* imports are left out:
 // protoc ships the well-known types. It compiles the set with protoc into a
 // descriptor set (descriptor_set.binpb, imports and source info included),
@@ -28,7 +28,7 @@
 // imports, whose descriptor set does not list exactly its protos, or that
 // carries anything else. -check runs it alone on an existing artifact.
 //
-//	go run ./scripts/release/protopack -root . -qrdb <go-qrdb dir> -version <ver> -out go-quicbaas-protos-<ver>.tgz
+//	go run ./scripts/release/protopack -root . -qrdb <go-qrdb sdk/go dir>/proto -version <ver> -out go-quicbaas-protos-<ver>.tgz
 //	go run ./scripts/release/protopack -check go-quicbaas-protos-<ver>.tgz
 package main
 
@@ -69,7 +69,7 @@ const (
 
 func main() {
 	root := flag.String("root", ".", "the go-quicbaas repository root")
-	qrdb := flag.String("qrdb", "", "the go-qrdb source tree the API protos import from")
+	qrdb := flag.String("qrdb", "", "the go-qrdb SDK proto directory the API protos import from")
 	protoc := flag.String("protoc", "protoc", "the protoc binary")
 	version := flag.String("version", "", "the release version written to VERSION")
 	out := flag.String("out", "", "the artifact path")
@@ -103,7 +103,7 @@ func run(root, qrdb, protoc, version, out string) error {
 		return errors.New("-version is required")
 	}
 	if qrdb == "" {
-		return errors.New("-qrdb is required: the go-qrdb source tree the API protos import")
+		return errors.New("-qrdb is required: the go-qrdb SDK proto directory the API protos import")
 	}
 	data, err := Pack(root, []string{qrdb}, protoc, version)
 	if err != nil {
