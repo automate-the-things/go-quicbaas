@@ -210,7 +210,7 @@ func addOAuth2ClientMetadataFlags(cmd *cobra.Command) {
 	// to client_credentials, while update treats it as "leave unchanged". A
 	// cobra-level default would make those two meanings indistinguishable.
 	cmd.Flags().StringArrayVar(&oauth2ClientGrantTypes, "grant-type", nil,
-		"Allowed OAuth2 grant type (repeatable, default client_credentials): "+
+		"Allowed OAuth2 grant type (repeatable; when omitted, register uses client_credentials and update leaves the stored list): "+
 			strings.Join(oauth2GrantTypeNames(), ", "))
 	cmd.Flags().StringArrayVar(&oauth2ClientRedirectURIs, "redirect-uri", nil,
 		"Allowed redirect URI (repeatable; required for authorization_code clients)")

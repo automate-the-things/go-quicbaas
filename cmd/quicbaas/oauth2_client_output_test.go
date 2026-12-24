@@ -238,3 +238,44 @@ func TestClientCommands_OutputTable(t *testing.T) {
 		})
 	}
 }
+
+// TestIAMAppRegister_SendsResourcePrefix verifies --resource-prefix reaches the
+// server and the stored value is printed.
+func TestIAMAppRegister_SendsResourcePrefix(t *testing.T) {
+	var got *sdkiam.RegisterAppRequest
+	mock := newTestMockIAMClient()
+	mock.appClient.RegisterFunc = func(_ context.Context, _ string, req *sdkiam.RegisterAppRequest) (*sdkiam.Application, error) {
+		got = req
+		return &sdkiam.Application{ClientID: "app_1", ResourcePrefix: req.ResourcePrefix}, nil
+	}
+	setupClientOutputTest(t, mock)
+
+	out, err := runClientCommand(t, newIAMAppRegisterCommand(),
+		map[string]string{"name": "svc", "resource-prefix": "orders://"})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "orders://", got.ResourcePrefix)
+	assert.Contains(t, out, "  Resource Prefix: orders://\n")
+}
+
+// TestIAMAppList_ShowsAuthMethod verifies the table shows the stored auth
+// method and not an application type, which no server reply carries.
+func TestIAMAppList_ShowsAuthMethod(t *testing.T) {
+	setupClientOutputTest(t, clientOutputMock())
+
+	out, err := runClientCommand(t, newIAMAppListCommand(), nil)
+	require.NoError(t, err)
+	assert.Contains(t, out, "AUTH METHOD")
+	assert.Contains(t, out, "tls_client_auth")
+	assert.NotContains(t, out, "TYPE")
+}
+
+// TestOAuth2ClientUpdate_GrantTypeHelp verifies the help of update says what an
+// omitted --grant-type does.
+func TestOAuth2ClientUpdate_GrantTypeHelp(t *testing.T) {
+	resetOAuth2ClientFlags(t)
+
+	flag := newOAuth2ClientUpdateCommand().Flags().Lookup("grant-type")
+	require.NotNil(t, flag)
+	assert.Contains(t, flag.Usage, "leaves the stored list")
+}
