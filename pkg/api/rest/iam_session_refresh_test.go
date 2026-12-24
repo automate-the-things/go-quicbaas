@@ -74,6 +74,7 @@ func TestCeremonyFinishLogin_ReturnsRefreshCredential(t *testing.T) {
 	body, err := json.Marshal(ceremonyFinishLoginRequest{
 		SessionID: "s1",
 		Type:      string(qrdbtransport.FactorTypeFIDO2),
+		LookupKey: []byte("aw"),
 		Signature: []byte("proof"),
 	})
 	require.NoError(t, err)
