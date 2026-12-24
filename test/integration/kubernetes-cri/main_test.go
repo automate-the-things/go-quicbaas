@@ -21,6 +21,8 @@ package kubernetes_cri_test
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,11 +64,30 @@ type agent struct {
 // startAgent starts the agent binary env names with its CRI endpoint on
 // socket. Its control plane is unreachable: the endpoint must not wait for
 // enrollment.
+// unmountStorageHome removes the bind mount the overlay storage driver puts on
+// its own directory under the agent's work directory. The mount outlives the
+// agent, as podman's does, and would keep the test's directory busy.
+func unmountStorageHome(t *testing.T, work string) {
+	t.Helper()
+	home := filepath.Join(work, "containers", "images", "overlay")
+	if _, err := os.Stat(home); errors.Is(err, fs.ErrNotExist) {
+		return // no runtime was started
+	}
+	// EINVAL: home is not a mount point.
+	if err := syscall.Unmount(home, 0); err != nil && !errors.Is(err, syscall.EINVAL) {
+		assert.NoError(t, err, "unmount %s", home)
+	}
+}
+
 func startAgent(t *testing.T, env, socket string) *agent {
 	t.Helper()
 	bin := os.Getenv(env)
 	require.NotEmpty(t, bin, "%s must name the agent binary", env)
 	dir, ctx := t.TempDir(), context.Background()
+	work := filepath.Join(dir, "work")
+	// Registered before the agent's kill, so it runs once the agent is gone
+	// and before dir is removed.
+	t.Cleanup(func() { unmountStorageHome(t, work) })
 
 	authority, err := certfixture.Open(ctx, certfixture.Config{Dir: filepath.Join(dir, "certs"), SPIFFETrustDomain: trustDomain})
 	require.NoError(t, err)
@@ -92,7 +113,7 @@ func startAgent(t *testing.T, env, socket string) *agent {
 		"--backends", "ollama",
 		"--sandbox-policy", "opt-in",
 		"--container-runtime", "none",
-		"--work-dir", filepath.Join(dir, "work"),
+		"--work-dir", work,
 		"--node-cert", write("agent.crt", node.CertificatePEM),
 		"--node-key", write("agent.key", node.PrivateKeyPEM),
 		"--server-ca", ca,
