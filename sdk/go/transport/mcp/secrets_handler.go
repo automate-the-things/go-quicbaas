@@ -40,6 +40,12 @@ var secretsToolVerbs = map[string]secretsToolVerb{
 	"Get":    {"quicbaas_secrets_get", serveSecretsGet},
 	"List":   {"quicbaas_secrets_list", serveSecretsList},
 	"Delete": {"quicbaas_secrets_delete", serveSecretsDelete},
+
+	"Rotate":            {"quicbaas_secrets_rotate", serveSecretsRotate},
+	"Rollback":          {"quicbaas_secrets_rollback", serveSecretsRollback},
+	"UpdateStatus":      {"quicbaas_secrets_update_status", serveSecretsUpdateStatus},
+	"SetRotationPolicy": {"quicbaas_secrets_set_rotation_policy", serveSecretsSetRotationPolicy},
+	"GetRotationPolicy": {"quicbaas_secrets_get_rotation_policy", serveSecretsGetRotationPolicy},
 }
 
 // secretsToolCall is one Secrets request on its way to its tool.
@@ -306,4 +312,88 @@ func serveSecretsDelete(c secretsToolCall, req interface{}) (interface{}, error)
 		return nil, err
 	}
 	return nil, nil
+}
+
+func serveSecretsRotate(c secretsToolCall, req interface{}) (interface{}, error) {
+	r, err := requestAs[secretsclient.RotateSecretRequest](c, req)
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]interface{}{
+		"secret_id": r.SecretID,
+		"new_data":  base64.StdEncoding.EncodeToString(r.NewData),
+	}
+	if len(r.Metadata) > 0 {
+		args["metadata"] = r.Metadata
+	}
+	var resp service.RotateSecretResponse
+	if err := c.decode(args, &resp, "secret_id", "new_version"); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func serveSecretsRollback(c secretsToolCall, req interface{}) (interface{}, error) {
+	r, err := requestAs[secretsclient.RollbackSecretRequest](c, req)
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]interface{}{"secret_id": r.SecretID, "target_version": r.TargetVersion}
+	var resp service.RollbackSecretResponse
+	if err := c.decode(args, &resp, "secret_id", "new_version"); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func serveSecretsUpdateStatus(c secretsToolCall, req interface{}) (interface{}, error) {
+	r, err := requestAs[secretsclient.UpdateSecretStatusRequest](c, req)
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]interface{}{"secret_id": r.SecretID, "status": string(r.Status)}
+	var resp service.UpdateSecretStatusResponse
+	if err := c.decode(args, &resp, "secret_id"); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func serveSecretsSetRotationPolicy(c secretsToolCall, req interface{}) (interface{}, error) {
+	r, err := requestAs[secretsclient.SetRotationPolicyRequest](c, req)
+	if err != nil {
+		return nil, err
+	}
+	if r.Policy == nil {
+		return nil, errors.NewInvalidInput(c.op, "policy is required")
+	}
+	// The tool has no argument for it: the service schedules the next rotation.
+	if !r.Policy.NextRotation.IsZero() {
+		return nil, errors.NewInvalidInput(c.op, "NextRotation cannot be set over MCP; the service schedules it")
+	}
+	policy := map[string]interface{}{
+		"enabled":         r.Policy.Enabled,
+		"interval":        r.Policy.Interval.String(),
+		"retain_versions": r.Policy.RetainVersions,
+	}
+	if r.Policy.RotationLambda != "" {
+		policy["rotation_lambda"] = r.Policy.RotationLambda
+	}
+	var resp service.SetRotationPolicyResponse
+	if err := c.decode(map[string]interface{}{"secret_id": r.SecretID, "policy": policy}, &resp, "secret_id"); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func serveSecretsGetRotationPolicy(c secretsToolCall, req interface{}) (interface{}, error) {
+	id, ok := requestField[string](req, "SecretID")
+	if !ok {
+		return nil, c.missingField("SecretID")
+	}
+	var resp service.GetRotationPolicyResponse
+	if err := c.decode(map[string]interface{}{"secret_id": id}, &resp, "secret_id"); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }

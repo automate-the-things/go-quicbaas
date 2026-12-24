@@ -322,7 +322,146 @@ func secretsVerbCases() []secretsVerbCase {
 			}},
 		{"Delete", "quicbaas_secrets_delete", &service.DeleteSecretResponse{SecretID: "app/db", Deleted: true}, nil,
 			func(ctx context.Context, c secrets.Client) error { return c.Delete(ctx, "app/db") }},
+		{"Rotate", "quicbaas_secrets_rotate", rotateReply(), []string{"secret_id", "new_version"},
+			func(ctx context.Context, c secrets.Client) error {
+				_, err := c.Rotate(ctx, &secrets.RotateSecretRequest{SecretID: "app/db", NewData: []byte(secretsTestValue)})
+				return err
+			}},
+		{"Rollback", "quicbaas_secrets_rollback", rollbackReply(), []string{"secret_id", "new_version"},
+			func(ctx context.Context, c secrets.Client) error {
+				_, err := c.Rollback(ctx, &secrets.RollbackSecretRequest{SecretID: "app/db", TargetVersion: 2})
+				return err
+			}},
+		{"UpdateStatus", "quicbaas_secrets_update_status", statusReply(), []string{"secret_id"},
+			func(ctx context.Context, c secrets.Client) error {
+				return c.UpdateStatus(ctx, &secrets.UpdateSecretStatusRequest{SecretID: "app/db", Status: secrets.SecretStatusDisabled})
+			}},
+		{"SetRotationPolicy", "quicbaas_secrets_set_rotation_policy", setPolicyReply(), []string{"secret_id"},
+			func(ctx context.Context, c secrets.Client) error {
+				return c.SetRotationPolicy(ctx, &secrets.SetRotationPolicyRequest{SecretID: "app/db",
+					Policy: &secrets.RotationPolicy{Enabled: true, Interval: 90 * time.Minute}})
+			}},
+		{"GetRotationPolicy", "quicbaas_secrets_get_rotation_policy", getPolicyReply(), []string{"secret_id"},
+			func(ctx context.Context, c secrets.Client) error {
+				_, err := c.GetRotationPolicy(ctx, "app/db")
+				return err
+			}},
 	}
+}
+
+func rotateReply() *service.RotateSecretResponse {
+	return &service.RotateSecretResponse{SecretID: "app/db", OldVersion: 3, NewVersion: 4, Timestamp: secretsTestTime}
+}
+
+func rollbackReply() *service.RollbackSecretResponse {
+	return &service.RollbackSecretResponse{SecretID: "app/db", NewVersion: 5, Timestamp: secretsTestTime}
+}
+
+func statusReply() *service.UpdateSecretStatusResponse {
+	return &service.UpdateSecretStatusResponse{SecretID: "app/db", OldStatus: service.SecretStatusEnabled,
+		NewStatus: "disabled", Timestamp: secretsTestTime}
+}
+
+func servicePolicy() *service.SecretRotationPolicy {
+	return &service.SecretRotationPolicy{Enabled: true, Interval: 90 * time.Minute, NextRotation: secretsTestTime,
+		RetainVersions: 5, RotationLambda: "arn:fn"}
+}
+
+func setPolicyReply() *service.SetRotationPolicyResponse {
+	return &service.SetRotationPolicyResponse{SecretID: "app/db", Policy: servicePolicy(), Timestamp: secretsTestTime}
+}
+
+func getPolicyReply() *service.GetRotationPolicyResponse {
+	return &service.GetRotationPolicyResponse{SecretID: "app/db", Policy: servicePolicy(), Timestamp: secretsTestTime}
+}
+
+func TestSecretsRotate_MCP(t *testing.T) {
+	cases := []struct {
+		name     string
+		metadata map[string]string
+		want     map[string]interface{}
+	}{
+		{"value only", nil, map[string]interface{}{"secret_id": "app/db", "new_data": b64("\x00\xff")}},
+		{"metadata", map[string]string{"CostCenter": "42", "a-b": "c"}, map[string]interface{}{"secret_id": "app/db",
+			"new_data": b64("\x00\xff"), "metadata": map[string]interface{}{"CostCenter": "42", "a-b": "c"}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client := newSecretsTestClient(t, mcpToolExpectation{wantTool: "quicbaas_secrets_rotate",
+				assertArgs: secretsArgs(c.want), rawText: secretsReply(t, rotateReply())})
+			resp, err := client.Rotate(context.Background(), &secrets.RotateSecretRequest{
+				SecretID: "app/db", NewData: []byte("\x00\xff"), Metadata: c.metadata})
+			require.NoError(t, err)
+			assert.Equal(t, &secrets.RotateSecretResponse{SecretID: "app/db", OldVersion: 3, NewVersion: 4}, resp)
+		})
+	}
+}
+
+func TestSecretsRollback_MCP(t *testing.T) {
+	client := newSecretsTestClient(t, mcpToolExpectation{wantTool: "quicbaas_secrets_rollback",
+		assertArgs: secretsArgs(map[string]interface{}{"secret_id": "app/db", "target_version": float64(2)}),
+		rawText:    secretsReply(t, rollbackReply())})
+	resp, err := client.Rollback(context.Background(), &secrets.RollbackSecretRequest{SecretID: "app/db", TargetVersion: 2})
+	require.NoError(t, err)
+	assert.Equal(t, &secrets.RollbackSecretResponse{SecretID: "app/db", NewVersion: 5}, resp)
+}
+
+func TestSecretsUpdateStatus_MCP(t *testing.T) {
+	client := newSecretsTestClient(t, mcpToolExpectation{wantTool: "quicbaas_secrets_update_status",
+		assertArgs: secretsArgs(map[string]interface{}{"secret_id": "app/db", "status": "disabled"}),
+		rawText:    secretsReply(t, statusReply())})
+	require.NoError(t, client.UpdateStatus(context.Background(),
+		&secrets.UpdateSecretStatusRequest{SecretID: "app/db", Status: secrets.SecretStatusDisabled}))
+}
+
+func TestSecretsSetRotationPolicy_MCP(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy secrets.RotationPolicy
+		want   map[string]interface{}
+	}{
+		{"every field", secrets.RotationPolicy{Enabled: true, Interval: 90 * time.Minute, RetainVersions: 5, RotationLambda: "arn:fn"},
+			map[string]interface{}{"enabled": true, "interval": "1h30m0s", "retain_versions": float64(5), "rotation_lambda": "arn:fn"}},
+		{"disabled", secrets.RotationPolicy{},
+			map[string]interface{}{"enabled": false, "interval": "0s", "retain_versions": float64(0)}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client := newSecretsTestClient(t, mcpToolExpectation{wantTool: "quicbaas_secrets_set_rotation_policy",
+				assertArgs: secretsArgs(map[string]interface{}{"secret_id": "app/db", "policy": c.want}),
+				rawText:    secretsReply(t, setPolicyReply())})
+			require.NoError(t, client.SetRotationPolicy(context.Background(),
+				&secrets.SetRotationPolicyRequest{SecretID: "app/db", Policy: &c.policy}))
+		})
+	}
+
+	t.Run("next rotation is refused before any call", func(t *testing.T) {
+		client := newSecretsTestClient(t, mcpToolExpectation{wantTool: "quicbaas_secrets_set_rotation_policy",
+			assertArgs: refuseCall, rawText: secretsReply(t, setPolicyReply())})
+		err := client.SetRotationPolicy(context.Background(), &secrets.SetRotationPolicyRequest{SecretID: "app/db",
+			Policy: &secrets.RotationPolicy{Enabled: true, Interval: time.Hour, NextRotation: secretsTestTime}})
+		require.Error(t, err)
+		assert.Equal(t, errors.CodeInvalidInput, errors.Code(err))
+		assert.Contains(t, err.Error(), "NextRotation")
+	})
+}
+
+func TestSecretsGetRotationPolicy_MCP(t *testing.T) {
+	args := secretsArgs(map[string]interface{}{"secret_id": "app/db"})
+	t.Run("policy", func(t *testing.T) {
+		client := newSecretsTestClient(t, mcpToolExpectation{wantTool: "quicbaas_secrets_get_rotation_policy",
+			assertArgs: args, rawText: secretsReply(t, getPolicyReply())})
+		policy, err := client.GetRotationPolicy(context.Background(), "app/db")
+		require.NoError(t, err)
+		assert.Equal(t, &secrets.RotationPolicy{Enabled: true, Interval: 90 * time.Minute, NextRotation: secretsTestTime,
+			RetainVersions: 5, RotationLambda: "arn:fn"}, policy)
+	})
+	t.Run("no policy", func(t *testing.T) {
+		client := newSecretsTestClient(t, mcpToolExpectation{wantTool: "quicbaas_secrets_get_rotation_policy",
+			assertArgs: args, rawText: secretsReply(t, &service.GetRotationPolicyResponse{SecretID: "app/db"})})
+		_, err := client.GetRotationPolicy(context.Background(), "app/db")
+		assert.Equal(t, errors.CodeNotFound, errors.Code(err))
+	})
 }
 
 func TestSecretsTenantFromContext_MCP(t *testing.T) {
