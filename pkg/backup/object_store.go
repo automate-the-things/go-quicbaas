@@ -11,10 +11,15 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build minio
-
 package backup
 
-// Register MinIO storage backend with go-objstore factory.
-// Build with: go build -tags minio
-import _ "github.com/jeremyhahn/go-objstore/pkg/minio"
+import (
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
+)
+
+// ObjectStore is the backup store the manager writes through. Production
+// stores are objectstore.QrdbStore, go-qrdb's object-storage engine (see
+// NewStorageBackend); keys are object keys verbatim.
+type ObjectStore = objectstore.Store
+
+var _ ObjectStore = (*MockStorage)(nil)
