@@ -26,8 +26,9 @@ import "strings"
 // theirs runs as the tenant admin, so this set only restates that for the
 // data reads. "iam tenant" stays a system-admin group, and "iam tenant barrier
 // status" is here because its permission, tenant_barrier:status, is
-// tenant-only, and go-qrdb refuses it to the system tenant. A test of generating backup codes or requesting a data export
-// selects its caller explicitly with AsSystemAdmin or AsTenantAdminOnly
+// tenant-only, and go-qrdb refuses it to the system tenant. A test of
+// generating backup codes or requesting a data export selects its caller
+// explicitly with AsSystemAdmin or AsTenantAdminOnly
 // (expectDataOutRefusedToSystemAdmin, runDataOutAsTenantAdminOnREST),
 // because the two are decided differently: the system admin is refused
 // another tenant's account (#2945) and the tenant admin holds the
