@@ -64,7 +64,7 @@ func objectKey(tenant string, ref Ref) (string, error) {
 func decodeObject(key string, raw []byte) (*Object, error) {
 	var o Object
 	if err := json.Unmarshal(raw, &o); err != nil {
-		return nil, fmt.Errorf("%w: decode %s: %v", ErrStore, key, err)
+		return nil, fmt.Errorf("%w: decode %s: %w", ErrStore, key, err)
 	}
 	o.revision = raw
 	return &o, nil
@@ -116,7 +116,7 @@ func (s *KVStore) Put(ctx context.Context, tenant string, obj *Object) error {
 	}
 	next, err := json.Marshal(obj)
 	if err != nil {
-		return fmt.Errorf("%w: encode %s: %v", ErrStore, key, err)
+		return fmt.Errorf("%w: encode %s: %w", ErrStore, key, err)
 	}
 	var ok bool
 	if obj.revision == nil {

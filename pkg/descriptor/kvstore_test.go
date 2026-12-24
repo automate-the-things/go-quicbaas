@@ -3,6 +3,7 @@ package descriptor
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -172,5 +173,13 @@ func TestKVStoreReadFailureWrapped(t *testing.T) {
 	}
 	if _, err := st.List(ctx, "t1"); !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "shard down") {
 		t.Fatalf("list: %v", err)
+	}
+}
+
+func TestDecodeObjectKeepsTheCause(t *testing.T) {
+	_, err := decodeObject("k", []byte("{"))
+	var syntax *json.SyntaxError
+	if !errors.Is(err, ErrStore) || !errors.As(err, &syntax) {
+		t.Fatalf("want ErrStore and *json.SyntaxError, got %v", err)
 	}
 }
