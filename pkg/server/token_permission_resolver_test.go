@@ -170,7 +170,27 @@ func TestTokenPermissionResolver_NoNodeReturnsNil(t *testing.T) {
 // real node to a user of a tenant that is not the system tenant, from a
 // context without identity, as a login request does.
 func TestTokenPermissionResolver_TenantUserGetsAToken(t *testing.T) {
-	srv, components, _ := newIntegrationLikeNode(t)
+	// go-qrdb takes its authorization setting when the node is built, so the
+	// test builds its own node with authorization on, as a deployment runs.
+	setupOIDCTestXKMS(t)
+	srv := withTempServer(t)
+	srv.config.Security.RequireAuthz = true
+	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
+	t.Cleanup(func() { assert.NoError(t, srv.stopQRDBNode(), "stopping the qrdb node") })
+	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
+	require.NotNil(t, srv.qrdbNode.AuthMiddleware(), "the node enforces authorization")
+
+	srv.xkmsCA = newFakeTrustedCA(t)
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	srv.config.IAM.PIVLogin.Enabled = true
+	srv.config.IAM.PIVLogin.AllowUnattested = true
+	certPath, _ := writeBootstrapPIVCert(t)
+	srv.config.Auth.BootstrapAdminPIVCertPath = certPath
+	wireCAAdapter(t, srv)
+	components, err := srv.initializeIAMComponents()
+	require.NoError(t, err, "first boot")
+	srv.iamComponents = components
+	srv.iamReady.Store(true)
 	ctx := context.Background()
 
 	for _, id := range []string{"acme", "other"} {
