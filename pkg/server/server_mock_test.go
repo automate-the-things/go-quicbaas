@@ -285,7 +285,9 @@ func (m *MockBackendManager) GetBackendConfig(name string) (*catalog.BackendConf
 
 func (m *MockBackendManager) ReplaceBackend(string, *catalog.BackendConfig) error { return nil }
 
-func (m *MockBackendManager) SetBackendAttributes(string, bool, catalog.StorageTier) error { return nil }
+func (m *MockBackendManager) SetBackendAttributes(string, bool, catalog.StorageTier) error {
+	return nil
+}
 
 func (m *MockBackendManager) UnregisterBackend(name string) error {
 	if m.unregisterFunc != nil {

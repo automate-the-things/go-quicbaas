@@ -20,9 +20,11 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -33,13 +35,15 @@ import (
 // =============================================================================
 
 // tenantSecrets answers GetSecret from the secrets of the tenant in the
-// context, the way the real secrets service scopes a read.
+// context, the way the real secrets service scopes a read. It counts reads.
 type tenantSecrets struct {
 	SecretsService
-	data map[string]map[string][]byte
+	data  map[string]map[string][]byte
+	reads int
 }
 
 func (s *tenantSecrets) GetSecret(ctx context.Context, req *GetSecretRequest) (*GetSecretResponse, error) {
+	s.reads++
 	tenantID, err := tenantctx.FromContext(ctx, "test.GetSecret")
 	if err != nil {
 		return nil, err
@@ -60,6 +64,26 @@ func twoTenantSecrets() *tenantSecrets {
 	}}
 }
 
+// secretReadAuthz answers every check with err and records what was asked.
+type secretReadAuthz struct {
+	err   error
+	asked []string
+}
+
+func (a *secretReadAuthz) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	tenantID, err := tenantctx.FromContext(ctx, "test.Authorize")
+	if err != nil {
+		return err
+	}
+	a.asked = append(a.asked, identity.Subject+" "+resource+":"+action+" in "+tenantID)
+	return a.err
+}
+
+// asBackendAdmin binds an authenticated caller to a tenant context.
+func asBackendAdmin(ctx context.Context) context.Context {
+	return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: "admin"})
+}
+
 // registerCall is one RegisterBackend call as the mock saw it.
 type registerCall struct {
 	settings     map[string]string
@@ -76,11 +100,16 @@ type backendCalls struct {
 	fail        int
 }
 
+// newBackendSecretsAdmin builds an admin service whose callers may read secrets.
 func newBackendSecretsAdmin(t *testing.T, secrets SecretsService) (*objectStorageAdminService, *adminMockBackendManager, *backendCalls) {
 	t.Helper()
+	return newBackendSecretsAdminWith(t, backendSecrets{service: secrets, authz: &secretReadAuthz{}})
+}
+
+func newBackendSecretsAdminWith(t *testing.T, secrets backendSecrets) (*objectStorageAdminService, *adminMockBackendManager, *backendCalls) {
+	t.Helper()
 	backendMgr := newAdminMockBackendManager()
-	svc, err := newObjectStorageAdminService(newAdminMockCatalogManager(), backendMgr, nil, newObjstoreMockLogger(),
-		backendSecrets{service: secrets})
+	svc, err := newObjectStorageAdminService(newAdminMockCatalogManager(), backendMgr, nil, newObjstoreMockLogger(), secrets)
 	require.NoError(t, err)
 
 	calls := &backendCalls{}
@@ -216,7 +245,7 @@ func TestBackendSettings_Check(t *testing.T) {
 
 func TestCreateBackend_PlaintextCredentialRefused(t *testing.T) {
 	svc, _, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
-	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
 
 	_, err := svc.CreateBackend(ctx, &CreateBackendRequest{
 		Name:    "b1",
@@ -235,7 +264,7 @@ func TestCreateBackend_PlaintextCredentialRefused(t *testing.T) {
 func TestUpdateBackend_PlaintextCredentialRefused(t *testing.T) {
 	svc, backendMgr, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
 	addTenant1Backend(backendMgr)
-	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
 
 	_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{
 		Name:   "b1",
@@ -254,8 +283,8 @@ func TestCreateBackend_CredentialByReference(t *testing.T) {
 		ctx      context.Context
 		tenantID string
 	}{
-		{"tenant", tenantctx.WithTenant(context.Background(), "tenant-1"), "tenant-1"},
-		{"system tenant", tenantctx.WithSystem(context.Background()), tenantctx.SystemTenantID},
+		{"tenant", asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1")), "tenant-1"},
+		{"system tenant", asBackendAdmin(tenantctx.WithSystem(context.Background())), tenantctx.SystemTenantID},
 	} {
 		t.Run(tenant.name, func(t *testing.T) {
 			secrets := &tenantSecrets{data: map[string]map[string][]byte{
@@ -283,7 +312,7 @@ func TestCreateBackend_CredentialByReference(t *testing.T) {
 
 	t.Run("no reference records no tenant", func(t *testing.T) {
 		svc, _, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
-		ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+		ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
 		_, err := svc.CreateBackend(ctx, &CreateBackendRequest{
 			Name: "b1", Type: BackendTypeS3, Tier: StorageTierHot, Config: map[string]string{"bucket": "b"},
 		})
@@ -297,7 +326,7 @@ func TestCreateBackend_CredentialByReference(t *testing.T) {
 func TestCreateBackend_ReferenceErrors(t *testing.T) {
 	create := func(t *testing.T, secrets SecretsService) (error, *backendCalls) {
 		svc, _, calls := newBackendSecretsAdmin(t, secrets)
-		ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+		ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
 		_, err := svc.CreateBackend(ctx, &CreateBackendRequest{
 			Name: "b1", Type: BackendTypeS3, Tier: StorageTierHot,
 			Config: map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"},
@@ -342,7 +371,7 @@ func TestCreateBackend_ReferenceErrors(t *testing.T) {
 func TestUpdateBackend_MissingSecretKeepsTheBackend(t *testing.T) {
 	svc, backendMgr, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
 	addTenant1Backend(backendMgr)
-	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
 
 	_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{
 		Name:   "b1",
@@ -363,7 +392,7 @@ func TestUpdateBackend_ReferenceReplacesThePlainSetting(t *testing.T) {
 		Type: "s3", Enabled: true, Tier: catalog.TierHot,
 		Settings: map[string]string{"bucket": "b", "accessKey": "AKID-config-file"},
 	})
-	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
 
 	_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{
 		Name:   "b1",
@@ -379,7 +408,7 @@ func TestUpdateBackend_ReferenceReplacesThePlainSetting(t *testing.T) {
 func TestUpdateBackend_AnotherTenantsReferenceRefused(t *testing.T) {
 	svc, backendMgr, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
 	addTenant1Backend(backendMgr)
-	ctx := tenantctx.WithTenant(context.Background(), "tenant-2")
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-2"))
 
 	_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{
 		Name:   "b1",
@@ -402,7 +431,7 @@ func TestSetBackendStatus_DisablesWithoutReadingSecrets(t *testing.T) {
 	// The secret the backend names has been revoked.
 	svc, backendMgr, calls := newBackendSecretsAdmin(t, &tenantSecrets{})
 	addTenant1Backend(backendMgr)
-	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
 
 	_, err := svc.SetBackendStatus(ctx, &SetBackendStatusRequest{Name: "b1", Enabled: false})
 	require.NoError(t, err)
@@ -416,7 +445,7 @@ func TestUpdateBackend_FailedReplacementKeepsThePrevious(t *testing.T) {
 	svc, backendMgr, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
 	addTenant1Backend(backendMgr)
 	calls.fail = 1
-	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+	ctx := asBackendAdmin(tenantctx.WithTenant(context.Background(), "tenant-1"))
 
 	_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{Name: "b1", Config: map[string]string{"region": "eu-west-1"}})
 	require.Error(t, err)
@@ -428,4 +457,92 @@ func TestUpdateBackend_FailedReplacementKeepsThePrevious(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}, cfg.Settings)
 	assert.True(t, cfg.Enabled)
+}
+
+// =============================================================================
+// Who may name a secret
+// =============================================================================
+
+func TestBackendSecrets_CallerMustHoldSecretsRead(t *testing.T) {
+	tenant1 := tenantctx.WithTenant(context.Background(), "tenant-1")
+	denied := &qrdbsdk.PermissionDeniedError{Resource: "secrets", Action: "read", Subject: "admin"}
+	failing := errors.New("role store sealed")
+
+	callers := []struct {
+		name  string
+		ctx   context.Context
+		authz qrdbsdk.Authorizer
+		code  dberrors.ErrorCode
+		cause error
+	}{
+		{"denied", asBackendAdmin(tenant1), &secretReadAuthz{err: denied}, dberrors.ErrForbidden, denied},
+		{"denied by policy", asBackendAdmin(tenant1), &secretReadAuthz{err: &qrdbsdk.ABACPolicyDeniedError{}}, dberrors.ErrForbidden, nil},
+		{"no identity", tenant1, &secretReadAuthz{}, dberrors.ErrForbidden, nil},
+		{"failing authorizer", asBackendAdmin(tenant1), &secretReadAuthz{err: failing}, dberrors.ErrUnavailable, failing},
+		{"no authorizer", asBackendAdmin(tenant1), nil, dberrors.ErrUnavailable, nil},
+		{"no authorizer and no identity", tenant1, nil, dberrors.ErrUnavailable, nil},
+	}
+	operations := []struct {
+		name string
+		call func(context.Context, *objectStorageAdminService) error
+	}{
+		{"create", func(ctx context.Context, svc *objectStorageAdminService) error {
+			_, err := svc.CreateBackend(ctx, &CreateBackendRequest{
+				Name: "b2", Type: BackendTypeS3, Tier: StorageTierHot, Enabled: true,
+				Config: map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"},
+			})
+			return err
+		}},
+		{"update of the endpoint alone", func(ctx context.Context, svc *objectStorageAdminService) error {
+			_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{
+				Name: "b1", Config: map[string]string{"endpoint": "https://elsewhere.example.com"},
+			})
+			return err
+		}},
+	}
+
+	for _, operation := range operations {
+		for _, caller := range callers {
+			t.Run(operation.name+"/"+caller.name, func(t *testing.T) {
+				secrets := twoTenantSecrets()
+				svc, backendMgr, calls := newBackendSecretsAdminWith(t, backendSecrets{service: secrets, authz: caller.authz})
+				addTenant1Backend(backendMgr)
+
+				err := operation.call(caller.ctx, svc)
+				requireQBCode(t, err, caller.code)
+				if caller.cause != nil {
+					require.ErrorIs(t, err, caller.cause)
+				}
+				var unavailable *dberrors.ReferenceUnavailableError
+				if caller.code == dberrors.ErrUnavailable {
+					require.ErrorAs(t, err, &unavailable)
+					assert.Equal(t, "accessKey_secret_ref", unavailable.Field)
+				} else {
+					assert.False(t, errors.As(err, &unavailable), "a denial is not an outage")
+				}
+
+				assert.Zero(t, secrets.reads, "no secret may be read")
+				assert.Empty(t, calls.registers)
+				assert.Equal(t, []string{"b1"}, backendMgr.ListBackends())
+				cfg, err := backendMgr.GetBackendConfig("b1")
+				require.NoError(t, err)
+				assert.Equal(t, map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}, cfg.Settings)
+			})
+		}
+	}
+
+	t.Run("asked in the tenant that owns the secret", func(t *testing.T) {
+		authz := &secretReadAuthz{}
+		svc, backendMgr, calls := newBackendSecretsAdminWith(t, backendSecrets{service: twoTenantSecrets(), authz: authz})
+		addTenant1Backend(backendMgr)
+		require.NoError(t, operations[1].call(asBackendAdmin(tenant1), svc))
+		assert.Equal(t, []string{"admin secrets:read in tenant-1"}, authz.asked)
+		require.Len(t, calls.registers, 1)
+	})
+
+	t.Run("a system context needs no authorizer", func(t *testing.T) {
+		svc, _, calls := newBackendSecretsAdminWith(t, backendSecrets{service: twoTenantSecrets()})
+		require.NoError(t, operations[0].call(auth.NewSystemContext(tenant1), svc))
+		require.Len(t, calls.registers, 1)
+	})
 }

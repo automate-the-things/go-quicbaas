@@ -17,8 +17,8 @@ package server
 
 import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-// secretReadAuthorizer returns none in a build without REST: an authenticated
-// caller is then refused, and only an in-process caller may name a secret.
+// secretReadAuthorizer returns none in a build without REST: every caller but
+// a system context is then refused a backend that names a secret.
 func (s *Server) secretReadAuthorizer() qrdbsdk.Authorizer {
 	return nil
 }

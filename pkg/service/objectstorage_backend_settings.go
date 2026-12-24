@@ -264,27 +264,29 @@ type backendSecrets struct {
 	// service reads the secrets. With none, a reference is unavailable.
 	service SecretsService
 
-	// authz decides whether the caller may read secrets. With none, only an
-	// in-process caller, which carries no authenticated identity, may.
+	// authz decides whether the caller may read secrets. With none, only a
+	// system context may: a transport can pass on a remote caller without an
+	// identity, so a missing one does not mark a caller as in-process.
 	authz qrdbsdk.Authorizer
 }
 
 // authorize refuses a caller that may not read tenantID's secrets. Without
 // this, a caller allowed to administer backends could have any secret sent
-// to a storage endpoint of its choosing.
-func (b backendSecrets) authorize(ctx context.Context, tenantID string) error {
+// to a storage endpoint of its choosing. A check that could not be made is
+// reported as the reference setting field, naming ref, being unavailable.
+func (b backendSecrets) authorize(ctx context.Context, tenantID, field, ref string) error {
 	const op = "admin.authorizeBackendSecrets"
 	if auth.IsSystemContext(ctx) {
 		return nil
 	}
-	identity := qrdbsdk.IdentityFromContext(ctx)
-	if b.authz == nil {
-		if identity == nil {
-			return nil
-		}
-		return &dberrors.QBError{Code: dberrors.ErrUnavailable, Op: op,
-			Err: errors.New("no authorizer is attached to check secrets:read")}
+	unavailable := func(cause error) error {
+		return &dberrors.QBError{Code: dberrors.ErrUnavailable, Op: op, Err: &dberrors.ReferenceUnavailableError{
+			Field: field, Kind: dberrors.ReferenceKindSecret, Ref: ref, Err: cause}}
 	}
+	if b.authz == nil {
+		return unavailable(errors.New("no authorizer is attached to check secrets:read"))
+	}
+	identity := qrdbsdk.IdentityFromContext(ctx)
 	if identity == nil {
 		return &dberrors.QBError{Code: dberrors.ErrForbidden, Op: op,
 			Err: errors.New("a secret reference needs an authenticated caller with secrets:read")}
@@ -299,8 +301,7 @@ func (b backendSecrets) authorize(ctx context.Context, tenantID string) error {
 		return &dberrors.QBError{Code: dberrors.ErrForbidden, Op: op,
 			Err: fmt.Errorf("a secret reference needs secrets:read: %w", err)}
 	}
-	return &dberrors.QBError{Code: dberrors.ErrUnavailable, Op: op,
-		Err: fmt.Errorf("secrets:read could not be checked: %w", err)}
+	return unavailable(fmt.Errorf("secrets:read could not be checked: %w", err))
 }
 
 // resolve reads the secret each reference in settings names in tenantID and
@@ -309,17 +310,18 @@ func (b backendSecrets) authorize(ctx context.Context, tenantID string) error {
 // The caller must hold secrets:read. A missing secret is an invalid input, a
 // denied read forbidden and an unavailable store an unavailable error.
 func (b backendSecrets) resolve(ctx context.Context, tenantID string, settings map[string]string) (map[string]string, error) {
-	if !backendHasSecretRefs(settings) {
-		return nil, nil
-	}
-	if err := b.authorize(ctx, tenantID); err != nil {
-		return nil, err
-	}
 	var open map[string]string
+	authorized := false
 	for _, key := range sortedSettingKeys(settings) {
 		credential, ok := backendSecretRefCredential(key)
 		if !ok {
 			continue
+		}
+		if !authorized {
+			if err := b.authorize(ctx, tenantID, key, settings[key]); err != nil {
+				return nil, err
+			}
+			authorized = true
 		}
 		data, err := requireSecretRef(ctx, b.service, tenantID, key, settings[key])
 		if err != nil {
