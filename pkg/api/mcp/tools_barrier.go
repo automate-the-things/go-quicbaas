@@ -796,21 +796,6 @@ func executeUpdateTenantEntitlements(ctx context.Context, gov mcpTenantGovernanc
 // Helpers — argument parsing and response mapping
 // ---------------------------------------------------------------------------
 
-// validateBarrierThreshold enforces the threshold <= total invariant shared
-// by the shamir-initialize tool.
-func validateBarrierThreshold(threshold, total int) error {
-	if threshold <= 0 {
-		return &BarrierThresholdInvalidError{Reason: "threshold must be greater than 0"}
-	}
-	if total <= 0 {
-		return &BarrierThresholdInvalidError{Reason: "total must be greater than 0"}
-	}
-	if threshold > total {
-		return &BarrierThresholdInvalidError{Reason: "threshold cannot exceed total"}
-	}
-	return nil
-}
-
 // Every barrier tool answers with go-qrdb's transport response as it is: its
 // JSON tags are the wire shape REST and go-qrdb's own MCP tools serve, so no
 // local mapping can drop or reformat a field (#1559, go-quicbaas#405).
