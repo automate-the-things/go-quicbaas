@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,8 +92,21 @@ func (c composeService) isServer(env map[string]string) bool {
 	return false
 }
 
+// sealPassphraseVar is a variable no node reads: a node without a TPM starts
+// sealed and is unsealed over the API.
+const sealPassphraseVar = "QUICBAAS_SEAL_PASSPHRASE"
+
+// testStackCompose lists the Compose files of the test stacks. Only the rule
+// that no service sets sealPassphraseVar holds for them, because one of their
+// servers has no seal on purpose.
+var testStackCompose = []string{
+	"../../test/integration/docker-compose.integration.yml",
+	"../../sdk/go/test/integration/docker-compose.yml",
+}
+
 // TestShippedCompose_EnvironmentIsStrings fails when Compose would refuse a
-// shipped file, or when a server in one has no seal and so refuses every secret.
+// shipped file, when a service sets a seal passphrase no node reads, or when a
+// server in a shipped file has no seal and so refuses every secret.
 func TestShippedCompose_EnvironmentIsStrings(t *testing.T) {
 	docker, err := filepath.Glob("../../configs/docker/*.y*ml")
 	require.NoError(t, err)
@@ -103,6 +117,7 @@ func TestShippedCompose_EnvironmentIsStrings(t *testing.T) {
 
 	files := append([]string{"../../docker-compose.yml"}, docker...)
 	files = append(files, agents...)
+	files = append(files, testStackCompose...)
 	for _, file := range files {
 		t.Run(file, func(t *testing.T) {
 			raw, err := os.ReadFile(file)
@@ -118,13 +133,16 @@ func TestShippedCompose_EnvironmentIsStrings(t *testing.T) {
 					servers++ // reported above; its variables cannot be read
 					continue
 				}
+				assert.NotContains(t, env, sealPassphraseVar, "%s: service %s sets %s, which no node reads", file, name, sealPassphraseVar)
 				if !service.isServer(env) {
 					continue
 				}
 				servers++
+				if slices.Contains(testStackCompose, file) {
+					continue
+				}
 				assert.Equal(t, "true", env["QUICBAAS_SEAL_ENABLED"], "%s: service %s: QUICBAAS_SEAL_ENABLED", file, name)
-				assert.NotContains(t, []string{"", "none"}, env["QUICBAAS_SEAL_STRATEGY"], "%s: service %s: QUICBAAS_SEAL_STRATEGY", file, name)
-				assert.NotEmpty(t, env["QUICBAAS_SEAL_PASSPHRASE"], "%s: service %s: QUICBAAS_SEAL_PASSPHRASE", file, name)
+				assert.Equal(t, "auto", env["QUICBAAS_SEAL_STRATEGY"], "%s: service %s: QUICBAAS_SEAL_STRATEGY", file, name)
 			}
 			if filepath.Base(file) != composeGPUOverlay {
 				assert.Positive(t, servers, "%s has no QuicBaaS server", file)

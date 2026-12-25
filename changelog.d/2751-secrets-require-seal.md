@@ -12,5 +12,7 @@
   node has a seal. There is no migration: a node without an at-rest barrier is
   redeployed on a fresh data directory with `seal.enabled: true` and a
   `seal.strategy` other than `none`.
-  The shipped configurations and compose files now enable the seal; the
-  compose files require `QUICBAAS_SEAL_PASSPHRASE` to be set.
+  The shipped configurations and compose files now enable the seal with
+  `strategy: auto`. A node without a TPM starts sealed: unseal it with
+  `quicbaas barrier init` the first time and `quicbaas barrier unseal` after
+  each restart.
