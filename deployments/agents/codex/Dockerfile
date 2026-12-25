@@ -8,11 +8,11 @@
 # dependency floors); a build with no
 # build arguments (docker-compose.yml) installs them, and the buildgate
 # TestAgentImageDockerfilesPinned holds the defaults to the pins.
-ARG CODEX_VERSION=0.179.0
-ARG GOPLS_VERSION=v0.24.0
+ARG CODEX_VERSION=0.180.0
+ARG GOPLS_VERSION=v0.25.0
 ARG SERENA_VERSION=v2.1.0
-ARG UV_VERSION=0.13.13
-ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.61.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0"
+ARG UV_VERSION=0.14.0
+ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.21.0 golang.org/x/crypto@v0.62.0 golang.org/x/mod@v0.44.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.54.0 google.golang.org/grpc@v1.86.0"
 ARG SERENA_DEPENDENCY_FLOORS="filelock>=4.2.1"
 
 FROM golang:1.27.5-alpine AS gopls-builder
