@@ -375,7 +375,8 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	// server did not advertise one, event forwarding is disabled and a
 	// clear warning is logged so operators can tell forwarding-off from
 	// forwarding-failed.
-	if err := startEventForwarder(ctx, enroller, cfg, runtime, tokens, logger); err != nil {
+	stopForwarder, err := startEventForwarder(ctx, enroller, cfg, runtime, tokens, logger)
+	if err != nil {
 		return formatError(err)
 	}
 
@@ -383,7 +384,8 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 		cfg.TenantID, cfg.ServerAddr, spawnServer.Addr(),
 		strings.Join(runtime.Backends(), ","))
 
-	return waitForSignalAndStop(daemon)
+	return stopAgent(func() error { return waitForSignalAndStop(daemon) },
+		stopForwarder, eventForwarderStopGrace, logger)
 }
 
 // inProcessRuntimeDirName is the in-process container runtime's state
@@ -547,9 +549,13 @@ func cliLoggerForFleetServe() interfaces.Logger {
 // from credentials.json (set by the server in the register response
 // under event_ingest_addr). When the server did not advertise an
 // ingest address — older daemon, REST-only deployment — the function
-// logs a clear warning and returns nil so the daemon proceeds without
+// logs a clear warning and returns no error so the daemon proceeds without
 // event forwarding rather than dialing the wrong port and emitting
 // an endless stream of ALPN handshake errors.
+//
+// The returned function stops the forwarder: it sends the queued events and
+// is bounded by its context. It does nothing when forwarding is disabled, and
+// is nil when an error is returned.
 func startEventForwarder(
 	ctx context.Context,
 	enroller *fleet.ProductionEnroller,
@@ -557,19 +563,19 @@ func startEventForwarder(
 	runtime *fleet.Runtime,
 	tokens fleet.TokenSource,
 	logger interfaces.Logger,
-) error {
+) (func(context.Context) error, error) {
 	ingestURL, err := enroller.EventIngestAddrFromDisk(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	addr := stripURLScheme(ingestURL)
 	if addr == "" {
 		logger.Warnf("daemon did not advertise event ingest address; event forwarding disabled")
-		return nil
+		return func(context.Context) error { return nil }, nil
 	}
 	tlsCfg, err := buildFleetTLSConfig(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	forwarder, fwErr := fleet.NewEventForwarder(fleet.EventForwarderConfig{
 		ServerAddr:  addr,
@@ -578,12 +584,36 @@ func startEventForwarder(
 		Logger:      logger,
 	})
 	if fwErr != nil {
-		return fwErr
+		return nil, fwErr
 	}
 	forwarder.Start(ctx)
 	runtime.SetEventForwarder(forwarder)
 	logger.Infof("event forwarder started; ingest=%s", addr)
-	return nil
+	return forwarder.Stop, nil
+}
+
+// eventForwarderStopGrace bounds how long a stopping agent waits for its
+// queued session events to reach the server.
+const eventForwarderStopGrace = 5 * time.Second
+
+// stopAgent stops the daemon and then the event forwarder, because the
+// daemon's drain still produces session events. The forwarder is stopped, for
+// at most grace, also when the daemon's stop failed. Events that cannot be
+// delivered in time are a warning: only the error of stopDaemon is returned.
+func stopAgent(
+	stopDaemon func() error,
+	stopForwarder func(context.Context) error,
+	grace time.Duration,
+	logger interfaces.Logger,
+) error {
+	stopErr := stopDaemon()
+
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if err := stopForwarder(ctx); err != nil {
+		logger.Warnf("event forwarder did not stop cleanly: %v", err)
+	}
+	return stopErr
 }
 
 // stripURLScheme converts a "https://host:port" URL into the
