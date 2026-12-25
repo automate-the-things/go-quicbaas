@@ -16,6 +16,7 @@
 package fleet_enrollment_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -115,6 +116,18 @@ func (s *tenantRoutingStore) PutIfAbsent(ctx context.Context, key string, value 
 		return false, nil
 	}
 	ns[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
+// CompareAndSwap is the guarded edit the fleet node declarations require.
+func (s *tenantRoutingStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ns := s.namespaceFor(ctx)
+	if current, exists := ns[key]; !exists || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	ns[key] = append([]byte(nil), next...)
 	return true, nil
 }
 
