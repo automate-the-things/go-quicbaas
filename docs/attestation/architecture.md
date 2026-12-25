@@ -95,7 +95,7 @@ that tenant and in the same store the appraiser reads:
 3. the signed reference values under the name the spec gives.
 
 The comparison is an equal set. Reference values for a measured launch
-(`measured`) must therefore name the measurement PCR (16 by default) alongside the
+(`measured`) must therefore name the measurement PCR (23 by default) alongside the
 platform PCRs. That register is shared by every launch on the node, so when the
 launch log starts at the register's reset value it is judged entry by entry: the log
 must replay to the quoted value, and at least one logged launch must be one the

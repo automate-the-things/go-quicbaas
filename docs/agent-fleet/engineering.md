@@ -281,8 +281,8 @@ quotas, and monitoring.
 Config keys under `server.embedded_fleet_node`: `enabled`, `backends`,
 `ollama_url`, `host_affinity`, `gpu_available`, `data_dir`, `sandbox_policy`,
 `sandbox_network`, `sandbox_cap_add`, `sandbox_pids_limit`, `sandbox_ulimits`,
-`sandbox_image`, `image_map` and `image_registry` (config and env only, no
-flag) and `auto_pull`.
+`sandbox_image`, `image_map` (config file only), `image_registry` (config and
+env only, no flag) and `auto_pull`.
 
 `ollama_url` resolves flag, then environment
 (`QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_OLLAMA_URL`), then file, then the

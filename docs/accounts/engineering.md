@@ -348,6 +348,7 @@ fixed in a docs change.
    is set on every `fleet.device.*` series, but the time-series engine stores
    it without expiring points.
 8. **TypeScript SDK gaps.** `AccountsClient` (`accounts.ts`) has no
-   materialize, reserve or release. The gRPC-Web TypeScript transport does not
-   implement rotate-account, the spend report, the spend policy and cost
-   settings.
+   materialize, reserve or release. The gRPC-Web, QUIC and Unix-socket
+   TypeScript transports do not implement rotate-account, the spend report,
+   the spend policy and cost settings. The Wails transport does not implement
+   rotate-account. Only REST and MCP implement all of them.
