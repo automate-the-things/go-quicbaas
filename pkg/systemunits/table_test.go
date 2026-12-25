@@ -215,6 +215,19 @@ func TestTable_AcceptsAContractRange(t *testing.T) {
 	}
 }
 
+// TestTable_AcceptsEachIsolationClass: a plugin manifest of each supported
+// isolation class loads, and the unit carries that class.
+func TestTable_AcceptsEachIsolationClass(t *testing.T) {
+	for _, class := range []string{"container", "vm", "confidential-vm"} {
+		t.Run(class, func(t *testing.T) {
+			u := loadCacheWith(t, "isolation: container", "isolation: "+class)
+			if u.Plugin.Isolation != class {
+				t.Fatalf("isolation = %q, want %q", u.Plugin.Isolation, class)
+			}
+		})
+	}
+}
+
 // TestTable_RolesAreStored: StoreRoles stores each unit's role in the
 // system tenant of an embedded node with exactly the unit's grant; the
 // role resolves there and in no other tenant, a second StoreRoles changes
