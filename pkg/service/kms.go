@@ -206,7 +206,7 @@ type kmsServiceImpl struct {
 	reencryptionState *reencryptionState
 	dekStore          *dekStore
 	keyNames          sync.Map           // tracks key names to prevent duplicates
-	defaultKeyNames   sync.Map           // tenant scope prefix -> that tenant's default key name
+	defaultKeyMu      sync.Mutex         // serializes updates of the stored default key
 	scheduler         KMSScheduler       // scheduler for grace period jobs
 	versionStatus     sync.Map           // local cache: "keyID:version" -> *versionStatusInfo
 	kvStore           interfaces.KVStore // persistent store for version status and key policies (Raft-replicated)
@@ -3641,14 +3641,14 @@ func (k *kmsServiceImpl) SetDefaultKey(ctx context.Context, req *SetDefaultKeyRe
 	}
 
 	// Verify the key exists within the caller's tenant.
-	if _, ok := k.keyNames.Load(tenantScopedKeyID(tenantID, req.Name)); !ok {
-		return nil, NewError(errors.ErrNotFound, "kms.SetDefaultKey", "key not found: "+req.Name)
+	if _, err := k.kmsManager.GetKey(ctx, tenantScopedKeyID(tenantID, req.Name)); err != nil {
+		return nil, kmsLookupError(err, "kms.SetDefaultKey")
 	}
 
-	// Swap in the tenant's new default, capturing its previous value.
-	prev := ""
-	if v, loaded := k.defaultKeyNames.Swap(tenantListPrefix(tenantID), req.Name); loaded {
-		prev, _ = v.(string)
+	// Store the tenant's new default, capturing its previous value.
+	prev, err := k.swapDefaultKey(ctx, tenantID, req.Name)
+	if err != nil {
+		return nil, err
 	}
 
 	return &SetDefaultKeyResponse{
