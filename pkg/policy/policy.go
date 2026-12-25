@@ -169,6 +169,18 @@ type TenantEvaluator interface {
 	EvaluateFor(ctx context.Context, tenant string, spec json.RawMessage, input any) (Decision, error)
 }
 
+// ReadOnlyEvaluator is an Evaluator whose kind keeps deciding the documents
+// already stored under it but accepts no new ones: Store.Put refuses its kind.
+type ReadOnlyEvaluator interface {
+	Evaluator
+	ReadOnly() bool
+}
+
+// ErrReadOnlyKind means a kind accepts no new documents: it only reads the
+// ones already stored. It is an ErrInvalidDoc, so every transport refuses it
+// as invalid input.
+var ErrReadOnlyKind = fmt.Errorf("%w: kind accepts no new documents", ErrInvalidDoc)
+
 // Loaded is a document the engine verified and validated. Only Load makes one.
 type Loaded struct {
 	doc    Document
@@ -246,48 +258,52 @@ func (e *Engine) evaluator(k Kind) (Evaluator, error) {
 	return ev, nil
 }
 
-// verifyEnvelope checks sd is signed for tenant and that its signature
-// verifies, returning the document it covers (owning its spec bytes). It does
-// not validate the spec: Load does, and only the store's repair path uses a
-// verified envelope whose spec is invalid, for its version floor alone.
-func (e *Engine) verifyEnvelope(ctx context.Context, tenant string, sd SignedDocument) (Document, error) {
+// Load verifies sd for tenant and validates its spec. Nothing in a document
+// is used before both pass: an unsigned, tampered, other tenant's,
+// unknown-kind, IAM-kind or invalid-spec document is refused.
+func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*Loaded, error) {
+	return e.load(ctx, tenant, sd, true)
+}
+
+// loadEnvelope verifies sd's signature, tenant and kind as Load does, but not
+// its spec: the stored revision a put replaces holds the version floor even
+// when its spec no longer passes a validator that has since been tightened,
+// so a correctly signed next revision can still replace it. The result is
+// never served or evaluated.
+func (e *Engine) loadEnvelope(ctx context.Context, tenant string, sd SignedDocument) (*Loaded, error) {
+	return e.load(ctx, tenant, sd, false)
+}
+
+func (e *Engine) load(ctx context.Context, tenant string, sd SignedDocument, checkSpec bool) (*Loaded, error) {
 	if tenant == "" {
-		return Document{}, ErrTenantRequired
+		return nil, ErrTenantRequired
 	}
 	if e.verifier == nil {
-		return Document{}, ErrNoVerifier
+		return nil, ErrNoVerifier
 	}
 	doc := sd.Document
 	// The spec is copied before it is verified: the Loaded value must own the
 	// bytes the signature covers, or a caller could change them afterwards.
 	doc.Spec = append(json.RawMessage(nil), sd.Document.Spec...)
 	if doc.Tenant != tenant {
-		return Document{}, fmt.Errorf("%w: %s/%s is %q's, not %q", ErrWrongTenant, doc.Kind, doc.Name, doc.Tenant, tenant)
+		return nil, fmt.Errorf("%w: %s/%s is %q's, not %q", ErrWrongTenant, doc.Kind, doc.Name, doc.Tenant, tenant)
 	}
 	if len(sd.Signature) == 0 || sd.KeyID == "" {
-		return Document{}, fmt.Errorf("%w: %s/%s", ErrUnsigned, doc.Kind, doc.Name)
+		return nil, fmt.Errorf("%w: %s/%s", ErrUnsigned, doc.Kind, doc.Name)
 	}
 	payload, err := doc.Payload()
 	if err != nil {
-		return Document{}, err
+		return nil, err
 	}
 	if err := e.verifier.Verify(ctx, tenant, sd.KeyID, payload, sd.Signature); err != nil {
-		return Document{}, fmt.Errorf("%w: %s/%s: %w", ErrBadSignature, doc.Kind, doc.Name, err)
-	}
-	return doc, nil
-}
-
-// Load verifies sd for tenant and validates its spec. Nothing in a document
-// is used before both pass: an unsigned, tampered, other tenant's,
-// unknown-kind, IAM-kind or invalid-spec document is refused.
-func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*Loaded, error) {
-	doc, err := e.verifyEnvelope(ctx, tenant, sd)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %s/%s: %w", ErrBadSignature, doc.Kind, doc.Name, err)
 	}
 	ev, err := e.evaluator(doc.Kind)
 	if err != nil {
 		return nil, err
+	}
+	if !checkSpec {
+		return &Loaded{doc: doc, engine: e}, nil
 	}
 	// Every load path -- a put, a get, an evaluation -- refuses a spec that is
 	// not a JSON object, so a signed null or scalar spec already in storage
