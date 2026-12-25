@@ -210,8 +210,6 @@ The SDK includes runnable examples demonstrating common use cases:
 | **Secrets** | Secret storage with versioning | `examples/client/secrets/main.go` |
 | **IAM** | User, role, and policy management | `examples/client/iam/main.go` |
 | **ABAC** | Attribute-based access control | `examples/client/abac/main.go` |
-| **Watch** | Real-time key change notifications | `examples/watch/simple/main.go` |
-| **MVCC** | Multi-version concurrency control | `examples/mvcc/basic/main.go` |
 
 ### Running Examples
 
@@ -265,8 +263,6 @@ The SDK includes fully runnable example applications located in the `examples/` 
 | **Secrets** | Secret storage with versioning | `examples/client/secrets/main.go` |
 | **IAM** | User, role, and policy management | `examples/client/iam/main.go` |
 | **ABAC** | Attribute-based access control | `examples/client/abac/main.go` |
-| **Watch** | Real-time key change notifications | `examples/watch/simple/main.go` |
-| **MVCC** | Multi-version concurrency control | `examples/mvcc/basic/main.go` |
 
 Run any example with:
 
