@@ -34,7 +34,7 @@ func TestDaemon_Runtime_Config_RunError_Accessors(t *testing.T) {
 		Runtime:     rt,
 		Enroller:    &fakeEnroller{identity: identity},
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -61,7 +61,7 @@ func TestDaemon_Runtime_Config_RunError_Accessors(t *testing.T) {
 		Runtime:     rt,
 		Enroller:    &fakeEnroller{err: enrollErr},
 		SpawnServer: &fakeSpawnServer{},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	}
 	failCfg := newTestConfig(t)
 	d2, err := NewDaemon(failCfg, failDeps)
@@ -87,7 +87,7 @@ func TestDaemon_State_AllTransitions(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: identity},
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -121,7 +121,7 @@ func TestDaemon_State_AllTransitions(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{err: errors.New("boom")},
 		SpawnServer: &fakeSpawnServer{},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	}
 	fd, err := NewDaemon(newTestConfig(t), failDeps)
 	if err != nil {
@@ -148,7 +148,7 @@ func TestDaemon_SendHeartbeat_ErrorIsLogged(t *testing.T) {
 		Enroller:    &fakeEnroller{identity: identity},
 		Heartbeat:   hb,
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
