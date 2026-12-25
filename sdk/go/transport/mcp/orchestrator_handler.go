@@ -102,6 +102,11 @@ var orchestratorMethodTools = map[string]string{
 	"AnswerFleetPlacementConsent":  "quicbaas_fleet_placement_consent_answer",
 	"ListFleetPlacementActuations": "quicbaas_fleet_placement_actuation_list",
 
+	"DeclareFleetNode":           "quicbaas_fleet_node_declare",
+	"GetFleetNodeDeclaration":    "quicbaas_fleet_node_declaration_get",
+	"ListFleetNodeDeclarations":  "quicbaas_fleet_node_declaration_list",
+	"DeleteFleetNodeDeclaration": "quicbaas_fleet_node_declaration_delete",
+
 	// The heartbeat tool is named after the fleet, not the RPC.
 	"FleetNodeHeartbeat": "quicbaas_fleet_heartbeat",
 }
@@ -152,6 +157,11 @@ var orchestratorMCPTransforms = map[string]orchestratorMCPTransform{
 	"ListFleetPlacementConsents":   decodeMCPPlacement[orchestrator.ListFleetPlacementConsentsResponse],
 	"AnswerFleetPlacementConsent":  decodeMCPPlacement[orchestrator.FleetPlacementConsentRequest],
 	"ListFleetPlacementActuations": decodeMCPPlacement[orchestrator.ListFleetPlacementActuationsResponse],
+
+	"DeclareFleetNode":           decodeMCPFleetNodeDeclaration[orchestrator.FleetNodeDeclaration],
+	"GetFleetNodeDeclaration":    decodeMCPFleetNodeDeclaration[orchestrator.FleetNodeDeclaration],
+	"ListFleetNodeDeclarations":  decodeMCPFleetNodeDeclaration[orchestrator.ListFleetNodeDeclarationsResponse],
+	"DeleteFleetNodeDeclaration": decodeMCPFleetNodeDeclaration[orchestrator.DeleteFleetNodeDeclarationResponse],
 
 	"FleetNodeHeartbeat": decodeMCPFleetNodeHeartbeat,
 	"GetFleetNode":       decodeMCPGetFleetNode,
@@ -848,6 +858,17 @@ func decodeMCPPlacement[T any](raw []byte) (interface{}, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal,
 			"mcp.orchestrator.decode", "failed to decode MCP fleet placement result")
+	}
+	return &out, nil
+}
+
+// decodeMCPFleetNodeDeclaration decodes a fleet node declaration tool's
+// result into a T; the JSON names match the server's (go-quicbaas#3550).
+func decodeMCPFleetNodeDeclaration[T any](raw []byte) (interface{}, error) {
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal,
+			"mcp.orchestrator.decode", "failed to decode MCP fleet node declaration result")
 	}
 	return &out, nil
 }
