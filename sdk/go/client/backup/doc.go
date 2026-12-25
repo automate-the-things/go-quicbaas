@@ -13,8 +13,9 @@
 
 // Package backup provides the backup client for the QuicBaaS SDK.
 //
-// The backup client supports creating, listing and restoring database
-// backups. The service writes backups to its configured backup storage.
+// The backup client supports creating, listing, restoring, deleting and
+// verifying database backups. The service writes backups to its configured
+// backup storage.
 //
 // # Creating a Backup
 //
@@ -51,5 +52,24 @@
 //	for _, backup := range resp.Backups {
 //	    fmt.Printf("ID: %s, Size: %d, Created: %v\n",
 //	        backup.ID, backup.Size, backup.CreatedAt)
+//	}
+//
+// # Deleting a Backup
+//
+//	resp, err := client.Delete(ctx, &backup.DeleteRequest{BackupID: "backup-123"})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	fmt.Printf("Deleted: %v\n", resp.Deleted)
+//
+// # Verifying a Backup
+//
+//	resp, err := client.Verify(ctx, &backup.VerifyRequest{BackupID: "backup-123"})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	// An invalid backup is an answer, not an error.
+//	if !resp.Valid {
+//	    fmt.Printf("Backup is invalid: %v\n", resp.Issues)
 //	}
 package backup

@@ -139,7 +139,7 @@ func (s *tenantAdminSession) env() []string {
 // transport does not skip, so the test does not create it first, and a
 // transport that skips every command leaves no tenant behind. A tenant
 // SharedTenantKey minted is deleted when the package's tests end
-// (deleteFixtureTenants); any other is deleted when the test ends.
+// (DeleteFixtureTenants); any other is deleted when the test ends.
 //
 // The runners of one shared tenant use one admin session, and so one bearer:
 // a login is a replicated write (#3465). A test that logs out, revokes
@@ -283,7 +283,7 @@ func registerTransportParent(t *testing.T) {
 // transport subtest RunForTransports runs for one parent test, subtest name
 // and prefix: the first subtest mints it with UniqueKey(prefix), the later
 // ones get the same ID. The tenant is provisioned once, on first use, and
-// deleted when the package's tests end (deleteFixtureTenants). Outside a RunForTransports subtest it
+// deleted when the package's tests end (DeleteFixtureTenants). Outside a RunForTransports subtest it
 // returns UniqueKey(prefix), a tenant of the calling test alone.
 func SharedTenantKey(t *testing.T, prefix string) string {
 	t.Helper()
@@ -321,7 +321,7 @@ func SharedTenantKey(t *testing.T, prefix string) string {
 // test of the package that passes prefix: the first call mints it with
 // UniqueKey(prefix), the later ones get the same ID. The tenant is
 // provisioned once, on first use, and deleted when the package's tests end
-// (deleteFixtureTenants).
+// (DeleteFixtureTenants).
 func PackageTenantKey(prefix string) string {
 	sharedTenants.Lock()
 	defer sharedTenants.Unlock()
@@ -345,7 +345,7 @@ func lookupSharedTenant(tenantID string) *sharedTenant {
 // provision provisions the shared tenant on its first call and returns its
 // admin session. It logs each step through logf, the calling test's: the test
 // that minted the tenant may have ended. The tenant is recorded for
-// deleteFixtureTenants, which TestMain runs once the package's tests end.
+// DeleteFixtureTenants, which TestMain runs once the package's tests end.
 func (s *sharedTenant) provision(baseURL string, logf func(format string, args ...any)) (*helpers.TenantAdminSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -367,11 +367,11 @@ func (s *sharedTenant) provision(baseURL string, logf func(format string, args .
 }
 
 // fixtureTenantDeleteWorkers bounds how many fixture tenants
-// deleteFixtureTenants deletes at a time.
+// DeleteFixtureTenants deletes at a time.
 const fixtureTenantDeleteWorkers = 8
 
 // fixtureTenant is a shared tenant provisioned through baseURL that
-// deleteFixtureTenants deletes.
+// DeleteFixtureTenants deletes.
 type fixtureTenant struct {
 	baseURL  string
 	tenantID string
@@ -384,17 +384,19 @@ var fixtureTenants struct {
 }
 
 // recordFixtureTenant records a provisioned shared tenant for
-// deleteFixtureTenants.
+// DeleteFixtureTenants.
 func recordFixtureTenant(baseURL, tenantID string) {
 	fixtureTenants.Lock()
 	defer fixtureTenants.Unlock()
 	fixtureTenants.list = append(fixtureTenants.list, fixtureTenant{baseURL: baseURL, tenantID: tenantID})
 }
 
-// deleteFixtureTenants deletes every recorded shared tenant, at most
-// fixtureTenantDeleteWorkers at a time, after one system admin login per
-// REST endpoint. It returns the failures joined.
-func deleteFixtureTenants() error {
+// DeleteFixtureTenants deletes every shared tenant this process recorded,
+// at most fixtureTenantDeleteWorkers at a time, after one system admin login
+// per REST endpoint. It returns the failures joined. The shared tenants are
+// recorded per process, so the TestMain of every package that runs tests
+// through this package's tenant admin runners calls it once its tests end.
+func DeleteFixtureTenants() error {
 	fixtureTenants.Lock()
 	tenants := fixtureTenants.list
 	fixtureTenants.list = nil

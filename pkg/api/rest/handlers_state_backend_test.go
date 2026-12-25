@@ -16,6 +16,8 @@
 package rest
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -29,19 +31,19 @@ import (
 const stateBackendTestPattern = "/api/v1/state/{name}"
 
 // stateStub records, for each request it sees, the method, the state name
-// StateBackendName reads and the tenant StateBackendTenant resolves.
+// in its path and the tenant of its context.
 type stateStub struct {
 	mu   sync.Mutex
 	seen []string
 }
 
 func (s *stateStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	tenant, err := StateBackendTenant(r)
-	if err != nil {
+	tenant, ok := qrdbsdk.TenantFromContext(r.Context())
+	if !ok {
 		tenant = "<none>"
 	}
 	s.mu.Lock()
-	s.seen = append(s.seen, r.Method+" "+StateBackendName(r)+" "+tenant)
+	s.seen = append(s.seen, r.Method+" "+chi.URLParam(r, "name")+" "+tenant)
 	s.mu.Unlock()
 	w.WriteHeader(stubStatus)
 }
@@ -70,8 +72,19 @@ func moduleRouter(t *testing.T, s *Server) http.Handler {
 	return router
 }
 
+// verifiedClient is the connection state of a client whose certificate the
+// listener verified.
+func verifiedClient() *tls.ConnectionState {
+	return &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{}}}}
+}
+
 func serveState(h http.Handler, method, target, tenant string) *httptest.ResponseRecorder {
+	return serveStateTLS(h, method, target, tenant, verifiedClient())
+}
+
+func serveStateTLS(h http.Handler, method, target, tenant string, conn *tls.ConnectionState) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, nil)
+	req.TLS = conn
 	if tenant != "" {
 		req = req.WithContext(qrdbsdk.ContextWithTenant(req.Context(), tenant))
 	}
@@ -89,8 +102,8 @@ func TestStateBackendRoutes_MethodsAndPermissions(t *testing.T) {
 		http.MethodGet:    "objstore:get",
 		http.MethodPost:   "objstore:put",
 		http.MethodDelete: "objstore:delete",
-		MethodLock:        "objstore:put",
-		MethodUnlock:      "objstore:put",
+		methodLock:        "objstore:put",
+		methodUnlock:      "objstore:put",
 	}
 	got := map[string]string{}
 	for _, spec := range ModuleRoutes() {
@@ -116,7 +129,7 @@ func TestStateBackendRoutes_LockAndUnlockDispatch(t *testing.T) {
 	s.SetStateBackendHandler(stub)
 	router := moduleRouter(t, s)
 
-	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete, MethodLock, MethodUnlock} {
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete, methodLock, methodUnlock} {
 		rec := serveState(router, method, "/api/v1/state/prod", "tenant-a")
 		require.Equal(t, stubStatus, rec.Code, "%s: %s", method, rec.Body.String())
 		require.Equal(t, method+" prod tenant-a", stub.last())
@@ -134,7 +147,7 @@ func TestStateBackendRoutes_LegacyRouterDispatchesLock(t *testing.T) {
 	stub := &stateStub{}
 	s.SetStateBackendHandler(stub)
 
-	for _, method := range []string{MethodLock, MethodUnlock} {
+	for _, method := range []string{methodLock, methodUnlock} {
 		rec := serveState(s.router, method, "/api/v1/state/prod", "tenant-a")
 		require.Equal(t, stubStatus, rec.Code, "%s: %s", method, rec.Body.String())
 		require.Equal(t, method+" prod tenant-a", stub.last())
@@ -146,7 +159,7 @@ func TestStateBackendRoutes_LegacyRouterDispatchesLock(t *testing.T) {
 func TestStateBackendRoutes_UnsetIs503(t *testing.T) {
 	s, _ := newTestServer(t)
 	router := moduleRouter(t, s)
-	for _, method := range []string{http.MethodGet, MethodLock} {
+	for _, method := range []string{http.MethodGet, methodLock} {
 		rec := serveState(router, method, "/api/v1/state/prod", "tenant-a")
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, method)
 	}
@@ -157,25 +170,25 @@ func TestStateBackendRoutes_UnsetIs503(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, serveState(router, http.MethodGet, "/api/v1/state/prod", "tenant-a").Code)
 }
 
-// TestStateBackendRoutes_TenantIsTheAuthenticatedOne proves the tenant a
-// state request acts in is the one its context was authenticated in: the
-// X-Tenant-ID header names no tenant, and a request with none is refused.
-func TestStateBackendRoutes_TenantIsTheAuthenticatedOne(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/state/prod", nil)
-	req.Header.Set("X-Tenant-ID", "tenant-b")
-	_, err := StateBackendTenant(req)
-	require.Error(t, err, "a request with no authenticated tenant must be refused")
-
-	req = req.WithContext(qrdbsdk.ContextWithTenant(req.Context(), "tenant-a"))
-	tenant, err := StateBackendTenant(req)
-	require.NoError(t, err)
-	require.Equal(t, "tenant-a", tenant)
-
+// TestStateBackendRoutes_NoVerifiedClientCertIs403 proves the client must
+// present a certificate the listener verified: a request authenticated in a
+// tenant some other way (a bearer token) is refused on every state method,
+// over plain HTTP, over TLS without a certificate, and with a certificate
+// the listener did not verify, and the state backend never sees it.
+func TestStateBackendRoutes_NoVerifiedClientCertIs403(t *testing.T) {
 	s, _ := newTestServer(t)
 	stub := &stateStub{}
 	s.SetStateBackendHandler(stub)
-	rec := httptest.NewRecorder()
-	moduleRouter(t, s).ServeHTTP(rec, req)
-	require.Equal(t, stubStatus, rec.Code, rec.Body.String())
-	require.Equal(t, "GET prod tenant-a", stub.last())
+	router := moduleRouter(t, s)
+	for name, conn := range map[string]*tls.ConnectionState{
+		"no TLS":                 nil,
+		"no certificate":         {},
+		"unverified certificate": {PeerCertificates: []*x509.Certificate{{}}},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete, methodLock, methodUnlock} {
+			rec := serveStateTLS(router, method, "/api/v1/state/prod", "tenant-a", conn)
+			require.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", name, method)
+		}
+	}
+	require.Empty(t, stub.last(), "the state backend saw a refused request")
 }
