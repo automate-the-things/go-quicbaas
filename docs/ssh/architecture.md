@@ -77,7 +77,9 @@ quicbaasd composes the go-xkms embedded SSH client the way xkmsd does
   on that registered xkms crypto backend (software, tpm2, pkcs11, cloud). A
   hardware-backed private key never leaves the device.
 - **`xkms.url`**, when set, replaces all of this with the REST client for a
-  remote xkmsd, which holds the keys in its own sealed storage.
+  remote xkmsd, which holds the keys in its own sealed storage. This remote
+  client serves SSH only; one client for every go-xkms operation is SPEC row
+  `remote-xkms`.
 
 **Fail closed.** A node whose seal is disabled has no barrier and so no SSH
 key store. Every SSH verb returns `SSHNotConfiguredError` (HTTP 503), and boot

@@ -120,6 +120,57 @@ func (e *OCIRuntimeNotFoundError) Unwrap() error {
 }
 
 // ContainerError wraps an error with container context.
+// The reasons a running unit left by an earlier process of the agent is
+// not adopted. Each is matched with errors.Is on a UnitAdoptError.
+var (
+	// ErrUnitGone is returned when the unit's init has exited, or its
+	// container is no longer known to the engine.
+	ErrUnitGone = errors.New("unit is gone")
+
+	// ErrUnitPidReused is returned when the unit's recorded init pid now
+	// names another process: its start time differs from the recorded one.
+	ErrUnitPidReused = errors.New("unit init pid was reused")
+
+	// ErrUnitStateUnreadable is returned when the unit's state file, its
+	// container record, its configuration or the engine's state is missing,
+	// corrupt or disagrees with the others.
+	ErrUnitStateUnreadable = errors.New("unit state unreadable")
+)
+
+// UnitAdoptError reports why a container left by an earlier process of the
+// agent was not adopted. Reason is ErrUnitGone, ErrUnitPidReused or
+// ErrUnitStateUnreadable; Err is the cause. The container was not adopted
+// and is left for its clean-up.
+type UnitAdoptError struct {
+	ContainerID string
+	Reason      error
+	Err         error
+}
+
+// Error returns the error message.
+func (e *UnitAdoptError) Error() string {
+	msg := "adopt unit " + e.ContainerID + ": " + e.Reason.Error()
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the reason and the cause, so errors.Is matches either.
+func (e *UnitAdoptError) Unwrap() []error {
+	return []error{e.Reason, e.Err}
+}
+
+// newUnitAdoptError returns a UnitAdoptError for the container. An err that
+// is already a UnitAdoptError keeps its own reason.
+func newUnitAdoptError(id string, reason, err error) error {
+	var adoptErr *UnitAdoptError
+	if errors.As(err, &adoptErr) {
+		return err
+	}
+	return &UnitAdoptError{ContainerID: id, Reason: reason, Err: err}
+}
+
 type ContainerError struct {
 	ContainerID string
 	Operation   string

@@ -25,8 +25,7 @@ go-qrdb (database layer)
   ├── pkg/seal/TenantBarrier            ← per-tenant namespaced encryption
   ├── pkg/seal/TenantKeyManager         ← per-tenant DEK envelope encryption
   ├── pkg/seal/ShareExchangeCoordinator ← cluster auto-unseal coordination
-  ├── pkg/dek/ClusterDEKManager         ← cluster-wide DEK with envelope encryption
-  └── pkg/dek/TenantDEKManager          ← per-tenant DEK isolation
+  └── pkg/dek/Keyring                   ← per-tenant DEK keyring (a record in the tenant's store)
         │
         ▼
 go-xkms (KMS layer)
@@ -52,8 +51,9 @@ Root Key (per node, sealed to strategy)
     │    └── DEK (derived via HKDF per epoch)
     │         └── Transparent encrypt/decrypt for all storage ops
     │
-    ├── Cluster DEK (go-qrdb/pkg/dek/ClusterDEKManager)
-    │    └── Tenant DEKs (go-qrdb/pkg/dek/TenantDEKManager)
+    ├── Tenant DEK keyring (go-qrdb/pkg/dek/Keyring) — stored under the tenant's
+    │    barrier (the system barrier for a prefix tenant); its keys are
+    │    independent random keys, not barrier epochs
     │
     ├── Shamir Shares (split for manual/auto unseal)
     │    └── ShareExchangeCoordinator for cluster auto-unseal
@@ -291,8 +291,9 @@ quicbaas barrier status --output json
 ### Initialize
 
 ```bash
-# Initialize with 5 shares, threshold of 3
-quicbaas barrier init-shamir --total 5 --threshold 3
+# Initialize with 5 shares, threshold of 3. Shamir initialisation runs
+# during `quicbaasd init`; the `barrier init-shamir` verb was removed (#1830).
+quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
 
 # With recovery keys (generated separately after init)
 quicbaas barrier recovery generate --total 3 --threshold 2
@@ -480,7 +481,7 @@ This page is the operator-facing migration table.
 | `quicbaas seal status` | `quicbaas barrier status` | removed |
 | `quicbaas seal unseal --share <S>` | `quicbaas barrier unseal-shares --share <S>` | removed |
 | `quicbaas seal seal` | `quicbaas barrier seal` | removed |
-| `quicbaas seal init-shamir --threshold N --total M` | `quicbaas barrier init-shamir --threshold N --total M` | removed |
+| `quicbaas seal init-shamir --threshold N --total M` | `quicbaasd init --barrier-strategy shamir --threshold N --shares M` | removed |
 | `POST /api/v1/seal/status` | `GET /api/v1/barrier/status` | removed (#1559) |
 | `POST /api/v1/seal/unseal` | `POST /api/v1/barrier/unseal` | removed (#1559) |
 | `POST /api/v1/seal/init` | `POST /api/v1/barrier/initialize` | removed (#1559) |
@@ -554,7 +555,8 @@ incompatible on-disk format. Operators must:
 2. Stop the old daemon.
 3. Move the old data directory aside (`mv data data.legacy`).
 4. Start the new daemon against an empty data dir.
-5. Run `quicbaas barrier init-shamir --threshold 2 --total 3` (or the
+5. Run `quicbaasd init --barrier-strategy shamir --threshold 2 --shares 3`
+   (the `barrier init-shamir` verb was removed, #1830) or the
    equivalent for software/hardware strategies).
 6. Run `quicbaas barrier unseal-shares --shares-file shares.txt`.
 7. Re-import data from the snapshot.

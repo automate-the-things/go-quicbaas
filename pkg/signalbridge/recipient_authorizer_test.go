@@ -20,6 +20,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	qrdbpermission "github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
@@ -47,15 +51,12 @@ type recordingNodeAuthorizer struct {
 	deny     map[string]error
 	calls    int
 	got      []qrdbsdk.Identity
-	targets  []string
 	resource string
 	action   string
 }
 
-func (f *recordingNodeAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+func (f *recordingNodeAuthorizer) Authorize(_ context.Context, identity *qrdbsdk.Identity, resource, action string) error {
 	f.calls++
-	target, _ := qrdbsdk.TenantFromContext(ctx)
-	f.targets = append(f.targets, target)
 	f.got = append(f.got, *identity)
 	f.resource = resource
 	f.action = action
@@ -113,11 +114,6 @@ func TestPermissionRecipientAuthorizer_AllowsAHolder(t *testing.T) {
 	if got := authz.resource + ":" + authz.action; got != string(permission.SDLCRead) {
 		t.Fatalf("permission = %q, want %q", got, permission.SDLCRead)
 	}
-	// go-qrdb resolves sdlc:read (self-scope) against the context's target
-	// tenant; an unbound context targets the system tenant and denies.
-	if len(authz.targets) != 1 || authz.targets[0] != "tenant-1" {
-		t.Fatalf("target tenants = %v, want the recipient's tenant bound to the context", authz.targets)
-	}
 }
 
 func TestPermissionRecipientAuthorizer_DenialIsFalseWithoutError(t *testing.T) {
@@ -158,6 +154,9 @@ func TestPermissionRecipientAuthorizer_UndecidedCheckFailsClosed(t *testing.T) {
 	if strings.Contains(err.Error(), "role-operator") {
 		t.Fatalf("err %q names a role id", err.Error())
 	}
+	if strings.Contains(err.Error(), "user-ops") {
+		t.Fatalf("err %q names the subject id", err.Error())
+	}
 }
 
 func TestPermissionRecipientAuthorizer_NoRolesNoGrant(t *testing.T) {
@@ -186,6 +185,9 @@ func TestPermissionRecipientAuthorizer_RoleLookupErrorFailsClosed(t *testing.T) 
 	}
 	if authz.calls != 0 {
 		t.Fatalf("authorizer calls = %d, want 0", authz.calls)
+	}
+	if strings.Contains(err.Error(), "user-ops") {
+		t.Fatalf("err %q names the subject id", err.Error())
 	}
 }
 
@@ -257,4 +259,66 @@ func TestPermissionRecipientAuthorizer_GatesNotifyChannel(t *testing.T) {
 	if len(viewerSender.sends) != 0 {
 		t.Fatalf("sends: %+v, want none", viewerSender.sends)
 	}
+}
+
+// rolePermissionServicer resolves role ids to permissions from a fixed map,
+// so go-qrdb's real RBAC authorizer decides against known grants.
+type rolePermissionServicer struct {
+	role.RoleServicer
+	grants map[string][]qrdbpermission.Permission
+}
+
+func (s rolePermissionServicer) ResolvePermissions(_ context.Context, roleIDs []string) ([]qrdbpermission.Permission, error) {
+	var out []qrdbpermission.Permission
+	for _, id := range roleIDs {
+		out = append(out, s.grants[id]...)
+	}
+	return out, nil
+}
+
+// TestPermissionRecipientAuthorizer_RealRBACAuthorizer decides through
+// go-qrdb's RBAC authorizer, which reads the target tenant from the context:
+// the notification's tenant must decide, whatever tenant the caller's context
+// carries.
+func TestPermissionRecipientAuthorizer_RealRBACAuthorizer(t *testing.T) {
+	permission.Register()
+	servicer := rolePermissionServicer{grants: map[string][]qrdbpermission.Permission{
+		"role-operator": {qrdbpermission.Permission("sdlc:read")},
+		"role-viewer":   nil,
+	}}
+	roles := &recipientRoleTable{roles: map[string][]string{
+		"tenant-1/user-ops":    {"role-operator"},
+		"tenant-1/user-viewer": {"role-viewer"},
+		"tenant-2/user-other":  {"role-operator"},
+	}}
+	a, err := NewPermissionRecipientAuthorizer(PermissionRecipientAuthorizerConfig{Authorizer: rbac.New(servicer), Roles: roles})
+	if err != nil {
+		t.Fatalf("NewPermissionRecipientAuthorizer: %v", err)
+	}
+
+	t.Run("operator granted from a bare context", func(t *testing.T) {
+		ok, err := a.MayReceive(context.Background(), "tenant-1", "user-ops")
+		if err != nil || !ok {
+			t.Fatalf("MayReceive = %v, %v; want true, nil", ok, err)
+		}
+	})
+	t.Run("viewer denied", func(t *testing.T) {
+		ok, err := a.MayReceive(context.Background(), "tenant-1", "user-viewer")
+		if err != nil || ok {
+			t.Fatalf("MayReceive = %v, %v; want false, nil", ok, err)
+		}
+	})
+	t.Run("roles only in another tenant denied", func(t *testing.T) {
+		ok, err := a.MayReceive(context.Background(), "tenant-1", "user-other")
+		if err != nil || ok {
+			t.Fatalf("MayReceive = %v, %v; want false, nil", ok, err)
+		}
+	})
+	t.Run("notification tenant wins over the caller's tenant", func(t *testing.T) {
+		ctx := tenant.WithTenantID(context.Background(), "tenant-2")
+		ok, err := a.MayReceive(ctx, "tenant-1", "user-ops")
+		if err != nil || !ok {
+			t.Fatalf("MayReceive = %v, %v; want true, nil", ok, err)
+		}
+	})
 }

@@ -10,6 +10,7 @@ QuicBaaS **composes** go-qrdb and go-xkms through the qrdb SDK (`go-qrdb/sdk/go`
 | Capability | Owner | quicbaas consumes via |
 |------------|-------|------------------------|
 | User/identity model (`User`, RoleBindings, ABAC, factors); `iam.User.ID` is qrdb's uint64 Snowflake as assigned, zero meaning "not created yet", JSON-encoded as a decimal string; admin assignments, impersonation, GDPR `RequestedBy` and the token `uid` claim carry the same id | go-qrdb `pkg/user` | `sdk.User` / `sdk/go/types_user.go` |
+| Roles (role store, permission resolution, built-in role reconcile) | go-qrdb `pkg/role` | `QRDBRoleServicer` / `QRDBEmbeddedServicers.Role` (embedded transport) |
 | mTLS cert-binding identifier (SPKI SHA-256 thumbprint) | go-qrdb | `sdk.ComputeSPKIThumbprint` |
 | First-boot + admin-mTLS enrollment | go-qrdb `pkg/firstboot` | `sdk.FirstBootInitialize` |
 | Barrier (none/passphrase/shamir; system + per-tenant) | go-qrdb `pkg/seal` | `Security().Barrier()` |
@@ -163,6 +164,15 @@ row); policy distribution through the PEP has no clean-up row yet.
   `pkg/api/grpc/server_pep.go`): `Check` and `CheckBatch` forward to the
   authorizer above; `Subscribe` streams a snapshot plus polled changes from
   the QuicBaaS policy store to external enforcement points.
+- **Allow attribution.** An allow from `Check` names the ABAC policy and rule
+  that granted it (`matched_policy`, `matched_rule`). The caller is the
+  authenticated identity of the request, never the subject the check names.
+  A caller sees the names only of its own tenant's policies; a system-tenant
+  caller sees every name. A grant by a policy of another tenant, the system
+  tenant's platform-wide policies included, is reported as
+  `(system tenant policy)` or `(another tenant's policy)` with no rule name,
+  and the reason names no policy; so is every grant when the request carries
+  no authenticated caller bound to a tenant. An RBAC grant names no policy.
 
 Policy simulation (`pkg/server/abac_simulator.go`) runs a candidate policy
 through go-qrdb's ABAC decorator over a deny-all base.
@@ -722,13 +732,17 @@ is already enrolled to a *different* user fails closed.
 A service account's client certificate is classified by the root it chains to:
 `iam.mtls.tpm_ek_roots_file` (TPM Endorsement Key roots; the token gets
 `amr: ["mtls","hwk"]` and `attest_method: "tpm"`) or `iam.mtls.xkey_roots_file`
-(xkey-issued roots; `attest_method: "xkey"`). `iam.mtls.tls_client_auth_ca_file`
-is the CA pool for `tls_client_auth` clients (RFC 8705 §2.1). TPM evidence
+(xkey-issued roots; `attest_method: "xkey"`). `tls_client_auth` clients
+(RFC 8705 §2.1) chain to `security.tls_ca_file`, the same anchor set the TLS
+handshake verifies against. TPM evidence
 itself is go-xkms's: [TPM 2.0 — Architecture](../../../go-xkms/docs/tpm2/architecture.md).
 
 ### id_token Claims
 
-When a user authenticates, QuicBaaS issues an `id_token` (JWT) with the following claims:
+When a user authenticates, QuicBaaS issues an `id_token` (JWT). The example
+below is the ID token of a hardware-attested login. An unattested PIV login
+(`iam.piv_login.allow_unattested`) reports `amr: ["mtls"]` and no `acr`; other
+ID tokens omit `acr`, `amr` and the attestation claims.
 
 ```json
 {
@@ -737,7 +751,7 @@ When a user authenticates, QuicBaaS issues an `id_token` (JWT) with the followin
   "aud": "client_id_xyz",
   "iat": 1234567890,
   "exp": 1234571490,
-  "acr": "urn:mace:incommon:iap:silver",
+  "acr": "urn:quicbaas:auth:hardware-attested",
   "amr": ["webauthn", "hwk"],
   "attest_method": "webauthn",
   "attest_aaguid": "00000000-0000-0000-0000-000000000000"
@@ -746,7 +760,7 @@ When a user authenticates, QuicBaaS issues an `id_token` (JWT) with the followin
 
 | Claim | Meaning |
 |---|---|
-| `acr` | Authentication Context Class Reference (NIST AAL level) |
+| `acr` | Authentication Context Class Reference; `urn:quicbaas:auth:hardware-attested` on a hardware-attested login, otherwise absent |
 | `amr` | Authentication Methods References: `webauthn`, `smartcard`, `mtls`, `hwk` (hardware key), `mfa` (multi-factor) |
 | `attest_method` | `webauthn`, `tpm`, `xkey`, or `manual` |
 | `attest_aaguid` | FIDO2 authenticator GUID (for WebAuthn only) |
@@ -816,12 +830,10 @@ iam:
     mode: enforce                 # enforce | log_only
     allowlist_file: /etc/quicbaas/aaguid-allowlist.json
   piv_login:
-    enabled: false
-    ca_file: ""
+    enabled: false                # certs chain to security.tls_ca_file
     attestation_ca_file: ""       # vendor PIV attestation root
     allow_unattested: false
-  mtls:
-    tls_client_auth_ca_file: ""
+  mtls:                           # tls_client_auth trusts security.tls_ca_file
     tpm_ek_roots_file: ""
     xkey_roots_file: ""
 ```
@@ -837,9 +849,18 @@ The WebAuthn ceremony policy keys (`assurance`, `resident_key_requirement`,
 > `Origin` header). In the stock dev setup (`server.host: 127.0.0.1`, REST port
 > 18080) this yields `rp_id: localhost` and `rp_origins: [https://localhost:18080]`
 > — loopback IPs are canonicalised to `localhost` because a WebAuthn RP ID must
-> be a domain, not an IP literal. If `server.host` is an explicit routable IP
-> literal and no explicit `rp_id` is set, WebAuthn initialisation fails closed
-> with a clear validation error. Explicit `rp_id` / `rp_origins` always win.
+> be a domain, not an IP literal.
+>
+> **A node reached by IP address needs an explicit `rp_id`.** If `server.host`
+> is a routable IP literal (a LAN address such as `192.168.1.50`, or an IPv6
+> address other than `::` / `::1`) and `iam.webauthn.rp_id` is not set,
+> configuration validation refuses the configuration at load, before any
+> listener starts, with an error on `iam.webauthn.rp_id`. A browser rejects
+> an IP address as an RP ID, so the derived default could only fail at
+> login. Set `rp_id` to the domain name clients use to reach the node, and
+> `rp_origins` to its origin (for example `rp_id: pilot.example.lan`,
+> `rp_origins: ["https://pilot.example.lan:18080"]`), or set `server.host`
+> to a hostname. Explicit `rp_id` / `rp_origins` always win.
 
 ### Troubleshooting
 

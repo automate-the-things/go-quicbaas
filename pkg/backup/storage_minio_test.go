@@ -17,6 +17,7 @@ package backup
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,7 +73,7 @@ func TestMinIOStorage_PutOverPlainHTTPWithUseSSLFalse(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, backend.Put("k", bytes.NewReader([]byte("x"))))
+	require.NoError(t, backend.PutWithContext(context.Background(), "k", bytes.NewReader([]byte("x"))))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -107,7 +108,7 @@ func TestMinIOStorage_BareEndpointWithoutUseSSLStaysHTTPS(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.Error(t, backend.Put("k", bytes.NewReader([]byte("x"))))
+	require.Error(t, backend.PutWithContext(context.Background(), "k", bytes.NewReader([]byte("x"))))
 
 	mu.Lock()
 	defer mu.Unlock()

@@ -1,0 +1,20 @@
+// QuicBaaS common Protocol Buffer Definitions v1
+// Messages the engine and its profiles share. A list response's paging
+// envelope carries FacetCounts, so it lives here and not in a profile's
+// proto (SPEC row engine-profiles, item 5).
+//
+// Copyright (c) 2026 QuicBaaS Project
+// Licensed under MIT License
+
+syntax = "proto3";
+
+package quicbaas.common.v1;
+
+option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
+
+// FacetCounts is how many records carry each value of one faceted field.
+// The field number is the one it had in sdlc.proto, so the wire bytes are
+// unchanged.
+message FacetCounts {
+    map<string, int32> counts = 1;
+}

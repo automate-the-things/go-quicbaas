@@ -14,18 +14,14 @@
 package config
 
 import (
-	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 func TestDefault(t *testing.T) {
@@ -2366,70 +2362,6 @@ func TestMemoryStorage_ErrorPaths(t *testing.T) {
 		_, err := storage.Get("nonexistent-key")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
-	})
-
-	t.Run("get metadata for non-existent key", func(t *testing.T) {
-		storage := NewMemoryStorage()
-		defer storage.Close()
-
-		ctx := context.Background()
-		_, err := storage.GetMetadata(ctx, "nonexistent-key")
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "key not found")
-	})
-
-	t.Run("update metadata for non-existent key", func(t *testing.T) {
-		storage := NewMemoryStorage()
-		defer storage.Close()
-
-		ctx := context.Background()
-		err := storage.UpdateMetadata(ctx, "nonexistent-key", nil)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "key not found")
-	})
-
-	t.Run("archive operation not supported", func(t *testing.T) {
-		storage := NewMemoryStorage()
-		defer storage.Close()
-
-		err := storage.Archive("some-key", nil)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "archive not supported")
-	})
-
-	t.Run("list with options and no prefix", func(t *testing.T) {
-		storage := NewMemoryStorage()
-		defer storage.Close()
-
-		// Add some data
-		storage.Put("key1", strings.NewReader("data1"))
-		storage.Put("key2", strings.NewReader("data2"))
-
-		ctx := context.Background()
-		result, err := storage.ListWithOptions(ctx, nil)
-		assert.NoError(t, err)
-		assert.NotNil(t, result)
-		assert.Len(t, result.Objects, 2)
-		assert.False(t, result.Truncated)
-	})
-
-	t.Run("list with options and prefix", func(t *testing.T) {
-		storage := NewMemoryStorage()
-		defer storage.Close()
-
-		// Add some data
-		storage.Put("prefix/key1", strings.NewReader("data1"))
-		storage.Put("prefix/key2", strings.NewReader("data2"))
-		storage.Put("other/key3", strings.NewReader("data3"))
-
-		ctx := context.Background()
-		opts := &common.ListOptions{
-			Prefix: "prefix/",
-		}
-		result, err := storage.ListWithOptions(ctx, opts)
-		assert.NoError(t, err)
-		assert.NotNil(t, result)
-		assert.Len(t, result.Objects, 2)
 	})
 }
 

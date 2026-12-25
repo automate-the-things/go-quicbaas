@@ -479,6 +479,14 @@ type UpdateProviderOptions struct {
 	DefaultRoles        []string `json:"default_roles,omitempty"`
 }
 
+// NamesAllowedEmailDomains reports whether the update carries an
+// allowed_email_domains list, an empty non-nil one included. A transport
+// that cannot apply that field asks through this method, so it needs no
+// dependency on this package.
+func (o *UpdateProviderOptions) NamesAllowedEmailDomains() bool {
+	return o != nil && o.AllowedEmailDomains != nil
+}
+
 // ListProvidersResponse represents a list of providers.
 type ListProvidersResponse struct {
 	Providers []Provider `json:"providers"`

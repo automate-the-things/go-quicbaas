@@ -75,8 +75,6 @@ import type {
   BarrierRekeyRequest,
   BarrierRekeyResponse,
   BarrierRootTokenResponse,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
@@ -343,7 +341,6 @@ export class QuicBarrierClient implements BarrierClient {
   async initialize(_req: BarrierInitRequest): Promise<void> { return frameOnly('barrier', 'initialize'); }
   async unseal(_req: BarrierUnsealRequest): Promise<void> { return frameOnly('barrier', 'unseal'); }
   async seal(_req?: BarrierSealRequest): Promise<void> { return frameOnly('barrier', 'seal'); }
-  async initializeShamir(_req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> { return frameOnly('barrier', 'initializeShamir'); }
   async unsealWithShare(_req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> { return frameOnly('barrier', 'unsealWithShare'); }
   async unsealWithShares(_req: BarrierUnsealSharesRequest): Promise<void> { return frameOnly('barrier', 'unsealWithShares'); }
   async rekey(_req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> { return frameOnly('barrier', 'rekey'); }
@@ -394,6 +391,19 @@ export class QuicClient implements Client {
   readonly trust = unsupportedClient<TrustClient>('quic', 'trust', quicUnsupported);
   readonly crypto = unsupportedClient<CryptoClient>('quic', 'crypto', quicUnsupported);
   readonly dek = unsupportedClient<DEKClient>('quic', 'dek', quicUnsupported);
+  readonly entities = unsupportedClient<Client['entities']>('quic', 'entities', quicUnsupported);
+  readonly attestation = unsupportedClient<Client['attestation']>('quic', 'attestation', quicUnsupported);
+  readonly xkmsKeys = unsupportedClient<Client['xkmsKeys']>('quic', 'xkmsKeys', quicUnsupported);
+  readonly piv = unsupportedClient<Client['piv']>('quic', 'piv', quicUnsupported);
+  readonly xkms = unsupportedClient<Client['xkms']>('quic', 'xkms', quicUnsupported);
+  readonly clusterNodes = unsupportedClient<Client['clusterNodes']>('quic', 'clusterNodes', quicUnsupported);
+  readonly kmsAdmin = unsupportedClient<Client['kmsAdmin']>('quic', 'kmsAdmin', quicUnsupported);
+  readonly objectStorageAdmin = unsupportedClient<Client['objectStorageAdmin']>('quic', 'objectStorageAdmin', quicUnsupported);
+  readonly parameters = unsupportedClient<Client['parameters']>('quic', 'parameters', quicUnsupported);
+  readonly vectorAdmin = unsupportedClient<Client['vectorAdmin']>('quic', 'vectorAdmin', quicUnsupported);
+  readonly xkmsFido2 = unsupportedClient<Client['xkmsFido2']>('quic', 'xkmsFido2', quicUnsupported);
+  readonly registry = unsupportedClient<Client['registry']>('quic', 'registry', quicUnsupported);
+  readonly cache = unsupportedClient<Client['cache']>('quic', 'cache', quicUnsupported);
   readonly dynamicSecrets = unsupportedClient<DynamicSecretsClient>('quic', 'dynamicSecrets', quicUnsupported);
   readonly barrier: BarrierClient;
   readonly tenantBarrier = unsupportedClient<TenantBarrierClient>('quic', 'tenantBarrier', quicUnsupported);

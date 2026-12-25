@@ -166,7 +166,6 @@ func init() {
 	rootCmd.AddCommand(txnCmd)
 	cobra.CheckErr(bindServerAddressFlags(viper.GetViper(), rootCmd.PersistentFlags(), txnCmd.PersistentFlags()))
 	rootCmd.AddCommand(newBackupCommands())
-	rootCmd.AddCommand(newMigrateCommands())
 	rootCmd.AddCommand(newRebalanceCommands())
 	rootCmd.AddCommand(newNodeCommands())
 	rootCmd.AddCommand(newUpgradeCommands())
@@ -221,7 +220,9 @@ func init() {
 	// Add Account command for the provider subscription accounts agents run on
 	rootCmd.AddCommand(newAccountCommand())
 	rootCmd.AddCommand(newRegistryCommand())
+	rootCmd.AddCommand(newServicesCommand())
 	rootCmd.AddCommand(newAttestationCommand())
+	rootCmd.AddCommand(newImageCommand())
 
 	// Add Project command for agentic project management
 	rootCmd.AddCommand(newProjectCommand())
@@ -230,6 +231,7 @@ func init() {
 	rootCmd.AddCommand(newSDLCCommand())
 	rootCmd.AddCommand(newPromptsCommand())
 	rootCmd.AddCommand(newAgentsCommand())
+	rootCmd.AddCommand(newPolicyCommand())
 
 	// Add MCP command group (stdio bridge, tool discovery, tool invocation)
 	rootCmd.AddCommand(newMCPCommand())
