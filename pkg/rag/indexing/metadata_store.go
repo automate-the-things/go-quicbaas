@@ -17,19 +17,25 @@ package indexing
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
+	"errors"
+	"hash/fnv"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
-const keyPrefix = "idx:"
+// fileEntityType is the DAO entity type of the file records.
+const fileEntityType = "rag_indexed_file"
+
+// ErrFileRecordCollision reports that two files map to one record ID.
+var ErrFileRecordCollision = errors.New("another file holds this record's ID")
 
 // FileRecord tracks the indexing state of a single file.
 type FileRecord struct {
+	// ID is derived from the namespace and the file path; the store sets it.
+	ID uint64 `json:"id"`
+
 	// Namespace scopes the record to a project or tenant.
-	Namespace string `json:"namespace"`
+	Namespace string `json:"namespace" index:"true"`
 
 	// FilePath is the absolute or project-relative path to the file.
 	FilePath string `json:"file_path"`
@@ -65,103 +71,115 @@ type MetadataStore interface {
 	ListFileRecords(ctx context.Context, namespace string) ([]*FileRecord, error)
 }
 
-// kvMetadataStore implements MetadataStore backed by a KVStore.
-type kvMetadataStore struct {
-	kv interfaces.KVStore
+// EntityID implements the DAO entity contract.
+func (r *FileRecord) EntityID() uint64 { return r.ID }
+
+// SetEntityID implements the DAO entity contract.
+func (r *FileRecord) SetEntityID(id uint64) { r.ID = id }
+
+// describes reports whether r is the record of the given file.
+func (r *FileRecord) describes(namespace, filePath string) bool {
+	return r.Namespace == namespace && r.FilePath == filePath
 }
 
-// NewMetadataStore creates a MetadataStore backed by the provided KVStore.
-func NewMetadataStore(kv interfaces.KVStore) MetadataStore {
-	return &kvMetadataStore{kv: kv}
-}
-
-// buildKey constructs the KV key: idx:{namespace}:{sha256(filePath)}.
-func buildKey(namespace, filePath string) string {
-	hash := sha256.Sum256([]byte(filePath))
-	return keyPrefix + namespace + ":" + hex.EncodeToString(hash[:])
-}
-
-// GetFileRecord retrieves a file record from the KV store.
-func (s *kvMetadataStore) GetFileRecord(ctx context.Context, namespace, filePath string) (*FileRecord, error) {
-	key := buildKey(namespace, filePath)
-	data, err := s.kv.Get(ctx, key)
-	if err != nil {
-		return nil, &MetadataStoreError{
-			Operation: "get",
-			Key:       key,
-			Cause:     err,
-		}
+// fileRecordID maps a file to its record's entity ID: FNV-1a 64 of the
+// namespace and the path, never 0 (the DAO reads 0 as "not yet persisted").
+func fileRecordID(namespace, filePath string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(namespace))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(filePath))
+	if id := h.Sum64(); id != 0 {
+		return id
 	}
-	if data == nil {
+	return 1
+}
+
+// daoMetadataStore implements MetadataStore over go-qrdb's GenericDAO.
+type daoMetadataStore struct {
+	dao qrdbsdk.GenericDAO[*FileRecord]
+}
+
+// NewMetadataStore opens the file records of store. A namespace is listed
+// through a secondary index, so over a store that keeps none ListFileRecords
+// fails instead of returning nothing.
+func NewMetadataStore(store qrdbsdk.KVStore) (MetadataStore, error) {
+	d, err := qrdbsdk.NewDAO(store, fileEntityType, func() *FileRecord { return &FileRecord{} })
+	if err != nil {
+		return nil, &MetadataStoreError{Operation: "open", Key: fileEntityType, Cause: err}
+	}
+	return &daoMetadataStore{dao: d}, nil
+}
+
+// fileError names the file a failed operation was about.
+func fileError(op, namespace, filePath string, cause error) error {
+	return &MetadataStoreError{Operation: op, Key: namespace + ":" + filePath, Cause: cause}
+}
+
+// GetFileRecord returns the file's record, or nil when it has none.
+func (s *daoMetadataStore) GetFileRecord(ctx context.Context, namespace, filePath string) (*FileRecord, error) {
+	record, err := s.dao.Get(ctx, fileRecordID(namespace, filePath))
+	if qrdbsdk.IsDAONotFound(err) {
 		return nil, nil
 	}
-
-	var record FileRecord
-	if err := json.Unmarshal(data, &record); err != nil {
-		return nil, &MetadataStoreError{
-			Operation: "get",
-			Key:       key,
-			Cause:     err,
-		}
-	}
-	return &record, nil
-}
-
-// PutFileRecord stores a file record in the KV store.
-func (s *kvMetadataStore) PutFileRecord(ctx context.Context, record *FileRecord) error {
-	key := buildKey(record.Namespace, record.FilePath)
-	data, err := json.Marshal(record)
 	if err != nil {
-		return &MetadataStoreError{
-			Operation: "put",
-			Key:       key,
-			Cause:     err,
-		}
+		return nil, fileError("get", namespace, filePath, err)
 	}
-	if err := s.kv.Put(ctx, key, data); err != nil {
-		return &MetadataStoreError{
-			Operation: "put",
-			Key:       key,
-			Cause:     err,
-		}
+	if !record.describes(namespace, filePath) {
+		return nil, nil
 	}
-	return nil
+	return record, nil
 }
 
-// DeleteFileRecord removes a file record from the KV store.
-func (s *kvMetadataStore) DeleteFileRecord(ctx context.Context, namespace, filePath string) error {
-	key := buildKey(namespace, filePath)
-	if err := s.kv.Delete(ctx, key); err != nil {
-		return &MetadataStoreError{
-			Operation: "delete",
-			Key:       key,
-			Cause:     err,
-		}
+// PutFileRecord creates or replaces the file's record. It refuses with
+// ErrFileRecordCollision when another file holds the record's ID.
+func (s *daoMetadataStore) PutFileRecord(ctx context.Context, record *FileRecord) error {
+	next := *record
+	next.ID = fileRecordID(record.Namespace, record.FilePath)
+	created, err := s.dao.SaveIfAbsent(ctx, &next)
+	if err != nil {
+		return fileError("put", record.Namespace, record.FilePath, err)
 	}
-	return nil
-}
-
-// ListFileRecords returns all file records for a given namespace by scanning
-// the KV store with the namespace prefix.
-func (s *kvMetadataStore) ListFileRecords(ctx context.Context, namespace string) ([]*FileRecord, error) {
-	prefix := keyPrefix + namespace + ":"
-	var records []*FileRecord
-
-	err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
-		var record FileRecord
-		if err := json.Unmarshal(value, &record); err != nil {
-			return &MetadataStoreError{
-				Operation: "list",
-				Key:       key,
-				Cause:     err,
-			}
-		}
-		records = append(records, &record)
+	if created {
 		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
+	held, err := s.dao.Get(ctx, next.ID)
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
+		return fileError("put", record.Namespace, record.FilePath, err)
+	}
+	if err == nil && !held.describes(record.Namespace, record.FilePath) {
+		return fileError("put", record.Namespace, record.FilePath, ErrFileRecordCollision)
+	}
+	if err := s.dao.Save(ctx, &next); err != nil {
+		return fileError("put", record.Namespace, record.FilePath, err)
+	}
+	return nil
+}
 
+// DeleteFileRecord removes the file's record. A file with none is not an error.
+func (s *daoMetadataStore) DeleteFileRecord(ctx context.Context, namespace, filePath string) error {
+	held, err := s.dao.Get(ctx, fileRecordID(namespace, filePath))
+	if qrdbsdk.IsDAONotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fileError("delete", namespace, filePath, err)
+	}
+	if !held.describes(namespace, filePath) {
+		return nil
+	}
+	if err := s.dao.Delete(ctx, held); err != nil {
+		return fileError("delete", namespace, filePath, err)
+	}
+	return nil
+}
+
+// ListFileRecords returns every record of the namespace. A record it cannot
+// read is an error, never a shorter list.
+func (s *daoMetadataStore) ListFileRecords(ctx context.Context, namespace string) ([]*FileRecord, error) {
+	records, err := s.dao.QueryByIndex(ctx, "Namespace", namespace)
+	if err != nil {
+		return nil, &MetadataStoreError{Operation: "list", Key: namespace, Cause: err}
+	}
 	return records, nil
 }

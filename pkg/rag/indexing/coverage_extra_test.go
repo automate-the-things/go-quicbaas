@@ -18,8 +18,11 @@ package indexing
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag/watcher"
@@ -152,7 +155,7 @@ func TestIndexingService_HandleFileDelete_RemoveError(t *testing.T) {
 	}
 	getErr := errors.New("metadata backend down")
 	// failingKVStore makes GetFileRecord (and thus RemoveFile) return an error.
-	metadata := NewMetadataStore(newFailingKVStore(getErr))
+	metadata := newTestMetadataStore(t, newFailingKVStore(getErr))
 	embedder := newTestEmbeddingProvider(64)
 	index := newTestMemoryIndex(t)
 	pipeline := NewIndexingPipeline(cfg, embedder, index, metadata, newTestLogger())
@@ -188,7 +191,7 @@ func TestIndexingPipeline_RemoveFile_GetError(t *testing.T) {
 		Namespace:      "test-ns",
 	}
 	backendErr := errors.New("kv get failed")
-	metadata := NewMetadataStore(newFailingKVStore(backendErr))
+	metadata := newTestMetadataStore(t, newFailingKVStore(backendErr))
 	index := newTestMemoryIndex(t)
 	pipeline := NewIndexingPipeline(cfg, newTestEmbeddingProvider(64), index, metadata, newTestLogger())
 
@@ -202,17 +205,24 @@ func TestIndexingPipeline_RemoveFile_GetError(t *testing.T) {
 	}
 }
 
-// --- metadata GetFileRecord JSON unmarshal error (corrupt stored value) ---
+// --- metadata reads of a record that does not decode ---
+
+// putUndecodable stores a value under the file's record key that is indexed
+// by its namespace and does not decode into a record.
+func putUndecodable(t *testing.T, kv qrdbsdk.KVStore, namespace, filePath string) {
+	t.Helper()
+	key := fileEntityType + "/" + strconv.FormatUint(fileRecordID(namespace, filePath), 10)
+	if err := kv.Put(context.Background(), key, []byte(`{"namespace":"`+namespace+`","size":"x"}`)); err != nil {
+		t.Fatalf("seed undecodable value: %v", err)
+	}
+}
 
 func TestMetadataStore_Get_CorruptJSON(t *testing.T) {
-	kv := newMemoryKVStore()
+	kv := qrdbsdk.NewMemoryKVStore()
 	ns := "test-ns"
 	path := "/corrupt/file.go"
-	key := buildKey(ns, path)
-	if err := kv.Put(context.Background(), key, []byte("{not valid json")); err != nil {
-		t.Fatalf("seed corrupt value: %v", err)
-	}
-	store := NewMetadataStore(kv)
+	store := newTestMetadataStore(t, kv)
+	putUndecodable(t, kv, ns, path)
 
 	_, err := store.GetFileRecord(context.Background(), ns, path)
 	if err == nil {
@@ -230,13 +240,10 @@ func TestMetadataStore_Get_CorruptJSON(t *testing.T) {
 // --- metadata ListFileRecords JSON unmarshal error (corrupt stored value) ---
 
 func TestMetadataStore_List_CorruptJSON(t *testing.T) {
-	kv := newMemoryKVStore()
+	kv := qrdbsdk.NewMemoryKVStore()
 	ns := "test-ns"
-	key := buildKey(ns, "/corrupt/file.go")
-	if err := kv.Put(context.Background(), key, []byte("not-json")); err != nil {
-		t.Fatalf("seed corrupt value: %v", err)
-	}
-	store := NewMetadataStore(kv)
+	store := newTestMetadataStore(t, kv)
+	putUndecodable(t, kv, ns, "/corrupt/file.go")
 
 	_, err := store.ListFileRecords(context.Background(), ns)
 	if err == nil {

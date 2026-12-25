@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag/watcher"
 )
@@ -54,8 +56,8 @@ func newTestService(t *testing.T) (*IndexingService, *testWatcher, string) {
 		t.Fatalf("failed to create vector index: %v", err)
 	}
 
-	kvStore := newMemoryKVStore()
-	metadata := NewMetadataStore(kvStore)
+	kvStore := qrdbsdk.NewMemoryKVStore()
+	metadata := newTestMetadataStore(t, kvStore)
 	logger := newTestLogger()
 	pipeline := NewIndexingPipeline(cfg, embedder, index, metadata, logger)
 	tw := newTestWatcher()
@@ -550,7 +552,7 @@ func TestNewIndexingService_Success(t *testing.T) {
 		t.Fatalf("failed to create vector index: %v", err)
 	}
 
-	kvStore := newMemoryKVStore()
+	kvStore := qrdbsdk.NewMemoryKVStore()
 	logger := newTestLogger()
 
 	svc, err := NewIndexingService(cfg, embedder, index, kvStore, logger)
