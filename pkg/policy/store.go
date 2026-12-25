@@ -72,6 +72,14 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	if err := checkName(d.Kind, d.Name); err != nil {
 		return err
 	}
+	// A read-only kind (the admission kind intake documents were stored
+	// under before intake had its own) keeps verifying what is stored, but
+	// a new write under it is refused: it goes in as its own kind.
+	if ev, err := s.engine.evaluator(d.Kind); err != nil {
+		return err
+	} else if ro, ok := ev.(ReadOnlyEvaluator); ok && ro.ReadOnly() {
+		return fmt.Errorf("%w: %s/%s", ErrReadOnlyKind, d.Kind, d.Name)
+	}
 	kv, err := s.resolver.Resolve(ctx, tenant)
 	if err != nil {
 		return fmt.Errorf("policy: resolve store for %q: %w", tenant, err)
@@ -104,11 +112,11 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	// or verify is left intact and the write refused: replacing it would
 	// drop its version protection (a peer with another key, or a transient
 	// verifier failure, could otherwise overwrite a newer policy).
-	cur, lerr := s.decode(ctx, tenant, d.Kind, d.Name, raw)
+	// Only the envelope is verified here (signature, tenant, identity and
+	// revision): a stored spec that a tightened validator now refuses for
+	// serving can still be replaced by its correctly signed next revision.
+	cur, lerr := s.decodeEnvelope(ctx, tenant, d.Kind, d.Name, raw)
 	if lerr != nil {
-		if errors.Is(lerr, ErrInvalidSpec) {
-			return s.repair(ctx, tenant, atomicKV, key, raw, d, out)
-		}
 		return fmt.Errorf("policy: stored %s/%s does not verify, so it is kept: %w", d.Kind, d.Name, lerr)
 	}
 	// A change carries the revision its editor read plus one, so an editor
@@ -133,38 +141,6 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	case cur.doc.Version == math.MaxUint64 || d.Version > cur.doc.Version+1:
 		return fmt.Errorf("%w: %s/%s version %d does not follow stored %d: a change carries the revision it read plus one",
 			ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
-	}
-	swapped, err := atomicKV.CompareAndSwap(ctx, key, raw, out)
-	if err != nil {
-		return fmt.Errorf("policy: write %s/%s: %w", d.Kind, d.Name, err)
-	}
-	if !swapped {
-		return fmt.Errorf("%w: %s/%s changed under a concurrent write", ErrStaleVersion, d.Kind, d.Name)
-	}
-	return nil
-}
-
-// repair replaces a stored document whose envelope verifies but whose spec
-// no longer loads (a signed null spec accepted before the JSON-object rule).
-// Its spec is never read, evaluated or returned; only its envelope is
-// trusted, and only after its signature, tenant, storage key and revision are
-// verified: the replacement d (already loaded) must be the next revision, and
-// the write is guarded by compare-and-swap against the bytes read.
-func (s *Store) repair(ctx context.Context, tenant string, atomicKV qkvstore.AtomicKVStore, key string, raw []byte, d Document, out []byte) error {
-	var old SignedDocument
-	if err := json.Unmarshal(raw, &old); err != nil {
-		return fmt.Errorf("policy: stored %s/%s does not decode, so it is kept: %w", d.Kind, d.Name, err)
-	}
-	prev, err := s.engine.verifyEnvelope(ctx, tenant, old)
-	if err != nil {
-		return fmt.Errorf("policy: stored %s/%s does not verify, so it is kept: %w", d.Kind, d.Name, err)
-	}
-	if prev.Kind != d.Kind || prev.Name != d.Name {
-		return fmt.Errorf("%w: stored %s/%s holds %s/%s, so it is kept", ErrInvalidDoc, d.Kind, d.Name, prev.Kind, prev.Name)
-	}
-	if prev.Version == math.MaxUint64 || d.Version != prev.Version+1 {
-		return fmt.Errorf("%w: %s/%s version %d does not follow stored %d: a repair carries the next revision",
-			ErrStaleVersion, d.Kind, d.Name, d.Version, prev.Version)
 	}
 	swapped, err := atomicKV.CompareAndSwap(ctx, key, raw, out)
 	if err != nil {
@@ -368,11 +344,23 @@ func (s *Store) checkRead(tenant string, kind Kind) error {
 // is the one the key names, so a valid document copied under another key is
 // refused.
 func (s *Store) decode(ctx context.Context, tenant string, kind Kind, name string, raw []byte) (*Loaded, error) {
+	return s.decodeWith(ctx, tenant, kind, name, raw, s.engine.Load)
+}
+
+// decodeEnvelope is decode without the spec checks (Engine.loadEnvelope):
+// it establishes the stored revision a put replaces, and its result is never
+// served.
+func (s *Store) decodeEnvelope(ctx context.Context, tenant string, kind Kind, name string, raw []byte) (*Loaded, error) {
+	return s.decodeWith(ctx, tenant, kind, name, raw, s.engine.loadEnvelope)
+}
+
+func (s *Store) decodeWith(ctx context.Context, tenant string, kind Kind, name string, raw []byte,
+	load func(context.Context, string, SignedDocument) (*Loaded, error)) (*Loaded, error) {
 	var sd SignedDocument
 	if err := json.Unmarshal(raw, &sd); err != nil {
 		return nil, fmt.Errorf("%w: stored %s/%s: %w", ErrInvalidDoc, kind, name, err)
 	}
-	l, err := s.engine.Load(ctx, tenant, sd)
+	l, err := load(ctx, tenant, sd)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,7 @@ package sdlc
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -23,6 +24,38 @@ import (
 // =============================================================================
 // Handing a local model server to an opencode reviewer
 // =============================================================================
+
+// SeatEndpointMismatchError refuses a review spawn whose seat's endpoint and
+// the installed inference configuration disagree: the seat carries an
+// endpoint its Agent no longer reviews on a local provider through, or its
+// Agent reviews on a local provider and the seat carries none. Either way the
+// reviewer would answer on a model server nobody pinned. Rebinding the seat
+// against the current configuration clears it.
+type SeatEndpointMismatchError struct {
+	// Seat is the seat's profile name; empty for the default seat.
+	Seat string
+	// Agent and Model are the seat's Agent and the model it runs.
+	Agent string
+	Model string
+	// HasEndpoint reports whether the seat carries an endpoint.
+	HasEndpoint bool
+}
+
+func (e *SeatEndpointMismatchError) Error() string {
+	seat := "the default review seat"
+	if e.Seat != "" {
+		seat = "review seat " + strconv.Quote(e.Seat)
+	}
+	if e.HasEndpoint {
+		return "sdlc: " + seat + " pins an endpoint, but agent " + strconv.Quote(e.Agent) + " on " + strconv.Quote(e.Model) +
+			" no longer reviews on a local provider's reviewer backend (sdlc.inference.providers); rebind the seat"
+	}
+	return "sdlc: " + seat + " carries no endpoint, but agent " + strconv.Quote(e.Agent) + " on " + strconv.Quote(e.Model) +
+		" reviews on a local provider (sdlc.inference.providers) and must be handed one; rebind the seat"
+}
+
+// Unwrap returns ErrReview: the seat cannot review as it is bound.
+func (e *SeatEndpointMismatchError) Unwrap() error { return ErrReview }
 
 // opencodeConfigEnv is the environment variable opencode reads an inline
 // configuration from, merged over its own.

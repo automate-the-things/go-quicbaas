@@ -722,6 +722,9 @@ func (c *userClient) List(ctx context.Context, tenantID string, req *ListUsersRe
 			if v, ok := pagination["next_page_token"].(string); ok {
 				result.Pagination.NextPageToken = v
 			}
+			if v, ok := pagination["has_more"].(bool); ok {
+				result.Pagination.HasMore = v
+			}
 		}
 	}
 
