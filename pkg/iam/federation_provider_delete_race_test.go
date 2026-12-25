@@ -636,6 +636,55 @@ func TestBackendProviderName_RenameFailedReleaseFreesOldName(t *testing.T) {
 	}
 }
 
+// TestUpdateProvider_RenameReleaseFailureIsReportedAndAudited checks that a
+// rename through the manager that lands but cannot release the old name
+// returns the failure, drops the provider's cached client and records a
+// failed update, and that the renamed provider can be updated afterwards.
+func TestUpdateProvider_RenameReleaseFailureIsReportedAndAudited(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	p := linksTestProvider("acme", "p")
+	failing := &failFirstDeleteKV{KVStore: kv, key: providerNameIdxKey(p.Name)}
+	providers := NewBackendProviderStorage(failing)
+	manager := newIncarnationTestManager(t, providers, NewMemoryFederationStorage(), time.Now())
+	audit := newFederationTestAuditLogger()
+	manager.auditLogger = audit
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	require.NoError(t, providers.CreateProvider(ctx, p))
+	read, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+
+	manager.clientCacheMu.Lock()
+	manager.clientCache[providerCacheKey(read)] = &oauthClientCacheEntry{expiresAt: time.Now().Add(time.Hour)}
+	manager.clientCacheMu.Unlock()
+	cached, _ := cachedForProvider(manager, "acme", "p")
+	require.True(t, cached, "the client is cached before the rename")
+
+	next := *read
+	next.Name = "renamed"
+	err = manager.UpdateProvider(ctx, &next)
+	require.ErrorContains(t, err, "old name index was not released")
+	require.True(t, failing.failed, "the old-index release failed")
+
+	cached, _ = cachedForProvider(manager, "acme", "p")
+	require.False(t, cached, "the rename drops the cached client")
+	events := providerEvents(audit, "update")
+	require.Len(t, events, 1)
+	require.Equal(t, AuditOutcomeFailure, events[0].Outcome)
+	require.Contains(t, events[0].Details, "error")
+
+	again, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+	require.Equal(t, "renamed", again.Name)
+	require.NoError(t, manager.UpdateProvider(ctx, again))
+	stored, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+	require.Equal(t, "renamed", stored.Name)
+	events = providerEvents(audit, "update")
+	require.Len(t, events, 2)
+	require.Equal(t, AuditOutcomeSuccess, events[1].Outcome)
+}
+
 // TestBackendProviderName_DeleteProviderReportsReleaseFailure checks that
 // DeleteProvider returns a failed name release and that the name can be
 // registered afterwards.
