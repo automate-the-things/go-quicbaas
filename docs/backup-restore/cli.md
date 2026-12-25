@@ -158,7 +158,7 @@ be set with `QUICBAAS_BACKUP_<KEY>`, for example `QUICBAAS_BACKUP_ENABLED`.
 | `backup.storage_backend` | `local` | Backup store backend (`local`, `s3`, `gcs`, `azure`, `minio`) |
 | `backup.default_compression` | `zstd` | `none`, `gzip` or `zstd`; any other value means `zstd` |
 | `backup.default_encryption` | `aes-256-gcm` | `none` or `aes-256-gcm`. With no `encryption_key`, the node logs a warning and writes unencrypted backups. |
-| `backup.encryption_key` | — | 32-byte key, base64 or raw. With a key of another length the backup manager does not start. |
+| `backup.encryption_key` | — | 32-byte key, base64 or raw. With `aes-256-gcm` and a key of another length, the server does not start. |
 | `backup.work_dir` | `<storage.data_dir>/backups` and `<storage.data_dir>/backup-work` | Backup store path and work directory |
 | `backup.timeout` | `30m` | Timeout of one backup operation |
 

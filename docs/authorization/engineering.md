@@ -104,13 +104,13 @@ refuses what the transport under it refuses.
   `spec.rules[0].bogus`, never values) on every transport: REST, gRPC
   (`Policy.load_error`), MCP, and embedded, and in the SDK as
   `Policy.LoadError`. A REST get of a flagged record returns 200 with the
-  flagged entry. Repair it by sending a corrected document with a REST
-  `PUT`, an MCP update, or a batch import with `UpdateExisting`. The record
+  flagged entry. Repair it by sending a corrected document in `spec_yaml`
+  with a gRPC `UpdatePolicy`, a REST `PUT` or an MCP update, or with a batch
+  import with `UpdateExisting`. The record
   is replaced, a get returns it whole without `load_error`, and evaluation
   applies it. A malformed document is refused and the flagged record stays
   as it was. Or remove the record with a policy delete (every transport).
-  gRPC `UpdatePolicy` applies `spec_yaml` but starts from the stored entry,
-  so it cannot repair a flagged record. Authorization for these calls is
+  An update without `spec_yaml` cannot repair a flagged record. Authorization for these calls is
   go-qrdb's, unchanged.
 - **Policy-level effect and enabled.** An effect other than deny, or
   `enabled` other than true, is refused before any request is sent by the

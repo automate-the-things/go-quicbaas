@@ -84,7 +84,7 @@ fields empty. The rule is stated with the PEP in
 | `validate` or `apply` refuses a nested condition | A `when` or `unless` entry may not set `and`, `or` or `not`. Write the logic in one expression, such as `subject.role == admin or resource.owner == subject.id`. |
 | `validate` or `apply` refuses an unknown key | The document is read with known keys only. Fix the typo or remove the key; `all:`, `any:`, `none:` and rule-level `subjects:` are refused. |
 | `apply` fails because the policy exists | `apply` only creates. Replace the stored policy with `quicbaas iam policy update -f policy.yaml`. |
-| Every request in a tenant is denied | A stored policy could not be read. The server log has a WARN line naming the tenant, the policy and the unknown keys, and a policy get or list API response carries `load_error`. Delete it with `quicbaas iam policy delete` and apply a corrected document. |
+| Every request in a tenant is denied | A stored policy could not be read. The server log has a WARN line naming the tenant, the policy and the unknown keys, and a policy get or list API response carries `load_error`. Replace it with a corrected document: `quicbaas iam policy update -f policy.yaml`. |
 | A condition on IP address or time never matches | Request context is not passed to the decision; see [Write a tenant ABAC policy](#write-a-tenant-abac-policy). |
 
 ## See also
