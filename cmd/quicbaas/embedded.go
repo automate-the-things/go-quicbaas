@@ -189,9 +189,9 @@ var embeddedServerInitMu sync.Mutex
 // real trust domain later would silently invalidate every certificate issued
 // under the guessed one. Nothing can be invalidated here: the value is fixed, so
 // a persistent store (embeddedDataDir) reboots under the domain it was issued
-// under, which its marker records; a directory holding any other store, or one issued under another domain, is refused
-// (claimEmbeddedDataDir), so a real deployment's store is never booted under
-// this domain; the node binds no listener, and its admin credential is never
+// under, which its marker records; a directory holding any other store, or one
+// issued under another domain, is refused (claimEmbeddedDataDir), so a real
+// deployment's store is never booted under this domain; the node binds no listener, and its admin credential is never
 // presented to anything.
 //
 // `.invalid` is reserved by RFC 2606, so the value cannot collide with a real
