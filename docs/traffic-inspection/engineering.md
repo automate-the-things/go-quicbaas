@@ -98,6 +98,12 @@ authority key and verifies no chain of its own.
   tenant's instances and only while inspection is on for them. It holds no
   key and is never added to the trust bundle, which an instance uses to
   check the platform or another unit.
+- When the tenant's inspection authority is destroyed (go-xkms
+  `inspection-authority`), a control-plane member tells every node agent on
+  the node link (`node-link`), and each agent removes the inspection bundle
+  from that tenant's instances at once, without waiting for a refresh. From
+  that moment an instance accepts no certificate the authority signed, and
+  that tenant's inspected connections are refused.
 - When an inspecting point cannot renew its signing certificate, inspected
   connections are refused. Nothing falls back to uninspected.
 
@@ -134,8 +140,9 @@ path prefixes allowed.
 - A request with a secret's handle is made by a control-plane member
   ([extension host](../plugin-host/engineering.md) §10). The member applies
   the same rules, budgets and record; nothing is minted, because the member
-  is the TLS client. No detection engine sees such a request: engines are
-  consumed at `node` (§7), and a member hands a request to none.
+  is the TLS client. The member hands such a request and its response to
+  the tenant's detection engines as well (§7), with the secret's value
+  replaced; an engine never receives the value.
 
 ## 6. The record and the budgets
 
@@ -157,7 +164,9 @@ path prefixes allowed.
 ## 7. Detection engines
 
 An engine is a provider of the extension point `inspection-engine`
-([extension host](../plugin-host/engineering.md) §2), consumed at `node`.
+([extension host](../plugin-host/engineering.md) §2), consumed at `node`
+and, for a request with a secret's handle, at `cluster` by the
+control-plane member that sends it.
 
 - An engine is a plugin of a verified publisher. Only the tenant can grant
   it, because it sees the tenant's plaintext.
@@ -165,9 +174,12 @@ An engine is a provider of the extension point `inspection-engine`
   allow or refuse. It changes nothing.
 - If it fails or does not answer in time, the traffic is refused, unless
   the tenant's document says `pass` for that engine.
-- An engine sees only what an inspecting point on a node reads. A request
-  with a secret's handle is sent by a control-plane member and reaches no
-  engine (§5).
+- An engine sees what an inspecting point on a node reads, and each request
+  with a secret's handle that a control-plane member sends (§5). The member
+  hands it that request and its response with the secret's value replaced
+  by a marker of fixed form, wherever the value stands in either. The
+  engine never receives the value, its length or a digest of it. The
+  verdict and the failure mode are the same as on a node.
 - Version 1 ships the point and no engine of ours.
 
 ## 8. Building an allow list
@@ -196,7 +208,7 @@ An engine is a provider of the extension point `inspection-engine`
 |---|---|---|
 | A plugin instance | The host's egress path | The host on its node |
 | A unit on a node with no network attacher: any container, and the sandbox of an agent session | The same egress path (`unit-network`). The unit dials as usual; the host answers names inside it and carries the connection | The host on its node |
-| A request with a secret's handle | A control-plane member | That member (§5) |
+| A request with a secret's handle | A control-plane member | That member (§5), which also hands it to the tenant's engines with the secret's value replaced (§7) |
 | A workload with a network interface of its own | The network under the node | A gateway of the layer that supplies that network, with this same package |
 
 - The inspection code is one package, pure Go, linked by the host's egress
