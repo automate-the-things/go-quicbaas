@@ -218,6 +218,9 @@ func (s *BackendProviderStorage) GetProviderByName(ctx context.Context, tenantID
 }
 
 // UpdateProvider routes by tenantID, reconciles a changed name index, and writes.
+// A failure to release the old name of a renamed provider is returned as an
+// internal error, the rename having landed; the next registration of the old
+// name repairs the stale index.
 func (s *BackendProviderStorage) UpdateProvider(ctx context.Context, provider *ExternalProvider) error {
 	const op = "iam.federation.provider.update"
 	if err := provider.Validate(); err != nil {
@@ -254,10 +257,14 @@ func (s *BackendProviderStorage) UpdateProvider(ctx context.Context, provider *E
 	}
 	if existing.Name != provider.Name {
 		// The old name is released after the record is written, so the
-		// release sees the provider under its new name. A failed release
-		// does not undo the rename that landed: the index left behind is
-		// stale, and the next registration of the old name repairs it.
-		_ = s.releaseProviderName(ctx, existing.Name, provider.ID)
+		// release sees the provider under its new name. A failed release is
+		// returned, but the rename has landed and is not undone: the index
+		// left behind is stale, and the next registration of the old name
+		// repairs it.
+		if err := s.releaseProviderName(ctx, existing.Name, provider.ID); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op,
+				Err: fmt.Errorf("provider %s is renamed but its old name index was not released: %w", provider.ID, err)}
+		}
 	}
 	return nil
 }
@@ -325,7 +332,10 @@ const providerMarkerAttempts = 5
 // updateProviderAt writes provider only while the stored record is still
 // the version read: it compares the raw record it read and swaps it with
 // CompareAndSwap, so an update authorized against one version never lands
-// on another. A store without CompareAndSwap is refused.
+// on another. A store without CompareAndSwap is refused. A failure to release
+// the old name of a renamed provider is returned as an internal error, the
+// rename having landed; the next registration of the old name repairs the
+// stale index.
 func (s *BackendProviderStorage) updateProviderAt(ctx context.Context, provider *ExternalProvider, read providerVersion) error {
 	const op = "iam.federation.provider.update"
 	if err := provider.Validate(); err != nil {
@@ -380,10 +390,13 @@ func (s *BackendProviderStorage) updateProviderAt(ctx context.Context, provider 
 	}
 	if existing.Name != provider.Name {
 		// Released after the record swap, so the release sees the provider
-		// under its new name. A failed release does not undo the rename that
-		// landed: the stale index left behind is repaired by the next
-		// registration of the old name.
-		_ = s.releaseProviderName(ctx, existing.Name, provider.ID)
+		// under its new name. A failed release is returned, but the rename
+		// has landed and is not undone: the stale index left behind is
+		// repaired by the next registration of the old name.
+		if err := s.releaseProviderName(ctx, existing.Name, provider.ID); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op,
+				Err: fmt.Errorf("provider %s is renamed but its old name index was not released: %w", provider.ID, err)}
+		}
 	}
 	return nil
 }
