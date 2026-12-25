@@ -44,7 +44,7 @@ func TestAdmission_NoSandboxProviderStoresNothing(t *testing.T) {
 		f := newFixture(t, func(c *Config) {
 			c.Launcher = l
 			if jobs {
-				c.Placer, c.Node = noPlacer{}, "n1"
+				c.Placer, c.Node, c.Scheduler = noPlacer{}, "n1", noScheduler{}
 			}
 		})
 		f.launcher = l.launcher

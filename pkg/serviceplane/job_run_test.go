@@ -415,11 +415,12 @@ func (launchOnly) Halt(context.Context, *serviceplane.Service) error   { return 
 func TestNewPlane_JobConfig(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	placer := placement.New(placementtest.New())
-	base := serviceplane.Config{Verifier: rt.Verifier, Grants: rt.Grants, Placer: placer}
+	base := serviceplane.Config{Verifier: rt.Verifier, Grants: rt.Grants, Placer: placer, Scheduler: &rt.Scheduler}
 	cases := map[string]serviceplane.Config{
 		"no node":            withNode(withLauncher(base, rt.Launcher), ""),
 		"node not a segment": withNode(withLauncher(base, rt.Launcher), "a/b"),
 		"launcher no waiter": withNode(withLauncher(base, launchOnly{}), jobNode),
+		"no scheduler":       withNode(withLauncher(serviceplane.Config{Verifier: rt.Verifier, Grants: rt.Grants, Placer: placer}, rt.Launcher), jobNode),
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {
