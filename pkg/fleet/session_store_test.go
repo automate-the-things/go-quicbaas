@@ -57,11 +57,12 @@ func openTestSessionStore(t *testing.T) (*sessionStore, qrdbsdk.Storage) {
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}
-	d, err := qrdbsdk.NewDAO(newStorageKVStore(stg), sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
+	kv := newStorageKVStore(stg)
+	d, err := qrdbsdk.NewDAO(kv, sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
 	if err != nil {
 		t.Fatalf("NewDAO: %v", err)
 	}
-	return &sessionStore{dao: d}, stg
+	return &sessionStore{dao: d, kv: kv}, stg
 }
 
 // TestSessionStore_RecordsSurviveARestart: a record written by one runtime is
@@ -327,5 +328,386 @@ func TestStorageKVStore_RefusesIndexes(t *testing.T) {
 	}
 	if _, err := kv.ScanCompoundIndex(ctx, "t.F", nil, nil, nil); !errors.Is(err, qrdbsdk.ErrKVIndexUnsupported) {
 		t.Fatalf("ScanCompoundIndex = %v", err)
+	}
+}
+
+// slotTwinA and slotTwinB are two session IDs with the same FNV-1a 64 hash
+// (5668919866452109284), so both map to one record slot through put and
+// remove themselves.
+const (
+	slotTwinA = "8yn0iYCKYHlIj4-BwPqk"
+	slotTwinB = "GReLUrM4wMqfg9yzV3KQ"
+)
+
+func requireSlotTwins(t *testing.T) {
+	t.Helper()
+	if sessionEntityID(slotTwinA) != sessionEntityID(slotTwinB) {
+		t.Fatalf("slot twins map to %d and %d, want one slot", sessionEntityID(slotTwinA), sessionEntityID(slotTwinB))
+	}
+}
+
+// hookArm is one armed hook: on the n-th call of op, run runs once.
+type hookArm struct {
+	op    string
+	n     int32
+	run   func() error
+	calls atomic.Int32
+}
+
+// hookedKVStore is the session store's key-value store with a hook that
+// runs one function after the n-th call of one operation. The calls are
+// counted, not guarded by sync.Once: the function starts store calls that
+// pass through the same hook.
+type hookedKVStore struct {
+	*storageKVStore
+	armed atomic.Pointer[hookArm]
+}
+
+// arm makes run start after the n-th call of op ("Get", "PutIfAbsent" or
+// "Scan") from now on. It is called after seeding and before the operation
+// under test.
+func (h *hookedKVStore) arm(op string, n int32, run func() error) {
+	h.armed.Store(&hookArm{op: op, n: n, run: run})
+}
+
+func (h *hookedKVStore) fire(op string) error {
+	a := h.armed.Load()
+	if a == nil || a.op != op || a.calls.Add(1) != a.n {
+		return nil
+	}
+	return a.run()
+}
+
+func (h *hookedKVStore) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := h.storageKVStore.Get(ctx, key)
+	_ = h.fire("Get")
+	return v, err
+}
+
+func (h *hookedKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	ok, err := h.storageKVStore.PutIfAbsent(ctx, key, value)
+	_ = h.fire("PutIfAbsent")
+	return ok, err
+}
+
+func (h *hookedKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	err := h.storageKVStore.Scan(ctx, prefix, fn)
+	if hookErr := h.fire("Scan"); hookErr != nil && err == nil {
+		err = hookErr
+	}
+	return err
+}
+
+// openHookedSessionStore opens a sessionStore over a hookedKVStore on a file
+// storage engine in a temporary directory. wrap, when not nil, wraps that
+// storage engine before the store is built on it.
+func openHookedSessionStore(t *testing.T, wrap func(qrdbsdk.Storage) qrdbsdk.Storage) (*sessionStore, *hookedKVStore, qrdbsdk.Storage) {
+	t.Helper()
+	stg, err := qrdbsdk.NewFileStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStorage: %v", err)
+	}
+	var used qrdbsdk.Storage = stg
+	if wrap != nil {
+		used = wrap(stg)
+	}
+	kv := newStorageKVStore(used)
+	hooked := &hookedKVStore{storageKVStore: kv}
+	d, err := qrdbsdk.NewDAO(hooked, sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
+	if err != nil {
+		t.Fatalf("NewDAO: %v", err)
+	}
+	return &sessionStore{dao: d, kv: kv}, hooked, stg
+}
+
+// interference is an operation that runs beside the one under test.
+type interference struct {
+	op      func() error
+	started atomic.Bool
+	done    chan struct{}
+	err     error
+}
+
+func newInterference(op func() error) *interference {
+	return &interference{op: op, done: make(chan struct{})}
+}
+
+// run starts the operation in a goroutine and returns when it has finished
+// or after 250 ms, whichever is first. A correct store holds the operation
+// on its lock, so the wait runs out; a store without the lock lets it
+// finish inside the window. A slow machine can only hide the fault (the
+// operation is still running when the window ends), never fail a correct
+// store.
+func (i *interference) run() error {
+	i.started.Store(true)
+	go func() {
+		defer close(i.done)
+		i.err = i.op()
+	}()
+	select {
+	case <-i.done:
+	case <-time.After(250 * time.Millisecond):
+	}
+	return nil
+}
+
+// wait waits for the operation to end and returns its error.
+func (i *interference) wait(t *testing.T) error {
+	t.Helper()
+	if !i.started.Load() {
+		t.Fatal("the armed hook never ran the interfering operation")
+	}
+	<-i.done
+	return i.err
+}
+
+// listIDs lists the store and checks that no session is returned twice.
+func listIDs(t *testing.T, store *sessionStore) ([]string, error) {
+	t.Helper()
+	got, err := store.list(context.Background())
+	ids := make([]string, 0, len(got))
+	seen := make(map[string]bool, len(got))
+	for _, p := range got {
+		if seen[p.SessionID] {
+			t.Fatalf("list returned session %q twice", p.SessionID)
+		}
+		seen[p.SessionID] = true
+		ids = append(ids, p.SessionID)
+	}
+	return ids, err
+}
+
+// TestSessionStore_RemoveKeepsAReplacementStoredDuringIt: a record stored
+// in the slot while a remove of its earlier holder runs is not deleted by
+// that remove.
+func TestSessionStore_RemoveKeepsAReplacementStoredDuringIt(t *testing.T) {
+	t.Parallel()
+	requireSlotTwins(t)
+	store, hooked, _ := openHookedSessionStore(t, nil)
+	ctx := context.Background()
+	if err := store.put(ctx, &sessionRecord{SessionID: slotTwinA}); err != nil {
+		t.Fatalf("put %s: %v", slotTwinA, err)
+	}
+	other := newInterference(func() error {
+		if err := store.remove(ctx, slotTwinA); err != nil {
+			return err
+		}
+		return store.put(ctx, &sessionRecord{SessionID: slotTwinB})
+	})
+	hooked.arm("Get", 1, other.run)
+
+	removeErr := store.remove(ctx, slotTwinA)
+	otherErr := other.wait(t)
+	if removeErr != nil || otherErr != nil {
+		t.Fatalf("remove = %v, interfering remove and put = %v; want both nil", removeErr, otherErr)
+	}
+	ids, err := listIDs(t, store)
+	if err != nil || len(ids) != 1 || ids[0] != slotTwinB {
+		t.Fatalf("list = %v, %v; want only %s", ids, err, slotTwinB)
+	}
+}
+
+// TestSessionStore_PutKeepsAReplacementStoredDuringIt: a record stored in
+// the slot while a put of its earlier holder runs is not overwritten by that
+// put.
+func TestSessionStore_PutKeepsAReplacementStoredDuringIt(t *testing.T) {
+	t.Parallel()
+	requireSlotTwins(t)
+	store, hooked, _ := openHookedSessionStore(t, nil)
+	ctx := context.Background()
+	if err := store.put(ctx, &sessionRecord{SessionID: slotTwinA}); err != nil {
+		t.Fatalf("put %s: %v", slotTwinA, err)
+	}
+	other := newInterference(func() error {
+		if err := store.remove(ctx, slotTwinA); err != nil {
+			return err
+		}
+		return store.put(ctx, &sessionRecord{SessionID: slotTwinB})
+	})
+	hooked.arm("Get", 1, other.run)
+
+	putErr := store.put(ctx, &sessionRecord{SessionID: slotTwinA, WorkspacePath: "/w/2"})
+	otherErr := other.wait(t)
+	if putErr != nil || otherErr != nil {
+		t.Fatalf("put = %v, interfering remove and put = %v; want both nil", putErr, otherErr)
+	}
+	ids, err := listIDs(t, store)
+	if err != nil || len(ids) != 1 || ids[0] != slotTwinB {
+		t.Fatalf("list = %v, %v; want only %s", ids, err, slotTwinB)
+	}
+}
+
+// TestSessionStore_PutDuringARemoveOfTheSameSession: a put that meets a
+// remove of the same session succeeds, and the remove runs after it.
+func TestSessionStore_PutDuringARemoveOfTheSameSession(t *testing.T) {
+	t.Parallel()
+	store, hooked, _ := openHookedSessionStore(t, nil)
+	ctx := context.Background()
+	if err := store.put(ctx, &sessionRecord{SessionID: "ses-1"}); err != nil {
+		t.Fatalf("put ses-1: %v", err)
+	}
+	other := newInterference(func() error { return store.remove(ctx, "ses-1") })
+	hooked.arm("PutIfAbsent", 1, other.run)
+
+	putErr := store.put(ctx, &sessionRecord{SessionID: "ses-1"})
+	otherErr := other.wait(t)
+	if putErr != nil || otherErr != nil {
+		t.Fatalf("put = %v, interfering remove = %v; want both nil", putErr, otherErr)
+	}
+	ids, err := listIDs(t, store)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("list = %v, %v; want empty", ids, err)
+	}
+}
+
+// firstSessionByEntityID returns the session whose decimal entity ID sorts
+// first as a string, the one whose record key sorts first.
+func firstSessionByEntityID(ids []string) string {
+	first := ids[0]
+	for _, id := range ids[1:] {
+		if fmt.Sprint(sessionEntityID(id)) < fmt.Sprint(sessionEntityID(first)) {
+			first = id
+		}
+	}
+	return first
+}
+
+func putSessions(t *testing.T, store *sessionStore, n int) []string {
+	t.Helper()
+	ids := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("ses-%d", i)
+		if err := store.put(context.Background(), &sessionRecord{SessionID: id}); err != nil {
+			t.Fatalf("put %s: %v", id, err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// TestSessionStore_ListIsNotShiftedByARemove: a remove while list reads its
+// pages does not shift the pages, so no readable record is left out.
+func TestSessionStore_ListIsNotShiftedByARemove(t *testing.T) {
+	t.Parallel()
+	store, hooked, _ := openHookedSessionStore(t, nil)
+	ctx := context.Background()
+	ids := putSessions(t, store, sessionLoadPageSize+1)
+	first := firstSessionByEntityID(ids)
+	other := newInterference(func() error { return store.remove(ctx, first) })
+	// Page 1 makes two scans: the count and the page.
+	hooked.arm("Scan", 2, other.run)
+
+	got, err := listIDs(t, store)
+	if otherErr := other.wait(t); otherErr != nil {
+		t.Fatalf("interfering remove: %v", otherErr)
+	}
+	if err != nil || len(got) != sessionLoadPageSize+1 {
+		t.Fatalf("list = %d sessions, %v; want %d and nil", len(got), err, sessionLoadPageSize+1)
+	}
+}
+
+// TestSessionStore_ListKeepsThePagesReadBeforeAFailure: a page that fails
+// after earlier pages were read returns those pages with the typed error.
+func TestSessionStore_ListKeepsThePagesReadBeforeAFailure(t *testing.T) {
+	t.Parallel()
+	store, hooked, _ := openHookedSessionStore(t, nil)
+	putSessions(t, store, sessionLoadPageSize+1)
+	sentinel := errors.New("page 2 cannot be read")
+	// Page 1 makes two scans; the third is the count of page 2.
+	hooked.arm("Scan", 3, func() error { return sentinel })
+
+	got, err := listIDs(t, store)
+	var decodeErr *PersistSessionDecodeError
+	if !errors.As(err, &decodeErr) || !errors.Is(err, sentinel) {
+		t.Fatalf("list over a failed page = %v, want *PersistSessionDecodeError wrapping the page's error", err)
+	}
+	if len(got) != sessionLoadPageSize {
+		t.Fatalf("list returned %d sessions alongside the error, want the %d of page 1", len(got), sessionLoadPageSize)
+	}
+}
+
+// failingGetStorage is a storage engine whose Get fails for one key.
+type failingGetStorage struct {
+	qrdbsdk.Storage
+	failKey atomic.Pointer[string]
+	err     error
+}
+
+func (f *failingGetStorage) Get(key []byte) ([]byte, error) {
+	if k := f.failKey.Load(); k != nil && *k == string(key) {
+		return nil, f.err
+	}
+	return f.Storage.Get(key)
+}
+
+// recordKey finds the storage key of sessionID's record.
+func recordKey(t *testing.T, stg qrdbsdk.Storage, sessionID string) []byte {
+	t.Helper()
+	keys, err := stg.List(nil)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	for _, k := range keys {
+		if strings.HasSuffix(string(k), fmt.Sprint(sessionEntityID(sessionID))) {
+			return k
+		}
+	}
+	t.Fatalf("no record key of %s in %q", sessionID, keys)
+	return nil
+}
+
+// TestSessionStore_ListKeepsTheRecordsBesideAnUnreadableFile: one record
+// file that cannot be read leaves the others readable, and the error names
+// the read's cause.
+func TestSessionStore_ListKeepsTheRecordsBesideAnUnreadableFile(t *testing.T) {
+	t.Parallel()
+	sentinel := errors.New("record file cannot be read")
+	failing := &failingGetStorage{err: sentinel}
+	store, _, stg := openHookedSessionStore(t, func(inner qrdbsdk.Storage) qrdbsdk.Storage {
+		failing.Storage = inner
+		return failing
+	})
+	putSessions(t, store, 3)
+	key := string(recordKey(t, stg, "ses-1"))
+	failing.failKey.Store(&key)
+
+	got, err := listIDs(t, store)
+	var decodeErr *PersistSessionDecodeError
+	if !errors.As(err, &decodeErr) || !errors.Is(err, sentinel) {
+		t.Fatalf("list over an unreadable file = %v, want *PersistSessionDecodeError wrapping the read's error", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("list returned %v alongside the error, want ses-0 and ses-2", got)
+	}
+	for _, id := range got {
+		if id == "ses-1" {
+			t.Fatalf("list returned the unreadable ses-1: %v", got)
+		}
+	}
+}
+
+// TestSessionStore_AnUnreadableRecordIsReportedAcrossPages: a record that
+// cannot be decoded is reported when the records span more than one page,
+// and no record is returned twice.
+func TestSessionStore_AnUnreadableRecordIsReportedAcrossPages(t *testing.T) {
+	t.Parallel()
+	store, stg := openTestSessionStore(t)
+	ids := putSessions(t, store, sessionLoadPageSize+2)
+	first := firstSessionByEntityID(ids)
+	if err := stg.Set(recordKey(t, stg, first), []byte("{not json")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	got, err := store.list(context.Background())
+	var decodeErr *PersistSessionDecodeError
+	if !errors.As(err, &decodeErr) {
+		t.Fatalf("list over an unreadable record = %v, want *PersistSessionDecodeError", err)
+	}
+	seen := make(map[string]bool, len(got))
+	for _, p := range got {
+		seen[p.SessionID] = true
+	}
+	if len(got) != sessionLoadPageSize+1 || len(seen) != sessionLoadPageSize+1 || seen[first] {
+		t.Fatalf("list returned %d sessions (%d distinct) alongside the error, want the %d readable", len(got), len(seen), sessionLoadPageSize+1)
 	}
 }

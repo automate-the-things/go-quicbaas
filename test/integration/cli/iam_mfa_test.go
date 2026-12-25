@@ -434,12 +434,16 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 
 		// Another user's recovery codes keep the tenant-admin grant, which the
 		// tenant admin holds: on REST it is not refused for the caller. The
-		// server may still require completed enrollment before it issues
-		// codes, so only the authorization outcome is asserted.
+		// enrollment above is begun but not verified, so the refusal is that
+		// the user is not enrolled.
 		stdout, stderr, ran, err := runDataOutAsTenantAdminOnREST(runner, genCmd)
-		if ran && !runner.IsSkipped(genCmd) && err != nil {
+		if ran && !runner.IsSkipped(genCmd) {
+			require.Error(t, err, "[%s] backup codes need a completed enrollment: stdout=%s stderr=%s",
+				runner.transport, stdout, stderr)
 			assert.NotContains(t, stdout+stderr, "FORBIDDEN",
 				"[%s] the tenant admin passes the grant for another user's backup codes", runner.transport)
+			assert.Contains(t, stdout+stderr, "MFA not enrolled",
+				"[%s] the refusal names the missing enrollment", runner.transport)
 		}
 	})
 }
