@@ -87,6 +87,9 @@ RUN apk add --no-cache \
     openssh \
     make \
     docker-cli \
+    # docker-cli-buildx for the node-package image tests (#3522): they build
+    # the released image's runtime stage with --build-context.
+    docker-cli-buildx \
     docker-cli-compose
 
 # gotestsum for the test runs. golangci-lint is not installed here: no
