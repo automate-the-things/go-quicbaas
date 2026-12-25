@@ -911,7 +911,7 @@ QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. 
 | Main Service Interface | `pkg/service/service.go` |
 | SDK Client Interface | `sdk/go/quicbaas.go` |
 | Service Types | `sdk/go/service/types.go` |
-| QUIC Protocol | `sdk/go/transport/quic/protocol.go` |
+| QUIC Protocol | `sdk/go/transport/quic/transport.go` |
 | REST Transport | `sdk/go/transport/rest/transport.go` |
 | IAM Client | `sdk/go/client/iam/client.go` |
 | KMS Service | `pkg/service/kms_service.go` |
