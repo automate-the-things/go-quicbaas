@@ -75,7 +75,7 @@
 # both are Go); CI_AFFECTED_ALL_PATTERN names the docs Go tests read at run
 # time; CI_CORE_TAGS and CI_IT_SHARDS stay empty: CI passes no GO_BUILD_TAGS
 # (the Makefile composes its tag sets), and the integration shards are cut by
-# transport and by test file (cli-1..3, rest1 the catch-all), not by service.
+# transport and by test file (cli-1..7, rest1-2 the catch-all), not by service.
 # The selector runs in lint (make lint-core GO_LINT_PKGS), in
 # integration-image and in each unit shard: on a scoped pull request a shard
 # takes its round-robin part of the selection and runs `make test` and `make
@@ -1238,7 +1238,7 @@ env:
   # CI_IT_SHARDS: `shard=regex` lines over selected package directories.
   # CUSTOMIZE (go-quicbaas): empty. The integration shards are cut by
   # transport and by test file (test/integration/shard_packages.sh: cli-1 to
-  # cli-3 split one package by file, rest1 is the catch-all), so no shard
+  # cli-7 split one package by file, rest1-2 is the catch-all), so no shard
   # belongs to one service and every ci:full PR runs every shard.
   CI_IT_SHARDS: ''
   # v1.26.1: the repository's releasability test, which a docs-only PR still
@@ -5338,19 +5338,30 @@ jobs:
       # CUSTOMIZE: the Integration shards in `shard_packages.sh --list`
       # order, each with its timeout: setup takes about 17 minutes, plus
       # the shard's per-package limits in test/integration/run_packages.sh.
-      # Eight shards (#3002): cli-1..cli-3 split the cli package by test
-      # file (#3015), iam, core, secrets, and rest1 (the catch-all) and
-      # rest2 halve the rest.
+      # Eighteen shards (#3054, #3482): cli-1..cli-7 split the cli package
+      # and iam-1, iam-2, secrets-1 and secrets-2 theirs by test file;
+      # core-1, core-2, rest1-1, rest1-2 (the catch-all) and rest2-1 to
+      # rest2-3 split the other packages by directory.
       IT_SHARDS: |
         [
           {"shard": "cli-1", "minutes": 90},
           {"shard": "cli-2", "minutes": 90},
           {"shard": "cli-3", "minutes": 90},
-          {"shard": "iam", "minutes": 90},
-          {"shard": "core", "minutes": 90},
-          {"shard": "secrets", "minutes": 90},
-          {"shard": "rest1", "minutes": 90},
-          {"shard": "rest2", "minutes": 90}
+          {"shard": "cli-4", "minutes": 90},
+          {"shard": "cli-5", "minutes": 90},
+          {"shard": "cli-6", "minutes": 90},
+          {"shard": "cli-7", "minutes": 90},
+          {"shard": "iam-1", "minutes": 90},
+          {"shard": "iam-2", "minutes": 90},
+          {"shard": "core-1", "minutes": 90},
+          {"shard": "core-2", "minutes": 90},
+          {"shard": "secrets-1", "minutes": 90},
+          {"shard": "secrets-2", "minutes": 90},
+          {"shard": "rest1-1", "minutes": 90},
+          {"shard": "rest1-2", "minutes": 90},
+          {"shard": "rest2-1", "minutes": 90},
+          {"shard": "rest2-2", "minutes": 90},
+          {"shard": "rest2-3", "minutes": 90}
         ]
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
@@ -5553,8 +5564,8 @@ jobs:
     # `Integration [selected shards]` on a partial run, which no proof takes.
     strategy:
       fail-fast: false
-      # CUSTOMIZE (#4163): on self-hosted runners, as many shards at once as there are runners for them (CI_SELF_HOSTED_BIGDISK_DOCKER), four when the variable gives no number; more builders at once use more disk (#3078), and each job removes its builder and state volume when it ends (#3075); all eight on GitHub-hosted runners, one machine per shard (#3199). Same hosted test as IN_IMAGE_MEMORY.
-      max-parallel: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && (vars.CI_SELF_HOSTED_BIGDISK_DOCKER > 0 && fromJSON(vars.CI_SELF_HOSTED_BIGDISK_DOCKER) || 4) || 8 }}
+      # CUSTOMIZE (#4163): on self-hosted runners, as many shards at once as there are runners for them (CI_SELF_HOSTED_BIGDISK_DOCKER), four when the variable gives no number; more builders at once use more disk (#3078), and each job removes its builder and state volume when it ends (#3075); all eighteen on GitHub-hosted runners, one machine per shard (#3199). Same hosted test as IN_IMAGE_MEMORY.
+      max-parallel: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && (vars.CI_SELF_HOSTED_BIGDISK_DOCKER > 0 && fromJSON(vars.CI_SELF_HOSTED_BIGDISK_DOCKER) || 4) || 18 }}
       # #3518: integration-shards' IT_SHARDS, every shard or the selected ones.
       matrix: ${{ fromJSON(needs.integration-shards.outputs.matrix) }}
     # Each shard's limit is its IT_SHARDS minutes; the test binaries are
