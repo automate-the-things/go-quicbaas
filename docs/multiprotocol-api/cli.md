@@ -134,7 +134,7 @@ them. Flags such as `--output`, `--consistency`, `--max-retries` and
 | `--tls-cert` | TLS client certificate file (mTLS) | - |
 | `--tls-key` | TLS client key file (mTLS) | - |
 | `--config` | Config file | `$HOME/.quicbaas.yaml` |
-| `--data-dir` | Data directory path | `./data` |
+| `--data-dir` | Data directory path. With `--transport embedded`, only a value given on the command line is used: the in-process server keeps its data there | `./data`; a temporary directory with `--transport embedded` |
 | `--log-level` | Log level (`trace`, `debug`, `info`, `warn`, `error`, `fatal`, `panic`) | `info` |
 | `--log-file` | Log file path, appended to when set | stderr |
 | `--fips` | Enable FIPS 140-3 mode | `false` |
@@ -162,7 +162,7 @@ scheduler commands included, applies this one rule.
 | `rest` | `https://host:port` |
 | `quic` | `host:port` |
 | `mcp` | `host:port` (JSON-RPC over WSS) |
-| `embedded` | not dialled; the CLI starts an in-process server |
+| `embedded` | not dialled; the CLI starts an in-process server. Its data is deleted when the command ends, unless `--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names a directory to keep it in |
 
 Two further switches apply under an explicit `--transport grpc`:
 
