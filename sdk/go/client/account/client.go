@@ -95,6 +95,16 @@ type Client interface {
 
 	// ReleaseSession gives a reservation back, for a spawn that failed.
 	ReleaseSession(ctx context.Context, req *ReleaseSessionRequest) (*SessionReservation, error)
+
+	// ListOrphanedAdmissions lists the tenant's turn admissions whose holding
+	// node is gone, optionally of one account. Such a record can refuse the
+	// session's next turn until it is cleared.
+	ListOrphanedAdmissions(ctx context.Context, req *ListOrphanedAdmissionsRequest) (*ListOrphanedAdmissionsResponse, error)
+
+	// ClearOrphanedAdmission clears one orphaned turn admission and returns
+	// it. The server records the clear in the audit log under the
+	// authenticated caller, and refuses an admission whose holder is live.
+	ClearOrphanedAdmission(ctx context.Context, req *ClearOrphanedAdmissionRequest) (*OrphanedAdmission, error)
 }
 
 // ReserveSessionRequest asks for one session slot on an account.
@@ -118,6 +128,59 @@ type ReleaseSessionRequest struct {
 // ReservationID satisfies it.
 type SessionReservation struct {
 	ReservationID string `json:"reservation_id"`
+}
+
+// OrphanedAdmission is one turn admission whose holding node is gone.
+type OrphanedAdmission struct {
+	TenantID  string `json:"tenant_id"`
+	AccountID string `json:"account_id"`
+	SessionID string `json:"session_id"`
+
+	// Holder names the node process and turn that took the admission, and
+	// Node the node alone.
+	Holder string `json:"holder"`
+	Node   string `json:"node"`
+	TurnID string `json:"turn_id"`
+
+	AdmittedAt time.Time `json:"admitted_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+
+	// Unrecorded is set when the turn had marked consumption it could not
+	// record.
+	Unrecorded bool `json:"unrecorded"`
+
+	// HoldsEntry is set when the admission keeps that consumption. It is
+	// recorded to the ledger before the admission is cleared.
+	HoldsEntry bool `json:"holds_entry"`
+}
+
+// ListOrphanedAdmissionsRequest selects which orphaned admissions to list.
+type ListOrphanedAdmissionsRequest struct {
+	// TenantID whose admissions to list. Required.
+	TenantID string `json:"tenant_id"`
+	// AccountID filters to one account when non-empty.
+	AccountID string `json:"account_id,omitempty"`
+
+	// Params pages, orders and searches the listing. The zero value takes
+	// the server's default page; see package page.
+	page.Params
+}
+
+// ListOrphanedAdmissionsResponse contains one page of the orphaned admissions.
+type ListOrphanedAdmissionsResponse struct {
+	Admissions []*OrphanedAdmission `json:"admissions"`
+
+	// Envelope carries how many records matched and where the next page
+	// starts; see package page.
+	page.Envelope
+}
+
+// ClearOrphanedAdmissionRequest names the admission to clear. The operator the
+// clear is audited under is the authenticated caller, never a request field.
+type ClearOrphanedAdmissionRequest struct {
+	TenantID  string `json:"tenant_id"`
+	AccountID string `json:"account_id"`
+	SessionID string `json:"session_id"`
 }
 
 // =============================================================================
@@ -829,6 +892,56 @@ func (c *client) sessionReservation(ctx context.Context, op, method string, req 
 		return nil, err
 	}
 	out, ok := resp.(*SessionReservation)
+	if !ok || out == nil {
+		return nil, errors.NewInternal(op, "invalid response type")
+	}
+	return out, nil
+}
+
+// ListOrphanedAdmissions lists the tenant's orphaned turn admissions.
+func (c *client) ListOrphanedAdmissions(ctx context.Context, req *ListOrphanedAdmissionsRequest) (*ListOrphanedAdmissionsResponse, error) {
+	const op = "account.ListOrphanedAdmissions"
+	if err := requireContext(ctx, op); err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, errors.NewInvalidInput(op, "request is required")
+	}
+	if req.TenantID == "" {
+		return nil, errors.NewInvalidInput(op, "tenant ID is required")
+	}
+
+	resp, err := c.transport.Request(ctx, serviceName, "ListOrphanedAdmissions", req)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return &ListOrphanedAdmissionsResponse{Admissions: []*OrphanedAdmission{}}, nil
+	}
+	list, ok := resp.(*ListOrphanedAdmissionsResponse)
+	if !ok {
+		return nil, errors.NewInternal(op, "invalid response type")
+	}
+	return list, nil
+}
+
+// ClearOrphanedAdmission clears one orphaned turn admission.
+func (c *client) ClearOrphanedAdmission(ctx context.Context, req *ClearOrphanedAdmissionRequest) (*OrphanedAdmission, error) {
+	const op = "account.ClearOrphanedAdmission"
+	if req == nil {
+		return nil, errors.NewInvalidInput(op, "request is required")
+	}
+	if err := requireIdentifiers(ctx, op, req.TenantID, req.AccountID); err != nil {
+		return nil, err
+	}
+	if req.SessionID == "" {
+		return nil, errors.NewInvalidInput(op, "session ID is required")
+	}
+	resp, err := c.transport.Request(ctx, serviceName, "ClearOrphanedAdmission", req)
+	if err != nil {
+		return nil, err
+	}
+	out, ok := resp.(*OrphanedAdmission)
 	if !ok || out == nil {
 		return nil, errors.NewInternal(op, "invalid response type")
 	}

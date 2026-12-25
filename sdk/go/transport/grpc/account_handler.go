@@ -53,6 +53,73 @@ var accountMethodMap = map[string]accountHandlerFunc{
 	"Materialize":      handleAccountMaterialize,
 	"ReserveSession":   handleAccountReserveSession,
 	"ReleaseSession":   handleAccountReleaseSession,
+
+	"ListOrphanedAdmissions": handleAccountListOrphanedAdmissions,
+	"ClearOrphanedAdmission": handleAccountClearOrphanedAdmission,
+}
+
+// handleAccountListOrphanedAdmissions lists the orphaned turn admissions.
+func handleAccountListOrphanedAdmissions(ctx context.Context, conn *grpc.ClientConn, req interface{}) (interface{}, error) {
+	const op = "grpc.account.ListOrphanedAdmissions"
+	sdkReq, ok := req.(*account.ListOrphanedAdmissionsRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput(op, "invalid request type")
+	}
+	paging := pageFieldsFromParams(sdkReq.Params)
+	resp, err := pb.NewAccountServiceClient(conn).ListOrphanedTurnAdmissions(ctx, &pb.ListOrphanedTurnAdmissionsRequest{
+		TenantId:  sdkReq.TenantID,
+		AccountId: sdkReq.AccountID,
+		Limit:     paging.limit,
+		Offset:    paging.offset,
+		Sort:      paging.sort,
+		Q:         paging.q,
+	})
+	if err != nil {
+		return nil, convertGRPCError(err, op)
+	}
+	out := &account.ListOrphanedAdmissionsResponse{
+		Admissions: make([]*account.OrphanedAdmission, 0, len(resp.Admissions)),
+		Envelope:   pageEnvelopeFromProto(resp.GetTotal(), resp.GetLimit(), resp.GetOffset(), resp.GetNextOffset()),
+	}
+	for _, a := range resp.Admissions {
+		out.Admissions = append(out.Admissions, orphanedAdmissionFromProto(a))
+	}
+	return out, nil
+}
+
+// handleAccountClearOrphanedAdmission clears one orphaned turn admission.
+func handleAccountClearOrphanedAdmission(ctx context.Context, conn *grpc.ClientConn, req interface{}) (interface{}, error) {
+	const op = "grpc.account.ClearOrphanedAdmission"
+	sdkReq, ok := req.(*account.ClearOrphanedAdmissionRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput(op, "invalid request type")
+	}
+	resp, err := pb.NewAccountServiceClient(conn).ClearOrphanedTurnAdmission(ctx, &pb.ClearOrphanedTurnAdmissionRequest{
+		TenantId: sdkReq.TenantID, AccountId: sdkReq.AccountID, SessionId: sdkReq.SessionID,
+	})
+	if err != nil {
+		return nil, convertGRPCError(err, op)
+	}
+	if resp.Admission == nil {
+		return nil, errors.NewInternal(op, "server returned no admission")
+	}
+	return orphanedAdmissionFromProto(resp.Admission), nil
+}
+
+// orphanedAdmissionFromProto converts one admission to the SDK type.
+func orphanedAdmissionFromProto(a *pb.OrphanedTurnAdmission) *account.OrphanedAdmission {
+	return &account.OrphanedAdmission{
+		TenantID:   a.GetTenantId(),
+		AccountID:  a.GetAccountId(),
+		SessionID:  a.GetSessionId(),
+		Holder:     a.GetHolder(),
+		Node:       a.GetNode(),
+		TurnID:     a.GetTurnId(),
+		AdmittedAt: timeFromUnix(a.GetAdmittedAtUnix()),
+		ExpiresAt:  timeFromUnix(a.GetExpiresAtUnix()),
+		Unrecorded: a.GetUnrecorded(),
+		HoldsEntry: a.GetHoldsEntry(),
+	}
 }
 
 // handleAccountReserveSession claims one session slot on an account.

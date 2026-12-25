@@ -494,6 +494,73 @@ func handleAccountReleaseSession(ctx context.Context, svc service.QuicBaaS, req 
 	return &accountSDK.SessionReservation{ReservationID: resp.ReservationID}, nil
 }
 
+// handleAccountListOrphanedAdmissions lists the orphaned turn admissions
+// in-process. The service takes the operator from the context, so a call with
+// no authenticated subject is refused here as on every other transport.
+func handleAccountListOrphanedAdmissions(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	const method = "ListOrphanedAdmissions"
+	r, ok := req.(*accountSDK.ListOrphanedAdmissionsRequest)
+	if !ok {
+		return nil, NewInvalidRequestTypeError(accountServiceName, method,
+			"*account.ListOrphanedAdmissionsRequest", typeNameOf(req))
+	}
+	tenantID, err := reservationTenant(ctx, r.TenantID, method)
+	if err != nil {
+		return nil, err
+	}
+	accountSvc, err := accountService(svc, method)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := accountSvc.ListOrphanedTurnAdmissions(ctx, &service.ListOrphanedTurnAdmissionsRequest{
+		TenantID: tenantID, AccountID: r.AccountID, Page: pageFromSDK(r.Params),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &accountSDK.ListOrphanedAdmissionsResponse{
+		Admissions: make([]*accountSDK.OrphanedAdmission, 0, len(resp.Admissions)),
+		Envelope: page.Envelope{
+			Total:      resp.Total,
+			Limit:      resp.Limit,
+			Offset:     resp.Offset,
+			NextOffset: resp.NextOffset,
+		},
+	}
+	for _, a := range resp.Admissions {
+		admission := accountSDK.OrphanedAdmission(a)
+		out.Admissions = append(out.Admissions, &admission)
+	}
+	return out, nil
+}
+
+// handleAccountClearOrphanedAdmission clears one orphaned turn admission
+// in-process, under the authenticated subject of the context.
+func handleAccountClearOrphanedAdmission(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	const method = "ClearOrphanedAdmission"
+	r, ok := req.(*accountSDK.ClearOrphanedAdmissionRequest)
+	if !ok {
+		return nil, NewInvalidRequestTypeError(accountServiceName, method,
+			"*account.ClearOrphanedAdmissionRequest", typeNameOf(req))
+	}
+	tenantID, err := reservationTenant(ctx, r.TenantID, method)
+	if err != nil {
+		return nil, err
+	}
+	accountSvc, err := accountService(svc, method)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := accountSvc.ClearOrphanedTurnAdmission(ctx, &service.ClearOrphanedTurnAdmissionRequest{
+		TenantID: tenantID, AccountID: r.AccountID, SessionID: r.SessionID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	admission := accountSDK.OrphanedAdmission(resp.Admission)
+	return &admission, nil
+}
+
 // releasedCredentialFromOrchestration converts a released envelope to the SDK
 // type, dropping the refresh grant (refresh token, token endpoint, client id).
 func releasedCredentialFromOrchestration(c *orchestration.AccountCredential) *accountSDK.ReleasedCredential {
