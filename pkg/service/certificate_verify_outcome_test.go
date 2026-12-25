@@ -46,6 +46,62 @@ func newVerifyOutcomeService(t *testing.T, caCommonName string) CertificateServi
 	})
 }
 
+// TestCertificateService_VerifyCertificateAcceptsEachUsage pins that the
+// extended key usage does not decide the answer: a client certificate of this
+// CA is as valid as a server certificate, until it is revoked. The
+// certificates come from SignCSR, where the CA honours the requested profile.
+func TestCertificateService_VerifyCertificateAcceptsEachUsage(t *testing.T) {
+	ctx := systemTenantCtx()
+	ca := xkmsca.NewCAService(t, "QuicBaaS #1661 Usage Root CA")
+	svc := NewCertificateService(&mockCAService{
+		signCSRFunc:           ca.SignCSR,
+		revokeCertificateFunc: ca.RevokeCertificate,
+		getCACertificateFunc:  ca.GetCACertificate,
+		isRevokedFunc:         ca.IsRevoked,
+	})
+
+	for _, usage := range []string{"server", "client"} {
+		t.Run(usage, func(t *testing.T) {
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err)
+			csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+				Subject: pkix.Name{CommonName: usage + ".example.com"},
+			}, key)
+			require.NoError(t, err)
+			signed, err := svc.SignCSR(ctx, &SignCSRRequest{
+				CSRPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})),
+				Usage:  usage,
+			})
+			require.NoError(t, err)
+			block, _ := pem.Decode([]byte(signed.CertificatePEM))
+			require.NotNil(t, block, "signed certificate is not PEM")
+			cert, err := x509.ParseCertificate(block.Bytes)
+			require.NoError(t, err)
+
+			if usage == "client" {
+				require.Contains(t, cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth)
+				require.NotContains(t, cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
+			}
+
+			resp, err := svc.VerifyCertificate(ctx, &VerifyCertificateRequest{CertificatePEM: signed.CertificatePEM})
+			require.NoError(t, err)
+			require.True(t, resp.Valid, "VerifyCertificate = invalid (%s), want valid", resp.ErrorMessage)
+
+			if usage != "client" {
+				return
+			}
+			revoked, err := svc.RevokeCertificate(ctx, &RevokeCertificateRequest{SerialNumber: cert.SerialNumber.Text(16)})
+			require.NoError(t, err)
+			require.True(t, revoked.Success)
+
+			resp, err = svc.VerifyCertificate(ctx, &VerifyCertificateRequest{CertificatePEM: signed.CertificatePEM})
+			require.NoError(t, err)
+			assert.False(t, resp.Valid, "VerifyCertificate accepted a revoked client certificate")
+			assert.Equal(t, "certificate is revoked", resp.ErrorMessage)
+		})
+	}
+}
+
 // TestCertificateService_VerifyCertificateRefusesAnotherIssuer pins that a
 // certificate of another CA is refused as a certificate, not as an error.
 func TestCertificateService_VerifyCertificateRefusesAnotherIssuer(t *testing.T) {
