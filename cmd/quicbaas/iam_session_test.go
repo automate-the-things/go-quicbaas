@@ -66,9 +66,7 @@ func TestGetCurrentSessionID_InvalidTokenFormat_NinetyBoost(t *testing.T) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	err = os.WriteFile(tokenPath, data, 0600)
+	err = cli.SaveToken(tokenPath, &tokenData)
 	require.NoError(t, err)
 
 	origHome := os.Getenv("HOME")
@@ -99,9 +97,7 @@ func TestGetCurrentSessionID_InvalidBase64Payload_NinetyBoost(t *testing.T) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	err = os.WriteFile(tokenPath, data, 0600)
+	err = cli.SaveToken(tokenPath, &tokenData)
 	require.NoError(t, err)
 
 	origHome := os.Getenv("HOME")
@@ -133,9 +129,7 @@ func TestGetCurrentSessionID_InvalidJSONPayload_NinetyBoost(t *testing.T) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	err = os.WriteFile(tokenPath, data, 0600)
+	err = cli.SaveToken(tokenPath, &tokenData)
 	require.NoError(t, err)
 
 	origHome := os.Getenv("HOME")
@@ -174,9 +168,7 @@ func TestGetCurrentSessionID_NoSessionIDClaim_NinetyBoost(t *testing.T) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	err = os.WriteFile(tokenPath, data, 0600)
+	err = cli.SaveToken(tokenPath, &tokenData)
 	require.NoError(t, err)
 
 	origHome := os.Getenv("HOME")
@@ -216,9 +208,7 @@ func TestGetCurrentSessionID_WithSidClaim_NinetyBoost(t *testing.T) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	err = os.WriteFile(tokenPath, data, 0600)
+	err = cli.SaveToken(tokenPath, &tokenData)
 	require.NoError(t, err)
 
 	origHome := os.Getenv("HOME")
@@ -258,9 +248,7 @@ func TestGetCurrentSessionID_WithSessionIDClaim_NinetyBoost(t *testing.T) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	err = os.WriteFile(tokenPath, data, 0600)
+	err = cli.SaveToken(tokenPath, &tokenData)
 	require.NoError(t, err)
 
 	origHome := os.Getenv("HOME")
@@ -299,9 +287,7 @@ func TestGetCurrentUserID_WithSubClaim_NinetyBoost(t *testing.T) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	err = os.WriteFile(tokenPath, data, 0600)
+	err = cli.SaveToken(tokenPath, &tokenData)
 	require.NoError(t, err)
 
 	origHome := os.Getenv("HOME")
@@ -340,9 +326,7 @@ func TestGetCurrentUserID_WithUserIDClaim_NinetyBoost(t *testing.T) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	err = os.WriteFile(tokenPath, data, 0600)
+	err = cli.SaveToken(tokenPath, &tokenData)
 	require.NoError(t, err)
 
 	origHome := os.Getenv("HOME")
@@ -381,9 +365,7 @@ func TestGetCurrentUserID_NoUserIDClaim_NinetyBoost(t *testing.T) {
 		TokenType:    "Bearer",
 		ExpiresAt:    time.Now().Add(time.Hour),
 	}
-	data, err := json.Marshal(tokenData)
-	require.NoError(t, err)
-	err = os.WriteFile(tokenPath, data, 0600)
+	err = cli.SaveToken(tokenPath, &tokenData)
 	require.NoError(t, err)
 
 	origHome := os.Getenv("HOME")

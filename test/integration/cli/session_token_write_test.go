@@ -5,7 +5,6 @@ package cli
 import (
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -72,11 +71,18 @@ func TestSaveTokenSharedHomeNeverExposesPartialFile(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	entries, err := os.ReadDir(filepath.Dir(path))
-	require.NoError(t, err)
-	require.Len(t, entries, 1, "no temporary token files may be left behind")
-
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	require.Equal(t, fs.FileMode(0o600), info.Mode().Perm())
+	var files []string
+	require.NoError(t, filepath.WalkDir(filepath.Dir(path), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		files = append(files, p)
+		require.Equal(t, fs.FileMode(0o600), info.Mode().Perm(), p)
+		return nil
+	}))
+	require.Len(t, files, 1, "no temporary token files may be left behind")
 }
