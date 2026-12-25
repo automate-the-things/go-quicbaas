@@ -231,12 +231,14 @@ func BackupListWithLimitCommand(limit int) CommandDef {
 	}
 }
 
-// BackupListWithStoragePathCommand returns a command to list backups from specific path.
+// BackupListWithStoragePathCommand returns a list that names a storage path,
+// which the command refuses.
 func BackupListWithStoragePathCommand(storagePath string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup list from %s", storagePath),
 		Args:           []string{"backup", "list", "--storage-path", storagePath},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
@@ -280,13 +282,14 @@ func BackupStatusGeneralCommand() CommandDef {
 	}
 }
 
-// BackupStatusWithStoragePathCommand returns a command to get backup status with storage path.
+// BackupStatusWithStoragePathCommand returns a status that names a storage
+// path, which the command refuses.
 func BackupStatusWithStoragePathCommand(backupID, storagePath string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup status %s from %s", backupID, storagePath),
 		Args:           []string{"backup", "status", backupID, "--storage-path", storagePath},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
@@ -448,7 +451,8 @@ func BackupDeleteInvalidIDCommand(backupID string) CommandDef {
 	}
 }
 
-// BackupDeleteWithStoragePathCommand returns a command to delete from specific path.
+// BackupDeleteWithStoragePathCommand returns a delete that names a storage
+// path, which the command refuses; nothing is deleted.
 func BackupDeleteWithStoragePathCommand(backupID, storagePath string, force bool) CommandDef {
 	args := []string{"backup", "delete", backupID, "--storage-path", storagePath}
 	if force {
@@ -457,8 +461,8 @@ func BackupDeleteWithStoragePathCommand(backupID, storagePath string, force bool
 	return CommandDef{
 		Name:           fmt.Sprintf("backup delete %s from %s", backupID, storagePath),
 		Args:           args,
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
@@ -495,26 +499,28 @@ func BackupVerifyCommand(backupID string) CommandDef {
 	}
 }
 
-// BackupVerifyWithStoragePathCommand returns a command to verify from specific path.
+// BackupVerifyWithStoragePathCommand returns a verify that names a storage
+// path, which the command refuses.
 func BackupVerifyWithStoragePathCommand(backupID, storagePath string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup verify %s from %s", backupID, storagePath),
 		Args:           []string{"backup", "verify", backupID, "--storage-path", storagePath},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
 		Timeout:        60 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
 	}
 }
 
-// BackupVerifyWithEncryptKeyCommand returns a verify command that passes a key.
+// BackupVerifyWithEncryptKeyCommand returns a verify that passes a key, which
+// the command refuses.
 func BackupVerifyWithEncryptKeyCommand(backupID, encryptKey string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup verify encrypted %s", backupID),
 		Args:           []string{"backup", "verify", backupID, "--encrypt-key", encryptKey},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
+		ExpectSuccess:  false,
+		ExpectError:    []string{"--encrypt-key is not supported"},
 		Timeout:        60 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,

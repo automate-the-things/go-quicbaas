@@ -303,7 +303,7 @@ func TestBackupListWithLimit(t *testing.T) {
 	})
 }
 
-// TestBackupListWithStoragePath tests listing backups from specific storage path.
+// TestBackupListWithStoragePath tests that a list naming a storage path is refused.
 func TestBackupListWithStoragePath(t *testing.T) {
 	RunForAllTransports(t, "BackupListWithStoragePath", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -315,12 +315,12 @@ func TestBackupListWithStoragePath(t *testing.T) {
 		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
-		// List backups from specific path
+		// A list that names a path is refused
 		listCmd := BackupListWithStoragePathCommand(storagePath)
 		runner.RunAndAssert(listCmd)
 
 		// Cleanup
-		cleanup := BackupDeleteWithStoragePathCommand(backupID, storagePath, true)
+		cleanup := BackupDeleteCommand(backupID, true)
 		runner.Run(cleanup)
 	})
 }
@@ -385,7 +385,7 @@ func TestBackupStatusNoBackupID(t *testing.T) {
 	})
 }
 
-// TestBackupStatusWithStoragePath tests getting backup status with storage path.
+// TestBackupStatusWithStoragePath tests that a status naming a storage path is refused.
 func TestBackupStatusWithStoragePath(t *testing.T) {
 	RunForAllTransports(t, "BackupStatusWithPath", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -397,12 +397,12 @@ func TestBackupStatusWithStoragePath(t *testing.T) {
 		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
-		// Get backup status
+		// A status that names a path is refused
 		statusCmd := BackupStatusWithStoragePathCommand(backupID, storagePath)
 		runner.RunAndAssert(statusCmd)
 
 		// Cleanup
-		cleanup := BackupDeleteWithStoragePathCommand(backupID, storagePath, true)
+		cleanup := BackupDeleteCommand(backupID, true)
 		runner.Run(cleanup)
 	})
 }
@@ -512,7 +512,7 @@ func TestBackupRestoreWithStoragePath(t *testing.T) {
 		runner.RunAndAssert(restoreCmd)
 
 		// Cleanup
-		cleanup := BackupDeleteWithStoragePathCommand(backupID, storagePath, true)
+		cleanup := BackupDeleteCommand(backupID, true)
 		runner.Run(cleanup)
 	})
 }
@@ -539,7 +539,7 @@ func TestBackupRestoreWithAllOptions(t *testing.T) {
 		runner.RunAndAssert(restoreCmd)
 
 		// Cleanup
-		cleanup := BackupDeleteWithStoragePathCommand(backupID, storagePath, true)
+		cleanup := BackupDeleteCommand(backupID, true)
 		runner.Run(cleanup)
 	})
 }
@@ -588,7 +588,7 @@ func TestBackupDelete(t *testing.T) {
 	})
 }
 
-// TestBackupDeleteWithStoragePath tests deleting from specific storage path.
+// TestBackupDeleteWithStoragePath tests that a delete naming a storage path is refused.
 func TestBackupDeleteWithStoragePath(t *testing.T) {
 	RunForAllTransports(t, "BackupDeleteStoragePath", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -600,9 +600,14 @@ func TestBackupDeleteWithStoragePath(t *testing.T) {
 		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
-		// Delete from specific path
+		// A delete that names a path is refused and leaves the backup
 		deleteCmd := BackupDeleteWithStoragePathCommand(backupID, storagePath, true)
 		runner.RunAndAssert(deleteCmd)
+		runner.RunAndAssert(BackupVerifyCommand(backupID))
+
+		// Cleanup
+		cleanup := BackupDeleteCommand(backupID, true)
+		runner.Run(cleanup)
 	})
 }
 
@@ -672,7 +677,7 @@ func TestBackupVerify(t *testing.T) {
 	})
 }
 
-// TestBackupVerifyWithStoragePath tests verifying from specific storage path.
+// TestBackupVerifyWithStoragePath tests that a verify naming a storage path is refused.
 func TestBackupVerifyWithStoragePath(t *testing.T) {
 	RunForAllTransports(t, "BackupVerifyStoragePath", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -684,17 +689,17 @@ func TestBackupVerifyWithStoragePath(t *testing.T) {
 		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
-		// Verify from specific path
+		// A verify that names a path is refused
 		verifyCmd := BackupVerifyWithStoragePathCommand(backupID, storagePath)
 		runner.RunAndAssert(verifyCmd)
 
 		// Cleanup
-		cleanup := BackupDeleteWithStoragePathCommand(backupID, storagePath, true)
+		cleanup := BackupDeleteCommand(backupID, true)
 		runner.Run(cleanup)
 	})
 }
 
-// TestBackupVerifyEncrypted tests verifying a backup with a key passed.
+// TestBackupVerifyEncrypted tests that a verify that passes a key is refused.
 func TestBackupVerifyEncrypted(t *testing.T) {
 	RunForAllTransports(t, "BackupVerifyEncrypted", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -706,7 +711,7 @@ func TestBackupVerifyEncrypted(t *testing.T) {
 		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
-		// Verify, passing a key
+		// A verify that passes a key is refused
 		verifyCmd := BackupVerifyWithEncryptKeyCommand(backupID, encryptKey)
 		runner.RunAndAssert(verifyCmd)
 
