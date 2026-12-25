@@ -17,7 +17,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/iam/oktaprovision"
+	"github.com/jeremyhahn/go-quicbaas/pkg/idp/okta"
 )
 
 // OktaOnboardingError indicates a failure during one-step Okta tenant
@@ -106,7 +106,7 @@ type OktaOnboardingRequest struct {
 	// GroupsClaimFilter scopes which Okta group names appear in the token. When
 	// zero-valued the orchestrator derives a STARTS_WITH filter from the common
 	// prefix of the role-group names; set it explicitly to override.
-	GroupsClaimFilter oktaprovision.GroupsClaimFilter
+	GroupsClaimFilter okta.GroupsClaimFilter
 
 	// Scopes overrides the OAuth scopes requested. Defaults to
 	// ["openid", "email", "profile", "groups"] so the groups claim is emitted.
@@ -129,7 +129,7 @@ type OktaOnboardingResult struct {
 	Provider *ExternalProvider
 
 	// OktaResult is the raw provisioning result (issuer/clientID/secret/groups).
-	OktaResult *oktaprovision.Result
+	OktaResult *okta.Result
 
 	// RegisteredDomains are the email domains bound to the tenant in the HRD.
 	RegisteredDomains []string
@@ -140,14 +140,14 @@ type OktaOnboardingResult struct {
 // directory. It is the single entry point that takes an operator from
 // "Okta org + token + domains" to a working, HRD-routable broker provider.
 type OktaOnboarder struct {
-	provisioner *oktaprovision.Provisioner
+	provisioner *okta.Provisioner
 	federation  FederationManager
 	hrd         *HomeRealmDirectory
 }
 
 // NewOktaOnboarder builds an onboarder. All three collaborators are required;
 // the constructor fails closed if any is nil.
-func NewOktaOnboarder(provisioner *oktaprovision.Provisioner, federation FederationManager, hrd *HomeRealmDirectory) (*OktaOnboarder, error) {
+func NewOktaOnboarder(provisioner *okta.Provisioner, federation FederationManager, hrd *HomeRealmDirectory) (*OktaOnboarder, error) {
 	if provisioner == nil {
 		return nil, &OktaOnboardingError{Step: "init", Err: &MissingCollaboratorError{Name: "provisioner"}}
 	}
@@ -175,7 +175,7 @@ func (e *MissingCollaboratorError) Error() string {
 
 // OnboardTenant runs the full one-step onboarding, fail-closed, in order:
 //
-//  1. oktaprovision.ProvisionApp — create/reuse the Okta OAuth app + role groups
+//  1. okta.ProvisionApp — create/reuse the Okta OAuth app + role groups
 //     and configure the groups scope/claim/policy, yielding the issuer, client
 //     credentials, and resolved group IDs.
 //  2. FederationManager.RegisterProvider — build an ExternalProvider from the
@@ -195,7 +195,7 @@ func (o *OktaOnboarder) OnboardTenant(ctx context.Context, req OktaOnboardingReq
 	}
 
 	// Step 1: provision the Okta org.
-	provReq := oktaprovision.ProvisionRequest{
+	provReq := okta.ProvisionRequest{
 		APIToken:           req.APIToken,
 		OrgName:            req.OrgName,
 		AppLabel:           req.AppLabel,
@@ -271,10 +271,10 @@ func (e *OnboardingInputError) Error() string {
 // toProvisionRoleGroups maps the onboarding role groups to provisioner role
 // groups (name + description only; the role binding stays on the federation
 // side).
-func (r *OktaOnboardingRequest) toProvisionRoleGroups() []oktaprovision.RoleGroup {
-	out := make([]oktaprovision.RoleGroup, 0, len(r.RoleGroups))
+func (r *OktaOnboardingRequest) toProvisionRoleGroups() []okta.RoleGroup {
+	out := make([]okta.RoleGroup, 0, len(r.RoleGroups))
 	for _, rg := range r.RoleGroups {
-		out = append(out, oktaprovision.RoleGroup{Name: rg.Name, Description: rg.Description})
+		out = append(out, okta.RoleGroup{Name: rg.Name, Description: rg.Description})
 	}
 	return out
 }
@@ -283,7 +283,7 @@ func (r *OktaOnboardingRequest) toProvisionRoleGroups() []oktaprovision.RoleGrou
 // derives a STARTS_WITH filter from the longest common prefix of the role-group
 // names so only this tenant's groups appear in the token. When no shared prefix
 // exists, the zero filter is returned (provisioner skips the filter).
-func (r *OktaOnboardingRequest) resolveGroupsClaimFilter() oktaprovision.GroupsClaimFilter {
+func (r *OktaOnboardingRequest) resolveGroupsClaimFilter() okta.GroupsClaimFilter {
 	if r.GroupsClaimFilter.Type != "" {
 		return r.GroupsClaimFilter
 	}
@@ -294,16 +294,16 @@ func (r *OktaOnboardingRequest) resolveGroupsClaimFilter() oktaprovision.GroupsC
 	prefix := longestCommonPrefix(names)
 	prefix = strings.TrimRight(prefix, " ")
 	if prefix == "" {
-		return oktaprovision.GroupsClaimFilter{}
+		return okta.GroupsClaimFilter{}
 	}
-	return oktaprovision.GroupsClaimFilter{Type: "STARTS_WITH", Value: prefix}
+	return okta.GroupsClaimFilter{Type: "STARTS_WITH", Value: prefix}
 }
 
 // buildProvider constructs the ExternalProvider from the provisioning result and
 // the request policy: issuer/clientID/secret/scopes from Okta, GroupRoleMapping
 // entries keyed on the Okta group NAME (which the IdP emits in the groups
 // claim), and AllowedEmailDomains from the request domains.
-func (r *OktaOnboardingRequest) buildProvider(result *oktaprovision.Result) *ExternalProvider {
+func (r *OktaOnboardingRequest) buildProvider(result *okta.Result) *ExternalProvider {
 	scopes := r.Scopes
 	if len(scopes) == 0 {
 		scopes = []string{"openid", "email", "profile", "groups"}

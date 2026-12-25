@@ -190,7 +190,7 @@ func TestResolveContainerRuntime_UnknownSelectorIsTypedError(t *testing.T) {
 	t.Parallel()
 
 	recorder := &recordingRuntimeFactory{available: []string{"docker"}}
-	rt, err := resolveContainerRuntime(ContainerRuntimeSelector("runc"), &testLogger{t: t}, recorder.factory())
+	rt, err := resolveContainerRuntime(ContainerRuntimeSelector("runc"), newTestLogger(t), recorder.factory())
 	if rt != nil {
 		t.Fatalf("expected no runtime for an unknown selector, got %T", rt)
 	}

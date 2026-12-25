@@ -60,6 +60,24 @@ func openBundleFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	return keepRegularFile(path, file)
+}
+
+// openBundleFileForRead opens path, a file in a bundle, for reading. Unlike
+// openBundleFile it inspects the entry before it opens it, through
+// openRegularNoFollow, so a device node's driver is never asked to open it;
+// the open file is then checked again as openBundleFile checks it.
+func openBundleFileForRead(path string) (*os.File, error) {
+	file, err := openRegularNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	return keepRegularFile(path, file)
+}
+
+// keepRegularFile returns file, opened from path, when it is a regular file,
+// and otherwise closes it and refuses it with errNotRegularFile.
+func keepRegularFile(path string, file *os.File) (*os.File, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return nil, errors.Join(err, file.Close())
@@ -71,9 +89,9 @@ func openBundleFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
 }
 
 // readUnitStateFile reads the unit state file at path through
-// openBundleFile, refusing one larger than maxUnitStateSize.
+// openBundleFileForRead, refusing one larger than maxUnitStateSize.
 func readUnitStateFile(path string) ([]byte, error) {
-	file, err := openBundleFile(path, os.O_RDONLY, 0)
+	file, err := openBundleFileForRead(path)
 	if err != nil {
 		return nil, err
 	}
