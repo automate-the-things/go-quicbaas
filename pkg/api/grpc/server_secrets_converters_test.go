@@ -326,6 +326,25 @@ func TestConvertProtoSecretRotationPolicy_AllCases(t *testing.T) {
 		assert.Equal(t, 0, result.RetainVersions)
 	})
 
+	t.Run("omitted_deadline_is_unset_not_epoch", func(t *testing.T) {
+		// The gRPC client sends an omitted next_rotation as zero. Read as
+		// the Unix epoch, the service would persist a 1970 deadline and
+		// rotate at the first scan; read as unset, it schedules one
+		// interval out.
+		result := convertProtoSecretRotationPolicy(&pb.SecretRotationPolicy{
+			Enabled: true, IntervalSeconds: 30 * 86400, NextRotation: 0,
+		})
+		require.NotNil(t, result)
+		assert.True(t, result.NextRotation.IsZero(), "an omitted deadline is unset, got %s", result.NextRotation)
+
+		deadline := time.Now().Add(time.Hour).Truncate(time.Second)
+		result = convertProtoSecretRotationPolicy(&pb.SecretRotationPolicy{
+			Enabled: true, IntervalSeconds: 3600, NextRotation: deadline.Unix(),
+		})
+		require.NotNil(t, result)
+		assert.True(t, deadline.Equal(result.NextRotation), "a deadline that is set is kept")
+	})
+
 	t.Run("proto_policy_with_large_interval", func(t *testing.T) {
 		protoPolicy := &pb.SecretRotationPolicy{
 			Enabled:         true,
