@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -173,7 +174,7 @@ func (h *IAMHeartbeatRecoverer) Recover(ctx context.Context, r *http.Request, te
 		Name:     nodeID,
 		Host:     host,
 		// Re-published from a heartbeat, which is not probed.
-		Reachability: string(orchestration.FleetNodeReachabilityUnverified),
+		Reachability: string(fleetregistry.FleetNodeReachabilityUnverified),
 		Backends:     backends,
 		NodeType:     "agent-runtime",
 		Kind:         "daemon",
