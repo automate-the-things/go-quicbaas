@@ -185,6 +185,32 @@ func handleOrchestratorListFleetPlacementConsents(ctx context.Context, svc servi
 	return &orchestratorSDK.ListFleetPlacementConsentsResponse{Requests: out, Count: len(out)}, nil
 }
 
+func handleOrchestratorListFleetPlacementActuations(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	const method = "ListFleetPlacementActuations"
+	r, ok := req.(*orchestratorSDK.ListFleetPlacementActuationsRequest)
+	if !ok {
+		return nil, NewInvalidRequestTypeError("quicbaas.Orchestrator", method,
+			"*orchestrator.ListFleetPlacementActuationsRequest", typeNameOf(req))
+	}
+	fp, err := fleetPlacementOf(svc, method)
+	if err != nil {
+		return nil, err
+	}
+	records, err := fp.ListActuations(ctx, r.TenantID, r.Spec)
+	if err != nil {
+		return nil, err
+	}
+	converted, err := convertFleetPlacement[[]*orchestratorSDK.FleetPlacementActuation](records)
+	if err != nil {
+		return nil, err
+	}
+	out := *converted
+	if out == nil {
+		out = []*orchestratorSDK.FleetPlacementActuation{}
+	}
+	return &orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: out, Count: len(out)}, nil
+}
+
 func handleOrchestratorAnswerFleetPlacementConsent(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	const method = "AnswerFleetPlacementConsent"
 	r, ok := req.(*orchestratorSDK.AnswerFleetPlacementConsentRequest)

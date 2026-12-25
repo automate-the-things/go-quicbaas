@@ -124,6 +124,32 @@ func (h *orchestratorHandler) handleListFleetPlacementConsents(ctx context.Conte
 	return &resp, nil
 }
 
+func (h *orchestratorHandler) handleListFleetPlacementActuations(ctx context.Context, req interface{}) (interface{}, error) {
+	sdkReq, ok := req.(*orchestrator.ListFleetPlacementActuationsRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput("orchestrator.ListFleetPlacementActuations", "invalid request type")
+	}
+	path := "/api/v1/fleet/placement-actuations"
+	query := neturl.Values{}
+	if sdkReq.TenantID != "" {
+		query.Set("tenant_id", sdkReq.TenantID)
+	}
+	if sdkReq.Spec != "" {
+		query.Set("spec", sdkReq.Spec)
+	}
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	var resp orchestrator.ListFleetPlacementActuationsResponse
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Actuations == nil {
+		resp.Actuations = []*orchestrator.FleetPlacementActuation{}
+	}
+	return &resp, nil
+}
+
 func (h *orchestratorHandler) handleAnswerFleetPlacementConsent(ctx context.Context, req interface{}) (interface{}, error) {
 	sdkReq, ok := req.(*orchestrator.AnswerFleetPlacementConsentRequest)
 	if !ok {
