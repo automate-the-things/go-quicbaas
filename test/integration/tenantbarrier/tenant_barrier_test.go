@@ -772,7 +772,7 @@ func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 	}
 
 	t.Run("init_permission_denied", func(t *testing.T) {
-		_, err := client.Init(rpcCtx, &qrdbv1.TenantBarrierInitRequest{
+		_, err := client.InitComplete(rpcCtx, &qrdbv1.TenantBarrierInitRequest{
 			TenantId: tenantID,
 			Strategy: "none",
 		})
