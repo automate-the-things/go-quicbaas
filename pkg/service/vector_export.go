@@ -135,7 +135,9 @@ func invalidExportInput(op string, err error) error {
 }
 
 // ExportVectors reads every vector of a namespace in batches and passes each
-// encoded batch to send. An empty namespace yields one empty final chunk.
+// encoded batch to send. An empty namespace yields one empty final chunk. A
+// storage that can read a whole namespace is read once, so each vector is
+// exported exactly once.
 func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequest, send func(*ExportVectorsChunk) error) error {
 	const op = "vector.Export"
 	if req == nil || req.Namespace == "" {
@@ -152,25 +154,20 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 	// full page look like the last one.
 	batchSize = min(batchSize, maxSearchByMetadataLimit)
 
+	readPage, err := exportPages(ctx, vs, req, batchSize)
+	if err != nil {
+		return err
+	}
+
 	var totalExported int64
 	var batchNumber int32
 	offset := 0
 	for {
-		resp, err := vs.SearchByMetadata(ctx, &SearchByMetadataRequest{
-			Namespace:       req.Namespace,
-			Filters:         make(map[string]interface{}),
-			FilterOperator:  "AND",
-			Limit:           batchSize,
-			Offset:          offset,
-			IncludeVectors:  true,
-			IncludeMetadata: true,
-			ShardID:         req.ShardID,
-			Consistency:     ConsistencyLevelLinearizable,
-		})
+		results, isFinal, err := readPage(offset)
 		if err != nil {
 			return err
 		}
-		if len(resp.Results) == 0 {
+		if len(results) == 0 {
 			if batchNumber == 0 {
 				return send(&ExportVectorsChunk{Data: []byte{}, BatchNumber: 1, IsFinal: true})
 			}
@@ -178,7 +175,7 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 		}
 
 		batchNumber++
-		entries := vectorDataToExportEntries(resp.Results)
+		entries := vectorDataToExportEntries(results)
 		data, err := encodeExportBatch(&VectorExportBatch{
 			Vectors:   entries,
 			Namespace: req.Namespace,
@@ -189,7 +186,6 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 			return WrapError(err, dberrors.ErrInternal, op, "encode export batch")
 		}
 
-		isFinal := len(resp.Results) < batchSize
 		if err := send(&ExportVectorsChunk{
 			Data:            data,
 			VectorsExported: int64(len(entries)),
@@ -203,7 +199,7 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 			return nil
 		}
 		totalExported += int64(len(entries))
-		offset += len(resp.Results)
+		offset += len(results)
 	}
 }
 

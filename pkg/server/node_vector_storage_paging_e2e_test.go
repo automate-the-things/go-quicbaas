@@ -17,6 +17,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -113,4 +114,42 @@ func TestVectorService_IndexLoadsEveryPage(t *testing.T) {
 		require.Len(t, resp.Results, 1, "search for vector %d", id)
 		assert.Equal(t, uint64(id), resp.Results[0].ID, "nearest neighbour of vector %d", id)
 	}
+}
+
+// TestVectorService_ExportHoldsEveryVectorOnce checks that an export from the
+// node holds each vector once when the namespace is an exact multiple of the
+// batch size, and that it ends with the last full batch.
+func TestVectorService_ExportHoldsEveryVectorOnce(t *testing.T) {
+	client := newEmbeddedVectorClient(t)
+	storage := newNodeVectorStorage(client)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
+
+	const ns = "paging-export"
+	seedPagingNamespace(t, ctx, storage, ns)
+
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	svc, err := service.NewVectorService(storage, logger.NewAdapter(log))
+	require.NoError(t, err)
+
+	exported := 0
+	ids := make(map[string]struct{}, pagingVectorCount)
+	var finals []bool
+	err = service.ExportVectors(ctx, svc, &service.ExportVectorsRequest{Namespace: ns, BatchSize: 125},
+		func(c *service.ExportVectorsChunk) error {
+			var batch service.VectorExportBatch
+			if err := json.Unmarshal(c.Data, &batch); err != nil {
+				return err
+			}
+			for _, v := range batch.Vectors {
+				ids[v.ID] = struct{}{}
+			}
+			exported += len(batch.Vectors)
+			finals = append(finals, c.IsFinal)
+			return nil
+		})
+	require.NoError(t, err)
+	assert.Len(t, ids, pagingVectorCount, "every vector is exported")
+	assert.Equal(t, pagingVectorCount, exported, "no vector is exported twice")
+	assert.Equal(t, []bool{false, true}, finals, "two chunks, only the last one final")
 }
