@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"gopkg.in/yaml.v3"
 )
 
 // DefaultNamespace is the namespace of a document that names none.
@@ -59,54 +58,16 @@ func invalid(field, format string, args ...any) error {
 	return &orchestration.InputValidationError{Field: field, Message: fmt.Sprintf(format, args...)}
 }
 
-// toJSON returns raw as JSON: a JSON document as is, a YAML document
-// converted.
-func toJSON(raw []byte) ([]byte, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, invalid("", "the document is empty")
-	}
-	if trimmed[0] == '{' {
-		return trimmed, nil
-	}
-	var v any
-	if err := yaml.Unmarshal(trimmed, &v); err != nil {
-		return nil, invalid("", "the document is neither JSON nor YAML: %v", err)
-	}
-	if _, ok := v.(map[string]any); !ok {
-		return nil, invalid("", "the document is not an object")
-	}
-	out, err := json.Marshal(v)
-	if err != nil {
-		return nil, invalid("", "the YAML document has no JSON form: %v", err)
-	}
-	return out, nil
-}
-
-// decodeStrict decodes data into v, refusing an unknown field and trailing
-// data.
-func decodeStrict(data []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	if dec.More() {
-		return fmt.Errorf("trailing data after the document")
-	}
-	return nil
-}
-
 // decodeEnvelope decodes and validates the envelope and metadata of raw,
 // applying the metadata defaults. The spec is not validated here.
 func decodeEnvelope(raw []byte) (*Document, error) {
-	data, err := toJSON(raw)
+	tree, err := parseTree(raw)
 	if err != nil {
 		return nil, err
 	}
 	var doc Document
-	if err := decodeStrict(data, &doc); err != nil {
-		return nil, invalid("", "%v", err)
+	if err := decodeTree("", tree, &doc); err != nil {
+		return nil, err
 	}
 	if doc.APIVersion == "" {
 		return nil, invalid("apiVersion", "required")
@@ -122,6 +83,9 @@ func decodeEnvelope(raw []byte) (*Document, error) {
 	}
 	if len(bytes.TrimSpace(doc.Spec)) == 0 || bytes.Equal(bytes.TrimSpace(doc.Spec), []byte("null")) {
 		return nil, invalid("spec", "required")
+	}
+	if spec := bytes.TrimSpace(doc.Spec); spec[0] != '{' {
+		return nil, invalid("spec", "must be an object")
 	}
 	return &doc, nil
 }
@@ -142,5 +106,5 @@ func validateMetadata(m *Metadata) error {
 	if strings.HasPrefix(m.Namespace, "sys-") || strings.HasPrefix(m.Namespace, "ext-") {
 		return invalid("metadata.namespace", "%q is reserved: namespaces beginning sys- and ext- are refused to a tenant's own descriptors", m.Namespace)
 	}
-	return nil
+	return validateLabels("metadata.labels", m.Labels)
 }

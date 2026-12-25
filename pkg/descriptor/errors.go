@@ -38,8 +38,11 @@ func (e *UnregisteredKindError) Error() string {
 	return fmt.Sprintf("descriptor: kind %q (apiVersion %q) is not registered", e.Kind, e.APIVersion)
 }
 
-// Unwrap returns ErrUnregisteredKind.
-func (e *UnregisteredKindError) Unwrap() error { return ErrUnregisteredKind }
+// Unwrap returns ErrUnregisteredKind and the InputValidationError of the
+// `kind` field, so every transport maps it to its invalid-argument status.
+func (e *UnregisteredKindError) Unwrap() []error {
+	return []error{ErrUnregisteredKind, invalid("kind", "%q is not registered", e.Kind)}
+}
 
 // WriterClassError refuses a write or a delete of an object that another
 // writer class manages.
