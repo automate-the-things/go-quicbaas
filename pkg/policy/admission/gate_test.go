@@ -37,17 +37,18 @@ func (f *fakeDocs) Evaluate(_ context.Context, tenant string, kind policy.Kind, 
 	return f.decision, f.err
 }
 
-// fakeStored answers whether the retired admission document is stored.
-type fakeStored struct {
-	present bool
-	err     error
+// byKind answers per kind: a kind it has no entry for is policy.ErrNotFound.
+type byKind map[policy.Kind]struct {
+	decision policy.Decision
+	err      error
 }
 
-func (f fakeStored) Present(_ context.Context, _ string, kind policy.Kind, _ string) (bool, error) {
-	if kind != policy.KindAdmission {
-		return false, nil
+func (b byKind) Evaluate(_ context.Context, _ string, kind policy.Kind, _ string, _ any) (policy.Decision, error) {
+	r, ok := b[kind]
+	if !ok {
+		return policy.Decision{}, policy.ErrNotFound
 	}
-	return f.present, f.err
+	return r.decision, r.err
 }
 
 func TestGate_AsksForTheProjectsAdmissionDocument(t *testing.T) {
@@ -81,9 +82,13 @@ func TestGate_Decisions(t *testing.T) {
 		{"allowing document admits", Gate{Docs: &fakeDocs{decision: policy.Decision{Allow: true}}}, open, false, false},
 		{"unverifiable document fails closed", Gate{Docs: &fakeDocs{err: policy.ErrBadSignature}}, open, false, true},
 		{"unavailable document service fails closed", Gate{Docs: &fakeDocs{err: errors.New("policy documents unavailable")}}, open, false, true},
-		{"absent intake, none under the retired kind admits", Gate{Docs: &fakeDocs{err: policy.ErrNotFound}, Stored: fakeStored{}}, open, false, false},
-		{"absent intake, a document under the retired kind refuses", Gate{Docs: &fakeDocs{err: policy.ErrNotFound}, Stored: fakeStored{present: true}}, open, true, true},
-		{"absent intake, an unreadable store fails closed", Gate{Docs: &fakeDocs{err: policy.ErrNotFound}, Stored: fakeStored{err: errors.New("store down")}}, open, false, true},
+		{"absent intake, a closed legacy admission document refuses", Gate{Docs: byKind{policy.KindAdmission: {decision: policy.Decision{Reason: "intake closed"}}}}, open, true, true},
+		{"absent intake, an open legacy admission document admits", Gate{Docs: byKind{policy.KindAdmission: {decision: policy.Decision{Allow: true}}}}, open, false, false},
+		{"absent intake, an unverifiable legacy admission document fails closed", Gate{Docs: byKind{policy.KindAdmission: {err: policy.ErrBadSignature}}}, open, false, true},
+		{"an intake document decides before a legacy one", Gate{Docs: byKind{
+			policy.KindIntake:    {decision: policy.Decision{Allow: true}},
+			policy.KindAdmission: {decision: policy.Decision{Reason: "intake closed"}},
+		}}, open, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
