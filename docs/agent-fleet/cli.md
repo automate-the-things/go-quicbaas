@@ -67,13 +67,14 @@ the `FleetRuntime` gRPC service on `--bind`.
 quicbaas fleet serve \
   --server https://quicbaas.example.com:8443 --tenant acme \
   --node-cert agent.crt --node-key agent.key --server-ca server-ca.crt \
+  --member-ca member-ca.crt \
   --backends acp,ollama --max-concurrent-jobs 4
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--server`, `--tenant`, `--node-cert`, `--node-key`, `--server-ca` | required | Control plane, tenant and mTLS identity. Required unless `--config` supplies them. |
-| `--config` | | Daemon config file (the `node:` schema of the node spec). Precedence: flag defaults < file < flags set. |
+| `--config` | | Daemon config file (the `node:` schema of the node spec). Precedence: flag defaults < file < environment < flags set. |
 | `--bind` | `127.0.0.1:9091` | Runtime gRPC listen address. |
 | `--advertise` | derived from `--bind` | The `host:port` the control plane dials; also `QUICBAAS_ADVERTISE_ADDR` ([user.md](user.md#the-address-the-control-plane-dials)). |
 | `--member-ca` | | The CA of the control plane's member certificates; required to serve the runtime link. |
@@ -105,7 +106,11 @@ quicbaas fleet serve \
 
 Enrollment retries forever on transient failures and exits 1 at once on
 terminal ones ([architecture.md](architecture.md#design-decisions-and-rejected-alternatives)).
-The cert and key may also come from `QUICBAAS_NODE_CERT` / `QUICBAAS_NODE_KEY`.
+The cert and key come from `--node-cert` and `--node-key`, or from the
+`--config` file. `fleet serve` reads only `QUICBAAS_ADVERTISE_ADDR` and
+`OLLAMA_URL` from the environment. `QUICBAAS_NODE_CERT` and
+`QUICBAAS_NODE_KEY` are variables of the packaged systemd unit, which passes
+their values as flags.
 Credentials earned by enrollment persist as `credentials.json` under
 `--work-dir`.
 
