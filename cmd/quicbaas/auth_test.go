@@ -243,7 +243,7 @@ func TestAuthLogoutCommand_Errors(t *testing.T) {
 			setupToken:    true,
 			tokenFile:     filepath.Join(tmpDir, "invalid"),
 			tokenContent:  "invalid json",
-			expectedError: "failed to parse token file",
+			expectedError: "is not a token store",
 		},
 	}
 
@@ -440,7 +440,7 @@ func TestAuthStatusCommand_Errors(t *testing.T) {
 			setupToken:    true,
 			tokenContent:  "invalid json",
 			tokenFile:     filepath.Join(tmpDir, "invalid_token"),
-			expectedError: "failed to parse token file",
+			expectedError: "is not a token store",
 		},
 	}
 
@@ -618,10 +618,10 @@ func TestTokenStorage(t *testing.T) {
 		err := cli.SaveToken(tokenFile, token)
 		require.NoError(t, err)
 
-		// Check file permissions
+		// Check the store is closed to other users
 		info, err := os.Stat(tokenFile)
 		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 
 		loadedToken, err := cli.LoadToken(tokenFile)
 		require.NoError(t, err)

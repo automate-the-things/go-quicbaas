@@ -15,14 +15,18 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -30,826 +34,464 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
-// =============================================================================
-// Mock KV Transport for kvParameterManager tests
-// =============================================================================
+// errParamStorage is the storage failure the parameter tests inject.
+var errParamStorage = errors.New("raft unavailable")
 
-// mockKVTransport implements transport.Transport and transport.KVClient
-// for unit testing the kvParameterManager with the qrdb SDK client.
-type mockKVTransport struct {
-	getFn    func(ctx context.Context, key string) ([]byte, error)
-	putFn    func(ctx context.Context, key string, value []byte) error
-	deleteFn func(ctx context.Context, key string) error
-	listFn   func(ctx context.Context, prefix string) ([]string, error)
-	scanFn   func(ctx context.Context, prefix string) (map[string][]byte, error)
+// paramTransport is a client transport over go-qrdb's in-memory store. fail,
+// when set, may refuse a call by its verb. Parameters declare no index, so the
+// index client is nil.
+type paramTransport struct {
+	qrdbtransport.IndexClient
+	mem  *qkvstore.MemoryKVStore
+	fail func(verb string) error
 }
 
-func (m *mockKVTransport) Connect(_ context.Context) error { return nil }
-func (m *mockKVTransport) Close() error                    { return nil }
-func (m *mockKVTransport) Healthy(_ context.Context) bool  { return true }
-func (m *mockKVTransport) Request(_ context.Context, _ string, _, _ any) error {
-	return nil
-}
-
-func (m *mockKVTransport) Get(ctx context.Context, key string, _ ...qrdbtransport.ReadOption) ([]byte, error) {
-	if m.getFn != nil {
-		return m.getFn(ctx, key)
+func (p *paramTransport) check(verb string) error {
+	if p.fail == nil {
+		return nil
 	}
-	return nil, &qrdbtransport.KeyNotFoundError{Key: key}
+	return p.fail(verb)
 }
 
-func (m *mockKVTransport) Put(ctx context.Context, key string, value []byte, _ ...qrdbtransport.WriteOption) error {
-	if m.putFn != nil {
-		return m.putFn(ctx, key, value)
-	}
-	return nil
-}
+func (p *paramTransport) Connect(context.Context) error                   { return nil }
+func (p *paramTransport) Close() error                                    { return nil }
+func (p *paramTransport) Healthy(context.Context) bool                    { return true }
+func (p *paramTransport) Request(context.Context, string, any, any) error { return nil }
 
-func (m *mockKVTransport) Delete(ctx context.Context, key string, _ ...qrdbtransport.WriteOption) error {
-	if m.deleteFn != nil {
-		return m.deleteFn(ctx, key)
-	}
-	return nil
-}
-
-func (m *mockKVTransport) List(ctx context.Context, prefix string, _ ...qrdbtransport.ReadOption) ([]string, error) {
-	if m.listFn != nil {
-		return m.listFn(ctx, prefix)
-	}
-	return nil, nil
-}
-
-func (m *mockKVTransport) Scan(ctx context.Context, prefix string, _ ...qrdbtransport.ReadOption) (map[string][]byte, error) {
-	if m.scanFn != nil {
-		return m.scanFn(ctx, prefix)
-	}
-	return nil, nil
-}
-
-func (m *mockKVTransport) Exists(_ context.Context, _ string, _ ...qrdbtransport.ReadOption) (bool, error) {
-	return false, nil
-}
-
-// mockParamClientProvider implements QRDBClientProvider for testing.
-type mockParamClientProvider struct {
-	transport   *mockKVTransport
-	forShardErr error
-}
-
-func (p *mockParamClientProvider) ForShard(_ uint64) (*qrdbsdk.Client, error) {
-	if p.forShardErr != nil {
-		return nil, p.forShardErr
-	}
-	client, err := qrdbsdk.NewClient(p.transport)
-	if err != nil {
+func (p *paramTransport) Get(ctx context.Context, key string, _ ...qrdbtransport.ReadOption) ([]byte, error) {
+	if err := p.check("get"); err != nil {
 		return nil, err
 	}
-	return client, nil
+	value, err := p.mem.Get(ctx, key)
+	if err == nil && value == nil {
+		return nil, &qrdbtransport.KeyNotFoundError{Key: key}
+	}
+	return value, err
 }
 
-func (p *mockParamClientProvider) Close() error { return nil }
+func (p *paramTransport) Put(ctx context.Context, key string, value []byte, _ ...qrdbtransport.WriteOption) error {
+	if err := p.check("put"); err != nil {
+		return err
+	}
+	return p.mem.Put(ctx, key, value)
+}
 
-// =============================================================================
-// Test Helpers for kvParameterManager
-// =============================================================================
+func (p *paramTransport) Delete(ctx context.Context, key string, _ ...qrdbtransport.WriteOption) error {
+	if err := p.check("delete"); err != nil {
+		return err
+	}
+	return p.mem.Delete(ctx, key)
+}
 
-func newTestKVParameterManager(t *testing.T, provider QRDBClientProvider) *kvParameterManager {
+func (p *paramTransport) List(ctx context.Context, prefix string, _ ...qrdbtransport.ReadOption) ([]string, error) {
+	return p.mem.List(ctx, prefix)
+}
+
+func (p *paramTransport) Scan(ctx context.Context, prefix string, _ ...qrdbtransport.ReadOption) (map[string][]byte, error) {
+	if err := p.check("scan"); err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte)
+	err := p.mem.Scan(ctx, prefix, func(key string, value []byte) error {
+		out[key] = value
+		return nil
+	})
+	return out, err
+}
+
+func (p *paramTransport) Exists(ctx context.Context, key string, _ ...qrdbtransport.ReadOption) (bool, error) {
+	return p.mem.Exists(ctx, key)
+}
+
+func (p *paramTransport) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := p.check("putIfAbsent"); err != nil {
+		return false, err
+	}
+	return p.mem.PutIfAbsent(ctx, key, value)
+}
+
+func (p *paramTransport) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return p.mem.CompareAndDelete(ctx, key, expected)
+}
+
+func (p *paramTransport) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return p.mem.CompareAndSwap(ctx, key, expected, next)
+}
+
+// paramProvider serves one transport's client for every shard.
+type paramProvider struct {
+	transport qrdbtransport.Transport
+	err       error
+}
+
+func (p *paramProvider) ForShard(uint64) (*qrdbsdk.Client, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return qrdbsdk.NewClient(p.transport)
+}
+
+func (p *paramProvider) Close() error { return nil }
+
+// openParams returns a parameter manager over an empty in-memory store, and
+// the transport that store is reached through.
+func openParams(t *testing.T) (*kvParameterManager, *paramTransport) {
 	t.Helper()
-	return newKVParameterManager(provider, 1, createTestLogger(t))
+	tr := &paramTransport{mem: qkvstore.NewMemoryKVStore()}
+	return newKVParameterManager(&paramProvider{transport: tr}, 1, createTestLogger(t)), tr
 }
 
-func newTestKVParamManagerNoLogger(provider QRDBClientProvider) *kvParameterManager {
-	return newKVParameterManager(provider, 1, nil)
-}
-
-func newMockProvider(transport *mockKVTransport) *mockParamClientProvider {
-	return &mockParamClientProvider{transport: transport}
-}
-
-// =============================================================================
-// paramKey Tests
-// =============================================================================
-
-func TestKVParameterManager_ParamKey(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	key := pm.paramKey("/app/config/db-host")
-	assert.Equal(t, "param:/app/config/db-host", key)
-}
-
-func TestKVParameterManager_ParamKey_EmptyPath(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	key := pm.paramKey("")
-	assert.Equal(t, "param:", key)
-}
-
-// =============================================================================
-// Store Tests
-// =============================================================================
-
-func TestKVParameterManager_Store_Success(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return nil, &qrdbtransport.KeyNotFoundError{Key: "test"}
-		},
-		putFn: func(_ context.Context, _ string, _ []byte) error {
-			return nil
-		},
+// failOn refuses the calls of one verb.
+func failOn(verb string) func(string) error {
+	return func(v string) error {
+		if v == verb {
+			return errParamStorage
+		}
+		return nil
 	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-	ctx := context.Background()
+}
 
-	err := pm.Store(ctx, "/app/db-host", []byte("localhost"), nil, false)
+// storeParams stores each path with its own path as the value.
+func storeParams(t *testing.T, pm *kvParameterManager, tags map[string]string, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		meta := &interfaces.ParameterMetadata{Type: "string", Tags: tags}
+		require.NoError(t, pm.Store(context.Background(), path, []byte(path), meta, false))
+	}
+}
+
+// damage overwrites every stored parameter with bytes that are not a record.
+func damage(t *testing.T, tr *paramTransport) {
+	t.Helper()
+	keys, err := tr.mem.List(context.Background(), parameterEntityType)
 	require.NoError(t, err)
-}
-
-func TestKVParameterManager_Store_ClosedManager(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	pm.closed.Store(true)
-
-	err := pm.Store(context.Background(), "/app/key", []byte("val"), nil, false)
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrUnavailable, dErr.Code)
-}
-
-func TestKVParameterManager_StoreWithOptions_EmptyPath(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-
-	err := pm.StoreWithOptions(context.Background(), "", []byte("val"), nil, false, nil)
-	require.Error(t, err)
-}
-
-func TestKVParameterManager_StoreWithOptions_AlreadyExists(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return []byte("existing"), nil // exists
-		},
+	require.NotEmpty(t, keys)
+	for _, key := range keys {
+		require.NoError(t, tr.mem.Put(context.Background(), key, []byte("{not json")))
 	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	err := pm.StoreWithOptions(context.Background(), "/app/key", []byte("val"), nil, false, nil)
-	require.Error(t, err)
 }
 
-func TestKVParameterManager_StoreWithOptions_OverwriteExisting(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return []byte("existing"), nil
-		},
-		putFn: func(_ context.Context, _ string, _ []byte) error {
-			return nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	err := pm.StoreWithOptions(context.Background(), "/app/key", []byte("new-val"), nil, true, nil)
-	require.NoError(t, err)
+func requireParamCode(t *testing.T, err error, code dberrors.ErrorCode) {
+	t.Helper()
+	var qbErr *dberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	require.Equal(t, code, qbErr.Code, "%v", err)
 }
 
-func TestKVParameterManager_StoreWithOptions_WithMetadata(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return nil, &qrdbtransport.KeyNotFoundError{Key: "test"}
-		},
-		putFn: func(_ context.Context, _ string, _ []byte) error {
-			return nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
+func TestKVParameterManager_StoreThenGet(t *testing.T) {
+	pm, _ := openParams(t)
 	ctx := context.Background()
-
 	meta := &interfaces.ParameterMetadata{
 		Type:       "SecureString",
 		Tags:       map[string]string{"env": "prod"},
 		TTLSeconds: 3600,
 	}
+	require.NoError(t, pm.Store(ctx, "/app/secret", []byte("v"), meta, false))
 
-	err := pm.StoreWithOptions(ctx, "/app/secret", []byte("secret-val"), meta, false, nil)
+	value, got, err := pm.Get(ctx, "/app/secret", false)
 	require.NoError(t, err)
+	assert.Equal(t, []byte("v"), value)
+	assert.Equal(t, "SecureString", got.Type)
+	assert.Equal(t, "prod", got.Tags["env"])
+	assert.False(t, got.CreatedAt.IsZero())
+	require.NotNil(t, got.ExpiresAt)
+	assert.WithinDuration(t, time.Now().Add(time.Hour), *got.ExpiresAt, time.Minute)
 }
 
-func TestKVParameterManager_StoreWithOptions_PutFails(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return nil, &qrdbtransport.KeyNotFoundError{Key: "test"}
-		},
-		putFn: func(_ context.Context, _ string, _ []byte) error {
-			return errors.New("raft unavailable")
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	err := pm.StoreWithOptions(context.Background(), "/app/key", []byte("val"), nil, false, nil)
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrInternal, dErr.Code)
-}
-
-func TestKVParameterManager_StoreWithOptions_NilLogger(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return nil, &qrdbtransport.KeyNotFoundError{Key: "test"}
-		},
-		putFn: func(_ context.Context, _ string, _ []byte) error {
-			return nil
-		},
-	}
-	pm := newTestKVParamManagerNoLogger(newMockProvider(transport))
-
-	// Should not panic with nil logger
-	err := pm.StoreWithOptions(context.Background(), "/app/key", []byte("val"), nil, false, nil)
+func TestKVParameterManager_StoreWithoutMetadataUsesDefaults(t *testing.T) {
+	pm, _ := openParams(t)
+	pm.logger = nil // a manager without a logger works too
+	ctx := context.Background()
+	require.NoError(t, pm.Store(ctx, "/a", []byte("v"), nil, false))
+	_, meta, err := pm.Get(ctx, "/a", false)
 	require.NoError(t, err)
-}
-
-func TestKVParameterManager_StoreWithOptions_ClientProviderError(t *testing.T) {
-	provider := &mockParamClientProvider{
-		transport:   &mockKVTransport{},
-		forShardErr: errors.New("provider unavailable"),
-	}
-	pm := newTestKVParameterManager(t, provider)
-
-	err := pm.StoreWithOptions(context.Background(), "/app/key", []byte("val"), nil, false, nil)
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrInternal, dErr.Code)
-}
-
-// =============================================================================
-// Get Tests
-// =============================================================================
-
-func TestKVParameterManager_Get_Success(t *testing.T) {
-	stored := &storedParameter{
-		Value: []byte("test-value"),
-		Metadata: &interfaces.ParameterMetadata{
-			Type:      "string",
-			Tags:      map[string]string{"env": "test"},
-			CreatedAt: time.Now(),
-			UpdatedAt: time.Now(),
-		},
-	}
-	data, err := json.Marshal(stored)
-	require.NoError(t, err)
-
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return data, nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	value, meta, err := pm.Get(context.Background(), "/app/key", false)
-	require.NoError(t, err)
-	assert.Equal(t, []byte("test-value"), value)
 	assert.Equal(t, "string", meta.Type)
+	require.NoError(t, pm.Delete(ctx, "/a"))
+	require.NoError(t, pm.Close())
 }
 
-func TestKVParameterManager_Get_ClosedManager(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	pm.closed.Store(true)
-
-	_, _, err := pm.Get(context.Background(), "/app/key", false)
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrUnavailable, dErr.Code)
+func TestKVParameterManager_StoreRefusesAnEmptyPath(t *testing.T) {
+	pm, _ := openParams(t)
+	requireParamCode(t, pm.Store(context.Background(), "", []byte("v"), nil, false), dberrors.NewParameterNotFoundError("").Code)
 }
 
-func TestKVParameterManager_Get_NotFound(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, key string) ([]byte, error) {
-			return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
+func TestKVParameterManager_StoreOverwriteDecidesAnExistingPath(t *testing.T) {
+	pm, _ := openParams(t)
+	ctx := context.Background()
+	require.NoError(t, pm.Store(ctx, "/a", []byte("one"), nil, false))
 
-	_, _, err := pm.Get(context.Background(), "/app/missing", false)
-	require.Error(t, err)
-}
-
-func TestKVParameterManager_Get_ClientProviderError(t *testing.T) {
-	provider := &mockParamClientProvider{
-		transport:   &mockKVTransport{},
-		forShardErr: errors.New("provider unavailable"),
-	}
-	pm := newTestKVParameterManager(t, provider)
-
-	_, _, err := pm.Get(context.Background(), "/app/key", false)
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrInternal, dErr.Code)
-}
-
-func TestKVParameterManager_Get_InvalidJSON(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return []byte("not-valid-json"), nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	_, _, err := pm.Get(context.Background(), "/app/key", false)
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrInternal, dErr.Code)
-}
-
-func TestKVParameterManager_Get_Expired(t *testing.T) {
-	pastTime := time.Now().Add(-1 * time.Hour)
-	stored := &storedParameter{
-		Value: []byte("expired-value"),
-		Metadata: &interfaces.ParameterMetadata{
-			Type:      "string",
-			Tags:      map[string]string{},
-			ExpiresAt: &pastTime,
-			CreatedAt: time.Now().Add(-2 * time.Hour),
-			UpdatedAt: time.Now().Add(-2 * time.Hour),
-		},
-	}
-	data, err := json.Marshal(stored)
+	requireParamCode(t, pm.Store(ctx, "/a", []byte("two"), nil, false), dberrors.NewParameterExistsError("").Code)
+	value, _, err := pm.Get(ctx, "/a", false)
 	require.NoError(t, err)
+	assert.Equal(t, []byte("one"), value, "the refused write changed the parameter")
 
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return data, nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	_, _, err = pm.Get(context.Background(), "/app/expired-key", false)
-	require.Error(t, err)
-}
-
-// =============================================================================
-// Delete Tests
-// =============================================================================
-
-func TestKVParameterManager_Delete_Success(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return []byte("exists"), nil
-		},
-		deleteFn: func(_ context.Context, _ string) error {
-			return nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	err := pm.Delete(context.Background(), "/app/key")
+	require.NoError(t, pm.Store(ctx, "/a", []byte("two"), nil, true))
+	value, _, err = pm.Get(ctx, "/a", false)
 	require.NoError(t, err)
+	assert.Equal(t, []byte("two"), value)
 }
 
-func TestKVParameterManager_Delete_ClosedManager(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	pm.closed.Store(true)
-
-	err := pm.Delete(context.Background(), "/app/key")
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrUnavailable, dErr.Code)
-}
-
-func TestKVParameterManager_Delete_NotFound(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, key string) ([]byte, error) {
-			return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	err := pm.Delete(context.Background(), "/app/missing")
-	require.Error(t, err)
-}
-
-func TestKVParameterManager_Delete_DeleteFails(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return []byte("exists"), nil
-		},
-		deleteFn: func(_ context.Context, _ string) error {
-			return errors.New("raft error")
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	err := pm.Delete(context.Background(), "/app/key")
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrInternal, dErr.Code)
-}
-
-func TestKVParameterManager_Delete_NilLogger(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return []byte("exists"), nil
-		},
-		deleteFn: func(_ context.Context, _ string) error {
-			return nil
-		},
-	}
-	pm := newTestKVParamManagerNoLogger(newMockProvider(transport))
-
-	err := pm.Delete(context.Background(), "/app/key")
-	require.NoError(t, err)
-}
-
-func TestKVParameterManager_Delete_ClientProviderError(t *testing.T) {
-	provider := &mockParamClientProvider{
-		transport:   &mockKVTransport{},
-		forShardErr: errors.New("provider unavailable"),
-	}
-	pm := newTestKVParameterManager(t, provider)
-
-	err := pm.Delete(context.Background(), "/app/key")
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrInternal, dErr.Code)
-}
-
-// =============================================================================
-// List Tests
-// =============================================================================
-
-func TestKVParameterManager_List_ClosedManager(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	pm.closed.Store(true)
-
-	_, _, err := pm.List(context.Background(), "", true, 100, "")
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrUnavailable, dErr.Code)
-}
-
-func TestKVParameterManager_List_EmptyResult(t *testing.T) {
-	transport := &mockKVTransport{
-		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
-			return nil, errors.New("no results")
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	paths, cursor, err := pm.List(context.Background(), "", true, 100, "")
-	require.NoError(t, err)
-	assert.Empty(t, paths)
-	assert.Empty(t, cursor)
-}
-
-func TestKVParameterManager_List_WithResults(t *testing.T) {
-	transport := &mockKVTransport{
-		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
-			return map[string][]byte{
-				"param:/app/db-host": []byte("val1"),
-				"param:/app/db-port": []byte("val2"),
-			}, nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	paths, _, err := pm.List(context.Background(), "/app/", true, 100, "")
-	require.NoError(t, err)
-	assert.Len(t, paths, 2)
-	assert.Contains(t, paths, "/app/db-host")
-	assert.Contains(t, paths, "/app/db-port")
-}
-
-func TestKVParameterManager_List_WithLimit(t *testing.T) {
-	transport := &mockKVTransport{
-		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
-			return map[string][]byte{
-				"param:/a": []byte("v1"),
-				"param:/b": []byte("v2"),
-				"param:/c": []byte("v3"),
-			}, nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	paths, cursor, err := pm.List(context.Background(), "/", true, 2, "")
-	require.NoError(t, err)
-	assert.Len(t, paths, 2)
-	assert.NotEmpty(t, cursor)
-}
-
-func TestKVParameterManager_List_WithCursor(t *testing.T) {
-	transport := &mockKVTransport{
-		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
-			return map[string][]byte{
-				"param:/a": []byte("v1"),
-				"param:/b": []byte("v2"),
-				"param:/c": []byte("v3"),
-			}, nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	paths, _, err := pm.List(context.Background(), "/", true, 100, "/b")
-	require.NoError(t, err)
-	// Only /c should be returned (paths after cursor "/b")
-	assert.Len(t, paths, 1)
-	assert.Equal(t, "/c", paths[0])
-}
-
-func TestKVParameterManager_List_NonRecursive(t *testing.T) {
-	transport := &mockKVTransport{
-		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
-			return map[string][]byte{
-				"param:/app/key1":     []byte("v1"),
-				"param:/app/sub/key2": []byte("v2"),
-			}, nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	paths, _, err := pm.List(context.Background(), "/app/", false, 100, "")
-	require.NoError(t, err)
-	// Non-recursive: should exclude nested /app/sub/key2
-	assert.Len(t, paths, 1)
-	assert.Equal(t, "/app/key1", paths[0])
-}
-
-// =============================================================================
-// GetBatch Tests
-// =============================================================================
-
-func TestKVParameterManager_GetBatch_Success(t *testing.T) {
-	stored := &storedParameter{
-		Value: []byte("val1"),
-		Metadata: &interfaces.ParameterMetadata{
-			Type:      "string",
-			Tags:      map[string]string{},
-			CreatedAt: time.Now(),
-			UpdatedAt: time.Now(),
-		},
-	}
-	data, err := json.Marshal(stored)
-	require.NoError(t, err)
-
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, key string) ([]byte, error) {
-			if key == "param:/app/key1" {
-				return data, nil
+// Of concurrent writers that may not overwrite, one stores its value and the
+// others are told the parameter exists.
+func TestKVParameterManager_ConcurrentCreateHasOneWinner(t *testing.T) {
+	pm, _ := openParams(t)
+	ctx := context.Background()
+	var winner atomic.Value
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			value := fmt.Sprint(i)
+			err := pm.Store(ctx, "/a", []byte(value), nil, false)
+			if err == nil {
+				wins.Add(1)
+				winner.Store(value)
+				return
 			}
-			return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	results, errs, err := pm.GetBatch(context.Background(), []string{"/app/key1", "/app/missing"}, false)
-	require.NoError(t, err)
-	assert.Len(t, results, 1)
-	assert.Len(t, errs, 1)
-	assert.Contains(t, results, "/app/key1")
-	assert.Contains(t, errs, "/app/missing")
-}
-
-func TestKVParameterManager_GetBatch_AllNotFound(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, key string) ([]byte, error) {
-			return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	results, errs, err := pm.GetBatch(context.Background(), []string{"/a", "/b"}, false)
-	require.NoError(t, err)
-	assert.Empty(t, results)
-	assert.Len(t, errs, 2)
-}
-
-// =============================================================================
-// StoreBatch Tests
-// =============================================================================
-
-func TestKVParameterManager_StoreBatch_Success(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, key string) ([]byte, error) {
-			return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-		},
-		putFn: func(_ context.Context, _ string, _ []byte) error {
-			return nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	entries := []*interfaces.ParameterEntry{
-		{Path: "/app/key1", Value: []byte("val1")},
-		{Path: "/app/key2", Value: []byte("val2")},
-	}
-
-	err := pm.StoreBatch(context.Background(), entries, false, nil)
-	require.NoError(t, err)
-}
-
-func TestKVParameterManager_StoreBatch_PartialFailure(t *testing.T) {
-	callCount := 0
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, key string) ([]byte, error) {
-			return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-		},
-		putFn: func(_ context.Context, _ string, _ []byte) error {
-			callCount++
-			if callCount > 1 {
-				return errors.New("raft error")
+			var qbErr *dberrors.QBError
+			if !errors.As(err, &qbErr) || qbErr.Code != dberrors.NewParameterExistsError("").Code {
+				t.Errorf("Store = %v, want the parameter-exists refusal", err)
 			}
-			return nil
-		},
+		})
 	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	entries := []*interfaces.ParameterEntry{
-		{Path: "/app/key1", Value: []byte("val1")},
-		{Path: "/app/key2", Value: []byte("val2")},
-	}
-
-	err := pm.StoreBatch(context.Background(), entries, false, nil)
-	require.Error(t, err)
+	wg.Wait()
+	require.Equal(t, int32(1), wins.Load())
+	value, _, err := pm.Get(ctx, "/a", false)
+	require.NoError(t, err)
+	assert.Equal(t, winner.Load(), string(value))
 }
 
-// =============================================================================
-// DeleteBatch Tests
-// =============================================================================
+// A storage failure is an internal error: never "not found", an empty listing
+// or a write that goes ahead.
+func TestKVParameterManager_StorageFailureIsReported(t *testing.T) {
+	ctx := context.Background()
+	calls := map[string]struct {
+		verb string
+		call func(pm *kvParameterManager) error
+	}{
+		"create": {"putIfAbsent", func(pm *kvParameterManager) error {
+			return pm.Store(ctx, "/new", []byte("v"), nil, false)
+		}},
+		"overwrite, reading the holder": {"get", func(pm *kvParameterManager) error {
+			return pm.Store(ctx, "/a", []byte("v"), nil, true)
+		}},
+		"overwrite, writing": {"put", func(pm *kvParameterManager) error {
+			return pm.Store(ctx, "/a", []byte("v"), nil, true)
+		}},
+		"get": {"get", func(pm *kvParameterManager) error {
+			_, _, err := pm.Get(ctx, "/a", false)
+			return err
+		}},
+		"delete, reading": {"get", func(pm *kvParameterManager) error { return pm.Delete(ctx, "/a") }},
+		"delete":          {"delete", func(pm *kvParameterManager) error { return pm.Delete(ctx, "/a") }},
+		"list": {"scan", func(pm *kvParameterManager) error {
+			_, _, err := pm.List(ctx, "", true, 10, "")
+			return err
+		}},
+		"search": {"scan", func(pm *kvParameterManager) error {
+			_, _, err := pm.SearchByTags(ctx, nil, "", 10, "")
+			return err
+		}},
+	}
+	for name, tc := range calls {
+		t.Run(name, func(t *testing.T) {
+			pm, tr := openParams(t)
+			storeParams(t, pm, nil, "/a")
+			tr.fail = failOn(tc.verb)
+			err := tc.call(pm)
+			requireParamCode(t, err, dberrors.ErrInternal)
+			assert.ErrorIs(t, err, errParamStorage)
 
-func TestKVParameterManager_DeleteBatch_Success(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, _ string) ([]byte, error) {
-			return []byte("exists"), nil
+			tr.fail = nil
+			value, _, err := pm.Get(ctx, "/a", false)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("/a"), value, "the failed call changed the parameter")
+		})
+	}
+}
+
+// Every operation refuses once the manager is closed, and reports a client it
+// cannot get.
+func TestKVParameterManager_RefusesWhenClosedOrWithoutAClient(t *testing.T) {
+	ctx := context.Background()
+	calls := map[string]func(pm *kvParameterManager) error{
+		"store":  func(pm *kvParameterManager) error { return pm.Store(ctx, "/a", nil, nil, false) },
+		"delete": func(pm *kvParameterManager) error { return pm.Delete(ctx, "/a") },
+		"get": func(pm *kvParameterManager) error {
+			_, _, err := pm.Get(ctx, "/a", false)
+			return err
 		},
-		deleteFn: func(_ context.Context, _ string) error {
-			return nil
+		"list": func(pm *kvParameterManager) error {
+			_, _, err := pm.List(ctx, "", true, 10, "")
+			return err
+		},
+		"search": func(pm *kvParameterManager) error {
+			_, _, err := pm.SearchByTags(ctx, nil, "", 10, "")
+			return err
 		},
 	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			pm, _ := openParams(t)
+			require.NoError(t, pm.Close())
+			require.NoError(t, pm.Close(), "a second Close is harmless")
+			requireParamCode(t, call(pm), dberrors.ErrUnavailable)
 
-	results, errs, err := pm.DeleteBatch(context.Background(), []string{"/app/key1", "/app/key2"})
+			noClient := newKVParameterManager(&paramProvider{err: errParamStorage}, 1, createTestLogger(t))
+			err := call(noClient)
+			requireParamCode(t, err, dberrors.ErrInternal)
+			assert.ErrorIs(t, err, errParamStorage)
+		})
+	}
+}
+
+func TestKVParameterManager_MissingParameterIsNotFound(t *testing.T) {
+	pm, _ := openParams(t)
+	ctx := context.Background()
+	want := dberrors.NewParameterNotFoundError("").Code
+	_, _, err := pm.Get(ctx, "/missing", false)
+	requireParamCode(t, err, want)
+	requireParamCode(t, pm.Delete(ctx, "/missing"), want)
+
+	storeParams(t, pm, nil, "/a")
+	require.NoError(t, pm.Delete(ctx, "/a"))
+	_, _, err = pm.Get(ctx, "/a", false)
+	requireParamCode(t, err, want)
+}
+
+func TestKVParameterManager_ExpiredParameterIsRefusedAndNotFoundByTag(t *testing.T) {
+	pm, _ := openParams(t)
+	ctx := context.Background()
+	past := time.Now().Add(-time.Hour)
+	meta := &interfaces.ParameterMetadata{Tags: map[string]string{"env": "prod"}, ExpiresAt: &past}
+	require.NoError(t, pm.Store(ctx, "/old", []byte("v"), meta, false))
+	storeParams(t, pm, map[string]string{"env": "prod"}, "/new")
+
+	_, _, err := pm.Get(ctx, "/old", false)
+	requireParamCode(t, err, dberrors.NewParameterExpiredError("", past).Code)
+	paths, _, err := pm.SearchByTags(ctx, map[string]string{"env": "prod"}, "", 10, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/new"}, paths)
+}
+
+// A damaged record is an error to read, and it does not take the readable
+// ones out of a listing.
+func TestKVParameterManager_DamagedRecord(t *testing.T) {
+	pm, tr := openParams(t)
+	ctx := context.Background()
+	storeParams(t, pm, nil, "/bad")
+	damage(t, tr)
+	storeParams(t, pm, nil, "/good")
+
+	_, _, err := pm.Get(ctx, "/bad", false)
+	requireParamCode(t, err, dberrors.ErrInternal)
+	paths, _, err := pm.List(ctx, "", true, 10, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/good"}, paths)
+}
+
+func TestKVParameterManager_List(t *testing.T) {
+	pm, _ := openParams(t)
+	ctx := context.Background()
+	storeParams(t, pm, nil, "/app/c", "/app/a", "/app/b", "/app/sub/d", "/other/e")
+	for name, tc := range map[string]struct {
+		prefix     string
+		recursive  bool
+		limit      int
+		cursor     string
+		want       []string
+		nextCursor string
+	}{
+		"prefix":            {"/app/", true, 10, "", []string{"/app/a", "/app/b", "/app/c", "/app/sub/d"}, ""},
+		"everything":        {"", true, 0, "", []string{"/app/a", "/app/b", "/app/c", "/app/sub/d", "/other/e"}, ""},
+		"direct children":   {"/app/", false, 10, "", []string{"/app/a", "/app/b", "/app/c"}, ""},
+		"first page":        {"/app/", true, 2, "", []string{"/app/a", "/app/b"}, "/app/b"},
+		"last page":         {"/app/", true, 2, "/app/b", []string{"/app/c", "/app/sub/d"}, ""},
+		"cursor since gone": {"/app/", true, 10, "/app/bb", []string{"/app/c", "/app/sub/d"}, ""},
+		"no match":          {"/none/", true, 10, "", nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			paths, next, err := pm.List(ctx, tc.prefix, tc.recursive, tc.limit, tc.cursor)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.want, paths)
+			assert.IsIncreasing(t, append([]string{""}, append(paths, "~")...))
+			assert.Equal(t, tc.nextCursor, next)
+		})
+	}
+}
+
+// Two tenants' parameters of one name are two records, and a listing under
+// one tenant's prefix holds none of the other's.
+func TestKVParameterManager_TenantsAreSeparate(t *testing.T) {
+	pm, _ := openParams(t)
+	ctx := context.Background()
+	acme, acme2 := paramTenantScopedPath("acme", "/db"), paramTenantScopedPath("acme2", "/db")
+	storeParams(t, pm, nil, acme, acme2)
+
+	paths, _, err := pm.List(ctx, paramTenantListPrefix("acme"), true, 10, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{acme}, paths)
+	require.NoError(t, pm.Delete(ctx, acme))
+	value, _, err := pm.Get(ctx, acme2, false)
+	require.NoError(t, err)
+	assert.Equal(t, acme2, string(value))
+}
+
+func TestKVParameterManager_Batches(t *testing.T) {
+	pm, tr := openParams(t)
+	ctx := context.Background()
+	entries := []*interfaces.ParameterEntry{
+		{Path: "/a", Value: []byte("1")},
+		{Path: "/b", Value: []byte("2")},
+	}
+	require.NoError(t, pm.StoreBatch(ctx, entries, false, nil))
+
+	results, errs, err := pm.GetBatch(ctx, []string{"/a", "/b", "/missing"}, false)
 	require.NoError(t, err)
 	assert.Len(t, results, 2)
-	assert.True(t, results["/app/key1"])
-	assert.True(t, results["/app/key2"])
-	assert.Empty(t, errs)
-}
-
-func TestKVParameterManager_DeleteBatch_PartialFailure(t *testing.T) {
-	transport := &mockKVTransport{
-		getFn: func(_ context.Context, key string) ([]byte, error) {
-			if key == "param:/app/key1" {
-				return []byte("exists"), nil
-			}
-			return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-		},
-		deleteFn: func(_ context.Context, _ string) error {
-			return nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	results, errs, err := pm.DeleteBatch(context.Background(), []string{"/app/key1", "/app/missing"})
-	require.NoError(t, err)
-	assert.True(t, results["/app/key1"])
-	assert.False(t, results["/app/missing"])
+	assert.Equal(t, []byte("2"), results["/b"].Value)
 	assert.Len(t, errs, 1)
-}
+	assert.Contains(t, errs, "/missing")
 
-// =============================================================================
-// SearchByTags Tests
-// =============================================================================
-
-func TestKVParameterManager_SearchByTags_ClosedManager(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	pm.closed.Store(true)
-
-	_, _, err := pm.SearchByTags(context.Background(), map[string]string{"env": "prod"}, "", 100, "")
-	require.Error(t, err)
-
-	var dErr *dberrors.QBError
-	require.True(t, dberrors.As(err, &dErr))
-	assert.Equal(t, dberrors.ErrUnavailable, dErr.Code)
-}
-
-func TestKVParameterManager_SearchByTags_NoMatches(t *testing.T) {
-	transport := &mockKVTransport{
-		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
-			return nil, errors.New("no results")
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	paths, _, err := pm.SearchByTags(context.Background(), map[string]string{"env": "prod"}, "", 100, "")
+	deleted, errs, err := pm.DeleteBatch(ctx, []string{"/a", "/missing"})
 	require.NoError(t, err)
-	assert.Empty(t, paths)
+	assert.Equal(t, map[string]bool{"/a": true, "/missing": false}, deleted)
+	assert.Len(t, errs, 1)
+
+	tr.fail = failOn("putIfAbsent")
+	require.ErrorIs(t, pm.StoreBatch(ctx, entries, false, nil), errParamStorage)
 }
 
-// =============================================================================
-// GetBackendType Tests
-// =============================================================================
+func TestKVParameterManager_SearchByTags(t *testing.T) {
+	pm, _ := openParams(t)
+	ctx := context.Background()
+	storeParams(t, pm, map[string]string{"env": "prod", "tier": "db"}, "/app/a", "/app/b")
+	storeParams(t, pm, map[string]string{"env": "prod", "tier": "web"}, "/app/c", "/other/d")
+	storeParams(t, pm, map[string]string{"env": "dev"}, "/app/e")
+	for name, tc := range map[string]struct {
+		tags       map[string]string
+		limit      int
+		cursor     string
+		want       string
+		nextCursor string
+	}{
+		"one tag":     {map[string]string{"env": "prod"}, 10, "", "/app/a /app/b /app/c", ""},
+		"every tag":   {map[string]string{"env": "prod", "tier": "db"}, 10, "", "/app/a /app/b", ""},
+		"no tags":     {nil, 10, "", "/app/a /app/b /app/c /app/e", ""},
+		"no match":    {map[string]string{"env": "test"}, 10, "", "", ""},
+		"first page":  {map[string]string{"env": "prod"}, 2, "", "/app/a /app/b", "/app/b"},
+		"second page": {map[string]string{"env": "prod"}, 2, "/app/b", "/app/c", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			paths, next, err := pm.SearchByTags(ctx, tc.tags, "/app/", tc.limit, tc.cursor)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, strings.Join(paths, " "))
+			assert.Equal(t, tc.nextCursor, next)
+		})
+	}
+}
 
 func TestKVParameterManager_GetBackendType(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
+	pm, _ := openParams(t)
 	assert.Equal(t, "kv", pm.GetBackendType())
-}
-
-func TestKVParameterManager_GetBackendType_IsConsistent(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	first := pm.GetBackendType()
-	second := pm.GetBackendType()
-	assert.Equal(t, first, second)
-}
-
-// =============================================================================
-// Close Tests
-// =============================================================================
-
-func TestKVParameterManager_Close_Success(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	err := pm.Close()
-	require.NoError(t, err)
-	assert.True(t, pm.closed.Load())
-}
-
-func TestKVParameterManager_Close_Idempotent(t *testing.T) {
-	pm := newTestKVParameterManager(t, newMockProvider(&mockKVTransport{}))
-	err := pm.Close()
-	require.NoError(t, err)
-
-	err = pm.Close()
-	require.NoError(t, err)
-}
-
-func TestKVParameterManager_Close_NilLogger(t *testing.T) {
-	pm := newTestKVParamManagerNoLogger(newMockProvider(&mockKVTransport{}))
-	err := pm.Close()
-	require.NoError(t, err)
-}
-
-// =============================================================================
-// ScanKeys Tests
-// =============================================================================
-
-func TestKVParameterManager_ScanKeys_ScanError(t *testing.T) {
-	transport := &mockKVTransport{
-		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
-			return nil, errors.New("scan failed")
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	keys, err := pm.scanKeys(context.Background(), "param:")
-	require.NoError(t, err) // Scan errors return nil, nil
-	assert.Nil(t, keys)
-}
-
-func TestKVParameterManager_ScanKeys_NilLogger(t *testing.T) {
-	transport := &mockKVTransport{
-		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
-			return nil, errors.New("scan failed")
-		},
-	}
-	pm := newTestKVParamManagerNoLogger(newMockProvider(transport))
-
-	keys, err := pm.scanKeys(context.Background(), "param:")
-	require.NoError(t, err)
-	assert.Nil(t, keys)
-}
-
-func TestKVParameterManager_ScanKeys_ClientProviderError(t *testing.T) {
-	provider := &mockParamClientProvider{
-		transport:   &mockKVTransport{},
-		forShardErr: errors.New("provider unavailable"),
-	}
-	pm := newTestKVParameterManager(t, provider)
-
-	keys, err := pm.scanKeys(context.Background(), "param:")
-	require.NoError(t, err) // Client errors in scanKeys return nil, nil
-	assert.Nil(t, keys)
-}
-
-func TestKVParameterManager_ScanKeys_EmptyResult(t *testing.T) {
-	transport := &mockKVTransport{
-		scanFn: func(_ context.Context, _ string) (map[string][]byte, error) {
-			return map[string][]byte{}, nil
-		},
-	}
-	pm := newTestKVParameterManager(t, newMockProvider(transport))
-
-	keys, err := pm.scanKeys(context.Background(), "param:")
-	require.NoError(t, err)
-	assert.Empty(t, keys)
 }

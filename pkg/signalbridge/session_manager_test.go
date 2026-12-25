@@ -14,7 +14,6 @@
 package signalbridge
 
 import (
-	"path/filepath"
 	"testing"
 )
 
@@ -119,9 +118,8 @@ func TestNewSessionManager_Errors(t *testing.T) {
 
 // TestFileStateStore_RoundTrip verifies JSON persistence.
 func TestFileStateStore_RoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "state.json")
-	s, err := NewFileStateStore(path, true)
+	path := t.TempDir()
+	s, err := NewFileStateStore(path)
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -144,7 +142,7 @@ func TestFileStateStore_RoundTrip(t *testing.T) {
 	}
 
 	// Reopen and verify.
-	s2, err := NewFileStateStore(path, true)
+	s2, err := NewFileStateStore(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -167,8 +165,7 @@ func TestFileStateStore_RoundTrip(t *testing.T) {
 // TestFileStateStore_NotFound returns ErrKindNotFound on missing
 // conversation or account.
 func TestFileStateStore_NotFound(t *testing.T) {
-	dir := t.TempDir()
-	s, err := NewFileStateStore(filepath.Join(dir, "s.json"), true)
+	s, err := NewFileStateStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -182,7 +179,7 @@ func TestFileStateStore_NotFound(t *testing.T) {
 
 // TestFileStateStore_InvalidPath surfaces storage errors.
 func TestFileStateStore_InvalidPath(t *testing.T) {
-	if _, err := NewFileStateStore("", true); err == nil {
+	if _, err := NewFileStateStore(""); err == nil {
 		t.Fatalf("expected error on empty path")
 	}
 }

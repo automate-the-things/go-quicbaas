@@ -371,7 +371,7 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	// Event forwarder ships session events from the daemon's ACP backends
 	// to the server's session event log over gRPC PushEvents. The dial
 	// target is whatever the server advertised at registration time
-	// (persisted in credentials.json under event_ingest_addr); when the
+	// (persisted with the enrollment credentials); when the
 	// server did not advertise one, event forwarding is disabled and a
 	// clear warning is logged so operators can tell forwarding-off from
 	// forwarding-failed.
@@ -544,8 +544,8 @@ func cliLoggerForFleetServe() interfaces.Logger {
 
 // startEventForwarder constructs the EventForwarder and installs it on
 // the runtime once enrollment has completed. The dial target is read
-// from credentials.json (set by the server in the register response
-// under event_ingest_addr). When the server did not advertise an
+// from the enrollment credentials (set by the server in the register
+// response under event_ingest_addr). When the server did not advertise an
 // ingest address — older daemon, REST-only deployment — the function
 // logs a clear warning and returns nil so the daemon proceeds without
 // event forwarding rather than dialing the wrong port and emitting
@@ -558,7 +558,7 @@ func startEventForwarder(
 	tokens fleet.TokenSource,
 	logger interfaces.Logger,
 ) error {
-	ingestURL, err := enroller.EventIngestAddrFromDisk(cfg)
+	ingestURL, err := enroller.EventIngestAddrFromDisk(ctx, cfg)
 	if err != nil {
 		return err
 	}

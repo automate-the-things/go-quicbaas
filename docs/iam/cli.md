@@ -614,7 +614,7 @@ quicbaas auth login --method mtls --client-cert client.pem
 | `--pkcs11-token <label>` | (none) | PKCS#11 token label (`pkcs11` backend) |
 | `--slot <id>` | `9a` | PIV slot (`piv`) |
 | `--pin <s>` | `$QUICBAAS_USER_PIN` | PKCS#11 User PIN (`pkcs11` backend) |
-| `--token-path <path>` | `~/.quicbaas/token` | Where the session token is written |
+| `--token-path <path>` | `~/.quicbaas/token` | Directory the session token is stored in |
 | `--show-token` | `false` | Also print the token to stdout |
 | `--save-token` | `false` | Deprecated and ignored; the token is always stored |
 
@@ -625,7 +625,7 @@ ruling on #58). A login whose token cannot be stored fails.
 
 | Verb | Flag | Default | Description |
 |------|------|---------|-------------|
-| `logout`, `status` | `--token-file <path>` | `~/.quicbaas/token` | Token file |
+| `logout`, `status` | `--token-file <path>` | `~/.quicbaas/token` | Token store directory |
 | `status` | `--output <format>` | `table` | `json` or `table` |
 
 ### factor add and factor rotate

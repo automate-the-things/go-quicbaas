@@ -144,7 +144,7 @@ func newProdEnroller(t *testing.T, client *http.Client) *ProductionEnroller {
 }
 
 // TestProductionEnroller_FirstStart_PersistsAndReuses verifies that the
-// first Enroll call issues both HTTP requests, persists credentials.json
+// first Enroll call issues both HTTP requests, persists the credentials record
 // with mode 0600, and that a second Enroll skips the register POST
 // entirely — reading the cached credentials instead.
 func TestProductionEnroller_FirstStart_PersistsAndReuses(t *testing.T) {
@@ -209,12 +209,8 @@ func TestProductionEnroller_FirstStart_PersistsAndReuses(t *testing.T) {
 		t.Errorf("token hits (first): got %d, want 1", got)
 	}
 
-	info, err := os.Stat(credentialsPath(cfg))
-	if err != nil {
-		t.Fatalf("stat credentials.json: %v", err)
-	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
-		t.Errorf("credentials.json mode: got %o, want 0600", mode)
+	if mode := statRecord(t, credentialsPath(cfg)).Mode().Perm(); mode != 0o600 {
+		t.Errorf("credentials record mode: got %o, want 0600", mode)
 	}
 
 	// Second start — must NOT hit register (credentials cached).
@@ -410,27 +406,23 @@ func TestProductionEnroller_RefreshTokenFn_MissingCredentials(t *testing.T) {
 	}
 }
 
-// TestReadWriteCredentials round-trips the on-disk credentials file.
+// TestReadWriteCredentials round-trips the credentials record.
 func TestReadWriteCredentials(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	path := filepath.Join(dir, "credentials.json")
+	path := filepath.Join(dir, CredentialsDirName)
 	want := &persistedCredentials{
 		ClientID: "c", ClientSecret: "s",
 		AgentID: "a", ServiceAccountID: "sa",
 		Scopes: []string{"agent:runtime:spawn"},
 	}
-	if err := writeCredentials(path, want); err != nil {
+	if err := writeCredentials(context.Background(), path, want); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
+	if mode := statRecord(t, path).Mode().Perm(); mode != 0o600 {
 		t.Fatalf("mode=%o want 0600", mode)
 	}
-	got, ok, err := readCredentials(path)
+	got, ok, err := readCredentials(context.Background(), path)
 	if err != nil || !ok {
 		t.Fatalf("read: ok=%v err=%v", ok, err)
 	}
@@ -440,15 +432,19 @@ func TestReadWriteCredentials(t *testing.T) {
 }
 
 // TestReadCredentials_Missing returns ok=false without an error when
-// the credentials file does not exist.
+// the credentials store does not exist, and does not create it.
 func TestReadCredentials_Missing(t *testing.T) {
 	t.Parallel()
-	_, ok, err := readCredentials(filepath.Join(t.TempDir(), "nope.json"))
+	dir := filepath.Join(t.TempDir(), "nope")
+	_, ok, err := readCredentials(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if ok {
-		t.Fatal("ok=true for missing file")
+		t.Fatal("ok=true for missing store")
+	}
+	if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+		t.Fatalf("reading created the store, stat err=%v", statErr)
 	}
 }
 
@@ -539,7 +535,7 @@ func TestAgentTokenExchange_PrefersMTLS_WhenAvailable(t *testing.T) {
 		MTLSClientID:     "agent-mtls-001-mtls",
 	}
 	stampNodeKey(t, cfg, creds)
-	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("write creds: %v", err)
 	}
 
@@ -600,7 +596,7 @@ func TestAgentTokenExchange_FallsBackToClientSecret_WhenNoMTLS(t *testing.T) {
 		Scopes:           []string{"agent:runtime:spawn"},
 	}
 	stampNodeKey(t, cfg, creds)
-	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("write creds: %v", err)
 	}
 
