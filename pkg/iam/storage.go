@@ -211,16 +211,31 @@ type AppStorage interface {
 	ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 
-// guardedDeleteUnsupportedError reports a store that cannot delete a key only
-// while it holds an expected value. A one-time record is never taken from such
-// a store: a read followed by a plain delete cannot decide which caller took it.
+// guardedDeleteUnsupportedError reports a store without a guarded write an
+// operation needs: a delete, create or replace that acts only while the key
+// holds what the caller expects. A one-time record is never taken from such a
+// store: a read followed by a plain delete cannot decide which caller took it.
 type guardedDeleteUnsupportedError struct {
 	op string
 }
 
 // Error implements the error interface.
 func (e *guardedDeleteUnsupportedError) Error() string {
-	return e.op + ": the store has no guarded delete"
+	return e.op + ": the store has no guarded writes"
+}
+
+// ConditionalTokenRevoker is the optional TokenStorage capability session
+// refresh rotation needs. RevokeTokenIfLive marks the token revoked only if
+// it is not already, and reports whether this call did it: of two concurrent
+// calls for one token exactly one returns true. A TokenStorage that has only
+// the method's earlier name, ConsumeRefreshToken, with the same signature and
+// contract is used through it; RevokeTokenIfLive wins when both exist. A
+// TokenStorage with neither still serves every other flow;
+// OIDCProvider.RefreshSession refuses with
+// SessionRefreshRotationUnsupportedError rather than rotate unguarded.
+// MemoryStorage and BackendStorage implement both.
+type ConditionalTokenRevoker interface {
+	RevokeTokenIfLive(ctx context.Context, jti string) (revoked bool, err error)
 }
 
 // TokenStorage defines the interface for OAuth2 token persistence.

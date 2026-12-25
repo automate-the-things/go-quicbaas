@@ -66,3 +66,30 @@ func TestSigningKeyManager_KnownKIDRefreshIsBounded(t *testing.T) {
 		require.Equal(t, bound, timeout.Timeout)
 	}
 }
+
+// TestSigningKeyManager_KnownKIDDueWhileAnotherRefreshStarts: a lookup whose
+// routine refresh is due waits for it even when another refresh records its
+// start while the lookup is checking.
+func TestSigningKeyManager_KnownKIDDueWhileAnotherRefreshStarts(t *testing.T) {
+	const bound = 100 * time.Millisecond
+	prev := unknownKIDRefreshBound
+	unknownKIDRefreshBound = bound
+	t.Cleanup(func() { unknownKIDRefreshBound = prev })
+	n, _, kid := knownKIDDueForRefresh(t)
+
+	// The first read is the lookup's check. The helper's cleanup restores
+	// the clock after the refresh has ended.
+	clock := refreshNow
+	var reads atomic.Int64
+	refreshNow = func() time.Time {
+		now := clock()
+		if reads.Add(1) == 1 {
+			n.global.lastRefresh.Store(clock().UnixNano())
+		}
+		return now
+	}
+
+	got := await(t, lookup(n, context.Background(), kid), promptly, "a due known-kid lookup")
+	var timeout *SigningKeyRefreshTimeoutError
+	require.ErrorAs(t, got.err, &timeout)
+}
