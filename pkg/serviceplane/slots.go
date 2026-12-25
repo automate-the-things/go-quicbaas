@@ -292,6 +292,7 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 		next.Config = next.SlotConfig[slot]
 		next.Release, next.Manifest, next.Slot = &r, r.Manifest, slot
 		next.Endpoint = endpoint
+		next.Unready = ""
 		next.Grants, next.Cleanup = grants, false
 		next.State = StateRunning
 		next.Revision++
@@ -307,8 +308,9 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 // the switch back fails and the target is left running.
 func (p *Plane) switchBack(ctx context.Context, cur *stored, prior State, slot string) error {
 	g := p.grants[GrantName]
-	if g == nil || prior != StateRunning {
-		// No name to route, or no running instance it could route to.
+	if g == nil || prior != StateRunning || cur.svc.Unready != "" {
+		// No name to route, no running instance it could route to, or one
+		// that is not ready: its next ready report registers it.
 		return p.slotSettle(ctx, "switch", cur, prior, nil, nil, nil)
 	}
 	m := &cur.svc.Manifest
