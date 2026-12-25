@@ -10,8 +10,8 @@ import (
 
 // integrationMaxParallelExpr is the integration job's max-parallel (#4163):
 // on self-hosted runners the number of runners that take the shards, four
-// when the variable gives no number, and eight on GitHub-hosted runners.
-const integrationMaxParallelExpr = `${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && (vars.CI_SELF_HOSTED_BIGDISK_DOCKER > 0 && fromJSON(vars.CI_SELF_HOSTED_BIGDISK_DOCKER) || 4) || 8 }}`
+// when the variable gives no number, and eighteen on GitHub-hosted runners.
+const integrationMaxParallelExpr = `${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && (vars.CI_SELF_HOSTED_BIGDISK_DOCKER > 0 && fromJSON(vars.CI_SELF_HOSTED_BIGDISK_DOCKER) || 4) || 18 }}`
 
 // integrationMaxParallel returns the integration job's
 // strategy.max-parallel as ci.yml writes it.

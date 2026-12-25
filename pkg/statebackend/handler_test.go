@@ -255,6 +255,21 @@ func TestHandler_RefusesBadRequests(t *testing.T) {
 	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", []byte(`nope`)), http.StatusBadRequest, "UNLOCK bad body")
 }
 
+// TestHandler_ServerBodyLimitAnswers413 proves a state the server's own
+// body limit cuts off, below the backend's limit, answers 413 and stores
+// nothing.
+func TestHandler_ServerBodyLimitAnswers413(t *testing.T) {
+	f := newFixture(t, 1<<20)
+	inner := f.h
+	f.h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 8)
+		inner.ServeHTTP(w, r)
+	})
+	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "", []byte("123456789")), http.StatusRequestEntityTooLarge, "state above the server's limit")
+	wantStatus(t, f.do(t, "t1", http.MethodGet, "prod", "", nil), http.StatusNotFound, "GET after the refused POST")
+	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "", []byte("12345678")), http.StatusOK, "state at the server's limit")
+}
+
 func TestHandler_TenantErrorRefused(t *testing.T) {
 	h, err := newHandler(Config{Objects: newMemObjects(), Tenant: func(*http.Request) (string, error) {
 		return "t1", errors.New("no identity")
