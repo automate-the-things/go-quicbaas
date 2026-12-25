@@ -346,6 +346,23 @@ func TestQRDBBarrierClientServicer_Status(t *testing.T) {
 		}
 	})
 
+	t.Run("sealed reply carries the initialized flag without a time", func(t *testing.T) {
+		c := &stubBarrierClient{statusResp: &transport.BarrierStatusResponse{
+			Initialized: true, Sealed: true,
+		}}
+		s := newQRDBBarrierClientServicer(c)
+		info, err := s.BarrierStatus(ctx)
+		if err != nil {
+			t.Fatalf("BarrierStatus: %v", err)
+		}
+		if !info.Initialized {
+			t.Fatalf("initialized flag dropped: %+v", info)
+		}
+		if !info.InitializedAt.IsZero() {
+			t.Fatalf("timestamp should be zero: %v", info.InitializedAt)
+		}
+	})
+
 	t.Run("invalid timestamp ignored", func(t *testing.T) {
 		c := &stubBarrierClient{statusResp: &transport.BarrierStatusResponse{InitializedAt: "not-a-time"}}
 		s := newQRDBBarrierClientServicer(c)
