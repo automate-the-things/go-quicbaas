@@ -7,3 +7,20 @@
 # commit exists under two hashes (the original and its signed copy).
 d69cdfd37e151d5f23f6756baf2b78d6ef47ebeb:pkg/server/qrdb_unix_data_authz_test.go:generic-api-key:92
 b69d40138ee42e50efe866c00d2b167de8440fe3:pkg/server/qrdb_unix_data_authz_test.go:generic-api-key:92
+#
+# Two lane verify test fixtures were first committed as one JWT-shaped
+# string literal (header {"alg":"HS256"}, payload {"sub":"lane"}, signature
+# "signature-value"); it is no credential. The tests now build it from parts,
+# which the rule does not flag.
+3fb7c5d9559043e85cf2eac46fa13eec1113c344:pkg/sdlc/lane_verdict_test.go:jwt:54
+c7e66b7e54bf95eb3339f61dfcf794b84c911676:pkg/sdlc/lane_verify_provenance_test.go:jwt:227
+#
+# Two SDK body secret tests first used made-up values of the form
+# "<transport>-body-secret-<issue>"; they are no credential.
+# The tests now use values the rule does not flag.
+d8245cf9145d5bde75613b5199a7b945d1045eae:sdk/go/transport/mcp/body_secret_test.go:generic-api-key:40
+97ab41553d65b76ec7e40aac745ff14ba55eea08:sdk/go/transport/rest/body_secret_test.go:generic-api-key:38
+
+# A barrier parity test once used the root-token fixture "hvs.root-1650";
+# generic-api-key read it as a key. The test now uses "root-1650".
+c62cb5a1e1468219ef137e44b02429e9c51dd44e:pkg/server/barrier_transport_parity_test.go:generic-api-key:385

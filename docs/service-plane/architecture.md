@@ -61,6 +61,17 @@ MAC. go-trusted-platform implements the seam on its SDN and supplies it to the
 agent at startup, as it supplies `HostTPM`. With no attacher supplied a sandbox
 has loopback only, and any other network request is refused with a typed error.
 
+**Default network path.** On a node with no attacher the node agent carries a
+unit's connections (row `unit-network`). A service's name resolves inside the
+unit to a loopback address the agent listens on. The agent checks the tenant's
+`workload-network` documents for the calling unit, carries the connection over
+the mutually authenticated link between nodes, and the far agent hands it to a
+ready instance. `loadBalancer` ports and HTTP routes are served by the host's
+listener, and outbound connections leave through the host's egress path. The
+runtime still contains no network code and the unit still has no interface but
+loopback. An attacher replaces this path whole: a node has one or the other,
+never both.
+
 **Privileges.** A unit container runs with no-new-privileges and never as host
 uid 0 outside a privilege class.
 
