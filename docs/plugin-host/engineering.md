@@ -71,10 +71,11 @@ it provides are consumed.
 | Scheduled work | A scheduler job whose handler is `remote:<plugin id>/<name>`; the plugin pulls runs and reports results | any |
 | MCP tools | Derived from the plugin's services, scope-filtered per principal as built-in tools are | any |
 | Health and status | The `plugin.v1` health message; a status document per instance (§6) | all |
-| CLI commands | A command table in the manifest, rendered under one fixed command group; no binary is fetched or run on the caller's machine | any |
+| CLI commands | A command table in the manifest, rendered under the one command group `ext` (`quicbaas ext <plugin> <verb>`). A command's flags are the fields of the method's request; the CLI gets the tables and the descriptors from the server it is connected to. Text a plugin supplies is shown with control characters removed, and a destructive method asks for a confirmation the CLI draws. No binary is fetched or run on the caller's machine (plan [3574](../plans/3574.md)) | any |
 | Identity providers | The identity provider contract (`identity-provider`): verify a login, onboard and offboard a tenant, report health; claims only, no call that writes a role | any |
-| Providers behind a network protocol | DNS-01 and DNS zone providers, notification channels, each through a small contract per provider type | verified |
+| Provider points | One for each safe class, as data: the class, its contract, its suite and the publisher classes allowed. go-quicbaas has points for DNS records, for notification and for inference (chat, embeddings, the model inventory, health); a layer above registers its own through `sdk/go`. A provider plugin passes its class's suite before it is admitted and receives its own credential and the request, never a key, a stored secret or a tenant's plaintext. A secret-store provider is admitted only with custody class `provider-envelope`; a request to register a key-store, seal-strategy, verifier-format or storage provider is refused with a typed error (plan [3577](../plans/3577.md)) | verified |
 | Front end | The plugin's web application, framed by a console (§9) | any |
+| Inspection engines | The contract of the point `inspection-engine`: each request and response of a tenant's inspected traffic, answered with a verdict ([traffic inspection](../traffic-inspection/engineering.md) §7). Consumed at `node`; granted only by the tenant | verified |
 | Platform extension points | Registered by go-trusted-platform through `sdk/go`: network functions, compute drivers, node-image recipes | per point |
 
 Not extension points:
@@ -168,6 +169,20 @@ Identity:
   an ordinary node is then refused for that tenant.
 - The certificate names the plugin's service principal, which holds the one
   role `ext.<plugin id>`.
+- The principal is a record of kind service (row `service-principals`,
+  plan [4027](../plans/4027.md)): one for each tenant that enabled the
+  plugin, named `ext.<plugin id>`, and one in the system tenant for a plugin
+  of scope `system`. Every unit and instance of the plugin acts as it. The
+  plugin host manages it: only the signed grant gives it authority, binding
+  another role to it is refused, and a tenant's policy only narrows it.
+- It is accepted only on the plugin channel, or through the in-process
+  binding for a plugin compiled in. It has no password, client secret or
+  token, and every other transport refuses an identity that claims it.
+- It is made at enable, cannot act while the plugin is disabled, and is
+  deleted with the tenant's plugin data. Its identifier is never used again.
+- A shared instance's certificate is issued in the system tenant and names
+  the plugin and the instance; in a tenant it acts as that tenant's record,
+  chosen only by the call context or the tenant handle (§5).
 
 The sandboxed-plugin host is compiled under build tag `quicbaas_plugin_host`
 and is off in configuration by default. A binary built without the tag has no
@@ -332,6 +347,7 @@ At version 1 of the platform every contract of this page is at level
 health and configuration delivery, the front-end bridge), kind registration
 and the schema subset, the provider contracts, the unit runtime contract,
 the change-feed semantics, the two outbound paths with the uses of a secret,
+traffic inspection as [its page](../traffic-inspection/engineering.md) §11 lists,
 the telemetry receiver, the usage report, the lifecycle verbs
 and the host API a plugin calls (`sdk/go`). Levels are listed in SPEC row
 `public-surface-stability` and returned by the discovery verb.
@@ -345,12 +361,24 @@ runs in a console's origin.
 - The plugin ships its own web application, built with anything, in its
   signed package. The host serves it from an origin of the plugin's own,
   distinct from every console's and every other plugin's.
+- That origin is a host name of the plugin's own on a content domain:
+  `<label>.<content domain>`. The content domain is a setting of the
+  deployment, a trusted domain kept apart from every console's host name;
+  it is refused when it is a console's host or under one, and a different
+  registered domain is recommended. The platform issues the certificate
+  through go-xkms and publishes the name through row `dns`. A local install
+  uses names under `localhost`. A deployment with no content domain serves
+  no plugin front end (plan [3815](../plans/3815.md)).
+- Every response carries the `sandbox` content security policy, so the page
+  has an origin of its own even when it is opened outside the frame.
 - Each file served is checked against the hash list in the signed package; a
   file not on the list, or with another hash, is not served.
 - A console shows it in a sandboxed frame that allows scripts and forms only.
   The frame cannot navigate the top window or draw outside itself.
 - The content security policy of the plugin's origin allows scripts and
-  connections to that origin only, and framing only by the consoles.
+  connections to that origin only, and framing only by the consoles. It
+  names the plugin's host name itself, never a keyword whose meaning changes
+  inside a sandbox.
 - The frame's calls carry a short-lived token scoped to the plugin's grant
   and the signed-in user. The plugin never sees the console's session. Each
   call is authorized as §5 states.
@@ -414,6 +442,15 @@ Egress (row `plugin-egress`, plan [3813](../plans/3813.md)):
   outbound connections.
 - Defaults an operator's policy changes: 64 open connections for an
   instance; a connection idle for 5 minutes is closed.
+- A connection is carried untouched unless the tenant turned inspection on
+  for it. Then the host ends the plugin's TLS with a certificate minted
+  under the tenant's inspection authority, after it has checked the real
+  host's certificate, and decides by method and path as well
+  ([traffic inspection](../traffic-inspection/engineering.md)). Every hop is
+  encrypted in both states.
+- An entry may carry methods, path prefixes and a pin of the outside host's
+  key. The operator's ceiling may carry a deny list, which wins over every
+  allow.
 
 Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
 
@@ -450,6 +487,9 @@ Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
   error.
 - Defaults an operator's policy changes: a request with a handle carries at
   most 32 MiB each way and runs at most 5 minutes.
+- A request with a handle is held to the same rules by method and path, the
+  same budgets and the same record as an inspected connection; nothing is
+  minted, because the member is the TLS client.
 - A plugin compiled in is part of the daemon and takes a provider's
   credential from go-xkms `provider-identity`; it holds no handle.
 
