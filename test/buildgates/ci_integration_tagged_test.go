@@ -34,7 +34,7 @@ const ciCoverageDoc = "docs/testing/ci-coverage.md"
 // integration-only tests that make unit-pass-integration-tagged does not run,
 // each with the place that runs them or the reason none does.
 var integrationTaggedOutsideLeg = map[string]string{
-	// The compose command's CMD_E2E_PKGS: the rest1 integration shard.
+	// The compose command's CMD_E2E_PKGS: the rest1-2 integration shard.
 	"cmd/quicbaasd": "github.com/jeremyhahn/go-quicbaas/cmd/quicbaasd",
 	// A privileged container with a local registry and cgo: make
 	// integration-test-containerruntime, run by no CI job.
@@ -175,7 +175,7 @@ func TestNeedsIntegrationTag(t *testing.T) {
 // test/integration with integration-only tests is run by a CI job, or is
 // named with its reason (#3438): unit-pass-integration-tagged (a ci.yml
 // unit-pass leg) tests INTEGRATION_TAGGED_PKGS under the integration tag, the
-// rest1 shard runs cmd/quicbaasd, and docs/testing/ci-coverage.md names every
+// rest1-2 shard runs cmd/quicbaasd, and docs/testing/ci-coverage.md names every
 // such package.
 func TestIntegrationTaggedPackagesRunInCI(t *testing.T) {
 	pkgs := integrationTaggedPackages(t)
