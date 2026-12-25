@@ -141,11 +141,19 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 
 	case "GetByEmail":
 		// GET /api/v1/tenants/{tenant_id}/users?email={email}
-		email := getString(reqMap, "email")
+		email := strings.TrimSpace(getString(reqMap, "email"))
 		if email == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleUserRequest", "email is required")
 		}
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users?email="+email, nil)
+		query := url.Values{}
+		query.Set("email", email)
+		resp, lookupErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users?"+query.Encode(), nil)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		return userFromList(resp, func(user map[string]interface{}) bool {
+			return strings.EqualFold(getString(user, "email"), email)
+		})
 
 	case "FindByUsername":
 		// GET /api/v1/tenants/{tenant_id}/users?username={username}
@@ -153,7 +161,15 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 		if username == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleUserRequest", "username is required")
 		}
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users?username="+username, nil)
+		query := url.Values{}
+		query.Set("username", username)
+		resp, lookupErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users?"+query.Encode(), nil)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		return userFromList(resp, func(user map[string]interface{}) bool {
+			return getString(user, "username") == username
+		})
 
 	case "Update":
 		// PUT /api/v1/tenants/{tenant_id}/users/{user_id}
