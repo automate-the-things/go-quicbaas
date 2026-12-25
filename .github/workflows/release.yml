@@ -12,6 +12,11 @@ on:
 # GOPROXY and GOSUMDB are deliberately absent, as in ci.yml.
 env:
   GO_VERSION: '1.27.5'
+  # The images this workflow runs, each by the digest of its multi-arch index.
+  # A new TRIVY_VERSION or GO_VERSION in pkg/version/toolchain.mk needs a new
+  # tag and digest here; test/buildgates checks the tags.
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+  GO_BUILD_IMAGE: golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
   REGISTRY: ${{ vars.REGISTRY || 'ghcr.io' }}
   # Images go under this repository's own package namespace
   # (<registry>/<owner>/<repo>/<image>, lower-cased by create-release), the
@@ -275,7 +280,7 @@ jobs:
             -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             -e GOARCH="${{ matrix.arch }}" \
             -e WITH_FIPS="${{ matrix.fips }}" \
-            golang:${{ env.GO_VERSION }}-bookworm \
+            "$GO_BUILD_IMAGE" \
             bash /src/build.sh)
           docker cp . "$CID":/src
           docker start -a "$CID"
@@ -360,15 +365,16 @@ jobs:
 
           echo "Building for darwin/${{ matrix.arch }} with CGO_ENABLED=0"
 
+          # gms_pure_go: the same tag as the linux binaries of this release.
           # Build daemon
           echo "Building quicbaasd..."
-          go build -buildvcs=false -ldflags="${LDFLAGS}" \
+          go build -tags gms_pure_go -buildvcs=false -ldflags="${LDFLAGS}" \
             -o dist/quicbaasd \
             ./cmd/quicbaasd
 
           # Build CLI
           echo "Building quicbaas..."
-          go build -buildvcs=false -ldflags="${LDFLAGS}" \
+          go build -tags gms_pure_go -buildvcs=false -ldflags="${LDFLAGS}" \
             -o dist/quicbaas \
             ./cmd/quicbaas
 
@@ -472,14 +478,19 @@ jobs:
 
       - name: Trivy image gate (fail on CRITICAL/HIGH)
         run: |
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:latest image \
-              --format table \
-              --severity CRITICAL,HIGH \
-              --exit-code 1 \
-              --no-progress \
-              "${REGISTRY}/${IMAGE}:release-scan"
+          # The scanner reads a saved archive copied into its container.
+          ARCHIVE="${RUNNER_TEMP}/release-scan.tar"
+          CID=""
+          trap 'rm -f "$ARCHIVE"; [ -z "$CID" ] || docker rm -f "$CID" >/dev/null' EXIT
+          docker save -o "$ARCHIVE" "${REGISTRY}/${IMAGE}:release-scan"
+          CID=$(docker create "$TRIVY_IMAGE" image \
+            --input /tmp/release-scan.tar \
+            --format table \
+            --severity CRITICAL,HIGH \
+            --exit-code 1 \
+            --no-progress)
+          docker cp "$ARCHIVE" "$CID":/tmp/release-scan.tar
+          docker start -a "$CID"
         env:
           REGISTRY: ${{ env.REGISTRY }}
           IMAGE: ${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}
@@ -562,14 +573,19 @@ jobs:
 
       - name: Trivy image gate (fail on CRITICAL/HIGH)
         run: |
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:latest image \
-              --format table \
-              --severity CRITICAL,HIGH \
-              --exit-code 1 \
-              --no-progress \
-              "${REGISTRY}/${IMAGE}:release-scan"
+          # The scanner reads a saved archive copied into its container.
+          ARCHIVE="${RUNNER_TEMP}/release-scan.tar"
+          CID=""
+          trap 'rm -f "$ARCHIVE"; [ -z "$CID" ] || docker rm -f "$CID" >/dev/null' EXIT
+          docker save -o "$ARCHIVE" "${REGISTRY}/${IMAGE}:release-scan"
+          CID=$(docker create "$TRIVY_IMAGE" image \
+            --input /tmp/release-scan.tar \
+            --format table \
+            --severity CRITICAL,HIGH \
+            --exit-code 1 \
+            --no-progress)
+          docker cp "$ARCHIVE" "$CID":/tmp/release-scan.tar
+          docker start -a "$CID"
         env:
           REGISTRY: ${{ env.REGISTRY }}
           IMAGE: ${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_CLI }}
@@ -616,13 +632,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A raw tag, not a semver pattern: for a prerelease the action drops the
+      # text around {{version}}, and the image would take the standard
+      # image's tag.
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}
           tags: |
-            type=semver,pattern={{version}}-fips
+            type=raw,value=${{ needs.create-release.outputs.version }}-fips
             type=raw,value=latest-fips,enable={{is_default_branch}}
 
       # The empty gomodauth secret, as in the daemon job.
@@ -650,14 +669,19 @@ jobs:
 
       - name: Trivy image gate (fail on CRITICAL/HIGH)
         run: |
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:latest image \
-              --format table \
-              --severity CRITICAL,HIGH \
-              --exit-code 1 \
-              --no-progress \
-              "${REGISTRY}/${IMAGE}:release-scan-fips"
+          # The scanner reads a saved archive copied into its container.
+          ARCHIVE="${RUNNER_TEMP}/release-scan.tar"
+          CID=""
+          trap 'rm -f "$ARCHIVE"; [ -z "$CID" ] || docker rm -f "$CID" >/dev/null' EXIT
+          docker save -o "$ARCHIVE" "${REGISTRY}/${IMAGE}:release-scan-fips"
+          CID=$(docker create "$TRIVY_IMAGE" image \
+            --input /tmp/release-scan.tar \
+            --format table \
+            --severity CRITICAL,HIGH \
+            --exit-code 1 \
+            --no-progress)
+          docker cp "$ARCHIVE" "$CID":/tmp/release-scan.tar
+          docker start -a "$CID"
         env:
           REGISTRY: ${{ env.REGISTRY }}
           IMAGE: ${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}
@@ -749,17 +773,34 @@ jobs:
           # Get the tag name
           TAG_NAME=${GITHUB_REF#refs/tags/}
 
-          # Download all release assets
-          gh release download "${TAG_NAME}" --pattern "*.sha256" --dir checksums || true
+          # Download every checksum file. A failed download fails the release.
+          gh release download "${TAG_NAME}" --pattern "*.sha256" --dir checksums
 
+      # One line per published file. The list is the release's: a file that is
+      # missing or empty fails the job instead of leaving a short manifest.
       - name: Create master checksums file
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
         run: |
-          if [ -d checksums ]; then
-            cd checksums
-            cat ./*.sha256 > ../checksums.txt 2>/dev/null || echo "No checksums found" > ../checksums.txt
-            cd ..
-          else
-            echo "No checksums directory found" > checksums.txt
+          files=("go-quicbaas-sdk-${VERSION}.tgz.sha256")
+          for binary in quicbaasd quicbaas; do
+            for target in linux-amd64 linux-arm64 linux-amd64-fips linux-arm64-fips darwin-amd64 darwin-arm64; do
+              files+=("${binary}-${VERSION}-${target}.sha256")
+            done
+          done
+
+          missing=0
+          : > checksums.txt
+          for file in "${files[@]}"; do
+            if [ -s "checksums/${file}" ]; then
+              cat "checksums/${file}" >> checksums.txt
+            else
+              echo "::error::the release has no ${file}, or it is empty"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
           fi
 
           echo "Master checksums file created:"

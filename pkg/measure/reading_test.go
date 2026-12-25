@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package measure
 
 import (
 	"encoding/json"
@@ -125,4 +125,19 @@ func TestProvenance_TextRoundTripAndKnown(t *testing.T) {
 	var p Provenance
 	require.NoError(t, p.UnmarshalText([]byte("nonsense")))
 	assert.Equal(t, ProvenanceUnknown, p)
+}
+
+// TestProvenanceFromName_KnownAndUnknownSpellings pins the lookup fleet
+// telemetry decodes a point's provenance tag with: each wire spelling names
+// its provenance, and an empty, unknown or differently cased spelling is
+// ProvenanceUnknown, which telemetry drops rather than vouching for.
+func TestProvenanceFromName_KnownAndUnknownSpellings(t *testing.T) {
+	for _, p := range []Provenance{ProvenanceMeasured, ProvenanceDerived, ProvenanceEstimated, ProvenanceUnknown} {
+		assert.Equal(t, p, ProvenanceFromName(p.String()), "spelling %q", p.String())
+	}
+	for _, name := range []string{"", "Measured", "sensor", "measured "} {
+		got := ProvenanceFromName(name)
+		assert.Equal(t, ProvenanceUnknown, got, "spelling %q", name)
+		assert.False(t, got.FromTelemetry(), "spelling %q must not read as telemetry", name)
+	}
 }

@@ -16,9 +16,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,6 +33,8 @@ import (
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -113,4 +120,126 @@ func TestStateBackendHandler_NotServedWithoutObjectStorageOrCatalog(t *testing.T
 		rec := lockState(wiredStateRouter(t, srv), "tenant-a", "prod", "apply-1")
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s: %s", name, rec.Body.String())
 	}
+}
+
+// fileLogger is a logger at info level that writes JSON lines to a file it
+// returns the path of.
+func fileLogger(t *testing.T) (*logger.Logger, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "node.log")
+	log, err := logger.New(logger.LogConfig{Level: "info", Format: "json", Output: "file", File: path})
+	require.NoError(t, err)
+	return log, path
+}
+
+// TestStateBackendHandler_NotServedIsLogged proves a node that serves no
+// state backend says so: a warning when object storage is enabled but its
+// service or catalog is not running, and an info line, no warning, when the
+// node is configured without object storage.
+func TestStateBackendHandler_NotServedIsLogged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		enabled bool
+		level   string
+	}{
+		"object storage enabled":     {enabled: true, level: `"level":"WARN"`},
+		"object storage not enabled": {enabled: false, level: `"level":"INFO"`},
+	} {
+		srv := stateBackendTestServer(t, nil, catalog.NewMemoryKV())
+		var path string
+		srv.logger, path = fileLogger(t)
+		srv.config = &config.Config{}
+		srv.config.ObjectStorage.Enabled = tc.enabled
+
+		rec := lockState(wiredStateRouter(t, srv), "tenant-a", "prod", "apply-1")
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s: %s", name, rec.Body.String())
+
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var found bool
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, "state backend not served") {
+				require.False(t, found, "%s: more than one line: %s", name, raw)
+				found = true
+				require.Contains(t, line, tc.level, name)
+			}
+		}
+		require.True(t, found, "%s: no not-served line in %s", name, raw)
+	}
+}
+
+// TestStateBackendHandler_ServerErrorIsLogged proves the node passes its
+// logger to the state backend: a GET the object store fails answers 500
+// with only the status text, and the node's log holds the cause.
+func TestStateBackendHandler_ServerErrorIsLogged(t *testing.T) {
+	objects := &mocks.MockObjectStorageService{
+		GetObjectFunc: func(context.Context, *service.GetObjectRequest) (*service.GetObjectResponse, error) {
+			return nil, errors.New("catalog lookup: kv detail")
+		},
+	}
+	srv := stateBackendTestServer(t, objects, catalog.NewMemoryKV())
+	var path string
+	srv.logger, path = fileLogger(t)
+
+	rec := stateRequest(wiredStateRouter(t, srv), "tenant-a", http.MethodGet, "prod", "")
+	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	require.NotContains(t, rec.Body.String(), "kv detail")
+
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "catalog lookup: kv detail", "the node's log does not hold the cause")
+}
+
+// stateRequest sends one request for the state name in tenant through h.
+func stateRequest(h http.Handler, tenant, method, name, body string) *httptest.ResponseRecorder {
+	var rd io.Reader
+	if body != "" {
+		rd = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, "/api/v1/state/"+name, rd)
+	req = req.WithContext(qrdbsdk.ContextWithTenant(req.Context(), tenant))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestStateBackendHandler_MissingStateIs404OnRealCatalog builds what a node
+// with object storage enabled and no backend configured builds, on a real
+// memory qrdb node and its real catalog KV: a state never stored answers
+// 404, a stored one answers its bytes, and another tenant's state of that
+// name is still absent.
+func TestStateBackendHandler_MissingStateIs404OnRealCatalog(t *testing.T) {
+	node := buildMemoryStandaloneNode(t)
+	t.Cleanup(func() { closeBindingTestNode(t, node) })
+	srv := standaloneServer(t, node, config.ServerModeStandalone)
+	srv.config.ObjectStorage.Enabled = true
+
+	require.NoError(t, srv.startCatalogManager())
+	// Cleanups run last-in first-out: these run before the node closes.
+	t.Cleanup(func() { require.NoError(t, srv.stopCatalogManager()) })
+	t.Cleanup(func() { require.NoError(t, srv.stopBackendManager()) })
+	t.Cleanup(func() { require.NoError(t, srv.stopWorkerManager()) })
+	require.NotNil(t, srv.catalogKV)
+
+	resolver, err := srv.newObjectStoreResolver()
+	require.NoError(t, err)
+	objects, err := service.NewObjectStorageService(srv.catalogManager, srv.backendManager, resolver, srv.workerManager, logger.NewAdapter(srv.logger))
+	require.NoError(t, err)
+	srv.quicBaaSService = &mocks.MockQuicBaaS{
+		ObjectStorageServiceFunc: func() service.ObjectStorageService { return objects },
+	}
+	router := wiredStateRouter(t, srv)
+
+	const state = `{"version":4,"serial":1}`
+	rec := stateRequest(router, "tenant-a", http.MethodGet, "prod", "")
+	require.Equal(t, http.StatusNotFound, rec.Code, "GET of a never-stored state: %s", rec.Body.String())
+
+	rec = stateRequest(router, "tenant-a", http.MethodPost, "prod", state)
+	require.Equal(t, http.StatusOK, rec.Code, "POST: %s", rec.Body.String())
+
+	rec = stateRequest(router, "tenant-a", http.MethodGet, "prod", "")
+	require.Equal(t, http.StatusOK, rec.Code, "GET of the stored state: %s", rec.Body.String())
+	require.Equal(t, state, rec.Body.String())
+
+	rec = stateRequest(router, "tenant-b", http.MethodGet, "prod", "")
+	require.Equal(t, http.StatusNotFound, rec.Code, "another tenant's GET: %s", rec.Body.String())
 }

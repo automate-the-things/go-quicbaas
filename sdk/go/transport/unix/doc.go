@@ -16,14 +16,17 @@
 // This transport wraps the gRPC transport and provides lower latency for local
 // connections by using Unix sockets instead of TCP. Unix sockets avoid the
 // TCP/IP stack overhead, making them ideal for same-host communication.
-// Unix sockets use insecure gRPC credentials since TLS is not needed for
-// local IPC.
+// It dials with the TLS credentials of the gRPC transport it wraps, so
+// cfg.TLSConfig is required: the client presents the certificate it carries
+// (mutual TLS) and verifies the server against cfg.TLSConfig.RootCAs. A unit
+// reaching its host socket gets its config from quicbaas.WithHostSocket.
 //
 // Usage:
 //
 //	cfg := &transport.Config{
-//		Address: "/var/run/quicbaas.sock",
-//		Timeout: 5 * time.Second,
+//		Address:   "/var/run/quicbaas.sock",
+//		Timeout:   5 * time.Second,
+//		TLSConfig: tlsConfig,
 //	}
 //	t, err := unix.New(cfg)
 //	if err != nil {

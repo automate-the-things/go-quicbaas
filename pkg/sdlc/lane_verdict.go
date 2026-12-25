@@ -61,26 +61,38 @@ type LaneGateLog struct {
 // attempt and the train reads. A refusal names the gate, the check that
 // said no, the commit it concerns (provenance only) and a redacted detail.
 type LaneVerdict struct {
-	Passed bool           `json:"passed"`
-	Gate   LaneVerifyGate `json:"gate,omitempty"`
-	Check  string         `json:"check,omitempty"`
-	Commit string         `json:"commit,omitempty"`
-	Detail string         `json:"detail,omitempty"`
-	Gates  []LaneGateLog  `json:"gates,omitempty"`
+	Passed bool `json:"passed"`
+	// MainSHA is the main commit the merge was judged onto: every pass and
+	// every refusal carries it, so the record says which main it holds for.
+	MainSHA string         `json:"main_sha,omitempty"`
+	Gate    LaneVerifyGate `json:"gate,omitempty"`
+	Check   string         `json:"check,omitempty"`
+	Commit  string         `json:"commit,omitempty"`
+	Detail  string         `json:"detail,omitempty"`
+	Gates   []LaneGateLog  `json:"gates,omitempty"`
 }
 
 // LaneVerifyInput is what the gates run over. Provenance covers
-// LaneBaseRef..TipSHA; merge-tree puts TipSHA onto MainRef; Commands are the
+// LaneBaseRef..TipSHA; merge-tree puts TipSHA onto MainSHA; Commands are the
 // project's verify commands (blank ones are dropped).
 type LaneVerifyInput struct {
-	TipSHA             string
-	LaneBaseRef        string
-	MainRef            string
+	TipSHA      string
+	LaneBaseRef string
+	// MainSHA is the commit main is at on the forge, as publisher.FetchBase
+	// answers it, never a ref of the lane's clone: a ref there can be older
+	// than main, and the worker can move it.
+	MainSHA            string
 	AllowedSignersPath string
 	SSHKeygenPath      string
 	AgentEmail         string
 	TrustedSignerKeys  []string
-	Commands           []string
+	// CheckoutAuthorName, CheckoutAuthorEmail and CheckoutSigningKey are the
+	// identity the factory's checkout wrote into the clone's config; see
+	// LaneProvenanceInput.
+	CheckoutAuthorName  string
+	CheckoutAuthorEmail string
+	CheckoutSigningKey  string
+	Commands            []string
 }
 
 // LaneGateVerifier is the seam every runner verifies through.
@@ -106,20 +118,23 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 	if verifier == nil {
 		return LaneVerdict{}, errors.New("sdlc: lane verify: no verifier")
 	}
-	if err := validLaneBaseRef(in.MainRef); err != nil {
-		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: main ref: %w", err)
+	if !isFullHexSHA(in.MainSHA) {
+		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: main %q is not a full hex commit SHA", redactSecrets(in.MainSHA))
 	}
 
-	var verdict LaneVerdict
+	verdict := LaneVerdict{MainSHA: in.MainSHA}
 
 	// SF-VG-02 provenance, before anything can dirty the clone.
 	prov, err := VerifyLaneProvenance(ctx, runner, LaneProvenanceInput{
-		BaseRef:            in.LaneBaseRef,
-		TipSHA:             in.TipSHA,
-		AllowedSignersPath: in.AllowedSignersPath,
-		SSHKeygenPath:      in.SSHKeygenPath,
-		AgentEmail:         in.AgentEmail,
-		TrustedSignerKeys:  in.TrustedSignerKeys,
+		BaseRef:             in.LaneBaseRef,
+		TipSHA:              in.TipSHA,
+		AllowedSignersPath:  in.AllowedSignersPath,
+		SSHKeygenPath:       in.SSHKeygenPath,
+		AgentEmail:          in.AgentEmail,
+		TrustedSignerKeys:   in.TrustedSignerKeys,
+		CheckoutAuthorName:  in.CheckoutAuthorName,
+		CheckoutAuthorEmail: in.CheckoutAuthorEmail,
+		CheckoutSigningKey:  in.CheckoutSigningKey,
 	})
 	if err != nil {
 		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: provenance: %w", err)
@@ -133,7 +148,7 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 	verdict.Gates = append(verdict.Gates, LaneGateLog{Gate: LaneGateProvenance, Name: string(LaneGateProvenance), Passed: true, Log: "passed"})
 
 	// SF-VG-03 the tip merges into main.
-	merge, err := VerifyLaneMergeTree(ctx, runner, in.MainRef, in.TipSHA)
+	merge, err := VerifyLaneMergeTree(ctx, runner, in.MainSHA, in.TipSHA)
 	if err != nil {
 		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: merge-tree: %w", err)
 	}
@@ -161,15 +176,26 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: check out merge result %s: %w", merge.Tree, err)
 	}
 	results, passed, err := verifier.Verify(ctx, criteria)
-	restored := laneCheckoutTree(context.WithoutCancel(ctx), runner, in.TipSHA)
+	// The commands leave build output in the clone, and provenance refuses
+	// any untracked or ignored file, so a second run on the same tip would
+	// be refused as a dirty clone. Provenance has passed above, which
+	// proved the clone held no untracked and no ignored file: everything
+	// the clean removes, the commands made. The tip is put back even when
+	// the clean fails, and that read-tree stays the run's last command.
+	after := context.WithoutCancel(ctx)
+	cleaned := laneCleanClone(after, runner)
+	if cleaned != nil {
+		cleaned = fmt.Errorf("sdlc: lane verify: clean the verify output: %w", cleaned)
+	}
+	restored := laneCheckoutTree(after, runner, in.TipSHA)
 	if restored != nil {
 		restored = fmt.Errorf("sdlc: lane verify: put tip %s back: %w", in.TipSHA, restored)
 	}
 	if err != nil {
-		return LaneVerdict{}, errors.Join(fmt.Errorf("sdlc: lane verify: project verify: %w", err), restored)
+		return LaneVerdict{}, errors.Join(fmt.Errorf("sdlc: lane verify: project verify: %w", err), cleaned, restored)
 	}
-	if restored != nil {
-		return LaneVerdict{}, restored
+	if cleaned != nil || restored != nil {
+		return LaneVerdict{}, errors.Join(cleaned, restored)
 	}
 	if passed && len(results) != len(criteria) {
 		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: project verify passed with %d results for %d commands",
@@ -206,14 +232,28 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 // the same git pinning as the other gates, leaving HEAD where it is. A run
 // that cannot start or exits non-zero is an error.
 func laneCheckoutTree(ctx context.Context, runner LaneCommandRunner, treeish string) error {
-	res, err := runner.Exec(ctx, laneProvenanceGit("read-tree", "-u", "--reset", treeish))
+	return laneCloneCommand(ctx, runner, "read-tree", "-u", "--reset", treeish)
+}
+
+// laneCleanClone removes every untracked and ignored file and directory from
+// the clone, nested repositories included, under the same git pinning. It
+// may only run once provenance has passed: then nothing it removes predates
+// the verify commands.
+func laneCleanClone(ctx context.Context, runner LaneCommandRunner) error {
+	return laneCloneCommand(ctx, runner, "clean", "-ffdx", "-q")
+}
+
+// laneCloneCommand runs one pinned git command in the clone. A run that
+// cannot start or exits non-zero is an error.
+func laneCloneCommand(ctx context.Context, runner LaneCommandRunner, args ...string) error {
+	res, err := runner.Exec(ctx, laneProvenanceGit(args...))
 	switch {
 	case err != nil:
 		return err
 	case res == nil:
 		return errors.New("runner returned no result")
 	case res.ExitCode != 0:
-		return fmt.Errorf("git read-tree exited %d: %s", res.ExitCode, truncateLaneStderr(redactSecrets(strings.TrimSpace(res.Stderr))))
+		return fmt.Errorf("git %s exited %d: %s", args[0], res.ExitCode, truncateLaneStderr(redactSecrets(strings.TrimSpace(res.Stderr))))
 	}
 	return nil
 }

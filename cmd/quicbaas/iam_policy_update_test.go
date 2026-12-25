@@ -188,13 +188,18 @@ func TestIAMPolicyUpdate_UpdateError(t *testing.T) {
 
 func TestIAMPolicyUpdate_BadOutputFormat(t *testing.T) {
 	mock, _ := setupPolicyUpdate(t, updatePolicyYAML)
-	mock.policyClient.UpdateFunc = updatedPolicy
+	called := false
+	mock.policyClient.UpdateFunc = func(ctx context.Context, tenantID, n string, req *iam.UpdatePolicyRequest) (*iam.Policy, error) {
+		called = true
+		return updatedPolicy(ctx, tenantID, n, req)
+	}
 	iamOutputFormat = "no-such-format"
 
 	var err error
 	out := captureStdoutOutput(func() { err = runIAMPolicyUpdateCommand(policyUpdateCmd, nil) })
 	require.Error(t, err)
 	assert.Empty(t, out)
+	assert.False(t, called, "a bad output format must be refused before the update")
 }
 
 // TestBuildPolicyUpdateRequest_CarriesMetadata: the servers read a

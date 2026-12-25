@@ -127,6 +127,8 @@ func (r *Runtime) ReclaimLeftover(id string) error {
 	if id == "" || id == "." || id == ".." || filepath.Base(id) != id {
 		return NewContainerError(id, "reclaim", ErrContainerNotFound)
 	}
+	r.leftoverMu.Lock()
+	defer r.leftoverMu.Unlock()
 	if _, ok := r.containers.Load(id); ok {
 		return NewContainerError(id, "reclaim", errors.New("the container belongs to this process"))
 	}
@@ -167,6 +169,8 @@ func (r *Runtime) AdoptLeftover(id string) error {
 	if id == "" || id == "." || id == ".." || filepath.Base(id) != id {
 		return NewContainerError(id, "adopt", ErrContainerNotFound)
 	}
+	r.leftoverMu.Lock()
+	defer r.leftoverMu.Unlock()
 	if _, ok := r.containers.Load(id); ok {
 		return NewContainerError(id, "adopt", errors.New("the container belongs to this process"))
 	}

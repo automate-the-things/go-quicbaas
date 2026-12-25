@@ -57,7 +57,6 @@ export declare class WailsClient implements Client {
     readonly ceremony: CeremonyClient;
     readonly cluster: ClusterClient;
     readonly backups: BackupClient;
-    readonly seal: import("./interfaces.js").SealClient;
     /**
      * sshKeys is the legacy backward-compat accessor.
      * Points to ssh.keys — the same WailsSSHKeysClient instance.
