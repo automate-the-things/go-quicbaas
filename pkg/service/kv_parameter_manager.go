@@ -15,25 +15,23 @@ package service
 
 import (
 	"context"
-	"encoding/json"
+	stderrors "errors"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
-const (
-	// parameterPrefix is the key prefix for all parameters in the KV store.
-	parameterPrefix = "param:"
-)
+// parameterEntityType is the DAO entity type parameters are stored under.
+const parameterEntityType = "service_parameter"
 
-// kvParameterManager implements interfaces.ParameterManager using the qrdb SDK client.
+// kvParameterManager implements interfaces.ParameterManager over a go-qrdb
+// GenericDAO on the SDK client's store.
 type kvParameterManager struct {
 	clientProvider QRDBClientProvider
 	shardID        uint64
@@ -41,10 +39,36 @@ type kvParameterManager struct {
 	closed         atomic.Bool
 }
 
-// storedParameter is the serialized format for parameters in the KV store.
-type storedParameter struct {
+// parameterRecord is one stored parameter, named by its tenant-scoped path.
+type parameterRecord struct {
+	ID       uint64                        `json:"id"`
+	Path     string                        `json:"path"`
 	Value    []byte                        `json:"value"`
 	Metadata *interfaces.ParameterMetadata `json:"metadata"`
+}
+
+// EntityID returns the record's DAO ID.
+func (r *parameterRecord) EntityID() uint64 { return r.ID }
+
+// SetEntityID sets the record's DAO ID.
+func (r *parameterRecord) SetEntityID(id uint64) { r.ID = id }
+
+// RecordName returns the path the record is stored under.
+func (r *parameterRecord) RecordName() string { return r.Path }
+
+// expired reports whether the parameter's lifetime ended before now.
+func (r *parameterRecord) expired(now time.Time) bool {
+	return r.Metadata != nil && r.Metadata.ExpiresAt != nil && now.After(*r.Metadata.ExpiresAt)
+}
+
+// hasTags reports whether the parameter carries every one of tags.
+func (r *parameterRecord) hasTags(tags map[string]string) bool {
+	for k, v := range tags {
+		if r.Metadata == nil || r.Metadata.Tags[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 // newKVParameterManager creates a new parameter manager backed by the qrdb SDK client.
@@ -56,14 +80,27 @@ func newKVParameterManager(clientProvider QRDBClientProvider, shardID uint64, lo
 	}
 }
 
-// getClient returns the qrdb SDK client for the configured shard.
-func (m *kvParameterManager) getClient() (*qrdbsdk.Client, error) {
-	return m.clientProvider.ForShard(m.shardID)
+// records opens the parameter records on the configured shard's client.
+func (m *kvParameterManager) records(op string) (*kvstore.NamedDAO[*parameterRecord], error) {
+	client, err := m.clientProvider.ForShard(m.shardID)
+	if err != nil {
+		return nil, parameterOpError(op, "get client", err)
+	}
+	d, err := kvstore.NewNamedDAO(kvstore.NewClientStore(client), parameterEntityType,
+		func() *parameterRecord { return &parameterRecord{} })
+	if err != nil {
+		return nil, parameterOpError(op, "open parameter records", err)
+	}
+	return d, nil
 }
 
-// paramKey returns the full key for a parameter path.
-func (m *kvParameterManager) paramKey(path string) string {
-	return parameterPrefix + path
+// parameterOpError reports a storage step that failed as an internal error.
+func parameterOpError(op, step string, cause error) error {
+	return &errors.QBError{
+		Code: errors.ErrInternal,
+		Op:   "kvParameterManager." + op,
+		Err:  &api.OperationFailedError{Operation: step, Cause: cause},
+	}
 }
 
 // Store saves a parameter at the specified path.
@@ -81,23 +118,9 @@ func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, 
 		return errors.NewParameterNotFoundError("")
 	}
 
-	key := m.paramKey(path)
-
-	client, err := m.getClient()
+	records, err := m.records("StoreWithOptions")
 	if err != nil {
-		return &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.StoreWithOptions",
-			Err:  &api.OperationFailedError{Operation: "get client", Cause: err},
-		}
-	}
-
-	// Check if exists and overwrite is false
-	if !overwrite {
-		_, err := client.KV().Get(ctx, key)
-		if err == nil {
-			return errors.NewParameterExistsError(path)
-		}
+		return err
 	}
 
 	// Prepare metadata
@@ -125,27 +148,18 @@ func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, 
 		metadata.ExpiresAt = &expiresAt
 	}
 
-	// Serialize the parameter
-	stored := &storedParameter{
-		Value:    value,
-		Metadata: metadata,
+	record := &parameterRecord{Path: path, Value: value, Metadata: metadata}
+	if overwrite {
+		err = records.Put(ctx, record)
+	} else {
+		var created bool
+		created, err = records.Create(ctx, record)
+		if err == nil && !created {
+			return errors.NewParameterExistsError(path)
+		}
 	}
-	data, err := json.Marshal(stored)
 	if err != nil {
-		return &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.StoreWithOptions",
-			Err:  &api.OperationFailedError{Operation: "serialize parameter", Cause: err},
-		}
-	}
-
-	// Store via SDK client
-	if err := client.KV().Put(ctx, key, data); err != nil {
-		return &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.StoreWithOptions",
-			Err:  &api.OperationFailedError{Operation: "store parameter", Cause: err},
-		}
+		return parameterOpError("StoreWithOptions", "store parameter", err)
 	}
 
 	if m.logger != nil {
@@ -161,35 +175,21 @@ func (m *kvParameterManager) Get(ctx context.Context, path string, withDecryptio
 		return nil, nil, api.NewServiceClosedError("kvParameterManager.Get", "parameter manager")
 	}
 
-	key := m.paramKey(path)
-
-	client, err := m.getClient()
+	records, err := m.records("Get")
 	if err != nil {
-		return nil, nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.Get",
-			Err:  &api.OperationFailedError{Operation: "get client", Cause: err},
-		}
+		return nil, nil, err
 	}
-
-	// Read via SDK client
-	data, err := client.KV().Get(ctx, key)
+	stored, found, err := records.Get(ctx, path)
 	if err != nil {
+		return nil, nil, parameterOpError("Get", "read parameter", err)
+	}
+	if !found {
 		return nil, nil, errors.NewParameterNotFoundError(path)
 	}
-
-	// Deserialize
-	var stored storedParameter
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return nil, nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.Get",
-			Err:  &api.OperationFailedError{Operation: "deserialize parameter", Cause: err},
-		}
+	if stored.Metadata == nil {
+		stored.Metadata = &interfaces.ParameterMetadata{}
 	}
-
-	// Check expiration
-	if stored.Metadata.ExpiresAt != nil && time.Now().After(*stored.Metadata.ExpiresAt) {
+	if stored.expired(time.Now()) {
 		return nil, nil, errors.NewParameterExpiredError(path, *stored.Metadata.ExpiresAt)
 	}
 
@@ -202,30 +202,19 @@ func (m *kvParameterManager) Delete(ctx context.Context, path string) error {
 		return api.NewServiceClosedError("kvParameterManager.Delete", "parameter manager")
 	}
 
-	key := m.paramKey(path)
-
-	client, err := m.getClient()
+	records, err := m.records("Delete")
 	if err != nil {
-		return &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.Delete",
-			Err:  &api.OperationFailedError{Operation: "get client", Cause: err},
-		}
+		return err
 	}
-
-	// Check if exists
-	_, err = client.KV().Get(ctx, key)
+	_, found, err := records.Get(ctx, path)
 	if err != nil {
+		return parameterOpError("Delete", "read parameter", err)
+	}
+	if !found {
 		return errors.NewParameterNotFoundError(path)
 	}
-
-	// Delete via SDK client
-	if err := client.KV().Delete(ctx, key); err != nil {
-		return &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.Delete",
-			Err:  &api.OperationFailedError{Operation: "delete parameter", Cause: err},
-		}
+	if err := records.Delete(ctx, path); err != nil {
+		return parameterOpError("Delete", "delete parameter", err)
 	}
 
 	if m.logger != nil {
@@ -241,63 +230,63 @@ func (m *kvParameterManager) List(ctx context.Context, prefix string, recursive 
 		return nil, "", api.NewServiceClosedError("kvParameterManager.List", "parameter manager")
 	}
 
-	// Build the scan prefix
-	scanPrefix := parameterPrefix
-	if prefix != "" {
-		scanPrefix = parameterPrefix + prefix
-	}
-
-	// Scan keys from the KV store
-	keys, err := m.scanKeys(ctx, scanPrefix)
+	all, err := m.listRecords(ctx, "List", prefix)
 	if err != nil {
 		return nil, "", err
 	}
 
-	// Filter and extract paths
 	var paths []string
-	for _, key := range keys {
-		// Remove the param: prefix to get the path
-		path := strings.TrimPrefix(string(key), parameterPrefix)
-
-		// Apply prefix filter
-		if prefix != "" && !strings.HasPrefix(path, prefix) {
-			continue
-		}
-
+	for _, record := range all {
 		// If not recursive, only include direct children
 		if !recursive && prefix != "" {
-			rel := strings.TrimPrefix(path, prefix)
+			rel := strings.TrimPrefix(record.Path, prefix)
 			rel = strings.TrimPrefix(rel, "/")
 			if strings.Contains(rel, "/") {
 				continue
 			}
 		}
-
-		paths = append(paths, path)
+		paths = append(paths, record.Path)
 	}
+	page, nextCursor := pageOfPaths(paths, limit, cursor)
+	return page, nextCursor, nil
+}
 
-	// Sort for consistent ordering
-	sort.Strings(paths)
-
-	// Apply cursor
-	if cursor != "" {
-		var filtered []string
-		for _, p := range paths {
-			if p > cursor {
-				filtered = append(filtered, p)
-			}
+// listRecords returns the records whose path starts with prefix. A record that
+// cannot be decoded is logged and left out, so that one damaged record does not
+// stop every tenant's listing; any other failure is returned.
+func (m *kvParameterManager) listRecords(ctx context.Context, op, prefix string) ([]*parameterRecord, error) {
+	records, err := m.records(op)
+	if err != nil {
+		return nil, err
+	}
+	all, err := records.List(ctx)
+	if stderrors.Is(err, kvstore.ErrRecordsUnreadable) {
+		if m.logger != nil {
+			m.logger.Warnf("Parameter listing is incomplete: %v", err)
 		}
-		paths = filtered
+	} else if err != nil {
+		return nil, parameterOpError(op, "list parameters", err)
 	}
+	var matching []*parameterRecord
+	for _, record := range all {
+		if strings.HasPrefix(record.Path, prefix) {
+			matching = append(matching, record)
+		}
+	}
+	return matching, nil
+}
 
-	// Apply limit
-	var nextCursor string
+// pageOfPaths sorts paths and returns up to limit of those after cursor (all
+// of them when limit is not positive), with the cursor of the next page.
+func pageOfPaths(paths []string, limit int, cursor string) ([]string, string) {
+	sort.Strings(paths)
+	if cursor != "" {
+		paths = paths[sort.Search(len(paths), func(i int) bool { return paths[i] > cursor }):]
+	}
 	if limit > 0 && len(paths) > limit {
-		nextCursor = paths[limit-1]
-		paths = paths[:limit]
+		return paths[:limit], paths[limit-1]
 	}
-
-	return paths, nextCursor, nil
+	return paths, ""
 }
 
 // GetBatch retrieves multiple parameters by paths.
@@ -320,10 +309,9 @@ func (m *kvParameterManager) GetBatch(ctx context.Context, paths []string, withD
 	return results, errs, nil
 }
 
-// StoreBatch stores multiple parameters atomically.
+// StoreBatch stores multiple parameters one at a time; it stops at the first
+// failure and leaves the ones before it stored.
 func (m *kvParameterManager) StoreBatch(ctx context.Context, params []*interfaces.ParameterEntry, overwrite bool, opts *interfaces.StoreOptions) error {
-	// Note: For true atomicity, this would need transaction support
-	// For now, we store each parameter individually
 	for _, p := range params {
 		if err := m.StoreWithOptions(ctx, p.Path, p.Value, p.Metadata, overwrite, opts); err != nil {
 			return err
@@ -356,57 +344,20 @@ func (m *kvParameterManager) SearchByTags(ctx context.Context, tags map[string]s
 		return nil, "", api.NewServiceClosedError("kvParameterManager.SearchByTags", "parameter manager")
 	}
 
-	// First get all parameters with the prefix
-	allPaths, _, err := m.List(ctx, prefix, true, 0, "")
+	all, err := m.listRecords(ctx, "SearchByTags", prefix)
 	if err != nil {
 		return nil, "", err
 	}
 
-	// Filter by tags
-	var matchingPaths []string
-	for _, path := range allPaths {
-		value, metadata, err := m.Get(ctx, path, false)
-		if err != nil {
-			continue
-		}
-		_ = value // unused, we just need metadata
-
-		// Check if all tags match
-		matches := true
-		for k, v := range tags {
-			if metadata.Tags[k] != v {
-				matches = false
-				break
-			}
-		}
-
-		if matches {
-			matchingPaths = append(matchingPaths, path)
+	now := time.Now()
+	var paths []string
+	for _, record := range all {
+		if record.hasTags(tags) && !record.expired(now) {
+			paths = append(paths, record.Path)
 		}
 	}
-
-	// Sort
-	sort.Strings(matchingPaths)
-
-	// Apply cursor
-	if cursor != "" {
-		var filtered []string
-		for _, p := range matchingPaths {
-			if p > cursor {
-				filtered = append(filtered, p)
-			}
-		}
-		matchingPaths = filtered
-	}
-
-	// Apply limit
-	var nextCursor string
-	if limit > 0 && len(matchingPaths) > limit {
-		nextCursor = matchingPaths[limit-1]
-		matchingPaths = matchingPaths[:limit]
-	}
-
-	return matchingPaths, nextCursor, nil
+	page, nextCursor := pageOfPaths(paths, limit, cursor)
+	return page, nextCursor, nil
 }
 
 // GetBackendType returns the backend type.
@@ -421,37 +372,4 @@ func (m *kvParameterManager) Close() error {
 		m.logger.Info("Parameter manager closed")
 	}
 	return nil
-}
-
-// scanKeys scans all keys with the given prefix using the qrdb SDK Scan method.
-func (m *kvParameterManager) scanKeys(ctx context.Context, prefix string) ([][]byte, error) {
-	client, err := m.getClient()
-	if err != nil {
-		if m.logger != nil {
-			m.logger.WithFields(map[string]interface{}{
-				"prefix": prefix,
-				"error":  err.Error(),
-			}).Debug("Failed to get client for prefix scan")
-		}
-		return nil, nil
-	}
-
-	results, err := client.KV().Scan(ctx, prefix)
-	if err != nil {
-		// If scan fails, return empty result
-		if m.logger != nil {
-			m.logger.WithFields(map[string]interface{}{
-				"prefix": prefix,
-				"error":  err.Error(),
-			}).Debug("Prefix scan failed")
-		}
-		return nil, nil
-	}
-
-	// Extract just the keys from the map
-	keys := make([][]byte, 0, len(results))
-	for k := range results {
-		keys = append(keys, []byte(k))
-	}
-	return keys, nil
 }

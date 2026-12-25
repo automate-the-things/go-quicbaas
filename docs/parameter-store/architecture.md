@@ -49,51 +49,27 @@ The Parameter Store is implemented as a service layer component that provides hi
 
 ## Storage Design
 
-### Key Format
+### Records
 
-Parameters are stored using a tenant-scoped key format:
+Each parameter is one JSON entity of type `service_parameter`, read and written
+through go-qrdb's `GenericDAO` (`pkg/service/kv_parameter_manager.go`). The
+record holds its tenant-scoped path, its value and its metadata. Its ID is
+derived from the path, so one path has one record, and every read checks the
+path in the record it found.
 
-```
-__t:{tenant_id}:parameters:{normalized_path}
-```
+- **Set with `overwrite: false`** is a conditional create that go-qrdb decides:
+  of any number of concurrent callers, on any node, one stores its value and the
+  others get `ParameterExistsError`.
+- **A storage failure** is an internal error. It is never reported as a missing
+  parameter or as an empty list.
+- **A record that cannot be decoded** is an error to read; a listing logs a
+  warning and leaves it out.
 
-**Examples:**
-- `__t:acme-corp:parameters:/app/database/host`
-- `__t:default:parameters:/shared/config/timeout`
+### Listing and Tag Search
 
-### Value Format
-
-Parameter values are stored as Protocol Buffer encoded messages containing:
-
-```protobuf
-message StoredParameter {
-  bytes value = 1;              // Raw value or ciphertext
-  string type = 2;              // string, number, json, binary
-  string description = 3;
-  map<string, string> tags = 4;
-  string kms_key_id = 5;
-  bool is_encrypted = 6;
-  int64 ttl_seconds = 7;
-  google.protobuf.Timestamp expires_at = 8;
-  bool audit_enabled = 9;
-  google.protobuf.Timestamp created_at = 10;
-  google.protobuf.Timestamp updated_at = 11;
-  string created_by = 12;
-  string updated_by = 13;
-}
-```
-
-### Indexes
-
-**Path Index** - For prefix listing:
-```
-__t:{tenant_id}:param_index:path:{path_segment} → [parameter_paths...]
-```
-
-**Tag Index** - For tag-based search:
-```
-__t:{tenant_id}:param_index:tag:{key}:{value} → [parameter_paths...]
-```
+There is no secondary index. A listing and a tag search read every parameter
+record, keep those under the tenant's prefix that match, sort them by path and
+return one page; the cursor is the last path of the page before.
 
 ## Encryption Flow
 
@@ -210,48 +186,9 @@ Request → Extract JWT → Build Subject
 
 ## Batch Operations
 
-Batch operations are handled atomically where possible:
-
-### Batch Set
-
-```go
-// All parameters in batch are stored in a single Raft transaction
-func (m *Manager) StoreBatch(ctx context.Context, entries []*ParameterEntry) error {
-    batch := m.storage.NewBatch()
-    for _, entry := range entries {
-        key := m.buildKey(entry.Path)
-        value := m.encodeParameter(entry)
-        batch.Set(key, value)
-        m.updateIndexes(batch, entry)
-    }
-    return m.storage.WriteBatch(batch)
-}
-```
-
-### Batch Get
-
-```go
-// Parallel retrieval with goroutines
-func (m *Manager) GetBatch(ctx context.Context, paths []string) (map[string]*Result, error) {
-    results := make(map[string]*Result, len(paths))
-    var wg sync.WaitGroup
-    var mu sync.Mutex
-
-    for _, path := range paths {
-        wg.Add(1)
-        go func(p string) {
-            defer wg.Done()
-            result, err := m.Get(ctx, p)
-            mu.Lock()
-            results[p] = &Result{Value: result, Error: err}
-            mu.Unlock()
-        }(path)
-    }
-
-    wg.Wait()
-    return results, nil
-}
-```
+A batch is a series of single operations, not a transaction. A batch set stops
+at the first parameter it cannot store and leaves the earlier ones stored. A
+batch get and a batch delete go on past a failure and report it per path.
 
 ## Metrics
 
@@ -290,7 +227,7 @@ The Parameter Store service is fully thread-safe:
 - Uses atomic operations for service state
 - Read-write mutex for configuration changes
 - Lock-free operations where possible
-- All storage operations are handled by PebbleDB's internal synchronization
+- Conditional writes are decided in go-qrdb's replicated store
 
 ## See Also
 
