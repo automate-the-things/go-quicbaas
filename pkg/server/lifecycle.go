@@ -69,6 +69,10 @@ import (
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
+// certStoreDirName is the directory of the CA's certificate file store, below
+// <data_dir>/certs.
+const certStoreDirName = "store"
+
 // Seam injection points for unit testing.
 // NOTE: REST, MCP, and Vector seams are defined in their respective
 // conditional compilation files (lifecycle_rest.go, lifecycle_mcp.go,
@@ -368,6 +372,10 @@ func (s *Server) initializeCA() error {
 		keysDir = s.config.CA.KeysDir
 	}
 	certsDir := filepath.Join(dataDir, "certs")
+	// The certificate store owns its directory: go-qrdb refuses a file store
+	// in a directory holding files it did not write, and certsDir also holds
+	// the server's TLS pair and the operator's ca-chain.crt.
+	certStoreDir := filepath.Join(certsDir, certStoreDirName)
 
 	// Create file-based storage backends.
 	// The resulting keyStorage is also stored on the Server so that startKMS
@@ -378,7 +386,7 @@ func (s *Server) initializeCA() error {
 		return api.NewOperationFailedError("create key storage", err)
 	}
 	s.xkmsKeyStorage = keyStorage
-	certFileStorage, err := xkmssdk.NewFileStorageBackend(certsDir)
+	certFileStorage, err := xkmssdk.NewFileStorageBackend(certStoreDir)
 	if err != nil {
 		return api.NewOperationFailedError("create cert storage", err)
 	}
