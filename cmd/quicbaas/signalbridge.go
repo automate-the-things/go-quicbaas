@@ -30,7 +30,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -114,8 +113,7 @@ func runSignalBridgeServe(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	statePath := filepath.Join(cfg.StatePath, "state.json")
-	store, err := signalbridge.NewFileStateStore(statePath, true)
+	store, err := signalbridge.NewFileStateStore(cfg.StatePath)
 	if err != nil {
 		return err
 	}
@@ -236,7 +234,7 @@ func runSignalBridgeRegister(cmd *cobra.Command, args []string) error {
 	if statePath == "" {
 		return errors.New("--state-path required when no --config")
 	}
-	store, err := signalbridge.NewFileStateStore(filepath.Join(statePath, "state.json"), true)
+	store, err := signalbridge.NewFileStateStore(statePath)
 	if err != nil {
 		return err
 	}
@@ -309,17 +307,19 @@ func runSignalBridgeStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := filepath.Join(cfg.StatePath, "state.json")
-	store, err := signalbridge.NewFileStateStore(statePath, false)
+	store, err := signalbridge.NewFileStateStore(cfg.StatePath)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
 
 	account, err := store.LoadAccount()
-	if err != nil {
+	switch {
+	case signalbridge.IsKind(err, signalbridge.ErrKindNotFound):
 		fmt.Fprintf(os.Stdout, "account: (not registered)\n")
-	} else {
+	case err != nil:
+		return err
+	default:
 		fmt.Fprintf(os.Stdout, "account: aci=%s device=%d number=%s\n", account.ACI, account.DeviceID, account.Number)
 	}
 	convs, err := store.ListConversations()
