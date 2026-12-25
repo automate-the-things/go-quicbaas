@@ -42,9 +42,11 @@ The global `--transport` flag (default `unix`; also `grpc`, `rest`, `quic`,
 | `--credentials-file` | string | `~/.quicbaas/backup-credentials.yaml` | Path to the credentials file |
 | `--profile` | string | — | Named profile from the credentials file |
 
-The CLI checks the storage flags and resolves credentials in this order: flags,
-then environment variables, then the credentials file, then the cloud
-provider's default chain. The environment variables it reads are:
+On `create`, `list` and `restore`, the CLI checks the storage flags and resolves
+credentials in this order: flags, then environment variables, then the
+credentials file, then the cloud provider's default chain. `delete`, `verify`
+and `status` accept the flags and ignore them. The environment variables the CLI
+reads are:
 
 | Backend | Variables |
 |---|---|
@@ -131,7 +133,7 @@ quicbaas backup verify <backup-id> [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--storage-path` | string | `/var/lib/quicbaas/backups` | Shown in the output |
+| `--storage-path` | string | — | Accepted; not shown in the output |
 | `--encrypt-key` | string | — | Key of an encrypted backup |
 
 ### backup status
@@ -145,7 +147,7 @@ one, it lists up to ten backups and prints the first one as completed.
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--storage-path` | string | `/var/lib/quicbaas/backups` | Shown in the output |
+| `--storage-path` | string | `/var/lib/quicbaas/backups` | Accepted; not shown in the output |
 
 ## Server configuration
 
