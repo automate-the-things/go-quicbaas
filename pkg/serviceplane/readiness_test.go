@@ -478,6 +478,85 @@ func TestPlane_RunningServices(t *testing.T) {
 	}
 }
 
+// cancellingGrant is a leaseGrant that, once armed, runs during and cancels
+// its caller's context after it registered the new lease, as a node that
+// shuts down mid-renewal does. A Revoke on a cancelled context fails.
+type cancellingGrant struct {
+	*leaseGrant
+	cancel context.CancelFunc
+	during func()
+}
+
+func (g *cancellingGrant) Grant(ctx context.Context, m *Manifest, prior string) (string, error) {
+	ref, err := g.leaseGrant.Grant(ctx, m, prior)
+	if cancel := g.cancel; cancel != nil {
+		g.cancel = nil
+		if g.during != nil {
+			g.during()
+		}
+		cancel()
+	}
+	return ref, err
+}
+
+func (g *cancellingGrant) Revoke(ctx context.Context, m *Manifest, ref string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return g.leaseGrant.Revoke(ctx, m, ref)
+}
+
+// TestRenewNames_ACancelledRenewalStoresWhatItRenewed: a renewal whose
+// context ends after a grant was renewed still stores the new reference and
+// releases its claim, and still revokes the name of a record it lost.
+func TestRenewNames_ACancelledRenewalStoresWhatItRenewed(t *testing.T) {
+	setup := func(t *testing.T) (*fixture, *cancellingGrant, context.Context) {
+		t.Helper()
+		g := &cancellingGrant{leaseGrant: &leaseGrant{revoked: map[string]bool{}}}
+		f := newFixture(t, func(cfg *Config) {
+			for i, gr := range cfg.Grants {
+				if gr.Kind() == GrantName {
+					cfg.Grants[i] = g
+				}
+			}
+		})
+		f.deploy(t, "web")
+		ctx, cancel := context.WithCancel(apiCtx())
+		t.Cleanup(cancel)
+		g.cancel = cancel
+		return f, g, ctx
+	}
+	t.Run("stored", func(t *testing.T) {
+		f, g, ctx := setup(t)
+		_, _ = f.plane.RenewNames(ctx)
+		if ctx.Err() == nil {
+			t.Fatal("the renewal never reached the name grant")
+		}
+		svc := getWeb(t, f)
+		if svc.Grants[GrantName] != "lease-2" || svc.RenewClaim != nil {
+			t.Fatalf("name %q, claim %v; want lease-2 and no claim", svc.Grants[GrantName], svc.RenewClaim)
+		}
+		if g.wasRevoked("lease-2") {
+			t.Fatal("the stored lease was revoked")
+		}
+	})
+	t.Run("lost to a verb", func(t *testing.T) {
+		f, g, ctx := setup(t)
+		g.during = func() {
+			if _, err := f.plane.Stop(apiCtx(), "acme", "web"); err != nil {
+				t.Errorf("stop: %v", err)
+			}
+		}
+		_, _ = f.plane.RenewNames(ctx)
+		if ctx.Err() == nil {
+			t.Fatal("the renewal never reached the name grant")
+		}
+		if !g.wasRevoked("lease-2") {
+			t.Fatal("the lease of a lost renewal stayed registered")
+		}
+	})
+}
+
 // exitLauncher is the package's fake launcher as a plane that runs jobs
 // takes it: it reports exits and admits every manifest.
 type exitLauncher struct{ *launcher }
