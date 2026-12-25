@@ -5,9 +5,13 @@
   answer, and a failed call is not retried. Earlier versions reported
   success over gRPC without sending any request, so a backup made that way
   does not exist on the node and must be made again (#1668).
+- `quicbaas backup create` and `restore` refuse, on every transport, the
+  options the node does not carry out, instead of printing them as if they
+  applied. Create refuses `--compression`, `--encryption`, `--encrypt-key` and
+  the storage flags; restore refuses `--skip-existing`, `--point-in-time`,
+  `--encrypt-key` and the storage flags. The node uses its own backup
+  settings. Scripts that pass these flags must drop them (#1668).
 - `quicbaas backup create` reports the compression and encryption the node
-  reported, and sends them only when their flag is given. `--encrypt-key` on
-  create is refused, because the node encrypts with its own
-  `backup.encryption_key`. `quicbaas backup restore` refuses `--skip-existing`
-  and `--point-in-time`, which the node does not carry out; nothing is
-  restored (#1668).
+  reported (#1668).
+- `quicbaas backup delete` fails when the node reports that it did not delete
+  the backup; it used to exit 0 (#1668).

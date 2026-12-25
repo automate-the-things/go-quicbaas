@@ -122,69 +122,52 @@ func TestBackupCreateIncremental(t *testing.T) {
 	})
 }
 
-// TestBackupCreateWithGzipCompression tests creating a backup with gzip compression.
+// TestBackupCreateWithGzipCompression tests that asking for gzip compression is refused.
 func TestBackupCreateWithGzipCompression(t *testing.T) {
 	RunForAllTransports(t, "BackupCreateGzip", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("gzip-backup")
 		cmd := BackupCreateWithCompressionCommand(backupName, "gzip")
-		backupID := runBackupCreate(t, runner, cmd, backupName)
-
-		// Cleanup
-		cleanup := BackupDeleteCommand(backupID, true)
-		runner.Run(cleanup)
+		runner.RunAndAssert(cmd)
 	})
 }
 
-// TestBackupCreateWithZstdCompression tests creating a backup with zstd compression.
+// TestBackupCreateWithZstdCompression tests that asking for zstd compression is refused.
 func TestBackupCreateWithZstdCompression(t *testing.T) {
 	RunForAllTransports(t, "BackupCreateZstd", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("zstd-backup")
 		cmd := BackupCreateWithCompressionCommand(backupName, "zstd")
-		backupID := runBackupCreate(t, runner, cmd, backupName)
-
-		// Cleanup
-		cleanup := BackupDeleteCommand(backupID, true)
-		runner.Run(cleanup)
+		runner.RunAndAssert(cmd)
 	})
 }
 
-// TestBackupCreateWithNoCompression tests creating a backup without compression.
+// TestBackupCreateWithNoCompression tests that asking for no compression is refused.
 func TestBackupCreateWithNoCompression(t *testing.T) {
 	RunForAllTransports(t, "BackupCreateNoCompression", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("nocompress-backup")
 		cmd := BackupCreateWithCompressionCommand(backupName, "none")
-		backupID := runBackupCreate(t, runner, cmd, backupName)
-
-		// Cleanup
-		cleanup := BackupDeleteCommand(backupID, true)
-		runner.Run(cleanup)
+		runner.RunAndAssert(cmd)
 	})
 }
 
-// TestBackupCreateWithEncryption tests creating an encrypted backup.
+// TestBackupCreateWithEncryption tests that asking for encryption is refused.
 func TestBackupCreateWithEncryption(t *testing.T) {
 	RunForAllTransports(t, "BackupCreateEncrypted", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("encrypted-backup")
 
-		// No key is passed: the node encrypts with its own backup key.
 		cmd := BackupCreateWithEncryptionCommand(backupName, "aes256")
-		backupID := runBackupCreate(t, runner, cmd, backupName)
-
-		// Cleanup
-		cleanup := BackupDeleteCommand(backupID, true)
-		runner.Run(cleanup)
+		runner.RunAndAssert(cmd)
 	})
 }
 
-// TestBackupCreateWithStoragePath tests creating a backup to a specific storage path.
+// TestBackupCreateWithStoragePath tests that naming a storage path is refused.
 func TestBackupCreateWithStoragePath(t *testing.T) {
 	RunForAllTransports(t, "BackupCreateStoragePath", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -193,15 +176,11 @@ func TestBackupCreateWithStoragePath(t *testing.T) {
 		storagePath := "/tmp/quicbaas-test-backups"
 
 		cmd := BackupCreateWithStoragePathCommand(backupName, storagePath)
-		backupID := runBackupCreate(t, runner, cmd, backupName)
-
-		// Cleanup
-		cleanup := BackupDeleteWithStoragePathCommand(backupID, storagePath, true)
-		runner.Run(cleanup)
+		runner.RunAndAssert(cmd)
 	})
 }
 
-// TestBackupCreateWithAllOptions tests creating a backup with all options combined.
+// TestBackupCreateWithAllOptions tests that a create with every option is refused.
 func TestBackupCreateWithAllOptions(t *testing.T) {
 	RunForAllTransports(t, "BackupCreateAllOptions", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -216,11 +195,7 @@ func TestBackupCreateWithAllOptions(t *testing.T) {
 			"aes256",
 			storagePath,
 		)
-		backupID := runBackupCreate(t, runner, cmd, backupName)
-
-		// Cleanup
-		cleanup := BackupDeleteWithStoragePathCommand(backupID, storagePath, true)
-		runner.Run(cleanup)
+		runner.RunAndAssert(cmd)
 	})
 }
 
@@ -251,18 +226,14 @@ func TestBackupCreateInvalidEncryption(t *testing.T) {
 }
 
 // TestBackupCreateEncryptionWithoutKey tests that encryption without a key
-// succeeds: the node encrypts with its own backup key.
+// is refused.
 func TestBackupCreateEncryptionWithoutKey(t *testing.T) {
 	RunForAllTransports(t, "BackupCreateEncryptionNoKey", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("encrypt-nokey")
 		cmd := BackupCreateEncryptionWithoutKeyCommand(backupName)
-		backupID := runBackupCreate(t, runner, cmd, backupName)
-
-		// Cleanup
-		cleanup := BackupDeleteCommand(backupID, true)
-		runner.Run(cleanup)
+		runner.RunAndAssert(cmd)
 	})
 }
 
@@ -341,7 +312,7 @@ func TestBackupListWithStoragePath(t *testing.T) {
 
 		// Create a backup first
 		backupName := UniqueKey("listpath-backup")
-		createCmd := BackupCreateWithStoragePathCommand(backupName, storagePath)
+		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
 		// List backups from specific path
@@ -423,7 +394,7 @@ func TestBackupStatusWithStoragePath(t *testing.T) {
 
 		// Create a backup first
 		backupName := UniqueKey("statuspath-backup")
-		createCmd := BackupCreateWithStoragePathCommand(backupName, storagePath)
+		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
 		// Get backup status
@@ -524,7 +495,7 @@ func TestBackupRestoreWithSkipExisting(t *testing.T) {
 	})
 }
 
-// TestBackupRestoreWithStoragePath tests restoring from specific storage path.
+// TestBackupRestoreWithStoragePath tests that a restore naming a storage path is refused.
 func TestBackupRestoreWithStoragePath(t *testing.T) {
 	RunForAllTransports(t, "BackupRestoreStoragePath", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -533,7 +504,7 @@ func TestBackupRestoreWithStoragePath(t *testing.T) {
 
 		// Create a backup first
 		backupName := UniqueKey("restorep-backup")
-		createCmd := BackupCreateWithStoragePathCommand(backupName, storagePath)
+		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
 		// Restore from specific path
@@ -546,7 +517,7 @@ func TestBackupRestoreWithStoragePath(t *testing.T) {
 	})
 }
 
-// TestBackupRestoreWithAllOptions tests restoring with all options combined.
+// TestBackupRestoreWithAllOptions tests that a restore with every option is refused.
 func TestBackupRestoreWithAllOptions(t *testing.T) {
 	RunForAllTransports(t, "BackupRestoreAllOptions", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -555,7 +526,7 @@ func TestBackupRestoreWithAllOptions(t *testing.T) {
 
 		// Create a backup first
 		backupName := UniqueKey("restoreall-backup")
-		createCmd := BackupCreateWithStoragePathCommand(backupName, storagePath)
+		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
 		// Restore with all options
@@ -626,7 +597,7 @@ func TestBackupDeleteWithStoragePath(t *testing.T) {
 
 		// Create a backup first
 		backupName := UniqueKey("deletep-backup")
-		createCmd := BackupCreateWithStoragePathCommand(backupName, storagePath)
+		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
 		// Delete from specific path
@@ -710,7 +681,7 @@ func TestBackupVerifyWithStoragePath(t *testing.T) {
 
 		// Create a backup first
 		backupName := UniqueKey("verifyp-backup")
-		createCmd := BackupCreateWithStoragePathCommand(backupName, storagePath)
+		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
 		// Verify from specific path
@@ -723,19 +694,19 @@ func TestBackupVerifyWithStoragePath(t *testing.T) {
 	})
 }
 
-// TestBackupVerifyEncrypted tests verifying an encrypted backup.
+// TestBackupVerifyEncrypted tests verifying a backup with a key passed.
 func TestBackupVerifyEncrypted(t *testing.T) {
 	RunForAllTransports(t, "BackupVerifyEncrypted", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		encryptKey := "12345678901234567890123456789012"
 
-		// Create an encrypted backup first; the node encrypts with its own key.
+		// Create a backup first
 		backupName := UniqueKey("verifye-backup")
-		createCmd := BackupCreateWithEncryptionCommand(backupName, "aes256")
+		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
-		// Verify encrypted backup
+		// Verify, passing a key
 		verifyCmd := BackupVerifyWithEncryptKeyCommand(backupID, encryptKey)
 		runner.RunAndAssert(verifyCmd)
 

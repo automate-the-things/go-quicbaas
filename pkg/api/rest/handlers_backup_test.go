@@ -37,7 +37,11 @@ func TestHandleCreateBackup(t *testing.T) {
 		server, mockService, cleanup := setupMockServer(t)
 		defer cleanup()
 
-		mockService.On("CreateBackup", mock.Anything, mock.Anything).Return(&service.CreateBackupResponse{
+		// An unset compression or encryption reaches the service unset, not
+		// as "none", so the node uses its own setting.
+		mockService.On("CreateBackup", mock.Anything, mock.MatchedBy(func(req *service.CreateBackupRequest) bool {
+			return req.Compression == "" && req.Encryption == ""
+		})).Return(&service.CreateBackupResponse{
 			BackupID:  "backup-001",
 			Timestamp: 1700000000,
 			Size:      1024000,
