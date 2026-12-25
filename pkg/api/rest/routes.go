@@ -916,9 +916,9 @@ func stateBackendRouteSpecs() []RouteSpec {
 	return []RouteSpec{
 		{Method: http.MethodDelete, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
 		{Method: http.MethodGet, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
-		{Method: MethodLock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: methodLock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
 		{Method: http.MethodPost, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
-		{Method: MethodUnlock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: methodUnlock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
 	}
 }
 
