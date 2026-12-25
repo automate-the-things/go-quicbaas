@@ -3824,12 +3824,8 @@ func TestArchiveObject_TargetBackendUnavailable(t *testing.T) {
 		TargetStore: "nonexistent-archive",
 	}
 	resp, err := svc.ArchiveObject(ctx, req)
-	// May return error or partial success depending on implementation
-	if err != nil {
-		assert.Nil(t, resp)
-	} else {
-		assert.NotNil(t, resp)
-	}
+	require.Error(t, err)
+	assert.Nil(t, resp)
 }
 
 func TestRestoreObject_ReadError(t *testing.T) {

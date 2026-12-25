@@ -699,6 +699,38 @@ func (e *replicaCopyError) Error() string {
 	return "backend " + e.store + ": " + e.reason
 }
 
+// noActiveCopy is the reason of a replicaCopyError when the catalog names no
+// usable copy on the store.
+const noActiveCopy = "the catalog has no active copy"
+
+// replicationFailure returns nil when resp reports a successful copy to
+// target, and otherwise an error for op with the target's reason:
+// ReplicateObject itself reports a failed target only in its results.
+func replicationFailure(op string, resp *ReplicateObjectResponse, target string) error {
+	reason := "no result"
+	if result := resp.Results[target]; result != nil {
+		if result.Success {
+			return nil
+		}
+		reason = result.Error
+	}
+	return api.NewStorageOperationError(op, "copy object", &replicaCopyError{store: target, reason: reason})
+}
+
+// archiveCopy returns a clone of the active copy of e on store, taken from
+// the replicas or else from the archive store, or nil when there is none.
+func archiveCopy(e *catalog.CatalogEntry, store string) *catalog.StoreLocation {
+	for i := range e.Replicas {
+		if e.Replicas[i].Store == store && e.Replicas[i].IsActive() {
+			return e.Replicas[i].Clone()
+		}
+	}
+	if e.ArchiveStore != nil && e.ArchiveStore.Store == store && e.ArchiveStore.IsActive() {
+		return e.ArchiveStore.Clone()
+	}
+	return nil
+}
+
 // The service streams puts for callers that ask.
 var _ PutObjectStreamer = (*objectStorageService)(nil)
 
@@ -1613,9 +1645,15 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 		}
 		replicationStart := time.Now()
 
-		// Skip if already replicated
+		// Skip if already replicated. A copy that is not active cannot be
+		// relied on, so it is not a success.
 		if entry.HasLocation(target) {
-			result.Success = true
+			loc := entry.GetLocation(target)
+			result.Success = loc.IsActive()
+			if !result.Success {
+				result.Error = "existing copy is " + string(loc.Status)
+				allSuccess = false
+			}
 			result.Duration = time.Since(replicationStart).Milliseconds()
 			results[target] = result
 			continue
@@ -1655,12 +1693,23 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 		}
 
 		if err := s.catalogMgr.AddLocation(ctx, osTenantScopedKey(req.TenantID, req.Key), loc); err != nil {
-			// Best effort - location added but catalog update failed
+			// The catalog does not name the copy, so nothing can read it. The
+			// blob is removed only when the catalog surely kept nothing.
 			s.logger.WithFields(map[string]interface{}{
-				"key":    req.Key,
-				"target": target,
-				"error":  err.Error(),
+				"key":        req.Key,
+				"target":     target,
+				"object_ref": replicaRef,
+				"error":      err.Error(),
 			}).Warn("failed to add replica location to catalog")
+			if catalogPutRejected(err) {
+				s.discardBackendObject(ctx, targetBackend, replicaRef, "failed to clean up replica after catalog error")
+			}
+			result.Success = false
+			result.Error = err.Error()
+			result.Duration = time.Since(replicationStart).Milliseconds()
+			results[target] = result
+			allSuccess = false
+			continue
 		}
 
 		result.Success = true
@@ -1869,6 +1918,14 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		return nil, api.NewNotConfiguredError("objectstorage.ArchiveObject", "archive store")
 	}
 
+	// The primary is not an archive copy of itself.
+	if archiveStore == entry.PrimaryStore.Store {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("archive_object", "invalid_input").Inc()
+		}
+		return nil, api.NewValidationError("objectstorage.ArchiveObject", "archive store is the object's current primary store")
+	}
+
 	// Replicate to archive store
 	replicateReq := &ReplicateObjectRequest{
 		Key:         req.Key,
@@ -1877,29 +1934,34 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		Synchronous: true,
 	}
 
-	_, err = s.ReplicateObject(ctx, replicateReq)
+	replicated, err := s.ReplicateObject(ctx, replicateReq)
 	if err != nil {
+		return nil, err
+	}
+	if err := replicationFailure("objectstorage.ArchiveObject", replicated, archiveStore); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("archive_object", "replication_error").Inc()
+		}
 		return nil, err
 	}
 
 	// Get the archive location
 	entry, catalogErr := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if catalogErr != nil {
-		s.logger.WithError(catalogErr).WithField("key", req.Key).Warn("failed to refresh catalog entry after archive replication")
-	}
-	var archiveLoc *catalog.StoreLocation
-	for i := range entry.Replicas {
-		if entry.Replicas[i].Store == archiveStore {
-			archiveLoc = &entry.Replicas[i]
-			break
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("archive_object", "catalog_error").Inc()
 		}
+		return nil, api.NewStorageOperationError("objectstorage.ArchiveObject", "read catalog entry", catalogErr)
+	}
+	archiveLoc := archiveCopy(entry, archiveStore)
+	if archiveLoc == nil {
+		return nil, api.NewStorageOperationError("objectstorage.ArchiveObject", "find archive copy",
+			&replicaCopyError{store: archiveStore, reason: noActiveCopy})
 	}
 
 	// Update entry status and set archive store
 	err = s.catalogMgr.Update(ctx, osTenantScopedKey(req.TenantID, req.Key), func(e *catalog.CatalogEntry) error {
-		if archiveLoc != nil {
-			e.ArchiveStore = archiveLoc.Clone()
-		}
+		e.ArchiveStore = archiveLoc.Clone()
 		e.MarkArchived()
 		return nil
 	})

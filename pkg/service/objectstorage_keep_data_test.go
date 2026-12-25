@@ -34,20 +34,34 @@ const (
 	keepDataValue  = "the only good copy of this object"
 )
 
-// keepDataCatalog is a real catalog whose location writes can be made to
-// fail.
+// keepDataCatalog is a real catalog whose location writes, and the reads
+// after one, can be made to fail.
 type keepDataCatalog struct {
 	catalog.CatalogManager
 
 	addErr    error
 	removeErr error
+	// getErrAfterAdd fails every Get that follows a stored location.
+	getErrAfterAdd error
+	added          bool
+}
+
+func (c *keepDataCatalog) Get(ctx context.Context, key string) (*catalog.CatalogEntry, error) {
+	if c.added && c.getErrAfterAdd != nil {
+		return nil, c.getErrAfterAdd
+	}
+	return c.CatalogManager.Get(ctx, key)
 }
 
 func (c *keepDataCatalog) AddLocation(ctx context.Context, key string, loc *catalog.StoreLocation) error {
 	if c.addErr != nil {
 		return c.addErr
 	}
-	return c.CatalogManager.AddLocation(ctx, key, loc)
+	if err := c.CatalogManager.AddLocation(ctx, key, loc); err != nil {
+		return err
+	}
+	c.added = true
+	return nil
 }
 
 func (c *keepDataCatalog) RemoveLocation(ctx context.Context, key, store string) error {
@@ -124,6 +138,12 @@ func (e *keepDataEnv) entry(t *testing.T) *catalog.CatalogEntry {
 	entry, err := e.catalog.CatalogManager.Get(callerOf(qrdbsdk.SystemTenantID), "tenant/"+keepDataTenant+"/"+keepDataKey)
 	require.NoError(t, err)
 	return entry
+}
+
+// updateEntry changes the test object's catalog entry.
+func (e *keepDataEnv) updateEntry(t *testing.T, updater func(*catalog.CatalogEntry) error) {
+	t.Helper()
+	require.NoError(t, e.catalog.Update(callerOf(qrdbsdk.SystemTenantID), "tenant/"+keepDataTenant+"/"+keepDataKey, updater))
 }
 
 // requireReadable asserts that the test object reads back unchanged.
@@ -218,4 +238,82 @@ func TestRepairObject_FailedTargetIsNotSuccess(t *testing.T) {
 	assert.False(t, resp.Success)
 	assert.Contains(t, resp.Error, "cold")
 	assert.Empty(t, resp.RepairedLocations)
+}
+
+func TestArchiveObject_FailedReplicationKeepsPrimary(t *testing.T) {
+	tests := []struct {
+		name      string
+		target    string
+		setup     func(t *testing.T, env *keepDataEnv)
+		coldBlobs int
+	}{
+		{
+			name:   "target not registered",
+			target: "missing",
+		},
+		{
+			name:   "target write fails",
+			target: "cold",
+			setup:  func(_ *testing.T, env *keepDataEnv) { failWrites(env.cold) },
+		},
+		{
+			name:      "catalog write fails with an open outcome",
+			target:    "cold",
+			setup:     func(_ *testing.T, env *keepDataEnv) { env.catalog.addErr = errors.New("answer lost") },
+			coldBlobs: 1,
+		},
+		{
+			name:   "catalog write is rejected",
+			target: "cold",
+			setup:  func(_ *testing.T, env *keepDataEnv) { env.catalog.addErr = catalog.ErrCommitExpectationFailed },
+		},
+		{
+			name:   "existing copy is not active",
+			target: "cold",
+			setup: func(t *testing.T, env *keepDataEnv) {
+				env.updateEntry(t, func(e *catalog.CatalogEntry) error {
+					e.AddReplica(catalog.StoreLocation{Store: "cold", ObjectRef: "unsynced", Status: catalog.LocationStatusFailed})
+					return nil
+				})
+			},
+		},
+		{
+			name:   "target is the current primary",
+			target: "local",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newKeepDataEnv(t)
+			env.put(t)
+			if tt.setup != nil {
+				tt.setup(t, env)
+			}
+
+			resp, err := env.svc.ArchiveObject(callerOf(keepDataTenant), &ArchiveObjectRequest{
+				Key: keepDataKey, TargetStore: tt.target, DeleteFromPrimary: true,
+			})
+			assert.Error(t, err)
+			assert.Nil(t, resp)
+			assert.Equal(t, catalog.StatusActive, env.entry(t).Status)
+			assert.Len(t, storedBlobs(env.cold), tt.coldBlobs)
+			env.requireReadable(t)
+		})
+	}
+}
+
+func TestArchiveObject_CatalogReadFailureIsAnError(t *testing.T) {
+	env := newKeepDataEnv(t)
+	env.put(t)
+	env.catalog.getErrAfterAdd = errors.New("catalog unavailable")
+
+	resp, err := env.svc.ArchiveObject(callerOf(keepDataTenant), &ArchiveObjectRequest{
+		Key: keepDataKey, TargetStore: "cold", DeleteFromPrimary: true,
+	})
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+
+	env.catalog.getErrAfterAdd = nil
+	assert.Equal(t, catalog.StatusActive, env.entry(t).Status)
+	env.requireReadable(t)
 }
