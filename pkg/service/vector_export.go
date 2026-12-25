@@ -148,6 +148,9 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 	if batchSize <= 0 {
 		batchSize = DefaultVectorExportBatchSize
 	}
+	// A page never holds more than this, so a larger batch size would make a
+	// full page look like the last one.
+	batchSize = min(batchSize, maxSearchByMetadataLimit)
 
 	var totalExported int64
 	var batchNumber int32
