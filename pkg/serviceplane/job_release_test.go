@@ -171,3 +171,20 @@ func TestReconcileJobs_ExitWhileTheRunConcludes(t *testing.T) {
 	}
 	g.assertNothingHeld(t, job)
 }
+
+// With one completion that succeeds, the run's first release is the one
+// its controller makes as it finishes.
+func TestRunJob_FailedReleaseIsRetried(t *testing.T) {
+	g, flaky := newFlakyRig(t)
+	job := g.deploy(t, "retried", nil)
+	g.rt.Launcher.Exits(exitAfter(1, 0))
+	flaky.failNext(3)
+	run, err := g.run(t, "retried")
+	if err != nil {
+		t.Fatalf("RunJob: %v", err)
+	}
+	if run.Phase != "succeeded" || run.Succeeded != 1 {
+		t.Fatalf("run = %s succeeded %d, want succeeded 1", run.Phase, run.Succeeded)
+	}
+	g.assertNothingHeld(t, job)
+}
