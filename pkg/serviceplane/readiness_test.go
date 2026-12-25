@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 )
 
 // gatedManifest is validManifest whose container has a readiness probe.
@@ -473,5 +475,55 @@ func TestPlane_RunningServices(t *testing.T) {
 	}
 	if len(got) != 2 || roles["acme/web/a"] != "user" || roles["globex/web/"] != "operator" {
 		t.Fatalf("running services %v, want acme/web in slot a as user and globex/web as operator", roles)
+	}
+}
+
+// exitLauncher is the package's fake launcher as a plane that runs jobs
+// takes it: it reports exits and admits every manifest.
+type exitLauncher struct{ *launcher }
+
+func (exitLauncher) Wait(context.Context, *Service) (ExitStatus, error) { return ExitStatus{}, nil }
+
+// filingScheduler is a JobScheduler that files every job.
+type filingScheduler struct{}
+
+func (filingScheduler) ScheduleJob(context.Context, *scheduler.Job) error { return nil }
+
+func (filingScheduler) DeleteJob(context.Context, uint64, string, bool) error { return nil }
+
+// TestDeployJob_RefusesProbes: a job's instance is not probed, so a job that
+// sets a probe is refused with no job stored and no grant issued, by a
+// launcher that would have taken it too.
+func TestDeployJob_RefusesProbes(t *testing.T) {
+	probe := &Probe{Exec: &ExecProbe{Command: []string{"/bin/true"}}}
+	for name, set := range map[string]func(*Container){
+		"livenessProbe":  func(c *Container) { c.LivenessProbe = probe },
+		"readinessProbe": func(c *Container) { c.ReadinessProbe = probe },
+		"startupProbe":   func(c *Container) { c.StartupProbe = probe },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, func(c *Config) {
+				c.Launcher = exitLauncher{&launcher{}}
+				c.Placer, c.Node, c.Scheduler = noPlacer{}, "n1", filingScheduler{}
+			})
+			j := validJob()
+			set(&j.Containers[0])
+			sj, err := SignJob(j, "k1", f.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.plane.DeployJob(apiCtx(), "acme", sj)
+			wantErr(t, err, ErrInvalidManifest)
+			var pe *ProbeError
+			if !errors.As(err, &pe) || pe.Field != "containers[0]."+name {
+				t.Fatalf("error = %v, want a ProbeError on containers[0].%s", err, name)
+			}
+			if _, err := f.plane.GetJob(apiCtx(), "acme", j.Name); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("GetJob after a refused deploy = %v, want ErrNotFound", err)
+			}
+			if got := f.ledger.String(); got != "" {
+				t.Fatalf("a refused job deploy granted: %s", got)
+			}
+		})
 	}
 }
