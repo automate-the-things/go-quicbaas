@@ -21,8 +21,6 @@ import (
 	"sync"
 	"time"
 
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
-
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
@@ -430,10 +428,9 @@ func (s *Server) startOrchestration() error {
 			if bindErr := bindFleetPlacement(s.quicBaaSService, orchKV, s.fleetRegistry, store); bindErr != nil {
 				s.logger.Warnf("Fleet placement disabled: %v", bindErr)
 			}
-			// Declared fleet nodes live in the same KV; a join is answered
-			// with an identity from the server's CA (fleet-node-enrolment).
-			if bindErr := bindFleetNodeJoin(s.quicBaaSService, orchKV, func() xkmssdk.TrustedCA { return s.xkmsCA }, s.config.IAM.SPIFFETrustDomain); bindErr != nil {
-				s.logger.Warnf("Fleet node join disabled: %v", bindErr)
+			// Fleet node declarations live in the same KV.
+			if bindErr := bindFleetNodeDeclarations(s.quicBaaSService, orchKV); bindErr != nil {
+				s.logger.Warnf("Fleet node declarations disabled: %v", bindErr)
 			}
 		}
 

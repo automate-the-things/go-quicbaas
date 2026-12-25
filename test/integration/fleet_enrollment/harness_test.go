@@ -192,9 +192,9 @@ type enrollmentService struct {
 	identityStore  *iam.IdentityStore
 	agentService   orchestration.AgentService
 	accountService service.AccountService
-	// nodeJoin serves declared fleet nodes and their join; a scenario binds
-	// it to a store and a CA (fleet_node_enrolment_test.go).
-	nodeJoin service.FleetNodeJoinService
+	// nodeDeclarations serves fleet node declarations; a scenario binds it
+	// to a store (fleet_node_enrolment_test.go).
+	nodeDeclarations service.FleetNodeDeclarationService
 }
 
 var _ service.QuicBaaS = (*enrollmentService)(nil)
@@ -298,9 +298,9 @@ type enrollmentFixture struct {
 	// adminEdge.
 	admin *httptest.Server
 
-	// nodeJoin is the facade's fleet node join service, unbound until a
-	// scenario binds it.
-	nodeJoin service.FleetNodeJoinService
+	// nodeDeclarations is the facade's fleet node declaration service,
+	// unbound until a scenario binds it.
+	nodeDeclarations service.FleetNodeDeclarationService
 }
 
 // newEnrollmentFixture wires the control plane.
@@ -378,13 +378,13 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	sessionWirer.SetSessionReserver(sessionCounter)
 
 	svc := &enrollmentService{
-		MockQuicBaaS:   testutil.NewMockQuicBaaS(),
-		appManager:     iam.NewAppManager(appStorage, &enrollmentTenants{}),
-		appStorage:     appStorage,
-		identityStore:  identityStore,
-		agentService:   agentSvc,
-		accountService: accountSvc,
-		nodeJoin:       service.NewFleetNodeJoinService(),
+		MockQuicBaaS:     testutil.NewMockQuicBaaS(),
+		appManager:       iam.NewAppManager(appStorage, &enrollmentTenants{}),
+		appStorage:       appStorage,
+		identityStore:    identityStore,
+		agentService:     agentSvc,
+		accountService:   accountSvc,
+		nodeDeclarations: service.NewFleetNodeDeclarationService(),
 	}
 
 	cfg := restapi.DefaultConfig()
@@ -394,12 +394,12 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	srv.SetFleetRegistrar(server.NewFleetRegistrar(registry))
 
 	return &enrollmentFixture{
-		server:       srv,
-		registry:     registry,
-		identity:     identityRecords,
-		store:        store,
-		accountStore: accountStore,
-		nodeJoin:     svc.nodeJoin,
+		server:           srv,
+		registry:         registry,
+		identity:         identityRecords,
+		store:            store,
+		accountStore:     accountStore,
+		nodeDeclarations: svc.nodeDeclarations,
 	}
 }
 

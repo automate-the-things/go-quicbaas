@@ -190,8 +190,8 @@ import (
 // row #1653 (R4, owner decision 2026-12-09).
 // MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
 // and POST /v1/barrier/shamir/initialize), removed by #1830.
-// PLUS 4 for the declared fleet nodes and the join (POST, GET and DELETE
-// /api/v1/fleet/declared-nodes…, POST /api/v1/fleet/join, go-quicbaas#3550).
+// PLUS 4 for the fleet node declarations (POST and GET
+// /api/v1/fleet/declared-nodes, GET and DELETE .../{id}, go-quicbaas#3550).
 const baseRouteTableSize = 706
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
@@ -278,7 +278,6 @@ func TestRoutes_PublicRoutes(t *testing.T) {
 		"GET /api/v1/auth/providers/{tenant_id}/{provider_name}/login":    {},
 		"GET /api/v1/auth/providers/{tenant_id}/{provider_name}/callback": {},
 		"POST /api/v1/fleet/enroll":                                       {},
-		"POST /api/v1/fleet/join":                                         {},
 
 		// Invite activation + WebAuthn login ceremony (GroupIAM, PEP-derived
 		// via preAuthRouteTemplates). login/piv (P3.3) is quicbaas's own

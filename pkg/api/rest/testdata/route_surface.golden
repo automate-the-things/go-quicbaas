@@ -173,8 +173,9 @@ GET /api/v1/ollama/health
 GET /api/v1/ollama/models
 GET /api/v1/ollama/models/{model}
 GET /api/v1/fleet
-GET /api/v1/fleet/declared-nodes/{name}
-DELETE /api/v1/fleet/declared-nodes/{name}
+GET /api/v1/fleet/declared-nodes
+GET /api/v1/fleet/declared-nodes/{id}
+DELETE /api/v1/fleet/declared-nodes/{id}
 GET /api/v1/fleet/placement-actuations
 GET /api/v1/fleet/placement-consents
 GET /api/v1/fleet/placements
@@ -372,7 +373,6 @@ POST /api/v1/agent-pools
 POST /api/v1/agents
 POST /api/v1/attestation/appraise-quote
 POST /api/v1/fleet/enroll
-POST /api/v1/fleet/join
 POST /api/v1/attestation/attest-container
 POST /api/v1/attestation/verify
 POST /api/v1/attestation/verify-chain

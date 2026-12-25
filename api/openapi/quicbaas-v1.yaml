@@ -2554,6 +2554,17 @@ paths:
       x-quicbaas-auth: permission
       x-quicbaas-permission: orchestrator:agent_heartbeat
   /api/v1/fleet/declared-nodes:
+    get:
+      operationId: get_api_v1_fleet_declared_nodes
+      tags:
+        - fleet
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/fleet/declared-nodes
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: orchestrator:status
     post:
       operationId: post_api_v1_fleet_declared_nodes
       tags:
@@ -2565,13 +2576,13 @@ paths:
           description: Response of POST /api/v1/fleet/declared-nodes
       x-quicbaas-auth: permission
       x-quicbaas-permission: orchestrator:agent_register
-  /api/v1/fleet/declared-nodes/{name}:
+  /api/v1/fleet/declared-nodes/{id}:
     delete:
-      operationId: delete_api_v1_fleet_declared_nodes_name
+      operationId: delete_api_v1_fleet_declared_nodes_id
       tags:
         - fleet
       parameters:
-        - name: name
+        - name: id
           in: path
           required: true
           schema:
@@ -2580,15 +2591,15 @@ paths:
         - bearerAuth: []
       responses:
         default:
-          description: Response of DELETE /api/v1/fleet/declared-nodes/{name}
+          description: Response of DELETE /api/v1/fleet/declared-nodes/{id}
       x-quicbaas-auth: permission
       x-quicbaas-permission: orchestrator:close
     get:
-      operationId: get_api_v1_fleet_declared_nodes_name
+      operationId: get_api_v1_fleet_declared_nodes_id
       tags:
         - fleet
       parameters:
-        - name: name
+        - name: id
           in: path
           required: true
           schema:
@@ -2597,7 +2608,7 @@ paths:
         - bearerAuth: []
       responses:
         default:
-          description: Response of GET /api/v1/fleet/declared-nodes/{name}
+          description: Response of GET /api/v1/fleet/declared-nodes/{id}
       x-quicbaas-auth: permission
       x-quicbaas-permission: orchestrator:status
   /api/v1/fleet/enroll:
@@ -2609,16 +2620,6 @@ paths:
       responses:
         default:
           description: Response of POST /api/v1/fleet/enroll
-      x-quicbaas-auth: public
-  /api/v1/fleet/join:
-    post:
-      operationId: post_api_v1_fleet_join
-      tags:
-        - fleet
-      security: []
-      responses:
-        default:
-          description: Response of POST /api/v1/fleet/join
       x-quicbaas-auth: public
   /api/v1/fleet/placement-actuations:
     get:
