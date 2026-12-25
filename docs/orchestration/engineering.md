@@ -2057,11 +2057,13 @@ declaring no state (`JobRunnerRegistrationError`) and a duplicate name
 (`JobRunnerAlreadyRegisteredError`); a job naming a runner nothing registered
 is refused with `UnknownJobRunnerError` before the job exists.
 
-**Registration order matters.** `Server.Start` runs
-`registerSDLCModule()` → `startOrchestration()` → `startSDLC()`, in that
-order: every runner is in the registry before the engine reads it, and before
-`recoverOrchestrationJobs` resumes a job whose runner would otherwise be
-unknown. Registration needs no runtime — `RunnerStates()` is a package
+**Registration order matters.** The orchestration startup steps run in this
+order: `registerSDLCModule()` → `startOrchestration()` → the embedded fleet
+node → `startSDLC()` → the embedder's hook before job recovery →
+`recoverOrchestrationJobs()` → the task dispatcher. A step whose part is not
+enabled is left out. So every runner is in the registry before the engine reads
+it, and before `recoverOrchestrationJobs` resumes a job whose runner would
+otherwise be unknown. Registration needs no runtime — `RunnerStates()` is a package
 function as well as a method precisely so a host can declare a runner's
 states before there is anything to drive them with — and the runtime is
 attached afterwards, through an atomic pointer the registered forwarder
