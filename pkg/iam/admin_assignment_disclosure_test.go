@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -51,6 +52,7 @@ func TestAssignmentForCaller_ResolvedUserMustBeOfCallerTenant(t *testing.T) {
 			m, err := NewAdminManager(AdminManagerOptions{
 				AdminStorage:         NewMemoryAdminStorage(),
 				ImpersonationStorage: NewMemoryImpersonationStorage(),
+				AuditLogger:          NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 				TargetResolver:       resolver,
 			})
 			require.NoError(t, err)

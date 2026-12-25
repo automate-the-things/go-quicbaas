@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -113,6 +114,7 @@ func newTenantStoresManager(t *testing.T) (*AdminManager, *tenantStoresAdminStor
 	m, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         storage,
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 	})
 	require.NoError(t, err)
 	return m, storage

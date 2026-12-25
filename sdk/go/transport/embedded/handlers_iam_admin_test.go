@@ -1628,6 +1628,7 @@ func TestHandleIAMAdminCheckPermission_SystemAndTenantStoresBothDecide(t *testin
 		mgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 			AdminStorage:         &tenantRoutedAdminStorage{stores: map[string]iam.AdminStorage{}},
 			ImpersonationStorage: iam.NewMemoryImpersonationStorage(),
+			AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 			TargetResolver:       embeddedAllowAllTargetResolver{},
 		})
 		if err != nil {

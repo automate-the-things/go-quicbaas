@@ -273,6 +273,7 @@ func TestAdminManager_StartImpersonation_ResolvedUserMustMatch(t *testing.T) {
 			manager, err := NewAdminManager(AdminManagerOptions{
 				AdminStorage:         NewMemoryAdminStorage(),
 				ImpersonationStorage: sessions,
+				AuditLogger:          NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 				TargetResolver:       fixedTargetResolver{user: user},
 			})
 			require.NoError(t, err)
@@ -300,6 +301,7 @@ func TestAdminManager_StartImpersonation_ResolvedUserMustMatch(t *testing.T) {
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 		TargetResolver:       fixedTargetResolver{user: &User{ID: 50001, TenantID: "tenant-1"}},
 	})
 	require.NoError(t, err)

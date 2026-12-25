@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -67,6 +68,7 @@ func TestAssignmentForCaller_GranteeIsTheNamedUser(t *testing.T) {
 	m, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 		TargetResolver:       otherUserResolver{},
 	})
 	require.NoError(t, err)
@@ -111,6 +113,7 @@ func TestUpdateAssignmentForCaller_CommitsOnlyTheCheckedVersion(t *testing.T) {
 				m, err := NewAdminManager(AdminManagerOptions{
 					AdminStorage:         storage,
 					ImpersonationStorage: NewMemoryImpersonationStorage(),
+					AuditLogger:          NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 					TargetResolver:       resolver,
 				})
 				require.NoError(t, err)
