@@ -1720,7 +1720,7 @@ func TestSDLCRunner_LabelledIssueBecomesBranchPullRequestReviewMerge(t *testing.
 }
 
 // CI logs the classification e2e tests feed the pipeline, one per verdict of
-// pkg/cifault. They are the shapes pkg/sdlc's checks triage tests pin.
+// pkg/sdlc/cifault. They are the shapes pkg/sdlc's checks triage tests pin.
 const (
 	e2eLogStamp = "2026-09-12T17:58:40.5536932Z "
 
