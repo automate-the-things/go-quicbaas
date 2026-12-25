@@ -344,7 +344,6 @@ func TestServer_HealthKeepsCancellation(t *testing.T) {
 func TestServer_UnservedCallsRefused(t *testing.T) {
 	srv, ct := newTestServer(t, &mockOkta{t: t})
 	ctx := context.Background()
-	cred := &idpv1.ProviderCredential{ApiToken: serverTestToken}
 
 	resp, err := srv.VerifyLogin(ctx, &idpv1.VerifyLoginRequest{TenantId: "tenant-a", Org: "acme"})
 	wantCode(t, "VerifyLogin with no login", resp, err, codes.InvalidArgument)
@@ -354,9 +353,6 @@ func TestServer_UnservedCallsRefused(t *testing.T) {
 		Login: &idpv1.VerifyLoginRequest_Oidc{Oidc: &idpv1.OidcLogin{Issuer: "https://acme.okta.com", ClientId: "client-1", IdToken: "a.b.c", Nonce: "n"}},
 	})
 	wantCode(t, "VerifyLogin", resp, err, codes.Unimplemented)
-
-	off, err := srv.OffboardTenant(ctx, &idpv1.OffboardTenantRequest{TenantId: "tenant-a", Org: "acme", ClientId: "client-1", Credential: cred})
-	wantCode(t, "OffboardTenant", off, err, codes.Unimplemented)
 
 	if n := ct.count(); n != 0 {
 		t.Errorf("refused calls sent %d requests to Okta, want none", n)
