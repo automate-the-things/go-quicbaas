@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 )
 
@@ -35,19 +36,19 @@ func TestServicesMCP_ProbeThresholdAbove2To53IsExact(t *testing.T) {
 		tool string
 		call func(servicesclient.Client) (*servicesclient.Record, error)
 	}{
-		{"Deploy", "quicbaas_services_deploy",
+		{"Deploy", derivedToolName(pb.ServicesService_Deploy_FullMethodName),
 			func(c servicesclient.Client) (*servicesclient.Record, error) {
 				return c.Deploy(context.Background(), &servicesclient.SignedManifest{
 					Payload: []byte(manifest), KeyID: "k1", Signature: []byte("sig"),
 				})
 			}},
-		{"Redeploy", "quicbaas_services_redeploy",
+		{"Redeploy", derivedToolName(pb.ServicesService_Redeploy_FullMethodName),
 			func(c servicesclient.Client) (*servicesclient.Record, error) {
 				return c.Redeploy(context.Background(), &servicesclient.SignedRelease{
 					Payload: []byte(`{"name":"web"}`), KeyID: "k1", Signature: []byte("sig"),
 				})
 			}},
-		{"Restart", "quicbaas_services_restart",
+		{"Restart", derivedToolName(pb.ServicesService_Restart_FullMethodName),
 			func(c servicesclient.Client) (*servicesclient.Record, error) {
 				return c.Restart(context.Background(), "web")
 			}},
@@ -58,8 +59,9 @@ func TestServicesMCP_ProbeThresholdAbove2To53IsExact(t *testing.T) {
 				wantTool: tc.tool,
 				result: map[string]interface{}{
 					"tenant": "t1", "name": "web", "state": "running",
-					"revision": json.Number(token),
-					"manifest": json.RawMessage(manifest),
+					// protojson: an int64 is a decimal string, bytes are base64.
+					"revision":     token,
+					"manifestJson": []byte(manifest),
 				},
 			})
 			defer cleanup()

@@ -1081,6 +1081,11 @@ func ToolName(service, method string) string {
 			return verb.tool
 		}
 	}
+	if isMCPCacheService(service) {
+		if verb, ok := cacheVerbs[method]; ok {
+			return verb.tool
+		}
+	}
 	if isMCPPolicyDocumentsService(service) {
 		if verb, ok := policyDocumentVerbs[method]; ok {
 			return verb.tool

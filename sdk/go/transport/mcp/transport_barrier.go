@@ -23,6 +23,7 @@ import (
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // =============================================================================
@@ -445,12 +446,13 @@ func (t *Transport) callBarrier(ctx context.Context, name string, args map[strin
 	// A user PIN sent without an SO PIN is not covered by the SO PIN
 	// guard, and binding it with WithSOPIN would send it as the SO PIN.
 	// Mark the tool call instead, so pinHopRoundTripper holds every hop
-	// of it to https and the configured host.
+	// of it to https and the configured host. The mark for a secret in the
+	// body has the shared credential policy refuse the redirect itself.
 	if userPIN, _ := args["user_pin"].(string); userPIN != "" && !guarded {
 		if !strings.HasPrefix(t.endpoint, "https://") {
 			return nil, &PINRequiresTLSError{}
 		}
-		callCtx = withPINHopGuard(callCtx)
+		callCtx = bodysecret.With(withPINHopGuard(callCtx))
 	}
 	if err := t.ensureInitialized(ctx); err != nil {
 		return nil, err
