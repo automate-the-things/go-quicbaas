@@ -7,7 +7,10 @@
 # Writes <outdir>/quicbaasd-<version>-<goos>-<goarch>[-fips] and
 # <outdir>/quicbaas-<version>-<goos>-<goarch>[-fips], each with a .sha256
 # beside it in sha256sum's format. goos is linux or darwin, goarch amd64 or
-# arm64; fips is linux only (GOFIPS140=v1.0.0).
+# arm64; fips is linux only, built with the Go Cryptographic
+# Module that pkg/version/toolchain.mk pins (FIPS_MODULE). Each binary is checked
+# with scripts/check-fips-module.sh before its checksum is written: a fips binary
+# must record that module, a standard one must record none.
 #
 # Environment:
 #   VERSION            the release version (default: the VERSION file)
@@ -41,10 +44,10 @@ out=$1 goos=$2 goarch=$3 variant=${4:-standard}
 case $goos in linux | darwin) ;; *) die "goos must be linux or darwin: $goos" ;; esac
 case $goarch in amd64 | arm64) ;; *) die "goarch must be amd64 or arm64: $goarch" ;; esac
 case $variant in
-  standard) fips=off suffix= ;;
+  standard) suffix= ;;
   fips)
     [ "$goos" = linux ] || die "the fips variant is built for linux only, not $goos"
-    fips=v1.0.0 suffix=-fips
+    suffix=-fips
     ;;
   *) die "variant must be standard or fips: $variant" ;;
 esac
@@ -55,6 +58,11 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+
+fips=off
+if [ "$variant" = fips ]; then
+  fips=$(sh scripts/check-fips-module.sh --pin) || die "cannot read the FIPS module pin"
+fi
 
 version=${VERSION:-}
 if [ -z "$version" ]; then
@@ -97,6 +105,7 @@ for cmd in ${RELEASE_BUILD_CMDS:-quicbaasd quicbaas}; do
   # CGO_ENABLED=0 build without it (the Makefile's tag too).
   go build -trimpath -buildvcs=false -tags gms_pure_go -ldflags="$ldflags" \
     -o "$out/$name" "./cmd/$cmd"
+  sh scripts/check-fips-module.sh "$variant" "$out/$name"
   chmod 0755 "$out/$name"
   if command -v sha256sum > /dev/null 2>&1; then
     (cd "$out" && sha256sum "$name" > "$name.sha256")

@@ -1,11 +1,10 @@
-# QuicBaaS FIPS 140-3 image: Go's GOFIPS140 for FIPS-validated cryptography.
+# QuicBaaS FIPS 140-3 image: Go's GOFIPS140 with the module that pkg/version/toolchain.mk pins.
 
 # Build arguments
 ARG GO_VERSION=1.27.5
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG DATE=unknown
-ARG GOFIPS140=v1.0.0
 # gms_pure_go is required: the builder is CGO_ENABLED=0 and go-mysql-server's regex needs cgo otherwise.
 # The rest is the server's feature set: without rest the daemon serves no REST routes, health probes included.
 ARG BUILD_TAGS="local quic raft rest rag timeseries qrdb_ts vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
@@ -43,22 +42,22 @@ COPY . .
 ARG VERSION
 ARG COMMIT
 ARG DATE
-ARG GOFIPS140
 ARG BUILD_TAGS
 
-# Static FIPS binaries; GOFIPS140 enables FIPS 140-3 mode by default.
-RUN GOFIPS140=${GOFIPS140} CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=false \
+# Static FIPS binaries; GOFIPS140, read from the copied source, enables FIPS 140-3 mode by default.
+RUN pin="$(sh scripts/check-fips-module.sh --pin)" && GOFIPS140="${pin}" CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=false \
     -ldflags="-w -s -X github.com/jeremyhahn/go-quicbaas/pkg/version.Version=${VERSION} -X github.com/jeremyhahn/go-quicbaas/pkg/version.BuildTime=${DATE} -X github.com/jeremyhahn/go-quicbaas/pkg/version.GitCommit=${COMMIT}" \
     -o quicbaasd ./cmd/quicbaasd
 
-RUN GOFIPS140=${GOFIPS140} CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=false \
+RUN pin="$(sh scripts/check-fips-module.sh --pin)" && GOFIPS140="${pin}" CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=false \
     -ldflags="-w -s -X github.com/jeremyhahn/go-quicbaas/pkg/version.Version=${VERSION} -X github.com/jeremyhahn/go-quicbaas/pkg/version.BuildTime=${DATE} -X github.com/jeremyhahn/go-quicbaas/pkg/version.GitCommit=${COMMIT}" \
     -o quicbaas ./cmd/quicbaas
 
 # Verify static binaries
 RUN echo "Verifying FIPS binaries:" && \
     file quicbaasd && \
-    file quicbaas
+    file quicbaas && \
+    sh scripts/check-fips-module.sh fips quicbaasd quicbaas
 
 # Stage 2: runtime; the binaries are static, so only ca-certificates and tzdata are needed.
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
@@ -113,7 +112,7 @@ CMD ["--config", "/data/config.yaml"]
 
 # Labels
 LABEL org.opencontainers.image.title="QuicBaaS FIPS" \
-      org.opencontainers.image.description="QuicBaaS with FIPS 140-3 compliance (Go crypto/fips140)" \
+      org.opencontainers.image.description="QuicBaaS. Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode." \
       org.opencontainers.image.vendor="QuicBaaS" \
       org.opencontainers.image.licenses="Apache-2.0" \
       security.fips.enabled="true" \
