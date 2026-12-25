@@ -11,9 +11,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## Transport matrix
 
-Unix is gRPC over a Unix socket, so its column equals gRPC. The QUIC client is
-REST over HTTP/3; nothing in this repository serves HTTP/3, so QUIC is
-`MISSING` on every row.
+Unix is gRPC over a Unix socket, so its column equals gRPC. QUIC is the
+REST route over HTTP/3 on the REST port, served when TLS is configured; see
+[multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only). A node that
+starts sealed serves REST over TCP only until it is unsealed, so QUIC does not
+reach it in that time.
 
 REST paths are under `/api/v1/barrier`; the same paths are served under
 `/v1/barrier`. gRPC methods are on `quicbaas.barrier.v1.Barrier`. The SDK column
@@ -21,19 +23,19 @@ is the method on `Security().Barrier()`, on every transport and embedded.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | SDK, embedded included | Permission |
 |---|---|---|---|---|---|---|
-| Status | `GET /status` | `BarrierStatus` | MISSING | `qrdb_barrier_status` | `BarrierStatus` | `tenant_barrier:status` |
-| Initialise | `POST /initialize` | `BarrierInitialize` | MISSING | `qrdb_barrier_initialize` | `BarrierInitialize` | `tenant_barrier:init` |
-| Unseal | `POST /unseal` | `BarrierUnseal` | MISSING | `qrdb_barrier_unseal` | `BarrierUnseal` | `tenant_barrier:unseal` |
-| Seal | `POST /seal` | `BarrierSeal` | MISSING | `qrdb_barrier_seal` | `BarrierSeal` | `tenant_barrier:seal` |
-| Submit one share | `POST /shamir/unseal-share` | `BarrierShamirUnsealShare` | MISSING | `qrdb_barrier_shamir_unseal_share` | `BarrierUnsealWithShare` | `barrier:unseal-share` |
-| Submit all shares | `POST /shamir/unseal-shares` | `BarrierShamirUnsealShares` | MISSING | `qrdb_barrier_shamir_unseal_shares` | `BarrierUnsealWithShares` | `barrier:unseal-share` |
-| Rekey | `POST /rekey` | `BarrierRekey` | MISSING | `qrdb_barrier_rekey` | `BarrierRekey` | `seal:rekey` |
-| Generate recovery keys | `POST /recovery/generate` | `BarrierRecoveryGenerate` | MISSING | `qrdb_barrier_recovery_generate` | `BarrierGenerateRecoveryKeys` | `seal:generate_recovery` |
-| Recover | `POST /recovery/recover` | `BarrierRecoveryRecover` | MISSING | `qrdb_barrier_recovery_recover` | `BarrierRecoverWithKeys` | `seal:recover_with_keys` |
-| Delete recovery keys | `DELETE /recovery` | `BarrierRecoveryDelete` | MISSING | `qrdb_barrier_recovery_delete` | `BarrierDeleteRecoveryKeys` | `seal:generate_recovery` |
-| Recovery status | `GET /recovery/status` | `BarrierRecoveryStatus` | MISSING | `qrdb_barrier_recovery_status` | `BarrierHasRecoveryKeys` | `seal:status` |
-| Root token | `POST /root-token` | `BarrierRootToken` | MISSING | `qrdb_barrier_root_token` | `BarrierGenerateRootToken` | `seal:bootstrap` |
-| Enable encryption | `POST /enable-encryption` | `BarrierEnableEncryption` | MISSING | `qrdb_barrier_enable_encryption` | `BarrierEnableEncryption` | `seal:enable_encryption` |
+| Status | `GET /status` | `BarrierStatus` | as REST | `qrdb_barrier_status` | `BarrierStatus` | `tenant_barrier:status` |
+| Initialise | `POST /initialize` | `BarrierInitialize` | as REST | `qrdb_barrier_initialize` | `BarrierInitialize` | `tenant_barrier:init` |
+| Unseal | `POST /unseal` | `BarrierUnseal` | as REST | `qrdb_barrier_unseal` | `BarrierUnseal` | `tenant_barrier:unseal` |
+| Seal | `POST /seal` | `BarrierSeal` | as REST | `qrdb_barrier_seal` | `BarrierSeal` | `tenant_barrier:seal` |
+| Submit one share | `POST /shamir/unseal-share` | `BarrierShamirUnsealShare` | as REST | `qrdb_barrier_shamir_unseal_share` | `BarrierUnsealWithShare` | `barrier:unseal-share` |
+| Submit all shares | `POST /shamir/unseal-shares` | `BarrierShamirUnsealShares` | as REST | `qrdb_barrier_shamir_unseal_shares` | `BarrierUnsealWithShares` | `barrier:unseal-share` |
+| Rekey | `POST /rekey` | `BarrierRekey` | as REST | `qrdb_barrier_rekey` | `BarrierRekey` | `seal:rekey` |
+| Generate recovery keys | `POST /recovery/generate` | `BarrierRecoveryGenerate` | as REST | `qrdb_barrier_recovery_generate` | `BarrierGenerateRecoveryKeys` | `seal:generate_recovery` |
+| Recover | `POST /recovery/recover` | `BarrierRecoveryRecover` | as REST | `qrdb_barrier_recovery_recover` | `BarrierRecoverWithKeys` | `seal:recover_with_keys` |
+| Delete recovery keys | `DELETE /recovery` | `BarrierRecoveryDelete` | as REST | `qrdb_barrier_recovery_delete` | `BarrierDeleteRecoveryKeys` | `seal:generate_recovery` |
+| Recovery status | `GET /recovery/status` | `BarrierRecoveryStatus` | as REST | `qrdb_barrier_recovery_status` | `BarrierHasRecoveryKeys` | `seal:status` |
+| Root token | `POST /root-token` | `BarrierRootToken` | as REST | `qrdb_barrier_root_token` | `BarrierGenerateRootToken` | `seal:bootstrap` |
+| Enable encryption | `POST /enable-encryption` | `BarrierEnableEncryption` | as REST | `qrdb_barrier_enable_encryption` | `BarrierEnableEncryption` | `seal:enable_encryption` |
 
 No transport serves a Shamir initialise for the system barrier (#1830). The Go
 SDK keeps the method `BarrierInitializeShamir`: over REST, QUIC and MCP it
