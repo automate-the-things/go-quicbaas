@@ -26,8 +26,11 @@ The global `--transport` flag (default `unix`; also `grpc`, `rest`, `quic`,
 
 | Verb | `grpc` | `rest`, `quic` | `unix` (default) | `mcp` |
 |---|---|---|---|---|
-| `create`, `list`, `restore` | yes | yes | yes | yes |
-| `delete`, `verify`, `status` | yes | yes | yes | yes |
+| `create`, `list`, `restore` | placeholder | yes | yes | yes |
+| `delete`, `verify`, `status` | placeholder | yes | yes | yes |
+
+On `grpc` every verb returns a placeholder answer and sends nothing to the node.
+No backup is made.
 
 ## Flags on every verb
 
@@ -42,9 +45,11 @@ The global `--transport` flag (default `unix`; also `grpc`, `rest`, `quic`,
 | `--credentials-file` | string | `~/.quicbaas/backup-credentials.yaml` | Path to the credentials file |
 | `--profile` | string | — | Named profile from the credentials file |
 
-On `create`, `list` and `restore`, the CLI checks the storage flags and resolves
-credentials in this order: flags, then environment variables, then the
-credentials file, then the cloud provider's default chain. `delete`, `verify`
+On `create`, `list` and `restore`, the CLI checks the storage flags and takes
+credentials from flags, environment variables, the credentials file and the cloud
+provider's default chain. Flags always win. For the S3, Azure and MinIO
+credentials, a value in the file wins over the environment variable. For all
+other settings, the environment variable wins over the file. `delete`, `verify`
 and `status` accept the flags and ignore them. The environment variables the CLI
 reads are:
 
@@ -76,8 +81,9 @@ quicbaas backup create <name> [flags]
 
 The CLI rejects an unknown compression or encryption name, and `aes256`
 without a 32-byte `--encrypt-key`. The node then creates the backup with its
-configured compression and encryption, not the flags. `--incremental` does
-not reach the node on any transport (`MISSING`): the node creates a full backup.
+configured compression and encryption, not the flags. Only `mcp` sends
+`--incremental`, and the node ignores it (`MISSING`): over `mcp`, `rest`, `quic`
+and `unix` the node creates a full backup. Over `grpc` it creates none.
 
 ```bash
 quicbaas backup create nightly
@@ -151,8 +157,9 @@ one, it lists up to ten backups and prints the first one as completed.
 
 ## Server configuration
 
-The node's `backup` section sets how backups are written. Each key can also
-be set with `QUICBAAS_BACKUP_<KEY>`, for example `QUICBAAS_BACKUP_ENABLED`.
+The node's `backup` section sets how backups are written. Every key except
+`timeout` can also be set with `QUICBAAS_BACKUP_<KEY>`, for example
+`QUICBAAS_BACKUP_ENABLED`.
 
 | Key | Default | Meaning |
 |---|---|---|
