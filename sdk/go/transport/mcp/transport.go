@@ -471,6 +471,10 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestToolVerb(ctx, "mcp.cache."+method, verb, reqBody)
 	}
 
+	if method == "Execute" && isMCPTransactionService(service) {
+		return t.executeTransaction(ctx, reqBody)
+	}
+
 	// Batch Execute decodes into the client type; the rest keep the generic
 	// path below.
 	if verb, ok := batchVerbs[method]; ok && isMCPBatchService(service) {
