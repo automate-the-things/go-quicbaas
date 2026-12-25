@@ -19,7 +19,7 @@ report or change posture.
 | `--tls-ca` | `quicbaas` | auto-detected from `--data-dir` | Trust anchor |
 | `--tls-cert` / `--tls-key` | `quicbaas` | none | mTLS client credentials |
 | `--http-address` | `quicbaasd start`, `node`, `cluster` | config `server.host`, else `127.0.0.1` | Sets `server.host`, the bind host of the node's listeners. **`0.0.0.0` publishes the API.** |
-| `--http-port` | `quicbaasd start`, `node`, `cluster` | `0` (REST disabled) | REST port; a value above 0 enables REST |
+| `--http-port` | `quicbaasd start`, `node`, `cluster` | `server.rest.port` (`8443`) | REST port; a value above 0 enables REST, `0` turns it off |
 
 ```bash
 quicbaasd start --fips --http-port 18080 --http-address 127.0.0.1

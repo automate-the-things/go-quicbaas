@@ -264,9 +264,9 @@ Global: `--config`, `--log-level` (default `info`), `--log-file`, `--fips`,
 
 All three modes:
 - `--unix-socket string`: Unix socket for local gRPC
-- `--http-port int`: REST API port (default `0`, disabled)
+- `--http-port int`: REST API port; `0` turns REST off (default from config, or `8443`)
 - `--http-address string`: REST bind address (default from config, or `127.0.0.1`)
-- `--grpc-port int`: gRPC TCP port (default `0`, Unix socket only)
+- `--grpc-port int`: gRPC TCP port; `0` serves gRPC on the Unix socket only (default from config, or `9443`)
 - `--embedded-fleet-node` and its `--embedded-fleet-node-*` options
 
 Address keys, all three modes. Each is also settable in the config file and
@@ -301,7 +301,7 @@ after the other layers, still overrides `--host`.
 # Single node with defaults
 quicbaasd start
 
-# Enable REST and gRPC over TCP
+# Choose the REST and gRPC ports
 quicbaasd start --http-port 8080 --grpc-port 9090
 
 # FIPS mode with debug logging
