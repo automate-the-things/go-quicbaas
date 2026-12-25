@@ -67,3 +67,38 @@ func TestBackupService_InvalidBackupIDIsInvalidInput(t *testing.T) {
 		})
 	}
 }
+
+// TestBackupService_IgnoresTheOptionsTheCLIRefuses pins what the node does
+// on every transport: a create hands its backup manager the type only, so a
+// compression or an encryption in the request changes nothing, and a restore
+// always overwrites existing keys.
+func TestBackupService_IgnoresTheOptionsTheCLIRefuses(t *testing.T) {
+	var created []interface{}
+	var restored interface{}
+	b := &backupService{svc: &quicBaaS{logger: createTestLogger(t), backupMgr: &mockBackupManager{
+		createBackupFn: func(_ context.Context, backupType interface{}) (interface{}, error) {
+			created = append(created, backupType)
+			return &backup.Backup{ID: "bk-1"}, nil
+		},
+		restoreBackupFn: func(_ context.Context, _ string, opts interface{}) error {
+			restored = opts
+			return nil
+		},
+	}}}
+	ctx := tenantctx.WithSystem(context.Background())
+
+	for _, req := range []*CreateBackupRequest{
+		{Name: "full"},
+		{Name: "full", Compression: "gzip", Encryption: "aes256"},
+	} {
+		_, err := b.CreateBackup(ctx, req)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, []interface{}{backup.BackupTypeFull, backup.BackupTypeFull}, created)
+
+	_, err := b.RestoreBackup(ctx, &RestoreBackupRequest{BackupID: "bk-1"})
+	require.NoError(t, err)
+	opts, ok := restored.(*backup.RestoreOptions)
+	require.True(t, ok, "got %T", restored)
+	assert.False(t, opts.SkipExisting)
+}
