@@ -332,8 +332,9 @@ rendered from the set the job resolved:
 | `charter_validator` | an `agent` validator | `"passed"`, `"message"` |
 
 A charter that cannot be rendered is a `CharterRenderError`, and the session is
-not spawned: the lead and the reviewer fall back to stateless mode with a
-warning, a worker's spawn fails, and a validator reports a
+not spawned: the lead falls back to stateless mode and the reviewer falls back to
+the lead as reviewer, each with a warning, a worker's spawn fails, and a
+validator reports a
 `ValidatorExecutionError`. A role adds text with `agents[].prompt_append`; a
 workflow file that sets `system_prompt` is refused with `RetiredFieldError`.
 

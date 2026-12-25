@@ -93,8 +93,9 @@ stores `typing_indicators` and `read_receipts` but sends neither.
 
 - A tool result is shown up to 1024 bytes; one larger than 2 MiB is sent as the
   attachment `tool_result.txt`.
-- A send that gets 429 or a transport error is tried up to 5 times, waiting from
-  500 ms up to 30 s. A send above `rateLimit` fails at once.
+- A send that gets 429 or a transport error is retried up to 5 times (6 sends in
+  all), waiting from 500 ms, doubling, up to 30 s. A send above `rateLimit` fails
+  at once.
 - There is no limit on inbound messages.
 - A message that cannot be decrypted resets that Signal session and is
   acknowledged.

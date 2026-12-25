@@ -29,7 +29,7 @@ on top of it.
 | `sdlc.WebhookRouteIndex` | `pkg/sdlc/webhook_index.go` | The system-plane index that routes an unauthenticated webhook to a tenant |
 | `sdlc.AttentionService` | `pkg/sdlc/attention_service.go` | The attention inbox: parked tasks that need a person, and their resolution |
 | `sdlc.IssueAdopter` | `pkg/sdlc/adopt.go` | Adopts an issue no task holds, optionally with its open pull request and an owner ruling |
-| `service.SDLCService` | `pkg/service/sdlc_service.go`, `sdlc_operator.go`, `sdlc_worker_image.go` | `Bind`, `Unbind`, `Binding`, `GetBinding`, `ListBindings`, `Onboard`, `OnboardRepo`, `Conformance`, `OpenWork`, `ReviewerSelection`, `SetReviewerOverride`, `ClearReviewerOverride`, `Delivery`, `AdoptIssue`, `Attention`, `FileIssue`, `Collaborators`, `WorkerImageStatus`, `RefreshWorkerImage`, `NudgeProject`, `ForgeFor`, `ForgeToken`, `WebhookSecret` |
+| `service.SDLCService` | `pkg/service/sdlc_service.go`, `sdlc_operator.go`, `sdlc_worker_image.go`, `sdlc_onboard_repo.go` | `Bind`, `Unbind`, `Binding`, `GetBinding`, `ListBindings`, `Onboard`, `OnboardRepo`, `Conformance`, `OpenWork`, `ReviewerSelection`, `SetReviewerOverride`, `ClearReviewerOverride`, `Delivery`, `AdoptIssue`, `Attention`, `FileIssue`, `Collaborators`, `WorkerImageStatus`, `RefreshWorkerImage`, `NudgeProject`, `ForgeFor`, `ForgeToken`, `WebhookSecret` |
 
 ## Invariants
 
@@ -620,9 +620,11 @@ and **govulncheck**, which is what a Go project's `make lint`, `make check`
 
 The tool pins live in `pkg/version/toolchain.mk` — the repository's **only**
 copy, which the Makefile includes and the daemon embeds, so its worker image
-refresh builds with the same toolchain. The devcontainer, the integration-test
-image and `sdk/go/Makefile` read the same file. A worker linting with a version
-CI does not use produces a review verdict the merge then contradicts.
+refresh builds with the same toolchain. The devcontainer images and
+`sdk/go/Makefile` read the same file. The integration-test image
+(`test/integration/Dockerfile`) does not: it pins its own Go version. A worker
+linting with a version CI does not use produces a review verdict the merge then
+contradicts.
 `make test-worker-image` checks, among other things, that the toolchain
 resolves on the login `PATH`, that a signed commit works and that a real lint
 runs.
@@ -1279,7 +1281,8 @@ progress label of the module.
   No comment, or a newer comment by somebody else: judged. Triage's own comment
   is the newest: left alone. An edit of the body alone is not noticed.
 - **A merge reopens a verdict**, because it was formed against an older head. A
-  repeated verdict with the same headline is not posted again.
+  `needs-info` verdict is the exception: it asks a person, so a merge does not
+  reopen it. A repeated verdict with the same headline is not posted again.
 
 ### Clustering — related ready issues become one task
 

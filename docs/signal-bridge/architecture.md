@@ -3,8 +3,9 @@
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 > Design, component boundaries and data flow. Feature folder: `docs/signal-bridge/`.
 
-Two separate parts use Signal. Both compile only with the `quicbaas_signal`
-build tag.
+Two separate parts use Signal. The `quicbaas signalbridge` command and
+`pkg/signal` compile only with the `quicbaas_signal` build tag; the package
+`pkg/signalbridge` has no build tag.
 
 | Part | Package | Runs as |
 |---|---|---|
