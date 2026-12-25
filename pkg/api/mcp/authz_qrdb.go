@@ -594,6 +594,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_fleet_placement_drift":          toolPerm(quicbaaspermission.PlacementRead),
 	"quicbaas_fleet_placement_consent_list":   toolPerm(quicbaaspermission.PlacementRead),
 	"quicbaas_fleet_placement_consent_answer": toolPerm(quicbaaspermission.PlacementConsent),
+	"quicbaas_fleet_placement_actuation_list": toolPerm(quicbaaspermission.PlacementRead),
 
 	// PEP access checks -> permissions:resolve, matching the REST rules for
 	// POST /api/v1/iam/check and /check/batch.
