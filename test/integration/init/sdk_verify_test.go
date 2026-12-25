@@ -17,6 +17,7 @@ package init
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/pem"
 	"io"
 	"net"
@@ -98,6 +99,53 @@ func TestCheckSealedMCPWindow(t *testing.T) {
 		ports, dataDir := sealedMCPStub(t, statusHandler(http.StatusUnauthorized))
 		if err := checkSealedMCPWindow(ports, dataDir); err != nil {
 			t.Fatalf("a stub that refused initialize with 401 failed the sealed check: %v", err)
+		}
+	})
+}
+
+// TestLoadDaemonCATLSConfig_TLS13Only: a client on the returned config reaches
+// a server that speaks TLS 1.3 and refuses one that stops at TLS 1.2.
+func TestLoadDaemonCATLSConfig_TLS13Only(t *testing.T) {
+	get := func(t *testing.T, maxVersion uint16) error {
+		t.Helper()
+		srv := httptest.NewUnstartedServer(statusHandler(http.StatusOK))
+		srv.TLS = &tls.Config{MaxVersion: maxVersion}
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+
+		dataDir := t.TempDir()
+		certsDir := filepath.Join(dataDir, "certs")
+		if err := os.MkdirAll(certsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+		if err := os.WriteFile(filepath.Join(certsDir, "ca-chain.crt"), caPEM, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tlsCfg, err := loadDaemonCATLSConfig(dataDir)
+		if err != nil {
+			t.Fatalf("loadDaemonCATLSConfig: %v", err)
+		}
+		client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsCfg}}
+		defer client.CloseIdleConnections()
+		resp, err := client.Get(srv.URL)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	t.Run("tls13 server is reached", func(t *testing.T) {
+		if err := get(t, tls.VersionTLS13); err != nil {
+			t.Fatalf("a TLS 1.3 server was refused: %v", err)
+		}
+	})
+	t.Run("tls12 server is refused", func(t *testing.T) {
+		err := get(t, tls.VersionTLS12)
+		if err == nil {
+			t.Fatal("a TLS 1.2 server was accepted")
+		}
+		if !strings.Contains(err.Error(), "protocol version") {
+			t.Fatalf("refused for another reason than the protocol version: %v", err)
 		}
 	})
 }
