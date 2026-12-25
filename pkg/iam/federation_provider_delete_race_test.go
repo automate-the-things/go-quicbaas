@@ -585,8 +585,9 @@ func TestBackendProviderName_StaleNameHasOneWinner(t *testing.T) {
 }
 
 // TestBackendProviderName_RenameFailedReleaseFreesOldName checks that a
-// rename whose old-index release fails still lands, the old name no longer
-// resolves to the renamed provider, and another provider can take it.
+// rename whose old-index release fails still lands and returns the failure,
+// the old name no longer resolves to the renamed provider, and another
+// provider can take it.
 func TestBackendProviderName_RenameFailedReleaseFreesOldName(t *testing.T) {
 	renames := map[string]func(*BackendProviderStorage, context.Context, *ExternalProvider, *ExternalProvider) error{
 		"UpdateProvider": func(s *BackendProviderStorage, ctx context.Context, next, _ *ExternalProvider) error {
@@ -611,8 +612,13 @@ func TestBackendProviderName_RenameFailedReleaseFreesOldName(t *testing.T) {
 
 			next := *read
 			next.Name = "renamed"
-			require.NoError(t, rename(providers, ctx, &next, read), "the rename lands")
+			err = rename(providers, ctx, &next, read)
+			requireErrorCode(t, err, dberrors.ErrInternal)
+			require.ErrorContains(t, err, "old name index was not released")
 			require.True(t, failing.failed, "the old-index release failed")
+			stored, err := providers.GetProvider(ctx, "acme", "p")
+			require.NoError(t, err)
+			require.Equal(t, "renamed", stored.Name, "the rename lands")
 
 			_, err = providers.GetProviderByName(ctx, "acme", oldName)
 			require.ErrorIs(t, err, ErrProviderNotFound)
