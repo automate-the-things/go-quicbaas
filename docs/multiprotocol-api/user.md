@@ -42,7 +42,7 @@ This document provides comprehensive documentation for all QuicBaaS services, th
 8. [AI/ML Services](#aiml-services)
    - [Embedding Service](#embedding-service)
    - [Ollama Service](#ollama-service)
-9. [Transport Support Matrix](#transport-support-matrix)
+9. [Transport support](#transport-support)
 
 ---
 
@@ -820,68 +820,32 @@ Ollama API operations for local LLM embeddings.
 
 ---
 
-## Transport Support Matrix
+## Transport support
 
-QuicBaaS services are accessible through multiple transport protocols. All 28 services support all transport protocols.
-
-| Service | gRPC | REST | QUIC | Unix | Embedded |
-|---------|:----:|:----:|:----:|:----:|:--------:|
-| **Core Data Services** |
-| KV | Yes | Yes | Yes | Yes | Yes |
-| Batch | Yes | Yes | Yes | Yes | Yes |
-| Transaction | Yes | Yes | Yes | Yes | Yes |
-| Query | Yes | Yes | Yes | Yes | Yes |
-| **Cluster Services** |
-| Cluster | Yes | Yes | Yes | Yes | Yes |
-| Health | Yes | Yes | Yes | Yes | Yes |
-| Operations | Yes | Yes | Yes | Yes | Yes |
-| Cache | Yes | Yes | Yes | Yes | Yes |
-| **Security Services** |
-| Auth | Yes | Yes | Yes | Yes | Yes |
-| Seal | Yes | Yes | Yes | Yes | Yes |
-| KMS | Yes | Yes | Yes | Yes | Yes |
-| Secrets | Yes | Yes | Yes | Yes | Yes |
-| Crypto | Yes | Yes | Yes | Yes | Yes |
-| RBAC | Yes | Yes | Yes | Yes | Yes |
-| DynamicSecrets | Yes | Yes | Yes | Yes | Yes |
-| Certificate | Yes | Yes | Yes | Yes | Yes |
-| Tenant DEK | Yes | Yes | Yes | Yes | Yes |
-| **IAM Services** |
-| IAM | Yes | Yes | Yes | Yes | Yes |
-| **Storage Services** |
-| ObjectStorage | Yes | Yes | Yes | Yes | Yes |
-| ObjectStorageAdmin | Yes | Yes | Yes | Yes | Yes |
-| ObjectTransfer | Yes | Yes | Yes | Yes | Yes |
-| ParameterStore | Yes | Yes | Yes | Yes | Yes |
-| **Scheduling Services** |
-| Scheduler | Yes | Yes | Yes | Yes | Yes |
-| **Specialized Data Services** |
-| Vector | Yes | Yes | Yes | Yes | Yes |
-| TimeSeries | Yes | Yes | Yes | Yes | Yes |
-| Backup | Yes | Yes | Yes | Yes | Yes |
-| **AI/ML Services** |
-| Embedding | Yes | Yes | Yes | Yes | Yes |
-| Ollama | Yes | Yes | Yes | Yes | Yes |
+Not every operation is served on every transport. Each feature's `api.md` lists
+its operations per transport; `MISSING` marks an operation that a transport does
+not serve. See
+[Where the transports are documented](../README.md#where-the-transports-are-documented).
 
 ### Transport Details
 
 **gRPC** - High-performance binary protocol with streaming support
-- Port: Configurable (default 7000)
+- Port: `--grpc-port`, default `9443`; `0` serves gRPC on the Unix socket only
 - Authentication: mTLS, token-based
 - Best for: Service-to-service communication
 
 **REST** - HTTP/JSON API for broad compatibility
-- Port: Configurable (default 8080)
+- Port: `--http-port`, default `8443`; `0` turns REST off
 - Authentication: Bearer token, API key
 - Best for: Web applications, debugging
 
 **QUIC** - UDP-based multiplexed protocol
-- Port: Configurable (default 9000)
+- Port: the REST port; HTTP/3 is served there when TLS is configured
 - Authentication: mTLS
 - Best for: High-latency networks, mobile clients
 
 **Unix Socket** - Local IPC for same-host communication
-- Path: Configurable (default `/var/run/quicbaas.sock`)
+- Path: `--unix-socket`, default `~/quicbaas.sock`
 - Authentication: File permissions, credentials
 - Best for: Sidecar patterns, local agents
 
@@ -897,7 +861,6 @@ QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. 
 **Source:** `pkg/api/mcp/`
 
 **Features:**
-- Full coverage of all 28 services
 - Structured tool definitions for LLM consumption
 - Context-aware operations
 - Supports all authentication methods

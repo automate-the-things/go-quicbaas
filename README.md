@@ -117,8 +117,8 @@ for the full tag reference.
 |------|---------|---------|
 | `--config` | none | YAML config file |
 | `--data-dir` | `./data` | Data directory |
-| `--grpc-port` | `0` | gRPC port; `0` serves the Unix socket only |
-| `--http-port` | `0` | REST port; `0` turns REST off |
+| `--grpc-port` | `server.grpc.port` (`9443`) | gRPC port; `0` serves gRPC on the Unix socket only |
+| `--http-port` | `server.rest.port` (`8443`) | REST port; `0` turns REST off |
 | `--http-address` | `127.0.0.1` | REST listen address |
 | `--unix-socket` | `~/quicbaas.sock` | Unix socket path |
 | `--log-level` | `info` | Log level |
