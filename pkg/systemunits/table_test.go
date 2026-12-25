@@ -85,8 +85,9 @@ func TestTable_ManifestsVerify(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Manifest: %v", err)
 			}
-			if !qrdbsdk.IsSystemTenant(m.Tenant) || m.Tenant == "" || m.Role != u.Role || m.Namespace != u.Namespace || m.Image != testImage {
-				t.Fatalf("manifest = tenant %q, role %q, namespace %q, image %+v", m.Tenant, m.Role, m.Namespace, m.Image)
+			if !qrdbsdk.IsSystemTenant(m.Tenant) || m.Tenant == "" || m.Role != u.Role || m.Namespace != u.Namespace ||
+				len(m.Containers) != 1 || m.Containers[0] != (serviceplane.Container{Name: u.Name, Role: serviceplane.RoleMain, Image: testImage}) {
+				t.Fatalf("manifest = tenant %q, role %q, namespace %q, containers %+v", m.Tenant, m.Role, m.Namespace, m.Containers)
 			}
 			sm, err := serviceplane.Sign(m, "release", priv)
 			if err != nil {
@@ -148,6 +149,11 @@ func TestTable_RefusesABadManifest(t *testing.T) {
 		{"plugin no version", "cache/plugin.yaml", "version: 1.0.0", "version: \"\"", "version"},
 		{"plugin no contract", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: \"\"", "contract"},
 		{"plugin no isolation", "cache/plugin.yaml", "isolation: container", "isolation: \"\"", "isolation"},
+		{"plugin version not semver", "cache/plugin.yaml", "version: 1.0.0", "version: banana", "version"},
+		{"plugin version two parts", "cache/plugin.yaml", "version: 1.0.0", "version: \"1.0\"", "version"},
+		{"plugin contract latest", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: latest", "contract"},
+		{"plugin contract bad bound", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: \">=1.0 <two\"", "contract"},
+		{"plugin isolation chroot", "cache/plugin.yaml", "isolation: container", "isolation: chroot", "isolation"},
 		{"plugin wildcard call", "cache/plugin.yaml", `"kv:get",`, `"kv:*",`, "permissions.calls"},
 		{"plugin call twice", "cache/plugin.yaml", `"kv:get",`, `"kv:get", "kv:get",`, "permissions.calls"},
 		{"plugin no calls", "cache/plugin.yaml", `calls: ["kv:get", "kv:put", "kv:delete", "kv:list", "kv:exists", "kv:range"]`, `calls: []`, "permissions.calls"},
@@ -156,7 +162,8 @@ func TestTable_RefusesABadManifest(t *testing.T) {
 		{"template another name", "cache/unit.json", `"name": "cache"`, `"name": "scheduler"`, "name"},
 		{"template unreserved namespace", "cache/unit.json", `"sys-cache"`, `"default"`, "namespace"},
 		{"template names a tenant", "cache/unit.json", `"name": "cache",`, `"name": "cache", "tenant": "acme",`, "tenant"},
-		{"template names an image", "cache/unit.json", `"name": "cache",`, `"name": "cache", "image": {"reference": "x"},`, "image"},
+		{"template names a container", "cache/unit.json", `"name": "cache",`, `"name": "cache", "containers": [{"name": "cache", "image": {"reference": "x"}}],`, "containers"},
+		{"template names the retired image", "cache/unit.json", `"name": "cache",`, `"name": "cache", "image": {"reference": "x"},`, "manifest"},
 		{"template broker class", "cache/unit.json", `"name": "cache",`, `"name": "cache", "class": "broker",`, "class"},
 		{"template unknown field", "cache/unit.json", `"name": "cache",`, `"name": "cache", "extra": 1,`, "manifest"},
 		{"template no resources", "cache/unit.json", `"milli_cpu": 500`, `"milli_cpu": 0`, "manifest"},

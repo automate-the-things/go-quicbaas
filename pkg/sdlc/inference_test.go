@@ -34,6 +34,26 @@ func TestUseInference_RefusesNoProvider(t *testing.T) {
 	}
 }
 
+// A prefix is validated trimmed, so it is installed trimmed: a model that
+// starts with the prefix finds its family, and the family's refusal holds,
+// and the caller's slice keeps what it was given.
+func TestUseInference_InstallsPrefixesAsValidated(t *testing.T) {
+	prefixes := []string{" acme- "}
+	withInference(t, Inference{
+		Providers: []InferenceProvider{{ID: "hosted"}},
+		Families:  []ModelFamilyRule{{Name: "acme", Prefixes: prefixes, RefusesReview: true}},
+	})
+	if got := ModelFamily("opencode", "acme-large"); got != "acme" {
+		t.Fatalf("ModelFamily(opencode, acme-large) = %q, want acme", got)
+	}
+	if !currentInference().refusesReview("acme") {
+		t.Fatal("family acme installed with refuses_review does not refuse review")
+	}
+	if prefixes[0] != " acme- " {
+		t.Fatalf("UseInference wrote the caller's prefix: %q", prefixes[0])
+	}
+}
+
 func TestInferenceValidate_Refusals(t *testing.T) {
 	local := InferenceProvider{ID: "lab", Local: true, ReviewerBackend: ReviewerBackendOpencode}
 	family := ModelFamilyRule{Name: "acme", Prefixes: []string{"acme-"}}
@@ -58,6 +78,8 @@ func TestInferenceValidate_Refusals(t *testing.T) {
 			{Name: "a", Backends: []string{" "}}}}, "sdlc.inference.families[0].backends"},
 		"empty prefix": {Inference{Providers: []InferenceProvider{local}, Families: []ModelFamilyRule{
 			{Name: "a", Prefixes: []string{""}}}}, "sdlc.inference.families[0].prefixes"},
+		"blank prefix": {Inference{Providers: []InferenceProvider{local}, Families: []ModelFamilyRule{
+			{Name: "a", Prefixes: []string{" "}}}}, "sdlc.inference.families[0].prefixes"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -90,7 +90,7 @@ func (r *Release) Validate() error {
 	if strings.TrimSpace(r.Version) == "" {
 		return &ReleaseError{Field: "version", Reason: "is required"}
 	}
-	if err := validateDigest(r.PolicyDigest); err != nil {
+	if err := validateDigest("policy_digest", r.PolicyDigest); err != nil {
 		return &ReleaseError{Field: "policy_digest", Reason: err.Error()}
 	}
 	if strings.TrimSpace(r.Provenance) == "" {
@@ -164,6 +164,15 @@ func (k Keyring) VerifyRelease(sr *SignedRelease) (*Release, error) {
 		return nil, &ReleaseError{Field: "release", Reason: "does not decode: " + err.Error()}
 	}
 	if err := probe.Manifest.refuse(); err != nil {
+		return nil, err
+	}
+	var health struct {
+		Manifest healthNulls `json:"manifest"`
+	}
+	if err := json.Unmarshal(sr.Payload, &health); err != nil {
+		return nil, &ReleaseError{Field: "release", Reason: "does not decode: " + err.Error()}
+	}
+	if err := health.Manifest.refuse(); err != nil {
 		return nil, err
 	}
 	if err := r.Validate(); err != nil {

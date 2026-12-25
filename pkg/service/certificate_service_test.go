@@ -18,6 +18,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -568,53 +569,44 @@ func TestCertificateService_GetTLSConfig(t *testing.T) {
 	svc := NewCertificateService(caServiceMock)
 	ctx := systemTenantCtx()
 
+	assertTLS13 := func(t *testing.T, resp *GetTLSConfigResponse) {
+		t.Helper()
+		if resp.Config == nil {
+			t.Fatal("expected TLS config")
+		}
+		if resp.Config.MinVersion != tls.VersionTLS13 {
+			t.Errorf("MinVersion = %#x, want TLS 1.3 (%#x)", resp.Config.MinVersion, tls.VersionTLS13)
+		}
+	}
+
 	t.Run("success with nil request", func(t *testing.T) {
 		resp, err := svc.GetTLSConfig(ctx, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if resp.Config == nil {
-			t.Error("expected TLS config")
-		}
+		assertTLS13(t, resp)
 	})
 
-	t.Run("success with TLS 1.3", func(t *testing.T) {
+	t.Run("success with server request", func(t *testing.T) {
 		resp, err := svc.GetTLSConfig(ctx, &GetTLSConfigRequest{
 			ServerName: "test.example.com",
-			MinVersion: "1.3",
 			IsServer:   true,
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if resp.Config == nil {
-			t.Error("expected TLS config")
-		}
+		assertTLS13(t, resp)
 	})
 
-	t.Run("success with TLS 1.2", func(t *testing.T) {
+	t.Run("success with client request", func(t *testing.T) {
 		resp, err := svc.GetTLSConfig(ctx, &GetTLSConfigRequest{
-			MinVersion:        "1.2",
+			ServerName:        "test.example.com",
 			RequireClientCert: true,
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if resp.Config == nil {
-			t.Error("expected TLS config")
-		}
-	})
-
-	t.Run("success with unknown version", func(t *testing.T) {
-		resp, err := svc.GetTLSConfig(ctx, &GetTLSConfigRequest{
-			MinVersion: "unknown",
-		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if resp.Config == nil {
-			t.Error("expected TLS config")
-		}
+		assertTLS13(t, resp)
 	})
 
 	t.Run("ca service error", func(t *testing.T) {

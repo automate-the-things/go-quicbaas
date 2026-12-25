@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -70,7 +70,7 @@ func (e *FleetTelemetryRetentionInvalidError) Error() string {
 }
 
 // Compile-time interface check.
-var _ orchestration.TelemetrySeries = (*fleetTelemetrySeries)(nil)
+var _ fleetregistry.TelemetrySeries = (*fleetTelemetrySeries)(nil)
 
 // errFleetTelemetryNoStorage reports a series built over no storage.
 var errFleetTelemetryNoStorage = errors.New("fleet telemetry: time-series storage is not configured")
@@ -87,11 +87,11 @@ func newFleetTelemetrySeries(storage interfaces.TimeSeriesStorage, retention tim
 	return &fleetTelemetrySeries{storage: storage, retention: retention}, nil
 }
 
-// WritePoints implements orchestration.TelemetrySeries. The points are written
+// WritePoints implements fleetregistry.TelemetrySeries. The points are written
 // as one batch, so a heartbeat's telemetry lands whole or not at all. The
 // tenant's first write in this process also sets its series' retention; a
 // failure to is reported after the points are filed, and retried next write.
-func (f *fleetTelemetrySeries) WritePoints(_ context.Context, tenantID string, points []orchestration.TelemetryPoint) error {
+func (f *fleetTelemetrySeries) WritePoints(_ context.Context, tenantID string, points []fleetregistry.TelemetryPoint) error {
 	batch := make([]interfaces.DataPoint, len(points))
 	for i, p := range points {
 		batch[i] = interfaces.DataPoint{
@@ -132,7 +132,7 @@ func (f *fleetTelemetrySeries) retainTenant(tenantID string) error {
 	if _, done := f.retained.Load(tenantID); done {
 		return nil
 	}
-	for _, metric := range orchestration.DeviceMetrics() {
+	for _, metric := range fleetregistry.DeviceMetrics() {
 		if err := f.setRetention(service.TenantScopedMetric(tenantID, metric)); err != nil {
 			return err
 		}
@@ -154,11 +154,11 @@ func (f *fleetTelemetrySeries) setRetention(metric string) error {
 // series under any tenant.
 func isFleetDeviceSeries(stored string) bool {
 	_, metric, ok := service.SplitTenantScopedMetric(stored)
-	return ok && slices.Contains(orchestration.DeviceMetrics(), metric)
+	return ok && slices.Contains(fleetregistry.DeviceMetrics(), metric)
 }
 
-// QueryPoints implements orchestration.TelemetrySeries.
-func (f *fleetTelemetrySeries) QueryPoints(ctx context.Context, tenantID, metric string, match map[string]string, from, to time.Time) ([]orchestration.TelemetryPoint, error) {
+// QueryPoints implements fleetregistry.TelemetrySeries.
+func (f *fleetTelemetrySeries) QueryPoints(ctx context.Context, tenantID, metric string, match map[string]string, from, to time.Time) ([]fleetregistry.TelemetryPoint, error) {
 	result, err := f.storage.QueryRich(ctx, &interfaces.QueryRequest{
 		Metric:      service.TenantScopedMetric(tenantID, metric),
 		Tags:        match,
@@ -169,12 +169,12 @@ func (f *fleetTelemetrySeries) QueryPoints(ctx context.Context, tenantID, metric
 	if err != nil {
 		return nil, err
 	}
-	points := make([]orchestration.TelemetryPoint, 0, len(result.Points))
+	points := make([]fleetregistry.TelemetryPoint, 0, len(result.Points))
 	for _, p := range result.Points {
 		if p == nil {
 			continue
 		}
-		points = append(points, orchestration.TelemetryPoint{
+		points = append(points, fleetregistry.TelemetryPoint{
 			Metric: metric,
 			Tags:   p.Tags,
 			Value:  p.Value,

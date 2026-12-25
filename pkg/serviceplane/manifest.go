@@ -29,8 +29,12 @@ type Manifest struct {
 	// DNS label; empty is DefaultNamespace. A tenant's own manifest may not
 	// use a namespace beginning sys- or ext-.
 	Namespace string `json:"namespace,omitempty"`
-	// Image is the image the service runs, pinned by digest.
-	Image Image `json:"image"`
+	// Containers are the containers of the service's unit, each with a role
+	// (docs/native-descriptor/engineering.md §4.1): at least one main, every
+	// name a DNS label unique in the list. Init containers run in list order,
+	// each to completion, before the main and sidecar containers start in
+	// the unit's one sandbox (row unit-composition).
+	Containers []Container `json:"containers"`
 	// Policy names the sandbox, mount and network policies.
 	Policy PolicyRefs `json:"policy"`
 	// Resources bounds what the service may use.
@@ -60,6 +64,19 @@ type Manifest struct {
 	// Rollout is how a release replaces the running instances. Absent is
 	// ab-switch.
 	Rollout *RolloutSpec `json:"rollout,omitempty"`
+	// RestartPolicy is what becomes of a failed instance of the service:
+	// Always, OnFailure or Never; empty is Always. A job sets its own,
+	// JobManifest.RestartPolicy, and refuses this one. Absent leaves the
+	// signed payload as it was before the policy existed.
+	RestartPolicy RestartPolicy `json:"restartPolicy,omitempty"`
+}
+
+// restartPolicyOrDefault is the service's restart policy.
+func (m *Manifest) restartPolicyOrDefault() RestartPolicy {
+	if m.RestartPolicy == "" {
+		return RestartAlways
+	}
+	return m.RestartPolicy
 }
 
 // Class is a service's privilege class.
@@ -80,6 +97,60 @@ type Image struct {
 	Digest string `json:"digest"`
 	// Provenance references the image's provenance attestation.
 	Provenance string `json:"provenance"`
+}
+
+// ContainerRole is the part a container plays in its unit.
+type ContainerRole string
+
+const (
+	// RoleMain is the unit's workload: the role of a container that names
+	// none.
+	RoleMain ContainerRole = "main"
+	// RoleInit runs, in list order, to completion before any main or
+	// sidecar container starts.
+	RoleInit ContainerRole = "init"
+	// RoleSidecar starts with the main containers and stops after them.
+	RoleSidecar ContainerRole = "sidecar"
+)
+
+// Container is one container of a service's unit.
+type Container struct {
+	// Name is the container's name: a DNS label unique in the unit.
+	Name string `json:"name"`
+	// Role is main, init or sidecar; empty is main.
+	Role ContainerRole `json:"role,omitempty"`
+	// Image is the image the container runs, pinned by digest.
+	Image Image `json:"image"`
+	// LivenessProbe, when set, checks that the container still works; a
+	// failed liveness probe fails the instance. Refused on an init
+	// container.
+	LivenessProbe *Probe `json:"livenessProbe,omitempty"`
+	// ReadinessProbe, when set, checks that the container can be served; an
+	// unready instance is not registered. Refused on an init container.
+	ReadinessProbe *Probe `json:"readinessProbe,omitempty"`
+	// StartupProbe, when set, holds the liveness and readiness probes until
+	// it first succeeds; a failed startup probe fails the instance. Refused
+	// on an init container.
+	StartupProbe *Probe `json:"startupProbe,omitempty"`
+}
+
+// RoleOrMain is the container's role, main when it names none.
+func (c *Container) RoleOrMain() ContainerRole {
+	if c.Role == "" {
+		return RoleMain
+	}
+	return c.Role
+}
+
+// MainContainer is the first container of the unit whose role is main, and
+// false when the unit has none.
+func (m *Manifest) MainContainer() (Container, bool) {
+	for _, c := range m.Containers {
+		if c.RoleOrMain() == RoleMain {
+			return c, true
+		}
+	}
+	return Container{}, false
 }
 
 // PolicyRefs names the policies the service runs under.
@@ -434,10 +505,6 @@ func (m *Manifest) Validate() error {
 		return &ManifestError{Field: "namespace", Reason: "is not a DNS label"}
 	case pluginns.IsReserved(pluginns.SurfaceDescriptor, m.Namespace) && !qrdbsdk.IsSystemTenant(m.Tenant):
 		return &ManifestError{Field: "namespace", Reason: "begins sys- or ext-, which a tenant's own manifest may not use"}
-	case strings.TrimSpace(m.Image.Reference) == "":
-		return &ManifestError{Field: "image.reference", Reason: "is empty"}
-	case strings.TrimSpace(m.Image.Provenance) == "":
-		return &ManifestError{Field: "image.provenance", Reason: "is empty"}
 	case m.Policy.Sandbox == "" || m.Policy.Mount == "" || m.Policy.Network == "":
 		return &ManifestError{Field: "policy", Reason: "sandbox, mount and network policies are all required"}
 	case m.Resources.MilliCPU <= 0:
@@ -447,7 +514,17 @@ func (m *Manifest) Validate() error {
 	case m.Class != "" && m.Class != ClassStandard && m.Class != ClassBroker:
 		return &ManifestError{Field: "class", Reason: "must be standard or broker"}
 	}
-	if err := validateDigest(m.Image.Digest); err != nil {
+	switch m.restartPolicyOrDefault() {
+	case RestartAlways, RestartOnFailure, RestartNever:
+	default:
+		return &ManifestError{Field: "restartPolicy", Reason: "must be Always, OnFailure or Never"}
+	}
+	// The ports come before the containers: a probe names its port, and a
+	// repeated name is reported as such, never as a probe fault.
+	if err := validatePorts(m.Ports); err != nil {
+		return err
+	}
+	if err := validateContainers(m.Containers, m.Ports); err != nil {
 		return err
 	}
 	if err := validateRole(m.Role); err != nil {
@@ -457,9 +534,6 @@ func (m *Manifest) Validate() error {
 		return err
 	}
 	if err := validateVolumes(m.Volumes); err != nil {
-		return err
-	}
-	if err := validatePorts(m.Ports); err != nil {
 		return err
 	}
 	if err := m.validateScale(); err != nil {
@@ -472,11 +546,86 @@ func (m *Manifest) Validate() error {
 	return err
 }
 
-func validateDigest(d string) error {
+// validateContainers refuses a unit with no main container, a container
+// whose name is not a DNS label or repeats another's, a role other than
+// main, init or sidecar (empty is main), and an image without a reference,
+// a provenance or a digest. Each probe a container sets is checked against
+// the manifest's ports (Probe.Validate), and a probe on an init container is
+// refused: an init container runs to completion and is never served. Each
+// refusal names the container's field.
+func validateContainers(cs []Container, ports []Port) error {
+	if len(cs) == 0 {
+		return &ManifestError{Field: "containers", Reason: "is empty: a unit needs one main container"}
+	}
+	seen := make(map[string]int, len(cs))
+	hasMain := false
+	for i := range cs {
+		c := &cs[i]
+		field := "containers[" + strconv.Itoa(i) + "]"
+		if !dnsLabel.MatchString(c.Name) {
+			return &ManifestError{Field: field + ".name", Reason: "is not a DNS label"}
+		}
+		if j, dup := seen[c.Name]; dup {
+			return &ManifestError{Field: field + ".name", Reason: "repeats containers[" + strconv.Itoa(j) + "].name " + strconv.Quote(c.Name)}
+		}
+		seen[c.Name] = i
+		switch c.RoleOrMain() {
+		case RoleMain:
+			hasMain = true
+		case RoleInit, RoleSidecar:
+		default:
+			return &ManifestError{Field: field + ".role", Reason: "must be main, init or sidecar"}
+		}
+		switch {
+		case strings.TrimSpace(c.Image.Reference) == "":
+			return &ManifestError{Field: field + ".image.reference", Reason: "is empty"}
+		case strings.TrimSpace(c.Image.Provenance) == "":
+			return &ManifestError{Field: field + ".image.provenance", Reason: "is empty"}
+		}
+		if err := validateDigest(field+".image.digest", c.Image.Digest); err != nil {
+			return err
+		}
+		if err := validateContainerProbes(field, c, ports); err != nil {
+			return err
+		}
+	}
+	if !hasMain {
+		return &ManifestError{Field: "containers", Reason: "has no main container"}
+	}
+	return nil
+}
+
+// validateContainerProbes checks each probe c sets, at field.livenessProbe,
+// field.readinessProbe and field.startupProbe, and refuses any probe on an
+// init container.
+func validateContainerProbes(field string, c *Container, ports []Port) error {
+	for _, p := range []struct {
+		name  string
+		probe *Probe
+	}{
+		{"livenessProbe", c.LivenessProbe},
+		{"readinessProbe", c.ReadinessProbe},
+		{"startupProbe", c.StartupProbe},
+	} {
+		if p.probe == nil {
+			continue
+		}
+		at := field + "." + p.name
+		if c.RoleOrMain() == RoleInit {
+			return &ProbeError{Field: at, Reason: "is set on an init container, which runs to completion and is never served"}
+		}
+		if err := p.probe.Validate(at, ports); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateDigest(field, d string) error {
 	alg, hex, ok := strings.Cut(d, ":")
 	want, known := digests[alg]
 	if !ok || !known || len(hex) != want || !hexLower.MatchString(hex) {
-		return &ManifestError{Field: "image.digest", Reason: "is not a sha256, sha384 or sha512 digest"}
+		return &ManifestError{Field: field, Reason: "is not a sha256, sha384 or sha512 digest"}
 	}
 	return nil
 }
@@ -610,6 +759,7 @@ func validateRefPath(field, path string) error {
 
 func validatePorts(ports []Port) error {
 	seen := make(map[string]bool, len(ports))
+	names := make(map[string]bool, len(ports))
 	for _, p := range ports {
 		key := p.Protocol + "/" + strconv.Itoa(int(p.Port))
 		switch {
@@ -619,10 +769,15 @@ func validatePorts(ports []Port) error {
 			return &ManifestError{Field: "ports.port", Reason: "must be positive"}
 		case p.Protocol != "tcp" && p.Protocol != "udp":
 			return &ManifestError{Field: "ports.protocol", Reason: "must be tcp or udp"}
+		case names[p.Name]:
+			// A probe names its port: a repeated name would make the port it
+			// reaches depend on the order of the entries.
+			return &ManifestError{Field: "ports.name", Reason: "is repeated"}
 		case seen[key]:
 			return &ManifestError{Field: "ports.port", Reason: "is repeated"}
 		}
 		seen[key] = true
+		names[p.Name] = true
 	}
 	return nil
 }
