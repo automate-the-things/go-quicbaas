@@ -131,11 +131,12 @@ These directories are not feature folders:
 
 ## Three things a new reader should know
 
-1. **Nothing in this repository serves HTTP/3.** The SDK's `quic` transport
-   (`sdk/go/transport/quic`) wraps `*rest.Transport` and swaps only the HTTP
-   client for an `http3.Transport`. There is no `http3.Server` under `pkg/` or
-   `cmd/`, and `quicbaasd` has no QUIC port flag. A QUIC row in an `api.md` is
-   its REST row carried over HTTP/3 by a client with no server to dial.
+1. **HTTP/3 is REST on the REST port, not a separate listener.** go-qrdb's
+   REST server, on which QuicBaaS mounts its routes, also serves them over
+   HTTP/3. The SDK's `quic` transport (`sdk/go/transport/quic`) wraps
+   `*rest.Transport` and swaps only the HTTP client for an `http3.Transport`.
+   No non-test code under `pkg/` or `cmd/` builds an `http3.Server`, and
+   `quicbaasd` has no QUIC port flag.
    Detail: [multiprotocol-api/architecture.md](multiprotocol-api/architecture.md).
 
 2. **The WebSocket server is not mounted on any listener.**
