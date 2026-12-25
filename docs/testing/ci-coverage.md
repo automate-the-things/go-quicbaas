@@ -37,7 +37,7 @@ race shards already run, and keeps its integration-only files.
 | `pkg/storage/memory` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
 | `pkg/watch` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
 | `test/benchmark` | None. It holds benchmarks and no test. |
-| `cmd/quicbaasd` | ci.yml `integration`, shard `rest1` (the compose command's `CMD_E2E_PKGS`) |
+| `cmd/quicbaasd` | ci.yml `integration`, shard `rest1-2` (the compose command's `CMD_E2E_PKGS`) |
 | `internal/containerruntime` | ci.yml and nightly `containerruntime-integration` (`make integration-test-containerruntime`). It needs a privileged container, a local registry and cgo. |
 
 `INTEGRATION_TAGGED_PKGS` in the Makefile lists the packages that the
@@ -51,13 +51,13 @@ tag does not compile in a shard, so no shard runs it.
 
 | Package | CI job, or why none |
 |---|---|
-| `test/integration/seal` | Shard `rest1` runs the files tagged only `integration`. The `awskms`, `pkcs11`, `tpm2` and `vault` files need emulators or SoftHSM2 and swtpm (`make integration-test-seal`, `make integration-test-seal-hardware`), and no CI job starts those. |
+| `test/integration/seal` | Shard `rest1-1` runs the files tagged only `integration`. The `awskms`, `pkcs11`, `tpm2` and `vault` files need emulators or SoftHSM2 and swtpm (`make integration-test-seal`, `make integration-test-seal-hardware`), and no CI job starts those. |
 | `test/integration/tenantbarrier` | Nightly `tenantbarrier-integration` (`make integration-test-tenantbarrier`). It needs the seal-enabled harness (`docker-compose.seal.yml`), so the shards drop it. |
 | `test/integration/agent` | None. It needs an Ollama model backend (`make integration-test-agent`). The shards run the Ollama phase only with `QUICBAAS_TEST_OLLAMA`, which no CI job sets. |
 | `test/integration/agents` | None. It needs host OIDC credentials for real agents (`make integration-test-agents`), and CI holds no credentials. |
 | `test/integration/fleet_runtime` | None. It needs an Ollama model, qwen3:1.7b (`make integration-test-fleet-runtime`). |
 | `test/integration/containerruntime` | ci.yml and nightly `containerruntime-integration` (`make integration-test-containerruntime`). It needs cgo and a privileged container with a local registry. |
-| `test/integration/signalbridge` | Shard `rest1` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
+| `test/integration/signalbridge` | Shard `rest1-2` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
 | `test/integration/orchestration_gpu` | None. It needs an NVIDIA GPU and Ollama (`make integration-test-orchestration-gpu`). |
 
 ## Go SDK suites
