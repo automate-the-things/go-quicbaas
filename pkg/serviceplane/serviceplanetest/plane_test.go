@@ -59,6 +59,36 @@ func TestRuntime_ThePlaneServesEveryVerbOfASignedManifest(t *testing.T) {
 	}
 }
 
+// TestLauncher_Report: a report reaches the plane for an active instance
+// only.
+func TestLauncher_Report(t *testing.T) {
+	ctx := apiCtx()
+	rt := NewRuntime(t)
+	p := rt.Plane(t)
+	svc := deploy(t, rt, p, "web")
+	unready := func(want string) {
+		t.Helper()
+		got, err := p.Get(ctx, "acme", "web")
+		if err != nil || got.Unready != want {
+			t.Fatalf("unready %q, %v; want %q", got.Unready, err, want)
+		}
+	}
+	if err := rt.Launcher.Report(ctx, p, svc, false, "down"); err != nil {
+		t.Fatal(err)
+	}
+	unready("down")
+	if err := rt.Launcher.Report(ctx, p, svc, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	unready("")
+	if _, err := p.Stop(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Launcher.Report(ctx, p, svc, true, ""); !errors.Is(err, serviceplane.ErrInstanceGone) {
+		t.Fatalf("report of a halted instance: %v, want ErrInstanceGone", err)
+	}
+}
+
 func TestRuntime_APlaneWithoutARollerRefusesARedeploy(t *testing.T) {
 	rt := NewRuntime(t)
 	p := rt.PlaneOn(t, rt.Launcher)
