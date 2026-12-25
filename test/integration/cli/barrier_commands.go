@@ -211,9 +211,9 @@ func BarrierUnsealSharesNoInputsCommand() CommandDef {
 // defaultBarrierUserPin is declared in barrier_test.go.
 const defaultBarrierSOPin = "SO-PIN-TEST-0001"
 
-// barrierSealSOPinEnv is the environment every network `barrier seal` in
-// the suite runs with: the server verifies the SO PIN that init provisioned
-// (defaultBarrierSOPin) before it seals, and the CLI reads it from
+// barrierSealSOPinEnv is the environment every network `barrier seal` and
+// `barrier recovery generate` in the suite runs with: the server verifies the
+// SO PIN that init provisioned (defaultBarrierSOPin) before it acts, and the CLI reads it from
 // QUICBAAS_BARRIER_SO_PIN, which keeps it off argv.
 func barrierSealSOPinEnv() []string {
 	return []string{"QUICBAAS_BARRIER_SO_PIN=" + defaultBarrierSOPin}
@@ -304,95 +304,19 @@ func BarrierSealWithWrongSOPinCommand(soPin string) CommandDef {
 // Rekey verb
 // =============================================================================
 
-// BarrierRekeyCommand builds the canonical share-free rekey verb:
-// `barrier rekey --so-pin-file - --threshold <M> --total <N>`, with
-// defaultBarrierSOPin on standard input.
-// No secret travels on the request — the server generates a fresh unseal key
-// and seals new shares to the enrolled Security Officers (qrdb
-// pkg/seal/rekey.go). The per-test daemon provisions defaultBarrierSOPin at
-// init and the server verifies the SO PIN on rekey as it does on seal, so the
-// verb sends the provisioned PIN to reach the backend.
-func BarrierRekeyCommand(threshold, total int) CommandDef {
+// BarrierRekeyRemovedCommand invokes the removed `quicbaas barrier rekey`
+// verb: go-qrdb no longer serves a system barrier rekey, so the CLI has no
+// such verb and the call must fail before any transport is dialled.
+func BarrierRekeyRemovedCommand() CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("barrier rekey --so-pin-file - %d-of-%d", threshold, total),
+		Name: "barrier rekey removed",
 		Args: []string{
 			"barrier", "rekey",
-			"--so-pin-file", "-",
-			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
-		},
-		Stdin:          defaultBarrierSOPin + "\n",
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRekeyWithoutSOPinCommand builds the rekey verb with the same
-// threshold/total pair as BarrierRekeyCommand but no SO PIN. The server
-// refuses it at the SO-PIN check, before the request reaches the backend.
-func BarrierRekeyWithoutSOPinCommand(threshold, total int) CommandDef {
-	return CommandDef{
-		Name: fmt.Sprintf("barrier rekey (no SO PIN) %d-of-%d", threshold, total),
-		Args: []string{
-			"barrier", "rekey",
-			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
-		},
-		ExpectSuccess:  false,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRekeyUnpairedShamirCommand asserts that --threshold without
-// --total (or vice versa) is rejected.
-func BarrierRekeyUnpairedShamirCommand(includeFlag string) CommandDef {
-	args := []string{"barrier", "rekey"}
-	if includeFlag == "--threshold" {
-		args = append(args, "--threshold", "3")
-	} else {
-		args = append(args, "--total", "5")
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier rekey unpaired %s", includeFlag),
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{"must be supplied together"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRekeyBadThresholdCommand asserts the "threshold >= 2" rule on the
-// rekey verb.
-func BarrierRekeyBadThresholdCommand() CommandDef {
-	return CommandDef{
-		Name: "barrier rekey threshold=1",
-		Args: []string{
-			"barrier", "rekey",
-			"--threshold", "1",
+			"--threshold", "2",
 			"--total", "3",
 		},
 		ExpectSuccess:  false,
-		ExpectError:    []string{"--threshold must be >= 2"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRekeyTotalBelowThresholdCommand asserts the "total >= threshold"
-// rule on the rekey verb.
-func BarrierRekeyTotalBelowThresholdCommand() CommandDef {
-	return CommandDef{
-		Name: "barrier rekey total < threshold",
-		Args: []string{
-			"barrier", "rekey",
-			"--threshold", "3",
-			"--total", "2",
-		},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"--total must be >= --threshold"},
+		ExpectError:    []string{"unknown"},
 		Timeout:        10 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
@@ -403,11 +327,10 @@ func BarrierRekeyTotalBelowThresholdCommand() CommandDef {
 // =============================================================================
 
 // BarrierRecoveryGenerateCommand builds the canonical recovery generate verb:
-// `barrier recovery generate --threshold <M> (defaultBarrierSOPin in
-// QUICBAAS_SO_PIN)
-// --total <N>`. The per-test daemon provisions defaultBarrierSOPin at init and
-// the server verifies the SO PIN on recovery generate as it does on seal and
-// rekey, so the verb sends the provisioned PIN to reach the recovery
+// `barrier recovery generate --threshold <M> --total <N>`, with
+// defaultBarrierSOPin in the environment. The per-test daemon provisions defaultBarrierSOPin at init and
+// the server verifies the SO PIN on recovery generate as it does on seal, so
+// the verb sends the provisioned PIN to reach the recovery
 // distributor.
 func BarrierRecoveryGenerateCommand(threshold, total int) CommandDef {
 	return CommandDef{
@@ -417,7 +340,7 @@ func BarrierRecoveryGenerateCommand(threshold, total int) CommandDef {
 			"--threshold", fmt.Sprintf("%d", threshold),
 			"--total", fmt.Sprintf("%d", total),
 		},
-		Env:            barrierPINEnv(defaultBarrierSOPin, ""),
+		Env:            barrierSealSOPinEnv(),
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		SkipTransports: barrierTransportsToSkip,

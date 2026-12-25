@@ -23,7 +23,7 @@
 //     pre-warmed docker-compose cluster is the cheapest oracle for
 //     "every transport's BarrierStatus envelope decodes correctly".
 //
-//  2. RUNTIME MUTATION verbs (unseal, unseal-shares, seal, rekey,
+//  2. RUNTIME MUTATION verbs (unseal, unseal-shares, seal,
 //     recovery) against a per-test fresh daemon. The CONFIRMED model is
 //     server-init-first: the SERVER is initialised with the barrier
 //     strategy + secret via `quicbaasd init` (spawnFreshBarrierDaemon).
@@ -43,7 +43,7 @@
 //     init is fixed at the server and is meaningful only for the
 //     embedded transport.
 //     The runtime client only unseals (with the already-known secret),
-//     seals, rekeys, and recovers. Barrier state is daemon-global —
+//     seals, and recovers. Barrier state is daemon-global —
 //     sealing blocks every sibling subtest — so each cell spins up a
 //     fresh quicbaasd process per test, bound to a per-test data dir +
 //     port bundle + Unix socket, drives the verb under test through the
@@ -364,7 +364,7 @@ const defaultBarrierUserPin = "USER-PIN-TEST-0001"
 // barrierDaemonOptions parameterises the per-test daemon's `quicbaasd
 // init` ceremony. The CONFIRMED model is server-init-first: the daemon is
 // initialised with the barrier strategy + secret here, comes up SEALED,
-// and the runtime CLI client only ever unseals/seals/rekeys/recovers with
+// and the runtime CLI client only ever unseals/seals/recovers with
 // the already-known secret. The client NEVER performs `barrier init` over
 // a network transport — that verb is meaningful only for the embedded
 // transport.
@@ -425,7 +425,7 @@ type barrierDaemonOptions struct {
 // software --secret <X> --so-pin <SO> --user-pin <USR>` fully initialises
 // the data-plane barrier (persists the root key under <dataDir>/seal), so
 // the daemon comes up with a usable barrier reporting the chosen strategy.
-// The runtime CLI client then exercises unseal/seal/rekey/recovery against
+// The runtime CLI client then exercises unseal/seal/recovery against
 // that daemon with the already-known secret — it never runs `barrier init`
 // over the network. For "shamir", init writes a pending_ceremony.json and
 // the LOCKED M-of-N ceremony owns first-boot; we do not bypass it.
@@ -1611,106 +1611,17 @@ func TestBarrierSeal_SORequired(t *testing.T) {
 }
 
 // =============================================================================
-// Tests: rekey full lifecycle (per-test daemon)
+// Tests: rekey verb removed
 // =============================================================================
 
-// TestBarrierRekey_Dispatch verifies the runtime `barrier rekey` request/
-// response wiring across every transport against a SERVER-INITIALISED,
-// UNSEALED software daemon.
-//
-// BLOCKED happy-path note: the qrdb seal backend's BarrierRekey path
-// requires a configured Shamir sharing scheme — a software (passphrase)
-// barrier rekey returns the canonical "shamir not configured" rejection
-// (status 13). This is a qrdb-layer constraint, not a quicbaas test
-// artifact (the upstream go-qrdb CLI suite skips the same path), so the
-// "rekey then unseal-with-new-secret" lifecycle cannot be exercised here
-// without a Shamir barrier, and a Shamir barrier requires the locked M-of-N
-// ceremony that `quicbaasd init --barrier-strategy shamir` defers. Forcing
-// this green would require either bypassing the ceremony or weakening the
-// assertion to ignore the failure — both forbidden.
-//
-// What this test DOES guarantee is that the rekey verb dispatches over each
-// transport and the daemon's rejection is surfaced (not a CLI crash or a
-// malformed-envelope decode failure), so a regression in any transport's
-// BarrierRekey marshalling/decoding still fails in exactly one matrix cell.
-//
-// SO PIN: the per-test daemon provisions defaultBarrierSOPin at init and
-// the server verifies the SO PIN on rekey as it does on seal. The test first
-// proves that a rekey without the PIN is refused before the backend (the
-// refusal carries no "shamir not configured"), then sends the provisioned
-// PIN so every transport reaches the backend's rekey path.
-func TestBarrierRekey_Dispatch(t *testing.T) {
-	const oldSecret = "rekey-old-secret"
-	const shamirNotConfigured = "shamir not configured"
-	opts := barrierDaemonOptions{Strategy: "passphrase", Secret: oldSecret}
-	runForBarrierTransports(t, "Dispatch", opts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-		// Daemon came up SEALED after server-init; unseal so rekey operates
-		// on an unsealed barrier and reaches the backend's rekey path.
-		runner.RunAndAssert(BarrierUnsealCommand(oldSecret))
-
-		// Without the SO PIN the server refuses the rekey at the PIN check,
-		// before the backend, so its Shamir answer never surfaces.
-		noPinOut, noPinErr, err := runner.Run(BarrierRekeyWithoutSOPinCommand(2, 3))
-		require.Errorf(t, err,
-			"rekey without the SO PIN must be refused: stdout=%s stderr=%s",
-			noPinOut, noPinErr)
-		assert.NotContainsf(t, noPinOut+noPinErr, shamirNotConfigured,
-			"rekey without the SO PIN must be refused before the backend: stdout=%s stderr=%s",
-			noPinOut, noPinErr)
-
-		// The canonical rekey surface is SHARE-FREE: no secret travels on
-		// the request (`barrier rekey [--so-pin-file <path>|-] [--threshold N --total M]`).
-		// Send a well-formed 2-of-3 pair so every transport-side validator
-		// (REST/gRPC handlers require threshold/total > 0) passes and the
-		// request reaches the qrdb backend, which rejects a passphrase
-		// barrier with the canonical "shamir not configured". Most
-		// transports surface the message; MCP wraps it in a tool-name
-		// envelope. Either proves the verb reached BarrierRekey.
-		stdout, stderr, err := runner.Run(BarrierRekeyCommand(2, 3))
-		combined := stdout + stderr
-		require.Errorf(t, err,
-			"rekey of a software barrier must be rejected (shamir not configured): stdout=%s stderr=%s",
-			stdout, stderr)
-		rejected := strings.Contains(combined, shamirNotConfigured) ||
-			strings.Contains(combined, "qrdb_barrier_rekey")
-		assert.Truef(t, rejected,
-			"rekey must surface a daemon-side rejection that proves the verb dispatched: stdout=%s stderr=%s",
-			stdout, stderr)
-	})
-}
-
-// TestBarrierRekey_ValidationErrors covers the CLI-side validation rules of
-// the share-free rekey surface: the Shamir --threshold/--total pair must be
-// supplied together, the threshold must be >= 2, and the total must be >=
-// the threshold (cmd/quicbaas/barrier.go runBarrierRekeyCommand). All rules
-// reject BEFORE any request reaches the daemon.
-func TestBarrierRekey_ValidationErrors(t *testing.T) {
-	for _, flag := range []string{"--threshold", "--total"} {
-		flag := flag
-		t.Run("unpaired_"+strings.TrimPrefix(flag, "--"), func(t *testing.T) {
-			runForBarrierTransports(t, flag, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-				stdout, stderr, err := runner.Run(BarrierRekeyUnpairedShamirCommand(flag))
-				require.Errorf(t, err, "rekey with solo %s must fail", flag)
-				assert.Containsf(t, stdout+stderr, "must be supplied together",
-					"canonical pairing error missing: %s", stdout+stderr)
-			})
-		})
-	}
-	t.Run("threshold_below_minimum", func(t *testing.T) {
-		runForBarrierTransports(t, "threshold_below_minimum", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-			stdout, stderr, err := runner.Run(BarrierRekeyBadThresholdCommand())
-			require.Errorf(t, err, "rekey with --threshold 1 must fail")
-			assert.Containsf(t, stdout+stderr, "--threshold must be >= 2",
-				"canonical threshold-bound error missing: %s", stdout+stderr)
-		})
-	})
-	t.Run("total_below_threshold", func(t *testing.T) {
-		runForBarrierTransports(t, "total_below_threshold", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-			stdout, stderr, err := runner.Run(BarrierRekeyTotalBelowThresholdCommand())
-			require.Errorf(t, err, "rekey with --total < --threshold must fail")
-			assert.Containsf(t, stdout+stderr, "--total must be >= --threshold",
-				"canonical total-bound error missing: %s", stdout+stderr)
-		})
+// TestBarrierRekeyRemoved pins that the CLI has no system `barrier rekey`
+// verb on any network transport.
+func TestBarrierRekeyRemoved(t *testing.T) {
+	runForBarrierTransports(t, "rekey_removed", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
+		stdout, stderr, err := runner.Run(BarrierRekeyRemovedCommand())
+		require.Errorf(t, err, "barrier rekey must fail: stdout=%s stderr=%s", stdout, stderr)
+		assert.Containsf(t, stdout+stderr, "unknown",
+			"the removed verb must fail as unknown: stdout=%s stderr=%s", stdout, stderr)
 	})
 }
 
@@ -1727,7 +1638,7 @@ func TestBarrierRekey_ValidationErrors(t *testing.T) {
 // officers via the recovery distributor and returns metadata only; no key
 // material ever travels back to the caller (qrdb pkg/seal/recovery.go).
 // The per-test daemon provisions defaultBarrierSOPin at init and the server
-// verifies the SO PIN on recovery generate (as on seal and rekey), so the
+// verifies the SO PIN on recovery generate (as on seal), so the
 // test first proves a generate without `--so-pin` is refused at the PIN
 // check, before the distributor, then sends the provisioned PIN.
 // The per-test daemon has no enrolled officers (enrollment requires the
