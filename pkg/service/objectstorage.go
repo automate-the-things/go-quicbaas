@@ -1945,6 +1945,12 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		return nil, err
 	}
 
+	// Hold the key exclusively to the end, so no reader of the old primary blob
+	// is cut off. ReplicateObject takes the same lock, so it has returned.
+	keyLock := s.keyLock(req.Key)
+	keyLock.Lock()
+	defer keyLock.Unlock()
+
 	// Get the archive location
 	entry, catalogErr := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if catalogErr != nil {
@@ -1958,10 +1964,29 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		return nil, api.NewStorageOperationError("objectstorage.ArchiveObject", "find archive copy",
 			&replicaCopyError{store: archiveStore, reason: noActiveCopy})
 	}
+	// GetObject returns a primary's bytes as they are stored.
+	if req.DeleteFromPrimary && archiveLoc.Compressed {
+		return nil, api.NewStorageOperationError("objectstorage.ArchiveObject", "find archive copy",
+			&replicaCopyError{store: archiveStore, reason: "the copy is compressed and cannot replace the primary"})
+	}
+	oldPrimary := entry.PrimaryStore
 
-	// Update entry status and set archive store
+	// Update entry status and set archive store. When the primary blob is to be
+	// deleted, the archive copy becomes the primary, so the entry never names a
+	// blob that is gone. The updater can run more than once.
 	err = s.catalogMgr.Update(ctx, osTenantScopedKey(req.TenantID, req.Key), func(e *catalog.CatalogEntry) error {
-		e.ArchiveStore = archiveLoc.Clone()
+		if e.PrimaryStore.Store != oldPrimary.Store || e.PrimaryStore.ObjectRef != oldPrimary.ObjectRef {
+			return &replicaCopyError{store: oldPrimary.Store, reason: "the object changed while it was archived"}
+		}
+		loc := archiveCopy(e, archiveStore)
+		if loc == nil {
+			return &replicaCopyError{store: archiveStore, reason: noActiveCopy}
+		}
+		e.ArchiveStore = loc.Clone()
+		if req.DeleteFromPrimary {
+			e.PrimaryStore = *loc
+			e.RemoveReplica(archiveStore)
+		}
 		e.MarkArchived()
 		return nil
 	})
@@ -1975,15 +2000,14 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 
 	deletedFromPrimary := false
 
-	// Delete from primary if requested
+	// Delete the old primary blob if requested: the catalog no longer names it
 	if req.DeleteFromPrimary {
-		primaryStore := entry.PrimaryStore.Store
-		primaryBackend, err := s.backendMgr.GetBackend(primaryStore)
+		primaryBackend, err := s.backendMgr.GetBackend(oldPrimary.Store)
 		if err == nil {
-			if err := primaryBackend.DeleteWithContext(ctx, entry.PrimaryStore.ObjectRef); err != nil {
+			if err := primaryBackend.DeleteWithContext(ctx, oldPrimary.ObjectRef); err != nil {
 				s.logger.WithFields(map[string]interface{}{
 					"key":     req.Key,
-					"primary": primaryStore,
+					"primary": oldPrimary.Store,
 					"error":   err.Error(),
 				}).Warn("failed to delete object from primary")
 			} else {
@@ -2083,18 +2107,23 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 		Synchronous: true,
 	}
 
-	_, err = s.ReplicateObject(ctx, replicateReq)
+	replicated, err := s.ReplicateObject(ctx, replicateReq)
 	if err != nil {
+		return nil, err
+	}
+	if err := replicationFailure("objectstorage.RestoreObject", replicated, targetBackend); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("restore_object", "replication_error").Inc()
+		}
 		return nil, err
 	}
 
 	// Set restored location as primary
 	if err := s.catalogMgr.SetPrimaryStore(ctx, osTenantScopedKey(req.TenantID, req.Key), targetBackend); err != nil {
-		s.logger.WithFields(map[string]interface{}{
-			"key":    req.Key,
-			"target": targetBackend,
-			"error":  err.Error(),
-		}).Warn("failed to set primary store after restore")
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("restore_object", "set_primary_error").Inc()
+		}
+		return nil, api.NewStorageOperationError("objectstorage.RestoreObject", "set primary store", err)
 	}
 
 	// Update status to active
