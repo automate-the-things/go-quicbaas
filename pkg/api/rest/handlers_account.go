@@ -780,6 +780,7 @@ func accountErrorStatus(err error) int {
 	var projectScope *service.AccountProjectScopeError
 	var noTokens *service.AccountTokenManagerNotConfiguredError
 	var noReserver *service.AccountSessionReserverNotConfiguredError
+	var noAdmissions *service.AccountTurnAdmissionsNotConfiguredError
 	var leaseRevoked *lease.LeaseRevokedError
 	var secretUnresolved *orchestration.AccountSecretRefUnresolvedError
 	var noSecretResolver *orchestration.AccountSecretResolverNotConfiguredError
@@ -860,6 +861,20 @@ func accountErrorStatus(err error) int {
 		return http.StatusConflict
 	case errors.As(err, &spendUnknown), errors.As(err, &spendConfig):
 		// 503: the spend authority cannot decide, like an unwired dependency.
+		return http.StatusServiceUnavailable
+	case errors.Is(err, orchestration.ErrTurnAdmissionHolderLive):
+		// 409: the admission's holder is live, so there is nothing orphaned
+		// to clear.
+		return http.StatusConflict
+	case errors.Is(err, orchestration.ErrTurnAdmissionNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, orchestration.ErrTurnAdmissionOperatorRequired):
+		return http.StatusForbidden
+	case errors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable),
+		errors.Is(err, orchestration.ErrTurnAdmissionsUnsupported),
+		errors.As(err, &noAdmissions):
+		// 503: the clear cannot be audited, or this server keeps no turn
+		// admissions. Nothing was cleared.
 		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError

@@ -3,6 +3,7 @@ CONNECT /ui/*
 DELETE /api/v1/admin/assignments/{assignment_id}
 DELETE /api/v1/admin/object-backends/{name}
 DELETE /api/v1/agent-accounts/{id}
+DELETE /api/v1/agent-accounts/{id}/admissions/{sid}
 DELETE /api/v1/agent-accounts/{id}/reservations/{rid}
 DELETE /api/v1/agent-pools/{poolID}
 DELETE /api/v1/agents/{agentID}
@@ -93,6 +94,7 @@ GET /api/v1/admin/storage/stats
 GET /api/v1/admin/users/{user_id}/assignments
 GET /api/v1/admin/users/{user_id}/impersonations
 GET /api/v1/agent-accounts/
+GET /api/v1/agent-accounts/admissions
 GET /api/v1/agent-accounts/{id}
 GET /api/v1/agent-accounts/{id}/usage
 GET /api/v1/agent-pools

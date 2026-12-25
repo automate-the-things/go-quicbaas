@@ -509,6 +509,7 @@ func convertAccountError(err error) error {
 	var secretUnresolved *orchestration.AccountSecretRefUnresolvedError
 	var noSecretResolver *orchestration.AccountSecretResolverNotConfiguredError
 	var noReserver *service.AccountSessionReserverNotConfiguredError
+	var noAdmissions *service.AccountTurnAdmissionsNotConfiguredError
 	var missingTenant *tenantctx.MissingTenantError
 	var leaseRevoked *lease.LeaseRevokedError
 	var quotaExhausted *orchestration.AccountQuotaExhaustedError
@@ -567,6 +568,20 @@ func convertAccountError(err error) error {
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case stderrors.As(err, &spendUnknown), stderrors.As(err, &spendConfig):
 		// Unavailable: the spend authority cannot decide, like an unwired dependency.
+		return status.Error(codes.Unavailable, err.Error())
+	case stderrors.Is(err, orchestration.ErrTurnAdmissionHolderLive):
+		// FailedPrecondition: the admission's holder still runs, so there is
+		// nothing orphaned to clear.
+		return status.Error(codes.FailedPrecondition, err.Error())
+	case stderrors.Is(err, orchestration.ErrTurnAdmissionNotFound):
+		return status.Error(codes.NotFound, err.Error())
+	case stderrors.Is(err, orchestration.ErrTurnAdmissionOperatorRequired):
+		return status.Error(codes.Unauthenticated, err.Error())
+	case stderrors.Is(err, orchestration.ErrTurnAdmissionAuditUnavailable),
+		stderrors.Is(err, orchestration.ErrTurnAdmissionsUnsupported),
+		stderrors.As(err, &noAdmissions):
+		// Unavailable: the clear cannot be audited, or this server keeps no
+		// turn admissions. Nothing was cleared.
 		return status.Error(codes.Unavailable, err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())

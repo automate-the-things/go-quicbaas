@@ -221,6 +221,42 @@ func pagedRPCs() map[string]pagedRPC {
 			}
 			return pageAnswer{ids, resp.GetTotal(), resp.GetLimit(), resp.GetOffset(), resp.GetNextOffset()}, nil
 		},
+		"ListOrphanedTurnAdmissions": func(t *testing.T, q pageQuestion) (pageAnswer, error) {
+			var orphans []orchestration.OrphanedTurnAdmission
+			for i, r := range pagedFixture {
+				orphans = append(orphans, orchestration.OrphanedTurnAdmission{
+					TenantID: "t1", AccountID: "acct-1", SessionID: r.id, Node: r.name,
+					AdmittedAt: base.Add(time.Duration(i) * time.Minute),
+				})
+			}
+			svc := &mocks.MockAccountService{
+				ListOrphanedTurnAdmissionsFunc: func(_ context.Context, req *service.ListOrphanedTurnAdmissionsRequest) (*service.ListOrphanedTurnAdmissionsResponse, error) {
+					require.NotNil(t, req.Page, "a gRPC listing must reach the service with a page")
+					page, err := orchestration.ApplyPage(orphans, req.Page, orchestration.OrphanedTurnAdmissionPageSpec())
+					if err != nil {
+						return nil, err
+					}
+					admissions := make([]service.OrphanedTurnAdmission, 0, len(page.Items))
+					for _, o := range page.Items {
+						admissions = append(admissions, service.OrphanedTurnAdmission(o))
+					}
+					return &service.ListOrphanedTurnAdmissionsResponse{
+						Admissions: admissions, Total: page.Total, Limit: page.Limit,
+						Offset: page.Offset, NextOffset: page.NextOffset, Timestamp: time.Now().UTC(),
+					}, nil
+				},
+			}
+			resp, err := newAccountServer(svc).ListOrphanedTurnAdmissions(tenantctx.WithTenant(context.Background(), "t1"),
+				&pb.ListOrphanedTurnAdmissionsRequest{TenantId: "t1", Limit: q.limit, Offset: q.offset, Sort: q.sort, Q: q.q})
+			if err != nil {
+				return pageAnswer{}, err
+			}
+			ids := make([]string, 0, len(resp.GetAdmissions()))
+			for _, a := range resp.GetAdmissions() {
+				ids = append(ids, a.GetSessionId())
+			}
+			return pageAnswer{ids, resp.GetTotal(), resp.GetLimit(), resp.GetOffset(), resp.GetNextOffset()}, nil
+		},
 	}
 }
 
@@ -229,7 +265,7 @@ func idSortField(rpc string) string {
 	switch rpc {
 	case "ListJobs":
 		return "job_id"
-	case "ListSessions":
+	case "ListSessions", "ListOrphanedTurnAdmissions":
 		return "session_id"
 	default:
 		return "id"

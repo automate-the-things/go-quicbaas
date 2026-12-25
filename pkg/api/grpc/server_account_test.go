@@ -387,6 +387,8 @@ func TestAccountProtoResponsesCarryNoCredential(t *testing.T) {
 		&pb.RevokeAccountResponse{},
 		&pb.SetDefaultAccountResponse{},
 		&pb.GetAccountUsageResponse{},
+		&pb.ListOrphanedTurnAdmissionsResponse{},
+		&pb.ClearOrphanedTurnAdmissionResponse{},
 	}
 	for _, msg := range responses {
 		rt := reflect.TypeOf(msg).Elem()
@@ -506,6 +508,8 @@ func TestAccountGRPCMethodsAreMapped(t *testing.T) {
 		"MaterializeAccountCredential": {"agent_accounts", "materialize"},
 		"ReserveAccountSession":        {"agent_accounts", "materialize"},
 		"ReleaseAccountSession":        {"agent_accounts", "materialize"},
+		"ListOrphanedTurnAdmissions":   {"agent_accounts", "delete"},
+		"ClearOrphanedTurnAdmission":   {"agent_accounts", "delete"},
 	}
 	for _, method := range pb.AccountService_ServiceDesc.Methods {
 		full := "/" + pb.AccountService_ServiceDesc.ServiceName + "/" + method.MethodName
