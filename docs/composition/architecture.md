@@ -18,6 +18,47 @@ starts. It lives in `pkg/server` and `pkg/apimodule`.
 go-qrdb does not import go-xkms. It takes hardware support through injected
 interfaces, and QuicBaaS supplies them.
 
+### The stack
+
+A solid arrow is an import, linked into the process. A dotted arrow is a network
+connection.
+
+```mermaid
+flowchart TD
+    host["A host program"]
+    qb["QuicBaaS"]
+    xk["go-xkms"]
+    qr["go-qrdb"]
+    raft["go-quicraft"]
+    luks["go-luks2"]
+    enc["go-enclave"]
+    tfw["trusted-firmware SDK"]
+    remote["a remote xkmsd"]
+
+    host -->|"embedded, or gRPC / REST / QUIC / Unix / MCP"| qb
+    qb -->|"one embedded node per process"| qr
+    qb -->|"keys, certificates, seal strategies"| xk
+    qb -->|"AVR devices"| tfw
+    qb -->|"TOTP secrets"| enc
+    qb -.->|"SSH keys, only with xkms.url"| remote
+    xk -->|"storage"| qr
+    xk --> luks
+    xk --> enc
+    qr -->|"Raft over QUIC"| raft
+    qr --> enc
+    raft --> enc
+    luks --> enc
+```
+
+| Consumer | Uses | Embedded | Remote |
+|---|---|---|---|
+| A host program | QuicBaaS | The SDK's embedded transport | `quicbaasd` over gRPC (the default), REST, QUIC, a Unix socket or MCP |
+| QuicBaaS | go-qrdb | One node in each process | Not possible: `qrdb` is a removed config block |
+| QuicBaaS | go-xkms | In the process | Only the SSH keys, through `xkms.url` |
+
+A cluster is several `quicbaasd` processes. Each has its own go-qrdb node, and
+the nodes replicate to each other with Raft over QUIC.
+
 ## One node per process
 
 Each process runs one embedded go-qrdb node, built in `pkg/server/qrdb_node.go`.
