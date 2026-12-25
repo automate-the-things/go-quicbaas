@@ -206,6 +206,27 @@ returns to the configuration.
 | `limited` | The provider reported a usage limit | Nothing. It rejoins the pool at `available_at`. |
 | `revoked` | An operator revoked it | Revocation is final. Create a new account. |
 
+**A turn a dead node left behind.** When a control-plane node is killed in the
+middle of a turn, the turn's admission record can stay on the account and refuse
+its further turns, although the account's `status` is `active`. List the records
+whose node is gone, then clear the one that blocks you:
+
+```bash
+quicbaas --tenant acme account admission list --account acct_abc123
+quicbaas --tenant acme account admission clear acct_abc123 sess_def456
+```
+
+- Both commands need `agent_accounts:delete`, which the tenant admin holds.
+- A clear is refused while the holder is live: the record has not expired, or
+  the node that took it is still running. The turn may still be working, so wait
+  for it to end. A node that has just died can count as live for a short time;
+  run `list` again until the record appears.
+- Every clear is written to the audit log with your name. When the audit log
+  cannot record it, the clear is refused and the record stays.
+- Consumption kept in the record is written to the ledger before the record is
+  cleared. Otherwise what the turn used is unknown and is not in the cost
+  reports.
+
 ## 10. When work does not start
 
 A task the factory cannot run is either **deferred**, which retries by itself,

@@ -27,6 +27,8 @@ The design is in [architecture.md](architecture.md) and the wire surface in
 | `revoke <accountID>` | `:689` | Revoke the account |
 | `set-default <accountID>` | `:734` | Make this the default of its scope |
 | `usage <accountID>` | `:771` | Tokens, live sessions and spend headroom |
+| `admission list` | `:831` | List the turn admissions whose holding node is gone |
+| `admission clear <accountID> <sessionID>` | `:881` | Clear one of them. Refused while its holder is live. |
 
 ### create
 
@@ -147,6 +149,29 @@ quicbaas --tenant acme account set-default acct_abc123
 quicbaas --tenant acme account usage acct_abc123
 quicbaas --tenant acme account delete acct_abc123
 ```
+
+### admission list, admission clear
+
+A running turn holds an admission record on its account. When the node that runs
+the turn is killed, the record can stay and refuse further turns on the account.
+These two commands find and clear such records. Both need
+`agent_accounts:delete`, which the tenant admin holds; when to use them is in
+[user.md](user.md#9-recover-an-account).
+
+| Command | Flags |
+| --- | --- |
+| `admission list` | `--account` (only this account's admissions) and the paging flags `--search`, `--sort`, `--limit`, `--offset`, `--all`. Sorts by `account_id` (default), `session_id`, `admitted_at` or `expires_at`. |
+| `admission clear <accountID> <sessionID>` | None |
+
+```bash
+quicbaas --tenant acme account admission list
+quicbaas --tenant acme account admission list --account acct_abc123 --output json
+quicbaas --tenant acme account admission clear acct_abc123 sess_def456
+```
+
+The table shows the account, session, node, turn, and when the turn was admitted
+and its record expired. `--output json` also carries the holder and whether the
+turn's consumption was recorded.
 
 The release, reserve and release-reservation verbs are for worker daemons and
 have no CLI command.
