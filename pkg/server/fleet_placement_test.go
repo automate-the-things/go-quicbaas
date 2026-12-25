@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -191,7 +192,7 @@ func TestBindFleetPlacement_RefusesAnUnreadableFleetRecord(t *testing.T) {
 	}
 
 	_, err := svc.GetPlacementDrift(acme, "", "agents")
-	invalid := wantPlacementPrecondition[*orchestration.PlacementInventoryInvalidError](t, "drift over a corrupt record", err)
+	invalid := wantPlacementPrecondition[*fleetregistry.PlacementInventoryInvalidError](t, "drift over a corrupt record", err)
 	if invalid.NodeID != "corrupt" || invalid.TenantID != "acme" {
 		t.Fatalf("refusal = %+v, want record corrupt in tenant acme", invalid)
 	}
