@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
 )
 
@@ -50,7 +52,7 @@ func newTestPipeline(t *testing.T, dimensions int) (*IndexingPipeline, string) {
 		t.Fatalf("failed to create vector index: %v", err)
 	}
 
-	metadata := NewMetadataStore(newMemoryKVStore())
+	metadata := newTestMetadataStore(t, qrdbsdk.NewMemoryKVStore())
 	logger := newTestLogger()
 
 	pipeline := NewIndexingPipeline(cfg, embedder, index, metadata, logger)
@@ -379,7 +381,7 @@ func TestIndexingPipeline_IndexFile_EmbeddingError(t *testing.T) {
 		t.Fatalf("failed to create vector index: %v", err)
 	}
 
-	metadata := NewMetadataStore(newMemoryKVStore())
+	metadata := newTestMetadataStore(t, qrdbsdk.NewMemoryKVStore())
 	logger := newTestLogger()
 	pipeline := NewIndexingPipeline(cfg, embedder, index, metadata, logger)
 
