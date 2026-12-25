@@ -39,10 +39,8 @@ package main
 import (
     "context"
     "log"
-    "time"
 
     "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kv"
 )
 
 func main() {
@@ -56,26 +54,26 @@ func main() {
     defer client.Close()
 
     // Put a value
-    _, err = client.KV().Put(ctx, &kv.PutRequest{
+    _, err = client.KV().Put(ctx, &quicbaas.PutRequest{
         EntityType: "users",
-        Key:        "user-123",
-        Value:      []byte(`{"name": "Alice", "email": "alice@example.com"}`),
+        ID:         123,
+        Data:       []byte(`{"name": "Alice", "email": "alice@example.com"}`),
     })
     if err != nil {
         log.Fatal(err)
     }
 
     // Get the value
-    resp, err := client.KV().Get(ctx, &kv.GetRequest{
+    resp, err := client.KV().Get(ctx, &quicbaas.GetRequest{
         EntityType: "users",
-        Key:        "user-123",
+        ID:         123,
     })
     if err != nil {
         log.Fatal(err)
     }
 
     if resp.Found {
-        log.Printf("User: %s", string(resp.Value))
+        log.Printf("User: %s", string(resp.Data))
     }
 }
 ```
@@ -301,7 +299,6 @@ import (
     "time"
 
     quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kv"
 )
 
 func main() {
@@ -318,44 +315,43 @@ func main() {
     defer client.Close()
 
     // Store a key-value pair
-    putResp, err := client.KV().Put(ctx, &kv.PutRequest{
+    putResp, err := client.KV().Put(ctx, &quicbaas.PutRequest{
         EntityType: "users",
-        Key:        "user:1001",
-        Value:      []byte(`{"name": "Alice", "email": "alice@example.com"}`),
-        TTL:        24 * time.Hour, // Optional: auto-expire after 24 hours
+        ID:         1001,
+        Data:       []byte(`{"name": "Alice", "email": "alice@example.com"}`),
     })
     if err != nil {
         log.Fatalf("Put failed: %v", err)
     }
-    fmt.Printf("Stored at revision: %d\n", putResp.Revision)
+    fmt.Printf("Stored at version: %d\n", putResp.Version)
 
     // Retrieve the value
-    getResp, err := client.KV().Get(ctx, &kv.GetRequest{
+    getResp, err := client.KV().Get(ctx, &quicbaas.GetRequest{
         EntityType: "users",
-        Key:        "user:1001",
+        ID:         1001,
     })
     if err != nil {
         log.Fatalf("Get failed: %v", err)
     }
     if getResp.Found {
-        fmt.Printf("Value: %s (revision: %d)\n", string(getResp.Value), getResp.Revision)
+        fmt.Printf("Value: %s (version: %d)\n", string(getResp.Data), getResp.Version)
     } else {
         fmt.Println("Key not found")
     }
 
     // Delete the key
-    delResp, err := client.KV().Delete(ctx, &kv.DeleteRequest{
+    delResp, err := client.KV().Delete(ctx, &quicbaas.DeleteRequest{
         EntityType: "users",
-        Key:        "user:1001",
+        ID:         1001,
     })
     if err != nil {
         log.Fatalf("Delete failed: %v", err)
     }
-    fmt.Printf("Deleted: %v (revision: %d)\n", delResp.Deleted, delResp.Revision)
+    fmt.Printf("Deleted: %v\n", delResp.Deleted)
 }
 ```
 
-#### List Keys with Pagination
+#### List Entities with Pagination
 
 ```go
 package main
@@ -366,7 +362,6 @@ import (
     "log"
 
     quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kv"
 )
 
 func main() {
@@ -378,27 +373,26 @@ func main() {
     }
     defer client.Close()
 
-    // List keys with a prefix, paginated
-    cursor := ""
+    // List the entities of a type, page by page
+    pageToken := ""
     for {
-        listResp, err := client.KV().List(ctx, &kv.ListRequest{
+        listResp, err := client.KV().List(ctx, &quicbaas.ListRequest{
             EntityType: "users",
-            Prefix:     "user:",
-            Limit:      100,
-            Cursor:     cursor,
+            PageSize:   100,
+            PageToken:  pageToken,
         })
         if err != nil {
             log.Fatalf("List failed: %v", err)
         }
 
-        for _, key := range listResp.Keys {
-            fmt.Printf("Key: %s\n", key)
+        for _, entity := range listResp.Entities {
+            fmt.Printf("ID: %d (version: %d)\n", entity.ID, entity.Version)
         }
 
-        if !listResp.HasMore {
+        if listResp.NextPageToken == "" {
             break
         }
-        cursor = listResp.NextCursor
+        pageToken = listResp.NextPageToken
     }
 }
 ```
@@ -1491,7 +1485,6 @@ import (
     "log"
 
     quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kv"
     "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -1504,9 +1497,9 @@ func main() {
     }
     defer client.Close()
 
-    _, err = client.KV().Get(ctx, &kv.GetRequest{
+    _, err = client.KV().Get(ctx, &quicbaas.GetRequest{
         EntityType: "users",
-        Key:        "nonexistent-key",
+        ID:         999,
     })
     if err != nil {
         // Check error type using errors package
@@ -1514,13 +1507,13 @@ func main() {
             fmt.Println("Key not found - this is expected")
         } else if errors.IsInvalidInput(err) {
             fmt.Println("Invalid input provided")
-        } else if errors.IsConnectionError(err) {
+        } else if errors.IsUnavailable(err) {
             fmt.Println("Connection error - server may be unavailable")
         } else {
             // Get detailed error information
-            if qbErr, ok := err.(*errors.Error); ok {
+            if qbErr, ok := err.(*errors.QBError); ok {
                 fmt.Printf("Error code: %d\n", qbErr.Code)
-                fmt.Printf("Operation: %s\n", qbErr.Operation)
+                fmt.Printf("Operation: %s\n", qbErr.Op)
                 fmt.Printf("Message: %s\n", qbErr.Message)
             }
         }
