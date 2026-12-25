@@ -115,7 +115,29 @@ func (s *Server) bindServicePrincipalWhenAnonymous(ctx context.Context) (context
 	if node == nil {
 		return ctx, nil
 	}
-	return node.ServiceContext(ctx)
+	bound, err := node.ServiceContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return context.WithValue(bound, anonymousCallKey{}, qrdbsdk.IdentityFromContext(bound)), nil
+}
+
+// anonymousCallKey is the context key of the identity
+// bindServicePrincipalWhenAnonymous put on a call that carried none.
+type anonymousCallKey struct{}
+
+// withoutAnonymousPrincipal returns ctx as it was before
+// bindServicePrincipalWhenAnonymous ran: without a principal when the one it
+// carries was put there because the call had none. The node binds its context
+// before it calls back into quicbaas (a login ceremony's verifier), and the
+// callback needs to know that nobody is behind the call. A principal the call
+// carried itself stays.
+func withoutAnonymousPrincipal(ctx context.Context) context.Context {
+	id := qrdbsdk.IdentityFromContext(ctx)
+	if bound, _ := ctx.Value(anonymousCallKey{}).(*qrdbsdk.Identity); id == nil || bound != id {
+		return ctx
+	}
+	return qrdbsdk.WithIdentity(ctx, nil)
 }
 
 // serviceRoleClient runs every call of the wrapped RoleClient as the

@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -23,7 +24,10 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 
+	qrdbdao "github.com/jeremyhahn/go-qrdb/pkg/dao"
+	qrdbkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	// go-xkms/sdk/go re-exports the WebAuthn CredentialStore and Credential
 	// types but not UserStore, so the registrant lookup the factor label and
@@ -63,6 +67,16 @@ type WebAuthnFactoryParams struct {
 	// factory does not take ownership of the client lifecycle.
 	// Required.
 	QRDB *qrdbsdk.Client
+
+	// InProcessQRDB is a private client over the embedded node's in-process
+	// services. It checks no caller, so it serves only calls that carry no
+	// principal, each bound to the relying party's tenant: an invitee
+	// registering a passkey has no session yet, and an index registration has
+	// no caller at all. On QRDB such a call runs as the service principal,
+	// which go-qrdb refuses in every tenant but the system one. A call with a
+	// principal stays on QRDB and is checked as that principal.
+	// Optional; when nil every call takes QRDB.
+	InProcessQRDB *qrdbsdk.Client
 
 	// AttestationRecorder resolves the node's trusted-server attestation
 	// recorder for the fido2 write-through. Required: without it a completed
@@ -487,15 +501,351 @@ func (f *WebAuthnServiceFactory) tenantStores(tenantID string) (xkmswebauthn.Use
 	if f == nil || f.params.QRDB == nil {
 		return nil, nil, &WebAuthnFactoryConfigError{Field: "QRDB"}
 	}
+	clients := f.tenantClients(tenantID)
 	users, creds, err := xkmssdk.NewWebAuthnQRDBUserStoreAdapter(xkmssdk.WebAuthnQRDBUserStoreOptions{
-		Users:      f.params.QRDB.Users(),
-		DAOFactory: qrdbsdk.NewClientDAOFactory(f.params.QRDB),
+		Users:      clients.users(),
+		DAOFactory: clients.daoFactory(),
 		TenantID:   tenantID,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	return users, creds, nil
+	return users, &webAuthnTenantCredentials{WebAuthnCredentialStore: creds, users: users}, nil
+}
+
+// tenantClients returns the go-qrdb clients tenantID's relying party works on.
+func (f *WebAuthnServiceFactory) tenantClients(tenantID string) webAuthnTenantClients {
+	return webAuthnTenantClients{node: f.params.QRDB, inProcess: f.params.InProcessQRDB, tenantID: tenantID}
+}
+
+// webAuthnTenantClients chooses, per call, the go-qrdb client a tenant's
+// passkey calls run on: the node's client for a call carrying a principal,
+// the in-process client for one without. Both are bound to the relying
+// party's tenant, so a principal of another tenant is refused.
+type webAuthnTenantClients struct {
+	node      *qrdbsdk.Client
+	inProcess *qrdbsdk.Client
+	tenantID  string
+}
+
+// bind returns ctx bound to the relying party's tenant, and whether the call
+// runs in process because no principal is behind it.
+func (c webAuthnTenantClients) bind(ctx context.Context) (context.Context, bool) {
+	return qrdbsdk.ContextWithTenant(ctx, c.tenantID), qrdbsdk.IdentityFromContext(ctx) == nil
+}
+
+// users returns the user client of the tenant's user store.
+func (c webAuthnTenantClients) users() qrdbtransport.UserClient {
+	if c.inProcess == nil {
+		return c.node.Users()
+	}
+	return &webAuthnTenantUsers{UserClient: c.node.Users(), inProcess: c.inProcess.Users(), clients: c}
+}
+
+// factors returns the auth-factor client of the tenant's login factors, or
+// nil when the node's client serves none.
+func (c webAuthnTenantClients) factors() qrdbtransport.UserAuthFactorClient {
+	node := c.node.UserAuthFactors()
+	if node == nil || c.inProcess == nil {
+		return node
+	}
+	inProcess := c.inProcess.UserAuthFactors()
+	if inProcess == nil {
+		return node
+	}
+	return &webAuthnTenantFactors{UserAuthFactorClient: node, inProcess: inProcess, clients: c}
+}
+
+// daoFactory returns the DAO factory of the tenant's credential store.
+func (c webAuthnTenantClients) daoFactory() *qrdbsdk.DAOFactory {
+	if c.inProcess == nil {
+		return qrdbsdk.NewClientDAOFactory(c.node)
+	}
+	return qrdbdao.NewFactoryWithConfig(&qrdbdao.FactoryConfig{
+		KVStoreProvider: func(uint64) qrdbkvstore.KVStore {
+			node, nodeOK := c.node.KVStore().(webAuthnKVStore)
+			inProcess, inProcessOK := c.inProcess.KVStore().(webAuthnKVStore)
+			if !nodeOK || !inProcessOK {
+				// The DAO refuses a factory that yields no store.
+				return nil
+			}
+			return &webAuthnTenantKVStore{node: node, inProcess: inProcess, clients: c}
+		},
+	})
+}
+
+// webAuthnTenantUsers is the user client of a tenant's WebAuthn user store.
+// It covers the calls that store makes; any other call is the node client's.
+type webAuthnTenantUsers struct {
+	qrdbtransport.UserClient
+	inProcess qrdbtransport.UserClient
+	clients   webAuthnTenantClients
+}
+
+func (u *webAuthnTenantUsers) pick(ctx context.Context) (context.Context, qrdbtransport.UserClient) {
+	ctx, inProcess := u.clients.bind(ctx)
+	if inProcess {
+		return ctx, u.inProcess
+	}
+	return ctx, u.UserClient
+}
+
+// GetUser answers a user of the relying party's tenant. A user ID is unique
+// across tenants, so a record of another tenant is reported as not found.
+func (u *webAuthnTenantUsers) GetUser(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
+	ctx, client := u.pick(ctx)
+	user, err := client.GetUser(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil || user.TenantID != u.clients.tenantID {
+		return nil, &qrdbtransport.UserNotFoundError{ID: id}
+	}
+	return user, nil
+}
+
+func (u *webAuthnTenantUsers) GetUserByEmail(ctx context.Context, tenantID, email string) (*qrdbtransport.User, error) {
+	ctx, client := u.pick(ctx)
+	return client.GetUserByEmail(ctx, tenantID, email)
+}
+
+func (u *webAuthnTenantUsers) GetUserByUsername(ctx context.Context, tenantID, username string) (*qrdbtransport.User, error) {
+	ctx, client := u.pick(ctx)
+	return client.GetUserByUsername(ctx, tenantID, username)
+}
+
+func (u *webAuthnTenantUsers) CreateUser(ctx context.Context, req *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error) {
+	ctx, client := u.pick(ctx)
+	return client.CreateUser(ctx, req)
+}
+
+func (u *webAuthnTenantUsers) UpdateUser(ctx context.Context, req *qrdbtransport.UpdateUserRequest) (*qrdbtransport.User, error) {
+	ctx, client := u.pick(ctx)
+	return client.UpdateUser(ctx, req)
+}
+
+func (u *webAuthnTenantUsers) DeleteUser(ctx context.Context, id uint64) error {
+	ctx, client := u.pick(ctx)
+	return client.DeleteUser(ctx, id)
+}
+
+// webAuthnTenantFactors is the auth-factor client of a tenant's passkeys. It
+// covers the listing and the removal; any other call is the node client's.
+type webAuthnTenantFactors struct {
+	qrdbtransport.UserAuthFactorClient
+	inProcess qrdbtransport.UserAuthFactorClient
+	clients   webAuthnTenantClients
+}
+
+func (c *webAuthnTenantFactors) pick(ctx context.Context) (context.Context, qrdbtransport.UserAuthFactorClient) {
+	ctx, inProcess := c.clients.bind(ctx)
+	if inProcess {
+		return ctx, c.inProcess
+	}
+	return ctx, c.UserAuthFactorClient
+}
+
+func (c *webAuthnTenantFactors) ListAuthFactors(ctx context.Context, req *qrdbtransport.AuthFactorListRequest) (*qrdbtransport.AuthFactorListResponse, error) {
+	ctx, client := c.pick(ctx)
+	return client.ListAuthFactors(ctx, req)
+}
+
+func (c *webAuthnTenantFactors) RemoveAuthFactor(ctx context.Context, req *qrdbtransport.AuthFactorRemoveRequest) (*qrdbtransport.AuthFactorRemoveResponse, error) {
+	ctx, client := c.pick(ctx)
+	return client.RemoveAuthFactor(ctx, req)
+}
+
+// webAuthnKVStore is the go-qrdb client store with the atomic writes the
+// credential DAO needs.
+type webAuthnKVStore interface {
+	qrdbkvstore.AtomicKVStore
+	qrdbkvstore.MultiGuardedBatchKVStore
+}
+
+// webAuthnTenantKVStore is the store under a tenant's credential DAO.
+type webAuthnTenantKVStore struct {
+	node      webAuthnKVStore
+	inProcess webAuthnKVStore
+	clients   webAuthnTenantClients
+}
+
+var _ webAuthnKVStore = (*webAuthnTenantKVStore)(nil)
+
+func (s *webAuthnTenantKVStore) pick(ctx context.Context) (context.Context, webAuthnKVStore) {
+	ctx, inProcess := s.clients.bind(ctx)
+	if inProcess {
+		return ctx, s.inProcess
+	}
+	return ctx, s.node
+}
+
+// RegisterEntityIndexes runs in process: a registration takes no context, so
+// there is never a caller behind it.
+func (s *webAuthnTenantKVStore) RegisterEntityIndexes(entityType string, indexes []qrdbkvstore.EntityIndex) error {
+	return s.inProcess.RegisterEntityIndexes(entityType, indexes)
+}
+
+func (s *webAuthnTenantKVStore) Put(ctx context.Context, key string, value []byte) error {
+	ctx, store := s.pick(ctx)
+	return store.Put(ctx, key, value)
+}
+
+func (s *webAuthnTenantKVStore) Get(ctx context.Context, key string) ([]byte, error) {
+	ctx, store := s.pick(ctx)
+	return store.Get(ctx, key)
+}
+
+func (s *webAuthnTenantKVStore) Delete(ctx context.Context, key string) error {
+	ctx, store := s.pick(ctx)
+	return store.Delete(ctx, key)
+}
+
+func (s *webAuthnTenantKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	ctx, store := s.pick(ctx)
+	return store.Scan(ctx, prefix, fn)
+}
+
+func (s *webAuthnTenantKVStore) List(ctx context.Context, prefix string) ([]string, error) {
+	ctx, store := s.pick(ctx)
+	return store.List(ctx, prefix)
+}
+
+func (s *webAuthnTenantKVStore) Exists(ctx context.Context, key string) (bool, error) {
+	ctx, store := s.pick(ctx)
+	return store.Exists(ctx, key)
+}
+
+func (s *webAuthnTenantKVStore) QueryIndex(ctx context.Context, indexName string, value []byte) ([][]byte, error) {
+	ctx, store := s.pick(ctx)
+	return store.QueryIndex(ctx, indexName, value)
+}
+
+func (s *webAuthnTenantKVStore) ScanIndex(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error) {
+	ctx, store := s.pick(ctx)
+	return store.ScanIndex(ctx, indexName, start, end)
+}
+
+func (s *webAuthnTenantKVStore) QueryCompoundIndex(ctx context.Context, indexName string, values [][]byte) ([][]byte, error) {
+	ctx, store := s.pick(ctx)
+	return store.QueryCompoundIndex(ctx, indexName, values)
+}
+
+func (s *webAuthnTenantKVStore) ScanCompoundIndex(ctx context.Context, indexName string, prefix [][]byte, start, end []byte) (map[string][][]byte, error) {
+	ctx, store := s.pick(ctx)
+	return store.ScanCompoundIndex(ctx, indexName, prefix, start, end)
+}
+
+func (s *webAuthnTenantKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	ctx, store := s.pick(ctx)
+	return store.PutIfAbsent(ctx, key, value)
+}
+
+func (s *webAuthnTenantKVStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	ctx, store := s.pick(ctx)
+	return store.CompareAndDelete(ctx, key, expected)
+}
+
+func (s *webAuthnTenantKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	ctx, store := s.pick(ctx)
+	return store.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s *webAuthnTenantKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []qrdbkvstore.KV) (bool, error) {
+	ctx, store := s.pick(ctx)
+	return store.PutAllIfUnchanged(ctx, guardKey, guardValue, writes)
+}
+
+func (s *webAuthnTenantKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbkvstore.Guard, writes []qrdbkvstore.KV) (bool, error) {
+	ctx, store := s.pick(ctx)
+	return store.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// webAuthnTenantCredentials confines a credential store to the passkeys of
+// one tenant's users. The node's client keeps every tenant's credentials in
+// one keyspace, under the credential ID alone, so a credential belongs to a
+// tenant only through its owner: one whose owner is not a user of the tenant
+// is reported as not found.
+type webAuthnTenantCredentials struct {
+	xkmssdk.WebAuthnCredentialStore
+	users xkmswebauthn.UserStore
+}
+
+// ownsUser reports whether userID names a user of the store's tenant.
+func (s *webAuthnTenantCredentials) ownsUser(ctx context.Context, userID []byte) (bool, error) {
+	if _, err := s.users.GetByID(ctx, userID); err != nil {
+		if errors.Is(err, xkmswebauthn.ErrUserNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// GetByUserID returns the passkeys of a user of the tenant, and none for any
+// other user.
+func (s *webAuthnTenantCredentials) GetByUserID(ctx context.Context, userID []byte) ([]*xkmssdk.WebAuthnCredential, error) {
+	owned, err := s.ownsUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !owned {
+		return []*xkmssdk.WebAuthnCredential{}, nil
+	}
+	return s.WebAuthnCredentialStore.GetByUserID(ctx, userID)
+}
+
+// GetByCredentialID returns the passkey when its owner is a user of the
+// tenant.
+func (s *webAuthnTenantCredentials) GetByCredentialID(ctx context.Context, credID []byte) (*xkmssdk.WebAuthnCredential, error) {
+	cred, err := s.WebAuthnCredentialStore.GetByCredentialID(ctx, credID)
+	if err != nil {
+		return nil, err
+	}
+	owned, err := s.ownsUser(ctx, cred.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if !owned {
+		return nil, xkmswebauthn.ErrCredentialNotFound
+	}
+	return cred, nil
+}
+
+// Update refreshes a passkey of the tenant.
+func (s *webAuthnTenantCredentials) Update(ctx context.Context, cred *xkmssdk.WebAuthnCredential) error {
+	if cred != nil && len(cred.ID) > 0 {
+		if _, err := s.GetByCredentialID(ctx, cred.ID); err != nil {
+			return err
+		}
+	}
+	return s.WebAuthnCredentialStore.Update(ctx, cred)
+}
+
+// UpdateSignCount refreshes the sign counter of a passkey of the tenant.
+func (s *webAuthnTenantCredentials) UpdateSignCount(ctx context.Context, cred *xkmssdk.WebAuthnCredential, checked uint32) error {
+	if cred != nil && len(cred.ID) > 0 {
+		if _, err := s.GetByCredentialID(ctx, cred.ID); err != nil {
+			return err
+		}
+	}
+	return s.WebAuthnCredentialStore.UpdateSignCount(ctx, cred, checked)
+}
+
+// Delete removes a passkey of the tenant.
+func (s *webAuthnTenantCredentials) Delete(ctx context.Context, credID []byte) error {
+	if _, err := s.GetByCredentialID(ctx, credID); err != nil {
+		return err
+	}
+	return s.WebAuthnCredentialStore.Delete(ctx, credID)
+}
+
+// DeleteByUserID removes the passkeys of a user of the tenant.
+func (s *webAuthnTenantCredentials) DeleteByUserID(ctx context.Context, userID []byte) error {
+	owned, err := s.ownsUser(ctx, userID)
+	if err != nil || !owned {
+		return err
+	}
+	return s.WebAuthnCredentialStore.DeleteByUserID(ctx, userID)
 }
 
 // newFactorWriteThrough is THE construction path for the qrdb fido2
@@ -514,7 +864,7 @@ func (f *WebAuthnServiceFactory) newFactorWriteThrough(
 		return nil, &WebAuthnFactoryConfigError{Field: "QRDB"}
 	}
 	return newWebAuthnFactorWriteThrough(
-		inner, users, f.params.QRDB.UserAuthFactors(), f.params.AttestationRecorder, tenantID, f.gate(), f.tenantLogger(tenantID))
+		inner, users, f.tenantClients(tenantID).factors(), f.params.AttestationRecorder, tenantID, f.gate(), f.tenantLogger(tenantID))
 }
 
 // DecorateCredentialStore wraps inner — a WebAuthn credential store built by a

@@ -602,9 +602,15 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 					"\"hardware\" for any deployment holding real administrators.")
 			}
 
+			inProcessQRDB, ipErr := newWebAuthnInProcessClient(s.getQRDBNode())
+			if ipErr != nil {
+				s.logger.WithError(ipErr).Warn("iam.webauthn: in-process qrdb client construction failed; " +
+					"a passkey invite outside the system tenant will be refused")
+			}
 			factoryParams := iam.WebAuthnFactoryParams{
 				Config:              resolvedWebAuthn,
 				QRDB:                platformQRDB,
+				InProcessQRDB:       inProcessQRDB,
 				AttestationRecorder: s.qrdbAttestationRecorder,
 				Settings:            iam.NewTenantManagerWebAuthnSettings(tenantManager),
 				Assurance:           assurance,
