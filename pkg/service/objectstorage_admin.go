@@ -382,14 +382,23 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 
 	// Check for objects in backend
 	storeUsage, err := s.catalogMgr.GetStoreUsage(ctx, req.Name)
-	var migratedObjects int64
+	if err != nil {
+		// Only a plain forced delete does not depend on the count.
+		if !req.Force || req.MigrateTo != "" {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_backend", "usage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("admin.DeleteBackend", "read backend usage", err)
+		}
+		s.logger.WithError(err).WithField("name", req.Name).Warn("failed to read backend usage, deleting by force")
+	}
 
 	if err == nil && storeUsage != nil && storeUsage.ObjectCount > 0 {
 		if !req.Force && req.MigrateTo == "" {
 			if s.metrics != nil && s.metrics.operationErrors != nil {
 				s.metrics.operationErrors.WithLabelValues("delete_backend", "objects_exist").Inc()
 			}
-			return nil, api.NewContainsObjectsError("admin.DeleteBackend", storeUsage.ObjectCount, "specify migrate_to or use force")
+			return nil, api.NewContainsObjectsError("admin.DeleteBackend", storeUsage.ObjectCount, "migrate its objects first or use force")
 		}
 
 		if req.MigrateTo != "" {
@@ -402,15 +411,12 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 				return nil, api.NewMigrationTargetNotFoundError("admin.DeleteBackend", req.MigrateTo)
 			}
 
-			// Migration would happen here in a full implementation
-			// For now, we'll log the intent
-			s.logger.WithFields(map[string]interface{}{
-				"from":  req.Name,
-				"to":    req.MigrateTo,
-				"count": storeUsage.ObjectCount,
-			}).Info("migration required before backend deletion")
-
-			migratedObjects = storeUsage.ObjectCount
+			// No object is moved here, so the backend stays registered: its
+			// objects would be lost otherwise. Force does not change this.
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_backend", "unsupported").Inc()
+			}
+			return nil, api.NewBackendMigrationUnsupportedError("admin.DeleteBackend", req.Name, req.MigrateTo)
 		}
 	}
 
@@ -427,15 +433,12 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 		s.metrics.backendsDeleted.Inc()
 	}
 
-	s.logger.WithFields(map[string]interface{}{
-		"name":             req.Name,
-		"migrated_objects": migratedObjects,
-	}).Info("backend deleted successfully")
+	s.logger.WithField("name", req.Name).Info("backend deleted successfully")
 
+	// MigratedObjects stays 0: a delete moves no object.
 	return &DeleteBackendResponse{
-		Name:            req.Name,
-		Deleted:         true,
-		MigratedObjects: migratedObjects,
+		Name:    req.Name,
+		Deleted: true,
 	}, nil
 }
 
