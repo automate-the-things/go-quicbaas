@@ -147,6 +147,45 @@ func TestPIVLoginRejectsNonMTLS(t *testing.T) {
 	})
 }
 
+// TestDynamicClientRegistrationNeedsInitialAccessToken pins #2707: the suite's
+// bootstrap registers its client presenting the admin's PIV bearer as the
+// initial access token, and dynamic client registration stays protected: a
+// caller presenting no initial access token is refused with 401.
+func TestDynamicClientRegistrationNeedsInitialAccessToken(t *testing.T) {
+	SkipIfNoDocker(t)
+	SkipIfNoServer(t)
+
+	t.Run("registration without an initial access token is refused", func(t *testing.T) {
+		ctx, cancel := DefaultContext(t)
+		defer cancel()
+
+		body := `{"client_name":"sdk-integration-anonymous","grant_types":["client_credentials"],"token_endpoint_auth_method":"client_secret_post"}`
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, GetRESTAddress()+"/oauth2/register", bytes.NewBufferString(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := newHTTPClient(10 * time.Second).Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+
+		respBody, _ := io.ReadAll(resp.Body)
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode,
+			"DCR without an initial access token must be refused (body: %s)", string(respBody))
+	})
+
+	t.Run("registration with the admin initial access token succeeds", func(t *testing.T) {
+		ctx, cancel := DefaultContext(t)
+		defer cancel()
+
+		initialAccessToken, err := adminPIVToken(ctx)
+		require.NoError(t, err)
+		clientID, clientSecret, err := registerBootstrapClient(ctx, initialAccessToken)
+		require.NoError(t, err, "DCR presenting the admin PIV bearer as initial access token")
+		require.NotEmpty(t, clientID)
+		require.NotEmpty(t, clientSecret)
+	})
+}
+
 // TestTokenValidation verifies that the token validation endpoint exists and
 // reports failure for requests that present no bearer token or an invalid one.
 func TestTokenValidation(t *testing.T) {

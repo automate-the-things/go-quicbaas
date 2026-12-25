@@ -120,7 +120,7 @@ func TestProjectBinding_CheckAgentsDecidesTheEndpoint(t *testing.T) {
 // provider is enabled, every model slot and every built-in agent is the
 // review model, and delegation is denied.
 func TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse(t *testing.T) {
-	raw, err := opencodeProviderConfig(reviewQ8Host+"/", "review-q8:latest")
+	raw, err := opencodeProviderConfig(fixtureInference().Providers[0], reviewQ8Host+"/", "review-q8:latest")
 	if err != nil {
 		t.Fatalf("opencodeProviderConfig: %v", err)
 	}
