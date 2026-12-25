@@ -176,7 +176,9 @@ import (
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
 // PLUS 2 for signed policy documents put and get
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
-const baseRouteTableSize = 701
+// PLUS 1 for the fleet placement actuation list
+// (GET /api/v1/fleet/placement-actuations) under placement:read.
+const baseRouteTableSize = 702
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
