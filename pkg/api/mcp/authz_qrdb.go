@@ -105,6 +105,7 @@ func toolPerm(p qrdbsdk.Permission) qrdbToolResource {
 //   tenants: delete, list, read, update
 //   timeseries: aggregate, delete_series, get_retention, list_metrics, query, set_retention, write
 //   transaction: execute
+//   trust: write
 //   user_authfactors: add, get, list, login, relabel, remove, rotate
 //   users: create, delete, disable, enable, get_by_cert_thumbprint, list, read, update
 //   vector: batch_delete, batch_upsert, compact, delete, get, get_compaction_progress, get_index_stats, get_rebuild_progress, list, namespace_create, namespace_delete, namespace_info, namespace_list, rebuild_index, search_by_id, search_similar, update_metadata, upsert
