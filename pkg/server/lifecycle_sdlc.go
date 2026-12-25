@@ -778,7 +778,6 @@ func (s *Server) startSDLC() error {
 	return nil
 }
 
-
 // sdlcInferenceFromConfig is sdlc.inference as the module reads it.
 func sdlcInferenceFromConfig(cfg config.SDLCInference) sdlc.Inference {
 	inference := sdlc.Inference{
