@@ -44,6 +44,6 @@ resources:
   - networkpolicy.yaml
 
 images:
-  - name: ghcr.io/jeremyhahn/quicbaasd
+  - name: ghcr.io/automate-the-things/go-quicbaas/quicbaasd
     # Set this before the first apply (docs/deployment/kubernetes.md, "One release tag").
     newTag: set-a-release-that-serves-rest
