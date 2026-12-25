@@ -1,0 +1,67 @@
+//go:build rest
+
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"fmt"
+	"net/http"
+
+	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/statebackend"
+)
+
+// buildStateBackendHandler composes the OpenTofu http state backend this
+// node serves at /api/v1/state/{name}: the states go through the node's
+// object-storage service, and the locks are records in the KV of that
+// service's catalog. A request's state is the route's {name} and its tenant
+// the one the unified server authenticated it in. It returns nil, and the
+// routes keep answering 503, when the object-storage service or its catalog
+// is not running.
+func (s *Server) buildStateBackendHandler() (http.Handler, error) {
+	if s.quicBaaSService == nil || s.catalogKV == nil {
+		return nil, nil
+	}
+	objects := s.quicBaaSService.ObjectStorageService()
+	if objects == nil {
+		return nil, nil
+	}
+	h, err := statebackend.NewHandler(statebackend.Config{
+		Objects:   objects,
+		CatalogKV: s.catalogKV,
+		Tenant:    restapi.StateBackendTenant,
+		Name:      restapi.StateBackendName,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build the state backend: %w", err)
+	}
+	return h, nil
+}
+
+// wireStateBackend injects the state backend handler into restServer. A
+// backend that cannot be built is logged and left unserved (503); the
+// node's other surfaces are unaffected.
+func (s *Server) wireStateBackend(restServer *restapi.Server) {
+	h, err := s.buildStateBackendHandler()
+	if err != nil {
+		s.logger.Warnf("state backend not served: %v", err)
+		return
+	}
+	if h == nil {
+		return
+	}
+	restServer.SetStateBackendHandler(h)
+	s.logger.Info("OpenTofu http state backend wired into REST server at /api/v1/state/{name}")
+}
