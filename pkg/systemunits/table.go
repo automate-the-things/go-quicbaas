@@ -36,6 +36,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -303,6 +304,56 @@ func isSemver(v string) bool {
 	return semver.IsValid(v) && semver.Canonical(v)+semver.Build(v) == v
 }
 
+// contractSatisfiable reports whether some version MAJOR.MINOR.PATCH
+// satisfies every bound of r, which matches contractRange. A bound without
+// an operator means =, and one without a patch means patch 0. A version part
+// past 32 bits is refused.
+//
+// The lowest version that satisfies a range is 0.0.0, the version of a
+// bound, or the version of a bound with its patch plus 1 (the first above a
+// > bound). So the range is satisfiable exactly when one of these satisfies
+// every bound.
+func contractSatisfiable(r string) bool {
+	type bound struct {
+		op      string
+		version [3]uint64
+	}
+	var bounds []bound
+	candidates := [][3]uint64{{}}
+	for _, f := range strings.Split(r, " ") {
+		number := strings.TrimLeft(f, "<>=")
+		b := bound{op: strings.TrimSuffix(f, number)}
+		for i, part := range strings.Split(number, ".") {
+			n, err := strconv.ParseUint(part, 10, 32)
+			if err != nil {
+				return false
+			}
+			b.version[i] = n
+		}
+		bounds = append(bounds, b)
+		next := b.version
+		next[2]++
+		candidates = append(candidates, b.version, next)
+	}
+	return slices.ContainsFunc(candidates, func(v [3]uint64) bool {
+		return !slices.ContainsFunc(bounds, func(b bound) bool {
+			c := slices.Compare(v[:], b.version[:])
+			switch b.op {
+			case ">=":
+				return c < 0
+			case "<=":
+				return c > 0
+			case ">":
+				return c <= 0
+			case "<":
+				return c >= 0
+			default:
+				return c != 0
+			}
+		})
+	})
+}
+
 func checkPlugin(file, name string, pm *PluginManifest) error {
 	refuse := func(field, reason string) error {
 		return &ManifestError{File: file, Field: field, Reason: reason}
@@ -320,6 +371,8 @@ func checkPlugin(file, name string, pm *PluginManifest) error {
 		return refuse("contract", "is empty")
 	case !contractRange.MatchString(pm.Contract):
 		return refuse("contract", fmt.Sprintf("is %q, want a version range such as \">=1.0 <2.0\"", pm.Contract))
+	case !contractSatisfiable(pm.Contract):
+		return refuse("contract", fmt.Sprintf("is %q, a range no version satisfies", pm.Contract))
 	case len(pm.Runs) == 0:
 		return refuse("runs", "is empty")
 	case pm.Scope != "system":

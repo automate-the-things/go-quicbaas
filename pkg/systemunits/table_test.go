@@ -153,6 +153,12 @@ func TestTable_RefusesABadManifest(t *testing.T) {
 		{"plugin version two parts", "cache/plugin.yaml", "version: 1.0.0", "version: \"1.0\"", "version"},
 		{"plugin contract latest", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: latest", "contract"},
 		{"plugin contract bad bound", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: \">=1.0 <two\"", "contract"},
+		{"plugin contract bounds crossed", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: \">=2.0 <1.0\"", "contract"},
+		{"plugin contract bounds meet open", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: \">=1.0 <1.0\"", "contract"},
+		{"plugin contract two exact versions", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: \"=1.0 =2.0\"", "contract"},
+		{"plugin contract no patch between", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: \">1.0 <1.0.1\"", "contract"},
+		{"plugin contract below the lowest version", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: \"<0.0\"", "contract"},
+		{"plugin contract part out of range", "cache/plugin.yaml", "contract: \">=1.0 <2.0\"", "contract: \">=4294967296.0\"", "contract"},
 		{"plugin isolation chroot", "cache/plugin.yaml", "isolation: container", "isolation: chroot", "isolation"},
 		{"plugin wildcard call", "cache/plugin.yaml", `"kv:get",`, `"kv:*",`, "permissions.calls"},
 		{"plugin call twice", "cache/plugin.yaml", `"kv:get",`, `"kv:get", "kv:get",`, "permissions.calls"},
@@ -193,6 +199,19 @@ func TestTable_RefusesABadManifest(t *testing.T) {
 	// The unchanged copy loads: each refusal above is the change's.
 	if _, err := load(embeddedCopy(t)); err != nil {
 		t.Fatalf("load of the embedded manifests: %v", err)
+	}
+}
+
+// TestTable_AcceptsAContractRange: a contract range that some version
+// satisfies loads, and the unit carries it as written.
+func TestTable_AcceptsAContractRange(t *testing.T) {
+	for _, r := range []string{"1.0", "=1.0.3", ">=1.0", "<=1.0 >=1.0", ">1.0 <1.0.2", "<2.0 >=1.0"} {
+		t.Run(r, func(t *testing.T) {
+			u := loadCacheWith(t, `contract: ">=1.0 <2.0"`, `contract: "`+r+`"`)
+			if u.Plugin.Contract != r {
+				t.Fatalf("contract = %q, want %q", u.Plugin.Contract, r)
+			}
+		})
 	}
 }
 
@@ -331,6 +350,28 @@ func newNodeRoles(t *testing.T) qrdbtransport.RoleClient {
 		t.Fatal("the embedded node is sealed")
 	}
 	return c.Roles()
+}
+
+// loadCacheWith loads the embedded manifests with old replaced by repl in the
+// cache's plugin manifest, and answers the cache unit.
+func loadCacheWith(t *testing.T, old, repl string) Unit {
+	t.Helper()
+	const file = "cache/plugin.yaml"
+	fsys := embeddedCopy(t)
+	f, ok := fsys[file]
+	if !ok || !bytes.Contains(f.Data, []byte(old)) {
+		t.Fatalf("%s does not hold %q", file, old)
+	}
+	fsys[file] = &fstest.MapFile{Data: bytes.Replace(f.Data, []byte(old), []byte(repl), 1)}
+	units, err := load(fsys)
+	if err != nil {
+		t.Fatalf("load with %s: %v", repl, err)
+	}
+	i := slices.IndexFunc(units, func(u Unit) bool { return u.Name == "cache" })
+	if i < 0 {
+		t.Fatal("no cache unit")
+	}
+	return units[i]
 }
 
 // embeddedCopy answers the embedded manifests as a map the test may change.
