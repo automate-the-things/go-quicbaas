@@ -442,7 +442,7 @@ func decompress(data []byte) ([]byte, error) {
 	}
 	defer reader.Close()
 
-	return io.ReadAll(reader)
+	return io.ReadAll(reader) // #nosec G110 -- reverses compress on this package's own batches; no received data reaches it.
 }
 
 // flushLoop periodically flushes the batch.
