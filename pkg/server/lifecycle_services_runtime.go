@@ -1065,9 +1065,8 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 // healthServed refuses a liveness probe and a restart policy, which this node
 // does not run yet (row unit-health): a launch that dropped them would leave
 // a failed instance as it is. Readiness and startup probes are run
-// (serviceProbes). No policy
-// is applied, so every policy a manifest names is refused, Always too; a
-// manifest that names none is accepted.
+// (serviceProbes). No policy is applied, so every policy a manifest names is
+// refused, Always too; a manifest that names none is accepted.
 func healthServed(m *serviceplane.Manifest) error {
 	for i, c := range m.Containers {
 		if c.LivenessProbe != nil {
