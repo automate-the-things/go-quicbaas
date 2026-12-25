@@ -50,9 +50,11 @@ func TestKMSService_SetDefaultKey(t *testing.T) {
 	})
 
 	t.Run("success and previous-default tracking", func(t *testing.T) {
-		svc := newKMSService(newMockKMSManager(), newMockLogger())
-		svc.keyNames.Store("key-a", "key-a")
-		svc.keyNames.Store("key-b", "key-b")
+		mockMgr := newMockKMSManager()
+		mockMgr.keys["key-a"] = &mockKeyData{keyID: "key-a", algorithm: "AES-256-GCM", version: 1, status: "enabled", createdAt: time.Now()}
+		mockMgr.keys["key-b"] = &mockKeyData{keyID: "key-b", algorithm: "AES-256-GCM", version: 1, status: "enabled", createdAt: time.Now()}
+		svc := newKMSService(mockMgr, newMockLogger())
+		svc.SetKVStore(&mockKVStoreForKMS{data: make(map[string][]byte)})
 
 		resp, err := svc.SetDefaultKey(ctx, &SetDefaultKeyRequest{Name: "key-a"})
 		require.NoError(t, err)
