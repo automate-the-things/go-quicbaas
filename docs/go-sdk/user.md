@@ -13,7 +13,7 @@ The QuicBaaS Go SDK provides a type-safe, high-performance client library for in
 
 | Feature | Description |
 |---------|-------------|
-| **Unified Client** | Single client with access to all services via `client.KV()`, `client.KMS()`, etc. |
+| **Unified Client** | Single client with access to all services via `client.KV()`, `client.Security().KMS()`, etc. |
 | **Standalone Clients** | Use individual clients like `kv.NewClient(conn)` for specific needs |
 | **Multi-Protocol** | gRPC (default), REST, QUIC, MCP, and Embedded transport support |
 | **Connection Pooling** | High-performance connection management for gRPC |
@@ -146,12 +146,6 @@ client, _ := quicbaas.NewClient("localhost:50052", quicbaas.WithQUIC())
 // MCP (Model Context Protocol)
 client, _ := quicbaas.NewClient("http://localhost:8080", quicbaas.WithMCP())
 
-// MCP with auto-authentication
-client, _ := quicbaas.NewClient("http://localhost:8080",
-    quicbaas.WithMCP(),
-    quicbaas.WithMCPCredentials("admin", "admin"),
-)
-
 // MCP with pre-existing token
 client, _ := quicbaas.NewClient("http://localhost:8080",
     quicbaas.WithMCP(),
@@ -174,9 +168,9 @@ client, _ := quicbaas.NewClient("", quicbaas.WithEmbedded(svc))
 | `Registry()` | Service registry client (Register/Renew/Deregister/Resolve/Watch), served on every transport — see [docs/service-registry](../service-registry/user.md) |
 | `Health()` | Health checks and probes |
 | `Security().Barrier()` | Seal/unseal operations (go-qrdb `BarrierClient` re-export) |
-| `KMS()` | Key management service |
-| `Secrets()` | Secret storage with versioning |
-| `Crypto()` | Encryption/decryption as a service |
+| `Security().KMS()` | Key management service |
+| `Security().Secrets()` | Secret storage with versioning |
+| `Security().Crypto()` | Encryption/decryption as a service |
 | `Vector()` | Vector similarity search |
 | `TimeSeries()` | Time-series data storage |
 | `Backup()` | Backup and restore |
@@ -188,13 +182,13 @@ client, _ := quicbaas.NewClient("", quicbaas.WithEmbedded(svc))
 | `WithTimeout(d)` | Request timeout |
 | `WithTLS(cfg)` | mTLS configuration |
 | `WithTLSConfig(cfg)` | Custom `*tls.Config` |
-| `WithInsecure()` | Disable TLS (development only) |
+| `WithInsecure()` | Refused: it returns an invalid-input error. Use `WithTLSConfig` with `RootCAs` set |
 | `WithConnectionPool(min, max)` | Connection pool size |
 | `WithRetry(max, backoff)` | Retry configuration |
 | `WithREST()` | Use REST transport |
 | `WithQUIC()` | Use QUIC transport |
 | `WithMCP()` | Use MCP transport (JSON-RPC 2.0 over HTTP) |
-| `WithMCPCredentials(user, pass)` | Auto-authenticate MCP transport |
+| `WithMCPCredentials(user, pass)` | Log in by calling the `quicbaas_login` tool. The server serves no tool of that name, so use `WithMCPAuthToken` |
 | `WithMCPAuthToken(token)` | Pre-existing token for MCP transport |
 | `WithEmbedded(svc)` | Use embedded in-process transport |
 
@@ -227,7 +221,7 @@ go run examples/timeseries/main.go
 go run examples/timeseries/main.go -transport quic -address localhost:50052
 ```
 
-See examples.md for complete code examples and detailed documentation.
+See [QuicBaaS Go SDK Examples](#quicbaas-go-sdk-examples) for complete code examples.
 
 ## Documentation
 
