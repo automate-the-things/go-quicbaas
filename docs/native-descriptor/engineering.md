@@ -45,9 +45,14 @@ has no envelope, and its field names differ from §3 and §4.
 - `Release` (§8) is `kind`, `version`, `manifest`, `policy_digest`,
   `reference_values` and `provenance`, signed as one object.
 - `pkg/writerclass` implements §1.4.
+- `pkg/descriptor` holds the envelope of §1, the kind registry of §2, the
+  signature check, and apply, diff and prune against a desired state kept in
+  go-qrdb. `sdk/go/descriptor` exports the envelope and the registry. No server
+  code uses the package yet: no built-in kind is registered, and no transport
+  or command takes a descriptor.
 
-There is no kind registry, `quicbaas apply`, isolation class, probe, restart
-policy, unit class `process`, exposure or static set.
+There is no `quicbaas apply`, isolation class, probe, restart policy, unit
+class `process`, exposure or static set.
 
 ## 1. Envelope
 
