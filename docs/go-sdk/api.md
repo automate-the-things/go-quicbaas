@@ -1237,7 +1237,9 @@ own tenant: go-qrdb refuses a request that names another tenant with
 `PermissionDenied`, from the system tenant too, and authorizes each verb with
 its own `dek` permission. An embedded client binds the tenant named by
 `WithTenant` and refuses a call that resolves no tenant. A client built by
-`NewClientWithTransport` returns `Unimplemented`.
+`NewClientWithTransport` returns the keyring client of an injected REST, QUIC or
+MCP transport; for any other injected transport `TenantDEK()` returns an
+`Unimplemented` error.
 
 | Method | Description |
 |--------|-------------|

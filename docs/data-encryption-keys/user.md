@@ -38,17 +38,24 @@ quicbaas dek tenant encrypt --plaintext 'card 4242' --aad order-17
 quicbaas dek tenant decrypt --ciphertext <base64> --aad order-17
 quicbaas dek tenant decrypt --ciphertext-file ./card.ct --aad order-17
 
-# Move a ciphertext onto the current version.
+# Re-seal a ciphertext under the current version. This prints a new ciphertext
+# and stores nothing: replace the stored one with it.
 quicbaas dek tenant rewrap --ciphertext <base64> --aad order-17
 
-# Retire an old version once nothing is sealed under it.
+# Retire an old version once every replacement is stored and has been read back
+# with decrypt.
 quicbaas dek tenant retire --version 1
 ```
 
 - **Every verb acts only on the caller's own tenant.** There is no flag to name
   another tenant's keyring.
-- **`rewrap` moves a ciphertext to the current version.** Rewrap everything
-  sealed under a version before you retire it.
+- **`rewrap` prints a new ciphertext and stores nothing.** The output is the
+  same data sealed under the current version. It replaces the stored
+  ciphertext, and it opens with the same `--aad`. A ciphertext already under the
+  current version is printed unchanged. The old ciphertext stays
+  sealed under the old version, so rewrap everything sealed under a version,
+  store each replacement and read it back with `decrypt` before you retire that
+  version.
 - **`decrypt` prints the plaintext bytes exactly.** The default output adds no
   newline, so redirecting stdout to a file preserves the bytes. JSON and YAML
   output carry plaintext that is not valid UTF-8 base64-encoded, with
@@ -75,15 +82,27 @@ quicbaas dek tenant retire --version 1
 # 1. Make a new version current.
 quicbaas dek tenant rotate
 
-# 2. Move every stored ciphertext onto it. The keyring does not know where
-#    ciphertexts are stored; no command finds them for you.
-quicbaas dek tenant rewrap --ciphertext <base64> --aad order-17
+# 2. Rewrap every stored ciphertext. The keyring does not know where
+#    ciphertexts are stored; no command finds them for you. The command only
+#    prints the new ciphertext: write it to a new file, not over the old one.
+quicbaas dek tenant rewrap --ciphertext-file ./card.ct --aad order-17 > ./card.new.ct
 
-# 3. Destroy the old version's key.
+# 3. Read the replacement back with the same --aad and check the data.
+quicbaas dek tenant decrypt --ciphertext-file ./card.new.ct --aad order-17
+
+# 4. Replace the stored ciphertext with the new one, and read it back from
+#    where it is stored.
+mv ./card.new.ct ./card.ct
+quicbaas dek tenant decrypt --ciphertext-file ./card.ct --aad order-17
+
+# 5. Only when every replacement is stored and read back, destroy the old
+#    version's key.
 quicbaas dek tenant retire --version 1
 ```
 
-**There is no undo.** Data still sealed under a retired version is gone.
+**There is no undo.** Data still sealed under a retired version is gone. If the
+output of `rewrap` was not stored, the stored ciphertext is still sealed under
+the old version, and retiring that version loses the data.
 
 ## Troubleshooting
 
