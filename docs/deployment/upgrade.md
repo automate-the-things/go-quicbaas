@@ -6,9 +6,9 @@ How an operator moves a node, and a 3-node Raft cluster, to a newer release. Eac
 
 ## What a release is
 
-- A release is a git tag `v<major>.<minor>.<patch>-alpha`; the `VERSION` file holds the same number without the `v`. `make release-alpha` writes `VERSION`, tags the commit and tags each submodule with the same version.
+- A release is a git tag `v<major>.<minor>.<patch>-alpha`. Each push to main whose CI run passes gets the next tag, for the root module and for `sdk/go`, and `release.yml` then builds the release. `make release-alpha` does the tagging by hand and also writes the `VERSION` file; the automatic tag does not change that file.
 - `make release` builds the binaries for linux/amd64, darwin/amd64, darwin/arm64 and windows/amd64, packs them into `dist/`, builds the image and scans it.
-- The container image is `ghcr.io/jeremyhahn/quicbaasd:<release>`.
+- The release workflow publishes the image as `ghcr.io/<owner>/<repository>/quicbaasd:<version>`, in lower case, where `<version>` has no `v`; the FIPS image has the suffix `-fips`. The Kubernetes manifests name `ghcr.io/jeremyhahn/quicbaasd`.
 - `quicbaasd version` prints the version, git commit, build time, Go version and platform of the binary.
 
 ## Before an upgrade
