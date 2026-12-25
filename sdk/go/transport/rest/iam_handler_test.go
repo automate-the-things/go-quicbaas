@@ -316,6 +316,14 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec.gotMethod, rec.gotPath = "", ""
+			switch tc.name {
+			case "UserGetByEmail":
+				rec.respBody = `{"users":[{"id":"7","email":"a@b.com"}]}`
+			case "UserFindByUsername":
+				rec.respBody = `{"users":[{"id":"7","username":"alice"}]}`
+			default:
+				rec.respBody = `{"ok":true}`
+			}
 			_, err := tr.Request(ctx, tc.service, tc.method, tc.req)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
