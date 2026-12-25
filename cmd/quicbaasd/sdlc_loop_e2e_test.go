@@ -1772,7 +1772,7 @@ func TestSDLCRunner_BindOnboardsTheRepositoryAndUnbindOffboardsIt(t *testing.T) 
 	require.NoError(t, svc.Unbind(ctx, loopE2ETenant, rig.projectID))
 	require.Empty(t, webhooks(), "unbinding left the provisioned webhook on the forge")
 	_, err = svc.Binding(ctx, loopE2ETenant, rig.projectID)
-	require.Error(t, err, "the binding outlived its unbind")
+	require.ErrorIs(t, err, sdlc.ErrNotFound, "the binding outlived its unbind")
 }
 
 // CI logs the classification e2e tests feed the pipeline, one per verdict of
