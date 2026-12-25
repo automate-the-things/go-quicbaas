@@ -47,8 +47,8 @@ quicbaas iam policy validate -f policy.yaml
 quicbaas iam policy apply -f policy.yaml
 ```
 
-`apply` creates the policy. To change a stored policy, delete it with
-`quicbaas iam policy delete` and apply the new document.
+`apply` creates the policy and fails if the name exists. To replace a stored
+policy, run `quicbaas iam policy update -f policy.yaml`.
 
 The server pushes every stored policy to go-qrdb on each change. If go-qrdb
 rejects the new set, the apply fails and the previous policies stay in force.
@@ -83,7 +83,7 @@ fields empty. The rule is stated with the PEP in
 | A request is denied | Find the operation's permission in [api.md](api.md#how-each-transport-reaches-the-decision). Check the caller's roles grant it (`quicbaas iam role get <role-id> --tenant <tenant-id>`), then run `quicbaas iam policy test` with the same subject. An ABAC deny overrides a role grant. |
 | `validate` or `apply` refuses a nested condition | A `when` or `unless` entry may not set `and`, `or` or `not`. Write the logic in one expression, such as `subject.role == admin or resource.owner == subject.id`. |
 | `validate` or `apply` refuses an unknown key | The document is read with known keys only. Fix the typo or remove the key; `all:`, `any:`, `none:` and rule-level `subjects:` are refused. |
-| `apply` fails because the policy exists | `apply` only creates. Delete the stored policy, then apply again. |
+| `apply` fails because the policy exists | `apply` only creates. Replace the stored policy with `quicbaas iam policy update -f policy.yaml`. |
 | Every request in a tenant is denied | A stored policy could not be read. The server log has a WARN line naming the tenant, the policy and the unknown keys, and a policy get or list API response carries `load_error`. Delete it with `quicbaas iam policy delete` and apply a corrected document. |
 | A condition on IP address or time never matches | Request context is not passed to the decision; see [Write a tenant ABAC policy](#write-a-tenant-abac-policy). |
 

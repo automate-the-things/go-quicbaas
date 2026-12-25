@@ -122,6 +122,7 @@ The source is authoritative for scopes, roles and duties:
 | `service_registry` | `register`, `read` |
 | `services` | `deploy`, `control` |
 | `federation_linking` | `manage` |
+| `shared_state` | `manage` |
 
 Role grantability, scope and the Security Officer's separated duties are
 go-qrdb's rules; see

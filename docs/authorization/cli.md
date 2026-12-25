@@ -35,13 +35,14 @@ rules are managed with `quicbaas iam policy`.
 | Task | Command |
 |------|---------|
 | Store a policy from a file | `quicbaas iam policy apply -f <file>` |
+| Replace a stored policy from a file | `quicbaas iam policy update -f <file>` |
 | Check a policy file without storing it | `quicbaas iam policy validate -f <file>` |
 | Show a policy | `quicbaas iam policy get <name> --tenant <tenant>` |
 | Delete a policy | `quicbaas iam policy delete <name> --tenant <tenant>` |
 | List policies | `quicbaas iam policy list --tenant <tenant>` |
 | Simulate a decision | `quicbaas iam policy test --tenant <tenant> --subject <json> --action <action> --resource <resource>` |
 
-`apply` and `validate` read the tenant from the document's `metadata.tenant`,
+`apply`, `validate` and `update` read the tenant from the document's `metadata.tenant`,
 and fail when it is missing. `apply` creates the policy; a name already stored
 for the tenant fails. The policy document is go-qrdb's ABAC schema; see
 [engineering.md](engineering.md).
