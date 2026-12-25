@@ -858,7 +858,7 @@ DELETE /admin/object-backends/{name}
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `migrate_to` | string | Backend to migrate objects to |
+| `migrate_to` | string | Not supported yet: refused while the backend holds objects |
 | `force` | boolean | Force delete with data loss |
 
 #### Set Backend Status
@@ -1251,7 +1251,12 @@ rpc UpdateBackend(UpdateBackendRequest) returns (UpdateBackendResponse);
 
 #### Delete Backend
 
-Remove a storage backend. Requires migration or force flag if objects exist.
+Remove a storage backend. A backend that still holds objects is refused.
+`migrate_to` on such a backend returns an unimplemented error (gRPC
+`UNIMPLEMENTED`) and leaves the backend registered: moving the objects as part
+of the delete is not supported. Migrate each object first with the migrate
+call, then delete the empty backend. `force` without `migrate_to` deletes the
+backend with data loss.
 
 **REST API**
 
@@ -1272,7 +1277,7 @@ Authorization: Bearer {token}
 {
   "name": "s3-old",
   "deleted": true,
-  "migrated_objects": 1500
+  "migrated_objects": 0
 }
 ```
 
@@ -1623,7 +1628,7 @@ quicbaas_objectstorage_admin_operation_errors_total{operation="...", error_type=
 | `BACKEND_EXISTS` | 409 | Backend name already in use |
 | `OBJECT_NOT_FOUND` | 404 | Object key not found |
 | `GC_OPERATION_NOT_FOUND` | 404 | GC operation ID not found |
-| `OBJECTS_EXIST` | 400 | Backend contains objects (use migrate_to or force) |
+| `OBJECTS_EXIST` | 400 | Backend contains objects (migrate them first or use force) |
 | `MIGRATION_TARGET_NOT_FOUND` | 400 | Migration target backend not found |
 | `SOURCE_UNAVAILABLE` | 503 | Source backend unavailable for repair |
 | `PERMISSION_DENIED` | 403 | Insufficient admin permissions |

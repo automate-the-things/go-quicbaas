@@ -3824,12 +3824,8 @@ func TestArchiveObject_TargetBackendUnavailable(t *testing.T) {
 		TargetStore: "nonexistent-archive",
 	}
 	resp, err := svc.ArchiveObject(ctx, req)
-	// May return error or partial success depending on implementation
-	if err != nil {
-		assert.Nil(t, resp)
-	} else {
-		assert.NotNil(t, resp)
-	}
+	require.Error(t, err)
+	assert.Nil(t, resp)
 }
 
 func TestRestoreObject_ReadError(t *testing.T) {
@@ -3956,9 +3952,11 @@ func TestMigrateObject_ReplicateFails(t *testing.T) {
 		TargetBackend: "s3",
 	}
 	resp, err := svc.MigrateObject(ctx, req)
-	// Migration may return success with partial status when target write fails
-	require.NoError(t, err)
-	require.NotNil(t, resp)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	sourceStorage.mu.RLock()
+	defer sourceStorage.mu.RUnlock()
+	assert.Equal(t, testData, sourceStorage.objects[objectRef], "the source keeps the object")
 }
 
 // =============================================================================

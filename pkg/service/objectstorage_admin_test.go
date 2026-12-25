@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
@@ -721,11 +722,12 @@ func TestDeleteBackend_WithMigration(t *testing.T) {
 	}
 
 	resp, err := svc.DeleteBackend(ctx, req)
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Equal(t, "source-backend", resp.Name)
-	assert.True(t, resp.Deleted)
-	assert.Equal(t, int64(50), resp.MigratedObjects)
+	assert.Nil(t, resp)
+	var unsupported *api.BackendMigrationUnsupportedError
+	require.ErrorAs(t, err, &unsupported)
+	assert.Equal(t, "source-backend", unsupported.Backend)
+	assert.Equal(t, "target-backend", unsupported.Target)
+	assert.Contains(t, backendMgr.ListBackends(), "source-backend")
 }
 
 func TestDeleteBackend_MigrationTargetNotFound(t *testing.T) {

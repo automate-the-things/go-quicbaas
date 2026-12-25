@@ -19,6 +19,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -380,14 +382,23 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 
 	// Check for objects in backend
 	storeUsage, err := s.catalogMgr.GetStoreUsage(ctx, req.Name)
-	var migratedObjects int64
+	if err != nil {
+		// Only a plain forced delete does not depend on the count.
+		if !req.Force || req.MigrateTo != "" {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_backend", "usage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("admin.DeleteBackend", "read backend usage", err)
+		}
+		s.logger.WithError(err).WithField("name", req.Name).Warn("failed to read backend usage, deleting by force")
+	}
 
 	if err == nil && storeUsage != nil && storeUsage.ObjectCount > 0 {
 		if !req.Force && req.MigrateTo == "" {
 			if s.metrics != nil && s.metrics.operationErrors != nil {
 				s.metrics.operationErrors.WithLabelValues("delete_backend", "objects_exist").Inc()
 			}
-			return nil, api.NewContainsObjectsError("admin.DeleteBackend", storeUsage.ObjectCount, "specify migrate_to or use force")
+			return nil, api.NewContainsObjectsError("admin.DeleteBackend", storeUsage.ObjectCount, "migrate its objects first or use force")
 		}
 
 		if req.MigrateTo != "" {
@@ -400,15 +411,12 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 				return nil, api.NewMigrationTargetNotFoundError("admin.DeleteBackend", req.MigrateTo)
 			}
 
-			// Migration would happen here in a full implementation
-			// For now, we'll log the intent
-			s.logger.WithFields(map[string]interface{}{
-				"from":  req.Name,
-				"to":    req.MigrateTo,
-				"count": storeUsage.ObjectCount,
-			}).Info("migration required before backend deletion")
-
-			migratedObjects = storeUsage.ObjectCount
+			// No object is moved here, so the backend stays registered: its
+			// objects would be lost otherwise. Force does not change this.
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_backend", "unsupported").Inc()
+			}
+			return nil, api.NewBackendMigrationUnsupportedError("admin.DeleteBackend", req.Name, req.MigrateTo)
 		}
 	}
 
@@ -425,15 +433,12 @@ func (s *objectStorageAdminService) DeleteBackend(ctx context.Context, req *Dele
 		s.metrics.backendsDeleted.Inc()
 	}
 
-	s.logger.WithFields(map[string]interface{}{
-		"name":             req.Name,
-		"migrated_objects": migratedObjects,
-	}).Info("backend deleted successfully")
+	s.logger.WithField("name", req.Name).Info("backend deleted successfully")
 
+	// MigratedObjects stays 0: a delete moves no object.
 	return &DeleteBackendResponse{
-		Name:            req.Name,
-		Deleted:         true,
-		MigratedObjects: migratedObjects,
+		Name:    req.Name,
+		Deleted: true,
 	}, nil
 }
 
@@ -1077,18 +1082,39 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 		return nil, api.NewStorageOperationError("admin.RepairObject", "read source object", err)
 	}
 	var srcBuf bytes.Buffer
-	if _, readErr := srcBuf.ReadFrom(reader); readErr != nil {
-		s.logger.WithError(readErr).Warn("failed to read source object data during repair")
-	}
+	_, readErr := srcBuf.ReadFrom(reader)
 	if closeErr := reader.Close(); closeErr != nil {
 		s.logger.WithError(closeErr).Warn("failed to close reader during repair")
+	}
+	// A partial read is never copied over a replica.
+	if readErr != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "read_error").Inc()
+		}
+		return nil, api.NewStorageOperationError("admin.RepairObject", "read source object", readErr)
 	}
 
 	// Compute source checksum
 	srcChecksum := sha256.Sum256(srcBuf.Bytes())
 
+	// A source that differs from the catalog's record is damaged and must not
+	// replace the other copies. An entry without a checksum has no record to
+	// compare with, and an encrypted location holds other bytes than the
+	// recorded ones, so neither is compared.
+	if len(entry.Checksum) > 0 && srcLoc.Encryption == nil &&
+		(int64(srcBuf.Len()) != entry.Size || !bytes.Equal(srcChecksum[:], entry.Checksum)) {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "checksum_mismatch").Inc()
+		}
+		return nil, api.NewStorageOperationError("admin.RepairObject", "verify source object", &replicaCopyError{
+			store:  sourceLocation,
+			reason: "the stored bytes do not match the recorded size and checksum",
+		})
+	}
+
 	// Compare and repair other locations
 	repairedLocations := make([]string, 0)
+	var failedStores []string
 
 	for _, loc := range allLocations {
 		if loc.Store == sourceLocation {
@@ -1103,6 +1129,7 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 				"store": loc.Store,
 				"error": err.Error(),
 			}).Warn("failed to get backend for repair")
+			failedStores = append(failedStores, loc.Store)
 			continue
 		}
 
@@ -1143,6 +1170,7 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 				"store": loc.Store,
 				"error": err.Error(),
 			}).Warn("failed to repair object in backend")
+			failedStores = append(failedStores, loc.Store)
 			continue
 		}
 
@@ -1158,13 +1186,20 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 		"key":                req.Key,
 		"repaired_count":     len(repairedLocations),
 		"repaired_locations": repairedLocations,
+		"failed_locations":   failedStores,
 	}).Info("object repair completed")
 
-	return &RepairObjectResponse{
+	resp := &RepairObjectResponse{
 		Key:               req.Key,
-		Success:           true,
+		Success:           len(failedStores) == 0,
 		RepairedLocations: repairedLocations,
-	}, nil
+	}
+	if len(failedStores) > 0 {
+		// A store can be both a replica and the archive store: name it once.
+		slices.Sort(failedStores)
+		resp.Error = "failed to repair: " + strings.Join(slices.Compact(failedStores), ", ")
+	}
+	return resp, nil
 }
 
 // =============================================================================
