@@ -687,6 +687,18 @@ func (s *objectStorageService) discardBackendObject(ctx context.Context, backend
 	}
 }
 
+// replicaCopyError reports why the copy of an object on one backend cannot
+// be used.
+type replicaCopyError struct {
+	store  string
+	reason string
+}
+
+// Error implements the error interface.
+func (e *replicaCopyError) Error() string {
+	return "backend " + e.store + ": " + e.reason
+}
+
 // The service streams puts for callers that ask.
 var _ PutObjectStreamer = (*objectStorageService)(nil)
 
@@ -1579,11 +1591,16 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 		return nil, api.NewStorageOperationError("objectstorage.ReplicateObject", "read source object", err)
 	}
 	var buf bytes.Buffer
-	if _, readErr := buf.ReadFrom(reader); readErr != nil {
-		s.logger.WithError(readErr).Warn("failed to read object data during replication")
-	}
+	_, readErr := buf.ReadFrom(reader)
 	if closeErr := reader.Close(); closeErr != nil {
 		s.logger.WithError(closeErr).Warn("failed to close reader during replication")
+	}
+	// A partial read is never copied.
+	if readErr != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("replicate_object", "read_error").Inc()
+		}
+		return nil, api.NewStorageOperationError("objectstorage.ReplicateObject", "read source object", readErr)
 	}
 
 	// Replicate to each target
