@@ -1484,7 +1484,9 @@ func (s *Server) startCatalogManager() error {
 	}
 
 	s.catalogManager = catalogMgr
+	s.mu.Lock()
 	s.catalogKV = catalogKV
+	s.mu.Unlock()
 	s.logger.Info("Catalog manager initialized")
 
 	// Create backend manager for storage backends
@@ -1689,13 +1691,21 @@ func (s *Server) stopCatalogManager() error {
 		return nil
 	}
 
+	// The state backend's locks are in the catalog's KV, and the REST
+	// listeners are still up: no lock is granted from here on.
+	if !s.stateBackendGate.close(stateGateGrace, stateGateLimit) {
+		s.logger.Warn("state backend requests still running while the catalog manager closes")
+	}
+
 	s.logger.Debug("Closing catalog manager...")
 	if err := s.catalogManager.Close(); err != nil {
 		return api.NewOperationFailedError("close catalog manager", err)
 	}
 
 	s.catalogManager = nil
+	s.mu.Lock()
 	s.catalogKV = nil
+	s.mu.Unlock()
 	s.logger.Debug("Catalog manager closed")
 	return nil
 }
@@ -2297,13 +2307,16 @@ func (s *Server) startService() error {
 	if err != nil {
 		return fmt.Errorf("service plane: %w", err)
 	}
+	var resolve service.ServicePlaneResolver
 	if servicePlane != nil {
-		resolve := s.servicePlaneResolver(*servicePlane)
+		resolve = s.servicePlaneResolver(*servicePlane)
 		builder = builder.WithServicePlane(resolve)
 		// Abandoned claims (a crash mid-verb, a lost settlement) are
 		// settled halted, so their owners can act on them again.
 		s.startServicePlaneRecovery(resolve)
 	}
+	serviceJobs := serviceJobHandler(resolve)
+	builder = builder.WithSchedulerHandler(serviceJobs.Name(), serviceJobs.Handler())
 	if s.opts.measuredLaunch != nil {
 		builder = builder.WithMeasuredLaunch(*s.opts.measuredLaunch)
 		s.logger.Info("Measured launch attached to service builder")

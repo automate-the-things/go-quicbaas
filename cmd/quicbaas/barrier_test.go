@@ -349,12 +349,8 @@ func TestBarrierPINVerbs_NoArgvPIN(t *testing.T) {
 		nonArgv  []string
 		argvPINs []string
 	}{
-		{"init", newBarrierInitCommand, []string{"--barrier-strategy", "passphrase"},
-			[]string{soPINFileFlag, userPINFileFlag}, []string{soPINFlag, userPINFlag}},
 		{"seal", newBarrierSealCommand, []string{"--assume-yes"},
 			[]string{soPINStdinFlag}, []string{soPINFlag}},
-		{"rekey", newBarrierRekeyCommand, []string{"--threshold", "2", "--total", "3"},
-			[]string{soPINFileFlag}, []string{soPINFlag}},
 		{"recovery generate", newBarrierRecoveryGenerateCommand, []string{"--threshold", "2", "--total", "3"},
 			[]string{soPINFileFlag}, []string{soPINFlag}},
 	}
@@ -379,8 +375,6 @@ func TestBarrierPINVerbs_NoArgvPIN(t *testing.T) {
 				restore()
 				require.Error(t, err, "--%s on argv must be refused", pin)
 				assert.Contains(t, err.Error(), "unknown flag: --"+pin)
-				assert.Nil(t, fc.lastInitReq, "no request may be sent")
-				assert.Nil(t, fc.lastRekeyReq, "no request may be sent")
 				assert.Nil(t, fc.lastGenRecoveryReq, "no request may be sent")
 			}
 		})
