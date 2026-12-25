@@ -175,6 +175,12 @@ func TestAccountService_OrphanedAdmissionsActInTheCallersTenant(t *testing.T) {
 	}
 }
 
+// sameError reports whether got is want itself: a wrapped want differs in its
+// type or its text.
+func sameError(got, want error) bool {
+	return errors.Is(got, want) && fmt.Sprintf("%T %v", got, got) == fmt.Sprintf("%T %v", want, want)
+}
+
 func TestAccountService_OrphanedAdmissionErrorsAreUnchanged(t *testing.T) {
 	ctx := callerContext("tenant-a")
 	for _, want := range []error{
@@ -188,10 +194,10 @@ func TestAccountService_OrphanedAdmissionErrorsAreUnchanged(t *testing.T) {
 		errors.New("store down"),
 	} {
 		svc := orphanService(t, &fakeOrphans{err: want})
-		if _, err := svc.ListOrphanedTurnAdmissions(ctx, &ListOrphanedTurnAdmissionsRequest{TenantID: "tenant-a"}); err != want { //nolint:errorlint // the very same error is the contract
+		if _, err := svc.ListOrphanedTurnAdmissions(ctx, &ListOrphanedTurnAdmissionsRequest{TenantID: "tenant-a"}); !sameError(err, want) {
 			t.Errorf("list error = %v, want %v unchanged", err, want)
 		}
-		if _, err := svc.ClearOrphanedTurnAdmission(ctx, &ClearOrphanedTurnAdmissionRequest{TenantID: "tenant-a", AccountID: "a", SessionID: "s"}); err != want { //nolint:errorlint // the very same error is the contract
+		if _, err := svc.ClearOrphanedTurnAdmission(ctx, &ClearOrphanedTurnAdmissionRequest{TenantID: "tenant-a", AccountID: "a", SessionID: "s"}); !sameError(err, want) {
 			t.Errorf("clear error = %v, want %v unchanged", err, want)
 		}
 	}
