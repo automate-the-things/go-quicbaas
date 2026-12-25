@@ -193,7 +193,7 @@ type quicBaaS struct {
 	accountService            AccountService
 	fleetAdminService         FleetAdminService
 	fleetPlacementService     FleetPlacementService
-	fleetNodeJoinService      FleetNodeJoinService
+	fleetNodeDeclarations     FleetNodeDeclarationService
 	agentService              orchestration.AgentService
 	sdlcService               *SDLCService
 	promptService             atomic.Pointer[PromptService]
@@ -841,7 +841,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// which the server builds after the facade; it binds them then
 	// (FleetPlacementBinder). Until it does, every verb is unavailable.
 	svc.fleetPlacementService = NewFleetPlacementService(nil, nil)
-	svc.fleetNodeJoinService = NewFleetNodeJoinService()
+	svc.fleetNodeDeclarations = NewFleetNodeDeclarationService()
 	svc.wireProjectReferences()
 
 	// Pooled provider accounts. Metadata lives in the same orchestration KV
@@ -5524,12 +5524,12 @@ func (s *quicBaaS) FleetPlacement() FleetPlacementService {
 
 var _ FleetPlacementProvider = (*quicBaaS)(nil)
 
-// FleetNodeJoin implements FleetNodeJoinProvider.
-func (s *quicBaaS) FleetNodeJoin() FleetNodeJoinService {
-	return s.fleetNodeJoinService
+// FleetNodeDeclarations implements FleetNodeDeclarationProvider.
+func (s *quicBaaS) FleetNodeDeclarations() FleetNodeDeclarationService {
+	return s.fleetNodeDeclarations
 }
 
-var _ FleetNodeJoinProvider = (*quicBaaS)(nil)
+var _ FleetNodeDeclarationProvider = (*quicBaaS)(nil)
 
 // Agent returns the Agent service (returns nil if not configured).
 // Agent provides AI agent orchestration across multiple backends.

@@ -150,36 +150,27 @@ line. `--spec node.yaml --max-concurrent-jobs 2` deploys the spec with a
 capacity of 2; a flag left at its default never overrides the spec. The
 same rule applies to `fleet serve --config`.
 
-## Enrolling a declared node
+## Declaring a node
 
-A node can also be enrolled with no CLI run on the server host and no
-identity shipped to it by an operator (SPEC row `fleet-node-enrolment`). The
-tenant's API client (an infrastructure-as-code client, the SDK, the GUI)
-declares the node, and the node joins with the one-time credential the
-declaration returns:
+A tenant's API client declares the fleet nodes that may exist (SPEC row
+`fleet-node-enrolment`). Declaring is the first step of that row and is served
+over REST today. A machine cannot join by its declaration yet: joining comes
+with go-xkms's ACME, and until then a node enrolls as described above.
 
-1. `POST /api/v1/fleet/declared-nodes` with `{"name": "<dns-label>",
-   "dns_names": [...], "ttl_seconds": <n>}` (permission
-   `orchestrator:agent_register`) creates the declaration in the caller's
-   tenant and answers `201` with the declaration and its `join_token`. The
-   token is returned this once; the server keeps only its SHA-256. Its
-   lifetime is one hour by default and at most seven days. A name already
-   declared is `409`.
-2. The node calls `POST /api/v1/fleet/join` with `Authorization: Bearer
-   <join_token>`. The route is public: the credential is the authority. The
-   answer is the node's identity from the server's CA: `certificate_pem`,
-   `private_key_pem` and `ca_pem`, with `CN=agent-<name>`, `OU=agents`,
-   `O=<tenant>` and the tenant's SPIFFE URI SAN. The credential is consumed
-   by the first join; a replayed, wrong, expired or deleted credential is one
-   `401 invalid_token` that does not say which.
-3. The node enrolls with that identity at `POST /api/v1/fleet/enroll` over
-   mTLS, as every node does, and is listed.
+| Request | Permission | Answer |
+|---|---|---|
+| `POST /api/v1/fleet/declared-nodes` with `{"name": "<label>", "dns_names": [...]}` | `orchestrator:agent_register` | `201` with the declaration: `id`, `tenant_id`, `name`, `dns_names`, `created_at` |
+| `GET /api/v1/fleet/declared-nodes` | `orchestrator:status` | `declarations`, sorted by name; with `?name=<label>` the one of that name, or `404` |
+| `GET /api/v1/fleet/declared-nodes/{id}` | `orchestrator:status` | the declaration |
+| `DELETE /api/v1/fleet/declared-nodes/{id}` | `orchestrator:close` | `204`; the names are free again |
 
-`GET /api/v1/fleet/declared-nodes/{name}` (`orchestrator:status`) reads the
-declaration, never the credential; once joined it carries `joined_at` and the
-issued `certificate_serial`. `DELETE /api/v1/fleet/declared-nodes/{name}`
-(`orchestrator:close`) withdraws an unused credential; it does not revoke an
-identity already issued.
+`name` is a lower-case DNS label. It and up to 16 `dns_names` are reserved
+together in the tenant when the node is declared: a name another declaration
+holds is `409`, and nothing of the refused request is kept. No field can be
+changed; delete the declaration and declare the node again. The new one gets a
+new `id`, and an `id` is never reused. A tenant can declare 2048 nodes. A
+declaration holds no credential, and deleting it does not revoke a node's
+certificate.
 
 ## The address the control plane dials
 

@@ -22,7 +22,7 @@ DELETE /api/v1/kv/{type}/{key} permission kv:delete
 DELETE /api/v1/messaging/channels/{name} permission messaging:channel_delete
 DELETE /api/v1/messaging/subscribe/{id} permission messaging:unsubscribe
 DELETE /api/v1/objects/* permission objstore:delete
-DELETE /api/v1/fleet/declared-nodes/{name} permission orchestrator:close
+DELETE /api/v1/fleet/declared-nodes/{id} permission orchestrator:close
 DELETE /api/v1/state/{name} permission objstore:delete
 DELETE /api/v1/fleet/placements/{name} permission placement:manage
 DELETE /api/v1/fleet/{nodeID} permission orchestrator:close
@@ -173,7 +173,8 @@ GET /api/v1/ollama/models/{model} permission ollama:model_info
 GET /api/v1/fleet permission orchestrator:status
 GET /api/v1/fleet/placement-actuations permission placement:read
 GET /api/v1/fleet/placement-consents permission placement:read
-GET /api/v1/fleet/declared-nodes/{name} permission orchestrator:status
+GET /api/v1/fleet/declared-nodes permission orchestrator:status
+GET /api/v1/fleet/declared-nodes/{id} permission orchestrator:status
 GET /api/v1/fleet/placements permission placement:read
 GET /api/v1/fleet/placements/{name} permission placement:read
 GET /api/v1/fleet/placements/{name}/drift permission placement:read
@@ -361,7 +362,6 @@ POST /api/v1/agent-pools permission agents:write
 POST /api/v1/agents permission agents:write
 POST /api/v1/attestation/appraise-quote permission attestation:verify
 POST /api/v1/fleet/enroll public -:-
-POST /api/v1/fleet/join public -:-
 POST /api/v1/attestation/attest-container permission attestation:attest
 POST /api/v1/attestation/verify permission attestation:verify
 POST /api/v1/attestation/verify-chain permission attestation:verify
