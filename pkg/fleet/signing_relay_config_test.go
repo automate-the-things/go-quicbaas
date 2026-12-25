@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -115,7 +116,7 @@ func TestEnroll_AdvertisesTheSigningRelay(t *testing.T) {
 		require.True(t, ok, name)
 		backends, ok := metadata["backends"].(string)
 		require.True(t, ok, name)
-		got := strings.Contains(","+backends+",", ","+orchestration.FleetNodeTraitSigningRelay+",")
+		got := strings.Contains(","+backends+",", ","+fleetregistry.FleetNodeTraitSigningRelay+",")
 		require.Equal(t, tc.want, got, "%s: backends = %q", name, backends)
 	}
 }

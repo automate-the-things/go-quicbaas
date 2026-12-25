@@ -38,6 +38,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -171,12 +172,12 @@ func newRelayHarness(t *testing.T) *relayHarness {
 		Registration: &orchestration.FleetNode{
 			ID: "agent-relay", TenantID: "tenant-a", Name: "agent-02", Host: "bufnet", Backend: "acp",
 			Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
-			Capabilities: []string{"acp", orchestration.FleetNodeTraitSigningRelay},
+			Capabilities: []string{"acp", fleetregistry.FleetNodeTraitSigningRelay},
 		},
 		Backend:      "acp",
 		Logger:       logger,
 		ConnDialer:   h.dial,
-		SigningTrait: func() string { return orchestration.SigningAgentTrait("0123456789abcdef0123456789abcdef") },
+		SigningTrait: func() string { return fleetregistry.SigningAgentTrait("0123456789abcdef0123456789abcdef") },
 		SigningAudit: h.audit,
 	})
 	if err != nil {

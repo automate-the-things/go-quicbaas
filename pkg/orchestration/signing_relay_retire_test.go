@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // relayDaemonServer attaches every signing relay it is offered and then
@@ -64,7 +65,7 @@ func TestRemoteACPBackend_RetireKeepsAnAttachedSigningRelay(t *testing.T) {
 	daemon := &bufconnDaemon{lis: lis, server: server}
 
 	reg := newDaemonRegistration()
-	reg.Capabilities = []string{"acp", FleetNodeTraitSigningRelay}
+	reg.Capabilities = []string{"acp", fleetregistry.FleetNodeTraitSigningRelay}
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: reg, Backend: "acp", Logger: &agentTestLogger{}, ConnDialer: daemon.dialer(),
 	})

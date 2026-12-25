@@ -451,7 +451,7 @@ const FleetNodeTraitGPU = "gpu"
 // else. pkg/fleet appends the gpu trait on the REGISTER payload alone
 // (enrollment.go bootstrap), so a reconciliation that took the served list
 // wholesale would silently un-advertise a GPU on the first heartbeat.
-var fleetNodeCapabilityTraits = map[string]struct{}{FleetNodeTraitGPU: {}, FleetNodeTraitSigningRelay: {}}
+var fleetNodeCapabilityTraits = map[string]struct{}{FleetNodeTraitGPU: {}, fleetregistry.FleetNodeTraitSigningRelay: {}}
 
 // FleetNodeObservation is what a daemon reports about ITSELF on a heartbeat.
 //
@@ -501,7 +501,7 @@ type FleetNodeObservation struct {
 	SigningAgents []string
 
 	// SigningRelay reports whether the fleet node can serve a session's signing
-	// socket from a relay over its FleetRuntime link (FleetNodeTraitSigningRelay,
+	// socket from a relay over its FleetRuntime link (fleetregistry.FleetNodeTraitSigningRelay,
 	// go-quicbaas#1013), re-read on every heartbeat so the trait follows an
 	// fleet node that lost or gained its relay sockets root.
 	//
@@ -563,7 +563,7 @@ func (o *FleetNodeObservation) Validate() error {
 		}
 	}
 	for _, id := range o.SigningAgents {
-		if !validSigningRootID(id) {
+		if !fleetregistry.ValidSigningRootID(id) {
 			return &FleetRegistryError{
 				Sentinel: ErrFleetRegistryInvalidInput,
 				Message:  "heartbeat reported a malformed signing-root identifier " + strconv.Quote(id),
