@@ -104,7 +104,7 @@ func TestFleetNodeJoin_DeclareThenJoinOnce(t *testing.T) {
 	}
 	req := issuer.reqs[0]
 	if req.TenantID != "acme" || req.Hostname != "edge-1" || req.SPIFFETrustDomain != "example.org" ||
-		req.Subject.OrganizationalUnit != DefaultFleetNodeCertOU || len(req.ExtraDNSNames) != 1 || req.ExtraDNSNames[0] != "edge-1.lan" {
+		req.Subject.OrganizationalUnit != "acme" || len(req.ExtraDNSNames) != 1 || req.ExtraDNSNames[0] != "edge-1.lan" {
 		t.Fatalf("issued request = %+v", req)
 	}
 

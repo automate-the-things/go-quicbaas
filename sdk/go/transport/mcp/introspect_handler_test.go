@@ -28,6 +28,7 @@ const introspectTool = "quicbaas_introspecttoken"
 
 func TestIntrospectTokenOverMCP_Active(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		opts:     []Option{WithInsecurePlaintextCredentials()}, // the tool's arguments carry a secret (#3153)
 		wantTool: introspectTool,
 		assertArgs: func(t *testing.T, args map[string]interface{}) {
 			if args["token"] != "live" {
@@ -62,6 +63,7 @@ func TestIntrospectTokenOverMCP_Active(t *testing.T) {
 
 func TestIntrospectTokenOverMCP_InactiveCarriesOnlyActive(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		opts:     []Option{WithInsecurePlaintextCredentials()}, // the tool's arguments carry a secret (#3153)
 		wantTool: introspectTool,
 		result:   map[string]interface{}{"Active": false},
 	})
@@ -78,6 +80,7 @@ func TestIntrospectTokenOverMCP_InactiveCarriesOnlyActive(t *testing.T) {
 
 func TestIntrospectTokenOverMCP_MissingTokenIsInvalidInput(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		opts:          []Option{WithInsecurePlaintextCredentials()}, // the tool's arguments carry a secret (#3153)
 		wantTool:      introspectTool,
 		toolError:     true,
 		toolErrorCode: MCPInvalidInput,

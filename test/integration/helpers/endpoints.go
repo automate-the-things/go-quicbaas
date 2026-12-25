@@ -176,13 +176,27 @@ func GetRESTEndpoints() []string {
 // Unset variables stay unset. A set variable that matches no old URL is an
 // error, and on any error the environment is left unchanged.
 func RebindNodeURLs(before, after []string) error {
+	return rebindNodeVars("URL", "node URLs", before, after)
+}
+
+// RebindNodeGRPCEndpoints is RebindNodeURLs for the gRPC endpoints
+// QUICBAAS_NODE1_GRPC .. QUICBAAS_NODE4_GRPC: before[i] and after[i] are one
+// container's "host:port" gRPC endpoint before and after the restart.
+func RebindNodeGRPCEndpoints(before, after []string) error {
+	return rebindNodeVars("GRPC", "node gRPC endpoints", before, after)
+}
+
+// rebindNodeVars rebinds QUICBAAS_NODE<n>_<suffix> for n in 1..4 from the
+// matching before value to its after value; what names the variables in
+// errors.
+func rebindNodeVars(suffix, what string, before, after []string) error {
 	if len(before) != len(after) {
-		return fmt.Errorf("rebind node URLs: before has length %d, after has length %d", len(before), len(after))
+		return fmt.Errorf("rebind %s: before has length %d, after has length %d", what, len(before), len(after))
 	}
 
 	updates := make(map[string]string, 4)
 	for n := 1; n <= 4; n++ {
-		name := fmt.Sprintf("QUICBAAS_NODE%d_URL", n)
+		name := fmt.Sprintf("QUICBAAS_NODE%d_%s", n, suffix)
 		value, ok := os.LookupEnv(name)
 		if !ok {
 			continue
@@ -196,13 +210,13 @@ func RebindNodeURLs(before, after []string) error {
 			}
 		}
 		if !matched {
-			return fmt.Errorf("rebind node URLs: %s=%q matches no container's old URL", name, value)
+			return fmt.Errorf("rebind %s: %s=%q matches no container's old value", what, name, value)
 		}
 	}
 
 	for name, value := range updates {
 		if err := os.Setenv(name, value); err != nil {
-			return fmt.Errorf("rebind node URLs: set %s: %w", name, err)
+			return fmt.Errorf("rebind %s: set %s: %w", what, name, err)
 		}
 	}
 	return nil

@@ -335,7 +335,7 @@ func newContractBoundary(
 		SandboxPolicy:    orchestration.SandboxPolicyOptIn,
 		MountPolicy:      mountPolicy,
 		ContainerRuntime: containerRuntime,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		Workspaces:       workspaces,
 	})
 	if err != nil {
@@ -344,10 +344,10 @@ func newContractBoundary(
 
 	lis := bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:          rt,
-		BindAddr:         "bufnet",
-		Logger:           &testLogger{t: t},
-		ListenerOverride: lis,
+		Runtime:           rt,
+		BindAddr:          "bufnet",
+		Logger:            newTestLogger(t),
+		InProcessListener: lis,
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -368,7 +368,7 @@ func newContractBoundary(
 			Status:   orchestration.FleetNodeStatusRunning,
 		},
 		Backend: "acp",
-		Logger:  &testLogger{t: t},
+		Logger:  newTestLogger(t),
 		ConnDialer: func(_ context.Context, target string) (*grpc.ClientConn, error) {
 			return grpc.NewClient(
 				"passthrough:///"+target,

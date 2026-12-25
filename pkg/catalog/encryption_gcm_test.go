@@ -18,6 +18,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/fips140"
+	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -34,14 +35,17 @@ var (
 // by the earlier cipher.NewGCM code path, with its nonce stored beside it,
 // still decrypts.
 func TestAES128GCM_DecryptsLegacyCiphertext(t *testing.T) {
-	if fips140.Enabled() {
-		t.Skip("cipher.NewGCM with a caller-chosen nonce is not available in FIPS 140-only mode")
+	// Sealed by cipher.NewGCM. It is fixed here because FIPS 140-only mode
+	// refuses to seal with a caller-chosen nonce, and must still open it.
+	sealed, err := hex.DecodeString("cf80d62a4e1c69dc45bef7b6efb2ed1c124f28f1d25ccdedd0d97b583efac50df6b72d677e65")
+	require.NoError(t, err)
+	if !fips140.Enabled() {
+		block, err := aes.NewCipher(catalogGCMTestKey)
+		require.NoError(t, err)
+		legacy, err := cipher.NewGCM(block)
+		require.NoError(t, err)
+		require.Equal(t, legacy.Seal(nil, catalogGCMTestNonce, catalogGCMTestPlain, nil), sealed)
 	}
-	block, err := aes.NewCipher(catalogGCMTestKey)
-	require.NoError(t, err)
-	legacy, err := cipher.NewGCM(block)
-	require.NoError(t, err)
-	sealed := legacy.Seal(nil, catalogGCMTestNonce, catalogGCMTestPlain, nil)
 
 	m := &encryptionManager{}
 	plaintext, err := m.decryptAES128GCM(sealed, catalogGCMTestKey, catalogGCMTestNonce)
