@@ -67,7 +67,7 @@ client, err := quicbaas.NewClient("https://quicbaas.example.com:8443",
 | `WithMCPAuthToken(token)` | Send a bearer token obtained elsewhere (WebAuthn, smartcard, client credentials) |
 | `WithMCPCredentials(user, pass)` | Log in by calling the `quicbaas_login` tool before the first authenticated call. The server serves no tool of that name, so use `WithMCPAuthToken` |
 
-The server's public tools are `quicbaas_liveness` and `quicbaas_readiness`.
+The server's public tools are `qrdb_health`, `quicbaas_liveness` and `quicbaas_readiness`.
 
 Limits:
 
