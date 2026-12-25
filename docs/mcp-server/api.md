@@ -97,7 +97,7 @@ server:
   mcp:
     enabled: true
     port: 11443
-    # bind_address: 10.0.0.5   # optional; must match the REST and gRPC bind host
+    # bind_address: 192.0.2.5   # optional; must match the REST and gRPC bind host
 ```
 
 To bind on an interface other than `server.host`, give every enabled listener
@@ -106,13 +106,13 @@ the same `bind_address`:
 ```yaml
 server:
   rest:
-    bind_address: 10.0.0.5
+    bind_address: 192.0.2.5
   grpc:
-    bind_address: 10.0.0.5
+    bind_address: 192.0.2.5
   mcp:
     enabled: true
     port: 11443
-    bind_address: 10.0.0.5
+    bind_address: 192.0.2.5
 ```
 
 The listener's settings:

@@ -851,7 +851,7 @@ The WebAuthn ceremony policy keys (`assurance`, `resident_key_requirement`,
 > be a domain, not an IP literal.
 >
 > **A node reached by IP address needs an explicit `rp_id`.** If `server.host`
-> is a routable IP literal (a LAN address such as `192.168.1.50`, or an IPv6
+> is a routable IP literal (an address such as `192.0.2.50`, or an IPv6
 > address other than `::` / `::1`) and `iam.webauthn.rp_id` is not set,
 > configuration validation refuses the configuration at load, before any
 > listener starts, with an error on `iam.webauthn.rp_id`. A browser rejects
