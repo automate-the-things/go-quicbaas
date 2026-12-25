@@ -326,6 +326,13 @@ type Config struct {
 	MCPCertFile string `json:"mcp_cert_file,omitempty" yaml:"mcp_cert_file,omitempty"`
 	MCPKeyFile  string `json:"mcp_key_file,omitempty" yaml:"mcp_key_file,omitempty"`
 
+	// CRIEndpoint is the Unix socket this agent serves the Kubernetes CRI on:
+	// an absolute path, or unix:///path as a kubelet's containerRuntimeEndpoint
+	// writes it. Empty serves none. An agent built without the kubernetes
+	// build tag refuses to start with one set. Whoever can dial the socket
+	// controls this node's containers, so keep it outside every mount root.
+	CRIEndpoint string `json:"cri_endpoint,omitempty" yaml:"cri_endpoint,omitempty"`
+
 	// LegacyContainerOwners are owner label values an earlier quicbaasd on
 	// this host stamped on the sandbox containers it ran itself: its
 	// orchestration service's "orchestrator:<absolute storage.data_dir>" and
@@ -366,6 +373,9 @@ func (c *Config) Validate() error {
 		return &SentinelDetailError{Sentinel: ErrConfigFieldRequired, Detail: "server_ca_file"}
 	}
 	if err := c.validateBackends(); err != nil {
+		return err
+	}
+	if _, err := c.CRISocketPath(); err != nil {
 		return err
 	}
 	switch c.ContainerRuntime {
@@ -690,6 +700,28 @@ var (
 	// control plane could never dial.
 	ErrConfigInvalidAdvertiseAddr = errors.New("agent: advertise address must be a dialable host:port")
 )
+
+// ErrConfigInvalidCRIEndpoint reports a cri_endpoint that does not name a Unix
+// socket this agent can bind.
+var ErrConfigInvalidCRIEndpoint = errors.New("agent: CRI endpoint must be an absolute unix socket path")
+
+// maxUnixSocketPath is the longest socket path linux binds (sun_path, less its
+// terminator).
+const maxUnixSocketPath = 107
+
+// CRISocketPath is the path of the Unix socket CRIEndpoint names, or empty
+// when no CRI endpoint is configured.
+func (c *Config) CRISocketPath() (string, error) {
+	endpoint := strings.TrimSpace(c.CRIEndpoint)
+	if endpoint == "" {
+		return "", nil
+	}
+	path := filepath.Clean(strings.TrimPrefix(endpoint, "unix://"))
+	if !filepath.IsAbs(path) || path == "/" || len(path) > maxUnixSocketPath {
+		return "", &SentinelDetailError{Sentinel: ErrConfigInvalidCRIEndpoint, Detail: fmt.Sprintf("cri_endpoint: %q", c.CRIEndpoint)}
+	}
+	return path, nil
+}
 
 // validateAdvertiseAddr refuses an advertised address the control plane could
 // never dial. An empty one is fine: the control plane derives the address.

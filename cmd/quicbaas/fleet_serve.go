@@ -85,6 +85,7 @@ var (
 	serveMCPEndpoint      string
 	serveMCPCertFile      string
 	serveMCPKeyFile       string
+	serveCRIEndpoint      string
 	serveEnrollRetry      time.Duration
 	serveEnrollRetryMax   time.Duration
 	serveConfigFile       string
@@ -169,6 +170,7 @@ Examples:
 	cmd.Flags().StringVar(&serveMCPEndpoint, "mcp-endpoint", "", "Fully-qualified https://host:port/mcp address spawned agents dial for the \"quicbaas\" MCP preset. Empty leaves the preset unresolved.")
 	cmd.Flags().StringVar(&serveMCPCertFile, "mcp-cert", "", "Path to the PEM-encoded client certificate spawned agents present to --mcp-endpoint: a client-auth-only certificate of their own, never the node certificate")
 	cmd.Flags().StringVar(&serveMCPKeyFile, "mcp-key", "", "Path to the PEM-encoded private key of --mcp-cert")
+	cmd.Flags().StringVar(&serveCRIEndpoint, "cri-endpoint", "", "Unix socket this agent serves the Kubernetes CRI (runtime.v1) on, as an absolute path or unix:///path; a kubelet's containerRuntimeEndpoint names it. Whoever can dial it controls this node's containers: keep it outside every mount root. Needs an agent built with -tags kubernetes. Empty serves none.")
 
 	for _, flag := range serveRequiredFlags {
 		if err := cmd.MarkFlagRequired(flag); err != nil {
@@ -224,6 +226,14 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	if rtErr != nil {
 		return formatError(rtErr)
 	}
+
+	// Before enrollment: a kubelet needs its runtime while the control plane is
+	// still unreachable. Stopped before the work dir is released.
+	stopCRI, criErr := startCRIEndpoint(cfg, logger)
+	if criErr != nil {
+		return formatError(criErr)
+	}
+	defer stopCRI()
 
 	httpClient, hcErr := buildFleetHTTPClient(cfg)
 	if hcErr != nil {
@@ -773,6 +783,7 @@ func buildServeConfig() (*fleet.Config, error) {
 		MCPEndpoint:              serveMCPEndpoint,
 		MCPCertFile:              serveMCPCertFile,
 		MCPKeyFile:               serveMCPKeyFile,
+		CRIEndpoint:              serveCRIEndpoint,
 	}
 	return cfg, nil
 }
