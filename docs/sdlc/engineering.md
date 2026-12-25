@@ -48,12 +48,12 @@ a file is edited.
 - **Tenancy is the caller's own.** The tenant bound to the request by the
   authenticator wins; a `tenant_id` query naming another tenant is refused
   rather than honoured (`sdlcTenant`, `pkg/api/rest/handlers_sdlc.go`, and its
-  gRPC twin in `pkg/api/grpc/server_sdlc.go`).
+  gRPC twin in `pkg/sdlc/api/grpc_sdlc.go`).
 
 ## Error semantics and the status mapping
 
 `respondSDLCError` (`pkg/api/rest/handlers_sdlc.go`) and its gRPC twin
-`convertSDLCError` (`pkg/api/grpc/server_sdlc.go`) are the two mappings; Unix
+`convertSDLCError` (`pkg/sdlc/api/grpc_sdlc.go`) are the two mappings; Unix
 inherits the gRPC one verbatim and QUIC the REST one. Both first answer the
 service layer's reference errors: `ReferenceNotFoundError` is `400` /
 `InvalidArgument` and `ReferenceUnavailableError` is `503`, naming the field

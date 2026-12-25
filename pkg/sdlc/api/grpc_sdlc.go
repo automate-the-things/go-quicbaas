@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package grpc
+package api
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -68,7 +69,7 @@ func (s *SDLCServer) sdlcService() (*service.SDLCService, error) {
 func sdlcTenant(ctx context.Context, requested string) (string, error) {
 	tenantID, err := tenantctx.Target(ctx, "grpc.SDLC", requested)
 	if err != nil {
-		return "", toProtoError(err)
+		return "", grpcapi.StatusError(err)
 	}
 	return tenantID, nil
 }
@@ -383,7 +384,7 @@ func (s *SDLCServer) ListForges(_ context.Context, _ *pb.ListForgesRequest) (*pb
 
 // convertSDLCError maps the module's typed errors onto gRPC codes.
 func convertSDLCError(err error) error {
-	if mapped, ok := referenceStatus(err); ok {
+	if mapped, ok := grpcapi.ReferenceStatus(err); ok {
 		return mapped
 	}
 	var (
@@ -392,8 +393,8 @@ func convertSDLCError(err error) error {
 		projectMissing *service.ProjectNotFoundError
 		bindBusy       *sdlc.BindInProgressError
 	)
-	if isAgentCatalogError(err) {
-		return agentCatalogStatusError(err)
+	if mapped, ok := grpcapi.AgentCatalogStatus(err); ok {
+		return mapped
 	}
 	switch {
 	case stderrors.Is(err, sdlc.ErrNotFound), stderrors.As(err, &projectMissing), stderrors.Is(err, orchestration.ErrProjectNotFound),
@@ -432,8 +433,8 @@ func bindingFromProto(p *pb.ProjectBinding) *sdlc.ProjectBinding {
 		Verification:    append([]string(nil), p.Verification...),
 		MaxReviewRounds: int(p.MaxReviewRounds),
 	}
-	b.Worker = AgentRefFromProto(p.GetWorker())
-	b.Triage = AgentRefFromProto(p.GetTriage())
+	b.Worker = grpcapi.AgentRefFromProto(p.GetWorker())
+	b.Triage = grpcapi.AgentRefFromProto(p.GetTriage())
 	if p.Forge != nil {
 		b.Forge = sdlc.ForgeConfig{
 			Type: sdlc.ForgeType(p.Forge.Type), BaseURL: p.Forge.BaseUrl, Owner: p.Forge.Owner, Repo: p.Forge.Repo,
@@ -509,9 +510,9 @@ func bindingToProto(b *sdlc.ProjectBinding) *pb.ProjectBinding {
 		OpenPrCap:          int32(b.OpenPRCap),
 		Hooks:              hooksToProto(b.Hooks),
 		Clustering:         &pb.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: int32(b.Clustering.MaxSize)},
-		Triage:             AgentRefToProto(b.Triage),
+		Triage:             grpcapi.AgentRefToProto(b.Triage),
 		Strategy:           b.Strategy,
-		Worker:             AgentRefToProto(b.Worker),
+		Worker:             grpcapi.AgentRefToProto(b.Worker),
 		Verification:       append([]string(nil), b.Verification...),
 		MaxReviewRounds:    int32(b.MaxReviewRounds),
 		Ranking: &pb.RankingPolicy{
@@ -526,8 +527,8 @@ func bindingToProto(b *sdlc.ProjectBinding) *pb.ProjectBinding {
 			ForbiddenPathsRef:      b.Onboarding.ForbiddenPathsRef,
 			LabelColors:            copyStringMap(b.Onboarding.LabelColors),
 		},
-		CreatedAtUnix: unixOrZero(b.CreatedAt),
-		UpdatedAtUnix: unixOrZero(b.UpdatedAt),
+		CreatedAtUnix: grpcapi.UnixSeconds(b.CreatedAt),
+		UpdatedAtUnix: grpcapi.UnixSeconds(b.UpdatedAt),
 	}
 }
 
@@ -621,7 +622,7 @@ func reviewerSelectionToProto(s *sdlc.ReviewerSelection) *pb.ReviewerSelection {
 	return &pb.ReviewerSelection{
 		ProjectId: s.ProjectID, PullRequest: int32(s.PullRequest), Profile: s.Profile,
 		Overridden: s.Overridden, CountsTowardMerge: s.CountsTowardMerge,
-		StatusContext: s.StatusContext, UpdatedAtUnix: unixOrZero(s.UpdatedAt),
+		StatusContext: s.StatusContext, UpdatedAtUnix: grpcapi.UnixSeconds(s.UpdatedAt),
 		Redispatched: s.Redispatched,
 	}
 }
@@ -662,7 +663,7 @@ func conformanceToProto(r *sdlc.ConformanceReport) *pb.ConformanceReport {
 	out := &pb.ConformanceReport{
 		ProjectId: r.ProjectID, TenantId: r.TenantID, Repo: r.Repo,
 		Conformant: r.Conformant, WebhookUrl: r.WebhookURL,
-		CheckedAtUnix: unixOrZero(r.CheckedAt),
+		CheckedAtUnix: grpcapi.UnixSeconds(r.CheckedAt),
 		Checks:        make([]*pb.ConformanceCheckResult, 0, len(r.Checks)),
 		Findings:      make([]*pb.ConformanceFinding, 0, len(r.Findings)),
 	}
@@ -686,7 +687,7 @@ func openWorkToProto(w *sdlc.OpenWork) *pb.OpenWork {
 	}
 	out := &pb.OpenWork{
 		ProjectId: w.ProjectID, Repo: w.Repo, Agent: w.Agent,
-		ReadAtUnix:   unixOrZero(w.ReadAt),
+		ReadAtUnix:   grpcapi.UnixSeconds(w.ReadAt),
 		PullRequests: make([]*pb.OpenPullRequest, 0, len(w.PullRequests)),
 		Issues:       make([]*pb.OpenIssue, 0, len(w.Issues)),
 	}
@@ -694,13 +695,13 @@ func openWorkToProto(w *sdlc.OpenWork) *pb.OpenWork {
 		out.PullRequests = append(out.PullRequests, &pb.OpenPullRequest{
 			Number: int32(pr.Number), Title: pr.Title, HeadRef: pr.HeadRef, HeadSha: pr.HeadSHA,
 			CiState: string(pr.CIState), ReviewState: string(pr.ReviewState), Url: pr.URL,
-			CreatedAtUnix: unixOrZero(pr.Created), AgeSeconds: pr.AgeSeconds,
+			CreatedAtUnix: grpcapi.UnixSeconds(pr.Created), AgeSeconds: pr.AgeSeconds,
 		})
 	}
 	for _, issue := range w.Issues {
 		out.Issues = append(out.Issues, &pb.OpenIssue{
 			Number: int32(issue.Number), Title: issue.Title, Labels: append([]string(nil), issue.Labels...),
-			Url: issue.URL, CreatedAtUnix: unixOrZero(issue.Created), AgeSeconds: issue.AgeSeconds,
+			Url: issue.URL, CreatedAtUnix: grpcapi.UnixSeconds(issue.Created), AgeSeconds: issue.AgeSeconds,
 		})
 	}
 	return out
@@ -718,24 +719,24 @@ func deliveryToProto(d *sdlc.Delivery) *pb.Delivery {
 			Number: int32(d.PullRequest.Number), Url: d.PullRequest.URL, State: string(d.PullRequest.State),
 			Title: d.PullRequest.Title, Base: d.PullRequest.Base,
 		},
-		Version: d.Version, CreatedAtUnix: unixOrZero(d.CreatedAt), UpdatedAtUnix: unixOrZero(d.UpdatedAt),
+		Version: d.Version, CreatedAtUnix: grpcapi.UnixSeconds(d.CreatedAt), UpdatedAtUnix: grpcapi.UnixSeconds(d.UpdatedAt),
 	}
 	for _, r := range d.Reviews {
 		out.Reviews = append(out.Reviews, &pb.ReviewRecord{
 			Reviewer: r.Reviewer, ModelFamily: r.ModelFamily, Verdict: string(r.Verdict), HeadSha: r.HeadSHA,
-			ExternalId: r.ExternalID, Round: int32(r.Round), Findings: r.Findings, SubmittedAtUnix: unixOrZero(r.SubmittedAt),
+			ExternalId: r.ExternalID, Round: int32(r.Round), Findings: r.Findings, SubmittedAtUnix: grpcapi.UnixSeconds(r.SubmittedAt),
 		})
 	}
 	for _, c := range d.Checks {
 		out.Checks = append(out.Checks, &pb.CheckRecord{
-			Name: c.Name, HeadSha: c.HeadSHA, Status: string(c.Status), ForgeRunId: c.ForgeRunID, FinishedAtUnix: unixOrZero(c.FinishedAt),
+			Name: c.Name, HeadSha: c.HeadSHA, Status: string(c.Status), ForgeRunId: c.ForgeRunID, FinishedAtUnix: grpcapi.UnixSeconds(c.FinishedAt),
 		})
 	}
 	for _, r := range d.SupersededRuns {
 		out.SupersededRuns = append(out.SupersededRuns, &pb.SupersessionRecord{
 			Name: r.Name, ForgeRunId: r.ForgeRunID, HeadSha: r.HeadSHA, SupersededBy: r.SupersededBy,
 			Status: string(r.Status), Disposition: string(r.Disposition), Detail: r.Detail,
-			ObservedAtUnix: unixOrZero(r.ObservedAt),
+			ObservedAtUnix: grpcapi.UnixSeconds(r.ObservedAt),
 		})
 	}
 	return out

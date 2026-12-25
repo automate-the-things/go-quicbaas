@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package grpc
+package api
 
 import (
 	"context"
@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 )
 
@@ -35,9 +36,9 @@ func (s *SDLCServer) GetWorkerImageStatus(ctx context.Context, _ *pb.GetWorkerIm
 	if err != nil {
 		return nil, convertWorkerImageError(err)
 	}
-	var n responseNarrower
+	var n grpcapi.ResponseNarrower
 	out := workerImageStatusToProto(&n, st)
-	if err := n.err(); err != nil {
+	if err := n.Err(); err != nil {
 		return nil, err
 	}
 	return &pb.GetWorkerImageStatusResponse{Status: out}, nil
@@ -53,9 +54,9 @@ func (s *SDLCServer) RefreshWorkerImage(ctx context.Context, _ *pb.RefreshWorker
 	if err != nil {
 		return nil, convertWorkerImageError(err)
 	}
-	var n responseNarrower
+	var n grpcapi.ResponseNarrower
 	out := workerImageStatusToProto(&n, st)
-	if err := n.err(); err != nil {
+	if err := n.Err(); err != nil {
 		return nil, err
 	}
 	return &pb.RefreshWorkerImageResponse{Status: out}, nil
@@ -75,11 +76,11 @@ func convertWorkerImageError(err error) error {
 	}
 }
 
-func workerImageStatusToProto(n *responseNarrower, st workerimage.Status) *pb.WorkerImageStatus {
+func workerImageStatusToProto(n *grpcapi.ResponseNarrower, st workerimage.Status) *pb.WorkerImageStatus {
 	out := &pb.WorkerImageStatus{
 		Serving:          st.Serving,
 		Running:          st.Running,
-		RunningSinceUnix: unixOrZero(st.RunningSince),
+		RunningSinceUnix: grpcapi.UnixSeconds(st.RunningSince),
 		Queued:           st.Queued,
 	}
 	if st.Last != nil {
@@ -88,12 +89,12 @@ func workerImageStatusToProto(n *responseNarrower, st workerimage.Status) *pb.Wo
 	return out
 }
 
-func workerImageReportToProto(n *responseNarrower, r *workerimage.Report) *pb.WorkerImageReport {
+func workerImageReportToProto(n *grpcapi.ResponseNarrower, r *workerimage.Report) *pb.WorkerImageReport {
 	return &pb.WorkerImageReport{
 		Trigger:        string(r.Trigger),
 		Outcome:        string(r.Outcome),
-		StartedAtUnix:  unixOrZero(r.StartedAt),
-		FinishedAtUnix: unixOrZero(r.FinishedAt),
+		StartedAtUnix:  grpcapi.UnixSeconds(r.StartedAt),
+		FinishedAtUnix: grpcapi.UnixSeconds(r.FinishedAt),
 		Latest:         &pb.WorkerImageAgents{ClaudeCode: r.Latest.ClaudeCode, Codex: r.Latest.Codex},
 		Stale:          append([]string(nil), r.Stale...),
 		Skipped:        append([]string(nil), r.Skipped...),
@@ -109,13 +110,13 @@ func workerImageReportToProto(n *responseNarrower, r *workerimage.Report) *pb.Wo
 	}
 }
 
-func workerImageBoundToProto(n *responseNarrower, bound []workerimage.BoundImage) []*pb.WorkerImageBound {
+func workerImageBoundToProto(n *grpcapi.ResponseNarrower, bound []workerimage.BoundImage) []*pb.WorkerImageBound {
 	out := make([]*pb.WorkerImageBound, 0, len(bound))
 	for _, b := range bound {
 		out = append(out, &pb.WorkerImageBound{
 			Image:  b.Image,
 			Agents: &pb.WorkerImageAgents{ClaudeCode: b.Agents.ClaudeCode, Codex: b.Agents.Codex},
-			Uses:   n.int32("bound.uses", b.Uses),
+			Uses:   n.Int32("bound.uses", b.Uses),
 			Stale:  b.Stale,
 		})
 	}
