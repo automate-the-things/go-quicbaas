@@ -22,7 +22,7 @@ the Go SDK, `QRDBCreateIfAbsent`, and the QuicBaaS entity services
   the server's route table (`pkg/api/rest/routes.go`) serves that pair.
 - **QUIC**: `sdk/go/transport/quic` embeds the REST transport and only swaps
   its HTTP client for an HTTP/3 one, so a QUIC row is its REST row over
-  HTTP/3. The server registers no HTTP/3 listener.
+  HTTP/3, on the REST port.
 - **gRPC**: whether `sdk/go/transport/grpc` reaches a method of the
   `quicbaas.v1.QuicBaaS` service (`api/proto/quicbaas.proto`).
 - **Unix**: the Unix transport is the gRPC transport over a Unix socket, so

@@ -39,8 +39,8 @@ the namespace. `MISSING` means that the transport has no working operation.
 | Health | MISSING | `GET /health` | `Health` | `quicbaas_vector_health` | `vector:namespace_list` |
 
 - The Unix socket carries gRPC.
-- QUIC is the REST row over HTTP/3 in the SDK. The server does not serve
-  HTTP/3; see [the multiprotocol page](../multiprotocol-api/architecture.md).
+- QUIC is the REST row over HTTP/3, on the REST port; see
+  [the multiprotocol page](../multiprotocol-api/architecture.md).
 - The permission column is the REST permission.
 - Each `qrdb_vector_<verb>` tool also has the name `quicbaas_vector_<verb>`.
   The SDK calls the second name.

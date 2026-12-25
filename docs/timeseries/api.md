@@ -20,8 +20,8 @@ operation. All REST paths start with `/api/v1/timeseries`.
 | List metrics | MISSING | `GET /metrics` | `TSListMetrics` | `qrdb_ts_list_metrics` | `quicbaas.TimeSeries/ListMetrics` | `timeseries:query` |
 
 - The Unix socket carries gRPC.
-- QUIC is the REST row over HTTP/3 in the SDK. The server does not serve
-  HTTP/3; see [the multiprotocol page](../multiprotocol-api/architecture.md).
+- QUIC is the REST row over HTTP/3, on the REST port; see
+  [the multiprotocol page](../multiprotocol-api/architecture.md).
 - The permission column is the REST permission. `POST /query` needs
   `timeseries:write` although it only reads.
 

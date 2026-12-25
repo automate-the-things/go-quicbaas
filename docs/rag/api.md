@@ -22,8 +22,8 @@ language model.
 | Read the size of an index | `MISSING` | `MISSING` | `MISSING` | `quicbaas_rag_index_status` | `MISSING` | `rag:query` |
 
 - The gRPC service is `quicbaas.rag.v1.RAGService`. The Unix socket carries gRPC.
-- QUIC is the REST row over HTTP/3 in the SDK. The server does not serve HTTP/3;
-  see [the multiprotocol page](../multiprotocol-api/architecture.md).
+- QUIC is the REST row over HTTP/3, on the REST port; see
+  [the multiprotocol page](../multiprotocol-api/architecture.md).
 
 ## Query
 

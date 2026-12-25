@@ -16,8 +16,7 @@ list-paging contract, the MCP tool reference) is in
 ## Transports
 
 - **Unix** carries the gRPC calls over a Unix domain socket.
-- **QUIC** is the SDK's REST client over HTTP/3. No component in this
-  repository serves HTTP/3, so a QUIC client needs an HTTP/3 front end
+- **QUIC** is the SDK's REST client over HTTP/3, on the REST port
   ([multiprotocol API](../multiprotocol-api/architecture.md)).
 - **Embedded** calls the node's services in process.
 - `MISSING` marks a transport that does not carry the call.
