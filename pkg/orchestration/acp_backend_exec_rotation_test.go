@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -395,5 +396,110 @@ func TestACPBackend_ResumeExecContainer_FailedReplayLeavesNothing(t *testing.T) 
 			}
 			assertDirGone(t, execCredentialDir(t, runtime, 1))
 		})
+	}
+}
+
+// rotateOffA asks the backend to move the session to another account in place.
+func rotateOffA(ctx context.Context, backend *ACPBackend, sessionID string, persistent bool) error {
+	_, err := backend.RotateAccount(ctx, &RotateAccountRequest{
+		SessionID: sessionID,
+		Spawn: &SpawnRequest{
+			WorkDir:        "/tmp",
+			Persistent:     persistent,
+			SandboxMode:    SandboxModeRequired,
+			ContainerImage: "codex:test",
+			AccountAuto:    true,
+			AccountExclude: []string{"acct-a"},
+		},
+	})
+	return err
+}
+
+// assertStillOnA fails unless the live session is still on acct-a with the
+// environment it had, and its mounted credential is still on disk.
+func assertStillOnA(t *testing.T, backend *ACPBackend, sessionID, credentialDir string, env map[string]string) {
+	t.Helper()
+	assertOnlyCredential(t, credentialDir, "acct-a")
+	live := liveACPSession(t, backend, sessionID)
+	if live.accountID != "acct-a" {
+		t.Fatalf("live accountID = %q, want acct-a", live.accountID)
+	}
+	if !maps.Equal(live.env, env) {
+		t.Fatalf("live environment = %v, want it unchanged: %v", live.env, env)
+	}
+}
+
+func TestACPBackend_RotateAccount_RefusesSandboxedExecSession(t *testing.T) {
+	backend, runtime := newSandboxedExecAccountBackend(t, codexExecConfig())
+	ctx := execRotationContext(t)
+	sessionID, credentialDir := spawnExecSessionOnA(ctx, t, backend, runtime, true)
+	env := maps.Clone(liveACPSession(t, backend, sessionID).env)
+
+	err := rotateOffA(ctx, backend, sessionID, true)
+	var unsupported *SessionRotateUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("RotateAccount() = %v, want SessionRotateUnsupportedError", err)
+	}
+	if !strings.Contains(unsupported.Reason, "mounted into the running container") {
+		t.Fatalf("Reason = %q, want it to name the mounted credential", unsupported.Reason)
+	}
+	assertStillOnA(t, backend, sessionID, credentialDir, env)
+}
+
+// A session that cannot be resumed must not be closed for a rotation, so the
+// answer is not the one that routes the caller to close and resume.
+func TestACPBackend_RotateAccount_NonPersistentSandboxedSessionKeepsItsAccount(t *testing.T) {
+	backend, runtime := newSandboxedExecAccountBackend(t, codexExecConfig())
+	ctx := execRotationContext(t)
+	sessionID, credentialDir := spawnExecSessionOnA(ctx, t, backend, runtime, false)
+	env := maps.Clone(liveACPSession(t, backend, sessionID).env)
+
+	err := rotateOffA(ctx, backend, sessionID, false)
+	var notRotatable *SessionNotRotatableError
+	if !errors.As(err, &notRotatable) {
+		t.Fatalf("RotateAccount() = %v, want SessionNotRotatableError", err)
+	}
+	var unsupported *SessionRotateUnsupportedError
+	if errors.As(err, &unsupported) {
+		t.Fatalf("RotateAccount() = %v, which would close a session that cannot be resumed", err)
+	}
+	assertStillOnA(t, backend, sessionID, credentialDir, env)
+	if got := runtime.removedIDs(); len(got) != 0 {
+		t.Fatalf("removed containers = %v, want none", got)
+	}
+}
+
+func TestACPBackend_RotateAccount_SandboxedExecSessionMovesByResume(t *testing.T) {
+	backend, runtime := newSandboxedExecAccountBackend(t, codexExecConfig())
+	ctx := execRotationContext(t)
+	sessionID, firstDir := spawnExecSessionOnA(ctx, t, backend, runtime, true)
+
+	spawn := execRotationSpawn(sessionID, true)
+	_, err := backend.RotateAccount(ctx, &RotateAccountRequest{SessionID: sessionID, Spawn: spawn})
+	var unsupported *SessionRotateUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("RotateAccount() = %v, want SessionRotateUnsupportedError", err)
+	}
+	closeOnA(ctx, t, backend, sessionID, firstDir)
+
+	runtime.script("ctr-2", &ExecResult{Stdout: codexRealStream}, nil)
+	if _, err := backend.Resume(ctx, &ResumeRequest{
+		SessionID:  sessionID,
+		Spawn:      spawn,
+		Transcript: execRotationTranscript(sessionID),
+	}); err != nil {
+		t.Fatalf("Resume() with the declined request: %v", err)
+	}
+	assertOnlyCredential(t, execCredentialDir(t, runtime, 1), "acct-b")
+
+	if _, err := backend.Prompt(ctx, &PromptRequest{SessionID: sessionID, Prompt: "go on"}); err != nil {
+		t.Fatalf("Prompt() on the new account: %v", err)
+	}
+	execs := runtime.execs()
+	if last := execs[len(execs)-1]; last.ContainerID != "ctr-2" {
+		t.Fatalf("the prompt ran in %q, want the new container", last.ContainerID)
+	}
+	if err := backend.Close(ctx, sessionID); err != nil {
+		t.Fatalf("Close() after the resume: %v", err)
 	}
 }
