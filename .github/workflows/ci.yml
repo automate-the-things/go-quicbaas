@@ -5553,8 +5553,8 @@ jobs:
     # `Integration [selected shards]` on a partial run, which no proof takes.
     strategy:
       fail-fast: false
-      # At most four Integration shards on a self-hosted runner, where eight concurrent buildx builders with their state volumes fill the disk (#3078); all eight on GitHub-hosted runners, one VM per shard (#3199). Same hosted test as IN_IMAGE_MEMORY.
-      max-parallel: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && 4 || 8 }}
+      # CUSTOMIZE (#4163): on self-hosted runners, as many shards at once as there are runners for them (CI_SELF_HOSTED_BIGDISK_DOCKER), four when the variable gives no number; more builders at once use more disk (#3078), and each job removes its builder and state volume when it ends (#3075); all eight on GitHub-hosted runners, one machine per shard (#3199). Same hosted test as IN_IMAGE_MEMORY.
+      max-parallel: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && (vars.CI_SELF_HOSTED_BIGDISK_DOCKER > 0 && fromJSON(vars.CI_SELF_HOSTED_BIGDISK_DOCKER) || 4) || 8 }}
       # #3518: integration-shards' IT_SHARDS, every shard or the selected ones.
       matrix: ${{ fromJSON(needs.integration-shards.outputs.matrix) }}
     # Each shard's limit is its IT_SHARDS minutes; the test binaries are
