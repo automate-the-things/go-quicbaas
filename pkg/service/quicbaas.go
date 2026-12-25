@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -488,6 +489,13 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			kmsImpl.SetKVStore(svc.kvStoreProvider(1))
 		}
 		svc.kmsService = kmsImpl
+		// Versioned signing (policy documents) honours a generation that
+		// UpdateKeyStatus disabled while the key as a whole stays enabled.
+		if guarded, ok := kmsManager.(interface {
+			SetVersionStatusGuard(kms.VersionStatusGuard)
+		}); ok {
+			guarded.SetVersionStatusGuard(kmsImpl.signingVersionGuard)
+		}
 	}
 
 	// schedulerStarted is true only once SchedulerEngine.Start has
@@ -563,6 +571,14 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 					if logger != nil {
 						logger.Warnf("Failed to register test handler '%s': %v", handler.Name(), err)
 					}
+				}
+			}
+
+			// The embedding node's handlers, before the engine starts: a due
+			// job whose handler is missing is failed for good.
+			for _, h := range b.schedulerHandlers {
+				if err := svc.schedulerEngine.RegisterHandler(h.name, h.handler); err != nil {
+					return nil, fmt.Errorf("register scheduler handler %q: %w", h.name, err)
 				}
 			}
 

@@ -91,9 +91,6 @@ const serviceCleanupTimeout = 30 * time.Second
 // holding it, and every later recovery pass, without end.
 const serviceInitTimeout = 10 * time.Minute
 
-// newServiceContainers builds the engine the configured launcher runs
-// services on. Tests replace it with a fake; production detects docker or
-// podman.
 // serviceHostName names the node agent co-located with this server.
 var serviceHostName = func() (string, error) {
 	h, err := os.Hostname()
@@ -103,6 +100,9 @@ var serviceHostName = func() (string, error) {
 	return h, err
 }
 
+// newServiceContainers builds the engine the configured launcher runs
+// services on. Tests replace it with a fake; production detects docker or
+// podman.
 var newServiceContainers = func(log interfaces.Logger) (serviceContainers, error) {
 	return orchestration.NewExecContainerRuntime(log)
 }
@@ -111,7 +111,9 @@ var newServiceContainers = func(log interfaces.Logger) (serviceContainers, error
 // composed with (WithServicePlane), or nil when it was composed without one:
 // there is no operator switch for it. The composer's Verifier is the only
 // manifest trust; the node adds none. A runtime without a Launcher gets the
-// node's own container launcher. No Appraiser is added, so without the
+// node's own container launcher, whose engine attaches manifest volumes
+// through the composer's Volumes provider (serviceVolumeEngine); the
+// volume runtime's closer is kept for Shutdown. No Appraiser is added, so without the
 // composer's the rollout controller is not built and a release redeploy
 // stays refused.
 func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, error) {
@@ -122,7 +124,7 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 	if rt.Launcher != nil {
 		return &rt, nil
 	}
-	engine, err := newServiceContainers(logger.NewAdapter(s.logger))
+	engine, err := s.serviceEngine()
 	if err != nil {
 		return nil, fmt.Errorf("%w: no container engine for services: %w", errServicesConfig, err)
 	}
@@ -137,6 +139,12 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 	if s.config != nil {
 		dataDir = s.config.Storage.DataDir
 	}
+	// Last, so no later error leaves the staging dir's lock held.
+	engine, volumes, err := serviceVolumeEngine(engine, rt.Volumes, dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errServicesConfig, err)
+	}
+	s.serviceVolumes = volumes
 	rt.Launcher = &containerLauncher{
 		node:   node,
 		engine: engine,
@@ -160,6 +168,25 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 		configRoot: filepath.Join(dataDir, "services", "config"),
 	}
 	return &rt, nil
+}
+
+// serviceEngine answers the engine the node's launcher runs services on: with
+// measured launch (WithMeasuredLaunch) one that starts every container
+// through the service's measuring runtime, otherwise the plain container
+// engine. It must be called before the service is built from
+// s.opts.measuredLaunch (newMeasuredContainers).
+func (s *Server) serviceEngine() (serviceContainers, error) {
+	plain := func() (serviceContainers, error) { return newServiceContainers(logger.NewAdapter(s.logger)) }
+	if s.opts.measuredLaunch == nil {
+		return plain()
+	}
+	return newMeasuredContainers(s.opts.measuredLaunch, plain, func() *orchestration.TPMAttestingRuntime {
+		provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
+		if !ok {
+			return nil
+		}
+		return provider.MeasuredLaunchRuntime()
+	})
 }
 
 // containerLauncher is a serviceplane.Launcher over a container engine: one
@@ -550,7 +577,10 @@ func unitContainerName(svc *serviceplane.Service, c string, sandboxed bool) stri
 // left over under the instance's names is removed first, so a relaunch
 // replaces it. Every container takes the manifest's literal environment
 // (deliverConfig); parameter references are taken by a unit of one
-// container only, and any other unit that names one is refused.
+// container only, and any other unit that names one is refused. On an engine
+// that measures (serviceMeasurer) every container start, init included, is
+// its own measured launch: one whose measurement fails does not start, and
+// the launch fails and unwinds.
 func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Service) error {
 	engine, err := l.owner(svc, true)
 	if err != nil {
@@ -621,6 +651,15 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err := applyServiceIsolation(&m, base); err != nil {
 		return err
 	}
+	// On a node with measured launch each container start is one measured
+	// launch. One that cannot be appraised is refused before anything is
+	// touched.
+	measurer, measured := engine.(serviceMeasurer)
+	if measured {
+		if err := measurer.requireMeasured(svc, base); err != nil {
+			return fmt.Errorf("launch %s/%s: %w", svc.Tenant, svc.Name, err)
+		}
+	}
 	// A parameter is read only after the launch is measured, so an engine
 	// that does not measure one cannot start a unit that references any.
 	// The refusal comes before the prior instance's identity and container
@@ -646,6 +685,10 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	cfg, err := l.deliverConfig(svc, base)
 	if err != nil {
 		return errors.Join(err, l.dropCredentials(svc, delivery))
+	}
+	if measured {
+		// Each launch is admitted under the service's own tenant.
+		ctx = tenantctx.WithTenant(ctx, svc.Tenant)
 	}
 	if !sandboxed {
 		err = launchOne(ctx, engine, svc, base, unit.mains[0], cfg)
@@ -913,9 +956,12 @@ const (
 
 // applyServiceIsolation maps the manifest's sandbox, mount and network
 // policies, CPU limit and volume claims onto spec, or refuses with
-// errServiceUnenforceable. Volume claims are carried as claims: a runtime
+// errServiceUnenforceable. Volume claims are carried as claims, each named
+// by the manifest's tenant, service and volume (serviceVolumeName), so a
+// relaunch finds the same data and no two services share a volume: a runtime
 // without a volume attacher refuses a spec that carries them rather than
-// launch the service without its storage.
+// launch the service without its storage. A manifest without a tenant or a
+// name cannot scope its claims and is refused.
 func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.ContainerSpec) error {
 	switch m.Policy.Sandbox {
 	case serviceSandboxDefault:
@@ -973,8 +1019,11 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		if v.Parameters != nil {
 			continue
 		}
+		if m.Tenant == "" || m.Name == "" {
+			return fmt.Errorf("%w: volume %q: the manifest names no tenant or service to scope it by", errServiceUnenforceable, v.Name)
+		}
 		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
-			Name:      v.Name,
+			Name:      serviceVolumeName(m.Tenant, m.Name, v.Name),
 			SizeBytes: v.SizeBytes,
 			FSType:    fsType,
 			Target:    v.MountPath,
@@ -983,10 +1032,11 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 	return nil
 }
 
-// healthServed refuses a probe and a restart policy other than Always,
-// which this node does not run yet (row unit-health): a launch that dropped
-// them would serve an instance nothing checks and restart one its policy
-// leaves down. An empty policy is Always, a service's default.
+// healthServed refuses a probe and a restart policy, which this node does
+// not run yet (row unit-health): a launch that dropped them would serve an
+// instance nothing checks and leave down one its policy restarts. No policy
+// is applied, so every policy a manifest names is refused, Always too; a
+// manifest that names none is accepted.
 func healthServed(m *serviceplane.Manifest) error {
 	for i, c := range m.Containers {
 		for _, p := range []struct {
@@ -1005,7 +1055,7 @@ func healthServed(m *serviceplane.Manifest) error {
 			}
 		}
 	}
-	if m.RestartPolicy != "" && m.RestartPolicy != serviceplane.RestartAlways {
+	if m.RestartPolicy != "" {
 		return &serviceplane.ManifestError{
 			Field:  "restartPolicy",
 			Reason: fmt.Sprintf("%q is a restart policy this node does not apply", m.RestartPolicy),

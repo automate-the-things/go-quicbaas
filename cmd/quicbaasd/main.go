@@ -350,6 +350,8 @@ func initConfig() {
 
 	// Unmarshal config into struct, through the decode the Loader shares, so
 	// a bare bootstrap.seed or seed_trust key stays present and is refused.
+	// A list the file sets replaces the shipped one whole, as in the Loader.
+	config.ReplaceSetLists(viper.GetViper(), cfg)
 	if err := bootstrapdecode.Decode(viper.GetViper(), cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to unmarshal configuration: %v\n", err)
 		os.Exit(1)
@@ -498,9 +500,8 @@ func bindEnvVars() {
 	// QUICBAAS_SEAL_STRATEGY env var (or a seal.strategy config-file key). When
 	// set, runStart marks cfg.Seal.StrategyExplicit so the override wins over
 	// the data dir's init marker. See pkg/server/init_marker.go.
-	// QUICBAAS_SEAL_PASSPHRASE is handled separately in runDaemon because viper
-	// does not zero secrets — it is read once via os.Getenv and passed directly
-	// to server.WithSealPassphrase so the slice can be zeroed immediately.
+	// No seal credential is read from the environment: a node starts under
+	// seal.strategy auto and is unsealed by its TPM or over the API.
 	_ = viper.BindEnv("seal.enabled")
 	_ = viper.BindEnv("seal.strategy")
 	_ = viper.BindEnv("seal.threshold")
@@ -920,6 +921,10 @@ func prepareDaemon(modeName string) error {
 	return nil
 }
 
+// newDaemonServer builds the server runDaemon runs. It is a package variable
+// so a test can see the options runDaemon passes without starting a node.
+var newDaemonServer = server.NewServer
+
 // runDaemon runs the daemon with the configured storage backend.
 func runDaemon(modeName string) error {
 	// The bootstrap block is checked before anything else, before
@@ -954,25 +959,12 @@ func runDaemon(modeName string) error {
 		return err
 	}
 
-	// Collect optional server construction options.
-	var srvOpts []server.ServerOption
-
-	// When QUICBAAS_SEAL_PASSPHRASE is set and seal is enabled, inject the
-	// passphrase so the node auto-initialises and unseals on startup. The
-	// passphrase byte slice is zeroed after the server is fully constructed
-	// (not before — the WithSealPassphrase option closure holds a reference to
-	// the same underlying array, so it must remain valid until NewServer returns).
-	// This is the correct injection point for containerised / CI deployments
-	// where the passphrase is supplied via the environment rather than an
-	// interactive `quicbaasd barrier unseal` call.
-	sealPassphrase := os.Getenv("QUICBAAS_SEAL_PASSPHRASE")
-	if sealPassphrase != "" && cfg.Seal.Enabled {
-		srvOpts = append(srvOpts, server.WithSealPassphrase([]byte(sealPassphrase)))
-	}
-
-	// Create server instance. The server's node builder zeros the passphrase
-	// slice after consuming it (inside initStandaloneQRDBNode/initClusteredQRDBNode).
-	srv, err := server.NewServer(cfg, srvOpts...)
+	// Create the server. The daemon reads no seal credential: a go-quicbaas
+	// node has no credential file and no environment variable for the seal
+	// (docs/SPEC.md, node-package). Under seal.strategy auto a node with a
+	// TPM or a virtual TPM unseals with no person; a node with neither
+	// starts sealed and is unsealed over the API (the sealed window).
+	srv, err := newDaemonServer(cfg)
 	if err != nil {
 		log.WithError(err).Error("Failed to create server")
 		return err

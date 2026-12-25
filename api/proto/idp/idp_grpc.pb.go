@@ -62,8 +62,10 @@ type IdentityProviderClient interface {
 	// at the provider and returns what the host needs to register the tenant's
 	// federation provider.
 	OnboardTenant(ctx context.Context, in *OnboardTenantRequest, opts ...grpc.CallOption) (*OnboardTenantResponse, error)
-	// OffboardTenant removes the tenant's application and groups at the
-	// provider.
+	// OffboardTenant removes the tenant's application and the groups created
+	// for it at the provider. A group marked existed, or one another
+	// application uses, is kept. A client ID that names no application is
+	// refused; a call that failed part way can be sent again.
 	OffboardTenant(ctx context.Context, in *OffboardTenantRequest, opts ...grpc.CallOption) (*OffboardTenantResponse, error)
 	// Health reports whether the provider can serve the tenant's organisation.
 	Health(ctx context.Context, in *HealthRequest, opts ...grpc.CallOption) (*HealthResponse, error)
@@ -139,8 +141,10 @@ type IdentityProviderServer interface {
 	// at the provider and returns what the host needs to register the tenant's
 	// federation provider.
 	OnboardTenant(context.Context, *OnboardTenantRequest) (*OnboardTenantResponse, error)
-	// OffboardTenant removes the tenant's application and groups at the
-	// provider.
+	// OffboardTenant removes the tenant's application and the groups created
+	// for it at the provider. A group marked existed, or one another
+	// application uses, is kept. A client ID that names no application is
+	// refused; a call that failed part way can be sent again.
 	OffboardTenant(context.Context, *OffboardTenantRequest) (*OffboardTenantResponse, error)
 	// Health reports whether the provider can serve the tenant's organisation.
 	Health(context.Context, *HealthRequest) (*HealthResponse, error)

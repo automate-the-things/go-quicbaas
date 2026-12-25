@@ -17,6 +17,8 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -37,7 +39,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // stateBackendTestServer is a node whose object-storage service is objects
@@ -45,6 +46,7 @@ import (
 func stateBackendTestServer(t *testing.T, objects service.ObjectStorageService, kv catalog.KV) *Server {
 	t.Helper()
 	srv := newTestServer(t)
+	srv.config = &config.Config{}
 	srv.quicBaaSService = &mocks.MockQuicBaaS{
 		ObjectStorageServiceFunc: func() service.ObjectStorageService { return objects },
 	}
@@ -52,14 +54,14 @@ func stateBackendTestServer(t *testing.T, objects service.ObjectStorageService, 
 	return srv
 }
 
-// wiredStateRouter wires srv's state backend into a REST server and mounts
-// that server's state routes on a bare chi router, as the unified server
-// mounts them, with no authorization in front.
+// wiredStateRouter builds srv's REST server as the node builds it, and
+// mounts that server's state routes on a bare chi router, as the unified
+// server mounts them, with no authorization in front. The state backend is
+// whatever buildRESTServer installed.
 func wiredStateRouter(t *testing.T, srv *Server) http.Handler {
 	t.Helper()
-	restServer, err := restapi.NewServer(testutil.NewMockQuicBaaS(), restapi.DefaultConfig(), srv.logger)
+	restServer, err := srv.buildRESTServer()
 	require.NoError(t, err)
-	srv.wireStateBackend(restServer)
 
 	router := chi.NewRouter()
 	for _, spec := range restapi.ModuleRoutes() {
@@ -70,10 +72,17 @@ func wiredStateRouter(t *testing.T, srv *Server) http.Handler {
 	return router
 }
 
+// verifiedClientTLS is the connection state of a client whose certificate
+// the listener verified.
+func verifiedClientTLS() *tls.ConnectionState {
+	return &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{}}}}
+}
+
 func lockState(h http.Handler, tenant, name, id string) *httptest.ResponseRecorder {
 	body := `{"ID":"` + id + `","Operation":"OperationTypeApply"}`
-	req := httptest.NewRequest(restapi.MethodLock, "/api/v1/state/"+name, strings.NewReader(body))
+	req := httptest.NewRequest("LOCK", "/api/v1/state/"+name, strings.NewReader(body))
 	req = req.WithContext(qrdbsdk.ContextWithTenant(req.Context(), tenant))
+	req.TLS = verifiedClientTLS()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
@@ -103,6 +112,44 @@ func TestStateBackendHandler_Wired(t *testing.T) {
 
 	rec = lockState(router, "tenant-b", "prod", "apply-3")
 	require.Equal(t, http.StatusOK, rec.Code, "tenant-b's state must not be locked by tenant-a: %s", rec.Body.String())
+}
+
+// TestStateBackendHandler_NoLockAfterCatalogStops proves a node whose
+// catalog has shut down grants no lock, though its REST server still
+// answers: LOCK is refused with 503 and leaves no record in the KV.
+func TestStateBackendHandler_NoLockAfterCatalogStops(t *testing.T) {
+	kv := catalog.NewMemoryKV()
+	srv := stateBackendTestServer(t, &mocks.MockObjectStorageService{}, kv)
+	router := wiredStateRouter(t, srv)
+	storage, err := catalog.NewKVStorage(catalog.NewMemoryKV())
+	require.NoError(t, err)
+	srv.catalogManager, err = catalog.NewCatalogManager(&catalog.ManagerConfig{Storage: storage, Logger: logger.NewAdapter(srv.logger)})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, lockState(router, "tenant-a", "before", "apply-1").Code)
+
+	require.NoError(t, srv.stopCatalogManager())
+
+	rec := lockState(router, "tenant-a", "prod", "apply-2")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	for _, key := range []string{"statebackend/lock/tenant-a/prod", "statebackend/guard/tenant-a/prod"} {
+		_, err := kv.Get(t.Context(), []byte(key))
+		var missing *catalog.KVKeyNotFoundError
+		require.ErrorAs(t, err, &missing, key)
+	}
+}
+
+// TestStateBackendTenant_IsTheAuthenticatedOne proves the tenant of a state
+// request is the one its context was authenticated in: the X-Tenant-ID
+// header names no tenant, and a request with none is refused.
+func TestStateBackendTenant_IsTheAuthenticatedOne(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/state/prod", nil)
+	req.Header.Set("X-Tenant-ID", "tenant-b")
+	_, err := stateBackendTenant(req)
+	require.Error(t, err, "a request with no authenticated tenant must be refused")
+
+	tenant, err := stateBackendTenant(req.WithContext(qrdbsdk.ContextWithTenant(req.Context(), "tenant-a")))
+	require.NoError(t, err)
+	require.Equal(t, "tenant-a", tenant)
 }
 
 // TestStateBackendHandler_NotServedWithoutObjectStorageOrCatalog proves a
@@ -147,7 +194,6 @@ func TestStateBackendHandler_NotServedIsLogged(t *testing.T) {
 		srv := stateBackendTestServer(t, nil, catalog.NewMemoryKV())
 		var path string
 		srv.logger, path = fileLogger(t)
-		srv.config = &config.Config{}
 		srv.config.ObjectStorage.Enabled = tc.enabled
 
 		rec := lockState(wiredStateRouter(t, srv), "tenant-a", "prod", "apply-1")
@@ -197,6 +243,7 @@ func stateRequest(h http.Handler, tenant, method, name, body string) *httptest.R
 	}
 	req := httptest.NewRequest(method, "/api/v1/state/"+name, rd)
 	req = req.WithContext(qrdbsdk.ContextWithTenant(req.Context(), tenant))
+	req.TLS = verifiedClientTLS()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
