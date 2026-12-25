@@ -290,12 +290,11 @@ func TestIAMAuditQueryAfterOperations(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "audit-ops")
 		runner.ActAsTenantAdmin(tenantID)
-
-		// Perform IAM operations that should generate audit events
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, UniqueKey("audit-app"))) {
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
 			return
 		}
+
+		// Perform IAM operations that should generate audit events
 		clientID := extractClientID(t, registerAppJSON(t, runner, tenantID, UniqueKey("audit-app")))
 		runner.RunAndAssert(IAMAppDeleteCommand(tenantID, clientID))
 

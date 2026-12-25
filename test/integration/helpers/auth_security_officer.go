@@ -63,7 +63,9 @@ var securityOfficerLive = securityOfficerSteps{
 		bearer, _, err := authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
 		return bearer, err
 	},
-	enrollUser: enrollTenantPIVUser,
+	enrollUser: func(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (string, []byte, []byte, error) {
+		return enrollTenantPIVUser(ctx, baseURL, tenantID, principal, adminBearer, roleID)
+	},
 }
 
 // securityOfficerAuth memoises the Security Officer of each cluster.

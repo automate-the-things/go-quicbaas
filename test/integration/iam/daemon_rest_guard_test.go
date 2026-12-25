@@ -47,13 +47,16 @@ func TestDaemonRESTGuard_LiveNodeTokens(t *testing.T) {
 	tenantID := setupTenantForTests(t, admin)
 	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 
+	// The system admin creates the tenant but may not reach into it: a user
+	// of the tenant holding its Admin role registers and deletes the app.
+	inTenant := admin.inTenant(t, tenantID)
 	var app iam.Application
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), map[string]interface{}{
+	require.NoError(t, inTenant.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), map[string]interface{}{
 		"name":          "Daemon REST plane client",
 		"redirect_uris": []string{"https://app.example.com/callback"},
 		"grant_types":   []string{"client_credentials"},
 	}, &app), "register client-credentials app")
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	defer inTenant.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	const audience = "api://daemon"
 	validator, err := platformtoken.NewValidator(platformtoken.Options{

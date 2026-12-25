@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -55,9 +56,12 @@ func routePermissionFromContext(ctx context.Context) (routePermission, bool) {
 // honoured only as tenantctx.AdminTarget allows: a tenant caller names its
 // own tenant, the system admin acts in the tenant the URL names
 // (go-quicbaas#2212), and a request with no tenant bound is refused
-// (go-quicbaas#1150). A system admin that names another tenant acts there
-// only after authorizeTenantLift allowed the route's own permission in that
-// tenant; a caller acting in its own tenant gets no second decision. On
+// (go-quicbaas#1150). A system admin that names another tenant may only
+// administer it: a request that reads the tenant's data (readsTenantData) is
+// refused 403 before any decision is asked, because the system principal
+// holds no read of tenant data. Any other request acts there only after
+// authorizeTenantLift allowed the route's own permission in that tenant; a
+// caller acting in its own tenant gets no second decision. On
 // success it returns the context with the resolved tenant bound, and also
 // binds it into r. The caller must use the returned context for every
 // downstream call: a ctx it captured from r.Context() before this call still
@@ -65,7 +69,7 @@ func routePermissionFromContext(ctx context.Context) (routePermission, bool) {
 // handleServiceError, or as authorizeTenantLift answers, returns ok=false
 // and leaves r's context unresolved.
 func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param string) (context.Context, string, bool) {
-	ctx, tenantID, err := tenantctx.AdminTarget(r.Context(), op, chi.URLParam(r, param))
+	ctx, tenantID, err := tenantctx.AdminTarget(r.Context(), op, chi.URLParam(r, param), systemOperation(r), s.tenantOwnerProbe)
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return nil, "", false
@@ -75,11 +79,52 @@ func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param str
 		s.handleServiceError(w, r, err)
 		return nil, "", false
 	}
-	if tenantID != callerTenant && !s.authorizeTenantLift(w, r, tenantID) {
-		return nil, "", false
+	if tenantID != callerTenant {
+		if !s.authorizeTenantLift(w, r, tenantID) {
+			return nil, "", false
+		}
 	}
 	*r = *r.WithContext(ctx)
 	return ctx, tenantID, true
+}
+
+// ownerInviteRoute is the registered route, as "METHOD pattern", through
+// which the system tenant issues a tenant's first owner invite.
+const ownerInviteRoute = http.MethodPost + " /api/v1/tenants/{tenant_id}/users"
+
+// systemOperation classifies r for tenantctx.SystemReach. It fails closed:
+// only the owner-invite route is FirstOwnerInvite; every other route, and a
+// request with no route context, is Other. It matches the route pattern,
+// never the request path.
+func systemOperation(r *http.Request) tenantctx.Operation {
+	rctx := chi.RouteContext(r.Context())
+	if rctx == nil {
+		return tenantctx.Other
+	}
+	if r.Method+" "+strings.TrimSuffix(rctx.RoutePattern(), "/") == ownerInviteRoute {
+		return tenantctx.FirstOwnerInvite
+	}
+	return tenantctx.Other
+}
+
+// tenantOwnerProbe is the tenantctx.OwnerProbe of the REST server: it asks
+// the identity store whether tenantID has an active owner. It fails closed:
+// no identity store counts as an owner existing.
+func (s *Server) tenantOwnerProbe(ctx context.Context, tenantID string) (bool, error) {
+	if s == nil {
+		return true, nil
+	}
+	provider, ok := s.service.(interface {
+		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
+	})
+	if !ok {
+		return true, nil
+	}
+	store, err := provider.GetIdentityStore(ctx)
+	if err != nil || store == nil {
+		return true, err
+	}
+	return store.HasActiveOwner(ctx, tenantID)
 }
 
 // urlTenantData is urlTenant for the routes that serve a tenant's own data:

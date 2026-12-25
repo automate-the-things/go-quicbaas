@@ -101,6 +101,16 @@ func TenantAdmin(t *testing.T, baseURL, tenantID string) *TenantAdminSession {
 	return session
 }
 
+// CachedTenantAdmin returns the session TenantAdmin holds for tenantID at
+// baseURL, or nil when TenantAdmin has not provisioned that tenant. A tenant
+// TenantAdmin provisioned already has its active owner, so the system tenant
+// can no longer issue it a first owner invite.
+func CachedTenantAdmin(baseURL, tenantID string) *TenantAdminSession {
+	provisionedTenants.Lock()
+	defer provisionedTenants.Unlock()
+	return provisionedTenants.sessions[strings.TrimRight(baseURL, "/")+"|"+tenantID]
+}
+
 // ProvisionTestTenant has the system admin provision tenantID and registers a
 // t.Cleanup that deletes it, again as the system admin, when t ends.
 //
@@ -190,12 +200,18 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 
 // enrollTenantPIVUser has the fixture CA issue an ephemeral tenant-scoped
 // client cert, creates a PIV user in tenantID and activates it through the
-// invite flow, binding the cert. adminBearer is the system admin's: the users
-// route requires users:create (the same permission as gRPC CreateUser), and
-// since go-quicbaas#2342 a system caller acts in the tenant the URL names,
-// re-authorized there through the tenant lift. The user is created holding
-// roleID, the role the principal is for: user create refuses a user with no role.
-func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
+// invite flow, binding the cert. adminBearer is the tenant's own admin's: the
+// users route requires users:create, and the system tenant has no reach into
+// a tenant's users. The user holds roleIDs, named in the create request, so
+// no role is bound to it once it is active.
+func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, adminBearer string, roleIDs ...string) (userID string, certPEM, keyPEM []byte, err error) {
+	// Refuse a username the server would refuse before a certificate is issued
+	// for it. The tenant admin's CommonName is not its username, so only this
+	// check covers it here.
+	if _, err := enrolledUsername(principal, tenantID); err != nil {
+		return "", nil, nil, err
+	}
+
 	certPEM, keyPEM, err = issueTenantClientCertAs(ctx, tenantID, principal)
 	if err != nil {
 		return "", nil, nil, &TenantAdminCertError{TenantID: tenantID, Cause: err}
@@ -203,7 +219,7 @@ func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, role
 
 	// The create-user response carries the one-time invite_token.
 	email := fmt.Sprintf("%s-%s@integration.test", principal, sanitizeTenantID(tenantID))
-	userID, inviteToken, err := createTenantAdminUser(ctx, baseURL, tenantID, principal, email, roleID, adminBearer)
+	userID, inviteToken, err := createTenantAdminUser(ctx, baseURL, tenantID, principal, email, adminBearer, roleIDs)
 	if err != nil {
 		return "", nil, nil, &TenantProvisionError{Step: "create user", TenantID: tenantID, Cause: err}
 	}
@@ -271,9 +287,12 @@ func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPE
 // "<principal>-<tenant>@integration.test" and the username
 // "<principal>-<tenant>". A tenant operator enrolled in a
 // tenant that already has its tenant admin must not reuse the admin's names.
+// tenantSecurityOfficerPrincipal is the user, bound to the tenant's built-in
+// SO role, who writes the data-plane role.
 const (
-	tenantAdminPrincipal    = "tenant-admin"
-	tenantOperatorPrincipal = "tenant-operator"
+	tenantAdminPrincipal           = "tenant-admin"
+	tenantOperatorPrincipal        = "tenant-operator"
+	tenantSecurityOfficerPrincipal = "tenant-security-officer"
 )
 
 // issueTenantClientCertAs issues a client certificate for the named principal
@@ -294,7 +313,9 @@ func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (c
 	commonName := principal + "@" + tenantID
 	if principal != tenantAdminPrincipal {
 		// The username createTenantAdminUser gives this principal.
-		commonName = principal + "-" + sanitized
+		if commonName, err = enrolledUsername(principal, tenantID); err != nil {
+			return nil, nil, err
+		}
 	}
 	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
 		CommonName:   commonName,
@@ -312,18 +333,58 @@ func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (c
 // tenant admin's bearer and returns the user ID and the one-time invite token.
 // The user is provisioned with auth_methods=["piv"] so the PIV activation
 // path is expected.
-func createTenantAdminUser(ctx context.Context, baseURL, tenantID, principal, email, roleID, adminBearer string) (userID, inviteToken string, err error) {
+// maxUsernameLength is the longest username the server accepts
+// (usernameRegex, pkg/iam/identity.go).
+const maxUsernameLength = 64
+
+// UsernameTooLongError reports an enrolment whose username the server would
+// refuse for its length. A shorter principal or tenant ID fixes it.
+type UsernameTooLongError struct {
+	// Username is the composed username.
+	Username string
+
+	// Length is the number of characters in Username.
+	Length int
+}
+
+func (e *UsernameTooLongError) Error() string {
+	return fmt.Sprintf("enrol tenant user: username %q has %d characters, the server allows %d",
+		e.Username, e.Length, maxUsernameLength)
+}
+
+// enrolledUsername returns the username "<principal>-<sanitized tenant>" of
+// the user the helpers enrol for principal in tenantID, or a
+// *UsernameTooLongError when the server would refuse it. The certificate's
+// CommonName and the create-user request both take the name from here, so they
+// cannot differ.
+func enrolledUsername(principal, tenantID string) (string, error) {
+	username := principal + "-" + sanitizeTenantID(tenantID)
+	if len(username) > maxUsernameLength {
+		return "", &UsernameTooLongError{Username: username, Length: len(username)}
+	}
+	return username, nil
+}
+
+func createTenantAdminUser(ctx context.Context, baseURL, tenantID, principal, email, adminBearer string, roleIDs []string) (userID, inviteToken string, err error) {
+	username, err := enrolledUsername(principal, tenantID)
+	if err != nil {
+		return "", "", err
+	}
 	displayName := "Tenant Admin (" + tenantID + ")"
 	if principal != tenantAdminPrincipal {
 		displayName = principal + " (" + tenantID + ")"
 	}
 	reqBody := map[string]interface{}{
 		"email":        email,
-		"username":     principal + "-" + sanitizeTenantID(tenantID),
+		"username":     username,
 		"name":         displayName,
 		"enabled":      true,
 		"auth_methods": []string{"piv"},
-		"roles":        []string{roleID},
+	}
+	// The roles travel in the create request: the user is pending until it
+	// activates its own invite, and no role is bound to it afterwards.
+	if len(roleIDs) > 0 {
+		reqBody["roles"] = roleIDs
 	}
 
 	endpoint := baseURL + "/api/v1/tenants/" + tenantID + "/users"

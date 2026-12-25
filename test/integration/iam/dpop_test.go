@@ -65,10 +65,10 @@ func TestDPoPSenderConstrainedToken(t *testing.T) {
 		"grant_types":   []string{"client_credentials"},
 	}
 	var app iam.Application
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app),
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app),
 		"register client-credentials app")
 	require.NotEmpty(t, app.ClientID)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	// Resolve the issuer for the validator; fetch the JWKS from this cluster so
 	// the key source is guaranteed reachable regardless of the configured

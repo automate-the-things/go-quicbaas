@@ -15,7 +15,11 @@
 
 package mcp
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
+)
 
 // iamRESTParityTenantScopedTools are the federation and gdpr tools that read a
 // tenant_id argument: they must be in iamTenantScopedTools, or a tenant admin
@@ -50,9 +54,9 @@ var iamRESTParityTenantScopedTools = []string{
 // twins are pinned in pkg/api/grpc/authz_iam_rest_parity_test.go.
 func TestIAMRESTParityMCPPermissions(t *testing.T) {
 	want := map[string]qrdbToolResource{
-		"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
-		"quicbaas_iam_federation_listproviders":  {"tenants", "read"},
-		"quicbaas_iam_federation_deleteprovider": {"tenants", "delete"},
+		"quicbaas_iam_federation_getprovider":    {"identity_providers", "read"},
+		"quicbaas_iam_federation_listproviders":  {"identity_providers", "list"},
+		"quicbaas_iam_federation_deleteprovider": {"identity_providers", "delete"},
 		"quicbaas_iam_federation_linkaccount":    {"tenants", "create"},
 		"quicbaas_iam_federation_getuserlinks":   {"users", "read"},
 		"quicbaas_iam_federation_unlinkaccount":  {"users", "update"},
@@ -65,13 +69,13 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		// starts export generation in the background with no further check,
 		// so it stays dead with export_generate (TestIAMRESTParityMCPStillDead).
 		"quicbaas_iam_gdpr_deletion_request": {"users", "delete"},
-		"quicbaas_iam_policy_create":         {"tenants", "create"},
-		"quicbaas_iam_policy_get":            {"tenants", "read"},
-		"quicbaas_iam_policy_list":           {"tenants", "read"},
-		"quicbaas_iam_policy_update":         {"tenants", "create"},
-		"quicbaas_iam_policy_delete":         {"tenants", "delete"},
-		"quicbaas_iam_policy_test":           {"tenants", "create"},
-		"quicbaas_iam_policy_validate":       {"tenants", "create"},
+		"quicbaas_iam_policy_create":         {"policies", "create"},
+		"quicbaas_iam_policy_get":            {"policies", "read"},
+		"quicbaas_iam_policy_list":           {"policies", "list"},
+		"quicbaas_iam_policy_update":         {"policies", "update"},
+		"quicbaas_iam_policy_delete":         {"policies", "delete"},
+		"quicbaas_iam_policy_test":           {"policies", "test"},
+		"quicbaas_iam_policy_validate":       {"policies", "test"},
 	}
 
 	for tool, expected := range want {
@@ -85,6 +89,33 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 			t.Errorf("tool %q is gated %v, but its REST route takes %v; "+
 				"the grant must not depend on which transport carried the call",
 				tool, got, expected)
+		}
+	}
+}
+
+// TestIAMRESTParityMCPAuthzmap pins the policy and identity-provider tools to
+// the grant pkg/authzmap gives their REST route and gRPC method, so a tenant
+// administrator who holds policies:* and identity_providers:* is admitted on
+// MCP as on REST and gRPC, and a change to the shared table reaches MCP too.
+func TestIAMRESTParityMCPAuthzmap(t *testing.T) {
+	for tool, op := range map[string]authzmap.Operation{
+		"quicbaas_iam_federation_getprovider":    authzmap.ProviderRead,
+		"quicbaas_iam_federation_listproviders":  authzmap.ProviderList,
+		"quicbaas_iam_federation_deleteprovider": authzmap.ProviderDelete,
+		"quicbaas_iam_policy_create":             authzmap.PolicyCreate,
+		"quicbaas_iam_policy_get":                authzmap.PolicyRead,
+		"quicbaas_iam_policy_list":               authzmap.PolicyList,
+		"quicbaas_iam_policy_update":             authzmap.PolicyUpdate,
+		"quicbaas_iam_policy_delete":             authzmap.PolicyDelete,
+		"quicbaas_iam_policy_test":               authzmap.PolicyTest,
+		"quicbaas_iam_policy_validate":           authzmap.PolicyValidate,
+	} {
+		p, ok := authzmap.For(op)
+		if !ok {
+			t.Fatalf("authzmap has no permission for %s", op)
+		}
+		if got := qrdbToolExactMapping[tool]; got != (qrdbToolResource{p.Resource, p.Action}) {
+			t.Errorf("tool %q is gated %v, but authzmap gives %s %s:%s", tool, got, op, p.Resource, p.Action)
 		}
 	}
 }

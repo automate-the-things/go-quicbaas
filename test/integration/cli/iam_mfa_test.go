@@ -112,31 +112,35 @@ func TestIAMMFAEnroll(t *testing.T) {
 		tenantID := SharedTenantKey(t, "mfa-enroll")
 
 		runner.ActAsTenantAdminWithOwnLogin(tenantID)
-		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			// Disable MFA to clean up state
-			runner.Run(IAMMFADisableCommand(tenantID, userID))
-		}()
+		// MFA is a verb a user runs on itself: a fresh user of the tenant,
+		// bound to the built-in Admin role, runs every MFA command on its own ID.
+		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
+		runner.AsTenantOperator(self, func() {
+			defer func() {
+				// Disable MFA to clean up state
+				runner.Run(IAMMFADisableCommand(tenantID, userID))
+			}()
 
-		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
-		stdout, stderr, err := runner.Run(enrollCmd)
-		if runner.IsSkipped(enrollCmd) {
-			return
-		}
-		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
-			return
-		}
-		skipIfNoMFAService(t, err, stdout+stderr)
-		require.NoError(t, err, "iam mfa enroll should succeed: stdout=%s stderr=%s", stdout, stderr)
+			enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
+			stdout, stderr, err := runner.Run(enrollCmd)
+			if runner.IsSkipped(enrollCmd) {
+				return
+			}
+			if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+				return
+			}
+			skipIfNoMFAService(t, err, stdout+stderr)
+			require.NoError(t, err, "iam mfa enroll should succeed: stdout=%s stderr=%s", stdout, stderr)
 
-		combined := stdout + stderr
-		// Enrollment must return at least one of: enrollment ID, secret, or provisioning URI
-		hasEnrollmentData := strings.Contains(combined, "enrollment") ||
-			strings.Contains(combined, "secret") ||
-			strings.Contains(combined, "otpauth://") ||
-			strings.Contains(combined, userID)
-		assert.True(t, hasEnrollmentData,
-			"MFA enroll should return enrollment data (enrollment ID, secret, or URI), got: %s", combined)
+			combined := stdout + stderr
+			// Enrollment must return at least one of: enrollment ID, secret, or provisioning URI
+			hasEnrollmentData := strings.Contains(combined, "enrollment") ||
+				strings.Contains(combined, "secret") ||
+				strings.Contains(combined, "otpauth://") ||
+				strings.Contains(combined, userID)
+			assert.True(t, hasEnrollmentData,
+				"MFA enroll should return enrollment data (enrollment ID, secret, or URI), got: %s", combined)
+		})
 	})
 }
 
@@ -151,36 +155,40 @@ func TestIAMMFAEnrollWithMethod(t *testing.T) {
 		tenantID := SharedTenantKey(t, "mfa-method")
 
 		runner.ActAsTenantAdminWithOwnLogin(tenantID)
-		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMMFADisableCommand(tenantID, userID))
-		}()
+		// MFA is a verb a user runs on itself: a fresh user of the tenant,
+		// bound to the built-in Admin role, runs every MFA command on its own ID.
+		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
+		runner.AsTenantOperator(self, func() {
+			defer func() {
+				runner.Run(IAMMFADisableCommand(tenantID, userID))
+			}()
 
-		enrollCmd := CommandDef{
-			Name:           "iam mfa enroll with method",
-			Args:           []string{"iam", "mfa", "enroll", "--tenant", tenantID, "--user", userID, "--method", "totp"},
-			ExpectSuccess:  true,
-			ExpectOutput:   []string{userID},
-			Timeout:        10 * time.Second,
-			SkipTransports: iamTransportsToSkip,
-		}
-		stdout, stderr, err := runner.Run(enrollCmd)
-		if runner.IsSkipped(enrollCmd) {
-			return
-		}
-		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
-			return
-		}
-		skipIfNoMFAService(t, err, stdout+stderr)
-		require.NoError(t, err, "iam mfa enroll --method totp should succeed: stdout=%s stderr=%s", stdout, stderr)
+			enrollCmd := CommandDef{
+				Name:           "iam mfa enroll with method",
+				Args:           []string{"iam", "mfa", "enroll", "--tenant", tenantID, "--user", userID, "--method", "totp"},
+				ExpectSuccess:  true,
+				ExpectOutput:   []string{userID},
+				Timeout:        10 * time.Second,
+				SkipTransports: iamTransportsToSkip,
+			}
+			stdout, stderr, err := runner.Run(enrollCmd)
+			if runner.IsSkipped(enrollCmd) {
+				return
+			}
+			if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+				return
+			}
+			skipIfNoMFAService(t, err, stdout+stderr)
+			require.NoError(t, err, "iam mfa enroll --method totp should succeed: stdout=%s stderr=%s", stdout, stderr)
 
-		combined := stdout + stderr
-		hasEnrollmentData := strings.Contains(combined, "enrollment") ||
-			strings.Contains(combined, "secret") ||
-			strings.Contains(combined, "otpauth://") ||
-			strings.Contains(combined, userID)
-		assert.True(t, hasEnrollmentData,
-			"MFA enroll with --method totp should return enrollment data, got: %s", combined)
+			combined := stdout + stderr
+			hasEnrollmentData := strings.Contains(combined, "enrollment") ||
+				strings.Contains(combined, "secret") ||
+				strings.Contains(combined, "otpauth://") ||
+				strings.Contains(combined, userID)
+			assert.True(t, hasEnrollmentData,
+				"MFA enroll with --method totp should return enrollment data, got: %s", combined)
+		})
 	})
 }
 
@@ -199,50 +207,54 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 		tenantID := SharedTenantKey(t, "mfa-verify")
 
 		runner.ActAsTenantAdminWithOwnLogin(tenantID)
-		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMMFADisableCommand(tenantID, userID))
-		}()
+		// MFA is a verb a user runs on itself: a fresh user of the tenant,
+		// bound to the built-in Admin role, runs every MFA command on its own ID.
+		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
+		runner.AsTenantOperator(self, func() {
+			defer func() {
+				runner.Run(IAMMFADisableCommand(tenantID, userID))
+			}()
 
-		// Enroll first so we have a valid enrollment to verify against
-		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
-		stdout, enrollStderr, err := runner.Run(enrollCmd)
-		if runner.IsSkipped(enrollCmd) {
-			return
-		}
-		if refusedAsUnmappedOnMCP(t, runner, err, stdout+enrollStderr) {
-			return
-		}
-		skipIfNoMFAService(t, err, stdout+enrollStderr)
-		require.NoError(t, err, "iam mfa enroll should succeed before verify test")
+			// Enroll first so we have a valid enrollment to verify against
+			enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
+			stdout, enrollStderr, err := runner.Run(enrollCmd)
+			if runner.IsSkipped(enrollCmd) {
+				return
+			}
+			if refusedAsUnmappedOnMCP(t, runner, err, stdout+enrollStderr) {
+				return
+			}
+			skipIfNoMFAService(t, err, stdout+enrollStderr)
+			require.NoError(t, err, "iam mfa enroll should succeed before verify test")
 
-		// Extract enrollment ID from output; use a placeholder if extraction fails
-		enrollmentID := extractEnrollmentID(stdout)
-		if enrollmentID == "" {
-			enrollmentID = "unknown-enrollment"
-		}
+			// Extract enrollment ID from output; use a placeholder if extraction fails
+			enrollmentID := extractEnrollmentID(stdout)
+			if enrollmentID == "" {
+				enrollmentID = "unknown-enrollment"
+			}
 
-		// Attempt verification with an invalid code
-		verifyCmd := IAMMFAVerifyCommand(enrollmentID, "000000")
-		verifyCmd.ExpectSuccess = false
-		verifyStdout, verifyStderr, verifyErr := runner.Run(verifyCmd)
-		if runner.IsSkipped(verifyCmd) {
-			return
-		}
+			// Attempt verification with an invalid code
+			verifyCmd := IAMMFAVerifyCommand(enrollmentID, "000000")
+			verifyCmd.ExpectSuccess = false
+			verifyStdout, verifyStderr, verifyErr := runner.Run(verifyCmd)
+			if runner.IsSkipped(verifyCmd) {
+				return
+			}
 
-		// Verification with an invalid code must fail
-		assert.Error(t, verifyErr,
-			"iam mfa verify with invalid code should fail: stdout=%s stderr=%s",
-			verifyStdout, verifyStderr)
+			// Verification with an invalid code must fail
+			assert.Error(t, verifyErr,
+				"iam mfa verify with invalid code should fail: stdout=%s stderr=%s",
+				verifyStdout, verifyStderr)
 
-		combined := verifyStdout + verifyStderr
-		hasErrorIndication := strings.Contains(strings.ToLower(combined), "invalid") ||
-			strings.Contains(strings.ToLower(combined), "fail") ||
-			strings.Contains(strings.ToLower(combined), "error") ||
-			strings.Contains(strings.ToLower(combined), "incorrect") ||
-			verifyErr != nil
-		assert.True(t, hasErrorIndication,
-			"MFA verify with invalid code should indicate failure, got: %s", combined)
+			combined := verifyStdout + verifyStderr
+			hasErrorIndication := strings.Contains(strings.ToLower(combined), "invalid") ||
+				strings.Contains(strings.ToLower(combined), "fail") ||
+				strings.Contains(strings.ToLower(combined), "error") ||
+				strings.Contains(strings.ToLower(combined), "incorrect") ||
+				verifyErr != nil
+			assert.True(t, hasErrorIndication,
+				"MFA verify with invalid code should indicate failure, got: %s", combined)
+		})
 	})
 }
 
@@ -307,44 +319,48 @@ func TestIAMMFABackupCodesStatus(t *testing.T) {
 		tenantID := SharedTenantKey(t, "mfa-bcs")
 
 		runner.ActAsTenantAdminWithOwnLogin(tenantID)
-		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMMFADisableCommand(tenantID, userID))
-		}()
+		// MFA is a verb a user runs on itself: a fresh user of the tenant,
+		// bound to the built-in Admin role, runs every MFA command on its own ID.
+		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
+		runner.AsTenantOperator(self, func() {
+			defer func() {
+				runner.Run(IAMMFADisableCommand(tenantID, userID))
+			}()
 
-		// Enroll user in MFA first (backup codes status requires MFA enrollment).
-		// Note: BeginEnrollment starts MFA but does not complete it. The server
-		// may require completed enrollment (verified TOTP code) before backup
-		// codes are available.
-		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
-		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
-		if runner.IsSkipped(enrollCmd) {
-			return
-		}
-		if refusedAsUnmappedOnMCP(t, runner, enrollErr, enrollStdout+enrollStderr) {
-			return
-		}
-		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
-		require.NoError(t, enrollErr, "MFA enrollment should succeed before checking backup codes status")
+			// Enroll user in MFA first (backup codes status requires MFA enrollment).
+			// Note: BeginEnrollment starts MFA but does not complete it. The server
+			// may require completed enrollment (verified TOTP code) before backup
+			// codes are available.
+			enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
+			enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
+			if runner.IsSkipped(enrollCmd) {
+				return
+			}
+			if refusedAsUnmappedOnMCP(t, runner, enrollErr, enrollStdout+enrollStderr) {
+				return
+			}
+			skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
+			require.NoError(t, enrollErr, "MFA enrollment should succeed before checking backup codes status")
 
-		statusCmd := IAMMFABackupCodesStatusCommand(tenantID, userID)
-		statusCmd.ExpectSuccess = false // May fail if enrollment is not completed
-		stdout, stderr, err := runner.Run(statusCmd)
-		if runner.IsSkipped(statusCmd) {
-			return
-		}
+			statusCmd := IAMMFABackupCodesStatusCommand(tenantID, userID)
+			statusCmd.ExpectSuccess = false // May fail if enrollment is not completed
+			stdout, stderr, err := runner.Run(statusCmd)
+			if runner.IsSkipped(statusCmd) {
+				return
+			}
 
-		combined := strings.ToLower(stdout + stderr)
-		if err != nil {
-			// Enrollment was begun but not completed; "not enrolled" is acceptable.
-			assert.True(t,
-				strings.Contains(combined, "not enrolled") ||
-					strings.Contains(combined, "not found") ||
-					strings.Contains(combined, "not enabled"),
-				"backup codes status error should indicate MFA not enrolled, got: %s", stdout+stderr)
-		} else {
-			assert.NotEmpty(t, stdout, "backup codes status should produce output")
-		}
+			combined := strings.ToLower(stdout + stderr)
+			if err != nil {
+				// Enrollment was begun but not completed; "not enrolled" is acceptable.
+				assert.True(t,
+					strings.Contains(combined, "not enrolled") ||
+						strings.Contains(combined, "not found") ||
+						strings.Contains(combined, "not enabled"),
+					"backup codes status error should indicate MFA not enrolled, got: %s", stdout+stderr)
+			} else {
+				assert.NotEmpty(t, stdout, "backup codes status should produce output")
+			}
+		})
 	})
 }
 
@@ -403,10 +419,13 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 		tenantID := SharedTenantKey(t, "mfa-bcg")
 
 		runner.ActAsTenantAdminWithOwnLogin(tenantID)
-		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
+		// MFA enrollment is a verb a user runs on itself, so a fresh user of
+		// the tenant enrolls and disables; the backup-code calls below are
+		// other callers' requests for that user.
+		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
+		defer runner.AsTenantOperator(self, func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-		}()
+		})
 
 		// Another tenant's recovery codes are its own: the system admin is
 		// refused, enrolled or not. On gRPC and the Unix socket a node with no
@@ -422,7 +441,11 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 		// may require completed enrollment (verified TOTP code) before backup
 		// codes can be generated.
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
-		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
+		var enrollStdout, enrollStderr string
+		var enrollErr error
+		runner.AsTenantOperator(self, func() {
+			enrollStdout, enrollStderr, enrollErr = runner.Run(enrollCmd)
+		})
 		if runner.IsSkipped(enrollCmd) {
 			return
 		}
@@ -460,68 +483,72 @@ func TestIAMMFALifecycle(t *testing.T) {
 		tenantID := SharedTenantKey(t, "mfa-life")
 
 		runner.ActAsTenantAdminWithOwnLogin(tenantID)
-		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
+		// MFA is a verb a user runs on itself: a fresh user of the tenant,
+		// bound to the built-in Admin role, runs every MFA command on its own ID.
+		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
+		runner.AsTenantOperator(self, func() {
 
-		// Step 1: Check initial MFA status (should not be enabled)
-		statusCmd := IAMMFAStatusCommand(tenantID, userID)
-		statusStdout, statusStderr, statusErr := runner.Run(statusCmd)
-		if runner.IsSkipped(statusCmd) {
-			return
-		}
-		if refusedAsUnmappedOnMCP(t, runner, statusErr, statusStdout+statusStderr) {
-			return
-		}
-		skipIfNoMFAService(t, statusErr, statusStdout+statusStderr)
-		require.NoError(t, statusErr,
-			"initial MFA status check should succeed: stdout=%s stderr=%s", statusStdout, statusStderr)
+			// Step 1: Check initial MFA status (should not be enabled)
+			statusCmd := IAMMFAStatusCommand(tenantID, userID)
+			statusStdout, statusStderr, statusErr := runner.Run(statusCmd)
+			if runner.IsSkipped(statusCmd) {
+				return
+			}
+			if refusedAsUnmappedOnMCP(t, runner, statusErr, statusStdout+statusStderr) {
+				return
+			}
+			skipIfNoMFAService(t, statusErr, statusStdout+statusStderr)
+			require.NoError(t, statusErr,
+				"initial MFA status check should succeed: stdout=%s stderr=%s", statusStdout, statusStderr)
 
-		initialCombined := strings.ToLower(statusStdout + statusStderr)
-		assert.Contains(t, initialCombined, "false",
-			"MFA should initially report as not enabled, got: %s", statusStdout+statusStderr)
+			initialCombined := strings.ToLower(statusStdout + statusStderr)
+			assert.Contains(t, initialCombined, "false",
+				"MFA should initially report as not enabled, got: %s", statusStdout+statusStderr)
 
-		// Step 2: Enroll user in MFA
-		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
-		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
-		require.NoError(t, enrollErr,
-			"MFA enrollment should succeed: stdout=%s stderr=%s", enrollStdout, enrollStderr)
+			// Step 2: Enroll user in MFA
+			enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
+			enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
+			require.NoError(t, enrollErr,
+				"MFA enrollment should succeed: stdout=%s stderr=%s", enrollStdout, enrollStderr)
 
-		enrollCombined := enrollStdout + enrollStderr
-		hasEnrollmentData := strings.Contains(enrollCombined, "enrollment") ||
-			strings.Contains(enrollCombined, "secret") ||
-			strings.Contains(enrollCombined, "otpauth://") ||
-			strings.Contains(enrollCombined, userID)
-		assert.True(t, hasEnrollmentData,
-			"MFA enrollment should return enrollment data, got: %s", enrollCombined)
+			enrollCombined := enrollStdout + enrollStderr
+			hasEnrollmentData := strings.Contains(enrollCombined, "enrollment") ||
+				strings.Contains(enrollCombined, "secret") ||
+				strings.Contains(enrollCombined, "otpauth://") ||
+				strings.Contains(enrollCombined, userID)
+			assert.True(t, hasEnrollmentData,
+				"MFA enrollment should return enrollment data, got: %s", enrollCombined)
 
-		// Step 3: Check MFA status after enrollment (should reflect pending or enabled)
-		postEnrollStatus := IAMMFAStatusCommand(tenantID, userID)
-		postStdout, postStderr, postErr := runner.Run(postEnrollStatus)
-		require.NoError(t, postErr,
-			"post-enrollment MFA status check should succeed: stdout=%s stderr=%s", postStdout, postStderr)
+			// Step 3: Check MFA status after enrollment (should reflect pending or enabled)
+			postEnrollStatus := IAMMFAStatusCommand(tenantID, userID)
+			postStdout, postStderr, postErr := runner.Run(postEnrollStatus)
+			require.NoError(t, postErr,
+				"post-enrollment MFA status check should succeed: stdout=%s stderr=%s", postStdout, postStderr)
 
-		postCombined := postStdout + postStderr
-		// After enrollment, status should indicate MFA is enrolled or pending verification
-		hasStatusChange := strings.Contains(strings.ToLower(postCombined), "true") ||
-			strings.Contains(strings.ToLower(postCombined), "pending") ||
-			strings.Contains(strings.ToLower(postCombined), "enrolled")
-		assert.True(t, hasStatusChange,
-			"MFA status after enrollment should indicate enabled or pending, got: %s", postCombined)
+			postCombined := postStdout + postStderr
+			// After enrollment, status should indicate MFA is enrolled or pending verification
+			hasStatusChange := strings.Contains(strings.ToLower(postCombined), "true") ||
+				strings.Contains(strings.ToLower(postCombined), "pending") ||
+				strings.Contains(strings.ToLower(postCombined), "enrolled")
+			assert.True(t, hasStatusChange,
+				"MFA status after enrollment should indicate enabled or pending, got: %s", postCombined)
 
-		// Step 4: Disable MFA
-		disableCmd := IAMMFADisableCommand(tenantID, userID)
-		disableStdout, disableStderr, disableErr := runner.Run(disableCmd)
-		require.NoError(t, disableErr,
-			"MFA disable should succeed: stdout=%s stderr=%s", disableStdout, disableStderr)
+			// Step 4: Disable MFA
+			disableCmd := IAMMFADisableCommand(tenantID, userID)
+			disableStdout, disableStderr, disableErr := runner.Run(disableCmd)
+			require.NoError(t, disableErr,
+				"MFA disable should succeed: stdout=%s stderr=%s", disableStdout, disableStderr)
 
-		// Step 5: Verify MFA is disabled
-		finalStatus := IAMMFAStatusCommand(tenantID, userID)
-		finalStdout, finalStderr, finalErr := runner.Run(finalStatus)
-		require.NoError(t, finalErr,
-			"final MFA status check should succeed: stdout=%s stderr=%s", finalStdout, finalStderr)
+			// Step 5: Verify MFA is disabled
+			finalStatus := IAMMFAStatusCommand(tenantID, userID)
+			finalStdout, finalStderr, finalErr := runner.Run(finalStatus)
+			require.NoError(t, finalErr,
+				"final MFA status check should succeed: stdout=%s stderr=%s", finalStdout, finalStderr)
 
-		finalCombined := strings.ToLower(finalStdout + finalStderr)
-		assert.Contains(t, finalCombined, "false",
-			"MFA should report as not enabled after disable, got: %s", finalStdout+finalStderr)
+			finalCombined := strings.ToLower(finalStdout + finalStderr)
+			assert.Contains(t, finalCombined, "false",
+				"MFA should report as not enabled after disable, got: %s", finalStdout+finalStderr)
+		})
 	})
 }
 

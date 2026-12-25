@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -78,11 +79,12 @@ func runProviderUpdate(t *testing.T, stored *iam.ExternalProvider, linked bool, 
 
 // TestFederationGRPCUpdateProviderRebindRequiresRolesAssign pins that a gRPC
 // update changing what a role-granting or linked provider binds to takes
-// roles:assign on top of tenants:create, and that a display-name change does
+// roles:assign on top of the method's grant, and that a display-name change does
 // not.
 func TestFederationGRPCUpdateProviderRebindRequiresRolesAssign(t *testing.T) {
-	updateOnly := []string{"tenants:create"}
-	withAssign := []string{"tenants:create", "roles:assign"}
+	updateGrant := federationOpGrant(t, authzmap.ProviderUpdate)
+	updateOnly := []string{updateGrant}
+	withAssign := []string{updateGrant, "roles:assign"}
 
 	flagged := func() *iam.ExternalProvider {
 		p := rebindStoredProvider()
@@ -227,7 +229,7 @@ func TestMergeProtoClaimMappingsKeepsStoredMappings(t *testing.T) {
 	})
 
 	t.Run("update through the handler keeps group-role mappings", func(t *testing.T) {
-		saved, err := runProviderUpdate(t, rebindStoredProvider(), false, []string{"tenants:create"},
+		saved, err := runProviderUpdate(t, rebindStoredProvider(), false, []string{federationOpGrant(t, authzmap.ProviderUpdate)},
 			&iampb.UpdateProviderRequest{
 				TenantId: "t1", ProviderId: "p1", Enabled: true,
 				ClaimMappings: &iampb.ClaimMappings{Name: "display_name"},
@@ -273,7 +275,7 @@ func TestFederationGRPCCreateProviderSettingsFailClosed(t *testing.T) {
 	t.Run("auto_provision through the interceptor with roles:assign", func(t *testing.T) {
 		srv, mgr := newTestFederationServer(t)
 		mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
-		authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{"tenants:create": true, "roles:assign": true}}
+		authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{federationOpGrant(t, authzmap.ProviderCreate): true, "roles:assign": true}}
 		handler := func(ctx context.Context, r interface{}) (interface{}, error) {
 			return srv.CreateProvider(ctx, r.(*iampb.CreateProviderRequest))
 		}

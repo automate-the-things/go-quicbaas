@@ -7174,7 +7174,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/apps/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: apps:list
     post:
       operationId: post_api_v1_tenants_tenant_id_apps_slash
       tags:
@@ -7191,7 +7191,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/apps/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: apps:create
   /api/v1/tenants/{tenant_id}/apps/{client_id}:
     delete:
       operationId: delete_api_v1_tenants_tenant_id_apps_client_id
@@ -7214,7 +7214,7 @@ paths:
         default:
           description: Response of DELETE /api/v1/tenants/{tenant_id}/apps/{client_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:delete
+      x-quicbaas-permission: apps:delete
     get:
       operationId: get_api_v1_tenants_tenant_id_apps_client_id
       tags:
@@ -7236,7 +7236,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/apps/{client_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: apps:read
     put:
       operationId: put_api_v1_tenants_tenant_id_apps_client_id
       tags:
@@ -7258,7 +7258,7 @@ paths:
         default:
           description: Response of PUT /api/v1/tenants/{tenant_id}/apps/{client_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: apps:update
   /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret:
     post:
       operationId: post_api_v1_tenants_tenant_id_apps_client_id_rotate_secret
@@ -7425,7 +7425,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/policies/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: policies:list
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_slash
       tags:
@@ -7442,7 +7442,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: policies:create
   /api/v1/tenants/{tenant_id}/policies/{policy_name}:
     delete:
       operationId: delete_api_v1_tenants_tenant_id_policies_policy_name
@@ -7465,7 +7465,7 @@ paths:
         default:
           description: Response of DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:delete
+      x-quicbaas-permission: policies:delete
     get:
       operationId: get_api_v1_tenants_tenant_id_policies_policy_name
       tags:
@@ -7487,7 +7487,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/policies/{policy_name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: policies:read
     put:
       operationId: put_api_v1_tenants_tenant_id_policies_policy_name
       tags:
@@ -7509,7 +7509,7 @@ paths:
         default:
           description: Response of PUT /api/v1/tenants/{tenant_id}/policies/{policy_name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: policies:update
   /api/v1/tenants/{tenant_id}/policies/effective-permissions:
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_effective_permissions
@@ -7527,7 +7527,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/effective-permissions
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: policies:test
   /api/v1/tenants/{tenant_id}/policies/simulate:
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_simulate
@@ -7545,7 +7545,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/simulate
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: policies:test
   /api/v1/tenants/{tenant_id}/policies/test:
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_test
@@ -7563,7 +7563,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/test
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: policies:test
   /api/v1/tenants/{tenant_id}/policies/validate:
     post:
       operationId: post_api_v1_tenants_tenant_id_policies_validate
@@ -7581,7 +7581,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/policies/validate
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: policies:test
   /api/v1/tenants/{tenant_id}/providers/:
     get:
       operationId: get_api_v1_tenants_tenant_id_providers_slash
@@ -7599,7 +7599,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/providers/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: identity_providers:list
     post:
       operationId: post_api_v1_tenants_tenant_id_providers_slash
       tags:
@@ -7616,7 +7616,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/providers/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: identity_providers:create
   /api/v1/tenants/{tenant_id}/providers/{provider_id}:
     delete:
       operationId: delete_api_v1_tenants_tenant_id_providers_provider_id
@@ -7639,7 +7639,7 @@ paths:
         default:
           description: Response of DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:delete
+      x-quicbaas-permission: identity_providers:delete
     get:
       operationId: get_api_v1_tenants_tenant_id_providers_provider_id
       tags:
@@ -7661,7 +7661,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/providers/{provider_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: identity_providers:read
     put:
       operationId: put_api_v1_tenants_tenant_id_providers_provider_id
       tags:
@@ -7683,7 +7683,7 @@ paths:
         default:
           description: Response of PUT /api/v1/tenants/{tenant_id}/providers/{provider_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: identity_providers:update
   /api/v1/tenants/{tenant_id}/provision:
     post:
       operationId: post_api_v1_tenants_tenant_id_provision
@@ -7737,7 +7737,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/roles/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: roles:list
     post:
       operationId: post_api_v1_tenants_tenant_id_roles_slash
       tags:
@@ -7754,7 +7754,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/roles/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: roles:create
   /api/v1/tenants/{tenant_id}/roles/{role_id}:
     delete:
       operationId: delete_api_v1_tenants_tenant_id_roles_role_id
@@ -7777,7 +7777,7 @@ paths:
         default:
           description: Response of DELETE /api/v1/tenants/{tenant_id}/roles/{role_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:delete
+      x-quicbaas-permission: roles:delete
     get:
       operationId: get_api_v1_tenants_tenant_id_roles_role_id
       tags:
@@ -7799,7 +7799,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/roles/{role_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: roles:read
     put:
       operationId: put_api_v1_tenants_tenant_id_roles_role_id
       tags:
@@ -7821,7 +7821,7 @@ paths:
         default:
           description: Response of PUT /api/v1/tenants/{tenant_id}/roles/{role_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: roles:update
   /api/v1/tenants/{tenant_id}/roles/reconcile:
     post:
       operationId: post_api_v1_tenants_tenant_id_roles_reconcile
@@ -7839,7 +7839,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/roles/reconcile
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: roles:create
   /api/v1/tenants/{tenant_id}/users/:
     get:
       operationId: get_api_v1_tenants_tenant_id_users_slash

@@ -51,8 +51,7 @@ func TestIAMProviderLifecycle(t *testing.T) {
 			tenantID, providerID, "Lifecycle OIDC Provider", "oidc",
 			"lifecycle-client-id", "lifecycle-client-secret",
 			"https://idp.lifecycle.example.com")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
 			return
 		}
 		runner.RunAndAssert(createProvider)
@@ -113,8 +112,7 @@ func TestIAMProviderCreateCustom(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
 			return
 		}
 		runner.RunAndAssert(createProvider)
@@ -132,6 +130,12 @@ func TestIAMProviderCreateCustom(t *testing.T) {
 
 // TestIAMProviderCreateWithAutoProvision tests creating a provider with
 // auto-provision and allow-linking flags enabled.
+//
+// The transports differ. Linking needs a list of allowed email domains, and
+// the gRPC provider messages have no field for it, so the gRPC client, which
+// the Unix socket shares, refuses the list instead of dropping it. On those
+// two the test expects that refusal, checks that no provider was created, and
+// then creates the provider with auto-provision alone.
 func TestIAMProviderCreateWithAutoProvision(t *testing.T) {
 	RunForTransports(t, "IAMProviderCreateWithAutoProvision", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -158,15 +162,43 @@ func TestIAMProviderCreateWithAutoProvision(t *testing.T) {
 				"--issuer-url", "https://idp.autoprov.example.com",
 				"--auto-provision",
 				"--allow-linking",
+				"--allowed-email-domains", "example.com",
 			},
 			ExpectSuccess:  true,
 			ExpectOutput:   []string{providerID},
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
 			return
+		}
+		if runner.transport == TransportGRPC || runner.transport == TransportUnix {
+			stdout, stderr, err := runner.Run(createProvider)
+			require.Error(t, err, "[%s] create with allowed email domains should be refused", runner.transport)
+			require.Contains(t, stdout+stderr, "INVALID_INPUT")
+			require.Contains(t, stdout+stderr, "allowed email domains cannot be set over the gRPC transport")
+
+			// Nothing was created.
+			stdout, stderr, err = runner.Run(IAMProviderGetCommand(tenantID, providerID))
+			require.Error(t, err, "[%s] get after the refused create should fail", runner.transport)
+			combined := strings.ToLower(stdout + stderr)
+			require.True(t,
+				strings.Contains(combined, "not found") || strings.Contains(combined, "not_found"),
+				"error should indicate provider not found, got: stdout=%s stderr=%s", stdout, stderr)
+
+			// The same provider without the two linking flags.
+			createProvider.Args = []string{
+				"iam", "provider", "create",
+				"--tenant", tenantID,
+				"--provider-id", providerID,
+				"--name", "Auto Provision OIDC",
+				"--type", "oidc",
+				"--client-id", "autoprov-client-id",
+				"--client-secret", "autoprov-client-secret",
+				"--issuer-url", "https://idp.autoprov.example.com",
+				"--auto-provision",
+			}
+			createProvider.ExpectOutput = []string{providerID, "Auto-Provision: true"}
 		}
 		runner.RunAndAssert(createProvider)
 
@@ -199,8 +231,7 @@ func TestIAMProviderGet(t *testing.T) {
 			tenantID, providerID, "Get Test Provider", "oidc",
 			"get-client-id", "get-client-secret",
 			"https://idp.get.example.com")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
 			return
 		}
 		runner.RunAndAssert(createProvider)
@@ -235,8 +266,7 @@ func TestIAMProviderGetJSON(t *testing.T) {
 			tenantID, providerID, "JSON Get Provider", "oidc",
 			"json-get-client-id", "json-get-client-secret",
 			"https://idp.json-get.example.com")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
 			return
 		}
 		runner.RunAndAssert(createProvider)
@@ -282,8 +312,7 @@ func TestIAMProviderUpdate(t *testing.T) {
 			tenantID, providerID, "Original Provider Name", "oidc",
 			"update-client-id", "update-client-secret",
 			"https://idp.update.example.com")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
 			return
 		}
 		runner.RunAndAssert(createProvider)
@@ -323,8 +352,7 @@ func TestIAMProviderUpdateEnabled(t *testing.T) {
 			tenantID, providerID, "Enabled Toggle Provider", "oidc",
 			"enabled-client-id", "enabled-client-secret",
 			"https://idp.enabled.example.com")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
 			return
 		}
 		runner.RunAndAssert(createProvider)
@@ -386,8 +414,7 @@ func TestIAMProviderDelete(t *testing.T) {
 			tenantID, providerID, "Delete Test Provider", "oidc",
 			"del-client-id", "del-client-secret",
 			"https://idp.del.example.com")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
 			return
 		}
 		runner.RunAndAssert(createProvider)
@@ -438,8 +465,7 @@ func TestIAMProviderList(t *testing.T) {
 			tenantID, providerID1, "List Provider One", "oidc",
 			"list1-client-id", "list1-client-secret",
 			"https://idp.list1.example.com")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider1) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider1) {
 			return
 		}
 		runner.RunAndAssert(createProvider1)
@@ -482,8 +508,7 @@ func TestIAMProviderListJSON(t *testing.T) {
 			tenantID, providerID1, "JSON List Provider One", "oidc",
 			"listjson1-client-id", "listjson1-client-secret",
 			"https://idp.listjson1.example.com")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, createProvider1) {
+		if providerCreateRefusedOnMCP(t, runner, createProvider1) {
 			return
 		}
 		runner.RunAndAssert(createProvider1)
@@ -539,10 +564,6 @@ func TestIAMProviderGetNonExistent(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, getNonExistent) {
-			return
-		}
 		stdout, stderr, err := runner.Run(getNonExistent)
 		if !runner.IsSkipped(getNonExistent) {
 			require.Error(t, err, "get nonexistent provider should fail")
@@ -578,10 +599,6 @@ func TestIAMProviderDeleteNonExistent(t *testing.T) {
 			ExpectSuccess:  false,
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
-		}
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, deleteNonExistent) {
-			return
 		}
 		stdout, stderr, err := runner.Run(deleteNonExistent)
 		if !runner.IsSkipped(deleteNonExistent) {
@@ -767,4 +784,17 @@ func TestIAMIdentityLinkRefusedWhenLinkingDisabled(t *testing.T) {
 				"error should name the refusal, got: stdout=%s stderr=%s", stdout, stderr)
 		}
 	})
+}
+
+// providerCreateRefusedOnMCP runs create on an MCP runner and asserts the
+// server refuses it as a tool with no permission registration, reporting
+// true so the caller stops there. On every other transport it runs nothing
+// and returns false.
+func providerCreateRefusedOnMCP(t *testing.T, runner *TestRunner, create CommandDef) bool {
+	t.Helper()
+	if runner.transport != TransportMCP {
+		return false
+	}
+	stdout, stderr, err := runner.Run(create)
+	return refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr)
 }

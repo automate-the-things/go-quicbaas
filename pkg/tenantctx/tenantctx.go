@@ -142,6 +142,15 @@ func Target(ctx context.Context, op, requested string) (string, error) {
 	if requested == "" || requested == caller {
 		return caller, nil
 	}
+	if IsSystem(caller) {
+		// A system caller naming another tenant is held to SystemReach.
+		// Target serves the operations that reach into a tenant's data, so
+		// it asks for Other, which SystemReach always refuses.
+		if err := systemReachError(ctx, op, Other, caller, requested, nil); err != nil {
+			return "", err
+		}
+		return requested, nil
+	}
 	return "", forbidden(op, &CrossTenantError{Operation: op, CallerTenant: caller, TargetTenant: requested})
 }
 
@@ -155,19 +164,23 @@ func ContextForTarget(ctx context.Context, op, requested string) (context.Contex
 	return WithTenant(ctx, tenantID), tenantID, nil
 }
 
-// AdminTarget is ContextForTarget for the system admin's IAM administration
-// routes only (go-quicbaas#2212). A system-tenant caller that names a tenant
-// acts in that tenant: the returned context binds requested with WithTenant.
-// Every other caller resolves exactly as ContextForTarget does, so a tenant
-// caller names only itself and an unbound context is refused. Target itself
-// keeps the #1150 rule, no cross-tenant lift through a request field or
-// header, for every other caller.
-func AdminTarget(ctx context.Context, op, requested string) (context.Context, string, error) {
+// AdminTarget is ContextForTarget for the REST IAM routes, which name their
+// tenant in the URL (go-quicbaas#2212). A system-tenant caller that names
+// another tenant acts there only as SystemReach allows reach, asking probe
+// whether the tenant has an active owner when the answer depends on it; on
+// refusal it answers a forbidden *CrossTenantError. Every other caller
+// resolves exactly as ContextForTarget does, so a tenant caller names only
+// itself and an unbound context is refused. Target holds a system caller
+// to the same decision, for operations that are always Other.
+func AdminTarget(ctx context.Context, op, requested string, reach Operation, probe OwnerProbe) (context.Context, string, error) {
 	caller, err := FromContext(ctx, op)
 	if err != nil {
 		return ctx, "", err
 	}
-	if IsSystem(caller) && requested != "" {
+	if IsSystem(caller) && requested != "" && requested != caller {
+		if err := systemReachError(ctx, op, reach, caller, requested, probe); err != nil {
+			return ctx, "", err
+		}
 		return WithTenant(ctx, requested), requested, nil
 	}
 	return ContextForTarget(ctx, op, requested)

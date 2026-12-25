@@ -137,8 +137,8 @@ func TestAuthorizationEndpointValidation(t *testing.T) {
 	}
 
 	var app iam.Application
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	t.Run("MissingClientID", func(t *testing.T) {
 		params := url.Values{}
@@ -251,8 +251,8 @@ func TestPKCEParameterValidation(t *testing.T) {
 	}
 
 	var app iam.Application
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	t.Run("InvalidCodeChallengeMethod", func(t *testing.T) {
 		params := url.Values{}
@@ -323,12 +323,12 @@ func TestClientCredentialsFlow(t *testing.T) {
 	}
 
 	var app iam.Application
-	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
+	err := admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
 	require.NoError(t, err, "Failed to register application")
 	require.NotEmpty(t, app.ClientID, "ClientID should not be empty")
 	require.NotEmpty(t, app.ClientSecret, "ClientSecret should not be empty")
 
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	// Request token using client credentials
 	tokenReq := url.Values{}
@@ -404,8 +404,8 @@ func TestClientCredentialsInvalidCredentials(t *testing.T) {
 	}
 
 	var app iam.Application
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	t.Run("InvalidClientSecret", func(t *testing.T) {
 		tokenReq := url.Values{}
@@ -490,9 +490,9 @@ func TestRefreshTokenFlow(t *testing.T) {
 	}
 
 	var app iam.Application
-	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
+	err := admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
 	require.NoError(t, err, "Failed to register application")
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	// Get initial token with client_credentials and request offline_access for refresh token
 	tokenReq := url.Values{}
@@ -597,9 +597,9 @@ func TestTokenRevocation(t *testing.T) {
 	}
 
 	var app iam.Application
-	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
+	err := admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
 	require.NoError(t, err, "Failed to register application")
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	// Issue a token
 	tokenReq := url.Values{}
@@ -806,11 +806,11 @@ func TestOIDCMultiTenantIsolation(t *testing.T) {
 	}
 
 	var app1, app2 iam.Application
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant1ID), appReq1, &app1))
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant2ID), appReq2, &app2))
+	require.NoError(t, admin.inTenant(t, tenant1ID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant1ID), appReq1, &app1))
+	require.NoError(t, admin.inTenant(t, tenant2ID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant2ID), appReq2, &app2))
 
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenant1ID, app1.ClientID))
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenant2ID, app2.ClientID))
+	defer admin.inTenant(t, tenant1ID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenant1ID, app1.ClientID))
+	defer admin.inTenant(t, tenant2ID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenant2ID, app2.ClientID))
 
 	// Get token for tenant 1 app
 	tokenReq := url.Values{}
@@ -899,8 +899,8 @@ func TestOIDCScopeValidation(t *testing.T) {
 	}
 
 	var app iam.Application
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	t.Run("RequestedScopesReturned", func(t *testing.T) {
 		tokenReq := url.Values{}
@@ -975,8 +975,8 @@ func TestOIDCStateParameterEchoed(t *testing.T) {
 	}
 
 	var app iam.Application
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	// Request authorization with state parameter
 	state := "unique-csrf-state-" + generateUniqueTenantID()
@@ -1029,8 +1029,8 @@ func TestOIDCNonceAcceptedByAuthorizeEndpoint(t *testing.T) {
 	}
 
 	var app iam.Application
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	defer admin.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	// Request authorization with nonce parameter
 	// OAuth 2.1 mandates PKCE - include code_challenge for valid request

@@ -32,6 +32,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -118,9 +120,10 @@ func TestXKMSLoginExchangePIVTenantBearer(t *testing.T) {
 	})
 }
 
-// TestXKMSLoginExchangePasskey has the system admin create, through REST, a
-// role holding users:list in the system tenant and a system-tenant user
-// holding it, since a user is created with at least one role. It enrolls a
+// TestXKMSLoginExchangePasskey has the system tenant's security officer
+// create, through REST, a role holding users:list in the system tenant and the
+// system admin a system-tenant user holding it, since a user is created with
+// at least one role. It enrolls a
 // passkey for that user at the system tenant's passkey route, logs in with it
 // and checks the platform tokens the exchange answers: token equals
 // access_token, the kid is in the JWKS, userinfo accepts the bearer, refresh
@@ -132,7 +135,9 @@ func TestXKMSLoginExchangePasskey(t *testing.T) {
 		client := helpers.NewHTTPClient(xkxRequestTimeout)
 		email := UniqueKey("xkx-passkey") + "@example.com"
 
-		invite := xkxCreateUserWithRole(t, client, rest, tenantctx.SystemTenantID, email)
+		officer := helpers.NewSecurityOfficerHTTPClient(t, xkxRequestTimeout)
+		roleID := xkxCreateUsersListRole(t, officer, rest, "", tenantctx.SystemTenantID)
+		invite := xkxCreateUserWithRole(t, client, rest, helpers.AuthPIV(t, rest), tenantctx.SystemTenantID, email, roleID)
 
 		access, refresh := xkxPasskeyLoginAt(t, client, rest, email, tenantctx.SystemTenantID, invite)
 
@@ -175,40 +180,69 @@ func TestXKMSLoginExchangePasskeyTenantBearer(t *testing.T) {
 	})
 }
 
-// xkxCreateTenantUser has the system admin create a role holding users:list
-// in tenant and the user email holding it, so the tenant's user list is a
-// route the user's own bearer may reach. It returns the user's one-time
-// invite token.
+// xkxCreateTenantUser creates in tenant a role holding users:list and the
+// user email holding it, so the tenant's user list is a route the user's own
+// bearer may reach. The tenant's own identities write both, since the system
+// tenant has no reach into a tenant's roles or users: a security officer its
+// admin enrols creates the role, and its admin creates the user. It returns
+// the user's one-time invite token.
 func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant *helpers.ProvisionedTenant, email string) string {
 	t.Helper()
-	return xkxCreateUserWithRole(t, client, rest, tenant.TenantID, email)
+	ctx, cancel := context.WithTimeout(context.Background(), tenantAdminLoginTimeout)
+	defer cancel()
+	adminBearer, err := helpers.NewTenantAdminSession(rest, tenant).Bearer(ctx)
+	if err != nil {
+		t.Fatalf("tenant admin login in %s: %v", tenant.TenantID, err)
+	}
+	officer, _, err := helpers.EnrollTenantUserIn(ctx, rest, tenant.TenantID, UniqueKey("xkx-so"), adminBearer, qrdbsdk.RoleNameSO)
+	if err != nil {
+		t.Fatalf("enrol security officer in %s: %v", tenant.TenantID, err)
+	}
+	officerBearer, err := helpers.NewTenantAdminSession(rest, officer).Bearer(ctx)
+	if err != nil {
+		t.Fatalf("security officer login in %s: %v", tenant.TenantID, err)
+	}
+	roleID := xkxCreateUsersListRole(t, client, rest, officerBearer, tenant.TenantID)
+	return xkxCreateUserWithRole(t, client, rest, adminBearer, tenant.TenantID, email, roleID)
 }
 
-// xkxCreateUserWithRole has the system admin create, in tenantID through
-// REST, a fresh role holding users:list and then the user email, enabled,
-// holding that role: a user is created with at least one role, and roles,
-// like a create that names them, are the system admin's to write. It returns
-// the invite token the create answer carries: the account is pending until
-// its holder activates it with a first credential.
-func xkxCreateUserWithRole(t *testing.T, client *http.Client, rest, tenantID, email string) string {
+// xkxCreateUsersListRole creates in tenantID through REST a fresh role holding
+// users:list and returns its ID. bearer is a security officer's of that
+// tenant, whose built-in role holds role writes; it is empty when client
+// already sends one.
+func xkxCreateUsersListRole(t *testing.T, client *http.Client, rest, bearer, tenantID string) string {
 	t.Helper()
-	headers := map[string]string{"Authorization": "Bearer " + helpers.AuthPIV(t, rest)}
-	base := rest + "/api/v1/tenants/" + tenantID
-
+	var headers map[string]string
+	if bearer != "" {
+		headers = map[string]string{"Authorization": "Bearer " + bearer}
+	}
+	url := rest + "/api/v1/tenants/" + tenantID + "/roles"
 	roleID := UniqueKey("xkx-users-list")
-	status, _, raw := xkxDo(t, client, http.MethodPost, base+"/roles", headers, map[string]any{
+	status, _, raw := xkxDo(t, client, http.MethodPost, url, headers, map[string]any{
 		"id":          roleID,
 		"name":        roleID,
 		"permissions": []string{"users:list"},
 	})
 	if status != http.StatusOK && status != http.StatusCreated {
-		t.Fatalf("POST %s/roles: status %d: %s", base, status, raw)
+		t.Fatalf("POST %s: status %d: %s", url, status, raw)
 	}
+	return roleID
+}
+
+// xkxCreateUserWithRole creates in tenantID through REST the user email,
+// enabled, holding roleID: a user is created with at least one role. bearer is
+// the tenant's own admin's. It returns the invite token the create answer
+// carries: the account is pending until its holder activates it with a first
+// credential.
+func xkxCreateUserWithRole(t *testing.T, client *http.Client, rest, bearer, tenantID, email, roleID string) string {
+	t.Helper()
+	headers := map[string]string{"Authorization": "Bearer " + bearer}
+	base := rest + "/api/v1/tenants/" + tenantID
 
 	// A user is created with a username (3-64 letters, digits, dashes or
 	// underscores): the email's unique local part.
 	username, _, _ := strings.Cut(email, "@")
-	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/users", headers, map[string]any{
+	status, _, raw := xkxDo(t, client, http.MethodPost, base+"/users", headers, map[string]any{
 		"username": username,
 		"email":    email,
 		"name":     "XKMS Tenant Passkey",

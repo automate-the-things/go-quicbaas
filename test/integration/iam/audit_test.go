@@ -219,9 +219,8 @@ func TestAuditEventQueryWithFilters(t *testing.T) {
 	var user struct {
 		ID string `json:"id"`
 	}
-	// The user create acts in the test's tenant as the system admin
-	// (tenant lift, pkg/api/rest/tenant_target.go).
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
+	// The user create acts in the test's tenant as its owner.
+	err := cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
 	require.NoError(t, err)
 
 	// Wait for the user creation event to become queryable
@@ -283,9 +282,8 @@ func TestAuditEventQueryPagination(t *testing.T) {
 			"roles":    fixtureRoles(tenantID),
 			"name":     fmt.Sprintf("Pagination Test User %d", i),
 		}
-		// The user create acts in the test's tenant as the system admin
-		// (tenant lift, pkg/api/rest/tenant_target.go).
-		err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
+		// The user create acts in the test's tenant as its owner.
+		err := cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
 		require.NoError(t, err)
 	}
 
@@ -335,9 +333,8 @@ func TestAuditEventQueryTimeRange(t *testing.T) {
 		"roles":    fixtureRoles(tenantID),
 		"name":     "Time Range Test User",
 	}
-	// The user create acts in the test's tenant as the system admin
-	// (tenant lift, pkg/api/rest/tenant_target.go).
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
+	// The user create acts in the test's tenant as its owner.
+	err := cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
 	require.NoError(t, err)
 
 	// Wait for the user creation event to become queryable
@@ -446,9 +443,8 @@ func TestAuditEventDelete(t *testing.T) {
 			"roles":    fixtureRoles(tenantID),
 			"name":     fmt.Sprintf("Delete Test User %d", i),
 		}
-		// The user create acts in the test's tenant as the system admin
-		// (tenant lift, pkg/api/rest/tenant_target.go).
-		err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
+		// The user create acts in the test's tenant as its owner.
+		err := cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
 		require.NoError(t, err)
 	}
 
@@ -586,9 +582,8 @@ func TestAuditEventTenantIsolation(t *testing.T) {
 	var user1 struct {
 		ID string `json:"id"`
 	}
-	// The user create acts in the test's tenant as the system admin
-	// (tenant lift, pkg/api/rest/tenant_target.go).
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenant1ID), createUserReq, &user1)
+	// The user create acts in the test's tenant as its owner.
+	err := cluster.asResolver(t, tenant1ID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenant1ID), createUserReq, &user1)
 	require.NoError(t, err)
 
 	// Wait for the tenant1 user creation and the tenant2 creation events to become queryable
@@ -640,6 +635,12 @@ func TestAuditEventGeneration(t *testing.T) {
 	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
+	// The role create is the tenant's security officer's: role writes belong
+	// to the built-in security officer role. It is enrolled here, before any
+	// operation, so its enrolment's own audit events cannot satisfy the
+	// count an operation waits for.
+	roleCreator := cluster.asRoleCreator(t, tenantID)
+
 	tests := []struct {
 		name          string
 		operation     func() error
@@ -655,9 +656,8 @@ func TestAuditEventGeneration(t *testing.T) {
 					"roles":    fixtureRoles(tenantID),
 					"name":     "Event Gen Test User",
 				}
-				// The user create acts in the test's tenant as the system admin
-				// (tenant lift, pkg/api/rest/tenant_target.go).
-				return cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
+				// The user create acts in the test's tenant as its owner.
+				return cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
 			},
 			expectedEvent: "user_management",
 		},
@@ -668,9 +668,8 @@ func TestAuditEventGeneration(t *testing.T) {
 					"name":        fmt.Sprintf("test-role-%d", time.Now().UnixNano()),
 					"description": "Test role for audit events",
 				}
-				// The role create acts in the test's tenant as the system admin
-				// (tenant lift, pkg/api/rest/tenant_target.go).
-				return cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), createRoleReq, nil)
+				// The role create acts in the test's tenant as its security officer.
+				return roleCreator.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), createRoleReq, nil)
 			},
 			expectedEvent: "role_management",
 		},

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -102,13 +103,17 @@ type ProtocolClient interface {
 
 // RESTClient implements ProtocolClient for REST API.
 type RESTClient struct {
+	t        *testing.T
 	cluster  *testCluster
 	protocol Protocol
 }
 
 // NewRESTClient creates a new REST protocol client.
-func NewRESTClient(cluster *testCluster) *RESTClient {
+// t is the test the client's tenant reads enroll their reader in
+// (testCluster.inTenant): the system admin never reads a tenant's records.
+func NewRESTClient(t *testing.T, cluster *testCluster) *RESTClient {
 	return &RESTClient{
+		t:        t,
 		cluster:  cluster,
 		protocol: ProtocolREST,
 	}
@@ -171,13 +176,13 @@ func (c *RESTClient) CreateUser(ctx context.Context, tenantID, email, name strin
 	}
 
 	var user iam.User
-	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), req, &user)
+	err := c.cluster.inTenant(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), req, &user)
 	return &user, err
 }
 
 func (c *RESTClient) GetUser(ctx context.Context, tenantID, userID string) (*iam.User, error) {
 	var user iam.User
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID), &user)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID), &user)
 	return &user, err
 }
 
@@ -187,19 +192,19 @@ func (c *RESTClient) UpdateUser(ctx context.Context, tenantID, userID, name stri
 	}
 
 	var user iam.User
-	err := c.cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID), req, &user)
+	err := c.cluster.inTenant(c.t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID), req, &user)
 	return &user, err
 }
 
 func (c *RESTClient) DeleteUser(ctx context.Context, tenantID, userID string) error {
-	return c.cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID))
+	return c.cluster.inTenant(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID))
 }
 
 func (c *RESTClient) ListUsers(ctx context.Context, tenantID string) ([]iam.User, error) {
 	var resp struct {
 		Users []iam.User `json:"users"`
 	}
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
 	return resp.Users, err
 }
 
@@ -212,13 +217,13 @@ func (c *RESTClient) CreateRole(ctx context.Context, tenantID, id, name, descrip
 	}
 
 	var role iam.Role
-	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), req, &role)
+	err := c.cluster.asRoleCreator(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), req, &role)
 	return &role, err
 }
 
 func (c *RESTClient) GetRole(ctx context.Context, tenantID, roleID string) (*iam.Role, error) {
 	var role iam.Role
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), &role)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), &role)
 	return &role, err
 }
 
@@ -230,19 +235,19 @@ func (c *RESTClient) UpdateRole(ctx context.Context, tenantID, roleID, name, des
 	}
 
 	var role iam.Role
-	err := c.cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), req, &role)
+	err := c.cluster.asRoleCreator(c.t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), req, &role)
 	return &role, err
 }
 
 func (c *RESTClient) DeleteRole(ctx context.Context, tenantID, roleID string) error {
-	return c.cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
+	return c.cluster.asRoleCreator(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
 }
 
 func (c *RESTClient) ListRoles(ctx context.Context, tenantID string) ([]iam.Role, error) {
 	var resp struct {
 		Roles []iam.Role `json:"roles"`
 	}
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), &resp)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), &resp)
 	return resp.Roles, err
 }
 
@@ -271,31 +276,31 @@ func (c *RESTClient) CreatePolicy(ctx context.Context, tenantID, name, descripti
 	}
 
 	var policy iam.Policy
-	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), req, &policy)
+	err := c.cluster.inTenant(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), req, &policy)
 	return &policy, err
 }
 
 func (c *RESTClient) GetPolicy(ctx context.Context, tenantID, policyName string) (*iam.Policy, error) {
 	var policy iam.Policy
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), &policy)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), &policy)
 	return &policy, err
 }
 
 func (c *RESTClient) DeletePolicy(ctx context.Context, tenantID, policyName string) error {
-	return c.cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
+	return c.cluster.inTenant(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
 }
 
 func (c *RESTClient) ListPolicies(ctx context.Context, tenantID string) ([]iam.Policy, error) {
 	var resp struct {
 		Policies []iam.Policy `json:"policies"`
 	}
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), &resp)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), &resp)
 	return resp.Policies, err
 }
 
 func (c *RESTClient) GetMFAStatus(ctx context.Context, tenantID, userID string) (bool, string, error) {
 	var status MFAStatusResponse
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
 	return status.Enabled, status.Method, err
 }
 
@@ -305,6 +310,9 @@ func (c *RESTClient) BeginMFAEnrollment(ctx context.Context, tenantID, userID, m
 	}
 
 	var enrollment MFAEnrollmentResponse
+	// An account enrols itself: the server refuses one account enrolling
+	// another, the tenant's admin included, so the call is sent with the
+	// client's own identity.
 	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), req, &enrollment)
 	return enrollment.EnrollmentID, enrollment.Secret, err
 }
@@ -1683,14 +1691,15 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 
 	case ProtocolREST:
 		// REST is always available via the test cluster. Every test here
-		// creates its own tenant and works inside it, so REST calls go as the
-		// system admin: tenant routes in the system tenant, the rest through
-		// the tenant lift.
-		return NewRESTClient(cluster.asSystemAdmin())
+		// creates its own tenant as the system admin and works inside it as
+		// the tenant's owner (RESTClient routes /tenants/{id}/ calls through
+		// inTenant).
+		return NewRESTClient(t, cluster.asSystemAdmin())
 
 	case ProtocolGRPC:
-		// The gRPC client goes as the system admin too, sending the same
-		// bearer as the REST and QUIC clients as "authorization" metadata.
+		// This client sends the system admin's bearer as "authorization"
+		// metadata and serves only tenant lifecycle calls (create, delete);
+		// in-tenant calls go through setupTenantClient as the tenant's admin.
 		grpcClient, err := NewGRPCClient(cluster.grpcEndpoint, systemAdminGRPCCredentials(t, cluster))
 		require.NoError(t, err, "gRPC protocol must be available - ensure the test cluster is properly configured with gRPC endpoint")
 		return grpcClient
@@ -1698,8 +1707,9 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 	case ProtocolQUIC:
 		// QUIC client - uses SDK QUIC transport
 		require.NotEmpty(t, cluster.quicEndpoint, "QUIC endpoint must be configured for test cluster")
-		// The QUIC transport carries the same REST routes, so it also goes as
-		// the system admin, with the bearer fixed when the client is built.
+		// This client carries the system admin's bearer, fixed when it is
+		// built, and serves only tenant lifecycle calls; in-tenant calls go
+		// through setupTenantClient as the tenant's admin.
 		bearer, err := cluster.asSystemAdmin().bearer(context.Background())
 		require.NoError(t, err, "system admin bearer for the QUIC client")
 		quicClient, err := NewQUICClient(cluster.quicEndpoint, bearer)
@@ -1733,11 +1743,12 @@ func systemAdminGRPCCredentials(t *testing.T, cluster *testCluster) credentials.
 // returns the client that acts there, with the function that ends the
 // tenant's use; the caller defers it.
 //
-// REST, QUIC and Embedded: client creates tenantID as the system admin and
-// stays the client. The REST IAM routes act for the tenant the URL names
-// (tenantctx.AdminTarget); ending deletes the tenant.
+// REST and Embedded: client creates tenantID as the system admin and stays
+// the client. The REST client sends every in-tenant call as the tenant's
+// owner (inTenant); ending deletes the tenant.
 //
-// gRPC and the Unix socket: the IAM handlers resolve tenant_id with
+// gRPC, QUIC and the Unix socket: the system tenant has no reach into a
+// tenant once it has an owner, and the IAM handlers resolve tenant_id with
 // tenantctx.Target, which refuses a system caller naming another tenant
 // (#1150). The test therefore acts as the tenant's own admin, as a
 // production caller does: helpers.TenantAdmin provisions tenantID with its
@@ -1745,17 +1756,26 @@ func systemAdminGRPCCredentials(t *testing.T, cluster *testCluster) credentials.
 // admin's bearer. Ending closes that client.
 func setupTenantClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, client ProtocolClient, tenantID, name string) (ProtocolClient, func()) {
 	t.Helper()
-	if protocol != ProtocolGRPC && protocol != ProtocolUnixSocket {
+	if protocol != ProtocolGRPC && protocol != ProtocolUnixSocket && protocol != ProtocolQUIC {
 		_, err := client.CreateTenant(ctx, tenantID, name, nil)
 		require.NoError(t, err, "[%s] create tenant %s", protocol, tenantID)
 		return client, func() { _ = client.DeleteTenant(ctx, tenantID) }
 	}
 
 	session := helpers.TenantAdmin(t, cluster.httpEndpoint, tenantID)
-	creds, err := dataplane.NewBearerCredentials(session.Bearer)
-	require.NoError(t, err, "[%s] tenant admin gRPC credentials for %s", protocol, tenantID)
 
 	var tenantClient ProtocolClient
+	if protocol == ProtocolQUIC {
+		// The QUIC client fixes its bearer when it is built.
+		bearer, err := session.Bearer(ctx)
+		require.NoError(t, err, "[%s] tenant admin bearer for %s", protocol, tenantID)
+		quicClient, dialErr := NewQUICClient(cluster.quicEndpoint, bearer)
+		require.NoError(t, dialErr, "[%s] dial as the admin of %s", protocol, tenantID)
+		return quicClient, func() { _ = quicClient.Close() }
+	}
+
+	creds, err := dataplane.NewBearerCredentials(session.Bearer)
+	require.NoError(t, err, "[%s] tenant admin gRPC credentials for %s", protocol, tenantID)
 	if protocol == ProtocolUnixSocket {
 		unixClient, dialErr := NewUnixSocketClient(cluster.unixSocket, creds)
 		require.NoError(t, dialErr, "[%s] dial as the admin of %s", protocol, tenantID)
@@ -1777,7 +1797,7 @@ func tenantDataClient(ctx context.Context, t *testing.T, protocol Protocol, clus
 	t.Helper()
 	switch protocol {
 	case ProtocolREST:
-		return NewRESTClient(cluster.asTenantAdmin(t, tenantID)), func() {}
+		return NewRESTClient(t, cluster.asTenantAdmin(t, tenantID)), func() {}
 	case ProtocolQUIC:
 		bearer, err := cluster.asTenantAdmin(t, tenantID).bearer(ctx)
 		require.NoError(t, err, "[%s] tenant admin bearer for %s", protocol, tenantID)
@@ -1993,10 +2013,8 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 			ctx := context.Background()
 			tenantID := fmt.Sprintf("tenant-role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
-			// Setup: Create tenant
-			_, err := client.CreateTenant(ctx, tenantID, "Role Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "Role Test Tenant")
+			defer endTenant()
 
 			roleID := fmt.Sprintf("role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
@@ -2008,9 +2026,22 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 				return
 			}
 
+			// Role writes belong to the tenant's built-in security officer
+			// role. A QUIC client sends one fixed bearer, so the writes go
+			// through a second client that carries the officer's bearer.
+			writer := client
+			if protocol == ProtocolQUIC {
+				bearer, err := cluster.asRoleCreator(t, tenantID).bearer(ctx)
+				require.NoError(t, err, "[%s] security officer bearer for %s", protocol, tenantID)
+				quicWriter, err := NewQUICClient(cluster.quicEndpoint, bearer)
+				require.NoError(t, err, "[%s] QUIC client as the security officer of %s", protocol, tenantID)
+				defer func() { _ = quicWriter.Close() }()
+				writer = quicWriter
+			}
+
 			// Create
 			t.Run("Create", func(t *testing.T) {
-				role, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				role, err := writer.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
 				require.NoError(t, err, "Failed to create role via %s", protocol)
 				assert.Equal(t, roleID, role.ID)
 				assert.Equal(t, "Test Role", role.Name)
@@ -2041,7 +2072,7 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				role, err := client.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{"kv:get", "kv:put", "kv:delete"})
+				role, err := writer.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{"kv:get", "kv:put", "kv:delete"})
 				require.NoError(t, err, "Failed to update role via %s", protocol)
 				assert.Equal(t, "Updated Role", role.Name)
 				assert.Contains(t, role.Permissions, "kv:delete")
@@ -2049,7 +2080,7 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Delete
 			t.Run("Delete", func(t *testing.T) {
-				err := client.DeleteRole(ctx, tenantID, roleID)
+				err := writer.DeleteRole(ctx, tenantID, roleID)
 				require.NoError(t, err, "Failed to delete role via %s", protocol)
 
 				// Verify deletion
@@ -2078,18 +2109,6 @@ func TestPolicyCRUD_AllProtocols(t *testing.T) {
 			defer endTenant()
 
 			policyName := fmt.Sprintf("policy-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
-
-			// The gRPC policy RPCs take tenants:create/read/delete, a
-			// cross-scope grant only the system tenant holds, and the gRPC
-			// handlers give the system tenant no lift into another tenant
-			// (tenantctx.Target, #1150). The tenant's own admin is refused,
-			// as TestCLIPolicyApply asserts for a tenant session.
-			if expectCrossScopeRefusedOnGRPC(t, protocol, func() error {
-				_, err := client.CreatePolicy(ctx, tenantID, policyName, "Test Policy")
-				return err
-			}) {
-				return
-			}
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
@@ -2151,14 +2170,16 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "MFA Test Tenant")
 			defer endTenant()
 
-			email := fmt.Sprintf("mfa-user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
-
-			user, err := client.CreateUser(ctx, tenantID, email, "MFA Test User")
-			require.NoError(t, err)
-			userID := strconv.FormatUint(user.ID, 10)
+			// An administrator may not enroll another account's MFA: the
+			// user, an administrator of the tenant, enrolls and cancels its
+			// own.
+			user := enrollPIVUser(t, cluster.asResolver(t, tenantID), tenantID,
+				"mfa-"+strings.ToLower(string(protocol))+"-"+generateUniqueUsername(),
+				builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
+			userID := user.id
 
 			// The system principal is refused the tenant's MFA state: the
-			// status reads and the cancel act as the tenant's admin.
+			// status reads act as the tenant's admin.
 			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
 			defer endAdmin()
 
@@ -2168,6 +2189,9 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			}) {
 				return
 			}
+
+			self := mfaSelfClient(ctx, t, protocol, cluster, user)
+			defer self.Close()
 
 			// Get MFA Status (not enrolled)
 			t.Run("StatusNotEnrolled", func(t *testing.T) {
@@ -2180,7 +2204,7 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			// Begin MFA Enrollment
 			var enrollmentID string
 			t.Run("BeginEnrollment", func(t *testing.T) {
-				id, secret, err := client.BeginMFAEnrollment(ctx, tenantID, userID, "totp")
+				id, secret, err := self.BeginMFAEnrollment(ctx, tenantID, userID, "totp")
 				require.NoError(t, err, "Failed to begin MFA enrollment via %s", protocol)
 				assert.NotEmpty(t, id, "Enrollment ID should not be empty")
 				assert.NotEmpty(t, secret, "Secret should not be empty")
@@ -2189,7 +2213,7 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 
 			// Cancel MFA Enrollment
 			t.Run("CancelEnrollment", func(t *testing.T) {
-				err := admin.CancelMFAEnrollment(ctx, tenantID, userID, enrollmentID)
+				err := self.CancelMFAEnrollment(ctx, tenantID, userID, enrollmentID)
 				require.NoError(t, err, "Failed to cancel MFA enrollment via %s", protocol)
 
 				// Verify still not enrolled
@@ -2198,6 +2222,26 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 				assert.False(t, enabled, "MFA should not be enabled after cancellation")
 			})
 		})
+	}
+}
+
+// mfaSelfClient returns the REST or QUIC client that acts as user itself, for
+// the MFA calls an account makes on its own behalf.
+func mfaSelfClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, user pivUser) ProtocolClient {
+	t.Helper()
+	self := pivUserView(t, cluster, user)
+	switch protocol {
+	case ProtocolREST:
+		return NewRESTClient(t, self)
+	case ProtocolQUIC:
+		bearer, err := self.bearer(ctx)
+		require.NoError(t, err, "[%s] bearer of user %s", protocol, user.id)
+		quicClient, err := NewQUICClient(cluster.quicEndpoint, bearer)
+		require.NoError(t, err, "[%s] QUIC client as user %s", protocol, user.id)
+		return quicClient
+	default:
+		t.Fatalf("[%s] no self client: the gRPC transports refuse MFA calls", protocol)
+		return nil
 	}
 }
 
@@ -2210,7 +2254,7 @@ func TestProtocolConsistency(t *testing.T) {
 	tenantID := fmt.Sprintf("tenant-consistency-%d", time.Now().UnixNano())
 
 	// Create tenant via REST, as the system admin
-	restClient := NewRESTClient(cluster.asSystemAdmin())
+	restClient := NewRESTClient(t, cluster.asSystemAdmin())
 	defer restClient.Close()
 
 	tenant, err := restClient.CreateTenant(ctx, tenantID, "Consistency Test", nil)

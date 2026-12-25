@@ -15,7 +15,11 @@
 
 package rest
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
+)
 
 // =============================================================================
 // go-quicbaas#1700 — the REST half of tenant user create parity.
@@ -26,8 +30,8 @@ import "testing"
 // system-tenant identity could create a user over REST while a tenant admin
 // could over gRPC, QUIC, the Unix socket and MCP.
 //
-// The grant is duplicated here ON PURPOSE (pkg/api/rest must not import
-// pkg/api/grpc), as TestRunnersForgesPermissionsMatchOtherTransports does. The
+// The grant is read from pkg/authzmap, the table the gRPC mapping reads too
+// (pkg/api/rest must not import pkg/api/grpc). The
 // gRPC side is pinned by pkg/api/grpc/authz_user_parity_test.go.
 // =============================================================================
 
@@ -38,15 +42,21 @@ import "testing"
 // naming another tenant is re-authorized there by authorizeTenantLift.
 func TestUserCreatePermissionMatchesGRPC(t *testing.T) {
 	const key = "POST /api/v1/tenants/{tenant_id}/users/"
-	want := frozenPermission{auth: RouteAuthPermission, resource: "users", action: "create"}
+	const grpcMethod = "/quicbaas.iam.v1.IAMService/CreateUser"
+
+	p, ok := authzmap.GRPCMethods()[grpcMethod]
+	if !ok {
+		t.Fatalf("%s has no pkg/authzmap entry", grpcMethod)
+	}
+	want := frozenPermission{auth: RouteAuthPermission, resource: p.Resource, action: p.Action}
 
 	got, ok := frozenRoutePermissions[key]
 	if !ok {
 		t.Fatalf("route %q has no frozen permission entry", key)
 	}
 	if got != want {
-		t.Errorf("route %q is gated %s:%s, but /quicbaas.iam.v1.IAMService/CreateUser is %s:%s on gRPC; "+
+		t.Errorf("route %q is gated %s:%s, but %s is %s:%s on gRPC; "+
 			"the grant must not depend on which transport carried the call",
-			key, got.resource, got.action, want.resource, want.action)
+			key, got.resource, got.action, grpcMethod, want.resource, want.action)
 	}
 }

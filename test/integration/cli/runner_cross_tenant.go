@@ -22,8 +22,9 @@ import (
 )
 
 // crossTenantRefusers lists the transports that refuse a system admin who acts
-// for another tenant: gRPC, the Unix socket and MCP.
-var crossTenantRefusers = []Transport{TransportGRPC, TransportUnix, TransportMCP}
+// for another tenant: every one. REST refuses it too: the system tenant reaches
+// another tenant only for the tenant's lifecycle and its first owner invite.
+var crossTenantRefusers = []Transport{TransportGRPC, TransportUnix, TransportMCP, TransportREST}
 
 // expectCrossTenantRefusal runs cmd, a system-admin command for another tenant,
 // only on a transport in refusers (crossTenantRefusers when none is given). It
@@ -74,6 +75,27 @@ func expectDataOutRefusedToSystemAdmin(t *testing.T, runner *TestRunner, cmd Com
 	})
 }
 
+// expectDataOutUnmappedToTenantAdmin runs cmd, which generates backup codes or
+// requests a data export, as the tenant admin on gRPC, the Unix socket and
+// MCP, requires the refusal of an operation with no permission mapping and
+// returns true, so the caller returns. On REST it runs nothing and returns
+// false. The runner must act as a tenant admin.
+func expectDataOutUnmappedToTenantAdmin(t *testing.T, runner *TestRunner, cmd CommandDef) (refused bool) {
+	t.Helper()
+	runner.AsTenantAdminOnly(func() {
+		if expectGRPCUnmappedRefusal(t, runner, cmd) {
+			refused = true
+			return
+		}
+		if runner.transport != TransportMCP {
+			return
+		}
+		stdout, stderr, err := runner.Run(cmd)
+		refused = refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr)
+	})
+	return refused
+}
+
 // runDataOutAsTenantAdminOnREST runs cmd on REST only, as the tenant admin
 // for every command (AsTenantAdminOnly), and returns its result for the
 // caller to assert on; ran is false on any other transport, where nothing
@@ -90,14 +112,4 @@ func runDataOutAsTenantAdminOnREST(runner *TestRunner, cmd CommandDef) (stdout, 
 		stdout, stderr, err = runner.Run(cmd)
 	})
 	return stdout, stderr, true, err
-}
-
-// ExpectCrossTenantRefusal is expectCrossTenantRefusal for the tests of other
-// packages: on gRPC, the Unix socket and MCP it requires cmd, a system-admin
-// command for another tenant, to be refused with FORBIDDEN and returns true,
-// so the caller returns; on any other transport it runs nothing and returns
-// false.
-func ExpectCrossTenantRefusal(t *testing.T, runner *TestRunner, cmd CommandDef) bool {
-	t.Helper()
-	return expectCrossTenantRefusal(t, runner, cmd)
 }
