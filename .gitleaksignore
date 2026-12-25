@@ -7,3 +7,10 @@
 # commit exists under two hashes (the original and its signed copy).
 d69cdfd37e151d5f23f6756baf2b78d6ef47ebeb:pkg/server/qrdb_unix_data_authz_test.go:generic-api-key:92
 b69d40138ee42e50efe866c00d2b167de8440fe3:pkg/server/qrdb_unix_data_authz_test.go:generic-api-key:92
+#
+# Two lane verify test fixtures were first committed as one JWT-shaped
+# string literal (header {"alg":"HS256"}, payload {"sub":"lane"}, signature
+# "signature-value"); it is no credential. The tests now build it from parts,
+# which the rule does not flag.
+3fb7c5d9559043e85cf2eac46fa13eec1113c344:pkg/sdlc/lane_verdict_test.go:jwt:54
+c7e66b7e54bf95eb3339f61dfcf794b84c911676:pkg/sdlc/lane_verify_provenance_test.go:jwt:227

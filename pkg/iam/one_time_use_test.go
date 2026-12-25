@@ -355,6 +355,61 @@ func TestOneTimeUse_LoginState_FailedTakeRefusesCallback(t *testing.T) {
 	}
 }
 
+// failingGetKV fails every read with err.
+type failingGetKV struct {
+	*memStore
+	err error
+}
+
+func (k *failingGetKV) Get(context.Context, string) ([]byte, error) { return nil, k.err }
+
+// TestOneTimeUse_LoginState_FailedReadIsAServerError pins that a state read
+// failing with a code that is neither request-class nor 5xx (precondition
+// failed answers 412) refuses the callback as a 5xx storage error, the read's
+// error kept as the cause (#3671).
+func TestOneTimeUse_LoginState_FailedReadIsAServerError(t *testing.T) {
+	readErr := dberrors.New(dberrors.ErrPreconditionFailed, "kv.get", "shard 7 fenced")
+	kv := &failingGetKV{memStore: newMemStore(), err: readErr}
+	states := NewBackendStateStorage(kv, nil)
+	manager, providers := newOneTimeUseFederationManager(t, states)
+	token := saveOneTimeUseState(t, states)
+
+	_, err := manager.HandleCallback(context.Background(), token, "auth-code")
+	if !errors.Is(err, readErr) {
+		t.Fatalf("HandleCallback with a failed state read: got %v, want the read error as the cause", err)
+	}
+	var qbErr *dberrors.QBError
+	if !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrStorage || qbErr.Code.HTTPStatus() < 500 {
+		t.Fatalf("HandleCallback with a failed state read: got %v, want a 5xx storage error", err)
+	}
+	if n := providers.lookups.Load(); n != 0 {
+		t.Fatalf("HandleCallback went on to the provider %d times after the state read failed, want 0", n)
+	}
+}
+
+func TestTakeStateFailure_KeepsOnlyServerFailureCodes(t *testing.T) {
+	cases := []struct {
+		cause error
+		want  dberrors.ErrorCode
+	}{
+		{dberrors.New(dberrors.ErrPreconditionFailed, "kv", "fenced"), dberrors.ErrStorage},
+		{dberrors.New(dberrors.ErrConflict, "kv", "raced"), dberrors.ErrStorage},
+		{dberrors.New(dberrors.ErrNotFound, "kv", "gone"), dberrors.ErrStorage},
+		{dberrors.New(dberrors.ErrInternal, "kv", "broken"), dberrors.ErrInternal},
+		{errors.New("untyped"), dberrors.ErrStorage},
+	}
+	for _, tc := range cases {
+		var qbErr *dberrors.QBError
+		err := takeStateFailure(tc.cause)
+		if !errors.As(err, &qbErr) || qbErr.Code != tc.want {
+			t.Errorf("takeStateFailure(%v) = %v, want code %s", tc.cause, err, tc.want)
+		}
+		if !errors.Is(err, tc.cause) {
+			t.Errorf("takeStateFailure(%v) lost its cause", tc.cause)
+		}
+	}
+}
+
 func TestOneTimeUse_LoginState_StoreWithoutGuardedDeleteRefuses(t *testing.T) {
 	states := NewBackendStateStorage(plainKV{newMemStore()}, nil)
 	token := saveOneTimeUseState(t, states)

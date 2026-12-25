@@ -14,6 +14,7 @@
 package iamtest
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"sync"
@@ -68,6 +69,41 @@ func (m *memStore) Delete(_ context.Context, key string) error {
 	defer m.mu.Unlock()
 	delete(m.data, key)
 	return nil
+}
+
+// PutIfAbsent stores value under key only when key holds nothing.
+func (m *memStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	m.data[key] = bytes.Clone(value)
+	return true, nil
+}
+
+// CompareAndSwap replaces key's value with next only while it holds expected.
+func (m *memStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.data[key]
+	if !ok || !bytes.Equal(v, expected) {
+		return false, nil
+	}
+	m.data[key] = bytes.Clone(next)
+	return true, nil
+}
+
+// CompareAndDelete removes key only while it holds expected.
+func (m *memStore) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.data[key]
+	if !ok || !bytes.Equal(v, expected) {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
 }
 
 func (m *memStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
@@ -243,6 +279,33 @@ func (r *TenantRoutingKV) Delete(ctx context.Context, key string) error {
 		return err
 	}
 	return st.Delete(ctx, key)
+}
+
+// PutIfAbsent routes the guarded create to the context tenant's store.
+func (r *TenantRoutingKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.PutIfAbsent(ctx, key, value)
+}
+
+// CompareAndSwap routes the guarded replace to the context tenant's store.
+func (r *TenantRoutingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.CompareAndSwap(ctx, key, expected, next)
+}
+
+// CompareAndDelete routes the guarded removal to the context tenant's store.
+func (r *TenantRoutingKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.CompareAndDelete(ctx, key, expected)
 }
 
 // Scan routes the prefix walk to the context tenant's store.

@@ -7,9 +7,10 @@ The schema of the service manifest and of every other native descriptor. Rows
 `services`, `native-descriptor`, `service-scale`, `unit-composition`,
 `unit-health`, `service-jobs`, `unit-config`, `unit-identity`,
 `unit-isolation`, `unit-supervision`, `static-units`, `writer-class` and
-`plugin-kinds` cite it and do not restate it. go-trusted-platform's
-`descriptor-apply`, `kubernetes-import` and `kubernetes-api` produce documents
-in this schema; the service plane stores nothing else.
+`plugin-kinds` cite it and do not restate it. The `quicbaas`
+descriptor command, the import and the API front of plugin `quicbaas.kube`,
+and plugin `quicbaas.delivery` produce documents in this schema; the service
+plane stores nothing else.
 
 Related contracts: the policy model ([service-policy/engineering.md](../service-policy/engineering.md));
 the evidence and key-release protocol (go-xkms `docs/attested-key-release/engineering.md`);
@@ -122,7 +123,7 @@ describes.
 | The job kind | §5, with the unit template of §4 | `service-jobs` |
 | The policy kind | A policy document: `kind`, `version` and `spec` of the [policy model](../service-policy/engineering.md) | `service-policy` |
 | The volume kind | §6 | `orchestration-volumes` |
-| The exposure kind | §7 | `native-descriptor`; enforced by go-trusted-platform |
+| The exposure kind | §7 | `native-descriptor`; enforced by the network under the node: `unit-network`, or go-trusted-platform |
 | The package manifest | The [plugin manifest](../plugin-manifest/engineering.md) | `plugin-manifest`; a static set (§7a) is a package read from the node package, never applied through the API |
 
 ## 3. Service `spec`
@@ -321,8 +322,15 @@ The fields of `orchestration.VolumeClaim`, with one addition.
 
 ## 7. Exposure `spec`
 
-Stored and served here; enforced by go-trusted-platform's `service-vip` and
-`service-ingress`.
+Stored and served here; enforced by the network under the node. On a node
+with no platform that is the node agent's path (row `unit-network`): `cluster`
+and `headless` by the name lookup, `loadBalancer` ports and `routes` by the
+host's listener. On a node with go-trusted-platform it is the platform's
+`service-vip` and `service-ingress`. The document is the same on both.
+
+A route's `host` is at or under one of the tenant's trusted domains (row
+`trusted-domains`). An exposure the network under the node cannot serve is
+refused with a typed error naming the field.
 
 | Field | Type | Default | Validation |
 |---|---|---|---|

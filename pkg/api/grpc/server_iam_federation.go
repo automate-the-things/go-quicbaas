@@ -324,7 +324,7 @@ func (s *FederationServer) HandleFederatedCallback(ctx context.Context, req *iam
 
 	result, err := s.federationManager.HandleCallback(ctx, req.State, req.Code)
 	if err != nil {
-		return nil, convertFederationError(err)
+		return nil, s.callbackError(err)
 	}
 
 	return &iampb.HandleFederatedCallbackResponse{
@@ -685,4 +685,22 @@ func convertFederationError(err error) error {
 		return status.Error(codes.FailedPrecondition, dErr.Error())
 	}
 	return status.Error(errorCodeToGRPCCode(dErr.Code), dErr.Error())
+}
+
+// callbackError converts a failed federated callback for its unauthenticated
+// caller. An error that describes the request keeps its message; any other
+// (a storage failure taking the login state, say) describes the server: the
+// cause is logged here and the caller gets the status code with
+// errors.ServerFailureMessage, as REST answers it (#3671).
+func (s *FederationServer) callbackError(err error) error {
+	var dErr *errors.QBError
+	if stderrors.As(err, &dErr) && errors.DescribesRequest(dErr.Code) {
+		return convertFederationError(err)
+	}
+	s.logger.WithError(err).Error("Federated callback failed")
+	code := codes.Internal
+	if dErr != nil {
+		code = errorCodeToGRPCCode(dErr.Code)
+	}
+	return status.Error(code, errors.ServerFailureMessage)
 }
