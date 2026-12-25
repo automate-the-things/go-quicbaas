@@ -10,26 +10,25 @@ the table "What each call does" says which.
 
 ## Transport matrix
 
-Unix is gRPC over a Unix socket, so its column equals gRPC. The QUIC client is
-the REST client over HTTP/3; nothing in this repository serves HTTP/3 (see
-[multiprotocol-api](../multiprotocol-api/architecture.md)), so QUIC is
-`MISSING` on every row.
+Unix is gRPC over a Unix socket, so its column equals gRPC. QUIC is the
+REST route over HTTP/3 on the REST port, served when TLS is configured; see
+[multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only).
 
 ### Cluster — `sdk/go/client/cluster`
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded SDK | Permission |
 |---|---|---|---|---|---|---|
-| Cluster status | `GET /api/v1/cluster/status` | `ClusterStatus` | MISSING | `quicbaas_cluster_status` | `Status` | `admin:status` |
-| List nodes | `GET /api/v1/cluster/nodes/` | from `ClusterStatus` | MISSING | from `quicbaas_cluster_status` | `Nodes` | `admin:status` |
-| List non-leader nodes | `GET /api/v1/cluster/nodes/non-leader` | MISSING | MISSING | MISSING | MISSING | `admin:status` |
-| List shards | `GET /api/v1/cluster/shards` | from `ClusterStatus` | MISSING | from `quicbaas_cluster_status` | from `Status` | `admin:status` |
-| Shard leader | `GET /api/v1/cluster/leader/{shardID}` | `GetLeader` | MISSING | `quicbaas_get_leader` | `GetLeader` | `admin:status` |
-| Add node | `POST /api/v1/cluster/nodes/` | `AddNode` | MISSING | `quicbaas_add_node` | `AddNode` | `admin:add_member` |
-| Remove node | `DELETE /api/v1/cluster/nodes/{nodeId}?shard_id=` | `RemoveNode` | MISSING | `quicbaas_remove_node` | `RemoveNode` | `admin:remove_member` |
+| Cluster status | `GET /api/v1/cluster/status` | `ClusterStatus` | as REST | `quicbaas_cluster_status` | `Status` | `admin:status` |
+| List nodes | `GET /api/v1/cluster/nodes/` | from `ClusterStatus` | as REST | from `quicbaas_cluster_status` | `Nodes` | `admin:status` |
+| List non-leader nodes | `GET /api/v1/cluster/nodes/non-leader` | MISSING | as REST | MISSING | MISSING | `admin:status` |
+| List shards | `GET /api/v1/cluster/shards` | from `ClusterStatus` | as REST | from `quicbaas_cluster_status` | from `Status` | `admin:status` |
+| Shard leader | `GET /api/v1/cluster/leader/{shardID}` | `GetLeader` | as REST | `quicbaas_get_leader` | `GetLeader` | `admin:status` |
+| Add node | `POST /api/v1/cluster/nodes/` | `AddNode` | as REST | `quicbaas_add_node` | `AddNode` | `admin:add_member` |
+| Remove node | `DELETE /api/v1/cluster/nodes/{nodeId}?shard_id=` | `RemoveNode` | as REST | `quicbaas_remove_node` | `RemoveNode` | `admin:remove_member` |
 | Create shard | MISSING | `CreateShard` | MISSING | `quicbaas_create_shard` | `CreateShard` | `admin:start_shard` |
-| Start rebalance | `POST /api/v1/cluster/rebalance/` | `RebalanceCluster` | MISSING | `quicbaas_rebalance_cluster` | `Rebalance` | `rebalance:execute` |
-| Rebalance plan | `GET /api/v1/cluster/rebalance/plan` | MISSING | MISSING | MISSING | MISSING | `rebalance:plan` |
-| Rebalance status | `GET /api/v1/cluster/rebalance/status` | `GetRebalanceProgress` | MISSING | `quicbaas_rebalance_status` | `GetRebalanceStatus` | `rebalance:report` |
+| Start rebalance | `POST /api/v1/cluster/rebalance/` | `RebalanceCluster` | as REST | `quicbaas_rebalance_cluster` | `Rebalance` | `rebalance:execute` |
+| Rebalance plan | `GET /api/v1/cluster/rebalance/plan` | MISSING | as REST | MISSING | MISSING | `rebalance:plan` |
+| Rebalance status | `GET /api/v1/cluster/rebalance/status` | `GetRebalanceProgress` | as REST | `quicbaas_rebalance_status` | `GetRebalanceStatus` | `rebalance:report` |
 
 The SDK `Cluster()` client has `Status`, `Nodes`, `AddNode`, `RemoveNode`,
 `RebalanceCluster` and `GetRebalanceProgress`, and its REST transport sends
@@ -45,12 +44,12 @@ ID instead.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded SDK | Permission |
 |---|---|---|---|---|---|---|
-| Replace node | `PUT /api/v1/cluster/nodes/{nodeId}/replace` | `ReplaceNode` | MISSING | `quicbaas_replace_node` | `ReplaceNode` | `admin:add_member` |
-| Migrate data | `POST /api/v1/cluster/migrate/` | `MigrateData` | MISSING | `quicbaas_migrate_data` | `MigrateData` | `admin:drain` |
-| Migration progress | `GET /api/v1/cluster/migrate/status` | `GetMigrationProgress` | MISSING | `quicbaas_migration_progress` | `GetMigrationProgress` | `admin:status` |
-| Cancel migration | `DELETE /api/v1/cluster/migrate/` | MISSING | MISSING | MISSING | MISSING | `admin:drain` |
-| Upgrade node | `POST /api/v1/cluster/upgrade/` | `UpgradeNode` | MISSING | `quicbaas_upgrade_node` | `UpgradeNode` | `admin:drain` |
-| Upgrade status | `GET /api/v1/cluster/upgrade/status` | `GetUpgradeStatus` | MISSING | MISSING | `GetUpgradeStatus` | `admin:status` |
+| Replace node | `PUT /api/v1/cluster/nodes/{nodeId}/replace` | `ReplaceNode` | as REST | `quicbaas_replace_node` | `ReplaceNode` | `admin:add_member` |
+| Migrate data | `POST /api/v1/cluster/migrate/` | `MigrateData` | as REST | `quicbaas_migrate_data` | `MigrateData` | `admin:drain` |
+| Migration progress | `GET /api/v1/cluster/migrate/status` | `GetMigrationProgress` | as REST | `quicbaas_migration_progress` | `GetMigrationProgress` | `admin:status` |
+| Cancel migration | `DELETE /api/v1/cluster/migrate/` | MISSING | as REST | MISSING | MISSING | `admin:drain` |
+| Upgrade node | `POST /api/v1/cluster/upgrade/` | `UpgradeNode` | as REST | `quicbaas_upgrade_node` | `UpgradeNode` | `admin:drain` |
+| Upgrade status | `GET /api/v1/cluster/upgrade/status` | `GetUpgradeStatus` | as REST | MISSING | `GetUpgradeStatus` | `admin:status` |
 
 The SDK `Operations` client works over gRPC, Unix and embedded. Its REST
 transport builds `/api/v1/operations/...` paths, which the server does not
