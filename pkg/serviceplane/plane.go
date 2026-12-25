@@ -95,11 +95,15 @@ type Config struct {
 	BrokerTenants []string
 	// Placer places each instance of a job run and releases it; a plane
 	// without one serves no job (ErrConfig). With one, the Launcher must
-	// implement ExitWaiter, the Verifier JobVerifier, and Node is required.
+	// implement ExitWaiter, the Verifier JobVerifier, and Node and
+	// Scheduler are required.
 	Placer Placer
 	// Node is the placement node this plane's launcher runs instances on:
 	// ReconcileJobs launches the instances placed on it, and no other.
 	Node string
+	// Scheduler files the scheduler job that starts a deployed job's runs.
+	// Required with a Placer: a job no scheduler job starts never runs.
+	Scheduler JobScheduler
 	// JobPoll is how often RunJob reads its run's progress and acts on it.
 	// Zero is DefaultJobPoll.
 	JobPoll time.Duration
@@ -184,6 +188,7 @@ type Plane struct {
 	roller     Roller
 	brokers    map[string]bool
 	placer     Placer
+	scheduler  JobScheduler
 	node       string
 	jobPoll    time.Duration
 }
@@ -244,13 +249,16 @@ func NewPlane(cfg Config) (*Plane, error) {
 		if !keyPart(cfg.Node) {
 			return nil, fmt.Errorf("%w: a plane that runs jobs needs the name of its placement node", ErrConfig)
 		}
+		if cfg.Scheduler == nil {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs the scheduler that starts them", ErrConfig)
+		}
 	}
 	poll := cfg.JobPoll
 	if poll <= 0 {
 		poll = DefaultJobPoll
 	}
 	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers,
-		placer: cfg.Placer, node: cfg.Node, jobPoll: poll}, nil
+		placer: cfg.Placer, scheduler: cfg.Scheduler, node: cfg.Node, jobPoll: poll}, nil
 }
 
 // classAllowed refuses a broker-class manifest of a tenant that is not one

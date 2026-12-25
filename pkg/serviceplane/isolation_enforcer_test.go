@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 )
 
 // exitLauncher is the package's fake launcher that reports exits, so a plane
@@ -31,16 +33,34 @@ func (l *enforcingLauncher) EnforcesIsolation(class IsolationClass) bool {
 	return slices.Contains(l.classes, class)
 }
 
+// filingScheduler is a JobScheduler that names the jobs filed on it.
+type filingScheduler struct {
+	JobScheduler
+	filed []string
+}
+
+func (s *filingScheduler) ScheduleJob(_ context.Context, job *scheduler.Job) error {
+	s.filed = append(s.filed, job.Name)
+	job.ID = uint64(len(s.filed))
+	return nil
+}
+
+// isolationRig is a fixture and the scheduler its plane files jobs on.
+type isolationRig struct {
+	*fixture
+	scheduler *filingScheduler
+}
+
 // isolationFixture is a fixture whose plane runs jobs and launches through
 // wrap's launcher over the fixture's fake one.
-func isolationFixture(t *testing.T, wrap func(*launcher) Launcher) *fixture {
+func isolationFixture(t *testing.T, wrap func(*launcher) Launcher) *isolationRig {
 	t.Helper()
-	fake := &launcher{}
+	fake, sched := &launcher{}, &filingScheduler{}
 	f := newFixture(t, func(c *Config) {
-		c.Launcher, c.Placer, c.Node = wrap(fake), noPlacer{}, "n1"
+		c.Launcher, c.Placer, c.Node, c.Scheduler = wrap(fake), noPlacer{}, "n1", sched
 	})
 	f.launcher = fake
-	return f
+	return &isolationRig{fixture: f, scheduler: sched}
 }
 
 // signJob signs validJob naming class.
@@ -68,7 +88,7 @@ func TestAdmission_LauncherThatDoesNotEnforceTheClass(t *testing.T) {
 		// refused asserts err is the plane's refusal, and that nothing was
 		// granted or launched since the ledger was reset and the launcher
 		// had made calls calls.
-		refused := func(t *testing.T, f *fixture, err error, calls int) {
+		refused := func(t *testing.T, f *isolationRig, err error, calls int) {
 			t.Helper()
 			wantErr(t, err, ErrSandboxProvider)
 			if errors.Is(err, ErrInvalidManifest) {
@@ -79,6 +99,9 @@ func TestAdmission_LauncherThatDoesNotEnforceTheClass(t *testing.T) {
 			}
 			if got := f.launcher.calls; len(got) != calls {
 				t.Errorf("a refused manifest reached the launcher: %v", got[calls:])
+			}
+			if got := f.scheduler.filed; len(got) != 0 {
+				t.Errorf("a refused manifest filed scheduler jobs: %v", got)
 			}
 		}
 		for _, class := range []IsolationClass{IsolationConfidentialVM, "kata-qemu-snp", "kata-qemu-tdx"} {
@@ -128,7 +151,7 @@ func TestAdmission_LauncherThatDoesNotEnforceTheClass(t *testing.T) {
 
 // runsClass asserts f's plane deploys a service of class, fills a slot with a
 // release of it, and deploys a job of it.
-func runsClass(t *testing.T, f *fixture, class IsolationClass) {
+func runsClass(t *testing.T, f *isolationRig, class IsolationClass) {
 	t.Helper()
 	m := validManifest()
 	m.IsolationClass = class
@@ -148,6 +171,9 @@ func runsClass(t *testing.T, f *fixture, class IsolationClass) {
 	}
 	if _, err := f.plane.DeployJob(apiCtx(), "acme", f.signJob(t, class)); err != nil {
 		t.Fatalf("DeployJob: %v", err)
+	}
+	if got := f.scheduler.filed; len(got) != 1 {
+		t.Errorf("the deployed job filed scheduler jobs %v, want one", got)
 	}
 }
 
@@ -174,7 +200,7 @@ func TestAdmission_LauncherThatEnforcesTheClass(t *testing.T) {
 // record is already stored is not launched by a plane whose launcher does not
 // enforce the class.
 func TestLaunch_StoredUnitOfAClassNoLongerEnforced(t *testing.T) {
-	stored := func(t *testing.T) (*fixture, *enforcingLauncher) {
+	stored := func(t *testing.T) (*isolationRig, *enforcingLauncher) {
 		t.Helper()
 		var l *enforcingLauncher
 		f := isolationFixture(t, func(fake *launcher) Launcher {
@@ -190,7 +216,7 @@ func TestLaunch_StoredUnitOfAClassNoLongerEnforced(t *testing.T) {
 	}
 	// halted asserts the service is halted with no instance, and that only
 	// its first launch reached the launcher.
-	halted := func(t *testing.T, f *fixture, launches int) {
+	halted := func(t *testing.T, f *isolationRig, launches int) {
 		t.Helper()
 		svc, err := f.plane.Get(apiCtx(), "acme", "web")
 		if err != nil {

@@ -16,6 +16,8 @@ package orchestration
 import (
 	"encoding/json"
 	"errors"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // FleetHeartbeatReport is the wire form of a FleetNodeObservation: the JSON a
@@ -55,11 +57,11 @@ type FleetHeartbeatReport struct {
 	Images *[]string `json:"images,omitempty"`
 
 	// Devices is the daemon's accelerator telemetry. Absent reports nothing.
-	Devices []DeviceSample `json:"devices,omitempty"`
+	Devices []fleetregistry.DeviceSample `json:"devices,omitempty"`
 
 	// HostMetrics is the daemon's host-wide sample. Absent reports nothing,
 	// and the node's previous sample ages toward stale.
-	HostMetrics *HostMetrics `json:"host_metrics,omitempty"`
+	HostMetrics *fleetregistry.HostMetrics `json:"host_metrics,omitempty"`
 }
 
 // Observation returns what the daemon reported about itself, or nil when it
