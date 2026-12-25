@@ -32,8 +32,8 @@ import (
 // ObjectSDKClientFactory returns the SDK object-storage client the object
 // verbs use and the function that releases it. A verb defers the release on
 // success and error alike; on --transport embedded it also stops the
-// in-process node, whose catalog and objects stay under the data directory
-// (embeddedObjectStateDir) for the next invocation. The release is nil
+// in-process node, whose catalog and objects stay in its store
+// (embeddedDataDir) for the next invocation. The release is nil
 // only when the error is not.
 type ObjectSDKClientFactory func() (quicbaas.ObjectStorageClient, func(), error)
 
@@ -83,7 +83,7 @@ func createSDKObjectStorageClient() (quicbaas.ObjectStorageClient, func(), error
 }
 
 // releaseObjectSDKClient closes the object verbs' SDK client and shuts down
-// the embedded node, which removes its quicbaas-cli-embedded-* directory.
+// the embedded node, which unlocks its store for the next invocation.
 // Both steps are no-ops when there is nothing to release.
 func releaseObjectSDKClient() {
 	objectSDKClientMu.Lock()
@@ -97,9 +97,10 @@ func releaseObjectSDKClient() {
 	setEmbeddedStateDir("")
 }
 
-// embeddedObjectStateDir is where the object verbs' embedded node keeps its
-// state between invocations: <storage.data_dir>/embedded, where the directory
-// comes from --data-dir, QUICBAAS_STORAGE_DATA_DIR or the config file.
+// embeddedObjectStateDir is the store of the object verbs' embedded node when
+// neither --data-dir nor QUICBAAS_EMBEDDED_DATA_DIR names one
+// (embeddedDataDir): <storage.data_dir>/embedded, where storage.data_dir comes
+// from QUICBAAS_STORAGE_DATA_DIR, the config file or the default.
 func embeddedObjectStateDir() string {
 	dir := dataDir
 	if cfg != nil && cfg.Storage.DataDir != "" {
@@ -120,9 +121,9 @@ func buildObjectSDKClientOptions() ([]quicbaas.Option, error) {
 	if objectRetryBackoff < 0 {
 		return nil, errors.Newf(errors.ErrInvalidInput, "object", "--retry-backoff cannot be negative: %s", objectRetryBackoff)
 	}
-	// On --transport embedded the node keeps its catalog and objects under the
-	// data directory, so an object put by one invocation is there for the
-	// next; other transports never start the node and ignore it.
+	// On --transport embedded the node keeps its catalog and objects in a
+	// persistent store even when the invocation names none, so an object put
+	// by one invocation is there for the next; other transports never start the node and ignore it.
 	setEmbeddedStateDir(embeddedObjectStateDir())
 	opts, err := buildSDKClientOptions()
 	if err != nil {
