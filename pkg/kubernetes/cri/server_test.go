@@ -318,19 +318,23 @@ func TestNewServerRefusesASocketItCannotProbe(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// The failure is passed in: no file mode keeps root from removing a socket.
 func TestNewServerReportsAStaleSocketItCannotRemove(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the directory's mode")
-	}
-	cfg := testConfig(t)
-	leaveStaleSocket(t, cfg.SocketPath)
-	require.NoError(t, os.WriteFile(cfg.SocketPath+lockSuffix, nil, 0o600))
-	dir := filepath.Dir(cfg.SocketPath)
-	require.NoError(t, os.Chmod(dir, 0o500))
-	t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o700)) })
-	_, err := NewServer(cfg)
+	path := socketPath(t)
+	leaveStaleSocket(t, path)
+	_, err := listen(path, testLogger{t: t}, func(name string) error {
+		assert.Equal(t, path, name)
+		return &os.PathError{Op: "remove", Path: name, Err: os.ErrPermission}
+	})
 	require.ErrorIs(t, err, os.ErrPermission)
 	assert.ErrorContains(t, err, "remove stale endpoint")
+	info, err := os.Lstat(path)
+	require.NoError(t, err, "the stale socket is still there")
+	assert.Equal(t, os.ModeSocket, info.Mode().Type())
+
+	unlock, err := lockEndpoint(path)
+	require.NoError(t, err, "the failed start released the endpoint")
+	assert.NoError(t, unlock())
 }
 
 // A caller whose user cannot be read is refused like one not allowed.

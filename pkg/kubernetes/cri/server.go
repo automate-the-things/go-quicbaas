@@ -81,7 +81,7 @@ func NewServer(cfg Config) (*Server, error) {
 	case cfg.Logger == nil:
 		return nil, fmt.Errorf("%w: no logger", ErrInvalidConfig)
 	}
-	listener, err := listen(cfg.SocketPath, cfg.Logger)
+	listener, err := listen(cfg.SocketPath, cfg.Logger, os.Remove)
 	if err != nil {
 		return nil, err
 	}
@@ -172,8 +172,9 @@ func runtimeVersion(v string) string {
 	return v
 }
 
-// listen binds path for this user and root only.
-func listen(path string, logger interfaces.Logger) (net.Listener, error) {
+// listen binds path for this user and root only. It removes a stale socket
+// with remove.
+func listen(path string, logger interfaces.Logger, remove func(string) error) (net.Listener, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("cri: endpoint directory: %w", err)
 	}
@@ -181,7 +182,7 @@ func listen(path string, logger interfaces.Logger) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	l, err := bind(path)
+	l, err := bind(path, remove)
 	if err != nil {
 		return nil, errors.Join(err, unlock())
 	}
@@ -199,8 +200,8 @@ func listen(path string, logger interfaces.Logger) (net.Listener, error) {
 
 // bind replaces a stale socket at path. The caller holds path's lock, so the
 // socket found stale is still the one removed.
-func bind(path string) (*net.UnixListener, error) {
-	if err := removeStaleSocket(path); err != nil {
+func bind(path string, remove func(string) error) (*net.UnixListener, error) {
+	if err := removeStaleSocket(path, remove); err != nil {
 		return nil, err
 	}
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
@@ -239,7 +240,7 @@ func lockEndpoint(path string) (unlock func() error, err error) {
 
 // removeStaleSocket removes the socket a dead process left at path. Anything
 // else there is refused, never removed.
-func removeStaleSocket(path string) error {
+func removeStaleSocket(path string, remove func(string) error) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -257,7 +258,7 @@ func removeStaleSocket(path string) error {
 	if !errors.Is(err, syscall.ECONNREFUSED) {
 		return fmt.Errorf("%w: cannot tell whether %s is served: %w", ErrEndpointInUse, path, err)
 	}
-	if err := os.Remove(path); err != nil {
+	if err := remove(path); err != nil {
 		return fmt.Errorf("cri: remove stale endpoint: %w", err)
 	}
 	return nil
