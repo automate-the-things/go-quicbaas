@@ -34,6 +34,11 @@ type MeasuredLaunchConfig struct {
 	// every unsigned image is refused.
 	Unsigned orchestration.UnsignedImagePolicy
 
+	// ReferenceValues names the signed reference values a service's
+	// containers are appraised against when its release names none. Empty
+	// refuses the launch of such a service.
+	ReferenceValues string
+
 	// Node names this host's measurement log record in the store. Empty
 	// selects the host name.
 	Node string

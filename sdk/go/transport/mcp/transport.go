@@ -823,7 +823,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Transform response for IAM service
 	if isIAM {
 		ih := newIAMHandler(t)
-		return ih.transformResponse(service, method, result)
+		resp, err := ih.transformResponse(service, method, result)
+		if err != nil {
+			return nil, err
+		}
+		return ih.pageList(service, method, reqBody, resp)
 	}
 
 	// Transform response for Orchestrator Inference so the client receives

@@ -124,7 +124,7 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 	if rt.Launcher != nil {
 		return &rt, nil
 	}
-	engine, err := newServiceContainers(logger.NewAdapter(s.logger))
+	engine, err := s.serviceEngine()
 	if err != nil {
 		return nil, fmt.Errorf("%w: no container engine for services: %w", errServicesConfig, err)
 	}
@@ -168,6 +168,25 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 		configRoot: filepath.Join(dataDir, "services", "config"),
 	}
 	return &rt, nil
+}
+
+// serviceEngine answers the engine the node's launcher runs services on: with
+// measured launch (WithMeasuredLaunch) one that starts every container
+// through the service's measuring runtime, otherwise the plain container
+// engine. It must be called before the service is built from
+// s.opts.measuredLaunch (newMeasuredContainers).
+func (s *Server) serviceEngine() (serviceContainers, error) {
+	plain := func() (serviceContainers, error) { return newServiceContainers(logger.NewAdapter(s.logger)) }
+	if s.opts.measuredLaunch == nil {
+		return plain()
+	}
+	return newMeasuredContainers(s.opts.measuredLaunch, plain, func() *orchestration.TPMAttestingRuntime {
+		provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
+		if !ok {
+			return nil
+		}
+		return provider.MeasuredLaunchRuntime()
+	})
 }
 
 // containerLauncher is a serviceplane.Launcher over a container engine: one
@@ -558,7 +577,10 @@ func unitContainerName(svc *serviceplane.Service, c string, sandboxed bool) stri
 // left over under the instance's names is removed first, so a relaunch
 // replaces it. Every container takes the manifest's literal environment
 // (deliverConfig); parameter references are taken by a unit of one
-// container only, and any other unit that names one is refused.
+// container only, and any other unit that names one is refused. On an engine
+// that measures (serviceMeasurer) every container start, init included, is
+// its own measured launch: one whose measurement fails does not start, and
+// the launch fails and unwinds.
 func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Service) error {
 	engine, err := l.owner(svc, true)
 	if err != nil {
@@ -629,6 +651,15 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err := applyServiceIsolation(&m, base); err != nil {
 		return err
 	}
+	// On a node with measured launch each container start is one measured
+	// launch. One that cannot be appraised is refused before anything is
+	// touched.
+	measurer, measured := engine.(serviceMeasurer)
+	if measured {
+		if err := measurer.requireMeasured(svc, base); err != nil {
+			return fmt.Errorf("launch %s/%s: %w", svc.Tenant, svc.Name, err)
+		}
+	}
 	// A parameter is read only after the launch is measured, so an engine
 	// that does not measure one cannot start a unit that references any.
 	// The refusal comes before the prior instance's identity and container
@@ -654,6 +685,10 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	cfg, err := l.deliverConfig(svc, base)
 	if err != nil {
 		return errors.Join(err, l.dropCredentials(svc, delivery))
+	}
+	if measured {
+		// Each launch is admitted under the service's own tenant.
+		ctx = tenantctx.WithTenant(ctx, svc.Tenant)
 	}
 	if !sandboxed {
 		err = launchOne(ctx, engine, svc, base, unit.mains[0], cfg)
