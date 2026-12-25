@@ -353,6 +353,7 @@ func TestParseAuditOutcomeFromString(t *testing.T) {
 		"failure": AuditOutcomeFailure,
 		"denied":  AuditOutcomeDenied,
 		"error":   AuditOutcomeError,
+		"pending": AuditOutcomePending,
 		"other":   AuditOutcomeSuccess,
 	}
 	for in, want := range cases {

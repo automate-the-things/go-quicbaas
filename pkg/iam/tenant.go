@@ -82,7 +82,9 @@ type QRDBTenantProvisioner interface {
 // present. Seeding them here would break the admin's creation on a fresh
 // install.
 type TenantRoleSeeder interface {
-	// SeedBuiltInRoles creates the built-in roles in tenantID.
+	// SeedBuiltInRoles creates the built-in roles in tenantID. A seed that
+	// fails removes the roles it created, and returns a *RoleSeedCleanupError
+	// when it could not remove them all.
 	SeedBuiltInRoles(ctx context.Context, tenantID string) error
 
 	// DeleteBuiltInRoles removes the built-in roles from tenantID. CreateTenant
@@ -90,6 +92,28 @@ type TenantRoleSeeder interface {
 	// engine's tenant deletion does not purge role records.
 	DeleteBuiltInRoles(ctx context.Context, tenantID string) error
 }
+
+// RoleSeedCleanupError reports a role seed that failed and could not remove
+// every role it had created, so roles of the refused tenant may remain.
+//
+// Error and Unwrap give the seed failure only, so a leader loss met by the
+// cleanup never decides whether the seed is retried. The type has no
+// ReplayUnsafe and no OperatorDetail method: a later attempt can still
+// succeed over the roles left behind, and CreateTenant reports Cleanup as a
+// failed rollback once the seed has finally failed.
+type RoleSeedCleanupError struct {
+	TenantID string
+	// Seed is why the seed failed.
+	Seed error
+	// Cleanup is why the seed's roles could not all be removed.
+	Cleanup error
+}
+
+// Error returns the text of the seed failure.
+func (e *RoleSeedCleanupError) Error() string { return e.Seed.Error() }
+
+// Unwrap returns the seed failure.
+func (e *RoleSeedCleanupError) Unwrap() error { return e.Seed }
 
 // TenantPromptSeeder copies the system prompt set into a newly created tenant,
 // so a tenant's prompts are its own records from the start: editable,
@@ -848,7 +872,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			if err := m.qrdbProvisioner.UpdateQuotas(ctx, tenantID, *opts.EngineQuotas); err != nil {
 				rbCtx, cancel := rollbackContext(ctx)
 				defer cancel()
-				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
+				rollback := m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID)
 				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.quotas", err), m.createRollbackMarker(tenantID, idGenerated, err, rollback))
 			}
 		}
@@ -859,7 +883,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			if err := m.qrdbProvisioner.UpdateEntitlements(ctx, tenantID, *opts.EngineEntitlements); err != nil {
 				rbCtx, cancel := rollbackContext(ctx)
 				defer cancel()
-				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
+				rollback := m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID)
 				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.entitlements", err), m.createRollbackMarker(tenantID, idGenerated, err, rollback))
 			}
 		}
@@ -897,7 +921,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			defer cancel()
 			rollback := []error{m.storage.DeleteTenant(rbCtx, tenantID)}
 			if m.qrdbProvisioner != nil {
-				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
+				rollback = append(rollback, m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID))
 			}
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
 		}
@@ -915,7 +939,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			}
 			rollback = append(rollback, m.storage.DeleteTenant(rbCtx, tenantID))
 			if m.qrdbProvisioner != nil {
-				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
+				rollback = append(rollback, m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID))
 			}
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
 		}
@@ -928,12 +952,21 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// about, and a seeding failure fails the whole creation rather than
 	// leaving behind a tenant nothing can be provisioned into.
 	if m.roleSeeder != nil {
+		// Why roles of a failed attempt could not be removed. It counts only
+		// when the seed finally fails: a later attempt accepts the canonical
+		// roles it finds.
+		var leftover []error
 		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
-			return m.roleSeeder.SeedBuiltInRoles(ctx, tenantID)
+			err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID)
+			var cleanupErr *RoleSeedCleanupError
+			if errors.As(err, &cleanupErr) {
+				leftover = append(leftover, cleanupErr.Cleanup)
+			}
+			return err
 		}); err != nil {
 			rbCtx, cancel := rollbackContext(ctx)
 			defer cancel()
-			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, m.rollbackCreate(rbCtx, tenantID))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(errors.Join(leftover...), m.rollbackCreate(rbCtx, tenantID)))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
 		}
 	}
 
@@ -1002,7 +1035,7 @@ func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID stri
 	}
 	errs = append(errs, m.storage.DeleteTenant(ctx, tenantID))
 	if m.qrdbProvisioner != nil {
-		errs = append(errs, m.qrdbProvisioner.DeleteTenant(ctx, tenantID))
+		errs = append(errs, m.deleteEngineTenantWithLeaderRetry(ctx, tenantID))
 	}
 	return errors.Join(errs...)
 }

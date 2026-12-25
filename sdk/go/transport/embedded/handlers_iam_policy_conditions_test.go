@@ -175,6 +175,21 @@ func TestHandleIAMPolicyCreate_UntranslatableFieldsRefused(t *testing.T) {
 	ruleWithSubject := rule
 	ruleWithSubject.Subjects = []iamsdk.SubjectMatcher{{Type: iamsdk.SubjectTypeUser, ID: "alice"}}
 	target := iamsdk.Target{ResourceTypes: []string{"doc"}}
+	ruleWithDescription := rule
+	ruleWithDescription.Description = "lost on embedded"
+	ruleWithNegatedAction := rule
+	ruleWithNegatedAction.Actions = []iamsdk.ActionMatcher{{Pattern: "read"}, {Pattern: "write", Negate: true}}
+	ruleWithNegatedResource := rule
+	ruleWithNegatedResource.Resources = []iamsdk.ResourceMatcher{{Pattern: "doc/*"}, {Pattern: "doc/secret", Negate: true}}
+	ruleWithResourceType := rule
+	ruleWithResourceType.Resources = []iamsdk.ResourceMatcher{{Pattern: "doc/*", Type: "doc"}}
+	ruleWithResourceAttributes := rule
+	ruleWithResourceAttributes.Resources = []iamsdk.ResourceMatcher{
+		{Pattern: "doc/*", Attributes: map[string]iamsdk.AttributeMatcher{"owner": {}}},
+	}
+	ruleField := func(r iamsdk.Rule) *iamsdk.CreatePolicyRequest {
+		return &iamsdk.CreatePolicyRequest{Name: "p1", Rules: []iamsdk.Rule{rule, r}}
+	}
 
 	tests := []struct {
 		name      string
@@ -196,6 +211,11 @@ func TestHandleIAMPolicyCreate_UntranslatableFieldsRefused(t *testing.T) {
 			req:       &iamsdk.CreatePolicyRequest{Name: "p1", Rules: []iamsdk.Rule{rule, ruleWithSubject}},
 			wantField: "rules[1].subjects",
 		},
+		{name: "rule description", req: ruleField(ruleWithDescription), wantField: "rules[1].description"},
+		{name: "negated action", req: ruleField(ruleWithNegatedAction), wantField: "rules[1].actions[1].negate"},
+		{name: "negated resource", req: ruleField(ruleWithNegatedResource), wantField: "rules[1].resources[1].negate"},
+		{name: "resource type", req: ruleField(ruleWithResourceType), wantField: "rules[1].resources[0].type"},
+		{name: "resource attributes", req: ruleField(ruleWithResourceAttributes), wantField: "rules[1].resources[0].attributes"},
 		{
 			name:      "targets",
 			req:       &iamsdk.CreatePolicyRequest{Name: "p1", Rules: []iamsdk.Rule{rule}, Targets: []iamsdk.Target{target}},

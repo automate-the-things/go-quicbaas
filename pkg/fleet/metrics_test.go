@@ -92,7 +92,7 @@ func TestRegisterMetrics_FreshRegistrySucceedsAndSpawnIncrements(t *testing.T) {
 	const backend = "metrics-fresh-backend"
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{backend: &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -137,7 +137,7 @@ func TestRuntime_Close_DecrementsActiveSessions(t *testing.T) {
 	const backend = "close-backend"
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{backend: &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
