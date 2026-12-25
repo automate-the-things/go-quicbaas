@@ -12,7 +12,7 @@ backup stay in place; a restore does not delete them.
 
 ## Prerequisites
 
-- A running node with `backup.enabled: true` (the default). See the
+- A running node with `backup.enabled: true` (`quicbaasd` defaults to `false`). See the
   configuration keys in [cli.md](cli.md#server-configuration).
 - To encrypt backups, `backup.encryption_key` set to a 32-byte key. Without it
   the node writes unencrypted backups and logs a warning.
@@ -38,17 +38,13 @@ quicbaas backup list
 quicbaas backup create nightly
 ```
 
-The node chooses compression and encryption from its configuration. For an
-incremental backup, use the gRPC transport:
-
-```bash
-quicbaas --transport grpc backup create nightly-incr --incremental
-```
+The node chooses compression and encryption from its configuration, and every
+backup is a full backup.
 
 ### Check a backup
 
 ```bash
-quicbaas --transport grpc backup verify <backup-id>
+quicbaas backup verify <backup-id>
 ```
 
 ### Restore a backup
@@ -62,7 +58,7 @@ The node verifies the backup's checksums first, then writes every key in it.
 ### Delete a backup
 
 ```bash
-quicbaas --transport grpc backup delete <backup-id> --yes
+quicbaas backup delete <backup-id> --yes
 ```
 
 ### Back up on a schedule
@@ -109,7 +105,6 @@ Keep the file private: `chmod 600 ~/.quicbaas/backup-credentials.yaml`.
 |---|---|
 | `backup store unavailable: no qrdb node is running` | The node's qrdb node is not up. Start it and retry; nothing was changed. |
 | A backup call fails with a "backup manager" not configured error | `backup.enabled` is `false` on the node. |
-| `Unimplemented` from `delete`, `verify` or `status` | The default Unix transport carries only create, list and restore. Add `--transport grpc`. |
 | `encryption key must be exactly 32 bytes for AES-256` | `--encrypt-key` is not 32 bytes long. |
 | A restore left keys that were not in the backup | A restore overwrites the keys in the backup and does not delete other keys. |
 | `--skip-existing` or `--point-in-time` had no effect | The node does not take these options; it restores every key in the backup. |
