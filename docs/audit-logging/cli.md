@@ -16,7 +16,8 @@ There is no verb to record or delete events: use the [API](api.md).
   belong to that tenant.
 - `--transport` picks the transport and defaults to `unix`. It decides which
   filters below take effect.
-- `--output json` prints JSON. Any other value prints a table.
+- `--output json` prints JSON. `table` (the default) and `yaml` print a table.
+  An unknown value is an error.
 
 ## Query flags
 
