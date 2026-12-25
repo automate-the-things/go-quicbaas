@@ -116,6 +116,25 @@ func TestRunSDLCBackstops_SweepBothAtBootAndOnTheirOwnTicks(t *testing.T) {
 	}
 }
 
+// TestRunSDLCBackstops_TheSecurityScanSweepsAtBootAndOnItsTick proves the
+// weekly scan's pass runs on the same loop: once at boot, so a week that began
+// while the node was down is filed, and again on its own ticker.
+func TestRunSDLCBackstops_TheSecurityScanSweepsAtBootAndOnItsTick(t *testing.T) {
+	s := testReconcileServer(t)
+	scan := newCountingSweeper()
+
+	s.runSDLCBackstops(
+		triageBackstop(nil, time.Hour),
+		reviewFloorBackstop(nil, time.Hour),
+		unblockBackstop(nil, time.Hour),
+		sdlcBackstop{what: "security scan", counted: "filed the week's scan for", interval: 10 * time.Millisecond, sweeper: scan},
+		&staticTenantLister{ids: []string{"t1"}})
+	t.Cleanup(s.stopSDLCBackstops)
+
+	awaitBackstopSweep(t, "security scan", scan)
+	awaitBackstopSweep(t, "security scan", scan)
+}
+
 // TestRunSDLCBackstops_ABackstopWithNoSweeperIsLeftOut proves a node that
 // mounts one half of the module runs that half and does not spin on a ticker
 // nothing answers.
