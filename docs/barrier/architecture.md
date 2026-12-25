@@ -40,8 +40,9 @@ Enable-encryption goes to the embedded node's `EncryptionMigrator`, not to the
 
 1. The strategy is an explicit `seal.strategy`, else the one `quicbaasd init`
    recorded in the data directory, else the default.
-2. With a passphrase from the environment, or a hardware or cloud strategy, the
-   node unseals itself and boot goes on.
+2. With a hardware or cloud strategy, `auto` on a node with a provisioned TPM
+   included, or with a passphrase that an embedding program supplies, the node
+   unseals itself and boot goes on. The daemon reads no passphrase.
 3. Otherwise the daemon opens its listeners on `server.sealed_bind_host`
    (default `127.0.0.1`) and serves only the sealed window. After an unseal on
    any transport it completes the boot on the normal addresses.

@@ -56,7 +56,7 @@ No configuration key changes these values.
 | `event_type` | `authentication`, `authorization`, `user_management`, `role_management`, `policy_change`, `mfa`, `session`, `tenant`, `application`; some components write other strings |
 | `category` | `authentication`, `authorization`, `administration`, `security` |
 | `action` | What was done |
-| `outcome` | `success`, `failure`, `denied` |
+| `outcome` | `success`, `failure`, `denied`, `pending` (attempted; a later record states the result) |
 | `actor` | User, client and session, the token's `jti`, scopes and roles, the service identity, and the impersonating user |
 | `resource` | `type`, `id`, `name` |
 | `details` | Free key-value data |
@@ -69,9 +69,12 @@ No configuration key changes these values.
 - `LogAsync` returns no error. It writes to the sink directly, without a queue;
   a failure is logged as a warning.
 - `AdminManager` (`pkg/iam/admin.go`) records an admin role assignment and the
-  start of an impersonation session before it stores them. If the record cannot
-  be written, the change does not happen. If the change then fails, a second
-  record with outcome `failure` names the first in `corrects_event_id`.
+  start of an impersonation session before it stores them, with outcome
+  `pending`. If that record cannot be written, or no audit logger is configured,
+  nothing is stored. After the store, a second record for the same action and
+  resource states the confirmed outcome, `success` or `failure`, and names the
+  first in its `resolves_event_id` detail. A `pending` record that no later
+  record resolves is an indeterminate outcome, not a success.
 - `iam.LogDualIdentity` records the calling service's identity beside the user.
 
 ## Query limits

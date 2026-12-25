@@ -347,7 +347,41 @@ func isRetryableError(statusCode int, body string) bool {
 	return false
 }
 
-// doHTTPRequest performs an HTTP request and returns the response.
+// createsOrDeletesTenant reports whether the request creates a tenant or
+// deletes a whole one.
+func createsOrDeletesTenant(method, path string) bool {
+	const tenants = "/api/v1/tenants"
+	if method == http.MethodPost {
+		return path == tenants
+	}
+	id, ok := strings.CutPrefix(path, tenants+"/")
+	return method == http.MethodDelete && ok && id != "" && !strings.Contains(id, "/")
+}
+
+// TestCreatesOrDeletesTenant pins which requests doHTTPRequest sends to the
+// tenant shard's leader: a whole tenant's create and delete, and no other.
+func TestCreatesOrDeletesTenant(t *testing.T) {
+	cases := []struct {
+		method, path string
+		want         bool
+	}{
+		{http.MethodPost, "/api/v1/tenants", true},
+		{http.MethodDelete, "/api/v1/tenants/t1", true},
+		{http.MethodGet, "/api/v1/tenants", false},
+		{http.MethodPut, "/api/v1/tenants/t1", false},
+		{http.MethodPost, "/api/v1/tenants/t1/users", false},
+		{http.MethodDelete, "/api/v1/tenants/t1/users/u1", false},
+		{http.MethodDelete, "/api/v1/tenants/", false},
+		{http.MethodDelete, "/api/v1/users/u1", false},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, createsOrDeletesTenant(tc.method, tc.path), "%s %s", tc.method, tc.path)
+	}
+}
+
+// doHTTPRequest performs an HTTP request and returns the response. It goes to
+// tc's node, except that an authenticated tenant create or delete goes to the
+// node helpers.TenantWriteEndpoint picks.
 func (tc *testCluster) doHTTPRequest(method, path string, body interface{}) (*http.Response, error) {
 	var reqBody io.Reader
 	if body != nil {
@@ -358,7 +392,11 @@ func (tc *testCluster) doHTTPRequest(method, path string, body interface{}) (*ht
 		reqBody = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequest(method, tc.httpEndpoint+path, reqBody)
+	endpoint := tc.httpEndpoint
+	if tc.bearer != nil && createsOrDeletesTenant(method, path) {
+		endpoint = helpers.TenantWriteEndpoint(context.Background(), endpoint)
+	}
+	req, err := http.NewRequest(method, endpoint+path, reqBody)
 	if err != nil {
 		return nil, err
 	}

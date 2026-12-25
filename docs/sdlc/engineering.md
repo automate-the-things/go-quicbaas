@@ -122,6 +122,7 @@ the work, and how its pull requests are judged. It is `sdlc.ProjectBinding`
 | `clustering` | Whether triage adopts related ready issues as one task; on by default | [Clustering](#clustering--related-ready-issues-become-one-task) |
 | `open_pr_cap` | Required, no default: the most non-draft open pull requests the repository may hold; a bind without a positive value is refused | [The open-PR cap](architecture.md#the-open-pr-cap) |
 | `profile` | The profile the binding is held to: empty for the standard one, or `ai-native`, which refuses a binding that turns off any check the profile requires | [The launch gates](architecture.md#the-launch-gates) |
+| `hooks` | The project's format and lint commands, bug labels and test paths; stored and reported, not yet enforced | [api.md](api.md#the-sdlc-module) |
 | `rulers` | Forge logins with owner-ruling authority for this project | below |
 
 `provisioned_webhook_url`, `epoch`, `write_token`, `created_at` and

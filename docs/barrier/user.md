@@ -58,9 +58,9 @@ quicbaas barrier unseal-shares --shares-file /run/secrets/shares
 Use the first for a passphrase barrier and the second for Shamir. The second
 needs the whole quorum in one call.
 
-A server unseals itself when `QUICBAAS_SEAL_PASSPHRASE` is set, or when its
-strategy is a hardware or cloud key. Anyone who controls that variable or key
-can then unseal it.
+A server unseals itself when its strategy is a hardware or cloud key, or `auto`
+on a host with a provisioned TPM. Anyone who controls that key can then unseal
+it. The daemon reads no passphrase from the environment or a file.
 
 ### Seal
 
