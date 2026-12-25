@@ -117,6 +117,7 @@ module owns besides the delivery.
 | `modules` | How the worker reaches private Go modules | [below](#modulesrewrite_prefix--private-go-modules-resolve-at-the-forge) |
 | `telemetry` | Where the project's agent sessions export OpenTelemetry metrics and events | [below](#telemetry--agent-sessions-export-opentelemetry) |
 | `managed_settings` | Claude Code permission rules every agent session of the project is denied | [below](#managed_settings--what-agent-sessions-may-never-do) |
+| `security_scan` | Whether the project's repository gets a weekly security scan issue, and its labels | [below](#security_scan--a-weekly-security-scan-issue) |
 | `max_review_rounds` | Review rounds before escalation to a person; zero takes 3 | [review.md](review.md) |
 | `ranking` | The project's contribution to task ordering | [Issue priority](architecture.md#issue-priority-blast-radius-shifted-by-priority-labels) |
 | `triage`, `triage_prompt_append`, `triage_may_close` | The triage Agent (empty takes `sdlc.triage_agent`, then the worker), its prompt material, and whether it may close an already-done issue | [triage.md](triage.md) |
@@ -316,9 +317,31 @@ Prompt text and tool input stay out: `OTEL_LOG_USER_PROMPTS` and
 `OTEL_LOG_TOOL_DETAILS` are never set. The endpoint must be an https URL
 with no credentials, query or fragment, because the spawn environment is
 recorded with the session; a collector that needs authentication is reached
-over the network (a private address, an mTLS sidecar). Merge-train and
-preflight sessions are never prompted and export nothing. An empty policy
+over the network (a private address, an mTLS sidecar). Preflight
+sessions are never prompted and export nothing. An empty policy
 sets nothing.
+
+### `security_scan` — a weekly security scan issue
+
+`security_scan.weekly` files one issue a week on the project's repository,
+titled `Weekly security scan, YYYY-Www` for the ISO week (UTC):
+
+```json
+"security_scan": {"weekly": true, "labels": ["security"]}
+```
+
+The issue names the scanners to run (dependency vulnerabilities, static
+analysis, committed secrets) and asks for each finding to be fixed or listed
+with the reason it is not. The factory then handles it like any other issue.
+`labels` are put on the issue and must already exist in the repository;
+naming the forge's `trigger_label` hands the scan straight to a worker. A
+binding with an empty or repeated label, or with labels but no `weekly`, is
+refused. Off by default.
+
+The pass runs every `sdlc.security_scan_sweep_interval` (1h) and files only
+when no issue with the week's title has been updated since Monday 00:00 UTC.
+When the forge's issues cannot be listed it files nothing and tries again on
+the next pass.
 
 ### `managed_settings` — what agent sessions may never do
 
@@ -387,6 +410,7 @@ sdlc:
   triage_sweep_interval: 15m        # re-triage every bound project
   review_sweep_interval: 5m         # review green, unjudged pull requests
   unblock_sweep_interval: 10m       # readmit blocked tasks whose condition cleared
+  security_scan_sweep_interval: 1h  # file the week's scan issue where a binding opts in
   worker_image:                     # the scheduled, gated refresh; see "The worker image"
     enabled: true
     repository: quicbaas-software-factory-worker
