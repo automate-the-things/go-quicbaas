@@ -1006,43 +1006,45 @@ func main() {
     documents := []struct {
         id       string
         vector   []float32
-        metadata map[string]interface{}
+        metadata map[string]string
     }{
         {
             id:     "doc-001",
             vector: []float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8},
-            metadata: map[string]interface{}{
+            metadata: map[string]string{
                 "title":    "Introduction to Go",
                 "category": "programming",
-                "year":     2023,
+                "year":     "2023",
             },
         },
         {
             id:     "doc-002",
             vector: []float32{0.15, 0.22, 0.31, 0.42, 0.51, 0.62, 0.71, 0.82},
-            metadata: map[string]interface{}{
+            metadata: map[string]string{
                 "title":    "Advanced Go Patterns",
                 "category": "programming",
-                "year":     2024,
+                "year":     "2024",
             },
         },
         {
             id:     "doc-003",
             vector: []float32{0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2},
-            metadata: map[string]interface{}{
+            metadata: map[string]string{
                 "title":    "Machine Learning Basics",
                 "category": "ml",
-                "year":     2024,
+                "year":     "2024",
             },
         },
     }
 
     for _, doc := range documents {
-        resp, err := client.Vector().Insert(ctx, &vector.InsertRequest{
-            Collection: "documents",
-            ID:         doc.id,
-            Vector:     doc.vector,
-            Metadata:   doc.metadata,
+        resp, err := client.Vector().Upsert(ctx, &vector.UpsertRequest{
+            Vector: &vector.VectorEntity{
+                Namespace: "documents",
+                ID:        doc.id,
+                Vector:    doc.vector,
+                Metadata:  doc.metadata,
+            },
         })
         if err != nil {
             log.Fatalf("Insert failed: %v", err)
@@ -1053,13 +1055,18 @@ func main() {
     // Search for similar vectors
     queryVector := []float32{0.12, 0.21, 0.32, 0.41, 0.52, 0.61, 0.72, 0.81}
 
-    searchResp, err := client.Vector().Search(ctx, &vector.SearchRequest{
-        Collection: "documents",
-        Vector:     queryVector,
-        TopK:       5,
-        Filter: map[string]interface{}{
-            "category": "programming", // Filter by metadata
+    searchResp, err := client.Vector().HybridSearch(ctx, &vector.HybridSearchRequest{
+        Namespace:   "documents",
+        QueryVector: queryVector,
+        K:           5,
+        MetadataFilters: []*vector.MetadataFilter{
+            {
+                Key:      "category",
+                Operator: vector.FilterOperatorEquals,
+                Value:    "programming", // Filter by metadata
+            },
         },
+        IncludeMetadata: true,
     })
     if err != nil {
         log.Fatalf("Search failed: %v", err)
@@ -1067,16 +1074,16 @@ func main() {
 
     fmt.Printf("\nSearch results (top %d):\n", len(searchResp.Results))
     for i, result := range searchResp.Results {
-        fmt.Printf("%d. ID: %s\n", i+1, result.ID)
+        fmt.Printf("%d. ID: %s\n", i+1, result.Vector.ID)
         fmt.Printf("   Score: %.4f\n", result.Score)
-        fmt.Printf("   Title: %v\n", result.Metadata["title"])
-        fmt.Printf("   Year: %v\n", result.Metadata["year"])
+        fmt.Printf("   Title: %v\n", result.Vector.Metadata["title"])
+        fmt.Printf("   Year: %v\n", result.Vector.Metadata["year"])
     }
 
     // Delete a vector
-    err = client.Vector().Delete(ctx, &vector.DeleteRequest{
-        Collection: "documents",
-        ID:         "doc-001",
+    _, err = client.Vector().Delete(ctx, &vector.DeleteRequest{
+        Namespace: "documents",
+        ID:        "doc-001",
     })
     if err != nil {
         log.Fatalf("Delete failed: %v", err)
@@ -1252,7 +1259,7 @@ func min(a, b int) int {
 
 ### Backup and Restore
 
-The Backup client provides data protection capabilities including full backups with optional compression and encryption.
+The Backup client creates and lists backups and restores from them. The backup service applies its own configured storage, compression and encryption.
 
 #### Create Backup and Restore
 
@@ -1315,46 +1322,7 @@ func main() {
 
     fmt.Printf("\nRestore completed:\n")
     fmt.Printf("  Success: %v\n", restoreResp.Restored)
-    fmt.Printf("  Duration: %v\n", restoreResp.Duration)
-}
-```
-
-#### Restore from External Source
-
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "log"
-
-    quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/backup"
-)
-
-func main() {
-    ctx := context.Background()
-
-    client, err := quicbaas.NewClient("localhost:50051")
-    if err != nil {
-        log.Fatalf("Failed to connect: %v", err)
-    }
-    defer client.Close()
-
-    // Restore from an external backup source
-    restoreResp, err := client.Backup().Restore(ctx, &backup.RestoreRequest{
-        Source: "s3://disaster-recovery/quicbaas-backup-20250115.tar.gz",
-    })
-    if err != nil {
-        log.Fatalf("Restore failed: %v", err)
-    }
-
-    if restoreResp.Restored {
-        fmt.Printf("Successfully restored in %v\n", restoreResp.Duration)
-    } else {
-        fmt.Println("Restore did not complete")
-    }
+    fmt.Printf("  Status: %s\n", restoreResp.Status)
 }
 ```
 
