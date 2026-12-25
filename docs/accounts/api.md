@@ -41,6 +41,8 @@ The Go SDK reaches the account verbs through `SDK().Account()`
 | Release | `POST /api/v1/agent-accounts/{id}/materialize` | `MaterializeAccountCredential` | `quicbaas_agent_account_materialize` | `quicbaas.Account/Materialize` | `agent_accounts:materialize` |
 | Reserve | `POST /api/v1/agent-accounts/{id}/reservations` | `ReserveAccountSession` | `quicbaas_agent_account_reserve_session` | `quicbaas.Account/ReserveSession` | `agent_accounts:materialize` |
 | Release reservation | `DELETE /api/v1/agent-accounts/{id}/reservations/{rid}` | `ReleaseAccountSession` | `quicbaas_agent_account_release_session` | `quicbaas.Account/ReleaseSession` | `agent_accounts:materialize` |
+| List orphaned admissions | `GET /api/v1/agent-accounts/admissions` | `ListOrphanedTurnAdmissions` | `quicbaas_agent_account_admission_list` | `quicbaas.Account/ListOrphanedAdmissions` | `agent_accounts:delete` |
+| Clear an orphaned admission | `DELETE /api/v1/agent-accounts/{id}/admissions/{sid}` | `ClearOrphanedTurnAdmission` | `quicbaas_agent_account_admission_clear` | `quicbaas.Account/ClearOrphanedAdmission` | `agent_accounts:delete` |
 
 Routes: `pkg/api/rest/routes.go:290-301`. Permissions:
 `pkg/api/rest/testdata/route_permissions.golden`, `account.proto:37-85` and
@@ -66,6 +68,9 @@ The permissions split three ways:
 - **Release and reservations** use `agent_accounts:materialize`. Holding the
   read permission does not grant it. An enrolled daemon holds it through the
   tenant-scoped `agent-runtime` role.
+- **Orphaned turn admissions** use `agent_accounts:delete` for the list and the
+  clear. The list does not use `agent_accounts:list`, because enrolled daemons
+  hold that and the list is for operators only.
 
 The write and read verbs take the tenant from the request (`tenant_id`, or
 `?tenant_id=` on a REST path verb, `handlers_account.go:669`). The release and
@@ -254,6 +259,54 @@ unreleased reservation expires after 15 minutes.
 gRPC: `ReserveAccountSessionRequest{tenant_id, account_id, optional
 expected_live}` answers `{reservation_id, timestamp}`;
 `ReleaseAccountSessionRequest{tenant_id, account_id, reservation_id}`.
+
+## Orphaned turn admissions
+
+A turn on a pooled account holds an admission record while it runs. When the
+node that holds it is killed, the record can stay and refuse further turns on
+the account. An operator lists such records and clears a named one
+(`pkg/api/rest/handlers_account_admission.go`).
+
+```
+GET /api/v1/agent-accounts/admissions?tenant_id=acme&account_id=acct_abc123
+→ 200 {"admissions": [...], "total": 1, "limit": 25, "offset": 0, "timestamp": "..."}
+
+DELETE /api/v1/agent-accounts/{id}/admissions/{sid}?tenant_id=acme
+→ 200 {"admission": {...}, "timestamp": "..."}
+```
+
+`tenant_id` is required. The list also takes `account_id` and the shared paging
+parameters: `limit`, `offset`, `sort` (`account_id`, the default, `session_id`,
+`admitted_at` or `expires_at`; an unknown field is refused `400`, gRPC
+`InvalidArgument`) and `q`, which searches the account, session, node and turn.
+One admission is:
+
+```json
+{
+  "tenant_id": "acme",
+  "account_id": "acct_abc123",
+  "session_id": "sess_def456",
+  "holder": "node-1#5f1c/turn_1",
+  "node": "node-1",
+  "turn_id": "turn_1",
+  "admitted_at": "2026-01-01T00:00:00Z",
+  "expires_at": "2026-01-01T00:02:00Z",
+  "unrecorded": false,
+  "holds_entry": false
+}
+```
+
+`unrecorded` is true when the turn had consumption it could not record, and
+`holds_entry` when the record keeps that consumption. A clear writes it to the
+ledger first. A clear also writes an audit event naming the authenticated
+caller before it deletes the record; no request field names the operator.
+
+| Refusal | REST | gRPC | MCP error code |
+| --- | --- | --- | --- |
+| The holder is live: the record has not expired, or its node is still present | 409 | `FailedPrecondition` | `-32009` |
+| No such admission | 404 | `NotFound` | `-32004` |
+| No authenticated operator | 403 | `Unauthenticated` | `-32001` |
+| The clear cannot be audited, or this server keeps no turn admissions | 503 | `Unavailable` | `-32006` |
 
 ## The release verb
 

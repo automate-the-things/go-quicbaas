@@ -223,6 +223,35 @@ func (r *ToolRegistry) registerAccountTools() {
 	})
 
 	r.addTool(ToolDefinition{
+		Name: "quicbaas_agent_account_admission_list",
+		Description: "List one page of a tenant's orphaned turn admissions: records left by a node that died while it ran a turn, which can refuse the session's next turn. " +
+			"Answers with the admissions plus total, limit, offset and, when more remain, next_offset; limit defaults to 25 (capped at 100).",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": withPageProperties(map[string]interface{}{
+				"tenant_id":  map[string]interface{}{"type": "string", "description": "Tenant whose orphaned admissions to list"},
+				"account_id": map[string]interface{}{"type": "string", "description": "Optional account filter"},
+			}, strings.Join(orchestration.OrphanedTurnAdmissionPageSpec().SortFields(), ", ")),
+			"required": []string{"tenant_id"},
+		},
+	})
+
+	r.addTool(ToolDefinition{
+		Name: "quicbaas_agent_account_admission_clear",
+		Description: "Clear one orphaned turn admission so its session can run again. " +
+			"Refused while the admission's holder is live. Every clear is audited under the authenticated caller.",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"tenant_id":  map[string]interface{}{"type": "string", "description": "Tenant that owns the account"},
+				"account_id": map[string]interface{}{"type": "string", "description": "Account the admission is on"},
+				"session_id": map[string]interface{}{"type": "string", "description": "Session whose admission to clear"},
+			},
+			"required": []string{"tenant_id", "account_id", "session_id"},
+		},
+	})
+
+	r.addTool(ToolDefinition{
 		Name:        "quicbaas_agent_account_revoke",
 		Description: "Revoke a pooled provider account, excluding it from every selection strategy.",
 		InputSchema: map[string]interface{}{
@@ -451,6 +480,41 @@ func (r *ToolRegistry) executeAccountDelete(ctx context.Context, args map[string
 	return accountSvc.DeleteAccount(ctx, &service.DeleteAccountRequest{
 		TenantID:  getString(args, "tenant_id"),
 		AccountID: getString(args, "account_id"),
+	})
+}
+
+// executeAccountAdmissionList lists a tenant's orphaned turn admissions.
+func (r *ToolRegistry) executeAccountAdmissionList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	accountSvc, err := r.getAccountService()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := accountSvc.ListOrphanedTurnAdmissions(ctx, &service.ListOrphanedTurnAdmissionsRequest{
+		TenantID:  getString(args, "tenant_id"),
+		AccountID: getString(args, "account_id"),
+		Page:      pageFromArgs(args),
+	})
+	if err != nil {
+		return nil, err
+	}
+	envelope := servicePageEnvelope("admissions", resp.Admissions,
+		resp.Total, resp.Limit, resp.Offset, resp.NextOffset, nil)
+	envelope["timestamp"] = resp.Timestamp
+	return marshalResult(envelope)
+}
+
+// executeAccountAdmissionClear clears one orphaned turn admission. The operator
+// the clear is audited under is the authenticated caller in ctx, never an
+// argument.
+func (r *ToolRegistry) executeAccountAdmissionClear(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	accountSvc, err := r.getAccountService()
+	if err != nil {
+		return nil, err
+	}
+	return accountSvc.ClearOrphanedTurnAdmission(ctx, &service.ClearOrphanedTurnAdmissionRequest{
+		TenantID:  getString(args, "tenant_id"),
+		AccountID: getString(args, "account_id"),
+		SessionID: getString(args, "session_id"),
 	})
 }
 
@@ -726,6 +790,8 @@ var accountToolHandlers = map[string]func(*ToolRegistry, context.Context, map[st
 	"quicbaas_agent_account_materialize":     (*ToolRegistry).executeAccountMaterialize,
 	"quicbaas_agent_account_reserve_session": (*ToolRegistry).executeAccountReserveSession,
 	"quicbaas_agent_account_release_session": (*ToolRegistry).executeAccountReleaseSession,
+	"quicbaas_agent_account_admission_list":  (*ToolRegistry).executeAccountAdmissionList,
+	"quicbaas_agent_account_admission_clear": (*ToolRegistry).executeAccountAdmissionClear,
 	"quicbaas_agent_account_revoke":          (*ToolRegistry).executeAccountRevoke,
 	"quicbaas_agent_account_set_default":     (*ToolRegistry).executeAccountSetDefault,
 	"quicbaas_agent_account_usage":           (*ToolRegistry).executeAccountUsage,

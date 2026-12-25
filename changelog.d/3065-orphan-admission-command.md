@@ -1,0 +1,10 @@
+### Added
+
+- **Operators can list the turn admissions a killed node left behind and clear
+  a named one (go-quicbaas#3065).** Such a record refuses further turns on its
+  pooled account until it is gone. `quicbaas account admission list` and
+  `quicbaas account admission clear <accountID> <sessionID>` do it from the CLI;
+  REST (`GET /api/v1/agent-accounts/admissions`,
+  `DELETE /api/v1/agent-accounts/{id}/admissions/{sid}`), gRPC, MCP and the Go
+  SDK carry the same two operations. Both need `agent_accounts:delete`. A clear
+  is refused while the holder is live or when it cannot be audited.

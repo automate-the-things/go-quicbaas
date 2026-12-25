@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	accountSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 )
 
 // =============================================================================
@@ -48,6 +50,23 @@ type mockAccountClient struct {
 	revokeFn     func(ctx context.Context, req *accountSDK.RevokeAccountRequest) (*accountSDK.AccountInfo, error)
 	setDefaultFn func(ctx context.Context, tenantID, accountID string) (*accountSDK.AccountAckResponse, error)
 	usageFn      func(ctx context.Context, tenantID, accountID string) (*accountSDK.UsageReport, error)
+
+	listAdmissionsFn func(ctx context.Context, req *accountSDK.ListOrphanedAdmissionsRequest) (*accountSDK.ListOrphanedAdmissionsResponse, error)
+	clearAdmissionFn func(ctx context.Context, req *accountSDK.ClearOrphanedAdmissionRequest) (*accountSDK.OrphanedAdmission, error)
+}
+
+func (m *mockAccountClient) ListOrphanedAdmissions(ctx context.Context, req *accountSDK.ListOrphanedAdmissionsRequest) (*accountSDK.ListOrphanedAdmissionsResponse, error) {
+	if m.listAdmissionsFn != nil {
+		return m.listAdmissionsFn(ctx, req)
+	}
+	return &accountSDK.ListOrphanedAdmissionsResponse{}, nil
+}
+
+func (m *mockAccountClient) ClearOrphanedAdmission(ctx context.Context, req *accountSDK.ClearOrphanedAdmissionRequest) (*accountSDK.OrphanedAdmission, error) {
+	if m.clearAdmissionFn != nil {
+		return m.clearAdmissionFn(ctx, req)
+	}
+	return &accountSDK.OrphanedAdmission{TenantID: req.TenantID, AccountID: req.AccountID, SessionID: req.SessionID}, nil
 }
 
 func (m *mockAccountClient) Create(ctx context.Context, req *accountSDK.CreateAccountRequest) (*accountSDK.AccountInfo, error) {
@@ -187,6 +206,8 @@ func resetAccountFlags() {
 	accountCredentialSecretFile = ""
 	accountMaxSessions = 0
 	accountListPage = pageFlags{}
+	accountAdmissionAccount = ""
+	accountAdmissionPage = pageFlags{}
 }
 
 // credentialFile writes a credential JSON document to a temp file and returns
@@ -477,6 +498,125 @@ func TestRunAgentAccountCommands_ServiceErrors(t *testing.T) {
 	assert.Error(t, runAccountUsage(&cobra.Command{}, []string{"acct_1"}))
 }
 
+func TestAccountAdmission_List(t *testing.T) {
+	var got *accountSDK.ListOrphanedAdmissionsRequest
+	mc := &mockAccountClient{
+		listAdmissionsFn: func(ctx context.Context, req *accountSDK.ListOrphanedAdmissionsRequest) (*accountSDK.ListOrphanedAdmissionsResponse, error) {
+			got = req
+			return &accountSDK.ListOrphanedAdmissionsResponse{
+				Admissions: []*accountSDK.OrphanedAdmission{{
+					TenantID: "acme", AccountID: "acct_1", SessionID: "sess_1", Node: "node-a", TurnID: "turn_1",
+					AdmittedAt: time.Unix(1_700_000_000, 0).UTC(), ExpiresAt: time.Unix(1_700_000_600, 0).UTC(),
+				}},
+				Envelope: page.Envelope{Total: 3, Limit: 1, Offset: 1, NextOffset: 2},
+			}, nil
+		},
+	}
+	withMockAccount(t, mc)
+	run := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := newAccountAdmissionCommand()
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{"list"}, args...))
+		require.NoError(t, cmd.Execute())
+		return out.String()
+	}
+
+	table := run("--account", "acct_1", "--limit", "1", "--offset", "1", "--sort", "expires_at:desc", "--search", "node-a")
+	require.NotNil(t, got)
+	assert.Equal(t, &accountSDK.ListOrphanedAdmissionsRequest{
+		TenantID: "acme", AccountID: "acct_1",
+		Params: page.Params{Limit: 1, Offset: 1, Sort: "expires_at:desc", Query: "node-a"},
+	}, got)
+	lines := strings.Split(table, "\n")
+	assert.Equal(t, []string{"ACCOUNT", "SESSION", "NODE", "TURN", "ADMITTED", "EXPIRES"}, strings.Fields(lines[0]))
+	assert.Equal(t, []string{"acct_1", "sess_1", "node-a", "turn_1", "2023-11-14T22:13:20Z", "2023-11-14T22:23:20Z"}, strings.Fields(lines[1]))
+	assert.Contains(t, table, "of 3", "the page footer is missing")
+
+	accountOutputFmt = "json"
+	var decoded accountSDK.ListOrphanedAdmissionsResponse
+	require.NoError(t, json.Unmarshal([]byte(run()), &decoded))
+	require.Len(t, decoded.Admissions, 1)
+	assert.Equal(t, "sess_1", decoded.Admissions[0].SessionID)
+	assert.Equal(t, 3, decoded.Total)
+}
+
+func TestAccountAdmission_ListEmpty(t *testing.T) {
+	withMockAccount(t, &mockAccountClient{})
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	require.NoError(t, runAccountAdmissionList(cmd, nil))
+	assert.Contains(t, out.String(), "No orphaned admissions found")
+
+	out.Reset()
+	accountOutputFmt = "json"
+	require.NoError(t, runAccountAdmissionList(cmd, nil))
+	assert.Contains(t, out.String(), `"admissions": []`)
+}
+
+func TestAccountAdmission_Clear(t *testing.T) {
+	var got *accountSDK.ClearOrphanedAdmissionRequest
+	mc := &mockAccountClient{
+		clearAdmissionFn: func(ctx context.Context, req *accountSDK.ClearOrphanedAdmissionRequest) (*accountSDK.OrphanedAdmission, error) {
+			got = req
+			return &accountSDK.OrphanedAdmission{AccountID: req.AccountID, SessionID: req.SessionID, Node: "node-a"}, nil
+		},
+	}
+	withMockAccount(t, mc)
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		cmd := newAccountAdmissionCommand()
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{"clear"}, args...))
+		err := cmd.Execute()
+		return out.String(), err
+	}
+
+	text, err := run("acct_1", "sess_1")
+	require.NoError(t, err)
+	assert.Equal(t, "Admission of session sess_1 on account acct_1 cleared\n", text)
+	assert.Equal(t, &accountSDK.ClearOrphanedAdmissionRequest{TenantID: "acme", AccountID: "acct_1", SessionID: "sess_1"}, got)
+
+	accountOutputFmt = "json"
+	text, err = run("acct_1", "sess_1")
+	require.NoError(t, err)
+	var decoded struct {
+		Admission *accountSDK.OrphanedAdmission `json:"admission"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(text), &decoded))
+	require.NotNil(t, decoded.Admission)
+	assert.Equal(t, "node-a", decoded.Admission.Node)
+
+	got = nil
+	_, err = run("acct_1")
+	assert.Error(t, err, "a clear must name the session")
+	assert.Nil(t, got)
+
+	mc.clearAdmissionFn = func(context.Context, *accountSDK.ClearOrphanedAdmissionRequest) (*accountSDK.OrphanedAdmission, error) {
+		return nil, stderrors.New("the holder of the admission is live")
+	}
+	text, err = run("acct_1", "sess_1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the holder of the admission is live")
+	assert.Empty(t, text, "a refused clear must not report success")
+}
+
+func TestAccountAdmission_ListRefused(t *testing.T) {
+	withMockAccount(t, &mockAccountClient{
+		listAdmissionsFn: func(context.Context, *accountSDK.ListOrphanedAdmissionsRequest) (*accountSDK.ListOrphanedAdmissionsResponse, error) {
+			return nil, stderrors.New("permission denied")
+		},
+	})
+	assert.ErrorContains(t, runAccountAdmissionList(&cobra.Command{}, nil), "permission denied")
+
+	withFailingAccountFactory(t, stderrors.New("no transport"))
+	assert.Error(t, runAccountAdmissionList(&cobra.Command{}, nil))
+	assert.Error(t, runAccountAdmissionClear(&cobra.Command{}, []string{"acct_1", "sess_1"}))
+}
+
 func TestRunAgentAccountCreate_InvalidInput(t *testing.T) {
 	withMockAccount(t, &mockAccountClient{
 		createFn: func(ctx context.Context, req *accountSDK.CreateAccountRequest) (*accountSDK.AccountInfo, error) {
@@ -602,7 +742,7 @@ func TestAgentAccountCommandTree(t *testing.T) {
 	for _, sub := range cmd.Commands() {
 		got[sub.Name()] = true
 	}
-	for _, want := range []string{"create", "list", "get", "update", "delete", "rotate", "revoke", "set-default", "usage", "setup"} {
+	for _, want := range []string{"create", "list", "get", "update", "delete", "rotate", "revoke", "set-default", "usage", "setup", "admission"} {
 		assert.True(t, got[want], "missing subcommand %q", want)
 	}
 }

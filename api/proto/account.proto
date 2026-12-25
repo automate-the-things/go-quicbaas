@@ -86,6 +86,19 @@ service AccountService {
     rpc ReleaseAccountSession(ReleaseAccountSessionRequest) returns (ReleaseAccountSessionResponse) {
         option (qrdb.v1.permission) = "agent_accounts:materialize";
     }
+    // ListOrphanedTurnAdmissions lists the turn admissions whose holding node
+    // is gone. Such a record can refuse the session's next turn until an
+    // operator clears it. It takes the permission of the clear, not
+    // agent_accounts:list: every fleet node daemon holds that one.
+    rpc ListOrphanedTurnAdmissions(ListOrphanedTurnAdmissionsRequest) returns (ListOrphanedTurnAdmissionsResponse) {
+        option (qrdb.v1.permission) = "agent_accounts:delete";
+    }
+    // ClearOrphanedTurnAdmission clears one orphaned turn admission and records
+    // the clear in the audit log under the authenticated caller. An admission
+    // whose holder is live answers FAILED_PRECONDITION and is left alone.
+    rpc ClearOrphanedTurnAdmission(ClearOrphanedTurnAdmissionRequest) returns (ClearOrphanedTurnAdmissionResponse) {
+        option (qrdb.v1.permission) = "agent_accounts:delete";
+    }
 }
 
 // =============================================================================
@@ -448,4 +461,68 @@ message ReleaseAccountSessionRequest {
 message ReleaseAccountSessionResponse {
     string reservation_id = 1;
     int64  timestamp      = 2;
+}
+
+// OrphanedTurnAdmission is one turn admission whose holding node is gone.
+message OrphanedTurnAdmission {
+    string tenant_id  = 1;
+    string account_id = 2;
+    string session_id = 3;
+    // holder names the node process and turn that took the admission, and node
+    // the node alone.
+    string holder     = 4;
+    string node       = 5;
+    string turn_id    = 6;
+    int64  admitted_at_unix = 7;
+    // expires_at_unix is when the admission expired: its holder stopped
+    // renewing it.
+    int64  expires_at_unix  = 8;
+    // unrecorded is true when the turn had marked consumption it could not
+    // record.
+    bool   unrecorded  = 9;
+    // holds_entry is true when the admission keeps that consumption. It is
+    // recorded to the ledger before the admission is cleared.
+    bool   holds_entry = 10;
+}
+
+message ListOrphanedTurnAdmissionsRequest {
+    string tenant_id  = 1;
+    // account_id narrows the listing to one account; empty lists the tenant.
+    string account_id = 2;
+
+    // Paging, sorting and search — the contract every list endpoint speaks
+    // (docs/software-factory/api.md). limit 0 takes the default page (25);
+    // anything above 100 is capped. sort is "<field>" or "<field>:desc",
+    // naming a field from the endpoint's allow-list; an unknown field is
+    // refused with InvalidArgument. q is a case-insensitive substring
+    // matched against the endpoint's documented text fields.
+    int32 limit = 3;
+    int32 offset = 4;
+    string sort = 5;
+    string q = 6;
+}
+
+message ListOrphanedTurnAdmissionsResponse {
+    repeated OrphanedTurnAdmission admissions = 1;
+    int32 total     = 2;
+    int64 timestamp = 3;
+
+    // The paging envelope. total counts the records that matched the filters
+    // and the search BEFORE the page was cut; limit and offset are the values
+    // the server APPLIED. next_offset is the offset of the following page and
+    // is zero on the last page.
+    int32 limit = 4;
+    int32 offset = 5;
+    int32 next_offset = 6;
+}
+
+message ClearOrphanedTurnAdmissionRequest {
+    string tenant_id  = 1;
+    string account_id = 2;
+    string session_id = 3;
+}
+
+message ClearOrphanedTurnAdmissionResponse {
+    OrphanedTurnAdmission admission = 1;
+    int64                 timestamp = 2;
 }

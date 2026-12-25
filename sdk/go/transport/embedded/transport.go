@@ -487,6 +487,10 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.Account/ReserveSession":   handleAccountReserveSession,
 	"quicbaas.Account/ReleaseSession":   handleAccountReleaseSession,
 
+	// Pooled provider accounts: the turn admissions a dead node left behind
+	"quicbaas.Account/ListOrphanedAdmissions": handleAccountListOrphanedAdmissions,
+	"quicbaas.Account/ClearOrphanedAdmission": handleAccountClearOrphanedAdmission,
+
 	// Orchestrator — session operations
 	"quicbaas.Orchestrator/Inference":              handleOrchestratorInference,
 	"quicbaas.Orchestrator/SpawnSession":           handleOrchestratorSpawnSession,

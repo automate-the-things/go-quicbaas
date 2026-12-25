@@ -70,6 +70,11 @@ var (
 
 	// accountListPage pages, orders and searches `account list`.
 	accountListPage pageFlags
+
+	// accountAdmissionAccount narrows `account admission list` to one account,
+	// and accountAdmissionPage pages, orders and searches it.
+	accountAdmissionAccount string
+	accountAdmissionPage    pageFlags
 )
 
 // maxSessionsFlag is the flag that caps an account's live sessions.
@@ -247,7 +252,9 @@ Examples:
   quicbaas account set-default acct_abc123
   quicbaas account rotate acct_abc123 --credential-file ./new-token.json
   quicbaas account usage acct_abc123
-  quicbaas account revoke acct_abc123 --reason "token leaked"`,
+  quicbaas account revoke acct_abc123 --reason "token leaked"
+  quicbaas account admission list
+  quicbaas account admission clear acct_abc123 sess_def456`,
 	}
 
 	cmd.PersistentFlags().StringVar(&accountOutputFmt, "output", "table", "Output format (json, yaml, table)")
@@ -262,6 +269,7 @@ Examples:
 	cmd.AddCommand(newAccountSetDefaultCommand())
 	cmd.AddCommand(newAccountUsageCommand())
 	cmd.AddCommand(newAccountSetupCommand())
+	cmd.AddCommand(newAccountAdmissionCommand())
 
 	return cmd
 }
@@ -797,6 +805,157 @@ func runAccountUsage(cmd *cobra.Command, args []string) error {
 	}
 
 	return formatAccountUsage(args[0], report, accountOutputFmt, os.Stdout)
+}
+
+// =============================================================================
+// Admission
+// =============================================================================
+
+// newAccountAdmissionCommand creates the `quicbaas account admission` group.
+func newAccountAdmissionCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "admission",
+		Short: "Find and clear the turn admissions a dead node left behind",
+		Long: `A running turn holds an admission record on its account. When the node that
+runs the turn dies, the record can stay and refuse further turns on the account.
+
+'list' shows the records whose holding node is gone, and 'clear' removes one of
+them. A record whose holder is live is refused, and every clear is recorded in
+the audit log under the authenticated caller.`,
+	}
+	cmd.AddCommand(newAccountAdmissionListCommand())
+	cmd.AddCommand(newAccountAdmissionClearCommand())
+	return cmd
+}
+
+func newAccountAdmissionListCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List orphaned turn admissions",
+		Long: `List the orphaned turn admissions in the tenant named by --tenant.
+
+Examples:
+  quicbaas account admission list
+  quicbaas account admission list --account acct_abc123 --output json
+  quicbaas account admission list --sort admitted_at:desc --limit 50
+  quicbaas account admission list --all`,
+		Args: cobra.NoArgs,
+		RunE: runAccountAdmissionList,
+	}
+	accountAdmissionPage.bind(cmd)
+	cmd.Flags().StringVar(&accountAdmissionAccount, "account", "", "Only list admissions of this account")
+	return cmd
+}
+
+func runAccountAdmissionList(cmd *cobra.Command, args []string) error {
+	client, err := accountClientFactory()
+	if err != nil {
+		return formatError(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	admissions, env, err := fetchPages(&accountAdmissionPage, func(params page.Params) ([]*accountSDK.OrphanedAdmission, page.Envelope, error) {
+		resp, err := client.ListOrphanedAdmissions(ctx, &accountSDK.ListOrphanedAdmissionsRequest{
+			TenantID:  globalTenantID,
+			AccountID: accountAdmissionAccount,
+			Params:    params,
+		})
+		if err != nil || resp == nil {
+			return nil, page.Envelope{}, err
+		}
+		return resp.Admissions, resp.Envelope, nil
+	})
+	if err != nil {
+		return formatError(err)
+	}
+	if admissions == nil {
+		admissions = []*accountSDK.OrphanedAdmission{}
+	}
+
+	resp := &accountSDK.ListOrphanedAdmissionsResponse{Admissions: admissions, Envelope: env}
+	return formatAccountAdmissionList(resp, accountOutputFmt, cmd.OutOrStdout())
+}
+
+func newAccountAdmissionClearCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "clear <accountID> <sessionID>",
+		Short: "Clear one orphaned turn admission",
+		Long: `Clear the orphaned turn admission a session left on an account, so it no
+longer refuses turns on that account.
+
+The clear is refused while the holder of the admission is live, and when the
+audit log cannot record it.
+
+Examples:
+  quicbaas account admission clear acct_abc123 sess_def456`,
+		Args: cobra.ExactArgs(2),
+		RunE: runAccountAdmissionClear,
+	}
+}
+
+func runAccountAdmissionClear(cmd *cobra.Command, args []string) error {
+	client, err := accountClientFactory()
+	if err != nil {
+		return formatError(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	admission, err := client.ClearOrphanedAdmission(ctx, &accountSDK.ClearOrphanedAdmissionRequest{
+		TenantID:  globalTenantID,
+		AccountID: args[0],
+		SessionID: args[1],
+	})
+	if err != nil {
+		return formatError(err)
+	}
+
+	return formatAccountAck(map[string]interface{}{"admission": admission},
+		fmt.Sprintf("Admission of session %s on account %s cleared\n", admission.SessionID, admission.AccountID),
+		accountOutputFmt, cmd.OutOrStdout())
+}
+
+// formatAccountAdmissionList writes one page of orphaned admissions.
+func formatAccountAdmissionList(resp *accountSDK.ListOrphanedAdmissionsResponse, format string, w io.Writer) error {
+	outputFmt, err := cli.ParseOutputFormat(format)
+	if err != nil {
+		return err
+	}
+
+	switch outputFmt {
+	case cli.OutputFormatJSON:
+		encoder := json.NewEncoder(w)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(resp)
+
+	case cli.OutputFormatYAML:
+		return yaml.NewEncoder(w).Encode(resp)
+
+	default:
+		if len(resp.Admissions) == 0 {
+			fmt.Fprintln(w, "No orphaned admissions found")
+			writePageFooter(w, 0, resp.Envelope)
+			return nil
+		}
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "ACCOUNT\tSESSION\tNODE\tTURN\tADMITTED\tEXPIRES")
+		for _, admission := range resp.Admissions {
+			if admission == nil {
+				continue
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+				admission.AccountID, admission.SessionID, admission.Node, admission.TurnID,
+				admission.AdmittedAt.Format(time.RFC3339), admission.ExpiresAt.Format(time.RFC3339))
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		writePageFooter(w, len(resp.Admissions), resp.Envelope)
+		return nil
+	}
 }
 
 // =============================================================================

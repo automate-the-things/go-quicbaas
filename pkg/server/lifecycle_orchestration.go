@@ -709,6 +709,19 @@ func (s *Server) startOrchestration() error {
 			}); sessionOK {
 				sessionWirer.SetSessionReserver(sessionCounter)
 			}
+			// The operator command over turn admissions a dead node left
+			// behind: the agent service owns the records and decides whether
+			// their holder is live.
+			if orphanWirer, orphanOK := s.quicBaaSService.Account().(interface {
+				SetTurnAdmissionOrphans(orchestration.TurnAdmissionOrphanService)
+			}); orphanOK {
+				orphans, orphansErr := orchestration.TurnAdmissionOrphansFrom(agentSvc, "account service")
+				if orphansErr != nil {
+					s.logger.Warnf("Orphaned turn admissions cannot be listed or cleared: %v", orphansErr)
+				} else {
+					orphanWirer.SetTurnAdmissionOrphans(orphans)
+				}
+			}
 			// The REMOTE half of the cap. MaterializeAccountCredential hands
 			// a live paid credential to a host the central does not run, so
 			// an unmetered release there is the most expensive one in the

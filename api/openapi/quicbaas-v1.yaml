@@ -677,6 +677,29 @@ paths:
           description: Response of PUT /api/v1/agent-accounts/{id}
       x-quicbaas-auth: permission
       x-quicbaas-permission: agent_accounts:write
+  /api/v1/agent-accounts/{id}/admissions/{sid}:
+    delete:
+      operationId: delete_api_v1_agent_accounts_id_admissions_sid
+      tags:
+        - agent-accounts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sid
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of DELETE /api/v1/agent-accounts/{id}/admissions/{sid}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: agent_accounts:delete
   /api/v1/agent-accounts/{id}/default:
     post:
       operationId: post_api_v1_agent_accounts_id_default
@@ -808,6 +831,18 @@ paths:
           description: Response of GET /api/v1/agent-accounts/{id}/usage
       x-quicbaas-auth: permission
       x-quicbaas-permission: agent_accounts:read
+  /api/v1/agent-accounts/admissions:
+    get:
+      operationId: get_api_v1_agent_accounts_admissions
+      tags:
+        - agent-accounts
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/agent-accounts/admissions
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: agent_accounts:delete
   /api/v1/agent-pools:
     get:
       operationId: get_api_v1_agent_pools

@@ -213,6 +213,12 @@ var domainSentinelClasses = []struct {
 	{orchestration.ErrInvalidInput, qberrors.ErrInvalidInput},
 	// gRPC answers codes.Unimplemented for the same refusal (server_inference.go convertInferError).
 	{orchestration.ErrInferUnsupported, qberrors.ErrUnimplemented},
+	// The turn-admission refusals, as gRPC classes them (server_account.go convertAccountError).
+	{orchestration.ErrTurnAdmissionHolderLive, qberrors.ErrPreconditionFailed},
+	{orchestration.ErrTurnAdmissionNotFound, qberrors.ErrNotFound},
+	{orchestration.ErrTurnAdmissionOperatorRequired, qberrors.ErrUnauthorized},
+	{orchestration.ErrTurnAdmissionAuditUnavailable, qberrors.ErrUnavailable},
+	{orchestration.ErrTurnAdmissionsUnsupported, qberrors.ErrUnavailable},
 }
 
 // domainErrorClass classes a project or SDLC service error, reporting false
@@ -238,6 +244,7 @@ func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 		caRequest      *xkmsca.XKMSCAInvalidRequestError
 		caNotFound     *xkmsca.XKMSCANotFoundError
 		unsupportedAlg *api.UnsupportedKeyAlgorithmError
+		noAdmissions   *service.AccountTurnAdmissionsNotConfiguredError
 	)
 	switch {
 	case stderrors.As(err, &accessDenied):
@@ -265,6 +272,9 @@ func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 		stderrors.As(err, &unsupportedAlg),
 		stderrors.Is(err, xkmsca.ErrXKMSCAMissingSerial):
 		return qberrors.ErrInvalidInput, true
+	case stderrors.As(err, &noAdmissions):
+		// This server keeps no turn admissions; REST answers 503.
+		return qberrors.ErrUnavailable, true
 	}
 	for _, class := range domainSentinelClasses {
 		if stderrors.Is(err, class.sentinel) {

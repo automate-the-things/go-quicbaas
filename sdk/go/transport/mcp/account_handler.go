@@ -44,6 +44,9 @@ var accountMethodTools = map[string]string{
 	"Materialize":      "quicbaas_agent_account_materialize",
 	"ReserveSession":   "quicbaas_agent_account_reserve_session",
 	"ReleaseSession":   "quicbaas_agent_account_release_session",
+
+	"ListOrphanedAdmissions": "quicbaas_agent_account_admission_list",
+	"ClearOrphanedAdmission": "quicbaas_agent_account_admission_clear",
 }
 
 // accountMCPHandler converts MCP tool results back into the typed SDK account
@@ -77,6 +80,37 @@ var accountMCPTransforms = map[string]accountMCPTransform{
 	"Materialize":      decodeMCPAccountMaterialize,
 	"ReserveSession":   decodeMCPSessionReservation,
 	"ReleaseSession":   decodeMCPSessionReservation,
+
+	"ListOrphanedAdmissions": decodeMCPOrphanedAdmissionList,
+	"ClearOrphanedAdmission": decodeMCPOrphanedAdmission,
+}
+
+// decodeMCPOrphanedAdmissionList decodes one page of orphaned admissions.
+func decodeMCPOrphanedAdmissionList(raw []byte) (interface{}, error) {
+	var resp account.ListOrphanedAdmissionsResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.account",
+			"failed to decode orphaned admission list result")
+	}
+	if resp.Admissions == nil {
+		resp.Admissions = []*account.OrphanedAdmission{}
+	}
+	return &resp, nil
+}
+
+// decodeMCPOrphanedAdmission decodes the admission a clear removed.
+func decodeMCPOrphanedAdmission(raw []byte) (interface{}, error) {
+	var env struct {
+		Admission *account.OrphanedAdmission `json:"admission"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.account",
+			"failed to decode orphaned admission result")
+	}
+	if env.Admission == nil {
+		return nil, errors.NewInternal("mcp.account", "tool returned no admission")
+	}
+	return env.Admission, nil
 }
 
 // decodeMCPSessionReservation decodes a reserve or release result; both

@@ -1513,6 +1513,15 @@ type (
 	ReleaseAccountSessionRequest  = pkgservice.ReleaseAccountSessionRequest
 	ReleaseAccountSessionResponse = pkgservice.ReleaseAccountSessionResponse
 
+	// ListOrphanedTurnAdmissions... and ClearOrphanedTurnAdmission... are the
+	// shapes of the command that finds and clears the turn admissions a dead
+	// node left behind (go-quicbaas#3065).
+	OrphanedTurnAdmission              = pkgservice.OrphanedTurnAdmission
+	ListOrphanedTurnAdmissionsRequest  = pkgservice.ListOrphanedTurnAdmissionsRequest
+	ListOrphanedTurnAdmissionsResponse = pkgservice.ListOrphanedTurnAdmissionsResponse
+	ClearOrphanedTurnAdmissionRequest  = pkgservice.ClearOrphanedTurnAdmissionRequest
+	ClearOrphanedTurnAdmissionResponse = pkgservice.ClearOrphanedTurnAdmissionResponse
+
 	SetDefaultAccountRequest  = pkgservice.SetDefaultAccountRequest
 	SetDefaultAccountResponse = pkgservice.SetDefaultAccountResponse
 	UpdateAccountRequest      = pkgservice.UpdateAccountRequest
