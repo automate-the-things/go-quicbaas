@@ -12,6 +12,14 @@ reason.
 
 "Nightly" means `nightly.yml`. It runs on a schedule and gates no change.
 
+Nightly also runs two suites through their own make targets. The integration
+shards run the same packages on pull requests.
+
+| Suite | Nightly job |
+|---|---|
+| `test/integration/state-backend` | `state-backend-integration` (`make integration-test-state-backend`). It starts the integration stack in Docker. |
+| `test/integration/node-package` | `node-package-integration` (`make integration-test-node-package`). It runs on the runner itself, with a simulated TPM and without Docker. |
+
 ## Integration-tagged tests outside `test/integration`
 
 The integration tag drops each package's `!integration` unit files, which the
@@ -83,7 +91,7 @@ starts to call its target.
 | `make test-worker-image` | It builds the worker image in Docker and probes it. The `test-software-factory-worker` leg runs the unit tests of the package without a container engine. |
 | `make interop-test`, `make interop-test-oidc`, `make interop-test-http3`, `make interop-test-grpc`, `make interop-test-mcp` | Each leg runs an external implementation in Docker, and no CI job starts one. |
 | `make perf-test`, `make perf-test-quick`, `make perf-test-all` | Benchmarks. They assert nothing, and shared runners give no stable numbers. |
-| `make integration-test-account`, `make integration-test-agent-catalog`, `make integration-test-attestation`, `make integration-test-backup`, `make integration-test-barrier`, `make integration-test-durability`, `make integration-test-fleet-enrollment`, `make integration-test-iac-contract`, `make integration-test-iam`, `make integration-test-init`, `make integration-test-kubernetes-build-tag`, `make integration-test-login`, `make integration-test-multiprotocol`, `make integration-test-ociregistry`, `make integration-test-placement`, `make integration-test-plugin-ingress`, `make integration-test-plugin-namespace`, `make integration-test-quicbaasd`, `make integration-test-registry`, `make integration-test-services`, `make integration-test-session-attach`, `make integration-test-state-backend`, `make integration-test-timeseries` | Local shortcuts to part of what the integration shards run. |
+| `make integration-test-account`, `make integration-test-agent-catalog`, `make integration-test-attestation`, `make integration-test-backup`, `make integration-test-barrier`, `make integration-test-durability`, `make integration-test-fleet-enrollment`, `make integration-test-iac-contract`, `make integration-test-iam`, `make integration-test-init`, `make integration-test-kubernetes-build-tag`, `make integration-test-login`, `make integration-test-multiprotocol`, `make integration-test-ociregistry`, `make integration-test-placement`, `make integration-test-plugin-ingress`, `make integration-test-plugin-namespace`, `make integration-test-quicbaasd`, `make integration-test-registry`, `make integration-test-services`, `make integration-test-session-attach`, `make integration-test-timeseries` | Local shortcuts to part of what the integration shards run. |
 | `make integration-test-storage-file` | The `unit-pass-integration-tagged` leg runs `pkg/storage/file`. |
 | `make integration-test-merge-result` | The `unit-pass-integration-tagged` leg runs the same `pkg/sdlc` tests in the toolchain image. |
 | `make integration-test-plugin-kit` | The `test-tooling` and `test-sdk-go` legs run the same packages. The protoc check skips there when the image has no `protoc`. |
