@@ -269,16 +269,19 @@ session, no container and no lease. `UnblockSweeper` examines its typed
 `10m`), and readmits the Task when the condition clears, which also removes the
 issue's `factory:blocked` label.
 
-A park whose reason carries **no** `unblock[kind=…]` condition is never
-readmitted by the sweep; it needs a person's `readmit`. A condition the sweep
-cannot decide is left where it is.
+A park whose reason carries **no** `unblock[kind=…]` condition is readmitted by
+the sweep only when it is a `needs_info` or `escalated` park and an owner has
+ruled on it in a comment. Any other such park needs a person's `readmit`. A
+condition the sweep cannot decide is left where it is.
 
 #### Cycles and depth
 
-The dependency walk has two bounds. A **visited set** detects a cycle, and
-walks each node once. A **depth bound** (`max_dependency_depth`) refuses a
-longer chain instead of calling it satisfied. Both refuse the issue with
-`TaskBlockKindNeedsInfo`, because a person must edit an issue to clear it.
+The dependency walk keeps the current path, which detects a cycle, and a
+**visited set**, so an issue that two others depend on is read once and is not
+refused as a cycle. A **depth bound** (`max_dependency_depth`) refuses a longer
+chain instead of calling it satisfied. A cycle and a chain that is too long both
+refuse the issue with `TaskBlockKindNeedsInfo`, because a person must edit an
+issue to clear it.
 
 ## Workspace storage tiers
 

@@ -27,7 +27,7 @@ Other commands name an Agent or a pool:
 
 ```bash
 quicbaas orchestrator spawn --pool coders --role coding
-quicbaas orchestrator run --lead pool:leads
+quicbaas orchestrator run "Add caching layer" --lead pool:leads
 quicbaas project update <id> --default-lead-agent agent:claude-lead
 ```
 
