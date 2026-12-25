@@ -134,14 +134,14 @@ func TestRegisterApp(t *testing.T) {
 	})
 
 	t.Run("missing redirect URIs", func(t *testing.T) {
-		handler, _, cleanup := setupIAMHandler(t)
+		handler, cleanup := setupAppHandler(t)
 		defer cleanup()
 
 		rctx := chi.NewRouteContext()
-		rctx.URLParams.Add("tenant_id", "tenant-123")
+		rctx.URLParams.Add("tenant_id", appsTenant)
 
 		body := `{"name":"Test App","redirect_uris":[]}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant-123/apps", strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/"+appsTenant+"/apps", strings.NewReader(body))
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
