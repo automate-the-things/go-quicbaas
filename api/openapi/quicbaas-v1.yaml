@@ -2565,6 +2565,53 @@ paths:
           description: Response of POST /api/v1/fleet/{nodeID}/heartbeat
       x-quicbaas-auth: permission
       x-quicbaas-permission: orchestrator:agent_heartbeat
+  /api/v1/fleet/declared-nodes:
+    post:
+      operationId: post_api_v1_fleet_declared_nodes
+      tags:
+        - fleet
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of POST /api/v1/fleet/declared-nodes
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: orchestrator:agent_register
+  /api/v1/fleet/declared-nodes/{name}:
+    delete:
+      operationId: delete_api_v1_fleet_declared_nodes_name
+      tags:
+        - fleet
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of DELETE /api/v1/fleet/declared-nodes/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: orchestrator:close
+    get:
+      operationId: get_api_v1_fleet_declared_nodes_name
+      tags:
+        - fleet
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/fleet/declared-nodes/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: orchestrator:status
   /api/v1/fleet/enroll:
     post:
       operationId: post_api_v1_fleet_enroll
@@ -2574,6 +2621,16 @@ paths:
       responses:
         default:
           description: Response of POST /api/v1/fleet/enroll
+      x-quicbaas-auth: public
+  /api/v1/fleet/join:
+    post:
+      operationId: post_api_v1_fleet_join
+      tags:
+        - fleet
+      security: []
+      responses:
+        default:
+          description: Response of POST /api/v1/fleet/join
       x-quicbaas-auth: public
   /api/v1/fleet/placement-actuations:
     get:
