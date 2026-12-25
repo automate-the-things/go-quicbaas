@@ -144,7 +144,6 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	return nil
 }
 
-
 // repair replaces a stored document whose envelope verifies but whose spec
 // no longer loads (a signed null spec accepted before the JSON-object rule).
 // Its spec is never read, evaluated or returned; only its envelope is
@@ -195,11 +194,6 @@ func sameContents(a, b Document) (bool, error) {
 	return reflect.DeepEqual(ca, cb), nil
 }
 
-// canonicalSpec decodes a spec for comparison: object member order and
-// whitespace do not count, and every number stays the literal it was written
-// as (json.Number), so no two distinct integers compare equal by rounding. A
-// spec read back through a transport that re-encodes objects (MCP's maps sort
-// their keys) is the same contents as the bytes that were signed.
 // canonicalSpec decodes a spec for comparison: object member order and
 // whitespace do not count, and every number stays the literal it was written
 // as (json.Number), so no two distinct integers compare equal by rounding. A
@@ -278,7 +272,6 @@ func walkNames(dec *json.Decoder) error {
 	_, err = dec.Token() // the closing delimiter
 	return err
 }
-
 
 // foldName maps name to a key equal for every name strings.EqualFold (and so
 // encoding/json's field matching) treats as the same: each rune becomes the

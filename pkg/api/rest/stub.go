@@ -408,6 +408,7 @@ type TransactionResponse struct {
 	Responses []TransactionOpResponse `json:"responses,omitempty"`
 	Timestamp time.Time               `json:"timestamp"`
 	Message   string                  `json:"message,omitempty"`
+	Revision  uint64                  `json:"revision"`
 }
 
 // TransactionOpResponse represents the result of a single operation.
@@ -418,5 +419,6 @@ type TransactionOpResponse struct {
 	ID         uint64            `json:"id"`
 	Data       json.RawMessage   `json:"data,omitempty"`
 	Success    bool              `json:"success"`
+	Version    uint64            `json:"version"`
 	Error      string            `json:"error,omitempty"`
 }

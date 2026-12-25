@@ -1,7 +1,6 @@
 package serviceplane
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -15,7 +14,7 @@ func launcherCalls(f *fixture) []string {
 }
 
 func TestPlane_RefusesBrokerClassOutsideTheBrokerTenants(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	for name, brokers := range map[string][]string{
 		"no broker tenants": nil,
@@ -77,7 +76,7 @@ func TestPlane_RefusesBrokerClassOutsideTheBrokerTenants(t *testing.T) {
 }
 
 func TestPlane_BrokerTenantDeploysABrokerClassService(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	f := newFixture(t, func(c *Config) { c.BrokerTenants = []string{"acme"} })
 	m := validManifest()
 	m.Class = ClassBroker

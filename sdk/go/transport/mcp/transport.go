@@ -35,6 +35,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
@@ -166,17 +167,19 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
 	// A credential header never goes out over plaintext http unless the
-	// caller set WithInsecurePlaintextCredentials (#3200). The guard sits
-	// beneath the PIN guards, which keep their typed refusals first.
-	if !t.insecurePlaintextCredentials {
-		base = plaintextCredentialRoundTripper{base: base}
-	}
+	// caller set WithInsecurePlaintextCredentials (#3200): the shared
+	// policy's plaintext refusal, with the opt-in as its option. The guard
+	// sits beneath the PIN guards, which keep their typed refusals first.
+	base = transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
+		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials))
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
 	// a redirect to http or to another host:port. c is the built client or
 	// the shallow copy, so the caller's client is never mutated.
-	c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
+	// The policy refuses a redirect before the PIN guards see it, so
+	// pinRedirectPolicy adds their typed error to the refusal.
+	c.CheckRedirect = pinRedirectPolicy(transport.CredentialRedirectPolicy(c.CheckRedirect), host)
 	t.client = c
 
 	// Mark as healthy initially
@@ -308,6 +311,11 @@ func canceledDuringRetryMessage(lastErr error) string {
 	return "request canceled during retry; last attempt: " + lastErr.Error()
 }
 
+// isMCPSecretsService reports whether service is the static secrets service.
+func isMCPSecretsService(service string) bool {
+	return service == "quicbaas.Secrets" || service == "Secrets"
+}
+
 // doRequest executes a single MCP request via JSON-RPC.
 // applyTenantFromContext stamps the caller's tenant onto tool arguments that
 // do not already carry one.
@@ -411,7 +419,8 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if err != nil {
 			return nil, err
 		}
-		result, err := t.callTool(ctx, toolName, arguments)
+		// Exact: the record carries the manifest, whose integers may exceed 2^53.
+		result, err := t.callToolExact(ctx, toolName, arguments)
 		if err != nil {
 			return nil, err
 		}
@@ -456,6 +465,10 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Health probes decode into the health client's response type.
 	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
 		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
+	}
+	// ClearCache decodes into the cache client's response type.
+	if verb, ok := cacheVerbs[method]; ok && isMCPCacheService(service) {
+		return t.requestToolVerb(ctx, "mcp.cache."+method, verb, reqBody)
 	}
 
 	// Batch Execute decodes into the client type; the rest keep the generic
@@ -676,7 +689,14 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 			return nil, err
 		}
 	} else if isMCPKVService(service) {
-		arguments = t.kvArguments(method, reqBody)
+		// The named tenant travels as tenant_id; the server refuses any
+		// tenant but the caller's own.
+		arguments = applyTenantFromContext(ctx, t.kvArguments(method, reqBody))
+	} else if isMCPSecretsService(service) {
+		// The secrets tools take the named tenant as tenant_id, like KV; the
+		// server refuses any tenant but the caller's own. Without it a
+		// WithTenant client would run every call in its own tenant silently.
+		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
 	} else {
 		// Convert request to tool arguments using generic conversion
 		arguments = t.convertToArguments(reqBody)
@@ -910,6 +930,10 @@ func (t *Transport) authenticate(ctx context.Context) error {
 	})
 	password = ""
 	if err != nil {
+		if stderrors.Is(err, transport.ErrInsecureRedirect) || stderrors.Is(err, ErrPlaintextBearer) {
+			return errors.Wrap(err, errors.CodeForbidden, "mcp.authenticate",
+				"refused to send the login credentials")
+		}
 		return errors.Wrap(err, errors.CodeUnauthorized, "mcp.authenticate",
 			"failed to authenticate")
 	}
@@ -1102,6 +1126,9 @@ func (t *Transport) callToolExact(ctx context.Context, name string, arguments ma
 }
 
 func (t *Transport) callToolDecoded(ctx context.Context, name string, arguments map[string]interface{}, exact bool) (interface{}, error) {
+	if bodySecretTools[name] {
+		ctx = bodysecret.With(ctx)
+	}
 	result, err := t.mcpClient.CallTool(ctx, mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      name,
@@ -1140,6 +1167,12 @@ func (t *Transport) sendRPC(ctx context.Context, method string, params interface
 		ID:      mcp.NewRequestId(id),
 		Method:  method,
 		Params:  params,
+	}
+
+	// The MCP server reads a raw tools/call as it reads callTool's, so a
+	// secret in its arguments gets the same credential policy (#3153).
+	if method == string(mcp.MethodToolsCall) && rawCallCarriesSecret(params) {
+		ctx = bodysecret.With(ctx)
 	}
 
 	resp, err := raw.SendRequest(ctx, req)
@@ -1274,6 +1307,11 @@ func ToolName(service, method string) string {
 	}
 	if isMCPHealthService(service) {
 		if verb, ok := healthVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if isMCPCacheService(service) {
+		if verb, ok := cacheVerbs[method]; ok {
 			return verb.tool
 		}
 	}
@@ -1692,6 +1730,20 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 		return errors.Wrap(err, errors.CodeCanceled, op, "request interrupted")
 	case stderrors.Is(err, mcp.ErrInternalError):
 		return errors.Wrap(err, errors.CodeInternal, op, "internal error")
+	}
+
+	// An HTTP 401 surfaces as transport.ErrAuthorizationRequired (mcp-go
+	// v1.6.0+, via *AuthorizationRequiredError) or transport.ErrUnauthorized
+	// (older paths); both map to the SDK's unauthorized code, as on the other
+	// transports. The cause stays reachable through Unwrap.
+	if stderrors.Is(err, mcptransport.ErrAuthorizationRequired) || stderrors.Is(err, mcptransport.ErrUnauthorized) {
+		return errors.Wrap(err, errors.CodeUnauthorized, op, "unauthorized")
+	}
+
+	// A refusal of the shared credential policy is a policy decision: it is
+	// forbidden, and never retried as a network failure (#3153).
+	if stderrors.Is(err, transport.ErrInsecureRedirect) || stderrors.Is(err, ErrPlaintextBearer) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "refused to send credentials")
 	}
 
 	// Check for network errors

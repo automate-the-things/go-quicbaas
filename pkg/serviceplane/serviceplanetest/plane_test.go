@@ -1,7 +1,6 @@
 package serviceplanetest
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -13,7 +12,7 @@ import (
 
 func deploy(t *testing.T, rt *Runtime, p *serviceplane.Plane, name string) *serviceplane.Service {
 	t.Helper()
-	svc, err := p.Deploy(context.Background(), "acme", rt.Sign(t, "acme", name))
+	svc, err := p.Deploy(apiCtx(), "acme", rt.Sign(t, "acme", name))
 	if err != nil {
 		t.Fatalf("deploy %s: %v", name, err)
 	}
@@ -21,7 +20,7 @@ func deploy(t *testing.T, rt *Runtime, p *serviceplane.Plane, name string) *serv
 }
 
 func TestRuntime_ThePlaneServesEveryVerbOfASignedManifest(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	rt := NewRuntime(t)
 	at := time.Unix(1_800_000_000, 0).UTC()
 	rt.Now = func() time.Time { return at }
@@ -64,14 +63,14 @@ func TestRuntime_APlaneWithoutARollerRefusesARedeploy(t *testing.T) {
 	rt := NewRuntime(t)
 	p := rt.PlaneOn(t, rt.Launcher)
 	deploy(t, rt, p, "web")
-	_, err := p.Redeploy(context.Background(), "acme", rt.SignRelease(t, "acme", "web"))
+	_, err := p.Redeploy(apiCtx(), "acme", rt.SignRelease(t, "acme", "web"))
 	if !errors.Is(err, serviceplane.ErrConfig) {
 		t.Fatalf("redeploy without a roller: %v, want ErrConfig", err)
 	}
 }
 
 func TestRuntime_TheRollingPlaneMovesTheSlotAndDrainsTheOldOne(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	rt := NewRuntime(t)
 	resolve := rt.Resolver(t)
 	p, err := resolve(ctx)
@@ -104,7 +103,7 @@ func TestRuntime_TheRollingPlaneMovesTheSlotAndDrainsTheOldOne(t *testing.T) {
 }
 
 func TestRuntime_TheRollerRefusesAnotherTenantsOrAForeignRelease(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	rt := NewRuntime(t)
 	p := rt.RollingPlane(t)
 	deploy(t, rt, p, "web")
@@ -125,7 +124,7 @@ func TestRuntime_TheRollerRefusesAnotherTenantsOrAForeignRelease(t *testing.T) {
 }
 
 func TestLauncher_FailFailsLaunchAndRefreshUntilFailNil(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	rt := NewRuntime(t)
 	p := rt.Plane(t)
 	boom := errors.New("runtime unavailable")
@@ -176,7 +175,7 @@ func TestEndpoint_AnEmptySlotIsTheDeployedInstance(t *testing.T) {
 }
 
 func TestGrants_OnePerKindAnsweringKindTenantName(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	gs := Grants()
 	if len(gs) != len(serviceplane.GrantKinds) {
 		t.Fatalf("%d grants, want %d", len(gs), len(serviceplane.GrantKinds))
@@ -200,7 +199,7 @@ func TestGrants_OnePerKindAnsweringKindTenantName(t *testing.T) {
 }
 
 func TestRuntime_LoseWritesAfterLosesTheNextSwapsUntilRestored(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	rt := NewRuntime(t)
 	p := rt.Plane(t)
 	deploy(t, rt, p, "web")
@@ -228,7 +227,7 @@ func TestRuntime_LoseWritesAfterLosesTheNextSwapsUntilRestored(t *testing.T) {
 }
 
 func TestGuard_CreateSwapAndDeleteCompareTheHeldValue(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	g := &guard{kv: kvstore.NewMemory()}
 
 	if ok, err := g.Delete(ctx, "k", []byte("v1")); err != nil || ok {
