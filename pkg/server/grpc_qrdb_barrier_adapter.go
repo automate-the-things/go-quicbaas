@@ -104,6 +104,7 @@ func (s *qrdbBarrierClientServicer) BarrierStatus(ctx context.Context) (*qrdbsdk
 	}
 	info := &qrdbsdk.BarrierStatusInfo{
 		Sealed:          resp.Sealed,
+		Initialized:     resp.Initialized,
 		Strategy:        resp.Strategy,
 		HardwareBacked:  resp.HardwareBacked,
 		ShamirThreshold: resp.ShamirThreshold,
