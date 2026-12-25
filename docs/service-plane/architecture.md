@@ -268,6 +268,7 @@ service verbs.
 ### A sandbox provider that is gone
 
 A unit of the `confidential-vm` class runs on the sandbox provider of its node.
+The aliases `kata-qemu-snp` and `kata-qemu-tdx` are not a platform requirement: such a unit runs on the provider of whatever platform its node has.
 If the node starts without that provider while such units still run, the server
 cannot reach them: `Halt` and `Remove` refuse with `no sandbox provider`, and so
 does an undeploy, because it cannot tell that the unit has stopped. The refusal

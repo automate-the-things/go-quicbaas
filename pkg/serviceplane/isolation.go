@@ -15,7 +15,9 @@ const (
 )
 
 // The Confidential Containers runtime class names accepted as aliases of
-// IsolationConfidentialVM. An alias does not select a platform.
+// IsolationConfidentialVM. An alias is not a platform requirement: it neither
+// selects a platform nor refuses another one, so a unit signed for
+// kata-qemu-tdx may run on an SEV-SNP node.
 const (
 	// isolationKataSNP is the runtime class name for SEV-SNP guests.
 	isolationKataSNP IsolationClass = "kata-qemu-snp"
@@ -24,8 +26,8 @@ const (
 )
 
 // ResolveIsolationClass answers the class c names: IsolationNode when c is
-// empty, and IsolationConfidentialVM for its aliases. The match is exact; any
-// other value is a ManifestError on isolationClass.
+// empty, and IsolationConfidentialVM for its aliases, whose platform it drops.
+// The match is exact; any other value is a ManifestError on isolationClass.
 func ResolveIsolationClass(c IsolationClass) (IsolationClass, error) {
 	switch c {
 	case "", IsolationNode:

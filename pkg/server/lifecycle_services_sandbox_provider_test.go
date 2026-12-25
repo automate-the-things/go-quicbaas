@@ -195,6 +195,37 @@ func TestContainerLauncher_ConfidentialVMRunsThroughProvider(t *testing.T) {
 	})
 }
 
+// An alias is not a platform requirement, as serviceplane documents: on a node
+// of either platform, a unit of either alias runs on that node's provider. A
+// change that binds an alias to its platform changes this test and those docs.
+func TestContainerLauncher_AliasDoesNotRequireItsPlatform(t *testing.T) {
+	const snp, tdx = "test-snp", "test-tdx"
+	for _, platform := range []string{snp, tdx} {
+		for _, alias := range []serviceplane.IsolationClass{"kata-qemu-snp", "kata-qemu-tdx"} {
+			t.Run(string(alias)+" on "+platform, func(t *testing.T) {
+				node := &fakeServiceContainers{}
+				providers := map[string]*containerProvider{snp: newContainerProvider(snp), tdx: newContainerProvider(tdx)}
+				l := providerLauncher(t, node, providerRegistry(t, providers[snp], providers[tdx]), platform)
+				svc := standaloneUnit()
+				svc.Manifest.IsolationClass = alias
+				if err := l.Launch(context.Background(), svc); err != nil {
+					t.Fatalf("Launch: %v", err)
+				}
+				for class, p := range providers {
+					want := 0
+					if class == platform {
+						want = 1
+					}
+					if len(p.runs) != want {
+						t.Errorf("the %s provider ran %d containers, want %d", class, len(p.runs), want)
+					}
+				}
+				assertUntouched(t, "the node engine", node)
+			})
+		}
+	}
+}
+
 // A confidential-vm unit the node has no provider for is refused by every
 // call, on no engine: nothing falls back to the node's, and nothing is
 // answered as already gone.

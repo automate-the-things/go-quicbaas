@@ -168,7 +168,8 @@ type ManifestAdmitter interface {
 // launcher that reports true may still refuse a unit it cannot run now. The
 // plane refuses, with ErrSandboxProvider, a unit of any class other than
 // IsolationNode when its launcher does not implement this or reports false:
-// such a launcher could run the unit as a node unit.
+// such a launcher could run the unit as a node unit. class is resolved, so it
+// carries no platform an alias named.
 type IsolationEnforcer interface {
 	EnforcesIsolation(class IsolationClass) bool
 }
