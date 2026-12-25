@@ -20,7 +20,7 @@ type testScope int
 
 const (
 	inScope    testScope = iota // one of the package's shards runs it
-	outOfScope                  // run outside the package's shards (cli: rag, ollama)
+	outOfScope                  // run outside the package's shards (cli: rag, ollama; cluster: deployment and scheduler proofs)
 )
 
 // cliOutOfScopeConstraints are the constraints whose cli tests no cli shard
@@ -28,6 +28,21 @@ const (
 // test/integration/shard_packages.sh (`--excluded`), which gives the reason and
 // the on-demand command, and TestCLIShardsListEveryFile checks that it is.
 var cliOutOfScopeConstraints = []string{"integration && rag", "integration && ollama"}
+
+// clusterInScopeConstraints are the constraints whose cluster tests a core
+// shard runs. The files that also need grpc and quic are listed in a shard so
+// that they run if the suite's tag set ever includes grpc.
+var clusterInScopeConstraints = []string{
+	"integration",
+	"integration && rest",
+	"integration && rest && grpc && quic",
+}
+
+// clusterOutOfScopeConstraints are the constraints whose cluster tests no core
+// shard runs: each such file is named in cluster_excluded in
+// test/integration/shard_packages.sh (`--excluded cluster`) and has a make
+// target of its own against its own stack.
+var clusterOutOfScopeConstraints = []string{"integration && deployment_proof", "integration && scheduler_proof"}
 
 // noConstraint stands for a test file without a //go:build line.
 const noConstraint = "<none>"
@@ -39,17 +54,17 @@ type fileSplitPackage struct {
 	dir        string   // directory under test/integration
 	prefix     string   // shard name prefix: the shards are prefix1, prefix2, ...
 	inScope    []string // build constraints whose files one of its shards runs
-	outOfScope []string // build constraints whose files no shard runs (named in --excluded)
+	outOfScope []string // build constraints whose files no shard runs (named in --excluded dir)
 }
 
 // fileSplitPackages are the packages shard_packages.sh splits by test file.
-// Only cli has an exclusion list (cli_excluded); every iam and secrets test
-// file is in one of its shards. An iam file without a build constraint
+// cli and cluster have an exclusion list (cli_excluded, cluster_excluded);
+// every iam test file is in one of its shards. An iam file without a build constraint
 // compiles into the integration build too, so one iam shard runs it.
 var fileSplitPackages = []fileSplitPackage{
 	{dir: "cli", prefix: "cli-", inScope: []string{"integration"}, outOfScope: cliOutOfScopeConstraints},
 	{dir: "iam", prefix: "iam-", inScope: []string{"integration", noConstraint}},
-	{dir: "secrets", prefix: "secrets-", inScope: []string{"integration"}},
+	{dir: "cluster", prefix: "core-", inScope: clusterInScopeConstraints, outOfScope: clusterOutOfScopeConstraints},
 }
 
 // fileSplitPackageOf returns the file-split package shard name splits, or nil
@@ -134,11 +149,11 @@ func isTopLevelTest(d *ast.FuncDecl) bool {
 }
 
 // TestCLIShardsCoverEveryTest checks, for each file-split package (cli, iam,
-// secrets), that its shards (test/integration/shard_packages.sh --run
+// cluster), that its shards (test/integration/shard_packages.sh --run
 // <prefix>N) together run every one of its tests once: each top-level Test
 // func of an in-scope test file matches exactly one of the package's -run
 // patterns, each shard matches at least one such test, and no out-of-scope
-// test (cli: rag or Ollama) matches any. A file with any other build
+// test (cli: rag or Ollama; cluster: the proofs) matches any. A file with any other build
 // constraint fails the test, so a new tag is a decision, not a silent skip.
 func TestCLIShardsCoverEveryTest(t *testing.T) {
 	for _, sp := range fileSplitPackages {
@@ -252,9 +267,9 @@ func shardScriptLines(t *testing.T, args ...string) []string {
 // TestCLIShardsListEveryFile checks, for each file-split package, its test
 // FILES, not only their Test funcs: an in-scope file is in exactly one of
 // its shards' file lists (so a file of helpers only is not forgotten), and
-// every other test file is named in the package's exclusion list (cli:
-// cli_excluded, `--excluded`), never in a shard's list. Only cli has an
-// exclusion list.
+// every other test file is named in the package's exclusion list
+// (`--excluded <dir>`: cli_excluded, cluster_excluded), never in a shard's
+// list. iam has no out-of-scope file and no exclusion list.
 func TestCLIShardsListEveryFile(t *testing.T) {
 	for _, sp := range fileSplitPackages {
 		t.Run(sp.dir, func(t *testing.T) { checkShardsListEveryFile(t, sp) })
@@ -287,8 +302,8 @@ func checkShardsListEveryFile(t *testing.T, sp fileSplitPackage) {
 		}
 	}
 	excluded := map[string]bool{}
-	if sp.dir == "cli" {
-		for _, name := range shardScriptLines(t, "--excluded") {
+	if len(sp.outOfScope) > 0 {
+		for _, name := range shardScriptLines(t, "--excluded", sp.dir) {
 			excluded[name] = true
 		}
 	}
@@ -322,7 +337,7 @@ func checkShardsListEveryFile(t *testing.T, sp fileSplitPackage) {
 	}
 	for name := range excluded {
 		if _, ok := scope[name]; !ok {
-			missing = append(missing, name+" (in cli_excluded)")
+			missing = append(missing, name+" (in "+sp.dir+"_excluded)")
 		}
 	}
 	report := func(list []string, format string) {
@@ -335,6 +350,6 @@ func checkShardsListEveryFile(t *testing.T, sp fileSplitPackage) {
 	report(none, "%s test files in no shard list (add it to its _files list in test/integration/shard_packages.sh):\n  %s")
 	report(several, "%s test files in more than one shard list, or out-of-scope files in a list:\n  %s")
 	report(notExcluded, "out-of-scope %s test files not named in an exclusion list in test/integration/shard_packages.sh:\n  %s")
-	report(inExcluded, "in-scope %s test files named in cli_excluded (add it to one shard list instead):\n  %s")
+	report(inExcluded, "in-scope %s test files named in its _excluded list (add it to one shard list instead):\n  %s")
 	report(missing, "names in test/integration/shard_packages.sh that are not a %s test file:\n  %s")
 }
