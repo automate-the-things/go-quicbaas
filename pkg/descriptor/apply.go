@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
 )
@@ -32,10 +31,11 @@ type Change struct {
 // the set's order, then the pruned objects in key order.
 type Plan struct {
 	Tenant  string   `json:"tenant"`
+	Set     string   `json:"set"`
 	Changes []Change `json:"changes"`
 
-	puts    []*Object
-	deletes []*Object
+	held   *setRecord // the set as the plan read it
+	writes []*Object  // what apply commits
 }
 
 // Applier stores signed descriptor sets as tenants' desired state. Parse,
@@ -43,26 +43,8 @@ type Plan struct {
 // registered kind takes the code path of a built-in one.
 type Applier struct {
 	Registry *Registry
-	Store    Store
+	Store    *KVStore
 	Verifier Verifier
-
-	mu    sync.Mutex             // guards locks
-	locks map[string]*sync.Mutex // tenant -> its lock, made on first use
-}
-
-func (a *Applier) lock(tenant string) func() {
-	a.mu.Lock()
-	if a.locks == nil {
-		a.locks = map[string]*sync.Mutex{}
-	}
-	mu, ok := a.locks[tenant]
-	if !ok {
-		mu = &sync.Mutex{}
-		a.locks[tenant] = mu
-	}
-	a.mu.Unlock()
-	mu.Lock()
-	return mu.Unlock
 }
 
 // canonical returns doc as compact JSON with sorted object keys, so that two
@@ -84,53 +66,65 @@ func canonical(doc *Document) (json.RawMessage, error) {
 	return b, nil
 }
 
-// Diff compares set with the tenant's stored state and returns the plan
-// apply would carry out; it writes nothing. With prune, the plan removes
-// every stored object of class descriptor, of a registered kind, that the
-// set does not declare.
-func (a *Applier) Diff(ctx context.Context, tenant string, set []*provenance.Envelope, prune bool) (*Plan, error) {
-	if tenant == "" {
-		return nil, ErrTenant
-	}
-	unlock := a.lock(tenant)
-	defer unlock()
-	return a.plan(ctx, tenant, set, prune)
-}
+// DefaultSet is the set of an apply that names none.
+const DefaultSet = "default"
 
-// Apply verifies, validates and diffs set, then writes the plan. Every
-// document is verified and validated before anything is written: a set
-// with one refused document changes nothing.
-func (a *Applier) Apply(ctx context.Context, tenant string, set []*provenance.Envelope, prune bool) (*Plan, error) {
+// Diff compares docs with what the tenant's set name holds and returns the
+// plan apply would carry out; it writes nothing. With prune, the plan removes
+// every object of class descriptor, of a registered kind, that this set
+// declared before and docs does not. Another set's objects are never pruned.
+func (a *Applier) Diff(ctx context.Context, tenant, name string, docs []*provenance.Envelope, prune bool) (*Plan, error) {
+	if a.Registry == nil || a.Store == nil || a.Verifier == nil {
+		return nil, errors.New("descriptor: an applier needs a registry, a store and a verifier")
+	}
 	if tenant == "" {
 		return nil, ErrTenant
 	}
-	unlock := a.lock(tenant)
-	defer unlock()
-	p, err := a.plan(ctx, tenant, set, prune)
+	if name == "" {
+		name = DefaultSet
+	}
+	if !dnsLabel.MatchString(name) {
+		return nil, invalid("set", "%q is not a DNS label", name)
+	}
+	// The set's record is read before any object: an apply that commits after
+	// this read fails the compare, so no object is judged on a stale value.
+	held, err := a.Store.readSet(ctx, tenant, name)
 	if err != nil {
 		return nil, err
 	}
-	for _, o := range p.puts {
-		if err := a.Store.Put(ctx, tenant, o); err != nil {
-			return nil, fmt.Errorf("%w: store %s of tenant %q: %w", ErrStore, o.Ref, tenant, err)
-		}
+	p := &Plan{Tenant: tenant, Set: name, held: held}
+	declared, err := a.declare(ctx, p, docs)
+	if err != nil {
+		return nil, err
 	}
-	for _, o := range p.deletes {
-		if err := a.Store.Delete(ctx, tenant, o); err != nil && !errors.Is(err, ErrNotFound) {
-			return nil, fmt.Errorf("%w: prune %s of tenant %q: %w", ErrStore, o.Ref, tenant, err)
+	if prune {
+		if err := a.prune(ctx, p, declared); err != nil {
+			return nil, err
 		}
 	}
 	return p, nil
 }
 
-func (a *Applier) plan(ctx context.Context, tenant string, set []*provenance.Envelope, prune bool) (*Plan, error) {
-	if a.Registry == nil || a.Store == nil || a.Verifier == nil {
-		return nil, errors.New("descriptor: an applier needs a registry, a store and a verifier")
+// Apply verifies, validates and diffs docs, then commits the plan in one
+// transaction: the whole set changes or nothing does. Pruned objects are
+// marked deleting and stay. Another writer in between gives ErrConflict.
+func (a *Applier) Apply(ctx context.Context, tenant, name string, docs []*provenance.Envelope, prune bool) (*Plan, error) {
+	p, err := a.Diff(ctx, tenant, name, docs, prune)
+	if err != nil || len(p.writes) == 0 {
+		return p, err
 	}
-	p := &Plan{Tenant: tenant}
+	if err := a.Store.commit(ctx, tenant, p.held, p.writes); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// declare adds the change each document makes to p and returns the keys of
+// the objects declared.
+func (a *Applier) declare(ctx context.Context, p *Plan, docs []*provenance.Envelope) (map[string]bool, error) {
 	declared := map[string]bool{}
-	for i, env := range set {
-		raw, err := a.Verifier.Verify(ctx, tenant, env)
+	for i, env := range docs {
+		raw, err := a.Verifier.Verify(ctx, p.Tenant, env)
 		if err != nil {
 			return nil, fmt.Errorf("document %d of the set: %w", i, err)
 		}
@@ -150,44 +144,46 @@ func (a *Applier) plan(ctx context.Context, tenant string, set []*provenance.Env
 		if err != nil {
 			return nil, err
 		}
+		next := &Object{Ref: ref, Writer: Writer{Class: ClassDescriptor}, Set: p.Set, Document: body, Envelope: env}
 		op := OpCreate
-		cur, err := a.Store.Get(ctx, tenant, ref)
+		cur, err := a.Store.Get(ctx, p.Tenant, ref)
 		switch {
 		case errors.Is(err, ErrNotFound):
 		case err != nil:
-			return nil, fmt.Errorf("%w: read %s of tenant %q: %w", ErrStore, ref, tenant, err)
+			return nil, err
 		case cur.Writer.Class != ClassDescriptor:
 			return nil, &WriterClassError{Ref: ref, Class: cur.Writer.Class, By: ClassDescriptor}
-		case bytes.Equal(cur.Document, body):
+		case cur.Set != p.Set:
+			return nil, &OtherSetError{Ref: ref, Set: cur.Set, By: p.Set}
+		case bytes.Equal(cur.Document, body) && !cur.Deleting:
 			op = OpUnchanged
 		default:
-			op = OpUpdate
+			op, next.revision = OpUpdate, cur.revision
 		}
 		p.Changes = append(p.Changes, Change{Op: op, Ref: ref})
 		if op != OpUnchanged {
-			next := &Object{Ref: ref, Writer: Writer{Class: ClassDescriptor}, Document: body, Envelope: env}
-			if cur != nil {
-				next.revision = cur.revision
-			}
-			p.puts = append(p.puts, next)
+			p.writes = append(p.writes, next)
 		}
 	}
-	if !prune {
-		return p, nil
-	}
-	stored, err := a.Store.List(ctx, tenant)
+	return declared, nil
+}
+
+// prune marks deleting each object of the set that is not declared.
+func (a *Applier) prune(ctx context.Context, p *Plan, declared map[string]bool) error {
+	stored, err := a.Store.List(ctx, p.Tenant)
 	if err != nil {
-		return nil, fmt.Errorf("%w: list the state of tenant %q: %w", ErrStore, tenant, err)
+		return err
 	}
 	for _, o := range stored {
-		if declared[o.Ref.Key()] || o.Writer.Class != ClassDescriptor {
+		if declared[o.Ref.Key()] || o.Writer.Class != ClassDescriptor || o.Set != p.Set || o.Deleting {
 			continue
 		}
 		if _, err := a.Registry.Lookup(o.Ref.APIVersion, o.Ref.Kind); err != nil {
 			continue // a kind not registered now is not dispatched, so not pruned
 		}
+		o.Deleting = true
 		p.Changes = append(p.Changes, Change{Op: OpPrune, Ref: o.Ref})
-		p.deletes = append(p.deletes, o)
+		p.writes = append(p.writes, o)
 	}
-	return p, nil
+	return nil
 }

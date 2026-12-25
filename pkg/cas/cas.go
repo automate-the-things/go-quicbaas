@@ -45,6 +45,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -73,6 +76,9 @@ var (
 	// ErrNilReader reports a Writer built without a reader. A guarded write
 	// compares against the record it read; without a reader it cannot guard.
 	ErrNilReader = errors.New("cas: a guarded write needs a reader")
+
+	// ErrUnguarded reports a Commit that would write a key it does not compare.
+	ErrUnguarded = errors.New("cas: a write names a key it does not guard")
 
 	// ErrUnreadable reports a record that exists but reads as nothing.
 	//
@@ -221,6 +227,42 @@ func (w *Writer) Delete(ctx context.Context, key string, held []byte) (bool, err
 	})
 	if err != nil {
 		return false, w.wrap("delete", err)
+	}
+	return result.Succeeded, nil
+}
+
+// Commit writes next only while every key of held still holds what the caller
+// read, in one transaction, and reports whether it did: all of next is
+// written, or none of it.
+//
+// An empty value in held means the key was absent, and one in next means the
+// key is deleted. A key of next that held does not name is refused, because
+// its write would be unguarded. Values compare as Swap compares them, so a
+// record written here must not repeat a value: carry a generation in it.
+func (w *Writer) Commit(ctx context.Context, held, next map[string][]byte) (bool, error) {
+	req := &transport.TransactionRequest{}
+	for _, key := range slices.Sorted(maps.Keys(held)) {
+		cmp := transport.Compare{Key: []byte(key), Result: transport.CompareEqual}
+		if value := held[key]; len(value) == 0 {
+			cmp.Target = transport.CompareCreateRevision
+		} else {
+			cmp.Target, cmp.Value = transport.CompareValue, value
+		}
+		req.Compares = append(req.Compares, cmp)
+	}
+	for _, key := range slices.Sorted(maps.Keys(next)) {
+		if _, ok := held[key]; !ok {
+			return false, w.wrap("commit", fmt.Errorf("%w: %s", ErrUnguarded, key))
+		}
+		op := transport.Op{Type: transport.OpDelete, Key: []byte(key)}
+		if value := next[key]; len(value) != 0 {
+			op.Type, op.Value = transport.OpPut, value
+		}
+		req.SuccessOps = append(req.SuccessOps, op)
+	}
+	result, err := w.tx.ExecuteTransaction(ctx, req)
+	if err != nil {
+		return false, w.wrap("commit", err)
 	}
 	return result.Succeeded, nil
 }

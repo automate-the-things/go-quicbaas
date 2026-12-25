@@ -5,12 +5,17 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/descriptor"
+	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 )
 
 // TestSDLCTransactor_SingleNodeReturnsOneInstance: every store of a
@@ -80,5 +85,55 @@ func TestSDLCTransactor_StandaloneCommitsWholeBranch(t *testing.T) {
 				t.Fatalf("Get(%q) error = %v, want not found", c, err)
 			}
 		})
+	}
+}
+
+// plainVerifier takes an envelope's payload as verified.
+type plainVerifier struct{}
+
+func (plainVerifier) Verify(_ context.Context, _ string, env *provenance.Envelope) ([]byte, error) {
+	return env.Payload, nil
+}
+
+// TestDescriptorSet_StandaloneStoresTheSet: a descriptor set applied through
+// the server's arbiter on a real standalone node is stored, read back,
+// changed and pruned.
+func TestDescriptorSet_StandaloneStoresTheSet(t *testing.T) {
+	node := buildMemoryStandaloneNode(t)
+	t.Cleanup(func() { closeBindingTestNode(t, node) })
+	tx, err := standaloneServer(t, node, config.ServerModeStandalone).sdlcTransactor(node.Client())
+	if err != nil {
+		t.Fatalf("sdlcTransactor() error = %v", err)
+	}
+	guard, err := cas.NewWriter(tx, node.Client().KV(), nil)
+	if err != nil {
+		t.Fatalf("NewWriter() error = %v", err)
+	}
+	store, err := descriptor.NewKVStore(guard, serviceplane.QRDBReader(node.Client().KV()))
+	if err != nil {
+		t.Fatalf("NewKVStore() error = %v", err)
+	}
+	reg, err := descriptor.NewRegistry(&descriptor.TypedKind[struct {
+		Size int `json:"size"`
+	}]{Version: "test.example/v1", KindName: "Widget", WriterClass: descriptor.ClassDescriptor})
+	if err != nil {
+		t.Fatalf("NewRegistry() error = %v", err)
+	}
+	app := &descriptor.Applier{Registry: reg, Store: store, Verifier: plainVerifier{}}
+	widget := func(name, size string) *provenance.Envelope {
+		return &provenance.Envelope{Payload: []byte(`{"apiVersion":"test.example/v1","kind":"Widget","metadata":{"name":"` + name + `"},"spec":{"size":` + size + `}}`)}
+	}
+	ctx := context.Background()
+	for _, docs := range [][]*provenance.Envelope{{widget("a", "1"), widget("b", "1")}, {widget("a", "2")}} {
+		if _, err := app.Apply(ctx, "t1", "", docs, true); err != nil {
+			t.Fatalf("Apply() error = %v", err)
+		}
+	}
+	objs, err := store.List(ctx, "t1")
+	if err != nil || len(objs) != 2 {
+		t.Fatalf("List() = %d objects, %v; want 2", len(objs), err)
+	}
+	if a, b := objs[0], objs[1]; a.Deleting || !strings.Contains(string(a.Document), `"size":2`) || !b.Deleting || b.Generation != 2 {
+		t.Fatalf("stored a = %+v, b = %+v; want a changed and b marked deleting at generation 2", a, b)
 	}
 }

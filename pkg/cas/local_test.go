@@ -182,3 +182,27 @@ func TestLocalTransactor_ConcurrentCreatesOneWins(t *testing.T) {
 		t.Fatalf("%d writers created the key, want 1", len(wins))
 	}
 }
+
+func TestWriterCommit_WritesAllUnderEveryGuard(t *testing.T) {
+	s := &localStore{data: map[string][]byte{"held": []byte("1"), "gone": []byte("1")}}
+	w := &Writer{tx: newLocal(t, s), wrap: func(_ string, err error) error { return err }}
+	ctx := context.Background()
+	held := map[string][]byte{"held": []byte("1"), "gone": []byte("1"), "new": nil}
+	next := map[string][]byte{"held": []byte("2"), "gone": nil, "new": []byte("1")}
+	if ok, err := w.Commit(ctx, held, next); err != nil || !ok {
+		t.Fatalf("Commit() = %v, %v; want it to commit", ok, err)
+	}
+	if _, kept := s.data["gone"]; kept || string(s.data["held"]) != "2" || string(s.data["new"]) != "1" {
+		t.Fatalf("store after Commit() = %q", s.data)
+	}
+	// Every guard is stale now: nothing is written.
+	if ok, err := w.Commit(ctx, held, map[string][]byte{"gone": []byte("3")}); err != nil || ok {
+		t.Fatalf("stale Commit() = %v, %v; want it to lose", ok, err)
+	}
+	if _, err := w.Commit(ctx, nil, map[string][]byte{"new": []byte("3")}); !errors.Is(err, ErrUnguarded) {
+		t.Fatalf("Commit() of an unguarded key: error = %v, want ErrUnguarded", err)
+	}
+	if s.batches != 1 {
+		t.Fatalf("batches = %d, want 1", s.batches)
+	}
+}
