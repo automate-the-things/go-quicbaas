@@ -27,8 +27,9 @@ its own group, `quicbaas iam tenant barrier`; see
 
 Every verb goes through the SDK's `Security().Barrier()` client, so a verb and
 its flags are the same on each transport the server answers. The server answers
-REST, gRPC, MCP and Unix. `--transport quic` has no server side: nothing in this
-repository serves HTTP/3. The rule for all features is in
+REST, gRPC, MCP and Unix. `--transport quic` is REST over HTTP/3 on the REST
+port and needs TLS; it does not reach a node that started sealed and is not yet
+unsealed. The rule for all features is in
 [multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md); the
 barrier matrix is in [api.md](api.md).
 

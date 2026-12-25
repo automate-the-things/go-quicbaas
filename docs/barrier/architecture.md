@@ -124,6 +124,7 @@ no permission check; the allowlist of the sealed window is the control.
 ## What it does not do
 
 - It has no seal service, seal manager or cryptography of its own.
-- It does not serve the barrier over QUIC; see [api.md](api.md).
+- It has no QUIC listener of its own: QUIC is the REST routes over HTTP/3; see
+  [api.md](api.md).
 - It does not convert a data directory between strategies, except from `none` to a
   keyed strategy with enable-encryption.
