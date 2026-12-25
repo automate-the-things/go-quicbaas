@@ -88,13 +88,28 @@ func (h *IAMHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// List users
-	opts := iam.ListUsersOptions{
-		Limit:  limit,
-		Offset: offset,
+	// List users, or look up the one user a filter names
+	var users []*iam.User
+	query := r.URL.Query()
+	if byEmail, byUsername := query.Has("email"), query.Has("username"); byEmail || byUsername {
+		email, username := query.Get("email"), query.Get("username")
+		if byEmail && byUsername {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "email and username cannot be combined"))
+			return
+		}
+		if email == "" && username == "" {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "the email or username filter is empty"))
+			return
+		}
+		users, err = findListedUser(ctx, store, tenantID, email, username, offset)
+	} else {
+		users, err = store.ListUsers(ctx, tenantID, iam.ListUsersOptions{
+			Limit:  limit,
+			Offset: offset,
+		})
 	}
-
-	users, err := store.ListUsers(ctx, tenantID, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -108,6 +123,26 @@ func (h *IAMHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, resp)
+}
+
+// findListedUser answers the user list filtered by email or, when email is
+// empty, by username. At most one user of a tenant matches, so the list holds
+// that user, or nothing when none matches or offset is past it.
+func findListedUser(ctx context.Context, store *iam.IdentityStore, tenantID, email, username string, offset int) ([]*iam.User, error) {
+	var user *iam.User
+	var err error
+	if email != "" {
+		user, err = store.GetUserByEmail(ctx, tenantID, email)
+	} else {
+		user, err = store.GetUserByUsername(ctx, tenantID, username)
+	}
+	if err != nil && !iam.IsUserNotFound(err) {
+		return nil, err
+	}
+	if err != nil || offset > 0 {
+		return []*iam.User{}, nil
+	}
+	return []*iam.User{user}, nil
 }
 
 // CreateUser handles POST /api/v1/tenants/{tenant_id}/users - Create a new user.
