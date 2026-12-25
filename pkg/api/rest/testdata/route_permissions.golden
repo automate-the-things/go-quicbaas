@@ -367,8 +367,8 @@ POST /api/v1/auth/login/finish public -:-
 POST /api/v1/auth/register/begin public -:-
 POST /api/v1/auth/register/finish public -:-
 POST /api/v1/backups permission backup:create
-POST /api/v1/backups/{id}/restore permission backup:create
-POST /api/v1/backups/{id}/verify permission backup:create
+POST /api/v1/backups/{id}/restore permission backup:restore
+POST /api/v1/backups/{id}/verify permission backup:verify
 POST /api/v1/barrier/enable-encryption permission seal:enable_encryption
 POST /api/v1/barrier/initialize permission tenant_barrier:init
 POST /api/v1/barrier/recovery/generate permission seal:generate_recovery
