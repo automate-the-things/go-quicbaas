@@ -14,14 +14,18 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 func TestUnsupportedAlgorithmError(t *testing.T) {
@@ -461,4 +465,63 @@ func TestJobFailedError(t *testing.T) {
 		require.NotNil(t, qbErr)
 		assert.Contains(t, qbErr.Error(), "job job_empty failed")
 	})
+}
+
+func TestPrintCommandError(t *testing.T) {
+	grpcNotFound := &qberrors.QBError{
+		Code: qberrors.ErrNotFound,
+		Op:   "grpc",
+		Err:  errors.New("key k not found"),
+	}
+	sdkNotFound := sdkerrors.NewNotFound("kms.GetKey", "key k not found")
+
+	tests := []struct {
+		name       string
+		err        error
+		want       string
+		wantPrefix string
+	}{
+		{
+			name: "CodeCarryingErrorPrintsUpperCaseCodeFirst",
+			err:  grpcNotFound,
+			want: "Error: NOT_FOUND: grpc: not_found: key k not found\n",
+		},
+		{
+			name:       "WrappedCodeCarryingErrorPrintsUpperCaseCodeFirst",
+			err:        fmt.Errorf("get: %w", grpcNotFound),
+			wantPrefix: "Error: NOT_FOUND: ",
+		},
+		{
+			name: "SDKErrorPrintsUnchanged",
+			err:  sdkNotFound,
+			want: "Error: " + sdkNotFound.Error() + "\n",
+		},
+		{
+			name: "PlainErrorPrintsUnchanged",
+			err:  errors.New("boom"),
+			want: "Error: boom\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			printCommandError(&buf, tt.err)
+			if tt.wantPrefix != "" {
+				assert.True(t, strings.HasPrefix(buf.String(), tt.wantPrefix), "got %q", buf.String())
+				return
+			}
+			assert.Equal(t, tt.want, buf.String())
+		})
+	}
+}
+
+// rootCmd is silent about errors, so runCLI is the one place that prints a
+// failed command's error: once, and with a non-zero exit code.
+func TestRunCLI_PrintsCommandErrorOnce(t *testing.T) {
+	out, err := runCLIProcess(t, "no-such-command")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, out)
+	assert.Equal(t, 1, exitErr.ExitCode())
+	assert.Equal(t, 1, strings.Count(out, `Error: unknown command "no-such-command" for "quicbaas"`), out)
 }

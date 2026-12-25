@@ -187,7 +187,7 @@ case "$(cat "$work/err")" in
 *account_test.go*) ;;
 *) fail "--run with a missing cli file does not name it: $(cat "$work/err")" ;;
 esac
-for f in account_test.go ceremony_test.go kms_test.go orchestrator_test.go \
+for f in account_test.go ceremony_test.go kms_tenant_test.go kms_test.go orchestrator_test.go \
 	scheduler_test.go vector_test.go; do
 	printf 'package cli\n\nfunc helper() {}\n' >"$work/fx/cli/$f"
 done

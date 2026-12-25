@@ -21,7 +21,6 @@ import (
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -224,7 +223,7 @@ func (r *ToolRegistry) registerKMSOpTools() {
 }
 
 func (r *ToolRegistry) executeKMSEncrypt(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	kmsMgr, err := r.getKMSManager()
+	cryptoSvc, err := r.getCryptoService()
 	if err != nil {
 		return nil, err
 	}
@@ -255,21 +254,20 @@ func (r *ToolRegistry) executeKMSEncrypt(ctx context.Context, args map[string]in
 		}
 	}
 
-	// Call KMS manager to encrypt
-	ciphertext, err := kmsMgr.Encrypt(ctx, keyID, plaintext, aad)
+	resp, err := cryptoSvc.Encrypt(ctx, &service.EncryptRequest{KeyID: keyID, Plaintext: plaintext, Context: aad})
 	if err != nil {
 		return nil, err
 	}
 
 	return marshalResult(map[string]interface{}{
-		"key_id":     keyID,
-		"ciphertext": base64.StdEncoding.EncodeToString(ciphertext),
-		"timestamp":  time.Now().Unix(),
+		"key_id":     resp.KeyID,
+		"ciphertext": base64.StdEncoding.EncodeToString(resp.Ciphertext),
+		"timestamp":  resp.Timestamp.Unix(),
 	})
 }
 
 func (r *ToolRegistry) executeKMSDecrypt(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	kmsMgr, err := r.getKMSManager()
+	cryptoSvc, err := r.getCryptoService()
 	if err != nil {
 		return nil, err
 	}
@@ -299,16 +297,15 @@ func (r *ToolRegistry) executeKMSDecrypt(ctx context.Context, args map[string]in
 		}
 	}
 
-	// Call KMS manager to decrypt
-	plaintext, err := kmsMgr.Decrypt(ctx, keyID, ciphertext, aad)
+	resp, err := cryptoSvc.Decrypt(ctx, &service.DecryptRequest{KeyID: keyID, Ciphertext: ciphertext, Context: aad})
 	if err != nil {
 		return nil, err
 	}
 
 	return marshalResult(map[string]interface{}{
-		"key_id":    keyID,
-		"plaintext": base64.StdEncoding.EncodeToString(plaintext),
-		"timestamp": time.Now().Unix(),
+		"key_id":    resp.KeyID,
+		"plaintext": base64.StdEncoding.EncodeToString(resp.Plaintext),
+		"timestamp": resp.Timestamp.Unix(),
 	})
 }
 
@@ -344,7 +341,7 @@ func (r *ToolRegistry) executeKMSBackendTest(ctx context.Context, args map[strin
 }
 
 func (r *ToolRegistry) executeKMSKeyVersions(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	kmsMgr, err := r.getKMSManager()
+	kmsSvc, err := r.getKMSService()
 	if err != nil {
 		return nil, err
 	}
@@ -354,41 +351,42 @@ func (r *ToolRegistry) executeKMSKeyVersions(ctx context.Context, args map[strin
 		return nil, api.NewRequiredFieldError("key_id")
 	}
 
-	// Get key metadata to determine version info
-	result, err := kmsMgr.GetKey(ctx, keyID)
+	ints := newIntArgReader(args)
+	limit := ints.IntOr("limit", 0)
+	if err := ints.Err(); err != nil {
+		return nil, err
+	}
+
+	resp, err := kmsSvc.ListKeyVersions(ctx, &service.ListKeyVersionsRequest{
+		KeyID:  keyID,
+		Limit:  limit,
+		Cursor: getString(args, "cursor"),
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	metadata, ok := result.(*kms.KeyMetadata)
-	if !ok {
-		return nil, api.NewUnexpectedResponseError("KMS manager", "")
+	versions := make([]map[string]interface{}, 0, len(resp.Versions))
+	for _, v := range resp.Versions {
+		versions = append(versions, map[string]interface{}{
+			"version":    v.Version,
+			"status":     string(v.Status),
+			"algorithm":  string(v.Algorithm),
+			"created_at": v.CreatedAt.Unix(),
+		})
 	}
-
-	// Build version list from current metadata
-	// Note: Full version history would require backend support
-	versions := []map[string]interface{}{
-		{
-			"version":    metadata.Version,
-			"status":     string(metadata.State),
-			"algorithm":  metadata.Algorithm,
-			"created_at": metadata.Created.Unix(),
-		},
-	}
-
-	now := time.Now()
 
 	return marshalResult(map[string]interface{}{
-		"key_id":      keyID,
+		"key_id":      resp.KeyID,
 		"versions":    versions,
-		"has_more":    false,
-		"next_cursor": "",
-		"timestamp":   now.Unix(),
+		"has_more":    resp.HasMore,
+		"next_cursor": resp.NextCursor,
+		"timestamp":   resp.Timestamp.Unix(),
 	})
 }
 
 func (r *ToolRegistry) executeKMSKeyStatusUpdate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	kmsMgr, err := r.getKMSManager()
+	kmsSvc, err := r.getKMSService()
 	if err != nil {
 		return nil, err
 	}
@@ -403,25 +401,21 @@ func (r *ToolRegistry) executeKMSKeyStatusUpdate(ctx context.Context, args map[s
 		return nil, api.NewInvalidTypeError("status", "'enabled' or 'disabled'")
 	}
 
-	// Call appropriate KMS manager method based on status
-	var statusErr error
-	if status == "enabled" {
-		statusErr = kmsMgr.EnableKey(ctx, keyID)
-	} else {
-		statusErr = kmsMgr.DisableKey(ctx, keyID)
+	resp, err := kmsSvc.UpdateKeyStatus(ctx, &service.UpdateKeyStatusRequest{
+		KeyID:   keyID,
+		Version: getUint64(args, "version"),
+		Status:  service.KeyStatus(status),
+		Reason:  getString(args, "reason"),
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	if statusErr != nil {
-		return nil, statusErr
-	}
-
-	now := time.Now()
 
 	return marshalResult(map[string]interface{}{
-		"key_id":    keyID,
-		"version":   getUint64(args, "version"),
-		"status":    status,
-		"timestamp": now.Unix(),
+		"key_id":    resp.KeyID,
+		"version":   resp.Version,
+		"status":    string(resp.Status),
+		"timestamp": resp.Timestamp.Unix(),
 	})
 }
 
