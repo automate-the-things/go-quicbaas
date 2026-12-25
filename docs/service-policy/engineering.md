@@ -66,6 +66,7 @@ the kinds marked "enforced" change what the platform does today.
 | `workload-network` | Which units may exchange traffic (§4) | units, by selector | Stored |
 | `admission` | Whether an image may launch | a launch | Planned: the name is reserved and has no evaluator, so a document of this kind is refused |
 | `plugin-admission` | Whether a package may be installed and its units launched ([capability grant](../plugin-capabilities/engineering.md) §7) | a package | Planned: unknown kind |
+| `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | Planned: unknown kind. To be enforced by whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
 | `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | Planned: unknown kind |
 
 `kinds.Evaluators()` (`pkg/policy/kinds`) registers the evaluator of every kind
@@ -132,6 +133,7 @@ Rules:
 | peer `identity` | SPIFFE ID of this tenant | | |
 | peer `cidr` | IPv4 or IPv6 prefix | | Names a peer outside the tenant by address |
 | peer `host` | A DNS name | | Egress only. Names an outside host by name; the enforcement point resolves it through go-xkms `validating-resolver` and checks the address (row `plugin-egress`). A network that cannot enforce it refuses the document at apply |
+| peer `http` | `{methods, paths}` | every method and path | Only on a `host` peer. `methods` is a list of HTTP methods and `paths` a list of path prefixes. It is enforced where the connection is inspected, and it turns inspection on for that host ([traffic inspection](../traffic-inspection/engineering.md) §5) |
 | port `protocol` | string | `TCP` | `TCP` or `UDP` |
 | port `port`, `endPort` | integer | | 1 to 65535; `endPort` not below `port`; a single port when `endPort` is absent (a present `endPort`, `0` included, is validated) |
 
