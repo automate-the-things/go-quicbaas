@@ -48,7 +48,7 @@ tag does not compile in a shard, so no shard runs it.
 | `test/integration/agent` | None. It needs an Ollama model backend (`make integration-test-agent`). The shards run the Ollama phase only with `QUICBAAS_TEST_OLLAMA`, which no CI job sets. |
 | `test/integration/agents` | None. It needs host OIDC credentials for real agents (`make integration-test-agents`), and CI holds no credentials. |
 | `test/integration/fleet_runtime` | None. It needs an Ollama model, qwen3:1.7b (`make integration-test-fleet-runtime`). |
-| `test/integration/containerruntime` | ci.yml and nightly `containerruntime-integration` (`make integration-test-containerruntime`). It holds the compose file of the `internal/containerruntime` suite. |
+| `test/integration/containerruntime` | ci.yml and nightly `containerruntime-integration` (`make integration-test-containerruntime`). It holds the compose file of that job and tests of its own; the job also runs the `internal/containerruntime` suite. |
 | `test/integration/signalbridge` | Shard `rest1` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
 | `test/integration/orchestration_gpu` | None. It needs an NVIDIA GPU and Ollama (`make integration-test-orchestration-gpu`). |
 
