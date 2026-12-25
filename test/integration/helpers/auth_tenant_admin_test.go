@@ -24,11 +24,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,4 +118,70 @@ func TestPostLoginWithCert_RejectedLoginIsTyped(t *testing.T) {
 	require.ErrorAs(t, err, &statusErr)
 	require.Equal(t, http.StatusUnauthorized, statusErr.Status)
 	require.Equal(t, server.URL+tenantCertLoginPath, statusErr.URL)
+}
+
+// TestEnrolledUsername pins the username the helpers enrol a user under and
+// the server's 64-character limit on it.
+func TestEnrolledUsername(t *testing.T) {
+	const (
+		stamp  = "1790000000000000000"
+		tenant = "cli-role-test-" + stamp
+	)
+	cases := []struct {
+		name       string
+		principal  string
+		tenantID   string
+		want       string
+		wantLength int
+		refused    bool
+	}{
+		{"65 characters is refused", "cli-role-so-" + stamp, tenant, "cli-role-so-" + stamp + "-" + tenant, 65, true},
+		{"60 characters is accepted", "cli-so-" + stamp, tenant, "cli-so-" + stamp + "-" + tenant, 60, false},
+		{"exactly 64 characters is accepted", strings.Repeat("p", 30), strings.Repeat("t", 33), strings.Repeat("p", 30) + "-" + strings.Repeat("t", 33), 64, false},
+		{"the tenant is sanitized", "so", "acme_corp.eu", "so-acme-corp-eu", 15, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Len(t, tc.want, tc.wantLength, "the case's own length")
+
+			username, err := enrolledUsername(tc.principal, tc.tenantID)
+
+			if tc.refused {
+				var tooLong *UsernameTooLongError
+				require.ErrorAs(t, err, &tooLong)
+				require.Equal(t, tc.want, tooLong.Username)
+				require.Equal(t, tc.wantLength, tooLong.Length)
+				require.ErrorContains(t, err, tc.want)
+				require.ErrorContains(t, err, "65")
+				require.Empty(t, username)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, username)
+		})
+	}
+}
+
+// TestEnrolledUsername_CheckedBeforeCertificate: an enrolment whose username
+// is too long stops before the fixture CA or the server is asked for
+// anything, for the tenant admin too, whose CommonName is not its username.
+func TestEnrolledUsername_CheckedBeforeCertificate(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+
+	for _, principal := range []string{tenantAdminPrincipal, tenantSecurityOfficerPrincipal} {
+		t.Run(principal, func(t *testing.T) {
+			_, _, _, err := enrollTenantPIVUser(context.Background(), server.URL, strings.Repeat("t", 64), principal, "bearer")
+
+			var tooLong *UsernameTooLongError
+			require.ErrorAs(t, err, &tooLong)
+			var certErr *TenantAdminCertError
+			require.False(t, errors.As(err, &certErr), "refused before a certificate is asked for")
+		})
+	}
+	require.Zero(t, requests.Load(), "the server got a request")
 }

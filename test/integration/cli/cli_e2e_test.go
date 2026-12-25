@@ -1082,7 +1082,7 @@ func TestCLIIAMRoleOperations(t *testing.T) {
 	// security officer role, so the tenant's admin enrols an officer, who
 	// creates and deletes the role; the admin gets and lists it.
 	admin := startTenantAdminSession(t, tenantID)
-	so := startTenantSecurityOfficerSession(t, admin, "cli-role-so")
+	so := startTenantSecurityOfficerSession(t, admin, "cli-so")
 
 	// The context above also covered the officer's enrolment, so the role
 	// commands get their own.
