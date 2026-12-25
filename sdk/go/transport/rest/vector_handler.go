@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -447,7 +448,7 @@ func (h *vectorHandler) handleSearchSimilar(ctx context.Context, req interface{}
 	}
 
 	return &vector.SearchSimilarResponse{
-		Results:         parseSearchResults(respMap),
+		Results:         parseSearchResults(respMap, sdkReq.Namespace),
 		TotalCandidates: vectorGetInt64(respMap, "total_candidates"),
 		SearchTimeMs:    vectorGetInt64(respMap, "search_time_ms"),
 		Timestamp:       vectorGetTime(respMap, "timestamp"),
@@ -482,7 +483,7 @@ func (h *vectorHandler) handleSearchByID(ctx context.Context, req interface{}) (
 	}
 
 	return &vector.SearchByIDResponse{
-		Results:         parseSearchResults(respMap),
+		Results:         parseSearchResults(respMap, sdkReq.Namespace),
 		TotalCandidates: vectorGetInt64(respMap, "total_candidates"),
 		SearchTimeMs:    vectorGetInt64(respMap, "search_time_ms"),
 		Timestamp:       vectorGetTime(respMap, "timestamp"),
@@ -508,15 +509,14 @@ func (h *vectorHandler) handleHybridSearch(ctx context.Context, req interface{})
 	}
 
 	if len(sdkReq.MetadataFilters) > 0 {
-		filters := make([]map[string]interface{}, len(sdkReq.MetadataFilters))
-		for i, f := range sdkReq.MetadataFilters {
-			filters[i] = map[string]interface{}{
-				"key":      f.Key,
-				"operator": string(f.Operator),
-				"value":    f.Value,
-			}
+		filters, err := equalityFilters("vectorHandler.handleHybridSearch", sdkReq.MetadataFilters, sdkReq.FilterOperator)
+		if err != nil {
+			return nil, err
 		}
 		body["metadata_filters"] = filters
+	}
+	if sdkReq.FilterOperator != "" {
+		body["filter_operator"] = sdkReq.FilterOperator
 	}
 
 	resp, err := h.doRequest(ctx, http.MethodPost, url, body)
@@ -530,7 +530,7 @@ func (h *vectorHandler) handleHybridSearch(ctx context.Context, req interface{})
 	}
 
 	return &vector.HybridSearchResponse{
-		Results:          parseSearchResults(respMap),
+		Results:          parseSearchResults(respMap, sdkReq.Namespace),
 		TotalCandidates:  vectorGetInt64(respMap, "total_candidates"),
 		TotalFiltered:    vectorGetInt64(respMap, "total_filtered"),
 		RerankingApplied: vectorGetBool(respMap, "reranking_applied"),
@@ -556,15 +556,14 @@ func (h *vectorHandler) handleSearchByMetadata(ctx context.Context, req interfac
 	}
 
 	if len(sdkReq.MetadataFilters) > 0 {
-		filters := make([]map[string]interface{}, len(sdkReq.MetadataFilters))
-		for i, f := range sdkReq.MetadataFilters {
-			filters[i] = map[string]interface{}{
-				"key":      f.Key,
-				"operator": string(f.Operator),
-				"value":    f.Value,
-			}
+		filters, err := equalityFilters("vectorHandler.handleSearchByMetadata", sdkReq.MetadataFilters, sdkReq.FilterOperator)
+		if err != nil {
+			return nil, err
 		}
-		body["metadata_filters"] = filters
+		body["filters"] = filters
+	}
+	if sdkReq.FilterOperator != "" {
+		body["filter_operator"] = sdkReq.FilterOperator
 	}
 
 	if sdkReq.Limit > 0 {
@@ -588,7 +587,11 @@ func (h *vectorHandler) handleSearchByMetadata(ctx context.Context, req interfac
 	if arr, ok := respMap["results"].([]interface{}); ok {
 		for _, v := range arr {
 			if m, ok := v.(map[string]interface{}); ok {
-				results = append(results, parseVectorEntity(m))
+				entity := parseVectorEntity(m)
+				if entity.Namespace == "" {
+					entity.Namespace = sdkReq.Namespace
+				}
+				results = append(results, entity)
 			}
 		}
 	}
@@ -770,26 +773,33 @@ func (h *vectorHandler) handleListVectors(ctx context.Context, req interface{}) 
 	}
 
 	endpoint := "/api/v1/vector/namespaces/" + sdkReq.Namespace + "/vectors"
-	params := []string{}
+	q := url.Values{}
 	if sdkReq.PageSize > 0 {
-		params = append(params, "page_size="+vectorItoa(int(sdkReq.PageSize)))
+		q.Set("limit", strconv.Itoa(int(sdkReq.PageSize)))
 	}
 	if sdkReq.PageToken != "" {
-		params = append(params, "page_token="+sdkReq.PageToken)
+		// The server's page token is the offset of the next page.
+		offset, err := strconv.Atoi(sdkReq.PageToken)
+		if err != nil || offset < 0 {
+			return nil, errors.NewInvalidInput("vectorHandler.handleListVectors",
+				"page token is not one this server returned")
+		}
+		q.Set("offset", strconv.Itoa(offset))
 	}
 	if sdkReq.IncludeVectors {
-		params = append(params, "include_vectors=true")
+		q.Set("include_vectors", "true")
 	}
 	if sdkReq.IncludeMetadata {
-		params = append(params, "include_metadata=true")
+		q.Set("include_metadata", "true")
 	}
-	if len(params) > 0 {
-		endpoint += "?" + strings.Join(params, "&")
+	if len(q) > 0 {
+		endpoint += "?" + q.Encode()
 	}
 
 	var wire struct {
 		Vectors []struct {
 			ID        string            `json:"id"`
+			Vector    []float32         `json:"vector,omitempty"`
 			Metadata  map[string]string `json:"metadata,omitempty"`
 			Version   int64             `json:"version"`
 			CreatedAt time.Time         `json:"created_at,omitempty"`
@@ -813,6 +823,7 @@ func (h *vectorHandler) handleListVectors(ctx context.Context, req interface{}) 
 		out.Vectors = append(out.Vectors, &vector.VectorEntity{
 			ID:        v.ID,
 			Namespace: sdkReq.Namespace,
+			Vector:    v.Vector,
 			Version:   v.Version,
 			Metadata:  v.Metadata,
 			CreatedAt: v.CreatedAt,
@@ -981,7 +992,35 @@ func parseVectorEntity(m map[string]interface{}) *vector.VectorEntity {
 	return entity
 }
 
-func parseSearchResults(m map[string]interface{}) []*vector.SearchResult {
+// equalityFilters converts metadata filters into the server's filter map. The
+// server matches on equality only and combines filters with AND, so a request
+// it cannot express is refused rather than answered with other vectors.
+func equalityFilters(op string, filters []*vector.MetadataFilter, combine string) (map[string]string, error) {
+	if len(filters) > 1 && combine != "" && !strings.EqualFold(combine, "AND") {
+		return nil, errors.NewInvalidInput(op, "the server combines metadata filters with AND only")
+	}
+	out := make(map[string]string, len(filters))
+	for _, f := range filters {
+		if f == nil {
+			return nil, errors.NewInvalidInput(op, "metadata filter is nil")
+		}
+		if f.Operator != vector.FilterOperatorEquals {
+			return nil, errors.NewInvalidInput(op,
+				"the server matches metadata on equality only; unsupported operator for key "+strconv.Quote(f.Key))
+		}
+		if v, ok := out[f.Key]; ok && v != f.Value {
+			return nil, errors.NewInvalidInput(op,
+				"metadata filters give different values for key "+strconv.Quote(f.Key))
+		}
+		out[f.Key] = f.Value
+	}
+	return out, nil
+}
+
+// parseSearchResults reads the hits of a search of namespace. The server
+// answers flat hits, with the vector's values under "vector"; a hit whose
+// "vector" is an object holds the whole entity there.
+func parseSearchResults(m map[string]interface{}, namespace string) []*vector.SearchResult {
 	var results []*vector.SearchResult
 	if arr, ok := m["results"].([]interface{}); ok {
 		for _, r := range arr {
@@ -993,6 +1032,11 @@ func parseSearchResults(m map[string]interface{}) []*vector.SearchResult {
 				}
 				if vm, ok := rm["vector"].(map[string]interface{}); ok {
 					result.Vector = parseVectorEntity(vm)
+				} else if getString(rm, "id") != "" {
+					result.Vector = parseVectorEntity(rm)
+				}
+				if result.Vector != nil && result.Vector.Namespace == "" {
+					result.Vector.Namespace = namespace
 				}
 				results = append(results, result)
 			}
