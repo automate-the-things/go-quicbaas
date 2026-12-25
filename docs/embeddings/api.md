@@ -21,8 +21,8 @@ The calls that turn text into vectors and manage the embedding providers.
 
 - The gRPC service is `quicbaas.embedding.v1.EmbeddingService`. The Unix
   socket carries gRPC.
-- QUIC is the REST row over HTTP/3 in the SDK. The server does not serve
-  HTTP/3; see [the multiprotocol page](../multiprotocol-api/architecture.md).
+- QUIC is the REST row over HTTP/3, on the REST port; see
+  [the multiprotocol page](../multiprotocol-api/architecture.md).
 - `ClearCache` removes nothing. It returns the number of entries that the
   cache holds.
 
