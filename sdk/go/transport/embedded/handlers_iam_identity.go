@@ -75,6 +75,9 @@ func handleIAMIdentityLink(ctx context.Context, svc service.QuicBaaS, req interf
 	if err != nil {
 		return nil, err
 	}
+	if err := requireSubjectPermission(ctx, svc, iamIdentityServiceName, "LinkIdentity", "federation", "link"); err != nil {
+		return nil, err
+	}
 	// The client's auth code is the external token gRPC and MCP pass on.
 	if err := mgr.LinkAccount(ctx, userID, tenant, r.ProviderID, r.AuthCode); err != nil {
 		return nil, err
