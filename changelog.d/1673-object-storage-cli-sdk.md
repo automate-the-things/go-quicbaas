@@ -23,9 +23,9 @@
   error: `list-by-tag`, `metadata get`, `metadata update`, `copy`, `archive`,
   `restore`, `verify`, `replicate`, `migrate`, `stats`, `lifecycle set` and
   `lifecycle get`.
-- With `--transport embedded` the object verbs keep their objects under the
-  configured `storage.data_dir` (`--data-dir`, `QUICBAAS_STORAGE_DATA_DIR` or
-  the config file).
+- With `--transport embedded` the object verbs keep their objects in the store
+  that `--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names, else under
+  `embedded` in the configured `storage.data_dir`.
 - The SDK's object `ListByTenant` lists the tenant bound to the context when
   the request names none, and refuses a request that names another one.
 - The SDK's REST and MCP object transports refuse a redirect that leaves the
