@@ -15,8 +15,10 @@ package fleet
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -216,6 +218,79 @@ func TestDaemon_Start_TerminalEnrollFailureDoesNotRetry(t *testing.T) {
 				t.Error("spawn server must not start after a terminal enrollment failure")
 			}
 		})
+	}
+}
+
+// TestDaemon_Start_TLS12ControlPlaneIsTerminal drives the production enroller
+// through the retry loop against a control plane that stops at TLS 1.2: the
+// daemon exits after one attempt and names the control plane, instead of
+// waiting for a handshake that can never succeed.
+func TestDaemon_Start_TLS12ControlPlaneIsTerminal(t *testing.T) {
+	t.Parallel()
+	srv, _ := startTLSTestServer(t, tls.VersionTLS12, tls.VersionTLS12)
+	cfg := fastRetryConfig(t)
+	cfg.ServerAddr = srv.URL
+	cfg.EnrollRetryBase = time.Hour
+	cfg.EnrollRetryMax = time.Hour
+	server := &fakeSpawnServer{}
+	logger := newSignalLogger(t, "")
+	d, err := NewDaemon(cfg, DaemonDeps{
+		Runtime:     newTestRuntime(t),
+		Enroller:    NewProductionEnroller(ProductionEnrollerDeps{Logger: logger}),
+		SpawnServer: server,
+		Logger:      logger,
+	})
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	startErr := startWithin(t, d, context.Background(), 10*time.Second)
+	var terminal *EnrollmentTerminalError
+	if !errors.As(startErr, &terminal) {
+		t.Fatalf("Start err: got %T (%v), want *EnrollmentTerminalError", startErr, startErr)
+	}
+	if !strings.Contains(terminal.Reason, srv.URL) || !strings.Contains(terminal.Reason, "TLS 1.3") {
+		t.Errorf("reason %q does not name the control plane %s and TLS 1.3", terminal.Reason, srv.URL)
+	}
+	var version *EnrollmentTLSVersionError
+	if !errors.As(startErr, &version) {
+		t.Fatalf("Start err: got %v, want it to wrap *EnrollmentTLSVersionError", startErr)
+	}
+	if version.ServerAddr != srv.URL {
+		t.Errorf("ServerAddr = %q, want %q", version.ServerAddr, srv.URL)
+	}
+	if got := logger.count("retrying in"); got != 0 {
+		t.Errorf("retry-wait log lines: got %d, want none", got)
+	}
+	if server.started.Load() {
+		t.Error("spawn server must not start after a terminal enrollment failure")
+	}
+}
+
+// TestTokenExchange_TLS12ControlPlaneIsTerminal: a node that already holds
+// credentials gets the same typed, terminal refusal from both token grants.
+func TestTokenExchange_TLS12ControlPlaneIsTerminal(t *testing.T) {
+	t.Parallel()
+	srv, _ := startTLSTestServer(t, tls.VersionTLS12, tls.VersionTLS12)
+	cfg := fastRetryConfig(t)
+	cfg.ServerAddr = srv.URL
+	e := NewProductionEnroller(ProductionEnrollerDeps{Logger: newTestLogger(t)})
+	client, err := buildMTLSHTTPClient(cfg)
+	if err != nil {
+		t.Fatalf("buildMTLSHTTPClient: %v", err)
+	}
+	creds := &persistedCredentials{ClientID: "c", ClientSecret: "s", MTLSClientID: "m"}
+	for name, exchange := range map[string]func(context.Context, *Config, *persistedCredentials, *http.Client) (*tokenResponse, error){
+		"client secret": e.exchangeToken,
+		"mtls":          e.exchangeTokenMTLS,
+	} {
+		_, err := exchange(context.Background(), cfg, creds, client)
+		var version *EnrollmentTLSVersionError
+		if !errors.As(err, &version) || version.ServerAddr != srv.URL {
+			t.Errorf("%s: error = %v, want an *EnrollmentTLSVersionError naming %s", name, err, srv.URL)
+		}
+		if class := ClassifyEnrollmentError(err); class != EnrollmentTerminal {
+			t.Errorf("%s: class = %s, want terminal", name, class)
+		}
 	}
 }
 

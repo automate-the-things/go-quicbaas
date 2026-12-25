@@ -1130,14 +1130,8 @@ security:
   fips_mode: true
   encryption_algorithm: "aes256"        # FIPS-approved algorithm
 
-  # TLS configuration for FIPS
+  # Every connection is TLS 1.3; no setting selects a version
   tls_enabled: true
-  tls_min_version: "1.2"                # TLS 1.2 minimum for FIPS
-  tls_cipher_suites:
-    - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-    - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
-    - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-    - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
 
 kms:
   enabled: true
@@ -1169,7 +1163,7 @@ cat /proc/sys/crypto/fips_enabled
 
 QuicBaaS includes gRPC interceptors that validate FIPS compliance for every request:
 
-- TLS version must be 1.3 or higher (TLS 1.2 allowed with configuration)
+- TLS version must be 1.3
 - Cipher suite must be FIPS-approved
 - Non-compliant connections are rejected with FailedPrecondition error
 
@@ -1408,8 +1402,12 @@ cat /proc/cmdline | grep fips
 # Should contain fips=1
 
 # 4. Verify TLS configuration
+openssl s_client -connect localhost:8080 -tls1_3 < /dev/null
+# Should connect with TLS_AES_128_GCM_SHA256 or TLS_AES_256_GCM_SHA384
+
+# 5. Verify that TLS 1.2 is refused
 openssl s_client -connect localhost:8080 -tls1_2 < /dev/null
-# Should connect successfully with FIPS cipher
+# Should fail with "alert protocol version"
 ```
 
 ---
@@ -1676,7 +1674,7 @@ Use this checklist to verify your hardening implementation:
 - [ ] Go 1.24+ with GOFIPS140 build
 - [ ] Kernel FIPS mode enabled
 - [ ] Kernel cmdline contains fips=1
-- [ ] TLS 1.2+ with FIPS ciphers
+- [ ] TLS 1.3 on every connection
 - [ ] gRPC FIPS interceptor enabled
 
 ### Operational Security
@@ -1729,16 +1727,8 @@ security:
   fips_mode: true
   encryption_algorithm: "aes256"    # FIPS-approved
 
-  # TLS configuration for FIPS
+  # Every connection is TLS 1.3; no setting selects a version
   tls_enabled: true
-  tls_min_version: "1.2"            # TLS 1.2 minimum
-  tls_cipher_suites:
-    - TLS_AES_128_GCM_SHA256        # TLS 1.3
-    - TLS_AES_256_GCM_SHA384        # TLS 1.3
-    - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-    - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
-    - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-    - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
 ```
 
 #### Build with FIPS Support
@@ -1829,7 +1819,7 @@ When Go FIPS mode is enabled, only these algorithms are available. Non-approved 
 
 #### Minimum TLS Version
 
-FIPS 140-3 requires TLS 1.2 or higher. QuicBaaS enforces TLS 1.3 by default in FIPS mode.
+Every QuicBaaS connection is TLS 1.3, in FIPS mode and outside it. No setting selects a version.
 
 #### Approved Cipher Suites
 
@@ -1839,15 +1829,6 @@ TLS 1.3 cipher suites:
 |--------------|-------------|
 | TLS_AES_128_GCM_SHA256 | AES-128-GCM with SHA-256 |
 | TLS_AES_256_GCM_SHA384 | AES-256-GCM with SHA-384 |
-
-TLS 1.2 cipher suites:
-
-| Cipher Suite | Description |
-|--------------|-------------|
-| TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 | ECDHE-RSA with AES-128-GCM |
-| TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 | ECDHE-RSA with AES-256-GCM |
-| TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 | ECDHE-ECDSA with AES-128-GCM |
-| TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 | ECDHE-ECDSA with AES-256-GCM |
 
 #### Server Certificate SANs
 
@@ -1906,7 +1887,7 @@ QuicBaaS includes gRPC interceptors that validate FIPS compliance for every requ
 The FIPS interceptor validates:
 
 1. **TLS Enabled**: Connection must use TLS encryption
-2. **TLS Version**: Must be TLS 1.3 or higher (TLS 1.2 allowed with warning)
+2. **TLS Version**: Must be TLS 1.3
 3. **Cipher Suite**: Must use a FIPS-approved cipher suite
 
 Non-compliant connections receive:
@@ -1998,8 +1979,7 @@ if status.Enabled {
 #### Configuration
 
 - [ ] fips_mode: true in configuration
-- [ ] TLS 1.2+ minimum version
-- [ ] Only FIPS-approved cipher suites configured
+- [ ] Every peer accepts TLS 1.3
 
 #### Runtime
 
@@ -2018,7 +1998,7 @@ if status.Enabled {
 | Error | Cause | Resolution |
 |-------|-------|------------|
 | crypto operation failed | Using non-approved algorithm | Use only FIPS-approved algorithms |
-| TLS version below minimum | TLS 1.1 or lower | Configure TLS 1.2+ |
+| TLS version below minimum | TLS 1.2 or lower | Enable TLS 1.3 on the peer |
 | cipher suite not FIPS-approved | Non-approved cipher | Configure approved cipher suite |
 
 ### See Also

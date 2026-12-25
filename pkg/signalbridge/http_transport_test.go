@@ -16,11 +16,14 @@ package signalbridge
 import (
 	"context"
 	"crypto/fips140"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -31,16 +34,26 @@ import (
 // newTransport wires an HTTPTransport against an httptest server.
 func newTransport(t *testing.T, h http.Handler) (*HTTPTransport, *httptest.Server) {
 	t.Helper()
-	srv := httptest.NewServer(h)
+	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
+	return trustingTransport(t, srv), srv
+}
+
+// trustingTransport returns an HTTPTransport to srv that trusts srv's
+// certificate.
+func trustingTransport(t *testing.T, srv *httptest.Server) *HTTPTransport {
+	t.Helper()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
 	tr, err := NewHTTPTransport(HTTPTransportConfig{
-		BaseURL: srv.URL,
-		Logger:  noopLogger{},
+		BaseURL:         srv.URL,
+		TLSClientConfig: &tls.Config{RootCAs: pool},
+		Logger:          noopLogger{},
 	})
 	if err != nil {
 		t.Fatalf("NewHTTPTransport: %v", err)
 	}
-	return tr, srv
+	return tr
 }
 
 // wsRequestFrame builds a JSON-encoded go-signal websocket request frame
@@ -69,7 +82,7 @@ func wsRequestFrame(t *testing.T, verb, path string, content []byte) []byte {
 // connection so the delivered envelope stays readable.
 func newWSServer(t *testing.T, frame []byte) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			t.Errorf("ws accept: %v", err)
@@ -92,13 +105,18 @@ func TestNewHTTPTransport_Validation(t *testing.T) {
 	if _, err := NewHTTPTransport(HTTPTransportConfig{Logger: noopLogger{}}); !IsKind(err, ErrKindInvalidInput) {
 		t.Fatalf("empty BaseURL: want invalid_input, got %v", err)
 	}
-	if _, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: "http://x"}); !IsKind(err, ErrKindInvalidInput) {
+	if _, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: "https://x"}); !IsKind(err, ErrKindInvalidInput) {
 		t.Fatalf("nil Logger: want invalid_input, got %v", err)
 	}
 	if _, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: "://bad", Logger: noopLogger{}}); !IsKind(err, ErrKindInvalidInput) {
 		t.Fatalf("bad URL: want invalid_input, got %v", err)
 	}
-	tr, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: "http://x", Logger: noopLogger{}})
+	for _, plain := range []string{"http://x", "HTTP://x", "ws://x", "x:8080", "//x", "https://"} {
+		if _, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: plain, Logger: noopLogger{}}); !IsKind(err, ErrKindInvalidInput) {
+			t.Fatalf("BaseURL %q: want invalid_input, got %v", plain, err)
+		}
+	}
+	tr, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: "https://x", Logger: noopLogger{}})
 	if err != nil {
 		t.Fatalf("valid config: %v", err)
 	}
@@ -391,7 +409,7 @@ func TestHTTPTransport_OpenInbound(t *testing.T) {
 	if fips140.Enforced() {
 		// The RFC 6455 handshake needs SHA-1, so no websocket server can
 		// start; OpenInbound refuses before it dials.
-		tr, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: "http://127.0.0.1:1", Logger: noopLogger{}})
+		tr, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: "https://127.0.0.1:1", Logger: noopLogger{}})
 		if err != nil {
 			t.Fatalf("transport: %v", err)
 		}
@@ -401,10 +419,7 @@ func TestHTTPTransport_OpenInbound(t *testing.T) {
 	}
 	frame := wsRequestFrame(t, "PUT", "/api/v1/message", []byte("payload"))
 	srv := newWSServer(t, frame)
-	tr, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: srv.URL, Logger: noopLogger{}})
-	if err != nil {
-		t.Fatalf("transport: %v", err)
-	}
+	tr := trustingTransport(t, srv)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ch, closeFn, err := tr.OpenInbound(ctx, SignalAccount{ACI: "aci", Password: "pw"})
@@ -430,20 +445,103 @@ func TestHTTPTransport_OpenInbound(t *testing.T) {
 // TestHTTPTransport_OpenInbound_DialError surfaces a transport error when
 // the handshake cannot be completed.
 func TestHTTPTransport_OpenInbound_DialError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no upgrade", http.StatusBadRequest)
 	}))
-	t.Cleanup(srv.Close)
-	tr, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: srv.URL, Logger: noopLogger{}})
-	if err != nil {
-		t.Fatalf("transport: %v", err)
-	}
-	_, _, err = tr.OpenInbound(context.Background(), SignalAccount{ACI: "a"})
+	_, _, err := tr.OpenInbound(context.Background(), SignalAccount{ACI: "a"})
 	if fipsOnlyRefused(t, err) {
 		return
 	}
 	if !IsKind(err, ErrKindTransport) {
 		t.Fatalf("want transport, got %v", err)
+	}
+}
+
+// TestHTTPTransport_TLS13Only: REST calls and the WebSocket refuse a server
+// that stops at TLS 1.2, with no TLS configuration and with one that allows
+// TLS 1.2. Against a TLS 1.3 server the default transport gets as far as the
+// certificate, which the system roots do not trust.
+func TestHTTPTransport_TLS13Only(t *testing.T) {
+	serve := func(t *testing.T, maxVersion uint16) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "sess"})
+		}))
+		srv.TLS = &tls.Config{MaxVersion: maxVersion}
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	const versionRefused, untrusted = "protocol version", "certificate"
+	for _, tc := range []struct {
+		name       string
+		maxVersion uint16
+		callerCfg  *tls.Config
+		want       string
+	}{
+		{name: "default config, TLS 1.2 server", maxVersion: tls.VersionTLS12, want: versionRefused},
+		{name: "caller allows TLS 1.2, TLS 1.2 server", maxVersion: tls.VersionTLS12, callerCfg: &tls.Config{MinVersion: tls.VersionTLS12}, want: versionRefused},
+		{name: "caller stops at TLS 1.2, TLS 1.2 server", maxVersion: tls.VersionTLS12, callerCfg: &tls.Config{MaxVersion: tls.VersionTLS12}, want: versionRefused},
+		{name: "default config, TLS 1.3 server", maxVersion: tls.VersionTLS13, want: untrusted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := serve(t, tc.maxVersion)
+			tr, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: srv.URL, TLSClientConfig: tc.callerCfg, Logger: noopLogger{}})
+			if err != nil {
+				t.Fatalf("transport: %v", err)
+			}
+			if _, err := tr.CreateVerificationSession(context.Background(), "+15551234567"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("REST: error = %v, want one naming %q", err, tc.want)
+			}
+			_, _, err = tr.OpenInbound(context.Background(), SignalAccount{ACI: "a", Password: "p"})
+			if fipsOnlyRefused(t, err) {
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("WebSocket: error = %v, want one naming %q", err, tc.want)
+			}
+		})
+	}
+	t.Run("the caller's config is not changed", func(t *testing.T) {
+		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		if _, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: "https://x", TLSClientConfig: cfg, Logger: noopLogger{}}); err != nil {
+			t.Fatalf("transport: %v", err)
+		}
+		if cfg.MinVersion != tls.VersionTLS12 {
+			t.Fatalf("caller MinVersion = %#x, want it left at TLS 1.2", cfg.MinVersion)
+		}
+	})
+}
+
+// TestHTTPTransport_RefusesPlaintextRedirect: neither REST calls nor the
+// WebSocket follow a redirect from the go-signal server to an http:// address.
+func TestHTTPTransport_RefusesPlaintextRedirect(t *testing.T) {
+	var plainHits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { plainHits.Add(1) }))
+	t.Cleanup(plain.Close)
+	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+	}))
+	const want = "plain-text"
+	if _, err := tr.CreateVerificationSession(context.Background(), "+15551234567"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("REST: error = %v, want one naming %q", err, want)
+	}
+	_, _, err := tr.OpenInbound(context.Background(), SignalAccount{ACI: "a", Password: "p"})
+	if !fipsOnlyRefused(t, err) && (err == nil || !strings.Contains(err.Error(), want)) {
+		t.Errorf("WebSocket: error = %v, want one naming %q", err, want)
+	}
+	if n := plainHits.Load(); n != 0 {
+		t.Errorf("the plain-text server got %d requests, want none", n)
+	}
+}
+
+// TestHTTPTransport_RedirectLimit: a redirect loop over https ends.
+func TestHTTPTransport_RedirectLimit(t *testing.T) {
+	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	if _, err := tr.CreateVerificationSession(context.Background(), "+15551234567"); err == nil || !strings.Contains(err.Error(), "too many redirects") {
+		t.Fatalf("error = %v, want too many redirects", err)
 	}
 }
 

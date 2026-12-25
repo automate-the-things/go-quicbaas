@@ -32,7 +32,6 @@ server:
     cert_file: /path/to/cert.pem
     key_file: /path/to/key.pem
     ca_file: /path/to/ca.pem  # For mTLS
-    min_version: "1.3"
 ```
 
 **Features:**

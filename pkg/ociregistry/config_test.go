@@ -15,7 +15,9 @@ package ociregistry
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -60,10 +62,6 @@ func TestDefaultTLSConfig(t *testing.T) {
 
 	if cfg.ClientAuth != tls.RequireAndVerifyClientCert {
 		t.Error("expected client cert verification by default")
-	}
-
-	if cfg.MinVersion < tls.VersionTLS12 {
-		t.Error("min TLS version should be at least 1.2")
 	}
 
 	if len(cfg.CipherSuites) == 0 {
@@ -225,38 +223,25 @@ func TestTLSConfigValidate(t *testing.T) {
 		{
 			name: "valid enabled TLS",
 			cfg: TLSConfig{
-				Enabled:    true,
-				CertFile:   "/path/to/cert.pem",
-				KeyFile:    "/path/to/key.pem",
-				MinVersion: tls.VersionTLS12,
+				Enabled:  true,
+				CertFile: "/path/to/cert.pem",
+				KeyFile:  "/path/to/key.pem",
 			},
 			expectError: false,
 		},
 		{
 			name: "enabled TLS missing cert file",
 			cfg: TLSConfig{
-				Enabled:    true,
-				KeyFile:    "/path/to/key.pem",
-				MinVersion: tls.VersionTLS12,
+				Enabled: true,
+				KeyFile: "/path/to/key.pem",
 			},
 			expectError: true,
 		},
 		{
 			name: "enabled TLS missing key file",
 			cfg: TLSConfig{
-				Enabled:    true,
-				CertFile:   "/path/to/cert.pem",
-				MinVersion: tls.VersionTLS12,
-			},
-			expectError: true,
-		},
-		{
-			name: "TLS version too low",
-			cfg: TLSConfig{
-				Enabled:    true,
-				CertFile:   "/path/to/cert.pem",
-				KeyFile:    "/path/to/key.pem",
-				MinVersion: tls.VersionTLS10,
+				Enabled:  true,
+				CertFile: "/path/to/cert.pem",
 			},
 			expectError: true,
 		},
@@ -473,27 +458,25 @@ func TestStorageConfigZeroRetries(t *testing.T) {
 	}
 }
 
-func TestTLSConfigMinVersionBoundary(t *testing.T) {
-	// TLS 1.2 should be valid
-	cfg := TLSConfig{
-		Enabled:    true,
-		CertFile:   "/path/to/cert.pem",
-		KeyFile:    "/path/to/key.pem",
-		MinVersion: tls.VersionTLS12,
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Errorf("TLS 1.2 should be valid: %v", err)
+// TestTLSConfigHasNoMinVersion: every connection is TLS 1.3 and no setting
+// selects a version, so min_version is an unknown key.
+func TestTLSConfigHasNoMinVersion(t *testing.T) {
+	decode := func(doc string) error {
+		dec := json.NewDecoder(strings.NewReader(doc))
+		dec.DisallowUnknownFields()
+		var cfg TLSConfig
+		return dec.Decode(&cfg)
 	}
 
-	// TLS 1.3 should also be valid
-	cfg.MinVersion = tls.VersionTLS13
-	if err := cfg.Validate(); err != nil {
-		t.Errorf("TLS 1.3 should be valid: %v", err)
+	if err := decode(`{"enabled":true,"cert_file":"c.pem","key_file":"k.pem"}`); err != nil {
+		t.Fatalf("a TLS section without a version must decode: %v", err)
 	}
 
-	// TLS 1.1 should be invalid
-	cfg.MinVersion = tls.VersionTLS11
-	if err := cfg.Validate(); err == nil {
-		t.Error("TLS 1.1 should be invalid")
+	err := decode(`{"enabled":true,"min_version":771}`)
+	if err == nil {
+		t.Fatal("min_version must not be a TLS setting")
+	}
+	if !strings.Contains(err.Error(), "min_version") {
+		t.Errorf("error must name min_version, got %v", err)
 	}
 }

@@ -40,7 +40,8 @@ import (
 type HTTPTransportConfig struct {
 	BaseURL string
 	// TLSClientConfig is used by the HTTP and WebSocket clients. A nil
-	// value means default system trust store.
+	// value means the system trust store. The transport works on a copy
+	// whose floor is TLS 1.3.
 	TLSClientConfig *tls.Config
 	// RequestTimeout bounds individual HTTP requests. 0 defaults to 30s.
 	RequestTimeout time.Duration
@@ -52,13 +53,15 @@ type HTTPTransportConfig struct {
 // track upstream go-signal's types; when those shift the transport is
 // the sole point of update.
 type HTTPTransport struct {
-	cfg        HTTPTransportConfig
 	httpClient *http.Client
+	wsClient   *http.Client
 	baseURL    *url.URL
 	logger     interfaces.Logger
 }
 
-// NewHTTPTransport validates cfg and returns a transport.
+// NewHTTPTransport validates cfg and returns a transport. REST calls and the
+// WebSocket share one TLS 1.3 only configuration. A BaseURL that is not https
+// is refused, and so is a redirect to a plain-text address.
 func NewHTTPTransport(cfg HTTPTransportConfig) (*HTTPTransport, error) {
 	const op = "signalbridge.NewHTTPTransport"
 	if cfg.BaseURL == "" {
@@ -71,17 +74,48 @@ func NewHTTPTransport(cfg HTTPTransportConfig) (*HTTPTransport, error) {
 	if err != nil {
 		return nil, wrapError(op, ErrKindInvalidInput, err, "invalid BaseURL")
 	}
+	if u.Scheme != "https" || u.Host == "" {
+		return nil, newError(op, ErrKindInvalidInput, "BaseURL must be an https:// URL")
+	}
 	timeout := cfg.RequestTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	tr := &http.Transport{TLSClientConfig: cfg.TLSClientConfig}
+	tr := &http.Transport{TLSClientConfig: tls13Only(cfg.TLSClientConfig)}
 	return &HTTPTransport{
-		cfg:        cfg,
-		httpClient: &http.Client{Timeout: timeout, Transport: tr},
-		baseURL:    u,
-		logger:     cfg.Logger,
+		httpClient: &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: refusePlaintextRedirect},
+		// No Timeout: it would bound the life of the stream.
+		wsClient: &http.Client{Transport: tr, CheckRedirect: refusePlaintextRedirect},
+		baseURL:  u,
+		logger:   cfg.Logger,
 	}, nil
+}
+
+// tls13Only returns a copy of cfg that accepts TLS 1.3 only. A nil cfg gives
+// one that trusts the system roots.
+func tls13Only(cfg *tls.Config) *tls.Config {
+	if cfg == nil {
+		return &tls.Config{MinVersion: tls.VersionTLS13}
+	}
+	c := cfg.Clone()
+	c.MinVersion = tls.VersionTLS13
+	c.MaxVersion = 0
+	return c
+}
+
+// maxRedirects is net/http's own limit, which a CheckRedirect replaces.
+const maxRedirects = 10
+
+// refusePlaintextRedirect follows a redirect only to an https address.
+func refusePlaintextRedirect(req *http.Request, via []*http.Request) error {
+	const op = "signalbridge.HTTPTransport.redirect"
+	if req.URL.Scheme != "https" {
+		return newError(op, ErrKindTransport, "refused a redirect to a plain-text address")
+	}
+	if len(via) >= maxRedirects {
+		return newError(op, ErrKindTransport, "too many redirects")
+	}
+	return nil
 }
 
 // CreateVerificationSession implements ServerTransport.
@@ -266,12 +300,7 @@ func (h *HTTPTransport) OpenInbound(ctx context.Context, account SignalAccount) 
 		return nil, nil, err
 	}
 	wsURL := *h.baseURL
-	switch wsURL.Scheme {
-	case "http":
-		wsURL.Scheme = "ws"
-	case "https":
-		wsURL.Scheme = "wss"
-	}
+	wsURL.Scheme = "wss"
 	wsURL.Path = strings.TrimSuffix(wsURL.Path, "/") + "/v1/websocket/"
 	q := wsURL.Query()
 	q.Set("login", account.ACI)
@@ -279,14 +308,10 @@ func (h *HTTPTransport) OpenInbound(ctx context.Context, account SignalAccount) 
 	wsURL.RawQuery = q.Encode()
 
 	opts := &websocket.DialOptions{
+		HTTPClient: h.wsClient,
 		HTTPHeader: http.Header{
 			"User-Agent": []string{"quicbaas-signalbridge"},
 		},
-	}
-	if h.cfg.TLSClientConfig != nil {
-		opts.HTTPClient = &http.Client{
-			Transport: &http.Transport{TLSClientConfig: h.cfg.TLSClientConfig},
-		}
 	}
 	// websocket.Dial closes the handshake response body itself; the caller
 	// only owns the returned connection.
