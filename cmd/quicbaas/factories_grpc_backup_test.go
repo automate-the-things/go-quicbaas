@@ -27,6 +27,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -250,11 +252,30 @@ func TestGRPCBackupAdapter_CreateSendsWireValues(t *testing.T) {
 func TestGRPCBackupDuration_ReadsTheProtoUnit(t *testing.T) {
 	proto, err := os.ReadFile(filepath.Join("..", "..", "api", "proto", "quicbaas.proto"))
 	require.NoError(t, err)
-	for _, field := range []string{
-		"// duration is how long the backup took (nanoseconds).\n  int64 duration = 4;",
-		"// duration is how long the restore took (nanoseconds).\n  int64 duration = 4;",
-	} {
-		assert.Contains(t, string(proto), field)
+	durationField := regexp.MustCompile(`^int64\s+duration\s*=\s*\d+\s*;`)
+	for _, message := range []string{"CreateBackupResponse", "RestoreBackupResponse"} {
+		t.Run(message, func(t *testing.T) {
+			_, body, found := strings.Cut(string(proto), "\nmessage "+message+" {")
+			require.True(t, found, "the proto has no message %s", message)
+			body, _, found = strings.Cut(body, "\n}")
+			require.True(t, found, "message %s has no end", message)
+
+			// comment is the comment block directly above the current line.
+			var comment string
+			for _, line := range strings.Split(body, "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "//") {
+					comment += line + "\n"
+					continue
+				}
+				if durationField.MatchString(line) {
+					assert.Contains(t, strings.ToLower(comment+line), "nanoseconds")
+					return
+				}
+				comment = ""
+			}
+			t.Fatalf("message %s has no duration field", message)
+		})
 	}
 	assert.Equal(t, 1500*time.Millisecond, grpcBackupDuration(1_500_000_000))
 }

@@ -25,6 +25,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -275,22 +277,48 @@ func TestRestoreBackupHandlers(t *testing.T) {
 	})
 }
 
-// TestRestoreBackup_SkipExistingIsNotCarriedOut pins that the node drops
-// skip_existing: the service receives the same request with and without it.
-func TestRestoreBackup_SkipExistingIsNotCarriedOut(t *testing.T) {
-	for _, skip := range []bool{false, true} {
-		srv, mockSvc := createBackupTestServer(t)
-		mockSvc.On("RestoreBackup", mock.Anything, &service.RestoreBackupRequest{BackupID: "backup-123"}).
-			Return(&service.RestoreBackupResponse{Status: "completed"}, nil).Once()
+// restoreOptionsRecorder is a backup manager that records the options of
+// every restore it is asked for.
+type restoreOptionsRecorder struct {
+	interfaces.BackupManager
+	got []interface{}
+}
 
+func (m *restoreOptionsRecorder) RestoreBackup(_ context.Context, _ string, opts interface{}) error {
+	m.got = append(m.got, opts)
+	return nil
+}
+
+func (m *restoreOptionsRecorder) Close() error { return nil }
+
+// TestRestoreBackup_SkipExistingIsNotCarriedOut sends skip_existing through
+// the handler and the real backup service: the backup manager is told to
+// overwrite existing keys with and without it.
+func TestRestoreBackup_SkipExistingIsNotCarriedOut(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stderr"})
+	require.NoError(t, err)
+	mgr := &restoreOptionsRecorder{}
+	svc, err := service.NewServiceBuilder().
+		WithConfig(&service.ServiceConfig{NodeID: 1, RequestTimeout: 5 * time.Second}).
+		WithRaftNode(&importRaftNode{}).
+		WithBackupManager(mgr).
+		Build()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	srv, err := NewServer(svc, log, 1, "test-v1.0.0")
+	require.NoError(t, err)
+
+	for _, skip := range []bool{false, true} {
 		_, err := srv.RestoreBackup(context.Background(), &pb.RestoreBackupRequest{
 			BackupId:     "backup-123",
 			SkipExisting: skip,
+			TargetShards: []uint64{2},
 		})
-
 		require.NoError(t, err)
-		mockSvc.AssertExpectations(t)
 	}
+
+	want := &backup.RestoreOptions{VerifyChecksum: true, TargetShards: []uint64{2}, SkipExisting: false}
+	assert.Equal(t, []interface{}{want, want}, mgr.got)
 }
 
 // =============================================================================

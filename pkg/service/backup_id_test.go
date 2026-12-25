@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	stderrors "errors"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -68,10 +69,12 @@ func TestBackupService_InvalidBackupIDIsInvalidInput(t *testing.T) {
 	}
 }
 
-// TestBackupService_IgnoresTheOptionsTheCLIRefuses pins what the node does
-// on every transport: a create hands its backup manager the type only, so a
-// compression or an encryption in the request changes nothing, and a restore
-// always overwrites existing keys.
+// TestBackupService_IgnoresTheOptionsTheCLIRefuses pins what the service
+// does with the options: a create hands its backup manager the type only, so
+// a compression or an encryption in the request changes nothing. A restore
+// request has no skip-existing field, so no transport can pass one on; the
+// gRPC and REST handler tests named *_SkipExistingIsNotCarriedOut send the
+// wire field and check the options the backup manager receives.
 func TestBackupService_IgnoresTheOptionsTheCLIRefuses(t *testing.T) {
 	var created []interface{}
 	var restored interface{}
@@ -96,9 +99,10 @@ func TestBackupService_IgnoresTheOptionsTheCLIRefuses(t *testing.T) {
 	}
 	assert.Equal(t, []interface{}{backup.BackupTypeFull, backup.BackupTypeFull}, created)
 
-	_, err := b.RestoreBackup(ctx, &RestoreBackupRequest{BackupID: "bk-1"})
+	_, hasSkipExisting := reflect.TypeOf(RestoreBackupRequest{}).FieldByName("SkipExisting")
+	assert.False(t, hasSkipExisting, "a restore request that carries skip-existing needs a test that sets it")
+
+	_, err := b.RestoreBackup(ctx, &RestoreBackupRequest{BackupID: "bk-1", TargetShards: []uint64{2}})
 	require.NoError(t, err)
-	opts, ok := restored.(*backup.RestoreOptions)
-	require.True(t, ok, "got %T", restored)
-	assert.False(t, opts.SkipExisting)
+	assert.Equal(t, &backup.RestoreOptions{VerifyChecksum: true, TargetShards: []uint64{2}, SkipExisting: false}, restored)
 }

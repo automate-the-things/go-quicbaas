@@ -22,13 +22,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -324,29 +328,59 @@ func TestHandleRestoreBackup(t *testing.T) {
 	})
 }
 
-// TestHandleRestoreBackup_SkipExistingIsNotCarriedOut pins that the node
-// drops skip_existing: the service receives the same request with and
-// without it.
+// restoreRaftNode satisfies the service builder; the backup service never
+// touches Raft.
+type restoreRaftNode struct {
+	interfaces.RaftNode
+}
+
+// restoreOptionsRecorder is a backup manager that records the options of
+// every restore it is asked for.
+type restoreOptionsRecorder struct {
+	interfaces.BackupManager
+	got []interface{}
+}
+
+func (m *restoreOptionsRecorder) RestoreBackup(_ context.Context, _ string, opts interface{}) error {
+	m.got = append(m.got, opts)
+	return nil
+}
+
+func (m *restoreOptionsRecorder) Close() error { return nil }
+
+// TestHandleRestoreBackup_SkipExistingIsNotCarriedOut sends skip_existing
+// through the served route and the real backup service: the backup manager is
+// told to overwrite existing keys with and without it.
 func TestHandleRestoreBackup_SkipExistingIsNotCarriedOut(t *testing.T) {
-	for _, body := range []string{`{}`, `{"skip_existing":true}`} {
-		t.Run(body, func(t *testing.T) {
-			server, mockService, cleanup := setupMockServer(t)
-			defer cleanup()
-			mockService.On("RestoreBackup", mock.Anything, &service.RestoreBackupRequest{BackupID: "backup-001"}).
-				Return(&service.RestoreBackupResponse{Status: "completed"}, nil).Once()
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stderr"})
+	require.NoError(t, err)
+	mgr := &restoreOptionsRecorder{}
+	svc, err := service.NewServiceBuilder().
+		WithConfig(&service.ServiceConfig{NodeID: 1, RequestTimeout: 5 * time.Second}).
+		WithRaftNode(&restoreRaftNode{}).
+		WithBackupManager(mgr).
+		Build()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	cfg := DefaultConfig()
+	cfg.Address = ":0"
+	server, err := NewServer(svc, cfg, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = server.Close() })
 
-			rctx := chi.NewRouteContext()
-			rctx.URLParams.Add("id", "backup-001")
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/backups/backup-001/restore", strings.NewReader(body))
-			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-			w := httptest.NewRecorder()
-
-			server.HandleRestoreBackup(w, req)
-
-			assert.Equal(t, http.StatusOK, w.Code)
-			mockService.AssertExpectations(t)
-		})
+	for _, body := range []string{
+		`{"target_shards":[2]}`,
+		`{"target_shards":[2],"skip_existing":true}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/backups/backup-001/restore", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		server.router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	}
+
+	want := &backup.RestoreOptions{VerifyChecksum: true, TargetShards: []uint64{2}, SkipExisting: false}
+	assert.Equal(t, []interface{}{want, want}, mgr.got)
 }
 
 func TestHandleDeleteBackup(t *testing.T) {
