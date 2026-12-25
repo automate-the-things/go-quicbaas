@@ -141,7 +141,9 @@ func (stubAdminService) GetTopology(context.Context) (*qrdbsdk.TopologyResponse,
 // stubBarrierService implements service.BarrierServicer with a single
 // deterministic BarrierStatus and stub errors for every other method.
 type stubBarrierService struct {
-	status *qrdbsdk.BarrierStatusInfo
+	status   *qrdbsdk.BarrierStatusInfo
+	rekey    *qrdbsdk.ShamirInitInfo
+	recovery *qrdbsdk.RecoveryKeysInfo
 }
 
 func (s *stubBarrierService) BarrierInitialize(context.Context, []byte) error { return stubErr }
@@ -158,10 +160,16 @@ func (s *stubBarrierService) BarrierUnsealWithShare(context.Context, string) (*q
 }
 func (s *stubBarrierService) BarrierUnsealWithShares(context.Context, []string) error { return stubErr }
 func (s *stubBarrierService) BarrierRekey(context.Context, int, int) (*qrdbsdk.ShamirInitInfo, error) {
-	return nil, stubErr
+	if s.rekey == nil {
+		return nil, stubErr
+	}
+	return s.rekey, nil
 }
 func (s *stubBarrierService) BarrierGenerateRecoveryKeys(context.Context, int, int) (*qrdbsdk.RecoveryKeysInfo, error) {
-	return nil, stubErr
+	if s.recovery == nil {
+		return nil, stubErr
+	}
+	return s.recovery, nil
 }
 func (s *stubBarrierService) BarrierRecoverWithKeys(context.Context, []string) error { return stubErr }
 func (s *stubBarrierService) BarrierDeleteRecoveryKeys(context.Context) error        { return stubErr }
@@ -447,15 +455,21 @@ func TestQRDBEmbedded_CloseLeavesCallerNodeOpen(t *testing.T) {
 
 func TestSecurityBarrier_RoutesThroughEmbeddedTransport(t *testing.T) {
 	want := &qrdbsdk.BarrierStatusInfo{
-		Sealed:         false,
-		Strategy:       "software-stub",
-		HardwareBacked: false,
-		InitializedAt:  time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC),
+		Sealed:          false,
+		Strategy:        "software-stub",
+		HardwareBacked:  false,
+		InitializedAt:   time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC),
+		ShamirThreshold: 2,
+		ShamirTotal:     3,
 	}
 	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{
-		KV:      stubKVService{},
-		Admin:   stubAdminService{},
-		Barrier: &stubBarrierService{status: want},
+		KV:    stubKVService{},
+		Admin: stubAdminService{},
+		Barrier: &stubBarrierService{
+			status:   want,
+			rekey:    &qrdbsdk.ShamirInitInfo{Threshold: 2, TotalShares: 3, ShareCount: 3},
+			recovery: &qrdbsdk.RecoveryKeysInfo{Threshold: 2, Total: 4, ShareCount: 4},
+		},
 	})
 
 	barrier, err := c.Security().Barrier()
@@ -484,6 +498,25 @@ func TestSecurityBarrier_RoutesThroughEmbeddedTransport(t *testing.T) {
 	}
 	if resp.InitializedAt == "" {
 		t.Error("expected InitializedAt to round-trip through the embedded transport")
+	}
+	if resp.ShamirThreshold != 2 || resp.ShamirTotal != 3 {
+		t.Errorf("Shamir quorum: got %d of %d, want 2 of 3", resp.ShamirThreshold, resp.ShamirTotal)
+	}
+
+	rekey, err := barrier.BarrierRekey(context.Background(), &qrdbtransport.BarrierRekeyRequest{Threshold: 2, Total: 3})
+	if err != nil {
+		t.Fatalf("BarrierRekey: %v", err)
+	}
+	if rekey.Threshold != 2 || rekey.TotalShares != 3 || rekey.ShareCount != 3 {
+		t.Errorf("BarrierRekey: got %+v, want 2 of 3 with share_count 3", rekey)
+	}
+	rec, err := barrier.BarrierGenerateRecoveryKeys(context.Background(),
+		&qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 4})
+	if err != nil {
+		t.Fatalf("BarrierGenerateRecoveryKeys: %v", err)
+	}
+	if rec.Threshold != 2 || rec.Total != 4 || rec.ShareCount != 4 {
+		t.Errorf("BarrierGenerateRecoveryKeys: got %+v, want 2 of 4 with share_count 4", rec)
 	}
 }
 

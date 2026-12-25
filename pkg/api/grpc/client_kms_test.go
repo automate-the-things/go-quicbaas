@@ -721,6 +721,42 @@ func TestClientKMSUnwrapKey_Error(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+func TestClientKMSUnwrapKey_SendsExportable(t *testing.T) {
+	tests := []struct {
+		name  string
+		attrs *xkmssdk.KeyAttributes
+		want  bool
+	}{
+		{name: "exportable", attrs: &xkmssdk.KeyAttributes{Exportable: true}, want: true},
+		{name: "not exportable", attrs: &xkmssdk.KeyAttributes{}, want: false},
+		{name: "no attributes", attrs: nil, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got *pb.UnwrapKeyRequest
+			kmsServer := &extendedKMSServer{
+				unwrapKeyFunc: func(ctx context.Context, req *pb.UnwrapKeyRequest) (*pb.UnwrapKeyResponse, error) {
+					got = req
+					return &pb.UnwrapKeyResponse{Key: &pb.KeyHandle{KeyId: req.KeyId}}, nil
+				},
+			}
+			client, server := setupConnectedExtendedKMSClient(t, kmsServer)
+			defer server.Stop()
+			defer client.conn.Close()
+
+			_, err := client.KMSUnwrapKey(context.Background(), &service.UnwrapKeyRequest{
+				KeyID:         "new-key",
+				WrappedKey:    []byte("wrapped-key-material"),
+				WrappingKeyID: "wrapper-key",
+				KeyAttributes: tt.attrs,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, tt.want, got.Exportable)
+		})
+	}
+}
+
 func TestClientKMSSetKeySafety_NilRequest(t *testing.T) {
 	client := &Client{}
 
@@ -1692,209 +1728,6 @@ func TestKeyVersionInfoConversion_Coverage(t *testing.T) {
 	}
 }
 
-// TestDEKMetadataConversion_Coverage tests DEK metadata conversion for coverage.
-func TestDEKMetadataConversion_Coverage(t *testing.T) {
-	now := time.Now()
-	rotatedTime := now.Add(-1 * time.Hour)
-
-	tests := []struct {
-		name     string
-		input    *pb.DEKMetadata
-		validate func(*testing.T, *service.DEKMetadata)
-	}{
-		{
-			name:  "nil_input",
-			input: nil,
-			validate: func(t *testing.T, result *service.DEKMetadata) {
-				assert.Nil(t, result)
-			},
-		},
-		{
-			name: "basic_conversion",
-			input: &pb.DEKMetadata{
-				Path:        "/app/data/key1",
-				Algorithm:   pb.KeyAlgorithm_KEY_ALG_AES_256_GCM,
-				Version:     1,
-				Status:      "active",
-				IsDefault:   true,
-				CreatedAt:   now.Unix(),
-				Description: "Test DEK",
-				BackendType: "local",
-			},
-			validate: func(t *testing.T, result *service.DEKMetadata) {
-				require.NotNil(t, result)
-				assert.Equal(t, "/app/data/key1", result.Path)
-				assert.Equal(t, service.KeyAlgAES256GCM, result.Algorithm)
-				assert.Equal(t, uint64(1), result.Version)
-				assert.Equal(t, "active", result.Status)
-				assert.True(t, result.IsDefault)
-				assert.Equal(t, "Test DEK", result.Description)
-				assert.Equal(t, "local", result.BackendType)
-				assert.Nil(t, result.RotatedAt)
-			},
-		},
-		{
-			name: "with_rotated_at",
-			input: &pb.DEKMetadata{
-				Path:      "/app/data/key2",
-				Algorithm: pb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305,
-				Version:   2,
-				CreatedAt: now.Unix(),
-				RotatedAt: rotatedTime.Unix(),
-			},
-			validate: func(t *testing.T, result *service.DEKMetadata) {
-				require.NotNil(t, result)
-				assert.Equal(t, "/app/data/key2", result.Path)
-				assert.Equal(t, uint64(2), result.Version)
-				require.NotNil(t, result.RotatedAt)
-			},
-		},
-		{
-			name: "with_safety_limits",
-			input: &pb.DEKMetadata{
-				Path:           "/app/data/key3",
-				Algorithm:      pb.KeyAlgorithm_KEY_ALG_AES_256_GCM,
-				Version:        1,
-				CreatedAt:      now.Unix(),
-				UsageCount:     1000,
-				BytesUsed:      1024000,
-				MaxUsageCount:  10000,
-				MaxBytesUsed:   10240000,
-				WarningPercent: 80,
-			},
-			validate: func(t *testing.T, result *service.DEKMetadata) {
-				require.NotNil(t, result)
-				assert.Equal(t, uint64(1000), result.UsageCount)
-				assert.Equal(t, uint64(1024000), result.BytesUsed)
-				assert.Equal(t, uint64(10000), result.MaxUsageCount)
-				assert.Equal(t, uint64(10240000), result.MaxBytesUsed)
-				assert.Equal(t, 80, result.WarningPercent)
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := convertProtoDEKMetadata(tt.input)
-			tt.validate(t, result)
-		})
-	}
-}
-
-// TestReencryptionProgressConversion_Coverage tests re-encryption progress conversion for coverage.
-func TestReencryptionProgressConversion_Coverage(t *testing.T) {
-	now := time.Now()
-	later := now.Add(1 * time.Hour)
-
-	tests := []struct {
-		name     string
-		input    *pb.ReencryptionProgress
-		validate func(*testing.T, *service.ReencryptionProgress)
-	}{
-		{
-			name:  "nil_input",
-			input: nil,
-			validate: func(t *testing.T, result *service.ReencryptionProgress) {
-				assert.Nil(t, result)
-			},
-		},
-		{
-			name: "in_progress",
-			input: &pb.ReencryptionProgress{
-				InProgress:          true,
-				TotalKeys:           100,
-				ProcessedKeys:       50,
-				FailedKeys:          2,
-				StartedAt:           now.Unix(),
-				EstimatedCompletion: later.Unix(),
-			},
-			validate: func(t *testing.T, result *service.ReencryptionProgress) {
-				require.NotNil(t, result)
-				assert.True(t, result.InProgress)
-				assert.Equal(t, uint64(100), result.TotalKeys)
-				assert.Equal(t, uint64(50), result.ProcessedKeys)
-				assert.Equal(t, uint64(2), result.FailedKeys)
-				require.NotNil(t, result.StartedAt)
-				require.NotNil(t, result.EstimatedCompletion)
-				assert.Equal(t, float64(50), result.PercentComplete)
-			},
-		},
-		{
-			name: "completed",
-			input: &pb.ReencryptionProgress{
-				InProgress:    false,
-				TotalKeys:     100,
-				ProcessedKeys: 100,
-				FailedKeys:    0,
-				StartedAt:     now.Unix(),
-			},
-			validate: func(t *testing.T, result *service.ReencryptionProgress) {
-				require.NotNil(t, result)
-				assert.False(t, result.InProgress)
-				assert.Equal(t, uint64(100), result.TotalKeys)
-				assert.Equal(t, uint64(100), result.ProcessedKeys)
-				assert.Equal(t, float64(100), result.PercentComplete)
-				assert.Nil(t, result.EstimatedCompletion)
-			},
-		},
-		{
-			name: "zero_total_keys",
-			input: &pb.ReencryptionProgress{
-				TotalKeys:     0,
-				ProcessedKeys: 0,
-			},
-			validate: func(t *testing.T, result *service.ReencryptionProgress) {
-				require.NotNil(t, result)
-				assert.Equal(t, float64(0), result.PercentComplete)
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, err := convertProtoReencryptionProgress(tt.input)
-			require.NoError(t, err)
-			tt.validate(t, result)
-		})
-	}
-}
-
-// TestServiceKeyAlgorithmToProto_Coverage tests service to proto key algorithm conversion for coverage.
-func TestServiceKeyAlgorithmToProto_Coverage(t *testing.T) {
-	tests := []struct {
-		input    service.KeyAlgorithm
-		expected pb.KeyAlgorithm
-	}{
-		{service.KeyAlgAES128GCM, pb.KeyAlgorithm_KEY_ALG_AES_128_GCM},
-		{service.KeyAlgAES192GCM, pb.KeyAlgorithm_KEY_ALG_AES_192_GCM},
-		{service.KeyAlgAES256GCM, pb.KeyAlgorithm_KEY_ALG_AES_256_GCM},
-		{service.KeyAlgChaCha20Poly1305, pb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305},
-		{service.KeyAlgXChaCha20Poly1305, pb.KeyAlgorithm_KEY_ALG_XCHACHA20_POLY1305},
-		{service.KeyAlgRSA2048, pb.KeyAlgorithm_KEY_ALG_RSA_2048},
-		{service.KeyAlgRSA3072, pb.KeyAlgorithm_KEY_ALG_RSA_3072},
-		{service.KeyAlgRSA4096, pb.KeyAlgorithm_KEY_ALG_RSA_4096},
-		{service.KeyAlgECDSAP256, pb.KeyAlgorithm_KEY_ALG_ECDSA_P256},
-		{service.KeyAlgECDSAP384, pb.KeyAlgorithm_KEY_ALG_ECDSA_P384},
-		{service.KeyAlgECDSAP521, pb.KeyAlgorithm_KEY_ALG_ECDSA_P521},
-		{service.KeyAlgEd25519, pb.KeyAlgorithm_KEY_ALG_ED25519},
-		{service.KeyAlgEd448, pb.KeyAlgorithm_KEY_ALG_ED448},
-		{service.KeyAlgX25519, pb.KeyAlgorithm_KEY_ALG_X25519},
-		{service.KeyAlgX448, pb.KeyAlgorithm_KEY_ALG_X448},
-		{service.KeyAlgHMACSHA256, pb.KeyAlgorithm_KEY_ALG_HMAC_SHA256},
-		{service.KeyAlgHMACSHA384, pb.KeyAlgorithm_KEY_ALG_HMAC_SHA384},
-		{service.KeyAlgHMACSHA512, pb.KeyAlgorithm_KEY_ALG_HMAC_SHA512},
-		{"unknown", pb.KeyAlgorithm_KEY_ALG_UNSPECIFIED},
-		{"", pb.KeyAlgorithm_KEY_ALG_UNSPECIFIED},
-	}
-
-	for _, tt := range tests {
-		t.Run(string(tt.input), func(t *testing.T) {
-			result := convertServiceKeyAlgorithmToProto(tt.input)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 // TestServiceToProtoKeyAlgorithmString_Coverage tests string to proto key algorithm conversion for coverage.
 func TestServiceToProtoKeyAlgorithmString_Coverage(t *testing.T) {
 	tests := []struct {
@@ -2015,126 +1848,6 @@ func TestKMSGetSupportedAlgorithms_NotConnected(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Contains(t, err.Error(), "client has been closed")
-}
-
-// TestKMSCreateDEK_NilRequest tests KMSCreateDEK with nil request.
-func TestKMSCreateDEK_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSCreateDEK(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-// TestKMSGetDEK_NilRequest tests KMSGetDEK with nil request.
-func TestKMSGetDEK_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSGetDEK(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-// TestKMSRotateDEK_NilRequest tests KMSRotateDEK with nil request.
-func TestKMSRotateDEK_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSRotateDEK(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-// TestKMSDeleteDEK_NilRequest tests KMSDeleteDEK with nil request.
-func TestKMSDeleteDEK_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSDeleteDEK(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-// TestKMSGetDEKStatus_NilRequest tests KMSGetDEKStatus with nil request.
-func TestKMSGetDEKStatus_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSGetDEKStatus(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-// TestKMSSetDefaultDEK_NilRequest tests KMSSetDefaultDEK with nil request.
-func TestKMSSetDefaultDEK_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSSetDefaultDEK(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-// TestKMSSetDEKSafety_NilRequest tests KMSSetDEKSafety with nil request.
-func TestKMSSetDEKSafety_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSSetDEKSafety(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-// TestKMSClearDEKSafety_NilRequest tests KMSClearDEKSafety with nil request.
-func TestKMSClearDEKSafety_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSClearDEKSafety(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-// TestKMSStartReencryption_NilRequest tests KMSStartReencryption with nil request.
-func TestKMSStartReencryption_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSStartReencryption(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
-}
-
-// TestKMSGetReencryptionProgress_NilRequest tests KMSGetReencryptionProgress with nil request.
-func TestKMSGetReencryptionProgress_NilRequest(t *testing.T) {
-	client := &Client{}
-
-	ctx := context.Background()
-	resp, err := client.KMSGetReencryptionProgress(ctx, nil)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "request cannot be nil")
 }
 
 // TestProtoToServiceKeyAlgorithm_Additional tests additional algorithm conversions.

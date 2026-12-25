@@ -94,6 +94,7 @@ steps are done in on a live node.
      require_green_checks: true
      reviewers: {codex: openai}
    max_review_rounds: 3
+   open_pr_cap: 3        # required, no default: non-draft open PRs allowed (SF-TR-01)
    ```
 
    Bind refuses a project whose repository host or signing policy the

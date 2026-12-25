@@ -24,14 +24,16 @@ export interface WorkItem {
     title: string;
     description: string;
     priority: number;
-    dependencies: string[];
-    backend: string;
-    required_capabilities: string[];
-    required_role: string;
-    secret_refs: string[];
-    max_retries: number;
-    parallelizable: boolean;
-    fallback_backend: string;
+    dependencies?: string[];
+    backend?: string;
+    required_capabilities?: string[];
+    required_role?: string;
+    secret_refs?: string[];
+    max_retries?: number;
+    parallelizable?: boolean;
+    fallback_backend?: string;
+    host_affinity?: string;
+    host_affinity_strict?: boolean;
 }
 export interface JobConfig {
     tenant_id: string;
@@ -582,6 +584,8 @@ export interface AgentRoleSpec {
     env: Record<string, string>;
     sandboxed: boolean;
     container_image: string;
+    /** host_affinity optionally pins the role to one daemon hostname; empty lets the orchestrator pick any eligible host. */
+    host_affinity?: string;
     num_ctx: number;
     /** prompt_append is run-time prompt material appended to every session of this role. At most 64 KiB. */
     prompt_append?: string;
@@ -1018,6 +1022,7 @@ export interface CreateTaskRequest {
     team_name: string;
     description?: string;
     metadata?: Record<string, string>;
+    project_id?: string;
     host_affinity?: string;
     host_affinity_strict?: boolean;
     gpu_required?: boolean;
@@ -1036,10 +1041,15 @@ export interface CreateTaskResponse {
 }
 export interface DecomposeTaskRequest {
     tenant_id: string;
-    task_id: string;
+    task: string;
+    backend?: string;
+    model?: string;
+    project_ids?: string[];
+    use_rag?: boolean;
 }
 export interface DecomposeTaskResponse {
-    tasks: Task[];
+    work_items: WorkItem[];
+    timestamp: number;
 }
 export interface ClaimTaskRequest {
     tenant_id: string;
@@ -1282,6 +1292,26 @@ export interface VerifyAuthorizedResponse {
     /** The matching authorized entry. */
     entry: SSHAuthorizedEntry;
 }
+export interface AddAuthorizedKeyRequest {
+    /** Scope that owns the entry. */
+    scope: SSHScope;
+    /** Owner within the scope. */
+    owner: string;
+    /** Entry name, unique within scope/owner. */
+    name: string;
+    /** The authorized_keys line (public key). */
+    line: string;
+    /** Optional authorized_keys options (e.g. "restrict"). */
+    options?: string[];
+    /** Optional comment. */
+    comment?: string;
+}
+export interface ListAuthorizedKeysRequest {
+    /** Restrict the list to this scope. */
+    scope?: SSHScope;
+    /** Restrict the list to this owner. */
+    owner?: string;
+}
 export interface DeployFleetNodeSpec {
     host: string;
     ssh_user: string;
@@ -1420,7 +1450,7 @@ export interface ListPoliciesResponse {
     policies: IAMPolicy[];
     count: number;
 }
-export type KMSKeyStatus = 'active' | 'inactive' | 'pending_deletion' | 'destroyed';
+export type KMSKeyStatus = 'enabled' | 'disabled' | 'pending_deletion' | 'deleted';
 export interface KMSKey {
     id: string;
     name: string;
@@ -1518,50 +1548,6 @@ export interface SetDefaultKeyResponse {
     previous_default?: string;
     timestamp: string;
 }
-export interface RotateRootKeyResponse {
-    success: boolean;
-    message: string;
-    timestamp: string;
-}
-export interface RekeyRequest {
-    new_threshold: number;
-    new_total_shares: number;
-}
-export interface RekeyResponse {
-    shares: string[];
-    version: number;
-    timestamp: string;
-}
-export interface SealStatus {
-    sealed: boolean;
-    initialized: boolean;
-    mode?: string;
-    threshold: number;
-    total_shares: number;
-    shares_provided: number;
-    shares_received?: number;
-    tpm_available?: boolean;
-    cluster_nodes?: number;
-    version: number;
-    timestamp?: string;
-    cluster_name?: string;
-}
-export interface SealInitRequest {
-    secret_shares: number;
-    secret_threshold: number;
-}
-export interface SealInitResponse {
-    keys: string[];
-    root_token: string;
-}
-export interface UnsealRequest {
-    key: string;
-}
-export interface UnsealResponse {
-    sealed: boolean;
-    progress: number;
-    threshold: number;
-}
 export interface BarrierStatusResponse {
     /** True when the barrier is in sealed state. */
     sealed: boolean;
@@ -1571,6 +1557,10 @@ export interface BarrierStatusResponse {
     hardware_backed: boolean;
     /** RFC3339 timestamp recorded when the barrier was first initialized. */
     initialized_at?: string;
+    /** Shamir quorum threshold (M of N); absent unless the strategy is Shamir. */
+    shamir_threshold?: number;
+    /** Shamir share total (N); absent unless the strategy is Shamir. */
+    shamir_total?: number;
 }
 export interface BarrierInitRequest {
     /** Passphrase used to derive the master key. The REST client base64-encodes it. */
@@ -1583,22 +1573,6 @@ export interface BarrierUnsealRequest {
 export interface BarrierSealRequest {
     /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
     so_pin?: string;
-}
-export interface BarrierShamirInitRequest {
-    /** Optional passphrase used to derive the master key. The REST client base64-encodes it. */
-    secret: Uint8Array;
-    /** Minimum shares required to reconstruct the master key. */
-    threshold: number;
-    /** Total shares to generate. */
-    total_shares: number;
-}
-export interface BarrierShamirInitResponse {
-    /** Shamir shares for distribution. */
-    shares: string[];
-    /** Threshold required for reconstruction. */
-    threshold: number;
-    /** Total shares generated. */
-    total_shares: number;
 }
 export interface BarrierUnsealShareRequest {
     /** Single Shamir share. */
@@ -1621,14 +1595,16 @@ export interface BarrierRekeyRequest {
     threshold: number;
     /** New total share count. */
     total: number;
+    /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
+    so_pin?: string;
 }
 export interface BarrierRekeyResponse {
-    /** New Shamir shares. */
-    shares: string[];
     /** New threshold value. */
     threshold: number;
     /** New total share count. */
     total_shares: number;
+    /** Shares go-qrdb sealed to enrolled officers; share material is never returned. */
+    share_count: number;
 }
 /** TenantBarrierStrategy identifies how a tenant's barrier is sealed. */
 export type TenantBarrierStrategy = 'none' | 'passphrase' | 'shamir';
@@ -1687,14 +1663,16 @@ export interface BarrierGenerateRecoveryKeysRequest {
     threshold: number;
     /** Total recovery keys to generate. */
     total: number;
+    /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
+    so_pin?: string;
 }
 export interface BarrierRecoveryKeysResponse {
-    /** Recovery key values for distribution. */
-    keys: string[];
     /** Threshold required for recovery. */
     threshold: number;
     /** Total recovery keys generated. */
     total: number;
+    /** Recovery shares go-qrdb sealed to officers; key material is never returned. */
+    share_count: number;
 }
 export interface BarrierRecoverWithKeysRequest {
     /** Recovery keys used to unseal. */
@@ -1939,7 +1917,11 @@ export interface ClusterStatusResponse {
     healthy: boolean;
     timestamp: string;
 }
-/** ClusterNodeInfo is one cluster member as GET /api/v1/cluster/nodes reports it. */
+/**
+ * ClusterNodeInfo is one cluster member as GET /api/v1/cluster/nodes reports
+ * it, and the leader inside ClusterLeaderResponse. Mirrors the Go REST
+ * rest.ClusterNodeInfo.
+ */
 export interface ClusterNodeInfo {
     node_id: number;
     address: string;
@@ -1949,36 +1931,73 @@ export interface ClusterNodeInfo {
     version: string;
     uptime_seconds: number;
 }
-/** ListClusterNodesResponse is the wire shape returned by GET /api/v1/cluster/nodes. */
-export interface ListClusterNodesResponse {
-    nodes: ClusterNodeInfo[];
-    total_count: number;
+export interface ClusterLeaderResponse {
+    leader: ClusterNodeInfo;
     timestamp: string;
 }
-/** @deprecated Use BarrierStatusResponse. */
-export type SealStatusResponse = BarrierStatusResponse;
-/** @deprecated Use BarrierInitRequest. */
-export type SealBarrierInitRequest = BarrierInitRequest;
-/** @deprecated Use BarrierUnsealRequest. */
-export type SealBarrierUnsealRequest = BarrierUnsealRequest;
-/** @deprecated Use BarrierShamirInitRequest. */
-export type SealShamirInitRequest = BarrierShamirInitRequest;
-/** @deprecated Use BarrierShamirInitResponse. */
-export type SealShamirInitResponse = BarrierShamirInitResponse;
-/** @deprecated Use BarrierUnsealShareRequest. */
-export type SealUnsealShareRequest = BarrierUnsealShareRequest;
-/** @deprecated Use BarrierUnsealShareResponse. */
-export type SealUnsealShareResponse = BarrierUnsealShareResponse;
-/** @deprecated Use BarrierRekeyRequest. */
-export type SealRekeyRequest = BarrierRekeyRequest;
-/** @deprecated Use BarrierRekeyResponse. */
-export type SealRekeyResponse = BarrierRekeyResponse;
-/** @deprecated Use BarrierGenerateRecoveryKeysRequest. */
-export type SealGenerateRecoveryKeysRequest = BarrierGenerateRecoveryKeysRequest;
-/** @deprecated Use BarrierRecoveryKeysResponse. */
-export type SealRecoveryKeysResponse = BarrierRecoveryKeysResponse;
-/** @deprecated Use BarrierRootTokenResponse. */
-export type SealRootTokenResponse = BarrierRootTokenResponse;
+export interface ShardLeaderResponse {
+    shard_id: number;
+    leader_id: number;
+    leader_address?: string;
+    term?: number;
+    valid: boolean;
+}
+export interface RebalanceRequest {
+    strategy?: string;
+    target_shard_count?: number;
+}
+export interface RebalanceResponse {
+    operation_id: string;
+    started: boolean;
+    status: string;
+    timestamp: string;
+}
+export interface RebalanceStatusResponse {
+    operation_id?: string;
+    status: string;
+    shards_moved?: number;
+    total_shards?: number;
+    percent_complete: number;
+    elapsed_time: number;
+    timestamp: string;
+}
+export interface RebalancePlanResponse {
+    current_shards: number;
+    target_shards: number;
+    strategy: string;
+    estimated_time: number;
+    timestamp: string;
+}
+export interface MigrationRequest {
+    source_shard_id: number;
+    target_shard_id: number;
+    entity_types?: string[];
+}
+export interface MigrationResponse {
+    operation_id: string;
+    status: string;
+    source_shard_id: number;
+    target_shard_id: number;
+    estimated_time: number;
+    timestamp: string;
+}
+export interface MigrationStatusResponse {
+    operation_id: string;
+    status: string;
+    keys_processed: number;
+    bytes_processed: number;
+    estimated_total?: number;
+    percent_complete: number;
+    elapsed_time: number;
+    estimated_remaining?: number;
+    current_rate?: number;
+    timestamp: string;
+}
+export interface CancelMigrationResponse {
+    operation_id: string;
+    cancelled: boolean;
+    message: string;
+}
 export interface InferenceRequest {
     backend: string;
     model?: string;

@@ -15,8 +15,11 @@ package orchestration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"path"
+	"reflect"
 	"strconv"
 	"strings"
 )
@@ -221,6 +224,15 @@ type ContainerSpec struct {
 	// knows its own build/test memory headroom.
 	MemoryBytes int64 `json:"memory_bytes,omitempty"`
 
+	// MilliCPU is the container's CPU limit in thousandths of a CPU
+	// (--cpus). Zero leaves the runtime's own default, which is unbounded.
+	// Measured only when set, so a spec without it keeps its digest.
+	MilliCPU int64 `json:"milli_cpu,omitempty"`
+
+	// ReadOnlyRootfs mounts the container's root filesystem read-only
+	// (--read-only). Measured only when set.
+	ReadOnlyRootfs bool `json:"read_only_rootfs,omitempty"`
+
 	// PidsLimit bounds how many processes and threads the container may hold
 	// at once (--pids-limit). Zero leaves the runtime's own default, which is
 	// usually unbounded. A fork past the limit fails with EAGAIN inside the
@@ -310,10 +322,10 @@ type ContainerSpec struct {
 	TrustLabel string `json:"trust_label,omitempty"`
 
 	// MeasurementPCR is the PCR index extended with the image and
-	// configuration digest at measured launch (Tier 2). PCR 16 — the TCG
-	// debug/application register — is the conventional choice for
-	// application-supplied measurements and is what MeasurementPCRDefault
-	// resolves to.
+	// configuration digest at measured launch (Tier 2). Zero resolves to
+	// MeasurementPCRDefault, PCR 23, the TCG application-support register,
+	// which provisioning leaves at its reset value. PCR 16 carries the
+	// provisioned platform measurement and is not a launch register.
 	MeasurementPCR int `json:"measurement_pcr,omitempty"`
 
 	// MeasurementBank names the PCR bank hash algorithm used for measured
@@ -328,6 +340,18 @@ type ContainerSpec struct {
 	// runtime refuses a spec that still carries volumes, through Validate,
 	// rather than launch the workload without its storage.
 	Volumes []VolumeClaim `json:"volumes,omitempty"`
+
+	// ConfigRefs are the parameters and secrets the instance receives,
+	// by reference: ContainerConfigDigest measures the references, and a
+	// value is read only after the launch is measured, by ConfigResolver
+	// (see ResolveContainerConfig). A spec that carries them is launched
+	// only by a ConfigResolvingRuntime or after ResolveContainerConfig;
+	// Validate refuses it anywhere else, so nothing starts without them.
+	ConfigRefs []ContainerConfigRef `json:"config_refs,omitempty"`
+
+	// ConfigResolver resolves ConfigRefs for this launch. It is never
+	// serialized or measured.
+	ConfigResolver ConfigResolver `json:"-"`
 }
 
 // ContainerMount defines a mount between host and container.
@@ -377,10 +401,275 @@ var supportedMountTypes = map[string]struct{}{
 	MountTypeTmpfs:  {},
 }
 
-// Validate checks that the ContainerSpec has all required fields.
+// Configuration reference sources: where a ContainerConfigRef's value lives.
+const (
+	// ConfigSourceParameter is a path in the tenant's parameter store.
+	ConfigSourceParameter = "parameter"
+	// ConfigSourceSecret is a path in the tenant's secret store, released
+	// through go-xkms key release.
+	ConfigSourceSecret = "secret"
+)
+
+// ErrConfigUnresolved is matched by a launch refused because a spec still
+// carries configuration references no resolver has turned into values.
+var ErrConfigUnresolved = errors.New("container configuration references not resolved")
+
+// ContainerConfigRef is one reference to a configuration value the launch
+// resolves for the instance: a parameter or a secret, delivered as the
+// environment variable Env or as a file in the read-only directory mounted
+// at MountPath. Exactly one of Env and MountPath is set. The reference, not
+// its value, is part of the measured configuration (ContainerConfigDigest):
+// a value is read only after the launch is measured, and never enters the
+// measurement or the measurement log.
+type ContainerConfigRef struct {
+	Source string `json:"source"`
+	Path   string `json:"path"`
+	// Version pins a secret's version; zero is the current one.
+	Version   int64  `json:"version,omitempty"`
+	Env       string `json:"env,omitempty"`
+	MountPath string `json:"mount_path,omitempty"`
+}
+
+// ResolvedConfig is what a ConfigResolver delivers for a spec's references:
+// the environment variables they name, and the read-only mounts holding
+// the files they name.
+type ResolvedConfig struct {
+	Env    map[string]string
+	Mounts []ContainerMount
+}
+
+// ConfigResolver resolves a spec's ConfigRefs into values for one instance.
+// It is called once per launch, after the launch is measured and before the
+// container starts; an error fails the launch and nothing is started.
+type ConfigResolver interface {
+	ResolveConfig(ctx context.Context, refs []ContainerConfigRef) (*ResolvedConfig, error)
+}
+
+// ConfigResolvingRuntime is a runtime that resolves a spec's ConfigRefs
+// itself, after it measures the launch (TPMAttestingRuntime). A caller
+// hands such a runtime the spec with its references; any other runtime
+// refuses them (ContainerSpec.Validate), so the caller resolves them first
+// with ResolveContainerConfig.
+type ConfigResolvingRuntime interface {
+	ResolvesConfigAfterMeasure() bool
+}
+
+// ResolvesConfig reports whether rt, or the runtime it wraps
+// (RuntimeUnwrapper), resolves a spec's ConfigRefs itself.
+func ResolvesConfig(rt any) bool {
+	r, ok := rt.(ConfigResolvingRuntime)
+	if !ok {
+		var u RuntimeUnwrapper
+		if u, ok = rt.(RuntimeUnwrapper); ok {
+			r, ok = RuntimeAs[ConfigResolvingRuntime](u.Unwrap())
+		}
+	}
+	return ok && r.ResolvesConfigAfterMeasure()
+}
+
+// ResolveContainerConfig answers the spec a runtime launches: spec itself
+// when it carries no ConfigRefs, otherwise a copy holding the values
+// spec.ConfigResolver delivered, merged into its environment and mounts,
+// with the references and the resolver cleared. spec is left unchanged, so
+// the configuration that was measured stays the one with references. A
+// resolver error, a missing resolver, or a value for a variable the spec
+// already sets refuses the launch.
+func ResolveContainerConfig(ctx context.Context, spec *ContainerSpec) (*ContainerSpec, error) {
+	if spec == nil || len(spec.ConfigRefs) == 0 {
+		return spec, nil
+	}
+	if err := validateConfigRefs(spec); err != nil {
+		return nil, err
+	}
+	resolved, err := spec.ConfigResolver.ResolveConfig(ctx, append([]ContainerConfigRef(nil), spec.ConfigRefs...))
+	if err != nil {
+		return nil, fmt.Errorf("resolve the configuration of %s: %w", spec.Name, err)
+	}
+	if resolved == nil {
+		return nil, fmt.Errorf("%w: the resolver of %s delivered nothing", ErrConfigUnresolved, spec.Name)
+	}
+	out := *spec
+	out.ConfigRefs = nil
+	out.ConfigResolver = nil
+	out.Env = make(map[string]string, len(spec.Env)+len(resolved.Env))
+	for k, v := range spec.Env {
+		out.Env[k] = v
+	}
+	for _, ref := range spec.ConfigRefs {
+		if ref.Env == "" {
+			continue
+		}
+		v, ok := resolved.Env[ref.Env]
+		if !ok {
+			return nil, fmt.Errorf("%w: no value delivered for environment variable %q (%s %s)", ErrConfigUnresolved, ref.Env, ref.Source, ref.Path)
+		}
+		out.Env[ref.Env] = v
+	}
+	for name := range resolved.Env {
+		if !configRefsNameEnv(spec.ConfigRefs, name) {
+			return nil, &InputValidationError{Field: "config_refs", Message: "the resolver delivered environment variable " + name + ", which no reference names"}
+		}
+	}
+	if out.Mounts, err = resolvedConfigMounts(spec, resolved.Mounts); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// resolvedConfigMounts answers spec's mounts followed by the delivered ones:
+// exactly one read-only bind mount at each mount path a reference names, and
+// no other.
+func resolvedConfigMounts(spec *ContainerSpec, delivered []ContainerMount) ([]ContainerMount, error) {
+	pending := make(map[string]bool, len(spec.ConfigRefs))
+	for _, ref := range spec.ConfigRefs {
+		if ref.MountPath != "" {
+			pending[ref.MountPath] = true
+		}
+	}
+	for i := range delivered {
+		m := &delivered[i]
+		if !pending[m.Target] {
+			return nil, &InputValidationError{Field: "config_refs", Message: "the resolver delivered a mount at " + strconv.Quote(m.Target) + ", which no reference names or which it already delivered"}
+		}
+		if m.Type != MountTypeBind || !m.ReadOnly {
+			return nil, &InputValidationError{Field: "config_refs", Message: "the resolver delivered a mount at " + strconv.Quote(m.Target) + " that is not a read-only " + MountTypeBind + " mount"}
+		}
+		if err := m.Validate(); err != nil {
+			return nil, err
+		}
+		delete(pending, m.Target)
+	}
+	for _, ref := range spec.ConfigRefs {
+		if pending[ref.MountPath] {
+			return nil, fmt.Errorf("%w: no mount delivered at %q (%s %s)", ErrConfigUnresolved, ref.MountPath, ref.Source, ref.Path)
+		}
+	}
+	return append(append([]ContainerMount(nil), spec.Mounts...), delivered...), nil
+}
+
+// configRefsNameEnv reports whether one of refs is delivered as name.
+func configRefsNameEnv(refs []ContainerConfigRef, name string) bool {
+	for _, ref := range refs {
+		if ref.Env == name {
+			return true
+		}
+	}
+	return false
+}
+
+// validateConfigRefs checks spec's references (validateConfigRefShapes) and
+// that a spec with references names its resolver.
+func validateConfigRefs(spec *ContainerSpec) error {
+	if len(spec.ConfigRefs) > 0 && nilConfigResolver(spec.ConfigResolver) {
+		return fmt.Errorf("%w: %d reference(s) and no resolver", ErrConfigUnresolved, len(spec.ConfigRefs))
+	}
+	return validateConfigRefShapes(spec)
+}
+
+// nilConfigResolver reports whether r is nil or holds a nil value. The zero
+// value of a type that needs no state is a resolver.
+func nilConfigResolver(r ConfigResolver) bool {
+	if r == nil {
+		return true
+	}
+	switch v := reflect.ValueOf(r); v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+// validateConfigRefShapes checks spec's references: each names a known source
+// and a path, and exactly one of an environment variable no other entry
+// sets or a clean absolute mount path nothing else is mounted at.
+func validateConfigRefShapes(spec *ContainerSpec) error {
+	if len(spec.ConfigRefs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(spec.ConfigRefs))
+	mounted := make(map[string]bool, len(spec.Mounts)+len(spec.ConfigRefs))
+	for _, m := range spec.Mounts {
+		mounted[path.Clean(m.Target)] = true
+	}
+	for i, ref := range spec.ConfigRefs {
+		field := "config_refs[" + intToStr(i) + "]"
+		switch ref.Source {
+		case ConfigSourceParameter, ConfigSourceSecret:
+		default:
+			return &InputValidationError{Field: field + ".source", Message: "must be " + ConfigSourceParameter + " or " + ConfigSourceSecret}
+		}
+		if ref.Path == "" {
+			return &InputValidationError{Field: field + ".path", Message: "cannot be empty"}
+		}
+		if ref.Version < 0 {
+			return &InputValidationError{Field: field + ".version", Message: "cannot be negative"}
+		}
+		if (ref.Env == "") == (ref.MountPath == "") {
+			return &InputValidationError{Field: field, Message: "exactly one of env and mount_path must be set"}
+		}
+		if ref.Env == "" {
+			if err := validateConfigMountPath(field+".mount_path", ref.MountPath, mounted); err != nil {
+				return err
+			}
+			mounted[ref.MountPath] = true
+			continue
+		}
+		if _, set := spec.Env[ref.Env]; set || seen[ref.Env] {
+			return &InputValidationError{Field: field + ".env", Message: "variable " + ref.Env + " is set twice"}
+		}
+		if err := validateContainerEnv(map[string]string{ref.Env: ""}); err != nil {
+			return err
+		}
+		seen[ref.Env] = true
+	}
+	return nil
+}
+
+// validateConfigMountPath checks a reference's mount path: a clean absolute
+// path other than /, that a --mount value can carry, and that is not in
+// mounted.
+func validateConfigMountPath(field, target string, mounted map[string]bool) error {
+	if !path.IsAbs(target) || path.Clean(target) != target || target == "/" {
+		return &InputValidationError{Field: field, Message: "must be a clean absolute path other than /"}
+	}
+	if strings.ContainsAny(target, mountSpecReserved) {
+		return &InputValidationError{Field: field, Message: mountSpecReservedMessage}
+	}
+	if mounted[target] {
+		return &InputValidationError{Field: field, Message: "is mounted twice"}
+	}
+	return nil
+}
+
+// Validate checks that the ContainerSpec has all required fields. A spec
+// that still carries ConfigRefs is refused (ErrConfigUnresolved): only a
+// ConfigResolvingRuntime launches one, after measuring it, and every other
+// runtime must be handed the resolved spec (ResolveContainerConfig).
 func (s *ContainerSpec) Validate() error {
+	if len(s.ConfigRefs) > 0 {
+		return fmt.Errorf("%w: %d reference(s) on a runtime that does not resolve them", ErrConfigUnresolved, len(s.ConfigRefs))
+	}
+	return s.validateLaunch()
+}
+
+// validateMeasured is what the measured launch checks: the spec as
+// Validate checks it, with its ConfigRefs, which it resolves after the
+// measurement, allowed when they are valid.
+func (s *ContainerSpec) validateMeasured() error {
+	if err := validateConfigRefs(s); err != nil {
+		return err
+	}
+	return s.validateLaunch()
+}
+
+// validateLaunch checks every field but ConfigRefs.
+func (s *ContainerSpec) validateLaunch() error {
 	if s.Image == "" {
 		return &InputValidationError{Field: "image", Message: "cannot be empty"}
+	}
+	if s.MilliCPU < 0 {
+		return &InputValidationError{Field: "milli_cpu", Message: "must not be negative"}
 	}
 	if s.MemoryBytes < 0 {
 		return &InputValidationError{Field: "memory_bytes", Message: "cannot be negative"}
@@ -423,6 +712,14 @@ func (s *ContainerSpec) Validate() error {
 	return s.validateTrust()
 }
 
+// mountSpecReserved holds the characters that end or quote a field of the
+// CSV value MountSpec renders. A path that carries one would add mount
+// options of its own, another source among them.
+const (
+	mountSpecReserved        = ",\"\r\n"
+	mountSpecReservedMessage = "cannot contain a comma, a double quote or a line break"
+)
+
 // Validate checks that the ContainerMount has all required fields.
 func (m *ContainerMount) Validate() error {
 	if m.Type != "" {
@@ -457,6 +754,21 @@ func (m *ContainerMount) Validate() error {
 	}
 	if m.Target == "" {
 		return &InputValidationError{Field: "target", Message: "cannot be empty"}
+	}
+	return m.validateMountSpec()
+}
+
+// validateMountSpec refuses a typed mount whose paths MountSpec cannot carry.
+// An untyped mount is rendered by Format, which has no fields.
+func (m *ContainerMount) validateMountSpec() error {
+	if m.Type == "" {
+		return nil
+	}
+	if strings.ContainsAny(m.Source, mountSpecReserved) {
+		return &InputValidationError{Field: "source", Message: mountSpecReservedMessage}
+	}
+	if strings.ContainsAny(m.Target, mountSpecReserved) {
+		return &InputValidationError{Field: "target", Message: mountSpecReservedMessage}
 	}
 	return nil
 }

@@ -339,7 +339,9 @@ func sdlcBindingToProto(b *sdlc.ProjectBinding) *pb.ProjectBinding {
 		WorkerPromptAppend: b.WorkerPromptAppend,
 		TriagePromptAppend: b.TriagePromptAppend,
 		Rulers:             append([]string(nil), b.Rulers...),
-		MergeTrain:         &pb.MergeTrainPolicy{Disabled: b.MergeTrain.Disabled, MaxSize: int32(b.MergeTrain.MaxSize)},
+		Profile:            b.Profile,
+		OpenPrCap:          int32(b.OpenPRCap),
+		Hooks:              sdlcHooksToProto(b.Hooks),
 		Clustering:         &pb.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: int32(b.Clustering.MaxSize)},
 		Triage:             agentRefToProto(b.Triage),
 		Strategy:           b.Strategy,
@@ -393,9 +395,9 @@ func sdlcBindingFromProto(p *pb.ProjectBinding) *sdlc.ProjectBinding {
 	b.WorkerPromptAppend = p.WorkerPromptAppend
 	b.TriagePromptAppend = p.TriagePromptAppend
 	b.Rulers = append([]string(nil), p.Rulers...)
-	if p.MergeTrain != nil {
-		b.MergeTrain = sdlc.MergeTrainPolicy{Disabled: p.MergeTrain.Disabled, MaxSize: int(p.MergeTrain.MaxSize)}
-	}
+	b.Profile = p.Profile
+	b.OpenPRCap = int(p.OpenPrCap)
+	b.Hooks = sdlcHooksFromProto(p.Hooks)
 	if p.Clustering != nil {
 		b.Clustering = sdlc.ClusteringPolicy{Disabled: p.Clustering.Disabled, MaxSize: int(p.Clustering.MaxSize)}
 	}
@@ -415,6 +417,34 @@ func sdlcBindingFromProto(p *pb.ProjectBinding) *sdlc.ProjectBinding {
 		}
 	}
 	return b
+}
+
+// sdlcHooksFromProto maps the hook settings off the wire; no message is no
+// settings.
+func sdlcHooksFromProto(p *pb.HookConfig) sdlc.HookConfig {
+	if p == nil {
+		return sdlc.HookConfig{}
+	}
+	return sdlc.HookConfig{
+		Format:    append([]string(nil), p.Format...),
+		Lint:      append([]string(nil), p.Lint...),
+		BugLabels: append([]string(nil), p.BugLabels...),
+		TestPaths: append([]string(nil), p.TestPaths...),
+	}
+}
+
+// sdlcHooksToProto maps the hook settings onto the wire; a binding without any
+// sends no message.
+func sdlcHooksToProto(h sdlc.HookConfig) *pb.HookConfig {
+	if len(h.Format)+len(h.Lint)+len(h.BugLabels)+len(h.TestPaths) == 0 {
+		return nil
+	}
+	return &pb.HookConfig{
+		Format:    append([]string(nil), h.Format...),
+		Lint:      append([]string(nil), h.Lint...),
+		BugLabels: append([]string(nil), h.BugLabels...),
+		TestPaths: append([]string(nil), h.TestPaths...),
+	}
 }
 
 // sdlcReviewerToProto maps one reviewer profile onto the wire, keeping the

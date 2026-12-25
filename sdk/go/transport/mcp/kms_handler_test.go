@@ -570,13 +570,14 @@ func TestKMSMCP_ImportKey(t *testing.T) {
 			req: &kmsclient.ImportKeyRequest{
 				KeyMaterial: kmsImportMaterial, WrappingKeyID: "wrap-1", Name: "imported",
 				Description: "imported signing key", Algorithm: kmsclient.AlgorithmED25519,
-				Usage: []kmsclient.KeyUsage{kmsclient.KeyUsageSign, kmsclient.KeyUsageVerify},
-				Tags:  map[string]string{"team": "release"},
+				Usage:      []kmsclient.KeyUsage{kmsclient.KeyUsageSign, kmsclient.KeyUsageVerify},
+				Tags:       map[string]string{"team": "release"},
+				Exportable: true,
 			},
 			wantArgs: map[string]interface{}{
 				"name": "imported", "algorithm": "ED25519", "wrapping_key_id": "wrap-1",
 				"description": "imported signing key", "usage": []interface{}{"sign", "verify"},
-				"tags": map[string]interface{}{"team": "release"},
+				"tags": map[string]interface{}{"team": "release"}, "exportable": true,
 			},
 		},
 		{
@@ -588,6 +589,7 @@ func TestKMSMCP_ImportKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 				wantTool:   "quicbaas_kms_import_key",
+				opts:       []Option{WithInsecurePlaintextCredentials()},
 				assertArgs: assertKMSImportArgs(tc.wantArgs),
 				result: map[string]interface{}{
 					"key_id": "imported", "name": "imported", "algorithm": "ED25519",
@@ -792,7 +794,8 @@ func TestKMSMCP_WriteVerbs_MissingKeyID(t *testing.T) {
 	}
 	for tool, call := range kmsWriteVerbCalls {
 		t.Run(tool, func(t *testing.T) {
-			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{wantTool: tool, result: results[tool]})
+			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{wantTool: tool, result: results[tool],
+				opts: []Option{WithInsecurePlaintextCredentials()}})
 			defer cleanup()
 
 			if err := call(kmsclient.NewClient(tr)); sdkerrors.Code(err) != sdkerrors.CodeInternal {
@@ -821,6 +824,7 @@ func TestKMSMCP_WriteVerbs_ToolError(t *testing.T) {
 		t.Run(tool, func(t *testing.T) {
 			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 				wantTool:      tool,
+				opts:          []Option{WithInsecurePlaintextCredentials()},
 				result:        map[string]interface{}{"error": "key not found"},
 				toolError:     true,
 				toolErrorCode: MCPResourceNotFound,
@@ -1705,11 +1709,12 @@ func TestKMSMCP_UnwrapKey(t *testing.T) {
 			name: "every optional field",
 			req: &kmsclient.UnwrapKeyRequest{KeyID: "key-2", WrappingKeyID: "wrap-1",
 				WrappingAlgorithm: kmsclient.WrapAlgRSAOAEPSHA256, WrappedMaterial: wrapped,
-				Algorithm: kmsclient.AlgorithmED25519, Name: "imported", SourceKeyID: "key-1", SourceVersion: 3},
+				Algorithm: kmsclient.AlgorithmED25519, Name: "imported", SourceKeyID: "key-1", SourceVersion: 3,
+				Exportable: true},
 			wantArgs: map[string]interface{}{
 				"key_id": "key-2", "wrapping_key_id": "wrap-1", "wrapping_algorithm": "RSA-OAEP-SHA256",
 				"wrapped_key": base64.StdEncoding.EncodeToString(wrapped), "algorithm": "ED25519",
-				"name": "imported", "source_key_id": "key-1", "source_version": float64(3),
+				"name": "imported", "source_key_id": "key-1", "source_version": float64(3), "exportable": true,
 			},
 			result: map[string]interface{}{
 				"key_id": "key-2", "version": 4, "algorithm": "ED25519", "status": "enabled",

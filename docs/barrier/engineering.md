@@ -25,8 +25,7 @@ go-qrdb (database layer)
   ├── pkg/seal/TenantBarrier            ← per-tenant namespaced encryption
   ├── pkg/seal/TenantKeyManager         ← per-tenant DEK envelope encryption
   ├── pkg/seal/ShareExchangeCoordinator ← cluster auto-unseal coordination
-  ├── pkg/dek/ClusterDEKManager         ← cluster-wide DEK with envelope encryption
-  └── pkg/dek/TenantDEKManager          ← per-tenant DEK isolation
+  └── pkg/dek/Keyring                   ← per-tenant DEK keyring (a record in the tenant's store)
         │
         ▼
 go-xkms (KMS layer)
@@ -35,9 +34,13 @@ go-xkms (KMS layer)
   └── pkg/seal/CloudKMSStrategy         ← AWS/GCP/Azure KMS sealing
         │
         ▼
-go-quicbaas (application layer — SDK adapter only)
-  └── pkg/seal/BarrierSealManager       ← thin adapter over transport.BarrierClient
+go-quicbaas (application layer — no seal service of its own)
+  └── Security().Barrier()              ← go-qrdb's BarrierClient, served by
+                                          pkg/server/qrdb_barrier_servicer_proxy.go
 ```
+
+The `pkg/seal/*` and `pkg/dek/*` names above are go-qrdb's, go-quicraft's
+and go-xkms's packages. go-quicbaas has no `pkg/seal` or `pkg/barrier`.
 
 ### Key Hierarchy
 
@@ -48,8 +51,9 @@ Root Key (per node, sealed to strategy)
     │    └── DEK (derived via HKDF per epoch)
     │         └── Transparent encrypt/decrypt for all storage ops
     │
-    ├── Cluster DEK (go-qrdb/pkg/dek/ClusterDEKManager)
-    │    └── Tenant DEKs (go-qrdb/pkg/dek/TenantDEKManager)
+    ├── Tenant DEK keyring (go-qrdb/pkg/dek/Keyring) — stored under the tenant's
+    │    barrier (the system barrier for a prefix tenant); its keys are
+    │    independent random keys, not barrier epochs
     │
     ├── Shamir Shares (split for manual/auto unseal)
     │    └── ShareExchangeCoordinator for cluster auto-unseal
@@ -57,20 +61,18 @@ Root Key (per node, sealed to strategy)
     └── Recovery Keys (optional, split root key via Shamir)
 ```
 
-### BarrierSealManager
+### No QuicBaaS seal service
 
-`pkg/seal/BarrierSealManager` is a thin SDK adapter that implements `interfaces.BarrierManager` by delegating operations to `transport.BarrierClient` from the go-qrdb SDK. It:
-
-- Delegates seal lifecycle operations (init, unseal, seal, rekey) to the SDK client for non-EE paths
-- Does NOT import `go-qrdb/pkg/seal` directly
-- Does NOT perform share accumulation — that is handled by go-qrdb's `ExtendedBarrier`
-- Does NOT expose root keys through the transport layer (`GetRootKey` was removed for security)
-- Generates root tokens during initialization via the SDK
-- Tracks version numbers across rekey operations
+go-quicbaas keeps no seal manager, seal adapter or `BarrierManager` interface
+of its own (#1650). The system barrier is go-qrdb's `BarrierClient`, reached
+through `Security().Barrier()` and served over gRPC by the qrdb barrier
+servicer proxy (`pkg/server/qrdb_barrier_servicer_proxy.go`). The QuicBaaS
+gRPC service declares no Seal RPCs and the TS SDK has no `SealClient`;
+callers use the `Barrier*` verbs and `client.barrier`.
 
 **Enable-encryption (EE) is embedded-node-driven:** The service layer (`pkg/service/barrier_service.go`) dispatches enable-encryption operations to the embedded qrdb node (`s.qrdbNode` wired as an `EncryptionMigrator`), not to `transport.BarrierClient`. This ensures EE has direct access to cluster state, DEK provisioning, and fail-safe coordination without round-tripping through a network transport.
 
-All barrier logic (Shamir reconstruction, quorum tracking, encryption) lives in go-qrdb. QuicBaaS only adapts the SDK transport interface to its internal `SealManager` contract.
+All barrier logic (Shamir reconstruction, quorum tracking, encryption) lives in go-qrdb. QuicBaaS authorizes, audits and forwards; it adds no seal logic.
 
 ## Enable-Encryption (Barrier Migration)
 
@@ -289,8 +291,9 @@ quicbaas barrier status --output json
 ### Initialize
 
 ```bash
-# Initialize with 5 shares, threshold of 3
-quicbaas barrier init-shamir --total 5 --threshold 3
+# Initialize with 5 shares, threshold of 3. Shamir initialisation runs
+# during `quicbaasd init`; the `barrier init-shamir` verb was removed (#1830).
+quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
 
 # With recovery keys (generated separately after init)
 quicbaas barrier recovery generate --total 3 --threshold 2
@@ -478,7 +481,7 @@ This page is the operator-facing migration table.
 | `quicbaas seal status` | `quicbaas barrier status` | removed |
 | `quicbaas seal unseal --share <S>` | `quicbaas barrier unseal-shares --share <S>` | removed |
 | `quicbaas seal seal` | `quicbaas barrier seal` | removed |
-| `quicbaas seal init-shamir --threshold N --total M` | `quicbaas barrier init-shamir --threshold N --total M` | removed |
+| `quicbaas seal init-shamir --threshold N --total M` | `quicbaasd init --barrier-strategy shamir --threshold N --shares M` | removed |
 | `POST /api/v1/seal/status` | `GET /api/v1/barrier/status` | removed (#1559) |
 | `POST /api/v1/seal/unseal` | `POST /api/v1/barrier/unseal` | removed (#1559) |
 | `POST /api/v1/seal/init` | `POST /api/v1/barrier/initialize` | removed (#1559) |
@@ -510,7 +513,7 @@ status, err := barrierClient.Status(ctx)
 TypeScript SDK:
 
 ```ts
-// Old (still works for one release with console.warn)
+// Old (removed, #1650)
 import { SealClient } from '@quicbaas/sdk';
 const seal: SealClient = client.seal;
 
@@ -552,7 +555,8 @@ incompatible on-disk format. Operators must:
 2. Stop the old daemon.
 3. Move the old data directory aside (`mv data data.legacy`).
 4. Start the new daemon against an empty data dir.
-5. Run `quicbaas barrier init-shamir --threshold 2 --total 3` (or the
+5. Run `quicbaasd init --barrier-strategy shamir --threshold 2 --shares 3`
+   (the `barrier init-shamir` verb was removed, #1830) or the
    equivalent for software/hardware strategies).
 6. Run `quicbaas barrier unseal-shares --shares-file shares.txt`.
 7. Re-import data from the snapshot.
@@ -571,7 +575,8 @@ plaintext data dir would silently mask a corrupt-data scenario.
 
 ### Sunset timeline
 
-The legacy `/api/v1/seal/*` paths, the `SealClient` interfaces and the
-`quicbaas seal …` CLI verbs are removed (#1559); `Security().Barrier()` and
+The legacy `/api/v1/seal/*` paths, the Go SDK seal client and the
+`quicbaas seal …` CLI verbs are removed (#1559); the QuicBaaS Seal RPCs, the
+QuicBaaS seal manager and the TS `SealClient` are removed (#1650); `Security().Barrier()` and
 the `quicbaas barrier` group are the only seal and barrier paths. The
 `seal:` YAML key is covered under Daemon configuration above.

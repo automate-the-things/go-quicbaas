@@ -434,6 +434,7 @@ func newTestIAMServer(t *testing.T) (*IAMServer, *mockIAMService) {
 	// A subject named by its account id resolves to that account; the
 	// deletion RPCs record it as the actor.
 	srv.SetCallerAccounts(userIDCallerAccounts{})
+	allowArgumentWrites(srv)
 	return srv, svc
 }
 
@@ -560,7 +561,7 @@ func TestIAMServer_CreateUser_Success(t *testing.T) {
 	svc.On("CreateUser", mock.Anything, mock.AnythingOfType("*iam.User")).
 		Return(&iam.User{ID: 30001, TenantID: "t1", Email: "user@test.com"}, nil)
 
-	resp, err := srv.CreateUser(callerContext("t1"), &iampb.CreateUserRequest{
+	resp, err := srv.CreateUser(authenticatedCallerContext("t1"), &iampb.CreateUserRequest{
 		TenantId:   "t1",
 		Email:      "user@test.com",
 		Name:       "Test User",
@@ -1476,9 +1477,9 @@ func TestIAMServer_UpdatePolicy_Success(t *testing.T) {
 	resp, err := srv.UpdatePolicy(callerContext("t1"), &iampb.UpdatePolicyRequest{
 		TenantId:    "t1",
 		PolicyName:  "my-policy",
-		Description: "Updated",
+		Description: proto.String("Updated"),
 		Labels:      map[string]string{"env": "prod"},
-		Priority:    5,
+		Priority:    proto.Int32(5),
 	})
 
 	require.NoError(t, err)
@@ -1772,16 +1773,19 @@ func TestIAMServer_ListUserConsents_Success(t *testing.T) {
 // GDPR Data Export Operations
 // =============================================================================
 
+// The export's requester is the authenticated caller (30021), never the
+// requested_by the request names (30099).
 func TestIAMServer_RequestExport_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
+	srv.SetCallerAccounts(userIDCallerAccounts{})
 
 	svc.On("RequestExport", mock.Anything, "t1", uint64(30001), uint64(30021), mock.Anything, mock.Anything, mock.Anything).
 		Return(&iam.DataExportRequest{ID: "e1", TenantID: "t1", UserID: 30001}, nil)
 
-	resp, err := srv.RequestExport(callerContext("t1"), &iampb.RequestExportRequest{
+	resp, err := srv.RequestExport(sessionOwnerContext("t1", 30021), &iampb.RequestExportRequest{
 		TenantId:          "t1",
 		UserId:            "30001",
-		RequestedBy:       "30021",
+		RequestedBy:       "30099",
 		IncludeCategories: []string{"profile"},
 		ExcludeCategories: []string{"audit"},
 	})

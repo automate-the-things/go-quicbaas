@@ -51,6 +51,7 @@ Exit 2 is worth handling explicitly in any wrapper: it means "rebuild", not
 make build
 ```
 
-`engineering.md` covers the build-tag mechanics and the embedded frontend
-assets — in particular that a stale `frontend/dist` is embedded silently, so the
-frontend must be built before the Go build.
+`engineering.md` covers the build-tag mechanics and the embedded console
+assets — in particular that whatever is in `frontend/dist` is embedded silently,
+so a release copies the console's `dist/` (built in
+automate-the-things/quicbaas-console) there before the Go build.

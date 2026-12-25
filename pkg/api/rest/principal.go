@@ -18,6 +18,8 @@ package rest
 import (
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
+
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -106,6 +108,14 @@ func (s *Server) callerAccountID(w http.ResponseWriter, r *http.Request) (uint64
 // any other failure is reported as the service error it is. Writes the
 // response and returns false on failure.
 func (s *Server) resolveCallerAccount(w http.ResponseWriter, r *http.Request, subject interfaces.Subject) (uint64, bool) {
+	// A service token names no account: its subject may equal a username or
+	// email in the tenant, and resolving it would make that user the caller,
+	// as self and as the actor an audit event records.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(r.Context())) {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "caller is not a user"))
+		return 0, false
+	}
 	resolver, ok := s.service.(service.CallerAccountResolver)
 	if !ok {
 		RespondIAMError(w, r, http.StatusInternalServerError,
@@ -204,4 +214,35 @@ func subjectUserMatches(subject interfaces.Subject, userID string) bool {
 		return true
 	}
 	return subject.Username != "" && userID == subject.Username
+}
+
+// requireSelfOrPermissionInTenant admits a caller acting on their own
+// account, named in the userIDParam URL parameter, and otherwise requires
+// resource:action in tenantID. It narrows routes whose table grant is a user
+// permission but whose handler administers another account's credential
+// (owner ruling 361c): the tenant-admin grant still applies to cross-user
+// writes. It writes the error response and returns false when the caller is
+// refused.
+func (s *Server) requireSelfOrPermissionInTenant(w http.ResponseWriter, r *http.Request, tenantID, userIDParam, resource, action string) bool {
+	subject, ok := requireSubject(w, r)
+	if !ok {
+		return false
+	}
+	// A service token carries no bound user (UserID 0); its subject may still
+	// equal a username, so it never takes the self exemption.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(r.Context())) {
+		return s.authorizePermissionInTenant(w, r, tenantID, resource, action)
+	}
+	userID := chi.URLParam(r, userIDParam)
+	// Self holds only through the caller's resolved account ID. The subject's
+	// ID or username is no proof: a username may be all digits, so user "105"
+	// would otherwise pass as self for the user with ID 105.
+	matched, ok := callerAccountMatches(userID, s.lazyCallerAccount(w, r, subject))
+	if !ok {
+		return false
+	}
+	if matched {
+		return true
+	}
+	return s.authorizePermissionInTenant(w, r, tenantID, resource, action)
 }

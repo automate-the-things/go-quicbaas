@@ -29,7 +29,6 @@ import (
 var stagedComposeFiles = []string{
 	"test/integration/docker-compose.integration.yml",
 	"test/integration/docker-compose.seal.yml",
-	"test/e2e/docker-compose.e2e.yml",
 }
 
 // gomodauthMount is the Dockerfile instruction that reads the secret.

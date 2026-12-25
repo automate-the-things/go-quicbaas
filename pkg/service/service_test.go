@@ -10,6 +10,7 @@ package service
 
 import (
 	"context"
+
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -19,6 +20,7 @@ import (
 	stderrors "errors"
 	"math/big"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 type mockLoggerForAdapter struct {
@@ -997,8 +1000,6 @@ func (m *cov90MockClosingQRDBProvider) ForShard(_ uint64) (*qrdbsdk.Client, erro
 	return nil, stderrors.New("not implemented")
 }
 
-func (m *cov90MockClosingQRDBProvider) IsEmbedded() bool { return true }
-
 type svcBoostUser struct {
 	id       string
 	username string
@@ -1362,7 +1363,7 @@ func TestQueryService_Query_Success(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1410,7 +1411,7 @@ func TestQueryService_Query_RaftError(t *testing.T) {
 		ShardID:    1,
 	}
 
-	err = svc.Query(context.Background(), req, stream)
+	err = svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	require.Error(t, err)
 
 	var dErr *dberrors.QBError
@@ -1443,7 +1444,7 @@ func TestQueryService_Query_WithIndexFilter(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1479,7 +1480,7 @@ func TestQueryService_Query_DefaultShardID(t *testing.T) {
 	}
 
 	go func() {
-		_ = svc.Query(context.Background(), req, stream)
+		_ = svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	}()
 
 	// Verify query completes successfully (shardID 0 defaults to 1 internally)
@@ -1513,7 +1514,7 @@ func TestQueryService_Query_WithMetrics(t *testing.T) {
 	}
 
 	go func() {
-		_ = svc.Query(context.Background(), req, stream)
+		_ = svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	}()
 
 	// Wait for completion
@@ -1544,7 +1545,7 @@ func TestQueryService_Query_NilResult(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1579,7 +1580,7 @@ func TestQueryService_Query_InvalidIDParsing(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1617,7 +1618,7 @@ func TestQueryService_Query_EmptyValueIncluded(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -2401,7 +2402,7 @@ func TestQueryService_Query_EmptyEntityType(t *testing.T) {
 	}
 
 	stream := make(chan *QueryResponse, 1)
-	err := svc.queryService.Query(context.Background(), req, stream)
+	err := svc.queryService.Query(tenantctx.WithSystem(context.Background()), req, stream)
 
 	assert.Error(t, err)
 	qbErr, ok := err.(*dberrors.QBError)
@@ -2421,7 +2422,7 @@ func TestServiceImpl_Query_Delegation(t *testing.T) {
 	}
 
 	stream := make(chan *QueryResponse, 1)
-	err := svc.Query(context.Background(), req, stream)
+	err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	assert.Error(t, err)
 }
 
@@ -2757,6 +2758,7 @@ type vecTransport struct {
 	deleteVectorFn       func(ctx context.Context, req *qrdbtransport.DeleteVectorRequest) (*qrdbtransport.DeleteVectorResponse, error)
 	batchUpsertFn        func(ctx context.Context, req *qrdbtransport.BatchUpsertRequest) (*qrdbtransport.BatchUpsertResponse, error)
 	batchDeleteVectorsFn func(ctx context.Context, req *qrdbtransport.BatchDeleteVectorsRequest) (*qrdbtransport.BatchDeleteVectorsResponse, error)
+	updateMetadataFn     func(*qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error)
 }
 
 func (v *vecTransport) CreateNamespace(ctx context.Context, req *qrdbtransport.CreateNamespaceRequest) (*qrdbtransport.CreateNamespaceResponse, error) {
@@ -2824,6 +2826,9 @@ func (v *vecTransport) ListVectors(_ context.Context, _ *qrdbtransport.ListVecto
 }
 
 func (v *vecTransport) UpdateMetadata(_ context.Context, req *qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error) {
+	if v.updateMetadataFn != nil {
+		return v.updateMetadataFn(req)
+	}
 	return &qrdbtransport.UpdateVectorMetadataResponse{ID: req.ID, Version: 1, Success: true}, nil
 }
 
@@ -2935,6 +2940,45 @@ func (f *vecMockVectorIndexFactory) CreateIndex(config *interfaces.VectorIndexCo
 }
 
 func newVecSvcWithSDK(t *testing.T, namespace string, dimension uint32) (*vectorService, *vecMockStorage, *vecTransport, *vecMockVectorIndex) {
+	return newVecSvcWithStoredCount(t, namespace, dimension, 0)
+}
+
+// setStoredVectorCount makes storage report namespace as holding count
+// vectors. A fixture's count must match what its scans return: an index load
+// refuses to finish short of the stored count.
+func setStoredVectorCount(storage *vecMockStorage, namespace string, dimension uint32, count uint64) {
+	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
+		if ns == namespace {
+			return &interfaces.VectorNamespaceInfo{
+				Name: namespace, Dimension: dimension, VectorCount: count, DistanceMetric: "L2", IndexType: "HNSW",
+				CreatedAt: time.Now().UnixNano(), UpdatedAt: time.Now().UnixNano(),
+			}, nil
+		}
+		return nil, stderrors.New("namespace not found")
+	}
+}
+
+// namespaceInfoFromList makes storage's GetNamespaceInfo report the entry its
+// ListNamespaces fixture returns for a namespace, stored count included.
+func namespaceInfoFromList(storage *vecMockStorage) {
+	storage.getNamespaceInfoFn = func(ctx context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
+		list, err := storage.ListNamespaces(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			if list[i].Name == ns {
+				info := list[i]
+				return &info, nil
+			}
+		}
+		return nil, &qrdbtransport.NamespaceNotFoundError{Namespace: ns}
+	}
+}
+
+// newVecSvcWithStoredCount is newVecSvcWithSDK with namespace reporting count
+// stored vectors.
+func newVecSvcWithStoredCount(t *testing.T, namespace string, dimension uint32, count uint64) (*vectorService, *vecMockStorage, *vecTransport, *vecMockVectorIndex) {
 	t.Helper()
 
 	storage := newVecMockStorage()
@@ -2951,15 +2995,7 @@ func newVecSvcWithSDK(t *testing.T, namespace string, dimension uint32) (*vector
 		}, nil
 	}
 
-	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
-		if ns == namespace {
-			return &interfaces.VectorNamespaceInfo{
-				Name: namespace, Dimension: dimension, VectorCount: 5, DistanceMetric: "L2", IndexType: "HNSW",
-				CreatedAt: time.Now().UnixNano(), UpdatedAt: time.Now().UnixNano(),
-			}, nil
-		}
-		return nil, stderrors.New("namespace not found")
-	}
+	setStoredVectorCount(storage, namespace, dimension, count)
 
 	svc := &vectorService{
 		storage:        storage,
@@ -2972,7 +3008,14 @@ func newVecSvcWithSDK(t *testing.T, namespace string, dimension uint32) (*vector
 		indexFactory:   factory,
 	}
 	svc.initMetrics()
-	svc.indexes[namespace] = mockIndex
+	svc.indexes[vectorIndexKey("", namespace)] = mockIndex
+	// A namespace written as "tenant/<id>/<ns>" is what tenant <id>'s "<ns>"
+	// scopes to; tests reach it in that tenant, so seed that tenant's key too.
+	if rest, ok := strings.CutPrefix(namespace, "tenant/"); ok {
+		if tenantID, _, found := strings.Cut(rest, "/"); found {
+			svc.indexes[vectorIndexKey(tenantID, namespace)] = mockIndex
+		}
+	}
 
 	return svc, storage, vt, mockIndex
 }

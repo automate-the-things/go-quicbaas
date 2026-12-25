@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1620,6 +1620,41 @@ func TestRunBackupDeleteCommandEdgeCases(t *testing.T) {
 			} else {
 				assert.NoError(t, err)
 			}
+		})
+	}
+}
+
+// TestRunBackupDeleteCommandRejectsInvalidID pins that delete refuses an ID that is not a single safe name before any client is built, so no transport (the gRPC stub included) can report it deleted.
+func TestRunBackupDeleteCommandRejectsInvalidID(t *testing.T) {
+	originalFactory := backupClientFactory
+	defer func() { backupClientFactory = originalFactory }()
+
+	called := false
+	backupClientFactory = func() (BackupClient, error) {
+		called = true
+		return &MockBackupClient{
+			DeleteBackupFunc: func(ctx context.Context, req *BackupDeleteRequest) (*cli.BackupDeleteResponse, error) {
+				return &cli.BackupDeleteResponse{BackupID: req.BackupID, Deleted: true, Timestamp: time.Now()}, nil
+			},
+		}, nil
+	}
+
+	for _, id := range []string{"..", ".", "x/../backup-1", "a/b", "", "-leading-dash"} {
+		t.Run(id, func(t *testing.T) {
+			called = false
+			cmd := newBackupDeleteCommand()
+			backupDeleteForce = true
+			backupStoragePath = ""
+			backupOutputFormat = "table"
+
+			err := cmd.RunE(cmd, []string{id})
+
+			var cliErr *BackupCLIError
+			require.ErrorAs(t, err, &cliErr)
+			assert.Equal(t, "invalid backup ID", cliErr.Message)
+			var idErr *backup.InvalidBackupIDError
+			assert.ErrorAs(t, err, &idErr)
+			assert.False(t, called, "no backup client may be built for an invalid ID")
 		})
 	}
 }

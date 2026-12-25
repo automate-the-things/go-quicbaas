@@ -56,13 +56,25 @@ func (h *IAMHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
+	// A session is the tenant's credential: the system admin may not create
+	// one in another tenant.
+	ctx, tenantID, ok := h.server.urlTenantDataOut(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
 
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	// An admin-created session carries mfa_verified, device trust and expiry
+	// straight from the request body: it keeps the tenant-admin grant for
+	// every caller (owner ruling 361c), so the route's users:update alone,
+	// which a profile editor holds, never creates one. The grant is
+	// tenants:delete, the one the tenant's own admin holds in its tenant:
+	// tenants:create is cross-scope, held by no tenant identity, and the
+	// system caller is refused above.
+	if !h.server.authorizePermissionInTenant(w, r, tenantID, "tenants", "delete") {
 		return
 	}
 
@@ -565,8 +577,47 @@ func (h *IAMHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 	RespondNoContent(w, r)
 }
 
+// revokeCallerCredentials ends the access and refresh credentials the
+// caller's account (qrdb user id callerID) holds in tenantID, through the
+// OIDC provider that stored them. Only credentials whose recorded owner is
+// callerID are revoked: a subject string can name another account or
+// principal, so no pass selects by subject. It writes the error response and returns false when the provider is
+// unavailable (503) or a credential could not be revoked (500): a logout that
+// left a credential usable must not report success.
+func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Request, tenantID string, callerID uint64) bool {
+	oidcProvider, ok := h.server.service.(interface {
+		GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error)
+	})
+	if !ok {
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
+		return false
+	}
+	provider, err := oidcProvider.GetOIDCProvider(r.Context())
+	if err != nil || provider == nil {
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
+		return false
+	}
+	// Credentials are owned by the account's immutable uid, which the caller
+	// resolved: the subject string differs by login method and can name
+	// another account.
+	if _, err := provider.RevokeSubjectCredentials(r.Context(), tenantID, callerID); err != nil {
+		h.server.logger.WithError(err).Error("iam.sessions: failed to revoke login credentials")
+		RespondIAMError(w, r, http.StatusInternalServerError,
+			NewIAMAPIError(ErrInternalError, "failed to revoke login credentials"))
+		return false
+	}
+	return true
+}
+
 // RevokeAllSessions handles DELETE /api/v1/iam/sessions - Revoke all of the
 // authenticated caller's sessions (logout everywhere).
+//
+// Without an except session it first ends the caller's access and refresh
+// credentials in its tenant, then deletes the caller's session records. It
+// refuses (503) when it cannot revoke credentials, and a revocation failure
+// (500) leaves the session records in place.
 func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -630,6 +681,9 @@ func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		if !h.revokeCallerCredentials(w, r, subject.TenantID, callerID) {
+			return
+		}
 		err = mgr.RevokeAllForUser(ctx, callerID, subject.TenantID)
 		if err != nil {
 			h.server.handleServiceError(w, r, err)

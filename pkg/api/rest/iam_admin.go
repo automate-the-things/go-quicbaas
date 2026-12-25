@@ -71,7 +71,7 @@ func (h *IAMHandler) CreateAdminAssignment(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Create assignment
-	assignment, err := manager.CreateAssignment(ctx, opts)
+	assignment, err := manager.CreateAssignmentForCaller(ctx, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -159,7 +159,7 @@ func (h *IAMHandler) ListAdminAssignments(w http.ResponseWriter, r *http.Request
 	}
 
 	// List assignments
-	assignments, err := manager.ListAssignments(ctx, opts)
+	assignments, err := manager.ListAssignmentsForCaller(ctx, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -206,7 +206,7 @@ func (h *IAMHandler) GetAdminAssignment(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Get assignment
-	assignment, err := manager.GetAssignment(ctx, assignmentID)
+	assignment, err := manager.GetAssignmentForCaller(ctx, assignmentID)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -265,7 +265,7 @@ func (h *IAMHandler) UpdateAdminAssignment(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Update assignment
-	assignment, err := manager.UpdateAssignment(ctx, assignmentID, opts)
+	assignment, err := manager.UpdateAssignmentForCaller(ctx, assignmentID, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -319,7 +319,7 @@ func (h *IAMHandler) DeleteAdminAssignment(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Delete assignment
-	if err := manager.DeleteAssignment(ctx, assignmentID); err != nil {
+	if err := manager.DeleteAssignmentForCaller(ctx, assignmentID); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -372,7 +372,7 @@ func (h *IAMHandler) GetUserAssignments(w http.ResponseWriter, r *http.Request) 
 		UserID: userID,
 	}
 
-	assignments, err := manager.ListAssignments(ctx, opts)
+	assignments, err := manager.ListAssignmentsForCaller(ctx, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return

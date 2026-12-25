@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/fips140"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -221,6 +222,13 @@ func TestBootstrapService_Noise_PinnedSuite(t *testing.T) {
 				NoiseP256StaticKey: testNoiseP256Key,
 				NoiseSuite:         tc.name,
 			})
+			if tc.name == BootstrapNoiseSuiteNK && fips140.Enabled() {
+				// FIPS 140-only mode has no X25519 or ChaCha20-Poly1305, so the NK suite is refused.
+				if !stderrors.Is(err, xkbootstrap.ErrSuiteUnavailable) {
+					t.Fatalf("Noise NK under FIPS 140-only: err = %v, want ErrSuiteUnavailable", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("Noise returned error: %v", err)
 			}

@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -35,11 +37,6 @@ func tenantCtx(tenantID string) context.Context {
 }
 
 // superAdminCtx creates a context with both tenant and super admin flags set.
-func superAdminCtx(tenantID string) context.Context {
-	ctx := ContextWithTenant(context.Background(), tenantID)
-	return ContextWithSuperAdmin(ctx, true)
-}
-
 // =============================================================================
 // ValidateTenantAccess Tests
 // =============================================================================
@@ -75,42 +72,6 @@ func TestValidateTenantAccess_DifferentTenant_Blocked(t *testing.T) {
 	}
 	if accessErr.TargetTenant != "tenant-2" {
 		t.Errorf("TargetTenant = %q, want %q", accessErr.TargetTenant, "tenant-2")
-	}
-}
-
-func TestValidateTenantAccess_SuperAdmin_Blocked(t *testing.T) {
-	guard := newTestTenantGuard()
-
-	// SuperAdmin trying to access same tenant should still be blocked
-	ctx := superAdminCtx("tenant-1")
-	err := guard.ValidateTenantAccess(ctx, "tenant-1")
-	if err == nil {
-		t.Fatal("expected error for SuperAdmin access")
-	}
-	if !errors.Is(err, ErrSuperAdminBlocked) {
-		t.Errorf("expected ErrSuperAdminBlocked, got: %v", err)
-	}
-
-	var blockedErr *SuperAdminBlockedError
-	if !errors.As(err, &blockedErr) {
-		t.Fatal("expected SuperAdminBlockedError type")
-	}
-	if blockedErr.Operation != "ValidateTenantAccess" {
-		t.Errorf("Operation = %q, want %q", blockedErr.Operation, "ValidateTenantAccess")
-	}
-}
-
-func TestValidateTenantAccess_SuperAdmin_CrossTenant_Blocked(t *testing.T) {
-	guard := newTestTenantGuard()
-
-	// SuperAdmin trying cross-tenant access
-	ctx := superAdminCtx("tenant-1")
-	err := guard.ValidateTenantAccess(ctx, "tenant-2")
-	if err == nil {
-		t.Fatal("expected error for SuperAdmin cross-tenant access")
-	}
-	if !errors.Is(err, ErrSuperAdminBlocked) {
-		t.Errorf("expected ErrSuperAdminBlocked, got: %v", err)
 	}
 }
 
@@ -159,13 +120,6 @@ func TestValidateTenantAccess_CancelledContext(t *testing.T) {
 // =============================================================================
 // IsSuperAdminBlocked Tests
 // =============================================================================
-
-func TestIsSuperAdminBlocked_AlwaysTrue(t *testing.T) {
-	guard := newTestTenantGuard()
-	if !guard.IsSuperAdminBlocked() {
-		t.Error("IsSuperAdminBlocked should always return true")
-	}
-}
 
 // =============================================================================
 // EnforceTenantPrefix Tests
@@ -294,19 +248,6 @@ func TestEnforceTenantPrefix_EmptyKey(t *testing.T) {
 	}
 }
 
-func TestEnforceTenantPrefix_SuperAdmin_Blocked(t *testing.T) {
-	guard := newTestTenantGuard()
-	ctx := superAdminCtx("tenant-1")
-
-	_, err := guard.EnforceTenantPrefix(ctx, "some-key")
-	if err == nil {
-		t.Fatal("expected error for SuperAdmin")
-	}
-	if !errors.Is(err, ErrSuperAdminBlocked) {
-		t.Errorf("expected ErrSuperAdminBlocked, got: %v", err)
-	}
-}
-
 func TestEnforceTenantPrefix_CancelledContext(t *testing.T) {
 	guard := newTestTenantGuard()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -337,23 +278,20 @@ func TestTenantFromContext_NotSet(t *testing.T) {
 	}
 }
 
-func TestIsSuperAdmin_True(t *testing.T) {
-	ctx := ContextWithSuperAdmin(context.Background(), true)
-	if !IsSuperAdmin(ctx) {
-		t.Error("IsSuperAdmin should be true")
+// TestContextWithTenant_BindsCoresRoutingTenant pins the seam core's tenant
+// routing store relies on: the tenant this package stamps is core's routing
+// tenant, read without importing this package, and it never binds the
+// request's authenticated tenant.
+func TestContextWithTenant_BindsCoresRoutingTenant(t *testing.T) {
+	ctx := ContextWithTenant(context.Background(), "tenant-abc")
+	if got := tenantctx.RoutingTenant(ctx); got != "tenant-abc" {
+		t.Errorf("tenantctx.RoutingTenant = %q, want %q", got, "tenant-abc")
 	}
-}
-
-func TestIsSuperAdmin_False(t *testing.T) {
-	ctx := ContextWithSuperAdmin(context.Background(), false)
-	if IsSuperAdmin(ctx) {
-		t.Error("IsSuperAdmin should be false")
+	if tenantID, ok := tenantctx.Lookup(ctx); ok {
+		t.Errorf("tenantctx.Lookup = (%q, true), want no request tenant bound", tenantID)
 	}
-}
-
-func TestIsSuperAdmin_NotSet(t *testing.T) {
-	if IsSuperAdmin(context.Background()) {
-		t.Error("IsSuperAdmin should be false when not set")
+	if got := TenantFromContext(tenantctx.WithRoutingTenant(context.Background(), "tenant-xyz")); got != "tenant-xyz" {
+		t.Errorf("TenantFromContext of core's routing tenant = %q, want %q", got, "tenant-xyz")
 	}
 }
 
@@ -398,23 +336,6 @@ func TestTenantRequiredError(t *testing.T) {
 		err := &TenantRequiredError{Operation: "SpawnSession"}
 		if !errors.Is(err, ErrTenantRequired) {
 			t.Error("errors.Is should match ErrTenantRequired")
-		}
-	})
-}
-
-func TestSuperAdminBlockedError(t *testing.T) {
-	t.Run("Error", func(t *testing.T) {
-		err := &SuperAdminBlockedError{Operation: "PromptSession"}
-		want := "orchestration: super admin access blocked for orchestration: PromptSession"
-		if got := err.Error(); got != want {
-			t.Errorf("Error() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("Unwrap", func(t *testing.T) {
-		err := &SuperAdminBlockedError{Operation: "PromptSession"}
-		if !errors.Is(err, ErrSuperAdminBlocked) {
-			t.Error("errors.Is should match ErrSuperAdminBlocked")
 		}
 	})
 }

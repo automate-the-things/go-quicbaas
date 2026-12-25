@@ -8,10 +8,12 @@
 // response shapes for each method.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { RestClient } from '../src/rest';
+import { RestBarrierClient, RestClient } from '../src/rest';
+import { QuicBarrierClient } from '../src/quic';
+import { GrpcWebBarrierClient } from '../src/grpc_web';
 import { APIError, McpError, SOPINRequiresTLSError } from '../src/errors';
 import { createBarrierClient } from '../src/factory';
-import { McpClient } from '../src/mcp';
+import { McpBarrierClient, McpClient } from '../src/mcp';
 import { jsonReply, scriptServer, toolCalls, toolText } from './mcp_server';
 
 // ---------------------------------------------------------------------------
@@ -301,33 +303,10 @@ describe('RestBarrierClient credential bytes', () => {
 });
 
 describe('RestBarrierClient Shamir strategy', () => {
-  it('initialises the barrier with Shamir secret sharing', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({
-        shares: ['share-1', 'share-2', 'share-3'],
-        threshold: 2,
-        total_shares: 3,
-      }),
-    );
-
+  it('offers no system init-shamir verb (#1830)', () => {
     const client = new RestClient('http://localhost');
-    const result = await client.barrier.initializeShamir({
-      secret: new TextEncoder().encode('master'),
-      threshold: 2,
-      total_shares: 3,
-    });
-
-    expect(result.shares).toHaveLength(3);
-    expect(result.threshold).toBe(2);
-    expect(result.total_shares).toBe(3);
-
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://localhost/api/v1/barrier/shamir/initialize');
-    expect(JSON.parse(init.body as string)).toEqual({
-      secret: 'bWFzdGVy',
-      threshold: 2,
-      total_shares: 3,
-    });
+    expect((client.barrier as unknown as Record<string, unknown>).initializeShamir).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('submits one share toward the unseal quorum', async () => {
@@ -370,9 +349,9 @@ describe('RestBarrierClient operator flows', () => {
   it('rekeys the barrier', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
-        shares: ['new-1', 'new-2'],
         threshold: 1,
         total_shares: 2,
+        share_count: 2,
       }),
     );
 
@@ -381,6 +360,7 @@ describe('RestBarrierClient operator flows', () => {
 
     expect(result.threshold).toBe(1);
     expect(result.total_shares).toBe(2);
+    expect(result.share_count).toBe(2);
 
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe('http://localhost/api/v1/barrier/rekey');
@@ -389,20 +369,43 @@ describe('RestBarrierClient operator flows', () => {
   it('generates recovery keys', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
-        keys: ['rec-1', 'rec-2', 'rec-3'],
         threshold: 2,
         total: 3,
+        share_count: 3,
       }),
     );
 
     const client = new RestClient('http://localhost');
     const result = await client.barrier.generateRecoveryKeys({ threshold: 2, total: 3 });
 
-    expect(result.keys).toHaveLength(3);
+    expect(result.share_count).toBe(3);
+    expect(result).not.toHaveProperty('keys');
     expect(result.total).toBe(3);
 
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe('http://localhost/api/v1/barrier/recovery/generate');
+  });
+
+  it('rekey sends the SO PIN in the body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ threshold: 2, total_shares: 3, share_count: 3 }));
+
+    const client = new RestClient('https://node.example');
+    await client.barrier.rekey({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://node.example/api/v1/barrier/rekey');
+    expect(JSON.parse(init.body as string)).toEqual({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
+  });
+
+  it('generateRecoveryKeys sends the SO PIN in the body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ threshold: 2, total: 3, share_count: 3 }));
+
+    const client = new RestClient('https://node.example');
+    await client.barrier.generateRecoveryKeys({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://node.example/api/v1/barrier/recovery/generate');
+    expect(JSON.parse(init.body as string)).toEqual({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
   });
 
   it('recovers the barrier with recovery keys', async () => {
@@ -545,30 +548,23 @@ describe('McpBarrierClient.seal', () => {
 });
 
 // =============================================================================
-// Deprecated SealClient still works and warns once
+// The never-served Shamir share verbs are gone from every transport (#1650 R6)
 // =============================================================================
 
-describe('Deprecated SealClient alias', () => {
-  it('routes legacy seal calls to the legacy /api/v1/seal endpoints', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({
-        sealed: true,
-        initialized: true,
-        threshold: 2,
-        total_shares: 3,
-        shares_provided: 0,
-        version: 1,
-      }),
-    );
+describe('BarrierClient share-management verbs', () => {
+  const removed = ['listShares', 'deleteShare', 'deleteAllShares', 'verifyShare'];
+  const clients = {
+    rest: RestBarrierClient,
+    mcp: McpBarrierClient,
+    quic: QuicBarrierClient,
+    grpc_web: GrpcWebBarrierClient,
+  };
 
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const client = new RestClient('http://localhost');
-    const status = await client.seal.status();
-    warnSpy.mockRestore();
-
-    expect(status.sealed).toBe(true);
-
-    const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://localhost/api/v1/seal/status');
-  });
+  for (const [transport, cls] of Object.entries(clients)) {
+    it(`${transport} barrier client has none of the removed share verbs`, () => {
+      for (const verb of removed) {
+        expect(verb in cls.prototype, `${transport}: ${verb}`).toBe(false);
+      }
+    });
+  }
 });
