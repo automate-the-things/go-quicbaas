@@ -456,6 +456,10 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 			"backends":           strings.Join(backendNames, ","),
 			"container_runtime":  string(cfg.EffectiveContainerRuntime()),
 			"heartbeat_interval": cfg.EffectiveHeartbeat().String(),
+			// The network this host's sandboxed containers join: the control
+			// plane decides a spawn's network against the tenant's policy on
+			// it, since this host launches the container.
+			orchestration.FleetNodeSandboxNetworkMetadataKey: string(cfg.EffectiveSandboxNetwork()),
 		},
 	}
 	// The address the control plane is to dial, when it is not the bind
