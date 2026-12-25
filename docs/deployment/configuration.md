@@ -26,7 +26,7 @@ Key ² marks a field that carries no `mapstructure` tag. The loader reads it und
 |---|---|---|
 | `QUICBAAS_ENABLE_SCHEDULER` | `scheduler.enabled` | `quicbaasd` and `config.Load` |
 | `QUICBAAS_OBJECTSTORAGE_ENABLED` | `object_storage.enabled` | `config.Load` |
-| `QUICBAAS_DEVCLUSTER_HOST` | `devcluster.host` |
+| `QUICBAAS_DEVCLUSTER_HOST` | `devcluster.host` | `config.Load` |
 
 The structs `InferenceConfig`, `ObjectStoreFullConfig`, `NodeObjectStorageConfig`, `PartitionConfig` and `ShardConfig` in `pkg/config` are not part of `Config`; the daemon file does not set them.
 
