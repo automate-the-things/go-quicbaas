@@ -82,6 +82,9 @@ type JobRunConfig struct {
 	// PersistFn, which reports nothing.
 	StoreFn func(status *JobStatus) error
 
+	// Hooks is the lifecycle hook set the envelope resolved for the job. The
+	// operator's lifecycle policy is not configured here: the run resolves
+	// it from Agents (JobLifecyclePolicyProvider), the daemon that owns it.
 	Hooks     JobLifecycleHooks
 	HooksName string
 }
@@ -498,8 +501,8 @@ func (r *JobRun) verificationResults() []ValidationResult {
 	return append([]ValidationResult(nil), r.verification...)
 }
 
-// Validators is the registry criteria are judged through: the one a test
-// injected, or the engine's.
+// Validators is the registry criteria are judged through: the engine's,
+// unless a test set the run's own.
 func (r *JobRun) Validators() *ValidatorRegistry {
 	if r.validatorRegistry != nil {
 		return r.validatorRegistry
@@ -508,8 +511,9 @@ func (r *JobRun) Validators() *ValidatorRegistry {
 }
 
 // Policy is the operator's command allowlist and per-stage bounds, resolved
-// from the agent service on first use so a run built directly by a test
-// still has one.
+// from the agent service on first use — the only source — with every stage
+// bound the operator left unset at its default. A service that carries no
+// policy yields the zero policy: the everything-refusing guard.
 func (r *JobRun) Policy() *JobLifecyclePolicy {
 	if r.policy != nil {
 		return r.policy

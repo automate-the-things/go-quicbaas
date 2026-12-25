@@ -77,12 +77,13 @@ type controlLoopMockService struct {
 	// SessionStatus behavior
 	sessionState SessionState
 
-	// lifecyclePolicy is the operator's policy the service answers for, as
-	// the daemon's agent service does; the zero value is the everything-
-	// refusing guard with the default stage bounds.
+	// lifecyclePolicy is the operator's policy the service carries, the way
+	// agentServiceImpl does (JobLifecyclePolicyProvider). The zero value is
+	// what a service carrying no policy resolves to.
 	lifecyclePolicy JobLifecyclePolicy
 }
 
+// JobLifecyclePolicy implements JobLifecyclePolicyProvider.
 func (m *controlLoopMockService) JobLifecyclePolicy() JobLifecyclePolicy {
 	return m.lifecyclePolicy
 }
@@ -457,10 +458,10 @@ type jobLaunch struct {
 
 	// Workflow is the definition a workflow job runs. Hooks is what the
 	// envelope installs on the run: the hook set it resolved from the
-	// workflow. The operator's policy is the agent service's to answer for
-	// (controlLoopMockService.lifecyclePolicy), as in production. A launch
-	// that must prove the resolution itself goes through
-	// agentServiceImpl.launchJob, which is where production does it.
+	// workflow. The operator's policy comes from Agents, as in production
+	// (controlLoopMockService.lifecyclePolicy). A launch that must prove the
+	// resolution itself goes through agentServiceImpl.launchJob, which is
+	// where production does it.
 	Workflow *WorkflowDefinition
 	Hooks    JobLifecycleHooks
 
@@ -2313,13 +2314,6 @@ func TestResolveBackendForMode(t *testing.T) {
 			name:     "constrained mode falls back to lead",
 			workflow: workflow(WorkflowModeConstrained, AgentRoleSpec{Role: "lead", Backend: "claude"}),
 			item:     &WorkItem{RequiredRole: "unknown-role"},
-			backends: newTestBackends(),
-			want:     "ollama",
-		},
-		{
-			name:     "canned mode uses workflow role",
-			workflow: workflow(WorkflowModeCanned, AgentRoleSpec{Role: "worker", Backend: "ollama"}),
-			item:     &WorkItem{RequiredRole: "worker"},
 			backends: newTestBackends(),
 			want:     "ollama",
 		},

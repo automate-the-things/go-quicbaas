@@ -577,26 +577,54 @@ class WailsOrchestratorClient implements OrchestratorClient {
     tenantID: string,
     jobID: string,
     onEvent: (event: JobEvent) => void,
+    onError?: () => void,
   ): () => void {
     const req: SubscribeJobEventsRequest = { tenant_id: tenantID, job_id: jobID };
-    void orchestratorBinding().SubscribeJobEvents(req);
-
     const eventName = `job-event:${jobID}`;
 
     if (!window.runtime) {
+      void orchestratorBinding().SubscribeJobEvents(req);
       return () => { /* no-op */ };
     }
 
-    const cleanup = window.runtime.EventsOn(eventName, (...args: unknown[]) => {
-      if (args.length > 0) {
+    let closed = false;
+    let unsub: (() => void) | undefined;
+    let unsubError: (() => void) | undefined;
+    const unregister = (): void => {
+      if (typeof unsub === 'function') unsub();
+      if (typeof unsubError === 'function') unsubError();
+      unsub = undefined;
+      unsubError = undefined;
+    };
+    // A failed stream is reported once, and never after the caller cleaned up.
+    const fail = (): void => {
+      if (closed) return;
+      closed = true;
+      unregister();
+      onError?.();
+    };
+
+    // Listen before the binding starts the stream: the Go side can emit the
+    // failure before SubscribeJobEvents returns.
+    unsub = window.runtime.EventsOn(eventName, (...args: unknown[]) => {
+      if (!closed && args.length > 0) {
         onEvent(args[0] as JobEvent);
       }
     });
+    unsubError = window.runtime.EventsOn(`${eventName}:error`, () => {
+      fail();
+    });
+    if (closed) {
+      unregister();
+    }
+
+    orchestratorBinding().SubscribeJobEvents(req).catch(() => {
+      fail();
+    });
 
     return () => {
-      if (typeof cleanup === 'function') {
-        cleanup();
-      }
+      closed = true;
+      unregister();
       const binding = orchestratorBinding();
       if (typeof binding.UnsubscribeJobEvents === 'function') {
         void binding.UnsubscribeJobEvents(req);
@@ -854,13 +882,29 @@ class WailsOrchestratorClient implements OrchestratorClient {
   async *subscribeSession(
     req: SubscribeSessionEventsRequest,
   ): AsyncIterable<SessionEventEnvelope> {
-    // Fetch historical events from the Go binding.
-    const history = (await sessionBinding().Subscribe(req)) as SessionEventEnvelope[];
-    for (const h of history) {
-      yield h;
+    if (!req.follow || !window.runtime) {
+      // Without follow, or without a Wails runtime to deliver live events,
+      // the replay is the whole stream. SessionBinding.Subscribe always
+      // follows and delivers over the event bus, so the replay is read from
+      // GetHistory instead, page by page. from_sequence 0 asks for new events
+      // only, which a stream that does not follow never has.
+      let from = req.from_sequence ?? 0;
+      while (from >= 1) {
+        if (req.signal?.aborted) return;
+        const page = (await sessionBinding().GetHistory({
+          tenant_id: req.tenant_id,
+          session_id: req.session_id,
+          from_sequence: from,
+        })) as GetSessionHistoryResponse;
+        for (const h of page.events ?? []) {
+          yield h;
+        }
+        if (!page.next_seq || page.next_seq <= from) return;
+        from = page.next_seq;
+      }
+      return;
     }
 
-    if (!req.follow) return;
 
     // Queue to buffer events that arrive while the generator is suspended.
     const queue: SessionEventEnvelope[] = [];
@@ -870,10 +914,9 @@ class WailsOrchestratorClient implements OrchestratorClient {
 
     const eventTopic = `session-event:${req.session_id}`;
 
-    if (!window.runtime) {
-      // No Wails runtime available (e.g. test environment without the stub).
-      return;
-    }
+    // Both listeners are registered before Subscribe is called: the Go
+    // binding starts forwarding before Subscribe returns, so a stream that
+    // fails at once emits its single error event before the call resolves.
 
     const unsub = window.runtime.EventsOn(
       eventTopic,
@@ -887,7 +930,37 @@ class WailsOrchestratorClient implements OrchestratorClient {
       },
     );
 
+    // The binding ends a failed stream with one event on
+    // "session-event:<sessionID>:error" carrying {session_id, error}. It
+    // wakes the generator, which delivers the events already queued and
+    // then rejects, so the consumer learns the stream is gone.
+    let streamError: Error | null = null;
+    const unsubError = window.runtime.EventsOn(
+      `${eventTopic}:error`,
+      (...args: unknown[]) => {
+        const payload = (args[0] ?? {}) as { error?: unknown };
+        const detail = typeof payload.error === 'string' && payload.error !== ''
+          ? payload.error
+          : 'the session event stream failed';
+        streamError = new ConnectionError(`session ${req.session_id}: ${detail}`);
+        const r = wakeResolve;
+        wakeResolve = null;
+        r?.();
+      },
+    );
+
     try {
+      // The Go binding is Subscribe(sessionID string, fromSeq uint64): it
+      // replays from fromSeq and follows over the event bus, returning the
+      // (empty) slice the replay would otherwise carry.
+      const history = (await sessionBinding().Subscribe(
+        req.session_id,
+        req.from_sequence ?? 0,
+      )) as SessionEventEnvelope[];
+      for (const h of history) {
+        yield h;
+      }
+
       while (true) {
         if (req.signal?.aborted) return;
 
@@ -895,6 +968,8 @@ class WailsOrchestratorClient implements OrchestratorClient {
           yield queue.shift()!;
           continue;
         }
+
+        if (streamError) throw streamError;
 
         // Wait until the next event arrives or the signal fires.
         await new Promise<void>((resolve) => {
@@ -911,6 +986,13 @@ class WailsOrchestratorClient implements OrchestratorClient {
       }
     } finally {
       unsub();
+      unsubError();
+      // Stop the Go stream too, or it keeps forwarding to a topic nobody
+      // listens on until the next Subscribe for this session replaces it.
+      const binding = sessionBinding();
+      if (typeof binding.Unsubscribe === 'function') {
+        void Promise.resolve(binding.Unsubscribe(req.session_id)).catch(() => undefined);
+      }
     }
   }
 

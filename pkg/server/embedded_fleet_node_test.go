@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"google.golang.org/grpc/test/bufconn"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -36,12 +38,13 @@ func TestEmbeddedDialerRegistry_RegisterAndLookup(t *testing.T) {
 
 	reg := NewEmbeddedDialerRegistry()
 
-	// Register a nil dialer to verify the registry stores and retrieves any value.
-	reg.Register("test-host", nil)
+	lis := bufconn.Listen(1024)
+	t.Cleanup(func() { _ = lis.Close() })
+	reg.Register("test-host", lis)
 
 	d, ok := reg.Lookup("test-host")
 	assert.True(t, ok, "registered host must be found")
-	assert.Nil(t, d, "stored nil dialer should return nil")
+	assert.Same(t, lis, d, "the registered listener must be returned")
 
 	_, ok2 := reg.Lookup("unknown-host")
 	assert.False(t, ok2, "unknown host must return not-found")

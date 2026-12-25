@@ -49,15 +49,19 @@ const (
 	// genuinely gone produces an error instead of an infinite retry loop.
 	sessionStreamMaxReconnects = 5
 
+	// sessionStreamReconnectMax caps the exponential backoff.
+	sessionStreamReconnectMax = 4 * time.Second
+)
+
+// sessionStreamReconnectBase is a variable only so a test can run the whole
+// reconnect budget in milliseconds.
+var (
 	// sessionStreamReconnectBase is the first reconnect delay; each further
 	// attempt doubles it up to sessionStreamReconnectMax. The five attempts
 	// therefore span roughly 8 seconds, which is deliberately inside the
 	// server's presence linger window so a resumed stream leaves no
 	// operator_left / operator_joined churn in the session transcript.
 	sessionStreamReconnectBase = 250 * time.Millisecond
-
-	// sessionStreamReconnectMax caps the exponential backoff.
-	sessionStreamReconnectMax = 4 * time.Second
 )
 
 // SessionStreamReconnectError reports that a session-event follow stream ended
@@ -84,6 +88,10 @@ func (e *SessionStreamReconnectError) Error() string {
 
 // Unwrap exposes the final attempt's failure to errors.Is/As.
 func (e *SessionStreamReconnectError) Unwrap() error { return e.Cause }
+
+// StreamReconnectFailed marks the error as a failed resumption, so a
+// subscriber does not read a final cause of io.EOF as the stream's clean end.
+func (e *SessionStreamReconnectError) StreamReconnectFailed() bool { return true }
 
 // subscribeSessionEvents opens the REST SSE session-events stream for
 // SubscribeSessionEvents. It is the sole method transport.RequestStream

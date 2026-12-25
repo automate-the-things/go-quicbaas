@@ -1181,6 +1181,34 @@ func TestLifecycle_PolicyFromTheAgentService(t *testing.T) {
 	}
 }
 
+// TestJobRunConfig_PolicyOnlyFromTheAgentService (#727): a run's lifecycle
+// policy and validator registry are not configuration — JobRunConfig has no
+// Policy or Validators field — and the policy the agent service carries is
+// the run's, with every stage bound the operator left unset at its default
+// (the explicit config branch skipped WithDefaults, so a policy setting one
+// bound ran every other stage at zero).
+func TestJobRunConfig_PolicyOnlyFromTheAgentService(t *testing.T) {
+	t.Parallel()
+	cfgType := reflect.TypeOf(JobRunConfig{})
+	for _, name := range []string{"Policy", "Validators"} {
+		if _, ok := cfgType.FieldByName(name); ok {
+			t.Errorf("JobRunConfig.%s must not exist: the run resolves it, it is not configured", name)
+		}
+	}
+	svc := &controlLoopMockService{
+		lifecyclePolicy: JobLifecyclePolicy{StageTimeouts: StageTimeouts{Discard: 20 * time.Millisecond}}}
+	run := jobLaunch{Agents: svc}.newRun(t)
+	got := run.Policy().StageTimeouts
+	want := DefaultStageTimeouts
+	want.Discard = 20 * time.Millisecond
+	if got != want {
+		t.Fatalf("stage timeouts = %+v, want %+v", got, want)
+	}
+	if run.Validators() != validators {
+		t.Fatal("a run's validators are the engine's registry")
+	}
+}
+
 // TestJobRunConfig_TheOperatorPolicyHasOneSource: the operator's policy and
 // the validator registry are properties of the daemon, so a run reads them
 // from its agent service and the engine, never from its config. A config
@@ -1212,9 +1240,10 @@ func TestJobRunConfig_TheOperatorPolicyHasOneSource(t *testing.T) {
 func TestControlLoop_HookSetFromTheEnvelopeAndTheOperatorPolicy(t *testing.T) {
 	t.Parallel()
 	hooks := &recordingHooks{}
-	svc := &controlLoopMockService{lifecyclePolicy: JobLifecyclePolicy{StageTimeouts: StageTimeouts{Blocked: 3 * time.Second}}}
-	cl := NewControlLoop(svc, &controlLoopMockLogger{})
-	cl.adopt(jobLaunch{Agents: svc, Hooks: hooks}.newRun(t))
+	cl := NewControlLoop(&controlLoopMockService{}, &controlLoopMockLogger{})
+	operator := &controlLoopMockService{
+		lifecyclePolicy: JobLifecyclePolicy{StageTimeouts: StageTimeouts{Blocked: 3 * time.Second}}}
+	cl.adopt(jobLaunch{Agents: operator, Hooks: hooks}.newRun(t))
 	if cl.job.hooks != hooks {
 		t.Fatal("the envelope's hook set must reach the loop")
 	}
@@ -1307,10 +1336,12 @@ func threeRoleService() *controlLoopMockService {
 func TestSpawn_EverySiteBindsAPooledAccount(t *testing.T) {
 	t.Parallel()
 	svc := credentialGuarded(threeRoleService())
+	svc.lifecyclePolicy = JobLifecyclePolicy{AgentConfigDir: "/var/lib/quicbaas/agents/claude"}
 	config := newTestConfig()
 	config.LeadBackend = "claude"
-	svc.lifecyclePolicy = JobLifecyclePolicy{AgentConfigDir: "/var/lib/quicbaas/agents/claude"}
-	run, err := runLaunch(t, jobLaunch{Config: config, Agents: svc, Workflow: threeRoleWorkflow("claude")})
+	run, err := runLaunch(t, jobLaunch{
+		Config: config, Agents: svc, Workflow: threeRoleWorkflow("claude"),
+	})
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -1352,10 +1383,12 @@ func TestSpawn_EverySiteBindsAPooledAccount(t *testing.T) {
 func TestSpawn_UnpooledBackendSpawnsAsItWas(t *testing.T) {
 	t.Parallel()
 	svc := credentialGuarded(threeRoleService())
+	svc.lifecyclePolicy = JobLifecyclePolicy{AgentConfigDir: "/var/lib/quicbaas/agents/claude"}
 	config := newTestConfig()
 	config.LeadBackend = "ollama"
-	svc.lifecyclePolicy = JobLifecyclePolicy{AgentConfigDir: "/var/lib/quicbaas/agents/claude"}
-	if _, err := runLaunch(t, jobLaunch{Config: config, Agents: svc, Workflow: threeRoleWorkflow("ollama")}); err != nil {
+	if _, err := runLaunch(t, jobLaunch{
+		Config: config, Agents: svc, Workflow: threeRoleWorkflow("ollama"),
+	}); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	spawns := svc.Spawns()

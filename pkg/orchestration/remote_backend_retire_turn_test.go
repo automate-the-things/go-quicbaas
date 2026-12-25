@@ -14,10 +14,10 @@ func newRetireTurnBackend(t *testing.T, d *bufconnDaemon) *RemoteACPBackend {
 	reg := newDaemonRegistration()
 	reg.Backend = "claude"
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      "claude",
-		ConnDialer:   d.dialer(),
-		Logger:       &agentTestLogger{},
+		Registration:      reg,
+		Backend:           "claude",
+		InProcessListener: d.lis,
+		Logger:            &agentTestLogger{},
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
