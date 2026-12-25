@@ -12,9 +12,9 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package stdmethod mounts a handler on a chi route for the standard HTTP
-// methods only. chi's own Handle also serves every method registered with
-// chi.RegisterMethod, so a route mounted with it would start to answer LOCK
-// and UNLOCK, which only the state backend's routes use.
+// methods only. chi's own Handle also serves QUERY and every method registered
+// with chi.RegisterMethod, so a route mounted with it would start to answer
+// QUERY, and LOCK and UNLOCK, which only the state backend's routes use.
 package stdmethod
 
 import (
@@ -23,7 +23,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// methods are the methods chi serves without chi.RegisterMethod.
+// methods are the methods chi serves without chi.RegisterMethod, but QUERY.
 var methods = [...]string{
 	http.MethodConnect,
 	http.MethodDelete,
