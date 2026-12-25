@@ -349,6 +349,14 @@ func TestEmbeddedGDPRCancelDeletionErrors(t *testing.T) {
 		require.NoError(t, getErr)
 		assert.Equal(t, iam.DeletionStatusPending, rec.Status, "a refused cancel must leave the erasure pending")
 	})
+	t.Run("another tenant's deletion", func(t *testing.T) {
+		id := f.seedDeletion(t, "tenant-b", gdprTestUserID)
+		err := f.client.CancelDeletion(ctx, gdprTestTenant, gdprTestUser, id)
+		assert.True(t, sdkerrors.IsNotFound(err), "got %v", err)
+		rec, getErr := f.deletions.GetDeletionRequest(context.Background(), id)
+		require.NoError(t, getErr)
+		assert.Equal(t, iam.DeletionStatusPending, rec.Status, "a refused cancel must leave the erasure pending")
+	})
 }
 
 func TestEmbeddedGDPRGetDeletionStatus(t *testing.T) {

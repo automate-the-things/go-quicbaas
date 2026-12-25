@@ -880,9 +880,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// ruling each takes exactly its REST route's grant
 	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. The
 	// federated login handshake and the erasure processing and export
-	// generation tools stay dead (authz_qrdb_unmapped.go), and so do the gdpr
-	// export-status, deletion-cancel and deletion-status tools: their handlers
-	// look the record up by ID with no tenant check. The provider create and
+	// generation tools stay dead (authz_qrdb_unmapped.go). The gdpr
+	// export-status, deletion-cancel and deletion-status tools take a record
+	// ID and no tenant, and the GDPR manager finds only records of the
+	// caller's tenant. The provider create and
 	// update tools stay dead as well: they accept provider settings the REST
 	// route never sets (#2863).
 	"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
@@ -896,6 +897,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_gdpr_consent_get":          {"users", "read"},
 	"quicbaas_iam_gdpr_consent_list":         {"users", "read"},
 	"quicbaas_iam_gdpr_deletion_request":     {"users", "delete"},
+	"quicbaas_iam_gdpr_export_status":        {"tenants", "read"},
+	"quicbaas_iam_gdpr_deletion_cancel":      {"users", "delete"},
+	"quicbaas_iam_gdpr_deletion_status":      {"users", "read"},
 	"quicbaas_iam_policy_create":             toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_policy_get":                {"tenants", "read"},
 	"quicbaas_iam_policy_list":               {"tenants", "read"},

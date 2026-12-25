@@ -236,8 +236,10 @@ service IAMService {
   // GDPR Data Export
   // RequestExport carries no permission option: it starts export generation in the background with no further check, so it stays default-denied.
   rpc RequestExport(RequestExportRequest) returns (DataExportRequest);
-  // GetExportStatus carries no permission option: its handler looks the export request up by ID with no tenant check, so it stays default-denied.
-  rpc GetExportStatus(GetExportStatusRequest) returns (DataExportRequest);
+  // GetExportStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} and takes its tenants:read grant. The GDPR manager finds only records of the caller's tenant.
+  rpc GetExportStatus(GetExportStatusRequest) returns (DataExportRequest) {
+      option (qrdb.v1.permission) = "tenants:read";
+  }
   rpc GenerateExport(GenerateExportRequest) returns (UserDataExport);
 
   // GDPR Data Deletion
@@ -245,11 +247,15 @@ service IAMService {
   rpc RequestDeletion(RequestDeletionRequest) returns (DataDeletionRequest) {
       option (qrdb.v1.permission) = "users:delete";
   }
-  // CancelDeletion carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
-  rpc CancelDeletion(CancelDeletionRequest) returns (CancelDeletionResponse);
+  // CancelDeletion mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} and takes its users:delete grant. The GDPR manager finds only records of the caller's tenant.
+  rpc CancelDeletion(CancelDeletionRequest) returns (CancelDeletionResponse) {
+      option (qrdb.v1.permission) = "users:delete";
+  }
   rpc ProcessDeletion(ProcessDeletionRequest) returns (DeletionSummary);
-  // GetDeletionStatus carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
-  rpc GetDeletionStatus(GetDeletionStatusRequest) returns (DataDeletionRequest);
+  // GetDeletionStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} and takes its users:read grant. The GDPR manager finds only records of the caller's tenant.
+  rpc GetDeletionStatus(GetDeletionStatusRequest) returns (DataDeletionRequest) {
+      option (qrdb.v1.permission) = "users:read";
+  }
 }
 
 // Policy Enforcement Point Service
