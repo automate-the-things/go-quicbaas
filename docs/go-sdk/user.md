@@ -745,7 +745,7 @@ func main() {
     defer client.Close()
 
     // Generate a new encryption key
-    genResp, err := client.KMS().GenerateKey(ctx, &kms.GenerateKeyRequest{
+    genResp, err := client.Security().KMS().GenerateKey(ctx, &kms.GenerateKeyRequest{
         Name:      "my-encryption-key",
         Algorithm: kms.AlgorithmAES256GCM,
         Usage: []kms.KeyUsage{
@@ -763,7 +763,7 @@ func main() {
     fmt.Printf("  Algorithm: %s\n", genResp.Algorithm.String())
 
     // List all keys
-    listResp, err := client.KMS().ListKeys(ctx)
+    listResp, err := client.Security().KMS().ListKeys(ctx)
     if err != nil {
         log.Fatalf("List keys failed: %v", err)
     }
@@ -774,7 +774,7 @@ func main() {
     }
 
     // Rotate the key
-    rotateResp, err := client.KMS().RotateKey(ctx, genResp.KeyID)
+    rotateResp, err := client.Security().KMS().RotateKey(ctx, genResp.KeyID)
     if err != nil {
         log.Fatalf("Key rotation failed: %v", err)
     }
@@ -807,7 +807,7 @@ func main() {
     defer client.Close()
 
     // Generate an encryption key
-    keyResp, err := client.KMS().GenerateKey(ctx, &kms.GenerateKeyRequest{
+    keyResp, err := client.Security().KMS().GenerateKey(ctx, &kms.GenerateKeyRequest{
         Name:      "data-key",
         Algorithm: kms.AlgorithmAES256GCM,
         Usage:     []kms.KeyUsage{kms.KeyUsageEncrypt, kms.KeyUsageDecrypt},
@@ -820,7 +820,7 @@ func main() {
     context := []byte("additional-authenticated-data") // Optional AAD
 
     // Encrypt data
-    encResp, err := client.Crypto().Encrypt(ctx, &crypto.EncryptRequest{
+    encResp, err := client.Security().Crypto().Encrypt(ctx, &crypto.EncryptRequest{
         KeyID:     keyResp.KeyID,
         Plaintext: plaintext,
         Context:   context,
@@ -832,7 +832,7 @@ func main() {
     fmt.Printf("Ciphertext length: %d bytes\n", len(encResp.Ciphertext))
 
     // Decrypt data
-    decResp, err := client.Crypto().Decrypt(ctx, &crypto.DecryptRequest{
+    decResp, err := client.Security().Crypto().Decrypt(ctx, &crypto.DecryptRequest{
         KeyID:      keyResp.KeyID,
         Ciphertext: encResp.Ciphertext,
         Context:    context,
@@ -874,7 +874,7 @@ func main() {
     defer client.Close()
 
     // Store a secret
-    storeResp, err := client.Secrets().Store(ctx, &secrets.StoreSecretRequest{
+    storeResp, err := client.Security().Secrets().Store(ctx, &secrets.StoreSecretRequest{
         Path: "database/production",
         Data: map[string]interface{}{
             "host":     "db.example.com",
@@ -893,7 +893,7 @@ func main() {
     fmt.Printf("Stored secret version: %d\n", storeResp.Version)
 
     // Update the secret (creates a new version)
-    storeResp, err = client.Secrets().Store(ctx, &secrets.StoreSecretRequest{
+    storeResp, err = client.Security().Secrets().Store(ctx, &secrets.StoreSecretRequest{
         Path: "database/production",
         Data: map[string]interface{}{
             "host":     "db.example.com",
@@ -913,7 +913,7 @@ func main() {
     fmt.Printf("Updated secret version: %d\n", storeResp.Version)
 
     // Retrieve the latest version
-    secret, err := client.Secrets().Get(ctx, "database/production")
+    secret, err := client.Security().Secrets().Get(ctx, "database/production")
     if err != nil {
         log.Fatalf("Get secret failed: %v", err)
     }
@@ -928,7 +928,7 @@ func main() {
     // destroys it on return. fn must not retain the slice. An empty field
     // name lends the whole stored payload. (Refused by the MCP transport,
     // whose tool results are text strings.)
-    err = client.Secrets().GetWithBytes(ctx, "database/production", "password",
+    err = client.Security().Secrets().GetWithBytes(ctx, "database/production", "password",
         func(password []byte) error {
             return connectDatabase(password)
         },
@@ -939,7 +939,7 @@ func main() {
     }
 
     // List all secrets under a path
-    listResp, err := client.Secrets().List(ctx, "database/")
+    listResp, err := client.Security().Secrets().List(ctx, "database/")
     if err != nil {
         log.Fatalf("List secrets failed: %v", err)
     }
@@ -949,7 +949,7 @@ func main() {
     }
 
     // Delete a secret
-    err = client.Secrets().Delete(ctx, "database/production")
+    err = client.Security().Secrets().Delete(ctx, "database/production")
     if err != nil {
         log.Fatalf("Delete secret failed: %v", err)
     }
