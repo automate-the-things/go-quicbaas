@@ -40,7 +40,7 @@ the CLI's own host deploys with `--local` and no SSH
 
    ```sh
    quicbaas ssh keys generate --name fleet-deploy --type ed25519 --scope user
-   quicbaas ssh keys export-public --name fleet-deploy --scope user --owner "$USER"
+   quicbaas ssh keys export --name fleet-deploy --scope user --owner "$USER"
    ```
 
    Append the printed key to `~/.ssh/authorized_keys` on the target.

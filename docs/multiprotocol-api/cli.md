@@ -105,7 +105,7 @@ quicbaas data delete user john --yes
 |---------|-------------|---------------|
 | iam | Identity and Access Management | Multi-tenant IAM, RBAC, ABAC, OAuth |
 | oauth2 | OAuth2 client lifecycle | create / list / show / update / rotate-secret / delete / pin-cert |
-| ssh | xkms-backed SSH key store + known-hosts pinning | Generate, import, export-public, list, scopes |
+| ssh | xkms-backed SSH key store + known-hosts pinning | Generate, import, export, list, scopes |
 
 ### Orchestration & Fleet
 
