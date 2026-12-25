@@ -60,7 +60,7 @@ func (b *ProjectBinding) CheckAgents(catalogue orchestration.AgentCatalogue) err
 			return err
 		}
 		family := SeatFamily(catalogue, seat.ReviewerConfig)
-		if currentInference().RefusesReview(family) {
+		if currentInference().refusesReview(family) {
 			return &ReviewerFamilyRefusedError{ProjectID: b.ProjectID, Agent: seat.Agent, Family: family}
 		}
 		if b.Review.RequireIndependentReviewer && seat.Counts && (family == "" || slices.Contains(authors, family)) {
