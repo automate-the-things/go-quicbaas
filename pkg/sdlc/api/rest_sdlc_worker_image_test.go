@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"encoding/json"
@@ -28,20 +28,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 )
 
-// workerImageLoop is a refresh loop that answers from fields.
-type workerImageLoop struct {
-	status workerimage.Status
-	err    error
-}
-
-func (l *workerImageLoop) RequestRefresh() error      { return l.err }
-func (l *workerImageLoop) Status() workerimage.Status { return l.status }
-
-func workerImageCall(t *testing.T, server *Server, method, path string) *httptest.ResponseRecorder {
+func workerImageCall(t *testing.T, server *RESTHandlers, method, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := chi.NewRouter()
-	r.Get("/api/v1/sdlc/worker-image", server.HandleGetSDLCWorkerImage)
-	r.Post("/api/v1/sdlc/worker-image/refresh", server.HandleRefreshSDLCWorkerImage)
+	for route, handler := range server.Routes() {
+		r.Method(route.Method, route.Pattern, handler)
+	}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
 	return rec
@@ -95,9 +87,7 @@ func TestSDLCWorkerImage_RefreshIsAcceptedOrRefused(t *testing.T) {
 }
 
 func TestSDLCWorkerImage_ModuleNotRunningIs503(t *testing.T) {
-	server, mock, cleanup := setupMockServer(t)
-	t.Cleanup(cleanup)
-	mock.SetSDLCService(nil)
+	server := NewRESTHandlers(nilSDLCProvider{})
 	for _, route := range [][2]string{{http.MethodGet, "/api/v1/sdlc/worker-image"}, {http.MethodPost, "/api/v1/sdlc/worker-image/refresh"}} {
 		rec := workerImageCall(t, server, route[0], route[1])
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, route[1])

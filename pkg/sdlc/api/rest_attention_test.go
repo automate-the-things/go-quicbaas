@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"bytes"
@@ -54,9 +54,8 @@ func registerForgeIssueSourceKind() {
 	})
 }
 
-// attentionCall routes a request through only the two attention endpoints,
-// mirroring sdlcCall's minimal-router convention.
-func attentionCall(t *testing.T, server *Server, tenant, method, path string, body any) *httptest.ResponseRecorder {
+// attentionCall routes a request to the module's handlers, as sdlcCall does.
+func attentionCall(t *testing.T, server *RESTHandlers, tenant, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
@@ -78,8 +77,9 @@ func attentionCall(t *testing.T, server *Server, tenant, method, path string, bo
 		req = req.WithContext(tenantctx.WithTenant(req.Context(), tenant))
 	}
 	r := chi.NewRouter()
-	r.Get("/api/v1/orchestrator/attention", server.HandleListAttention)
-	r.Post("/api/v1/orchestrator/attention/{taskID}/resolve", server.HandleResolveAttention)
+	for route, handler := range server.Routes() {
+		r.Method(route.Method, route.Pattern, handler)
+	}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec
@@ -179,9 +179,7 @@ func TestHandleResolveAttention_RefusesBadInput(t *testing.T) {
 }
 
 func TestHandleAttention_UnavailableModuleAnswers503(t *testing.T) {
-	server, mock, cleanup := setupMockServer(t)
-	t.Cleanup(cleanup)
-	mock.SetSDLCService(nil)
+	server := NewRESTHandlers(nilSDLCProvider{})
 
 	rec := attentionCall(t, server, "tenant-a", http.MethodGet, "/api/v1/orchestrator/attention", nil)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)

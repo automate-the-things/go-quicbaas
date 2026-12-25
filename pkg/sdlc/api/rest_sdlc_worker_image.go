@@ -13,12 +13,13 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"errors"
 	"net/http"
 
+	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 )
 
@@ -35,8 +36,8 @@ import (
 
 // HandleGetSDLCWorkerImage serves GET /api/v1/sdlc/worker-image: the refresh
 // loop's state and what its last pass did.
-func (s *Server) HandleGetSDLCWorkerImage(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleGetSDLCWorkerImage(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
@@ -45,14 +46,14 @@ func (s *Server) HandleGetSDLCWorkerImage(w http.ResponseWriter, r *http.Request
 		respondWorkerImageError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, status)
+	restapi.RespondJSON(w, r, http.StatusOK, status)
 }
 
 // HandleRefreshSDLCWorkerImage serves POST /api/v1/sdlc/worker-image/refresh:
 // queue a full pass. 202, because the pass runs on the refresh loop after the
 // response — a build takes minutes — and GET .../worker-image reports it.
-func (s *Server) HandleRefreshSDLCWorkerImage(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleRefreshSDLCWorkerImage(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
@@ -61,7 +62,7 @@ func (s *Server) HandleRefreshSDLCWorkerImage(w http.ResponseWriter, r *http.Req
 		respondWorkerImageError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusAccepted, status)
+	restapi.RespondJSON(w, r, http.StatusAccepted, status)
 }
 
 // respondWorkerImageError maps the refresh's refusals: no loop on this node is
@@ -69,10 +70,10 @@ func (s *Server) HandleRefreshSDLCWorkerImage(w http.ResponseWriter, r *http.Req
 func respondWorkerImageError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, workerimage.ErrNotRunning):
-		RespondError(w, r, http.StatusServiceUnavailable, err)
+		restapi.RespondError(w, r, http.StatusServiceUnavailable, err)
 	case errors.Is(err, workerimage.ErrBusy):
-		RespondError(w, r, http.StatusConflict, err)
+		restapi.RespondError(w, r, http.StatusConflict, err)
 	default:
-		RespondError(w, r, http.StatusInternalServerError, err)
+		restapi.RespondError(w, r, http.StatusInternalServerError, err)
 	}
 }

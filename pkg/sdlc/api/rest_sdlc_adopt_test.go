@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"bytes"
@@ -32,14 +32,16 @@ import (
 )
 
 // adoptCall drives one POST .../adopt against server.
-func adoptCall(t *testing.T, server *Server, tenant, project, body string) *httptest.ResponseRecorder {
+func adoptCall(t *testing.T, server *RESTHandlers, tenant, project, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sdlc/projects/"+project+"/adopt", bytes.NewBufferString(body))
 	if tenant != "" {
 		req = req.WithContext(tenantctx.WithTenant(req.Context(), tenant))
 	}
 	r := chi.NewRouter()
-	r.Post("/api/v1/sdlc/projects/{projectID}/adopt", server.HandleAdoptSDLCIssue)
+	for route, handler := range server.Routes() {
+		r.Method(route.Method, route.Pattern, handler)
+	}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec

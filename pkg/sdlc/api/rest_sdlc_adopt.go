@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"encoding/json"
@@ -22,6 +22,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 )
 
@@ -52,8 +53,8 @@ type SDLCAdoptIssueRequest struct {
 // HandleAdoptSDLCIssue serves POST /api/v1/sdlc/projects/{projectID}/adopt.
 // It answers 201 with the adoption: the task created, the pull request and
 // branch it resumes, and the finished task it replaced.
-func (s *Server) HandleAdoptSDLCIssue(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleAdoptSDLCIssue(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
@@ -63,13 +64,13 @@ func (s *Server) HandleAdoptSDLCIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		RespondBadRequest(w, r, "failed to read request body")
+		restapi.RespondBadRequest(w, r, "failed to read request body")
 		return
 	}
 	defer r.Body.Close()
 	var req SDLCAdoptIssueRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		RespondBadRequest(w, r, "invalid JSON body")
+		restapi.RespondBadRequest(w, r, "invalid JSON body")
 		return
 	}
 	adoption, err := svc.AdoptIssue(r.Context(), tenantID, sdlc.AdoptIssueRequest{
@@ -79,5 +80,5 @@ func (s *Server) HandleAdoptSDLCIssue(w http.ResponseWriter, r *http.Request) {
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusCreated, adoption)
+	restapi.RespondJSON(w, r, http.StatusCreated, adoption)
 }

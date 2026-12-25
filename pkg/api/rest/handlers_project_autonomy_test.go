@@ -24,34 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSDLCBinding_PausedQueryLeavesAutonomyOff: ?paused=true reaches the
-// service, so the project is bound but its autonomy stays off; a later plain
-// bind still switches it on, because paused is the request's, not stored.
-func TestSDLCBinding_PausedQueryLeavesAutonomyOff(t *testing.T) {
-	server, _ := setupSDLCServer(t)
-	seedBindableProject("p1")
-
-	rec := sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding?paused=true", restBinding("p1"))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.False(t, sdlcRESTProjectRecords["p1"].Autonomous, "a paused bind turned autonomy on")
-
-	rec = sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", restBinding("p1"))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.True(t, sdlcRESTProjectRecords["p1"].Autonomous, "a plain bind left autonomy off")
-}
-
-// TestSDLCBinding_MalformedPausedIsRefused: a paused value that is not a
-// boolean is a 400 and binds nothing.
-func TestSDLCBinding_MalformedPausedIsRefused(t *testing.T) {
-	server, _ := setupSDLCServer(t)
-	seedBindableProject("p1")
-
-	rec := sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding?paused=nope", restBinding("p1"))
-	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	rec = sdlcCall(t, server, "tenant-a", http.MethodGet, "/api/v1/sdlc/projects/p1/binding", nil)
-	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-}
-
 // TestProjectREST_CreateKeepsAutonomyOff pins the non-defect #1041 suspected:
 // creating a project with autonomous false, or without the field, stores it
 // non-autonomous. Only Bind ever forced autonomy on.

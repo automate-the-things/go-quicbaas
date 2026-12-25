@@ -17,6 +17,8 @@ package server
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,6 +29,7 @@ import (
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	sdlcapi "github.com/jeremyhahn/go-quicbaas/pkg/sdlc/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -89,6 +92,29 @@ func TestModuleRESTServer_BuildsNothingBeforeIAMIsAttached(t *testing.T) {
 	built := srv.ModuleRESTServer()
 	require.NotNil(t, built, "the first call after IAM is attached builds the server")
 	assert.Equal(t, int32(1), calls.Load())
+}
+
+// The software factory's own handlers answer its routes on the server the node
+// builds: with the module off, the refusal is the factory's, not the one the
+// route table gives a route nobody serves.
+func TestModuleRESTServer_ServesTheFactoryHandlers(t *testing.T) {
+	srv := moduleResolverServer(t)
+	srv.iamReady.Store(true)
+	built := srv.ModuleRESTServer()
+	require.NotNil(t, built)
+
+	served := 0
+	for _, spec := range restapi.Routes() {
+		if spec.Method != http.MethodGet || spec.Pattern != "/api/v1/sdlc/forges" {
+			continue
+		}
+		served++
+		rec := httptest.NewRecorder()
+		spec.Handler(built)(rec, httptest.NewRequest(http.MethodGet, spec.Pattern, nil))
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Contains(t, rec.Body.String(), sdlcapi.ErrSDLCServiceUnavailable.Error())
+	}
+	require.Equal(t, 1, served, "the forges route is in the table once")
 }
 
 func TestModuleRESTServer_RecoversFromAFailedBuild(t *testing.T) {
