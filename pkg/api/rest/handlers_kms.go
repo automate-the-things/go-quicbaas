@@ -2246,6 +2246,8 @@ func (s *Server) handleKMSError(w http.ResponseWriter, r *http.Request, err erro
 		RespondError(w, r, http.StatusTooManyRequests, dErr)
 	case errors.ErrUnavailable:
 		RespondError(w, r, http.StatusServiceUnavailable, dErr)
+	case errors.ErrPreconditionFailed:
+		RespondError(w, r, http.StatusPreconditionFailed, dErr)
 	default:
 		RespondError(w, r, http.StatusInternalServerError, dErr)
 	}
