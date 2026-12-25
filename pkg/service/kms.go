@@ -2692,6 +2692,23 @@ func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID stri
 	return "", nil
 }
 
+// signingVersionGuard is the kms.VersionStatusGuard the KMS manager applies
+// to versioned signing: the same per-version status check crypto.Sign uses.
+// A status that cannot be read fails closed.
+func (k *kmsServiceImpl) signingVersionGuard(ctx context.Context, keyID string, version int) error {
+	if version < 1 {
+		return fmt.Errorf("%w: version %d", kms.ErrKeyVersionDisabled, version)
+	}
+	status, err := k.getVersionStatusChecked(ctx, keyID, uint64(version))
+	if err != nil {
+		return err
+	}
+	if status != "" && status != KeyStatusEnabled {
+		return fmt.Errorf("%w: version %d is %s", kms.ErrKeyVersionDisabled, version, status)
+	}
+	return nil
+}
+
 // versionStatusKey returns the KVStore key for a version status entry.
 func versionStatusKey(keyID string, version uint64) string {
 	return fmt.Sprintf("__sys:kms/version_status/%s/%d", keyID, version)

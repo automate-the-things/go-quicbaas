@@ -169,7 +169,7 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 LABEL org.opencontainers.image.title="QuicBaaS OpenCode Agent" \
       org.opencontainers.image.description="OpenCode AI agent with ACP support for QuicBaaS orchestration" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="${OPENCODE_VERSION}" \
       io.quicbaas.agent.opencode.version="${OPENCODE_VERSION}" \
       io.quicbaas.agent.serena.version="${SERENA_VERSION}"
