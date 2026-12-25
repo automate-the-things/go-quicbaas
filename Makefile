@@ -5246,6 +5246,12 @@ integration-test-fleet-enrollment: ## Run the fleet enrollment E2E (register -> 
 	@go test -v -count=1 -timeout 5m -tags 'integration $(strip $(INTEGRATION_BUILD_TAGS)) rest' ./test/integration/fleet_enrollment/...
 	@echo "$(GREEN)Fleet enrollment E2E passed$(NC)"
 
+.PHONY: integration-test-fleet-node-enrolment
+integration-test-fleet-node-enrolment: ## Run the declared fleet node enrolment E2E (declare -> join with the one-time credential -> mTLS enroll -> listed; SPEC row fleet-node-enrolment)
+	@echo "$(BLUE)Running declared fleet node enrolment E2E...$(NC)"
+	@go test -v -count=1 -timeout 5m -tags 'integration $(strip $(INTEGRATION_BUILD_TAGS)) rest' -run 'TestE2E_FleetNodeEnrolment_' ./test/integration/fleet_enrollment/...
+	@echo "$(GREEN)Declared fleet node enrolment E2E passed$(NC)"
+
 .PHONY: integration-test-init
 integration-test-init: build-daemon ## Run canonical init/start/transport matrix (13 software-only cells + negative)
 	@echo "$(BLUE)Running canonical init matrix integration tests...$(NC)"

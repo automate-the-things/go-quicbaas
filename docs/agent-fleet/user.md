@@ -150,6 +150,37 @@ line. `--spec node.yaml --max-concurrent-jobs 2` deploys the spec with a
 capacity of 2; a flag left at its default never overrides the spec. The
 same rule applies to `fleet serve --config`.
 
+## Enrolling a declared node
+
+A node can also be enrolled with no CLI run on the server host and no
+identity shipped to it by an operator (SPEC row `fleet-node-enrolment`). The
+tenant's API client (an infrastructure-as-code client, the SDK, the GUI)
+declares the node, and the node joins with the one-time credential the
+declaration returns:
+
+1. `POST /api/v1/fleet/declared-nodes` with `{"name": "<dns-label>",
+   "dns_names": [...], "ttl_seconds": <n>}` (permission
+   `orchestrator:agent_register`) creates the declaration in the caller's
+   tenant and answers `201` with the declaration and its `join_token`. The
+   token is returned this once; the server keeps only its SHA-256. Its
+   lifetime is one hour by default and at most seven days. A name already
+   declared is `409`.
+2. The node calls `POST /api/v1/fleet/join` with `Authorization: Bearer
+   <join_token>`. The route is public: the credential is the authority. The
+   answer is the node's identity from the server's CA: `certificate_pem`,
+   `private_key_pem` and `ca_pem`, with `CN=agent-<name>`, `OU=agents`,
+   `O=<tenant>` and the tenant's SPIFFE URI SAN. The credential is consumed
+   by the first join; a replayed, wrong, expired or deleted credential is one
+   `401 invalid_token` that does not say which.
+3. The node enrolls with that identity at `POST /api/v1/fleet/enroll` over
+   mTLS, as every node does, and is listed.
+
+`GET /api/v1/fleet/declared-nodes/{name}` (`orchestrator:status`) reads the
+declaration, never the credential; once joined it carries `joined_at` and the
+issued `certificate_serial`. `DELETE /api/v1/fleet/declared-nodes/{name}`
+(`orchestrator:close`) withdraws an unused credential; it does not revoke an
+identity already issued.
+
 ## The address the control plane dials
 
 The control plane reaches a node at one address: the dispatcher dials it for
@@ -454,7 +485,7 @@ aliases for the retired names.
 | `fleet serve` identity flags | `--node-cert`, `--node-key` (env `QUICBAAS_NODE_CERT`, `QUICBAAS_NODE_KEY` in the packaged unit) |
 | Daemon config (`fleet.Config`) | `node_cert_file`, `node_key_file` |
 | Node spec | `node_bind`, and the `node:` section |
-| REST | `/api/v1/fleet`, `/api/v1/fleet/{nodeID}[/heartbeat\|disable\|enable\|backends/{backend}/models]`; the mTLS enrollment is `POST /api/v1/fleet/enroll` |
+| REST | `/api/v1/fleet`, `/api/v1/fleet/{nodeID}[/heartbeat\|disable\|enable\|backends/{backend}/models]`; the mTLS enrollment is `POST /api/v1/fleet/enroll`; declared nodes are `/api/v1/fleet/declared-nodes[/{name}]` and their join is `POST /api/v1/fleet/join` |
 | gRPC | `OrchestratorService/{Register,Get,List,Remove}FleetNode`, `FleetNodeHeartbeat`; the node's own service is `quicbaas.fleet.runtime.v1.FleetRuntime`; events ingest on `OrchestratorService/PushEvents` |
 | MCP | `quicbaas_fleet_{register,list,status,remove,heartbeat,disable,enable}`, `project_grant_fleet_node`, `project_revoke_fleet_node` |
 | quicbaasd | `server.embedded_fleet_node` and `--embedded-fleet-node*` |

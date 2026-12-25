@@ -195,6 +195,9 @@ type enrollmentService struct {
 	identityStore  *iam.IdentityStore
 	agentService   orchestration.AgentService
 	accountService service.AccountService
+	// nodeJoin serves declared fleet nodes and their join; a scenario binds
+	// it to a store and a CA (fleet_node_enrolment_test.go).
+	nodeJoin service.FleetNodeJoinService
 }
 
 var _ service.QuicBaaS = (*enrollmentService)(nil)
@@ -297,6 +300,10 @@ type enrollmentFixture struct {
 	// admin is the tenant admin's edge to the pool, minted on first use by
 	// adminEdge.
 	admin *httptest.Server
+
+	// nodeJoin is the facade's fleet node join service, unbound until a
+	// scenario binds it.
+	nodeJoin service.FleetNodeJoinService
 }
 
 // newEnrollmentFixture wires the control plane.
@@ -380,6 +387,7 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 		identityStore:  identityStore,
 		agentService:   agentSvc,
 		accountService: accountSvc,
+		nodeJoin:       service.NewFleetNodeJoinService(),
 	}
 
 	cfg := restapi.DefaultConfig()
@@ -394,6 +402,7 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 		identity:     identityRecords,
 		store:        store,
 		accountStore: accountStore,
+		nodeJoin:     svc.nodeJoin,
 	}
 }
 
