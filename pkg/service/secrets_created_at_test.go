@@ -50,7 +50,7 @@ func TestSecretsService_CreatedAtIsTheStoredWriteTime(t *testing.T) {
 	}
 	for name, newBackend := range backends {
 		t.Run(name, func(t *testing.T) {
-			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: newBackend()})
+			mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: newBackend()})
 			require.NoError(t, err)
 			svc := newSecretsService(mgr, newMockLogger())
 			ctx := tenantctx.WithSystem(context.Background())
@@ -181,7 +181,7 @@ func TestSecretsService_GetReportsTheVersionItReturned(t *testing.T) {
 	}
 	for name, newBackend := range backends {
 		t.Run(name, func(t *testing.T) {
-			base, err := secrets.NewManager(&secrets.ManagerOptions{Backend: newBackend()})
+			base, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: newBackend()})
 			require.NoError(t, err)
 			mgr := &writeAfterGetManager{Manager: base}
 			svc := newSecretsService(mgr, newMockLogger())
@@ -250,8 +250,9 @@ func TestSecretsService_GetSurvivesAConcurrentPrune(t *testing.T) {
 	seed := func(t *testing.T) (*secrets.Manager, string, context.Context) {
 		t.Helper()
 		base, err := secrets.NewManager(&secrets.ManagerOptions{
-			Backend:     secrets.NewKVBackend(newTenantNamespacedKV()),
-			MaxVersions: 1,
+			Backend:         secrets.NewKVBackend(newTenantNamespacedKV()),
+			MaxVersions:     1,
+			AtRestEncrypted: true,
 		})
 		require.NoError(t, err)
 		ctx := tenantctx.WithSystem(context.Background())
@@ -322,7 +323,7 @@ func TestSecretsService_CreatedAtSurvivesRetention(t *testing.T) {
 	}
 	for name, newBackend := range backends {
 		t.Run(name, func(t *testing.T) {
-			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: newBackend(), MaxVersions: 1})
+			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: newBackend(), MaxVersions: 1, AtRestEncrypted: true})
 			require.NoError(t, err)
 			svc := newSecretsService(mgr, newMockLogger())
 			ctx := tenantctx.WithSystem(context.Background())
@@ -364,7 +365,7 @@ func TestSecretsService_ListVersionsMarksPrunedVersionsDeleted(t *testing.T) {
 	}
 	for name, newBackend := range backends {
 		t.Run(name, func(t *testing.T) {
-			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: newBackend(), MaxVersions: 1})
+			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: newBackend(), MaxVersions: 1, AtRestEncrypted: true})
 			require.NoError(t, err)
 			svc := newSecretsService(mgr, newMockLogger())
 			ctx := tenantctx.WithSystem(context.Background())
