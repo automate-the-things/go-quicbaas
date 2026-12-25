@@ -656,8 +656,13 @@ func (m *Manifest) NamespaceOrDefault() string {
 	return m.Namespace
 }
 
+// validateVolumes checks each volume has a unique DNS-label name, an
+// absolute mount path and exactly one of a size, a secret and a parameter
+// path. The mount path of a parameters volume must also be one a launch
+// accepts, and no other parameters volume's.
 func validateVolumes(vols []Volume) error {
 	seen := make(map[string]bool, len(vols))
+	mounted := make(map[string]bool)
 	for i, v := range vols {
 		switch {
 		case !dnsLabel.MatchString(v.Name):
@@ -682,6 +687,9 @@ func validateVolumes(vols []Volume) error {
 			if err := v.Parameters.validate(field + ".parameters"); err != nil {
 				return err
 			}
+			if err := validateParametersMountPath(field+".mount_path", v.MountPath, mounted); err != nil {
+				return err
+			}
 		case v.SizeBytes <= 0:
 			return &ManifestError{Field: "volumes.size_bytes", Reason: "must be positive"}
 		}
@@ -689,8 +697,9 @@ func validateVolumes(vols []Volume) error {
 	return nil
 }
 
-// validateEnv checks each variable has a usable, unique name and exactly
-// one of a literal value and a reference.
+// validateEnv checks each variable has a unique name and exactly one of a
+// literal value and a reference, and that the name and the literal value are
+// ones a launch accepts.
 func validateEnv(env []EnvVar) error {
 	seen := make(map[string]bool, len(env))
 	for i, e := range env {
@@ -706,6 +715,9 @@ func validateEnv(env []EnvVar) error {
 			return &ConfigRefError{Field: field, Reason: "sets both value and valueFrom: exactly one"}
 		case e.Value == nil && e.ValueFrom == nil:
 			return &ConfigRefError{Field: field, Reason: "sets neither value nor valueFrom: exactly one"}
+		}
+		if err := validateEnvEntry(field, &e); err != nil {
+			return err
 		}
 		seen[e.Name] = true
 		if e.ValueFrom != nil {
@@ -730,7 +742,10 @@ func (s *ValueSource) validate(field string) error {
 }
 
 func (r *ParameterRef) validate(field string) error {
-	return validateRefPath(field+".path", r.Path)
+	if err := validateRefPath(field+".path", r.Path); err != nil {
+		return err
+	}
+	return validateParameterPath(field+".path", r.Path)
 }
 
 func (r *SecretRef) validate(field string) error {
