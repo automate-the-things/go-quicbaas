@@ -30,7 +30,7 @@ func TestRuntime_LoadPersistedSessions_RoundTrip(t *testing.T) {
 	workDir := t.TempDir()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -46,7 +46,7 @@ func TestRuntime_LoadPersistedSessions_RoundTrip(t *testing.T) {
 	// Simulate daemon restart by constructing a fresh Runtime with the same work directory.
 	rt2, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -82,7 +82,7 @@ func TestRuntime_Close_RemovesPersistedSession(t *testing.T) {
 	workDir := t.TempDir()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -113,7 +113,7 @@ func TestRuntime_LoadPersistedSessions_NoWorkDirNoOp(t *testing.T) {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)

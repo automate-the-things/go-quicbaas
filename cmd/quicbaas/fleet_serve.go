@@ -577,10 +577,14 @@ func startEventForwarder(
 		logger.Warnf("daemon did not advertise event ingest address; event forwarding disabled")
 		return nil
 	}
+	tlsCfg, err := buildFleetTLSConfig(cfg)
+	if err != nil {
+		return err
+	}
 	forwarder, fwErr := fleet.NewEventForwarder(fleet.EventForwarderConfig{
 		ServerAddr:  addr,
 		TokenSource: &oauth2TokenAdapter{src: tokens},
-		TLSConfig:   buildFleetTLSConfig(cfg),
+		TLSConfig:   tlsCfg,
 		Logger:      logger,
 	})
 	if fwErr != nil {
@@ -603,28 +607,34 @@ func stripURLScheme(u string) string {
 	return strings.TrimSuffix(u, "/")
 }
 
-// buildFleetTLSConfig returns the TLS config the forwarder uses when
-// dialing the server. It loads the mTLS client identity so outbound
-// gRPC streams authenticate the same way as the HTTP enrollment POST.
-func buildFleetTLSConfig(cfg *fleet.Config) *tls.Config {
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+// buildFleetTLSConfig returns the mutual TLS the node dials the server with:
+// its enrollment certificate, the server CA bundle from ServerCAFile, and TLS
+// 1.3 only. A certificate, key or CA file it cannot use is an error, so a dial
+// never goes out without the client certificate.
+func buildFleetTLSConfig(cfg *fleet.Config) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	if err != nil {
+		return nil, &OpError{Op: "agent serve: load agent key pair", Cause: err}
+	}
+
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
 	if cfg.ServerCAFile != "" {
 		pemBytes, err := os.ReadFile(cfg.ServerCAFile)
-		if err == nil {
-			pool, perr := x509.SystemCertPool()
-			if perr != nil || pool == nil {
-				pool = x509.NewCertPool()
-			}
-			pool.AppendCertsFromPEM(pemBytes)
-			tlsCfg.RootCAs = pool
+		if err != nil {
+			return nil, &OpError{Op: "agent serve: read server CA", Cause: err}
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, &MessageError{Message: fmt.Sprintf("agent serve: no PEM certificates parsed from %s", cfg.ServerCAFile)}
 		}
 	}
-	if cfg.NodeCertFile != "" && cfg.NodeKeyFile != "" {
-		if cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile); err == nil {
-			tlsCfg.Certificates = []tls.Certificate{cert}
-		}
-	}
-	return tlsCfg
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      pool,
+		MinVersion:   tls.VersionTLS13,
+	}, nil
 }
 
 // buildNodeLinkServerTLS returns the TLS the node serves its runtime link
