@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stand-in for git: it knows one commit, made one day into the epoch. The hash
+# is releaseTestCommit of release_artifacts_test.go. FAKE_STATE is a variable
+# of the step alone: the container does not get it, so git fails there.
+[ -n "${FAKE_STATE:-}" ] || { echo "git: not found in the container" >&2; exit 127; }
+case "$*" in
+  "rev-parse HEAD") echo 0123456789abcdef0123456789abcdef01234567 ;;
+  "log -1 --format=%ct") echo 86400 ;;
+  *) echo "unexpected: git $*" >&2; exit 2 ;;
+esac

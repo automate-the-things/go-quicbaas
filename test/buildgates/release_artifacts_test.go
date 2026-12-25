@@ -15,6 +15,7 @@ package buildgates
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,93 +127,46 @@ func (l releaseLeg) uploads(t *testing.T, jobs map[string]artifactJob, version s
 	return strings.Fields(l.fill(t, artifactStepNamed(t, jobs, l.Job, "Upload release assets").With["files"], version))
 }
 
+// releaseTestCommit is the commit testdata/release-build/tools/git prints.
 const releaseTestCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// The stand-ins a build step finds on PATH. FAKE_STATE is a variable of the
-// step alone: the container does not get it, so git and docker fail there.
+// Directories of testdata/release-build with the stand-ins a build step finds
+// on PATH.
 const (
-	// fakeReleaseGit knows one commit, made one day into the epoch.
-	fakeReleaseGit = `#!/bin/sh
-[ -n "${FAKE_STATE:-}" ] || { echo "git: not found in the container" >&2; exit 127; }
-case "$*" in
-  "rev-parse HEAD") echo ` + releaseTestCommit + ` ;;
-  "log -1 --format=%ct") echo 86400 ;;
-  *) echo "unexpected: git $*" >&2; exit 2 ;;
-esac
-`
-	// fakeBuildDocker runs one container: its file system is $FAKE_STATE/src,
-	// and its command sees PATH and the -e values only.
-	fakeBuildDocker = `#!/bin/sh
-set -eu
-state=${FAKE_STATE:?}
-bad() { echo "unexpected: docker $*" >&2; exit 2; }
-all=$*
-case "$all" in
-  create\ *)
-    shift
-    workdir=
-    : > "${state:?}/env"
-    while [ $# -gt 0 ]; do
-      case $1 in
-        -w) workdir=$2; shift 2 ;;
-        -e) case $2 in *=*) ;; *) bad "$all" ;; esac
-            printf '%s\n' "$2" >> "${state:?}/env"; shift 2 ;;
-        -*) bad "$all" ;;
-        *) break ;;
-      esac
-    done
-    [ "$workdir" = /src ] && [ $# -ge 2 ] || bad "$all"
-    printf '%s' "$1" > "${state:?}/image"
-    shift
-    printf '%s\n' "$@" > "${state:?}/command"
-    echo cid ;;
-  "cp . cid:/src") mkdir "${state:?}/src"; cp -R . "${state:?}/src" ;;
-  "start -a cid")
-    set --
-    while IFS= read -r line; do set -- "$@" "$line"; done < "${state:?}/env"
-    while IFS= read -r line; do set -- "$@" "$line"; done < "${state:?}/command"
-    cd "${state:?}/src"
-    exec env -i "PATH=$PATH" "$@" ;;
-  "cp cid:/src/dist/. .") cp -R "${state:?}/src/dist/." . ;;
-  "rm cid") ;;
-  *) bad "$all" ;;
-esac
-`
-	// fakeReleaseGo writes how it was called into the file named by -o.
-	fakeReleaseGo = `#!/bin/sh
-out= prev=
-for arg in "$@"; do
-  [ "$prev" != -o ] || out=$arg
-  prev=$arg
-done
-{
-  echo "go $* "
-  echo "CGO_ENABLED=${CGO_ENABLED:-}"
-  echo "GOOS=${GOOS:-}"
-  echo "GOARCH=${GOARCH:-}"
-  echo "GOFIPS140=${GOFIPS140:-}"
-} > "${out:?}"
-`
-	fakeFailingGo = "#!/bin/sh\necho 'go: build failed' >&2\nexit 1\n"
+	// releaseTools has git, docker and a go that records how it was called.
+	releaseTools = "tools"
+	// failingGo has only a go whose build fails.
+	failingGo = "failing-go"
 )
 
 // runBuildStep runs the leg's "Build binaries" step as the runner does, with
-// goTool as the go command, and returns the directory it ran in.
-func runBuildStep(t *testing.T, jobs map[string]artifactJob, leg releaseLeg, version, goTool string) (string, error) {
+// the stand-ins of toolDirs first on PATH, in that order, and returns the
+// directory it ran in.
+func runBuildStep(t *testing.T, jobs map[string]artifactJob, leg releaseLeg, version string, toolDirs ...string) (string, error) {
 	t.Helper()
 	st := artifactStepNamed(t, jobs, leg.Job, "Build binaries")
 	if strings.Contains(st.Run, "${{") {
 		t.Fatalf("job %s: step %q has an expression in its script; pass it through env", leg.Job, st.Name)
 	}
-	work, bin, state := t.TempDir(), t.TempDir(), t.TempDir()
-	for name, script := range map[string]string{"git": fakeReleaseGit, "docker": fakeBuildDocker, "go": goTool} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil { // #nosec G306 -- the stand-in has to be executable
+	var path []string
+	for _, dir := range toolDirs {
+		abs, err := filepath.Abs(filepath.Join("testdata", "release-build", dir))
+		if err != nil {
 			t.Fatal(err)
 		}
+		path = append(path, abs)
 	}
+	path = append(path, os.Getenv("PATH"))
+	// The step's script lies beside its working directory, not in it, so the
+	// step does not copy it and it is no build result.
+	root, state := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "step.sh"), []byte(st.Run), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(root, "work")
 	// The checkout's VERSION file is not the released version: the step has to
 	// pass its own.
-	if err := os.Mkdir(filepath.Join(work, "scripts"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(work, "scripts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for name, content := range map[string]string{
@@ -225,12 +179,12 @@ func runBuildStep(t *testing.T, jobs map[string]artifactJob, leg releaseLeg, ver
 	}
 	image := parseReleaseRuns(t, readRelease(t)).Env["GO_TOOLCHAIN_IMAGE"]
 
-	cmd := exec.Command("bash", "--noprofile", "--norc", "-e", "-c", st.Run) // #nosec G204 -- the repository's own workflow script
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-e", "../step.sh")
 	cmd.Dir = work
 	// Nothing of this process but PATH: a VERSION or GIT_COMMIT it holds would
 	// hide one the step does not set.
 	cmd.Env = []string{
-		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"PATH=" + strings.Join(path, string(os.PathListSeparator)),
 		"FAKE_STATE=" + state,
 		"GO_TOOLCHAIN_IMAGE=" + image,
 	}
@@ -258,7 +212,7 @@ func TestReleaseBuildStepsMakeTheUploadedFiles(t *testing.T) {
 	}
 	for _, leg := range legs {
 		t.Run(strings.TrimSuffix(leg.GOOS+"-"+leg.Arch+"-"+leg.Variant, "-"), func(t *testing.T) {
-			work, err := runBuildStep(t, jobs, leg, version, fakeReleaseGo)
+			work, err := runBuildStep(t, jobs, leg, version, releaseTools)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -272,7 +226,7 @@ func TestReleaseBuildStepsMakeTheUploadedFiles(t *testing.T) {
 				t.Errorf("the upload step lists %d files, want 4: %v", len(files), files)
 			}
 			for _, name := range files {
-				raw, err := os.ReadFile(filepath.Join(work, name)) // #nosec G304 -- a file of this test's directory
+				raw, err := fs.ReadFile(os.DirFS(work), name)
 				if err != nil {
 					t.Errorf("the upload step lists a file the build step does not write: %v", err)
 					continue
@@ -301,7 +255,7 @@ func TestReleaseBuildStepsMakeTheUploadedFiles(t *testing.T) {
 	}
 	t.Run("go fails", func(t *testing.T) {
 		for _, leg := range []releaseLeg{legs[0], legs[len(legs)-1]} {
-			if _, err := runBuildStep(t, jobs, leg, version, fakeFailingGo); err == nil {
+			if _, err := runBuildStep(t, jobs, leg, version, failingGo, releaseTools); err == nil {
 				t.Errorf("job %s: the build step passed although go failed", leg.Job)
 			} else if !strings.Contains(err.Error(), "go: build failed") {
 				t.Errorf("job %s: the build step failed before go did: %v", leg.Job, err)
