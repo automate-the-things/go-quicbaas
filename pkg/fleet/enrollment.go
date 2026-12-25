@@ -36,8 +36,8 @@
 //	Body: grant_type=client_credentials&scope=<space-separated>
 //	200 → {"access_token","token_type","expires_in","scope"}
 //
-// On success the persisted credentials file at <WorkDir>/credentials.json
-// is written atomically with mode 0600. Subsequent daemon starts skip the
+// On success the credentials are saved as one record in the store under
+// <WorkDir>/credentials, in a file of mode 0600 that is replaced atomically. Subsequent daemon starts skip the
 // registration POST entirely and go straight to token exchange.
 package fleet
 
@@ -54,7 +54,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -79,20 +78,17 @@ const defaultOAuth2Endpoint = "/oauth2/token"
 // handshake instead of sending a client_secret.
 const defaultOAuth2MTLSEndpoint = "/oauth2/token-mtls"
 
-// credentialsFileName is the on-disk filename for persisted OAuth2 client
-// credentials inside cfg.WorkDir. 0600 permissions are enforced.
-const credentialsFileName = CredentialsFileName
-
-// CredentialsFileName is the basename of the daemon's persisted OAuth2 client
-// credentials inside its work directory. Exported so `fleet undeploy` removes
-// the file the daemon wrote rather than a name it guessed.
-const CredentialsFileName = "credentials.json"
+// CredentialsDirName is the basename of the store holding the daemon's
+// persisted OAuth2 client credentials inside its work directory. Exported so
+// `fleet undeploy` removes the store the daemon wrote rather than a name it
+// guessed.
+const CredentialsDirName = "credentials"
 
 // defaultEnrollmentTimeout bounds each individual HTTP call to the server
 // so a misbehaving proxy cannot wedge daemon startup forever.
 const defaultEnrollmentTimeout = 30 * time.Second
 
-// persistedCredentials is the on-disk shape of credentials.json. It is
+// persistedCredentials is what the node's credentials record holds. It is
 // also the JSON shape returned by the server's registration endpoint.
 //
 // EventIngestAddr is the gRPC URL the daemon dials for the PushEvents
@@ -245,7 +241,7 @@ func NewProductionEnroller(deps ProductionEnrollerDeps) *ProductionEnroller {
 }
 
 // Enroll implements the Enroller interface. The flow is:
-//  1. Attempt to load persisted credentials from <WorkDir>/credentials.json.
+//  1. Attempt to load persisted credentials from <WorkDir>/credentials.
 //  2. If absent, POST the registration payload to the server over mTLS
 //     and persist the returned OAuth2 credentials atomically.
 //  3. Exchange credentials for a short-lived JWT. When mtls_client_id is set,
@@ -305,7 +301,7 @@ func (e *ProductionEnroller) acquireToken(ctx context.Context, cfg *Config, cred
 // pointless and would mask the real cause.
 func (e *ProductionEnroller) loadOrBootstrapWithSource(ctx context.Context, cfg *Config, client *http.Client) (*persistedCredentials, bool, error) {
 	path := credentialsPath(cfg)
-	creds, ok, err := readCredentials(path)
+	creds, ok, err := readCredentials(ctx, path)
 	if err != nil {
 		return nil, false, err
 	}
@@ -328,7 +324,7 @@ func (e *ProductionEnroller) loadOrBootstrapWithSource(ctx context.Context, cfg 
 	if err != nil {
 		return nil, false, err
 	}
-	if err := writeCredentials(path, creds); err != nil {
+	if err := writeCredentials(ctx, path, creds); err != nil {
 		return nil, false, err
 	}
 	if e.logger != nil {
@@ -527,7 +523,7 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 // drive recovery without coupling to the concrete enroller type.
 //
 // Side-effects on success:
-//   - <WorkDir>/credentials.json is overwritten atomically with the new
+//   - The record under <WorkDir>/credentials is replaced with the new
 //     OAuth2 client_id + client_secret.
 //   - A fresh JWT exchange runs and the rebuilt AgentIdentity reflects
 //     the new ClientID / ServiceAccountID / Role / Scopes.
@@ -554,7 +550,7 @@ func (e *ProductionEnroller) ReregisterWithConfig(ctx context.Context, cfg *Conf
 	if err != nil {
 		return nil, err
 	}
-	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
+	if err := writeCredentials(ctx, credentialsPath(cfg), creds); err != nil {
 		return nil, err
 	}
 	if e.logger != nil {
@@ -592,7 +588,7 @@ func (e *ProductionEnroller) SetConfig(cfg *Config) {
 func (e *ProductionEnroller) RefreshTokenFn(cfg *Config) func(ctx context.Context) (string, time.Time, error) {
 	return func(ctx context.Context) (string, time.Time, error) {
 		path := credentialsPath(cfg)
-		creds, ok, err := readCredentials(path)
+		creds, ok, err := readCredentials(ctx, path)
 		if err != nil {
 			return "", time.Time{}, err
 		}
@@ -781,8 +777,6 @@ func buildMTLSHTTPClient(cfg *Config) (*http.Client, error) {
 	}, nil
 }
 
-// credentialsPath returns the absolute path to credentials.json inside
-// the daemon's work directory.
 // nodeKeyThumbprint returns the SPKI thumbprint of the key in the node
 // certificate cfg names, the key credentials are enrolled with. A config that
 // names no node certificate has no key to bind and returns "".
@@ -898,75 +892,6 @@ func enrolledNodeKey(cfg *Config, presented *presentedClientCert) (string, error
 		}
 	}
 	return nodeKeyThumbprint(cfg)
-}
-
-func credentialsPath(cfg *Config) string {
-	return filepath.Join(cfg.WorkDir, credentialsFileName)
-}
-
-// readCredentials loads persisted credentials. ok=false with no error
-// means the file does not exist; any other failure is wrapped in
-// ErrEnrollmentCredentialsRead.
-func readCredentials(path string) (*persistedCredentials, bool, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil
-		}
-		return nil, false, &EnrollmentCredentialsReadError{Path: path, Cause: err}
-	}
-	var creds persistedCredentials
-	if err := json.Unmarshal(data, &creds); err != nil {
-		return nil, false, &EnrollmentCredentialsReadError{Path: path, Cause: err}
-	}
-	if err := validateBootstrapResponse(&creds); err != nil {
-		return nil, false, &EnrollmentCredentialsReadError{Path: path, Cause: err}
-	}
-	return &creds, true, nil
-}
-
-// writeCredentials atomically writes the credentials file. The temp file
-// is created in the same directory (so rename is same-filesystem) with
-// mode 0600 and is renamed into place on success.
-func writeCredentials(path string, creds *persistedCredentials) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	data, err := json.MarshalIndent(creds, "", "  ")
-	if err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	tmp, err := os.CreateTemp(dir, credentialsFileName+".tmp-*")
-	if err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	tmpPath := tmp.Name()
-	defer func() {
-		// Best-effort cleanup if rename never happens.
-		if _, statErr := os.Stat(tmpPath); statErr == nil {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	if err := tmp.Close(); err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	return nil
 }
 
 // validateBootstrapResponse ensures the registration response (or
@@ -1086,7 +1011,8 @@ func (e *EnrollmentCredentialsReadError) Error() string {
 // Unwrap returns the sentinel error for errors.Is support.
 func (e *EnrollmentCredentialsReadError) Unwrap() error { return ErrEnrollmentCredentialsRead }
 
-// EnrollmentCredentialsSaveError wraps a failure to persist credentials.json.
+// EnrollmentCredentialsSaveError wraps a failure to persist the enrollment
+// credentials.
 type EnrollmentCredentialsSaveError struct {
 	Path  string
 	Cause error
@@ -1177,18 +1103,18 @@ var (
 
 // EventIngestAddrFromDisk returns the gRPC URL the daemon should dial
 // for the PushEvents bidi-stream, as advertised by the server in the
-// register response and persisted to credentials.json. Returns
-// ("", ErrEnrollmentMissingCredentials) when the credentials file is
+// register response and persisted in the credentials record. Returns
+// ("", ErrEnrollmentMissingCredentials) when the credentials record is
 // absent, and ("", *EnrollmentCredentialsReadError) for any other
 // load failure. An empty string with no error indicates the server
 // did not advertise an ingest address (older daemons or REST-only
 // deployments) — callers should disable event forwarding in that
 // case rather than dialing a fallback port.
-func (e *ProductionEnroller) EventIngestAddrFromDisk(cfg *Config) (string, error) {
+func (e *ProductionEnroller) EventIngestAddrFromDisk(ctx context.Context, cfg *Config) (string, error) {
 	if cfg == nil {
 		return "", ErrConfigNil
 	}
-	creds, ok, err := readCredentials(credentialsPath(cfg))
+	creds, ok, err := readCredentials(ctx, credentialsPath(cfg))
 	if err != nil {
 		return "", err
 	}

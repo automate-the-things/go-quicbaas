@@ -107,7 +107,7 @@ func TestProductionEnroller_Enroll_InvalidClientReenrollsFromCache(t *testing.T)
 		},
 	}
 	stampNodeKey(t, cfg, staleCreds)
-	if err := writeCredentials(credentialsPath(cfg), staleCreds); err != nil {
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), staleCreds); err != nil {
 		t.Fatalf("seed stale creds: %v", err)
 	}
 

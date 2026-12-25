@@ -46,7 +46,7 @@ import (
 // well defined across a restart and across co-tenancy. A restarted daemon has
 // the same work directory and so recognises its predecessor's containers; two
 // daemons on one host have different ones — sharing a work directory would
-// already mean sharing credentials.json and the session records under it, and
+// already mean sharing the enrollment credentials and the session records under it, and
 // is not a supported configuration. This is the invariant the sweep rests on,
 // and it is why the label is not simply "quicbaas".
 

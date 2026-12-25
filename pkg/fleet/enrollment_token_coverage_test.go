@@ -194,7 +194,7 @@ func TestRefreshTokenFn_Success(t *testing.T) {
 			orchestration.AgentScopeRuntimeStatus,
 		},
 	}
-	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("seed creds: %v", err)
 	}
 

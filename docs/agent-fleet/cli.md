@@ -96,8 +96,8 @@ quicbaas fleet serve \
 Enrollment retries forever on transient failures and exits 1 at once on
 terminal ones ([architecture.md](architecture.md#design-decisions-and-rejected-alternatives)).
 The cert and key may also come from `QUICBAAS_NODE_CERT` / `QUICBAAS_NODE_KEY`.
-Credentials earned by enrollment persist as `credentials.json` under
-`--work-dir`.
+Credentials earned by enrollment persist as one record under
+`<work-dir>/credentials/`.
 
 ## fleet deploy
 

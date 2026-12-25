@@ -17,6 +17,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,20 +112,12 @@ func formatLog(format string, args ...interface{}) string {
 	return out
 }
 
-// writeTestCredentialsForServe writes a minimal credentials.json
-// honouring the on-disk schema the production enroller persists,
-// then returns a config pointed at that work dir. Using the on-disk
-// path lets startEventForwarder consult ProductionEnroller's
-// EventIngestAddrFromDisk without needing a live HTTP server.
+// writeTestCredentialsForServe enrolls against a stub control plane so the
+// production enroller stores its own credentials record, then returns a
+// config pointed at that work dir.
 func writeTestCredentialsForServe(t *testing.T, ingestAddr string) *fleet.Config {
 	t.Helper()
-	tmp := t.TempDir()
-	workDir := filepath.Join(tmp, "agent")
-	if err := os.MkdirAll(workDir, 0o700); err != nil {
-		t.Fatalf("mkdir workdir: %v", err)
-	}
-	credsPath := filepath.Join(workDir, "credentials.json")
-	body := map[string]interface{}{
+	enrolled := map[string]any{
 		"client_id":          "client-x",
 		"client_secret":      "secret-x",
 		"agent_id":           "agent-x",
@@ -132,20 +126,32 @@ func writeTestCredentialsForServe(t *testing.T, ingestAddr string) *fleet.Config
 		"scopes":             []string{"agent:runtime:spawn"},
 	}
 	if ingestAddr != "" {
-		body["event_ingest_addr"] = ingestAddr
+		enrolled["event_ingest_addr"] = ingestAddr
 	}
-	enc, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if err := os.WriteFile(credsPath, enc, 0o600); err != nil {
-		t.Fatalf("write creds: %v", err)
-	}
-	return &fleet.Config{
-		ServerAddr: "https://localhost:18080",
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := enrolled
+		if strings.HasPrefix(r.URL.Path, "/oauth2/") {
+			body = map[string]any{"access_token": "jwt", "token_type": "Bearer", "expires_in": 3600}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer srv.Close()
+
+	cfg := &fleet.Config{
+		ServerAddr: srv.URL,
 		TenantID:   "tenant-a",
-		WorkDir:    workDir,
+		WorkDir:    filepath.Join(t.TempDir(), "agent"),
 	}
+	enroller := fleet.NewProductionEnroller(fleet.ProductionEnrollerDeps{
+		HTTPClient: srv.Client(),
+		Logger:     newFleetServeLogger(),
+	})
+	if _, err := enroller.ReregisterWithConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	cfg.ServerAddr = "https://localhost:18080"
+	return cfg
 }
 
 // TestStartEventForwarder_DisablesWhenIngestAddrAbsent asserts that a
@@ -196,7 +202,7 @@ func TestStartEventForwarder_DisablesWhenIngestAddrAbsent(t *testing.T) {
 
 // TestStartEventForwarder_MissingCredentialsIsTypedError asserts that
 // invoking startEventForwarder before enrollment has produced
-// credentials.json surfaces ErrEnrollmentMissingCredentials so the
+// credentials surfaces ErrEnrollmentMissingCredentials so the
 // daemon serve loop can react with a precise log line rather than
 // guessing at a generic IO error.
 func TestStartEventForwarder_MissingCredentialsIsTypedError(t *testing.T) {

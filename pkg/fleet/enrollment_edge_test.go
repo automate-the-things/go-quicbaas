@@ -15,7 +15,6 @@ package fleet
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -81,17 +80,16 @@ func TestValidateBootstrapResponse_MissingFieldsReturnRejectedError(t *testing.T
 }
 
 // =============================================================================
-// writeCredentials — atomic rename failure when dir is read-only
+// writeCredentials — a store that cannot be created
 // =============================================================================
 
-// TestWriteCredentials_FailsOnReadOnlyDir verifies that writeCredentials
-// returns an EnrollmentCredentialsSaveError when it cannot create temp files
-// due to a read-only directory.
+// TestWriteCredentials_FailsWhenParentIsFile verifies that writeCredentials
+// returns an EnrollmentCredentialsSaveError when it cannot create the store.
 func TestWriteCredentials_FailsWhenParentIsFile(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	// A regular file cannot also be the directory CreateTemp writes into, so
+	// A regular file cannot also be a parent of the store, so
 	// this fails with ENOTDIR for every uid -- a read-only parent would only
 	// stop an unprivileged one, and CI job containers run as root
 	// (testing-guidelines.md, Fault Injection).
@@ -100,7 +98,7 @@ func TestWriteCredentials_FailsWhenParentIsFile(t *testing.T) {
 		t.Fatalf("write blocking file: %v", err)
 	}
 
-	path := filepath.Join(blocked, "credentials.json")
+	path := filepath.Join(blocked, CredentialsDirName)
 	creds := &persistedCredentials{
 		ClientID:         "c",
 		ClientSecret:     "s",
@@ -109,9 +107,9 @@ func TestWriteCredentials_FailsWhenParentIsFile(t *testing.T) {
 		Scopes:           []string{orchestration.AgentScopeRuntimeSpawn},
 		Role:             "agent-runtime",
 	}
-	err := writeCredentials(path, creds)
+	err := writeCredentials(context.Background(), path, creds)
 	if err == nil {
-		t.Fatal("expected error writing credentials to read-only dir")
+		t.Fatal("expected error writing credentials below a regular file")
 	}
 	var saveErr *EnrollmentCredentialsSaveError
 	if !errors.As(err, &saveErr) {
@@ -195,8 +193,7 @@ func TestProductionEnroller_TokenExchange_AfterCachedCredentials(t *testing.T) {
 	}
 	stampNodeKey(t, cfg, creds)
 	path := credentialsPath(cfg)
-	data, _ := json.MarshalIndent(creds, "", "  ")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := writeCredentials(context.Background(), path, creds); err != nil {
 		t.Fatalf("seed credentials: %v", err)
 	}
 
