@@ -88,7 +88,9 @@ func newDerivedToolServer(t *testing.T, answer func(tool string) *mcpgo.CallTool
 		}
 	}
 	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
-	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	// Some derived tools' arguments carry a secret (#3153); the server is
+	// plain http.
+	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second}, WithInsecurePlaintextCredentials())
 	if err != nil {
 		httpSrv.Close()
 		t.Fatalf("new transport: %v", err)

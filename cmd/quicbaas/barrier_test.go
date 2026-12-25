@@ -339,8 +339,8 @@ func TestBarrierSeal_AssumeYes(t *testing.T) {
 // TestBarrierPINVerbs_NoArgvPIN verifies that no barrier verb takes a PIN
 // on argv (#226): --so-pin and --user-pin are not registered, a call that
 // passes one is refused by flag parsing before any client is built, and
-// each verb keeps its non-argv source (--so-pin-file / --user-pin-file, or
-// --so-pin-stdin on seal).
+// each verb keeps its non-argv source (--so-pin-file, or --so-pin-stdin on
+// seal).
 func TestBarrierPINVerbs_NoArgvPIN(t *testing.T) {
 	verbs := []struct {
 		name     string
@@ -351,7 +351,7 @@ func TestBarrierPINVerbs_NoArgvPIN(t *testing.T) {
 	}{
 		{"seal", newBarrierSealCommand, []string{"--assume-yes"},
 			[]string{soPINStdinFlag}, []string{soPINFlag}},
-		{"recovery generate", newBarrierRecoveryGenerateCommand, []string{"--threshold", "2", "--total", "3"},
+		{"recovery generate", newBarrierRecoveryGenerateCommand, []string{"--threshold", "2"},
 			[]string{soPINFileFlag}, []string{soPINFlag}},
 	}
 	for _, v := range verbs {
@@ -380,10 +380,6 @@ func TestBarrierPINVerbs_NoArgvPIN(t *testing.T) {
 		})
 	}
 }
-
-// =============================================================================
-// rekey
-// =============================================================================
 
 // =============================================================================
 // recovery generate

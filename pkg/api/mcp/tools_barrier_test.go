@@ -635,8 +635,8 @@ func TestBarrierToolsPropagatesServiceError(t *testing.T) {
 		{"qrdb_barrier_recovery_generate", map[string]interface{}{"threshold": 1}},
 		{"qrdb_barrier_recovery_delete", nil},
 		{"qrdb_barrier_recovery_status", nil},
-		{"qrdb_barrier_enable_encryption", map[string]interface{}{"target_strategy": "passphrase"}},
-		{"qrdb_tenant_barrier_enable_encryption", map[string]interface{}{"tenant_id": "t1", "target_strategy": "passphrase"}},
+		{"qrdb_barrier_enable_encryption", map[string]interface{}{"strategy": "passphrase"}},
+		{"qrdb_tenant_barrier_enable_encryption", map[string]interface{}{"tenant_id": "t1", "strategy": "passphrase"}},
 	}
 	for _, c := range calls {
 		t.Run(c.name, func(t *testing.T) {

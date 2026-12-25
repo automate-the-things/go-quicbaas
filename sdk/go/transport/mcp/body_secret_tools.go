@@ -114,8 +114,8 @@ var bodySecretTools = func() map[string]bool {
 }()
 
 // rawCallCarriesSecret reports whether params, the params of a raw
-// tools/call, carry a secret: the tool is one of bodySecretTools, or the
-// arguments hold an SO PIN or a user PIN. Params it cannot decode count as
+// tools/call, carry a secret: the tool is one of bodySecretTools, or an
+// argument is one of secretArguments. Params it cannot decode count as
 // secret. It reads a copy; params is sent as the caller gave it.
 func rawCallCarriesSecret(params interface{}) bool {
 	encoded, err := json.Marshal(params)
@@ -133,9 +133,20 @@ func rawCallCarriesSecret(params interface{}) bool {
 		return true
 	}
 	for key := range call.Arguments {
-		if strings.EqualFold(key, "so_pin") || strings.EqualFold(key, "user_pin") {
+		if secretArguments[strings.ToLower(strings.ReplaceAll(key, "_", ""))] {
 			return true
 		}
 	}
 	return false
+}
+
+// secretArguments are the argument names that carry a secret whatever tool
+// takes them, lower case and without underscores: a derived tool reads
+// protojson, which spells so_pin as so_pin or soPin.
+var secretArguments = map[string]bool{
+	"sopin":        true,
+	"userpin":      true,
+	"password":     true,
+	"passphrase":   true,
+	"refreshtoken": true,
 }
