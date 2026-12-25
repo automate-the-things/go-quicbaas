@@ -213,6 +213,26 @@ Configures the client to use QUIC transport.
 func WithQUIC() Option
 ```
 
+### WithHostSocket
+
+Configures the client for the unit's host socket from the unit's environment: the Unix transport with mutual TLS. Units and plugins use it to reach the host API under their own identity. The quicbaas transport and the go-qrdb sub-client both dial the socket with it.
+
+```go
+func WithHostSocket() Option
+
+client, err := quicbaas.NewClient("host", quicbaas.WithHostSocket())
+```
+
+| Variable | Holds |
+|----------|-------|
+| `QUICBAAS_HOST_SOCKET` (`HostSocketEnv`) | The path of the unit's host socket |
+| `QUICBAAS_IDENTITY_CERT` (`IdentityCertEnv`) | The unit's certificate chain (PEM, leaf first) |
+| `QUICBAAS_IDENTITY_KEY` (`IdentityKeyEnv`) | The unit's private key (PEM) |
+| `QUICBAAS_IDENTITY_CA` (`IdentityCAEnv`) | The trust bundle the host's certificate is verified against (PEM) |
+| `QUICBAAS_HOST_SERVER_NAME` (`HostServerNameEnv`) | Optional: the server name the host's certificate is verified for; unset, gRPC's authority for a Unix target (`localhost`) is used |
+
+The certificate and key are read again on every TLS handshake, so an identity the node agent renews in place is presented on the next connection without rebuilding the client. The trust bundle is read once. An unset variable, a missing or unreadable file, a socket path that is not a socket, a certificate that does not match its key or a bundle with no certificate is a `*HostEnvError` whose `Variable` names the variable and whose `Path` is its value. `WithHostSocket` replaces any `WithUnix` or `WithTLS` given before it.
+
 ---
 
 ## KVClient
@@ -2094,8 +2114,17 @@ func Check(ctx context.Context, req *CheckRequest) (*CheckResponse, error)
 Checks multiple authorization requests in a single call.
 
 ```go
-func CheckBatch(ctx context.Context, requests []*CheckRequest) ([]*CheckResponse, error)
+func CheckBatch(ctx context.Context, req *CheckBatchRequest) (*CheckBatchResponse, error)
 ```
+
+Each request is decided with its own subject, tenant, action and context.
+The results are in request order: `Results[i]` answers `Requests[i]`. With
+`StopOnDeny` the results end with the first denial, so there may be fewer
+results than requests. Over gRPC and Unix a batch takes one RPC for each run
+of consecutive requests that share a subject, tenant, action and context, so
+put equal requests next to each other. A malformed request, or an answer with
+the wrong number of results, is an error and returns no results. A result
+that carries no decision counts as a denial.
 
 **Example - Authorization Check:**
 
@@ -2710,9 +2739,11 @@ How far it reaches depends on the transport:
   FIDO2, KV, secrets and agents tool calls whose arguments name no tenant.
 
 No network transport scopes a PEP call with it. A PEP call over the network
-names its tenant in the request: set both `CheckRequest.TenantID` and
-`CheckRequest.Subject.TenantID`, because gRPC `CheckBatch` and the REST calls
-read only the subject's.
+names its tenant in the request. Over gRPC and Unix, each `CheckBatch` request
+is decided in its `CheckRequest.TenantID` when that is set, else in its
+`CheckRequest.Subject.TenantID`; the MCP transport does the same. The REST
+calls, and QUIC, which speaks the REST dialect, read only the subject's. So
+still set both `CheckRequest.TenantID` and `CheckRequest.Subject.TenantID`.
 
 ## Secret value re-exports (`sdk/go/secret`)
 

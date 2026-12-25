@@ -58,6 +58,7 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | `spend` | Spend caps | an account | the orchestrator, per turn |
 | `workload-network` | Which units may exchange traffic (§4) | units, by selector | the network under the node: the node agent at every connection (`unit-network`), or the instance's port, by go-trusted-platform |
 | `plugin-admission` | Whether a package may be installed and its units launched: allowed publishers or publisher classes, required provenance and SBOM, the minimum isolation class per publisher class, the capability ceiling and the allowed scope | a package | the extension host at install, the node agent at every launch |
+| `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
 | `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | the extension host; its egress, mount and isolation parts through the kinds above |
 
 `sandbox-network` and `workload-network` are different kinds: the first picks
@@ -85,7 +86,7 @@ Rules:
 - Labels and namespace come from the instance record the service plane
   writes from the signed descriptor. A unit cannot set or change its own.
 - A selector never crosses tenants. A peer outside the tenant is named by
-  CIDR only (§4).
+  CIDR or, in an egress rule, by host name (§4).
 - An attested attribute (platform class, processor generation, TCB level) is
   never a label. The platform class is a value from go-xkms's registry of
   evidence formats, not a closed list. It is written by go-xkms's Verifier from appraised evidence
@@ -113,9 +114,11 @@ Rules:
 | `ingress`, `egress` | list of rule | empty | An absent or empty direction allows nothing in that direction |
 | rule `peers` | list of peer | required, not empty | A rule allows traffic with any listed peer |
 | rule `ports` | list of port range | every port | Absent only: `null` or an empty list is refused. The default applies to a valid flow only: a flow port outside 1 to 65535 or a protocol other than `TCP` or `UDP` is refused |
-| peer `selector` | selector (§3) | | Exactly one of `selector`, `identity`, `cidr` per peer |
+| peer `selector` | selector (§3) | | Exactly one of `selector`, `identity`, `cidr`, `host` per peer |
 | peer `identity` | SPIFFE ID of this tenant | | |
-| peer `cidr` | IPv4 or IPv6 prefix | | The only form that names a peer outside the tenant |
+| peer `cidr` | IPv4 or IPv6 prefix | | Names a peer outside the tenant by address |
+| peer `host` | A DNS name | | Egress only. Names an outside host by name; the enforcement point resolves it through go-xkms `validating-resolver` and checks the address (row `plugin-egress`). A network that cannot enforce it refuses the document at apply |
+| peer `http` | `{methods, paths}` | every method and path | Only on a `host` peer. `methods` is a list of HTTP methods and `paths` a list of path prefixes. It is enforced where the connection is inspected, and it turns inspection on for that host ([traffic inspection](../traffic-inspection/engineering.md) §5) |
 | port `protocol` | string | `TCP` | `TCP` or `UDP` |
 | port `port`, `endPort` | integer | | 1 to 65535; `endPort` not below `port`; a single port when `endPort` is absent (a present `endPort`, `0` included, is validated) |
 
