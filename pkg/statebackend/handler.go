@@ -299,6 +299,12 @@ func readLimited(body io.Reader, limit int64, tooLarge error) ([]byte, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err != nil {
+		// The server's own body limit can be lower than limit: a body it
+		// cuts off is too large as well, not a server error.
+		var cut *http.MaxBytesError
+		if errors.As(err, &cut) {
+			return nil, tooLarge
+		}
 		return nil, fmt.Errorf("statebackend: read body: %w", err)
 	}
 	if int64(len(data)) > limit {
@@ -363,6 +369,9 @@ func statusOf(err error) int {
 	case errors.Is(err, errStateTooLarge):
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, errGuardBusy), errors.Is(err, errGuardLost), errors.Is(err, catalog.ErrCommitExpectationFailed):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// The node is stopping, or the request ran out of time.
 		return http.StatusServiceUnavailable
 	case service.IsNotFound(err):
 		return http.StatusNotFound
