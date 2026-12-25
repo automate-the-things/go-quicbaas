@@ -33,6 +33,23 @@ func homeUnixSocket() string {
 	return "./quicbaas.sock"
 }
 
+
+// DefaultSDLCInference is the shipped sdlc.inference: the providers and model
+// families the software factory runs on, which it names none of itself. Each
+// call returns fresh slices, so a caller may change what it is handed.
+func DefaultSDLCInference() SDLCInference {
+	return SDLCInference{
+		Providers: []SDLCInferenceProvider{
+			{ID: "ollama", Local: true, ReviewerBackend: "opencode", DisplayName: "Ollama"},
+		},
+		Families: []SDLCModelFamily{
+			{Name: "anthropic", Backends: []string{"claude", "claude-code"}, Prefixes: []string{"anthropic/", "claude-"}, RefusesReview: true},
+			{Name: "openai", Backends: []string{"codex"}, Prefixes: []string{"openai/", "gpt-"}},
+			{Name: "qwen", Backends: []string{"qwen"}, Prefixes: []string{"qwen/", "qwen", "review-"}},
+		},
+	}
+}
+
 // DefaultConfig returns the default configuration with all features enabled.
 // Raft address defaults. These are the defaults layer of the Raft address
 // keys; every other layer (file, env, flag) overrides them.
@@ -252,6 +269,15 @@ func DefaultConfig() *Config {
 				PassTimeout:     time.Hour,
 				SmokeModel:      "claude-opus-5-5",
 			},
+			// The inference providers and model families the factory runs
+			// on: it names none of its own. A local ollama serves the
+			// review models, reviewed through opencode; the families are
+			// the lineages the independence rule tells apart, and
+			// anthropic reviews nothing (owner ruling 2026-09-13). The
+			// locally served review models are tagged review-bf16,
+			// review-q8 and review-q4_K_M, named for their job: the
+			// "review-" prefix is what makes them qwen.
+			Inference: DefaultSDLCInference(),
 			// Repo hosts default EMPTY: naming a forge host is the
 			// operator's explicit act.
 		},
