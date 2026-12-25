@@ -50,11 +50,14 @@ type tokenRBACClient struct {
 // ListPermissions returns the permissions identity's roles grant in its own
 // tenant. A call that already carries an identity keeps it, with that
 // identity's own authority, and so does a system tenant token, which the
-// service principal may resolve.
+// service principal may resolve. A login ceremony the node runs calls back
+// with the service principal the node bound because the login had no caller:
+// that is no caller's identity, so the subject is resolved as itself.
 func (c *tokenRBACClient) ListPermissions(ctx context.Context, identity *qrdbtransport.Identity) ([]qrdbtransport.PermissionInfo, error) {
 	if identity == nil || identity.Subject == "" || identity.TenantID == "" {
 		return nil, &qrdbtransport.InvalidIdentityError{Reason: "a token subject needs a subject and a tenant"}
 	}
+	ctx = withoutAnonymousPrincipal(ctx)
 	if qrdbsdk.IdentityFromContext(ctx) != nil || qrdbsdk.IsSystemTenant(identity.TenantID) {
 		return c.RBACClient.ListPermissions(ctx, identity)
 	}

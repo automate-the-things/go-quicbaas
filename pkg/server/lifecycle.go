@@ -2484,6 +2484,11 @@ func (s *Server) startService() error {
 				// bindLoginCeremonyProvider asserts it for SetProvider.
 				if issuer, ok := s.loginSessionIssuer.(*oidcSessionIssuer); ok && issuer != nil {
 					issuer.SetAuthFactorClient(factors)
+					if node := s.getQRDBNode(); node != nil {
+						if svc := node.UserAuthFactorService(); svc != nil {
+							issuer.SetInProcessAuthFactors(svc)
+						}
+					}
 				}
 			}
 			s.logger.Info("embedded qrdb node's user/role clients wired into xkms service")

@@ -65,6 +65,22 @@ type oidcSessionIssuer struct {
 	// exists. Nil until wired, and a nil reader simply means no attestation is
 	// replayed — see attestationFor.
 	factors atomic.Pointer[authFactorReader]
+
+	// inProcess reads the factor of a login nobody is signed in to: see
+	// SetInProcessAuthFactors.
+	inProcess atomic.Pointer[inProcessAuthFactors]
+}
+
+// inProcessAuthFactors is the one call the issuer makes on the node's
+// in-process auth-factor service, which checks no caller.
+type inProcessAuthFactors struct {
+	get func(ctx context.Context, factorID string) (*qrdbsdk.AuthFactor, error)
+}
+
+// authFactorGetter is the lookup SetInProcessAuthFactors takes from the
+// node's in-process auth-factor service.
+type authFactorGetter interface {
+	Get(ctx context.Context, factorID string) (*qrdbsdk.AuthFactor, error)
 }
 
 // authFactorReader is the narrow slice of qrdb's user-auth-factor client this
@@ -94,6 +110,41 @@ func (i *oidcSessionIssuer) SetAuthFactorClient(c qrdbtransport.UserAuthFactorCl
 		return
 	}
 	i.factors.Store(&authFactorReader{get: c.GetAuthFactor})
+}
+
+// SetInProcessAuthFactors attaches the node's in-process auth-factor service,
+// on which the issuer reads the verified factor of a login that carries no
+// user's principal. Nobody is signed in while a login finishes, and on the
+// node's client such a read runs as the service principal, which go-qrdb
+// refuses in every tenant but the system one. The service keeps each tenant's
+// factors in that tenant's store, so the read finds only a factor of the
+// login's tenant. A login that carries a user's principal is read through
+// SetAuthFactorClient's client and checked as that principal. Passing nil
+// detaches the service.
+func (i *oidcSessionIssuer) SetInProcessAuthFactors(svc authFactorGetter) {
+	if svc == nil {
+		i.inProcess.Store(nil)
+		return
+	}
+	i.inProcess.Store(&inProcessAuthFactors{get: svc.Get})
+}
+
+// readFactor reads factorID in tenantID: in process when no user's principal
+// is behind the login, through the node's client otherwise.
+func (i *oidcSessionIssuer) readFactor(ctx context.Context, reader *authFactorReader, tenantID, factorID string) (userID uint64, metadata map[string]string, err error) {
+	ctx = qrdbsdk.ContextWithTenant(withoutAnonymousPrincipal(ctx), tenantID)
+	if inProcess := i.inProcess.Load(); inProcess != nil && qrdbsdk.IdentityFromContext(ctx) == nil {
+		factor, err := inProcess.get(ctx, factorID)
+		if err != nil || factor == nil {
+			return 0, nil, err
+		}
+		return factor.UserID, factor.Metadata, nil
+	}
+	resp, err := reader.get(ctx, &qrdbtransport.AuthFactorGetRequest{FactorID: factorID})
+	if err != nil || resp == nil {
+		return 0, nil, err
+	}
+	return resp.Factor.UserID, resp.Factor.Metadata, nil
 }
 
 // attestationFor reads the factor this login verified: the account that owns
@@ -126,19 +177,18 @@ func (i *oidcSessionIssuer) attestationFor(ctx context.Context, identity *qrdbsd
 	}
 	// A factor is enrolled in its tenant, so it is read in the login's tenant:
 	// a factor of another tenant is not found and names no user.
-	tenantCtx := qrdbsdk.ContextWithTenant(ctx, identity.TenantID)
-	resp, err := reader.get(tenantCtx, &qrdbtransport.AuthFactorGetRequest{FactorID: factorID})
+	owner, metadata, err := i.readFactor(ctx, reader, identity.TenantID, factorID)
 	if err != nil {
 		return "", "", 0, &FactorOwnerUnresolvedError{FactorID: factorID, Cause: err}
 	}
-	if resp == nil || resp.Factor.UserID == 0 {
+	if owner == 0 {
 		return "", "", 0, &FactorOwnerUnresolvedError{FactorID: factorID}
 	}
 	// A record without attestation metadata still names its owner: reading a
 	// nil map yields "" for the attestation, never a dropped user id.
-	return resp.Factor.Metadata[iam.AuthFactorMetadataAttestLevel],
-		resp.Factor.Metadata[iam.AuthFactorMetadataAttestAAGUID],
-		resp.Factor.UserID, nil
+	return metadata[iam.AuthFactorMetadataAttestLevel],
+		metadata[iam.AuthFactorMetadataAttestAAGUID],
+		owner, nil
 }
 
 // Compile-time check that oidcSessionIssuer satisfies the qrdb interface.
