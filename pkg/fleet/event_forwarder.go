@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -81,6 +83,10 @@ type EventForwarder struct {
 	// DialFn replaces grpc.NewClient for bufconn-backed tests. nil in
 	// production.
 	DialFn func(ctx context.Context, target string) (*grpc.ClientConn, error)
+
+	// tlsRefused holds the protocol version refusal of the last dial, if
+	// any; runOnce clears it before each dial.
+	tlsRefused atomic.Pointer[ForwarderTLSVersionError]
 }
 
 // EventForwarderConfig bundles the forwarder's dependencies.
@@ -119,10 +125,15 @@ func NewEventForwarder(cfg EventForwarderConfig) (*EventForwarder, error) {
 	if size <= 0 {
 		size = defaultEventForwarderQueue
 	}
+	// Raise the floor on a copy: the caller's configuration is never changed.
+	tlsCfg := cfg.TLSConfig.Clone()
+	if tlsCfg != nil && tlsCfg.MinVersion < tls.VersionTLS13 {
+		tlsCfg.MinVersion = tls.VersionTLS13
+	}
 	return &EventForwarder{
 		serverAddr: cfg.ServerAddr,
 		tokens:     cfg.TokenSource,
-		tlsConfig:  cfg.TLSConfig,
+		tlsConfig:  tlsCfg,
 		logger:     cfg.Logger,
 		seqs:       map[string]*atomic.Uint64{},
 		acked:      map[string]uint64{},
@@ -301,6 +312,7 @@ func (f *EventForwarder) run(ctx context.Context) {
 // runOnce establishes one stream and pumps events until an error or
 // shutdown signal. Returns the stream error to the caller for backoff.
 func (f *EventForwarder) runOnce(ctx context.Context) error {
+	f.tlsRefused.Store(nil)
 	conn, err := f.dial(ctx)
 	if err != nil {
 		return &OpError{Op: "dial", Cause: err}
@@ -317,6 +329,9 @@ func (f *EventForwarder) runOnce(ctx context.Context) error {
 	client := pb.NewOrchestratorServiceClient(conn)
 	stream, err := client.PushEvents(streamCtx)
 	if err != nil {
+		if refusal := f.tlsRefused.Load(); refusal != nil {
+			return &OpError{Op: "open stream", Cause: refusal}
+		}
 		return &OpError{Op: "open stream", Cause: err}
 	}
 
@@ -422,7 +437,12 @@ func (f *EventForwarder) dial(ctx context.Context) (*grpc.ClientConn, error) {
 	if f.tlsConfig == nil {
 		return nil, ErrForwarderTLSRequired
 	}
-	return grpc.NewClient(f.serverAddr, grpc.WithTransportCredentials(credentials.NewTLS(f.tlsConfig)))
+	creds := &tls13OnlyCreds{
+		TransportCredentials: credentials.NewTLS(f.tlsConfig),
+		serverAddr:           f.serverAddr,
+		refused:              &f.tlsRefused,
+	}
+	return grpc.NewClient(f.serverAddr, grpc.WithTransportCredentials(creds))
 }
 
 // attachAuth adds the bearer-token Authorization metadata to the stream
@@ -479,3 +499,58 @@ var ErrForwarderTLSRequired = errors.New("agent event forwarder: the link to the
 
 // ErrForwarderNoLogger flags a missing Logger in the config.
 var ErrForwarderNoLogger = errors.New("agent event forwarder: logger required")
+
+// ForwarderTLSVersionError reports a control plane that refused, or could
+// not offer, TLS 1.3 on the event stream. gRPC reports such a handshake only
+// as an unavailable service, so the forwarder records the refusal itself.
+type ForwarderTLSVersionError struct {
+	// ServerAddr is the control plane address the forwarder dialled.
+	ServerAddr string
+	// Cause is the handshake error.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *ForwarderTLSVersionError) Error() string {
+	return "agent event forwarder: the control plane at " + e.ServerAddr + " does not speak TLS 1.3: " + e.Cause.Error()
+}
+
+// Unwrap returns the handshake error.
+func (e *ForwarderTLSVersionError) Unwrap() error {
+	return e.Cause
+}
+
+// tls13OnlyCreds wraps the forwarder's TLS transport credentials and records
+// a handshake that failed on the protocol version, so runOnce can return a
+// typed ForwarderTLSVersionError instead of gRPC's bare Unavailable status.
+type tls13OnlyCreds struct {
+	credentials.TransportCredentials
+	serverAddr string
+	refused    *atomic.Pointer[ForwarderTLSVersionError]
+}
+
+// ClientHandshake runs the embedded TLS client handshake and records a
+// protocol version refusal as a ForwarderTLSVersionError.
+func (c *tls13OnlyCreds) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	conn, info, err := c.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	if isTLSVersionRefusal(err) {
+		refusal := &ForwarderTLSVersionError{ServerAddr: c.serverAddr, Cause: err}
+		c.refused.Store(refusal)
+		return conn, info, refusal
+	}
+	return conn, info, err
+}
+
+// Clone returns a copy that records into the same refusal pointer.
+func (c *tls13OnlyCreds) Clone() credentials.TransportCredentials {
+	return &tls13OnlyCreds{TransportCredentials: c.TransportCredentials.Clone(), serverAddr: c.serverAddr, refused: c.refused}
+}
+
+// isTLSVersionRefusal reports whether err is a TLS handshake that failed on
+// the protocol version. crypto/tls exports no type for this; in Go 1.27.5 its
+// two texts are "tls: protocol version not supported" (the server's alert)
+// and "tls: server selected unsupported protocol version" (the client's own
+// check).
+func isTLSVersionRefusal(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "protocol version")
+}

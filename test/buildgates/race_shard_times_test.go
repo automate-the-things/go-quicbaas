@@ -276,7 +276,7 @@ func makeLines(t *testing.T, target string, vars ...string) (lines []string, std
 	t.Helper()
 	args := append([]string{"-s", "--no-print-directory", "-C", repoRoot, target}, vars...)
 	cmd := exec.Command("make", args...)
-	cmd.Env = cleanMakeEnv()
+	cmd.Env = strippedMakeEnv()
 	var errb strings.Builder
 	cmd.Stderr = &errb
 	out, err := cmd.Output()
@@ -302,7 +302,7 @@ func goListPackages(t *testing.T, tags string, patterns ...string) []string {
 	cmd.Dir = repoRoot
 	// GOWORK=off as the Makefile exports it for the shard commands, so both
 	// enumerations use the repository's own module graph.
-	cmd.Env = cleanMakeEnv("GOWORK=off")
+	cmd.Env = strippedMakeEnv("GOWORK=off")
 	var errb strings.Builder
 	cmd.Stderr = &errb
 	out, err := cmd.Output()
