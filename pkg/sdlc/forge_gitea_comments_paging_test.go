@@ -16,6 +16,7 @@ package sdlc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"testing"
@@ -105,5 +106,133 @@ func TestListIssueComments_EmptyThread(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("read %d comments from an empty thread", len(got))
+	}
+}
+
+// editableCommentThread builds total comments a second apart, numbered from 1.
+// Those whose index is in edited were changed an hour after the newest one was
+// created; the others were last changed when they were created.
+func editableCommentThread(total int, edited func(i int) bool) []map[string]any {
+	base := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	afterNewest := base.Add(time.Duration(total)*time.Second + time.Hour)
+	out := make([]map[string]any, 0, total)
+	for i := 0; i < total; i++ {
+		created := base.Add(time.Duration(i) * time.Second)
+		updated := created
+		if edited(i) {
+			updated = afterNewest
+		}
+		out = append(out, map[string]any{
+			"id":         1 + i,
+			"body":       "comment " + strconv.Itoa(1+i),
+			"user":       map[string]any{"login": "alice"},
+			"created_at": created.Format(time.RFC3339),
+			"updated_at": updated.Format(time.RFC3339),
+		})
+	}
+	return out
+}
+
+// giteaEditedCommentsHandler serves thread, which is in creation order, and
+// filters `since` on the UPDATE time as Gitea does: an edited comment comes
+// back for a cursor it was created before. A comment with no update time is
+// filtered on its creation time. No more than 50 come back at once.
+func giteaEditedCommentsHandler(thread []map[string]any) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var since time.Time
+		if raw := r.URL.Query().Get("since"); raw != "" {
+			parsed, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			since = parsed
+		}
+		out := make([]map[string]any, 0, giteaDefaultPageSize)
+		for _, c := range thread {
+			stamp, ok := c["updated_at"].(string)
+			if !ok {
+				stamp, _ = c["created_at"].(string)
+			}
+			changed, err := time.Parse(time.RFC3339, stamp)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if !since.IsZero() && changed.Before(since) {
+				continue
+			}
+			out = append(out, c)
+			if len(out) == giteaDefaultPageSize {
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	}
+}
+
+// requireWholeThread asserts that got holds comments 1..total, each once and in
+// creation order.
+func requireWholeThread(t *testing.T, got []ForgeComment, total int) {
+	t.Helper()
+	if len(got) != total {
+		t.Fatalf("read %d comments, want %d", len(got), total)
+	}
+	for i, c := range got {
+		if c.ID != int64(1+i) {
+			t.Fatalf("comment at %d has id %d, want %d: each once, in creation order", i, c.ID, 1+i)
+		}
+	}
+}
+
+// TestListIssueComments_EditedOlderCommentIsNotAnIgnoredCursor: an edited
+// comment comes back for a cursor it was created before, and that is a correct
+// answer from the server.
+func TestListIssueComments_EditedOlderCommentIsNotAnIgnoredCursor(t *testing.T) {
+	t.Parallel()
+	backend, fixture := newGiteaFixture(t)
+	fixture.handlers["GET /api/v1/repos/o/r/issues/7/comments"] = giteaEditedCommentsHandler(
+		editableCommentThread(2, func(i int) bool { return i == 0 }))
+
+	got, err := backend.ListIssueComments(context.Background(), RepoRef{Owner: "o", Repo: "r"}, 7)
+	if err != nil {
+		t.Fatalf("ListIssueComments: %v", err)
+	}
+	requireWholeThread(t, got, 2)
+}
+
+// TestListIssueComments_EditedCommentInALongThread: the edited comment comes
+// back in every later page and does not end the list early.
+func TestListIssueComments_EditedCommentInALongThread(t *testing.T) {
+	t.Parallel()
+	const total = giteaDefaultPageSize + 10
+	backend, fixture := newGiteaFixture(t)
+	fixture.handlers["GET /api/v1/repos/o/r/issues/7/comments"] = giteaEditedCommentsHandler(
+		editableCommentThread(total, func(i int) bool { return i == 2 }))
+
+	got, err := backend.ListIssueComments(context.Background(), RepoRef{Owner: "o", Repo: "r"}, 7)
+	if err != nil {
+		t.Fatalf("ListIssueComments: %v", err)
+	}
+	requireWholeThread(t, got, total)
+}
+
+// TestListIssueComments_AFullPageOfEditedCommentsIsAFault: fifty edited
+// comments fill every later page, so the ten after them are never seen. The
+// list must be refused, not returned short.
+func TestListIssueComments_AFullPageOfEditedCommentsIsAFault(t *testing.T) {
+	t.Parallel()
+	const total = giteaDefaultPageSize + 10
+	backend, fixture := newGiteaFixture(t)
+	fixture.handlers["GET /api/v1/repos/o/r/issues/7/comments"] = giteaEditedCommentsHandler(
+		editableCommentThread(total, func(i int) bool { return i < giteaDefaultPageSize }))
+
+	got, err := backend.ListIssueComments(context.Background(), RepoRef{Owner: "o", Repo: "r"}, 7)
+	if !errors.Is(err, ErrBackend) {
+		t.Fatalf("error = %v, want ErrBackend", err)
+	}
+	if got != nil {
+		t.Errorf("read %d comments beside the error, want none", len(got))
 	}
 }
