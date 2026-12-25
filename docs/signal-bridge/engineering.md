@@ -404,5 +404,6 @@ The bridge tracks `(session_id, sequence)` watermarks in local state, so reconne
 ### Security
 
 - All Signal traffic is E2E encrypted by `go-libsignal` — the bridge sees plaintext only in-memory between decryption and orchestrator dispatch.
+- The bridge reaches the go-signal server over https and TLS 1.3 only and checks its certificate against the system trust store. `quicbaasCA`, `quicbaasCert` and `quicbaasKey` are used for QuicBaaS alone.
 - Bridge ↔ QuicBaaS uses OAuth2 client credentials with TLS; tokens are cached and refreshed on 401.
 - Incoming senders are mapped to orchestrator operator identities through a configurable allowlist; unknown senders receive a fixed "unauthorized" reply.
