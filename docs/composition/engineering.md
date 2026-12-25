@@ -44,8 +44,8 @@ crypto:
 | `vault` | HashiCorp Vault Transit | `vault` |
 | `auto` | See [What `auto` does](#what-auto-does) | none |
 
-The config check also accepts `symmetric` and `phone`, but the server has no
-factory for them and does not start with them.
+`symmetric` and `phone` are go-xkms backend names that no factory in this server
+builds. The config check refuses them.
 
 `key_ref` names a key in the form the backend uses: a TPM persistent-handle
 label, a PKCS#11 `CKA_LABEL`, an AWS key ARN, ID or alias, a Google Cloud
@@ -127,7 +127,7 @@ The server does not start when a named backend cannot be used.
 `crypto:` says where keys are stored. `seal.strategy` says how the barrier's
 root key is protected. They are independent: a root key sealed by a TPM works
 with software KMS keys, and the other way round. For `seal.strategy`, `auto`
-means `passphrase`, not hardware. See
+means a provisioned TPM when one responds, else `passphrase`. See
 [Barrier — Engineering](../barrier/engineering.md#seal-strategy-sealstrategy).
 
 ### FIPS

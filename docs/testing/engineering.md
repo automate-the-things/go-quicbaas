@@ -340,8 +340,7 @@ srv, err := server.NewServer(cfg,
 ```
 
 `quicbaasd init --barrier-strategy=passphrase` does this for the server it
-starts to bootstrap IAM. The daemon does it when `QUICBAAS_SEAL_PASSPHRASE` is
-set and the seal is enabled.
+starts to bootstrap IAM. The daemon itself reads no passphrase.
 
 Without a passphrase:
 

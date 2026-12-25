@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -95,6 +96,10 @@ type SDKOps struct {
 	// sets the request's own addressing fields from tenant and id.
 	Update func(ctx context.Context, c quicbaas.Client, tenant, id string, req any) (any, error)
 	Delete func(ctx context.Context, c quicbaas.Client, tenant, id string) error
+	// RefusedField returns the field err refuses as one the server cannot
+	// store, lower-case as the error names it, or "" when err is not that
+	// refusal. A kind with a Refuse value must set it.
+	RefusedField func(err error) string
 }
 
 // Kind is one entry of the iac-contract table.
@@ -120,8 +125,14 @@ type Kind struct {
 	// UpdateOnly lists update-request fields with no create twin, with why
 	// the table does not drive them.
 	UpdateOnly map[string]string
-	CLI        CLIOps
-	SDK        SDKOps
+	// ElementSkip lists fields of the struct elements of a written slice
+	// field, by read path (Rules[].Subjects; a path covers everything
+	// beneath it), that no element of the field's create or update value
+	// sets, with why. Every other element field must be set, non-zero, in
+	// at least one element of the field's create or update value.
+	ElementSkip map[string]string
+	CLI         CLIOps
+	SDK         SDKOps
 }
 
 // Kinds is the iac-contract table.
@@ -330,8 +341,16 @@ func (k Kind) ID(read any) (string, error) {
 }
 
 // leaves returns the dotted paths of the fields of t, descending into
-// structs declared in root's package and stopping at anything else.
+// structs declared in root's package, and into the struct elements (or
+// pointers to them) of slices and arrays declared there, named with "[]"
+// (Rules[].Subjects). It stops at anything else, and at a type already on
+// the path, so a recursive type (a condition's sub-conditions) is one leaf.
 func leaves(t reflect.Type, root reflect.Type, prefix string) []string {
+	return leavesBelow(t, root, prefix, map[reflect.Type]bool{t: true})
+}
+
+// leavesBelow is leaves with the struct types on the path so far.
+func leavesBelow(t reflect.Type, root reflect.Type, prefix string, onPath map[reflect.Type]bool) []string {
 	var out []string
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
@@ -339,9 +358,17 @@ func leaves(t reflect.Type, root reflect.Type, prefix string) []string {
 			continue
 		}
 		path := prefix + f.Name
-		ft := f.Type
-		if ft.Kind() == reflect.Struct && ft.PkgPath() == root.PkgPath() {
-			out = append(out, leaves(ft, root, path+".")...)
+		ft, sep := f.Type, "."
+		if ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array {
+			ft, sep = ft.Elem(), "[]."
+			if ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+		}
+		if ft.Kind() == reflect.Struct && ft.PkgPath() == root.PkgPath() && !onPath[ft] {
+			onPath[ft] = true
+			out = append(out, leavesBelow(ft, root, path+sep, onPath)...)
+			delete(onPath, ft)
 			continue
 		}
 		out = append(out, path)
@@ -349,16 +376,87 @@ func leaves(t reflect.Type, root reflect.Type, prefix string) []string {
 	return out
 }
 
-// covers reports whether a declared path covers leaf.
+// covers reports whether a declared path covers leaf: the leaf itself, a
+// field beneath it, or the elements of it.
 func covers(declared, leaf string) bool {
-	return declared == leaf || strings.HasPrefix(leaf, declared+".")
+	return declared == leaf || strings.HasPrefix(leaf, declared+".") || strings.HasPrefix(leaf, declared+"[]")
+}
+
+// exercised reports whether path, a read path relative to v ("[]" steps
+// into every element), reaches a non-zero value in v.
+func exercised(v reflect.Value, path string) bool {
+	path = strings.TrimPrefix(path, ".")
+	for v.IsValid() && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	switch {
+	case !v.IsValid():
+		return false
+	case path == "":
+		return !v.IsZero()
+	case strings.HasPrefix(path, "[]"):
+		if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+			return false
+		}
+		for i := 0; i < v.Len(); i++ {
+			if exercised(v.Index(i), path[len("[]"):]) {
+				return true
+			}
+		}
+		return false
+	case v.Kind() != reflect.Struct:
+		return false
+	}
+	name, rest := path, ""
+	if i := strings.IndexAny(path, ".["); i >= 0 {
+		name, rest = path[:i], path[i:]
+	}
+	return exercised(v.FieldByName(name), rest)
+}
+
+// elementGap returns why leaf, a field of the elements of a slice of k's
+// read type, is not accounted for, or "" when it is: it is ReadOnly or in
+// ElementSkip, the slice's field is skipped or only refused, or the field's
+// create or update value sets it in some element.
+func (k Kind) elementGap(leaf string) string {
+	for _, p := range k.ReadOnly {
+		if covers(p, leaf) {
+			return ""
+		}
+	}
+	for p, why := range k.ElementSkip {
+		if why != "" && covers(p, leaf) {
+			return ""
+		}
+	}
+	for _, f := range k.Fields {
+		p := f.readPath()
+		if p == NotStored || !covers(p, leaf) {
+			continue
+		}
+		if !f.written() && (f.Skip != "" || len(f.Refuse) > 0) {
+			return ""
+		}
+		rest := strings.TrimPrefix(leaf, p)
+		if f.written() && (exercised(reflect.ValueOf(f.Value), rest) ||
+			(k.updates(f) && exercised(reflect.ValueOf(f.Update), rest))) {
+			return ""
+		}
+		return fmt.Sprintf("%s: element field %s is set by no element of %s and not in ElementSkip", k.Name, leaf, f.Name)
+	}
+	return fmt.Sprintf("%s: read field %s is neither written by a field nor ReadOnly", k.Name, leaf)
 }
 
 // Coverage returns every way k's declarations fall short of its SDK types:
 // a create-request field not declared, a read leaf that no field reads and
-// that is not ReadOnly, an update-request field that is neither a field nor
-// UpdateOnly, a field not updated that is not ReplaceOnly. Empty means the
-// table accounts for every field.
+// that is not ReadOnly, a field of a slice's struct elements that no element
+// of the table's values sets and that is not in ElementSkip, an
+// update-request field that is neither a field nor UpdateOnly, a field not
+// updated that is not ReplaceOnly. Empty means the table accounts for every
+// field.
 func (k Kind) Coverage() []string {
 	var gaps []string
 	fields := map[string]Field{}
@@ -396,7 +494,14 @@ func (k Kind) Coverage() []string {
 			}
 		}
 	}
-	for _, leaf := range leaves(k.Read, k.Read, "") {
+	readLeaves := leaves(k.Read, k.Read, "")
+	for _, leaf := range readLeaves {
+		if strings.Contains(leaf, "[]") {
+			if gap := k.elementGap(leaf); gap != "" {
+				gaps = append(gaps, gap)
+			}
+			continue
+		}
 		found := false
 		for _, p := range readPaths {
 			if covers(p, leaf) {
@@ -417,6 +522,26 @@ func (k Kind) Coverage() []string {
 		_, isUpdateOnly := k.UpdateOnly[sf.Name]
 		if !isField && !isUpdateOnly {
 			gaps = append(gaps, fmt.Sprintf("%s: update field %s is neither a table field nor UpdateOnly", k.Name, sf.Name))
+		}
+	}
+	skips := make([]string, 0, len(k.ElementSkip))
+	for p := range k.ElementSkip {
+		skips = append(skips, p)
+	}
+	sort.Strings(skips)
+	for _, p := range skips {
+		if k.ElementSkip[p] == "" {
+			gaps = append(gaps, fmt.Sprintf("%s: ElementSkip %s has no reason", k.Name, p))
+		}
+		named := false
+		for _, leaf := range readLeaves {
+			if strings.Contains(p, "[]") && covers(p, leaf) {
+				named = true
+				break
+			}
+		}
+		if !named {
+			gaps = append(gaps, fmt.Sprintf("%s: ElementSkip %s is not an element field of the read type", k.Name, p))
 		}
 	}
 	return gaps

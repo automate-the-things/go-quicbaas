@@ -146,7 +146,10 @@ passes `server.WithServicePlane` a `ServicePlaneRuntime`; there is no
 configuration key for it. Its `Verifier` is the only trust in manifests.
 Without a `Launcher` the node runs each instance as one container through the
 host's Docker or Podman; that launcher refuses a unit with more than one
-container and one with an `env`, `secret` or `parameter` volume.
+container, one with an `env`, `secret` or `parameter` volume, and one that names a
+probe or a restart policy. It attaches a service's volumes through the provider in
+`ServicePlaneRuntime.Volumes`: see
+[Service volumes](../orchestration/architecture.md#service-volumes).
 
 **The core** is `pkg/serviceplane`: the `Manifest` and its validation, `Sign`
 and the `Keyring` verifier (Ed25519, ECDSA P-256 and P-384, over a

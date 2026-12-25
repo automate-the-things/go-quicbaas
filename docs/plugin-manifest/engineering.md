@@ -121,18 +121,19 @@ published the package: the publisher is read from the signature (§5).
 | `tenancy` | go-quicbaas | `tenant` (default) or `shared` | [Capability grant](../plugin-capabilities/engineering.md) §3 |
 | `isolation` | go-quicbaas | The minimum isolation class | Raised to the floor, never lowered |
 | `units` | go-quicbaas | The service descriptors of the units the package runs (native descriptor schema §3 and §7a) | Each unit states its placement in its descriptor's `scale`, the terms of `service-scale`: a service, the default (`scale.replicas`), or one per node matching a node selector (`scale.perNode`). A unit placed one per node is scope `system` only ([capability grant](../plugin-capabilities/engineering.md) §1) |
-| `egress` | go-quicbaas | Each outside host and port | Approved by the operator at install ([extension host](../plugin-host/engineering.md) §10) |
-| `secrets` | go-quicbaas | The secret handles the plugin uses, each with the egress host it is sent to | Bound by a tenant administrator; never a value |
+| `egress` | go-quicbaas | Each outside host and port. The host is an exact name, or a pattern: a name with one leading wildcard label, or `*` | Approved by the operator at install. Under a pattern the tenant's administrator names the hosts at enable ([extension host](../plugin-host/engineering.md) §10) |
+| `secrets` | go-quicbaas | The secret handles the plugin uses. Each states its use: `send`, with the egress host it is sent to and the place (`header` with a name and a prefix, `basic`, or `body` with a field), or `sign` | Bound by a tenant administrator; never a value ([extension host](../plugin-host/engineering.md) §10) |
 | `listeners` | go-quicbaas | Each listener of a protocol that is not a platform API, with its purpose | `in-process` only; opened through the host with the host's TLS, authentication, rate limit and audit. A sandboxed plugin opens no port |
 | `frontEnd` | go-quicbaas | The bundle, its hash list and its entry file | [Extension host](../plugin-host/engineering.md) §9 |
 | `provides` | go-quicbaas | Extension points with contract versions; kinds with schemas and writer class (§6); the command table | Each command names a declared API method (`plugin-commands`) |
 | `requests` | go-quicbaas | Devices and mounts | [Capability grant](../plugin-capabilities/engineering.md) §2 |
 | `configuration` | go-quicbaas | A schema for the configuration document | Closed; secrets only by handle |
-| `data` | go-quicbaas | Export format and retention on uninstall | Read by `plugin-lifecycle` |
+| `data` | go-quicbaas | The retention after a tenant removes the plugin; optionally an export of the plugin's own and its format | Read by `plugin-lifecycle`. The host's own export needs no declaration ([extension host](../plugin-host/engineering.md) §12) |
 | `metering` | go-quicbaas | The usage dimensions reported | An undeclared one is refused (`plugin-metering`) |
 
-- The form of the `units` field is not settled: the candidate is a list of
-  paths to service descriptors in the package.
+- The `units` field is a list of paths to service descriptors in the
+  package. The slices that build placement per unit are in the plan of row
+  `plugin-host` ([3557](../plans/3557.md)).
 
 A complete manifest of an outside publisher's plugin:
 
@@ -151,7 +152,7 @@ tenancy: tenant
 isolation: container
 units: [units/billing.yaml]
 egress: [{host: api.payments.example.net, port: 443}]
-secrets: [{handle: payments-api-token, egress: api.payments.example.net}]
+secrets: [{handle: payments-api-token, use: send, egress: api.payments.example.net, place: {header: Authorization, prefix: "Bearer "}}]
 frontEnd: {bundle: ui.tar.gz, hashes: ui.sha256list, entry: index.html}
 provides:
   kinds: [{name: Invoice, schema: kinds/invoice.schema.json, writerClass: api}]
@@ -188,7 +189,7 @@ guard in `pkg/server/module_host.go` (`plugin-namespace`).
 | Role | names beginning `ext.` | `ext.<id>`, holding exactly the granted permissions | the same |
 | Stored data and keys | prefix `ext/` | `ext/<id>/` in the enabling tenant; the key ring of that prefix | the same |
 | Descriptor namespaces | `sys-` and `ext-` | `sys-<name>` in the system tenant | `ext-<name>` |
-| Kinds | — | API group `<id>`; a kind is writable in a tenant only while the plugin is enabled there, and stays readable after it is disabled | the same |
+| Kinds | — | API group `<id>`; a kind is writable in a tenant only while the plugin is enabled there, and its objects stay readable while it is disabled | the same |
 | Repository | — | `plugin-<project>-<name>` | the publisher's |
 
 A catalog shows the full id.
@@ -221,8 +222,9 @@ verifies no package signature, certificate or log proof itself.
 | Rule | Text |
 |---|---|
 | Schema | Structural and closed: every field typed, an unknown field refused; `spec` and `status`; generation and observed generation; conditions; finalizers |
+| Schema language | A fixed, closed subset of JSON Schema 2020-12: the types; `properties` and `required`; `enum` and `const`; bounds on numbers, lengths and item counts; `pattern` in a syntax that matches in linear time; `format` from a fixed list; `items`; a map with typed values; `description` and `default`. Every object is closed. No reference outside the document and no `anyOf`, `oneOf`, `not` or `if`. A keyword outside the subset refuses the package, naming it |
 | Writer class | Declared per kind: `descriptor` (declared state, signed, applied and pruned) or `api` (an object an API client manages). Objects a reconciler creates are `controller` with an owner reference |
-| Versions | One stored version per kind. A new version is added beside the old one and the plugin migrates its objects as a job at upgrade. Within a version a schema may only add |
+| Versions | One stored version per kind. A new version is added beside the old one and the plugin migrates its objects as a job at upgrade. Within a version a schema may only add: a new optional field is allowed, and every other change is refused at upgrade by comparing the two schemas |
 | Serving | The host serves the kind; the plugin reconciles. No conversion and no admission code of the plugin is called |
 | Quota | An object count per kind and per tenant |
 
@@ -233,7 +235,8 @@ Each is a typed error naming the manifest field:
 - the manifest fails its schema or carries an unknown field;
 - a contract range the host does not serve;
 - a method without a permission option, or a command naming no declared method;
-- a name outside the plugin's namespaces of §4, or a kind outside its group;
+- a name outside the plugin's namespaces of §4, a kind outside its group, or a
+  kind's schema with a keyword outside the subset of §6;
 - a reserved first component not signed by us, an outside id whose domain is not
   the certificate's DNS name, or `runs: in-process` on an id not ours;
 - a descriptor reference that does not resolve in the package, a unit image
@@ -248,7 +251,6 @@ Each is a typed error naming the manifest field:
 The manifest schema carries an `apiVersion` with a served-versions list, and
 the `contract` range names the versions of go-qrdb `plugin-contract` the
 plugin speaks. At version 1 of the platform the manifest schema, the package
-format and the signature chain are at level `preview`: built, tested and
-shipped, and free to change in a minor release with the change stated in the
-release notes. The namespace rules of §4 are `stable`. Levels are listed in
+format, the signature chain, the namespace rules of §4 and the schema
+language of §6 are at level `stable`. Levels are listed in
 SPEC row `public-surface-stability` and returned by the discovery verb.

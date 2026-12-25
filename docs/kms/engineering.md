@@ -139,7 +139,9 @@ Outside the resolver:
 - **Seal strategies:** `buildHardwareSealStrategies` (`seal_factories.go`)
   constructs go-xkms backends directly. `resolveEffectiveSealStrategy`
   (`seal_autodetect.go`) maps an empty or `auto` `seal.strategy` to
-  `passphrase`; it does not probe hardware.
+  `passphrase` without probing hardware. For an explicit `auto`,
+  `buildHardwareSealStrategies` probes for a provisioned TPM once, and
+  `autoSealNodeStrategy` (`seal_auto_node.go`) then configures the node with it.
 - **Barriers:** the embedded go-qrdb node owns its barrier; the data-plane
   barrier (`buildDataPlaneBarrierService`) leaves `AEADProvider` unset, so both
   use go-qrdb's software AEAD under a seal-protected root key.

@@ -32,8 +32,9 @@ printf '%s' "$PASSPHRASE" | quicbaas barrier unseal --passphrase-stdin
 quicbaas barrier status
 ```
 
-To unseal at start instead, set `seal.enabled: true` in the configuration and
-give the daemon the passphrase in `QUICBAAS_SEAL_PASSPHRASE`.
+The daemon reads no passphrase from the environment or a file. A server that
+must unseal at start with no person needs a hardware or cloud strategy; see
+[Barrier](../barrier/engineering.md#seal-strategy-sealstrategy).
 
 ### Collect the administrator's credential
 

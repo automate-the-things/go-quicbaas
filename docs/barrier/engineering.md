@@ -59,8 +59,10 @@ and have no effect. So has `crypto.subsystems.barrier_aead`.
 | Variable | Sets |
 |---|---|
 | `QUICBAAS_SEAL_ENABLED`, `QUICBAAS_SEAL_STRATEGY`, `QUICBAAS_SEAL_THRESHOLD`, `QUICBAAS_SEAL_TOTAL_SHARES` | The key of the same name |
-| `QUICBAAS_SEAL_PASSPHRASE` | The passphrase the daemon initialises and unseals with at start |
 | `QUICBAAS_SERVER_SEALED_BIND_HOST` | `server.sealed_bind_host` |
+
+The daemon reads no seal credential from the environment or a file. It unseals
+with a hardware or cloud strategy, or over the API.
 
 ```yaml
 seal:
@@ -85,7 +87,7 @@ where each subsystem's keys are *stored* — the seal protects the root key, the
 | `shamir` | Shamir M-of-N split of the root key. |
 | `tpm2` | Root key sealed under the TPM SRK hierarchy (provisions at boot when named explicitly). |
 | `pkcs11` / `awskms` / `gcpkms` / `azurekv` / `vault` | HSM- / cloud-KMS-backed seal. |
-| `auto` | **Sentinel**: hardware-prefer. Uses a TPM2 seal **only** when a provisioned, seal-capable TPM is reachable; otherwise falls back to the software `passphrase` strategy. Never provisions, never stalls boot. |
+| `auto` | **Sentinel**: hardware-prefer. Uses a TPM2 seal **only** when a provisioned, seal-capable TPM is reachable; otherwise falls back to the software `passphrase` strategy. With the TPM the node initialises and unseals with no person; without it a daemon starts sealed and is unsealed over the API. A strategy that `quicbaasd init` recorded wins over the detection. Never provisions, never stalls boot. |
 
 ```yaml
 seal:

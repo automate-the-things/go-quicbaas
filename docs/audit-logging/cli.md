@@ -37,7 +37,7 @@ category, use the REST API: see [user.md](user.md#filter-events).
 
 - `--start-time` and `--end-time` take RFC 3339 times; another format is an
   error.
-- `--outcome` accepts `success` and `failure`. It refuses `denied`.
+- `--outcome` accepts `success`, `failure` and `pending`. It refuses `denied`.
 
 ## Examples
 
@@ -59,7 +59,7 @@ RESOURCE and ends with `Showing N of TOTAL events (offset: O)`. An empty answer
 prints `No audit events found`.
 
 In JSON output, `event_type` and `outcome` are numbers. For `outcome`, 0 is
-success, 1 is failure and 2 is denied.
+success, 1 is failure, 2 is denied, 3 is error and 4 is pending.
 
 ## Exit status
 
