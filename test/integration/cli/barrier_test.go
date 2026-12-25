@@ -30,7 +30,7 @@
 //     For the passphrase strategy init leaves an encfs-ENCRYPTED data
 //     plane, so `quicbaasd start` must boot with the matching seal
 //     posture. Two boot modes exist:
-//       - AUTO-UNSEAL (QUICBAAS_SEAL_ENABLED/STRATEGY/PASSPHRASE): the
+//       - UNSEALED (QUICBAAS_SEAL_ENABLED/STRATEGY, then unseal over the API): the
 //         daemon decrypts and boots UNSEALED; the fixture then restores
 //         the suite's SEALED precondition with a runtime `barrier seal
 //         -y` (requires the harness's insecure authz posture).
@@ -399,10 +399,11 @@ type barrierDaemonOptions struct {
 	// contract explicitly instead of leaving it an accidental side effect.
 	EnforceAuthz bool
 
-	// SealedBoot starts the daemon WITHOUT injecting the seal passphrase:
-	// with seal enabled and no auto-unseal material, quicbaasd enters the
-	// sealed-window phase and reaches readiness SEALED, serving only the
-	// canonical sealed-window allowlist. This is the only way to hand a
+	// SealedBoot hands the test the daemon as it boots: with seal enabled
+	// and no auto-unseal material (a node reads no seal passphrase),
+	// quicbaasd enters the sealed-window phase and reaches readiness SEALED,
+	// serving only the canonical sealed-window allowlist. Without it the
+	// fixture unseals over REST, waits for the full boot, and seals again. This is the only way to hand a
 	// test a SEALED daemon under EnforceAuthz=true — a post-unseal
 	// `barrier seal -y` requires a bearer token that a fresh per-test
 	// daemon cannot mint (the very contract the AUTH-ON test pins).
@@ -431,15 +432,14 @@ type barrierDaemonOptions struct {
 //
 // SEAL POSTURE: passphrase init also encrypts the qrdb data plane (encfs
 // over the barrier KEK), so `quicbaasd start` MUST boot with the matching
-// posture — QUICBAAS_SEAL_ENABLED/STRATEGY/PASSPHRASE, mirroring the
-// canonical test/integration/init/helpers.go startDaemon contract. Booting
-// without it reads the encrypted files as garbage ("malformed manifest").
-// quicbaasd has no sealed-start mode (a sealed node exposes no SDK client,
-// so IAM bootstrap cannot run), which means the daemon reaches readiness
-// UNSEALED. Because unsealing an unsealed barrier is a typed error
-// (qrdb ErrAlreadyUnsealed), the fixture restores the suite's SEALED
-// precondition with the product's own runtime `barrier seal -y` verb over
-// REST before returning, so every test body still starts from SEALED.
+// posture — QUICBAAS_SEAL_ENABLED/STRATEGY, mirroring the canonical
+// test/integration/init/helpers.go startDaemon contract. Booting without it
+// reads the encrypted files as garbage ("malformed manifest"). A node reads
+// no seal passphrase, so it boots SEALED in the sealed window, which serves
+// REST, gRPC and Unix only. Unless SealedBoot is set, the fixture unseals it
+// with `barrier unseal` over REST, waits for the full boot (every transport),
+// and restores the suite's SEALED precondition with `barrier seal -y`, so
+// every test body still starts from SEALED with all five transports up.
 func spawnFreshBarrierDaemon(t *testing.T, opts barrierDaemonOptions) (*barrierDaemon, string) {
 	t.Helper()
 
@@ -513,24 +513,32 @@ func spawnFreshBarrierDaemon(t *testing.T, opts barrierDaemonOptions) (*barrierD
 	// the allowlisted barrier-status surface instead.
 	startCtx, cancelStart := context.WithTimeout(context.Background(), daemonStartTimeout)
 	defer cancelStart()
-	if opts.SealedBoot {
+	caPath := filepath.Join(dataDir, "certs", "ca-chain.crt")
+	if opts.Strategy == "passphrase" {
 		if err := waitForSealedBarrierDaemonReady(startCtx, daemon); err != nil {
 			t.Fatalf("sealed barrier daemon never became ready: %v", err)
+		}
+		daemon.caPath = caPath
+		if !opts.SealedBoot {
+			// Unseal over the API so the full boot runs, then wait for it.
+			unsealBarrierDaemon(t, daemon, opts.Secret)
+			if err := waitForBarrierDaemonReady(startCtx, daemon); err != nil {
+				t.Fatalf("barrier daemon never became ready after unseal: %v", err)
+			}
 		}
 	} else if err := waitForBarrierDaemonReady(startCtx, daemon); err != nil {
 		t.Fatalf("barrier daemon never became ready: %v", err)
 	}
 
-	caPath := filepath.Join(dataDir, "certs", "ca-chain.crt")
 	if _, err := os.Stat(caPath); err != nil {
 		t.Fatalf("CA chain missing at %s after start: %v", caPath, err)
 	}
 	daemon.caPath = caPath
 
 	// Phase 4: restore the suite's SEALED precondition. A passphrase daemon
-	// boots auto-unsealed (see the SEAL POSTURE note above); the mutation
-	// tests exercise unseal-from-sealed, so seal the barrier with the same
-	// runtime verb the suite itself covers. The runtime `barrier seal -y`
+	// was unsealed above to run the full boot (see the SEAL POSTURE note);
+	// the mutation tests exercise unseal-from-sealed, so seal the barrier
+	// with the same runtime verb the suite itself covers. The runtime `barrier seal -y`
 	// requires the harness's insecure authz posture — under EnforceAuthz
 	// the daemon rejects the token-less seal (that AUTH-ON contract is
 	// pinned by TestBarrierAuthPosture_DefaultDeny, which boots SEALED via
@@ -546,6 +554,30 @@ func spawnFreshBarrierDaemon(t *testing.T, opts barrierDaemonOptions) (*barrierD
 // over REST (`barrier seal -y` with the daemon's own CA chain). Used by
 // spawnFreshBarrierDaemon to hand test bodies a SEALED passphrase daemon,
 // matching the suite's documented starting state.
+// unsealBarrierDaemon unseals the per-test daemon's barrier via the CLI over
+// REST (`barrier unseal --passphrase` with the daemon's own CA chain). A
+// passphrase daemon boots sealed — it reads no seal passphrase — so this is
+// how spawnFreshBarrierDaemon brings it to the full boot.
+func unsealBarrierDaemon(t *testing.T, d *barrierDaemon, secret string) {
+	t.Helper()
+	binary := getQuicBaaSBinary()
+	require.NotEmptyf(t, binary, "quicbaas CLI binary required to unseal the per-test daemon")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	args := []string{
+		"--address", fmt.Sprintf("https://127.0.0.1:%d", d.ports.REST),
+		"--transport", "rest",
+		"--tls-ca", d.caPath,
+		"barrier", "unseal", "--passphrase", secret,
+	}
+	cmd := exec.CommandContext(ctx, binary, args...) // #nosec G204 - args produced by the test
+	cmd.WaitDelay = callWaitDelay
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("unseal per-test daemon (barrier unseal over REST) failed: %v\noutput:\n%s", err, out)
+	}
+}
+
 func sealBarrierDaemon(t *testing.T, d *barrierDaemon) {
 	t.Helper()
 	binary := getQuicBaaSBinary()
@@ -617,8 +649,8 @@ func writeBarrierInitConfig(t *testing.T, dataDir string) string {
 // startBarrierDaemonProcess launches quicbaasd start with every transport
 // enabled against the supplied port bundle. For the passphrase strategy the
 // daemon is started with the seal posture matching `quicbaasd init`
-// (QUICBAAS_SEAL_ENABLED/STRATEGY/PASSPHRASE) so it can decrypt the
-// encfs-encrypted data plane and auto-unseal — the same contract as
+// (QUICBAAS_SEAL_ENABLED/STRATEGY) and no passphrase, so it boots SEALED and
+// is unsealed over the API — the same contract as
 // test/integration/init/helpers.go startDaemon.
 // barrierStartArgs builds the `quicbaasd start` arguments of a per-test
 // barrier daemon. Every start reads a config file that carries
@@ -674,15 +706,10 @@ func startBarrierDaemonProcess(t *testing.T, binary, dataDir string, ports barri
 			"QUICBAAS_SEAL_ENABLED=true",
 			"QUICBAAS_SEAL_STRATEGY=passphrase",
 		)
-		// SealedBoot deliberately withholds the passphrase: with seal
-		// enabled and no auto-unseal material the daemon enters the
-		// sealed-window phase and comes up SEALED, serving only the
-		// allowlist until an operator drives the unseal via a transport.
-		if !opts.SealedBoot {
-			// Auto-unseal with the admin passphrase so the daemon boots
-			// fully and reaches the full-boot readiness gate.
-			env = append(env, "QUICBAAS_SEAL_PASSPHRASE="+opts.Secret)
-		}
+		// No passphrase reaches the daemon (a node reads no seal credential,
+		// docs/SPEC.md node-package): it enters the sealed-window phase and
+		// comes up SEALED, serving only the allowlist until an operator
+		// drives the unseal via a transport.
 	}
 
 	logPath := filepath.Join(dataDir, "quicbaasd.log")
@@ -1283,7 +1310,8 @@ func TestBarrierInitStatusUnseal_AllStrategies(t *testing.T) {
 // of the mutation matrix.
 func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
 	runForBarrierTransports(t, "NoneRejectsPINs", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-		stdout, stderr, err := runner.Run(BarrierInitNoneRejectsPINsCommand("SO123", "USR123"))
+		stdout, stderr, err := runner.Run(BarrierInitNoneRejectsPINsCommand(
+			filepath.Join(t.TempDir(), "so.pin"), filepath.Join(t.TempDir(), "user.pin")))
 		require.Errorf(t, err, "barrier init --barrier-strategy=none with PINs must fail: stdout=%s", stdout)
 		combined := stdout + stderr
 		assert.Containsf(t, combined, "barrier-strategy=none",
@@ -1293,30 +1321,108 @@ func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
 	})
 }
 
-// TestBarrierInit_ShamirRequiresParams exercises the required-flag
-// matrix for init-shamir.
-func TestBarrierInit_ShamirRequiresParams(t *testing.T) {
-	cases := []string{"--passphrase", "--threshold", "--total"}
-	for _, omit := range cases {
-		omit := omit
-		t.Run("omit_"+strings.TrimPrefix(omit, "--"), func(t *testing.T) {
-			runForBarrierTransports(t, omit, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-				stdout, stderr, err := runner.Run(BarrierInitShamirMissingFlagCommand(omit))
-				require.Errorf(t, err,
-					"init-shamir without %s must fail: stdout=%s stderr=%s", omit, stdout, stderr)
-				assert.Containsf(t, stdout+stderr, strings.TrimPrefix(omit, "--"),
-					"error must mention omitted flag %s", omit)
-			})
+// TestBarrierInitShamirRemoved pins #1830: the CLI has no system init-shamir
+// verb on any of the six transports (grpc, rest, quic, mcp, unix, embedded).
+func TestBarrierInitShamirRemoved(t *testing.T) {
+	runForBarrierTransports(t, "init_shamir_removed", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
+		stdout, stderr, err := runner.Run(BarrierInitShamirRemovedCommand())
+		require.Errorf(t, err, "barrier init-shamir must fail: stdout=%s stderr=%s", stdout, stderr)
+		assert.Containsf(t, stdout+stderr, "unknown",
+			"the removed verb must fail as unknown: stdout=%s stderr=%s", stdout, stderr)
+	})
+
+	// The verb fails at command parsing, so the embedded cell needs no daemon.
+	t.Run("embedded/init_shamir_removed", func(t *testing.T) {
+		runner := &TestRunner{
+			t:         t,
+			binary:    getQuicBaaSBinary(),
+			transport: TransportEmbedded,
+			baseArgs:  []string{"--transport", "embedded"},
+		}
+		stdout, stderr, err := runner.Run(BarrierInitShamirRemovedCommand())
+		require.Errorf(t, err, "barrier init-shamir must fail: stdout=%s stderr=%s", stdout, stderr)
+		assert.Containsf(t, stdout+stderr, "unknown",
+			"the removed verb must fail as unknown: stdout=%s stderr=%s", stdout, stderr)
+	})
+}
+
+// barrierEmbeddedTimeout bounds one embedded CLI call: each call boots its own
+// in-process node (first boot and leader election) before the verb runs.
+const barrierEmbeddedTimeout = 90 * time.Second
+
+// newBarrierEmbeddedRunner returns a runner for the embedded transport. Each
+// CLI call on it starts a fresh in-process node whose system barrier is a
+// sealed passphrase barrier with an unknown root secret, so one call can
+// prove a verb's dispatch but no state carries from one call to the next.
+func newBarrierEmbeddedRunner(t *testing.T) *TestRunner {
+	t.Helper()
+	return &TestRunner{
+		t:         t,
+		binary:    getQuicBaaSBinary(),
+		transport: TransportEmbedded,
+		baseArgs:  []string{"--transport", "embedded"},
+	}
+}
+
+// TestBarrierEmbeddedDispatch is the embedded cell of the barrier suite: every
+// system barrier verb the CLI carries reaches go-qrdb's barrier through
+// Security().Barrier() on the embedded transport. Status and seal succeed on
+// the node's sealed barrier; unseal, unseal-shares, rekey and the recovery
+// verbs are refused by go-qrdb's seal package ("qrdb/seal: ..."), which only
+// an in-process dispatch to go-qrdb's BarrierClient can return.
+func TestBarrierEmbeddedDispatch(t *testing.T) {
+	embedded := func(cmd CommandDef) CommandDef {
+		cmd.Timeout = barrierEmbeddedTimeout
+		return cmd
+	}
+	const qrdbSeal = "qrdb/seal:"
+
+	t.Run("embedded/status", func(t *testing.T) {
+		runner := newBarrierEmbeddedRunner(t)
+		stdout, stderr, err := runner.Run(embedded(BarrierStatusJSONCommand()))
+		require.NoErrorf(t, err, "barrier status --output json: stderr=%s", stderr)
+		start := strings.Index(stdout, "{")
+		require.GreaterOrEqualf(t, start, 0, "status printed no JSON object: %s", stdout)
+		var snap barrierStatusSnapshot
+		require.NoErrorf(t, json.Unmarshal(bytes.TrimSpace([]byte(stdout[start:])), &snap),
+			"decode JSON: %s", stdout)
+		assert.True(t, snap.Sealed, "a fresh embedded node's barrier is sealed: %+v", snap)
+		assert.Equal(t, "passphrase", snap.Strategy, "embedded barrier strategy: %+v", snap)
+	})
+
+	t.Run("embedded/seal", func(t *testing.T) {
+		runner := newBarrierEmbeddedRunner(t)
+		stdout, stderr, err := runner.Run(embedded(BarrierSealAssumeYesCommand()))
+		require.NoErrorf(t, err, "barrier seal -y: stdout=%s stderr=%s", stdout, stderr)
+	})
+
+	refused := []struct {
+		name string
+		cmd  func(t *testing.T) CommandDef
+	}{
+		{"unseal", func(*testing.T) CommandDef { return BarrierUnsealCommand("not-the-root-secret") }},
+		{"unseal_shares", func(t *testing.T) CommandDef {
+			return BarrierUnsealSharesFileCommand(writeBarrierSharesFile(t, t.TempDir(),
+				[]string{"c2hhcmUx", "c2hhcmUy"}))
+		}},
+		{"rekey", func(*testing.T) CommandDef { return BarrierRekeyCommand(2, 3) }},
+		{"recovery_generate", func(*testing.T) CommandDef { return BarrierRecoveryGenerateCommand(2, 3) }},
+		{"recovery_recover", func(*testing.T) CommandDef {
+			return BarrierRecoveryRecoverCommand([]string{"a2V5MQ==", "a2V5Mg=="})
+		}},
+	}
+	for _, tc := range refused {
+		tc := tc
+		t.Run("embedded/"+tc.name, func(t *testing.T) {
+			runner := newBarrierEmbeddedRunner(t)
+			stdout, stderr, err := runner.Run(embedded(tc.cmd(t)))
+			require.Errorf(t, err, "barrier %s on a sealed embedded node must be refused: stdout=%s stderr=%s",
+				tc.name, stdout, stderr)
+			assert.Containsf(t, stdout+stderr, qrdbSeal,
+				"barrier %s must be refused by go-qrdb's barrier, not before it: stdout=%s stderr=%s",
+				tc.name, stdout, stderr)
 		})
 	}
-	t.Run("threshold_exceeds_total", func(t *testing.T) {
-		runForBarrierTransports(t, "threshold_exceeds_total", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-			stdout, stderr, err := runner.Run(BarrierInitShamirThresholdExceedsTotalCommand())
-			require.Errorf(t, err, "init-shamir threshold>total must fail")
-			assert.Containsf(t, stdout+stderr, "--threshold cannot exceed --total",
-				"missing canonical error message: stdout=%s stderr=%s", stdout, stderr)
-		})
-	})
 }
 
 // TestBarrierInit_InvalidStrategy asserts the unknown-strategy
@@ -1351,18 +1457,19 @@ func TestBarrierInit_SoftwareMissingSecret(t *testing.T) {
 // TestBarrierInit_SoloPinRejected asserts the dual-control rule.
 func TestBarrierInit_SoloPinRejected(t *testing.T) {
 	cases := []struct {
-		flag  string
-		value string
+		name string
+		so   string
+		user string
 	}{
-		{"--so-pin", "lonely-so"},
-		{"--user-pin", "lonely-user"},
+		{"so-pin", "lonely-so", ""},
+		{"user-pin", "", "lonely-user"},
 	}
 	for _, c := range cases {
 		c := c
-		t.Run(strings.TrimPrefix(c.flag, "--"), func(t *testing.T) {
-			runForBarrierTransports(t, c.flag, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-				stdout, stderr, err := runner.Run(BarrierInitSoloPinCommand(c.flag, c.value))
-				require.Errorf(t, err, "barrier init with solo %s must fail", c.flag)
+		t.Run(c.name, func(t *testing.T) {
+			runForBarrierTransports(t, "--"+c.name, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
+				stdout, stderr, err := runner.Run(BarrierInitSoloPinCommand(c.so, c.user))
+				require.Errorf(t, err, "barrier init with a solo %s must fail", c.name)
 				assert.Containsf(t, stdout+stderr, "requires",
 					"dual-control error missing: stdout=%s stderr=%s", stdout, stderr)
 			})
@@ -1631,7 +1738,7 @@ func TestBarrierRekey_Dispatch(t *testing.T) {
 			noPinOut, noPinErr)
 
 		// The canonical rekey surface is SHARE-FREE: no secret travels on
-		// the request (`barrier rekey [--so-pin] [--threshold N --total M]`).
+		// the request (`barrier rekey [--so-pin-file <path>|-] [--threshold N --total M]`).
 		// Send a well-formed 2-of-3 pair so every transport-side validator
 		// (REST/gRPC handlers require threshold/total > 0) passes and the
 		// request reaches the qrdb backend, which rejects a passphrase

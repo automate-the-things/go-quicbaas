@@ -2285,28 +2285,17 @@ func parseSDKPolicySpec(policyRaw map[string]interface{}, tenantID, name, specYA
 	return policy, nil
 }
 
-// patchPolicyFromSDKFormat builds the replacement for an SDK-format update.
-// A spec_yaml replaces the document; without one, the stored policy is
-// fetched and only the metadata the request carries is patched, so an
-// update never stores a policy with blank rules.
+// patchPolicyFromSDKFormat builds the replacement for an SDK-format update
+// on top of the stored policy. A spec_yaml replaces the spec; without one,
+// only the metadata the request carries is patched, so an update never
+// stores a policy with blank rules. Description, labels and priority come
+// from the request when it carries the key, else from the document's own
+// metadata, else from the stored policy; the created time is always the
+// stored one.
 func patchPolicyFromSDKFormat(ctx context.Context, iamSvc service.IAMService, policyRaw map[string]interface{}, tenantID, name string) (*iam.Policy, error) {
 	if err := refuseUntranslatedPolicyKeys(policyRaw); err != nil {
 		return nil, err
 	}
-	if specYAML, _ := policyRaw["spec_yaml"].(string); specYAML != "" {
-		// Keep a full document's own metadata.name: the service checks it
-		// against the requested name (iam.CheckPolicyName). A bare spec
-		// declares none and takes the requested name.
-		policy, err := parseSDKPolicySpec(policyRaw, tenantID, "", specYAML)
-		if err != nil {
-			return nil, err
-		}
-		if policy.Metadata.Name == "" {
-			policy.Metadata.Name = name
-		}
-		return policy, nil
-	}
-
 	stored, err := iamSvc.GetPolicy(ctx, &service.GetPolicyRequest{TenantID: tenantID, Name: name})
 	if err != nil {
 		return nil, err
@@ -2314,7 +2303,42 @@ func patchPolicyFromSDKFormat(ctx context.Context, iamSvc service.IAMService, po
 	if stored == nil || stored.Policy == nil {
 		return nil, api.NewInvalidInputError("policy " + name + " has no stored document to patch")
 	}
-	policy := stored.Policy
+	base := stored.Policy
+
+	var policy *iam.Policy
+	if specYAML, _ := policyRaw["spec_yaml"].(string); specYAML != "" {
+		// Parse without the requested name or the request's metadata:
+		// a full document keeps its own metadata.name, which the service
+		// checks against the requested name (iam.CheckPolicyName), and the
+		// request's fields are applied below, so an empty one clears.
+		policy, err = iam.ParsePolicyYAML([]byte(specYAML), iam.PolicyMetadata{Tenant: tenantID})
+		if err != nil {
+			return nil, api.NewInvalidFormatError("spec_yaml", err)
+		}
+		if policy.Metadata.Name == "" {
+			policy.Metadata.Name = name
+		}
+		// Metadata neither the request nor the document sets keeps its
+		// stored value.
+		if policy.Metadata.Description == "" {
+			policy.Metadata.Description = base.Metadata.Description
+		}
+		if len(policy.Metadata.Labels) == 0 {
+			policy.Metadata.Labels = base.Metadata.Labels
+		}
+		if policy.Metadata.Priority == 0 {
+			policy.Metadata.Priority = base.Metadata.Priority
+		}
+	} else {
+		// A record that failed to load holds no spec to keep: only a
+		// spec_yaml can repair it.
+		if base.LoadError != nil {
+			return nil, api.NewInvalidInputError("policy " + name +
+				" failed to load; only a spec_yaml can repair it")
+		}
+		copied := *base
+		policy = &copied
+	}
 	if desc, ok := policyRaw["description"].(string); ok {
 		policy.Metadata.Description = desc
 	}
@@ -2324,6 +2348,8 @@ func patchPolicyFromSDKFormat(ctx context.Context, iamSvc service.IAMService, po
 	if _, ok := policyRaw["priority"]; ok {
 		policy.Metadata.Priority = getInt(policyRaw, "priority")
 	}
+	policy.Metadata.Created = base.Metadata.Created
+	policy.Metadata.Tenant = tenantID
 	return policy, nil
 }
 

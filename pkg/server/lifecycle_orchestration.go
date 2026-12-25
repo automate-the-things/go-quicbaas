@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -236,7 +237,7 @@ func (s *Server) startOrchestration() error {
 		SetPriceBook(prices *orchestration.PriceBook)
 		SetTenantSpendPolicyStore(store orchestration.TenantSpendPolicyStore)
 		SetCostSettingsStore(store orchestration.CostSettingsStore)
-		SetFleetTelemetryStore(store *orchestration.FleetTelemetryStore)
+		SetFleetTelemetryStore(store *fleetregistry.FleetTelemetryStore)
 		SetAccountStore(store orchestration.AccountStore)
 		SetAccountCredentialGenerations(reader orchestration.AccountCredentialGenerationReader)
 		SetSpendAuthority(spend orchestration.SpendAuthority)
@@ -554,14 +555,6 @@ func (s *Server) startOrchestration() error {
 		// Interrupted jobs are recovered by recoverOrchestrationJobs, once
 		// every module has registered its hooks; see Server.Start.
 
-		// The maintenance sweep: the reaper concludes jobs whose node died,
-		// the stall detector ends jobs nothing is working. Both run on the
-		// heartbeat cadence, a third of the lease TTL, so a dead node is
-		// noticed within one TTL of its last heartbeat.
-		if sweeper, sweepOK := agentSvc.(jobSweeper); sweepOK {
-			s.startOrchestrationSweeps(sweeper, leaseTTL/3)
-		}
-
 		// Sessions run in containers only on the fleet node agent co-located
 		// with this server, which holds the one in-process runtime. The
 		// orchestration service and its backends get no container engine: a
@@ -681,7 +674,7 @@ func (s *Server) startOrchestration() error {
 			if retentionErr := series.ApplyRetention(); retentionErr != nil {
 				s.logger.Warn("Fleet device telemetry retention could not be applied at startup; it is retried on each tenant's next report: " + retentionErr.Error())
 			}
-			telemetry, telemetryErr := orchestration.NewFleetTelemetryStore(series)
+			telemetry, telemetryErr := fleetregistry.NewFleetTelemetryStore(series)
 			if telemetryErr != nil {
 				return telemetryErr
 			}
@@ -1020,6 +1013,17 @@ func (s *Server) startOrchestration() error {
 		// Wire the lead agent if configured: the system tenant's Agent or
 		// pool, spawned by reference so it fails over like any other slot.
 		s.startLeadAgent(agentSvc, wirer)
+
+		// The maintenance sweep: the reaper concludes jobs whose node died,
+		// the stall detector ends jobs nothing is working, and the node's
+		// presence is beaten. All run on the heartbeat cadence, a third of
+		// the lease TTL, so a dead node is noticed within one TTL of its last
+		// heartbeat. It starts last, once every dependency it reads, the
+		// consumption ledger among them, is installed: the setters are not
+		// synchronized against the sweep goroutine.
+		if sweeper, sweepOK := agentSvc.(jobSweeper); sweepOK {
+			s.startOrchestrationSweeps(sweeper, leaseTTL/3)
+		}
 	}
 
 	// Attach to the QuicBaaS facade.
@@ -1159,6 +1163,9 @@ func (s *Server) startOrchestrationSweeps(sweeper jobSweeper, interval time.Dura
 	ctx, stop := context.WithCancel(context.Background())
 	sweeps := &orchestrationSweeps{stop: stop, done: make(chan struct{})}
 	s.orchSweeps = sweeps
+	if s.orchSweepStarting != nil {
+		s.orchSweepStarting(sweeper)
+	}
 	go func() {
 		defer close(sweeps.done)
 		ticker := time.NewTicker(interval)

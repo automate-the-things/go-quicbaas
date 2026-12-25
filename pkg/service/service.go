@@ -44,7 +44,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 )
 
@@ -252,10 +251,11 @@ type QuicBaaS interface {
 	// the prompt store is mounted.
 	SetPromptService(svc *PromptService)
 
-	// SetProjectBindingReader attaches the SDLC binding store a project
-	// delete is checked against. Called by the server on every node whose
-	// qrdb node has a tenant store resolver, with or without the SDLC module.
-	SetProjectBindingReader(bindings sdlc.BindingReader)
+	// SetProjectBindingReader attaches the project-in-use checker a project
+	// delete is checked against (the SDLC's binding store). Called by the
+	// server on every node whose qrdb node has a tenant store resolver, with
+	// or without the SDLC module.
+	SetProjectBindingReader(checker ProjectInUseChecker)
 
 	// SetDatabaseService sets the Database lifecycle management service.
 	// This is called after the database manager is initialized.
@@ -1784,6 +1784,12 @@ type ServiceBuilder interface {
 	// unset, every Services() verb answers ErrServicePlaneNotConfigured.
 	WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder
 
+	// WithSchedulerHandler registers a handler on the node's scheduler
+	// engine before the engine starts, so a job already due when the node
+	// boots finds it. It has no effect when the scheduler is not enabled;
+	// Build fails when the name is already registered.
+	WithSchedulerHandler(name string, handler scheduler.JobHandler) ServiceBuilder
+
 	// WithMeasuredLaunch fills the container attestor seam with the
 	// measured-launch runtime (NewMeasuredLaunchRuntime) over the
 	// Verifier's own store, extending through the host's HostTPM. It and
@@ -1878,6 +1884,7 @@ type serviceBuilder struct {
 	danePublisher             DANEPublisher
 	containerAttestor         ContainerAttestor
 	servicePlane              ServicePlaneResolver
+	schedulerHandlers         []schedulerHandler
 	measuredLaunch            *MeasuredLaunchConfig
 	attestationTrustAnchors   []*x509.Certificate
 	attestationVerifier       AttestationVerifier
@@ -1992,6 +1999,17 @@ func (b *serviceBuilder) WithDANEPublisher(publisher DANEPublisher) ServiceBuild
 
 func (b *serviceBuilder) WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder {
 	b.servicePlane = resolve
+	return b
+}
+
+// schedulerHandler is a handler WithSchedulerHandler adds.
+type schedulerHandler struct {
+	name    string
+	handler scheduler.JobHandler
+}
+
+func (b *serviceBuilder) WithSchedulerHandler(name string, handler scheduler.JobHandler) ServiceBuilder {
+	b.schedulerHandlers = append(b.schedulerHandlers, schedulerHandler{name: name, handler: handler})
 	return b
 }
 

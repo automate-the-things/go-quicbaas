@@ -1378,15 +1378,6 @@ func (s *secretsService) SetRotationPolicy(ctx context.Context, req *SetRotation
 		}).Debug("Setting rotation policy")
 	}
 
-	if req.Policy.Enabled && req.Policy.NextRotation.IsZero() {
-		// The caller named no deadline (MCP declares none): the service
-		// schedules the first one interval from now.
-		policy := *req.Policy
-		policy.NextRotation = time.Now().UTC().Add(policy.Interval)
-		scheduled := *req
-		scheduled.Policy = &policy
-		req = &scheduled
-	}
 	if req.Policy.Enabled && s.rotationUnscheduled {
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("set_rotation_policy", "no_scheduler").Inc()
@@ -1397,14 +1388,15 @@ func (s *secretsService) SetRotationPolicy(ctx context.Context, req *SetRotation
 			Err:  &SecretRotationNotScheduledError{SecretID: req.SecretID},
 		}
 	}
-	if err := s.storeRotationPolicy(ctx, req, scopedID); err != nil {
+	stored, err := s.storeRotationPolicy(ctx, req, scopedID)
+	if err != nil {
 		return nil, err
 	}
 
 	// Return the original (unscoped) secret ID to callers
 	return &SetRotationPolicyResponse{
 		SecretID:  req.SecretID,
-		Policy:    req.Policy,
+		Policy:    stored,
 		Timestamp: time.Now(),
 	}, nil
 }
@@ -1416,11 +1408,17 @@ func (s *secretsService) SetRotationPolicy(ctx context.Context, req *SetRotation
 // the stale payload; the setter re-reads and applies the policy again on
 // top of it, a bounded number of times. A manager that cannot condition
 // its write refuses rather than writing blind.
-func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotationPolicyRequest, scopedID string) error {
+//
+// An enabled policy whose caller named no deadline (MCP declares none)
+// keeps the stored deadline when the stored policy is already enabled at
+// the same interval, so an edit of retention alone never moves the next
+// rotation; otherwise the first deadline is one interval from now. The
+// policy written is returned.
+func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotationPolicyRequest, scopedID string) (*SecretRotationPolicy, error) {
 	const op = "secrets.SetRotationPolicy"
 	storer, ok := s.secretsManager.(secretsConditionalStorer)
 	if !ok {
-		return &errors.QBError{
+		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   op,
 			Err:  &SecretVersionNotReportedError{Operation: "rotation policy write", SecretID: req.SecretID},
@@ -1432,7 +1430,7 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("set_rotation_policy", "not_found").Inc()
 			}
-			return &errors.QBError{
+			return nil, &errors.QBError{
 				Code: secretLookupCode(err),
 				Op:   op,
 				Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
@@ -1440,7 +1438,7 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 		}
 		read, perr := strconv.Atoi(metadata[secretVersionKey])
 		if perr != nil || read <= 0 {
-			return &errors.QBError{
+			return nil, &errors.QBError{
 				Code: errors.ErrInternal,
 				Op:   op,
 				Err:  &SecretVersionNotReportedError{Operation: "rotation policy read", SecretID: req.SecretID},
@@ -1453,7 +1451,7 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 				if s.metrics != nil {
 					s.metrics.operationErrors.With("set_rotation_policy", "no_spec").Inc()
 				}
-				return &errors.QBError{Code: errors.ErrPreconditionFailed, Op: op, Err: rerr}
+				return nil, &errors.QBError{Code: errors.ErrPreconditionFailed, Op: op, Err: rerr}
 			}
 		}
 		newMetadata := make(map[string]string, len(metadata)+5)
@@ -1461,11 +1459,15 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 			newMetadata[k] = v
 		}
 		delete(newMetadata, secretVersionKey)
-		newMetadata["rotation_enabled"] = fmt.Sprintf("%t", req.Policy.Enabled)
-		newMetadata["rotation_interval"] = req.Policy.Interval.String()
-		newMetadata["rotation_next"] = req.Policy.NextRotation.Format(time.RFC3339Nano)
-		newMetadata[secretRotationRetainKey] = strconv.Itoa(req.Policy.RetainVersions)
-		newMetadata["rotation_lambda"] = req.Policy.RotationLambda
+		policy := *req.Policy
+		if policy.Enabled && policy.NextRotation.IsZero() {
+			policy.NextRotation = rotationDeadlineToKeep(metadata, policy.Interval)
+		}
+		newMetadata["rotation_enabled"] = fmt.Sprintf("%t", policy.Enabled)
+		newMetadata["rotation_interval"] = policy.Interval.String()
+		newMetadata["rotation_next"] = policy.NextRotation.Format(time.RFC3339Nano)
+		newMetadata[secretRotationRetainKey] = strconv.Itoa(policy.RetainVersions)
+		newMetadata["rotation_lambda"] = policy.RotationLambda
 
 		expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata, Lifetime: lifetime}
 		_, err = storer.StoreVersionIfCurrent(ctx, scopedID, expected, data, newMetadata)
@@ -1476,18 +1478,18 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("set_rotation_policy", "update_failed").Inc()
 			}
-			return &errors.QBError{
+			return nil, &errors.QBError{
 				Code: errors.ErrInternal,
 				Op:   op,
 				Err:  &api.OperationFailedError{Operation: "set rotation policy", Cause: err},
 			}
 		}
-		return nil
+		return &policy, nil
 	}
 	if s.metrics != nil {
 		s.metrics.operationErrors.With("set_rotation_policy", "conflict").Inc()
 	}
-	return &errors.QBError{
+	return nil, &errors.QBError{
 		Code: errors.ErrConflict,
 		Op:   op,
 		Err:  &api.OperationFailedError{Operation: "set rotation policy", Cause: secrets.ErrWriteConflict},

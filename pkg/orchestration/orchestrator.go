@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
@@ -62,23 +63,23 @@ type agentServiceImpl struct {
 	logger           interfaces.Logger
 	eventSubscribers sync.Map // map[string]*subscriberList keyed by tenantID/jobID
 	sandboxPolicy    SandboxPolicy
-	trustPolicy      TrustPolicy            // integrity floor every spawn resolves against
-	tenantPolicies   TenantPolicyProvider   // optional resolver for per-tenant overrides
-	remoteResolver   RemoteBackendResolver  // optional: routes daemon-kind registrations to RemoteACPBackend
-	sessionLog       SessionEventLog        // optional: append-only per-session event log for attach/replay
-	projectAuthz     *ProjectAuthz          // optional: enforces per-project agent role matrix
-	costTracker      CostTracker            // optional: per-tenant/account/project/job token counters
-	ledger           ConsumptionLedger      // optional: the append-only spend authority every cap is decided from
-	telemetry        *FleetTelemetryStore   // optional: fleet device telemetry turn energy is measured from; nil estimates every turn
-	occupancy        turnOccupancy          // which turns shared which device, for splitting measured energy
-	prices           *PriceBook             // optional: the list-price table every ledger entry is stamped from; nil prices nothing
-	tenantSpend      TenantSpendPolicyStore // optional: each tenant's own spend limits; nil means none are wired
-	costSettings     CostSettingsStore      // optional: each tenant's runtime electricity rate and engine draws
-	agentDirectory   *AgentDirectory        // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
-	lifecyclePolicy  JobLifecyclePolicy     // operator command allowlist + per-stage bounds handed to every control loop
-	projectStore     ProjectStore           // optional: durable project records for managed workspaces
-	mountPolicy      *MountPolicy           // optional: bind-mount policy; nil denies every host mount
-	workspaces       WorkspaceProvisioner   // optional: provisions named workspaces for in-process spawns; nil refuses them
+	trustPolicy      TrustPolicy                        // integrity floor every spawn resolves against
+	tenantPolicies   TenantPolicyProvider               // optional resolver for per-tenant overrides
+	remoteResolver   RemoteBackendResolver              // optional: routes daemon-kind registrations to RemoteACPBackend
+	sessionLog       SessionEventLog                    // optional: append-only per-session event log for attach/replay
+	projectAuthz     *ProjectAuthz                      // optional: enforces per-project agent role matrix
+	costTracker      CostTracker                        // optional: per-tenant/account/project/job token counters
+	ledger           ConsumptionLedger                  // optional: the append-only spend authority every cap is decided from
+	telemetry        *fleetregistry.FleetTelemetryStore // optional: fleet device telemetry turn energy is measured from; nil estimates every turn
+	occupancy        turnOccupancy                      // which turns shared which device, for splitting measured energy
+	prices           *PriceBook                         // optional: the list-price table every ledger entry is stamped from; nil prices nothing
+	tenantSpend      TenantSpendPolicyStore             // optional: each tenant's own spend limits; nil means none are wired
+	costSettings     CostSettingsStore                  // optional: each tenant's runtime electricity rate and engine draws
+	agentDirectory   *AgentDirectory                    // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
+	lifecyclePolicy  JobLifecyclePolicy                 // operator command allowlist + per-stage bounds handed to every control loop
+	projectStore     ProjectStore                       // optional: durable project records for managed workspaces
+	mountPolicy      *MountPolicy                       // optional: bind-mount policy; nil denies every host mount
+	workspaces       WorkspaceProvisioner               // optional: provisions named workspaces for in-process spawns; nil refuses them
 
 	// accountStore is the pooled provider account metadata store. Optional:
 	// without it rotation still selects a replacement, but the limit hold on
@@ -157,6 +158,10 @@ type agentServiceImpl struct {
 	// incarnation is the random ID SetNode draws for this start of the
 	// node; its turn admissions and presence record name it.
 	incarnation string
+
+	// incarnationStarted is when SetNode drew the incarnation; the node's
+	// presence record carries it (account_admission_orphans.go).
+	incarnationStarted time.Time
 
 	// auditor records the service's own audited actions; see
 	// SetStoreAuditor. Nil disables them.
@@ -1487,8 +1492,16 @@ func (s *agentServiceImpl) resolveRetiredSessionBackend(
 		return nil, errRemoteBackendRetired
 	}
 	host := remote.registration.Host
-	routed := withRemoteSessionPin(WithHostAffinityStrict(WithHostAffinity(ctx, host)), sessionID, host)
-	return s.lookupBackendCtx(routed, remote.backend, "")
+	backend, err := s.lookupBackendCtx(sessionCleanupContext(ctx, sessionID, host), remote.backend, "")
+	if err != nil {
+		return nil, err
+	}
+	// The session runs on this node; a backend for another agent at the same
+	// host never held it.
+	if spawnAgentID(backend) != remote.registration.ID {
+		return nil, errRemoteBackendRetired
+	}
+	return backend, nil
 }
 
 // resolveRetiredSpawnBackend resolves a spawn's backend again when the
@@ -1499,15 +1512,19 @@ func (s *agentServiceImpl) resolveRetiredSessionBackend(
 // it lands on the same agent.
 func (s *agentServiceImpl) resolveRetiredSpawnBackend(
 	ctx context.Context, req *SpawnSessionRequest, host, agentID string) (AgentBackend, error) {
-	if host == "" {
+	if host == "" || s.remoteResolver == nil {
 		return nil, errRemoteBackendRetired
 	}
-	pinned := WithHostAffinityStrict(WithHostAffinity(ctx, host))
-	backend, fromRemote, err := s.resolveBackendForSpawn(pinned, req.Backend, req.ProjectID)
+	// THE RETRY REBINDS, IT DOES NOT PLACE AGAIN. The first lookup admitted
+	// the spawn on this node and reserved its slot; a second admission would
+	// count that reservation against the spawn itself (refusing it on a node
+	// with room for one) or record two placements for one spawn.
+	pinned := WithHostAffinityStrict(WithHostAffinity(withoutSpawnAdmission(ctx), host))
+	backend, err := s.resolveRemoteBackend(pinned, req.Backend, req.ProjectID)
 	if err != nil {
 		return nil, err
 	}
-	if !fromRemote || spawnAgentID(backend) != agentID {
+	if backend == nil || spawnAgentID(backend) != agentID {
 		return nil, errRemoteBackendRetired
 	}
 	return backend, nil

@@ -19,6 +19,9 @@ import (
 	"math"
 	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // FleetNodeHealthReason is why a fleet node is, or is not, healthy.
@@ -33,7 +36,7 @@ const (
 	FleetNodeHealthUnmeasured FleetNodeHealthReason = "unmeasured"
 
 	// FleetNodeHealthInvalidSample is a node whose last sample cannot be a
-	// measurement of a real host (HostMetrics.Validate).
+	// measurement of a real host (fleetregistry.HostMetrics.Validate).
 	FleetNodeHealthInvalidSample FleetNodeHealthReason = "invalid_sample"
 
 	// FleetNodeHealthStale is a node whose last sample is older than the
@@ -230,7 +233,7 @@ func fleetSampleAge(node *FleetNode, now time.Time) time.Duration {
 
 // fleetHealthCheck tests one bound against a valid, fresh sample, returning
 // the reason and detail when the node fails it.
-type fleetHealthCheck func(sample *HostMetrics, t FleetHealthThresholds) (FleetNodeHealthReason, string, bool)
+type fleetHealthCheck func(sample *fleetregistry.HostMetrics, t FleetHealthThresholds) (FleetNodeHealthReason, string, bool)
 
 // fleetHealthChecks run in order; the first failure is the verdict.
 var fleetHealthChecks = []fleetHealthCheck{
@@ -244,17 +247,17 @@ func unreadSignal(name string) (FleetNodeHealthReason, string, bool) {
 	return FleetNodeHealthUnmeasured, name + " was not read, and a node cannot be judged on a signal nobody has", true
 }
 
-func checkFleetNodeMemory(sample *HostMetrics, t FleetHealthThresholds) (FleetNodeHealthReason, string, bool) {
+func checkFleetNodeMemory(sample *fleetregistry.HostMetrics, t FleetHealthThresholds) (FleetNodeHealthReason, string, bool) {
 	return checkCapacity("memory", sample.MemAvailableBytes, sample.MemTotalBytes,
 		t.MinMemAvailableBytes, t.MaxMemUsedFraction, FleetNodeHealthMemoryExhausted)
 }
 
-func checkFleetNodeDisk(sample *HostMetrics, t FleetHealthThresholds) (FleetNodeHealthReason, string, bool) {
+func checkFleetNodeDisk(sample *fleetregistry.HostMetrics, t FleetHealthThresholds) (FleetNodeHealthReason, string, bool) {
 	return checkCapacity("disk", sample.DiskAvailableBytes, sample.DiskTotalBytes,
 		t.MinDiskAvailableBytes, t.MaxDiskUsedFraction, FleetNodeHealthDiskExhausted)
 }
 
-func checkFleetNodeCPU(sample *HostMetrics, t FleetHealthThresholds) (FleetNodeHealthReason, string, bool) {
+func checkFleetNodeCPU(sample *fleetregistry.HostMetrics, t FleetHealthThresholds) (FleetNodeHealthReason, string, bool) {
 	cpu, ok := sample.CPUUtilization.Value()
 	if !ok {
 		return unreadSignal("cpu_utilization")
@@ -267,7 +270,7 @@ func checkFleetNodeCPU(sample *HostMetrics, t FleetHealthThresholds) (FleetNodeH
 }
 
 // checkCapacity applies a floor and a used-fraction ceiling to one resource.
-func checkCapacity(resource string, available, total Reading, floor int64, ceiling float64, reason FleetNodeHealthReason) (FleetNodeHealthReason, string, bool) {
+func checkCapacity(resource string, available, total measure.Reading, floor int64, ceiling float64, reason FleetNodeHealthReason) (FleetNodeHealthReason, string, bool) {
 	free, ok := available.Value()
 	if !ok {
 		return unreadSignal(resource + "_available_bytes")
@@ -284,6 +287,17 @@ func checkCapacity(resource string, available, total Reading, floor int64, ceili
 		return reason, formatFraction(used) + " of " + resource + " in use, past the " + formatFraction(ceiling) + " ceiling", true
 	}
 	return "", "", false
+}
+
+// usedFraction is the fraction of total not available, and whether both
+// halves were read and the total is non-zero.
+func usedFraction(available, total measure.Reading) (float64, bool) {
+	a, aok := available.Value()
+	t, tok := total.Value()
+	if !aok || !tok || t <= 0 {
+		return 0, false
+	}
+	return 1 - a/t, true
 }
 
 func formatFraction(v float64) string {
