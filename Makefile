@@ -2232,7 +2232,7 @@ FEATURE_PATHS_workerimage       := test/integration/workerimage/
 FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
 FEATURE_PATHS_plugin-namespace  := test/integration/plugin_namespace/ pkg/pluginns/ pkg/apimodule/plugin_namespace*_test.go \
 	pkg/permission/plugin_namespace_test.go pkg/server/module_host_plugin_namespace_test.go test/buildgates/plugin_namespace_test.go
-FEATURE_PATHS_plugin-ingress    := test/integration/plugin_ingress/ pkg/pluginingress/
+FEATURE_PATHS_plugin-ingress    := test/integration/plugin_ingress/ pkg/pluginingress/ pkg/policy/workloadnetwork/
 # Support code every feature uses: a change here runs every feature, and its
 # own tests belong to every feature (they run in `make integration-test`).
 INTEGRATION_SHARED_PATHS := test/integration/helpers/ test/integration/certfixture/ test/integration/authzfake/
@@ -5769,7 +5769,7 @@ integration-test-plugin-namespace: ## Run the plugin namespace guard suite (guar
 	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_namespace/...
 
 .PHONY: integration-test-plugin-ingress
-integration-test-plugin-ingress: ## Run the plugin ingress host listener suite (TCP and UDP on loopback: client address delivered, rate limit, removed port). No Docker.
+integration-test-plugin-ingress: ## Run the plugin ingress host listener suite (TCP and UDP on loopback: client address delivered, rate limit, removed port, signed approved list). No Docker.
 	@echo "$(BLUE)Running plugin ingress host listener integration tests...$(NC)"
 	GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 10m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_ingress/...
 

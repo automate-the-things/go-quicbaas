@@ -1469,7 +1469,9 @@ func (s *Server) startCatalogManager() error {
 	}
 
 	s.catalogManager = catalogMgr
+	s.mu.Lock()
 	s.catalogKV = catalogKV
+	s.mu.Unlock()
 	s.logger.Info("Catalog manager initialized")
 
 	// Create backend manager for storage backends
@@ -1674,13 +1676,21 @@ func (s *Server) stopCatalogManager() error {
 		return nil
 	}
 
+	// The state backend's locks are in the catalog's KV, and the REST
+	// listeners are still up: no lock is granted from here on.
+	if !s.stateBackendGate.close(stateGateGrace, stateGateLimit) {
+		s.logger.Warn("state backend requests still running while the catalog manager closes")
+	}
+
 	s.logger.Debug("Closing catalog manager...")
 	if err := s.catalogManager.Close(); err != nil {
 		return api.NewOperationFailedError("close catalog manager", err)
 	}
 
 	s.catalogManager = nil
+	s.mu.Lock()
 	s.catalogKV = nil
+	s.mu.Unlock()
 	s.logger.Debug("Catalog manager closed")
 	return nil
 }
