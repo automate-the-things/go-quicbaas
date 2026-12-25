@@ -342,13 +342,15 @@ validates its spec before anything in it is used.
 
 - **Policy documents** are data. They are signed with the tenant key through
   go-xkms, stored in go-qrdb, and verified on every read.
-- **Enforced today.** On every spawn the orchestrator reads the tenant's
-  `sandbox` and `trust` documents named `default`
-  (`pkg/policy/tenantpolicy`). They tighten the operator's policy and never
-  loosen it; a document that cannot be read or verified refuses the spawn. An
-  `intake` document decides whether a project admits new work.
-- **Planned.** Documents of the other kinds can be stored and are not enforced
-  yet. Image admission is configured in code ([Measured launch](#measured-launch)).
+- **Enforced today.** The orchestrator reads the tenant's documents named
+  `default` (`pkg/policy/tenantpolicy`): `sandbox`, `trust`, `mount` and
+  `sandbox-network` on a spawn, `communication` on a worker assignment or a peer
+  message, and `lifecycle` before a review criterion's command. They tighten the
+  operator's policy and never loosen it; a document that cannot be read or
+  verified refuses the action. An `intake` document decides whether a project
+  admits new work.
+- **Planned.** `role`, `spend` and `workload-network` documents can be stored and
+  are not enforced yet. Image admission is configured in code ([Measured launch](#measured-launch)).
 - **New kinds** add an evaluator, never an engine. The kinds and the model they
   share are in the [policy model](../service-policy/engineering.md).
 - **IAM authorization** stays with go-qrdb's policy decision point. The policy
