@@ -126,6 +126,10 @@ const (
 	AuditOutcomeDenied
 	// AuditOutcomeError indicates an error occurred.
 	AuditOutcomeError
+	// AuditOutcomePending indicates the action was attempted and its result
+	// was not yet known when the event was recorded. A later event names it
+	// in resolves_event_id; until then the outcome is indeterminate.
+	AuditOutcomePending
 )
 
 // String returns the string representation of the audit outcome.
@@ -139,6 +143,8 @@ func (o AuditOutcome) String() string {
 		return "denied"
 	case AuditOutcomeError:
 		return "error"
+	case AuditOutcomePending:
+		return "pending"
 	default:
 		return "unknown"
 	}
@@ -1013,6 +1019,8 @@ func parseAuditOutcomeFromString(s string) AuditOutcome {
 		return AuditOutcomeDenied
 	case "error":
 		return AuditOutcomeError
+	case "pending":
+		return AuditOutcomePending
 	default:
 		return AuditOutcomeSuccess
 	}

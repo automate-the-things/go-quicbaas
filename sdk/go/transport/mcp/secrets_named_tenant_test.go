@@ -54,7 +54,8 @@ func TestTransport_SecretsNamedTenant(t *testing.T) {
 	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
-	tr, err := mcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	tr, err := mcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second},
+		mcp.WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
