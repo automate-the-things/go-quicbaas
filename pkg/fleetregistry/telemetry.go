@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"context"
@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // =============================================================================
@@ -30,11 +32,13 @@ import (
 // fraction, and the CPU package's power. The control plane files each report
 // as a time series per node (fleet.device.*), and the turn recorder integrates
 // the series over a turn's window to cost local inference from what the device
-// actually drew rather than from a configured wattage (turn_energy.go).
+// actually drew rather than from a configured wattage (pkg/orchestration
+// turn_energy.go).
 //
 // A READING THE NODE COULD NOT TAKE IS NOT FILED. Every value travels as a
 // Reading, so an unread signal has no number to store; a gap in a series is a
-// gap, and the integration refuses to bridge one wider than telemetryMaxGap.
+// gap, and the integration refuses to bridge one wider than telemetryMaxGap
+// (pkg/orchestration).
 
 // DeviceKind names the class of device a sample describes, and the class an
 // engine's turns draw on (config orchestration.pricing.engine_devices).
@@ -84,17 +88,17 @@ type DeviceSample struct {
 	// PowerWatts is the device's draw. Measured for a GPU; derived from an
 	// energy counter for a CPU package; unread for an NPU, whose driver
 	// exposes no power sensor.
-	PowerWatts Reading `json:"power_watts"`
+	PowerWatts measure.Reading `json:"power_watts"`
 
 	// Utilization is the fraction of the interval the device was busy, in
 	// [0, 1]. Measured for a GPU; derived from the busy-time counter for an
 	// NPU.
-	Utilization Reading `json:"utilization"`
+	Utilization measure.Reading `json:"utilization"`
 
 	// MemoryUsedBytes and MemoryTotalBytes are the device's memory, when it
 	// reports it.
-	MemoryUsedBytes  Reading `json:"memory_used_bytes"`
-	MemoryTotalBytes Reading `json:"memory_total_bytes"`
+	MemoryUsedBytes  measure.Reading `json:"memory_used_bytes"`
+	MemoryTotalBytes measure.Reading `json:"memory_total_bytes"`
 }
 
 // Validate refuses a sample that cannot be filed honestly: an unknown kind, a
@@ -109,7 +113,7 @@ func (d DeviceSample) Validate() error {
 	}
 	nonNegative := []struct {
 		field   string
-		reading Reading
+		reading measure.Reading
 	}{
 		{"power_watts", d.PowerWatts},
 		{"memory_used_bytes", d.MemoryUsedBytes},
@@ -205,7 +209,7 @@ func (s *FleetTelemetryStore) Record(ctx context.Context, tenantID, node, host s
 	for _, d := range devices {
 		signals := []struct {
 			metric  string
-			reading Reading
+			reading measure.Reading
 		}{
 			{MetricDevicePowerWatts, d.PowerWatts},
 			{MetricDeviceUtilization, d.Utilization},
@@ -240,32 +244,31 @@ func (s *FleetTelemetryStore) Record(ctx context.Context, tenantID, node, host s
 	return nil
 }
 
-// telemetryPoint is one timed value of one device signal, with how it was
-// known.
-type telemetryPoint struct {
-	at         time.Time
-	value      float64
-	provenance Provenance
+// SignalPoint is one timed value of one device signal, with how it was known.
+type SignalPoint struct {
+	At         time.Time
+	Value      float64
+	Provenance measure.Provenance
 }
 
-// deviceSeries is one device's power and utilisation series over a window,
+// DeviceSeries is one device's power and utilisation series over a window,
 // each sorted by time.
-type deviceSeries struct {
-	device      string
-	power       []telemetryPoint
-	utilization []telemetryPoint
+type DeviceSeries struct {
+	Device      string
+	Power       []SignalPoint
+	Utilization []SignalPoint
 }
 
-// deviceSeries reads every kind device on host over [from, to].
-func (s *FleetTelemetryStore) deviceSeries(ctx context.Context, tenantID, host string, kind DeviceKind, from, to time.Time) ([]*deviceSeries, error) {
+// DeviceSeries reads every kind device on host over [from, to].
+func (s *FleetTelemetryStore) DeviceSeries(ctx context.Context, tenantID, host string, kind DeviceKind, from, to time.Time) ([]*DeviceSeries, error) {
 	match := map[string]string{telemetryTagHost: host, telemetryTagKind: string(kind)}
-	byDevice := make(map[string]*deviceSeries)
+	byDevice := make(map[string]*DeviceSeries)
 	signals := []struct {
 		metric string
-		into   func(*deviceSeries, telemetryPoint)
+		into   func(*DeviceSeries, SignalPoint)
 	}{
-		{MetricDevicePowerWatts, func(d *deviceSeries, p telemetryPoint) { d.power = append(d.power, p) }},
-		{MetricDeviceUtilization, func(d *deviceSeries, p telemetryPoint) { d.utilization = append(d.utilization, p) }},
+		{MetricDevicePowerWatts, func(d *DeviceSeries, p SignalPoint) { d.Power = append(d.Power, p) }},
+		{MetricDeviceUtilization, func(d *DeviceSeries, p SignalPoint) { d.Utilization = append(d.Utilization, p) }},
 	}
 	for _, sig := range signals {
 		points, err := s.series.QueryPoints(ctx, tenantID, sig.metric, match, from, to)
@@ -279,31 +282,31 @@ func (s *FleetTelemetryStore) deviceSeries(ctx context.Context, tenantID, host s
 			}
 			series, ok := byDevice[device]
 			if !ok {
-				series = &deviceSeries{device: device}
+				series = &DeviceSeries{Device: device}
 				byDevice[device] = series
 			}
-			provenance := provenanceByName[p.Tags[telemetryTagProvenance]]
+			provenance := measure.ProvenanceFromName(p.Tags[telemetryTagProvenance])
 			if !provenance.FromTelemetry() {
 				// A point that does not say how it was known is not a
 				// reading this layer can vouch for.
 				continue
 			}
-			sig.into(series, telemetryPoint{at: p.At.UTC(), value: p.Value, provenance: provenance})
+			sig.into(series, SignalPoint{At: p.At.UTC(), Value: p.Value, Provenance: provenance})
 		}
 	}
-	out := make([]*deviceSeries, 0, len(byDevice))
+	out := make([]*DeviceSeries, 0, len(byDevice))
 	for _, series := range byDevice {
-		sortTelemetry(series.power)
-		sortTelemetry(series.utilization)
+		sortTelemetry(series.Power)
+		sortTelemetry(series.Utilization)
 		out = append(out, series)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].device < out[j].device })
+	sort.Slice(out, func(i, j int) bool { return out[i].Device < out[j].Device })
 	return out, nil
 }
 
 // sortTelemetry orders points by time.
-func sortTelemetry(points []telemetryPoint) {
-	sort.Slice(points, func(i, j int) bool { return points[i].at.Before(points[j].at) })
+func sortTelemetry(points []SignalPoint) {
+	sort.Slice(points, func(i, j int) bool { return points[i].At.Before(points[j].At) })
 }
 
 // Device telemetry sentinels.

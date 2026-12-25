@@ -110,7 +110,11 @@ func (s *capturingPEPServer) CheckBatch(_ context.Context, req *iampb.CheckBatch
 	if s.err != nil {
 		return nil, s.err
 	}
-	return &iampb.CheckBatchResponse{Results: []bool{true}}, nil
+	results := make([]bool, len(req.Resources))
+	for i := range results {
+		results[i] = true
+	}
+	return &iampb.CheckBatchResponse{Results: results}, nil
 }
 
 func newCapturingPEPHandler(t *testing.T, fake *capturingPEPServer) *iamHandler {
@@ -133,7 +137,7 @@ func TestIAMHandler_PEPCheckBatch_RequestMapping(t *testing.T) {
 		}{Request: &iam.CheckBatchRequest{
 			Requests: []iam.CheckRequest{
 				{Subject: subject, Action: "read", Resource: "doc-1", Context: ctx},
-				{Subject: subject, Action: "read", Resource: "doc-2"},
+				{Subject: subject, Action: "read", Resource: "doc-2", Context: ctx},
 			},
 			StopOnDeny: stopOnDeny,
 		}}
