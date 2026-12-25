@@ -53,6 +53,9 @@ func TestAccountMethodToolNames(t *testing.T) {
 		"Materialize":      "quicbaas_agent_account_materialize",
 		"ReserveSession":   "quicbaas_agent_account_reserve_session",
 		"ReleaseSession":   "quicbaas_agent_account_release_session",
+
+		"ListOrphanedAdmissions": "quicbaas_agent_account_admission_list",
+		"ClearOrphanedAdmission": "quicbaas_agent_account_admission_clear",
 	}
 	for method, expected := range want {
 		if got := accountMethodTools[method]; got != expected {

@@ -102,6 +102,9 @@ func (h *accountRESTHandler) handleRequest(ctx context.Context, method string, r
 		"Materialize":      h.handleMaterialize,
 		"ReserveSession":   h.handleReserveSession,
 		"ReleaseSession":   h.handleReleaseSession,
+
+		"ListOrphanedAdmissions": h.handleListOrphanedAdmissions,
+		"ClearOrphanedAdmission": h.handleClearOrphanedAdmission,
 	}
 
 	handler, ok := handlers[method]
@@ -148,6 +151,49 @@ func (h *accountRESTHandler) handleReleaseSession(ctx context.Context, req inter
 		return nil, err
 	}
 	return &out, nil
+}
+
+// handleListOrphanedAdmissions handles GET /api/v1/agent-accounts/admissions.
+func (h *accountRESTHandler) handleListOrphanedAdmissions(ctx context.Context, req interface{}) (interface{}, error) {
+	sdkReq, ok := req.(*account.ListOrphanedAdmissionsRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput("account.ListOrphanedAdmissions", "invalid request type")
+	}
+	query := url.Values{}
+	query.Set("tenant_id", sdkReq.TenantID)
+	if sdkReq.AccountID != "" {
+		query.Set("account_id", sdkReq.AccountID)
+	}
+	setPageQuery(query, sdkReq.Params)
+
+	var out account.ListOrphanedAdmissionsResponse
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet,
+		accountRESTBasePath+"/admissions?"+query.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// handleClearOrphanedAdmission handles
+// DELETE /api/v1/agent-accounts/{id}/admissions/{sid}.
+func (h *accountRESTHandler) handleClearOrphanedAdmission(ctx context.Context, req interface{}) (interface{}, error) {
+	const op = "account.ClearOrphanedAdmission"
+	sdkReq, ok := req.(*account.ClearOrphanedAdmissionRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput(op, "invalid request type")
+	}
+	var env struct {
+		Admission *account.OrphanedAdmission `json:"admission"`
+	}
+	if err := h.transport.doJSONRequest(ctx, http.MethodDelete,
+		accountItemPath(sdkReq.AccountID, sdkReq.TenantID, "/admissions/"+url.PathEscape(sdkReq.SessionID)),
+		nil, &env); err != nil {
+		return nil, err
+	}
+	if env.Admission == nil {
+		return nil, errors.NewInternal(op, "server returned no admission")
+	}
+	return env.Admission, nil
 }
 
 // handleCreate handles POST /api/v1/agent-accounts.
