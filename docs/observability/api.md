@@ -3,19 +3,19 @@
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every health and metrics call on every transport, with its permission.
 
-Unix is gRPC over a Unix socket, so its column equals gRPC. The QUIC client is
-REST over HTTP/3; nothing in this repository serves HTTP/3, so QUIC is
-`MISSING` on every row.
+Unix is gRPC over a Unix socket, so its column equals gRPC. QUIC is the
+REST route over HTTP/3 on the REST port, served when TLS is configured; see
+[multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only).
 
 | Capability | REST | gRPC | QUIC | MCP | Unix | Embedded | Permission |
 |---|---|---|---|---|---|---|---|
-| Overall health | `GET /api/v1/health` | `quicbaas.v1.QuicBaaS/Health` | `MISSING` | `qrdb_health` | as gRPC | `quicbaas.Health/Check` | public |
-| Liveness | `GET /api/v1/health/live` | `MISSING` | `MISSING` | `quicbaas_liveness` | as gRPC | `quicbaas.Health/Liveness` | public |
-| Readiness | `GET /api/v1/health/ready` | `MISSING` | `MISSING` | `quicbaas_readiness` | as gRPC | `quicbaas.Health/Readiness` | public |
+| Overall health | `GET /api/v1/health` | `quicbaas.v1.QuicBaaS/Health` | as REST | `qrdb_health` | as gRPC | `quicbaas.Health/Check` | public |
+| Liveness | `GET /api/v1/health/live` | `MISSING` | as REST | `quicbaas_liveness` | as gRPC | `quicbaas.Health/Liveness` | public |
+| Readiness | `GET /api/v1/health/ready` | `MISSING` | as REST | `quicbaas_readiness` | as gRPC | `quicbaas.Health/Readiness` | public |
 | Ping | `MISSING` | `MISSING` | `MISSING` | `MISSING` | as gRPC | `quicbaas.Health/Ping` | public |
-| Metrics | `GET /api/v1/metrics/` | `MISSING` | `MISSING` | `MISSING` | as gRPC | `MISSING` | any signed-in caller |
-| Performance summary | `GET /api/v1/metrics/performance` | `MISSING` | `MISSING` | `MISSING` | as gRPC | `MISSING` | any signed-in caller |
-| Shard of an entity | `GET /api/v1/debug/route/{type}/{id}` | `MISSING` | `MISSING` | `MISSING` | as gRPC | `MISSING` | `admin:status` |
+| Metrics | `GET /api/v1/metrics/` | `MISSING` | as REST | `MISSING` | as gRPC | `MISSING` | any signed-in caller |
+| Performance summary | `GET /api/v1/metrics/performance` | `MISSING` | as REST | `MISSING` | as gRPC | `MISSING` | any signed-in caller |
+| Shard of an entity | `GET /api/v1/debug/route/{type}/{id}` | `MISSING` | as REST | `MISSING` | as gRPC | `MISSING` | `admin:status` |
 
 The shard route exists only when the server runs with
 `QUICBAAS_ENABLE_DEBUG_ROUTES=1`. It answers the shard number as plain text.

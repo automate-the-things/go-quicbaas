@@ -9,7 +9,7 @@
 |---|---|---|
 | REST | Yes | Yes |
 | gRPC | `quicbaas.v1.ObjectStorageService` | `quicbaas.v1.ObjectStorageAdmin` |
-| QUIC | `MISSING`: no component of this project serves HTTP/3. See [multiprotocol-api](../multiprotocol-api/architecture.md) | `MISSING` |
+| QUIC | The REST routes over HTTP/3, on the REST port. See [multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only) | as REST |
 | MCP | `quicbaas_object_*` tools | `quicbaas_object_admin_*` tools |
 | Unix socket | The same gRPC services | The same gRPC services |
 | Embedded | `sdk/go/client/objectstorage` on the embedded transport | `sdk/go/client/objectstorageadmin` |
