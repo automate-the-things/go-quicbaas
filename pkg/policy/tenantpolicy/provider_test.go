@@ -19,6 +19,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -238,6 +240,128 @@ func TestLookupRefusesUnverifiedDocument(t *testing.T) {
 	}
 }
 
+// TestDecideSandboxNetworkThroughTheEngine pins the sandbox-network kind's
+// caller: the orchestrator's network decision is the engine's evaluation of
+// the tenant's signed document, and no document defers to the operator.
+func TestDecideSandboxNetworkThroughTheEngine(t *testing.T) {
+	p, store, _ := newProvider(t)
+	ctx := context.Background()
+
+	if d, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || err != nil {
+		t.Fatalf("DecideSandboxNetwork with none stored = %v, %v; want nil, nil", d, err)
+	}
+	if d, err := p.DecideSandboxNetwork(ctx, "", orchestration.SandboxNetworkBridge, ""); d != nil || err != nil {
+		t.Fatalf("DecideSandboxNetwork for no tenant = %v, %v; want nil, nil", d, err)
+	}
+
+	putSigned(t, store, policy.KindNetwork, `{"networks":["none"]}`)
+	d, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkNone, "")
+	if err != nil || d == nil || !d.Allow {
+		t.Fatalf("DecideSandboxNetwork(none) = %+v, %v; want allow", d, err)
+	}
+	d, err = p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, "")
+	if err != nil || d == nil || d.Allow || d.Reason == "" {
+		t.Fatalf("DecideSandboxNetwork(bridge) = %+v, %v; want a deny with a reason", d, err)
+	}
+	d, err = p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkNone, "host")
+	if err != nil || d == nil || d.Allow {
+		t.Fatalf("DecideSandboxNetwork(requested host) = %+v, %v; want a deny", d, err)
+	}
+}
+
+func TestDecideSandboxNetworkRefusesUnverifiedDocument(t *testing.T) {
+	_, store, r := newProvider(t)
+	unverified, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	ctx := context.Background()
+	if d, err := unverified.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || err != nil {
+		t.Fatalf("unverified DecideSandboxNetwork with none stored = %v, %v; want nil, nil", d, err)
+	}
+	putSigned(t, store, policy.KindNetwork, `{"networks":["bridge"]}`)
+	if d, err := unverified.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || !errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("unverified DecideSandboxNetwork with one stored = %v, %v; want ErrUnverifiable", d, err)
+	}
+
+	p, _, r2 := newProvider(t)
+	kv, err := r2.Resolve(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	raw, err := json.Marshal(policy.SignedDocument{
+		Document: policy.Document{
+			Kind: policy.KindNetwork, Name: DocumentName, Tenant: "acme", Version: 1,
+			Spec: json.RawMessage(`{"networks":["bridge"]}`),
+		},
+		KeyID:     "test",
+		Signature: []byte("forged"),
+	})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if err := kv.Put(ctx, "policy/"+string(policy.KindNetwork)+"/"+DocumentName, raw); err != nil {
+		t.Fatalf("kv.Put: %v", err)
+	}
+	if d, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || err == nil {
+		t.Fatalf("DecideSandboxNetwork on a forged document = %v, %v; want nil and an error", d, err)
+	}
+
+	r2.err = errors.New("store unavailable")
+	if _, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); !errors.Is(err, r2.err) {
+		t.Fatalf("DecideSandboxNetwork error = %v, want the resolver's", err)
+	}
+}
+
+// TestDecideMountsThroughTheEngine pins the mount kind's caller: the tenant's
+// signed document keeps a subset of the daemon's roots, and a mount under a
+// root it does not keep is refused.
+func TestDecideMountsThroughTheEngine(t *testing.T) {
+	p, store, _ := newProvider(t)
+	ctx := context.Background()
+	kept, dropped := t.TempDir(), t.TempDir()
+	for _, dir := range []string{kept, dropped} {
+		if err := os.Mkdir(filepath.Join(dir, "data"), 0o700); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+	}
+	daemon := &orchestration.MountPolicy{AllowedRoots: []string{kept, dropped}}
+	at := func(root string) []orchestration.ContainerMount {
+		return []orchestration.ContainerMount{{Source: filepath.Join(root, "data"), Target: "/data"}}
+	}
+
+	if d, err := p.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(dropped)); d != nil || err != nil {
+		t.Fatalf("DecideMounts with none stored = %v, %v; want nil, nil", d, err)
+	}
+
+	spec, err := json.Marshal(map[string][]string{"allowed_roots": {kept}})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	putSigned(t, store, policy.KindMount, string(spec))
+	d, err := p.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(kept))
+	if err != nil || d == nil || !d.Allow {
+		t.Fatalf("DecideMounts under the kept root = %+v, %v; want allow", d, err)
+	}
+	d, err = p.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(dropped))
+	if err != nil || d == nil || d.Allow || d.Reason == "" {
+		t.Fatalf("DecideMounts under the dropped root = %+v, %v; want a deny with a reason", d, err)
+	}
+
+	r := newMemResolver()
+	unverified, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	if d, err := unverified.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(kept)); d != nil || err != nil {
+		t.Fatalf("unverified DecideMounts with none stored = %v, %v; want nil, nil", d, err)
+	}
+	r.err = errors.New("store unavailable")
+	if _, err := unverified.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(kept)); !errors.Is(err, r.err) {
+		t.Fatalf("unverified DecideMounts error = %v, want the resolver's", err)
+	}
+}
+
 func TestLookupStoreErrorRefuses(t *testing.T) {
 	p, _, r := newProvider(t)
 	ctx := context.Background()
@@ -249,5 +373,85 @@ func TestLookupStoreErrorRefuses(t *testing.T) {
 	}
 	if _, err := p.LookupSandboxPolicy(ctx, "acme"); !errors.Is(err, sentinel) {
 		t.Fatalf("LookupSandboxPolicy error = %v, want the resolver's", err)
+	}
+}
+
+// TestDecideCommandThroughTheEngine pins the lifecycle kind's caller: the
+// tenant's signed document keeps a subset of the daemon's allowlist, and a
+// command the daemon allows but the document does not is refused.
+func TestDecideCommandThroughTheEngine(t *testing.T) {
+	p, store, r := newProvider(t)
+	ctx := context.Background()
+	guard, err := orchestration.NewExecutionGuard([]string{"make test", "make lint"})
+	if err != nil {
+		t.Fatalf("NewExecutionGuard: %v", err)
+	}
+	daemon := orchestration.JobLifecyclePolicy{Guard: guard}
+
+	if d, err := p.DecideCommand(ctx, "acme", daemon, "c", "make lint"); d != nil || err != nil {
+		t.Fatalf("DecideCommand with none stored = %v, %v; want nil, nil", d, err)
+	}
+	if d, err := p.DecideCommand(ctx, "", daemon, "c", "make lint"); d != nil || err != nil {
+		t.Fatalf("DecideCommand for no tenant = %v, %v; want nil, nil", d, err)
+	}
+
+	putSigned(t, store, policy.KindLifecycle, `{"commands":["make test"]}`)
+	d, err := p.DecideCommand(ctx, "acme", daemon, "c", "make test")
+	if err != nil || d == nil || !d.Allow {
+		t.Fatalf("DecideCommand(make test) = %+v, %v; want allow", d, err)
+	}
+	d, err = p.DecideCommand(ctx, "acme", daemon, "c", "make lint")
+	if err != nil || d == nil || d.Allow || d.Reason == "" {
+		t.Fatalf("DecideCommand(make lint) = %+v, %v; want a deny with a reason", d, err)
+	}
+
+	unverified, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	if d, err := unverified.DecideCommand(ctx, "acme", daemon, "c", "make test"); d != nil || !errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("unverified DecideCommand with one stored = %v, %v; want ErrUnverifiable", d, err)
+	}
+
+	r.err = errors.New("store unavailable")
+	if _, err := p.DecideCommand(ctx, "acme", daemon, "c", "make test"); !errors.Is(err, r.err) {
+		t.Fatalf("DecideCommand error = %v, want the resolver's", err)
+	}
+}
+
+// TestDecideCommunicationThroughTheEngine pins the communication kind's
+// caller: the tenant's signed topology decides worker-to-worker messages.
+func TestDecideCommunicationThroughTheEngine(t *testing.T) {
+	p, store, r := newProvider(t)
+	ctx := context.Background()
+
+	if d, err := p.DecideCommunication(ctx, "acme", "worker", "worker", "delegate"); d != nil || err != nil {
+		t.Fatalf("DecideCommunication with none stored = %v, %v; want nil, nil", d, err)
+	}
+	if d, err := p.DecideCommunication(ctx, "", "worker", "worker", "delegate"); d != nil || err != nil {
+		t.Fatalf("DecideCommunication for no tenant = %v, %v; want nil, nil", d, err)
+	}
+
+	putSigned(t, store, policy.KindCommunication, `{"topology":"hub_and_spoke"}`)
+	d, err := p.DecideCommunication(ctx, "acme", "lead", "worker", "assign")
+	if err != nil || d == nil || !d.Allow {
+		t.Fatalf("DecideCommunication(lead assign) = %+v, %v; want allow", d, err)
+	}
+	d, err = p.DecideCommunication(ctx, "acme", "worker", "worker", "delegate")
+	if err != nil || d == nil || d.Allow || d.Reason == "" {
+		t.Fatalf("DecideCommunication(worker delegate) = %+v, %v; want a deny with a reason", d, err)
+	}
+
+	unverified, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	if d, err := unverified.DecideCommunication(ctx, "acme", "lead", "worker", "assign"); d != nil || !errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("unverified DecideCommunication with one stored = %v, %v; want ErrUnverifiable", d, err)
+	}
+
+	r.err = errors.New("store unavailable")
+	if _, err := p.DecideCommunication(ctx, "acme", "lead", "worker", "assign"); !errors.Is(err, r.err) {
+		t.Fatalf("DecideCommunication error = %v, want the resolver's", err)
 	}
 }

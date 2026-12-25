@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
@@ -29,43 +30,43 @@ var energyBase = time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 
 func at(seconds int) time.Time { return energyBase.Add(time.Duration(seconds) * time.Second) }
 
-func points(provenance measure.Provenance, pairs ...float64) []telemetryPoint {
-	out := make([]telemetryPoint, 0, len(pairs)/2)
+func points(provenance measure.Provenance, pairs ...float64) []fleetregistry.SignalPoint {
+	out := make([]fleetregistry.SignalPoint, 0, len(pairs)/2)
 	for i := 0; i+1 < len(pairs); i += 2 {
-		out = append(out, telemetryPoint{at: at(int(pairs[i])), value: pairs[i+1], provenance: provenance})
+		out = append(out, fleetregistry.SignalPoint{At: at(int(pairs[i])), Value: pairs[i+1], Provenance: provenance})
 	}
 	return out
 }
 
 func TestIntegrateDeviceEnergy_ConstantPowerOverTheWindow(t *testing.T) {
 	t.Parallel()
-	gpu := &deviceSeries{device: "GPU-1", power: points(measure.ProvenanceMeasured, 0, 360, 30, 360, 60, 360)}
+	gpu := &fleetregistry.DeviceSeries{Device: "GPU-1", Power: points(measure.ProvenanceMeasured, 0, 360, 30, 360, 60, 360)}
 
-	energy, ok := integrateDeviceEnergy([]*deviceSeries{gpu}, DeviceGPU, at(0), at(60), nil, 0)
+	energy, ok := integrateDeviceEnergy([]*fleetregistry.DeviceSeries{gpu}, fleetregistry.DeviceGPU, at(0), at(60), nil, 0)
 	require.True(t, ok)
 	// 360 W for 60 s = 21600 J = 6 Wh = 6000 mWh.
 	assert.InDelta(t, 6000, energy.MilliWh, 1e-6)
 	assert.Equal(t, measure.ProvenanceMeasured, energy.Provenance)
-	assert.Equal(t, DeviceGPU, energy.Kind)
+	assert.Equal(t, fleetregistry.DeviceGPU, energy.Kind)
 	assert.Equal(t, 1, energy.Devices)
 }
 
 func TestIntegrateDeviceEnergy_StepsFollowTheSamples(t *testing.T) {
 	t.Parallel()
 	// 100 W until t=30, then 300 W: the window [20, 40] is 10 s at each.
-	gpu := &deviceSeries{device: "GPU-1", power: points(measure.ProvenanceMeasured, 0, 100, 30, 300)}
-	energy, ok := integrateDeviceEnergy([]*deviceSeries{gpu}, DeviceGPU, at(20), at(40), nil, 0)
+	gpu := &fleetregistry.DeviceSeries{Device: "GPU-1", Power: points(measure.ProvenanceMeasured, 0, 100, 30, 300)}
+	energy, ok := integrateDeviceEnergy([]*fleetregistry.DeviceSeries{gpu}, fleetregistry.DeviceGPU, at(20), at(40), nil, 0)
 	require.True(t, ok)
 	assert.InDelta(t, (100*10+300*10)/3.6, energy.MilliWh, 1e-6)
 }
 
 func TestIntegrateDeviceEnergy_ConcurrentTurnsShareTheDevice(t *testing.T) {
 	t.Parallel()
-	gpu := &deviceSeries{device: "GPU-1", power: points(measure.ProvenanceMeasured, 0, 360, 60, 360)}
+	gpu := &fleetregistry.DeviceSeries{Device: "GPU-1", Power: points(measure.ProvenanceMeasured, 0, 360, 60, 360)}
 	// Another turn was on the device for the second half of the window.
 	sharers := []occupancySpan{{start: at(30), end: at(90)}}
 
-	energy, ok := integrateDeviceEnergy([]*deviceSeries{gpu}, DeviceGPU, at(0), at(60), sharers, 0)
+	energy, ok := integrateDeviceEnergy([]*fleetregistry.DeviceSeries{gpu}, fleetregistry.DeviceGPU, at(0), at(60), sharers, 0)
 	require.True(t, ok)
 	// 30 s alone at 360 W, 30 s at half of it.
 	assert.InDelta(t, (360*30+180*30)/3.6, energy.MilliWh, 1e-6)
@@ -73,23 +74,23 @@ func TestIntegrateDeviceEnergy_ConcurrentTurnsShareTheDevice(t *testing.T) {
 
 func TestIntegrateDeviceEnergy_NPUScalesTheDrawByItsBusyFraction(t *testing.T) {
 	t.Parallel()
-	npu := &deviceSeries{device: "accel0", utilization: points(measure.ProvenanceDerived, 0, 0.5, 30, 0.5)}
+	npu := &fleetregistry.DeviceSeries{Device: "accel0", Utilization: points(measure.ProvenanceDerived, 0, 0.5, 30, 0.5)}
 
-	energy, ok := integrateDeviceEnergy([]*deviceSeries{npu}, DeviceNPU, at(0), at(36), nil, 10)
+	energy, ok := integrateDeviceEnergy([]*fleetregistry.DeviceSeries{npu}, fleetregistry.DeviceNPU, at(0), at(36), nil, 10)
 	require.True(t, ok)
 	// 10 W × 0.5 busy × 36 s = 180 J = 50 mWh.
 	assert.InDelta(t, 50, energy.MilliWh, 1e-6)
 	assert.Equal(t, measure.ProvenanceDerived, energy.Provenance)
 
-	_, ok = integrateDeviceEnergy([]*deviceSeries{npu}, DeviceNPU, at(0), at(36), nil, 0)
+	_, ok = integrateDeviceEnergy([]*fleetregistry.DeviceSeries{npu}, fleetregistry.DeviceNPU, at(0), at(36), nil, 0)
 	assert.False(t, ok, "a busy fraction with no configured draw is not an energy")
 }
 
 func TestIntegrateDeviceEnergy_SumsDevicesAndKeepsTheWeakestProvenance(t *testing.T) {
 	t.Parallel()
-	a := &deviceSeries{device: "GPU-A", power: points(measure.ProvenanceMeasured, 0, 100)}
-	b := &deviceSeries{device: "GPU-B", power: points(measure.ProvenanceDerived, 0, 200)}
-	energy, ok := integrateDeviceEnergy([]*deviceSeries{a, b}, DeviceGPU, at(0), at(36), nil, 0)
+	a := &fleetregistry.DeviceSeries{Device: "GPU-A", Power: points(measure.ProvenanceMeasured, 0, 100)}
+	b := &fleetregistry.DeviceSeries{Device: "GPU-B", Power: points(measure.ProvenanceDerived, 0, 200)}
+	energy, ok := integrateDeviceEnergy([]*fleetregistry.DeviceSeries{a, b}, fleetregistry.DeviceGPU, at(0), at(36), nil, 0)
 	require.True(t, ok)
 	assert.InDelta(t, 300*36/3.6, energy.MilliWh, 1e-6)
 	assert.Equal(t, measure.ProvenanceDerived, energy.Provenance)
@@ -99,22 +100,22 @@ func TestIntegrateDeviceEnergy_SumsDevicesAndKeepsTheWeakestProvenance(t *testin
 func TestIntegrateDeviceEnergy_RefusesWhatItCannotCover(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
-		devices []*deviceSeries
+		devices []*fleetregistry.DeviceSeries
 		from    time.Time
 		to      time.Time
 	}{
 		"no devices":     {nil, at(0), at(60)},
-		"empty window":   {[]*deviceSeries{{device: "g", power: points(measure.ProvenanceMeasured, 0, 1)}}, at(10), at(10)},
-		"inverted":       {[]*deviceSeries{{device: "g", power: points(measure.ProvenanceMeasured, 0, 1)}}, at(10), at(5)},
-		"no signal":      {[]*deviceSeries{{device: "g"}}, at(0), at(60)},
-		"gap too wide":   {[]*deviceSeries{{device: "g", power: points(measure.ProvenanceMeasured, 0, 1, 300, 1)}}, at(0), at(300)},
-		"stale sample":   {[]*deviceSeries{{device: "g", power: points(measure.ProvenanceMeasured, 0, 1)}}, at(200), at(260)},
-		"one of two bad": {[]*deviceSeries{{device: "a", power: points(measure.ProvenanceMeasured, 0, 1)}, {device: "b"}}, at(0), at(10)},
+		"empty window":   {[]*fleetregistry.DeviceSeries{{Device: "g", Power: points(measure.ProvenanceMeasured, 0, 1)}}, at(10), at(10)},
+		"inverted":       {[]*fleetregistry.DeviceSeries{{Device: "g", Power: points(measure.ProvenanceMeasured, 0, 1)}}, at(10), at(5)},
+		"no signal":      {[]*fleetregistry.DeviceSeries{{Device: "g"}}, at(0), at(60)},
+		"gap too wide":   {[]*fleetregistry.DeviceSeries{{Device: "g", Power: points(measure.ProvenanceMeasured, 0, 1, 300, 1)}}, at(0), at(300)},
+		"stale sample":   {[]*fleetregistry.DeviceSeries{{Device: "g", Power: points(measure.ProvenanceMeasured, 0, 1)}}, at(200), at(260)},
+		"one of two bad": {[]*fleetregistry.DeviceSeries{{Device: "a", Power: points(measure.ProvenanceMeasured, 0, 1)}, {Device: "b"}}, at(0), at(10)},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, ok := integrateDeviceEnergy(tc.devices, DeviceGPU, tc.from, tc.to, nil, 0)
+			_, ok := integrateDeviceEnergy(tc.devices, fleetregistry.DeviceGPU, tc.from, tc.to, nil, 0)
 			assert.False(t, ok)
 		})
 	}
@@ -140,7 +141,7 @@ func TestPointAt(t *testing.T) {
 			got, ok := pointAt(series, tc.at)
 			assert.Equal(t, tc.ok, ok)
 			if ok {
-				assert.Equal(t, tc.want, got.value)
+				assert.Equal(t, tc.want, got.Value)
 			}
 		})
 	}
@@ -149,8 +150,8 @@ func TestPointAt(t *testing.T) {
 func TestTurnOccupancy_SharersAndPruning(t *testing.T) {
 	t.Parallel()
 	var o turnOccupancy
-	key := occupancyKey{host: "gpu-01:9091", kind: DeviceGPU}
-	other := occupancyKey{host: "other:1", kind: DeviceGPU}
+	key := occupancyKey{host: "gpu-01:9091", kind: fleetregistry.DeviceGPU}
+	other := occupancyKey{host: "other:1", kind: fleetregistry.DeviceGPU}
 
 	o.begin(key, "mine", at(0))
 	o.begin(key, "done-before", at(-100))
@@ -196,7 +197,7 @@ func TestPriceBook_StampWithEnergy(t *testing.T) {
 
 	kind, ok := book.EngineDevice("ollama")
 	assert.True(t, ok)
-	assert.Equal(t, DeviceGPU, kind)
+	assert.Equal(t, fleetregistry.DeviceGPU, kind)
 	_, ok = book.EngineDevice("claude")
 	assert.False(t, ok)
 	draw, ok := book.EngineDraw("t", "ollama", "m", nil)
@@ -210,7 +211,7 @@ func TestPriceBook_StampWithEnergy(t *testing.T) {
 	t.Run("measured energy outranks the configured draw", func(t *testing.T) {
 		t.Parallel()
 		e := entry("ollama")
-		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 5000, Provenance: measure.ProvenanceMeasured, Kind: DeviceGPU}))
+		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 5000, Provenance: measure.ProvenanceMeasured, Kind: fleetregistry.DeviceGPU}))
 		assert.Equal(t, int64(5000), e.EnergyMilliWh)
 		assert.Equal(t, int64(1000), e.EquivalentMicros, "5 Wh at $0.20/kWh is $0.001")
 		assert.Equal(t, measure.ProvenanceMeasured, e.EnergyProvenance)
@@ -221,7 +222,7 @@ func TestPriceBook_StampWithEnergy(t *testing.T) {
 	t.Run("measured energy needs no configured draw", func(t *testing.T) {
 		t.Parallel()
 		e := entry("openvino")
-		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 50, Provenance: measure.ProvenanceDerived, Kind: DeviceNPU}))
+		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 50, Provenance: measure.ProvenanceDerived, Kind: fleetregistry.DeviceNPU}))
 		assert.Equal(t, measure.ProvenanceDerived, e.EnergyProvenance)
 	})
 	t.Run("no measurement is estimated and says so", func(t *testing.T) {
@@ -270,7 +271,7 @@ func TestRecordConsumption_MeasuresEnergyFromFleetTelemetry(t *testing.T) {
 	ledger := NewInMemoryConsumptionLedger()
 	impl.SetConsumptionLedger(ledger)
 	series := newMemorySeries()
-	store, err := NewFleetTelemetryStore(series)
+	store, err := fleetregistry.NewFleetTelemetryStore(series)
 	require.NoError(t, err)
 	impl.SetFleetTelemetryStore(store)
 	impl.SetNode("gpu-01:9091")
@@ -279,7 +280,7 @@ func TestRecordConsumption_MeasuresEnergyFromFleetTelemetry(t *testing.T) {
 	now := time.Now().UTC()
 	// The GPU drew 300 W across the whole turn.
 	for _, offset := range []time.Duration{-40 * time.Second, -10 * time.Second, 5 * time.Second} {
-		require.NoError(t, store.Record(ctx, "t1", "n", "gpu-01:9091", now.Add(offset), []DeviceSample{gpuSample("GPU-1", 300)}))
+		require.NoError(t, store.Record(ctx, "t1", "n", "gpu-01:9091", now.Add(offset), []fleetregistry.DeviceSample{gpuSample("GPU-1", 300)}))
 	}
 
 	turn := completedTurn{turnID: "turn-1", sessionID: "s1", engine: "ollama", model: "review-q8", duration: 30 * time.Second}
@@ -310,7 +311,7 @@ func TestBeginTurnOccupancy_TracksOnlyDeviceBoundEngines(t *testing.T) {
 
 	end := impl.beginTurnOccupancy("t-1", "ollama", "", at(0))
 	end(at(10))
-	key := occupancyKey{host: "cp:1", kind: DeviceGPU}
+	key := occupancyKey{host: "cp:1", kind: fleetregistry.DeviceGPU}
 	assert.Len(t, impl.occupancy.sharers(key, "other", at(0), at(20)), 1)
 
 	// An engine bound to no device, and a turn with no id, occupy nothing.
