@@ -38,7 +38,7 @@ go-qrdb versioned credential service  (barrier or manual strategy)
 | Transport | Served by |
 |---|---|
 | REST | go-qrdb's own REST handlers on the QuicBaaS REST listener. QuicBaaS mounts no credential route of its own. |
-| QUIC | The same REST routes over HTTP/3. QuicBaaS has no HTTP/3 server; see [QUIC](../multiprotocol-api/architecture.md#quic-sdk-client-only). |
+| QUIC | The same REST routes over HTTP/3. go-qrdb's REST server serves them on the REST port; see [QUIC](../multiprotocol-api/architecture.md#quic-sdk-client-only). |
 | gRPC | quicbaasd registers go-qrdb's `qrdb.v1.QRDBService` and points its credential servicer at the node's credential service through a proxy. With no credential service published, every credential RPC returns `UNIMPLEMENTED`. |
 | Unix socket | The same gRPC server on `server.unix.socket`. |
 | MCP | The `qrdb_credential_*` tools QuicBaaS registers (submit, strategy, delete, list, rotate, retrieve_version, list_versions, gc_expired). Store and retrieve have no tool on the QuicBaaS MCP server. |
