@@ -2277,13 +2277,16 @@ func (s *Server) startService() error {
 	if err != nil {
 		return fmt.Errorf("service plane: %w", err)
 	}
+	var resolve service.ServicePlaneResolver
 	if servicePlane != nil {
-		resolve := s.servicePlaneResolver(*servicePlane)
+		resolve = s.servicePlaneResolver(*servicePlane)
 		builder = builder.WithServicePlane(resolve)
 		// Abandoned claims (a crash mid-verb, a lost settlement) are
 		// settled halted, so their owners can act on them again.
 		s.startServicePlaneRecovery(resolve)
 	}
+	serviceJobs := serviceJobHandler(resolve)
+	builder = builder.WithSchedulerHandler(serviceJobs.Name(), serviceJobs.Handler())
 	if s.opts.measuredLaunch != nil {
 		builder = builder.WithMeasuredLaunch(*s.opts.measuredLaunch)
 		s.logger.Info("Measured launch attached to service builder")
