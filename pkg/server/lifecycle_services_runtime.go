@@ -997,10 +997,11 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 	return nil
 }
 
-// healthServed refuses a probe and a restart policy other than Always,
-// which this node does not run yet (row unit-health): a launch that dropped
-// them would serve an instance nothing checks and restart one its policy
-// leaves down. An empty policy is Always, a service's default.
+// healthServed refuses a probe and a restart policy, which this node does
+// not run yet (row unit-health): a launch that dropped them would serve an
+// instance nothing checks and leave down one its policy restarts. No policy
+// is applied, so every policy a manifest names is refused, Always too; a
+// manifest that names none is accepted.
 func healthServed(m *serviceplane.Manifest) error {
 	for i, c := range m.Containers {
 		for _, p := range []struct {
@@ -1019,7 +1020,7 @@ func healthServed(m *serviceplane.Manifest) error {
 			}
 		}
 	}
-	if m.RestartPolicy != "" && m.RestartPolicy != serviceplane.RestartAlways {
+	if m.RestartPolicy != "" {
 		return &serviceplane.ManifestError{
 			Field:  "restartPolicy",
 			Reason: fmt.Sprintf("%q is a restart policy this node does not apply", m.RestartPolicy),

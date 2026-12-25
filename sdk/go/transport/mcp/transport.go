@@ -419,7 +419,8 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if err != nil {
 			return nil, err
 		}
-		result, err := t.callTool(ctx, toolName, arguments)
+		// Exact: the record carries the manifest, whose integers may exceed 2^53.
+		result, err := t.callToolExact(ctx, toolName, arguments)
 		if err != nil {
 			return nil, err
 		}
