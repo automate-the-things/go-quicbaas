@@ -15,6 +15,7 @@ package grpc
 
 import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -43,10 +44,10 @@ func fleetObservationFromProto(in *pb.FleetNodeObservation) *orchestration.Fleet
 		report.Images = &images
 	}
 	if in.GetDevicesReported() {
-		report.Devices = make([]orchestration.DeviceSample, 0, len(in.GetDevices()))
+		report.Devices = make([]fleetregistry.DeviceSample, 0, len(in.GetDevices()))
 		for _, d := range in.GetDevices() {
-			report.Devices = append(report.Devices, orchestration.DeviceSample{
-				Kind:             orchestration.DeviceKind(d.GetKind()),
+			report.Devices = append(report.Devices, fleetregistry.DeviceSample{
+				Kind:             fleetregistry.DeviceKind(d.GetKind()),
 				ID:               d.GetId(),
 				Name:             d.GetName(),
 				PowerWatts:       readingFromProto(d.GetPowerWatts()),
@@ -59,11 +60,11 @@ func fleetObservationFromProto(in *pb.FleetNodeObservation) *orchestration.Fleet
 	return report.Observation()
 }
 
-func hostMetricsFromProto(in *pb.FleetHostMetrics) *orchestration.HostMetrics {
+func hostMetricsFromProto(in *pb.FleetHostMetrics) *fleetregistry.HostMetrics {
 	if in == nil {
 		return nil
 	}
-	sample := &orchestration.HostMetrics{
+	sample := &fleetregistry.HostMetrics{
 		CPUUtilization:     readingFromProto(in.GetCpuUtilization()),
 		CPUCount:           readingFromProto(in.GetCpuCount()),
 		Load1:              readingFromProto(in.GetLoad1()),

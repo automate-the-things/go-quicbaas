@@ -303,7 +303,26 @@ func decode(v *viper.Viper, cfg *Config) error {
 	if err := NormalizeObjectStorageEnv(); err != nil {
 		return err
 	}
+	ReplaceSetLists(v, cfg)
 	return bootstrapdecode.Decode(v, cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust)
+}
+
+// ReplaceSetLists empties each shipped list a source of v sets, so the decode
+// replaces it whole. Decoded over the shipped list, element i of the source
+// would keep every field of shipped element i it does not name. See
+// SDLCInference.
+//
+// It is called before the decode of v into cfg. It is exported because
+// quicbaasd decodes its own viper rather than going through the Loader, so
+// it calls this itself right before that decode, as it does DeriveWALDir and
+// RefuseRemovedKeys.
+func ReplaceSetLists(v *viper.Viper, cfg *Config) {
+	if v.IsSet("sdlc.inference.providers") {
+		cfg.SDLC.Inference.Providers = nil
+	}
+	if v.IsSet("sdlc.inference.families") {
+		cfg.SDLC.Inference.Families = nil
+	}
 }
 
 // DeriveWALDir places the WAL at <storage.data_dir>/wal when storage.data_dir
