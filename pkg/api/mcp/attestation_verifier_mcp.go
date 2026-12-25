@@ -18,10 +18,13 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"strconv"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -38,7 +41,7 @@ var (
 			Type: "object",
 			Properties: map[string]Property{
 				"name":            {Type: "string", Description: "Endorsement name (no '/')"},
-				"kind":            {Type: "string", Description: "reference-signer or ak-root"},
+				"kind":            {Type: "string", Description: "reference-signer, ak-root, image-signer or manifest-signer"},
 				"certificate_pem": {Type: "string", Description: "PEM CA certificate (exactly one of certificate_pem and public_key_pem)"},
 				"public_key_pem":  {Type: "string", Description: "PEM PKIX public key, reference-signer only"},
 			},
@@ -53,7 +56,7 @@ var (
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
-				"kind": {Type: "string", Description: "reference-signer or ak-root; empty lists all"},
+				"kind": {Type: "string", Description: "reference-signer, ak-root, image-signer or manifest-signer; empty lists all"},
 			},
 		},
 	}
@@ -126,6 +129,8 @@ var (
 				"pcrs":               {Type: "object", Description: "Quoted PCR values: PCR index -> base64 digest"},
 				"event_log":          {Type: "string", Description: "Base64-encoded TCG event log (optional)"},
 				"reference_values":   {Type: "string", Description: "Name of the stored reference values"},
+				"pcr_bank":           {Type: "string", Description: "Bank the PCRs were quoted in, e.g. sha256 (optional, read with launch_log)"},
+				"launch_log":         {Type: "array", Description: "Node measurement log of a measured launch (optional): the measurement_log entries an attest-container result returned, sent back unchanged, with the same JSON keys; base and measurement are base64"},
 			},
 			Required: []string{"ak_certificate_pem", "quote", "signature", "nonce", "pcrs", "reference_values"},
 		},
@@ -251,6 +256,12 @@ func (r *ToolRegistry) handleAttestationAppraiseQuote(ctx context.Context, svc s
 		return nil, err
 	}
 	req.PCRs = pcrs
+	req.PCRBank = getString(args, "pcr_bank")
+	launchLog, err := decodeLaunchLogArg(args)
+	if err != nil {
+		return nil, err
+	}
+	req.LaunchLog = launchLog
 	result, err := svc.AppraiseQuote(ctx, req)
 	if err != nil {
 		return nil, api.NewOperationFailedError("attestation appraise quote", err)
@@ -285,6 +296,31 @@ func decodePCRArg(args map[string]interface{}, key string) (map[uint32][]byte, e
 			return nil, api.NewInvalidBase64Error(key, err)
 		}
 		out[uint32(idx)] = digest
+	}
+	return out, nil
+}
+
+// decodeLaunchLogArg decodes the optional launch_log argument. Absent, null
+// or empty is nil; a value that is not an array of entries is an error.
+func decodeLaunchLogArg(args map[string]interface{}) ([]orchestration.MeasurementLogEntry, error) {
+	const key = "launch_log"
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	if _, isArray := raw.([]interface{}); !isArray {
+		return nil, api.NewInvalidFormatError(key, fmt.Errorf("must be an array, got %T", raw))
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, api.NewInvalidFormatError(key, err)
+	}
+	var out []orchestration.MeasurementLogEntry
+	if err := json.Unmarshal(encoded, &out); err != nil {
+		return nil, api.NewInvalidFormatError(key, err)
+	}
+	if len(out) == 0 {
+		return nil, nil
 	}
 	return out, nil
 }

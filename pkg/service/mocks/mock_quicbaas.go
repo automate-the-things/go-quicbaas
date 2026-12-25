@@ -24,7 +24,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 )
@@ -45,9 +44,10 @@ type MockQuicBaaS struct {
 	ListEntityTypesFunc func(ctx context.Context, req *service.ListEntityTypesRequest) (*service.ListEntityTypesResponse, error)
 
 	// Batch Service function fields
-	BatchPutFunc    func(ctx context.Context, req *service.BatchPutRequest) (*service.BatchPutResponse, error)
-	BatchGetFunc    func(ctx context.Context, req *service.BatchGetRequest) (*service.BatchGetResponse, error)
-	BatchDeleteFunc func(ctx context.Context, req *service.BatchDeleteRequest) (*service.BatchDeleteResponse, error)
+	BatchPutFunc     func(ctx context.Context, req *service.BatchPutRequest) (*service.BatchPutResponse, error)
+	BatchGetFunc     func(ctx context.Context, req *service.BatchGetRequest) (*service.BatchGetResponse, error)
+	BatchDeleteFunc  func(ctx context.Context, req *service.BatchDeleteRequest) (*service.BatchDeleteResponse, error)
+	BatchExecuteFunc func(ctx context.Context, req *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error)
 
 	// Transaction Service function fields
 	TransactionFunc func(ctx context.Context, req *service.TransactionRequest) (*service.TransactionResponse, error)
@@ -127,6 +127,7 @@ type MockQuicBaaS struct {
 	TrustServiceFunc              func() service.TrustService
 	AttestationServiceFunc        func() service.AttestationService
 	RegistryServiceFunc           func() service.RegistryService
+	ServicesServiceFunc           func() service.ServicesService
 	PIVServiceFunc                func() service.PIVService
 	FIDO2ServiceFunc              func() service.FIDO2Service
 	ACMEServiceFunc               func() service.ACMEServicer
@@ -248,6 +249,13 @@ func (m *MockQuicBaaS) BatchDelete(ctx context.Context, req *service.BatchDelete
 		return m.BatchDeleteFunc(ctx, req)
 	}
 	return &service.BatchDeleteResponse{}, nil
+}
+
+func (m *MockQuicBaaS) BatchExecute(ctx context.Context, req *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error) {
+	if m.BatchExecuteFunc != nil {
+		return m.BatchExecuteFunc(ctx, req)
+	}
+	return &service.BatchExecuteResponse{}, nil
 }
 
 // =============================================================================
@@ -719,6 +727,14 @@ func (m *MockQuicBaaS) Registry() service.RegistryService {
 	return nil
 }
 
+// Services returns the configured ServicesService stub, or nil.
+func (m *MockQuicBaaS) Services() service.ServicesService {
+	if m.ServicesServiceFunc != nil {
+		return m.ServicesServiceFunc()
+	}
+	return nil
+}
+
 // PIV returns the configured PIVService stub, or nil.
 func (m *MockQuicBaaS) PIV() service.PIVService {
 	if m.PIVServiceFunc != nil {
@@ -934,7 +950,7 @@ func (m *MockQuicBaaS) SetPromptService(svc *service.PromptService) {
 
 // SetProjectBindingReader is a no-op: a test that needs a delete checked
 // against bindings wires the reader onto its own project service.
-func (m *MockQuicBaaS) SetProjectBindingReader(sdlc.BindingReader) {}
+func (m *MockQuicBaaS) SetProjectBindingReader(service.ProjectInUseChecker) {}
 
 func (m *MockQuicBaaS) Database() service.DatabaseService {
 	return nil

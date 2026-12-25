@@ -21,7 +21,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
-	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
 )
 
 // =============================================================================
@@ -211,10 +210,11 @@ func RotationTokenName(purpose string, slot uint64) string {
 // name, and overwrite the single intent record — the per-instance defect
 // the work-item stripe registry was cured of on the same branch family.
 // ACROSS processes nothing here arbitrates: the secrets store port carries
-// no guarded write, so the boundary is the process — which is exactly what
-// the module's boot enforces (startSDLC refuses cluster-like modes; nothing
-// constructs a rotator outside that host) — until the storage-level
-// compare-and-swap work lands (go-quicbaas#105).
+// no guarded write, so the boundary is the process. The sdlc module itself
+// runs on cluster-like nodes (its guarded writes go through the transaction
+// plane, see sdlcTransactor), but no host constructs a rotator: wiring one on
+// a cluster-like node needs a guarded secrets write first, or two nodes can
+// rotate the same path at once.
 type TokenRotator struct {
 	lifecycle ForgeTokenLifecycle
 	store     TokenSecretStore
@@ -239,7 +239,7 @@ func NewTokenRotator(lifecycle ForgeTokenLifecycle, store TokenSecretStore) (*To
 
 // lockPath returns the process-wide stripe lock for a secret path.
 func lockPath(path string) *sync.Mutex {
-	return &rotationPathLocks[id.HashString(path)%uint64(len(rotationPathLocks))]
+	return &rotationPathLocks[fnv64a(path)%uint64(len(rotationPathLocks))]
 }
 
 // Rotate replaces a forge token, and never destroys the old one on faith.

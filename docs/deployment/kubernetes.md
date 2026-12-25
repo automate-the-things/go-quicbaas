@@ -84,10 +84,6 @@ kubectl -n quicbaas create configmap quicbaas-identity \
 # The certificate REST and gRPC serve.
 kubectl -n quicbaas create secret tls quicbaas-server-tls \
   --cert=server.crt --key=server.key
-
-# The passphrase that unseals each node at start.
-kubectl -n quicbaas create secret generic quicbaas-seal \
-  --from-literal=passphrase="$(openssl rand -base64 32)"
 ```
 
 Issue each Raft certificate for its replica's stable name,
@@ -104,8 +100,11 @@ refuses to launch `quicbaasd` when the key is missing, malformed or lacks a
 peer. See [Renewing a Raft certificate](#renewing-a-raft-certificate). The
 format matches `raft.member_identities` in
 [cluster architecture](../cluster/architecture.md).
-Keep the seal passphrase outside the cluster as well. Without it, a node's
-data cannot be unsealed.
+No seal credential is created: a node has no credential file and no
+environment variable for the seal. Each node starts under `seal.strategy: auto`.
+A node with a TPM unseals with no person; a node with none starts sealed and is
+unsealed over the API (`quicbaas barrier init`, then `quicbaas barrier unseal`
+after each restart).
 
 The SPIFFE trust domain is stamped into every certificate the cluster issues,
 and login resolves the tenant from it. First boot refuses to start without it,

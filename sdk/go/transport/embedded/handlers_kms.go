@@ -23,7 +23,6 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
@@ -130,6 +129,10 @@ func convertSDKUsageToService(usage kmsclient.KeyUsage) service.KeyUsage {
 		return service.KeyUsageWrapKey
 	case kmsclient.KeyUsageUnwrap:
 		return service.KeyUsageWrapKey
+	case kmsclient.KeyUsageGenerateMAC:
+		return service.KeyUsageGenerateMAC
+	case kmsclient.KeyUsageVerifyMAC:
+		return service.KeyUsageVerifyMAC
 	default:
 		return service.KeyUsageEncrypt
 	}
@@ -191,10 +194,12 @@ func handleKMSImportKey(ctx context.Context, svc service.QuicBaaS, req interface
 			return nil, errors.NewInvalidInput("embedded.kms.ImportKey", fmt.Sprintf("unknown key usage %d", int(u)))
 		}
 	}
+	attrs := sdkAlgToKeyAttributes(sdkReq.Algorithm)
+	attrs.Exportable = sdkReq.Exportable
 	return kms.ImportKey(ctx, &service.ImportKeyRequest{
 		KeyMaterial:   sdkReq.KeyMaterial,
 		WrappingKeyID: sdkReq.WrappingKeyID,
-		KeyAttributes: sdkAlgToKeyAttributes(sdkReq.Algorithm),
+		KeyAttributes: attrs,
 		Name:          sdkReq.Name,
 		Description:   sdkReq.Description,
 		Usage:         convertSDKUsagesToService(sdkReq.Usage),
@@ -540,11 +545,31 @@ func handleKMSExportKey(ctx context.Context, svc service.QuicBaaS, req interface
 	if kms == nil {
 		return nil, NewServiceNotConfiguredError("KMS")
 	}
-	r, ok := req.(*service.ExportKeyRequest)
-	if !ok {
-		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "ExportKey", "*service.ExportKeyRequest", typeNameOf(req))
+	if r, ok := req.(*service.ExportKeyRequest); ok {
+		return kms.ExportKey(ctx, r)
 	}
-	return kms.ExportKey(ctx, r)
+	sdkReq, ok := req.(*kmsclient.ExportKeyRequest)
+	if !ok {
+		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "ExportKey", "*service.ExportKeyRequest or *kms.ExportKeyRequest", typeNameOf(req))
+	}
+	wrappingAlg, known := kmsWrappingAlgToService[sdkReq.WrappingAlgorithm]
+	if !known {
+		return nil, errors.NewInvalidInput("embedded.kms.ExportKey", "unknown wrapping algorithm")
+	}
+	format, known := kmsExportFormatToService[sdkReq.Format]
+	if !known {
+		return nil, errors.NewInvalidInput("embedded.kms.ExportKey", "unknown export format: "+sdkReq.Format.String())
+	}
+	if sdkReq.Version < 0 {
+		return nil, errors.NewInvalidInput("embedded.kms.ExportKey", "key version must not be negative")
+	}
+	return kms.ExportKey(ctx, &service.ExportKeyRequest{
+		KeyID:             sdkReq.KeyID,
+		Version:           uint64(sdkReq.Version),
+		WrappingKeyID:     sdkReq.WrappingKeyID,
+		WrappingAlgorithm: wrappingAlg,
+		Format:            format,
+	})
 }
 
 func handleKMSUnwrapKey(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
@@ -552,11 +577,50 @@ func handleKMSUnwrapKey(ctx context.Context, svc service.QuicBaaS, req interface
 	if kms == nil {
 		return nil, NewServiceNotConfiguredError("KMS")
 	}
-	r, ok := req.(*service.UnwrapKeyRequest)
-	if !ok {
-		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "UnwrapKey", "*service.UnwrapKeyRequest", typeNameOf(req))
+	if r, ok := req.(*service.UnwrapKeyRequest); ok {
+		return kms.UnwrapKey(ctx, r)
 	}
-	return kms.UnwrapKey(ctx, r)
+	sdkReq, ok := req.(*kmsclient.UnwrapKeyRequest)
+	if !ok {
+		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "UnwrapKey", "*service.UnwrapKeyRequest or *kms.UnwrapKeyRequest", typeNameOf(req))
+	}
+	wrapping, known := sdkReq.WrappingAlgorithm.ServiceName()
+	if !known {
+		return nil, errors.NewInvalidInput("embedded.kms.UnwrapKey", "unknown wrapping algorithm")
+	}
+	if sdkReq.SourceVersion < 0 {
+		return nil, errors.NewInvalidInput("embedded.kms.UnwrapKey", "source version must not be negative")
+	}
+	return kms.UnwrapKey(ctx, &service.UnwrapKeyRequest{
+		KeyID:             sdkReq.KeyID,
+		WrappedKey:        sdkReq.WrappedMaterial,
+		WrappingKeyID:     sdkReq.WrappingKeyID,
+		WrappingAlgorithm: wrapping,
+		Algorithm:         sdkReq.Algorithm.String(),
+		SourceKeyID:       sdkReq.SourceKeyID,
+		SourceVersion:     uint64(sdkReq.SourceVersion),
+		KeyAttributes:     &xkmssdk.KeyAttributes{Exportable: sdkReq.Exportable},
+		Name:              sdkReq.Name,
+	})
+}
+
+// kmsWrappingAlgToService maps each SDK wrapping algorithm to the name the
+// KMS service validates.
+var kmsWrappingAlgToService = map[kmsclient.WrappingAlgorithm]string{
+	kmsclient.WrapAlgAESKW:         "AES-KW",
+	kmsclient.WrapAlgAESKWP:        "AES-KWP",
+	kmsclient.WrapAlgAESGCM:        "AES-GCM",
+	kmsclient.WrapAlgRSAOAEPSHA256: "RSA-OAEP-SHA256",
+	kmsclient.WrapAlgRSAOAEPSHA384: "RSA-OAEP-SHA384",
+	kmsclient.WrapAlgRSAOAEPSHA512: "RSA-OAEP-SHA512",
+	kmsclient.WrapAlgECDHESA256KW:  "ECDH-ES+A256KW",
+}
+
+// kmsExportFormatToService maps each SDK export format to the service's name.
+var kmsExportFormatToService = map[kmsclient.ExportFormat]string{
+	kmsclient.ExportFormatRaw: "raw",
+	kmsclient.ExportFormatJWK: "jwk",
+	kmsclient.ExportFormatPEM: "pem",
 }
 
 func handleKMSSetKeySafety(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
@@ -611,225 +675,12 @@ func handleKMSSafetyReport(ctx context.Context, svc service.QuicBaaS, req interf
 // DEK Handlers
 // =============================================================================
 
-func handleKMSCreateDEK(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	if r, ok := req.(*service.CreateDEKRequest); ok {
-		return kms.CreateDEK(ctx, r)
-	}
-	if r, ok := req.(*dekclient.CreateDEKRequest); ok {
-		svcReq := &service.CreateDEKRequest{
-			Path:           r.Path,
-			Algorithm:      stringToKeyAlgorithm(r.Algorithm),
-			Description:    r.Description,
-			MaxOperations:  r.MaxOperations,
-			MaxBytes:       r.MaxBytes,
-			WarningPercent: r.WarningPercent,
-		}
-		return kms.CreateDEK(ctx, svcReq)
-	}
-	return nil, NewInvalidRequestTypeError("quicbaas.DEK", "CreateDEK",
-		"*service.CreateDEKRequest or *dek.CreateDEKRequest",
-		typeNameOf(req))
-}
-
-func handleKMSGetDEK(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	if r, ok := req.(*service.GetDEKRequest); ok {
-		return kms.GetDEK(ctx, r)
-	}
-	// SDK uses unexported getDEKRequest{Path}; accept anything with a Path field.
-	if path, ok := dekRequestPath(req); ok {
-		return kms.GetDEK(ctx, &service.GetDEKRequest{Path: path})
-	}
-	return nil, NewInvalidRequestTypeError("quicbaas.DEK", "GetDEK",
-		"*service.GetDEKRequest or *dek.getDEKRequest",
-		typeNameOf(req))
-}
-
-func handleKMSListDEKs(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	if r, ok := req.(*service.ListDEKsRequest); ok {
-		return kms.ListDEKs(ctx, r)
-	}
-	if r, ok := req.(*dekclient.ListDEKsRequest); ok {
-		return kms.ListDEKs(ctx, &service.ListDEKsRequest{
-			Prefix:    r.Prefix,
-			Recursive: r.Recursive,
-			Limit:     r.Limit,
-		})
-	}
-	return nil, NewInvalidRequestTypeError("quicbaas.DEK", "ListDEKs",
-		"*service.ListDEKsRequest or *dek.ListDEKsRequest",
-		typeNameOf(req))
-}
-
-func handleKMSRotateDEK(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	if r, ok := req.(*service.RotateDEKRequest); ok {
-		return kms.RotateDEK(ctx, r)
-	}
-	if r, ok := req.(*dekclient.RotateDEKRequest); ok {
-		return kms.RotateDEK(ctx, &service.RotateDEKRequest{
-			Path:       r.Path,
-			Background: r.Background,
-		})
-	}
-	return nil, NewInvalidRequestTypeError("quicbaas.DEK", "RotateDEK",
-		"*service.RotateDEKRequest or *dek.RotateDEKRequest",
-		typeNameOf(req))
-}
-
-func handleKMSDeleteDEK(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	if r, ok := req.(*service.DeleteDEKRequest); ok {
-		return kms.DeleteDEK(ctx, r)
-	}
-	if r, ok := req.(*dekclient.DeleteDEKRequest); ok {
-		return kms.DeleteDEK(ctx, &service.DeleteDEKRequest{
-			Path:      r.Path,
-			Force:     r.Force,
-			MigrateTo: r.MigrateTo,
-		})
-	}
-	return nil, NewInvalidRequestTypeError("quicbaas.DEK", "DeleteDEK",
-		"*service.DeleteDEKRequest or *dek.DeleteDEKRequest",
-		typeNameOf(req))
-}
-
-func handleKMSGetDEKStatus(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	if r, ok := req.(*service.GetDEKStatusRequest); ok {
-		return kms.GetDEKStatus(ctx, r)
-	}
-	if path, ok := dekRequestPath(req); ok {
-		return kms.GetDEKStatus(ctx, &service.GetDEKStatusRequest{Path: path})
-	}
-	return nil, NewInvalidRequestTypeError("quicbaas.DEK", "GetDEKStatus",
-		"*service.GetDEKStatusRequest or *dek.getDEKStatusRequest",
-		typeNameOf(req))
-}
-
 // dekRequestPath extracts a Path string from any struct that has it via
 // reflection. The DEK SDK uses unexported getDEKRequest / getDEKStatusRequest
 // types, so a typed assertion is impossible from outside the package; we
 // match structurally instead.
-func dekRequestPath(req interface{}) (string, bool) {
-	v := reflect.ValueOf(req)
-	if v.Kind() == reflect.Ptr {
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		return "", false
-	}
-	f := v.FieldByName("Path")
-	if !f.IsValid() || f.Kind() != reflect.String {
-		return "", false
-	}
-	return f.String(), true
-}
-
 // stringToKeyAlgorithm converts the dek SDK's string algorithm name into
 // the service-layer KeyAlgorithm enum used by QuicBaaS internals.
-func stringToKeyAlgorithm(s string) service.KeyAlgorithm {
-	switch s {
-	case "AES-256-GCM", "AES256GCM":
-		return service.KeyAlgAES256GCM
-	case "CHACHA20-POLY1305", "CHACHA20POLY1305":
-		return service.KeyAlgChaCha20Poly1305
-	case "RSA-2048", "RSA2048":
-		return service.KeyAlgRSA2048
-	case "RSA-4096", "RSA4096":
-		return service.KeyAlgRSA4096
-	case "ECDSA-P256", "ECDSAP256":
-		return service.KeyAlgECDSAP256
-	case "ECDSA-P384", "ECDSAP384":
-		return service.KeyAlgECDSAP384
-	case "ED25519":
-		return service.KeyAlgEd25519
-	case "":
-		return service.KeyAlgAES256GCM
-	}
-	return service.KeyAlgAES256GCM
-}
-
-func handleKMSSetDefaultDEK(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	r, ok := req.(*service.SetDefaultDEKRequest)
-	if !ok {
-		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "SetDefaultDEK", "*service.SetDefaultDEKRequest", typeNameOf(req))
-	}
-	return kms.SetDefaultDEK(ctx, r)
-}
-
-func handleKMSSetDEKSafety(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	r, ok := req.(*service.SetDEKSafetyRequest)
-	if !ok {
-		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "SetDEKSafety", "*service.SetDEKSafetyRequest", typeNameOf(req))
-	}
-	return kms.SetDEKSafety(ctx, r)
-}
-
-func handleKMSClearDEKSafety(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	r, ok := req.(*service.ClearDEKSafetyRequest)
-	if !ok {
-		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "ClearDEKSafety", "*service.ClearDEKSafetyRequest", typeNameOf(req))
-	}
-	return kms.ClearDEKSafety(ctx, r)
-}
-
-func handleKMSStartReencryption(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	r, ok := req.(*service.StartReencryptionRequest)
-	if !ok {
-		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "StartReencryption", "*service.StartReencryptionRequest", typeNameOf(req))
-	}
-	return kms.StartReencryption(ctx, r)
-}
-
-func handleKMSGetReencryptionProgress(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	kms := svc.KMS()
-	if kms == nil {
-		return nil, NewServiceNotConfiguredError("KMS")
-	}
-	r, ok := req.(*service.GetReencryptionProgressRequest)
-	if !ok {
-		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "GetReencryptionProgress", "*service.GetReencryptionProgressRequest", typeNameOf(req))
-	}
-	return kms.GetReencryptionProgress(ctx, r)
-}
-
 // =============================================================================
 // KMS Rotation Policy Handlers
 // =============================================================================

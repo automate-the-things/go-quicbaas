@@ -158,6 +158,7 @@ func profiledToolBinding(t *testing.T, forge *giteafake.Server) map[string]inter
 		Reviewers: []sdlc.ReviewerConfig{{
 			Name: "qwen", Agent: "qwen-reviewer", Login: "qwen-reviewer", TokenSecretRef: "qwen-tok", CountsTowardMerge: &advisory,
 		}},
+		OpenPRCap: 3,
 	}
 	raw, err := json.Marshal(binding)
 	if err != nil {

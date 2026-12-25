@@ -2,11 +2,16 @@
 # libseccomp-dev and the seccomp tag give runc the seccomp support unprivileged containers need.
 # apparmor provides apparmor_parser, which loads the AppArmor tests' profile on a host with AppArmor.
 
-FROM golang:1.27.4
+FROM golang:1.27.5
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends apparmor busybox-static libseccomp-dev pkg-config \
-    && rm -rf /var/lib/apt/lists/*
+# The apt cache, when the build passes it as the devcache_apt_proxy secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eu; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends apparmor busybox-static libseccomp-dev pkg-config; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 WORKDIR /workspace/go-quicbaas
 
@@ -31,4 +36,7 @@ RUN CGO_ENABLED=1 go test -c -race -buildvcs=false \
 
 ENV CONTAINERRUNTIME_BUSYBOX=/bin/busybox
 
-CMD ["sh", "-c", "set -e; /usr/local/bin/containerruntime.test -test.v -test.count=1 -test.timeout=10m; /usr/local/bin/containerruntime-internal.test -test.v -test.count=1 -test.timeout=10m -test.run '^(TestStorageLayerCommitter|TestBuildImage)_'"]
+# On cgroup v2 a cgroup that holds processes cannot enable domain controllers
+# for its children, so the shell moves itself, and the tests it starts, out of
+# the root in which libcontainer creates the containers' cgroups.
+CMD ["sh", "-c", "set -e; if [ -f /sys/fs/cgroup/cgroup.controllers ]; then mkdir -p /sys/fs/cgroup/runner; echo $$ > /sys/fs/cgroup/runner/cgroup.procs; fi; /usr/local/bin/containerruntime.test -test.v -test.count=1 -test.timeout=10m; /usr/local/bin/containerruntime-internal.test -test.v -test.count=1 -test.timeout=10m -test.run '^(TestStorageLayerCommitter|TestBuildImage)_'"]

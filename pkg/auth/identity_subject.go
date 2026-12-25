@@ -65,6 +65,26 @@ func MarkTokenSubject(identity *qrdbsdk.Identity, userID uint64) *qrdbsdk.Identi
 	return identity
 }
 
+// IsTokenSubject reports whether identity was authenticated by a quicbaas
+// bearer token, that is whether MarkTokenSubject marked it (with any user
+// id, including none). A go-qrdb certificate identity carries no mark.
+func IsTokenSubject(identity *qrdbsdk.Identity) bool {
+	if identity == nil {
+		return false
+	}
+	_, ok := identity.Metadata[identityUserIDKey]
+	return ok
+}
+
+// IsUnboundTokenSubject reports whether identity was authenticated by a
+// quicbaas bearer token that carried no verified uid: a service token. Its
+// Subject is a client name, not proof of an account, even when it equals a
+// username or email in the tenant, so it never stands for a user: not as
+// self, and not as the actor an audit event records.
+func IsUnboundTokenSubject(identity *qrdbsdk.Identity) bool {
+	return IsTokenSubject(identity) && SubjectFromIdentity(identity).UserID == 0
+}
+
 // SubjectIDKindOf classifies a token's sub the way the login ceremony keyed
 // it: an email when it contains "@", which iam's username rule does not
 // admit, and a username otherwise. It never answers SubjectIDUserID, because

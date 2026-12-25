@@ -196,13 +196,10 @@ func newSealedWindowClient(s *Server, cs *CeremonyServices) (*qrdbsdk.Client, er
 // typed SealedNodeUnavailableError — and is unreachable anyway because the
 // sealed-phase listeners deny everything off-allowlist.
 func (s *Server) buildSealedWindowFacade() (service.QuicBaaS, *ShardedClient, error) {
-	embeddedCfg := &config.QRDBConfig{Transport: config.QRDBTransportEmbedded}
 	sharded := &ShardedClient{
-		factory:    newTransportFactory(embeddedCfg, nil, nil),
 		nodeClient: s.sealedWindowClient,
 		// The sealed-window client's lifetime is owned by the sealed-window
 		// phase (closed in stopSealedTransports), not by the ShardedClient.
-		nodeOwned: true,
 	}
 
 	svcConfig := &service.ServiceConfig{
@@ -248,10 +245,11 @@ func (s *Server) runSealedWindow() error {
 	}
 	s.ceremonyServices = &CeremonyServices{
 		Barrier:    svcs.Barrier,
-		Credential: svcs.Credential,
+		Credential: s.guardCredentialServicer(svcs.Credential),
 		Ceremony:   svcs.Ceremony,
 	}
 	s.publishBarrierServicer(svcs.Barrier)
+	s.publishCredentialServicer(svcs.Credential)
 
 	client, err := newSealedWindowClient(s, s.ceremonyServices)
 	if err != nil {

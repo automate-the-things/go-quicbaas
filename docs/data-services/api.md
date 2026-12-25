@@ -49,6 +49,62 @@ with (the embedded go-qrdb node when it is built `WithEmbeddedQRDB`):
 go-quicbaas wraps none of them; the go-qrdb SDK client (`*QRDBClient`) is
 the service. Permissions are go-qrdb's.
 
+Over a Unix socket with TLS (`WithUnix` and `WithTLSConfig`), `QRDBData()`
+dials gRPC's `unix://` target, whose default TLS verification name is
+`localhost`. The certificate the server issues itself names `localhost`;
+an operator certificate (`security.tls_cert_file` and `security.tls_key_file`) is served as
+it is and may not. Against such a certificate, set `ServerName` in the
+`tls.Config` passed to `WithTLSConfig` to a DNS name the certificate
+carries; the client then verifies the certificate against that name. A
+certificate that names neither is not refused at once: each call waits
+until its timeout (`WithTimeout`) ends it.
+
+#### `QRDBCreateIfAbsent`
+
+```go
+func QRDBCreateIfAbsent(ctx context.Context, kv QRDBKVClient, key string, value []byte) (created bool, err error)
+```
+
+Writes `value` under `key` only when the key is absent. `kv` is what
+`QRDBData().KV()` returns. The store decides atomically, in its state
+machine, so the outcome holds for every client across processes and nodes;
+the call never runs `Exists` then `Put`. Of several clients racing one
+initially absent key (other processes over gRPC, the in-process client),
+every call that returns without an error is told the store's decision: at
+most one is told `true`, the others are told `false`, and the key holds the
+winner's value.
+
+InvalidInput, Unimplemented and the embedded client's local tenant refusal
+(Forbidden) are returned before any request is sent: the call wrote
+nothing. The embedded client prepares the call's tenant before it reaches
+the node: a context that binds conflicting tenants (for example a go-qrdb
+binding of one tenant and a QuicBaaS SDK binding of another), or a tenant
+the embedded data service does not serve, is refused Forbidden without
+dispatch, and a read with the same binding is refused the same way, so a
+read-back cannot help and is not needed. Any other error, such as a
+deadline, a cancellation or a transport failure, may come after the
+request reached the store, and then leaves the outcome unknown. The node
+may have committed the write and lost the reply: the key then holds this
+caller's value, no caller was told `true`, and a retry is told `false`.
+Only after such an error, where dispatch is uncertain, read the key to
+learn whether it holds the value written.
+
+- `true`, nil: this call stored the value.
+- `false`, nil: the key already existed and was left as it was.
+- InvalidInput: `kv` is nil or `key` is empty; nothing was sent.
+- Unimplemented: `kv` does not offer go-qrdb's store-decided `PutIfAbsent`
+  (`QRDBGuardedKVClient`, alias of `GuardedKVClient`); nothing was sent.
+- Forbidden from the embedded client: the call's context binds conflicting
+  tenants, or a tenant the embedded data service does not serve; nothing
+  was sent.
+- Forbidden from the node: the tenant guard refused the key, as it does
+  for `Put`.
+- Forbidden: the tenant guard refused the key, as it does for `Put`.
+
+Permission: `kv:put`. Transports: embedded, gRPC and Unix serve it, with or
+without an auth token (gRPC method `/qrdb.v1.QRDBService/PutIfAbsent`).
+REST, QUIC and MCP are not served by go-quicbaas yet (#3064).
+
 ### `quicbaas.KV` — SDK package `sdk/go/client/kv`
 
 Dedicated transport handlers: rest=yes, grpc=yes, mcp=no; embedded routes registered: 6; MCP tools registered server-side: 0.
@@ -82,11 +138,11 @@ Dedicated transport handlers: rest=no, grpc=no, mcp=no; embedded routes register
 
 ### `quicbaas.Query` — SDK package `sdk/go/client/query`
 
-Dedicated transport handlers: rest=no, grpc=no, mcp=no; embedded routes registered: 2; MCP tools registered server-side: 0.
+Dedicated transport handlers: rest=no, grpc=no, mcp=no; embedded routes registered: 3; MCP tools registered server-side: 0.
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
-| `Execute` | `POST /api/v1/query/execute` *(default branch)* | **no** | MISSING | MISSING | MISSING | — |
+| `Execute` | `POST /api/v1/query/execute` *(default branch)* | **no** | MISSING | MISSING | yes | — |
 
 
 ## REST API

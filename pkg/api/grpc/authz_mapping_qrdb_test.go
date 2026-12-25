@@ -65,17 +65,37 @@ var qrdbUserSurfaceMethods = map[string]bool{
 	"DisableUser":             true,
 }
 
+// qrdbWithheldMethods lists qrdb.v1.QRDBService methods of a wired family
+// that go-quicbaas withholds: they stay unmapped, so the authz gate
+// default-denies them. BarrierShamirInitialize is the system init-shamir
+// verb, removed from every transport (#1830).
+var qrdbWithheldMethods = map[string]bool{
+	"BarrierShamirInitialize": true,
+}
+
 // qrdbWiredMethod reports whether a qrdb.v1.QRDBService method belongs to a
 // family whose servicer quicbaasd wires in buildQRDBRegisterOptions (barrier,
-// backup, ceremony, credential, user, timeseries) or to the shared health/status
-// surface. Every other QRDBService method dispatches to codes.Unimplemented server-side and
-// must remain default-denied by the authz gate.
+// backup, ceremony, credential, user, timeseries, the in-process RAG servicer)
+// or to the shared health/status surface. Every other QRDBService method
+// dispatches to codes.Unimplemented server-side and must remain default-denied
+// by the authz gate, as must the methods in qrdbWithheldMethods.
 func qrdbWiredMethod(name string) bool {
+	if qrdbWithheldMethods[name] {
+		return false
+	}
 	if strings.HasPrefix(name, "Barrier") ||
+		strings.HasPrefix(name, "RAG") ||
 		strings.HasPrefix(name, "Backup") ||
 		strings.HasPrefix(name, "Ceremony") ||
 		strings.HasPrefix(name, "Credential") ||
-		strings.HasPrefix(name, "TS") {
+		strings.HasPrefix(name, "TS") ||
+		// Cluster admin and rebalance proxies (the SDK's QRDBCluster clients).
+		strings.HasPrefix(name, "Rebalance") ||
+		strings.HasPrefix(name, "TenantDEK") {
+		return true
+	}
+	switch name {
+	case "Peers", "AddMember", "RemoveMember", "GetShardState":
 		return true
 	}
 	return qrdbUserSurfaceMethods[name] || qrdbDataSurfaceMethods[name] ||
@@ -252,7 +272,6 @@ func TestGRPCResourceAndAction_QRDBMapped(t *testing.T) {
 		{"/qrdb.v1.QRDBService/BarrierUnseal", "seal", "unseal"},
 		{"/qrdb.v1.QRDBService/BarrierSeal", "seal", "seal"},
 		{"/qrdb.v1.QRDBService/BarrierStatus", "seal", "status"},
-		{"/qrdb.v1.QRDBService/BarrierShamirInitialize", "seal", "initialize_shamir"},
 		{"/qrdb.v1.QRDBService/BarrierShamirUnsealShare", "barrier", "unseal-share"},
 		{"/qrdb.v1.QRDBService/BarrierShamirUnsealShares", "barrier", "unseal-share"},
 		{"/qrdb.v1.QRDBService/BarrierRekey", "seal", "rekey"},
@@ -347,6 +366,29 @@ func TestQRDBTimeSeriesPermissions_MatchProtoOption(t *testing.T) {
 	assert.Equal(t, 10, seen, "qrdb.v1 time-series RPC count")
 }
 
+// TestQRDBTenantDEKPermissions_MatchProtoOption pins every qrdb.v1 tenant DEK
+// RPC to the permission its (qrdb.v1.permission) method option declares.
+func TestQRDBTenantDEKPermissions_MatchProtoOption(t *testing.T) {
+	sd := qrdbServiceDescriptor(t, "qrdb.v1.QRDBService")
+	methods := sd.Methods()
+	seen := 0
+	for i := 0; i < methods.Len(); i++ {
+		m := methods.Get(i)
+		name := string(m.Name())
+		if !strings.HasPrefix(name, "TenantDEK") {
+			continue
+		}
+		seen++
+		full := "/qrdb.v1.QRDBService/" + name
+		want, ok := protoPermissionOption(t, m)
+		require.True(t, ok, "%s must carry a qrdb.v1.permission option", full)
+		res, act, mapped := grpcResourceAndAction(full)
+		require.True(t, mapped, "%s must be mapped", full)
+		assert.Equal(t, want, res+":"+act, full)
+	}
+	assert.Equal(t, 6, seen, "qrdb.v1 tenant DEK RPC count")
+}
+
 // TestQRDBHealth_Public asserts the qrdb.v1 health probe bypasses the authz
 // gate entirely, matching the public posture of /quicbaas.v1.QuicBaaS/Health:
 // the qrdb SDK's gRPC and Unix transports probe it while building a client,
@@ -355,7 +397,7 @@ func TestQRDBHealth_Public(t *testing.T) {
 	assert.True(t, isPublicGRPCMethod("/qrdb.v1.QRDBService/Health"))
 
 	authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	resp, err := interceptor(context.Background(), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/qrdb.v1.QRDBService/Health"},
@@ -400,8 +442,11 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 		{"ts_query", "/qrdb.v1.QRDBService/TSQuery", "timeseries:query", "timeseries:write"},
 		{"ts_get_retention", "/qrdb.v1.QRDBService/TSGetRetention", "timeseries:get_retention", "timeseries:set_retention"},
 		{"ts_set_retention", "/qrdb.v1.QRDBService/TSSetRetention", "timeseries:set_retention", "timeseries:get_retention"},
+		{"dek_status", "/qrdb.v1.QRDBService/TenantDEKStatus", "dek:status", "dek:rotate"},
+		{"dek_rotate", "/qrdb.v1.QRDBService/TenantDEKRotate", "dek:rotate", "dek:status"},
 		{"placement_consent_answer", "/quicbaas.orchestrator.v1.OrchestratorService/AnswerFleetPlacementConsent", "placement:consent", "placement:read"},
 		{"placement_consent_list", "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementConsents", "placement:read", "placement:consent"},
+		{"placement_actuation_list", "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementActuations", "placement:read", "placement:consent"},
 	}
 
 	for _, c := range cases {
@@ -417,7 +462,7 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 					Scopes:   []string{c.perm},
 				},
 			}
-			interceptor := UnaryAuthorizationInterceptor(authorizer)
+			interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 			var sawSubject bool
 			resp, err := interceptor(ctxWithBearer("good"), nil,
@@ -440,7 +485,7 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 				grantedPerm: c.wrongPerm,
 				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "system"},
 			}
-			interceptor := UnaryAuthorizationInterceptor(authorizer)
+			interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 			called := false
 			_, err := interceptor(ctxWithBearer("good"), nil,
@@ -460,7 +505,7 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 // token the deny must be Unauthenticated, not PermissionDenied.
 func TestUnaryAuthorizationInterceptor_QRDBMissingToken(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{token: "good", grantedPerm: "seal:unseal"}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(context.Background(), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/qrdb.v1.QRDBService/BarrierUnseal"},
@@ -518,7 +563,7 @@ func TestQRDBIdentityGatedMethods_AdmitAuthenticated(t *testing.T) {
 				authzCtx: &platformtoken.AuthorizedContext{Subject: "u1", Username: "officer-1", TenantID: "system"},
 			},
 		}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 		called := false
 		_, err := interceptor(ctxWithBearer("good"), nil,
@@ -547,7 +592,7 @@ func TestQRDBIdentityGatedMethods_DenyAnonymous(t *testing.T) {
 		authorizer := &fakeAuthenticatingAuthorizer{
 			fakeValidatorAuthorizer: fakeValidatorAuthorizer{token: "good"},
 		}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 		called := false
 		_, err := interceptor(context.Background(), nil,
@@ -570,7 +615,7 @@ func TestQRDBIdentityGatedMethods_DenyInvalidToken(t *testing.T) {
 		authorizer := &fakeAuthenticatingAuthorizer{
 			fakeValidatorAuthorizer: fakeValidatorAuthorizer{token: "good"},
 		}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 		called := false
 		_, err := interceptor(ctxWithBearer("forged"), nil,
@@ -594,7 +639,7 @@ func TestQRDBIdentityGatedMethods_FailClosedWithoutAuthenticator(t *testing.T) {
 			token:    "good",
 			authzCtx: &platformtoken.AuthorizedContext{Subject: "u1"},
 		}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 		called := false
 		_, err := interceptor(ctxWithBearer("good"), nil,
@@ -609,14 +654,14 @@ func TestQRDBIdentityGatedMethods_FailClosedWithoutAuthenticator(t *testing.T) {
 
 // TestQRDBUnwiredSurface_DefaultDenied asserts representative qrdb.v1 methods
 // from UNWIRED families (lease, lock, watch, vector, and the
-// admin and SQL surface) stay default-denied even for a caller with a valid
+// admin and SQL surface) and the withheld init-shamir verb stay
+// default-denied even for a caller with a valid
 // token: the broker's canonical surface for those capabilities is the
 // quicbaas.* service namespace.
 func TestQRDBUnwiredSurface_DefaultDenied(t *testing.T) {
 	for _, method := range []string{
 		"/qrdb.v1.QRDBService/DatabaseCreate",
 		"/qrdb.v1.QRDBService/TenantCreate",
-		"/qrdb.v1.QRDBService/Peers",
 		"/qrdb.v1.QRDBService/CreateRole",
 		"/qrdb.v1.QRDBService/SQLQuery",
 		"/qrdb.v1.QRDBService/Watch",
@@ -625,13 +670,17 @@ func TestQRDBUnwiredSurface_DefaultDenied(t *testing.T) {
 		"/qrdb.v1.QRDBService/LockAcquire",
 		"/qrdb.v1.QRDBService/LockRelease",
 		"/qrdb.v1.QRDBService/VectorUpsert",
+		// The system init-shamir verb is withheld (#1830) on go-qrdb's
+		// service and has no RPC on go-quicbaas's own Barrier service.
+		"/qrdb.v1.QRDBService/BarrierShamirInitialize",
+		"/quicbaas.barrier.v1.Barrier/BarrierShamirInitialize",
 	} {
 		_, _, mapped := grpcResourceAndAction(method)
 		assert.False(t, mapped, method)
 		assert.False(t, isPublicGRPCMethod(method), method)
 
 		authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 		_, err := interceptor(ctxWithBearer("good"), nil,
 			&grpc.UnaryServerInfo{FullMethod: method},
 			func(context.Context, interface{}) (interface{}, error) { return nil, nil })

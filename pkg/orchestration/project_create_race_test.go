@@ -112,6 +112,10 @@ func (k *nodeProjectKV) CompareAndDelete(ctx context.Context, key string, expect
 	return k.svc.CompareAndDelete(ctx, key, expected)
 }
 
+func (k *nodeProjectKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return k.svc.CompareAndSwap(ctx, key, expected, next)
+}
+
 // uniqueProjectTenant hands each test its own tenant, so tests sharing the node
 // cannot contend for one another's names.
 func uniqueProjectTenant() string {
@@ -141,7 +145,7 @@ func TestProjectStore_Create_NodeAdmitsOneWinnerPerName(t *testing.T) {
 			defer wg.Done()
 			store := NewProjectStore(kv)
 			<-start
-			errs[node] = store.Create(ctx, newTestProject("id-"+strconv.Itoa(node), tenantID, "contested"))
+			errs[node] = store.Create(asAPIWriter(ctx), newTestProject("id-"+strconv.Itoa(node), tenantID, "contested"))
 		}(i)
 	}
 	close(start)
@@ -202,7 +206,7 @@ func TestProjectStore_Update_NodeReleasesTheNameWhenTheRecordWriteFails(t *testi
 	kv := newNodeProjectKV(t)
 	tenantID := uniqueProjectTenant()
 
-	if err := NewProjectStore(kv).Create(ctx, newTestProject("id-1", tenantID, "seed")); err != nil {
+	if err := NewProjectStore(kv).Create(asAPIWriter(ctx), newTestProject("id-1", tenantID, "seed")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	recordKey, err := projectRecordKey(tenantID, "id-1")
@@ -211,7 +215,7 @@ func TestProjectStore_Update_NodeReleasesTheNameWhenTheRecordWriteFails(t *testi
 	}
 
 	failing := newProjectFailingKV(kv, projectVerbPut, recordKey)
-	err = NewProjectStore(failing).Update(ctx, newTestProject("id-1", tenantID, "renamed"))
+	err = NewProjectStore(failing).Update(asAPIWriter(ctx), newTestProject("id-1", tenantID, "renamed"))
 	var storeErr *ProjectStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("Update() = %T: %v, want *ProjectStoreError", err, err)
@@ -230,7 +234,7 @@ func TestProjectStore_Update_NodeReleasesTheNameWhenTheRecordWriteFails(t *testi
 	}
 
 	// The released name is free to another project.
-	if err := NewProjectStore(kv).Create(ctx, newTestProject("id-2", tenantID, "renamed")); err != nil {
+	if err := NewProjectStore(kv).Create(asAPIWriter(ctx), newTestProject("id-2", tenantID, "renamed")); err != nil {
 		t.Fatalf("Create() of the released name error = %v", err)
 	}
 	seed, err := NewProjectStore(kv).GetByName(ctx, tenantID, "seed")

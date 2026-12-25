@@ -15,6 +15,9 @@ package grpc
 
 import (
 	"context"
+	"encoding/json"
+	"math"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -26,8 +29,10 @@ import (
 )
 
 // grpcPolicyTransport names this transport in a policyfields refusal. The
-// IAM proto carries a policy as spec_yaml only until #1405, so structured
-// rules, conditions, subjects and targets are refused instead of dropped.
+// IAM proto carries a policy as spec_yaml or as structured rules holding a
+// name, effect, priority and action and resource patterns. What the engine
+// cannot store (conditions, targets, rule subjects, matcher negate, resource
+// type and attributes) is refused instead of dropped.
 const grpcPolicyTransport = "gRPC"
 
 // handleCreatePolicy handles CreatePolicy requests.
@@ -39,7 +44,11 @@ func (h *iamHandler) handleCreatePolicy(ctx context.Context, client iampb.IAMSer
 
 	tenantID, _ := getString(reqMap, "tenant_id")
 	requestData, _ := getMap(reqMap, "request")
-	if err := policyfields.Refuse("handleCreatePolicy", grpcPolicyTransport, requestData); err != nil {
+	if err := policyfields.RefuseUnstorable("handleCreatePolicy", grpcPolicyTransport, requestData); err != nil {
+		return nil, err
+	}
+	rules, err := policyRulesToProto("handleCreatePolicy", requestData)
+	if err != nil {
 		return nil, err
 	}
 
@@ -47,6 +56,10 @@ func (h *iamHandler) handleCreatePolicy(ctx context.Context, client iampb.IAMSer
 	description, _ := getString(requestData, "description")
 	labels, _ := getStringMap(requestData, "labels")
 	priority, _ := getInt(requestData, "priority")
+	priority32, err := toInt32("handleCreatePolicy", "priority", priority)
+	if err != nil {
+		return nil, err
+	}
 	specYAML, _ := getBytes(requestData, "spec_yaml")
 
 	pbReq := &iampb.CreatePolicyRequest{
@@ -54,8 +67,9 @@ func (h *iamHandler) handleCreatePolicy(ctx context.Context, client iampb.IAMSer
 		Name:        name,
 		Description: description,
 		Labels:      labels,
-		Priority:    int32(priority),
+		Priority:    priority32,
 		SpecYaml:    specYAML,
+		Rules:       rules,
 	}
 
 	resp, err := client.CreatePolicy(ctx, pbReq)
@@ -89,7 +103,9 @@ func (h *iamHandler) handleGetPolicy(ctx context.Context, client iampb.IAMServic
 	return convertProtoPolicyToSDK(resp), nil
 }
 
-// handleUpdatePolicy handles UpdatePolicy requests.
+// handleUpdatePolicy handles UpdatePolicy requests. On the server spec_yaml
+// replaces the stored spec, structured rules replace only the stored rules,
+// and a request carrying both is refused.
 func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
 	reqMap, ok := toMap(req)
 	if !ok {
@@ -99,28 +115,23 @@ func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMSer
 	tenantID, _ := getString(reqMap, "tenant_id")
 	policyName, _ := getString(reqMap, "policy_name")
 	requestData, _ := getMap(reqMap, "request")
-	if err := policyfields.Refuse("handleUpdatePolicy", grpcPolicyTransport, requestData); err != nil {
+	if err := policyfields.RefuseUnstorable("handleUpdatePolicy", grpcPolicyTransport, requestData); err != nil {
+		return nil, err
+	}
+	rules, err := policyRulesToProto("handleUpdatePolicy", requestData)
+	if err != nil {
 		return nil, err
 	}
 
-	description, _ := getString(requestData, "description")
-	labels, _ := getStringMap(requestData, "labels")
-	priority, _ := getInt(requestData, "priority")
-	// The server's UpdatePolicy does not apply spec_yaml yet (#1406): it
-	// echoes the bytes back while keeping the stored rules, so a caller
-	// could not tell the replacement was dropped. Refuse before the RPC.
-	if specYAML, _ := getBytes(requestData, "spec_yaml"); len(specYAML) > 0 {
-		return nil, errors.NewInvalidInput("handleUpdatePolicy",
-			"spec_yaml cannot be sent on a policy update over "+grpcPolicyTransport+
-				"; the server does not apply it yet")
-	}
-
+	specYAML, _ := getBytes(requestData, "spec_yaml")
 	pbReq := &iampb.UpdatePolicyRequest{
-		TenantId:    tenantID,
-		PolicyName:  policyName,
-		Description: description,
-		Labels:      labels,
-		Priority:    int32(priority),
+		TenantId:   tenantID,
+		PolicyName: policyName,
+		Rules:      rules,
+		SpecYaml:   specYAML,
+	}
+	if err := setUpdatePolicyMetadata(pbReq, requestData); err != nil {
+		return nil, err
 	}
 
 	resp, err := client.UpdatePolicy(ctx, pbReq)
@@ -129,6 +140,107 @@ func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMSer
 	}
 
 	return convertProtoPolicyToSDK(resp), nil
+}
+
+// setUpdatePolicyMetadata sends the metadata keys the request carries: a
+// present description or priority is sent also when empty or zero, so it
+// replaces the stored value, and present empty labels send clear_labels.
+// An absent key is not sent, so the server keeps the stored value.
+func setUpdatePolicyMetadata(pbReq *iampb.UpdatePolicyRequest, requestData map[string]interface{}) error {
+	const op = "handleUpdatePolicy"
+	if v, ok := requestData["description"]; ok && v != nil {
+		description, ok := getString(requestData, "description")
+		if !ok {
+			return errors.NewInvalidInput(op, "description must be a string")
+		}
+		pbReq.Description = &description
+	}
+	if v, ok := requestData["priority"]; ok && v != nil {
+		priority, ok := getInt(requestData, "priority")
+		if !ok {
+			return errors.NewInvalidInput(op, "priority must be a number")
+		}
+		priority32, err := toInt32(op, "priority", priority)
+		if err != nil {
+			return err
+		}
+		pbReq.Priority = &priority32
+	}
+	if v, ok := requestData["labels"]; ok && v != nil {
+		labels, ok := getStringMap(requestData, "labels")
+		if !ok {
+			return errors.NewInvalidInput(op, "labels must be a string map")
+		}
+		if len(labels) == 0 {
+			pbReq.ClearLabels = true
+		} else {
+			pbReq.Labels = labels
+		}
+	}
+	return nil
+}
+
+// policyRulesToProto maps a policy request's structured rules to the proto
+// rules, or returns nil when the request carries none. Call it after
+// policyfields.RefuseUnstorable: what the engine cannot store is refused
+// there, so only names, effects, priorities and patterns are left to map.
+func policyRulesToProto(op string, requestData map[string]interface{}) ([]*iampb.PolicyRule, error) {
+	raw, ok := requestData["rules"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not JSON-encodable")
+	}
+	var sdkRules []iam.Rule
+	if err := json.Unmarshal(data, &sdkRules); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not valid rules")
+	}
+	if len(sdkRules) == 0 {
+		return nil, nil
+	}
+	rules := make([]*iampb.PolicyRule, 0, len(sdkRules))
+	for i, r := range sdkRules {
+		var effect string
+		switch r.Effect {
+		case iam.EffectAllow:
+			effect = "allow"
+		case iam.EffectDeny:
+			effect = "deny"
+		default:
+			return nil, errors.NewInvalidInput(op, "rules["+strconv.Itoa(i)+"].effect must be allow or deny")
+		}
+		actions := make([]string, 0, len(r.Actions))
+		for _, a := range r.Actions {
+			actions = append(actions, a.Pattern)
+		}
+		resources := make([]string, 0, len(r.Resources))
+		for _, res := range r.Resources {
+			resources = append(resources, res.Pattern)
+		}
+		priority, err := toInt32(op, "rules["+strconv.Itoa(i)+"].priority", r.Priority)
+		if err != nil {
+			return nil, err
+		}
+		rules = append(rules, &iampb.PolicyRule{
+			Name:      r.Name,
+			Effect:    effect,
+			Priority:  priority,
+			Actions:   actions,
+			Resources: resources,
+		})
+	}
+	return rules, nil
+}
+
+// toInt32 narrows a priority to the proto's int32. A value outside the
+// int32 range is refused, so the server never sees a wrapped number.
+func toInt32(op, field string, v int) (int32, error) {
+	if v < math.MinInt32 || v > math.MaxInt32 {
+		return 0, errors.NewInvalidInput(op, field+" is outside the int32 range")
+	}
+	return int32(v), nil
 }
 
 // handleDeletePolicy handles DeletePolicy requests.
@@ -165,11 +277,16 @@ func (h *iamHandler) handleListPolicies(ctx context.Context, client iampb.IAMSer
 	tenantID, _ := getString(reqMap, "tenant_id")
 	requestData, _ := getMap(reqMap, "request")
 
-	pageSize, _ := getInt(requestData, "page_size")
+	limit, _ := getInt(requestData, "limit")
+	offset, err := policyCursorOffset("handleListPolicies", requestData)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.ListPoliciesRequest{
 		TenantId: tenantID,
-		Limit:    int32(pageSize),
+		Limit:    int32(limit),
+		Offset:   offset,
 	}
 
 	resp, err := client.ListPolicies(ctx, pbReq)
@@ -184,10 +301,27 @@ func (h *iamHandler) handleListPolicies(ctx context.Context, client iampb.IAMSer
 		}
 	}
 
+	p := iamPagination(offset, limit, len(resp.Policies), resp.Total)
 	return &iam.ListPoliciesResponse{
 		Policies:   policies,
+		NextCursor: p.NextPageToken,
+		HasMore:    p.HasMore,
 		TotalCount: int64(resp.Total),
 	}, nil
+}
+
+// policyCursorOffset reads the policy list's "cursor": the decimal offset a
+// previous page returned as its next cursor. Empty means the first page.
+func policyCursorOffset(op string, m map[string]interface{}) (int32, error) {
+	cursor, _ := getString(m, "cursor")
+	if cursor == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(cursor, 10, 32)
+	if err != nil || n < 0 {
+		return 0, errors.NewInvalidInput(op, "invalid cursor")
+	}
+	return int32(n), nil
 }
 
 // handleValidatePolicy handles ValidatePolicy requests.
@@ -584,8 +718,23 @@ func (h *iamHandler) handleRotateAppSecret(ctx context.Context, client iampb.IAM
 // used to extract rules from the SpecYaml field in the proto response.
 type policySpecYAML struct {
 	Spec struct {
-		Rules []specRuleYAML `yaml:"rules"`
+		Rules   []specRuleYAML `yaml:"rules"`
+		Enabled *bool          `yaml:"enabled"`
 	} `yaml:"spec"`
+}
+
+// parseEnabledFromSpecYAML reports whether a YAML policy specification is
+// enabled. An absent spec.enabled means enabled; only an explicit false
+// disables the policy.
+func parseEnabledFromSpecYAML(specYAML []byte) bool {
+	var spec policySpecYAML
+	if err := yaml.Unmarshal(specYAML, &spec); err != nil {
+		return true
+	}
+	if spec.Spec.Enabled == nil {
+		return true
+	}
+	return *spec.Spec.Enabled
 }
 
 // specRuleYAML represents a single rule in the YAML policy spec.
@@ -619,12 +768,22 @@ func parseRulesFromSpecYAML(specYAML []byte) []iam.Rule {
 		if strings.EqualFold(r.Effect, "allow") {
 			effect = iam.EffectAllow
 		}
-		rules = append(rules, iam.Rule{
+		rule := iam.Rule{
 			Name:        r.Name,
 			Description: r.Description,
 			Effect:      effect,
 			Priority:    r.Priority,
-		})
+		}
+		// The stored YAML carries actions and resources as plain pattern
+		// strings; each becomes one matcher so a policy read over gRPC keeps
+		// what it matches.
+		for _, a := range r.Actions {
+			rule.Actions = append(rule.Actions, iam.ActionMatcher{Pattern: a})
+		}
+		for _, res := range r.Resources {
+			rule.Resources = append(rule.Resources, iam.ResourceMatcher{Pattern: res})
+		}
+		rules = append(rules, rule)
 	}
 
 	return rules
@@ -643,6 +802,7 @@ func convertProtoPolicyToSDK(p *iampb.Policy) *iam.Policy {
 		Priority:    int(p.Priority),
 		Labels:      p.Labels,
 		SpecYAML:    p.SpecYaml,
+		Enabled:     parseEnabledFromSpecYAML(p.SpecYaml),
 	}
 
 	if p.CreatedAt != nil {

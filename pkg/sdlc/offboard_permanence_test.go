@@ -46,6 +46,16 @@ func TestForgeRefusalIsPermanent_TheTwoRealFailures(t *testing.T) {
 	}
 }
 
+func TestForgeRefusalIsPermanent_AWithdrawnGrant(t *testing.T) {
+	withdrawn := &ForgeTokenGrantError{TenantID: "tenant-a", Owner: "acme", Repo: "widgets"}
+	if !ForgeRefusalIsPermanent(withdrawn) {
+		t.Fatal("a withdrawn node token grant cannot be restored by repeating the call")
+	}
+	if !ForgeRefusalIsPermanent(fmt.Errorf("resolve forge token: %w", withdrawn)) {
+		t.Fatal("the predicate must see a wrapped grant refusal")
+	}
+}
+
 // TestForgeRefusalIsPermanent_UnknownAndTransientRefuse guards the half that
 // keeps this from becoming "ignore all offboard failures".
 //

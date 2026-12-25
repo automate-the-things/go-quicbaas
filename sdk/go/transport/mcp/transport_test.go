@@ -24,6 +24,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -184,7 +185,9 @@ func TestTransport_MapToToolName(t *testing.T) {
 
 		// Cluster operations
 		{"quicbaas.Cluster", "Status", "quicbaas_cluster_status"},
-		{"quicbaas.Cluster", "AddNode", "quicbaas_cluster_add_node"},
+		{"quicbaas.Cluster", "Nodes", "quicbaas_cluster_status"},
+		{"quicbaas.Cluster", "AddNode", "quicbaas_add_node"},
+		{"quicbaas.Cluster", "RemoveNode", "quicbaas_remove_node"},
 
 		// KMS operations
 		{"quicbaas.KMS", "GenerateKey", "quicbaas_kms_generate_key"},
@@ -725,7 +728,7 @@ func TestRequestWithRetry_ContextEndsDuringBackoffKeepsLastError(t *testing.T) {
 		res.StructuredContent = ToolError{Code: MCPServiceUnavailable}
 		return res, nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{

@@ -209,6 +209,61 @@ func TestCloner_TheCloneAuthenticatesThroughTheMountedTokenAndCarriesNoSecret(t 
 	}
 }
 
+// TestCloner_AContextRepositoryElsewhereIsOfferedNoToken: the binding's token
+// is authorised for the project's repository only. A context repository on
+// another HTTPS host is cloned with every helper cleared and none that reads
+// the credential file, while the project's own clone keeps a helper scoped to
+// its repository URL.
+func TestCloner_AContextRepositoryElsewhereIsOfferedNoToken(t *testing.T) {
+	container := &fakeContainer{}
+	spec := testWorkspaceSpec(t, true,
+		orchestration.ContextRepo{Name: "handbook", RepoURL: "https://elsewhere.example/acme/handbook.git", Ref: "main"},
+	)
+	c := testCloner(container, spec)
+	if err := c.Checkout(); err != nil {
+		t.Fatalf("Checkout: %v", err)
+	}
+	clones := container.clonesMade()
+	if len(clones) != 2 {
+		t.Fatalf("clones = %+v, want the project and the context repository", clones)
+	}
+	project := strings.Join(clones[0].Config, "\n")
+	scope, ok := credentialScope(spec.Project.RepoURL)
+	if !ok {
+		t.Fatalf("the test project URL %q has no credential scope", spec.Project.RepoURL)
+	}
+	if !strings.Contains(project, "credential."+scope+".helper=") ||
+		!strings.Contains(project, orchestration.WorkspaceForgeCredentialFile) {
+		t.Errorf("the project clone carries no helper scoped to its repository: %q", project)
+	}
+	if strings.Contains(project, "\ncredential.helper=!") {
+		t.Errorf("the project clone carries a global helper: %q", project)
+	}
+	context := strings.Join(clones[1].Config, "\n")
+	if strings.Contains(context, orchestration.WorkspaceForgeCredentialFile) {
+		t.Errorf("the context repository on another host was offered the token: %q", context)
+	}
+	if !strings.Contains(context, "credential.helper=") {
+		t.Errorf("the context clone did not clear the image's helpers: %q", context)
+	}
+}
+
+func TestCredentialHelperArgs_ScopeIsTheRepositoryOriginAndPath(t *testing.T) {
+	args := strings.Join(credentialHelperArgs("https://user@Forge.Test:8443/acme/api.git/?x=1#f"), " ")
+	if !strings.Contains(args, "credential.https://forge.test:8443/acme/api.git.helper=") {
+		t.Errorf("helper not scoped to the repository: %q", args)
+	}
+	if !strings.Contains(args, "credential.useHttpPath=true") {
+		t.Errorf("helper does not match on the path: %q", args)
+	}
+	if sameRepository("https://forge.test/acme/api.git", "https://other.test/acme/api.git") {
+		t.Error("two hosts were treated as one repository")
+	}
+	if !sameRepository("https://forge.test/acme/api.git", "https://forge.test/acme/api") {
+		t.Error("the .git suffix made the same repository differ")
+	}
+}
+
 // TestCloner_WritesTheProjectCommitIdentityIntoTheCheckout: a git the WORKER
 // runs commits under the project's identity, not the image's.
 func TestCloner_WritesTheProjectCommitIdentityIntoTheCheckout(t *testing.T) {
@@ -517,8 +572,13 @@ func TestRunner_ACheckoutThatFailsEndsTheAttemptWithItsEvidence(t *testing.T) {
 	if parked == nil || parked.FaultClass != orchestration.FaultWorkspaceUnfit {
 		t.Fatalf("parked = %+v, want the workspace fault class", parked)
 	}
-	if !strings.Contains(parked.Message, "repository not found") {
-		t.Fatalf("the park lost what git said: %q", parked.Message)
+	// The park names the failed git command, never git's output: that can
+	// carry anything the remote printed, and it stays on the audit trail.
+	if !strings.Contains(parked.Message, "git clone") || !strings.Contains(parked.Message, "exited 128") {
+		t.Fatalf("the park does not name the failed git command: %q", parked.Message)
+	}
+	if strings.Contains(parked.Message, "repository not found") {
+		t.Fatalf("the park carries git's output: %q", parked.Message)
 	}
 	if len(rig.agents.promptTexts()) != 0 {
 		t.Error("the worker was prompted against a checkout that was never made")
@@ -531,6 +591,49 @@ func TestRunner_ACheckoutThatFailsEndsTheAttemptWithItsEvidence(t *testing.T) {
 	}
 	if !sawEvidence {
 		t.Error("the failed checkout left no evidence on the job")
+	}
+}
+
+// TestRunner_AFailedCheckoutPublishesNoGitOutput: what git printed can carry a
+// secret no redaction pattern recognises, so neither the park nor the comment
+// posted on the issue repeats it; the job's audit trail keeps it.
+func TestRunner_AFailedCheckoutPublishesNoGitOutput(t *testing.T) {
+	rig := newRunnerRig(t)
+	rig.container.cloneErr = errors.New("remote: zq81x-opaque-marker refused")
+
+	job := rig.job(t)
+	err := rig.runner.Run(context.Background(), job)
+	var escalated *EscalatedError
+	if !errors.As(err, &escalated) {
+		t.Fatalf("err = %v, want the run to end parked", err)
+	}
+	parked := job.Parked()
+	if parked == nil {
+		t.Fatal("the run did not park")
+	}
+	if strings.Contains(parked.Message, "zq81x") {
+		t.Errorf("the park carries git's output: %q", parked.Message)
+	}
+	if !strings.Contains(parked.Message, "git clone") || !strings.Contains(parked.Message, "128") {
+		t.Errorf("the park does not name the failed git command and its exit: %q", parked.Message)
+	}
+	comments := rig.forge.commentsOn(25)
+	if len(comments) == 0 {
+		t.Error("the park posted no comment on the issue")
+	}
+	for _, c := range comments {
+		if strings.Contains(c.Body, "zq81x") {
+			t.Errorf("a posted comment carries git's output: %q", c.Body)
+		}
+	}
+	var sawEvidence bool
+	for _, details := range rig.auditDetails(auditCheckout) {
+		if strings.Contains(details, "zq81x") {
+			sawEvidence = true
+		}
+	}
+	if !sawEvidence {
+		t.Error("git's output is not on the job's audit trail")
 	}
 }
 
