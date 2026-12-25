@@ -205,9 +205,9 @@ func TestCreateTenant_CanceledDuringElection_KeepsID(t *testing.T) {
 	}
 }
 
-// TestCreateTenant_RollbackRetriesOnLeaderChange pins that every rollback
+// TestCreateTenant_RollbackRetriesInBothPaths pins that every rollback
 // deletes the engine tenant with the leader retry, in both creation paths.
-func TestCreateTenant_RollbackRetriesOnLeaderChange(t *testing.T) {
+func TestCreateTenant_RollbackRetriesInBothPaths(t *testing.T) {
 	refused := errors.New("refused")
 	cases := map[string]func(*DefaultTenantManager, *tombstoneEngine){
 		"quotas":       func(_ *DefaultTenantManager, e *tombstoneEngine) { e.errs["quotas"] = []error{refused} },
@@ -244,6 +244,89 @@ func TestCreateTenant_RollbackRetriesOnLeaderChange(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// recordingContents provisions a tenant's database, key and roles, and
+// records which of them exist. An errs entry fails every call that makes the
+// named content.
+type recordingContents struct {
+	made map[string]bool
+	errs map[string]error
+}
+
+func (c *recordingContents) make(name string) error {
+	if err := c.errs[name]; err != nil {
+		return err
+	}
+	c.made[name] = true
+	return nil
+}
+
+func (c *recordingContents) undo(name string) error {
+	delete(c.made, name)
+	return nil
+}
+
+func (c *recordingContents) ProvisionTenant(context.Context, string) error { return c.make("database") }
+func (c *recordingContents) DeprovisionTenant(context.Context, string) error {
+	return c.undo("database")
+}
+func (c *recordingContents) ProvisionDEK(context.Context, string) error       { return c.make("key") }
+func (c *recordingContents) DeprovisionDEK(context.Context, string) error     { return c.undo("key") }
+func (c *recordingContents) SeedBuiltInRoles(context.Context, string) error   { return c.make("roles") }
+func (c *recordingContents) DeleteBuiltInRoles(context.Context, string) error { return c.undo("roles") }
+
+// TestCreateTenant_ResumedRollbackUndoesEarlierCall interrupts a creation
+// after it made every content, and fails the retry for good at each step: the
+// rollback removes what the first call made too.
+func TestCreateTenant_ResumedRollbackUndoesEarlierCall(t *testing.T) {
+	refused := errors.New("refused")
+	for _, step := range []string{"quotas", "database", "key", "roles"} {
+		t.Run(step, func(t *testing.T) {
+			ctx := context.Background()
+			mgr, engine, _ := newResumableManager()
+			contents := &recordingContents{made: map[string]bool{}, errs: map[string]error{}}
+			mgr.SetProvisioner(contents)
+			mgr.SetDEKProvisioner(contents)
+			mgr.SetRoleSeeder(contents)
+			mgr.SetPromptSeeder(&scriptedSeeder{errs: electionErrs()})
+
+			if _, err := mgr.CreateTenant(ctx, keepOpts()); !IsLeaderLoss(err) {
+				t.Fatalf("CreateTenant error = %v, want the leader loss", err)
+			}
+			if len(contents.made) != 3 {
+				t.Fatalf("contents = %v, want the interrupted creation to keep all three", contents.made)
+			}
+
+			if step == "quotas" {
+				engine.errs["quotas"] = []error{refused}
+			} else {
+				contents.errs[step] = refused
+			}
+			_, err := mgr.CreateTenant(ctx, keepOpts())
+			var rollback *TenantRollbackError
+			if !errors.Is(err, refused) || errors.As(err, &rollback) {
+				t.Fatalf("retry error = %v, want the refusal with a clean rollback", err)
+			}
+			if len(contents.made) != 0 || engine.live["keepid"] {
+				t.Fatalf("contents = %v, engine live = %v, want nothing left", contents.made, engine.live["keepid"])
+			}
+		})
+	}
+}
+
+// Roles a failed seed could not remove make the rollback of a resumable
+// creation a failed one.
+func TestCreateTenant_ResumableRoleCleanupFailureIsReported(t *testing.T) {
+	refused, kept := errors.New("refused"), errors.New("role delete refused")
+	mgr, _, _ := newResumableManager()
+	mgr.SetRoleSeeder(&scriptedSeeder{errs: []error{&RoleSeedCleanupError{TenantID: "keepid", Seed: refused, Cleanup: kept}}})
+
+	_, err := mgr.CreateTenant(context.Background(), keepOpts())
+	var rollback *TenantRollbackError
+	if !errors.Is(err, refused) || !errors.As(err, &rollback) || !errors.Is(rollback, kept) {
+		t.Fatalf("CreateTenant error = %v, want the refusal with a failed rollback naming the role delete", err)
 	}
 }
 
