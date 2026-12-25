@@ -201,7 +201,8 @@ When the NPU refuses a shape, the engine compiles that shape for the CPU.
 
 - The fallback is per shape, not per process.
 - Only a refusal by every device is an error (`compile_failed`).
-- The fallback is invisible unless you look at `/v1/health` or `LastDevice()`.
+- The fallback is invisible unless you look at `device` in the `/v1/embed`
+  answer, at `/v1/health` or at `LastDevice()`.
 
 `NPU_EMBEDDING_NO_CPU_FALLBACK=1` makes a missing NPU a failure at start.
 
@@ -242,17 +243,20 @@ When the NPU refuses a shape, the engine compiles that shape for the CPU.
 #### Error answers
 
 ```json
-{ "error": { "code": "compile_failed", "message": "NPU refused shape [8,512]" } }
+{ "error": { "code": "compile_failed", "message": "no available device could compile shape [8, 512]: NPU: ...; CPU: ..." } }
 ```
 
 | Code | Status | Meaning |
 |---|---|---|
 | `empty_text` | 400 | A text was empty or only white space |
-| `invalid_request` | 400 | The body is malformed |
+| `invalid_request` | 400 | `texts` is not a list of strings, when the service is called directly |
 | `model_mismatch` | 400 | The request names a model that this sidecar does not serve |
 | `unauthorized` | 401 | The bearer token is missing or wrong |
 | `inference_failed` | 500 | A compiled shape failed at run time |
 | `compile_failed` | 503 | Every device refused a shape |
+
+Over HTTP, a malformed body or a wrong type gets FastAPI's own `422` answer,
+which has no `error` object.
 
 `insecure_bind`, `model_load_failed`, `tokenizer_load_failed`,
 `openvino_unavailable` and `device_unavailable` stop the start. They are in the

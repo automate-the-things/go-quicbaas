@@ -84,12 +84,13 @@ That is 491 tools in a default build and 496 with the `rag` tag.
 12. **Parameter store**: `parameterStoreVerbs`.
 13. **Ollama**: `ollamaVerbs`.
 14. **Health**: `healthVerbs`.
-15. **Prompts**: `promptVerbs`.
-16. **Policy documents**: `policyDocumentVerbs`.
-17. Otherwise a generic rule:
+15. **Cache**: `cacheVerbs`.
+16. **Prompts**: `promptVerbs`.
+17. **Policy documents**: `policyDocumentVerbs`.
+18. Otherwise a generic rule:
     - KV `Put`, `Get`, `Delete`, `List` become `quicbaas_kv_<verb>`; `Scan`
       becomes `qrdb_scan`; any other KV method becomes
-      `quicbaas_<snake_case_method>`.
+      `quicbaas_<lowercased_method>`, with no underscores added.
     - Batch methods become `quicbaas_batch_<snake_case_method>`.
     - Health `Check` becomes `qrdb_health`; `Liveness` and `Readiness`
       become `quicbaas_liveness` and `quicbaas_readiness`; any other becomes

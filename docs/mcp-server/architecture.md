@@ -70,8 +70,10 @@ every name the SDK can emit is registered.
   go-qrdb's registry each tool's permission (`resource:action`, from
   `pkg/api/mcp/authz_qrdb.go`). A tool with no permission is refused.
 - **Public tools** (`publicTools` in `pkg/api/mcp/authz.go`: `qrdb_health`,
-  `quicbaas_liveness`, `quicbaas_readiness`) are registered as identity-gated:
-  any authenticated caller may call them, with no permission check.
+  `quicbaas_liveness`, `quicbaas_readiness`) are listed as public. QuicBaaS
+  registers `quicbaas_liveness` and `quicbaas_readiness` as identity-gated, so
+  any authenticated caller may call them with no permission check. go-qrdb serves
+  `qrdb_health`, and its registration asks for `admin:health`.
 - **Login is refused on MCP.** `quicbaas_login_begin` and
   `quicbaas_login_finish` have no permission, so they are denied. Log in over
   REST or gRPC.
@@ -125,8 +127,9 @@ A capability that behaves differently over MCP than over REST is a defect.
 
 ## Trust boundaries
 
-- **The public tool set** needs no permission. It is three tools; every
-  addition is an access-control decision.
+- **The public tool set** is three tools. The two that QuicBaaS registers need no
+  permission; `qrdb_health` asks for `admin:health`; every addition is an
+  access-control decision.
 - **Tool descriptions and schemas are read by a model.** They are
   instructions to an agent. Treat their wording as part of the security
   surface.

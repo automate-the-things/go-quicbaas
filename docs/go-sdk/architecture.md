@@ -95,7 +95,11 @@ client.Security().Secrets().Store(ctx, req)
 
 **2. Standalone Clients** - Individual domain clients:
 ```go
-t, _ := grpc.New(&transport.Config{Address: "localhost:50051"})
+t, _ := grpc.New(&transport.Config{
+    Address:   "localhost:50051",
+    TLSConfig: tlsConfig,
+    Timeout:   30 * time.Second,
+})
 kvClient := kv.NewClient(t)
 kvClient.Put(ctx, req)
 ```
@@ -150,7 +154,7 @@ For MCP transport, use `WithMCP()` with an HTTP address. For Embedded transport,
 
 ### Retry with backoff
 
-A transport retries a request that failed with a retryable error, up to `MaxRetries` times (default 3). The wait starts at `RetryBackoff` (default 100ms) and doubles after each attempt, up to `MaxRetryBackoff` (default 5s).
+Every transport except embedded retries a request that failed with a retryable error, up to `MaxRetries` times. The wait starts at `RetryBackoff` and doubles after each attempt, up to `MaxRetryBackoff`. A client built with `NewClient` uses 3, 100ms and 5s by default.
 
 ## Error Handling
 

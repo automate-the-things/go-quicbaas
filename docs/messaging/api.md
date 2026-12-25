@@ -46,14 +46,14 @@ It answers `201`:
   "channel": {
     "name": "orders",
     "codec": "json",
-    "created_at": "2026-01-15T10:30:00Z",
+    "created_at": 1768473000,
     "subscribers": 0,
     "persistent": false,
     "max_history": 100,
     "buffer_size": 256,
     "ttl_seconds": 0
   },
-  "timestamp": "2026-01-15T10:30:00Z"
+  "timestamp": 1768473000
 }
 ```
 
@@ -70,13 +70,12 @@ place of `payload`. Publishing answers:
   "channel": "orders",
   "published": true,
   "message_id": "order-1042",
-  "is_duplicate": false,
-  "timestamp": "2026-01-15T10:30:00Z"
+  "timestamp": 1768473000
 }
 ```
 
-The channel must exist. `is_duplicate` is always false in the server, because it
-does not detect duplicates.
+The channel must exist. The server does not detect duplicates, so `is_duplicate`
+is never true, and a false value is left out of the answer.
 
 ### Subscribe and Watch
 
@@ -91,8 +90,9 @@ Only `buffer_size` changes delivery. It answers `201`:
     "id": "sub-1",
     "channel": "orders",
     "client_id": "session-7",
-    "created_at": "2026-01-15T10:30:00Z"
-  }
+    "created_at": 1768473000
+  },
+  "timestamp": 1768473001
 }
 ```
 

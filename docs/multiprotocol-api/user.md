@@ -856,7 +856,7 @@ not serve. See
 
 ### MCP Protocol Support
 
-QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. The MCP server registers 520 tools on the default build (515 with `WITH_RAG=0`), counted from `pkg/api/mcp/tools.go`'s `registerTools`, enabling AI assistants and language models to interact with QuicBaaS programmatically. Forty-two of them are declared deliberately unmapped in `pkg/api/mcp/authz_qrdb_unmapped.go` and filtered out of `tools/list` by the authorization gate, so 478 are reachable — see the [tool list by category](../mcp-server/api.md#available-tools).
+QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. The MCP server registers 520 tools on the default build (515 with `WITH_RAG=0`), counted from `pkg/api/mcp/tools.go`'s `registerTools`, enabling AI assistants and language models to interact with QuicBaaS programmatically. Twenty-five of them are declared deliberately unmapped in `pkg/api/mcp/authz_qrdb_unmapped.go` and filtered out of `tools/list` by the authorization gate, and the others are reachable with the right permission — see the [tool list by category](../mcp-server/api.md#available-tools).
 
 **Source:** `pkg/api/mcp/`
 

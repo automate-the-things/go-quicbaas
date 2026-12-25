@@ -165,8 +165,7 @@ Model Context Protocol for AI agents and LLM integrations.
 - `quicbaas_transaction` - Atomic transaction
 - `quicbaas_batch_get`, `quicbaas_batch_put`, `quicbaas_batch_delete`, `quicbaas_batch_execute` - Bulk operations
 - `quicbaas_vector_search_similar` - Vector similarity search
-
-MCP has no tool that reads or writes a single key: use a batch tool with one item.
+- `quicbaas_kv_get`, `quicbaas_kv_put`, `quicbaas_kv_delete`, `quicbaas_kv_list` - Single-key operations
 
 **Example:**
 ```python

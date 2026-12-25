@@ -55,7 +55,8 @@ The cache is in memory. Its loss costs time, not data. Vectors are stored by
 
 Both use the same provider configuration, and neither wraps the other. New code
 uses `AI().QRDBEmbedding()` unless it needs provider management. go-qrdb's
-service accepts only the model that is configured for a provider.
+service takes a model in each call; an empty model means the configured one. The
+NPU provider refuses any model except the configured one.
 
 ## Trust boundaries
 
