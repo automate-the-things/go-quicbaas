@@ -205,6 +205,13 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 // a tenant's users. The user holds roleIDs, named in the create request, so
 // no role is bound to it once it is active.
 func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, adminBearer string, roleIDs ...string) (userID string, certPEM, keyPEM []byte, err error) {
+	// Refuse a username the server would refuse before a certificate is issued
+	// for it. The tenant admin's CommonName is not its username, so only this
+	// check covers it here.
+	if _, err := enrolledUsername(principal, tenantID); err != nil {
+		return "", nil, nil, err
+	}
+
 	certPEM, keyPEM, err = issueTenantClientCertAs(ctx, tenantID, principal)
 	if err != nil {
 		return "", nil, nil, &TenantAdminCertError{TenantID: tenantID, Cause: err}
@@ -306,7 +313,9 @@ func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (c
 	commonName := principal + "@" + tenantID
 	if principal != tenantAdminPrincipal {
 		// The username createTenantAdminUser gives this principal.
-		commonName = principal + "-" + sanitized
+		if commonName, err = enrolledUsername(principal, tenantID); err != nil {
+			return nil, nil, err
+		}
 	}
 	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
 		CommonName:   commonName,
@@ -324,14 +333,50 @@ func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (c
 // tenant admin's bearer and returns the user ID and the one-time invite token.
 // The user is provisioned with auth_methods=["piv"] so the PIV activation
 // path is expected.
+// maxUsernameLength is the longest username the server accepts
+// (usernameRegex, pkg/iam/identity.go).
+const maxUsernameLength = 64
+
+// UsernameTooLongError reports an enrolment whose username the server would
+// refuse for its length. A shorter principal or tenant ID fixes it.
+type UsernameTooLongError struct {
+	// Username is the composed username.
+	Username string
+
+	// Length is the number of characters in Username.
+	Length int
+}
+
+func (e *UsernameTooLongError) Error() string {
+	return fmt.Sprintf("enrol tenant user: username %q has %d characters, the server allows %d",
+		e.Username, e.Length, maxUsernameLength)
+}
+
+// enrolledUsername returns the username "<principal>-<sanitized tenant>" of
+// the user the helpers enrol for principal in tenantID, or a
+// *UsernameTooLongError when the server would refuse it. The certificate's
+// CommonName and the create-user request both take the name from here, so they
+// cannot differ.
+func enrolledUsername(principal, tenantID string) (string, error) {
+	username := principal + "-" + sanitizeTenantID(tenantID)
+	if len(username) > maxUsernameLength {
+		return "", &UsernameTooLongError{Username: username, Length: len(username)}
+	}
+	return username, nil
+}
+
 func createTenantAdminUser(ctx context.Context, baseURL, tenantID, principal, email, adminBearer string, roleIDs []string) (userID, inviteToken string, err error) {
+	username, err := enrolledUsername(principal, tenantID)
+	if err != nil {
+		return "", "", err
+	}
 	displayName := "Tenant Admin (" + tenantID + ")"
 	if principal != tenantAdminPrincipal {
 		displayName = principal + " (" + tenantID + ")"
 	}
 	reqBody := map[string]interface{}{
 		"email":        email,
-		"username":     principal + "-" + sanitizeTenantID(tenantID),
+		"username":     username,
 		"name":         displayName,
 		"enabled":      true,
 		"auth_methods": []string{"piv"},
