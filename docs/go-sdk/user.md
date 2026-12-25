@@ -334,7 +334,7 @@ func main() {
         log.Fatalf("Get failed: %v", err)
     }
     if getResp.Found {
-        fmt.Printf("Value: %s (version: %d)\n", string(getResp.Data), getResp.Version)
+        fmt.Printf("Value: %s\n", string(getResp.Data))
     } else {
         fmt.Println("Key not found")
     }
