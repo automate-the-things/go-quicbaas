@@ -69,13 +69,16 @@ A tenant's own barrier is served under
   gives a barrier whose passphrase is not the one you typed.
 - `GET /status` decodes into go-qrdb's `BarrierStatusResponse`.
 
-gRPC declares every secret, PIN, share and recovery key as `bytes`. An MCP tool
+On `quicbaas.barrier.v1.Barrier`, gRPC declares every secret, PIN, share and
+recovery key as `bytes`. `quicbaas.tenant.v1.TenantBarrier` declares `key` and
+`passphrase` as `bytes`, and `share` and `shares` as `string`. An MCP tool
 argument is a JSON string, which the server converts to bytes.
 
 ## Answers
 
 - Initialise, unseal, seal, `shamir/unseal-shares`, `recovery/recover`, delete
-  and enable-encryption answer `204`. The others answer `200` with a body.
+  and `/api/v1` enable-encryption answer `204`. The others, `/v1`
+  enable-encryption included, answer `200` with a body.
 - No call returns a share or a recovery key. `rekey` and `recovery/generate`
   return the numbers and how many were sealed to officers.
 - `shamir/unseal-share` returns `required`, `submitted` and `complete`.
@@ -125,6 +128,7 @@ with no identity, `403` on a denial and `503` with no authorizer.
 
 ## Route ownership
 
-go-xkms also has `/api/v1/barrier/*` routes, for its own barrier.
-`pkg/apimodule/route_precedence.go` excludes them, so the path always reaches the
-QuicBaaS handler and the node's barrier.
+go-xkms also has `/api/v1/barrier/*` routes, for its own barrier. It does not
+register them when QuicBaaS hosts it, so the path always reaches the QuicBaaS
+handler and the node's barrier. A test fails if go-xkms registers those routes
+again.

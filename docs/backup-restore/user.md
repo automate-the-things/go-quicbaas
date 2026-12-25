@@ -91,7 +91,9 @@ profiles:
   `config`.
 - `${VAR}` and `$VAR` in the file are replaced with environment variables.
 - `--profile` picks a profile; without it the CLI uses `default_profile`.
-- Flags win over environment variables, which win over the file.
+- Flags always win. For the S3, Azure and MinIO credentials, a value in the file
+  wins over the environment variable. For all other settings, the environment
+  variable wins over the file.
 - Keys the CLI reads from a profile: `credentials.session_token` (s3),
   `credentials.connection_string` (azure), `credentials.credentials_file` and
   `config.project_id` (gcs), `config.use_ssl` (minio), `config.base_path`

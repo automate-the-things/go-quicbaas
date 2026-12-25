@@ -12,7 +12,7 @@ bundle it can trust.
 |---|---|---|
 | `quicbaasd init` | The server host | Checks the operator's choices, runs first boot without listeners, writes the init marker |
 | First boot | The daemon, at start | Creates the `system` tenant, the built-in roles and the administrator |
-| Sealed window | The daemon, before unseal | Serves only health, barrier, officer and claim operations |
+| Sealed window | The daemon, before unseal | Serves only health, status, barrier, officer, ceremony-status and claim operations, plus trust bootstrap and cluster key transport on REST |
 | Ceremony | The daemon, driven by `quicbaas init` | Enrols officers, releases certificates and Shamir shares |
 | Trust bootstrap | The client, or the daemon on a caller's behalf | Fetches a server's CA bundle over DANE, Noise, SPKI pin or plain HTTPS |
 
@@ -48,7 +48,7 @@ uses its configuration and runs first boot itself.
 
 ## The sealed window
 
-While the barrier is sealed the daemon binds its REST, gRPC and MCP listeners to
+While the barrier is sealed the daemon binds its REST and gRPC TCP listeners to
 `server.sealed_bind_host` (default `127.0.0.1`), whatever the other bind
 addresses say. One table, `pkg/api/sealedwindow`, decides which operations
 answer on every transport. The [API page](api.md#the-sealed-window) lists them.

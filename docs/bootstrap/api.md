@@ -13,7 +13,7 @@
 | Begin a share claim | `POST /api/v1/init/officer-share/begin` | `CeremonyBeginClaimShare` | MISSING | `qrdb_ceremony_begin_claim_share` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_share_begin` |
 | Complete a share claim | `POST /api/v1/init/officer-share/complete` | `CeremonyCompleteClaimShare` | MISSING | `qrdb_ceremony_complete_claim_share` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_share_complete` |
 | Sign a CSR | `POST /api/v1/init/sign-csr` | `CeremonySignCSR` | MISSING | `qrdb_ceremony_sign_csr` | gRPC over the socket | `Security().Ceremony()` | `ceremony:sign_csr` |
-| Enroll an external officer | `POST /api/v1/init/enroll-external-officer` | `CeremonyEnrollExternalOfficer` | MISSING | MISSING | gRPC over the socket | `Security().Ceremony()` | `ceremony:enroll_custodian` |
+| Enroll an external officer | `POST /api/v1/init/enroll-external-officer` | `CeremonyEnrollExternalOfficer` | MISSING | `qrdb_ceremony_enroll_external_officer` | gRPC over the socket | `Security().Ceremony()` | `ceremony:enroll_custodian` |
 
 The gRPC operations are on `quicbaas.ceremony.v1.Ceremony`. All except
 `CeremonyListOfficers` are also on go-qrdb's `qrdb.v1.QRDBService`. go-qrdb's
