@@ -77,8 +77,21 @@ the same ports, with the same login and permissions. See
 quicbaas --transport embedded data put user john '{"name":"John"}'
 ```
 
-The data is in a temporary directory that is deleted when the command ends, so
-use it only to try a command. It ignores your server config and needs no login.
+By default the data is in a temporary directory that is deleted when the command
+ends. It ignores your server config and needs no login.
+
+To keep the data for the next command, name a directory with `--data-dir`, or
+with the environment variable `QUICBAAS_EMBEDDED_DATA_DIR`; the flag wins:
+
+```bash
+export QUICBAAS_EMBEDDED_DATA_DIR="$HOME/quicbaas-try"
+quicbaas --transport embedded data put user john '{"name":"John"}'
+quicbaas --transport embedded data get user john
+```
+
+The directory is created if it is missing, and its permissions are set to
+`0700`. The command refuses a directory that holds other data, such as a
+server's store, and one that another command is using.
 
 These services are not wired in this mode and return an error: the ceremony
 certificate authority, custodian groups, shares, authentication factor plugins,
