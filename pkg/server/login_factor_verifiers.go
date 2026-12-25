@@ -102,7 +102,9 @@ func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID st
 	}
 	// The ceremony reads the login tenant's user records: it acts in that
 	// tenant, as go-qrdb's own login binds the session's tenant.
-	return verifier.BeginChallenge(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, factorType, hint)
+	// Nobody is signed in yet, so it carries no principal either.
+	ctx = qrdbsdk.ContextWithTenant(withoutAnonymousPrincipal(ctx), tenantID)
+	return verifier.BeginChallenge(ctx, tenantID, factorType, hint)
 }
 
 // VerifyTenant verifies a WebAuthn assertion against the EXACT login tenant's
@@ -145,7 +147,8 @@ func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID stri
 	if err != nil {
 		return err
 	}
-	return verifier.Verify(qrdbsdk.ContextWithTenant(ctx, tenantID), factor, challenge)
+	ctx = qrdbsdk.ContextWithTenant(withoutAnonymousPrincipal(ctx), tenantID)
+	return verifier.Verify(ctx, factor, challenge)
 }
 
 // withRawCredentialID returns the challenge with its credential_id metadata
