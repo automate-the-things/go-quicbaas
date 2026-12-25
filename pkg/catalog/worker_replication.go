@@ -17,11 +17,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // ReplicationWorkerName is the standard name for the replication worker.
@@ -157,8 +159,9 @@ func (w *ReplicationWorker) processTask(logger interfaces.Logger, task *Replicat
 	w.RecordTaskFailed()
 	if logger != nil {
 		logger.WithFields(map[string]interface{}{
-			"key":   task.Key,
-			"error": lastErr.Error(),
+			"key":     task.Key,
+			"targets": task.Targets,
+			"error":   lastErr.Error(),
 		}).Error("replication task failed after retries")
 	}
 }
@@ -201,6 +204,7 @@ func (w *ReplicationWorker) executeReplication(task *ReplicationTask) error {
 	}
 
 	// Replicate to each target store
+	var errs []error
 	for _, target := range task.Targets {
 		// Skip if already replicated to this target
 		if entry.HasLocation(target) {
@@ -216,11 +220,15 @@ func (w *ReplicationWorker) executeReplication(task *ReplicationTask) error {
 					"error":  err.Error(),
 				}).Warn("failed to replicate to target")
 			}
-			continue
+			// An object overwritten during the copy is no failure of this
+			// task: the put that replaced it enqueues its own replication.
+			if !errors.Is(err, ErrReplicaSourceSuperseded) {
+				errs = append(errs, err)
+			}
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // replicateToTarget replicates data to a single target store.
@@ -261,24 +269,38 @@ func (w *ReplicationWorker) replicateToTarget(
 	// overwrite since the read replaced the primary, and a replica of the
 	// old object must not be attached to the new entry.
 	src := entry.PrimaryStore
+	var alreadyAttached bool
 	if err := w.catalog.Update(ctx, entry.Key, func(cur *CatalogEntry) error {
+		// The update runs again when another writer changed the entry.
+		alreadyAttached = false
 		if cur.PrimaryStore.Store != src.Store || cur.PrimaryStore.ObjectRef != src.ObjectRef || !bytesEqual(cur.Checksum, entry.Checksum) {
 			return ErrReplicaSourceSuperseded
 		}
 		if cur.HasLocation(newLocation.Store) {
+			alreadyAttached = true
 			return nil
 		}
 		cur.Replicas = append(cur.Replicas, *newLocation)
 		return nil
 	}); err != nil {
-		// Try to clean up the written data
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cleanupCancel()
-		_ = dstBackend.DeleteWithContext(cleanupCtx, objectRef)
+		discardReplicaCopy(dstBackend, objectRef)
 		return NewReplicationError(entry.Key, target, err)
 	}
 
+	// The entry references another copy on the target, so nothing references
+	// the one just written.
+	if alreadyAttached {
+		discardReplicaCopy(dstBackend, objectRef)
+	}
 	return nil
+}
+
+// discardReplicaCopy tries to delete a copy that no entry references. It does
+// not use the task's context, which may have ended already.
+func discardReplicaCopy(backend objectstore.Store, objectRef string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = backend.DeleteWithContext(ctx, objectRef)
 }
 
 // generateObjectRef generates a unique object reference for a target store.
