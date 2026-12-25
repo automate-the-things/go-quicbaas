@@ -28,19 +28,11 @@ SDK accessor: [`Client.Security().Barrier()`](../ssh/engineering.md).
 quicbaas barrier status
 quicbaas barrier unseal         --passphrase-stdin | --passphrase <pp>
                                                               (passphrase / single-secret only)
-quicbaas barrier unseal-shares  --share <s1> [--share <s2> ...]
-                                | --shares-file <path>        ('-' = stdin)
 quicbaas barrier seal           [--so-pin-stdin]              (SO PIN; required with a PIN backend -- #946)
                                 [-y | --assume-yes]           (pair with --so-pin-stdin)
-quicbaas barrier rekey          --threshold N --total M       (paired; required by the server;
-                                                               no secret on the wire)
-                                [--so-pin-file <path>|-]      (NO User PIN on rekey)
 quicbaas barrier recovery generate
                                 --threshold N --total M
                                 [--so-pin-file <path>|-]
-quicbaas barrier recovery recover
-                                --share <s1> [--share <s2> ...]
-                                | --shares-file <path>        ('-' = stdin)
 ```
 
 > **Enable-encryption.** Migrating an unencrypted barrier to a keyed strategy
@@ -147,11 +139,13 @@ for the full architectural rationale. In quicbaas concretely:
 | Flag | Concern | Server-side path |
 |------|---------|-----------------|
 | `--passphrase` | Strategy wrapping passphrase. `passphrase` Argon2id-derives the wrapping key, `shamir` uses it as the strategy seal, `none` ignores it. | qrdb `pkg/seal` strategy registry |
-| `--so-pin-file`, `--user-pin-file` (or `QUICBAAS_SO_PIN`, `QUICBAAS_USER_PIN`) | Two-PIN compliance-gating material (FIPS 140-3 / PCI-DSS v4). Gates rekey / recovery-generate, and `seal` (#946): when the server has a PIN backend with an SO PIN set, `barrier seal` is refused without the right SO PIN. `seal` reads it from `--so-pin-stdin`, then `QUICBAAS_BARRIER_SO_PIN`, and binds it to the call with the SDK's `WithSOPIN`. A `-file` flag takes a path, or `-` for standard input. No barrier verb takes a PIN on argv: `--so-pin` and `--user-pin` are refused as unknown flags, because a PIN on argv sits in the process list ([#491](https://github.com/jeremyhahn/go-quicbaas/issues/491), [#226](https://github.com/jeremyhahn/go-quicbaas/issues/226)). | qrdb `pkg/pin.PINBackend` (composed in via `WithPINBackend`) |
+| `--so-pin-file`, `--user-pin-file` (or `QUICBAAS_SO_PIN`, `QUICBAAS_USER_PIN`) | Two-PIN compliance-gating material (FIPS 140-3 / PCI-DSS v4). Gates recovery-generate, and `seal` (#946): when the server has a PIN backend with an SO PIN set, `barrier seal` is refused without the right SO PIN. `seal` reads it from `--so-pin-stdin`, then `QUICBAAS_BARRIER_SO_PIN`, and binds it to the call with the SDK's `WithSOPIN`. A `-file` flag takes a path, or `-` for standard input. No barrier verb takes a PIN on argv: `--so-pin` and `--user-pin` are refused as unknown flags, because a PIN on argv sits in the process list ([#491](https://github.com/jeremyhahn/go-quicbaas/issues/491), [#226](https://github.com/jeremyhahn/go-quicbaas/issues/226)). | qrdb `pkg/pin.PINBackend` (composed in via `WithPINBackend`) |
 
 The system barrier has no `init` or `init-shamir` verb: go-qrdb brings it up
 only through the init ceremony (`quicbaasd init`, or `quicbaas init initialize`
-in the sealed window), and refuses a separate initialize.
+in the sealed window), and refuses a separate initialize. The share-based
+`rekey`, `unseal-shares`, `root-token` and `recovery recover` verbs left the
+CLI with the go-qrdb operations they served.
 
 CLI-side validation lives in the verbs' run functions ([`cmd/quicbaas/barrier.go`](../../cmd/quicbaas/barrier.go)):
 
@@ -159,17 +153,8 @@ CLI-side validation lives in the verbs' run functions ([`cmd/quicbaas/barrier.go
 |------|---------|-------|
 | `--passphrase` empty | `unseal` | `errors.ErrInvalidInput` |
 | `--so-pin` or `--user-pin` (a PIN on argv) | every barrier verb | `unknown flag` (#226) |
-| `--threshold` / `--total` not paired | `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
-| `--threshold < 2` or `--total < --threshold` | `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
-| One of `--share` / `--shares-file` not supplied | `unseal-shares`, `root-token`, `recovery recover` | `BarrierShareInputError` |
-| Both `--share` and `--shares-file` supplied | `unseal-shares`, `root-token`, `recovery recover` | `BarrierShareInputError` |
-| `--shares-file` unreadable | `unseal-shares`, `root-token`, `recovery recover` | `BarrierSharesFileError` |
-| `--shares-file` empty | `unseal-shares`, `root-token`, `recovery recover` | `BarrierSharesFileEmptyError` |
-
-All four carry an `Op` naming the verb the operator actually ran. The three
-quorum verbs share `resolveUnsealShares` / `readSharesFile`, so an error that
-hard-coded one verb's name would send an operator off to debug a command they
-had not invoked ([#227](https://github.com/jeremyhahn/go-quicbaas/issues/227)).
+| `--threshold` / `--total` not paired | `recovery generate` | `errors.ErrInvalidInput` |
+| `--threshold < 2` or `--total < --threshold` | `recovery generate` | `errors.ErrInvalidInput` |
 
 ---
 
@@ -259,14 +244,9 @@ The end-to-end guarantee — protected memory from the terminal to the barrier,
 with no plaintext string anywhere — therefore holds on every transport except
 MCP, and holds for the CLI's own handling of the passphrase in every case.
 
-**Still on argv.** `--share` remains argv-capable and carries the same
-exposure, and shares are still held as plain Go strings ([#237](https://github.com/jeremyhahn/go-quicbaas/issues/237)).
-All three verbs that collect a share **quorum** — `barrier unseal-shares`,
-`barrier root-token` and `barrier recovery recover` — offer `--shares-file -`
-as the way off argv; `recovery recover` was the odd one out until
-[#227](https://github.com/jeremyhahn/go-quicbaas/issues/227). Since
+**PINs.** Since
 [#226](https://github.com/jeremyhahn/go-quicbaas/issues/226) every verb that
-sends a PIN on the request (`rekey`, `recovery generate`, `init initialize`, `init sign-csr`) takes it, in
+sends a PIN on the request (`recovery generate`, `init initialize`, `init sign-csr`) takes it, in
 precedence order, from `--so-pin-file` / `--user-pin-file` (a path, or `-`
 for stdin), then `QUICBAAS_SO_PIN` / `QUICBAAS_USER_PIN` (the variables
 `quicbaasd init` reads; `QUICBAAS_BARRIER_SO_PIN` is accepted for the SO
@@ -299,17 +279,9 @@ printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
 The M-of-N barrier is set up by the init ceremony (`quicbaas init initialize
 --threshold 3 --so ...`).
 
-```bash
-# Share-free: shares are sealed to enrolled Security Officers; each
-# officer claims their share via the share-claim flow. No share
-# material is printed or crosses the wire. Later:
-
-quicbaas barrier unseal-shares --share aaa --share bbb --share ccc
-# or
-quicbaas barrier unseal-shares --shares-file /etc/quicbaas/shares.txt
-# or
-cat shares.txt | quicbaas barrier unseal-shares --shares-file -
-```
+Shares are sealed to enrolled Security Officers; no share material is printed
+or crosses the wire. `quicbaas barrier unseal` takes a passphrase only, and the
+CLI has no verb that submits a share to the system barrier.
 
 ### None strategy (dev / test only)
 
@@ -318,33 +290,10 @@ quicbaasd init --barrier-strategy none
 # Data is stored in cleartext. Do NOT use this in production.
 ```
 
-### Rekey (same share layout)
-
-The server generates a fresh unseal key and share set itself — no
-secret material travels on the request. All previously distributed
-shares are cryptographically revoked. `--threshold` and `--total` are
-required by the server on every rekey (a rekey without them is
-refused); to keep the current layout, repeat the current M/N. Read the
-SO PIN from a file or stdin, never from argv.
-
-```bash
-printf '%s\n' "$SO_PIN" | quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file -
-```
-
-### Rekey + new Shamir share layout
-
-```bash
-quicbaas barrier rekey --threshold 4 --total 7 --so-pin-file /run/secrets/so-pin
-```
-
 ### Disaster-recovery key set
 
 ```bash
 quicbaas barrier recovery generate --threshold 3 --total 5 --so-pin-file /run/secrets/so-pin
-quicbaas barrier recovery recover --share key-a --share key-b --share key-c
-# or, keeping the quorum off argv:
-quicbaas barrier recovery recover --shares-file /etc/quicbaas/recovery.txt
-cat recovery.txt | quicbaas barrier recovery recover --shares-file -
 ```
 
 ### Enable-encryption
@@ -439,7 +388,7 @@ consistent with every other quicbaas verb.
 
 | Transport | Endpoint / RPC family |
 |-----------|----------------------|
-| REST | `POST /api/v1/barrier/{status,unseal,unseal-shares,seal,rekey,recovery-generate,recovery-recover}` |
+| REST | `GET /api/v1/barrier/status`, `POST /api/v1/barrier/{unseal,seal,recovery/generate,enable-encryption}` |
 | gRPC | `quicbaas.v1.BarrierService` |
 | QUIC | Native quicbaas barrier handler |
 | MCP | `quicbaas.barrier.*` tools |
@@ -479,7 +428,7 @@ maps each former `seal` verb to its `barrier` verb in
 | `quicbaas seal init --shares N --threshold M` | the init ceremony: `quicbaasd init` (single passphrase) or `quicbaas init initialize --threshold M --so ...` |
 | `quicbaas seal unseal --share <s>` | `quicbaas barrier unseal --share <s>` (or `--secret` for password-based) |
 | `quicbaas seal seal` | `quicbaas barrier seal` |
-| `quicbaas seal rekey --shares N --threshold M` | `quicbaas barrier rekey --total N --threshold M` |
+| `quicbaas seal rekey --shares N --threshold M` | none; the operation was removed |
 
 The flag rename `--shares` → `--total` keeps `barrier` aligned with
 `xkmsctl barrier` so operators have a single consistent surface
@@ -515,7 +464,7 @@ the rename.
   mechanism.
 - **Confirmation prompt** on `seal`: forwarded verbatim. Pass
   `--assume-yes` to skip it.
-- **JSON output** on `status` / `rekey`: identical
+- **JSON output** on `status`: identical
   schemas between `seal` and `barrier`.
 
 ### Removal timeline

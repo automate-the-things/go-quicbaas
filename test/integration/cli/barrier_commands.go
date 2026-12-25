@@ -124,81 +124,6 @@ func BarrierUnsealMissingSecretCommand() CommandDef {
 }
 
 // =============================================================================
-// Unseal-Shares verb
-// =============================================================================
-
-// BarrierUnsealSharesFlagsCommand builds `barrier unseal-shares` with the
-// supplied shares passed as repeatable --share flags.
-func BarrierUnsealSharesFlagsCommand(shares []string) CommandDef {
-	args := []string{"barrier", "unseal-shares"}
-	for _, s := range shares {
-		args = append(args, "--share", s)
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier unseal-shares (%d flags)", len(shares)),
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierUnsealSharesFileCommand builds `barrier unseal-shares
-// --shares-file <path>` reading the shares from a newline-delimited file.
-func BarrierUnsealSharesFileCommand(path string) CommandDef {
-	return CommandDef{
-		Name:           "barrier unseal-shares (file)",
-		Args:           []string{"barrier", "unseal-shares", "--shares-file", path},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierUnsealSharesStdinCommand builds `barrier unseal-shares
-// --shares-file -` for piped stdin input. The runner is responsible for
-// piping the shares into stdin via the Stdin field added below.
-func BarrierUnsealSharesStdinCommand() CommandDef {
-	return CommandDef{
-		Name:           "barrier unseal-shares (stdin)",
-		Args:           []string{"barrier", "unseal-shares", "--shares-file", "-"},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierUnsealSharesBothInputsCommand asserts the mutual-exclusion rule
-// (`--share` and `--shares-file` are not allowed together).
-func BarrierUnsealSharesBothInputsCommand() CommandDef {
-	return CommandDef{
-		Name: "barrier unseal-shares both inputs",
-		Args: []string{
-			"barrier", "unseal-shares",
-			"--share", "a",
-			"--shares-file", "/tmp/x",
-		},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"exactly one of"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierUnsealSharesNoInputsCommand asserts the "at least one of"
-// invariant.
-func BarrierUnsealSharesNoInputsCommand() CommandDef {
-	return CommandDef{
-		Name:           "barrier unseal-shares no inputs",
-		Args:           []string{"barrier", "unseal-shares"},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"is required"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// =============================================================================
 // Seal verb
 // =============================================================================
 
@@ -301,20 +226,16 @@ func BarrierSealWithWrongSOPinCommand(soPin string) CommandDef {
 }
 
 // =============================================================================
-// Rekey verb
+// Removed verbs
 // =============================================================================
 
-// BarrierRekeyRemovedCommand invokes the removed `quicbaas barrier rekey`
-// verb: go-qrdb no longer serves a system barrier rekey, so the CLI has no
-// such verb and the call must fail before any transport is dialled.
-func BarrierRekeyRemovedCommand() CommandDef {
+// BarrierRemovedVerbCommand invokes a verb that served an operation go-qrdb
+// removed (rekey, unseal-shares, recovery recover). The CLI has no such verb,
+// so the call must fail before any transport is dialled.
+func BarrierRemovedVerbCommand(args ...string) CommandDef {
 	return CommandDef{
-		Name: "barrier rekey removed",
-		Args: []string{
-			"barrier", "rekey",
-			"--threshold", "2",
-			"--total", "3",
-		},
+		Name:           fmt.Sprintf("removed verb %v", args),
+		Args:           append([]string{"barrier"}, args...),
 		ExpectSuccess:  false,
 		ExpectError:    []string{"unknown"},
 		Timeout:        10 * time.Second,
@@ -328,10 +249,9 @@ func BarrierRekeyRemovedCommand() CommandDef {
 
 // BarrierRecoveryGenerateCommand builds the canonical recovery generate verb:
 // `barrier recovery generate --threshold <M> --total <N>`, with
-// defaultBarrierSOPin in the environment. The per-test daemon provisions defaultBarrierSOPin at init and
-// the server verifies the SO PIN on recovery generate as it does on seal, so
-// the verb sends the provisioned PIN to reach the recovery
-// distributor.
+// defaultBarrierSOPin in the environment. The per-test daemon provisions that
+// PIN at init and the server verifies it on recovery generate as it does on
+// seal, so the verb sends it to reach the recovery distributor.
 func BarrierRecoveryGenerateCommand(threshold, total int) CommandDef {
 	return CommandDef{
 		Name: fmt.Sprintf("barrier recovery generate (SO PIN in env) %d-of-%d", threshold, total),
@@ -377,35 +297,6 @@ func BarrierRecoveryGenerateBadThresholdCommand() CommandDef {
 		},
 		ExpectSuccess:  false,
 		ExpectError:    []string{"--threshold must be >= 2"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRecoveryRecoverCommand builds `barrier recovery recover` with a
-// repeatable --share flag set.
-func BarrierRecoveryRecoverCommand(shares []string) CommandDef {
-	args := []string{"barrier", "recovery", "recover"}
-	for _, s := range shares {
-		args = append(args, "--share", s)
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier recovery recover (%d shares)", len(shares)),
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        45 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRecoveryRecoverNoSharesCommand asserts the "at least one share
-// required" rule.
-func BarrierRecoveryRecoverNoSharesCommand() CommandDef {
-	return CommandDef{
-		Name:           "barrier recovery recover no shares",
-		Args:           []string{"barrier", "recovery", "recover"},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"one of --share (repeatable) or --shares-file is required"},
 		Timeout:        10 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}

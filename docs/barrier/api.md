@@ -57,14 +57,9 @@ through the init ceremony and refuses a separate initialize, so
 | `GET /api/v1/barrier/status` | `HandleBarrierStatus` |
 | `POST /api/v1/barrier/unseal` | `HandleBarrierUnseal` |
 | `POST /api/v1/barrier/seal` | `HandleBarrierSeal` |
-| `POST /api/v1/barrier/rekey` | `HandleBarrierRekey` |
-| `POST /api/v1/barrier/root-token` | `HandleBarrierRootToken` |
 | `POST /api/v1/barrier/enable-encryption` | `HandleBarrierEnableEncryption` |
-| `POST /api/v1/barrier/shamir/unseal-share` | `HandleBarrierShamirUnsealShare` |
-| `POST /api/v1/barrier/shamir/unseal-shares` | `HandleBarrierShamirUnsealShares` |
 | `GET /api/v1/barrier/recovery/status` | `HandleBarrierRecoveryStatus` |
 | `POST /api/v1/barrier/recovery/generate` | `HandleBarrierRecoveryGenerate` |
-| `POST /api/v1/barrier/recovery/recover` | `HandleBarrierRecoveryRecover` |
 | `DELETE /api/v1/barrier/recovery` | `HandleBarrierRecoveryDelete` |
 
 #### Request shapes — a credential is bytes, and the shapes are aliases

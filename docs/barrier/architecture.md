@@ -111,13 +111,8 @@ unmapped:
 | seal | `tenant_barrier:seal` |
 | enable-encryption (system) | `seal:enable_encryption` |
 | enable-encryption (tenant) | `tenant_barrier:enable_encryption` |
-| shamir initialize | `seal:initialize_shamir` |
-| unseal-share / unseal-shares | `barrier:unseal-share` |
-| rekey | `seal:rekey` |
 | recovery generate / delete | `seal:generate_recovery` |
-| recovery recover | `seal:recover_with_keys` |
 | recovery status | `seal:status` |
-| root-token | `seal:bootstrap` |
 
 Transport gates:
 

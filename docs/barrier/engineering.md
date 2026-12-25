@@ -304,9 +304,6 @@ Output stores key shares and root token securely.
 ### Unseal
 
 ```bash
-# Shamir: one --share per key holder, or --shares-file
-quicbaas barrier unseal-shares --share "base64:dGVzdC1zaGFyZS0x"
-
 # Passphrase barrier
 quicbaas barrier unseal
 
@@ -318,13 +315,6 @@ quicbaas barrier status
 
 ```bash
 quicbaas barrier seal
-```
-
-### Rekey
-
-```bash
-# Generate new shares with same master key
-quicbaas barrier rekey --total 7 --threshold 4
 ```
 
 ## Configuration
@@ -404,17 +394,14 @@ provisioning must name `tpm2` explicitly.
 2. **Different Custodians**: Assign each share to different person
 3. **Secure Transport**: Use encrypted channels for share transmission
 4. **Never Store Together**: Never store threshold shares together
-5. **Regular Rotation**: Rekey periodically to rotate shares
-6. **Backup Shares**: Maintain secure backups
-7. **Access Logging**: Monitor all seal/unseal operations
-8. **Recovery Keys**: Consider recovery keys for disasters
+5. **Backup Shares**: Maintain secure backups
+6. **Access Logging**: Monitor all seal/unseal operations
+7. **Recovery Keys**: Consider recovery keys for disasters
 
 ## Disaster Recovery
 
 ### Lost Shares (Below Threshold)
 - Use remaining shares to unseal
-- Rekey to generate new shares
-- Distribute new shares
 
 ### Lost Shares (At or Above Threshold)
 - Use recovery keys if configured
@@ -479,13 +466,13 @@ This page is the operator-facing migration table.
 | Old | New | Status |
 |-----|-----|--------|
 | `quicbaas seal status` | `quicbaas barrier status` | removed |
-| `quicbaas seal unseal --share <S>` | `quicbaas barrier unseal-shares --share <S>` | removed |
+| `quicbaas seal unseal --share <S>` | none; the operation was removed | removed |
 | `quicbaas seal seal` | `quicbaas barrier seal` | removed |
 | `quicbaas seal init-shamir --threshold N --total M` | `quicbaas init initialize --threshold N --so ...` | removed |
 | `POST /api/v1/seal/status` | `GET /api/v1/barrier/status` | removed (#1559) |
 | `POST /api/v1/seal/unseal` | `POST /api/v1/barrier/unseal` | removed (#1559) |
 | `POST /api/v1/seal/init` | the init ceremony (`POST /api/v1/init/initialize`) | removed (#1559) |
-| `POST /api/v1/seal/rekey` | `POST /api/v1/barrier/rekey` | removed (#1559) |
+| `POST /api/v1/seal/rekey` | none; the operation was removed | removed (#1559) |
 
 The alias surface is exhaustively listed in
 `scripts/verifynaming`. Any new code path that introduces a
@@ -557,7 +544,7 @@ incompatible on-disk format. Operators must:
 4. Start the new daemon against an empty data dir.
 5. Run the init ceremony (`quicbaas init initialize --threshold 2 --so ...`,
    or `quicbaasd init` for software/hardware strategies).
-6. Run `quicbaas barrier unseal-shares --shares-file shares.txt`.
+6. Unseal the barrier (`quicbaas barrier unseal`, for a passphrase barrier).
 7. Re-import data from the snapshot.
 
 The format-version sentinel
