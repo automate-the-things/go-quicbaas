@@ -54,7 +54,8 @@ ID instead.
 
 The SDK `Operations` client works over gRPC, Unix and embedded. Its REST
 transport builds `/api/v1/operations/...` paths, which the server does not
-serve, and its MCP transport does not route it.
+serve, and its MCP transport calls tool names the server does not have, such as
+`quicbaas_migratedata` for `quicbaas_migrate_data`.
 
 ## What each call does
 
@@ -99,8 +100,9 @@ between the caller and go-qrdb. The types are aliases declared in
   dropped.
 - Unix-only server: the socket serves the Admin and Rebalance calls through
   proxies that find the node's own service on each call
-  (`pkg/server/grpc_qrdb_service.go`). They answer `Unimplemented` until the
-  node is up.
+  (`pkg/server/grpc_qrdb_service.go`). Until the node is up, the Rebalance
+  calls answer `Unimplemented`, the Admin calls fail with an error that says the
+  barrier must be unsealed, and `Health` reports the status `sealed`.
 - Embedded: no token is forwarded. With `WithEmbeddedQRDB` the calls stay in
   process, so `WithAuthToken` neither rides them nor causes a refusal.
 - `TransportEmbedded` without `WithEmbeddedQRDB` fails all three accessors with

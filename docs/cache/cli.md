@@ -44,7 +44,7 @@ quicbaas cache stats
 |---|---|---|---|
 | `--yes`, `-y` | bool | `false` | Do not ask for confirmation |
 
-Without `--yes` the command asks first, and any answer but yes prints `Cache clear cancelled`. An entity type that the configuration does not enable is refused with `caching is not enabled for entity type`.
+Without `--yes` the command asks first, and any answer but `y` or `yes` prints `Cache clear cancelled`. An entity type that the configuration does not enable is refused with `caching is not enabled for entity type`.
 
 ## `quicbaas cache enable <entity-type>` and `quicbaas cache disable <entity-type>`
 
