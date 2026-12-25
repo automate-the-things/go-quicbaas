@@ -251,22 +251,33 @@ piv_token() {
 # /api/v1/barrier/status. The sealed window serves that route to anyone; once
 # the barrier is unsealed the node boots in full and the route asks for a
 # credential, so a 401 or 403 answer returns 2: the node is unsealed. Any
-# other answer, or none in the time probe_limit allows, returns 1.
+# other answer returns 1 and prints why instead: "status CODE" for its HTTP
+# status, "no-status(curl EXIT)" when curl failed. The body is not printed then.
 barrier_status_body() {
     local url=$1
-    local limit response status
+    local limit response status rc
     local ca=()
 
-    limit=$(probe_limit) || return 1
+    if ! limit=$(probe_limit); then
+        echo "no-status(no time left)"
+        return 1
+    fi
     local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
     [ -z "$cafile" ] || ca=(--cacert "$cafile")
     response=$(curl -s --max-time "$limit" ${ca[@]+"${ca[@]}"} \
-        -w '\n%{http_code}' "${url}/api/v1/barrier/status" 2>/dev/null) || return 1
+        -w '\n%{http_code}' "${url}/api/v1/barrier/status" 2>/dev/null) || {
+        rc=$?
+        echo "no-status(curl ${rc})"
+        return 1
+    }
     status=${response##*$'\n'}
     case $status in
     200) printf '%s' "${response%$'\n'*}" ;;
     401 | 403) return 2 ;;
-    *) return 1 ;;
+    *)
+        echo "status ${status}"
+        return 1
+        ;;
     esac
 }
 
@@ -291,7 +302,7 @@ barriers_unsealed() {
             continue
         fi
         if [ "$rc" -ne 0 ]; then
-            PROGRESS="${PROGRESS} ${url}=no-status"
+            PROGRESS="${PROGRESS} ${url}=${body}"
             continue
         fi
         if printf '%s' "$body" | grep -q '"sealed" *: *false'; then

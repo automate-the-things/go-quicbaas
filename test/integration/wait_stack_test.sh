@@ -116,7 +116,8 @@ EOF
 #
 # The barrier routes play the node whose state is the file $STUB_BARRIER/PORT:
 # "new" (never initialised), "sealed" (initialised), "open" (unsealed), "booted"
-# (the status route asks for a credential) or "stuck" (refuses to unseal).
+# (the status route asks for a credential), "stuck" (refuses to unseal), "error"
+# (the status route answers 503) or "exit-N" (curl fails with exit code N).
 # initialize opens a new barrier, unseal a sealed one, and each appends its name,
 # the port and the body it read to $STUB_BARRIER/posts. The CA file every call
 # verifies with is copied to $STUB_BARRIER/ca.
@@ -156,6 +157,11 @@ case $url in
 	sealed | stuck) printf '{"sealed":true,"initialized_at":"2026-01-02T03:04:05Z"}\n200' ;;
 	open) printf '{"sealed":false,"initialized_at":"2026-01-02T03:04:05Z"}\n200' ;;
 	booted) printf '{"error":"unauthorized"}\n401' ;;
+	error) printf '{"error":"stub-status-body"}\n503' ;;
+	exit-*)
+		printf '\n000'
+		exit "${state#exit-}"
+		;;
 	esac
 	;;
 */api/v1/barrier/initialize | */api/v1/barrier/unseal)
@@ -445,6 +451,38 @@ expect_timeout "sealed node" 2 \
 	"✗ Timeout after 6s waiting for test-node1 test-node2 test-node3 to report the system barrier unsealed: barrier test-node1=unsealed test-node2=unseal:403 test-node3=unsealed" \
 	unseal-services "$ca_path" 6 $nodes
 expect_verified "sealed node"
+
+# expect_reasons LABEL WANT GATE [ARGS...]: the gate times out, and its wait and
+# timeout lines name why each status call failed, as WANT, and print no body.
+expect_reasons() {
+	label=$1
+	want=$2
+	shift 2
+	expect_timeout "$label" 1 "report $barrier_words unsealed: barrier $want" "$@"
+	grep -qF "[0s] waiting for" "$tmp/out" || fail "$label: no wait line"
+	[ "$(grep -cF "barrier $want" "$tmp/out")" = 2 ] ||
+		fail "$label: the wait line does not name the reasons; output: $(tail -n 3 "$tmp/out")"
+	if grep -qF 'stub-status-body' "$tmp/out"; then
+		fail "$label: a response body was printed"
+	fi
+	[ ! -s "$tmp/barrier/posts" ] || fail "$label: a node without a status was initialised or unsealed"
+	expect_verified "$label"
+}
+
+# A status call that fails names its reason: curl's exit code (7 refused, 60
+# certificate rejected), or an HTTP status that is not 200, 401 or 403.
+barrier_states exit-7 exit-60 error
+barrier_words="the system barrier"
+# shellcheck disable=SC2086
+expect_reasons "unseal-services reasons" \
+	"test-node1=no-status(curl 7) test-node2=no-status(curl 60) test-node3=status 503" \
+	unseal-services "$ca_path" 3 $nodes
+barrier_states exit-7 exit-60 error
+barrier_words="its system barrier"
+echo "CA $ca_path of test-node1" >"$tmp/stub-ca.crt"
+WAIT_STACK_CA=$tmp/stub-ca.crt expect_reasons "unseal reasons" \
+	"https://localhost:31080=no-status(curl 7) https://localhost:32080=no-status(curl 60) https://localhost:33080=status 503" \
+	unseal "cluster nodes" 3 https://localhost:31080 https://localhost:32080 https://localhost:33080
 
 # The CA appears only at the second try.
 barrier_states open open open
