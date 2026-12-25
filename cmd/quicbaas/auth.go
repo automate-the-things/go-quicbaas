@@ -24,7 +24,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
-	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 var (
@@ -74,7 +73,7 @@ Examples:
 		RunE: runAuthLoginCommand,
 	}
 
-	cmd.Flags().StringVar(&authTokenFile, "token-file", "", "Token file location (default: ~/.quicbaas/token)")
+	cmd.Flags().StringVar(&authTokenFile, "token-file", "", "Token store directory (default: ~/.quicbaas/token)")
 	cmd.Flags().BoolVar(&authNoStore, "no-store", false, "Don't store token, print to stdout instead")
 
 	return cmd
@@ -113,7 +112,7 @@ Examples:
 		RunE: runAuthLogoutCommand,
 	}
 
-	cmd.Flags().StringVar(&authTokenFile, "token-file", "", "Custom token file location (default: ~/.quicbaas/token)")
+	cmd.Flags().StringVar(&authTokenFile, "token-file", "", "Custom token store directory (default: ~/.quicbaas/token)")
 
 	return cmd
 }
@@ -163,9 +162,9 @@ func runAuthLogoutCommand(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Remove local token file
-	if err := os.Remove(tokenFile); err != nil && !os.IsNotExist(err) {
-		return errors.Wrapf(err, errors.ErrInternal, "auth.logout", "failed to remove token file")
+	// Remove the local session
+	if err := cli.DeleteToken(tokenFile); err != nil {
+		return err
 	}
 
 	fmt.Println("Logged out successfully")
@@ -194,7 +193,7 @@ Examples:
 		RunE: runAuthStatusCommand,
 	}
 
-	cmd.Flags().StringVar(&authTokenFile, "token-file", "", "Custom token file location (default: ~/.quicbaas/token)")
+	cmd.Flags().StringVar(&authTokenFile, "token-file", "", "Custom token store directory (default: ~/.quicbaas/token)")
 	cmd.Flags().StringVar(&authOutputFormat, "output", "table", "Output format (json, table)")
 
 	return cmd

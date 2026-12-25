@@ -1676,8 +1676,8 @@ clients and use `/api/v1/iam/refresh`.
 #### CLI / MCP
 
 - `quicbaas auth login` writes `access_token`, `refresh_token`, `expires_at`,
-  and `token_type` into the `cli.TokenData` envelope at `~/.quicbaas/token` on
-  every successful login, and prints no token to stdout unless `--show-token`
+  and `token_type` as the one `cli.TokenData` record of the DAO-backed store
+  directory `~/.quicbaas/token` on every successful login, and prints no token to stdout unless `--show-token`
   is passed. `--save-token` is deprecated and ignored:
   storing the credential is unconditional.
 - `loadStoredAuthToken()` resolves through `cli.TokenManager`: a token inside
