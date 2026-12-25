@@ -16,6 +16,8 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -1767,4 +1769,205 @@ func TestMockStorage_DeleteCoverage(t *testing.T) {
 	// Get should fail after delete
 	_, err = storage.Get("del-key")
 	assert.Error(t, err)
+}
+
+func newLocalTestManager(t *testing.T, workDir, storagePath string) *BackupManager {
+	t.Helper()
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+	require.NoError(t, memStorage.Set([]byte("key1"), []byte("value1")))
+	mgr, err := NewBackupManager(&Config{
+		StorageBackend:     "local",
+		DefaultCompression: CompressionNone,
+		DefaultEncryption:  EncryptionNone,
+		WorkDir:            workDir,
+		Timeout:            time.Minute,
+		StorageConfig:      map[string]string{"path": storagePath},
+	}, memStorage, &mockRaftNode{shardCount: 1}, log)
+	require.NoError(t, err)
+	return mgr
+}
+
+// TestBackupManager_CloseKeepsBackupsInSharedTree pins that a work directory
+// sharing a tree with the local storage path (the layout older releases used)
+// is accepted, and that Close leaves the backups in it: a new manager on the
+// same config lists and restores them.
+func TestBackupManager_CloseKeepsBackupsInSharedTree(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	root := t.TempDir()
+	cases := []struct {
+		name    string
+		workDir string
+		path    string
+	}{
+		{"storage path is the work dir", filepath.Join(root, "a"), filepath.Join(root, "a")},
+		{"work dir inside storage path", filepath.Join(root, "b", "work"), filepath.Join(root, "b")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+			require.NoError(t, memStorage.Set([]byte("key1"), []byte("value1")))
+			newConfig := func() *Config {
+				return &Config{
+					StorageBackend:     "local",
+					DefaultCompression: CompressionNone,
+					DefaultEncryption:  EncryptionNone,
+					WorkDir:            tc.workDir,
+					Timeout:            time.Minute,
+					StorageConfig:      map[string]string{"path": tc.path, "prefix": "backups"},
+				}
+			}
+
+			mgr, err := NewBackupManager(newConfig(), memStorage, &mockRaftNode{shardCount: 1}, log)
+			require.NoError(t, err)
+			b, err := mgr.CreateBackup(ctx, BackupTypeFull)
+			require.NoError(t, err)
+			require.NoError(t, mgr.Close())
+
+			mgr2, err := NewBackupManager(newConfig(), memStorage, &mockRaftNode{shardCount: 1}, log)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = mgr2.Close() })
+			list, err := mgr2.ListBackups(ctx, 0)
+			require.NoError(t, err)
+			ids := make([]string, 0, len(list.Backups))
+			for _, item := range list.Backups {
+				ids = append(ids, item.ID)
+			}
+			require.Contains(t, ids, b.ID)
+
+			require.NoError(t, memStorage.Set([]byte("key1"), []byte("changed")))
+			require.NoError(t, mgr2.RestoreBackup(ctx, b.ID, nil))
+			got, err := memStorage.Get([]byte("key1"))
+			require.NoError(t, err)
+			assert.Equal(t, "value1", string(got))
+		})
+	}
+}
+
+// TestBackupManager_CloseKeepsWorkDirContents pins that the manager
+// adds nothing to the work directory and Close removes nothing from it: a
+// file an earlier release left there survives.
+func TestBackupManager_CloseKeepsWorkDirContents(t *testing.T) {
+	workDir := t.TempDir()
+	old := filepath.Join(workDir, "old-backup", "data")
+	require.NoError(t, os.MkdirAll(filepath.Dir(old), 0o750))
+	require.NoError(t, os.WriteFile(old, []byte("kept"), 0o600))
+
+	mgr := newLocalTestManager(t, workDir, t.TempDir())
+
+	// The manager writes nothing of its own into the work directory.
+	entries, err := os.ReadDir(workDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "the manager must not create entries in the work directory")
+	assert.Equal(t, "old-backup", entries[0].Name())
+
+	require.NoError(t, mgr.Close())
+	_, err = os.Stat(old)
+	assert.NoError(t, err, "a file in the work directory must survive Close")
+}
+
+// TestBackupManager_CloseKeepsBackupsBehindSymlink pins that a storage path
+// reaching into the work directory through a symlink keeps its backups when
+// the manager closes.
+func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
+	workDir := t.TempDir()
+	target := filepath.Join(workDir, "store")
+	require.NoError(t, os.MkdirAll(target, 0o750))
+	link := filepath.Join(t.TempDir(), "store-link")
+	require.NoError(t, os.Symlink(target, link))
+
+	mgr := newLocalTestManager(t, workDir, link)
+	b, err := mgr.CreateBackup(context.Background(), BackupTypeFull)
+	require.NoError(t, err)
+	require.NoError(t, mgr.Close())
+
+	var files []string
+	require.NoError(t, filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, filepath.Base(p))
+		}
+		return err
+	}))
+	assert.Contains(t, files, "data")
+	assert.Contains(t, files, "metadata.json")
+
+	reopened := newLocalTestManager(t, workDir, link)
+	defer reopened.Close()
+	got, err := reopened.getBackupMetadata(context.Background(), b.ID)
+	require.NoError(t, err)
+	assert.Equal(t, b.ID, got.ID)
+	rc, err := reopened.backend.GetWithContext(context.Background(), reopened.dataKey(b.ID))
+	require.NoError(t, err)
+	_ = rc.Close()
+}
+
+// cancelOnDataPutStorage cancels the caller's context during the data Put,
+// fails the metadata Put with context.Canceled, and honours a canceled
+// context on Delete, as a real provider does.
+type cancelOnDataPutStorage struct {
+	*MockStorage
+	cancel  context.CancelFunc
+	metaKey string
+}
+
+func (s *cancelOnDataPutStorage) PutWithContext(ctx context.Context, key string, r io.Reader) error {
+	if key == s.metaKey {
+		return context.Canceled
+	}
+	err := s.MockStorage.PutWithContext(ctx, key, r)
+	s.cancel()
+	return err
+}
+
+func (s *cancelOnDataPutStorage) DeleteWithContext(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.MockStorage.DeleteWithContext(ctx, key)
+}
+
+// TestUploadBackup_CanceledMetadataPutCleansUpData pins that a metadata Put
+// failed by a canceled caller still removes the data object it uploaded.
+func TestUploadBackup_CanceledMetadataPutCleansUpData(t *testing.T) {
+	manager, _, _ := setupTestBackupManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &cancelOnDataPutStorage{MockStorage: NewMockStorage(), cancel: cancel}
+	manager.backend = store
+
+	b := &Backup{ID: "bk-cancel"}
+	store.metaKey = manager.metadataKey(b.ID)
+	err := manager.uploadBackup(ctx, b, bytes.NewReader([]byte("payload")))
+	require.Error(t, err)
+	exists, err := store.Exists(context.Background(), manager.dataKey(b.ID))
+	require.NoError(t, err)
+	assert.False(t, exists, "the data object must be cleaned up after a failed metadata Put")
+}
+
+// TestVerifyBackup_StorageFailureSetsStorageError pins that a backup that
+// cannot be read reports the storage failure in StorageError.
+func TestVerifyBackup_StorageFailureSetsStorageError(t *testing.T) {
+	manager, _, _ := setupTestBackupManager(t)
+	ctx := context.Background()
+
+	// The metadata is there but the data object is not: a download failure.
+	store := NewMockStorageWithErrors()
+	manager.backend = store
+	meta, err := json.Marshal(&Backup{ID: "bk-nodata", Checksum: "c"})
+	require.NoError(t, err)
+	require.NoError(t, store.PutWithContext(ctx, manager.metadataKey("bk-nodata"), bytes.NewReader(meta)))
+	vr, err := manager.VerifyBackup(ctx, "bk-nodata")
+	require.NoError(t, err)
+	assert.False(t, vr.Valid)
+	assert.Error(t, vr.StorageError, "a download failure sets StorageError")
+
+	// Every read fails.
+	store.SetGetError(errors.New("access denied"))
+	vr, err = manager.VerifyBackup(ctx, "bk-nodata")
+	require.NoError(t, err)
+	assert.False(t, vr.Valid)
+	assert.Error(t, vr.StorageError)
 }

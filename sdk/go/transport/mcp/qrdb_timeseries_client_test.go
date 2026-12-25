@@ -15,6 +15,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	qrdbtimeseries "github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -51,7 +52,7 @@ func newQTSServer(t *testing.T, tools []string, fn func(tool string, args map[st
 	for _, name := range tools {
 		srv.AddTool(mcpgo.NewTool(name), handler)
 	}
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv,
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv,
 		mcpserver.WithHTTPContextFunc(func(ctx context.Context, r *http.Request) context.Context {
 			return context.WithValue(ctx, qtsAuthKey{}, r.Header.Get("Authorization"))
 		}),
@@ -299,7 +300,7 @@ func newQTSErrServer(t *testing.T, tools []string, msg string) string {
 	for _, name := range tools {
 		srv.AddTool(mcpgo.NewTool(name), handler)
 	}
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	t.Cleanup(httpSrv.Close)
 	return httpSrv.URL
 }

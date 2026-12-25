@@ -57,6 +57,7 @@ type agentServiceImpl struct {
 	kvStore          interfaces.KVStore // KV store for job persistence
 	workflowLoader   *WorkflowLoader    // workflow loader for job resumption
 	promptResolver   PromptResolver     // where a job's prompt set is resolved; nil = embedded
+	intakePolicy     IntakePolicy       // the intake decision through the policy engine; nil = Go default
 	logger           interfaces.Logger
 	eventSubscribers sync.Map // map[string]*subscriberList keyed by tenantID/jobID
 	sandboxPolicy    SandboxPolicy

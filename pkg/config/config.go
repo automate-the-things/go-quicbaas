@@ -958,15 +958,6 @@ type SDLCConfig struct {
 	// Default: sdlc.DefaultUnblockSweepInterval (10m). Zero takes the default.
 	UnblockSweepInterval time.Duration `mapstructure:"unblock_sweep_interval"`
 
-	// TrainSweepInterval is how often the merge-train backstop visits every
-	// trained project and starts a train where a change waits in the queue
-	// with no train running. A queued change ordinarily wakes its train at
-	// once; this pass closes the window in which that wake is refused because
-	// a finishing train still holds the project.
-	//
-	// Default: sdlc.DefaultTrainSweepInterval (5m). Zero takes the default.
-	TrainSweepInterval time.Duration `mapstructure:"train_sweep_interval"`
-
 	// WorkerImage configures the scheduled, gated refresh of the Software
 	// Factory worker image (pkg/sdlc/workerimage).
 	WorkerImage SDLCWorkerImage `mapstructure:"worker_image"`
@@ -1264,7 +1255,6 @@ var SDLCKeys = []string{
 	"sdlc.triage_sweep_interval",
 	"sdlc.review_sweep_interval",
 	"sdlc.unblock_sweep_interval",
-	"sdlc.train_sweep_interval",
 	"sdlc.webhook.max_body",
 	"sdlc.webhook.public_url",
 	"sdlc.forge.read_timeout",
@@ -1608,9 +1598,8 @@ type OrchestrationConfig struct {
 	// tenant-writable — is accepted, matched exactly, and re-checked where
 	// it would execute.
 	//
-	// Default: the standard verification shapes (make test / make build /
-	// make lint / make security). An empty list configured explicitly
-	// refuses every command.
+	// Default: empty, so every command is refused until the operator names
+	// it (owner decision F7).
 	VerificationCommands []string `mapstructure:"verification_commands"`
 
 	// AgentShellAllow is the shell command prefixes a Claude Code worker
@@ -2008,7 +1997,7 @@ type StorageBackendConfig struct {
 	Type string `mapstructure:"type"`
 
 	// Config contains type-specific configuration as key-value pairs.
-	// This maps directly to go-objstore factory configuration.
+	// These are passed as the provider settings of go-qrdb's object-storage engine.
 	Config map[string]string `mapstructure:"config"`
 
 	// Description is an optional human-readable description of this backend.

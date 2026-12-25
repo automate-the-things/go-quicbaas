@@ -27,12 +27,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
-
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -141,7 +140,7 @@ func (m *objstoreMockCatalogManager) Get(ctx context.Context, key string) (*cata
 	defer m.mu.RUnlock()
 	entry, ok := m.entries[key]
 	if !ok {
-		return nil, errors.New("not found")
+		return nil, catalog.NewEntryNotFoundError(key)
 	}
 	return entry, nil
 }
@@ -389,13 +388,13 @@ type objstoreMockBackendManager struct {
 	backends map[string]*objstoreMockBackendEntry
 	closed   bool
 
-	getBackendFn       func(name string) (common.Storage, error)
+	getBackendFn       func(name string) (objectstore.Store, error)
 	getBackendConfigFn func(name string) (*catalog.BackendConfig, error)
 	checkHealthFn      func(ctx context.Context, name string) (*catalog.BackendHealth, error)
 }
 
 type objstoreMockBackendEntry struct {
-	storage common.Storage
+	storage objectstore.Store
 	config  *catalog.BackendConfig
 }
 
@@ -405,13 +404,13 @@ func newObjstoreMockBackendManager() *objstoreMockBackendManager {
 	}
 }
 
-func (m *objstoreMockBackendManager) AddBackend(name string, storage common.Storage, cfg *catalog.BackendConfig) {
+func (m *objstoreMockBackendManager) AddBackend(name string, storage objectstore.Store, cfg *catalog.BackendConfig) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.backends[name] = &objstoreMockBackendEntry{storage: storage, config: cfg}
 }
 
-func (m *objstoreMockBackendManager) GetBackend(name string) (common.Storage, error) {
+func (m *objstoreMockBackendManager) GetBackend(name string) (objectstore.Store, error) {
 	if m.getBackendFn != nil {
 		return m.getBackendFn(name)
 	}
@@ -455,7 +454,7 @@ func (m *objstoreMockBackendManager) UnregisterBackend(name string) error {
 	return nil
 }
 
-func (m *objstoreMockBackendManager) SelectBackend(criteria *catalog.SelectionCriteria) (string, common.Storage, error) {
+func (m *objstoreMockBackendManager) SelectBackend(criteria *catalog.SelectionCriteria) (string, objectstore.Store, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for name, entry := range m.backends {
@@ -505,10 +504,10 @@ func (m *objstoreMockBackendManager) Close() error {
 }
 
 // =============================================================================
-// Mock Storage Backend for ObjectStorage Unit Testing (implements common.Storage)
+// Mock Storage Backend for ObjectStorage Unit Testing (implements objectstore.Store)
 // =============================================================================
 
-// objstoreMockStorage implements common.Storage for testing.
+// objstoreMockStorage implements objectstore.Store for testing.
 type objstoreMockStorage struct {
 	mu      sync.RWMutex
 	objects map[string][]byte
@@ -540,17 +539,17 @@ func newObjstoreMockStorage() *objstoreMockStorage {
 	}
 }
 
-// Configure implements common.Storage
+// Configure implements objectstore.Store
 func (m *objstoreMockStorage) Configure(settings map[string]string) error {
 	return nil
 }
 
-// Put implements common.Storage
+// Put implements objectstore.Store
 func (m *objstoreMockStorage) Put(key string, reader io.Reader) error {
 	return m.PutWithContext(tenantctx.WithSystem(context.Background()), key, reader)
 }
 
-// PutWithContext implements common.Storage
+// PutWithContext implements objectstore.Store
 func (m *objstoreMockStorage) PutWithContext(ctx context.Context, key string, reader io.Reader) error {
 	if m.putWithContextFn != nil {
 		return m.putWithContextFn(ctx, key, reader)
@@ -565,17 +564,12 @@ func (m *objstoreMockStorage) PutWithContext(ctx context.Context, key string, re
 	return nil
 }
 
-// PutWithMetadata implements common.Storage
-func (m *objstoreMockStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	return m.PutWithContext(ctx, key, data)
-}
-
-// Get implements common.Storage
+// Get implements objectstore.Store
 func (m *objstoreMockStorage) Get(key string) (io.ReadCloser, error) {
 	return m.GetWithContext(tenantctx.WithSystem(context.Background()), key)
 }
 
-// GetWithContext implements common.Storage
+// GetWithContext implements objectstore.Store
 func (m *objstoreMockStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
 	if m.getWithContextFn != nil {
 		return m.getWithContextFn(ctx, key)
@@ -589,28 +583,23 @@ func (m *objstoreMockStorage) GetWithContext(ctx context.Context, key string) (i
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-// GetMetadata implements common.Storage
-func (m *objstoreMockStorage) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
+// GetMetadata implements objectstore.MetadataReader
+func (m *objstoreMockStorage) GetMetadata(ctx context.Context, key string) (*objectstore.Metadata, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	data, ok := m.objects[key]
 	if !ok {
 		return nil, errors.New("not found")
 	}
-	return &common.Metadata{Size: int64(len(data)), LastModified: m.lastModified[key]}, nil
+	return &objectstore.Metadata{Size: int64(len(data)), LastModified: m.lastModified[key]}, nil
 }
 
-// UpdateMetadata implements common.Storage
-func (m *objstoreMockStorage) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	return nil
-}
-
-// Delete implements common.Storage
+// Delete implements objectstore.Store
 func (m *objstoreMockStorage) Delete(key string) error {
 	return m.DeleteWithContext(tenantctx.WithSystem(context.Background()), key)
 }
 
-// DeleteWithContext implements common.Storage
+// DeleteWithContext implements objectstore.Store
 func (m *objstoreMockStorage) DeleteWithContext(ctx context.Context, key string) error {
 	if m.deleteWithContextFn != nil {
 		return m.deleteWithContextFn(ctx, key)
@@ -621,7 +610,7 @@ func (m *objstoreMockStorage) DeleteWithContext(ctx context.Context, key string)
 	return nil
 }
 
-// Exists implements common.Storage
+// Exists implements objectstore.Store
 func (m *objstoreMockStorage) Exists(ctx context.Context, key string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -629,12 +618,12 @@ func (m *objstoreMockStorage) Exists(ctx context.Context, key string) (bool, err
 	return ok, nil
 }
 
-// List implements common.Storage
+// List implements objectstore.Store
 func (m *objstoreMockStorage) List(prefix string) ([]string, error) {
 	return m.ListWithContext(tenantctx.WithSystem(context.Background()), prefix)
 }
 
-// ListWithContext implements common.Storage
+// ListWithContext implements objectstore.Store
 func (m *objstoreMockStorage) ListWithContext(ctx context.Context, prefix string) ([]string, error) {
 	if m.listWithContextFn != nil {
 		return m.listWithContextFn(ctx, prefix)
@@ -650,37 +639,9 @@ func (m *objstoreMockStorage) ListWithContext(ctx context.Context, prefix string
 	return keys, nil
 }
 
-// ListWithOptions implements common.Storage
-func (m *objstoreMockStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	keys, err := m.ListWithContext(ctx, opts.Prefix)
-	if err != nil {
-		return nil, err
-	}
-	objects := make([]*common.ObjectInfo, len(keys))
-	for i, key := range keys {
-		objects[i] = &common.ObjectInfo{Key: key}
-	}
-	return &common.ListResult{Objects: objects}, nil
-}
-
-// Archive implements common.Storage
-func (m *objstoreMockStorage) Archive(key string, destination common.Archiver) error {
-	return nil
-}
-
-// AddPolicy implements common.LifecycleManager
-func (m *objstoreMockStorage) AddPolicy(policy common.LifecyclePolicy) error {
-	return nil
-}
-
 // RemovePolicy implements common.LifecycleManager
 func (m *objstoreMockStorage) RemovePolicy(policyID string) error {
 	return nil
-}
-
-// GetPolicies implements common.LifecycleManager
-func (m *objstoreMockStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
-	return nil, nil
 }
 
 // ApplyPolicies implements common.LifecycleManager
@@ -1059,7 +1020,7 @@ func TestPutObject_BackendUnavailable(t *testing.T) {
 	logger := newObjstoreMockLogger()
 
 	// Configure backend to return error
-	backendMgr.getBackendFn = func(name string) (common.Storage, error) {
+	backendMgr.getBackendFn = func(name string) (objectstore.Store, error) {
 		return nil, errors.New("backend unavailable")
 	}
 
@@ -1166,6 +1127,62 @@ func TestGetObject_Success(t *testing.T) {
 	assert.Equal(t, "test:get", resp.Key)
 	assert.Equal(t, testData, resp.Value)
 	assert.Equal(t, "text/plain", resp.ContentType)
+}
+
+// TestObjectStorage_GetAccessTimeDoesNotRestoreOverwrittenEntry checks that
+// the asynchronous access-time update after a GetObject cannot write back a
+// stale catalog entry over the one a following PutObject stored. The mock
+// catalog's access-time update is a slow read-modify-write, so without the
+// key lock a racing PutObject lands between its read and its write.
+func TestObjectStorage_GetAccessTimeDoesNotRestoreOverwrittenEntry(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		svc, catalogMgr, _, _ := createObjstoreTestService(t)
+		catalogMgr.updateAccessTimeFn = func(_ context.Context, key string) error {
+			catalogMgr.mu.RLock()
+			cur, ok := catalogMgr.entries[key]
+			var snapshot catalog.CatalogEntry
+			if ok {
+				snapshot = *cur
+			}
+			catalogMgr.mu.RUnlock()
+			if !ok {
+				return errors.New("not found")
+			}
+			time.Sleep(5 * time.Millisecond)
+			snapshot.LastAccessAt = time.Now().UnixNano()
+			catalogMgr.mu.Lock()
+			catalogMgr.entries[key] = &snapshot
+			catalogMgr.mu.Unlock()
+			return nil
+		}
+		ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+		const key = "test:overwritten"
+		// The catalog holds the entry under the tenant's scoped key.
+		scopedKey := osTenantScopedKey("tenant1", key)
+
+		_, err := svc.PutObject(ctx, &PutObjectRequest{Key: key, Value: []byte("v1"), TenantID: "tenant1"})
+		require.NoError(t, err)
+		_, err = svc.GetObject(ctx, &GetObjectRequest{Key: key})
+		require.NoError(t, err)
+		_, err = svc.PutObject(ctx, &PutObjectRequest{Key: key, Value: []byte("v2"), TenantID: "tenant1"})
+		require.NoError(t, err)
+
+		catalogMgr.mu.RLock()
+		v2Ref := catalogMgr.entries[scopedKey].PrimaryStore.ObjectRef
+		catalogMgr.mu.RUnlock()
+
+		// Let any in-flight access-time update finish.
+		time.Sleep(20 * time.Millisecond)
+		require.Eventually(t, func() bool {
+			resp, err := svc.GetObject(ctx, &GetObjectRequest{Key: key})
+			if err != nil || !bytes.Equal(resp.Value, []byte("v2")) {
+				return false
+			}
+			catalogMgr.mu.RLock()
+			defer catalogMgr.mu.RUnlock()
+			return catalogMgr.entries[scopedKey].PrimaryStore.ObjectRef == v2Ref
+		}, 2*time.Second, 10*time.Millisecond, "iteration %d", i)
+	}
 }
 
 func TestGetObject_NotFound(t *testing.T) {
@@ -1777,6 +1794,33 @@ func TestReplicateObject_Success(t *testing.T) {
 
 	assert.Equal(t, "test:replicate", resp.Key)
 	assert.Equal(t, "completed", resp.Status)
+}
+
+// TestGetObject_FailoverReadsTheReplicaObjectRef: with the primary
+// backend unavailable, GetObject reads the active replica, and the
+// replica holds its copy under its own ObjectRef, not the primary's.
+func TestGetObject_FailoverReadsTheReplicaObjectRef(t *testing.T) {
+	catalogMgr := newObjstoreMockCatalogManager()
+	backendMgr := newObjstoreMockBackendManager()
+	replicaStorage := newObjstoreMockStorage()
+	// The primary store "local" is not registered: its backend is down.
+	backendMgr.AddBackend("s3", replicaStorage, &catalog.BackendConfig{Type: "s3", Enabled: true})
+
+	svc, err := NewObjectStorageService(catalogMgr, backendMgr, newObjstoreMockConfigResolver(), nil, newObjstoreMockLogger())
+	require.NoError(t, err)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	data := []byte("replicated bytes")
+	require.NoError(t, replicaStorage.PutWithContext(ctx, "replica-ref", bytes.NewReader(data)))
+
+	entry := catalog.NewCatalogEntry("test:failover", int64(len(data)), nil)
+	entry.PrimaryStore = catalog.StoreLocation{Store: "local", ObjectRef: "primary-ref", Status: catalog.LocationStatusActive}
+	entry.Replicas = []catalog.StoreLocation{{Store: "s3", ObjectRef: "replica-ref", Status: catalog.LocationStatusActive}}
+	require.NoError(t, catalogMgr.Put(ctx, entry))
+
+	resp, err := svc.GetObject(ctx, &GetObjectRequest{Key: "test:failover"})
+	require.NoError(t, err)
+	assert.Equal(t, data, resp.Value)
 }
 
 func TestReplicateObject_NotFound(t *testing.T) {
@@ -3747,7 +3791,7 @@ func TestArchiveObject_TargetBackendUnavailable(t *testing.T) {
 	})
 
 	// Configure backend manager to fail on archive store lookup
-	backendMgr.getBackendFn = func(name string) (common.Storage, error) {
+	backendMgr.getBackendFn = func(name string) (objectstore.Store, error) {
 		if name == "nonexistent-archive" {
 			return nil, errors.New("backend not found")
 		}

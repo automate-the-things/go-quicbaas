@@ -18,6 +18,8 @@ package catalog
 import (
 	"strings"
 	"unicode"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 )
 
 // Key format constants.
@@ -179,6 +181,13 @@ func (k *ObjectKey) Validate() error {
 func IsValidNamespace(ns string) bool {
 	if ns == "" {
 		return false
+	}
+	// The OCI registry's namespace is the one name allowed to start with an
+	// underscore. Every other namespace starts with a letter or digit, so no
+	// ordinary object could ever be stored under it; the object service
+	// refuses it to every caller but the registry.
+	if ns == objectscope.RegistryScope {
+		return true
 	}
 
 	for i, r := range ns {

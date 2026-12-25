@@ -75,15 +75,10 @@
 // AttestationService is mounted beside KeyManagement because the
 // pinned go-xkms serves only KeystoreService.AttestKey and none of the
 // Verifier RPCs (endorsements, reference values, AppraiseQuote) the CLI calls
-// by the quicbaas.attestation.v1 name.
-//
-// Crypto (quicbaas.kms.v1.Crypto, built with NewCryptoServer and gated on
-// the facade's Crypto(), as lifecycle.go does) is mounted for the same
-// reason: the CLI's KMS encrypt/decrypt (pkg/api/grpc client_kms.go,
-// client_crypto.go) calls that proto name, which go-xkms does not register,
-// so the node answered Unimplemented. Every RPC carries a
-// (qrdb.v1.permission) option in kms.proto, already in this module's
-// derived set, and passes the same authz chain.
+// by the quicbaas.attestation.v1 name. Crypto is mounted beside them too
+// because the pinned go-xkms serves no quicbaas.kms.v1 name, so the CLI's
+// encrypt/decrypt/wrap/unwrap/derive calls on quicbaas.kms.v1.Crypto would
+// otherwise reach the node as Unimplemented.
 //
 // CertificateService, TrustService, and PIVService (the quicbaas.v1
 // wrappers over the SAME composed go-xkms library, xkms.Get(), that go-xkms's
@@ -97,7 +92,8 @@
 // caller gets Unimplemented for these names exactly as before and uses
 // go-xkms's canonical surface instead. They never reach QUIC, no method of
 // theirs is public, and no permission or role grant is derived from them
-// (module_grants.go).
+// (module_grants.go). Crypto, mounted for every gRPC peer as said above,
+// stays off QUIC too (grpcOnly): the CLI reaches it over gRPC.
 //
 // FIDO2Service is the other xkms-backed surface registered here: quicbaas's
 // own tenant-scoped LOGIN ceremony (the WebAuthn analogue of the Login
@@ -176,6 +172,7 @@ package apimodule
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync/atomic"
 
@@ -421,6 +418,7 @@ type grpcServers struct {
 	objectStorage      pb.ObjectStorageServiceServer
 	objectStorageAdmin pb.ObjectStorageAdminServer
 	ollama             pb.OllamaServiceServer
+	rag                pb.RAGServiceServer
 	secretsManagement  pb.SecretsManagementServer
 	keyManagement      pb.KeyManagementServer
 	crypto             pb.CryptoServer
@@ -434,6 +432,8 @@ type grpcServers struct {
 	certificate        pb.CertificateServiceServer
 	trust              pb.TrustServiceServer
 	piv                pb.PIVServiceServer
+	services           pb.ServicesServiceServer
+	ociRegistry        pb.OCIRegistryServiceServer
 }
 
 // HostGRPCServers carries the gRPC servers the host builds from IAM state
@@ -448,6 +448,9 @@ type HostGRPCServers struct {
 	IAM        iampb.IAMServiceServer
 	Audit      iampb.AuditServiceServer
 	PEP        iampb.PEPServiceServer
+	// PolicyDocuments serves a tenant's signed policy documents; the host
+	// builds it over its documents service, which IAM state does not back.
+	PolicyDocuments pb.PolicyDocumentServiceServer
 }
 
 // HostGRPCResolver returns the host's gRPC servers. The module calls it on
@@ -491,7 +494,9 @@ type grpcRegistration struct {
 	// grpcOnly keeps the service off the QUIC projection: QUIC's startup
 	// assertion refuses a unary method without a (qrdb.v1.permission)
 	// option, and IAMService leaves most of its RPCs unannotated
-	// (default-denied on gRPC and Unix).
+	// (default-denied on gRPC and Unix). Crypto is grpcOnly as well: the CLI
+	// reaches it over gRPC, and the quicbaas.v1 xkms wrapper names never
+	// reach QUIC.
 	grpcOnly bool
 	// unixOnly implies grpcOnly, and additionally serves the service to
 	// Unix-socket peers only (unixPeerOnly): a peer on any other network
@@ -520,9 +525,10 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &pb.ObjectStorageService_ServiceDesc, capability: "object-storage", pick: func(s *grpcServers) any { return s.objectStorage }},
 	{desc: &pb.ObjectStorageAdmin_ServiceDesc, capability: "object-storage-admin", pick: func(s *grpcServers) any { return s.objectStorageAdmin }},
 	{desc: &pb.OllamaService_ServiceDesc, capability: "ollama", pick: func(s *grpcServers) any { return s.ollama }},
+	{desc: &pb.RAGService_ServiceDesc, capability: "rag", pick: func(s *grpcServers) any { return s.rag }},
 	{desc: &pb.SecretsManagement_ServiceDesc, capability: "secrets-management", pick: func(s *grpcServers) any { return s.secretsManagement }},
 	{desc: &pb.KeyManagement_ServiceDesc, capability: "key-management", pick: func(s *grpcServers) any { return s.keyManagement }},
-	{desc: &pb.Crypto_ServiceDesc, capability: "crypto", pick: func(s *grpcServers) any { return s.crypto }},
+	{desc: &pb.Crypto_ServiceDesc, capability: "crypto", pick: func(s *grpcServers) any { return s.crypto }, grpcOnly: true},
 	{desc: &pb.AttestationService_ServiceDesc, capability: "attestation", pick: func(s *grpcServers) any { return s.attestation }},
 	{desc: &pb.VectorDB_ServiceDesc, capability: "vector", pick: func(s *grpcServers) any { return s.vectorDB }},
 	{desc: &pb.VectorAdmin_ServiceDesc, capability: "vector-admin", pick: func(s *grpcServers) any { return s.vectorAdmin }},
@@ -530,11 +536,15 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &pb.AgentCatalogService_ServiceDesc, capability: "agent-catalog", pick: func(s *grpcServers) any { return s.agentCatalog }},
 	{desc: &pb.SDLCService_ServiceDesc, capability: "sdlc", pick: func(s *grpcServers) any { return s.sdlc }},
 	{desc: &pb.RegistryService_ServiceDesc, capability: "registry", pick: func(s *grpcServers) any { return s.registry }},
+	{desc: &pb.ServicesService_ServiceDesc, capability: "services", pick: func(s *grpcServers) any { return s.services }},
+	// Exchange carries /v2 over gRPC; HTTP/3 clients reach /v2 directly.
+	{desc: &pb.OCIRegistryService_ServiceDesc, capability: "oci-registry", pick: func(s *grpcServers) any { return s.ociRegistry }, grpcOnly: true},
 	{desc: &iampb.FederationService_ServiceDesc, capability: "federation", hostPick: func(h HostGRPCServers) any { return h.Federation }},
 	{desc: &iampb.SessionService_ServiceDesc, capability: "session", hostPick: func(h HostGRPCServers) any { return h.Session }},
 	{desc: &iampb.IAMService_ServiceDesc, capability: "iam", hostPick: func(h HostGRPCServers) any { return h.IAM }, grpcOnly: true},
 	{desc: &iampb.AuditService_ServiceDesc, capability: "audit", hostPick: func(h HostGRPCServers) any { return h.Audit }, grpcOnly: true},
 	{desc: &iampb.PEPService_ServiceDesc, capability: "pep", hostPick: func(h HostGRPCServers) any { return h.PEP }, grpcOnly: true},
+	{desc: &pb.PolicyDocumentService_ServiceDesc, capability: "policy_documents", hostPick: func(h HostGRPCServers) any { return h.PolicyDocuments }, grpcOnly: true},
 	{desc: &pb.CertificateService_ServiceDesc, capability: "certificate", pick: func(s *grpcServers) any { return s.certificate }, unixOnly: true},
 	{desc: &pb.TrustService_ServiceDesc, capability: "trust", pick: func(s *grpcServers) any { return s.trust }, unixOnly: true},
 	{desc: &pb.PIVService_ServiceDesc, capability: "piv", pick: func(s *grpcServers) any { return s.piv }, unixOnly: true},
@@ -565,6 +575,8 @@ var publicGRPCMethods = []string{
 	"/quicbaas.iam.v1.IAMService/ActivateFIDO2Begin",
 	"/quicbaas.iam.v1.IAMService/ActivateFIDO2Finish",
 	"/quicbaas.iam.v1.IAMService/ActivatePIV",
+	// Public like the /v2 REST routes: the registry gates each request itself.
+	"/quicbaas.ociregistry.v1.OCIRegistryService/Exchange",
 }
 
 // PublicGRPCMethods implements qrdbsdk.ModuleGRPCPublicMethodLister. It
@@ -601,7 +613,7 @@ func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 // go-qrdb's QUIC frame transport. The QUIC server's registrar projects each
 // unary method, authorized by its (qrdb.v1.permission) option; it skips the
 // methods PublicGRPCMethods lists (QUIC is mTLS-only) and every streaming
-// method. Services marked grpcOnly (IAMService) are not projected.
+// method. Services marked grpcOnly (IAMService, Crypto) are not projected.
 func (m *Module) RegisterQUIC(reg grpc.ServiceRegistrar) {
 	for _, entry := range grpcRegistrations {
 		if entry.grpcOnly || entry.unixOnly {
@@ -806,6 +818,10 @@ func (m *Module) bind() (*grpcServers, error) {
 	// exactly like the other broker capabilities above, and is unconditionally
 	// nil without the tag — matching lifecycle_rag_noop.go's registerOllamaService.
 	built.ollama = buildOllamaServer(svc.Ollama(), m.log)
+	// buildRAGServer (module_rag_rag.go / module_rag_norag.go) mounts
+	// quicbaas.rag.v1.RAGService under -tags rag, as lifecycle_rag.go's
+	// registerRAGService does on the Unix socket; nil without the tag.
+	built.rag = buildRAGServer(svc, m.log)
 
 	// SecretsManagement is quicbaas's own public wire API over the composed
 	// go-xkms library — registered here exactly like the seven broker
@@ -816,9 +832,9 @@ func (m *Module) bind() (*grpcServers, error) {
 	// Unix-socket peers only (unixOnly in grpcRegistrations; see the
 	// package doc): the Unix SDK still calls these legacy wire names. They
 	// use the legacy constructors and lifecycle.go's nil-gating; TCP callers
-	// use go-xkms's canonical surface, and QUIC never projects them.
-	// Crypto and AttestationService are bound below: go-xkms serves no
-	// quicbaas.kms.v1 name and no Verifier RPCs.
+	// use go-xkms's canonical surface, and QUIC never projects them. Crypto
+	// is bound below, beside KeyManagement and DEKManagement, for every
+	// gRPC peer.
 	if secretsSvc := svc.Secrets(); secretsSvc != nil {
 		built.secretsManagement = grpcapi.NewSecretsServer(secretsSvc, m.log)
 	}
@@ -853,6 +869,17 @@ func (m *Module) bind() (*grpcServers, error) {
 		built.attestation = facade
 	}
 
+	// Crypto is quicbaas-native for the same reason (package doc): the pinned
+	// go-xkms serves no quicbaas.kms.v1 name. It is gated on Crypto() exactly
+	// as pkg/server/lifecycle.go gates it on the legacy transport.
+	// For TCP gRPC peers nodeCryptoServer withholds GenerateHMAC/VerifyHMAC
+	// only (the crypto backend has no stable MAC key); Sign/Verify, Rewrap and
+	// context-bound data keys are served to them.
+	// Unix-socket peers are served every method as before (crypto_server.go).
+	if c := svc.Crypto(); c != nil {
+		built.crypto = nodeCryptoServer{CryptoServer: grpcapi.NewCryptoServer(c, m.log)}
+	}
+
 	// VectorDB and VectorAdmin are quicbaas-native here: go-qrdb registers no
 	// quicbaas.vector.v1 name (package doc). They wrap the shared facade, so
 	// the WithShardRouting vector shard ID applied above reaches them, and
@@ -868,7 +895,30 @@ func (m *Module) bind() (*grpcServers, error) {
 	// resolves its binding service per call and answers Unavailable while
 	// the module is disabled.
 	built.registry = grpcapi.NewRegistryServer(svc.Registry())
+	built.services = grpcapi.NewServicesServer(svc.Services())
 	built.sdlc = grpcapi.NewSDLCServer(svc, m.log)
+
+	// OCIRegistryService carries /v2 exchanges into the REST server's
+	// registry handler, resolved per call, so the registry's own gates run
+	// unchanged; with no REST server or no registry it answers 503.
+	built.ociRegistry = grpcapi.NewOCIRegistryServer(func() http.Handler {
+		if m.resolveREST == nil {
+			return nil
+		}
+		srv := m.resolveREST()
+		if srv == nil {
+			return nil
+		}
+		// The REST server carries the /v2 route only in builds with the
+		// rest tag; without it there is no registry to reach.
+		routed, ok := any(srv).(interface {
+			HandleOCIRegistry(http.ResponseWriter, *http.Request)
+		})
+		if !ok {
+			return nil
+		}
+		return http.HandlerFunc(routed.HandleOCIRegistry)
+	})
 
 	if m.servers.CompareAndSwap(nil, built) {
 		return built, nil

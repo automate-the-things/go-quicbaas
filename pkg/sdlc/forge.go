@@ -199,14 +199,11 @@ type ForgeCapabilities struct {
 	// requests and verify them together on its own — GitHub's merge queue,
 	// GitLab's merge trains (a paid tier).
 	//
-	// NOTHING READS IT YET, and that is deliberate rather than unfinished.
-	// Every project is trained by quicbaas's own merge train
-	// (merge_train.go), which needs nothing a forge does not already offer
-	// — branches, pull requests, check runs, commit statuses and a merge
-	// call — and so behaves identically on every platform. The flag exists
-	// so a later change can hand a project's queue to the platform where one
-	// exists without first having to discover which platforms have one.
-	// Gitea has none.
+	// NOTHING READS IT YET. quicbaas's own merge train is retired
+	// (SF-TR-01): an epic's verified lanes land on the epic's one pull
+	// request, and arming the platform's queue on that pull request is
+	// #2364's. The flag exists so that step need not first discover which
+	// platforms have a queue. Gitea has none.
 	NativeMergeQueue bool `json:"native_merge_queue"`
 }
 

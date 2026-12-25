@@ -30,6 +30,10 @@ const (
 	KindRole          Kind = "role"
 	KindLifecycle     Kind = "lifecycle"
 	KindSpend         Kind = "spend"
+	// KindIntake decides whether a project's queue admits new work (open
+	// or closed). It is distinct from KindAdmission, which is reserved for
+	// the node agent's image launch admission decision.
+	KindIntake Kind = "intake"
 )
 
 // maxDocumentNameLen bounds a document name (a DNS name's length).

@@ -67,8 +67,8 @@ const MaxClusterSize = 10
 
 // ClusteringPolicy is a project's issue-clustering configuration.
 //
-// ON BY DEFAULT, for the reason MergeTrainPolicy is: the zero value a binding
-// written before clustering existed carries is the default.
+// ON BY DEFAULT: the zero value a binding written before clustering existed
+// carries is the default.
 type ClusteringPolicy struct {
 	// Disabled turns clustering off; every ready issue becomes its own task.
 	Disabled bool `json:"disabled,omitempty"`

@@ -19,10 +19,10 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -34,7 +34,7 @@ import (
 func TestTenantCatalog_SelfRegisteredBarrierTenantReadByItsAdmin(t *testing.T) {
 	t.Run("self-registration creates from an unbound context", func(t *testing.T) {
 		const id = "tenant-1796158222727460754"
-		r := newFakeStoreResolver(kvstore.NewMemory())
+		r := newFakeStoreResolver(qrdbsdk.NewMemoryKVStore())
 		r.barrierTenant(id)
 		bs := iam.NewBackendStorage(newTenantRoutingKVStore(r))
 		tm := iam.NewDefaultTenantManager(bs)
@@ -53,7 +53,7 @@ func TestTenantCatalog_SelfRegisteredBarrierTenantReadByItsAdmin(t *testing.T) {
 
 	t.Run("operator creates from the system context", func(t *testing.T) {
 		const id = "tenant-operator-barrier"
-		r := newFakeStoreResolver(kvstore.NewMemory())
+		r := newFakeStoreResolver(qrdbsdk.NewMemoryKVStore())
 		r.barrierTenant(id)
 		bs := iam.NewBackendStorage(newTenantRoutingKVStore(r))
 		tm := iam.NewDefaultTenantManager(bs)
@@ -82,7 +82,7 @@ func TestTenantCatalog_DeletedTenantLeavesNoCatalogRecord(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			const id = "tenant-delete-barrier"
-			r := newFakeStoreResolver(kvstore.NewMemory())
+			r := newFakeStoreResolver(qrdbsdk.NewMemoryKVStore())
 			r.barrierTenant(id)
 			bs := iam.NewBackendStorage(newTenantRoutingKVStore(r))
 			tm := iam.NewDefaultTenantManager(bs)

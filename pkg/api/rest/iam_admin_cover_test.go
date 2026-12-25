@@ -25,12 +25,13 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ListAdminAssignments honors the query-param filters and returns 200.
 func TestListAdminAssignments_WithFilters(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
-	_, err := mockSvc.adminManager.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+	_, err := mockSvc.adminManager.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
 		UserID:      50001,
 		AdminRole:   iam.AdminRoleTenantAdmin,
 		TenantIDs:   []string{"t1"},
@@ -39,8 +40,9 @@ func TestListAdminAssignments_WithFilters(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodGet,
+	req := newSystemRequest(http.MethodGet,
 		"/api/v1/admin/assignments?limit=10&offset=0&user_id=50001&tenant_id=t1&admin_role=tenant_admin&active_only=true", nil)
+	req = req.WithContext(tenantctx.WithSystem(req.Context()))
 	w := httptest.NewRecorder()
 	handler.ListAdminAssignments(w, req)
 	assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -116,7 +118,7 @@ func TestListActiveImpersonations_Success(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	w := httptest.NewRecorder()
-	r := withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil), map[string]string{"user_id": "30001"})
+	r := withChiParams(newSystemRequest(http.MethodGet, "/x", nil), map[string]string{"user_id": "30001"})
 	handler.ListActiveImpersonations(w, r)
 	assert.Equal(t, http.StatusOK, w.Code)
 }

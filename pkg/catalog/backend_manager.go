@@ -21,9 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
-
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // isValidBackendTier checks if the storage tier is valid for backend configuration.
@@ -161,7 +160,7 @@ type SelectionCriteria struct {
 // and intelligent selection.
 type BackendManager interface {
 	// GetBackend returns a storage backend by name.
-	GetBackend(name string) (common.Storage, error)
+	GetBackend(name string) (objectstore.Store, error)
 
 	// ListBackends returns the names of all registered backends.
 	ListBackends() []string
@@ -176,7 +175,7 @@ type BackendManager interface {
 	UnregisterBackend(name string) error
 
 	// SelectBackend selects a backend based on criteria.
-	SelectBackend(criteria *SelectionCriteria) (string, common.Storage, error)
+	SelectBackend(criteria *SelectionCriteria) (string, objectstore.Store, error)
 
 	// CheckHealth checks the health of a specific backend.
 	CheckHealth(ctx context.Context, name string) (*BackendHealth, error)
@@ -217,7 +216,7 @@ func (c *BackendManagerConfig) Validate() error {
 
 // backendEntry holds a backend instance and its configuration.
 type backendEntry struct {
-	storage common.Storage
+	storage objectstore.Store
 	config  *BackendConfig
 	health  atomic.Pointer[BackendHealth]
 }
@@ -246,7 +245,7 @@ func NewBackendManager(cfg *BackendManagerConfig) (BackendManager, error) {
 }
 
 // GetBackend returns a storage backend by name.
-func (m *backendManager) GetBackend(name string) (common.Storage, error) {
+func (m *backendManager) GetBackend(name string) (objectstore.Store, error) {
 	if err := m.checkClosed(); err != nil {
 		return nil, err
 	}
@@ -394,7 +393,7 @@ func (m *backendManager) UnregisterBackend(name string) error {
 }
 
 // SelectBackend selects a backend based on criteria.
-func (m *backendManager) SelectBackend(criteria *SelectionCriteria) (string, common.Storage, error) {
+func (m *backendManager) SelectBackend(criteria *SelectionCriteria) (string, objectstore.Store, error) {
 	if err := m.checkClosed(); err != nil {
 		return "", nil, err
 	}

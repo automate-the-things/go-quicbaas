@@ -156,6 +156,7 @@ func TestCryptoService_Decrypt_WithSafetyTracker_Success(t *testing.T) {
 	req := &DecryptRequest{
 		KeyID:      "tracker-key",
 		Ciphertext: append([]byte("crypto:encrypted:"), []byte("secret")...),
+		KeyVersion: 1,
 	}
 
 	resp, err := svc.Decrypt(systemTenantCtx(), req)
@@ -179,6 +180,7 @@ func TestCryptoService_Decrypt_CryptoManagerFailure(t *testing.T) {
 	req := &DecryptRequest{
 		KeyID:      "failing-decrypt-key",
 		Ciphertext: []byte("corrupted-ciphertext-data"),
+		KeyVersion: 1,
 	}
 
 	resp, err := svc.Decrypt(systemTenantCtx(), req)

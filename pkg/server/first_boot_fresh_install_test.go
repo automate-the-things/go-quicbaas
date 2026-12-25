@@ -27,6 +27,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -152,7 +153,7 @@ func (e *notFreshError) Error() string {
 // reads the role store directly rather than through the recorder, so the check
 // does not count as a resolver lookup.
 func (f *freshInstall) checkFresh(ctx context.Context) error {
-	assignments, err := f.c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{})
+	assignments, err := f.c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 	if err != nil {
 		return err
 	}
@@ -250,7 +251,7 @@ func TestInitializeIAMComponents_RefusesWhenFirstBootFailsOnAFreshInstall(t *tes
 	require.NotNil(t, components)
 	assert.Equal(t, 1, *banners, "the restart did not run first-boot")
 
-	assignments, err := components.GetAdminManager().ListAssignments(context.Background(),
+	assignments, err := components.GetAdminManager().ListAssignments(tenantctx.WithSystem(context.Background()),
 		iam.ListAdminAssignmentsOptions{ActiveOnly: true, AdminRole: iam.AdminRoleSuperAdmin})
 	require.NoError(t, err)
 	assert.Len(t, assignments, 1, "the resumed boot must leave exactly one system grant")
@@ -295,7 +296,7 @@ func TestFirstBootBootstrap_ResumesAfterAFailureInsideQRDBFirstBoot(t *testing.T
 	require.NoError(t, err, "the cut must fall AFTER qrdb seeded the built-in roles")
 	_, err = f.c.identityStore.GetUserByEmail(ctx, qrdbsdk.SystemTenantID, bootstrapAdminEmail)
 	require.Error(t, err, "the cut must fall BEFORE the admin user was created")
-	assignments, err := f.c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{})
+	assignments, err := f.c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	require.Empty(t, assignments, "a boot that failed inside qrdb must leave no grant behind")
 	assert.Zero(t, *banners)
@@ -314,7 +315,7 @@ func TestFirstBootBootstrap_ResumesAfterAFailureInsideQRDBFirstBoot(t *testing.T
 		"the admin must hold the role identifier the store persisted, not a derived guess")
 	assert.Equal(t, 1, *banners, "the resumed boot must announce the enrollment")
 
-	assignments, err = f.c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	assignments, err = f.c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1, "the resumed boot must leave exactly one grant")
 	administered, err := hasSystemAdministrator(ctx, f.c, assignments)

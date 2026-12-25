@@ -129,13 +129,9 @@ services:
 
   # certs-init: per-run mTLS and PIV material from QuicBaaS's own CA, written to a named volume, never bind-mounted.
   certs-init:
-    build:
-      context: ../..
-      dockerfile: test/integration/Dockerfile
-      args:
-        BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
-      secrets:
-        - gomodauth
+    # The test-runner image integration-test builds (#3002): one build, one tag.
+    image: ${IT_TEST_IMAGE:-quicbaas-integration-test:local}
+    pull_policy: never
     working_dir: /workspace/go-quicbaas
     command: ["go", "run", "./test/integration/certfixture/cmd", "/etc/quicbaas/certs"]
     volumes:
@@ -166,6 +162,9 @@ services:
 
   # Integration Test Runner
   integration-test:
+    # Tagged so a CI shard can run the image the integration-image job built
+    # and loaded (#3002); certs-init runs the same tag.
+    image: ${IT_TEST_IMAGE:-quicbaas-integration-test:local}
     build:
       context: ../..
       dockerfile: test/integration/Dockerfile

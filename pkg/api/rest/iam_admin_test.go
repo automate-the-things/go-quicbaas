@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -104,7 +105,7 @@ func TestCreateAdminAssignment(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("POST", "/api/v1/admin/assignments", bytes.NewReader(body))
+	req := newSystemRequest("POST", "/api/v1/admin/assignments", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
 	// Create response recorder
@@ -131,7 +132,7 @@ func TestListAdminAssignments(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create some test assignments first
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50101,
 		AdminRole: iam.AdminRoleTenantAdmin,
@@ -149,7 +150,7 @@ func TestListAdminAssignments(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("GET", "/api/v1/admin/assignments", nil)
+	req := newSystemRequest("GET", "/api/v1/admin/assignments", nil)
 	rr := httptest.NewRecorder()
 
 	// Call handler
@@ -167,11 +168,41 @@ func TestListAdminAssignments(t *testing.T) {
 }
 
 // TestGetAdminAssignment tests the GetAdminAssignment handler.
+// A caller bound to tenant_1 (as the auth middleware binds it) cannot read,
+// update or delete an assignment granted in tenant_2: it reads as not found
+// and is left as it was (#2861).
+func TestAdminAssignmentByID_CrossTenantDenied(t *testing.T) {
+	handler, mockSvc := newTestIAMHandler(t)
+	sys := tenantctx.WithSystem(context.Background())
+	foreign, err := mockSvc.adminManager.CreateAssignment(sys, iam.CreateAdminAssignmentOptions{
+		UserID: 50124, AdminRole: iam.AdminRoleTenantAdmin,
+		TenantIDs: []string{"tenant_2"}, GrantedBy: "admin",
+	})
+	require.NoError(t, err)
+
+	call := func(method string, body []byte, h func(http.ResponseWriter, *http.Request)) int {
+		req := httptest.NewRequest(method, "/api/v1/admin/assignments/"+foreign.ID, bytes.NewReader(body))
+		ctx := tenantctx.WithTenant(ctxWithTestUser(req.Context(), 50100, "tenant_1"), "tenant_1")
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("assignment_id", foreign.ID)
+		rr := httptest.NewRecorder()
+		h(rr, req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx)))
+		return rr.Code
+	}
+	assert.Equal(t, http.StatusNotFound, call("GET", nil, handler.GetAdminAssignment))
+	assert.Equal(t, http.StatusNotFound, call("PUT", []byte(`{"active":false}`), handler.UpdateAdminAssignment))
+	assert.Equal(t, http.StatusNotFound, call("DELETE", nil, handler.DeleteAdminAssignment))
+
+	stored, err := mockSvc.adminManager.GetAssignment(sys, foreign.ID)
+	require.NoError(t, err)
+	assert.True(t, stored.Active, "tenant_1 changed a tenant_2 assignment")
+}
+
 func TestGetAdminAssignment(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create a test assignment
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	created, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50123,
 		AdminRole: iam.AdminRoleTenantAdmin,
@@ -181,7 +212,7 @@ func TestGetAdminAssignment(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request with chi URL param
-	req := httptest.NewRequest("GET", "/api/v1/admin/assignments/"+created.ID, nil)
+	req := newSystemRequest("GET", "/api/v1/admin/assignments/"+created.ID, nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("assignment_id", created.ID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -207,7 +238,7 @@ func TestUpdateAdminAssignment(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create a test assignment
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	created, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50123,
 		AdminRole: iam.AdminRoleTenantAdmin,
@@ -228,7 +259,7 @@ func TestUpdateAdminAssignment(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("PUT", "/api/v1/admin/assignments/"+created.ID, bytes.NewReader(body))
+	req := newSystemRequest("PUT", "/api/v1/admin/assignments/"+created.ID, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("assignment_id", created.ID)
@@ -256,7 +287,7 @@ func TestDeleteAdminAssignment(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create a test assignment
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	created, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50123,
 		AdminRole: iam.AdminRoleTenantAdmin,
@@ -266,7 +297,7 @@ func TestDeleteAdminAssignment(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("DELETE", "/api/v1/admin/assignments/"+created.ID, nil)
+	req := newSystemRequest("DELETE", "/api/v1/admin/assignments/"+created.ID, nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("assignment_id", created.ID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -289,7 +320,7 @@ func TestGetUserAssignments(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create test assignments for a specific user
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50001,
 		AdminRole: iam.AdminRoleTenantAdmin,
@@ -316,7 +347,7 @@ func TestGetUserAssignments(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("GET", "/api/v1/admin/users/50001/assignments", nil)
+	req := newSystemRequest("GET", "/api/v1/admin/users/50001/assignments", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("user_id", "50001")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -343,7 +374,7 @@ func TestCheckAdminPermission(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create a test assignment with specific permissions
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50100,
 		AdminRole: iam.AdminRoleTenantAdmin,
@@ -366,7 +397,7 @@ func TestCheckAdminPermission(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("POST", "/api/v1/admin/check", bytes.NewReader(body))
+	req := newSystemRequest("POST", "/api/v1/admin/check", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
 	rr := httptest.NewRecorder()
@@ -389,7 +420,7 @@ func TestStartImpersonation(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create an admin assignment first
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50100,
 		AdminRole: iam.AdminRoleSuperAdmin,
@@ -415,7 +446,7 @@ func TestStartImpersonation(t *testing.T) {
 	// Create HTTP request authenticated as admin_user.
 	req := httptest.NewRequest("POST", "/api/v1/admin/impersonate", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(ctxWithTestUser(req.Context(), 50100, "tenant_1"))
+	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50100, "tenant_1"))
 
 	rr := httptest.NewRecorder()
 
@@ -442,7 +473,7 @@ func TestStartImpersonation(t *testing.T) {
 // caller's session names the caller — not any supplied value.
 func TestStartImpersonation_ActorIsAuthenticatedCaller(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	// admin_user holds PermUserImpersonate in tenant_1; attacker does not.
 	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
@@ -458,7 +489,7 @@ func TestStartImpersonation_ActorIsAuthenticatedCaller(t *testing.T) {
 	body := []byte(`{"admin_user_id":"50100","target_user_id":"50001","tenant_id":"tenant_1","reason":"escalation attempt","duration":"1h"}`)
 	req := httptest.NewRequest("POST", "/api/v1/admin/impersonate", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(ctxWithTestUser(req.Context(), 50666, "tenant_1"))
+	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50666, "tenant_1"))
 	rr := httptest.NewRecorder()
 
 	handler.StartImpersonation(rr, req)
@@ -470,7 +501,7 @@ func TestStartImpersonation_ActorIsAuthenticatedCaller(t *testing.T) {
 	// regardless of any body value.
 	req = httptest.NewRequest("POST", "/api/v1/admin/impersonate", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(ctxWithTestUser(req.Context(), 50100, "tenant_1"))
+	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50100, "tenant_1"))
 	rr = httptest.NewRecorder()
 
 	handler.StartImpersonation(rr, req)
@@ -487,7 +518,7 @@ func TestStartImpersonation_ActorIsAuthenticatedCaller(t *testing.T) {
 func TestStartImpersonation_ResponseCarriesStartedAt(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
-	_, err := mockSvc.adminManager.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+	_, err := mockSvc.adminManager.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
 		UserID:      50100,
 		AdminRole:   iam.AdminRoleSuperAdmin,
 		TenantIDs:   []string{"tenant_1"},
@@ -499,7 +530,7 @@ func TestStartImpersonation_ResponseCarriesStartedAt(t *testing.T) {
 	body := []byte(`{"target_user_id":"50001","tenant_id":"tenant_1","reason":"support ticket","duration":"1h"}`)
 	req := httptest.NewRequest("POST", "/api/v1/admin/impersonation/start", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(ctxWithTestUser(req.Context(), 50100, "tenant_1"))
+	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50100, "tenant_1"))
 	rr := httptest.NewRecorder()
 
 	before := time.Now().UTC().Truncate(time.Second)
@@ -545,7 +576,7 @@ func TestEndImpersonation(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Start an impersonation session first
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	// Create admin assignment
 	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
@@ -570,7 +601,7 @@ func TestEndImpersonation(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("DELETE", "/api/v1/admin/impersonate/"+session.ID, nil)
+	req := newSystemRequest("DELETE", "/api/v1/admin/impersonate/"+session.ID, nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("session_id", session.ID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -589,7 +620,7 @@ func TestListActiveImpersonations(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create admin assignment and start impersonation sessions
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50100,
@@ -623,7 +654,7 @@ func TestListActiveImpersonations(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("GET", "/api/v1/admin/users/50100/impersonations", nil)
+	req := newSystemRequest("GET", "/api/v1/admin/users/50100/impersonations", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("user_id", "50100")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -650,7 +681,7 @@ func TestListImpersonations(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create admin assignment and start impersonation sessions
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50100,
@@ -674,7 +705,7 @@ func TestListImpersonations(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("GET", "/api/v1/admin/impersonation", nil)
+	req := newSystemRequest("GET", "/api/v1/admin/impersonation", nil)
 	rr := httptest.NewRecorder()
 
 	// Call handler
@@ -696,7 +727,7 @@ func TestListImpersonations_WithFilters(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 
 	// Create admin assignment and start impersonation sessions
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    50100,
@@ -720,7 +751,7 @@ func TestListImpersonations_WithFilters(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request with filters
-	req := httptest.NewRequest("GET", "/api/v1/admin/impersonation?active=true&admin_user_id=50100", nil)
+	req := newSystemRequest("GET", "/api/v1/admin/impersonation?active=true&admin_user_id=50100", nil)
 	rr := httptest.NewRecorder()
 
 	// Call handler
@@ -760,7 +791,7 @@ func TestAdminRoutesRegistration(t *testing.T) {
 	}
 
 	for _, route := range routes {
-		req := httptest.NewRequest(route.method, route.path, nil)
+		req := newSystemRequest(route.method, route.path, nil)
 		rctx := chi.NewRouteContext()
 		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 
@@ -852,7 +883,7 @@ func TestCreateAdminAssignmentRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create HTTP request
-	req := httptest.NewRequest("POST", "/api/v1/admin/assignments", bytes.NewReader(data))
+	req := newSystemRequest("POST", "/api/v1/admin/assignments", bytes.NewReader(data))
 	req.Header.Set("Content-Type", "application/json")
 
 	// Verify request can be created
@@ -865,7 +896,7 @@ func TestCreateAdminAssignment_InvalidJSON(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	// Create request with invalid JSON
-	req := httptest.NewRequest("POST", "/api/v1/admin/assignments", bytes.NewReader([]byte("invalid json")))
+	req := newSystemRequest("POST", "/api/v1/admin/assignments", bytes.NewReader([]byte("invalid json")))
 	req.Header.Set("Content-Type", "application/json")
 
 	rr := httptest.NewRecorder()
@@ -882,7 +913,7 @@ func TestGetAdminAssignment_NotFound(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	// Create HTTP request for non-existent assignment
-	req := httptest.NewRequest("GET", "/api/v1/admin/assignments/nonexistent", nil)
+	req := newSystemRequest("GET", "/api/v1/admin/assignments/nonexistent", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("assignment_id", "nonexistent")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -896,12 +927,39 @@ func TestGetAdminAssignment_NotFound(t *testing.T) {
 	assert.True(t, rr.Code == http.StatusNotFound || rr.Code == http.StatusInternalServerError)
 }
 
+// TestGetAdminAssignment_CrossTenantIsNotFound checks that a tenant-a caller
+// asking for a tenant-b assignment by ID gets 404 and never the record
+// (#2861).
+func TestGetAdminAssignment_CrossTenantIsNotFound(t *testing.T) {
+	handler, mockSvc := newTestIAMHandler(t)
+
+	created, err := mockSvc.adminManager.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
+		UserID:    50123,
+		AdminRole: iam.AdminRoleTenantAdmin,
+		TenantIDs: []string{"tenant-b"},
+		GrantedBy: "admin",
+	})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest("GET", "/api/v1/admin/assignments/"+created.ID, nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("assignment_id", created.ID)
+	ctx := tenantctx.WithTenant(req.Context(), "tenant-a")
+	req = req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx))
+
+	rr := httptest.NewRecorder()
+	handler.GetAdminAssignment(rr, req)
+
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+	assert.NotContains(t, rr.Body.String(), created.ID)
+}
+
 // TestGetAdminAssignment_MissingID tests error handling for missing assignment ID.
 func TestGetAdminAssignment_MissingID(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	// Create HTTP request without assignment_id
-	req := httptest.NewRequest("GET", "/api/v1/admin/assignments/", nil)
+	req := newSystemRequest("GET", "/api/v1/admin/assignments/", nil)
 	rctx := chi.NewRouteContext()
 	// Don't add assignment_id param
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -920,7 +978,7 @@ func TestUpdateAdminAssignment_InvalidJSON(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	// Create HTTP request with invalid JSON
-	req := httptest.NewRequest("PUT", "/api/v1/admin/assignments/assign-123", bytes.NewReader([]byte("invalid json")))
+	req := newSystemRequest("PUT", "/api/v1/admin/assignments/assign-123", bytes.NewReader([]byte("invalid json")))
 	req.Header.Set("Content-Type", "application/json")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("assignment_id", "assign-123")
@@ -940,7 +998,7 @@ func TestDeleteAdminAssignment_MissingID(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	// Create HTTP request without assignment_id
-	req := httptest.NewRequest("DELETE", "/api/v1/admin/assignments/", nil)
+	req := newSystemRequest("DELETE", "/api/v1/admin/assignments/", nil)
 	rctx := chi.NewRouteContext()
 	// Don't add assignment_id param
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -959,7 +1017,7 @@ func TestGetUserAssignments_MissingUserID(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	// Create HTTP request without user_id
-	req := httptest.NewRequest("GET", "/api/v1/admin/users//assignments", nil)
+	req := newSystemRequest("GET", "/api/v1/admin/users//assignments", nil)
 	rctx := chi.NewRouteContext()
 	// Don't add user_id param
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -978,7 +1036,7 @@ func TestCheckAdminPermission_InvalidJSON(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	// Create HTTP request with invalid JSON
-	req := httptest.NewRequest("POST", "/api/v1/admin/check-permission", bytes.NewReader([]byte("invalid json")))
+	req := newSystemRequest("POST", "/api/v1/admin/check-permission", bytes.NewReader([]byte("invalid json")))
 	req.Header.Set("Content-Type", "application/json")
 
 	rr := httptest.NewRecorder()
@@ -995,7 +1053,7 @@ func TestStartImpersonation_InvalidJSON(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	// Create HTTP request with invalid JSON
-	req := httptest.NewRequest("POST", "/api/v1/admin/impersonate", bytes.NewReader([]byte("invalid json")))
+	req := newSystemRequest("POST", "/api/v1/admin/impersonate", bytes.NewReader([]byte("invalid json")))
 	req.Header.Set("Content-Type", "application/json")
 
 	rr := httptest.NewRecorder()
@@ -1012,7 +1070,7 @@ func TestEndImpersonation_MissingSessionID(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	// Create HTTP request without session_id
-	req := httptest.NewRequest("DELETE", "/api/v1/admin/impersonate//end", nil)
+	req := newSystemRequest("DELETE", "/api/v1/admin/impersonate//end", nil)
 	rctx := chi.NewRouteContext()
 	// Don't add session_id param
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
