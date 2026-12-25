@@ -53,6 +53,10 @@ type PendingDeletionManager interface {
 	// locations, which it returns. A missing entry removes and records
 	// nothing.
 	DeleteRecordingBlobs(ctx context.Context, key string) ([]PendingDeletion, error)
+	// DeleteExpiredRecordingBlobs is DeleteRecordingBlobs for an entry whose
+	// retention has ended. An entry that is not expired when the removal
+	// commits is kept, and nothing is recorded.
+	DeleteExpiredRecordingBlobs(ctx context.Context, key string) ([]PendingDeletion, error)
 	// PendingDeletions returns up to limit recorded pending deletions.
 	PendingDeletions(ctx context.Context, limit int) ([]PendingDeletion, error)
 	// ClearPendingDeletion removes p's record once its object is gone.
@@ -63,6 +67,7 @@ type PendingDeletionManager interface {
 // the KV storage implements it.
 type pendingDeletionStorage interface {
 	DeleteEntryRecordingBlobs(ctx context.Context, key string) ([]PendingDeletion, error)
+	DeleteExpiredEntryRecordingBlobs(ctx context.Context, key string) ([]PendingDeletion, error)
 	PendingDeletions(ctx context.Context, limit int) ([]PendingDeletion, error)
 	ClearPendingDeletion(ctx context.Context, p PendingDeletion) error
 }
@@ -74,6 +79,19 @@ var _ pendingDeletionStorage = (*kvStorage)(nil)
 // batch, so a removed entry always leaves the references needed to finish
 // deleting its objects.
 func (s *kvStorage) DeleteEntryRecordingBlobs(ctx context.Context, key string) ([]PendingDeletion, error) {
+	return s.deleteEntryRecordingBlobs(ctx, key, nil)
+}
+
+// DeleteExpiredEntryRecordingBlobs is DeleteEntryRecordingBlobs for an entry
+// whose retention has ended. An entry that is not expired when the removal
+// commits is kept, and nothing is recorded.
+func (s *kvStorage) DeleteExpiredEntryRecordingBlobs(ctx context.Context, key string) ([]PendingDeletion, error) {
+	return s.deleteEntryRecordingBlobs(ctx, key, (*CatalogEntry).ShouldDelete)
+}
+
+// deleteEntryRecordingBlobs removes the entry stored under key if remove
+// accepts it; a nil remove accepts every entry. A kept entry records nothing.
+func (s *kvStorage) deleteEntryRecordingBlobs(ctx context.Context, key string, remove func(*CatalogEntry) bool) ([]PendingDeletion, error) {
 	if err := s.gate.enter(); err != nil {
 		return nil, err
 	}
@@ -92,6 +110,11 @@ func (s *kvStorage) DeleteEntryRecordingBlobs(ctx context.Context, key string) (
 		existing, raw, err := s.storedEntry(ctx, objKey, "delete")
 		if err != nil || existing == nil {
 			return nil, err
+		}
+		// Checked here because this function runs again after a conflict,
+		// on the entry that is stored then.
+		if remove != nil && !remove(existing) {
+			return nil, nil
 		}
 		batch := &KVBatch{}
 		expectStored(batch, objKey, raw)
@@ -179,6 +202,25 @@ func (m *manager) DeleteRecordingBlobs(ctx context.Context, key string) ([]Pendi
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return st.DeleteEntryRecordingBlobs(ctx, key)
+}
+
+// DeleteExpiredRecordingBlobs implements PendingDeletionManager. An entry
+// that is not expired when the removal commits is kept, and nothing is
+// recorded. Like Delete, it is serialized with Update.
+func (m *manager) DeleteExpiredRecordingBlobs(ctx context.Context, key string) ([]PendingDeletion, error) {
+	if err := m.checkClosed(); err != nil {
+		return nil, err
+	}
+	if key == "" {
+		return nil, NewKeyEmptyError()
+	}
+	st, ok := m.storage.(pendingDeletionStorage)
+	if !ok {
+		return nil, ErrPendingDeletionsUnsupported
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return st.DeleteExpiredEntryRecordingBlobs(ctx, key)
 }
 
 // PendingDeletions implements PendingDeletionManager.
