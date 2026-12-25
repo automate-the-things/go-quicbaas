@@ -92,9 +92,15 @@ func WithAuthToken(token string) Option {
 // WithInsecurePlaintextCredentials lets a request carrying a credential
 // header (Authorization, Proxy-Authorization, Cookie or the basic-auth
 // headers) go out over plaintext http. By default such a request is
-// refused with ErrPlaintextBearer before it is sent. It is for local
-// development only. It never relaxes the SO PIN guard, the PIN and DEK
-// hop guards or the redirect policy.
+// refused with ErrPlaintextBearer before it is sent. It also covers the
+// tool calls whose secret is in the tool arguments, the request body, rather
+// than in a header: login, token refresh and introspection, passkey
+// completion, MFA, identity link, federation provider, invite, barrier,
+// ceremony and credential calls, and the calls that carry secret and
+// parameter values, provider credentials, imported private keys, or secret
+// generator and storage backend configuration. A raw call of such a tool is
+// covered too. It is for local development only. It never relaxes the SO PIN
+// guard, the PIN and DEK hop guards or the redirect policy.
 func WithInsecurePlaintextCredentials() Option {
 	return func(t *Transport) {
 		t.insecurePlaintextCredentials = true

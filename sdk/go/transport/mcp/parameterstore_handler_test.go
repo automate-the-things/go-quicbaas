@@ -115,6 +115,7 @@ func TestParameterStoreMCP_RoundTrip(t *testing.T) {
 			name: "SetParameter",
 			exp: mcpToolExpectation{
 				wantTool: psTool("SetParameter"),
+				opts:     []Option{WithInsecurePlaintextCredentials()},
 				assertArgs: assertPSArgs(map[string]interface{}{
 					"path": "/app/db/host", "value": "ZGItcHJpbWFyeQ==", "type": "PARAMETER_TYPE_STRING",
 					"description": "database host", "kmsKeyId": "key-1", "tags": map[string]interface{}{"env": "prod"},
@@ -237,6 +238,7 @@ func TestParameterStoreMCP_RoundTrip(t *testing.T) {
 			name: "SetParameters",
 			exp: mcpToolExpectation{
 				wantTool: psTool("SetParameters"),
+				opts:     []Option{WithInsecurePlaintextCredentials()},
 				assertArgs: assertPSArgs(map[string]interface{}{"parameters": []interface{}{
 					map[string]interface{}{"path": "/a", "value": "MQ==", "type": "PARAMETER_TYPE_NUMBER", "overwrite": true},
 					map[string]interface{}{"path": "/b", "value": "//4=", "type": "PARAMETER_TYPE_BINARY"},

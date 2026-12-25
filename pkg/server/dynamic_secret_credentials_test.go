@@ -138,6 +138,20 @@ func (s *dscTrackingSystemStore) CredentialRetrieveVersionBuffer(ctx context.Con
 	return nil, qrdbsdk.ErrCredentialNotFound
 }
 
+func (s *dscTrackingSystemStore) CredentialListVersions(context.Context, string) ([]qrdbsdk.CredentialVersion, error) {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	return nil, qrdbsdk.ErrCredentialNotFound
+}
+
+func (s *dscTrackingSystemStore) CredentialRetrieveVersion(context.Context, string, uint64) ([]byte, error) {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	return nil, qrdbsdk.ErrCredentialNotFound
+}
+
 func dscRole() *credentials.Role {
 	return &credentials.Role{Name: "app-token", GeneratorType: credstore.GeneratorType, DefaultTTL: time.Hour, MaxTTL: time.Hour}
 }
@@ -321,7 +335,7 @@ func TestDynamicSecretCredentials_NilRegistryRefusesATenant(t *testing.T) {
 
 	st, err := storeFor(tenantctx.WithSystem(context.Background()))
 	require.NoError(t, err)
-	require.IsType(t, systemStoreAdapter{}, st)
+	require.IsType(t, systemVersionedStoreAdapter{}, st)
 }
 
 func TestDynamicSecretCredentials_NilLookupIsRefused(t *testing.T) {

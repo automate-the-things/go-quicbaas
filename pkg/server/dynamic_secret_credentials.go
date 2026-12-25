@@ -52,8 +52,26 @@ type systemCredentialStore interface {
 // which go-qrdb routes to that tenant's barrier-backed store, the same store
 // a credential:// read or a direct credential API call in the tenant reaches.
 type tenantCredentialStore struct {
-	system   systemStoreAdapter
+	system   credstore.Store
 	tenantID string
+}
+
+// tenantVersionedCredentialStore is the tenant store of a credential service
+// that reads retained versions. Only it is a credstore.VersionReader.
+type tenantVersionedCredentialStore struct {
+	tenantCredentialStore
+	versions credstore.VersionReader
+}
+
+// tenantStoreFor binds tenantID on every call to the store over sys. It reads
+// retained versions only when sys can.
+func tenantStoreFor(sys systemCredentialStore, tenantID string) credstore.Store {
+	system := systemStoreFor(sys)
+	bound := tenantCredentialStore{system: system, tenantID: tenantID}
+	if v, ok := system.(credstore.VersionReader); ok {
+		return tenantVersionedCredentialStore{tenantCredentialStore: bound, versions: v}
+	}
+	return bound
 }
 
 func (t tenantCredentialStore) bind(ctx context.Context) context.Context {
@@ -68,16 +86,12 @@ func (t tenantCredentialStore) Delete(ctx context.Context, name string) error {
 	return t.system.Delete(t.bind(ctx), name)
 }
 
-func (t tenantCredentialStore) Retrieve(ctx context.Context, name string) ([]byte, error) {
-	return t.system.Retrieve(t.bind(ctx), name)
+func (t tenantVersionedCredentialStore) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
+	return t.versions.ListVersions(t.bind(ctx), name)
 }
 
-func (t tenantCredentialStore) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
-	return t.system.ListVersions(t.bind(ctx), name)
-}
-
-func (t tenantCredentialStore) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
-	return t.system.RetrieveVersion(t.bind(ctx), name, version)
+func (t tenantVersionedCredentialStore) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
+	return t.versions.RetrieveVersion(t.bind(ctx), name, version)
 }
 
 // systemStoreAdapter writes to the system credential service.
@@ -91,10 +105,6 @@ func (a systemStoreAdapter) Put(ctx context.Context, name string, value []byte) 
 
 func (a systemStoreAdapter) Delete(ctx context.Context, name string) error {
 	return a.svc.CredentialDelete(ctx, name)
-}
-
-func (a systemStoreAdapter) Retrieve(ctx context.Context, name string) ([]byte, error) {
-	return copyOutCredential(a.svc.CredentialRetrieveBuffer(ctx, name))
 }
 
 // copyOutCredential copies a retrieved credential out of protected memory
@@ -114,24 +124,32 @@ type systemCredentialVersions interface {
 	CredentialRetrieveVersionBuffer(ctx context.Context, name string, version uint64) (*qrdbsecure.Buffer, error)
 }
 
-// errNoSystemCredentialVersions is the answer of a system credential service
-// that cannot read retained versions.
-var errNoSystemCredentialVersions = errors.New("dynamic secrets: the system credential service cannot read credential versions")
-
-func (a systemStoreAdapter) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
-	v, ok := a.svc.(systemCredentialVersions)
-	if !ok {
-		return nil, errNoSystemCredentialVersions
-	}
-	return v.CredentialListVersions(ctx, name)
+// systemVersionedStoreAdapter is the system store of a system credential
+// service that reads retained versions. Only it is a credstore.VersionReader:
+// a service that cannot read them gives the plain systemStoreAdapter, so the
+// generator's teardown check refuses to mint into it.
+type systemVersionedStoreAdapter struct {
+	systemStoreAdapter
+	versions systemCredentialVersions
 }
 
-func (a systemStoreAdapter) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
-	v, ok := a.svc.(systemCredentialVersions)
-	if !ok {
-		return nil, errNoSystemCredentialVersions
+func (a systemVersionedStoreAdapter) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
+	return a.versions.CredentialListVersions(ctx, name)
+}
+
+func (a systemVersionedStoreAdapter) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
+	return copyOutCredential(a.versions.CredentialRetrieveVersionBuffer(ctx, name, version))
+}
+
+// systemStoreFor is the credential store over the system credential service
+// sys: one that reads retained versions when sys can, and one that cannot
+// otherwise.
+func systemStoreFor(sys systemCredentialStore) credstore.Store {
+	plain := systemStoreAdapter{svc: sys}
+	if v, ok := sys.(systemCredentialVersions); ok {
+		return systemVersionedStoreAdapter{systemStoreAdapter: plain, versions: v}
 	}
-	return copyOutCredential(v.CredentialRetrieveVersionBuffer(ctx, name, version))
+	return plain
 }
 
 // dynamicCredentialStores routes the credential generator's writes the way
@@ -198,9 +216,9 @@ func dynamicCredentialStoresFrom(
 			return nil, errNoSystemCredentialStore
 		}
 		if tid != "" {
-			return tenantCredentialStore{system: systemStoreAdapter{svc: sys}, tenantID: tid}, nil
+			return tenantStoreFor(sys, tid), nil
 		}
-		return systemStoreAdapter{svc: sys}, nil
+		return systemStoreFor(sys), nil
 	}
 }
 

@@ -39,7 +39,7 @@ func TestHandleProjectError_Dispatch(t *testing.T) {
 		{"bound", &service.ProjectBoundError{TenantID: "t", ProjectID: "p"}, http.StatusConflict},
 		// Another delete, or another bind or unbind, of the project is in
 		// flight: a conflict the caller retries once it settles.
-		{"delete_in_progress", &sdlc.DeleteInProgressError{TenantID: "t", ProjectID: "p"}, http.StatusConflict},
+		{"delete_in_progress", &service.ProjectDeleteInProgressError{TenantID: "t", ProjectID: "p"}, http.StatusConflict},
 		{"bind_in_progress", &sdlc.BindInProgressError{TenantID: "t", ProjectID: "p"}, http.StatusConflict},
 		// The project is deleted but its tombstone was not written: a server
 		// fault, not a conflict.

@@ -433,14 +433,16 @@ func TestACMEService_Renew(t *testing.T) {
 		assert.Equal(t, "ff", res.gotSerial)
 	})
 
-	t.Run("revoke requested", func(t *testing.T) {
+	t.Run("revoke requested leaves the certificate valid", func(t *testing.T) {
 		res := &fakeACMECertResolver{certPEM: leaf}
 		svc := newTestACMEServiceFull(nil, res)
 		resp, err := svc.Renew(ctx, &ACMERenewRequest{CertURL: "ff", Revoke: true})
 		assert.ErrorIs(t, err, ErrACMERenewNeedsCSR)
 		require.NotNil(t, resp)
-		assert.True(t, resp.Revoked)
-		assert.True(t, res.revokeCalled)
+		assert.Equal(t, leaf, resp.CertificatePEM)
+		assert.Equal(t, "ff", resp.SerialNumber)
+		assert.False(t, resp.Revoked)
+		assert.False(t, res.revokeCalled)
 	})
 
 	t.Run("cert not found", func(t *testing.T) {
@@ -450,13 +452,14 @@ func TestACMEService_Renew(t *testing.T) {
 		assert.ErrorIs(t, err, ErrACMECertNotFound)
 	})
 
-	t.Run("revoke error propagates", func(t *testing.T) {
+	t.Run("a failing revoker is never reached", func(t *testing.T) {
 		boom := stderrors.New("revoke failed")
 		res := &fakeACMECertResolver{certPEM: leaf, revokeErr: boom}
 		svc := newTestACMEServiceFull(nil, res)
 		_, err := svc.Renew(ctx, &ACMERenewRequest{CertURL: "ff", Revoke: true})
-		require.Error(t, err)
-		assert.ErrorIs(t, err, boom)
+		assert.ErrorIs(t, err, ErrACMERenewNeedsCSR)
+		assert.NotErrorIs(t, err, boom)
+		assert.False(t, res.revokeCalled)
 	})
 
 	t.Run("nil request rejected", func(t *testing.T) {

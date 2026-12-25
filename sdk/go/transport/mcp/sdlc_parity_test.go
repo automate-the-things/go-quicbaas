@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"reflect"
 	"sort"
 	"testing"
@@ -48,5 +49,50 @@ func TestSDLCMCPHandler_CarriesEveryVerb(t *testing.T) {
 	}
 	if len(d.methods) != len(sdlcClientVerbs()) {
 		t.Errorf("the MCP transport serves %d verbs, the SDK declares %d", len(d.methods), len(sdlcClientVerbs()))
+	}
+}
+
+// TestSDLCParity_BindingHooksRoundTrip proves the MCP decode of a bind and of a
+// read keeps the hook settings, so a rebind through MCP writes back what it
+// read, and that a binding without them decodes to none.
+func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+	want := sdlc.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make vet", "make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
+	}
+	// answer is the tool result a server holding binding returns for verb,
+	// decoded as the transport decodes it.
+	answer := func(verb string, binding *sdlc.ProjectBinding) *sdlc.ProjectBinding {
+		t.Helper()
+		encoded, err := json.Marshal(binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(encoded, &raw); err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := transformSDLCResponse(verb, raw)
+		if err != nil {
+			t.Fatalf("%s: %v", verb, err)
+		}
+		return decoded.(*sdlc.ProjectBinding)
+	}
+
+	bound := answer("Bind", &sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Hooks: want})
+	read := answer("Binding", bound)
+	if !reflect.DeepEqual(read.Hooks, want) {
+		t.Fatalf("read back: %+v, want %+v", read.Hooks, want)
+	}
+	rebound := answer("Bind", read)
+	if got := answer("Binding", rebound); !reflect.DeepEqual(got.Hooks, want) {
+		t.Fatalf("after a rebind: %+v, want %+v", got.Hooks, want)
+	}
+
+	cleared := answer("Bind", &sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3})
+	if got := answer("Binding", cleared); !reflect.DeepEqual(got.Hooks, sdlc.HookConfig{}) {
+		t.Fatalf("after a bind without hooks: %+v, want none", got.Hooks)
 	}
 }

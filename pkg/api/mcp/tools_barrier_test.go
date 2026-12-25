@@ -218,6 +218,19 @@ func TestToolArgNames_LogsNoArgumentValue(t *testing.T) {
 // TestBarrierTools_ForwardPINs pins Codex round-7 finding #1: the
 // so_pin/user_pin/barrier_strategy args the SDK MCP client sends reach the
 // barrier facade on every PIN-gated verb, and the schemas declare them.
+// TestBarrierTools_ShamirInitializeRemoved pins #1830:
+// go-quicbaas registers no system init-shamir tool, and calling it by name
+// fails without reaching the barrier service.
+func TestBarrierTools_ShamirInitializeRemoved(t *testing.T) {
+	r := newBarrierTestRegistry(t, &fakeBarrierService{})
+	for _, tool := range r.ListTools() {
+		assert.NotEqual(t, "qrdb_barrier_shamir_initialize", tool.Name)
+	}
+	_, err := r.ExecuteTool(context.Background(), "qrdb_barrier_shamir_initialize",
+		map[string]interface{}{"threshold": 2, "total_shares": 3})
+	assert.Error(t, err)
+}
+
 func TestBarrierTools_ForwardPINs(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeBarrierService{
@@ -357,8 +370,8 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 
 	t.Run("enable_encryption_system", func(t *testing.T) {
 		out, err := r.ExecuteTool(ctx, "qrdb_barrier_enable_encryption", map[string]interface{}{
-			"target_strategy": "passphrase",
-			"passphrase":      "hunter2",
+			"strategy":   "passphrase",
+			"passphrase": "hunter2",
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "migration_started", out.(map[string]interface{})["status"])
@@ -384,10 +397,10 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 
 	t.Run("enable_encryption_tenant", func(t *testing.T) {
 		out, err := r.ExecuteTool(ctx, "qrdb_tenant_barrier_enable_encryption", map[string]interface{}{
-			"tenant_id":       "t1",
-			"target_strategy": "passphrase",
-			"passphrase":      "hunter2",
-			"mechanism":       "copy",
+			"tenant_id":  "t1",
+			"strategy":   "passphrase",
+			"passphrase": "hunter2",
+			"mechanism":  "copy",
 		})
 		require.NoError(t, err)
 		m := out.(map[string]interface{})
@@ -507,7 +520,7 @@ func TestBarrierToolsValidation(t *testing.T) {
 		{
 			name:        "tenant_enable_encryption missing tenant_id",
 			tool:        "qrdb_tenant_barrier_enable_encryption",
-			args:        map[string]interface{}{"target_strategy": "passphrase"},
+			args:        map[string]interface{}{"strategy": "passphrase"},
 			expectedErr: &BarrierTenantIDRequiredError{},
 		},
 		{

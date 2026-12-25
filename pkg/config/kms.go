@@ -61,16 +61,31 @@ var (
 
 // validBackendTypes is a set of all valid backend types for O(1) validation.
 var validBackendTypes = map[BackendType]struct{}{
-	BackendTypeSoftware:  {},
-	BackendTypePKCS11:    {},
-	BackendTypeTPM2:      {},
-	BackendTypeAWSKMS:    {},
-	BackendTypeGCPKMS:    {},
-	BackendTypeAzureKV:   {},
-	BackendTypeVault:     {},
-	BackendTypeQuantum:   {},
+	BackendTypeSoftware: {},
+	BackendTypePKCS11:   {},
+	BackendTypeTPM2:     {},
+	BackendTypeAWSKMS:   {},
+	BackendTypeGCPKMS:   {},
+	BackendTypeAzureKV:  {},
+	BackendTypeVault:    {},
+	BackendTypeQuantum:  {},
+}
+
+// unservedBackendTypes holds backend names that go-xkms defines, but no
+// factory in this server builds them, so a config that names one is refused.
+var unservedBackendTypes = map[BackendType]struct{}{
 	BackendTypeSymmetric: {},
 	BackendTypePhone:     {},
+}
+
+// backendTypeError returns the validation error for a refused backend type
+// on field. An unserved go-xkms backend says why it is refused.
+func backendTypeError(field, prefix string, bt BackendType) *ValidationError {
+	msg := prefix + string(bt)
+	if _, ok := unservedBackendTypes[bt]; ok {
+		msg += ": go-xkms defines this backend, but no factory in this server builds it"
+	}
+	return &ValidationError{Field: field, Message: msg}
 }
 
 // backendValidator is a function that validates backend-specific configuration.
@@ -155,7 +170,7 @@ type KMSConfig struct {
 	Enabled bool `yaml:"enabled" json:"enabled" mapstructure:"enabled"`
 
 	// Backend specifies the default/preferred KMS backend to use.
-	// Options: software, pkcs11, tpm2, awskms, gcpkms, azurekv, vault, quantum, threshold, symmetric
+	// Options: software, pkcs11, tpm2, awskms, gcpkms, azurekv, vault, quantum, avr
 	Backend BackendType `yaml:"backend" json:"backend" mapstructure:"backend"`
 
 	// EnabledBackends is an explicit list of backend types to enable.
@@ -352,10 +367,7 @@ func (c *KMSConfig) Validate() error {
 
 	// Validate backend type using map-based lookup
 	if _, ok := validBackendTypes[c.Backend]; !ok {
-		return &ValidationError{
-			Field:   "kms.backend",
-			Message: "invalid backend type: " + string(c.Backend),
-		}
+		return backendTypeError("kms.backend", "invalid backend type: ", c.Backend)
 	}
 
 	// Validate backend-specific configuration using map-based dispatch

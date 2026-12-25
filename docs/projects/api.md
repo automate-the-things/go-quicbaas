@@ -180,7 +180,7 @@ MCP transport calls these tools for every Project verb.
 | `ProjectNotFoundError` | `404` | `NotFound` |
 | `ProjectAlreadyExistsError` (name taken) | `409` | `AlreadyExists` |
 | `ProjectBoundError` (delete of a bound project) | `409` | `FailedPrecondition` |
-| `sdlc.DeleteInProgressError` (another delete of the project is in flight) | `409` | `FailedPrecondition` |
+| `service.ProjectDeleteInProgressError` (another delete of the project is in flight) | `409` | `FailedPrecondition` |
 | `ProjectDeleteUnsettledError` (the project is deleted, but its tombstone could not be written) | `500` | `Internal` |
 | `ProjectInvalidError` | `400` | `InvalidArgument` |
 | `ProjectAccessDeniedError` | `403` | `Internal` (gap) |

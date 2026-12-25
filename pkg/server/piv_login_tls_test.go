@@ -86,17 +86,29 @@ func newOperatorTLSIntegrationNode(t *testing.T, configure ...func(*Server)) (*S
 	// listeners are up; until then the node's sealed-window gate answers every
 	// route "barrier sealed". This fixture does not run startService, so it
 	// publishes the same barrier through publishDataPlaneBarrier. A fresh
-	// barrier is uninitialized and gates nothing, and with the seal disabled
-	// the node never opens the seal sub-store, so there is no double open.
+	// barrier is uninitialized and gates nothing. The fixture holds the seal
+	// store open in srv.dataPlaneBarrierCloser; a test that calls
+	// startService, which opens the same store again, closes it first.
 	_, barrier, _, closer, err := buildDataPlaneBarrierService(srv.config, nil)
 	require.NoError(t, err, "build the data-plane barrier")
 	require.NotNil(t, barrier)
-	t.Cleanup(func() { assert.NoError(t, closer.Close(), "closing the data-plane barrier") })
+	srv.dataPlaneBarrierCloser = closer
+	t.Cleanup(func() {
+		if srv.dataPlaneBarrierCloser != nil {
+			assert.NoError(t, srv.dataPlaneBarrierCloser.Close(), "closing the data-plane barrier")
+			srv.dataPlaneBarrierCloser = nil
+		}
+	})
 	srv.publishDataPlaneBarrier(barrier)
 	require.False(t, srv.SealedWindowProbe().IsSealed(), "a fresh, uninitialized published barrier leaves the gate open")
 
 	components, err := srv.initializeIAMComponents()
 	require.NoError(t, err, "first boot")
+	// Production attaches IAM in startService before the REST listener serves
+	// logins: the components on the server, the OIDC provider on the facade.
+	srv.iamComponents = components
+	srv.iamReady.Store(true)
+	srv.quicBaaSService = &grpcOIDCGetterService{provider: components.GetOIDCProvider()}
 
 	// The node composes its authorization gate before it serves. The probe is
 	// the xkms module's key listing, a permission route every build of the

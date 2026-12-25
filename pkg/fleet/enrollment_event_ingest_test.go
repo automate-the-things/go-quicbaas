@@ -148,7 +148,7 @@ func TestProductionEnroller_BootstrapAcceptsMissingEventIngestAddr(t *testing.T)
 // the daemon entrypoint before flag parsing has materialised a config.
 func TestEventIngestAddrFromDisk_NilConfig(t *testing.T) {
 	t.Parallel()
-	enroller := NewProductionEnroller(ProductionEnrollerDeps{Logger: &testLogger{t: t}})
+	enroller := NewProductionEnroller(ProductionEnrollerDeps{Logger: newTestLogger(t)})
 	_, err := enroller.EventIngestAddrFromDisk(nil)
 	if !errors.Is(err, ErrConfigNil) {
 		t.Fatalf("want ErrConfigNil, got %v", err)
@@ -167,7 +167,7 @@ func TestEventIngestAddrFromDisk_MissingCredentials(t *testing.T) {
 	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	enroller := NewProductionEnroller(ProductionEnrollerDeps{Logger: &testLogger{t: t}})
+	enroller := NewProductionEnroller(ProductionEnrollerDeps{Logger: newTestLogger(t)})
 	_, err := enroller.EventIngestAddrFromDisk(cfg)
 	if !errors.Is(err, ErrEnrollmentMissingCredentials) {
 		t.Fatalf("want ErrEnrollmentMissingCredentials, got %v", err)

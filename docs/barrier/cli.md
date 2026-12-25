@@ -34,10 +34,10 @@ quicbaas barrier seal           [--so-pin-stdin]              (SO PIN; required 
                                 [-y | --assume-yes]           (pair with --so-pin-stdin)
 quicbaas barrier rekey          --threshold N --total M       (paired; required by the server;
                                                                no secret on the wire)
-                                [--so-pin-file <path>|-]      (NO --user-pin on rekey)
+                                [--so-pin-file <path>|-]      (NO User PIN on rekey)
 quicbaas barrier recovery generate
                                 --threshold N --total M
-                                [--so-pin <pin>]
+                                [--so-pin-file <path>|-]
 quicbaas barrier recovery recover
                                 --share <s1> [--share <s2> ...]
                                 | --shares-file <path>        ('-' = stdin)
@@ -147,7 +147,7 @@ for the full architectural rationale. In quicbaas concretely:
 | Flag | Concern | Server-side path |
 |------|---------|-----------------|
 | `--passphrase` | Strategy wrapping passphrase. `passphrase` Argon2id-derives the wrapping key, `shamir` uses it as the strategy seal, `none` ignores it. | qrdb `pkg/seal` strategy registry |
-| `--so-pin`, `--user-pin` | Two-PIN compliance-gating material (FIPS 140-3 / PCI-DSS v4). Gates rekey / recovery-generate, and `seal` (#946): when the server has a PIN backend with an SO PIN set, `barrier seal` is refused without the right SO PIN. `seal` reads it from `--so-pin-stdin`, then `QUICBAAS_BARRIER_SO_PIN`, and binds it to the call with the SDK's `WithSOPIN`; `--so-pin` is accepted for parity but puts the PIN in the process list, so do not use it ([#491](https://github.com/jeremyhahn/go-quicbaas/issues/491)). | qrdb `pkg/pin.PINBackend` (composed in via `WithPINBackend`) |
+| `--so-pin-file`, `--user-pin-file` (or `QUICBAAS_SO_PIN`, `QUICBAAS_USER_PIN`) | Two-PIN compliance-gating material (FIPS 140-3 / PCI-DSS v4). Gates rekey / recovery-generate, and `seal` (#946): when the server has a PIN backend with an SO PIN set, `barrier seal` is refused without the right SO PIN. `seal` reads it from `--so-pin-stdin`, then `QUICBAAS_BARRIER_SO_PIN`, and binds it to the call with the SDK's `WithSOPIN`. A `-file` flag takes a path, or `-` for standard input. No barrier verb takes a PIN on argv: `--so-pin` and `--user-pin` are refused as unknown flags, because a PIN on argv sits in the process list ([#491](https://github.com/jeremyhahn/go-quicbaas/issues/491), [#226](https://github.com/jeremyhahn/go-quicbaas/issues/226)). | qrdb `pkg/pin.PINBackend` (composed in via `WithPINBackend`) |
 
 The system barrier has no `init` or `init-shamir` verb: go-qrdb brings it up
 only through the init ceremony (`quicbaasd init`, or `quicbaas init initialize`
@@ -158,6 +158,7 @@ CLI-side validation lives in the verbs' run functions ([`cmd/quicbaas/barrier.go
 | Rule | Verb(s) | Error |
 |------|---------|-------|
 | `--passphrase` empty | `unseal` | `errors.ErrInvalidInput` |
+| `--so-pin` or `--user-pin` (a PIN on argv) | every barrier verb | `unknown flag` (#226) |
 | `--threshold` / `--total` not paired | `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
 | `--threshold < 2` or `--total < --threshold` | `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
 | One of `--share` / `--shares-file` not supplied | `unseal-shares`, `root-token`, `recovery recover` | `BarrierShareInputError` |
@@ -339,7 +340,7 @@ quicbaas barrier rekey --threshold 4 --total 7 --so-pin-file /run/secrets/so-pin
 ### Disaster-recovery key set
 
 ```bash
-quicbaas barrier recovery generate --threshold 3 --total 5 --so-pin SO12345
+quicbaas barrier recovery generate --threshold 3 --total 5 --so-pin-file /run/secrets/so-pin
 quicbaas barrier recovery recover --share key-a --share key-b --share key-c
 # or, keeping the quorum off argv:
 quicbaas barrier recovery recover --shares-file /etc/quicbaas/recovery.txt
@@ -385,10 +386,11 @@ that a tenant's migration finished. If
 verb fails with `BarrierScopeMismatchError` instead of reporting another
 barrier's migration as success.
 
-`target_strategy` remains the name on the quicbaas-owned surfaces: the
-`/api/v1` system and per-tenant routes, gRPC `api/proto/barrier.proto`, and the
-MCP `qrdb_barrier_enable_encryption` / `qrdb_tenant_barrier_enable_encryption`
-tools.
+`target_strategy` remains the name on the quicbaas-owned `/api/v1` system and
+per-tenant routes and on gRPC `api/proto/barrier.proto`. The MCP
+`qrdb_barrier_enable_encryption` and `qrdb_tenant_barrier_enable_encryption`
+tools take go-qrdb's `strategy` only, as go-qrdb's own tool does; a call that
+names only `target_strategy` is refused with "strategy is required" (#1465).
 
 The raw quicbaas API form, for callers not going through the CLI. **`passphrase` is
 base64 on the wire** — like every barrier credential on the REST surface, it is
