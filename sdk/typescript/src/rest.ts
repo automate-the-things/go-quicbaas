@@ -535,19 +535,15 @@ import type {
   BarrierInitRequest,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierUnsealShareRequest,
-  BarrierUnsealShareResponse,
-  BarrierUnsealSharesRequest,
-  BarrierRekeyRequest,
-  BarrierRekeyResponse,
+  BarrierQuorumBeginRequest,
+  BarrierQuorumChallenge,
+  BarrierQuorumOutcome,
+  BarrierQuorumSubmitRequest,
   BarrierGenerateRecoveryKeysRequest,
   BarrierRecoveryKeysResponse,
-  BarrierRecoverWithKeysRequest,
   BarrierHasRecoveryKeysResponse,
-  BarrierGenerateRootTokenRequest,
   BarrierEnableEncryptionRequest,
   BarrierEnableEncryptionResponse,
-  BarrierRootTokenResponse,
   TenantBarrierInitRequest,
   TenantBarrierInitResponse,
   TenantBarrierUnsealShareResponse,
@@ -641,6 +637,7 @@ import {
 } from './page.js';
 import {
   APIError,
+  BarrierShareRequiresTLSError,
   ConnectionError,
   NotConnectedError,
   DeployNotSupportedError,
@@ -6805,29 +6802,28 @@ export class RestBarrierClient implements BarrierClient {
     });
   }
 
-  async unsealWithShare(req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> {
-    return this.http.fetchJSON<BarrierUnsealShareResponse>(
-      '/api/v1/barrier/shamir/unseal-share',
-      {
-        method: 'POST',
-        body: JSON.stringify(req),
-      },
-    );
-  }
-
-  async unsealWithShares(req: BarrierUnsealSharesRequest): Promise<void> {
-    await this.http.fetchVoid('/api/v1/barrier/shamir/unseal-shares', {
+  // quorumBegin and quorumSubmit post to the go-qrdb wire mount. A sealed node
+  // accepts both.
+  async quorumBegin(req: BarrierQuorumBeginRequest): Promise<BarrierQuorumChallenge> {
+    return this.http.fetchJSON<BarrierQuorumChallenge>('/v1/barrier/quorum/begin', {
       method: 'POST',
       body: JSON.stringify(req),
     });
   }
 
-
-  async rekey(req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> {
-    requireTLSForSOPIN('rest', this.baseUrl, req.so_pin);
-    return this.http.fetchJSON<BarrierRekeyResponse>('/api/v1/barrier/rekey', {
+  // The share is plaintext in the body, so a non-TLS endpoint is refused
+  // before any request, loopback included.
+  async quorumSubmit(req: BarrierQuorumSubmitRequest): Promise<BarrierQuorumOutcome> {
+    if (!this.baseUrl.startsWith('https://')) {
+      throw new BarrierShareRequiresTLSError('rest');
+    }
+    return this.http.fetchJSON<BarrierQuorumOutcome>('/v1/barrier/quorum/submit', {
       method: 'POST',
-      body: JSON.stringify(req),
+      body: JSON.stringify({
+        ...req,
+        response: bytesToBase64(req.response),
+        share: bytesToBase64(req.share),
+      }),
     });
   }
 
@@ -6841,13 +6837,6 @@ export class RestBarrierClient implements BarrierClient {
     });
   }
 
-  async recoverWithKeys(req: BarrierRecoverWithKeysRequest): Promise<void> {
-    await this.http.fetchVoid('/api/v1/barrier/recovery/recover', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    });
-  }
-
   async deleteRecoveryKeys(): Promise<void> {
     await this.http.fetchVoid('/api/v1/barrier/recovery', { method: 'DELETE' });
   }
@@ -6856,13 +6845,6 @@ export class RestBarrierClient implements BarrierClient {
     return this.http.fetchJSON<BarrierHasRecoveryKeysResponse>(
       '/api/v1/barrier/recovery/status',
     );
-  }
-
-  async generateRootToken(req: BarrierGenerateRootTokenRequest): Promise<BarrierRootTokenResponse> {
-    return this.http.fetchJSON<BarrierRootTokenResponse>('/api/v1/barrier/root-token', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    });
   }
 
   // enableEncryption posts to the go-qrdb wire mount, whose body is the

@@ -208,13 +208,12 @@ The storage barrier: status, initialization, seal/unseal, rekey, recovery keys a
 | `BarrierInitialize` (initialize) | Initializes a single-key (master key) barrier |
 | `BarrierInitializeShamir` (initialize-shamir) | Removed (#1830): answers `CodeUnimplemented`. Shamir initialisation runs during `quicbaasd init --barrier-strategy shamir` |
 | `BarrierUnseal` (unseal) | Unseals a single-key barrier |
-| `BarrierUnsealWithShare` / `BarrierUnsealWithShares` (unseal-share) | Submits one or more Shamir shares toward the unseal threshold |
+| `BarrierQuorumBegin` (quorum-begin) | Issues the one-use factor challenge a share holder answers; available while sealed |
+| `BarrierQuorumSubmit` (quorum-submit) | Submits one holder's share with the factor response. At the threshold the round unseals, seals, rekeys or recovers the barrier, or returns the root token |
 | `BarrierSeal` (seal) | Seals the barrier; data is unreachable until it is unsealed |
-| `BarrierRekey` (rekey) | Mints a new Shamir share set; returns only `threshold`, `total_shares` and `share_count` |
-| `BarrierGenerateRecoveryKeys`, `BarrierRecoverWithKeys`, `BarrierHasRecoveryKeys`, `BarrierDeleteRecoveryKeys` (recovery) | Manage recovery keys; generation returns only `threshold`, `total` and `share_count` |
-| `BarrierGenerateRootToken` (root-token) | Generates a root token, a separate operation from initialization |
+| `BarrierGenerateRecoveryKeys`, `BarrierHasRecoveryKeys`, `BarrierDeleteRecoveryKeys` (recovery) | Manage recovery keys; generation returns only `threshold`, `total` and `share_count` |
 
-Shamir init, rekey and recovery-key generation return counts only. Each share is sealed to an enrolled officer, who claims it through the share-claim flow (`OfficerRegister`, `ShareClaimBegin`, `ShareClaimComplete`; the `Recovery*` variants for recovery officers). A root token is never part of an init result; it comes from the root-token operation.
+Shamir init, rekey and recovery-key generation return counts only. Each share is sealed to an enrolled officer, who claims it through the share-claim flow (`OfficerRegister`, `ShareClaimBegin`, `ShareClaimComplete`; the `Recovery*` variants for recovery officers). A root token is never part of an init result; it comes from a completed `root-token` quorum round.
 
 **Barrier status fields:**
 - `sealed` - Whether the barrier is currently sealed

@@ -683,6 +683,7 @@ export {
 export {
   QuicBaaSError,
   SOPINRequiresTLSError,
+  BarrierShareRequiresTLSError,
   ConnectionError,
   NotConnectedError,
   APIError,
