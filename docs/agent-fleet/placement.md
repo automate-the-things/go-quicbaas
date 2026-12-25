@@ -66,7 +66,7 @@ an override.
 
 ## Roles, counts and profiles
 
-The owner's shape (issue #28, 2026-08-18) is *"2 nodes for running agents and 5
+The target shape (#28) is *"2 nodes for running agents and 5
 nodes for running PRs and code reviews"*: a spec the operator tunes as hosts
 are added, which the orchestrator then carries out. A `PlacementSpec` therefore
 names its target in one of two ways, and never both:
@@ -105,7 +105,7 @@ room for.
 
 An agent host needs per-host AI-account credentials with strict refresh
 rotation: one refresh lineage per host, renewed by a human login about once a
-month (proven 2026-08-17). Placement owns this, because a host that cannot hold
+month. Placement owns this, because a host that cannot hold
 the credential cannot carry the role, however much room it has.
 
 - The credential is held in go-xkms KMS custody, reached through `sdk/go`. It is

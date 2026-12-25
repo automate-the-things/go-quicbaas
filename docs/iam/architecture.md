@@ -489,7 +489,6 @@ Admin operations are available via all protocols:
 |----------|---------------|
 | REST API | `pkg/api/rest/iam_admin.go` |
 | gRPC | `pkg/api/grpc/server_iam.go` |
-| QUIC | `pkg/api/quic/handler_iam_admin.go` |
 | MCP | `pkg/api/mcp/tools_iam_admin.go` |
 | CLI | `cmd/quicbaas/iam_admin.go` |
 
@@ -551,8 +550,8 @@ behind. A node with no invite store refuses pending creates as unavailable.
 in-process, or when the issuer is an IP literal.
 
 The tenant and the user of an invitation come from the authenticated
-principal and the invite record, never from a request body (owner ruling 133,
-go-quicbaas#1832, #1836). The invite is created in the tenant the caller is
+principal and the invite record, never from a request body (#1832,
+#1836). The invite is created in the tenant the caller is
 authenticated in. Over gRPC, a `tenant_id` field that names another tenant is
 refused. Over REST, the URL tenant must be the caller's own (the system
 administrator's IAM routes act in the tenant the URL names), and a

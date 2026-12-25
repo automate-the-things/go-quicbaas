@@ -269,8 +269,8 @@ quicbaas auth login --method mtls --client-cert client.pem
 | `--show-token` | `false` | Also print the token to stdout |
 | `--save-token` | `false` | Deprecated and ignored; the token is always stored |
 
-`login` always stores the token and prints nothing secret by default (owner
-ruling on #58). A login whose token cannot be stored fails.
+`login` always stores the token and prints nothing secret by default
+(#58). A login whose token cannot be stored fails.
 
 ### logout and status
 

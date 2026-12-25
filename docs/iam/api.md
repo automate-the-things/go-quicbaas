@@ -1042,8 +1042,8 @@ no TOTP factor. The routes are per user under
 | `GET …/mfa/backup-codes` | `GetBackupCodeStatus` | → `BackupCodeStatus` (`total`, `remaining`, `used`, `generated_at`) | `users:read` |
 | `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update`, plus `tenants:delete` for another user's account; a system caller naming another tenant is refused (#2945) |
 
-A route under `…/users/` takes a `users:*` grant, with the exceptions of
-owner ruling 361c: the routes that administer a credential or bulk personal
+A route under `…/users/` takes a `users:*` grant, with two exceptions:
+the routes that administer a credential or bulk personal
 data keep the tenant-admin grant, so a `users:*` profile editor or reader
 cannot reach them. They are account-link creation (`POST …/links/`,
 `tenants:create`) and reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
