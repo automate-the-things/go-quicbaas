@@ -13,7 +13,9 @@ var (
 	// grants exist.
 	ErrBrokerClass = errors.New("serviceplane: the broker privilege class is reserved for the broker tenants")
 	// ErrSandboxProvider marks a confidential-vm unit on a node with no
-	// sandbox provider for it: it is refused, and never run as a node unit.
+	// sandbox provider for it, or on a plane whose launcher does not enforce
+	// the class (IsolationEnforcer): it is refused, and never run as a node
+	// unit.
 	ErrSandboxProvider = errors.New("serviceplane: no sandbox provider for the confidential-vm isolation class on this node")
 	// ErrSignature marks a manifest whose signature does not verify.
 	ErrSignature = errors.New("serviceplane: manifest signature does not verify")

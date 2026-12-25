@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 )
 
 // testPlatform is a made-up platform class.
@@ -36,6 +38,8 @@ var (
 	_ orchestration.SandboxProvider = (*containerProvider)(nil)
 	_ orchestration.SandboxProvider = (*unitProvider)(nil)
 	_ serviceSandboxes              = (*unitProvider)(nil)
+
+	_ serviceplane.IsolationEnforcer = (*containerLauncher)(nil)
 )
 
 func newContainerProvider(class string) *containerProvider {
@@ -241,6 +245,14 @@ func TestContainerLauncher_ConfidentialVMWithoutProviderRefuses(t *testing.T) {
 					svc.Manifest.IsolationClass = class
 					refused(call.name, call.do(svc))
 
+					// A refused service that is not placed stays so.
+					unplaced := standaloneUnit()
+					unplaced.Manifest.IsolationClass = class
+					unplaced.Node = ""
+					if err := call.do(unplaced); err == nil || unplaced.Node != "" {
+						t.Errorf("%s of an unplaced unit = %v and recorded node %q, want a refusal and no node", call.name, err, unplaced.Node)
+					}
+
 					// The owning node is checked first: recovery leaves a
 					// service another node owns alone on that error.
 					remote := standaloneUnit()
@@ -314,6 +326,43 @@ func TestContainerLauncher_NodeClassNeverReachesProvider(t *testing.T) {
 		assertUntouched(t, "the node engine", node)
 		assertUntouched(t, "the provider", provider.fakeServiceContainers)
 	})
+}
+
+// The launcher declares the confidential-vm class alone, so a plane over it
+// admits such a unit exactly when the node has its provider, and records and
+// launches nothing for it otherwise.
+func TestContainerLauncher_PlaneAdmitsConfidentialVM(t *testing.T) {
+	ctx := servicesAPICtx()
+	for _, class := range []serviceplane.IsolationClass{"", serviceplane.IsolationNode, "kata-qemu-snp", "vm"} {
+		if (&containerLauncher{}).EnforcesIsolation(class) {
+			t.Errorf("EnforcesIsolation(%q) = true, want the resolved confidential-vm class alone", class)
+		}
+	}
+	for _, registered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("provider registered %t", registered), func(t *testing.T) {
+			node, provider := &fakeServiceContainers{}, newContainerProvider(testPlatform)
+			registry := providerRegistry(t)
+			if registered {
+				registry = providerRegistry(t, provider)
+			}
+			rt := serviceplanetest.NewRuntime(t)
+			plane := rt.PlaneOn(t, providerLauncher(t, node, registry, testPlatform))
+			_, err := plane.Deploy(ctx, "acme", rt.SignIsolationClass(t, "acme", "web", "kata-qemu-snp"))
+			assertUntouched(t, "the node engine", node)
+			if registered {
+				if err != nil || len(provider.runs) != 1 {
+					t.Fatalf("Deploy = %v with %d runs on the provider, want one", err, len(provider.runs))
+				}
+				return
+			}
+			if !errors.Is(err, serviceplane.ErrSandboxProvider) {
+				t.Fatalf("Deploy = %v, want ErrSandboxProvider", err)
+			}
+			if _, err := plane.Get(ctx, "acme", "web"); !errors.Is(err, serviceplane.ErrNotFound) {
+				t.Fatalf("Get after a refused deploy = %v, want ErrNotFound", err)
+			}
+		})
+	}
 }
 
 // The node's own launcher holds the composer's registry. The composition

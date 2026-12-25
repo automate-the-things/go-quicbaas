@@ -6,6 +6,7 @@ package embedded
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,8 +17,10 @@ import (
 )
 
 // TestServices_DeployIsolationClass: a manifest without a class deploys as it
-// did before the field existed, an alias arrives as it was signed, and an
-// unknown class is refused with the typed error of an invalid input.
+// did before the field existed, an alias is refused as a failed precondition
+// by a launcher that does not enforce its class and arrives as it was signed at
+// one that does, and an unknown class is refused with the typed error of an
+// invalid input.
 func TestServices_DeployIsolationClass(t *testing.T) {
 	client, rt := newServicesHarness(t)
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
@@ -43,7 +46,23 @@ func TestServices_DeployIsolationClass(t *testing.T) {
 			t.Fatalf("a manifest without a class came back with isolationClass %s", class)
 		}
 	})
+	t.Run("alias the launcher does not enforce", func(t *testing.T) {
+		rec, err := deploy(t, "unsealed", "kata-qemu-snp")
+		if err == nil {
+			t.Fatalf("a confidential-vm unit deployed on a launcher that does not enforce the class: %+v", rec)
+		}
+		if !strings.Contains(err.Error(), "does not enforce class") {
+			t.Errorf("error %q does not name the class not enforced", err)
+		}
+		if sdkerrors.Code(err) != sdkerrors.CodePreconditionFailed {
+			t.Errorf("error %v is not a failed precondition", err)
+		}
+		if got := rt.Launcher.Launched(); slices.Contains(got, "acme/unsealed") {
+			t.Errorf("a refused unit was launched: %v", got)
+		}
+	})
 	t.Run("alias", func(t *testing.T) {
+		rt.Launcher.Enforce(serviceplane.IsolationConfidentialVM)
 		rec, err := deploy(t, "sealed", "kata-qemu-snp")
 		if err != nil {
 			t.Fatal(err)

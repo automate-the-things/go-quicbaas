@@ -49,7 +49,7 @@ func Sign(m *Manifest, keyID string, signer crypto.Signer) (*SignedManifest, err
 	if err != nil {
 		return nil, &SignatureError{KeyID: keyID, Reason: "signing failed: " + err.Error()}
 	}
-	return &SignedManifest{Payload: msg[len(manifestDomain):], KeyID: keyID, Signature: sig}, nil
+	return &SignedManifest{Payload: msg[len(ManifestDomain):], KeyID: keyID, Signature: sig}, nil
 }
 
 // Verifier checks a signed manifest and returns the manifest it carries.
@@ -70,7 +70,7 @@ func (k Keyring) Verify(sm *SignedManifest) (*Manifest, error) {
 	if !ok {
 		return nil, &SignatureError{KeyID: sm.KeyID, Reason: "unknown key"}
 	}
-	msg := append([]byte(manifestDomain), sm.Payload...)
+	msg := append([]byte(ManifestDomain), sm.Payload...)
 	if !verifySignature(pub, msg, sm.Signature) {
 		return nil, &SignatureError{KeyID: sm.KeyID, Reason: "signature mismatch"}
 	}

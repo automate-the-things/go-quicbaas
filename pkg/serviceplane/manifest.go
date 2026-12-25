@@ -793,9 +793,10 @@ func validatePorts(ports []Port) error {
 	return nil
 }
 
-// manifestDomain separates a manifest signature from every other signature
-// the same key makes.
-const manifestDomain = "quicbaas.serviceplane.manifest.v1\n"
+// ManifestDomain separates a manifest signature from every other signature
+// the same key makes: the signature covers it, then the manifest's JSON
+// encoding.
+const ManifestDomain = "quicbaas.serviceplane.manifest.v1\n"
 
 // signingPayload is the exact byte string a manifest signature covers: the
 // domain, then the manifest's JSON encoding. encoding/json writes struct
@@ -805,5 +806,5 @@ func signingPayload(m *Manifest) ([]byte, error) {
 	if err != nil {
 		return nil, &ManifestError{Field: "manifest", Reason: "does not encode: " + err.Error()}
 	}
-	return append([]byte(manifestDomain), body...), nil
+	return append([]byte(ManifestDomain), body...), nil
 }

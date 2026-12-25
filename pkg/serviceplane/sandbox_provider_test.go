@@ -7,10 +7,17 @@ import (
 	"testing"
 )
 
+// errNoProvider marks noProviderLauncher's own refusal.
+var errNoProvider = errors.New("the node has no provider")
+
 // noProviderLauncher is the package's fake launcher on a node with no sandbox
-// provider: it admits no manifest of the confidential-vm class. It reports
-// exits too, so a plane that runs jobs takes it.
+// provider: it enforces the confidential-vm class by admitting no manifest of
+// it. It reports exits too, so a plane that runs jobs takes it.
 type noProviderLauncher struct{ *launcher }
+
+func (l *noProviderLauncher) EnforcesIsolation(class IsolationClass) bool {
+	return class == IsolationConfidentialVM
+}
 
 func (l *noProviderLauncher) AdmitManifest(m *Manifest) error {
 	class, err := ResolveIsolationClass(m.IsolationClass)
@@ -18,7 +25,7 @@ func (l *noProviderLauncher) AdmitManifest(m *Manifest) error {
 		return err
 	}
 	if class == IsolationConfidentialVM {
-		return fmt.Errorf("no provider: %w", ErrSandboxProvider)
+		return fmt.Errorf("%w: %w", errNoProvider, ErrSandboxProvider)
 	}
 	return nil
 }
@@ -48,6 +55,7 @@ func TestAdmission_NoSandboxProviderStoresNothing(t *testing.T) {
 	refused := func(t *testing.T, f *fixture, err error, calls int) {
 		t.Helper()
 		wantErr(t, err, ErrSandboxProvider)
+		wantErr(t, err, errNoProvider)
 		if errors.Is(err, ErrInvalidManifest) {
 			t.Errorf("error = %v, also matches ErrInvalidManifest", err)
 		}
