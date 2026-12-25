@@ -436,12 +436,6 @@ rate(quicbaas_api_requests_total{status="error"}[5m])
 
 ---
 
-**Last Updated:** 2026-01-12
-**Version:** 0.4.0
-
-
----
-
 ## Multi-Protocol Parity
 
 QuicBaaS exposes the same operation surface over five transports.

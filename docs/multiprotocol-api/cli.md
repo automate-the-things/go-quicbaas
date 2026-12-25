@@ -1065,18 +1065,15 @@ Alias: `quicbaas dynsec`. All eight verbs route through
 |--------|---------------|
 | API (gRPC) | `test/integration/api/grpc/` |
 | API (REST) | `test/integration/api/rest/` |
-| API (QUIC) | `test/integration/api/quic/` |
 | CLI | `test/integration/cli/` |
 | Auth | `test/integration/auth/` |
 | Backup | `test/integration/backup/` |
 | Batch | `test/integration/batch/` |
 | Cache | `test/integration/cache/` |
 | Cluster | `test/integration/cluster/` |
-| DAO | `test/integration/dao/` |
 | IAM | `test/integration/iam/` |
 | KMS | `test/integration/kms/` |
 | MCP | `test/integration/mcp/` |
-| Object Store | `test/integration/objectstore/` |
 | Parameter Store | `test/integration/parameter_store/` |
 | Raft | `test/integration/raft/` |
 | RAG | `test/integration/rag/` |
