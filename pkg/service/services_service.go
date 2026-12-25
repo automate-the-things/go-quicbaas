@@ -11,6 +11,7 @@ import (
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -75,9 +76,18 @@ type ServiceRecord struct {
 // registry and IAM identity store. The appraiser, when supplied, lets the
 // node run the rollout controller that redeploys signed releases.
 type ServicePlaneRuntime struct {
+	// Launcher runs the units; nil is the node's own. One that does not
+	// declare the confidential-vm isolation class (IsolationEnforcer) runs
+	// node units only: the plane refuses the others.
 	Launcher serviceplane.Launcher
-	Grants   []serviceplane.Grant
-	Verifier serviceplane.Verifier
+	// SandboxProviders holds the providers that run units of the
+	// confidential-vm isolation class, for the node's own launcher. Nil has
+	// none, and such a unit is refused. Until the launcher takes the node's
+	// platform class from attestation, no provider is selected and such a
+	// unit is refused even with one registered. Unused when Launcher is set.
+	SandboxProviders *orchestration.SandboxProviderRegistry
+	Grants           []serviceplane.Grant
+	Verifier         serviceplane.Verifier
 	// Appraiser checks a filled slot before a release rollout switches to
 	// it. With one, and a Keyring Verifier, the node runs the rollout
 	// controller and Plane.Redeploy rolls signed releases through the A/B
@@ -264,6 +274,8 @@ func servicesErrorCode(err error) errors.ErrorCode {
 	switch {
 	case stderrors.Is(err, serviceplane.ErrInvalidManifest):
 		return errors.ErrInvalidInput
+	case stderrors.Is(err, serviceplane.ErrSandboxProvider):
+		return errors.ErrPreconditionFailed
 	case stderrors.Is(err, serviceplane.ErrSignature), stderrors.Is(err, serviceplane.ErrTenant):
 		return errors.ErrForbidden
 	case stderrors.Is(err, serviceplane.ErrNotFound):

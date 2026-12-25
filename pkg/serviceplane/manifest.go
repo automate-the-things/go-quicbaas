@@ -69,6 +69,15 @@ type Manifest struct {
 	// JobManifest.RestartPolicy, and refuses this one. Absent leaves the
 	// signed payload as it was before the policy existed.
 	RestartPolicy RestartPolicy `json:"restartPolicy,omitempty"`
+	// IsolationClass is the isolation the unit runs in: node or
+	// confidential-vm. kata-qemu-snp and kata-qemu-tdx are accepted for
+	// confidential-vm, and do not require the platform they name; empty is
+	// node. The field stays as it was signed:
+	// ResolveIsolationClass answers the class it names. Absent leaves the
+	// signed payload as it was before the field existed. A confidential-vm
+	// unit runs through the node's sandbox provider, and is refused with
+	// ErrSandboxProvider where there is none.
+	IsolationClass IsolationClass `json:"isolationClass,omitempty"`
 }
 
 // restartPolicyOrDefault is the service's restart policy.
@@ -519,6 +528,9 @@ func (m *Manifest) Validate() error {
 	default:
 		return &ManifestError{Field: "restartPolicy", Reason: "must be Always, OnFailure or Never"}
 	}
+	if _, err := ResolveIsolationClass(m.IsolationClass); err != nil {
+		return err
+	}
 	// The ports come before the containers: a probe names its port, and a
 	// repeated name is reported as such, never as a probe fault.
 	if err := validatePorts(m.Ports); err != nil {
@@ -782,9 +794,10 @@ func validatePorts(ports []Port) error {
 	return nil
 }
 
-// manifestDomain separates a manifest signature from every other signature
-// the same key makes.
-const manifestDomain = "quicbaas.serviceplane.manifest.v1\n"
+// ManifestDomain separates a manifest signature from every other signature
+// the same key makes: the signature covers it, then the manifest's JSON
+// encoding.
+const ManifestDomain = "quicbaas.serviceplane.manifest.v1\n"
 
 // signingPayload is the exact byte string a manifest signature covers: the
 // domain, then the manifest's JSON encoding. encoding/json writes struct
@@ -794,5 +807,5 @@ func signingPayload(m *Manifest) ([]byte, error) {
 	if err != nil {
 		return nil, &ManifestError{Field: "manifest", Reason: "does not encode: " + err.Error()}
 	}
-	return append([]byte(manifestDomain), body...), nil
+	return append([]byte(ManifestDomain), body...), nil
 }

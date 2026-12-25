@@ -216,12 +216,11 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 	if j.Tenant != tenant {
 		return nil, p.jobFail("deploy", tenant, j.Name, "", ErrTenant, nil)
 	}
-	// A manifest the launcher would refuse at every launch is refused
-	// before the job is stored or granted anything.
-	if a, ok := p.launcher.(ManifestAdmitter); ok {
-		if err := a.AdmitManifest(&j.Manifest); err != nil {
-			return nil, p.jobFail("deploy", tenant, j.Name, "", ErrInvalidManifest, err)
-		}
+	// A manifest the launcher would refuse at every launch, or whose
+	// isolation class it does not enforce, is refused before the job is
+	// stored or granted anything.
+	if err := p.launcherAdmits(&j.Manifest); err != nil {
+		return nil, p.jobFail("deploy", tenant, j.Name, "", admitSentinel(err), err)
 	}
 	gen, err := newGeneration()
 	if err != nil {
@@ -900,7 +899,7 @@ func (p *Plane) launchInstance(ctx context.Context, cur *storedRun, in *JobInsta
 	if err != nil || !claimed {
 		return st, err
 	}
-	lerr := p.launcher.Launch(ctx, svc)
+	lerr := p.launchEnforced(ctx, svc)
 	if lerr == nil {
 		return st, nil
 	}
