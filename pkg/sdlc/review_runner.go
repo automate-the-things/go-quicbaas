@@ -1060,7 +1060,7 @@ func (s *reviewRun) readReviewGuide(ctx context.Context) error {
 //
 // THE EXTRA TURN CONTINUES THE SAME CONVERSATION AND HAS A REAL DEADLINE. It
 // is sent through this same session, and the backend carries the reviewer's
-// conversation into it — for codex's exec transport by resuming the thread
+// conversation into it — for an exec transport by resuming the thread
 // the first turn started — so the reminder reaches a reviewer that still
 // holds the charter, the change and its own analysis. It is prompted under
 // ReviewTurnTimeout (see prompt): a reviewer that goes silent after being

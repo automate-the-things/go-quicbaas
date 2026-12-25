@@ -1113,8 +1113,11 @@ func (v *Validator) validateSDLCWorkerImage(cfg *SDLCWorkerImage) {
 		v.addError("sdlc.worker_image.npm_registry_url",
 			"must be an absolute https URL: the versions read become image tags and build arguments")
 	}
+	if strings.TrimSpace(cfg.SmokeBackend) == "" {
+		v.addError("sdlc.worker_image.smoke_backend", "must name the agent backend every refresh's default smoke runs on")
+	}
 	if strings.TrimSpace(cfg.SmokeModel) == "" {
-		v.addError("sdlc.worker_image.smoke_model", "must name the Claude model every refresh proves the new image runs")
+		v.addError("sdlc.worker_image.smoke_model", "must name the model every refresh proves the new image runs")
 	}
 	// Zero takes the module's default; negative would make a ticker the
 	// runtime panics on.
