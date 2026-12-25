@@ -534,6 +534,9 @@ type Server struct {
 	// serviceVolumes releases the locks of the node launcher's volume
 	// runtime, closed at shutdown; nil when the launcher attaches no volumes.
 	serviceVolumes io.Closer
+	// serviceProbes runs the probes of the services the node launcher runs,
+	// closed at shutdown; nil when the node has no launcher of its own.
+	serviceProbes *serviceProbes
 
 	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
 	// requests whose grace window has ended, stopped at shutdown.
@@ -1555,6 +1558,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.stopWorkspaceSweep()
 		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
+		s.serviceProbes.close()
 		if err := s.closeServiceVolumes(); err != nil {
 			errs = append(errs, err)
 			s.logger.WithError(err).Error("Failed to close the service volume runtime")

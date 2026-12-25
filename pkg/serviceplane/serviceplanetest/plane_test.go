@@ -165,6 +165,43 @@ func TestLauncher_FailFailsLaunchAndRefreshUntilFailNil(t *testing.T) {
 	}
 }
 
+func TestLauncher_ReportGatesTheNameOfALaunchedInstance(t *testing.T) {
+	ctx := apiCtx()
+	rt := NewRuntime(t)
+	p := rt.Plane(t)
+	m := Manifest("acme", "web")
+	m.Containers[0].ReadinessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/ready"}}}
+	sm, err := serviceplane.Sign(m, KeyID, rt.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Launcher.Report(ctx, p, "acme", "web", "", true, ""); !errors.Is(err, serviceplane.ErrInstanceGone) {
+		t.Fatalf("Report before the launch = %v, want ErrInstanceGone", err)
+	}
+	if _, err := p.Deploy(ctx, "acme", sm); err != nil {
+		t.Fatal(err)
+	}
+	want := func(named bool, unready string) {
+		t.Helper()
+		svc, err := p.Get(ctx, "acme", "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := svc.Grants[serviceplane.GrantName] != ""; got != named || (unready != "" && svc.Unready != unready) {
+			t.Fatalf("named %t, unready %q; want %t, %q", got, svc.Unready, named, unready)
+		}
+	}
+	want(false, "")
+	if err := rt.Launcher.Report(ctx, p, "acme", "web", "", true, ""); err != nil {
+		t.Fatal(err)
+	}
+	want(true, "")
+	if err := rt.Launcher.Report(ctx, p, "acme", "web", "", false, "refused"); err != nil {
+		t.Fatal(err)
+	}
+	want(false, "refused")
+}
+
 func TestEndpoint_AnEmptySlotIsTheDeployedInstance(t *testing.T) {
 	if got, want := Endpoint("acme", "web", ""), "deployed.web.acme.node.test:8443"; got != want {
 		t.Fatalf("endpoint %q, want %q", got, want)
