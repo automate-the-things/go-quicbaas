@@ -7,8 +7,8 @@ REST paths are under `/api/v1/ssh`. The same routes are served under
 `/api/v1/xkms/v1/ssh` for the go-xkms REST client. The gRPC service is
 `quicbaas.ssh.v1.SSHService`; the Unix socket serves the same service. MCP names
 have the prefix `quicbaas_ssh_`. Embedded calls use the same SDK methods in the
-process. QUIC is `MISSING`: no component of this project serves HTTP/3 (see
-[multiprotocol-api](../multiprotocol-api/architecture.md)).
+process. QUIC is the REST route over HTTP/3, on the REST port (see
+[multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only)).
 
 | Capability | REST | gRPC method | MCP | SDK (`Security().SSH()`) | Permission |
 |---|---|---|---|---|---|

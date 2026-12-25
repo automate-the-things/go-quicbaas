@@ -7,14 +7,14 @@
 
 These operations act on the cache of the server node that answers the request.
 
-Unix is gRPC over a Unix socket, so its column equals gRPC. The gRPC service is `quicbaas.v1.QuicBaaS`. The QUIC client is REST over HTTP/3; nothing in this repository serves HTTP/3, so QUIC is `MISSING` on every row. The embedded form is the Go SDK client `sdk/go/client/cache` over the embedded transport.
+Unix is gRPC over a Unix socket, so its column equals gRPC. The gRPC service is `quicbaas.v1.QuicBaaS`. QUIC is the REST route over HTTP/3 on the REST port, served when TLS is configured; see [multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only). The embedded form is the Go SDK client `sdk/go/client/cache` over the embedded transport.
 
 | Capability | REST | gRPC | QUIC | MCP | Unix | Embedded | Permission |
 |---|---|---|---|---|---|---|---|
-| Read statistics | `GET /api/v1/cache/stats` | `GetCacheStats` | `MISSING` | `quicbaas_cache_stats` | `GetCacheStats` | `GetCacheStats` | `admin:status` |
-| Clear the cache | `POST /api/v1/cache/clear` | `ClearCache` | `MISSING` | `quicbaas_cache_clear` | `ClearCache` | `ClearCache` | `shared_state:manage` |
-| Read the configuration | `GET /api/v1/cache/config` | `GetCacheConfig` | `MISSING` | `quicbaas_cache_config_get` | `GetCacheConfig` | `GetCacheConfig` | `admin:status` |
-| Change size or TTL | `PUT /api/v1/cache/config` | `UpdateCacheConfig` | `MISSING` | `quicbaas_cache_config_update` | `UpdateCacheConfig` | `UpdateCacheConfig` | `admin:capabilities` |
+| Read statistics | `GET /api/v1/cache/stats` | `GetCacheStats` | as REST | `quicbaas_cache_stats` | `GetCacheStats` | `GetCacheStats` | `admin:status` |
+| Clear the cache | `POST /api/v1/cache/clear` | `ClearCache` | as REST | `quicbaas_cache_clear` | `ClearCache` | `ClearCache` | `shared_state:manage` |
+| Read the configuration | `GET /api/v1/cache/config` | `GetCacheConfig` | as REST | `quicbaas_cache_config_get` | `GetCacheConfig` | `GetCacheConfig` | `admin:status` |
+| Change size or TTL | `PUT /api/v1/cache/config` | `UpdateCacheConfig` | as REST | `quicbaas_cache_config_update` | `UpdateCacheConfig` | `UpdateCacheConfig` | `admin:capabilities` |
 | Per-entity statistics, clear, enable, disable | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | — |
 | Warm the cache | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | — |
 
