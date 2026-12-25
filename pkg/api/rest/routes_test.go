@@ -181,7 +181,7 @@ import (
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
 // PLUS 1 for the placement actuation list
 // (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
-const baseRouteTableSize = 705
+const baseRouteTableSize = 709
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -267,6 +267,7 @@ func TestRoutes_PublicRoutes(t *testing.T) {
 		"GET /api/v1/auth/providers/{tenant_id}/{provider_name}/login":    {},
 		"GET /api/v1/auth/providers/{tenant_id}/{provider_name}/callback": {},
 		"POST /api/v1/fleet/enroll":                                       {},
+		"POST /api/v1/fleet/join":                                         {},
 
 		// Invite activation + WebAuthn login ceremony (GroupIAM, PEP-derived
 		// via preAuthRouteTemplates). login/piv (P3.3) is quicbaas's own

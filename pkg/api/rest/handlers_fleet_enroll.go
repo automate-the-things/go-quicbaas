@@ -120,6 +120,7 @@ func (s *Server) registerFleetEnrollmentPublicRoutes(router interface {
 	Post(pattern string, h http.HandlerFunc)
 }) {
 	router.Post("/api/v1/fleet/enroll", s.HandleFleetEnroll)
+	router.Post("/api/v1/fleet/join", s.HandleFleetNodeJoin)
 }
 
 // HandleFleetEnroll handles POST /api/v1/fleet/enroll. The TLS
