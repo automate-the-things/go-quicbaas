@@ -536,6 +536,26 @@ listener. Neither does yet.
   `plugin-listener-rate-limit`). The exposure document is the same on both
   layers.
 
+The approved list decides which endpoints are opened (package
+`pkg/pluginingress/approval`):
+
+- The list is a signed policy document of kind `workload-network`
+  ([policy model](../service-policy/engineering.md) §4) in the system tenant,
+  under a name of the package's own. A document of any other tenant approves
+  nothing.
+- An endpoint is opened only when the document selects the unit and an
+  `ingress` rule lists its protocol and port with the peer `0.0.0.0/0`, or
+  `::/0` for an IPv6 address. The listener admits any client, so a rule that
+  names no port or narrower clients opens nothing. The document selects units
+  of its own tenant only, so a unit recorded under any other tenant is refused.
+- The document is verified on every read. When it is absent, does not verify
+  or cannot be read, every endpoint is refused.
+- Each refused endpoint is a typed error (`ErrNotApproved`) and an audit
+  record, and is closed if it was open. The approved endpoints of the same
+  list are open all the same.
+- The list is read when the endpoints are applied; whoever holds the listener
+  applies them again when the document changes.
+
 The approval of the ports at install, the hand-off on the plugin channel and
 the placement on each node are later slices of the plan.
 

@@ -53,6 +53,7 @@ These directories are not feature folders:
 | [multi-tenancy/](multi-tenancy/) | Tenant lifecycle and per-tenant barriers |
 | [parameter-store/](parameter-store/) | Tenant configuration parameters |
 | [object-storage/](object-storage/) | Tenant object storage: backends, tiering, replication, catalog |
+| [state-backend/](state-backend/) | The OpenTofu `http` state backend: state in object storage, its lock in go-qrdb |
 | [observability/](observability/) | Health, liveness, readiness, metrics, logging, tracing |
 
 ### Composed stack
