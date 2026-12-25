@@ -63,7 +63,7 @@ func (s *Server) runBootstrapSystem(ctx context.Context, deps *qrdbsdk.FirstBoot
 	// refused rather than bootstrapped under a weaker strategy.
 	if isHardwareStrategy(strategy) {
 		if registry.SystemBarrier().IsSealed() {
-			return nil, &FirstBootBootstrapError{Op: "hardware-sealed system barrier", Cause: ErrHardwareBarrierSealed}
+			return nil, &FirstBootBootstrapError{Op: "hardware-sealed system barrier", Cause: errHardwareBarrierSealed}
 		}
 		result, fbErr := qrdbsdk.FirstBootInitialize(ctx, *deps)
 		if fbErr != nil {
