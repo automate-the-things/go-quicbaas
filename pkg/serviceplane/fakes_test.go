@@ -138,6 +138,8 @@ type launcher struct {
 	haltErr   error
 	// config is what a Launch that succeeds records as resolved.
 	config []ConfigResolution
+	// publishes makes a Launch record the instance's https port.
+	publishes bool
 	// onLaunch, when set, runs in Launch and its error is Launch's.
 	onLaunch func(ctx context.Context) error
 	// onHalt, when set, runs after a Halt that succeeds.
@@ -162,6 +164,9 @@ func (l *launcher) Launch(ctx context.Context, svc *Service) error {
 		}
 		l.live[svc.Name+"@"+svc.Slot] = true
 		svc.Config = l.config
+		if l.publishes {
+			svc.Published = map[string]string{"https": svc.Name + "@" + svc.Slot + ".node.test:1"}
+		}
 		l.mu.Unlock()
 		svc.Endpoint = svc.Name + "@" + svc.Slot + ":8443"
 	}

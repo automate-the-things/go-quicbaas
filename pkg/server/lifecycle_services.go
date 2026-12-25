@@ -75,6 +75,9 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 		if r := s.servicePlaneRoller(rt, built, writer, serviceplane.QRDBReader(shard.KV()), leader); r != nil {
 			built.SetRoller(r)
 		}
+		if l, ok := rt.Launcher.(*containerLauncher); ok {
+			l.probes.attach(built)
+		}
 		plane = built
 		return plane, nil
 	}
@@ -139,6 +142,10 @@ func (s *Server) recoverServicePlane(ctx context.Context, resolve service.Servic
 	}
 	for _, svc := range renewed {
 		s.logger.Infof("service plane: re-registered the name of %s/%s", svc.Tenant, svc.Name)
+	}
+	// Ahead of the rollouts, which wait for a slot to be ready.
+	if err := s.serviceProbes.resume(ctx); err != nil {
+		s.logger.WithError(err).Warn("service plane: probes not all resumed")
 	}
 	if err := plane.ReconcileJobs(ctx); err != nil {
 		s.logger.WithError(err).Warn("service plane: job instances not all reconciled")

@@ -54,6 +54,13 @@ func TestServicePlaneResolver_BuildsThePlaneOnceOnTheStandaloneNode(t *testing.T
 
 	// Recovery over the built plane finds nothing to settle or renew.
 	srv.recoverServicePlane(ctx, resolve)
+
+	// The node's own launcher reports readiness to the plane it serves.
+	l := testLauncher(t, &fakeServiceContainers{})
+	l.probes = &serviceProbes{node: l.node, engine: l.engine}
+	plane, err = srv.servicePlaneResolver(service.ServicePlaneRuntime{Verifier: rt.Verifier, Launcher: l})(ctx)
+	require.NoError(t, err)
+	require.Same(t, plane, l.probes.attached())
 }
 
 func TestServicePlaneRecovery_StartTwiceThenStop(t *testing.T) {

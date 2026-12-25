@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +48,47 @@ type sandboxEngine struct {
 	exited     map[string]bool
 	gone       map[string]bool
 	inspectErr error
+
+	// execMu guards the fields below: probes run commands at the same time
+	// as each other and as every other call.
+	execMu sync.Mutex
+	// execExit answers Exec per container; execErr fails it.
+	execExit map[string]int
+	execErr  map[string]error
+	// execs lists each command run, as container and command.
+	execs []string
+}
+
+// Exec records the command and answers as execErr and execExit say.
+func (e *sandboxEngine) Exec(_ context.Context, id string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	name := e.short(id)
+	e.execMu.Lock()
+	defer e.execMu.Unlock()
+	e.execs = append(e.execs, name+": "+strings.Join(spec.Cmd, " "))
+	if err := e.execErr[name]; err != nil {
+		return nil, err
+	}
+	return &orchestration.ExecResult{ExitCode: e.execExit[name], Stdout: "output of the command"}, nil
+}
+
+// execAnswers sets what the commands run in container exit with, or fail
+// with when err is set.
+func (e *sandboxEngine) execAnswers(container string, code int, err error) {
+	e.execMu.Lock()
+	defer e.execMu.Unlock()
+	if e.execExit == nil {
+		e.execExit, e.execErr = map[string]int{}, map[string]error{}
+	}
+	e.execExit[container], e.execErr[container] = code, err
+}
+
+// executed lists the commands run since the last call.
+func (e *sandboxEngine) executed() []string {
+	e.execMu.Lock()
+	defer e.execMu.Unlock()
+	out := e.execs
+	e.execs = nil
+	return out
 }
 
 // engineAnswer is an ID and an error an engine call answers.

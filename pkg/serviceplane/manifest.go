@@ -595,6 +595,22 @@ func validateContainers(cs []Container, ports []Port) error {
 	return nil
 }
 
+// ReadinessGated reports whether m's instance is served only once its probes
+// report it ready: some container sets a readiness or a startup probe.
+func (m *Manifest) ReadinessGated() bool {
+	for i := range m.Containers {
+		if m.Containers[i].ReadinessGated() {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadinessGated reports whether c sets a readiness or a startup probe.
+func (c *Container) ReadinessGated() bool {
+	return c.ReadinessProbe != nil || c.StartupProbe != nil
+}
+
 // validateContainerProbes checks each probe c sets, at field.livenessProbe,
 // field.readinessProbe and field.startupProbe, and refuses any probe on an
 // init container.

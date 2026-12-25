@@ -647,7 +647,8 @@ func (p *Plane) recoverStale(ctx context.Context, scanned *Service, cutoff time.
 // expired one is registered again and its new reference stored. The node
 // runs it at start and on a timer, as Recover. It answers the services
 // whose reference changed; a service another verb claimed meanwhile is
-// skipped and the new registration dropped.
+// skipped and the new registration dropped, and an instance that is not
+// ready stays unregistered.
 func (p *Plane) RenewNames(ctx context.Context) ([]*Service, error) {
 	all, err := p.store.listAll(ctx)
 	if err != nil {
@@ -835,6 +836,165 @@ func (p *Plane) haltExited(ctx context.Context, seen *Service) (*Service, error)
 	return st.svc, nil
 }
 
+// runningManifest is the manifest svc was granted with: a rollout's active
+// slot carries its own.
+func runningManifest(svc *Service) *Manifest {
+	if svc.Slot != "" {
+		if rel, ok := svc.Slots[svc.Slot]; ok {
+			return &rel.Manifest
+		}
+	}
+	return &svc.Manifest
+}
+
+// Instances answers every service instance that is up, or that a verb in
+// flight may be launching, with its own manifest, slot, endpoint, published
+// ports and readiness: the active instance of a running or transitioning
+// record, and the instance of each other filled slot. State is the record's.
+// A node agent that starts again finds here the instances whose probes it
+// runs.
+func (p *Plane) Instances(ctx context.Context) ([]*Service, error) {
+	all, err := p.store.listAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []*Service
+	for _, svc := range all {
+		if svc.State == StateRunning || svc.State == StateTransitioning {
+			inst := *svc
+			inst.Manifest = *runningManifest(svc)
+			out = append(out, &inst)
+		}
+		for slot, rel := range svc.Slots {
+			if slot != svc.Slot {
+				out = append(out, slotInstance(svc, slot, &rel))
+			}
+		}
+	}
+	return out, nil
+}
+
+// awaitingReady is the Unready of an instance whose probes have not reported
+// it ready since its launch.
+const awaitingReady = "waiting for the first ready report"
+
+// SetReady records what the probes of a service's instance report. An
+// unready instance leaves the registry, so the name and the service address
+// stop leading to it, and its record keeps reason; a ready one is registered
+// again at its own endpoint. An instance already in the reported state
+// writes nothing.
+//
+// ctx names the instance: its slot (WithSlot; none for the instance Deploy
+// launched) and, when set, its deployment (WithGeneration). A report on a
+// filled slot the service does not run yet is only recorded: SwitchSlot
+// waits for it. A report on an instance the record does not hold is refused.
+//
+// The report is taken under the claim renewals take, which any verb's claim
+// overrides. With a verb in flight it is refused (ErrTransition), and with a
+// renewal in flight or a verb that claims the service meanwhile it loses
+// (ErrConflict); the caller reports again.
+func (p *Plane) SetReady(ctx context.Context, tenant, name string, ready bool, reason string) error {
+	const op = "ready"
+	// Readiness is status the platform sets: it keeps the service's writer.
+	ctx = asPlatform(ctx)
+	cur, err := p.store.load(ctx, op, tenant, name)
+	if err != nil {
+		return err
+	}
+	svc, slot := cur.svc, SlotOf(ctx)
+	if gen := generationOf(ctx); gen != "" && gen != svc.Generation {
+		return p.fail(op, svc, ErrFenced, fmt.Errorf("deployment generation %s, the service is generation %s", gen, svc.Generation))
+	}
+	active := slot == svc.Slot
+	if svc.State == StateTransitioning || (active && svc.State != StateRunning) {
+		return p.fail(op, svc, ErrTransition, fmt.Errorf("the service is %s", svc.State))
+	}
+	if _, filled := svc.Slots[slot]; !active && !filled {
+		return p.fail(op, svc, ErrTransition, fmt.Errorf("slot %q holds no instance", slot))
+	}
+	switch {
+	case ready:
+		reason = ""
+	case reason == "":
+		reason = "not ready"
+	}
+	held := svc.Grants[GrantName]
+	switch {
+	case !active && svc.SlotUnready[slot] == reason,
+		active && svc.Unready == reason && (ready || held == ""):
+		return nil
+	}
+	now := p.now()
+	if c := svc.RenewClaim; c != nil && now.Sub(*c) < p.staleClaim {
+		return p.fail(op, svc, ErrConflict, errors.New("a renewal holds the service"))
+	}
+	next := *svc
+	next.UpdatedAt = now
+	if !active {
+		next.RenewClaim, next.SlotUnready = nil, slotUnready(svc.SlotUnready, slot, reason)
+		_, err := p.store.swap(ctx, op, cur, &next)
+		return err
+	}
+	next.RenewClaim = &now
+	if !ready {
+		// Recorded ahead of the revoke, so a crash in between leaves a
+		// name that lapses, not one that is renewed.
+		next.Unready = reason
+	}
+	if cur, err = p.store.swap(ctx, op, cur, &next); err != nil {
+		return err
+	}
+	// The registry is given less than the claim's window, so no renewal
+	// takes the claim over while this one works.
+	m, g := runningManifest(cur.svc), p.grants[GrantName]
+	gctx := WithEndpoint(WithSlot(ctx, slot), svc.Endpoint)
+	wctx, cancel := context.WithTimeout(gctx, p.staleClaim/2)
+	defer cancel()
+	ref := ""
+	var gerr error
+	switch {
+	case ready:
+		ref, gerr = g.Grant(wctx, m, held)
+	case held != "":
+		gerr = g.Revoke(wctx, m, held)
+	}
+	settled := *cur.svc
+	settled.RenewClaim, settled.UpdatedAt = nil, p.now()
+	if gerr == nil {
+		// A failed call leaves the reference: a retry acts on it again.
+		settled.Unready, settled.Grants = reason, withName(cur.svc.Grants, ref)
+	}
+	sctx, scancel := settleCtx(gctx)
+	defer scancel()
+	_, err = p.store.swap(sctx, op, cur, &settled)
+	if gerr != nil {
+		return p.fail(op, svc, ErrGrant, errors.Join(gerr, err))
+	}
+	if err != nil && ref != "" && ref != held {
+		// A verb claimed the record: it will not carry the name
+		// registered here.
+		if rerr := g.Revoke(sctx, m, ref); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("revoke the unrecorded name: %w", rerr))
+		}
+	}
+	return err
+}
+
+// withName returns a copy of grants whose name reference is ref, or that
+// holds none when ref is empty.
+func withName(grants map[GrantKind]string, ref string) map[GrantKind]string {
+	out := make(map[GrantKind]string, len(grants)+1)
+	for k, r := range grants {
+		out[k] = r
+	}
+	if ref == "" {
+		delete(out, GrantName)
+	} else {
+		out[GrantName] = ref
+	}
+	return out
+}
+
 // renew renews svc's held grants before they expire, delivers renewed
 // credentials to the running instance and records the new references. It
 // returns the updated record, or nil when nothing changed.
@@ -883,14 +1043,7 @@ func (p *Plane) renew(ctx context.Context, scanned *Service) (*Service, error) {
 		return p.store.swap(ctx, "renew", cur, &next)
 	}
 
-	// The manifest the service was granted with: a rollout's active slot
-	// carries its own.
-	m := &svc.Manifest
-	if svc.Slot != "" {
-		if rel, ok := svc.Slots[svc.Slot]; ok {
-			m = &rel.Manifest
-		}
-	}
+	m := runningManifest(svc)
 	gctx := WithEndpoint(WithSlot(ctx, svc.Slot), svc.Endpoint)
 	refs := make(map[GrantKind]string, len(renewed))
 	var errs []error
@@ -913,6 +1066,11 @@ func (p *Plane) renew(ctx context.Context, scanned *Service) (*Service, error) {
 	for _, k := range renewed {
 		g, prior := p.grants[k], svc.Grants[k]
 		if g == nil || prior == "" {
+			continue
+		}
+		if k == GrantName && svc.Unready != "" {
+			// An unready instance is not served: a name whose revoke
+			// failed is left to lapse, never renewed.
 			continue
 		}
 		if err := refresh(); err != nil {
@@ -1251,6 +1409,38 @@ func launchable(svc *Service) error {
 	return nil
 }
 
+// withhold leaves the instance just launched for next unregistered until
+// SetReady reports it ready, and revokes the name its predecessor held. A
+// name that cannot be revoked stays on the record: it is not renewed, so it
+// lapses, and the first ready report moves it.
+func (p *Plane) withhold(ctx context.Context, verb Verb, cur **stored, next *Service) error {
+	next.Unready = awaitingReady
+	held := next.Grants[GrantName]
+	if held == "" {
+		return nil
+	}
+	err := p.held(WithSlot(ctx, next.Slot), string(verb), cur, func(c context.Context) error {
+		return p.grants[GrantName].Revoke(c, &next.Manifest, held)
+	})
+	if lostClaim(err) {
+		return err
+	}
+	if err == nil {
+		next.Grants = withName(next.Grants, "")
+	}
+	return nil
+}
+
+// publish registers the instance just launched for next, or withholds its
+// name when its probes decide whether it is served.
+func (p *Plane) publish(ctx context.Context, verb Verb, cur **stored, next *Service) error {
+	if next.Manifest.ReadinessGated() {
+		return p.withhold(ctx, verb, cur, next)
+	}
+	next.Unready = ""
+	return p.register(ctx, verb, cur, next)
+}
+
 // launch halts the service first when halt is set, launches next and
 // settles it running, or halted with the launcher's error.
 func (p *Plane) launch(ctx context.Context, verb Verb, cur *stored, next *Service, halt bool) (*Service, error) {
@@ -1269,7 +1459,7 @@ func (p *Plane) launch(ctx context.Context, verb Verb, cur *stored, next *Servic
 		}
 		return nil, p.settleNext(ctx, verb, cur, next, ErrLaunch, err)
 	}
-	if err := p.register(ctx, verb, &cur, next); err != nil {
+	if err := p.publish(ctx, verb, &cur, next); err != nil {
 		if lostClaim(err) {
 			return nil, err
 		}
