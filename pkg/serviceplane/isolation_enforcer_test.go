@@ -6,6 +6,9 @@ package serviceplane
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -31,6 +34,44 @@ type enforcingLauncher struct {
 
 func (l *enforcingLauncher) EnforcesIsolation(class IsolationClass) bool {
 	return slices.Contains(l.classes, class)
+}
+
+// Every launch of the plane passes the isolation class check: launchEnforced
+// alone names the launcher's Launch, called or taken as a value.
+func TestLauncherLaunch_OnlyInLaunchEnforced(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in []string
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+		for _, decl := range parsed.Decls {
+			name := file
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				name = fn.Name.Name
+			}
+			ast.Inspect(decl, func(n ast.Node) bool {
+				launch, ok := n.(*ast.SelectorExpr)
+				if !ok || launch.Sel.Name != "Launch" {
+					return true
+				}
+				if field, ok := launch.X.(*ast.SelectorExpr); ok && field.Sel.Name == "launcher" {
+					in = append(in, name)
+				}
+				return true
+			})
+		}
+	}
+	if !slices.Equal(in, []string{"launchEnforced"}) {
+		t.Fatalf("launcher.Launch is used in %v, want launchEnforced alone, once", in)
+	}
 }
 
 // filingScheduler is a JobScheduler that names the jobs filed on it.

@@ -15,7 +15,9 @@ var (
 	// ErrSandboxProvider marks a confidential-vm unit on a node with no
 	// sandbox provider for it, or on a plane whose launcher does not enforce
 	// the class (IsolationEnforcer): it is refused, and never run as a node
-	// unit.
+	// unit. The aliases kata-qemu-snp and kata-qemu-tdx are not a platform
+	// requirement: this error does not report a unit whose alias names
+	// another platform than the node's.
 	ErrSandboxProvider = errors.New("serviceplane: no sandbox provider for the confidential-vm isolation class on this node")
 	// ErrSignature marks a manifest whose signature does not verify.
 	ErrSignature = errors.New("serviceplane: manifest signature does not verify")

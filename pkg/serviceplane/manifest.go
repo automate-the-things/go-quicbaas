@@ -71,7 +71,8 @@ type Manifest struct {
 	RestartPolicy RestartPolicy `json:"restartPolicy,omitempty"`
 	// IsolationClass is the isolation the unit runs in: node or
 	// confidential-vm. kata-qemu-snp and kata-qemu-tdx are accepted for
-	// confidential-vm; empty is node. The field stays as it was signed:
+	// confidential-vm, and do not require the platform they name; empty is
+	// node. The field stays as it was signed:
 	// ResolveIsolationClass answers the class it names. Absent leaves the
 	// signed payload as it was before the field existed. A confidential-vm
 	// unit runs through the node's sandbox provider, and is refused with
