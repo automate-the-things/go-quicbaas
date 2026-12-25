@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"time"
 
@@ -451,11 +452,12 @@ func (p *Plane) driveRun(ctx context.Context, job *Job, cur *storedRun) (*JobRun
 
 // finish releases the placements of every instance no node still runs and
 // answers the concluded run. An instance still running is halted, and its
-// placement released, by its node's ReconcileJobs.
+// placement released, by its node's ReconcileJobs. A release that fails is
+// repeated while the settlement context lasts.
 func (c *runController) finish(ctx context.Context, cur *storedRun, cause error) (*JobRun, error) {
 	sctx, cancel := settleCtx(ctx)
 	defer cancel()
-	c.release(sctx, cur.run)
+	c.releaseAll(sctx, cur.run)
 	run := cur.run
 	if run.Phase == runSucceeded {
 		return run, nil
@@ -665,11 +667,34 @@ func (c *runController) releaseIdle(ctx context.Context, r *JobRun) {
 }
 
 // release releases, once the run concluded, the placement of every
-// workload id no instance still runs under.
-func (c *runController) release(ctx context.Context, r *JobRun) {
+// workload id no instance still runs under. It answers the releases that
+// failed.
+func (c *runController) release(ctx context.Context, r *JobRun) error {
+	var errs []error
 	for id := range idle(r) {
 		if err := c.releaseID(ctx, r.Tenant, id); err != nil {
-			c.lastErr = err
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// releaseAll repeats release each JobPoll until every placement is
+// released or ctx ends; what is then still held is logged.
+func (c *runController) releaseAll(ctx context.Context, r *JobRun) {
+	tick := time.NewTicker(c.p.jobPoll)
+	defer tick.Stop()
+	for {
+		err := c.release(ctx, r)
+		if err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			slog.WarnContext(ctx, "serviceplane: a concluded job run still holds placements",
+				"tenant", r.Tenant, "job", r.Name, "run", r.ID, "error", err)
+			return
+		case <-tick.C:
 		}
 	}
 }
