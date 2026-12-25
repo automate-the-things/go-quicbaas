@@ -114,7 +114,7 @@ func (h *IAMHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 		GetAuditLogger(ctx context.Context) (iam.AuditLogger, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not available"))
 		return
 	}
@@ -125,7 +125,7 @@ func (h *IAMHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if logger == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not initialized"))
 		return
 	}
@@ -173,7 +173,7 @@ func (h *IAMHandler) GetAuditEvent(w http.ResponseWriter, r *http.Request) {
 		GetAuditLogger(ctx context.Context) (iam.AuditLogger, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not available"))
 		return
 	}
@@ -184,7 +184,7 @@ func (h *IAMHandler) GetAuditEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if logger == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not initialized"))
 		return
 	}
@@ -281,7 +281,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		GetAdminManager(ctx context.Context) (*iam.AdminManager, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "admin manager not available"))
 		return
 	}
@@ -292,7 +292,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if manager == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "admin manager not initialized"))
 		return
 	}
@@ -322,7 +322,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		GetAuditLogger(ctx context.Context) (iam.AuditLogger, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not available"))
 		return
 	}
@@ -333,7 +333,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if logger == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not initialized"))
 		return
 	}
@@ -447,7 +447,7 @@ func (h *IAMHandler) RecordAuditEvent(w http.ResponseWriter, r *http.Request) {
 		GetAuditLogger(ctx context.Context) (iam.AuditLogger, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not available"))
 		return
 	}
@@ -457,7 +457,7 @@ func (h *IAMHandler) RecordAuditEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if logger == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not initialized"))
 		return
 	}
