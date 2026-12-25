@@ -174,7 +174,7 @@ func TestIsMCPBackupService(t *testing.T) {
 }
 
 func TestBackupClientOverMCP_DeleteAnswersTheServiceType(t *testing.T) {
-	result := dekToolResult(t, &service.DeleteBackupResponse{Success: true, Message: "deleted bk-1"})
+	result := toolResultJSON(t, &service.DeleteBackupResponse{Success: true, Message: "deleted bk-1"})
 	got, err := transformBackupResponse("Delete", result)
 	if err != nil {
 		t.Fatalf("transformBackupResponse: %v", err)
@@ -194,7 +194,7 @@ func TestBackupClientOverMCP_DeleteAnswersTheServiceType(t *testing.T) {
 				t.Errorf("backup_id = %v, want bk-1", args["backup_id"])
 			}
 		},
-		result: dekToolResult(t, &service.DeleteBackupResponse{Success: false, Message: "in use"}),
+		result: toolResultJSON(t, &service.DeleteBackupResponse{Success: false, Message: "in use"}),
 	})
 	defer cleanup()
 
@@ -209,7 +209,7 @@ func TestBackupClientOverMCP_DeleteAnswersTheServiceType(t *testing.T) {
 }
 
 func TestBackupClientOverMCP_VerifyAnswersTheServiceType(t *testing.T) {
-	result := dekToolResult(t, &service.VerifyBackupResponse{Valid: true, ChecksumMatch: true})
+	result := toolResultJSON(t, &service.VerifyBackupResponse{Valid: true, ChecksumMatch: true})
 	got, err := transformBackupResponse("Verify", result)
 	if err != nil {
 		t.Fatalf("transformBackupResponse: %v", err)
@@ -229,7 +229,7 @@ func TestBackupClientOverMCP_VerifyAnswersTheServiceType(t *testing.T) {
 				t.Errorf("backup_id = %v, want bk-1", args["backup_id"])
 			}
 		},
-		result: dekToolResult(t, &service.VerifyBackupResponse{
+		result: toolResultJSON(t, &service.VerifyBackupResponse{
 			Valid: false, ChecksumMatch: false, Issues: []string{"checksum mismatch"},
 		}),
 	})
