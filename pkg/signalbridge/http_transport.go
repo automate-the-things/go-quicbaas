@@ -40,7 +40,8 @@ import (
 type HTTPTransportConfig struct {
 	BaseURL string
 	// TLSClientConfig is used by the HTTP and WebSocket clients. A nil
-	// value means default system trust store.
+	// value means the system trust store. The floor is TLS 1.3 whatever the
+	// caller sets; the transport works on a copy.
 	TLSClientConfig *tls.Config
 	// RequestTimeout bounds individual HTTP requests. 0 defaults to 30s.
 	RequestTimeout time.Duration
@@ -54,11 +55,45 @@ type HTTPTransportConfig struct {
 type HTTPTransport struct {
 	cfg        HTTPTransportConfig
 	httpClient *http.Client
-	baseURL    *url.URL
-	logger     interfaces.Logger
+	// wsClient dials the WebSocket on httpClient's transport. It has no
+	// Timeout: the connection outlives any single request.
+	wsClient *http.Client
+	baseURL  *url.URL
+	logger   interfaces.Logger
 }
 
-// NewHTTPTransport validates cfg and returns a transport.
+// maxRedirects is net/http's own limit, which a CheckRedirect replaces.
+const maxRedirects = 10
+
+// checkRedirect refuses a redirect that leaves https and stops a redirect
+// loop. The WebSocket library maps ws to http and wss to https before it
+// calls this, so both clients use it. The error names the scheme only: the
+// target URL can carry credentials.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("redirect to scheme %q refused: go-signal is reached over https only", req.URL.Scheme)
+	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	return nil
+}
+
+// tls13Config returns a copy of base, or a new config when base is nil, whose
+// floor is at least TLS 1.3.
+func tls13Config(base *tls.Config) *tls.Config {
+	if base == nil {
+		return &tls.Config{MinVersion: tls.VersionTLS13}
+	}
+	cfg := base.Clone()
+	if cfg.MinVersion < tls.VersionTLS13 {
+		cfg.MinVersion = tls.VersionTLS13
+	}
+	return cfg
+}
+
+// NewHTTPTransport validates cfg and returns a transport. The transport
+// speaks https and TLS 1.3 only.
 func NewHTTPTransport(cfg HTTPTransportConfig) (*HTTPTransport, error) {
 	const op = "signalbridge.NewHTTPTransport"
 	if cfg.BaseURL == "" {
@@ -71,14 +106,18 @@ func NewHTTPTransport(cfg HTTPTransportConfig) (*HTTPTransport, error) {
 	if err != nil {
 		return nil, wrapError(op, ErrKindInvalidInput, err, "invalid BaseURL")
 	}
+	if u.Scheme != "https" || u.Hostname() == "" {
+		return nil, newError(op, ErrKindInvalidInput, "go-signal is reached over https only: BaseURL must be https://<host>")
+	}
 	timeout := cfg.RequestTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	tr := &http.Transport{TLSClientConfig: cfg.TLSClientConfig}
+	tr := &http.Transport{TLSClientConfig: tls13Config(cfg.TLSClientConfig)}
 	return &HTTPTransport{
 		cfg:        cfg,
-		httpClient: &http.Client{Timeout: timeout, Transport: tr},
+		httpClient: &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: checkRedirect},
+		wsClient:   &http.Client{Transport: tr, CheckRedirect: checkRedirect},
 		baseURL:    u,
 		logger:     cfg.Logger,
 	}, nil
@@ -266,12 +305,7 @@ func (h *HTTPTransport) OpenInbound(ctx context.Context, account SignalAccount) 
 		return nil, nil, err
 	}
 	wsURL := *h.baseURL
-	switch wsURL.Scheme {
-	case "http":
-		wsURL.Scheme = "ws"
-	case "https":
-		wsURL.Scheme = "wss"
-	}
+	wsURL.Scheme = "wss"
 	wsURL.Path = strings.TrimSuffix(wsURL.Path, "/") + "/v1/websocket/"
 	q := wsURL.Query()
 	q.Set("login", account.ACI)
@@ -282,11 +316,7 @@ func (h *HTTPTransport) OpenInbound(ctx context.Context, account SignalAccount) 
 		HTTPHeader: http.Header{
 			"User-Agent": []string{"quicbaas-signalbridge"},
 		},
-	}
-	if h.cfg.TLSClientConfig != nil {
-		opts.HTTPClient = &http.Client{
-			Transport: &http.Transport{TLSClientConfig: h.cfg.TLSClientConfig},
-		}
+		HTTPClient: h.wsClient,
 	}
 	// websocket.Dial closes the handshake response body itself; the caller
 	// only owns the returned connection.
