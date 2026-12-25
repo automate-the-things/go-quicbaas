@@ -581,6 +581,38 @@ func TestListUsers_SecondPageErrorIsSurfaced(t *testing.T) {
 	}
 }
 
+// createTenantServicer records the tenant each create reached the service in.
+type createTenantServicer struct {
+	*fakeUserServicer
+	bound []string
+}
+
+func (c *createTenantServicer) CreateUser(ctx context.Context, req *qrdbsdk.CreateUserRequest) (*qrdbsdk.User, error) {
+	tenant, _ := qrdbsdk.TenantFromContext(ctx)
+	c.bound = append(c.bound, tenant)
+	return c.fakeUserServicer.CreateUser(ctx, req)
+}
+
+// TestCreateUser_BindsTheRecordsTenant proves a create reaches the service in
+// the tenant of the record it writes, whatever tenant the caller's context
+// carries: go-qrdb refuses a create in any tenant but the bound one.
+func TestCreateUser_BindsTheRecordsTenant(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"unbound":      context.Background(),
+		"other tenant": qrdbsdk.ContextWithTenant(context.Background(), "globex"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := &createTenantServicer{fakeUserServicer: newFakeUserServicer()}
+			if err := newTestUserStorage(t, svc).CreateUser(ctx, newTestUser()); err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			if !slices.Equal(svc.bound, []string{testTenant}) {
+				t.Fatalf("create reached the service in %q, want %q", svc.bound, testTenant)
+			}
+		})
+	}
+}
+
 // failingPageServicer fails one page of ListUsers and serves every other call
 // from the embedded fake.
 type failingPageServicer struct {
