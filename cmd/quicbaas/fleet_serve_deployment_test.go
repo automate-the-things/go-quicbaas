@@ -23,6 +23,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 )
 
 // The packaged deployment artifacts under deployments/fleet-node are
@@ -256,6 +258,52 @@ func TestPackagedDockerfileInvocationMatchesCLI(t *testing.T) {
 
 	assertFlagsAccepted(t, fleetNodeDockerfile, cmdLine)
 	assertRequiredFlagsPresent(t, fleetNodeDockerfile, cmdLine)
+}
+
+// TestPackagedInvocationsNameTheMemberCABundle holds both packaged
+// invocations to --member-ca. The daemon refuses to serve the node link
+// without that bundle, but checks for it at startup: cobra does not mark
+// the flag as required, so assertRequiredFlagsPresent cannot see an
+// artifact that omits it. The sample file must name the bundle too, or an
+// operator who installs by hand does not learn that it is needed.
+func TestPackagedInvocationsNameTheMemberCABundle(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		artifact string
+		parse    func(string) (string, error)
+		argument string
+	}{
+		{
+			artifact: fleetNodeUnitFile,
+			parse:    systemdExecStart,
+			argument: `--member-ca "$${QUICBAAS_MEMBER_CA:-/var/lib/quicbaas-agent/` +
+				fleetnodecert.MemberCAFilename + `}"`,
+		},
+		{
+			artifact: fleetNodeDockerfile,
+			parse:    dockerfileCMD,
+			argument: `--member-ca \"${QUICBAAS_CREDENTIALS_DIR:-/etc/quicbaas/agent}/` +
+				fleetnodecert.MemberCAFilename + `\"`,
+		},
+	} {
+		t.Run(tc.artifact, func(t *testing.T) {
+			t.Parallel()
+
+			commandLine, err := tc.parse(readDeploymentArtifact(t, tc.artifact))
+			if err != nil {
+				t.Fatalf("parse %s: %v", tc.artifact, err)
+			}
+			if !strings.Contains(commandLine, tc.argument) {
+				t.Errorf("%s does not pass %s; the daemon exits at startup without it", tc.artifact, tc.argument)
+			}
+		})
+	}
+
+	installed := "/var/lib/quicbaas-agent/" + fleetnodecert.MemberCAFilename
+	if !strings.Contains(readDeploymentArtifact(t, fleetNodeEnvSample), installed) {
+		t.Errorf("%s does not name %s among the files to install", fleetNodeEnvSample, installed)
+	}
 }
 
 // TestPackagedEnvSampleFlagsMatchCLI is the drift gate for the sample
