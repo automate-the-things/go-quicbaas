@@ -38,6 +38,13 @@ type fakePlacementClient struct {
 	consentListed   *orchestratorSDK.ListFleetPlacementConsentsRequest
 	consentAnswered *orchestratorSDK.AnswerFleetPlacementConsentRequest
 	consentCalls    int
+
+	actuationsListed *orchestratorSDK.ListFleetPlacementActuationsRequest
+}
+
+func (f *fakePlacementClient) ListFleetPlacementActuations(_ context.Context, req *orchestratorSDK.ListFleetPlacementActuationsRequest) (*orchestratorSDK.ListFleetPlacementActuationsResponse, error) {
+	f.actuationsListed = req
+	return &orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{{ID: "a1", Outcome: "relocated"}}, Count: 1}, nil
 }
 
 func (f *fakePlacementClient) ListFleetPlacementConsents(_ context.Context, req *orchestratorSDK.ListFleetPlacementConsentsRequest) (*orchestratorSDK.ListFleetPlacementConsentsResponse, error) {
@@ -281,6 +288,36 @@ func TestFleetPlacementConsentCommands(t *testing.T) {
 	}
 }
 
+func TestFleetPlacementActuationsCommand(t *testing.T) {
+	fake := &fakePlacementClient{}
+	withFakePlacement(t, fake)
+
+	if err := runPlacement(t, "actuations"); err != nil {
+		t.Fatalf("actuations: %v", err)
+	}
+	if got := fake.actuationsListed; got == nil || got.TenantID != "acme" || got.Spec != "" {
+		t.Fatalf("actuations sent %+v", got)
+	}
+	if err := runPlacement(t, "actuations", "agents"); err != nil {
+		t.Fatalf("actuations agents: %v", err)
+	}
+	if got := fake.actuationsListed; got.TenantID != "acme" || got.Spec != "agents" {
+		t.Fatalf("actuations agents sent %+v", got)
+	}
+	if err := runPlacement(t, "actuations", "a", "b"); err == nil {
+		t.Fatal("actuations with two specs: want a usage error")
+	}
+
+	fake.actuationsListed = nil
+	withFakePlacement(t, &specOnlyPlacementClient{OrchestratorClient: fake, fleetPlacementClient: fake})
+	if err := runPlacement(t, "actuations"); err == nil || !strings.Contains(err.Error(), "actuation") {
+		t.Fatalf("actuations on a client without the verb: %v, want a configuration error", err)
+	}
+	if fake.actuationsListed != nil {
+		t.Fatal("a client without the actuation verb was called")
+	}
+}
+
 func (closeOnlyClient) Close() error { return nil }
 
 func TestFormatFleetPlacementTable(t *testing.T) {
@@ -301,6 +338,10 @@ func TestFormatFleetPlacementTable(t *testing.T) {
 		{&orchestratorSDK.FleetPlacementConsentRequest{ID: "c2", State: "refused", By: "bob", Reason: "busy",
 			Move: orchestratorSDK.FleetPlacementConsentMove{SpecName: "ci", SpecGeneration: 2, Class: "ci", WorkID: "s9", SourceHost: "h3"}},
 			[]string{"c2", "refused", "ci", "s9", "h3", "bob", "busy"}},
+		{&orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{{ID: "a1", Outcome: "admission_refused",
+			SpecName: "agents", SpecGeneration: 4, Role: "agent", WorkID: "s1", FromHost: "h2", ToHost: "h1", Detail: "h1 is full",
+			OrderedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)}}, Count: 1},
+			[]string{"OUTCOME", "ORDERED", "a1", "admission_refused", "agents", "4", "s1", "h2", "h1", "2026-12-14T09:00:00Z", "h1 is full"}},
 	}
 	for _, tc := range cases {
 		var out bytes.Buffer
