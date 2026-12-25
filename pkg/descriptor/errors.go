@@ -23,6 +23,8 @@ var (
 	ErrStore = errors.New("descriptor: store failure")
 	// ErrRegistry is returned for a kind that cannot be registered.
 	ErrRegistry = errors.New("descriptor: kind registration refused")
+	// ErrOtherSet is the class of OtherSetError.
+	ErrOtherSet = errors.New("descriptor: object declared by another descriptor set")
 	// ErrDuplicate is returned for a set that declares one object twice.
 	ErrDuplicate = errors.New("descriptor: object declared twice in the set")
 )
@@ -58,6 +60,21 @@ func (e *WriterClassError) Error() string {
 
 // Unwrap returns ErrWriterClass.
 func (e *WriterClassError) Unwrap() error { return ErrWriterClass }
+
+// OtherSetError refuses a document that names an object another descriptor
+// set of the tenant declares.
+type OtherSetError struct {
+	Ref Ref
+	Set string // the set that declares the object
+	By  string // the set being applied
+}
+
+func (e *OtherSetError) Error() string {
+	return fmt.Sprintf("descriptor: %s is declared by descriptor set %q; a write by set %q is refused", e.Ref, e.Set, e.By)
+}
+
+// Unwrap returns ErrOtherSet.
+func (e *OtherSetError) Unwrap() error { return ErrOtherSet }
 
 // SignatureError refuses a document whose envelope does not verify.
 type SignatureError struct {

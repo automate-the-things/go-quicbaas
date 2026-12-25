@@ -9,15 +9,17 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
-// keyPrefix is the go-qrdb keyspace of tenants' desired state.
-const keyPrefix = "__sys:descriptor/objects/"
+// The go-qrdb keyspaces of tenants' desired state, on the platform shard.
+const (
+	keyPrefix = "__sys:descriptor/objects/"
+	setPrefix = "__sys:descriptor/sets/"
+)
 
-// Guard writes a key only while it holds what the writer read: the
-// compare-and-swap writer of the shard (pkg/cas), as the service plane uses.
+// Guard writes every key of next only while every key of held still holds
+// what the writer read, all in one transaction: the compare-and-swap writer
+// of the shard (cas.Writer). An empty held value means the key was absent.
 type Guard interface {
-	Create(ctx context.Context, key string, value []byte) (bool, error)
-	Swap(ctx context.Context, key string, held, next []byte) (bool, error)
-	Delete(ctx context.Context, key string, held []byte) (bool, error)
+	Commit(ctx context.Context, held, next map[string][]byte) (bool, error)
 }
 
 // Reader reads the shard's key-value store (serviceplane.QRDBReader).
@@ -26,19 +28,19 @@ type Reader interface {
 	Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
 }
 
-// ErrConflict is returned when another writer changed an object between
-// the read and the write.
-var ErrConflict = fmt.Errorf("%w: the object changed under the write", ErrStore)
+// ErrConflict is returned when another writer changed the set or one of its
+// objects between the read and the write. Nothing was stored; the caller
+// applies again on a fresh read.
+var ErrConflict = fmt.Errorf("%w: the descriptor set changed under the write", ErrStore)
 
-// KVStore is the go-qrdb Store: each object is one key under its tenant's
-// prefix, written by compare-and-swap against the value apply read, so a
-// write that raced another writer is refused, never lost.
+// KVStore holds tenants' desired state in go-qrdb: one key for each object and
+// one for each set. Every call is scoped to one tenant.
 type KVStore struct {
 	guard Guard
 	kv    Reader
 }
 
-// NewKVStore returns a Store over guard and kv.
+// NewKVStore returns a store over guard and kv.
 func NewKVStore(guard Guard, kv Reader) (*KVStore, error) {
 	if guard == nil || kv == nil {
 		return nil, fmt.Errorf("%w: a store needs a guard and a reader", ErrStore)
@@ -46,19 +48,25 @@ func NewKVStore(guard Guard, kv Reader) (*KVStore, error) {
 	return &KVStore{guard: guard, kv: kv}, nil
 }
 
-func tenantPrefix(tenant string) (string, error) {
+func checkTenant(tenant string) error {
 	if strings.TrimSpace(tenant) == "" || strings.Contains(tenant, "/") {
-		return "", fmt.Errorf("%w: %q", ErrTenant, tenant)
+		return fmt.Errorf("%w: %q", ErrTenant, tenant)
 	}
-	return keyPrefix + tenant + "/", nil
+	return nil
 }
 
 func objectKey(tenant string, ref Ref) (string, error) {
-	p, err := tenantPrefix(tenant)
-	if err != nil {
+	if err := checkTenant(tenant); err != nil {
 		return "", err
 	}
-	return p + ref.Key(), nil
+	return keyPrefix + tenant + "/" + ref.Key(), nil
+}
+
+func setKey(tenant, name string) (string, error) {
+	if err := checkTenant(tenant); err != nil {
+		return "", err
+	}
+	return setPrefix + tenant + "/" + name, nil
 }
 
 func decodeObject(key string, raw []byte) (*Object, error) {
@@ -70,7 +78,7 @@ func decodeObject(key string, raw []byte) (*Object, error) {
 	return &o, nil
 }
 
-// Get implements Store.
+// Get returns the object ref names, or ErrNotFound.
 func (s *KVStore) Get(ctx context.Context, tenant string, ref Ref) (*Object, error) {
 	key, err := objectKey(tenant, ref)
 	if err != nil {
@@ -86,14 +94,14 @@ func (s *KVStore) Get(ctx context.Context, tenant string, ref Ref) (*Object, err
 	return decodeObject(key, raw)
 }
 
-// List implements Store, in key order.
+// List returns the tenant's objects of every set, in key order.
 func (s *KVStore) List(ctx context.Context, tenant string) ([]*Object, error) {
-	prefix, err := tenantPrefix(tenant)
-	if err != nil {
+	if err := checkTenant(tenant); err != nil {
 		return nil, err
 	}
+	prefix := keyPrefix + tenant + "/"
 	var out []*Object
-	err = s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+	err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
 		o, err := decodeObject(key, value)
 		if err != nil {
 			return err
@@ -107,47 +115,57 @@ func (s *KVStore) List(ctx context.Context, tenant string) ([]*Object, error) {
 	return out, nil
 }
 
-// Put implements Store. An object read from the store is swapped against
-// what was read; a new one is created only while its key is absent.
-func (s *KVStore) Put(ctx context.Context, tenant string, obj *Object) error {
-	key, err := objectKey(tenant, obj.Ref)
+// readSet returns the record of the tenant's set name; a set never applied
+// has generation 0.
+func (s *KVStore) readSet(ctx context.Context, tenant, name string) (*setRecord, error) {
+	key, err := setKey(tenant, name)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.kv.Get(ctx, key)
+	if qberrors.IsNotFound(err) || (err == nil && raw == nil) {
+		return &setRecord{Name: name}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: read %s: %w", ErrStore, key, err)
+	}
+	rec := &setRecord{revision: raw}
+	if err := json.Unmarshal(raw, rec); err != nil {
+		return nil, fmt.Errorf("%w: decode %s: %w", ErrStore, key, err)
+	}
+	return rec, nil
+}
+
+// commit writes objs and raises the generation of set in one transaction,
+// which holds only while the set and every object are as they were read.
+func (s *KVStore) commit(ctx context.Context, tenant string, set *setRecord, objs []*Object) error {
+	key, err := setKey(tenant, set.Name)
 	if err != nil {
 		return err
 	}
-	next, err := json.Marshal(obj)
+	generation := set.Generation + 1
+	raw, err := json.Marshal(setRecord{Name: set.Name, Generation: generation})
 	if err != nil {
 		return fmt.Errorf("%w: encode %s: %w", ErrStore, key, err)
 	}
-	var ok bool
-	if obj.revision == nil {
-		ok, err = s.guard.Create(ctx, key, next)
-	} else {
-		ok, err = s.guard.Swap(ctx, key, obj.revision, next)
+	held, next := map[string][]byte{key: set.revision}, map[string][]byte{key: raw}
+	for _, o := range objs {
+		k, err := objectKey(tenant, o.Ref)
+		if err != nil {
+			return err
+		}
+		o.Generation = generation
+		if next[k], err = json.Marshal(o); err != nil {
+			return fmt.Errorf("%w: encode %s: %w", ErrStore, k, err)
+		}
+		held[k] = o.revision
 	}
+	ok, err := s.guard.Commit(ctx, held, next)
 	if err != nil {
-		return fmt.Errorf("%w: write %s: %w", ErrStore, key, err)
+		return fmt.Errorf("%w: write set %q of tenant %q: %w", ErrStore, set.Name, tenant, err)
 	}
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrConflict, obj.Ref)
-	}
-	return nil
-}
-
-// Delete implements Store, against the value obj was read with.
-func (s *KVStore) Delete(ctx context.Context, tenant string, obj *Object) error {
-	key, err := objectKey(tenant, obj.Ref)
-	if err != nil {
-		return err
-	}
-	if obj.revision == nil {
-		return fmt.Errorf("%w: %s was not read from the store", ErrConflict, obj.Ref)
-	}
-	ok, err := s.guard.Delete(ctx, key, obj.revision)
-	if err != nil {
-		return fmt.Errorf("%w: delete %s: %w", ErrStore, key, err)
-	}
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrConflict, obj.Ref)
+		return fmt.Errorf("%w: set %q of tenant %q", ErrConflict, set.Name, tenant)
 	}
 	return nil
 }
