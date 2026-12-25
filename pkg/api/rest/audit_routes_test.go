@@ -127,7 +127,7 @@ func TestRegisterAuditRoutes_HandlersInvoked(t *testing.T) {
 
 		router.ServeHTTP(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "audit logger not available")
 	})
 
