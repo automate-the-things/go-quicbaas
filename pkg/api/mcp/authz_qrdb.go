@@ -635,7 +635,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_fleet_node_declare":            {"orchestrator", "agent_register"},
 	"quicbaas_fleet_node_declaration_get":    {"orchestrator", "status"},
 	"quicbaas_fleet_node_declaration_list":   {"orchestrator", "status"},
-	"quicbaas_fleet_node_declaration_delete": {"orchestrator", "close"},
+	"quicbaas_fleet_node_declaration_delete": {"orchestrator", "agent_remove"},
 
 	// PEP access checks -> permissions:resolve, matching the REST rules for
 	// POST /api/v1/iam/check and /check/batch.

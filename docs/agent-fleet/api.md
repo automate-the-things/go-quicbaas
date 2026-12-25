@@ -32,7 +32,7 @@ tenant header. Responses are JSON.
 | `POST /api/v1/fleet/declared-nodes` | `orchestrator:agent_register` | declare a fleet node and reserve its names (`name`, `dns_names`; `tenant_id` in the query); 201 ([Declaring a node](user.md#declaring-a-node)) |
 | `GET /api/v1/fleet/declared-nodes` | `orchestrator:status` | list the declared nodes (`tenant_id`, `name`) |
 | `GET /api/v1/fleet/declared-nodes/{id}` | `orchestrator:status` | get one declaration |
-| `DELETE /api/v1/fleet/declared-nodes/{id}` | `orchestrator:close` | delete a declaration and free its names; 204 |
+| `DELETE /api/v1/fleet/declared-nodes/{id}` | `orchestrator:agent_remove` | delete a declaration and free its names; 204 |
 
 ### List
 
@@ -188,7 +188,7 @@ see [worker-image.md](worker-image.md).
 | `quicbaas_fleet_node_declare` | `orchestrator:agent_register` |
 | `quicbaas_fleet_node_declaration_get` | `orchestrator:status` |
 | `quicbaas_fleet_node_declaration_list` | `orchestrator:status` |
-| `quicbaas_fleet_node_declaration_delete` | `orchestrator:close` |
+| `quicbaas_fleet_node_declaration_delete` | `orchestrator:agent_remove` |
 
 The declaration tools take `tenant_id` (optional) and answer in the REST
 routes' JSON. Declare takes `name` and `dns_names`, get and delete `id`, and

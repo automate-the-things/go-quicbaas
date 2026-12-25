@@ -165,7 +165,10 @@ until then a node enrolls as described above.
 | `POST /api/v1/fleet/declared-nodes` with `{"name": "<label>", "dns_names": [...]}` | `orchestrator:agent_register` | `201` with the declaration: `id`, `tenant_id`, `name`, `dns_names`, `created_at` |
 | `GET /api/v1/fleet/declared-nodes` | `orchestrator:status` | `declarations`, sorted by name; with `?name=<label>` the one of that name, or `404` |
 | `GET /api/v1/fleet/declared-nodes/{id}` | `orchestrator:status` | the declaration |
-| `DELETE /api/v1/fleet/declared-nodes/{id}` | `orchestrator:close` | `204`; the names are free again |
+| `DELETE /api/v1/fleet/declared-nodes/{id}` | `orchestrator:agent_remove` | `204`; the names are free again |
+
+Of go-qrdb's built-in roles, `admin` and `operator` may declare and delete a
+node; `user` and `auditor` may only read the declarations.
 
 `name` is a lower-case DNS label. It and up to 16 `dns_names` are reserved
 together in the tenant when the node is declared: a name another declaration
