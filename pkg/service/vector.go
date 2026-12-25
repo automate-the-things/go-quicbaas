@@ -1775,6 +1775,10 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	}, nil
 }
 
+// maxSearchByMetadataLimit is the most results one SearchByMetadata call
+// returns; a larger limit is reduced to it.
+const maxSearchByMetadataLimit = 1000
+
 // SearchByMetadata performs metadata-based vector search.
 func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetadataRequest) (*SearchByMetadataResponse, error) {
 	start := time.Now()
@@ -1825,8 +1829,8 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > 1000 {
-		limit = 1000
+	if limit > maxSearchByMetadataLimit {
+		limit = maxSearchByMetadataLimit
 	}
 
 	opts := &interfaces.VectorScanOptions{
