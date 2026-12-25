@@ -26,6 +26,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -225,9 +226,17 @@ func crossSignValidity(foreignRoot, issuerCert *x509.Certificate) (notBefore, no
 //
 // Resolution first runs the CA's Authority Information Access walk
 // (ImportIssuingCAs), which downloads and imports every issuer the
-// certificate's AIA extension points at, then walks the certificate store
-// upwards by issuer Common Name until a self-signed certificate is reached.
-// A self-signed input has no issuers and yields an empty chain.
+// certificate's AIA extension points at, then walks upwards until a
+// self-signed certificate is reached. A self-signed input has no issuers and
+// yields an empty chain.
+//
+// Every link is verified: an issuer is accepted only when its subject is the
+// issuer named by the certificate below it and its key verifies that
+// certificate's signature. The candidates are the certificate store's entry
+// under the issuer's Common Name and the CA's own certificate. The store holds
+// one certificate per Common Name, so a certificate of a CA that was replaced
+// by one of the same name yields ErrCAChainIssuerNotFound when the old CA
+// certificate is no longer held. A partial chain is never returned.
 func (a *caServiceAdapter) IssuerChainPEM(ctx context.Context, certPEM []byte) ([][]byte, error) {
 	if len(certPEM) == 0 {
 		return nil, ErrCAServiceAdapterInvalidPEM
@@ -257,12 +266,15 @@ func (a *caServiceAdapter) IssuerChainPEM(ctx context.Context, certPEM []byte) (
 	chain := make([][]byte, 0, 2)
 	current := leaf
 	for hop := 0; hop < maxChainDepth; hop++ {
-		if current.Issuer.CommonName == current.Subject.CommonName {
+		if isSelfSigned(current) {
 			return chain, nil
 		}
 		issuer, err := store.GetCertificate(current.Issuer.CommonName)
-		if err != nil || issuer == nil {
-			return nil, ErrCAChainIssuerNotFound
+		if err != nil || !isIssuerOf(issuer, current) {
+			issuer, err = ca.CACertificate()
+			if err != nil || !isIssuerOf(issuer, current) {
+				return nil, ErrCAChainIssuerNotFound
+			}
 		}
 		chain = append(chain, pem.EncodeToMemory(&pem.Block{
 			Type:  "CERTIFICATE",
@@ -271,6 +283,22 @@ func (a *caServiceAdapter) IssuerChainPEM(ctx context.Context, certPEM []byte) (
 		current = issuer
 	}
 	return nil, ErrCAChainTooDeep
+}
+
+// isSelfSigned reports whether cert names itself as its issuer and its own key
+// verifies its signature. It does not use CheckSignatureFrom, which refuses a
+// self-signed certificate that is not a CA.
+func isSelfSigned(cert *x509.Certificate) bool {
+	return bytes.Equal(cert.RawSubject, cert.RawIssuer) &&
+		cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil
+}
+
+// isIssuerOf reports whether candidate issued cert: it has the name cert gives
+// for its issuer, and its key verifies cert's signature.
+func isIssuerOf(candidate, cert *x509.Certificate) bool {
+	return candidate != nil &&
+		bytes.Equal(candidate.RawSubject, cert.RawIssuer) &&
+		cert.CheckSignatureFrom(candidate) == nil
 }
 
 // =============================================================================
