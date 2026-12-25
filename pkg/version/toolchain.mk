@@ -3,18 +3,10 @@
 # The Go toolchain the projects this factory builds pin in their go.mod.
 GO_VERSION := 1.27.5
 
-# golangci-lint pin. Held at v2.14.0: v2.15.0's errcheck reports discarded
-# error-channel receives the tree has not been swept for; bump with that sweep.
-GOLANGCI_VERSION := v2.14.0
-GOLANGCI_HELD_RELEASE := v2.15.0
+# golangci-lint pin.
+GOLANGCI_VERSION := v2.16.0
 # gosec pin; an unpinned gosec changes findings without a commit.
-# Held at v2.29.0: v2.30.0 loads a package as its absolute file paths, and
-# golang.org/x/tools/go/packages splits a pattern list over 16383 bytes into
-# chunks it type-checks apart, so pkg/orchestration (236 files) fails with
-# "undefined" errors and `make gosec` exits 2. Bump past the release that fixes it;
-# the currency check accepts the pin only while v2.30.0 is gosec's latest release.
-GOSEC_VERSION := v2.29.0
-GOSEC_HELD_RELEASE := v2.30.0
+GOSEC_VERSION := v2.31.0
 # Pins the tool; govulncheck fetches its database at run time.
 GOVULNCHECK_VERSION := v1.11.0
 # Serena, the semantic code-retrieval MCP server, and gopls, the Go language server it drives.

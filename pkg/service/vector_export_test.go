@@ -14,6 +14,8 @@
 package service
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"sort"
 	"testing"
@@ -184,6 +186,24 @@ func TestImportVectors_RefusesUnknownEncodingAndBadData(t *testing.T) {
 
 	_, err := ImportVectors(ctx, store, &ImportVectorsRequest{Data: []byte("{}")})
 	assert.True(t, IsInvalidInput(err))
+}
+
+func TestGunzipExportBatch_RefusesMoreThanTheLimit(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	_, err := gz.Write(make([]byte, 1000))
+	require.NoError(t, err)
+	require.NoError(t, gz.Close())
+
+	out, err := gunzipExportBatch(buf.Bytes(), 1000)
+	require.NoError(t, err)
+	assert.Len(t, out, 1000)
+
+	_, err = gunzipExportBatch(buf.Bytes(), 999)
+	var tooLarge *ExportBatchTooLargeError
+	require.ErrorAs(t, err, &tooLarge)
+	assert.Equal(t, int64(999), tooLarge.Limit)
+	assert.Contains(t, err.Error(), "999 bytes")
 }
 
 func TestImportVectors_SkipsExistingUnlessOverwrite(t *testing.T) {
