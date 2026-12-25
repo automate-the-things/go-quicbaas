@@ -1,0 +1,3 @@
+### Removed
+
+- The system Shamir initialise surface is removed: the `quicbaas barrier init-shamir` CLI verb, its REST routes, the gRPC `BarrierShamirInitialize` RPC and its request message, the MCP tool and the TypeScript SDK's `initializeShamir`. Shamir initialisation runs during `quicbaasd init --barrier-strategy shamir`. The Go SDK's `BarrierInitializeShamir` stays in the method set (it is go-qrdb's `BarrierClient`): over REST, QUIC and MCP it answers `CodeUnimplemented` without contacting the server; over gRPC and Unix the server refuses it with `PermissionDenied` because the RPC is no longer mapped; a client built with `WithEmbeddedQRDB` calls go-qrdb in process, which go-quicbaas does not gate (#1830).
