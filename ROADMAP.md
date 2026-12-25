@@ -44,7 +44,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 
 ## Next
 - **attestation** — no firmware module in the dependency graph — DC: [#1185](../../issues/1185) — blocked: see issue
-- **backup-restore** — re-export go-qrdb's backup service; the own backup manager is removed — [#1321](../../pulls/1321) — blocked: held for approval
+- **backup-restore** — go-qrdb's backup service re-exported; the own backup manager, its targets and the MinIO name are removed — [#1668](../../issues/1668), [#4184](../../issues/4184) — blocked: the manager's removal waits on go-qrdb#3120
 - **barrier** — passphrases, shares, recovery keys and PINs off argv and out of plain strings — DC: [#237](../../issues/237) — blocked: see issue
 - **bootstrap** — first-boot re-entry delivers the admin credential — DC: [#64](../../issues/64) — open
 - **cluster** — no hardcoded bind, advertise or upstream addresses — DC: [#185](../../issues/185) — open
@@ -69,6 +69,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 
 ## Later
 - **hardware-backend-composition** — device backend adapters registered in the composition, the trusted-firmware go-xkms adapter first — DC: [#1660](../../issues/1660) — open
+- **object-storage-s3** — go-objstore's S3 API served in front of a tenant's storage with tenant login; tenant backups through it — [#4185](../../issues/4185) — blocked: go-objstore#324 and go-qrdb#2745
 - **orchestration-volumes** — go-blockstore volumes in container orchestration, with the NBD volume store behind them — DC: [#195](../../issues/195) — blocked: see issue
 - **container-runtime** — libcontainer in-process in the fleet node agent, co-located with quicbaasd — DC: [#1349](../../issues/1349) — blocked: see issue
 - **services** — a signed service manifest, the seven lifecycle verbs on every transport, one rollout controller by release generation (the A/B switch first) — DC: [#1344](../../issues/1344) — blocked: see issue
