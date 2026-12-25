@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"context"
@@ -95,9 +95,7 @@ func TestSDLCRepoOnboarding_Refusals(t *testing.T) {
 }
 
 func TestSDLCRepoOnboarding_AnsweredUnavailableWithoutTheModule(t *testing.T) {
-	server, mock, cleanup := setupMockServer(t)
-	t.Cleanup(cleanup)
-	mock.SetSDLCService(nil)
+	server := NewRESTHandlers(nilSDLCProvider{})
 
 	rec := sdlcCall(t, server, "tenant-a", http.MethodPost, "/api/v1/sdlc/repos/web/onboarding", sdlc.RepoOnboardRequest{Like: "p1"})
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)

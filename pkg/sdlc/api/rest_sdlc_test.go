@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"bytes"
@@ -43,19 +43,19 @@ import (
 // sdlcRESTTasksService is the AgentService the rig's SDLCServiceConfig.Tasks
 // last built, set as a side effect of setupSDLCServer exactly as
 // sdlcRESTForge and sdlcRESTProjectRecords are — so
-// handlers_attention_test.go can seed and inspect real tasks without every
+// rest_attention_test.go can seed and inspect real tasks without every
 // existing setupSDLCServer(t) call site changing shape.
 var sdlcRESTTasksService orchestration.AgentService
 
 // sdlcRESTTaskStore is the same task store sdlcRESTTasksService drives,
-// reachable directly so handlers_attention_test.go can seed a task's full
+// reachable directly so rest_attention_test.go can seed a task's full
 // record (ID, Source, ...) — fields CreateTaskRequest does not carry.
 var sdlcRESTTaskStore orchestration.TaskStore
 
 // sdlcRESTTasks builds a real AgentService, backed by a real in-memory task
 // store, for SDLCServiceConfig.Tasks — the attention inbox's dependency.
 // Most SDLC REST handler tests never exercise the inbox itself (only
-// Bind/Unbind/Conformance/Delivery), but handlers_attention_test.go does, and
+// Bind/Unbind/Conformance/Delivery), but rest_attention_test.go does, and
 // needs a task store that actually creates, blocks and readmits tasks.
 func sdlcRESTTasks(t *testing.T) orchestration.AgentService {
 	t.Helper()
@@ -132,12 +132,10 @@ var sdlcRESTForge *giteafake.Server
 // project" from "no binding") can seed one.
 var sdlcRESTProjectRecords map[string]*orchestration.Project
 
-func setupSDLCServer(t *testing.T) (*Server, *service.SDLCService) {
+func setupSDLCServer(t *testing.T) (*RESTHandlers, *service.SDLCService) {
 	t.Helper()
 	sdlcRESTForge = giteafake.New(t, "acme", "p1")
 	sdlcRESTAudit = &sdlcRESTIssueAuditor{}
-	server, mock, cleanup := setupMockServer(t)
-	t.Cleanup(cleanup)
 	store, err := sdlc.NewStore(&sdlcMemoryResolver{})
 	require.NoError(t, err)
 	n := qrdbnode.Shared(t)
@@ -156,8 +154,7 @@ func setupSDLCServer(t *testing.T) (*Server, *service.SDLCService) {
 		Auditor: sdlcRESTAudit,
 	})
 	require.NoError(t, err)
-	mock.SetSDLCService(svc)
-	return server, svc
+	return NewRESTHandlers(fixedSDLCProvider{svc: svc}), svc
 }
 
 // sdlcRESTAgents is the rig's agent catalog: the same Agents in every tenant.
@@ -179,7 +176,7 @@ func (sdlcRESTAgents) Catalogue(context.Context, string) (orchestration.AgentCat
 	return catalogue, nil
 }
 
-func sdlcCall(t *testing.T, server *Server, tenant, method, path string, body any) *httptest.ResponseRecorder {
+func sdlcCall(t *testing.T, server *RESTHandlers, tenant, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
@@ -191,20 +188,9 @@ func sdlcCall(t *testing.T, server *Server, tenant, method, path string, body an
 		req = req.WithContext(tenantctx.WithTenant(req.Context(), tenant))
 	}
 	r := chi.NewRouter()
-	r.Get("/api/v1/sdlc/projects/{projectID}/binding", server.HandleGetSDLCBinding)
-	r.Put("/api/v1/sdlc/projects/{projectID}/binding", server.HandleBindSDLCProject)
-	r.Delete("/api/v1/sdlc/projects/{projectID}/binding", server.HandleUnbindSDLCProject)
-	r.Get("/api/v1/sdlc/tasks/{taskID}/delivery", server.HandleGetSDLCDelivery)
-	r.Get("/api/v1/sdlc/forges", server.HandleListSDLCForges)
-	r.Post("/api/v1/sdlc/projects/{projectID}/onboarding", server.HandleOnboardSDLCProject)
-	r.Post("/api/v1/sdlc/repos/{repo}/onboarding", server.HandleOnboardSDLCRepo)
-	r.Get("/api/v1/sdlc/projects/{projectID}/conformance", server.HandleGetSDLCConformance)
-	r.Get("/api/v1/sdlc/projects/{projectID}/open-work", server.HandleGetSDLCOpenWork)
-	r.Get("/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer", server.HandleGetSDLCReviewer)
-	r.Put("/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer", server.HandleSetSDLCReviewer)
-	r.Delete("/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer", server.HandleClearSDLCReviewer)
-	r.Post("/api/v1/sdlc/projects/{projectID}/issues", server.HandleFileSDLCIssue)
-	r.Get("/api/v1/sdlc/projects/{projectID}/collaborators", server.HandleListSDLCCollaborators)
+	for route, handler := range server.Routes() {
+		r.Method(route.Method, route.Pattern, handler)
+	}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec
@@ -278,7 +264,7 @@ func TestSDLCBinding_BindRefusalsAreTyped(t *testing.T) {
 	rec = sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", restBinding("other"))
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	// Malformed JSON: 400.
-	req := systemRequest(http.MethodPut, "/api/v1/sdlc/projects/p1/binding", bytes.NewBufferString("{nope"))
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/sdlc/projects/p1/binding", bytes.NewBufferString("{nope"))
 	req = req.WithContext(tenantctx.WithTenant(req.Context(), "tenant-a"))
 	r := chi.NewRouter()
 	r.Put("/api/v1/sdlc/projects/{projectID}/binding", server.HandleBindSDLCProject)
@@ -314,9 +300,7 @@ func TestSDLCBinding_TenancyIsTheCallersOwn(t *testing.T) {
 }
 
 func TestSDLCBinding_UnavailableModuleAnswers503(t *testing.T) {
-	server, mock, cleanup := setupMockServer(t)
-	t.Cleanup(cleanup)
-	mock.SetSDLCService(nil)
+	server := NewRESTHandlers(nilSDLCProvider{})
 	for _, c := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/sdlc/projects/p1/binding"},
 		{http.MethodPut, "/api/v1/sdlc/projects/p1/binding"},
@@ -332,7 +316,7 @@ func TestSDLCBinding_UnavailableModuleAnswers503(t *testing.T) {
 func TestSDLCBinding_PathParametersAreRequired(t *testing.T) {
 	server, _ := setupSDLCServer(t)
 	for _, h := range []http.HandlerFunc{server.HandleGetSDLCBinding, server.HandleBindSDLCProject, server.HandleUnbindSDLCProject, server.HandleGetSDLCDelivery} {
-		req := systemRequest(http.MethodGet, "/", nil)
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		req = req.WithContext(tenantctx.WithTenant(req.Context(), "tenant-a"))
 		rec := httptest.NewRecorder()
 		h(rec, req)
@@ -342,7 +326,7 @@ func TestSDLCBinding_PathParametersAreRequired(t *testing.T) {
 
 // TestSDLCForges_ListsRegisteredAdapters proves the endpoint reports what
 // this build can actually talk to. The gitea, github and gitlab adapters
-// register themselves from pkg/sdlc's init, so a rest test binary that imports
+// register themselves from pkg/sdlc's init, so a test binary that imports
 // the module carries all three; an adapter nobody wrote (bitbucket) must be
 // absent rather than listed and failing later at NewForgeBackend.
 func TestSDLCForges_ListsRegisteredAdapters(t *testing.T) {
@@ -451,9 +435,7 @@ func TestSDLCOnboarding_TenancyIsTheCallersOwn(t *testing.T) {
 // does not run the module from answering 200 for a repository it could never
 // have provisioned.
 func TestSDLCOnboarding_AnsweredUnavailableWithoutTheModule(t *testing.T) {
-	server, mock, cleanup := setupMockServer(t)
-	t.Cleanup(cleanup)
-	mock.SetSDLCService(nil)
+	server := NewRESTHandlers(nilSDLCProvider{})
 
 	for _, tc := range []struct {
 		method string
@@ -507,9 +489,7 @@ func TestSDLCOpenWork_Refusals(t *testing.T) {
 	rec = sdlcCall(t, server, "tenant-a", http.MethodGet, "/api/v1/sdlc/projects/p1/open-work?tenant_id=tenant-b", nil)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 
-	unavailable, mock, cleanup := setupMockServer(t)
-	t.Cleanup(cleanup)
-	mock.SetSDLCService(nil)
+	unavailable := NewRESTHandlers(nilSDLCProvider{})
 	rec = sdlcCall(t, unavailable, "tenant-a", http.MethodGet, "/api/v1/sdlc/projects/p1/open-work", nil)
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 }

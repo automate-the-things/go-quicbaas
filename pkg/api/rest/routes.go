@@ -479,8 +479,8 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "POST", Pattern: "/api/v1/fleet/{nodeID}/disable", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleDisableFleetNode }},
 		{Method: "POST", Pattern: "/api/v1/fleet/{nodeID}/enable", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleEnableFleetNode }},
 		{Method: "POST", Pattern: "/api/v1/fleet/{nodeID}/heartbeat", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleFleetNodeHeartbeat }},
-		{Method: "GET", Pattern: "/api/v1/orchestrator/attention", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListAttention }},
-		{Method: "POST", Pattern: "/api/v1/orchestrator/attention/{taskID}/resolve", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleResolveAttention }},
+		moduleRoute("GET", "/api/v1/orchestrator/attention"),
+		moduleRoute("POST", "/api/v1/orchestrator/attention/{taskID}/resolve"),
 		{Method: "GET", Pattern: "/api/v1/orchestrator/backends", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleOrchestratorListBackends }},
 		{Method: "GET", Pattern: "/api/v1/orchestrator/cost", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleOrchestratorCost }},
 		{Method: "GET", Pattern: "/api/v1/orchestrator/spend-policy", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetTenantSpendPolicy }},
@@ -611,27 +611,27 @@ func rawRouteSpecs() []RouteSpec {
 		// verified fail-closed inside the handler — a missing secret refuses.
 		{Method: "POST", Pattern: "/api/v1/sdlc/webhook/{projectID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSDLCWebhook }},
 		// The SDLC module's surface: a project's forge binding and a task's
-		// delivery. Permission-gated in the caller's own tenant; see
-		// handlers_sdlc.go. Tasks, jobs and sessions are the orchestrator's.
-		{Method: "GET", Pattern: "/api/v1/sdlc/forges", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListSDLCForges }},
-		{Method: "GET", Pattern: "/api/v1/sdlc/projects/{projectID}/binding", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSDLCBinding }},
-		{Method: "PUT", Pattern: "/api/v1/sdlc/projects/{projectID}/binding", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBindSDLCProject }},
-		{Method: "DELETE", Pattern: "/api/v1/sdlc/projects/{projectID}/binding", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleUnbindSDLCProject }},
-		{Method: "POST", Pattern: "/api/v1/sdlc/projects/{projectID}/onboarding", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleOnboardSDLCProject }},
-		{Method: "POST", Pattern: "/api/v1/sdlc/repos/{repo}/onboarding", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleOnboardSDLCRepo }},
-		{Method: "GET", Pattern: "/api/v1/sdlc/projects/{projectID}/conformance", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSDLCConformance }},
-		{Method: "GET", Pattern: "/api/v1/sdlc/projects/{projectID}/open-work", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSDLCOpenWork }},
-		{Method: "GET", Pattern: "/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSDLCReviewer }},
-		{Method: "PUT", Pattern: "/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSetSDLCReviewer }},
-		{Method: "DELETE", Pattern: "/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleClearSDLCReviewer }},
-		{Method: "POST", Pattern: "/api/v1/sdlc/projects/{projectID}/issues", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleFileSDLCIssue }},
-		{Method: "GET", Pattern: "/api/v1/sdlc/projects/{projectID}/collaborators", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListSDLCCollaborators }},
-		{Method: "POST", Pattern: "/api/v1/sdlc/projects/{projectID}/adopt", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleAdoptSDLCIssue }},
-		{Method: "GET", Pattern: "/api/v1/sdlc/tasks/{taskID}/delivery", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSDLCDelivery }},
+		// delivery. Permission-gated in the caller's own tenant; the node
+		// injects the handlers (pkg/sdlc/api, rest_sdlc.go). Tasks, jobs and sessions are the orchestrator's.
+		moduleRoute("GET", "/api/v1/sdlc/forges"),
+		moduleRoute("GET", "/api/v1/sdlc/projects/{projectID}/binding"),
+		moduleRoute("PUT", "/api/v1/sdlc/projects/{projectID}/binding"),
+		moduleRoute("DELETE", "/api/v1/sdlc/projects/{projectID}/binding"),
+		moduleRoute("POST", "/api/v1/sdlc/projects/{projectID}/onboarding"),
+		moduleRoute("POST", "/api/v1/sdlc/repos/{repo}/onboarding"),
+		moduleRoute("GET", "/api/v1/sdlc/projects/{projectID}/conformance"),
+		moduleRoute("GET", "/api/v1/sdlc/projects/{projectID}/open-work"),
+		moduleRoute("GET", "/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer"),
+		moduleRoute("PUT", "/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer"),
+		moduleRoute("DELETE", "/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer"),
+		moduleRoute("POST", "/api/v1/sdlc/projects/{projectID}/issues"),
+		moduleRoute("GET", "/api/v1/sdlc/projects/{projectID}/collaborators"),
+		moduleRoute("POST", "/api/v1/sdlc/projects/{projectID}/adopt"),
+		moduleRoute("GET", "/api/v1/sdlc/tasks/{taskID}/delivery"),
 		// The worker image refresh: host verbs over every tenant's bindings
-		// (handlers_sdlc_worker_image.go).
-		{Method: "GET", Pattern: "/api/v1/sdlc/worker-image", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSDLCWorkerImage }},
-		{Method: "POST", Pattern: "/api/v1/sdlc/worker-image/refresh", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRefreshSDLCWorkerImage }},
+		// (pkg/sdlc/api, rest_sdlc_worker_image.go).
+		moduleRoute("GET", "/api/v1/sdlc/worker-image"),
+		moduleRoute("POST", "/api/v1/sdlc/worker-image/refresh"),
 		{Method: "GET", Pattern: "/api/v1/secrets-prefix/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.HandleGetSecretsByPrefix) }},
 		{Method: "GET", Pattern: "/api/v1/secrets-versions/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.HandleListSecretVersions) }},
 		{Method: "GET", Pattern: "/api/v1/secrets-watch/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.HandleWatchSecrets) }},

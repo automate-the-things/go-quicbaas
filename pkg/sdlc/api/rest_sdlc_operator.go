@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"encoding/json"
@@ -22,6 +22,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -50,14 +51,14 @@ type SDLCCollaboratorsResponse struct {
 
 // sdlcProjectTarget resolves the module, the tenant and the project an
 // operator route acts on, or answers the refusal.
-func (s *Server) sdlcProjectTarget(w http.ResponseWriter, r *http.Request) (*service.SDLCService, string, string, bool) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) sdlcProjectTarget(w http.ResponseWriter, r *http.Request) (*service.SDLCService, string, string, bool) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return nil, "", "", false
 	}
 	projectID := chi.URLParam(r, "projectID")
 	if projectID == "" {
-		RespondBadRequest(w, r, "project ID is required")
+		restapi.RespondBadRequest(w, r, "project ID is required")
 		return nil, "", "", false
 	}
 	tenantID, ok := sdlcRequestTenant(w, r)
@@ -70,20 +71,20 @@ func (s *Server) sdlcProjectTarget(w http.ResponseWriter, r *http.Request) (*ser
 // HandleFileSDLCIssue serves POST /api/v1/sdlc/projects/{projectID}/issues:
 // an operator filing an issue on the project's bound repository. It answers
 // 201 with the issue as the forge stored it.
-func (s *Server) HandleFileSDLCIssue(w http.ResponseWriter, r *http.Request) {
-	svc, tenantID, projectID, ok := s.sdlcProjectTarget(w, r)
+func (h *RESTHandlers) HandleFileSDLCIssue(w http.ResponseWriter, r *http.Request) {
+	svc, tenantID, projectID, ok := h.sdlcProjectTarget(w, r)
 	if !ok {
 		return
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		RespondBadRequest(w, r, "failed to read request body")
+		restapi.RespondBadRequest(w, r, "failed to read request body")
 		return
 	}
 	defer r.Body.Close()
 	var req SDLCFileIssueRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		RespondBadRequest(w, r, "invalid JSON body")
+		restapi.RespondBadRequest(w, r, "invalid JSON body")
 		return
 	}
 	issue, err := svc.FileIssue(r.Context(), tenantID, projectID, sdlc.IssueFiling{
@@ -93,14 +94,14 @@ func (s *Server) HandleFileSDLCIssue(w http.ResponseWriter, r *http.Request) {
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusCreated, issue)
+	restapi.RespondJSON(w, r, http.StatusCreated, issue)
 }
 
 // HandleListSDLCCollaborators serves
 // GET /api/v1/sdlc/projects/{projectID}/collaborators: the accounts a ruler
 // may be picked from. It changes nothing.
-func (s *Server) HandleListSDLCCollaborators(w http.ResponseWriter, r *http.Request) {
-	svc, tenantID, projectID, ok := s.sdlcProjectTarget(w, r)
+func (h *RESTHandlers) HandleListSDLCCollaborators(w http.ResponseWriter, r *http.Request) {
+	svc, tenantID, projectID, ok := h.sdlcProjectTarget(w, r)
 	if !ok {
 		return
 	}
@@ -109,5 +110,5 @@ func (s *Server) HandleListSDLCCollaborators(w http.ResponseWriter, r *http.Requ
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, SDLCCollaboratorsResponse{Users: users, Count: len(users)})
+	restapi.RespondJSON(w, r, http.StatusOK, SDLCCollaboratorsResponse{Users: users, Count: len(users)})
 }

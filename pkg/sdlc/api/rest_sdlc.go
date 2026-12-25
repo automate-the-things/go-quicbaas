@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"encoding/json"
@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -61,19 +62,61 @@ var ErrSDLCServiceUnavailable = errors.New("the sdlc module is not running on th
 // ErrSDLCTenantMismatch reports a tenant_id that is not the caller's own.
 var ErrSDLCTenantMismatch = errors.New("tenant_id must be the caller's own tenant")
 
-// sdlcTenant decides the tenant an SDLC request operates in: the caller's
+// RESTHandlers serves the software factory's REST routes over the binding
+// service. The routes, with their permissions, stay in pkg/api/rest's route
+// table; the node injects Routes with rest.Server.SetModuleHandlers.
+type RESTHandlers struct {
+	provider SDLCServiceProvider
+}
+
+// NewRESTHandlers creates the REST handlers for the SDLC module. provider is
+// asked per request, so a module that is disabled on this node answers 503.
+func NewRESTHandlers(provider SDLCServiceProvider) *RESTHandlers {
+	return &RESTHandlers{provider: provider}
+}
+
+// Routes returns the handler of every route the module serves. The forge
+// webhook is not one of them: the node injects it on its own.
+func (h *RESTHandlers) Routes() map[restapi.ModuleRoute]http.HandlerFunc {
+	return map[restapi.ModuleRoute]http.HandlerFunc{
+		{Method: http.MethodGet, Pattern: "/api/v1/orchestrator/attention"}:                               h.HandleListAttention,
+		{Method: http.MethodPost, Pattern: "/api/v1/orchestrator/attention/{taskID}/resolve"}:             h.HandleResolveAttention,
+		{Method: http.MethodGet, Pattern: "/api/v1/sdlc/forges"}:                                          h.HandleListSDLCForges,
+		{Method: http.MethodGet, Pattern: "/api/v1/sdlc/projects/{projectID}/binding"}:                    h.HandleGetSDLCBinding,
+		{Method: http.MethodPut, Pattern: "/api/v1/sdlc/projects/{projectID}/binding"}:                    h.HandleBindSDLCProject,
+		{Method: http.MethodDelete, Pattern: "/api/v1/sdlc/projects/{projectID}/binding"}:                 h.HandleUnbindSDLCProject,
+		{Method: http.MethodPost, Pattern: "/api/v1/sdlc/projects/{projectID}/onboarding"}:                h.HandleOnboardSDLCProject,
+		{Method: http.MethodPost, Pattern: "/api/v1/sdlc/repos/{repo}/onboarding"}:                        h.HandleOnboardSDLCRepo,
+		{Method: http.MethodGet, Pattern: "/api/v1/sdlc/projects/{projectID}/conformance"}:                h.HandleGetSDLCConformance,
+		{Method: http.MethodGet, Pattern: "/api/v1/sdlc/projects/{projectID}/open-work"}:                  h.HandleGetSDLCOpenWork,
+		{Method: http.MethodGet, Pattern: "/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer"}:    h.HandleGetSDLCReviewer,
+		{Method: http.MethodPut, Pattern: "/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer"}:    h.HandleSetSDLCReviewer,
+		{Method: http.MethodDelete, Pattern: "/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer"}: h.HandleClearSDLCReviewer,
+		{Method: http.MethodPost, Pattern: "/api/v1/sdlc/projects/{projectID}/issues"}:                    h.HandleFileSDLCIssue,
+		{Method: http.MethodGet, Pattern: "/api/v1/sdlc/projects/{projectID}/collaborators"}:              h.HandleListSDLCCollaborators,
+		{Method: http.MethodPost, Pattern: "/api/v1/sdlc/projects/{projectID}/adopt"}:                     h.HandleAdoptSDLCIssue,
+		{Method: http.MethodGet, Pattern: "/api/v1/sdlc/tasks/{taskID}/delivery"}:                         h.HandleGetSDLCDelivery,
+		{Method: http.MethodGet, Pattern: "/api/v1/sdlc/worker-image"}:                                    h.HandleGetSDLCWorkerImage,
+		{Method: http.MethodPost, Pattern: "/api/v1/sdlc/worker-image/refresh"}:                           h.HandleRefreshSDLCWorkerImage,
+	}
+}
+
+// restTenant decides the tenant an SDLC request operates in: the caller's
 // own; naming another is refused for every caller. A request with no
 // tenant bound is refused rather than trusted to name its own.
-func sdlcTenant(r *http.Request, requested string) (string, bool) {
+func restTenant(r *http.Request, requested string) (string, bool) {
 	tenantID, err := tenantctx.Target(r.Context(), "rest.SDLC", requested)
 	return tenantID, err == nil
 }
 
 // sdlcService returns the binding service or answers 503.
-func (s *Server) sdlcService(w http.ResponseWriter, r *http.Request) *service.SDLCService {
-	svc := s.service.SDLC()
+func (h *RESTHandlers) sdlcService(w http.ResponseWriter, r *http.Request) *service.SDLCService {
+	var svc *service.SDLCService
+	if h.provider != nil {
+		svc = h.provider.SDLC()
+	}
 	if svc == nil {
-		RespondError(w, r, http.StatusServiceUnavailable, ErrSDLCServiceUnavailable)
+		restapi.RespondError(w, r, http.StatusServiceUnavailable, ErrSDLCServiceUnavailable)
 		return nil
 	}
 	return svc
@@ -81,7 +124,7 @@ func (s *Server) sdlcService(w http.ResponseWriter, r *http.Request) *service.SD
 
 // respondSDLCError maps the module's typed errors onto statuses.
 func respondSDLCError(w http.ResponseWriter, r *http.Request, err error) {
-	if respondReferenceError(w, r, err) {
+	if restapi.RespondReferenceError(w, r, err) {
 		return
 	}
 	var (
@@ -90,34 +133,34 @@ func respondSDLCError(w http.ResponseWriter, r *http.Request, err error) {
 		projectNotFound *service.ProjectNotFoundError
 	)
 	switch {
-	case errors.Is(err, sdlc.ErrNotFound), isOrchNotFoundError(err), errors.As(err, &projectNotFound):
-		RespondError(w, r, http.StatusNotFound, err)
+	case errors.Is(err, sdlc.ErrNotFound), restapi.IsOrchestratorNotFound(err), errors.As(err, &projectNotFound):
+		restapi.RespondError(w, r, http.StatusNotFound, err)
 	case errors.Is(err, sdlc.ErrAlreadyExists), errors.Is(err, sdlc.ErrVersionConflict), errors.Is(err, sdlc.ErrWebhookRouteConflict),
 		errors.Is(err, orchestration.ErrTaskInvalidState), errors.Is(err, orchestration.ErrTaskSourceAlreadyAdopted),
 		errors.Is(err, sdlc.ErrAdoptionRefused):
 		// ErrTaskInvalidState covers the attention inbox resolving an item
 		// that is no longer blocked — another caller readmitted or failed it
 		// first, exactly the race a 409 exists to report.
-		RespondError(w, r, http.StatusConflict, err)
+		restapi.RespondError(w, r, http.StatusConflict, err)
 	case errors.Is(err, sdlc.ErrInvalidInput), errors.As(err, &notRegistered), errors.As(err, &strategy),
 		errors.Is(err, orchestration.ErrWorkflowValidation), errors.Is(err, orchestration.ErrInvalidInput):
-		RespondError(w, r, http.StatusBadRequest, err)
+		restapi.RespondError(w, r, http.StatusBadRequest, err)
 	case errors.Is(err, sdlc.ErrUnavailable):
-		RespondError(w, r, http.StatusServiceUnavailable, err)
+		restapi.RespondError(w, r, http.StatusServiceUnavailable, err)
 	case errors.Is(err, sdlc.ErrAdoptionIncomplete):
 		// The task exists and runs; a forge write after it did not land. The
 		// error names the task, and the forge is the party that failed.
-		RespondError(w, r, http.StatusBadGateway, err)
+		restapi.RespondError(w, r, http.StatusBadGateway, err)
 	default:
-		RespondError(w, r, http.StatusInternalServerError, err)
+		restapi.RespondError(w, r, http.StatusInternalServerError, err)
 	}
 }
 
 // sdlcRequestTenant resolves the tenant for a request or answers 403.
 func sdlcRequestTenant(w http.ResponseWriter, r *http.Request) (string, bool) {
-	tenantID, ok := sdlcTenant(r, r.URL.Query().Get("tenant_id"))
+	tenantID, ok := restTenant(r, r.URL.Query().Get("tenant_id"))
 	if !ok {
-		RespondError(w, r, http.StatusForbidden, ErrSDLCTenantMismatch)
+		restapi.RespondError(w, r, http.StatusForbidden, ErrSDLCTenantMismatch)
 		return "", false
 	}
 	return tenantID, true
@@ -142,8 +185,8 @@ type SDLCForgesResponse struct {
 // github says nothing about why. This is BUILD capability, not tenant data,
 // so no tenant is derived; the module-not-running answer stays the 503 the
 // neighbouring handlers give, distinct from a 200 listing nothing.
-func (s *Server) HandleListSDLCForges(w http.ResponseWriter, r *http.Request) {
-	if svc := s.sdlcService(w, r); svc == nil {
+func (h *RESTHandlers) HandleListSDLCForges(w http.ResponseWriter, r *http.Request) {
+	if svc := h.sdlcService(w, r); svc == nil {
 		return
 	}
 	registered := sdlc.RegisteredForgeTypes()
@@ -152,18 +195,18 @@ func (s *Server) HandleListSDLCForges(w http.ResponseWriter, r *http.Request) {
 		forges = append(forges, string(forgeType))
 	}
 	sort.Strings(forges)
-	RespondJSON(w, r, http.StatusOK, SDLCForgesResponse{Forges: forges, Count: len(forges)})
+	restapi.RespondJSON(w, r, http.StatusOK, SDLCForgesResponse{Forges: forges, Count: len(forges)})
 }
 
 // HandleGetSDLCBinding serves GET /api/v1/sdlc/projects/{projectID}/binding.
-func (s *Server) HandleGetSDLCBinding(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleGetSDLCBinding(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
 	projectID := chi.URLParam(r, "projectID")
 	if projectID == "" {
-		RespondBadRequest(w, r, "project ID is required")
+		restapi.RespondBadRequest(w, r, "project ID is required")
 		return
 	}
 	tenantID, ok := sdlcRequestTenant(w, r)
@@ -175,18 +218,18 @@ func (s *Server) HandleGetSDLCBinding(w http.ResponseWriter, r *http.Request) {
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, binding)
+	restapi.RespondJSON(w, r, http.StatusOK, binding)
 }
 
 // HandleBindSDLCProject serves PUT /api/v1/sdlc/projects/{projectID}/binding.
-func (s *Server) HandleBindSDLCProject(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleBindSDLCProject(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
 	projectID := chi.URLParam(r, "projectID")
 	if projectID == "" {
-		RespondBadRequest(w, r, "project ID is required")
+		restapi.RespondBadRequest(w, r, "project ID is required")
 		return
 	}
 	tenantID, ok := sdlcRequestTenant(w, r)
@@ -199,27 +242,27 @@ func (s *Server) HandleBindSDLCProject(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("paused"); raw != "" {
 		paused, err := strconv.ParseBool(raw)
 		if err != nil {
-			RespondBadRequest(w, r, "paused must be true or false")
+			restapi.RespondBadRequest(w, r, "paused must be true or false")
 			return
 		}
 		opts.LeavePaused = paused
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		RespondBadRequest(w, r, "failed to read request body")
+		restapi.RespondBadRequest(w, r, "failed to read request body")
 		return
 	}
 	defer r.Body.Close()
 	var binding sdlc.ProjectBinding
 	if err := json.Unmarshal(body, &binding); err != nil {
-		RespondBadRequest(w, r, "invalid JSON body")
+		restapi.RespondBadRequest(w, r, "invalid JSON body")
 		return
 	}
 	if binding.ProjectID == "" {
 		binding.ProjectID = projectID
 	}
 	if binding.ProjectID != projectID {
-		RespondBadRequest(w, r, "project_id in the body must match the path")
+		restapi.RespondBadRequest(w, r, "project_id in the body must match the path")
 		return
 	}
 	bound, err := svc.Bind(r.Context(), tenantID, &binding, opts)
@@ -227,18 +270,18 @@ func (s *Server) HandleBindSDLCProject(w http.ResponseWriter, r *http.Request) {
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, bound)
+	restapi.RespondJSON(w, r, http.StatusOK, bound)
 }
 
 // HandleUnbindSDLCProject serves DELETE /api/v1/sdlc/projects/{projectID}/binding.
-func (s *Server) HandleUnbindSDLCProject(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleUnbindSDLCProject(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
 	projectID := chi.URLParam(r, "projectID")
 	if projectID == "" {
-		RespondBadRequest(w, r, "project ID is required")
+		restapi.RespondBadRequest(w, r, "project ID is required")
 		return
 	}
 	tenantID, ok := sdlcRequestTenant(w, r)
@@ -253,14 +296,14 @@ func (s *Server) HandleUnbindSDLCProject(w http.ResponseWriter, r *http.Request)
 }
 
 // HandleGetSDLCDelivery serves GET /api/v1/sdlc/tasks/{taskID}/delivery.
-func (s *Server) HandleGetSDLCDelivery(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleGetSDLCDelivery(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
 	taskID := chi.URLParam(r, "taskID")
 	if taskID == "" {
-		RespondBadRequest(w, r, "task ID is required")
+		restapi.RespondBadRequest(w, r, "task ID is required")
 		return
 	}
 	tenantID, ok := sdlcRequestTenant(w, r)
@@ -272,7 +315,7 @@ func (s *Server) HandleGetSDLCDelivery(w http.ResponseWriter, r *http.Request) {
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, delivery)
+	restapi.RespondJSON(w, r, http.StatusOK, delivery)
 }
 
 // HandleOnboardSDLCProject serves
@@ -282,14 +325,14 @@ func (s *Server) HandleGetSDLCDelivery(w http.ResponseWriter, r *http.Request) {
 // design rather than REST pedantry: an operator asking what state a
 // repository is in must be able to ask WITHOUT changing it. Repair is a
 // deliberate second call under a write permission.
-func (s *Server) HandleOnboardSDLCProject(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleOnboardSDLCProject(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
 	projectID := chi.URLParam(r, "projectID")
 	if projectID == "" {
-		RespondBadRequest(w, r, "project ID is required")
+		restapi.RespondBadRequest(w, r, "project ID is required")
 		return
 	}
 	tenantID, ok := sdlcRequestTenant(w, r)
@@ -301,14 +344,14 @@ func (s *Server) HandleOnboardSDLCProject(w http.ResponseWriter, r *http.Request
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, report)
+	restapi.RespondJSON(w, r, http.StatusOK, report)
 }
 
 // HandleOnboardSDLCRepo onboards the repository in the path like the bound
 // project the body names. Every step checks before it acts, so the same call
 // twice reports every step unchanged the second time.
-func (s *Server) HandleOnboardSDLCRepo(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleOnboardSDLCRepo(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
@@ -318,13 +361,13 @@ func (s *Server) HandleOnboardSDLCRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		RespondBadRequest(w, r, "failed to read request body")
+		restapi.RespondBadRequest(w, r, "failed to read request body")
 		return
 	}
 	defer r.Body.Close()
 	var req sdlc.RepoOnboardRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		RespondBadRequest(w, r, "invalid JSON body")
+		restapi.RespondBadRequest(w, r, "invalid JSON body")
 		return
 	}
 	repo := chi.URLParam(r, "repo")
@@ -332,7 +375,7 @@ func (s *Server) HandleOnboardSDLCRepo(w http.ResponseWriter, r *http.Request) {
 		req.Repo = repo
 	}
 	if req.Repo != repo {
-		RespondBadRequest(w, r, "repo in the body must match the path")
+		restapi.RespondBadRequest(w, r, "repo in the body must match the path")
 		return
 	}
 	report, err := svc.OnboardRepo(r.Context(), tenantID, req)
@@ -340,7 +383,7 @@ func (s *Server) HandleOnboardSDLCRepo(w http.ResponseWriter, r *http.Request) {
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, report)
+	restapi.RespondJSON(w, r, http.StatusOK, report)
 }
 
 // HandleGetSDLCConformance serves
@@ -350,14 +393,14 @@ func (s *Server) HandleOnboardSDLCRepo(w http.ResponseWriter, r *http.Request) {
 // what is wrong", naming each failure class distinctly with its subject and
 // its remedy. A non-conformant project is still a 200: the report IS the
 // answer, and a status code cannot carry which of seven things went wrong.
-func (s *Server) HandleGetSDLCConformance(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleGetSDLCConformance(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
 	projectID := chi.URLParam(r, "projectID")
 	if projectID == "" {
-		RespondBadRequest(w, r, "project ID is required")
+		restapi.RespondBadRequest(w, r, "project ID is required")
 		return
 	}
 	tenantID, ok := sdlcRequestTenant(w, r)
@@ -369,7 +412,7 @@ func (s *Server) HandleGetSDLCConformance(w http.ResponseWriter, r *http.Request
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, report)
+	restapi.RespondJSON(w, r, http.StatusOK, report)
 }
 
 // HandleGetSDLCOpenWork serves GET /api/v1/sdlc/projects/{projectID}/open-work.
@@ -377,14 +420,14 @@ func (s *Server) HandleGetSDLCConformance(w http.ResponseWriter, r *http.Request
 // READ-ONLY. It answers what the factory has in flight on a bound project's
 // forge: the open pull requests the project's agent opened, with their CI and
 // review state, and the open issues carrying a label the module writes.
-func (s *Server) HandleGetSDLCOpenWork(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleGetSDLCOpenWork(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
 	projectID := chi.URLParam(r, "projectID")
 	if projectID == "" {
-		RespondBadRequest(w, r, "project ID is required")
+		restapi.RespondBadRequest(w, r, "project ID is required")
 		return
 	}
 	tenantID, ok := sdlcRequestTenant(w, r)
@@ -396,7 +439,7 @@ func (s *Server) HandleGetSDLCOpenWork(w http.ResponseWriter, r *http.Request) {
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, work)
+	restapi.RespondJSON(w, r, http.StatusOK, work)
 }
 
 // =============================================================================
@@ -412,19 +455,19 @@ type SDLCReviewerOverrideRequest struct {
 
 // sdlcReviewerTarget resolves the module, the tenant, the project and the pull
 // request every reviewer-override route acts on, or answers the refusal.
-func (s *Server) sdlcReviewerTarget(w http.ResponseWriter, r *http.Request) (*service.SDLCService, string, string, int, bool) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) sdlcReviewerTarget(w http.ResponseWriter, r *http.Request) (*service.SDLCService, string, string, int, bool) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return nil, "", "", 0, false
 	}
 	projectID := chi.URLParam(r, "projectID")
 	if projectID == "" {
-		RespondBadRequest(w, r, "project ID is required")
+		restapi.RespondBadRequest(w, r, "project ID is required")
 		return nil, "", "", 0, false
 	}
 	number, err := strconv.Atoi(chi.URLParam(r, "number"))
 	if err != nil || number <= 0 {
-		RespondBadRequest(w, r, "the pull request number must be a positive integer")
+		restapi.RespondBadRequest(w, r, "the pull request number must be a positive integer")
 		return nil, "", "", 0, false
 	}
 	tenantID, ok := sdlcRequestTenant(w, r)
@@ -437,8 +480,8 @@ func (s *Server) sdlcReviewerTarget(w http.ResponseWriter, r *http.Request) (*se
 // HandleGetSDLCReviewer serves
 // GET /api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer: which
 // reviewer profile reviews the pull request, and whether an operator chose it.
-func (s *Server) HandleGetSDLCReviewer(w http.ResponseWriter, r *http.Request) {
-	svc, tenantID, projectID, number, ok := s.sdlcReviewerTarget(w, r)
+func (h *RESTHandlers) HandleGetSDLCReviewer(w http.ResponseWriter, r *http.Request) {
+	svc, tenantID, projectID, number, ok := h.sdlcReviewerTarget(w, r)
 	if !ok {
 		return
 	}
@@ -447,26 +490,26 @@ func (s *Server) HandleGetSDLCReviewer(w http.ResponseWriter, r *http.Request) {
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, selection)
+	restapi.RespondJSON(w, r, http.StatusOK, selection)
 }
 
 // HandleSetSDLCReviewer serves
 // PUT /api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer: an operator
 // choosing which profile reviews one pull request.
-func (s *Server) HandleSetSDLCReviewer(w http.ResponseWriter, r *http.Request) {
-	svc, tenantID, projectID, number, ok := s.sdlcReviewerTarget(w, r)
+func (h *RESTHandlers) HandleSetSDLCReviewer(w http.ResponseWriter, r *http.Request) {
+	svc, tenantID, projectID, number, ok := h.sdlcReviewerTarget(w, r)
 	if !ok {
 		return
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		RespondBadRequest(w, r, "failed to read request body")
+		restapi.RespondBadRequest(w, r, "failed to read request body")
 		return
 	}
 	defer r.Body.Close()
 	var req SDLCReviewerOverrideRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		RespondBadRequest(w, r, "invalid JSON body")
+		restapi.RespondBadRequest(w, r, "invalid JSON body")
 		return
 	}
 	selection, err := svc.SetReviewerOverride(r.Context(), tenantID, projectID, number, req.Profile)
@@ -474,7 +517,7 @@ func (s *Server) HandleSetSDLCReviewer(w http.ResponseWriter, r *http.Request) {
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, selection)
+	restapi.RespondJSON(w, r, http.StatusOK, selection)
 }
 
 // HandleClearSDLCReviewer serves
@@ -482,8 +525,8 @@ func (s *Server) HandleSetSDLCReviewer(w http.ResponseWriter, r *http.Request) {
 // binding's default reviews the pull request again. It answers the selection
 // that now holds rather than 204, so a caller renders the result without a
 // second read.
-func (s *Server) HandleClearSDLCReviewer(w http.ResponseWriter, r *http.Request) {
-	svc, tenantID, projectID, number, ok := s.sdlcReviewerTarget(w, r)
+func (h *RESTHandlers) HandleClearSDLCReviewer(w http.ResponseWriter, r *http.Request) {
+	svc, tenantID, projectID, number, ok := h.sdlcReviewerTarget(w, r)
 	if !ok {
 		return
 	}
@@ -492,5 +535,5 @@ func (s *Server) HandleClearSDLCReviewer(w http.ResponseWriter, r *http.Request)
 		respondSDLCError(w, r, err)
 		return
 	}
-	RespondJSON(w, r, http.StatusOK, selection)
+	restapi.RespondJSON(w, r, http.StatusOK, selection)
 }

@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"context"
@@ -105,9 +105,7 @@ func TestSDLCReviewer_Refusals(t *testing.T) {
 }
 
 func TestSDLCReviewer_UnavailableModuleAnswers503(t *testing.T) {
-	server, mock, cleanup := setupMockServer(t)
-	t.Cleanup(cleanup)
-	mock.SetSDLCService(nil)
+	server := NewRESTHandlers(nilSDLCProvider{})
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
 		rec := sdlcCall(t, server, "tenant-a", method, "/api/v1/sdlc/projects/p1/pulls/41/reviewer", nil)
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, method)

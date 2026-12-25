@@ -4,7 +4,7 @@
 // This file is part of go-quicbaas.
 //
 // A project's open work on the wire: GET
-// /api/v1/sdlc/projects/{projectID}/open-work (pkg/api/rest/handlers_sdlc.go).
+// /api/v1/sdlc/projects/{projectID}/open-work (pkg/sdlc/api/rest_sdlc.go).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest';

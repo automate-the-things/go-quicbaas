@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"encoding/json"
@@ -22,6 +22,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 )
 
@@ -40,25 +41,25 @@ import (
 // HandleListAttention handles GET /api/v1/orchestrator/attention — every
 // parked task and environmental alert the tenant carries, paged and faceted
 // like every other orchestrator listing.
-func (s *Server) HandleListAttention(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleListAttention(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
 	attention := svc.Attention()
 	if attention == nil {
-		RespondServiceUnavailable(w, r, "the attention inbox is not available on this node")
+		restapi.RespondServiceUnavailable(w, r, "the attention inbox is not available on this node")
 		return
 	}
 
-	ctx, tenantID, tenantOK := resolveOrchestratorTenant(w, r)
+	ctx, tenantID, tenantOK := restapi.ResolveOrchestratorTenant(w, r)
 	if !tenantOK {
 		return
 	}
 
-	page, err := pageFromRequest(r)
+	page, err := restapi.PageFromRequest(r)
 	if err != nil {
-		RespondBadRequest(w, r, err.Error())
+		restapi.RespondBadRequest(w, r, err.Error())
 		return
 	}
 
@@ -73,7 +74,7 @@ func (s *Server) HandleListAttention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, result.Envelope("items"))
+	restapi.RespondJSON(w, r, http.StatusOK, result.Envelope("items"))
 }
 
 // AttentionResolveRequest is the request body for POST .../attention/{taskID}/resolve.
@@ -93,43 +94,43 @@ type AttentionResolveRequest struct {
 // to a blocked task (or, for a note, to any live task), posting the ruling
 // to the forge issue before the task moves (see sdlc.AttentionService.Resolve
 // for the exact ordering).
-func (s *Server) HandleResolveAttention(w http.ResponseWriter, r *http.Request) {
-	svc := s.sdlcService(w, r)
+func (h *RESTHandlers) HandleResolveAttention(w http.ResponseWriter, r *http.Request) {
+	svc := h.sdlcService(w, r)
 	if svc == nil {
 		return
 	}
 	attention := svc.Attention()
 	if attention == nil {
-		RespondServiceUnavailable(w, r, "the attention inbox is not available on this node")
+		restapi.RespondServiceUnavailable(w, r, "the attention inbox is not available on this node")
 		return
 	}
 
 	taskID := chi.URLParam(r, "taskID")
 	if taskID == "" {
-		RespondBadRequest(w, r, "task ID is required")
+		restapi.RespondBadRequest(w, r, "task ID is required")
 		return
 	}
 
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		RespondBadRequest(w, r, "failed to read request body")
+		restapi.RespondBadRequest(w, r, "failed to read request body")
 		return
 	}
 	defer r.Body.Close()
 
 	var req AttentionResolveRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		RespondBadRequest(w, r, "invalid JSON body")
+		restapi.RespondBadRequest(w, r, "invalid JSON body")
 		return
 	}
 
-	ctx, tenantID, tenantOK := resolveOrchestratorTenant(w, r)
+	ctx, tenantID, tenantOK := restapi.ResolveOrchestratorTenant(w, r)
 	if !tenantOK {
 		return
 	}
 
 	actor := ""
-	if ac := AuthorizedContextFromRequest(ctx); ac != nil {
+	if ac := restapi.AuthorizedContextFromRequest(ctx); ac != nil {
 		actor = ac.Subject
 	}
 
@@ -141,7 +142,7 @@ func (s *Server) HandleResolveAttention(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, item)
+	restapi.RespondJSON(w, r, http.StatusOK, item)
 }
 
 // respondAttentionError maps the attention service's errors onto statuses,

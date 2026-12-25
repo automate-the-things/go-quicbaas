@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+package api
 
 import (
 	"fmt"
@@ -40,7 +40,7 @@ func TestMain(m *testing.M) {
 		})
 	}
 	if err := sdlc.UseInference(inference); err != nil {
-		fmt.Fprintln(os.Stderr, "rest tests: shipped sdlc.inference refused:", err)
+		fmt.Fprintln(os.Stderr, "sdlc api tests: shipped sdlc.inference refused:", err)
 		os.Exit(2)
 	}
 	os.Exit(m.Run())
