@@ -130,6 +130,12 @@ func TestIAMProviderCreateCustom(t *testing.T) {
 
 // TestIAMProviderCreateWithAutoProvision tests creating a provider with
 // auto-provision and allow-linking flags enabled.
+//
+// The transports differ. Linking needs a list of allowed email domains, and
+// the gRPC provider messages have no field for it, so the gRPC client, which
+// the Unix socket shares, refuses the list instead of dropping it. On those
+// two the test expects that refusal, checks that no provider was created, and
+// then creates the provider with auto-provision alone.
 func TestIAMProviderCreateWithAutoProvision(t *testing.T) {
 	RunForTransports(t, "IAMProviderCreateWithAutoProvision", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -165,6 +171,34 @@ func TestIAMProviderCreateWithAutoProvision(t *testing.T) {
 		}
 		if providerCreateRefusedOnMCP(t, runner, createProvider) {
 			return
+		}
+		if runner.transport == TransportGRPC || runner.transport == TransportUnix {
+			stdout, stderr, err := runner.Run(createProvider)
+			require.Error(t, err, "[%s] create with allowed email domains should be refused", runner.transport)
+			require.Contains(t, stdout+stderr, "INVALID_INPUT")
+			require.Contains(t, stdout+stderr, "allowed email domains cannot be set over the gRPC transport")
+
+			// Nothing was created.
+			stdout, stderr, err = runner.Run(IAMProviderGetCommand(tenantID, providerID))
+			require.Error(t, err, "[%s] get after the refused create should fail", runner.transport)
+			combined := strings.ToLower(stdout + stderr)
+			require.True(t,
+				strings.Contains(combined, "not found") || strings.Contains(combined, "not_found"),
+				"error should indicate provider not found, got: stdout=%s stderr=%s", stdout, stderr)
+
+			// The same provider without the two linking flags.
+			createProvider.Args = []string{
+				"iam", "provider", "create",
+				"--tenant", tenantID,
+				"--provider-id", providerID,
+				"--name", "Auto Provision OIDC",
+				"--type", "oidc",
+				"--client-id", "autoprov-client-id",
+				"--client-secret", "autoprov-client-secret",
+				"--issuer-url", "https://idp.autoprov.example.com",
+				"--auto-provision",
+			}
+			createProvider.ExpectOutput = []string{providerID, "Auto-Provision: true"}
 		}
 		runner.RunAndAssert(createProvider)
 
