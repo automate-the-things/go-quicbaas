@@ -129,18 +129,13 @@ func runSignalBridgeServe(cmd *cobra.Command, args []string) error {
 		return errors.New("no registered account; run `quicbaas signalbridge register` first")
 	}
 
-	tlsCfg, err := buildSignalBridgeTLSConfig(cfg)
+	// Both peers are built before the bridge connects to either, so a
+	// configuration fault stops it first.
+	httpT, sdkClient, err := newSignalBridgePeers(cfg)
 	if err != nil {
 		return err
 	}
-	httpT, err := signalbridge.NewHTTPTransport(signalbridge.HTTPTransportConfig{
-		BaseURL:         cfg.GoSignalURL,
-		TLSClientConfig: tlsCfg,
-		Logger:          asInterfaceLogger(log),
-	})
-	if err != nil {
-		return err
-	}
+	defer sdkClient.Close()
 	adapter := signalbridge.NewLibSignalAdapter()
 	client, err := signalbridge.NewSignalClient(signalbridge.SignalClientConfig{
 		ServerURL:               cfg.GoSignalURL,
@@ -161,13 +156,6 @@ func runSignalBridgeServe(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer client.Close()
-
-	// Build orchestrator SDK client.
-	sdkClient, err := quicbaas.NewClient(cfg.QuicBaaSAddr)
-	if err != nil {
-		return err
-	}
-	defer sdkClient.Close()
 
 	manager, err := signalbridge.NewSessionManager(store, cfg.VerbosityDefaults)
 	if err != nil {
@@ -334,14 +322,39 @@ func runSignalBridgeStatus(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// buildSignalBridgeTLSConfig assembles a TLS 1.3 tls.Config from the bot
-// config's CA/cert paths. Returns nil when no TLS customization is requested.
+// newSignalBridgePeers returns the go-signal transport and the QuicBaaS SDK
+// client. The CA, certificate and key of the config are the bridge's
+// credentials for QuicBaaS and go to the SDK client alone; go-signal is
+// checked against the system trust store and is shown no certificate. The
+// caller closes the SDK client.
+func newSignalBridgePeers(cfg *signalbridge.BotConfig) (*signalbridge.HTTPTransport, quicbaas.Client, error) {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.QuicBaaSAddr)), "http://") {
+		return nil, nil, errors.New("signalbridge: quicbaasAddr is a plaintext http:// address; QuicBaaS is reached over TLS only")
+	}
+	tlsCfg, err := buildSignalBridgeTLSConfig(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	httpT, err := signalbridge.NewHTTPTransport(signalbridge.HTTPTransportConfig{
+		BaseURL: cfg.GoSignalURL,
+		Logger:  asInterfaceLogger(log),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	sdkClient, err := quicbaas.NewClient(cfg.QuicBaaSAddr, quicbaas.WithTLSConfig(tlsCfg))
+	if err != nil {
+		return nil, nil, fmt.Errorf("signalbridge: QuicBaaS client: %w", err)
+	}
+	return httpT, sdkClient, nil
+}
+
+// buildSignalBridgeTLSConfig assembles the TLS 1.3 tls.Config for QuicBaaS
+// from the bot config's CA/cert paths. With nothing configured it returns the
+// TLS 1.3 floor and the system trust store, never a nil config.
 // A CA, certificate or key it cannot use is an error, so the bridge never
 // connects without the client certificate its config names.
 func buildSignalBridgeTLSConfig(cfg *signalbridge.BotConfig) (*tls.Config, error) {
-	if cfg.QuicBaaSCA == "" && cfg.QuicBaaSCert == "" && cfg.QuicBaaSKey == "" {
-		return nil, nil
-	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if cfg.QuicBaaSCA != "" {
 		caBytes, err := os.ReadFile(cfg.QuicBaaSCA)
