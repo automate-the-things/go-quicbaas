@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -513,4 +514,14 @@ func TestPrintCommandError(t *testing.T) {
 			assert.Equal(t, tt.want, buf.String())
 		})
 	}
+}
+
+// rootCmd is silent about errors, so runCLI is the one place that prints a
+// failed command's error: once, and with a non-zero exit code.
+func TestRunCLI_PrintsCommandErrorOnce(t *testing.T) {
+	out, err := runCLIProcess(t, "no-such-command")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, out)
+	assert.Equal(t, 1, exitErr.ExitCode())
+	assert.Equal(t, 1, strings.Count(out, `Error: unknown command "no-such-command" for "quicbaas"`), out)
 }

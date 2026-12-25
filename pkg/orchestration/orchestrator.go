@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
@@ -62,23 +63,23 @@ type agentServiceImpl struct {
 	logger           interfaces.Logger
 	eventSubscribers sync.Map // map[string]*subscriberList keyed by tenantID/jobID
 	sandboxPolicy    SandboxPolicy
-	trustPolicy      TrustPolicy            // integrity floor every spawn resolves against
-	tenantPolicies   TenantPolicyProvider   // optional resolver for per-tenant overrides
-	remoteResolver   RemoteBackendResolver  // optional: routes daemon-kind registrations to RemoteACPBackend
-	sessionLog       SessionEventLog        // optional: append-only per-session event log for attach/replay
-	projectAuthz     *ProjectAuthz          // optional: enforces per-project agent role matrix
-	costTracker      CostTracker            // optional: per-tenant/account/project/job token counters
-	ledger           ConsumptionLedger      // optional: the append-only spend authority every cap is decided from
-	telemetry        *FleetTelemetryStore   // optional: fleet device telemetry turn energy is measured from; nil estimates every turn
-	occupancy        turnOccupancy          // which turns shared which device, for splitting measured energy
-	prices           *PriceBook             // optional: the list-price table every ledger entry is stamped from; nil prices nothing
-	tenantSpend      TenantSpendPolicyStore // optional: each tenant's own spend limits; nil means none are wired
-	costSettings     CostSettingsStore      // optional: each tenant's runtime electricity rate and engine draws
-	agentDirectory   *AgentDirectory        // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
-	lifecyclePolicy  JobLifecyclePolicy     // operator command allowlist + per-stage bounds handed to every control loop
-	projectStore     ProjectStore           // optional: durable project records for managed workspaces
-	mountPolicy      *MountPolicy           // optional: bind-mount policy; nil denies every host mount
-	workspaces       WorkspaceProvisioner   // optional: provisions named workspaces for in-process spawns; nil refuses them
+	trustPolicy      TrustPolicy                        // integrity floor every spawn resolves against
+	tenantPolicies   TenantPolicyProvider               // optional resolver for per-tenant overrides
+	remoteResolver   RemoteBackendResolver              // optional: routes daemon-kind registrations to RemoteACPBackend
+	sessionLog       SessionEventLog                    // optional: append-only per-session event log for attach/replay
+	projectAuthz     *ProjectAuthz                      // optional: enforces per-project agent role matrix
+	costTracker      CostTracker                        // optional: per-tenant/account/project/job token counters
+	ledger           ConsumptionLedger                  // optional: the append-only spend authority every cap is decided from
+	telemetry        *fleetregistry.FleetTelemetryStore // optional: fleet device telemetry turn energy is measured from; nil estimates every turn
+	occupancy        turnOccupancy                      // which turns shared which device, for splitting measured energy
+	prices           *PriceBook                         // optional: the list-price table every ledger entry is stamped from; nil prices nothing
+	tenantSpend      TenantSpendPolicyStore             // optional: each tenant's own spend limits; nil means none are wired
+	costSettings     CostSettingsStore                  // optional: each tenant's runtime electricity rate and engine draws
+	agentDirectory   *AgentDirectory                    // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
+	lifecyclePolicy  JobLifecyclePolicy                 // operator command allowlist + per-stage bounds handed to every control loop
+	projectStore     ProjectStore                       // optional: durable project records for managed workspaces
+	mountPolicy      *MountPolicy                       // optional: bind-mount policy; nil denies every host mount
+	workspaces       WorkspaceProvisioner               // optional: provisions named workspaces for in-process spawns; nil refuses them
 
 	// accountStore is the pooled provider account metadata store. Optional:
 	// without it rotation still selects a replacement, but the limit hold on
@@ -1727,22 +1728,26 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		return nil, trustErr
 	}
 
-	// Every host path this spawn would bind-mount into the sandbox is
-	// authorized against the operator's mount policy before any side effect
-	// (container spawn or backend call). Deny-by-default: with no policy wired
-	// every host mount is refused.
-	if mountErr := s.authorizeSandboxMounts(ctx, req, workDir, effectiveMode); mountErr != nil {
-		return nil, mountErr
+	// Every host path this spawn would bind-mount into the sandbox, and the
+	// network it would join, are authorized before any side effect (container
+	// spawn or backend call): the operator's policies first, then the tenant's
+	// signed policies, which only narrow them. Deny-by-default: with no mount
+	// policy wired every host mount is refused. A resumed session is launched
+	// through the same check (resumeSession). See authorizeSandboxLaunch.
+	var containerMounts []ContainerMount
+	if req.ContainerConfig != nil {
+		containerMounts = req.ContainerConfig.Mounts
 	}
-
-	// Network isolation is the sandbox axis's second dimension: a container that
-	// still shares the host's network namespace can dial every loopback-bound
-	// service on it. Like the trust tier, the network is resolved from operator
-	// configuration and a caller that asked for the host namespace is refused —
-	// see sandbox_network_policy.go.
-	effectiveNetwork, networkErr := s.resolveSandboxNetwork(backend, containerConfigNetwork(req))
-	if networkErr != nil {
-		return nil, networkErr
+	launch := sandboxLaunch{
+		extraMounts:      req.ExtraMounts,
+		workDir:          workDir,
+		containerMounts:  containerMounts,
+		mode:             effectiveMode,
+		requestedNetwork: containerConfigNetwork(req),
+	}
+	effectiveNetwork, launchErr := s.authorizeSandboxLaunch(ctx, backend, launch)
+	if launchErr != nil {
+		return nil, launchErr
 	}
 
 	// The storage tier is resolved on the same pre-side-effect chokepoint, and
@@ -1873,7 +1878,16 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 
 	session, backend, err := callResolvingRetired(backend,
 		func() (AgentBackend, error) {
-			return s.resolveRetiredSpawnBackend(ctx, req, sessionHost, spawnedOnAgent)
+			next, resolveErr := s.resolveRetiredSpawnBackend(ctx, req, sessionHost, spawnedOnAgent)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			// The node enrolled again and may report another sandbox network,
+			// which the tenant's policy has not decided yet.
+			if _, authErr := s.authorizeSandboxLaunch(ctx, next, launch); authErr != nil {
+				return nil, authErr
+			}
+			return next, nil
 		},
 		func(b AgentBackend) (*Session, error) { return b.Spawn(ctx, spawnReq) })
 	if err != nil {
@@ -2155,39 +2169,78 @@ const WorkDirCurrent = "."
 //   - container_config.mounts, the caller-supplied full container spec.
 //   - extra_mounts.
 //
+// Each field is authorized against the daemon's mount policy and then the
+// tenant's signed mount policy, which can only narrow it (authorizeMounts).
+//
 // The work directory and the container spec's mounts are authorized when the
 // spawn will actually be containerized, which is exactly when they become host
 // bind mounts; extra_mounts is authorized on every path, since it exists only
 // to be mounted and a request carrying it under a non-sandboxed mode is a
 // request the operator should hear about either way.
-func (s *agentServiceImpl) authorizeSandboxMounts(
-	ctx context.Context,
-	req *SpawnSessionRequest,
-	workDir string,
-	mode SandboxMode,
-) error {
+func (s *agentServiceImpl) authorizeSandboxMounts(ctx context.Context, launch sandboxLaunch) error {
 	tenantID := StorageTenant(ctx)
 
-	if len(req.ExtraMounts) > 0 {
-		if err := s.mountPolicy.Authorize(tenantID, MountFieldExtraMounts, req.ExtraMounts); err != nil {
+	if len(launch.extraMounts) > 0 {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldExtraMounts, launch.extraMounts); err != nil {
 			return err
 		}
 	}
-	if mode != SandboxModeRequired {
+	if launch.mode != SandboxModeRequired {
 		return nil
 	}
-	if workDir != "" && workDir != WorkDirCurrent {
-		if err := s.mountPolicy.AuthorizeSource(tenantID, MountFieldWorkDir, workDir); err != nil {
+	if launch.workDir != "" && launch.workDir != WorkDirCurrent {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldWorkDir, []ContainerMount{{Source: launch.workDir}}); err != nil {
 			return err
 		}
 	}
-	if req.ContainerConfig != nil && len(req.ContainerConfig.Mounts) > 0 {
-		if err := s.mountPolicy.Authorize(
-			tenantID, MountFieldContainerConfig, req.ContainerConfig.Mounts); err != nil {
+	if len(launch.containerMounts) > 0 {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldContainerConfig, launch.containerMounts); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// sandboxLaunch is what a session's container is launched with: the host
+// paths it binds and the network the caller asked for. A spawn builds it from
+// the request, a resume from the session's durable record, so both are
+// authorized on what the replacement container really gets.
+type sandboxLaunch struct {
+	extraMounts      []ContainerMount
+	workDir          string
+	containerMounts  []ContainerMount
+	mode             SandboxMode
+	requestedNetwork string
+}
+
+// authorizeSandboxLaunch is the one check a session's container passes before
+// it is launched, on spawn and on resume: its host mounts (authorizeSandboxMounts),
+// then its network. Network isolation is the sandbox axis's second dimension:
+// a container that still shares the host's network namespace can dial every
+// loopback-bound service on it, so the network is resolved from operator
+// configuration, a caller that asked for the host namespace is refused (see
+// sandbox_network_policy.go), and the tenant's signed sandbox-network policy
+// can only refuse the network the operator configured, never pick another.
+// It returns the network the container is launched in.
+func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend AgentBackend, launch sandboxLaunch) (SandboxNetwork, error) {
+	if err := s.authorizeSandboxMounts(ctx, launch); err != nil {
+		return SandboxNetworkDefault, err
+	}
+	network, err := s.resolveSandboxNetwork(backend, launch.requestedNetwork)
+	if err != nil {
+		return SandboxNetworkDefault, err
+	}
+	// The sandbox-network kind governs a container's network mode: a launch
+	// in SandboxModeNone starts no container, so the tenant's network list has
+	// nothing to decide. A request for host networking was refused above for
+	// every mode.
+	if launch.mode == SandboxModeNone {
+		return network, nil
+	}
+	if err := s.authorizeTenantSandboxNetwork(ctx, network, launch.requestedNetwork); err != nil {
+		return SandboxNetworkDefault, err
+	}
+	return network, nil
 }
 
 // refuseSpawnPrivileges refuses a spawn caller's ContainerConfig that asks
