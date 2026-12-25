@@ -72,11 +72,12 @@ func TestPasskeyLogin_AdminTokenAuthorizesOrchestrator(t *testing.T) {
 	// webauthn login-finish path does.
 	set, err := svc.IssueHardwareTokens(context.Background(), HardwareTokenOptions{
 		User: &User{
-			ID:       adminUserID,
-			TenantID: "system",
-			Email:    "admin@example.com",
-			Name:     "Admin",
-			Roles:    []string{"admin"},
+			Lifecycle: LifecycleActive,
+			ID:        adminUserID,
+			TenantID:  "system",
+			Email:     "admin@example.com",
+			Name:      "Admin",
+			Roles:     []string{"admin"},
 		},
 		AMR: []string{"webauthn", "hwk"},
 		ACR: ACRHardwareAttested,
@@ -127,7 +128,8 @@ func TestPasskeyLogin_AdminTokenAuthorizesOrchestrator(t *testing.T) {
 	// Negative control: a no-role user must still be DENIED the orchestrator
 	// scope (no over-grant) when issued through the same path.
 	noRole, err := svc.IssueHardwareTokens(context.Background(), HardwareTokenOptions{
-		User: &User{ID: 55, TenantID: "system", Email: "n@x.com", Name: "N"},
+		User: &User{ID: 55, Lifecycle: LifecycleActive, TenantID: "system", Email: "n@x.com", Name: "N"},
+		AMR:  []string{"webauthn"},
 	})
 	if err != nil {
 		t.Fatalf("IssueHardwareTokens(no role): %v", err)
