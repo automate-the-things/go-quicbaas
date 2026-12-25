@@ -226,8 +226,8 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 	// A job is never registered and its containers end by themselves, so no
 	// probe of one is run: a job that sets one is refused, not accepted with
 	// the probe dropped.
-	for i := range j.Manifest.Containers {
-		if c := &j.Manifest.Containers[i]; c.LivenessProbe != nil || c.ReadinessGated() {
+	for i := range j.Containers {
+		if c := &j.Containers[i]; c.LivenessProbe != nil || c.ReadinessGated() {
 			return nil, p.jobFail("deploy", tenant, j.Name, "", ErrInvalidManifest, &ProbeError{
 				Field:  fmt.Sprintf("containers[%d]", i),
 				Reason: fmt.Sprintf("container %q sets a probe, which a job does not run", c.Name),
