@@ -310,14 +310,15 @@ func (c *RESTClient) BeginMFAEnrollment(ctx context.Context, tenantID, userID, m
 	}
 
 	var enrollment MFAEnrollmentResponse
-	// The enroll answer carries the second-factor secret, tenant data, so
-	// it is requested as the tenant's admin, not the system admin.
-	err := c.cluster.inTenant(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), req, &enrollment)
+	// An account enrols itself: the server refuses one account enrolling
+	// another, the tenant's admin included, so the call is sent with the
+	// client's own identity.
+	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), req, &enrollment)
 	return enrollment.EnrollmentID, enrollment.Secret, err
 }
 
 func (c *RESTClient) CancelMFAEnrollment(ctx context.Context, tenantID, userID, enrollmentID string) error {
-	return c.cluster.inTenant(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollmentID))
+	return c.cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollmentID))
 }
 
 // GRPCClient implements ProtocolClient for gRPC.
