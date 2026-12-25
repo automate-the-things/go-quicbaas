@@ -245,6 +245,20 @@ func TestGRPCBackupAdapter_CreateSendsWireValues(t *testing.T) {
 	}
 }
 
+// TestGRPCBackupDuration_ReadsTheProtoUnit holds the duration conversion to
+// the unit the proto gives for both duration fields.
+func TestGRPCBackupDuration_ReadsTheProtoUnit(t *testing.T) {
+	proto, err := os.ReadFile(filepath.Join("..", "..", "api", "proto", "quicbaas.proto"))
+	require.NoError(t, err)
+	for _, field := range []string{
+		"// duration is how long the backup took (nanoseconds).\n  int64 duration = 4;",
+		"// duration is how long the restore took (nanoseconds).\n  int64 duration = 4;",
+	} {
+		assert.Contains(t, string(proto), field)
+	}
+	assert.Equal(t, 1500*time.Millisecond, grpcBackupDuration(1_500_000_000))
+}
+
 func TestGRPCBackupAdapter_CreateRefusesWhatTheNodeCannotDo(t *testing.T) {
 	tests := map[string]*BackupCreateRequest{
 		"zstd":           {Compression: "zstd"},

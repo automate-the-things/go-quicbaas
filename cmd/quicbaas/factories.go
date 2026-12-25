@@ -625,6 +625,13 @@ func grpcBackupTime(nanos int64) time.Time {
 	return time.Unix(0, nanos)
 }
 
+// grpcBackupDuration reads a wire duration. The duration field of
+// CreateBackupResponse and of RestoreBackupResponse in
+// api/proto/quicbaas.proto is in nanoseconds.
+func grpcBackupDuration(nanos int64) time.Duration {
+	return time.Duration(nanos)
+}
+
 // CreateBackup asks the node to create a backup. The answer carries the
 // node's id, size, duration and time; the create response has no
 // compression or encryption, so both stay empty. A setting the request has
@@ -656,7 +663,7 @@ func (a *grpcBackupAdapter) CreateBackup(ctx context.Context, req *BackupCreateR
 	return &cli.BackupCreateResponse{
 		BackupID:  resp.GetBackupId(),
 		Size:      resp.GetSize(),
-		Duration:  time.Duration(resp.GetDuration()),
+		Duration:  grpcBackupDuration(resp.GetDuration()),
 		Timestamp: grpcBackupTime(resp.GetTimestamp()),
 		Success:   true,
 	}, nil
@@ -729,7 +736,7 @@ func (a *grpcBackupAdapter) RestoreBackup(ctx context.Context, req *BackupRestor
 	return &cli.BackupRestoreResponse{
 		BackupID:     backupID,
 		KeysRestored: resp.GetKeysRestored(),
-		Duration:     time.Duration(resp.GetDuration()),
+		Duration:     grpcBackupDuration(resp.GetDuration()),
 		Timestamp:    grpcBackupTime(resp.GetTimestamp()),
 		Success:      true,
 	}, nil

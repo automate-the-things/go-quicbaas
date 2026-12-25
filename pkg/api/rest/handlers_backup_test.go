@@ -324,6 +324,31 @@ func TestHandleRestoreBackup(t *testing.T) {
 	})
 }
 
+// TestHandleRestoreBackup_SkipExistingIsNotCarriedOut pins that the node
+// drops skip_existing: the service receives the same request with and
+// without it.
+func TestHandleRestoreBackup_SkipExistingIsNotCarriedOut(t *testing.T) {
+	for _, body := range []string{`{}`, `{"skip_existing":true}`} {
+		t.Run(body, func(t *testing.T) {
+			server, mockService, cleanup := setupMockServer(t)
+			defer cleanup()
+			mockService.On("RestoreBackup", mock.Anything, &service.RestoreBackupRequest{BackupID: "backup-001"}).
+				Return(&service.RestoreBackupResponse{Status: "completed"}, nil).Once()
+
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("id", "backup-001")
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/backups/backup-001/restore", strings.NewReader(body))
+			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+			w := httptest.NewRecorder()
+
+			server.HandleRestoreBackup(w, req)
+
+			assert.Equal(t, http.StatusOK, w.Code)
+			mockService.AssertExpectations(t)
+		})
+	}
+}
+
 func TestHandleDeleteBackup(t *testing.T) {
 	t.Run("successful delete", func(t *testing.T) {
 		server, mockService, cleanup := setupMockServer(t)

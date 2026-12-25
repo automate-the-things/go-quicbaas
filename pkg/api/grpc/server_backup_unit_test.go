@@ -275,6 +275,24 @@ func TestRestoreBackupHandlers(t *testing.T) {
 	})
 }
 
+// TestRestoreBackup_SkipExistingIsNotCarriedOut pins that the node drops
+// skip_existing: the service receives the same request with and without it.
+func TestRestoreBackup_SkipExistingIsNotCarriedOut(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		srv, mockSvc := createBackupTestServer(t)
+		mockSvc.On("RestoreBackup", mock.Anything, &service.RestoreBackupRequest{BackupID: "backup-123"}).
+			Return(&service.RestoreBackupResponse{Status: "completed"}, nil).Once()
+
+		_, err := srv.RestoreBackup(context.Background(), &pb.RestoreBackupRequest{
+			BackupId:     "backup-123",
+			SkipExisting: skip,
+		})
+
+		require.NoError(t, err)
+		mockSvc.AssertExpectations(t)
+	}
+}
+
 // =============================================================================
 // DeleteBackup Tests
 // =============================================================================
