@@ -2719,15 +2719,18 @@ func TestFormatSecretsGetResponse_AllFormats(t *testing.T) {
 	}
 }
 
-func TestFormatSecretsGetResponse_InvalidData(t *testing.T) {
+func TestFormatSecretsGetResponse_NotAnObject(t *testing.T) {
 	resp := &service.GetSecretResponse{
 		SecretID: "test/secret",
 		Data:     []byte(`not-json`),
 	}
 	var buf bytes.Buffer
-	err := formatSecretsGetResponse(resp, "json", &buf)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unmarshal")
+	require.NoError(t, formatSecretsGetResponse(resp, "json", &buf))
+	var out struct {
+		Data []byte `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+	assert.Equal(t, "not-json", string(out.Data))
 }
 
 func TestFormatSecretsListResponse_AllFormats(t *testing.T) {
