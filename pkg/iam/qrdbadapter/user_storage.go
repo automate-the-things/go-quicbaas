@@ -118,7 +118,10 @@ func (s *QRDBUserStorage) CreateUser(ctx context.Context, u *iam.User) error {
 		return err
 	}
 
-	created, err := svc.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
+	// The create runs in the record's tenant: go-qrdb refuses one that names
+	// another tenant than the context binds.
+	tctx := qrdbsdk.ContextWithTenant(ctx, tenantOf(u))
+	created, err := svc.CreateUser(tctx, &qrdbsdk.CreateUserRequest{
 		Username:             core.Username,
 		Email:                core.Email,
 		WithoutEmailLoginKey: core.Email == "",
