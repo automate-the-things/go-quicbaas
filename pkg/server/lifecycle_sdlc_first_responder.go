@@ -22,11 +22,9 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
-	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
-	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge"
 )
 
 // =============================================================================
@@ -51,7 +49,7 @@ import (
 type sdlcFirstResponders struct {
 	stop context.CancelFunc
 	wg   sync.WaitGroup
-	// release frees what the responders send through (the Signal client),
+	// release frees what the responders send through (the Signal notifier),
 	// after they have stopped; nil when there is nothing to free.
 	release func()
 }
@@ -65,10 +63,9 @@ type sdlcFirstResponderDeps struct {
 	Secrets orchestration.AccountSecretResolver
 	// SlackClient posts to Slack; nil means a new client.
 	SlackClient *http.Client
-	// Signal sends the Signal messages, and Recipients decides who may
-	// receive them. Both required when a tenant lists signal_recipients.
-	Signal     signalbridge.NotifySender
-	Recipients notify.RecipientAuthorizer
+	// Signal builds each tenant's Signal channel. Required when a tenant
+	// lists signal_recipients.
+	Signal SDLCSignalNotifier
 	// OnSweep is called after each sweep; nil for none.
 	OnSweep func(tenantID string, result sdlc.FirstResponderSweep, err error)
 }
@@ -129,10 +126,10 @@ func newSDLCFirstResponders(cfg config.SDLCFirstResponder, deps sdlcFirstRespond
 		}
 		var channels []notify.Channel
 		if len(tenant.SignalRecipients) > 0 {
-			if deps.Signal == nil || deps.Recipients == nil {
+			if deps.Signal == nil {
 				return nil, fmt.Errorf("sdlc.first_responder.tenants[%d] lists signal_recipients, and no Signal account is configured", i)
 			}
-			channel, err := newSDLCSignalChannel(tenant.SignalRecipients, deps.Signal, deps.Recipients)
+			channel, err := deps.Signal.Channel(tenant.SignalRecipients)
 			if err != nil {
 				return nil, fmt.Errorf("sdlc.first_responder.tenants[%d]: %w", i, err)
 			}
@@ -186,16 +183,12 @@ func (s *Server) startSDLCFirstResponders(attention sdlc.AttentionLister) error 
 	}
 	var release func()
 	if usesSDLCSignal(cfg) {
-		recipients, err := newSDLCRecipientAuthorizer(s.capturedNodeAuthorizer, s.sdlcIdentityStore)
+		notifier, err := s.openSDLCSignalNotifier(context.Background(), cfg.Signal)
 		if err != nil {
 			return &SDLCInitError{Component: "first responder", Cause: err}
 		}
-		client, err := newSDLCSignalClient(context.Background(), cfg.Signal, logger.NewAdapter(s.logger))
-		if err != nil {
-			return &SDLCInitError{Component: "first responder", Cause: err}
-		}
-		deps.Signal, deps.Recipients = client, recipients
-		release = func() { _ = client.Close() }
+		deps.Signal = notifier
+		release = func() { _ = notifier.Close() }
 	}
 	responders, err := newSDLCFirstResponders(cfg, deps)
 	if err != nil {

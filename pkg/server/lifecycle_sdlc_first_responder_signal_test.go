@@ -16,10 +16,9 @@ package server
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,10 +27,13 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge"
+	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge/firstresponder"
 )
 
 // recordingSignal is a Signal sender that records each message it is asked
@@ -52,6 +54,47 @@ func (r *recordingSignal) messages() []signalbridge.OutboundMessage {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]signalbridge.OutboundMessage(nil), r.sent...)
+}
+
+// withSDLCSignalNotifier composes open as the Signal notifier for the test.
+// The composition is process-wide, so the test does not run in parallel.
+func withSDLCSignalNotifier(t *testing.T, open SDLCSignalNotifierOpener) {
+	t.Helper()
+	previous := SetSDLCSignalNotifierOpener(open)
+	t.Cleanup(func() { SetSDLCSignalNotifierOpener(previous) })
+}
+
+// openRealSignalNotifier opens the notifier quicbaasd composes.
+func openRealSignalNotifier(ctx context.Context, cfg config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
+	roles SDLCRecipientRoleResolver, log interfaces.Logger) (SDLCSignalNotifier, error) {
+	notifier, err := firstresponder.Open(ctx, cfg, authorizer, roles, log)
+	if err != nil {
+		return nil, err
+	}
+	return notifier, nil
+}
+
+// openSignalOver opens s's notifier through the seam, over the real channel
+// and the real recipient authorizer with sender in place of go-signal. The
+// second result is a recipient authorizer over what the server handed the
+// opener, to ask directly.
+func openSignalOver(t *testing.T, s *Server, sender signalbridge.NotifySender) (SDLCSignalNotifier, notify.RecipientAuthorizer) {
+	t.Helper()
+	var recipients notify.RecipientAuthorizer
+	withSDLCSignalNotifier(t, func(_ context.Context, _ config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
+		roles SDLCRecipientRoleResolver, _ interfaces.Logger) (SDLCSignalNotifier, error) {
+		permission, err := signalbridge.NewPermissionRecipientAuthorizer(signalbridge.PermissionRecipientAuthorizerConfig{
+			Authorizer: authorizer, Roles: roles,
+		})
+		if err != nil {
+			return nil, err
+		}
+		recipients = permission
+		return firstresponder.New(sender, authorizer, roles)
+	})
+	notifier, err := s.openSDLCSignalNotifier(context.Background(), config.SDLCFirstResponderSignal{})
+	require.NoError(t, err)
+	return notifier, recipients
 }
 
 // sdlcReaderRole is a role granting sdlc:read, defined on the fixture node.
@@ -104,8 +147,8 @@ func signalRecipientsFixture(t *testing.T) attributeDenyFixture {
 // it, is posted too.
 func TestSDLCFirstResponders_SignalReachesOnlyPermittedRecipients(t *testing.T) {
 	f := signalRecipientsFixture(t)
-	recipients, err := newSDLCRecipientAuthorizer(f.s.capturedNodeAuthorizer, f.s.sdlcIdentityStore)
-	require.NoError(t, err)
+	signal := &recordingSignal{}
+	notifier, recipients := openSignalOver(t, f.s, signal)
 	ok, err := recipients.MayReceive(context.Background(), "acme", "operator")
 	require.NoError(t, err)
 	require.True(t, ok, "the operator holds sdlc:read in acme")
@@ -125,14 +168,12 @@ func TestSDLCFirstResponders_SignalReachesOnlyPermittedRecipients(t *testing.T) 
 			{ACI: "aci-ghost", Subject: "ghost"},
 		},
 	}}}
-	signal := &recordingSignal{}
 	swept := make(chan sdlc.FirstResponderSweep, 1)
 	responders, err := newSDLCFirstResponders(cfg, sdlcFirstResponderDeps{
 		Attention:   inbox,
 		Secrets:     responderSecrets{"acme/notify/slack": hook.URL + "/hook"},
 		SlackClient: hook.Client(),
-		Signal:      signal,
-		Recipients:  recipients,
+		Signal:      notifier,
 		OnSweep:     func(_ string, result sdlc.FirstResponderSweep, _ error) { swept <- result },
 	})
 	require.NoError(t, err)
@@ -180,8 +221,10 @@ func keysOf(m map[string]string) []string {
 // check answers an error, and NotifyChannel skips the recipient.
 func TestSDLCRecipientAuthorizer_UndecidedBeforeTheNodeAuthorizer(t *testing.T) {
 	f := signalRecipientsFixture(t)
-	recipients, err := newSDLCRecipientAuthorizer(func() qrdbsdk.Authorizer { return nil }, f.s.sdlcIdentityStore)
-	require.NoError(t, err)
+	unbuilt := testReconcileServer(t)
+	unbuilt.quicBaaSService = f.s.quicBaaSService
+	require.Nil(t, unbuilt.capturedNodeAuthorizer())
+	_, recipients := openSignalOver(t, unbuilt, &recordingSignal{})
 	ok, err := recipients.MayReceive(context.Background(), "acme", "operator")
 	if ok || err == nil {
 		t.Fatalf("MayReceive = %v, %v; want false and an error before the node authorizer is built", ok, err)
@@ -204,51 +247,11 @@ func TestIdentityStoreRecipientRoles(t *testing.T) {
 	}
 }
 
-// writeSignalAccount registers a Signal account in dir as `quicbaas
-// signalbridge register` leaves it.
-func writeSignalAccount(t *testing.T, dir string) {
-	t.Helper()
-	keys, err := signalbridge.NewLibSignalAdapter().GenerateIdentityKeyPair()
-	require.NoError(t, err)
-	store, err := signalbridge.NewFileStateStore(filepath.Join(dir, sdlcSignalStateFile), true)
-	require.NoError(t, err)
-	require.NoError(t, store.SaveAccount(&signalbridge.SignalAccount{
-		ACI: "aci-first-responder", DeviceID: 1, RegistrationID: 42,
-		IdentityKeyPairSerialized: keys.Serialized, Password: "pw",
-	}))
-	require.NoError(t, store.Close())
-}
-
-func TestNewSDLCSignalClient(t *testing.T) {
-	log := logger.NewAdapter(testReconcileServer(t).logger)
-	ctx := context.Background()
-
-	dir := t.TempDir()
-	cfg := config.SDLCFirstResponderSignal{GoSignalURL: "https://signal.example", StatePath: dir}
-	if _, err := newSDLCSignalClient(ctx, cfg, log); err == nil || !strings.Contains(err.Error(), "signalbridge register") {
-		t.Fatalf("no account: err = %v, want a refusal naming `quicbaas signalbridge register`", err)
-	}
-
-	writeSignalAccount(t, dir)
-	client, err := newSDLCSignalClient(ctx, cfg, log)
-	require.NoError(t, err)
-	if client.Account().ACI != "aci-first-responder" {
-		t.Fatalf("logged in as %q, want the registered account", client.Account().ACI)
-	}
-	require.NoError(t, client.Close())
-
-	bad := filepath.Join(t.TempDir(), "ca.pem")
-	require.NoError(t, os.WriteFile(bad, []byte("not a certificate"), 0o600))
-	cfg.CAFile = bad
-	if _, err := newSDLCSignalClient(ctx, cfg, log); err == nil || !strings.Contains(err.Error(), "ca_file") {
-		t.Fatalf("bad CA file: err = %v, want a ca_file refusal", err)
-	}
-}
-
 // TestStartSDLCFirstResponders_SignalWithoutAnAccountIsRefused proves an
 // enabled first responder whose Signal account is not registered refuses the
 // module rather than run without its preferred channel.
 func TestStartSDLCFirstResponders_SignalWithoutAnAccountIsRefused(t *testing.T) {
+	withSDLCSignalNotifier(t, openRealSignalNotifier)
 	s := testReconcileServer(t)
 	s.config.SDLC.FirstResponder = config.SDLCFirstResponder{
 		Enabled: true,
@@ -261,4 +264,105 @@ func TestStartSDLCFirstResponders_SignalWithoutAnAccountIsRefused(t *testing.T) 
 	if !errors.As(err, &initErr) || initErr.Component != "first responder" || s.sdlcFirstResponders != nil {
 		t.Fatalf("err = %v, loop = %v; want an SDLCInitError for the first responder and no loop", err, s.sdlcFirstResponders)
 	}
+	if !strings.Contains(err.Error(), "quicbaas signalbridge register") {
+		t.Fatalf("err = %v, want it to name `quicbaas signalbridge register`", err)
+	}
+}
+
+// signalTenant is an enabled first responder whose one tenant is notified
+// over Signal alone.
+func signalTenant() config.SDLCFirstResponder {
+	return config.SDLCFirstResponder{Enabled: true, Interval: time.Hour, Tenants: []config.SDLCFirstResponderTenant{{
+		TenantID:         "t1",
+		SignalRecipients: []config.SDLCFirstResponderSignalRecipient{{ACI: "aci-ops", Subject: "ops"}},
+	}}}
+}
+
+// TestStartSDLCFirstResponders_NoSignalNotifierComposed proves a binary that
+// composes no Signal notifier refuses signal_recipients, and says which binary
+// composes one, rather than run without the channel.
+func TestStartSDLCFirstResponders_NoSignalNotifierComposed(t *testing.T) {
+	withSDLCSignalNotifier(t, nil)
+	s := testReconcileServer(t)
+	s.config.SDLC.FirstResponder = signalTenant()
+	err := s.startSDLCFirstResponders(&responderInbox{})
+	var initErr *SDLCInitError
+	if !errors.As(err, &initErr) || initErr.Component != "first responder" {
+		t.Fatalf("err = %v, want an SDLCInitError for the first responder", err)
+	}
+	if !strings.Contains(err.Error(), "composes no Signal notifier") || !strings.Contains(err.Error(), "quicbaasd does") {
+		t.Fatalf("err = %v, want it to say this binary composes no Signal notifier and quicbaasd does", err)
+	}
+	if s.sdlcFirstResponders != nil {
+		t.Fatal("a responder runs after the refusal")
+	}
+}
+
+// slowStopInbox is an inbox whose read lasts until the responder is stopped
+// and a little longer; returned is set as it ends.
+type slowStopInbox struct {
+	responderInbox
+	reading  chan struct{}
+	returned atomic.Bool
+}
+
+func (i *slowStopInbox) List(ctx context.Context, _ string, _ sdlc.AttentionFilter, _ *orchestration.Page) (*orchestration.PageResult[*sdlc.AttentionItem], error) {
+	close(i.reading)
+	<-ctx.Done()
+	time.Sleep(50 * time.Millisecond)
+	i.returned.Store(true)
+	return nil, ctx.Err()
+}
+
+// closingNotifier is a Signal notifier that reports its Close.
+type closingNotifier struct {
+	SDLCSignalNotifier
+	closed func()
+}
+
+func (n *closingNotifier) Close() error {
+	n.closed()
+	return n.SDLCSignalNotifier.Close()
+}
+
+// TestStartSDLCFirstResponders_ClosesTheSignalNotifier proves the notifier is
+// closed once, after the responders have stopped, and at once when the start
+// fails after it was opened.
+func TestStartSDLCFirstResponders_ClosesTheSignalNotifier(t *testing.T) {
+	s := testReconcileServer(t)
+	inbox := &slowStopInbox{reading: make(chan struct{})}
+	closes, closedWhileReading := 0, false
+	withSDLCSignalNotifier(t, func(_ context.Context, _ config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
+		roles SDLCRecipientRoleResolver, _ interfaces.Logger) (SDLCSignalNotifier, error) {
+		notifier, err := firstresponder.New(&recordingSignal{}, authorizer, roles)
+		if err != nil {
+			return nil, err
+		}
+		return &closingNotifier{SDLCSignalNotifier: notifier, closed: func() {
+			closes++
+			closedWhileReading = !inbox.returned.Load()
+		}}, nil
+	})
+
+	s.config.SDLC.FirstResponder = signalTenant()
+	require.NoError(t, s.startSDLCFirstResponders(inbox))
+	require.NotNil(t, s.sdlcFirstResponders)
+	select {
+	case <-inbox.reading:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first responder never read the inbox")
+	}
+	require.Zero(t, closes, "the notifier is closed while the responders run")
+	s.stopSDLCFirstResponders()
+	require.Equal(t, 1, closes)
+	require.False(t, closedWhileReading, "the notifier is closed before its responder has stopped")
+
+	// A second tenant with no channel fails the start after the notifier is
+	// open.
+	broken := signalTenant()
+	broken.Tenants = append(broken.Tenants, config.SDLCFirstResponderTenant{TenantID: "t2"})
+	s.config.SDLC.FirstResponder = broken
+	require.Error(t, s.startSDLCFirstResponders(&responderInbox{}))
+	require.Nil(t, s.sdlcFirstResponders)
+	require.Equal(t, 2, closes)
 }
