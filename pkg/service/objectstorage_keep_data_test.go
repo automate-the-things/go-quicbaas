@@ -317,3 +317,51 @@ func TestArchiveObject_CatalogReadFailureIsAnError(t *testing.T) {
 	assert.Equal(t, catalog.StatusActive, env.entry(t).Status)
 	env.requireReadable(t)
 }
+
+// archiveWithoutPrimary archives the test object to "cold" and deletes its
+// blob on "local".
+func (e *keepDataEnv) archiveWithoutPrimary(t *testing.T) {
+	t.Helper()
+	resp, err := e.svc.ArchiveObject(callerOf(keepDataTenant), &ArchiveObjectRequest{
+		Key: keepDataKey, TargetStore: "cold", DeleteFromPrimary: true,
+	})
+	require.NoError(t, err)
+	require.True(t, resp.DeletedFromPrimary)
+	require.Empty(t, storedBlobs(e.local))
+}
+
+func TestArchiveObject_DeleteFromPrimaryStaysReadableAndRestorable(t *testing.T) {
+	env := newKeepDataEnv(t)
+	env.put(t)
+	env.archiveWithoutPrimary(t)
+
+	env.requireReadable(t)
+	entry := env.entry(t)
+	assert.Equal(t, catalog.StatusArchived, entry.Status)
+	assert.Equal(t, "cold", entry.PrimaryStore.Store)
+	require.NotNil(t, entry.ArchiveStore)
+	assert.Equal(t, "cold", entry.ArchiveStore.Store)
+	assert.Empty(t, entry.Replicas)
+
+	resp, err := env.svc.RestoreObject(callerOf(keepDataTenant), &RestoreObjectRequest{Key: keepDataKey, TargetBackend: "local"})
+	require.NoError(t, err)
+	assert.True(t, resp.Success)
+	assert.Equal(t, [][]byte{[]byte(keepDataValue)}, storedBlobs(env.local))
+	entry = env.entry(t)
+	assert.Equal(t, catalog.StatusActive, entry.Status)
+	assert.Equal(t, "local", entry.PrimaryStore.Store)
+	env.requireReadable(t)
+}
+
+func TestRestoreObject_FailedCopyStaysArchived(t *testing.T) {
+	env := newKeepDataEnv(t)
+	env.put(t)
+	env.archiveWithoutPrimary(t)
+	failWrites(env.local)
+
+	resp, err := env.svc.RestoreObject(callerOf(keepDataTenant), &RestoreObjectRequest{Key: keepDataKey, TargetBackend: "local"})
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, catalog.StatusArchived, env.entry(t).Status)
+	env.requireReadable(t)
+}
