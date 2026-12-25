@@ -15,16 +15,22 @@ package kvstore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
-// namedPageSize is the page size NamedDAO.List reads with.
+// namedPageSize is the smallest page NamedDAO.List reads with.
 const namedPageSize = 100
+
+// listAttempts is how often NamedDAO.List counts again before it reports the
+// records its count held and its read did not as unreadable: a record another
+// process deletes between the two looks the same once, not every time.
+const listAttempts = 3
 
 // ErrNameCollision reports that a name's record slot is held by another name
 // that maps to the same entity ID.
@@ -60,15 +66,49 @@ func NewNamedDAO[E NamedEntity](store qrdbsdk.KVStore, entityType string, newEnt
 	return &NamedDAO[E]{dao: d}, nil
 }
 
-// nameID maps a name to its entity ID: FNV-1a 64, never 0 (the DAO reads 0 as
-// "not yet persisted").
+// nameID maps a name to its entity ID: the first 64 bits of its SHA-256,
+// never 0 (the DAO reads 0 as "not yet persisted"). Names can come from
+// callers, so the hash is one for which a caller cannot compute a name that
+// lands on another's record.
 func nameID(name string) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(name))
-	if id := h.Sum64(); id != 0 {
+	sum := sha256.Sum256([]byte(name))
+	if id := binary.BigEndian.Uint64(sum[:8]); id != 0 {
 		return id
 	}
 	return 1
+}
+
+// Create stores entity only when its name has no record, sets the entity's ID
+// and reports whether it stored it. The store decides, so of any number of
+// concurrent creators, in any process, one succeeds. It refuses with
+// ErrNameCollision when another name holds the slot.
+func (d *NamedDAO[E]) Create(ctx context.Context, entity E) (bool, error) {
+	name := entity.RecordName()
+	entity.SetEntityID(nameID(name))
+	created, err := d.dao.SaveIfAbsent(ctx, entity)
+	if err != nil {
+		return false, &OpError{Op: "create", Key: name, Cause: err}
+	}
+	if created {
+		return true, nil
+	}
+	return false, d.checkHolder(ctx, "create", entity.EntityID(), name)
+}
+
+// checkHolder refuses when the record under id belongs to a name other than
+// name or cannot be read. An absent record passes.
+func (d *NamedDAO[E]) checkHolder(ctx context.Context, op string, id uint64, name string) error {
+	held, err := d.dao.Get(ctx, id)
+	if qrdbsdk.IsDAONotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return &OpError{Op: op, Key: name, Cause: err}
+	}
+	if held.RecordName() != name {
+		return &OpError{Op: op, Key: name, Cause: ErrNameCollision}
+	}
+	return nil
 }
 
 // Put creates or replaces the record of entity's name and sets the entity's
@@ -85,12 +125,8 @@ func (d *NamedDAO[E]) Put(ctx context.Context, entity E) error {
 	if created {
 		return nil
 	}
-	held, err := d.dao.Get(ctx, entity.EntityID())
-	if err != nil && !qrdbsdk.IsDAONotFound(err) {
-		return &OpError{Op: "put", Key: name, Cause: err}
-	}
-	if err == nil && held.RecordName() != name {
-		return &OpError{Op: "put", Key: name, Cause: ErrNameCollision}
+	if err := d.checkHolder(ctx, "put", entity.EntityID(), name); err != nil {
+		return err
 	}
 	if err := d.dao.Save(ctx, entity); err != nil {
 		return &OpError{Op: "put", Key: name, Cause: err}
@@ -133,27 +169,26 @@ func (d *NamedDAO[E]) Delete(ctx context.Context, name string) error {
 func (d *NamedDAO[E]) List(ctx context.Context) ([]E, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var out []E
-	seen := make(map[uint64]bool)
-	total := 0
-	err := d.dao.ForEachPage(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: namedPageSize}, func(page qrdbsdk.PageResult[E]) error {
-		// An undecodable record shifts the next page's offset, so a page can
-		// repeat a record; it is kept once.
-		for _, entity := range page.Entities {
-			if id := entity.EntityID(); !seen[id] {
-				seen[id] = true
-				out = append(out, entity)
-			}
+	// One page that holds every record is read, because a store may scan in a
+	// different order each time and pages of it would repeat and miss records.
+	size := namedPageSize
+	for attempt := 1; ; {
+		page, err := d.dao.Page(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: size})
+		if err != nil {
+			return nil, &OpError{Op: "list", Key: d.dao.EntityType(), Cause: err}
 		}
-		total = max(total, page.Total)
-		return nil
-	})
-	if err != nil {
-		return out, &OpError{Op: "list", Key: d.dao.EntityType(), Cause: err}
+		if page.HasMore {
+			size = max(size, page.Total) + namedPageSize
+			continue
+		}
+		missing := page.Total - len(page.Entities)
+		if missing <= 0 {
+			return page.Entities, nil
+		}
+		if attempt == listAttempts {
+			cause := fmt.Errorf("%w: %d of %d", ErrRecordsUnreadable, missing, page.Total)
+			return page.Entities, &OpError{Op: "list", Key: d.dao.EntityType(), Cause: cause}
+		}
+		attempt++
 	}
-	if missing := total - len(out); missing > 0 {
-		cause := fmt.Errorf("%w: %d of %d", ErrRecordsUnreadable, missing, total)
-		return out, &OpError{Op: "list", Key: d.dao.EntityType(), Cause: cause}
-	}
-	return out, nil
 }

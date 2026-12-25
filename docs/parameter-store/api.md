@@ -266,7 +266,8 @@ POST /api/v1/parameters/batch/get
 
 ### Batch Set
 
-Create or update multiple parameters atomically.
+Create or update multiple parameters, one after the other. The first failure
+stops the batch; the parameters before it stay stored.
 
 ```
 POST /api/v1/parameters/batch/set

@@ -84,6 +84,9 @@ func TestNamedDAO_RefusesAnotherNamesSlot(t *testing.T) {
 	if err := d.Put(ctx, &label{Name: "mine"}); !errors.Is(err, ErrNameCollision) {
 		t.Fatalf("Put = %v, want ErrNameCollision", err)
 	}
+	if created, err := d.Create(ctx, &label{Name: "mine"}); created || !errors.Is(err, ErrNameCollision) {
+		t.Fatalf("Create = %v, %v; want ErrNameCollision", created, err)
+	}
 	if _, found, err := d.Get(ctx, "mine"); found || err != nil {
 		t.Fatalf("Get = %v, %v; want absent", found, err)
 	}
@@ -93,6 +96,22 @@ func TestNamedDAO_RefusesAnotherNamesSlot(t *testing.T) {
 	held, err := d.dao.Get(ctx, nameID("mine"))
 	if err != nil || held.Text != "kept" {
 		t.Fatalf("held record = %+v, %v; want it untouched", held, err)
+	}
+}
+
+// TestNamedDAO_CreateKeepsTheFirst: a second create stores nothing.
+func TestNamedDAO_CreateKeepsTheFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, _ := openLabels(t)
+	if created, err := d.Create(ctx, &label{Name: "a", Text: "first"}); err != nil || !created {
+		t.Fatalf("Create = %v, %v; want stored", created, err)
+	}
+	if created, err := d.Create(ctx, &label{Name: "a", Text: "second"}); err != nil || created {
+		t.Fatalf("second Create = %v, %v; want refused", created, err)
+	}
+	if got, _, err := d.Get(ctx, "a"); err != nil || got.Text != "first" {
+		t.Fatalf("Get = %+v, %v; want the first record", got, err)
 	}
 }
 
