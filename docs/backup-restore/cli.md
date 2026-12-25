@@ -14,9 +14,9 @@ does not read or write backup files itself.
 quicbaas backup create my-backup
 quicbaas backup list
 quicbaas backup restore <backup-id>
-quicbaas --transport grpc backup delete <backup-id> --yes
-quicbaas --transport grpc backup verify <backup-id>
-quicbaas --transport grpc backup status <backup-id>
+quicbaas backup delete <backup-id> --yes
+quicbaas backup verify <backup-id>
+quicbaas backup status <backup-id>
 ```
 
 ## Transport
@@ -27,10 +27,7 @@ The global `--transport` flag (default `unix`; also `grpc`, `rest`, `quic`,
 | Verb | `grpc` | `rest`, `quic` | `unix` (default) | `mcp` |
 |---|---|---|---|---|
 | `create`, `list`, `restore` | yes | yes | yes | yes |
-| `delete`, `verify`, `status` | yes | yes | `Unimplemented` | yes |
-
-On `unix` the SDK's gRPC path carries only create, list and restore, so use
-`--transport grpc` or `--transport rest` for the other verbs.
+| `delete`, `verify`, `status` | yes | yes | yes | yes |
 
 ## Flags on every verb
 
@@ -77,13 +74,11 @@ quicbaas backup create <name> [flags]
 
 The CLI rejects an unknown compression or encryption name, and `aes256`
 without a 32-byte `--encrypt-key`. The node then creates the backup with its
-configured compression and encryption, not the flags. `--incremental` reaches
-the node only on `--transport grpc`; every other transport creates a full
-backup.
+configured compression and encryption, not the flags. `--incremental` does
+not reach the node on any transport (`MISSING`): the node creates a full backup.
 
 ```bash
 quicbaas backup create nightly
-quicbaas --transport grpc backup create nightly-incr --incremental
 quicbaas backup create nightly --output json
 ```
 
@@ -120,7 +115,7 @@ effect on it.
 ### backup delete
 
 ```bash
-quicbaas --transport grpc backup delete <backup-id> [flags]
+quicbaas backup delete <backup-id> [flags]
 ```
 
 | Flag | Type | Default | Description |
@@ -131,7 +126,7 @@ quicbaas --transport grpc backup delete <backup-id> [flags]
 ### backup verify
 
 ```bash
-quicbaas --transport grpc backup verify <backup-id> [flags]
+quicbaas backup verify <backup-id> [flags]
 ```
 
 | Flag | Type | Default | Description |
@@ -142,7 +137,7 @@ quicbaas --transport grpc backup verify <backup-id> [flags]
 ### backup status
 
 ```bash
-quicbaas --transport grpc backup status [backup-id] [flags]
+quicbaas backup status [backup-id] [flags]
 ```
 
 With a backup ID, the CLI verifies that backup and prints its details. Without
@@ -159,11 +154,11 @@ be set with `QUICBAAS_BACKUP_<KEY>`, for example `QUICBAAS_BACKUP_ENABLED`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `backup.enabled` | `true` | Start the backup manager. With `false`, every backup call fails. |
+| `backup.enabled` | `false` | Set `true` to start the backup manager. With `false`, every backup call fails. |
 | `backup.storage_backend` | `local` | Backup store backend (`local`, `s3`, `gcs`, `azure`, `minio`) |
 | `backup.default_compression` | `zstd` | `none`, `gzip` or `zstd`; any other value means `zstd` |
 | `backup.default_encryption` | `aes-256-gcm` | `none` or `aes-256-gcm`. With no `encryption_key`, the node logs a warning and writes unencrypted backups. |
-| `backup.encryption_key` | — | 32-byte key, base64 or raw |
+| `backup.encryption_key` | — | 32-byte key, base64 or raw. With a key of another length the backup manager does not start. |
 | `backup.work_dir` | `<storage.data_dir>/backups` and `<storage.data_dir>/backup-work` | Backup store path and work directory |
 | `backup.timeout` | `30m` | Timeout of one backup operation |
 
@@ -177,7 +172,6 @@ schedule, run `quicbaas backup create` from cron or another scheduler.
 | `encryption key is required when using AES-256 encryption` | `--encryption aes256` without `--encrypt-key` |
 | `encryption key must be exactly 32 bytes for AES-256, got N bytes` | `--encrypt-key` of the wrong length |
 | `invalid point-in-time timestamp` | `--point-in-time` is not RFC 3339 |
-| `Unimplemented` on delete, verify or status | The default `unix` transport; use `--transport grpc` |
 
 ## See also
 

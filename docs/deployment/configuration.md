@@ -274,7 +274,7 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `backup.enabled` | `bool` | `true` | `QUICBAAS_BACKUP_ENABLED` |
+| `backup.enabled` | `bool` | `true`; `quicbaasd` sets `false` | `QUICBAAS_BACKUP_ENABLED` |
 | `backup.storage_backend` | `string` |  | `QUICBAAS_BACKUP_STORAGE_BACKEND` |
 | `backup.default_compression` | `string` | `"zstd"` | `QUICBAAS_BACKUP_DEFAULT_COMPRESSION` |
 | `backup.default_encryption` | `string` | `"aes-256-gcm"` | `QUICBAAS_BACKUP_DEFAULT_ENCRYPTION` |

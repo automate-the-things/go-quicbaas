@@ -32,7 +32,7 @@ transport and the permission it checks.
 
 ## Go SDK — `sdk/go/client/backup`
 
-`backup.NewClient(transport)` returns a `Client` with three methods. Each sends
+`backup.NewClient(transport)` returns a `Client` with five methods. Each sends
 service `quicbaas.Backup` and the method name below.
 
 | Method | Request | Response | Sent as |
@@ -40,15 +40,17 @@ service `quicbaas.Backup` and the method name below.
 | `Create` | `*BackupRequest` | `*BackupResponse` | `Create` |
 | `List` | — | `*ListBackupsResponse` | `List` |
 | `Restore` | `*RestoreRequest` | `*RestoreResponse` | `Restore` |
+| `Delete` | `*DeleteRequest` | `*DeleteResponse` | `Delete` |
+| `Verify` | `*VerifyRequest` | `*VerifyResponse` | `Verify` |
 
 The client's transports route these as follows:
 
 - **REST and QUIC** route `Create`, `List`, `Restore`, `Delete`, `Verify` and
   `Status` to the routes in the matrix.
-- **gRPC and Unix** route `Create`, `List` and `Restore`; any other method
-  returns `Unimplemented`.
+- **gRPC and Unix** route `Create`, `List`, `Restore`, `Delete` and `Verify`;
+  any other method returns `Unimplemented`.
 - **MCP** calls the tool `quicbaas_backup_<method>` (snake case) and decodes
-  the results of `Create`, `List` and `Restore`.
+  the results of `Create`, `List`, `Restore`, `Delete` and `Verify`.
 - **Embedded** serves `Create`, `List`, `Restore`, `Delete` and `Verify`.
 
 ## go-qrdb's backup service — `Storage().QRDBBackup()`
