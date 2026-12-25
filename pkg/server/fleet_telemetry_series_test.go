@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // recordingTSStorage is an interfaces.TimeSeriesStorage test double that
@@ -86,11 +86,11 @@ func TestFleetTelemetrySeries_FirstWriteRetainsTheTenantsSeriesOnce(t *testing.T
 	storage := &recordingTSStorage{}
 	series, err := newFleetTelemetrySeries(storage, 14*24*time.Hour)
 	require.NoError(t, err)
-	point := []orchestration.TelemetryPoint{{Metric: orchestration.MetricDevicePowerWatts, Value: 1, At: time.Now()}}
+	point := []fleetregistry.TelemetryPoint{{Metric: fleetregistry.MetricDevicePowerWatts, Value: 1, At: time.Now()}}
 
 	require.NoError(t, series.WritePoints(context.Background(), "acme", point))
-	require.Len(t, storage.policies, len(orchestration.DeviceMetrics()))
-	for _, metric := range orchestration.DeviceMetrics() {
+	require.Len(t, storage.policies, len(fleetregistry.DeviceMetrics()))
+	for _, metric := range fleetregistry.DeviceMetrics() {
 		policy := storage.policies["ts-tenant/acme/"+metric]
 		require.NotNil(t, policy, metric)
 		assert.Equal(t, 14*24*time.Hour, policy.Duration)
@@ -107,7 +107,7 @@ func TestFleetTelemetrySeries_ARefusedRetentionIsReportedAndRetried(t *testing.T
 	storage := &recordingTSStorage{retentionErr: errors.New("sealed")}
 	series, err := newFleetTelemetrySeries(storage, time.Hour)
 	require.NoError(t, err)
-	point := []orchestration.TelemetryPoint{{Metric: orchestration.MetricDeviceUtilization, Value: 0.5, At: time.Now()}}
+	point := []fleetregistry.TelemetryPoint{{Metric: fleetregistry.MetricDeviceUtilization, Value: 0.5, At: time.Now()}}
 
 	err = series.WritePoints(context.Background(), "acme", point)
 	var refused *FleetTelemetryRetentionError
@@ -117,17 +117,17 @@ func TestFleetTelemetrySeries_ARefusedRetentionIsReportedAndRetried(t *testing.T
 
 	storage.retentionErr = nil
 	require.NoError(t, series.WritePoints(context.Background(), "acme", point))
-	assert.Len(t, storage.policies, len(orchestration.DeviceMetrics()), "the next write retries")
+	assert.Len(t, storage.policies, len(fleetregistry.DeviceMetrics()), "the next write retries")
 }
 
 func TestFleetTelemetrySeries_ApplyRetentionCoversEveryStoredDeviceSeries(t *testing.T) {
 	storage := &recordingTSStorage{stored: []string{
-		"ts-tenant/acme/" + orchestration.MetricDevicePowerWatts,
-		"ts-tenant/globex/" + orchestration.MetricDeviceMemoryUsedBytes,
-		orchestration.MetricDeviceUtilization,
+		"ts-tenant/acme/" + fleetregistry.MetricDevicePowerWatts,
+		"ts-tenant/globex/" + fleetregistry.MetricDeviceMemoryUsedBytes,
+		fleetregistry.MetricDeviceUtilization,
 		"ts-tenant/acme/app.requests",
-		"app/" + orchestration.MetricDevicePowerWatts,
-		"ts-tenant/" + orchestration.MetricDevicePowerWatts,
+		"app/" + fleetregistry.MetricDevicePowerWatts,
+		"ts-tenant/" + fleetregistry.MetricDevicePowerWatts,
 	}}
 	series, err := newFleetTelemetrySeries(storage, 7*24*time.Hour)
 	require.NoError(t, err)
@@ -147,11 +147,11 @@ func TestFleetTelemetrySeries_ApplyRetentionReportsFailures(t *testing.T) {
 	assert.ErrorIs(t, series.ApplyRetention(), storage.listErr)
 
 	storage.listErr = nil
-	storage.stored = []string{orchestration.MetricDevicePowerWatts}
+	storage.stored = []string{fleetregistry.MetricDevicePowerWatts}
 	storage.retentionErr = errors.New("read-only")
 	var refused *FleetTelemetryRetentionError
 	require.ErrorAs(t, series.ApplyRetention(), &refused)
-	assert.Equal(t, orchestration.MetricDevicePowerWatts, refused.Metric)
+	assert.Equal(t, fleetregistry.MetricDevicePowerWatts, refused.Metric)
 }
 
 func TestFleetTelemetrySeries_WritesUnderTheTenantsScopedMetric(t *testing.T) {
@@ -160,11 +160,11 @@ func TestFleetTelemetrySeries_WritesUnderTheTenantsScopedMetric(t *testing.T) {
 	require.NoError(t, err)
 	at := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 
-	require.NoError(t, series.WritePoints(context.Background(), "acme", []orchestration.TelemetryPoint{
-		{Metric: orchestration.MetricDevicePowerWatts, Tags: map[string]string{"host": "h:1"}, Value: 300, At: at},
+	require.NoError(t, series.WritePoints(context.Background(), "acme", []fleetregistry.TelemetryPoint{
+		{Metric: fleetregistry.MetricDevicePowerWatts, Tags: map[string]string{"host": "h:1"}, Value: 300, At: at},
 	}))
 	require.Len(t, storage.batch, 1)
-	assert.Equal(t, "ts-tenant/acme/"+orchestration.MetricDevicePowerWatts, storage.batch[0].Metric)
+	assert.Equal(t, "ts-tenant/acme/"+fleetregistry.MetricDevicePowerWatts, storage.batch[0].Metric)
 	assert.Equal(t, at, storage.batch[0].Timestamp)
 
 	storage.writeErr = errors.New("raft down")
@@ -181,13 +181,13 @@ func TestFleetTelemetrySeries_QueriesTheScopedMetricWithItsTags(t *testing.T) {
 	require.NoError(t, err)
 
 	match := map[string]string{"host": "h:1", "kind": "gpu"}
-	points, err := series.QueryPoints(context.Background(), "acme", orchestration.MetricDevicePowerWatts, match, at.Add(-time.Minute), at)
+	points, err := series.QueryPoints(context.Background(), "acme", fleetregistry.MetricDevicePowerWatts, match, at.Add(-time.Minute), at)
 	require.NoError(t, err)
-	assert.Equal(t, "ts-tenant/acme/"+orchestration.MetricDevicePowerWatts, storage.query.Metric)
+	assert.Equal(t, "ts-tenant/acme/"+fleetregistry.MetricDevicePowerWatts, storage.query.Metric)
 	assert.Equal(t, match, storage.query.Tags)
 	assert.Equal(t, interfaces.AggNone, storage.query.Aggregation, "the integration needs raw points")
 	require.Len(t, points, 1)
-	assert.Equal(t, orchestration.MetricDevicePowerWatts, points[0].Metric, "callers see the unscoped name")
+	assert.Equal(t, fleetregistry.MetricDevicePowerWatts, points[0].Metric, "callers see the unscoped name")
 	assert.Equal(t, "GPU-1", points[0].Tags["device"])
 
 	storage.queryErr = errors.New("closed")

@@ -55,7 +55,7 @@ func TestDaemon_State_Enrolling(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    enroller,
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -111,7 +111,7 @@ func TestDaemon_State_Draining(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: identity},
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -144,7 +144,7 @@ func TestDaemon_State_Unknown(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: identity},
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -213,7 +213,7 @@ func TestGRPCSpawnServer_Stop_WhenNotStarted(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
@@ -279,7 +279,7 @@ func TestDaemon_Stop_OnFailedDaemon(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{err: errors.New("always fail")},
 		SpawnServer: &fakeSpawnServer{},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
