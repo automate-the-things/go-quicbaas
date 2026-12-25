@@ -155,7 +155,8 @@ The CLI adds `InvalidProjectRoleError`, `InvalidContextRepoFlagError` and
 
 A sentinel in the table belongs to the `pkg/orchestration` error of the same
 name. The `service` errors are matched by type with `errors.As`; only
-`ProjectInvalidError` and `ProjectUnresolvedError` unwrap to a cause.
+`ProjectInvalidError`, `ProjectUnresolvedError` and `ProjectBindingCheckError`
+unwrap to a cause.
 
 Transport mapping is in [api.md](api.md#errors).
 

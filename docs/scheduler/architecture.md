@@ -42,7 +42,7 @@ firing. The engine makes every change to one job under that job's lock.
 | Execution | `__sys:scheduler/executions/{job}/{execution}` or `t:{tenant}:scheduler/executions/{job}/{execution}` |
 | Index of tenant jobs | `__sys:scheduler/tenant-jobs/{tenant}/{id}` |
 | Job ID counter | `__sys:scheduler/meta/job_id_counter` |
-| Firing claim | `__sys:scheduler/claims/{scope}/{id}` |
+| Firing claim | `__sys:scheduler/claims/{scope}{id}`, where `{scope}` is `sys:` or `t:{tenant}:` |
 
 A job ID is unique only within its scope, so a request, a trigger and a claim
 all carry the scope with the ID.
@@ -183,7 +183,7 @@ due job is therefore also decided by a firing claim.
 ### The firing claim
 
 Each job carries one **monotonic high-water mark** at
-`__sys:scheduler/claims/{scope}/{jobID}` — where `{scope}` is `sys:` or
+`__sys:scheduler/claims/{scope}{jobID}` — where `{scope}` is `sys:` or
 `t:{tenantID}:`. It holds the latest firing any node has claimed. Claiming firing *T* is one of:
 
 | State | Guard | Outcome |
@@ -243,8 +243,10 @@ how a deposed leader goes on believing it leads.
 
 ### Node-affine jobs
 
-A job created with `node_affinity` fires only on the node with that ID, leader
-or not. Use it for work that needs that node's own files, keys or devices.
+In a cluster, a job created with `node_affinity` fires only on the node with that
+ID, leader or not. A server started as a single node gives the engine no node ID,
+so there the job fires whatever ID it names. Use it for work that needs that
+node's own files, keys or devices.
 Every transport accepts it on create. A job response does not return it, and
 an update cannot change it.
 
