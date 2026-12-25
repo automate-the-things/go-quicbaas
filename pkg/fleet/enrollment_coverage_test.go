@@ -59,7 +59,7 @@ func reregisterStub(t *testing.T) *serverStub {
 
 // TestProductionEnroller_ReregisterWithConfig_Success drives the
 // re-registration path end-to-end: it re-bootstraps via register,
-// overwrites credentials.json, and exchanges a fresh token.
+// overwrites the credentials record, and exchanges a fresh token.
 func TestProductionEnroller_ReregisterWithConfig_Success(t *testing.T) {
 	t.Parallel()
 	stub := reregisterStub(t)
@@ -83,8 +83,8 @@ func TestProductionEnroller_ReregisterWithConfig_Success(t *testing.T) {
 	if stub.registerHits.Load() != 1 {
 		t.Fatalf("register hits=%d want 1", stub.registerHits.Load())
 	}
-	// credentials.json must have been overwritten with fresh material.
-	creds, ok, err := readCredentials(credentialsPath(cfg))
+	// the credentials record must have been overwritten with fresh material.
+	creds, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
 	if err != nil || !ok {
 		t.Fatalf("readCredentials: ok=%v err=%v", ok, err)
 	}
@@ -132,7 +132,7 @@ func TestProductionEnroller_ReregisterWithConfig_NilConfig(t *testing.T) {
 
 // TestProductionEnroller_ReregisterWithConfig_RegisterRejected confirms
 // a server rejection at the bootstrap stage surfaces an error without
-// touching credentials.json.
+// touching the credentials record.
 func TestProductionEnroller_ReregisterWithConfig_RegisterRejected(t *testing.T) {
 	t.Parallel()
 	stub := &serverStub{
@@ -154,7 +154,7 @@ func TestProductionEnroller_ReregisterWithConfig_RegisterRejected(t *testing.T) 
 		t.Fatal("expected register rejection error")
 	}
 	if _, statErr := os.Stat(credentialsPath(cfg)); !os.IsNotExist(statErr) {
-		t.Fatal("credentials.json must not be written on rejection")
+		t.Fatal("the credentials record must not be written on rejection")
 	}
 }
 

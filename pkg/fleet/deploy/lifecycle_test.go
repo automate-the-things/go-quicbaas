@@ -159,13 +159,13 @@ func TestUninstallAgent_KeepsWorkspaces(t *testing.T) {
 		"'/home/u/.quicbaas/bin/quicbaas'",
 		"'/home/u/.quicbaas/bin/agent.yaml'",
 		"'/home/u/.quicbaas/agent/agent.key'",
-		"'/home/u/.quicbaas/agent/work/credentials.json'",
+		"rm -rf '/home/u/.quicbaas/agent/work/credentials'",
 	} {
 		if !strings.Contains(ran, want) {
 			t.Fatalf("undeploy did not run %q:\n%s", want, ran)
 		}
 	}
-	if strings.Contains(ran, "rm -rf") || slices.Contains(result.Removed, l.ProjectsRoot) {
+	if strings.Count(ran, "rm -rf") != 1 || slices.Contains(result.Removed, l.ProjectsRoot) || slices.Contains(result.Removed, l.WorkDir) {
 		t.Fatalf("workspaces removed without --purge-workspaces:\n%s", ran)
 	}
 	if result.Supervisor != SupervisorSystemd {
@@ -277,7 +277,7 @@ func TestUninstallAgent_PurgeRefusesDangerousRoots(t *testing.T) {
 			t.Fatalf("projects_root %q: want PurgeRefusedError, got %v", root, err)
 		}
 		for _, cmd := range srv.ranCommands() {
-			if strings.HasPrefix(cmd, "rm -rf") {
+			if strings.HasPrefix(cmd, "rm -rf") && cmd != "rm -rf '/home/u/.quicbaas/agent/work/credentials'" {
 				t.Fatalf("projects_root %q: ran %q", root, cmd)
 			}
 		}

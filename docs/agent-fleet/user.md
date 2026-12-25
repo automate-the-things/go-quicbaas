@@ -57,8 +57,8 @@ the CLI's own host deploys with `--local` and no SSH
    The CA signs a client certificate for the node (`OU=<tenant>`,
    `CN=agent-<hostname>`, a tenant-scoped SPIFFE SAN, ClientAuth), the CLI uploads the binary, identity and CA
    bundle over SFTP, and the node's unit starts and enrolls. The enrollment
-   response advertises the **gRPC event-ingest URL**, which the node keeps in
-   `credentials.json`; events never traverse the REST port. A `--user` unit
+   response advertises the **gRPC event-ingest URL**, which the node keeps with
+   its enrollment credentials; events never traverse the REST port. A `--user` unit
    needs lingering, or the node stops when the SSH session closes.
 
 4. **Verify** with `quicbaas fleet list`: the node shows `running` with a

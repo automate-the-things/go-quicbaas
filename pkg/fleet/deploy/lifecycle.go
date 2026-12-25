@@ -138,13 +138,23 @@ func UninstallNode(ctx context.Context, c Target, l Layout, purgeWorkspaces bool
 	files := []string{
 		l.Binary, l.ConfigFile, l.StartScript,
 		l.CertFile, l.KeyFile, l.ServerCAFile,
-		path.Join(l.WorkDir, fleet.CredentialsFileName),
 		l.LogFile, l.PIDFile,
 	}
 	if _, _, err := c.Exec(ctx, "rm -f "+quotePaths(files)); err != nil {
 		return result, err
 	}
 	result.Removed = append(result.Removed, files...)
+
+	// The credentials are a store of their own, one directory inside the work
+	// directory, so removing them leaves the workspaces beside it in place.
+	credentials := path.Join(l.WorkDir, fleet.CredentialsDirName)
+	if err := checkPurgeTarget(credentials, l.Home); err != nil {
+		return result, err
+	}
+	if _, _, err := c.Exec(ctx, "rm -rf "+shellQuotePath(credentials)); err != nil {
+		return result, err
+	}
+	result.Removed = append(result.Removed, credentials)
 
 	if purgeWorkspaces {
 		dirs := []string{l.ProjectsRoot, l.WorkDir}

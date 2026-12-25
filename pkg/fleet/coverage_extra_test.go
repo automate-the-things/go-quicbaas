@@ -31,9 +31,9 @@ import (
 // writeAtomic / writeCredentials error paths
 // -----------------------------------------------------------------------------
 
-// TestWriteCredentials_MkdirError covers the MkdirAll error branch of
+// TestWriteCredentials_MkdirError covers the open error branch of
 // writeCredentials: when a regular file occupies the path where a parent
-// directory must be created, MkdirAll fails and a typed
+// directory must be created, the store cannot open and a typed
 // EnrollmentCredentialsSaveError is returned.
 func TestWriteCredentials_MkdirError(t *testing.T) {
 	t.Parallel()
@@ -44,9 +44,9 @@ func TestWriteCredentials_MkdirError(t *testing.T) {
 	if err := os.WriteFile(fileAsDir, []byte("x"), 0o600); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
-	path := filepath.Join(fileAsDir, "nested", "credentials.json")
+	path := filepath.Join(fileAsDir, "nested", CredentialsDirName)
 
-	err := writeCredentials(path, &persistedCredentials{ClientID: "c"})
+	err := writeCredentials(context.Background(), path, &persistedCredentials{ClientID: "c"})
 	if err == nil {
 		t.Fatal("expected error when parent path is a file")
 	}
@@ -61,16 +61,16 @@ func TestWriteCredentials_MkdirError(t *testing.T) {
 // -----------------------------------------------------------------------------
 
 // TestRefreshTokenFn_ReadCredentialsError covers the branch where the
-// credentials file exists but is corrupt: readCredentials returns an error
+// credentials record exists but is corrupt: readCredentials returns an error
 // that RefreshTokenFn surfaces unchanged (not ErrEnrollmentMissingCredentials).
 func TestRefreshTokenFn_ReadCredentialsError(t *testing.T) {
 	t.Parallel()
 	cfg := newEnrollerConfig(t, "https://unused.test")
-	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
+	// Damage the stored record so the DAO cannot decode it.
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), testCredentials("c")); err != nil {
+		t.Fatalf("seed creds: %v", err)
 	}
-	// Write a corrupt credentials file so readCredentials fails to unmarshal.
-	if err := os.WriteFile(credentialsPath(cfg), []byte("{not-json"), 0o600); err != nil {
+	if err := os.WriteFile(recordFile(t, credentialsPath(cfg)), []byte("{not-json"), 0o600); err != nil {
 		t.Fatalf("seed corrupt creds: %v", err)
 	}
 
@@ -120,7 +120,7 @@ func TestRefreshTokenFn_ZeroExpiresInDefaults(t *testing.T) {
 			orchestration.AgentScopeRuntimeStatus,
 		},
 	}
-	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("seed creds: %v", err)
 	}
 

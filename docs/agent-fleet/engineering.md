@@ -73,9 +73,10 @@ gRPC ingest address — never the REST port. Scopes are
 `DefaultFleetRuntimeScopes` (`agent:runtime:spawn|prompt|status`) plus the
 rest of `iam.FleetRuntimeGrant()`; the role is `orchestration.FleetRuntimeRole`.
 
-The daemon persists `credentials.json` (0600, including `event_ingest_addr`)
-under `--work-dir` and on later starts goes straight to `/oauth2/token`.
-Delete the file to force re-enrollment (CA rotation, tenant change,
+The daemon persists its credentials (including `event_ingest_addr`) as one
+record of the DAO-backed store under `<work-dir>/credentials/` (directory 0700,
+file 0600; `pkg/fleet/credentials_store.go`) and on later starts goes straight
+to `/oauth2/token`. Delete the directory to force re-enrollment (CA rotation, tenant change,
 compromise recovery).
 
 ### Enrollment retry (`pkg/fleet/enroll_retry.go`)
@@ -236,7 +237,7 @@ audit-logs every RPC.
 
 ## Upgrade
 
-Replace the binary and restart; `credentials.json` survives and the daemon
+Replace the binary and restart; `<work-dir>/credentials/` survives and the daemon
 does not re-enroll.
 
 1. `quicbaas fleet stop --spec <file>` (stops the daemon, then deregisters
