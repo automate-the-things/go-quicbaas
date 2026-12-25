@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -34,7 +36,7 @@ import (
 // other refuses the spawn at its mount check.
 //
 // SO THE DISPATCHER PLACES SUCH A SPAWN WHERE THE SOCKET IS LOCAL, OR RELAYED.
-// An agent that advertises FleetNodeTraitSigningRelay is served the socket over its
+// An agent that advertises fleetregistry.FleetNodeTraitSigningRelay is served the socket over its
 // FleetRuntime link (signing_relay.go, go-quicbaas#1013); every other agent
 // must be one where the socket is local, and "local" is proved, not configured. The daemon writes a random identifier into
 // its sockets root (EnsureSigningRootID). An agent looks for that marker under
@@ -53,23 +55,6 @@ const SigningRootMarkerFile = ".quicbaas-signing-root"
 // alone, which is the uid a co-located agent runs as.
 const signingRootMarkerMode os.FileMode = 0o400
 
-// signingRootIDBytes is the identifier's entropy.
-const signingRootIDBytes = 16
-
-// FleetNodeTraitSigningAgentPrefix prefixes the trait an agent advertises for each
-// daemon sockets root it can mount from. Like FleetNodeTraitGPU it rides in
-// Capabilities and names a property of the HOST, never a backend.
-const FleetNodeTraitSigningAgentPrefix = "signing-agent:"
-
-// SigningAgentTrait is the capability an agent advertises for the sockets root
-// identified by id.
-func SigningAgentTrait(id string) string { return FleetNodeTraitSigningAgentPrefix + id }
-
-// isSigningAgentTrait reports whether capability is a signing-agent trait.
-func isSigningAgentTrait(capability string) bool {
-	return strings.HasPrefix(capability, FleetNodeTraitSigningAgentPrefix)
-}
-
 // EnsureSigningRootID returns the identifier in root's marker, writing a fresh
 // one when there is none. root must already exist; the caller that prepares the
 // sockets root calls this once it has.
@@ -79,7 +64,7 @@ func EnsureSigningRootID(root string) (string, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	raw := make([]byte, signingRootIDBytes)
+	raw := make([]byte, fleetregistry.SigningRootIDBytes)
 	if _, err := rand.Read(raw); err != nil {
 		return "", &SigningRootMarkerError{Root: root, Reason: "no randomness for the identifier", Cause: err}
 	}
@@ -113,20 +98,10 @@ func ReadSigningRootID(root string) (string, error) {
 		return "", &SigningRootMarkerError{Root: root, Reason: "could not be read", Cause: err}
 	}
 	id := strings.TrimSpace(string(raw))
-	if !validSigningRootID(id) {
+	if !fleetregistry.ValidSigningRootID(id) {
 		return "", &SigningRootMarkerError{Root: root, Reason: "holds no identifier"}
 	}
 	return id, nil
-}
-
-// validSigningRootID reports whether id has the shape EnsureSigningRootID
-// writes, so a planted or truncated marker is never advertised.
-func validSigningRootID(id string) bool {
-	if len(id) != 2*signingRootIDBytes {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil
 }
 
 // DiscoverSigningRootIDs returns the identifiers of every daemon sockets root
@@ -218,8 +193,8 @@ type SigningAgentUnavailableError struct {
 // Error implements the error interface.
 func (e *SigningAgentUnavailableError) Error() string {
 	msg := ErrSigningAgentUnavailable.Error() + " for a " + e.Backend + " spawn: no embedded agent, no agent " +
-		"advertising this daemon's " + FleetNodeTraitSigningAgentPrefix + "<id> trait and no agent advertising " +
-		FleetNodeTraitSigningRelay + " serves it"
+		"advertising this daemon's " + fleetregistry.FleetNodeTraitSigningAgentPrefix + "<id> trait and no agent advertising " +
+		fleetregistry.FleetNodeTraitSigningRelay + " serves it"
 	if e.Cause != nil {
 		msg += ": " + e.Cause.Error()
 	}

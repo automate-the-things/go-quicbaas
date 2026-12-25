@@ -31,6 +31,7 @@ import (
 	sshagent "golang.org/x/crypto/ssh/agent"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // serveTestAgent serves keyring as an ssh agent on a socket under a short
@@ -104,10 +105,10 @@ func (a *recordingRelayAuditor) RecordSigningRelaySign(_ context.Context, event 
 // agent advertising the relay and not the trait is relayed to; an agent with
 // neither is left to refuse the mount.
 func TestRelaySigningFor_RelaysOnlyWhereTheSocketCannotBeMounted(t *testing.T) {
-	trait := SigningAgentTrait("0123456789abcdef0123456789abcdef")
-	embedded := &FleetNode{Kind: FleetNodeKindEmbedded, Capabilities: []string{FleetNodeTraitSigningRelay}}
-	colocated := &FleetNode{Kind: FleetNodeKindDaemon, Capabilities: []string{trait, FleetNodeTraitSigningRelay}}
-	remote := &FleetNode{Kind: FleetNodeKindDaemon, Capabilities: []string{FleetNodeTraitSigningRelay}}
+	trait := fleetregistry.SigningAgentTrait("0123456789abcdef0123456789abcdef")
+	embedded := &FleetNode{Kind: FleetNodeKindEmbedded, Capabilities: []string{fleetregistry.FleetNodeTraitSigningRelay}}
+	colocated := &FleetNode{Kind: FleetNodeKindDaemon, Capabilities: []string{trait, fleetregistry.FleetNodeTraitSigningRelay}}
+	remote := &FleetNode{Kind: FleetNodeKindDaemon, Capabilities: []string{fleetregistry.FleetNodeTraitSigningRelay}}
 	neither := &FleetNode{Kind: FleetNodeKindDaemon}
 
 	for name, tc := range map[string]struct {
@@ -256,7 +257,7 @@ func TestRemoteACPBackend_AnAgentThatDoesNotAttachFailsTheSpawn(t *testing.T) {
 	socket, _ := testSessionAgent(t)
 	daemon := startBufconnDaemon(t, nil) // SigningRelay is unimplemented there
 	reg := newDaemonRegistration()
-	reg.Capabilities = []string{"acp", FleetNodeTraitSigningRelay}
+	reg.Capabilities = []string{"acp", fleetregistry.FleetNodeTraitSigningRelay}
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: reg, Backend: "acp", Logger: &agentTestLogger{}, ConnDialer: daemon.dialer(),
 	})
@@ -294,10 +295,10 @@ func TestRemoteACPBackend_AnAgentThatDoesNotAttachFailsTheSpawn(t *testing.T) {
 // advertises this daemon's signing trait can mount the socket, so it is sent
 // the mount and no relay.
 func TestRemoteACPBackend_ACoLocatedAgentKeepsTheDirectMount(t *testing.T) {
-	trait := SigningAgentTrait("0123456789abcdef0123456789abcdef")
+	trait := fleetregistry.SigningAgentTrait("0123456789abcdef0123456789abcdef")
 	daemon := startBufconnDaemon(t, nil)
 	reg := newDaemonRegistration()
-	reg.Capabilities = []string{"acp", trait, FleetNodeTraitSigningRelay}
+	reg.Capabilities = []string{"acp", trait, fleetregistry.FleetNodeTraitSigningRelay}
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: reg, Backend: "acp", Logger: &agentTestLogger{}, ConnDialer: daemon.dialer(),
 		SigningTrait: func() string { return trait },
