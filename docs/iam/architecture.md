@@ -627,26 +627,35 @@ Service accounts (non-human identities) authenticate via **mTLS with a bound acc
 
 #### Register a Service Account with Self-Signed TLS
 
+Registration does not accept a certificate. Register the client first:
+
 ```bash
-quicbaas oauth2 client register \
-  --client-name "my-app" \
-  --auth-method self_signed_tls_client_auth \
-  --cert-pem /path/to/client.crt \
-  --key-pem /path/to/client.key
+quicbaas oauth2 client register --tenant acme --name "my-app"
 ```
 
-Returns:
+Then compute the thumbprint of the certificate, and set the authentication
+method and the thumbprint in one update:
+
+```bash
+THUMBPRINT=$(openssl x509 -in /path/to/client.crt -outform DER \
+  | openssl dgst -sha256 -binary | basenc --base64url | tr -d '=')
+
+curl -X PUT https://quicbaas.example.com/api/v1/tenants/acme/apps/app_acme_ABC123 \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"token_endpoint_auth_method\": \"self_signed_tls_client_auth\", \"mtls_cert_thumbprint\": \"$THUMBPRINT\"}"
+```
+
+The response is the application. It contains:
 ```json
 {
-  "client_id": "svc_abc123xyz",
-  "auth_method": "self_signed_tls_client_auth",
-  "cnf": {
-    "x5t#S256": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
-  }
+  "client_id": "app_acme_ABC123",
+  "token_endpoint_auth_method": "self_signed_tls_client_auth",
+  "mtls_cert_thumbprint": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
 }
 ```
 
-The `cnf.x5t#S256` is the SHA-256 thumbprint of the certificate (RFC 8705 §3.1). Every mTLS connection must present this certificate.
+`mtls_cert_thumbprint` is the unpadded base64url SHA-256 thumbprint of the certificate. Access tokens carry it as `cnf.x5t#S256` (RFC 8705 §3.1). Every mTLS connection must present this certificate.
 
 #### Known limits
 
@@ -664,11 +673,11 @@ The `cnf.x5t#S256` is the SHA-256 thumbprint of the certificate (RFC 8705 §3.1)
 The client application establishes a TLS connection and requests a token:
 
 ```bash
-curl -X POST https://quicbaas.example.com/oauth2/token \
+curl -X POST https://quicbaas.example.com/oauth2/token-mtls \
   --cert /path/to/client.crt \
   --key /path/to/client.key \
   --cacert /path/to/ca.crt \
-  -d "grant_type=client_credentials&client_id=svc_abc123xyz"
+  -d "grant_type=client_credentials&client_id=app_acme_ABC123"
 ```
 
 The server validates:
@@ -681,10 +690,7 @@ Returns:
 {
   "access_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEiLCJ...",
   "token_type": "Bearer",
-  "expires_in": 3600,
-  "cnf": {
-    "x5t#S256": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
-  }
+  "expires_in": 3600
 }
 ```
 
@@ -866,7 +872,7 @@ The WebAuthn ceremony policy keys (`assurance`, `resident_key_requirement`,
 | Issue | Cause | Solution |
 |---|---|---|
 | "Authenticator not allowed" | AAGUID is not in allowlist | Add the device AAGUID to the file named by `iam.aaguid.allowlist_file` |
-| "Certificate verification failed" | mTLS client cert not enrolled | Re-register the service account with `quicbaas oauth2 client register` |
+| "Certificate verification failed" | mTLS client cert not enrolled | Pin the certificate with `quicbaas oauth2 client pin-cert <client-id> --cert-pem <file>` |
 | "Token bound to wrong credential" | `cnf.x5t#S256` mismatch | Ensure client always presents the enrolled certificate; check cert renewal |
 | "Challenge expired" | WebAuthn ceremony took >60s | Increase `iam.webauthn.timeout` or prompt user to retry |
 | `auth login` returns bare `UNAUTHORIZED` at begin | Login sent no tenant scope; the per-tenant WebAuthn relying party fails closed | Pass `--tenant <id>` (defaults to `system`) |
