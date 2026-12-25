@@ -42,6 +42,47 @@ func (p *registryProvider) ExitCode(context.Context, string) (int, bool, error) 
 	return 0, false, nil
 }
 
+// The provider types below can hold nil and still answer their methods, so
+// only the check for nil refuses a nil value of one.
+type (
+	mapProvider   map[string]string
+	funcProvider  func()
+	chanProvider  chan struct{}
+	sliceProvider []string
+)
+
+func (mapProvider) PlatformClass() string                               { return "platform-map" }
+func (mapProvider) Pull(context.Context, string) error                  { return nil }
+func (mapProvider) Run(context.Context, *ContainerSpec) (string, error) { return "id", nil }
+func (mapProvider) Stop(context.Context, string) error                  { return nil }
+func (mapProvider) Remove(context.Context, string) error                { return nil }
+func (mapProvider) IsRunning(context.Context, string) (bool, error)     { return true, nil }
+func (mapProvider) ExitCode(context.Context, string) (int, bool, error) { return 0, false, nil }
+
+func (funcProvider) PlatformClass() string                               { return "platform-func" }
+func (funcProvider) Pull(context.Context, string) error                  { return nil }
+func (funcProvider) Run(context.Context, *ContainerSpec) (string, error) { return "id", nil }
+func (funcProvider) Stop(context.Context, string) error                  { return nil }
+func (funcProvider) Remove(context.Context, string) error                { return nil }
+func (funcProvider) IsRunning(context.Context, string) (bool, error)     { return true, nil }
+func (funcProvider) ExitCode(context.Context, string) (int, bool, error) { return 0, false, nil }
+
+func (chanProvider) PlatformClass() string                               { return "platform-chan" }
+func (chanProvider) Pull(context.Context, string) error                  { return nil }
+func (chanProvider) Run(context.Context, *ContainerSpec) (string, error) { return "id", nil }
+func (chanProvider) Stop(context.Context, string) error                  { return nil }
+func (chanProvider) Remove(context.Context, string) error                { return nil }
+func (chanProvider) IsRunning(context.Context, string) (bool, error)     { return true, nil }
+func (chanProvider) ExitCode(context.Context, string) (int, bool, error) { return 0, false, nil }
+
+func (sliceProvider) PlatformClass() string                               { return "platform-slice" }
+func (sliceProvider) Pull(context.Context, string) error                  { return nil }
+func (sliceProvider) Run(context.Context, *ContainerSpec) (string, error) { return "id", nil }
+func (sliceProvider) Stop(context.Context, string) error                  { return nil }
+func (sliceProvider) Remove(context.Context, string) error                { return nil }
+func (sliceProvider) IsRunning(context.Context, string) (bool, error)     { return true, nil }
+func (sliceProvider) ExitCode(context.Context, string) (int, bool, error) { return 0, false, nil }
+
 func TestSandboxProviderRegistry_RegisterAndFor(t *testing.T) {
 	none := func(t *testing.T, r *SandboxProviderRegistry, class string) {
 		t.Helper()
@@ -92,6 +133,25 @@ func TestSandboxProviderRegistry_RegisterAndFor(t *testing.T) {
 		none(t, &r, "")
 		var absent *SandboxProviderRegistry
 		refused(t, absent.Register(&registryProvider{class: "platform-one"}))
+	})
+
+	t.Run("a provider that holds nil", func(t *testing.T) {
+		for _, c := range []struct{ absent, present SandboxProvider }{
+			{mapProvider(nil), mapProvider{}},
+			{funcProvider(nil), funcProvider(func() {})},
+			{chanProvider(nil), make(chanProvider)},
+			{sliceProvider(nil), sliceProvider{}},
+		} {
+			t.Run(c.absent.PlatformClass(), func(t *testing.T) {
+				var r SandboxProviderRegistry
+				refused(t, r.Register(c.absent))
+				none(t, &r, c.absent.PlatformClass())
+				register(t, &r, c.present)
+				if _, ok := r.For(c.present.PlatformClass()); !ok {
+					t.Error("a provider that is not nil was not registered")
+				}
+			})
+		}
 	})
 
 	t.Run("a second provider for a class", func(t *testing.T) {

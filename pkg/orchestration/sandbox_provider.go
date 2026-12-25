@@ -64,9 +64,9 @@ type SandboxProviderRegistry struct {
 }
 
 // Register adds p under its platform class. A nil registry, a nil provider
-// (or a nil pointer held in p), an empty platform class and a class that
-// already has a provider are refused with ErrSandboxProviderRegistration; the
-// provider registered first is kept.
+// (or a nil pointer, map, func, chan or slice held in p), an empty platform
+// class and a class that already has a provider are refused with
+// ErrSandboxProviderRegistration; the provider registered first is kept.
 func (r *SandboxProviderRegistry) Register(p SandboxProvider) error {
 	if r == nil {
 		return fmt.Errorf("%w: the registry is nil", ErrSandboxProviderRegistration)
@@ -74,8 +74,11 @@ func (r *SandboxProviderRegistry) Register(p SandboxProvider) error {
 	if p == nil {
 		return fmt.Errorf("%w: the provider is nil", ErrSandboxProviderRegistration)
 	}
-	if v := reflect.ValueOf(p); v.Kind() == reflect.Pointer && v.IsNil() {
-		return fmt.Errorf("%w: the provider is a nil %T", ErrSandboxProviderRegistration, p)
+	switch v := reflect.ValueOf(p); v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Func, reflect.Chan, reflect.Slice:
+		if v.IsNil() {
+			return fmt.Errorf("%w: the provider is a nil %T", ErrSandboxProviderRegistration, p)
+		}
 	}
 	class := p.PlatformClass()
 	if class == "" {
