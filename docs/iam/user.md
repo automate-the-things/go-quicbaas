@@ -80,8 +80,8 @@ iam:
 | Enroll TOTP MFA | `quicbaas iam mfa enroll --user <user-id>`, then `quicbaas iam mfa verify <enrollment-id> --user <user-id> --code <code>` |
 | Remove a lost passkey | `quicbaas iam webauthn delete --user <user-id> --credential <id>` |
 | Sign a user out everywhere | `quicbaas iam session revoke-all --user <user-id>` |
-| Add an outside identity provider | `quicbaas iam provider create --provider okta --domain acme.okta.com --client-id <id> --client-secret <secret>` |
-| Give an admin rights in other tenants | `quicbaas iam admin assignment create --user <user-id> --role <role> --tenant-ids t1,t2` |
+| Add an outside identity provider | `quicbaas iam provider create --provider okta --domain acme --client-id <id> --client-secret <secret>` |
+| Give an admin rights in other tenants | `quicbaas iam admin assignment create --user <user-id> --role <role> --tenant-ids t1,t2 --granted-by <admin-user-id>` |
 | Record a consent or an erasure request | `quicbaas iam gdpr consent grant --user-id <id> --purpose <p> --version <v>`, `quicbaas iam gdpr deletion request --user-id <id>` |
 | Read the audit log | `quicbaas iam audit query --event-type <type> --limit 50` |
 

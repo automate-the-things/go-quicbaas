@@ -8,11 +8,12 @@ records with fewer flags; it has no certificate or scope flags. Providers, linke
 identities and sessions are under `quicbaas iam`.
 
 The commands connect over the Unix socket unless `--transport` names another
-transport. `--tenant` selects the tenant; `register` and `list` require it.
+transport or `--address` is a URL or `host:port`. `--tenant` selects the tenant
+and defaults to `system`.
 
 | Group flag | Description |
 |---|---|
-| `--output json\|yaml\|table` | Output format (default `table`) |
+| `--output json\|yaml\|table` | Output format (default `table`); `yaml` prints the table |
 | `-y`, `--yes` | Skip confirmation prompts |
 
 ## Subcommands
@@ -36,7 +37,7 @@ transport. `--tenant` selects the tenant; `register` and `list` require it.
 | `--redirect-uri <uri>` | Redirect URI, repeatable; required for `authorization_code`, and for every client over `--transport rest` or `quic` |
 | `--response-type <type>` | Response type, repeatable (`code`) |
 | `--resource-prefix <prefix>` | Resource namespace of the client, for attribute policies |
-| `--auth-method <method>` | `client_secret_basic` (default), `client_secret_post` or `tls_client_auth` |
+| `--auth-method <method>` | `client_secret_basic` (default), `client_secret_post`, `tls_client_auth` or `self_signed_tls_client_auth`; the last two need `--cert-pem` or `--cert-thumbprint` |
 
 The server accepts the grant types `authorization_code`, `client_credentials`,
 `refresh_token` and `urn:ietf:params:oauth:grant-type:device_code`. It refuses
@@ -120,7 +121,8 @@ expire or are revoked.
 
 ## Identity providers
 
-Every command except `operator` requires `--tenant`.
+The commands act in the tenant that `--tenant` names (default `system`);
+`operator` always acts in `system`.
 
 | Command | Description |
 |---|---|
@@ -156,7 +158,8 @@ quicbaas iam provider create --tenant acme \
 
 ## Linked identities and sessions
 
-The `iam identity` commands require `--tenant`.
+The `iam identity` commands act in the tenant that `--tenant` names (default
+`system`).
 
 | Command | Description |
 |---|---|
