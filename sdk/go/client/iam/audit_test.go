@@ -544,6 +544,7 @@ func TestAuditOutcome_String(t *testing.T) {
 		{AuditOutcomeFailure, "failure"},
 		{AuditOutcomeDenied, "denied"},
 		{AuditOutcomeError, "error"},
+		{AuditOutcomePending, "pending"},
 		{AuditOutcome(99), "unknown"},
 	}
 

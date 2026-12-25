@@ -250,7 +250,9 @@ func WithServicePlane(rt service.ServicePlaneRuntime) ServerOption {
 // default deny — a verified image signature, verified provenance and a
 // listing in the signed cluster manifest, or an audited allow-unsigned
 // grant. The Verifier's appraisal, endorsements and cluster manifest are
-// read from the server's own attestation store. It and
+// read from the server's own attestation store. A composed service plane
+// (WithServicePlane) then starts every service container as a measured
+// launch. It and
 // WithContainerAttestor are exclusive: the server refuses to start with
 // both.
 func WithMeasuredLaunch(cfg service.MeasuredLaunchConfig) ServerOption {
@@ -526,6 +528,9 @@ type Server struct {
 	// servicePlaneRecovery settles abandoned service claims, stopped at
 	// shutdown.
 	servicePlaneRecovery *orchestrationSweeps
+	// serviceVolumes releases the locks of the node launcher's volume
+	// runtime, closed at shutdown; nil when the launcher attaches no volumes.
+	serviceVolumes io.Closer
 
 	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
 	// requests whose grace window has ended, stopped at shutdown.
@@ -1547,6 +1552,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.stopWorkspaceSweep()
 		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
+		if err := s.closeServiceVolumes(); err != nil {
+			errs = append(errs, err)
+			s.logger.WithError(err).Error("Failed to close the service volume runtime")
+		}
 
 		// Nothing starts new jobs from here on, so the running ones can be
 		// drained: they get a bounded window to conclude while the stores
