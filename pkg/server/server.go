@@ -250,7 +250,9 @@ func WithServicePlane(rt service.ServicePlaneRuntime) ServerOption {
 // default deny — a verified image signature, verified provenance and a
 // listing in the signed cluster manifest, or an audited allow-unsigned
 // grant. The Verifier's appraisal, endorsements and cluster manifest are
-// read from the server's own attestation store. It and
+// read from the server's own attestation store. A composed service plane
+// (WithServicePlane) then starts every service container as a measured
+// launch. It and
 // WithContainerAttestor are exclusive: the server refuses to start with
 // both.
 func WithMeasuredLaunch(cfg service.MeasuredLaunchConfig) ServerOption {
