@@ -857,19 +857,13 @@ func (p *Plane) reconcileRun(ctx context.Context, tenant, name, id string) error
 		var st *storedRun
 		switch {
 		case stop && in.Phase == instancePlaced:
-			st, err = p.settleInstance(ctx, cur, &in, instanceFailed, nil, reasonNotLaunched)
-			if err == nil {
-				err = releasePlacement(ctx, p.placer, tenant, in.ID)
-			}
+			st, err = p.stopInstance(ctx, cur, &in, reasonNotLaunched)
 		case stop:
 			if err = p.launcher.Halt(ctx, svc); err != nil {
 				err = fmt.Errorf("halt %s: %w", in.ID, err)
 				break
 			}
-			st, err = p.settleInstance(ctx, cur, &in, instanceFailed, nil, reasonHalted)
-			if err == nil {
-				err = releasePlacement(ctx, p.placer, tenant, in.ID)
-			}
+			st, err = p.stopInstance(ctx, cur, &in, reasonHalted)
 		case in.Phase == instancePlaced:
 			st, err = p.launchInstance(ctx, cur, &in, svc)
 		default:
@@ -942,12 +936,30 @@ func (p *Plane) observeInstance(ctx context.Context, waiter ExitWaiter, cur *sto
 	return p.settleInstance(ctx, cur, in, phase, &code, fmt.Sprintf("exited %d", code))
 }
 
-// settleInstance writes the instance's end, if it is still where in found
-// it.
+// settleInstance writes the end of an instance whose run goes on, if it is
+// still where in found it. Once the run concluded it writes nothing: the
+// instance stays running on the record, and the next tick halts it and
+// releases its placement.
 func (p *Plane) settleInstance(ctx context.Context, cur *storedRun, in *JobInstance, phase instancePhase, code *int, reason string) (*storedRun, error) {
+	return p.writeInstanceEnd(ctx, cur, in, phase, code, reason, false)
+}
+
+// stopInstance releases the placement of an instance that no longer runs
+// and whose run concluded or whose job is gone, then writes its end. A
+// release that fails writes nothing, so the next tick releases it again.
+func (p *Plane) stopInstance(ctx context.Context, cur *storedRun, in *JobInstance, reason string) (*storedRun, error) {
+	if err := releasePlacement(ctx, p.placer, cur.run.Tenant, in.ID); err != nil {
+		return cur, err
+	}
+	return p.writeInstanceEnd(ctx, cur, in, instanceFailed, nil, reason, true)
+}
+
+// writeInstanceEnd writes the instance's end, if it is still where in found
+// it. A run that concluded is written only when concluded is true.
+func (p *Plane) writeInstanceEnd(ctx context.Context, cur *storedRun, in *JobInstance, phase instancePhase, code *int, reason string, concluded bool) (*storedRun, error) {
 	now := p.now()
-	st, _, err := p.updateInstance(ctx, cur, in.ID, in.Attempt, func(_ *JobRun, x *JobInstance) bool {
-		if x.Phase != in.Phase {
+	st, _, err := p.updateInstance(ctx, cur, in.ID, in.Attempt, func(r *JobRun, x *JobInstance) bool {
+		if x.Phase != in.Phase || (r.Phase.done() && !concluded) {
 			return false
 		}
 		x.Phase, x.ExitCode, x.Reason, x.FinishedAt = phase, code, reason, &now
