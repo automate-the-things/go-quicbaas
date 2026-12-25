@@ -180,8 +180,8 @@ func TestFleetNodeDeclaration_RefusesInvalidNames(t *testing.T) {
 // faultyRegisterKV loses every guarded write, or fails the named verb.
 type faultyRegisterKV struct {
 	fleetNodeRegisterKV
-	getErr, putErr error
-	loseWrites     bool
+	getErr, putErr, swapErr error
+	loseWrites              bool
 }
 
 func (f *faultyRegisterKV) Get(ctx context.Context, key string) ([]byte, error) {
@@ -196,6 +196,76 @@ func (f *faultyRegisterKV) PutIfAbsent(ctx context.Context, key string, value []
 		return false, f.putErr
 	}
 	return f.fleetNodeRegisterKV.PutIfAbsent(ctx, key, value)
+}
+
+func (f *faultyRegisterKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if f.swapErr != nil || f.loseWrites {
+		return false, f.swapErr
+	}
+	return f.fleetNodeRegisterKV.CompareAndSwap(ctx, key, expected, next)
+}
+
+func TestFleetNodeDeclaration_SwapFailuresKeepTheDeclaration(t *testing.T) {
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	boom := stderrors.New("boom")
+	kv := &faultyRegisterKV{fleetNodeRegisterKV: orchestration.NewMemoryTaskKV().(fleetNodeRegisterKV)}
+	svc := boundFleetNodeDeclarations(t, kv)
+	node, err := svc.DeclareFleetNode(acme, "", &DeclareFleetNodeRequest{Name: "node"})
+	require.NoError(t, err)
+
+	kv.swapErr = boom
+	_, err = svc.DeclareFleetNode(acme, "", &DeclareFleetNodeRequest{Name: "two"})
+	require.ErrorIs(t, err, boom)
+	requireFleetNodeCode(t, err, errors.ErrInternal)
+	err = svc.DeleteFleetNodeDeclaration(acme, "", node.ID)
+	require.ErrorIs(t, err, boom)
+	requireFleetNodeCode(t, err, errors.ErrInternal)
+
+	kv.swapErr, kv.loseWrites = nil, true
+	err = svc.DeleteFleetNodeDeclaration(acme, "", node.ID)
+	require.ErrorIs(t, err, ErrFleetNodeRegisterBusy)
+	requireFleetNodeCode(t, err, errors.ErrConflict)
+
+	kv.loseWrites = false
+	list, err := svc.ListFleetNodeDeclarations(acme, "")
+	require.NoError(t, err)
+	require.Equal(t, []FleetNodeDeclaration{*node}, list, "a failed write changed the register")
+}
+
+func TestFleetNodeDeclaration_RefusesACallerWithoutAUsableTenant(t *testing.T) {
+	svc := boundFleetNodeDeclarations(t, orchestration.NewMemoryTaskKV())
+	verbs := map[string]func(ctx context.Context, tenant string) error{
+		"declare": func(ctx context.Context, tenant string) error {
+			_, err := svc.DeclareFleetNode(ctx, tenant, &DeclareFleetNodeRequest{Name: "node"})
+			return err
+		},
+		"get": func(ctx context.Context, tenant string) error {
+			_, err := svc.GetFleetNodeDeclaration(ctx, tenant, "id")
+			return err
+		},
+		"get by name": func(ctx context.Context, tenant string) error {
+			_, err := svc.GetFleetNodeDeclarationByName(ctx, tenant, "node")
+			return err
+		},
+		"list": func(ctx context.Context, tenant string) error {
+			_, err := svc.ListFleetNodeDeclarations(ctx, tenant)
+			return err
+		},
+		"delete": func(ctx context.Context, tenant string) error {
+			return svc.DeleteFleetNodeDeclaration(ctx, tenant, "id")
+		},
+	}
+	for name, call := range verbs {
+		t.Run(name, func(t *testing.T) {
+			for _, named := range []string{"", "acme"} {
+				err := call(context.Background(), named)
+				var missing *tenantctx.MissingTenantError
+				require.ErrorAs(t, err, &missing, "a named tenant is not an identity")
+				requireFleetNodeCode(t, err, errors.ErrForbidden)
+			}
+			requireFleetNodeCode(t, call(tenantctx.WithTenant(context.Background(), "a/b"), ""), errors.ErrInvalidInput)
+		})
+	}
 }
 
 func TestFleetNodeDeclaration_StoreFailures(t *testing.T) {

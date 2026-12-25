@@ -28,7 +28,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -40,7 +39,7 @@ func (s *enrollmentService) FleetNodeDeclarations() service.FleetNodeDeclaration
 
 func TestE2E_FleetNodeEnrolment_Declaration(t *testing.T) {
 	f := newEnrollmentFixture(t)
-	require.NoError(t, f.nodeDeclarations.(service.FleetNodeDeclarationBinder).BindFleetNodeDeclarations(orchestration.NewMemoryTaskKV()))
+	require.NoError(t, f.nodeDeclarations.(service.FleetNodeDeclarationBinder).BindFleetNodeDeclarations(f.store))
 	const base = "/api/v1/fleet/declared-nodes"
 	router := chi.NewRouter()
 	router.Post(base, f.server.HandleDeclareFleetNode)
@@ -71,6 +70,11 @@ func TestE2E_FleetNodeEnrolment_Declaration(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), first)
 	require.NotContains(t, w.Body.String(), id("other"))
+	for _, tenant := range []string{"acme", "other"} {
+		keys, err := f.store.List(tenantctx.WithTenant(t.Context(), tenant), "")
+		require.NoError(t, err)
+		require.Equal(t, []string{"orch/fleet-node-declarations/" + tenant}, keys, "a tenant's register is in its own namespace")
+	}
 
 	require.Equal(t, http.StatusNoContent, call("acme", http.MethodDelete, "/"+first, "").Code)
 	require.Equal(t, http.StatusCreated, call("acme", http.MethodPost, "", body).Code, "a delete releases the names")
