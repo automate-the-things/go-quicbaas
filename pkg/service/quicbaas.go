@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -488,6 +489,13 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			kmsImpl.SetKVStore(svc.kvStoreProvider(1))
 		}
 		svc.kmsService = kmsImpl
+		// Versioned signing (policy documents) honours a generation that
+		// UpdateKeyStatus disabled while the key as a whole stays enabled.
+		if guarded, ok := kmsManager.(interface {
+			SetVersionStatusGuard(kms.VersionStatusGuard)
+		}); ok {
+			guarded.SetVersionStatusGuard(kmsImpl.signingVersionGuard)
+		}
 	}
 
 	// schedulerStarted is true only once SchedulerEngine.Start has
@@ -563,6 +571,14 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 					if logger != nil {
 						logger.Warnf("Failed to register test handler '%s': %v", handler.Name(), err)
 					}
+				}
+			}
+
+			// The embedding node's handlers, before the engine starts: a due
+			// job whose handler is missing is failed for good.
+			for _, h := range b.schedulerHandlers {
+				if err := svc.schedulerEngine.RegisterHandler(h.name, h.handler); err != nil {
+					return nil, fmt.Errorf("register scheduler handler %q: %w", h.name, err)
 				}
 			}
 
@@ -2628,9 +2644,6 @@ func transactionOpResponses(ctx context.Context, mvccOf func() (qrdbtransport.MV
 	return responses
 }
 
-// committedKeyVersion reads key's per-key version at the transaction's commit
-// revision. A revision that is not positive, or a read that finds no key,
-// is an error: a committed put always leaves its key at its revision.
 // mvccClient returns client's MVCC client. qrdb's Client.MVCC panics when the
 // transport does not implement MVCC; that is returned as an error, so the
 // transaction that has already committed is not lost to a panic.
@@ -2643,6 +2656,12 @@ func mvccClient(client *qrdbsdk.Client) (mvcc qrdbtransport.MVCCClient, err erro
 	return client.MVCC(), nil
 }
 
+// committedKeyVersion reads key's per-key version at the transaction's commit
+// revision. A revision that is not positive, or a read that finds no key,
+// is an error: a committed put always leaves its key at its revision. The
+// read runs on the node's own in-process client, which authorizes no caller,
+// so it needs no permission beyond the transaction:execute already checked at
+// the entry point.
 func committedKeyVersion(ctx context.Context, mvcc qrdbtransport.MVCCClient, key []byte, revision int64) (uint64, error) {
 	if revision <= 0 {
 		return 0, fmt.Errorf("transaction reply carries no commit revision (%d)", revision)
