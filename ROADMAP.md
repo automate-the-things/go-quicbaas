@@ -173,6 +173,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **ca-sign-csr-permission** — CSR signing through the CA authorized by the `ca:sign-csr` permission, tenant-scoped, on all six transports, for go-trusted-platform — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **seed-descriptor** — a signed descriptor, applied once after first boot, brings a new node to its declared tenants, policies, users and wrapped keys — DC: [#3521](../../issues/3521) — open
 - **module-entity-stores** — the remaining module stores read and written as tagged entities through go-qrdb's `GenericDAO` — DC: [#3862](../../issues/3862) — open
+- **sbom** — a signed CycloneDX SBOM with every released artifact, and a licence check of all dependencies on every pull request — DC: [#3866](../../issues/3866) — open
 - **typescript-ceremony-admin-credential** — the TypeScript SDK's ceremony initialize reply carries the administrator credential fields — DC: [#1844](../../issues/1844) — open
 - **iam-admin-tenant-target** — a system-tenant administrator names another tenant on the IAM administration operations, under one rule on every transport — [docs/SPEC.md](docs/SPEC.md) — open
 - **secrets-at-rest-barrier** — a node with no at-rest barrier refuses to write, rotate or read a secret — DC: [#2751](../../issues/2751) — open

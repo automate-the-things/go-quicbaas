@@ -60,7 +60,7 @@ back. Only the kinds marked "enforced" change what the platform does today.
 | `trust` | The trust tier of a workload | a spawn request | Enforced on every spawn: the tenant's document named `default` |
 | `intake` | Whether a project's queue admits new work: `open` leaves the project's park state in charge, `closed` refuses new tasks and jobs | a project | Enforced at task dispatch and job start: the document named by the project ID. With no `intake` document, one stored under `admission` before this kind existed is verified and decides the same way |
 | `mount` | Which mounts a container may carry | a launch | Enforced on every spawn and resume that carries a host mount: the tenant's document named `default`, after the operator's mount policy |
-| `sandbox-network` | The container network mode of an agent sandbox | a spawn request | Enforced on every sandboxed spawn and resume: the tenant's document named `default` must list the network the operator configured |
+| `sandbox-network` | The container networks an agent sandbox may join | a spawn request | Enforced on every sandboxed spawn and resume: the tenant's document named `default` must list the network the operator configured |
 | `communication` | Which agent roles may message which | an agent role | Enforced on every worker assignment and peer message of a job: the tenant's document named `default`, after the workflow's topology |
 | `role` | What a workload class may do | an agent role | Stored |
 | `lifecycle` | Which commands a job's review criteria may run | a criterion command | Enforced before the command runs: the tenant's document named `default`, after the operator's allowlist |
