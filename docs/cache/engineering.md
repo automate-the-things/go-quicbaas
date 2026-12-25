@@ -40,7 +40,7 @@ The server does not check this block. The `quicbaas cache` commands `stats`, `cl
 
 ### Entity size
 
-An entity with `max_size: 0` gets a share of the global size: `max_size / (number of entities + 1)`.
+An entity with `max_size: 0` gets `max_size / (number of configured entities + 1)`. When no entity is configured, it gets the whole `max_size`.
 
 ## Package `pkg/cache`
 
@@ -62,7 +62,7 @@ An entity with `max_size: 0` gets a share of the global size: `max_size / (numbe
 - `Get` and `Set` do not copy the value. A caller must not change a slice after `Set` or one it got from `Get`.
 - All methods are safe for concurrent use.
 - `Clear` empties the first tier only.
-- With a second tier set, its failures are logged and counted, and do not fail `Set` or `Delete`. A second tier that does not answer at start is left out.
+- With a second tier set, its failures are logged and counted, and do not fail `Set` or `Delete`. A second tier that does not answer at start is logged as a warning and stays attached.
 
 ### Errors
 

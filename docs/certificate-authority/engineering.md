@@ -33,7 +33,7 @@ configuration is refused when FIPS mode is not available on the system.
 |---|---|---|
 | `security.tls_cert_file`, `security.tls_key_file` | (none) | The server's own certificate and key. Set both or neither. |
 | `security.tls_ca_file` | (none) | Extra client trust anchors. |
-| `security.tls_client_auth` | `false` | Require a client certificate. |
+| `security.tls_client_auth` | `false` | Require a client certificate. Needs `security.tls_ca_file`; without it the configuration is refused. |
 | `security.require_mtls` | `false` | Require a client certificate. |
 | `server.additional_san_dns`, `server.additional_san_ips` | (none) | Extra names for the self-issued certificate. |
 

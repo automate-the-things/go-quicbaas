@@ -165,8 +165,8 @@ format, except on `claim-cert`, `claim-share` and `officer register`, where
 | `sign-csr` | `--username`, `--csr`, `--role`, `--so-pin`; writes the certificate to standard output | No |
 | `enroll-external-officer` | `--username`, one of `--cert` or `--pubkey`, `--share-index` (from 0), `--auth-factor` | No |
 
-Use the global `--address` and `--transport` to choose the server. The verbs also
-accept `--server`, which has no effect.
+Use the global `--address` and `--transport` to choose the server. Most verbs
+also accept `--server`, which has no effect; `sign-csr` does not accept it.
 
 PINs can come from `--so-pin-file`, `--user-pin-file`, `QUICBAAS_SO_PIN` or
 `QUICBAAS_USER_PIN`. An `initialize` threshold below 2 means a single

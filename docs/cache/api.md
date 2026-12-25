@@ -82,7 +82,7 @@ The messages mirror the REST fields. In `UpdateCacheConfigRequest`, a zero `l1_s
 | Embedded | Works, with the cleanup interval in `UpdateCacheConfig` |
 | gRPC and Unix | Works. An entity type, or a cleanup interval in an update, is refused with an "unimplemented" error |
 | REST | `MISSING`: the client calls paths the server does not serve |
-| MCP | `MISSING`: the client calls tool names the server does not have |
+| MCP | `ClearCache` works; an entity type is refused with an "unimplemented" error. `GetCacheStats`, `GetCacheConfig` and `UpdateCacheConfig` are `MISSING`: the client calls tool names the server does not have |
 
 The TypeScript and JavaScript SDKs call the REST routes above.
 
