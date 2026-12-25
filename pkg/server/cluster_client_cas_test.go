@@ -12,6 +12,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"sync"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
 type testCA struct {
@@ -478,11 +480,186 @@ func TestClusterClientCAs_HandshakeDoesNotWaitOnASlowScan(t *testing.T) {
 	}
 }
 
+func (f *fakeClusterClientCASource) loads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listCalls
+}
+
+// The handshake path does no replicated read (#3396): handshakes on a fresh
+// cache load no CA bundle, handshakes on a stale cache start one background
+// load between them, and a peer's rotated CA is picked up by that load.
+func TestClusterClientCAs_HandshakesLoadNoBundleAndPickUpARotation(t *testing.T) {
+	f := newClusterCAFixture(t, config.ServerModeCluster)
+	f.mustRefresh(t)
+	before := f.src.loads()
+
+	const handshakes = 10
+	for i := 0; i < handshakes; i++ {
+		if !f.accepts(t, f.peer) {
+			t.Fatalf("handshake %d: the peer client certificate was refused", i)
+		}
+	}
+	if got := f.src.loads() - before; got != 0 {
+		t.Fatalf("%d handshakes on a fresh cache loaded the CA bundles %d times, want 0", handshakes, got)
+	}
+
+	// The peer rotates its platform CA. Until the cache goes stale the
+	// handshake serves the cached set and reads nothing.
+	rotated := newTestCA(t, "rotated peer platform CA")
+	f.src.set(func(s *fakeClusterClientCASource) { s.entries["node-2"] = rotated.pem })
+	if f.accepts(t, rotated) {
+		t.Fatal("the rotated CA was trusted before any refresh read it")
+	}
+	if got := f.src.loads() - before; got != 0 {
+		t.Fatalf("a handshake on a fresh cache loaded the CA bundles %d times, want 0", got)
+	}
+
+	c := &f.server.clusterClientCAs
+	c.mu.Lock()
+	c.checked = time.Now().Add(-clusterClientCARefreshInterval)
+	c.mu.Unlock()
+	for i := 0; i < handshakes; i++ {
+		f.accepts(t, f.own)
+	}
+	deadline := time.Now().Add(clusterClientCAListTimeout)
+	for {
+		c.mu.Lock()
+		refreshing := c.refreshing
+		c.mu.Unlock()
+		if !refreshing {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the background refresh did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := f.src.loads() - before; got != 1 {
+		t.Fatalf("%d handshakes on a stale cache loaded the CA bundles %d times, want 1 background load", handshakes, got)
+	}
+	if !f.accepts(t, rotated) {
+		t.Fatal("the peer's rotated CA was not picked up by the background refresh")
+	}
+	if f.accepts(t, f.peer) {
+		t.Fatal("the peer's retired CA is still trusted after the rotation was picked up")
+	}
+}
+
 func TestParseClusterClientCAKey(t *testing.T) {
 	for key, want := range map[string]uint64{"node-7": 7, clusterClientCAKey(42): 42, "node-0": 0, "node-": 0, "node-x": 0, "peer-1": 0} {
 		got, ok := parseClusterClientCAKey(key)
 		if got != want || ok != (want != 0) {
 			t.Errorf("parseClusterClientCAKey(%q) = %d, %v; want %d", key, got, ok, want)
 		}
+	}
+}
+
+// The bundle a deploy installs holds this node's current CA and not the
+// copy it published before a CA change, while that copy is still stored.
+func TestNodeLinkTrustBundle_OwnCAIsTheCurrentOne(t *testing.T) {
+	second := newFakeTrustedCA(t).bundlePEM
+	replaced := newFakeTrustedCA(t).bundlePEM
+	s, ca := nodeLinkTrustTestServer(t, config.ServerModeCluster, second)
+	s.clusterClientCAs.source.(*fakeClusterClientCASource).set(func(f *fakeClusterClientCASource) {
+		f.entries[clusterClientCAKey(1)] = replaced
+	})
+
+	got := mustNodeLinkTrustBundle(t, s)
+	if n := certCount(t, got, replaced); n != 0 {
+		t.Fatalf("this node's replaced CA appears %d times, want 0", n)
+	}
+	if n := certCount(t, got, ca.bundlePEM); n != 1 {
+		t.Fatalf("this node's current CA appears %d times, want 1", n)
+	}
+	if n := certCount(t, got, second); n != 1 {
+		t.Fatalf("second member's CA appears %d times, want 1", n)
+	}
+}
+
+// Once UpdateCA returns, a peer deploy reads the adopted CA as the member's
+// trust and never the one it replaced, while peer deploys run throughout.
+func TestUpdateCA_PeerDeployReadsTheAdoptedCAOnReturn(t *testing.T) {
+	store := &fakeClusterClientCASource{
+		entries: map[string][]byte{},
+		ids:     map[uint64]bool{1: true, 2: true},
+		leader:  1,
+	}
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberCfg := &config.Config{}
+	memberCfg.Server.Mode = config.ServerModeCluster
+	memberCfg.Raft.NodeID = 1
+	member := &Server{config: memberCfg, logger: log, caAdapter: newPendingCAServiceAdapter()}
+	member.caWired.Store(true)
+	member.clusterClientCAs.source = store
+
+	peerCfg := &config.Config{}
+	peerCfg.Server.Mode = config.ServerModeCluster
+	peerCfg.Raft.NodeID = 2
+	peer := &Server{xkmsCA: newFakeTrustedCA(t), config: peerCfg}
+	peer.clusterClientCAs.source = store
+
+	first := xkmsca.New(t, "member CA 0 "+t.Name())
+	if err := member.UpdateCA(first); err != nil {
+		t.Fatalf("UpdateCA: %v", err)
+	}
+	previous, err := first.CABundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got, err := peer.NodeLinkTrustBundle(context.Background())
+		if err == nil && certCount(t, got, previous) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the peer never read the member's first CA: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_, _ = peer.NodeLinkTrustBundle(context.Background())
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+
+	for i := 1; i <= 5; i++ {
+		next := xkmsca.New(t, fmt.Sprintf("member CA %d %s", i, t.Name()))
+		if err := member.UpdateCA(next); err != nil {
+			t.Fatalf("UpdateCA: %v", err)
+		}
+		nextPEM, err := next.CABundle()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := peer.NodeLinkTrustBundle(context.Background())
+		if err != nil {
+			t.Fatalf("peer NodeLinkTrustBundle after UpdateCA: %v", err)
+		}
+		if n := certCount(t, got, previous); n != 0 {
+			t.Fatalf("rotation %d: the peer read the replaced CA %d times after UpdateCA returned", i, n)
+		}
+		if n := certCount(t, got, nextPEM); n != 1 {
+			t.Fatalf("rotation %d: the peer read the adopted CA %d times after UpdateCA returned, want 1", i, n)
+		}
+		previous = nextPEM
 	}
 }

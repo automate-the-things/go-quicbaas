@@ -57,7 +57,6 @@ export declare class UnixClient implements Client {
     readonly ceremony: CeremonyClient;
     readonly cluster: ClusterClient;
     readonly backups: BackupClient;
-    readonly seal: import("./interfaces.js").SealClient;
     readonly sshKeys: SSHKeysClient;
     readonly ssh: SSHClient;
     constructor(socketPath: string, _config?: ClientConfig);

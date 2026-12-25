@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -260,9 +261,9 @@ func newFleetEnrollTestServer(t *testing.T, eventIngestURL string) *Server {
 }
 
 // agentRegisterTestPeerCert mints a self-signed certificate carrying
-// the OU=agents stamp + clientAuth and serverAuth EKUs, the CN as a name, and
-// Organization=tenant the
-// register handler validates. Self-signed is fine here — the handler
+// OU=tenant (#1388) + Organization=tenant, clientAuth and serverAuth EKUs,
+// the CN as a name, and the tenant-scoped svc SPIFFE SAN the register handler
+// validates. Self-signed is fine here — the handler
 // authenticates by inspecting the parsed cert directly, not by
 // verifying the chain.
 func agentRegisterTestPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
@@ -272,9 +273,10 @@ func agentRegisterTestPeerCert(t *testing.T, tenantID, cn string) *x509.Certific
 		Subject: pkix.Name{
 			CommonName:         cn,
 			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{fleetRegistrarOU},
+			OrganizationalUnit: []string{tenantID},
 		},
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:        []*url.URL{fleetNodeSPIFFEURI(t, tenantID, cn)},
 	}
 	return asFleetNodeCert(tmpl)
 }

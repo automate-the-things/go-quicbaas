@@ -350,6 +350,30 @@ An advisory profile is exempt: the gate ignores its verdict anyway, so a
 second opinion from the author's own family is a legitimate choice. The
 refusal of Claude as a reviewer is unconditional, as before.
 
+**Providers and families are the node's configuration.** The factory names no
+inference provider and no model family of its own: they are `sdlc.inference`,
+installed when the module starts, and a node that enables the module with no
+provider refuses to start it (`sdlc.ErrNoInferenceProvider`). The shipped
+default is the fleet's:
+
+```yaml
+sdlc:
+  inference:
+    providers:
+      - id: ollama               # the provider prefix of a model reference
+        local: true              # a seat on its models is handed its endpoint
+        reviewer_backend: opencode
+        display_name: Ollama
+    families:
+      - {name: anthropic, backends: [claude, claude-code], prefixes: ["anthropic/", "claude-"], refuses_review: true}
+      - {name: openai, backends: [codex], prefixes: ["openai/", "gpt-"]}
+      - {name: qwen, backends: [qwen], prefixes: ["qwen/", "qwen", "review-"]}
+```
+
+A family is decided by the backend first, then the model reference's prefix,
+then its bare name's. `refuses_review` is the unconditional refusal above. A
+list set in the configuration file replaces the default one whole.
+
 ### A reviewer on a local model — opencode on ollama
 
 A seat whose Agent runs `backend: opencode` on a model on the ollama provider

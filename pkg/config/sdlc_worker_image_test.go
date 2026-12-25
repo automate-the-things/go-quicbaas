@@ -61,6 +61,7 @@ func TestValidateSDLCWorkerImage_Refuses(t *testing.T) {
 			w.Registry = ""
 		},
 		"bad npm url":      func(w *SDLCWorkerImage) { w.NPMRegistryURL = "registry.npmjs.org" },
+		"no smoke backend": func(w *SDLCWorkerImage) { w.SmokeBackend = " " },
 		"no smoke model":   func(w *SDLCWorkerImage) { w.SmokeModel = "" },
 		"negative refresh": func(w *SDLCWorkerImage) { w.RefreshInterval = -time.Second },
 		"negative timeout": func(w *SDLCWorkerImage) { w.PassTimeout = -time.Second },
@@ -87,7 +88,7 @@ func withSecretCredential(w *SDLCWorkerImage) {
 }
 
 func TestValidateSDLCWorkerImage_NPMRegistryURLMustBeAbsoluteHTTPS(t *testing.T) {
-	for _, u := range []string{"http://registry.npmjs.org", "HTTP://127.0.0.1:4873", "/npm", "registry.npmjs.org", "https://", "https:///npm", ""} {
+	for _, u := range []string{"http://registry.npmjs.org", "HTTP://127.0.0.1:4873", "/npm", "registry.npmjs.org", "https://", "https:///npm", "https://:443", "https://:4873/npm", ""} {
 		cfg := sdlcWorkerImageConfig()
 		cfg.SDLC.WorkerImage.NPMRegistryURL = u
 		v := NewValidator()

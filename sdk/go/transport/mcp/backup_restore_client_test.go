@@ -83,7 +83,7 @@ func TestBackupClientOverMCP_MalformedRestoreIsInternal(t *testing.T) {
 
 func TestTransformBackupResponse_OtherVerbPassesThrough(t *testing.T) {
 	result := map[string]interface{}{"backup_id": "bk-1"}
-	got, err := transformBackupResponse("Verify", result)
+	got, err := transformBackupResponse("Schedule", result)
 	if err != nil {
 		t.Fatalf("transformBackupResponse: %v", err)
 	}
@@ -155,5 +155,77 @@ func TestIsMCPBackupService(t *testing.T) {
 		if got := isMCPBackupService(service); got != want {
 			t.Errorf("isMCPBackupService(%q) = %v, want %v", service, got, want)
 		}
+	}
+}
+
+func TestBackupClientOverMCP_DeleteAnswersTheServiceType(t *testing.T) {
+	result := dekToolResult(t, &service.DeleteBackupResponse{Success: true, Message: "deleted bk-1"})
+	got, err := transformBackupResponse("Delete", result)
+	if err != nil {
+		t.Fatalf("transformBackupResponse: %v", err)
+	}
+	resp, ok := got.(*service.DeleteBackupResponse)
+	if !ok {
+		t.Fatalf("result = %T, want *service.DeleteBackupResponse", got)
+	}
+	if !resp.Success || resp.Message != "deleted bk-1" {
+		t.Errorf("result = %+v, want the tool's values", resp)
+	}
+
+	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		wantTool: "quicbaas_backup_delete",
+		assertArgs: func(t *testing.T, args map[string]interface{}) {
+			if args["backup_id"] != "bk-1" {
+				t.Errorf("backup_id = %v, want bk-1", args["backup_id"])
+			}
+		},
+		result: dekToolResult(t, &service.DeleteBackupResponse{Success: false, Message: "in use"}),
+	})
+	defer cleanup()
+
+	deleted, err := backupclient.NewClient(tr).Delete(context.Background(),
+		&backupclient.DeleteRequest{BackupID: "bk-1"})
+	if err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if deleted.Deleted || deleted.Message != "in use" {
+		t.Errorf("Delete = %+v, want Deleted false, Message in use", deleted)
+	}
+}
+
+func TestBackupClientOverMCP_VerifyAnswersTheServiceType(t *testing.T) {
+	result := dekToolResult(t, &service.VerifyBackupResponse{Valid: true, ChecksumMatch: true})
+	got, err := transformBackupResponse("Verify", result)
+	if err != nil {
+		t.Fatalf("transformBackupResponse: %v", err)
+	}
+	resp, ok := got.(*service.VerifyBackupResponse)
+	if !ok {
+		t.Fatalf("result = %T, want *service.VerifyBackupResponse", got)
+	}
+	if !resp.Valid || !resp.ChecksumMatch {
+		t.Errorf("result = %+v, want the tool's values", resp)
+	}
+
+	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		wantTool: "quicbaas_backup_verify",
+		assertArgs: func(t *testing.T, args map[string]interface{}) {
+			if args["backup_id"] != "bk-1" {
+				t.Errorf("backup_id = %v, want bk-1", args["backup_id"])
+			}
+		},
+		result: dekToolResult(t, &service.VerifyBackupResponse{
+			Valid: false, ChecksumMatch: false, Issues: []string{"checksum mismatch"},
+		}),
+	})
+	defer cleanup()
+
+	verified, err := backupclient.NewClient(tr).Verify(context.Background(),
+		&backupclient.VerifyRequest{BackupID: "bk-1"})
+	if err != nil {
+		t.Fatalf("Verify of an invalid backup: %v, want an answer", err)
+	}
+	if verified.Valid || verified.ChecksumMatch || len(verified.Issues) != 1 || verified.Issues[0] != "checksum mismatch" {
+		t.Errorf("Verify = %+v, want invalid with the one issue", verified)
 	}
 }

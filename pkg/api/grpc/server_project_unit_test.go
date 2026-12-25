@@ -27,7 +27,6 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -357,7 +356,7 @@ func TestProjectServer_ServiceErrorMapping(t *testing.T) {
 	t.Run("delete-in-progress", func(t *testing.T) {
 		srv := newProjectServer(t, &grpcMockProjectService{
 			deleteFunc: func(context.Context, *service.DeleteProjectRequest) (*service.DeleteProjectResponse, error) {
-				return nil, &sdlc.DeleteInProgressError{TenantID: "t", ProjectID: "p"}
+				return nil, &service.ProjectDeleteInProgressError{TenantID: "t", ProjectID: "p"}
 			},
 		})
 		_, err := srv.DeleteProject(ctx, &pb.DeleteProjectRequest{TenantId: "t", ProjectId: "p"})
