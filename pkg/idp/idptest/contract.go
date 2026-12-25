@@ -135,12 +135,38 @@ func RunContract(t *testing.T, h Harness) {
 	t.Run("OffboardRemovesTenant", func(t *testing.T) {
 		tenantID := h.tenantID("offboard")
 		on := h.onboard(t, tenantID)
-		_, err := h.Server.OffboardTenant(ctx, &idpv1.OffboardTenantRequest{
+		req := &idpv1.OffboardTenantRequest{
 			TenantId: tenantID, Org: h.Org, ClientId: on.GetClientId(), Groups: on.GetGroups(), Credential: h.Credential,
-		})
-		if err != nil {
+		}
+		if _, err := h.Server.OffboardTenant(ctx, req); err != nil {
 			t.Fatalf("OffboardTenant: %v", err)
 		}
+		// The application is gone, so its client ID names none.
+		resp, err := h.Server.OffboardTenant(ctx, req)
+		wantRefused(t, "second OffboardTenant", resp, err, codes.NotFound)
+	})
+
+	t.Run("OffboardRefusesUnknownClientID", func(t *testing.T) {
+		tenantID := h.tenantID("offclient")
+		on := h.onboard(t, tenantID)
+		req := &idpv1.OffboardTenantRequest{
+			TenantId: tenantID, Org: h.Org, ClientId: on.GetClientId() + "-other", Groups: on.GetGroups(), Credential: h.Credential,
+		}
+		resp, err := h.Server.OffboardTenant(ctx, req)
+		wantRefused(t, "OffboardTenant", resp, err, codes.NotFound, codes.InvalidArgument)
+		// The refusal removed nothing: the tenant can still be offboarded.
+		req.ClientId = on.GetClientId()
+		if _, err := h.Server.OffboardTenant(ctx, req); err != nil {
+			t.Fatalf("OffboardTenant after the refusal: %v", err)
+		}
+	})
+
+	t.Run("OffboardRefusesMissingTenant", func(t *testing.T) {
+		on := h.onboard(t, h.tenantID("offnotenant"))
+		resp, err := h.Server.OffboardTenant(ctx, &idpv1.OffboardTenantRequest{
+			Org: h.Org, ClientId: on.GetClientId(), Groups: on.GetGroups(), Credential: h.Credential,
+		})
+		wantRefused(t, "OffboardTenant", resp, err, codes.InvalidArgument)
 	})
 
 	t.Run("OffboardRefusesMissingCredential", func(t *testing.T) {

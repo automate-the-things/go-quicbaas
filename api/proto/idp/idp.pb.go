@@ -731,9 +731,13 @@ func (x *OnboardTenantRequest) GetCredential() *ProviderCredential {
 // ProvisionedGroup is a group the provider created or reused, by name and by
 // the provider's own ID.
 type ProvisionedGroup struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Id    string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
+	// existed is set on a group the provider found instead of creating it for
+	// this tenant, or cannot tell which. It may hold members and serve uses
+	// the tenant does not own, so OffboardTenant never deletes it.
+	Existed       bool `protobuf:"varint,3,opt,name=existed,proto3" json:"existed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -780,6 +784,13 @@ func (x *ProvisionedGroup) GetId() string {
 		return x.Id
 	}
 	return ""
+}
+
+func (x *ProvisionedGroup) GetExisted() bool {
+	if x != nil {
+		return x.Existed
+	}
+	return false
 }
 
 type OnboardTenantResponse struct {
@@ -857,7 +868,7 @@ type OffboardTenantRequest struct {
 	Org      string                 `protobuf:"bytes,2,opt,name=org,proto3" json:"org,omitempty"`
 	// client_id names the application onboarding created.
 	ClientId string `protobuf:"bytes,3,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
-	// groups are the groups onboarding created.
+	// groups are the groups onboarding returned, with existed as returned.
 	Groups        []*ProvisionedGroup `protobuf:"bytes,4,rep,name=groups,proto3" json:"groups,omitempty"`
 	Credential    *ProviderCredential `protobuf:"bytes,5,opt,name=credential,proto3" json:"credential,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1119,10 +1130,11 @@ const file_api_proto_idp_idp_proto_rawDesc = "" +
 	"\x10seed_admin_group\x18\b \x01(\tR\x0eseedAdminGroup\x12C\n" +
 	"\n" +
 	"credential\x18\t \x01(\v2#.quicbaas.idp.v1.ProviderCredentialR\n" +
-	"credential\"6\n" +
+	"credential\"P\n" +
 	"\x10ProvisionedGroup\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x0e\n" +
-	"\x02id\x18\x02 \x01(\tR\x02id\"\xac\x01\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\x12\x18\n" +
+	"\aexisted\x18\x03 \x01(\bR\aexisted\"\xac\x01\n" +
 	"\x15OnboardTenantResponse\x12\x16\n" +
 	"\x06issuer\x18\x01 \x01(\tR\x06issuer\x12\x1b\n" +
 	"\tclient_id\x18\x02 \x01(\tR\bclientId\x12#\n" +
