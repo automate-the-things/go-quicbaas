@@ -16,7 +16,9 @@
 package rest
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -121,7 +123,6 @@ type GetTLSConfigRESTRequest struct {
 	ServerName        string `json:"server_name,omitempty"`
 	RequireClientCert bool   `json:"require_client_cert,omitempty"`
 	IsServer          bool   `json:"is_server,omitempty"`
-	MinVersion        string `json:"min_version,omitempty"` // "1.2", "1.3"
 }
 
 // GetTLSConfigRESTResponse represents the JSON response for getting TLS configuration.
@@ -392,10 +393,24 @@ func (s *Server) HandleGetTLSConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
+	// An empty body is a request with no option set. A non-empty body is one
+	// JSON object with only the request's own fields and nothing after it:
+	// the configuration is TLS 1.3 only, so a body that still names
+	// min_version is refused rather than ignored.
 	var req GetTLSConfigRESTRequest
 	if len(body) > 0 {
-		if err := json.Unmarshal(body, &req); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+				RespondBadRequest(w, r, "unknown field "+field)
+				return
+			}
 			RespondBadRequest(w, r, "invalid JSON body")
+			return
+		}
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			RespondBadRequest(w, r, "invalid JSON body: trailing data after the request")
 			return
 		}
 	}
@@ -410,7 +425,6 @@ func (s *Server) HandleGetTLSConfig(w http.ResponseWriter, r *http.Request) {
 		ServerName:        req.ServerName,
 		RequireClientCert: req.RequireClientCert,
 		IsServer:          req.IsServer,
-		MinVersion:        req.MinVersion,
 	}
 
 	_, err = certService.GetTLSConfig(ctx, svcReq)

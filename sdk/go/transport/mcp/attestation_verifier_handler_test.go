@@ -15,11 +15,23 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	attestationclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
+
+// mcpLaunchLog is an anchor with no time and a launch with every field set.
+var mcpLaunchLog = []attestationclient.MeasurementLogEntry{
+	{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), PCR: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
+	{
+		Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",
+		ConfigDigest: "sha256:cfg", PolicyDigest: "sha256:pol", TrustLabel: "trusted", AllowUnsigned: "no",
+		PCR: 16, Bank: "sha384", Measurement: []byte("m-2"), RecordedAt: "2026-12-23T10:11:12.000000345Z", Chain: "chain-2",
+	},
+}
 
 func TestAttestationVerifierMCP_PutEndorsementAndAppraise(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
@@ -48,6 +60,29 @@ func TestAttestationVerifierMCP_PutEndorsementAndAppraise(t *testing.T) {
 			if args["quote"] != "cQ==" || args["nonce"] != "bg==" || args["event_log"] != "bG9n" || args["ak_certificate_pem"] != "akpem" || pcrs["7"] != "AQ==" || args["reference_values"] != "golden" {
 				t.Errorf("server received %v", args)
 			}
+			if args["pcr_bank"] != "sha256" {
+				t.Errorf("pcr_bank = %v", args["pcr_bank"])
+			}
+			entries, _ := args["launch_log"].([]interface{})
+			if len(entries) != 2 {
+				t.Fatalf("launch_log = %v", args["launch_log"])
+			}
+			if anchor, _ := entries[0].(map[string]interface{}); anchor == nil || anchor["kind"] != "anchor" {
+				t.Errorf("anchor = %v", entries[0])
+			} else if _, has := anchor["recorded_at"]; has {
+				t.Errorf("anchor carries recorded_at: %v", anchor)
+			}
+			raw, err := json.Marshal(args["launch_log"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []attestationclient.MeasurementLogEntry
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, mcpLaunchLog) {
+				t.Errorf("launch_log = %+v, want %+v", got, mcpLaunchLog)
+			}
 		},
 		result: map[string]interface{}{
 			"verified": false, "cryptographic_failure": true, "baseline_source": "signed",
@@ -58,6 +93,7 @@ func TestAttestationVerifierMCP_PutEndorsementAndAppraise(t *testing.T) {
 	out, err = tr.Request(context.Background(), attestationclient.ServiceName, "AppraiseQuote", &attestationclient.AppraiseQuoteRequest{
 		AKCertificatePEM: []byte("akpem"), Quote: []byte("q"), Signature: []byte("s"), Nonce: []byte("n"),
 		PCRs: map[uint32][]byte{7: {1}}, EventLog: []byte("log"), ReferenceValues: "golden",
+		PCRBank: "sha256", LaunchLog: mcpLaunchLog,
 	})
 	if err != nil {
 		t.Fatalf("AppraiseQuote: %v", err)

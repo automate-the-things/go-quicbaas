@@ -63,14 +63,13 @@ func TestTenantUserRoutesNeverTakeATenantPermission(t *testing.T) {
 	}
 }
 
-// tenantAdminUserRoutes are the user routes that keep main's tenant-admin
-// grant until the owner names a narrower one (owner ruling 361c): each one
-// administers a credential or bulk personal data, which a users:* profile
-// editor or reader must not reach.
+// tenantAdminUserRoutes are the user routes that keep a tenants:* grant: an
+// account link, and fetching an export record. Generating backup codes and
+// requesting an export are the tenant's own: they take users:update and
+// users:read, and a system caller naming another tenant is refused
+// (go-quicbaas#2945).
 var tenantAdminUserRoutes = map[string]string{
 	"POST " + tenantUsersPrefix + "{user_id}/links/":                          "tenants:create",
-	"POST " + tenantUsersPrefix + "{user_id}/mfa/backup-codes":                "tenants:create",
-	"POST " + tenantUsersPrefix + "{user_id}/gdpr/export":                     "tenants:create",
 	"GET " + tenantUsersPrefix + "{user_id}/gdpr/export/{export_id}":          "tenants:read",
 	"GET " + tenantUsersPrefix + "{user_id}/gdpr/export/{export_id}/download": "tenants:read",
 }
@@ -113,7 +112,7 @@ func TestTenantUserPermissionsMatchOtherTransports(t *testing.T) {
 		// WebAuthn credential deletion is on every transport (users:delete).
 		"GET " + user + "/mfa/":                          perm("users", "read"),
 		"GET " + user + "/mfa/backup-codes":              perm("users", "read"),
-		"POST " + user + "/mfa/backup-codes":             perm("tenants", "create"),
+		"POST " + user + "/mfa/backup-codes":             perm("users", "update"),
 		"POST " + user + "/mfa/enroll":                   perm("users", "update"),
 		"POST " + user + "/mfa/verify":                   perm("users", "update"),
 		"POST " + user + "/mfa/challenge":                perm("users", "update"),
@@ -121,11 +120,11 @@ func TestTenantUserPermissionsMatchOtherTransports(t *testing.T) {
 		"DELETE " + user + "/mfa/":                       perm("users", "delete"),
 		"DELETE " + user + "/mfa/enroll/{enrollment_id}": perm("users", "delete"),
 
-		// GDPR: an export is a bulk copy of the user's personal data, so it
-		// keeps main's tenant-admin grants (tenants:create to start one,
-		// tenants:read to fetch it); deletion (and cancelling one) is
+		// GDPR: requesting an export reads the user's personal data
+		// (users:read, the tenant's own admin only, go-quicbaas#2945);
+		// fetching one keeps tenants:read; deletion (and cancelling one) is
 		// users:delete; consent records are user updates.
-		"POST " + user + "/gdpr/export":                     perm("tenants", "create"),
+		"POST " + user + "/gdpr/export":                     perm("users", "read"),
 		"GET " + user + "/gdpr/export/{export_id}":          perm("tenants", "read"),
 		"GET " + user + "/gdpr/export/{export_id}/download": perm("tenants", "read"),
 		"POST " + user + "/gdpr/deletion":                   perm("users", "delete"),

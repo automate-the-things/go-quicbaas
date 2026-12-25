@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -290,7 +291,14 @@ func (c *pepClient) CheckBatch(ctx context.Context, req *CheckBatchRequest) (*Ch
 		return nil, errors.NewInternal("iam.PEP.CheckBatch", "nil response from server")
 	}
 
-	return parseCheckBatchResponse(resp)
+	batchResp, err := parseCheckBatchResponse(resp)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkBatchResultCount(req, batchResp); err != nil {
+		return nil, err
+	}
+	return batchResp, nil
 }
 
 // Validation functions
@@ -399,53 +407,33 @@ func parseCheckBatchResponse(resp interface{}) (*CheckBatchResponse, error) {
 		return nil, errors.NewInternal("iam.PEP.CheckBatch", "invalid response type")
 	}
 
-	result := &CheckBatchResponse{
-		Results: []CheckResponse{},
+	resultsVal, ok := respMap["results"]
+	if !ok {
+		return nil, errors.NewInternal("iam.PEP.CheckBatch", "response has no results")
+	}
+	// Only an ordered list can be matched to the requests; a map of
+	// results has no order.
+	results, ok := resultsVal.([]interface{})
+	if !ok {
+		return nil, errors.NewInternal("iam.PEP.CheckBatch", "results is not a list")
 	}
 
-	// Parse results array
-	if resultsVal, ok := respMap["results"]; ok {
-		// Handle map[string]bool format from gRPC handler
-		if resultsMap, ok := resultsVal.(map[string]bool); ok {
-			for _, allowed := range resultsMap {
-				checkResp := CheckResponse{
-					Allowed: allowed,
-				}
-				if allowed {
-					checkResp.Effect = EffectAllow
-					result.AllowedCount++
-				} else {
-					checkResp.Effect = EffectDeny
-					result.DeniedCount++
-				}
-				result.Results = append(result.Results, checkResp)
-			}
+	result := &CheckBatchResponse{
+		Results: make([]CheckResponse, 0, len(results)),
+	}
+	for i, r := range results {
+		rMap, ok := r.(map[string]interface{})
+		if !ok {
+			return nil, errors.NewInternal("iam.PEP.CheckBatch", "result is not an object").
+				WithContext("result_index", i)
 		}
-		// Handle []interface{} format
-		if results, ok := resultsVal.([]interface{}); ok {
-			for _, r := range results {
-				if rMap, ok := r.(map[string]interface{}); ok {
-					checkResp := CheckResponse{}
-					if v, ok := rMap["allowed"].(bool); ok {
-						checkResp.Allowed = v
-						if v {
-							checkResp.Effect = EffectAllow
-							result.AllowedCount++
-						} else {
-							checkResp.Effect = EffectDeny
-							result.DeniedCount++
-						}
-					}
-					if v, ok := rMap["matched_policy"].(string); ok {
-						checkResp.MatchedPolicy = v
-					}
-					if v, ok := rMap["matched_rule"].(string); ok {
-						checkResp.MatchedRule = v
-					}
-					result.Results = append(result.Results, checkResp)
-				}
-			}
+		checkResp := parseCheckBatchResult(rMap)
+		if checkResp.Allowed {
+			result.AllowedCount++
+		} else {
+			result.DeniedCount++
 		}
+		result.Results = append(result.Results, checkResp)
 	}
 
 	if v, ok := respMap["evaluation_time_ns"].(float64); ok {
@@ -459,6 +447,46 @@ func parseCheckBatchResponse(resp interface{}) (*CheckBatchResponse, error) {
 	result.AllAllowed = result.DeniedCount == 0 && len(result.Results) > 0
 
 	return result, nil
+}
+
+// parseCheckBatchResult parses one result of a batch. A result without a
+// boolean allowed carries no decision and is a denial.
+func parseCheckBatchResult(rMap map[string]interface{}) CheckResponse {
+	checkResp := CheckResponse{Effect: EffectDeny}
+	if v, ok := rMap["allowed"].(bool); ok && v {
+		checkResp.Allowed = true
+		checkResp.Effect = EffectAllow
+	}
+	if v, ok := rMap["matched_policy"].(string); ok {
+		checkResp.MatchedPolicy = v
+	}
+	if v, ok := rMap["matched_rule"].(string); ok {
+		checkResp.MatchedRule = v
+	}
+	if v, ok := rMap["reason"].(string); ok && v != "" {
+		checkResp.Reason = v
+	} else if v, ok := rMap["error"].(string); ok {
+		checkResp.Reason = v
+	}
+	return checkResp
+}
+
+// checkBatchResultCount verifies that a batch answer has one result for each
+// request or, with StopOnDeny, fewer results that end with a denial. Result i
+// answers request i, so any other count cannot be matched to the requests.
+func checkBatchResultCount(req *CheckBatchRequest, resp *CheckBatchResponse) error {
+	if resp == nil {
+		return errors.NewInternal("iam.PEP.CheckBatch", "nil response from server")
+	}
+	got, want := len(resp.Results), len(req.Requests)
+	if got == want {
+		return nil
+	}
+	if req.StopOnDeny && got > 0 && got < want && !resp.Results[got-1].Allowed {
+		return nil
+	}
+	return errors.NewInternal("iam.PEP.CheckBatch",
+		fmt.Sprintf("server returned %d results for %d requests", got, want))
 }
 
 // Helper functions for common authorization patterns
