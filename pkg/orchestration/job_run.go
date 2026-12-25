@@ -547,6 +547,10 @@ func (r *JobRun) Context() *JobContext {
 	ctx.Container = r.container
 	ctx.Agents = r.Agents
 	ctx.Guard = r.Guard()
+	ctx.TenantCommands = nil
+	if provider, ok := r.Agents.(TenantCommandLookupProvider); ok {
+		ctx.TenantCommands = provider.TenantCommandLookup()
+	}
 	if r.Config != nil {
 		ctx.ProjectID = r.Config.ProjectID
 		ctx.TaskID = r.Config.TaskID
