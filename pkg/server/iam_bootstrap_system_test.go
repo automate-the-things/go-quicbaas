@@ -85,7 +85,7 @@ func TestRunBootstrapSystem_ProtectionFailureIsFatal(t *testing.T) {
 
 // TestRunBootstrapSystem_HardwareSealedBarrierIsRefused proves first-boot
 // never runs over a system barrier a hardware strategy left sealed: it is
-// refused with ErrHardwareBarrierSealed, and the barrier stays sealed.
+// refused with errHardwareBarrierSealed, and the barrier stays sealed.
 func TestRunBootstrapSystem_HardwareSealedBarrierIsRefused(t *testing.T) {
 	cfg := config.Default()
 	cfg.Seal.Enabled = true
@@ -109,7 +109,7 @@ func TestRunBootstrapSystem_HardwareSealedBarrierIsRefused(t *testing.T) {
 	assert.Nil(t, result)
 	var typed *FirstBootBootstrapError
 	require.ErrorAs(t, err, &typed)
-	assert.Same(t, ErrHardwareBarrierSealed, typed.Cause)
+	assert.Same(t, errHardwareBarrierSealed, typed.Cause)
 	assert.True(t, barrier.IsSealed(), "a refused first-boot must leave the barrier sealed")
 }
 
@@ -175,7 +175,7 @@ func TestRunBootstrapSystem_AutoTPMSealedBarrierIsRefused(t *testing.T) {
 	var typed *FirstBootBootstrapError
 	require.ErrorAs(t, err, &typed)
 	assert.Equal(t, "hardware-sealed system barrier", typed.Op)
-	assert.Same(t, ErrHardwareBarrierSealed, typed.Cause)
+	assert.Same(t, errHardwareBarrierSealed, typed.Cause)
 	assert.True(t, s.dataPlaneBarrier.Load().IsSealed(), "a refused first-boot must leave the barrier sealed")
 	assert.Nil(t, s.bootstrapSealPassphrase, "the operator's passphrase copy must be released")
 }
