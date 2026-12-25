@@ -1,3 +1,5 @@
+//go:build rest && !integration
+
 // Copyright (c) 2026 Jeremy Hahn
 // Copyright (c) 2026 Automate The Things, LLC
 //
@@ -211,7 +213,7 @@ func TestWebAuthnFactory_SignedInUserAddsAPasskey(t *testing.T) {
 	require.NoError(t, err)
 
 	signedIn := qrdbsdk.WithIdentity(ctx, auth.MarkTokenSubject(&qrdbsdk.Identity{
-		Subject: claims.Subject, TenantID: claims.TenantID, Roles: claims.Roles,
+		Subject: claims.Subject, TenantID: claims.TenantID, ScopePermissions: claims.SCP,
 	}, claims.UserID))
 	options, _, err := f.c.webauthnManager.Factory().BeginAddCredential(signedIn, provisionTenantID, owner.AdminUserID)
 	require.NoError(t, err)
