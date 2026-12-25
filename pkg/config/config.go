@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -100,13 +101,6 @@ const MinBootstrapPasswordLength = 12
 // IAMMTLSConfig holds operator-provided configuration for RFC 8705 mTLS client
 // authentication pools that are loaded at daemon startup.
 type IAMMTLSConfig struct {
-	// TLSClientAuthCAFile is the path to a PEM bundle of trusted CA certificates
-	// for tls_client_auth clients (RFC 8705 §2.1). When set, only certs that
-	// chain to this pool are accepted for PKI-based client authentication.
-	// If empty, tls_client_auth is unavailable; clients must use
-	// self_signed_tls_client_auth instead.
-	TLSClientAuthCAFile string `mapstructure:"tls_client_auth_ca_file"`
-
 	// TPMEKRootsFile is the path to a PEM bundle of trusted TPM Endorsement Key
 	// root CAs. When a client certificate chains to one of these roots the issued
 	// access_token receives amr:["mtls","hwk"] and attest_method:"tpm".
@@ -126,14 +120,12 @@ type IAMPIVLoginConfig struct {
 	// Default: false.
 	Enabled bool `mapstructure:"enabled"`
 
-	// CAFile is the path to a PEM bundle of trusted CA roots for PIV cert chain
-	// verification (e.g., government PIV-I root bundle, internal PKI). Required
-	// when Enabled is true. The pool is appended to tlsConfig.ClientCAs so that
-	// PIV-issuing CAs are trusted at the TLS layer in addition to any mTLS CA.
-	CAFile string `mapstructure:"ca_file"`
+	// PIV login certificates chain to security.tls_ca_file, the one client
+	// trust-anchor set the TLS handshake verifies against; an operator CA that
+	// issues PIV login certificates belongs in that file.
 
 	// TrustedIssuers is an optional list of Subject DN strings that the PIV cert
-	// issuer must match. When empty, any cert that chains to the configured CA pool
+	// issuer must match. When empty, any cert that chains to security.tls_ca_file
 	// is accepted; the deeper identity check occurs in the handler via thumbprint lookup.
 	//
 	// It is a NAME comparison and therefore not evidence of anything: a
@@ -243,6 +235,9 @@ type IAMSelfServiceRegistrationConfig struct {
 
 	// AllowedIsolationModes lists the tenant isolation modes the operator
 	// permits registrants to choose from. Accepted values: "keyspace", "barrier".
+	// "volume" and "raft" are refused: registration begin is anonymous and
+	// provisions the tenant before the ceremony, and those modes provision
+	// dedicated storage or a dedicated raft group.
 	// When empty, defaults to ["keyspace"].
 	AllowedIsolationModes []string `mapstructure:"allowed_isolation_modes"`
 
@@ -334,9 +329,14 @@ func (c *IAMSelfServiceRegistrationConfig) Validate() error {
 	}
 	modeSet := make(map[string]struct{}, len(modes))
 	for _, m := range modes {
-		switch m {
-		case TenantIsolationKeyspace, TenantIsolationBarrier, TenantIsolationVolume, TenantIsolationRaft:
+		switch {
+		case SelfRegistrationIsolationModeOffered(m):
 			// valid
+		case m == TenantIsolationVolume || m == TenantIsolationRaft:
+			return &ConfigValidationError{
+				Field:   "iam.self_service_registration.allowed_isolation_modes",
+				Message: "isolation mode " + m + " provisions dedicated storage and is not offered to an anonymous registrant; allow keyspace or barrier",
+			}
 		default:
 			return &ConfigValidationError{
 				Field:   "iam.self_service_registration.allowed_isolation_modes",
@@ -351,15 +351,22 @@ func (c *IAMSelfServiceRegistrationConfig) Validate() error {
 			Message: "default_isolation_mode must be one of allowed_isolation_modes",
 		}
 	}
-	_, barrierAllowed := modeSet[TenantIsolationBarrier]
-	_, volumeAllowed := modeSet[TenantIsolationVolume]
-	if (barrierAllowed || volumeAllowed) && c.TenantBarrierVolumePool == "" {
+	if _, barrierAllowed := modeSet[TenantIsolationBarrier]; barrierAllowed && c.TenantBarrierVolumePool == "" {
 		return &ConfigValidationError{
 			Field:   "iam.self_service_registration.tenant_barrier_volume_pool",
-			Message: "must be non-empty when barrier or volume isolation mode is allowed",
+			Message: "must be non-empty when barrier isolation mode is allowed",
 		}
 	}
 	return nil
+}
+
+// SelfRegistrationIsolationModeOffered reports whether self-service
+// registration may provision a tenant with the isolation mode: keyspace and
+// barrier only. Begin is anonymous and provisions the tenant before the
+// ceremony, so the modes that provision dedicated storage or a dedicated raft
+// group (volume, raft) are never offered, whatever the configuration says.
+func SelfRegistrationIsolationModeOffered(mode string) bool {
+	return mode == TenantIsolationKeyspace || mode == TenantIsolationBarrier
 }
 
 // IAMSelfServiceRegistrationKeys are the self-service registration keys,
@@ -388,11 +395,21 @@ func BindIAMSelfServiceRegistrationEnv(v *viper.Viper) {
 	}
 }
 
-// BindIAMTrustDomainEnv binds iam.spiffe_trust_domain to
-// QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN, so a deployment can supply the
-// operator's trust domain without writing it into a shared config file.
-func BindIAMTrustDomainEnv(v *viper.Viper) {
-	_ = v.BindEnv("iam.spiffe_trust_domain")
+// IAMScalarEnvKeys are the scalar iam keys an environment-only deployment
+// sets. Viper's Unmarshal discovers an environment variable only for a key
+// it knows, so each is bound explicitly.
+var IAMScalarEnvKeys = []string{
+	"iam.spiffe_trust_domain",
+	"iam.login_rate_per_min",
+}
+
+// BindIAMScalarEnv binds the IAMScalarEnvKeys to their environment variables
+// (QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN, QUICBAAS_IAM_LOGIN_RATE_PER_MIN), so a
+// deployment can supply them without writing them into a shared config file.
+func BindIAMScalarEnv(v *viper.Viper) {
+	for _, key := range IAMScalarEnvKeys {
+		_ = v.BindEnv(key)
+	}
 }
 
 // ConfigValidationError is a typed error for configuration validation failures.
@@ -435,6 +452,11 @@ type IAMConfig struct {
 	// on home-realm discovery. This value is also propagated to the embedded
 	// qrdb mTLS authenticator and the xkms CA at startup.
 	SPIFFETrustDomain string `mapstructure:"spiffe_trust_domain"`
+
+	// LoginRatePerMin caps per-client login and refresh attempts per minute
+	// on the hosted xkms login plane. Zero keeps the module default; a
+	// negative value is refused at boot.
+	LoginRatePerMin int `mapstructure:"login_rate_per_min"`
 
 	// GDPR holds the data-subject-request settings.
 	GDPR IAMGDPRConfig `mapstructure:"gdpr"`
@@ -968,6 +990,59 @@ type SDLCConfig struct {
 	// WorkerImage configures the scheduled, gated refresh of the Software
 	// Factory worker image (pkg/sdlc/workerimage).
 	WorkerImage SDLCWorkerImage `mapstructure:"worker_image"`
+
+	// Inference names the inference providers the factory's agents run on
+	// and the model families its independence rule is decided on. The
+	// factory names none of its own (row extract-software-factory), so an
+	// enabled module with no provider refuses to start.
+	//
+	// Default: a local ollama provider reviewed through opencode, and the
+	// anthropic (refused as a reviewer, owner ruling 2026-09-13), openai and
+	// qwen families.
+	Inference SDLCInference `mapstructure:"inference"`
+}
+
+// SDLCInference is the factory's inference configuration (sdlc.Inference).
+type SDLCInference struct {
+	// Providers are the inference providers the factory's agents run on. At
+	// least one when the module is enabled.
+	Providers []SDLCInferenceProvider `mapstructure:"providers"`
+
+	// Families are the model families the independence rule is decided on.
+	Families []SDLCModelFamily `mapstructure:"families"`
+}
+
+// SDLCInferenceProvider is one inference provider (sdlc.InferenceProvider).
+type SDLCInferenceProvider struct {
+	// ID is the provider prefix a model reference names: "<id>/<model>".
+	ID string `mapstructure:"id"`
+
+	// Local marks a provider whose models run on a model server the fleet
+	// operates; a review seat on one is handed the seat's endpoint.
+	Local bool `mapstructure:"local"`
+
+	// ReviewerBackend is the CLI a reviewer on this local provider runs on.
+	// Required when Local, refused otherwise.
+	ReviewerBackend string `mapstructure:"reviewer_backend"`
+
+	// DisplayName is what the reviewer's CLI shows for the endpoint. Empty
+	// takes ID.
+	DisplayName string `mapstructure:"display_name"`
+}
+
+// SDLCModelFamily is one model family (sdlc.ModelFamilyRule).
+type SDLCModelFamily struct {
+	// Name is the family.
+	Name string `mapstructure:"name"`
+
+	// Backends are the backend names whose sessions are always this family.
+	Backends []string `mapstructure:"backends"`
+
+	// Prefixes are the model-name prefixes of this family.
+	Prefixes []string `mapstructure:"prefixes"`
+
+	// RefusesReview marks a family that reviews nothing in this fleet.
+	RefusesReview bool `mapstructure:"refuses_review"`
 }
 
 // SDLCWorkerImage configures the worker image refresh: how often it looks for
@@ -1038,8 +1113,14 @@ type SDLCWorkerImage struct {
 	// Default: workerimage.DefaultPassTimeout (1h). Zero takes the default.
 	PassTimeout time.Duration `mapstructure:"pass_timeout"`
 
-	// SmokeModel is the Claude model the gate always proves the new image can
-	// run, whatever the bindings name.
+	// SmokeBackend is the agent backend the gate's default smoke runs on,
+	// whatever the bindings name. The factory names no backend of its own.
+	//
+	// Default: claude.
+	SmokeBackend string `mapstructure:"smoke_backend"`
+
+	// SmokeModel is the model the gate always proves the new image can run on
+	// SmokeBackend, whatever the bindings name.
 	//
 	// Default: claude-opus-5-5.
 	SmokeModel string `mapstructure:"smoke_model"`
@@ -1315,6 +1396,7 @@ var SDLCWorkerImageKeys = []string{
 	"sdlc.worker_image.npm_registry_url",
 	"sdlc.worker_image.refresh_interval",
 	"sdlc.worker_image.pass_timeout",
+	"sdlc.worker_image.smoke_backend",
 	"sdlc.worker_image.smoke_model",
 	"sdlc.worker_image.smoke_host",
 }
@@ -1356,7 +1438,15 @@ var RemovedKeys = map[string]string{
 	"sdlc.worktree_root": workerClonesItsOwnWorkspace,
 	"sdlc.verification_commands": "orchestration.verification_commands for the command allowlist; " +
 		"the project binding's verification list for the commands a project runs",
+	// One client trust-anchor set (go-quicbaas#1318): the handshake, the
+	// tls_client_auth authenticator and PIV login all trust tls_ca_file.
+	"iam.piv_login.ca_file":            clientTrustAnchorsKey,
+	"iam.mtls.tls_client_auth_ca_file": clientTrustAnchorsKey,
 }
+
+// clientTrustAnchorsKey is where every client-certificate CA setting went:
+// the one client trust-anchor set.
+const clientTrustAnchorsKey = "security.tls_ca_file"
 
 // agentReplacesTuple is where a backend/model tuple went: a reference to a
 // tenant Agent or pool, which carries the backend, the model and the image.
@@ -3048,6 +3138,26 @@ type CAConfig struct {
 	// secret registry after the credential store is online — so any reference
 	// scheme supported by the registry is valid here.
 	RootKeyPassword string `mapstructure:"root_key_password"`
+
+	// TCG names the trust anchors the CA verifies a TPM endorsement key (EK)
+	// certificate chain against before it issues an IAK or IDevID
+	// certificate (TCG DevID v1.10 §6.1.2 step 5b).
+	TCG CATCGConfig `mapstructure:"tcg"`
+}
+
+// CATCGConfig is the ca.tcg section: the PEM files of the TCG EK trust
+// anchors. It holds file paths only; the go-xkms TCG configuration is built
+// from them, and go-quicbaas keeps no copy of that type.
+type CATCGConfig struct {
+	// TrustAnchorPaths lists PEM files, each holding one or more CA
+	// certificates: TPM-manufacturer roots and the platform EK-issuer
+	// intermediate (TCG EK Credential Profile v2.6 §2.2). The go-quicbaas
+	// root is never an EK anchor: Validate refuses a self-signed certificate
+	// whose subject is the configured or default root subject
+	// (ca.root_common_name, ca.root_organization). Empty means no anchors:
+	// every EK chain check is refused and IAK/IDevID issuance is disabled.
+	// Environment: QUICBAAS_CA_TCG_TRUST_ANCHOR_PATHS (comma-separated).
+	TrustAnchorPaths []string `mapstructure:"trust_anchor_paths"`
 }
 
 // NetworkServing reports whether any network protocol is enabled. Network
@@ -3096,6 +3206,11 @@ func (c *Config) Clone() *Config {
 	if c.Databases.AllowedBackends != nil {
 		clone.Databases.AllowedBackends = make([]string, len(c.Databases.AllowedBackends))
 		copy(clone.Databases.AllowedBackends, c.Databases.AllowedBackends)
+	}
+
+	// Deep copy the EK trust anchor paths, so the clone does not share them.
+	if c.CA.TCG.TrustAnchorPaths != nil {
+		clone.CA.TCG.TrustAnchorPaths = slices.Clone(c.CA.TCG.TrustAnchorPaths)
 	}
 
 	// Deep copy SealConfig.PreferenceOrder slice

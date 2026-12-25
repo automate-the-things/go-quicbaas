@@ -73,6 +73,40 @@ func (e *ManifestError) Error() string {
 // Unwrap returns ErrInvalidManifest.
 func (e *ManifestError) Unwrap() error { return ErrInvalidManifest }
 
+// ConfigRefError names the manifest field of an environment variable or a
+// volume that references a parameter or a secret, and why it was refused.
+// It is an invalid manifest: errors.Is(err, ErrInvalidManifest) holds.
+type ConfigRefError struct {
+	// Field is the refused field's path in the manifest, for example
+	// env[2].valueFrom.secretRef.path or volumes[0].parameters.path.
+	Field  string
+	Reason string
+}
+
+func (e *ConfigRefError) Error() string {
+	return fmt.Sprintf("serviceplane: invalid manifest: config reference %s: %s", e.Field, e.Reason)
+}
+
+// Unwrap returns ErrInvalidManifest.
+func (e *ConfigRefError) Unwrap() error { return ErrInvalidManifest }
+
+// ProbeError names the manifest field of a container's probe that failed
+// validation, and why it was refused. It is an invalid manifest:
+// errors.Is(err, ErrInvalidManifest) holds.
+type ProbeError struct {
+	// Field is the refused field's path in the manifest, for example
+	// containers[1].livenessProbe.httpGet.port.
+	Field  string
+	Reason string
+}
+
+func (e *ProbeError) Error() string {
+	return fmt.Sprintf("serviceplane: invalid manifest: probe %s: %s", e.Field, e.Reason)
+}
+
+// Unwrap returns ErrInvalidManifest.
+func (e *ProbeError) Unwrap() error { return ErrInvalidManifest }
+
 // SignatureError says why a signed manifest was refused.
 type SignatureError struct {
 	KeyID  string
@@ -98,6 +132,24 @@ func (e *TransitionError) Error() string {
 
 // Unwrap returns ErrTransition.
 func (e *TransitionError) Unwrap() error { return ErrTransition }
+
+// UnitInitFailedError reports an init container of a unit that exited with
+// a code other than zero: the launch stops there, the instance's sandbox is
+// removed and no later container of the unit starts. It is a launch failure:
+// errors.Is(err, ErrLaunch) holds.
+type UnitInitFailedError struct {
+	Tenant    string
+	Name      string
+	Container string
+	ExitCode  int
+}
+
+func (e *UnitInitFailedError) Error() string {
+	return fmt.Sprintf("serviceplane: init container %q of %s/%s exited with code %d", e.Container, e.Tenant, e.Name, e.ExitCode)
+}
+
+// Unwrap returns ErrLaunch.
+func (e *UnitInitFailedError) Unwrap() error { return ErrLaunch }
 
 // ServiceError carries the tenant and name a verb acted on, the sentinel that
 // classifies the failure and the cause below it.

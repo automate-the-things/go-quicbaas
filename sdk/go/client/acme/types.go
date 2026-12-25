@@ -99,10 +99,12 @@ type FinalizeOrderResponse struct {
 
 // RenewRequest identifies the certificate to renew by its directory URL (the
 // hex serial number the CA assigned at issuance, optionally as an
-// "/acme/cert/<serial>" path) and whether to revoke it.
+// "/acme/cert/<serial>" path). The server never revokes it on renew.
 type RenewRequest struct {
 	CertURL string `json:"cert_url"`
-	Revoke  bool   `json:"revoke"`
+	// Revoke is accepted for compatibility and not acted on, because renew
+	// cannot issue a replacement; the certificate stays valid.
+	Revoke bool `json:"revoke"`
 }
 
 // RenewResponse reports the outcome of a renew attempt. CertificatePEM carries

@@ -41,7 +41,9 @@ import (
 // The bindTenant interceptor stands in for tenant binding only; it does not
 // exercise authentication or authorization, and the server runs without TLS.
 // The production socket's authentication, authorization and audit decision
-// records are covered by TestNodeUnixSocket_CallWritesAuditDecision_TT.
+// records are covered by TestNodeUnixSocket_CallWritesAuditDecision_TT, and
+// tenant confinement through the production chain by
+// TestNodeUnixSocket_AuditQueryConfinedToCallerTenant_TT.
 func TestRegisterQRDBService_ServesAuditQueryOverUnix(t *testing.T) {
 	srv := withTempServer(t)
 	sink := qrdbsdk.NewAuditRingBuffer(16)
