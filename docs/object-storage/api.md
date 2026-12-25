@@ -8,7 +8,7 @@
 | Transport | Objects | Backend administration |
 |---|---|---|
 | REST | Yes | Yes |
-| gRPC | `quicbaas.v1.ObjectStorageService` | `quicbaas.v1.ObjectStorageAdmin` |
+| gRPC | `quicbaas.objectstorage.v1.ObjectStorageService` | `quicbaas.objectstorage.v1.ObjectStorageAdmin` |
 | QUIC | The REST routes over HTTP/3, on the REST port. See [multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only) | as REST |
 | MCP | `quicbaas_object_*` tools | `quicbaas_object_admin_*` tools |
 | Unix socket | The same gRPC services | The same gRPC services |
@@ -147,7 +147,7 @@ is `objstore:admin`, and `objstore:read_stats` for statistics.
 
 | Request | Fields |
 |---|---|
-| Create | `name`, `type`, `tier` (`hot`, `warm`, `cold` or empty), `config`, `enabled` |
+| Create | `name`, `type`, `tier` (required: `hot`, `warm` or `cold`), `config`, `enabled` |
 | Update | `config`, `tier` |
 | Delete | `migrate_to`, `force` |
 | Status | `enabled` |
@@ -173,9 +173,9 @@ is `objstore:admin`, and `objstore:read_stats` for statistics.
 `POST /api/v1/object-transfer/fetch` and `/stream-fetch` (`objstore:get`), and
 the MCP tools `quicbaas_object_transfer_fetch` and
 `quicbaas_object_transfer_stream_fetch`, are meant to read an object from another
-node. They are not usable: REST answers `found: false` for every object, the
-MCP tools answer that the service is not configured, and the gRPC service is
-not registered.
+node. They are not usable: REST `/fetch` answers `found: false` and
+`/stream-fetch` answers 404 for every object, the MCP tools answer that the
+object transfer service is not available, and the gRPC service is not registered.
 
 ## Errors
 
