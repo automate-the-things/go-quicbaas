@@ -1580,7 +1580,6 @@ is never silently upgraded from a presented proof.
 | Service verbs (`RefreshToken` / `Logout` / `ValidateToken`) | `pkg/service/quicbaas.go` (`authService`) |
 | Ceremony attaches the credential | `pkg/service/login_service.go` |
 | Boot-time wiring | `pkg/server/login_session_issuer.go` |
-| SPA renewal + 401 recovery | `cmd/quicbaas/frontend/src/stores/auth.svelte.ts`, `authFetch.ts` |
 | CLI renewal + write-back | `pkg/cli/token_refresh.go`, `cmd/quicbaas/client.go` |
 
 #### Why the ceremony layers it on in the service facade
@@ -1699,7 +1698,6 @@ for hours, survive well past the first 15-minute boundary.
 | Ceremony attaches the credential | `pkg/service/login_service_refresh_test.go` |
 | REST wiring + DPoP passthrough | `pkg/api/rest/iam_session_refresh_test.go` |
 | CLI renewal, rotation write-back, single-flight | `pkg/cli/token_refresh_test.go` |
-| SPA pre-emptive + 401 recovery | `cmd/quicbaas/frontend/test/authRefresh.test.ts` |
 | End to end against a live server | `test/integration/iam/session_refresh_test.go` |
 
 
@@ -2218,11 +2216,8 @@ the email index and takes that record's id.
 The consequence is that **renaming a user keeps their passkeys**. qrdb moves
 the email index with the record, so the new address resolves the same
 credentials and the old address resolves to nothing — there is no orphan for
-the rename to leave behind. `IdentityStore.UpdateUser` used to revoke them on
-every email change on the opposite belief (true of xkms's standalone
-email-keyed store, never of the adapter this product wires), which cost a
-burn-in user their only passkey and returned `200`; that revocation is gone,
-and an email change now logs the credential tally on both sides of the write —
+the rename to leave behind. `IdentityStore.UpdateUser` does not revoke them on
+an email change. It logs the credential tally on both sides of the write:
 `webauthn credentials carried to the new address` at INFO, or a discrepancy at
 ERROR (go-quicbaas#582). A credential still outlives a **deleted** user, which
 is what the `DeleteUser` cascade and these operator verbs are for.
@@ -2727,7 +2722,6 @@ GDPR operations are available via all protocols:
 |----------|---------------|
 | REST API | `pkg/api/rest/iam_gdpr.go` |
 | gRPC | `pkg/api/grpc/server_iam.go` |
-| QUIC | `pkg/api/quic/handler_iam_gdpr.go` |
 | MCP | `pkg/api/mcp/tools_iam_gdpr.go` |
 | CLI | `cmd/quicbaas/iam_gdpr.go` |
 

@@ -1,7 +1,7 @@
 # Software Factory — Requirements
 
-> **Status: NORMATIVE** · Last verified: 2026-10-14 against the handbook's
-> factory documents at `main` 5d88fd4
+> **Status: NORMATIVE** · Last verified: 2026-10-14 against the manual
+> factory
 > The requirements contract of the `software-factory` row of
 > [../SPEC.md](../SPEC.md). Conflicts with this document are defects.
 
@@ -79,10 +79,9 @@ factory.
 
 ### Placement & capacity
 
-The gates and values below are what the manual factory runs today (handbook
-`local-software-factory.md` §9 and §10). The owner's rulings on the account
-pool and the caps are open with the Company Agent. The factory holds every cap
-and threshold as configuration in qrdb, so a ruling changes a value, not code.
+The gates and values below are what the manual factory runs today. The account
+pool and the caps are not settled. The factory holds every cap and
+threshold as configuration in qrdb, so a decision changes a value, not code.
 
 | ID | Step | Performed today by | Frequency | Judgement needed | Class |
 |---|---|---|---|---|---|
@@ -275,9 +274,8 @@ links the existing design where there is one.
 
 ### Scripts these requirements replace
 
-The handbook's SDLC automation reference (`software/docs/20`) lists the
-factory scripts with no go-quicbaas replacement mapped yet. These rows map
-them.
+These rows map the scripts of the manual factory to the requirements that
+replace them.
 
 | Script | Replaced by |
 |---|---|
@@ -314,7 +312,6 @@ below hold for every wake.
 
 ## Token cost
 
-The token cost of each step comes from the Software Department's step
-inventory, which it builds from its lane ledgers. When the department supplies
-that inventory, the cost becomes a column of the step inventory. This document
-states no cost figures until then.
+The token cost of each step comes from a step inventory built from the lane
+ledgers. When that inventory exists, the cost becomes a column of the
+step inventory. This document states no cost figures until then.
