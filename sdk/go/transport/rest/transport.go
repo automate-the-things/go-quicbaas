@@ -71,7 +71,6 @@ type Transport struct {
 	sshHandler                   *sshRESTHandler
 	certificateHandler           *certificateRESTHandler
 	kmsHandler                   *kmsRESTHandler
-	dekHandler                   *dekRESTHandler
 	secretsHandler               *secretsRESTHandler
 	dynSecretsHandler            *dynamicSecretsRESTHandler
 	cryptoHandler                *cryptoRESTHandler
@@ -208,7 +207,6 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// Initialize Certificate handler
 	t.certificateHandler = newCertificateRESTHandler(t)
 	t.kmsHandler = newKMSRESTHandler(t)
-	t.dekHandler = newDEKRESTHandler(t)
 	t.secretsHandler = newSecretsRESTHandler(t)
 	t.dynSecretsHandler = newDynamicSecretsRESTHandler(t)
 	t.cryptoHandler = newCryptoRESTHandler(t)
@@ -470,11 +468,6 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	}
 	if isKMSSafetyService(service) {
 		return t.kmsHandler.handleSafetyRequest(ctx, method, req)
-	}
-
-	// Route DEK requests through the DEK handler.
-	if isDEKService(service) {
-		return t.dekHandler.handleRequest(ctx, method, req)
 	}
 
 	// Route Secrets requests through the Secrets handler.
@@ -1068,32 +1061,6 @@ func (t *Transport) mapKMSMethod(method string) (string, string) {
 		return "/api/v1/kms/backend/status", http.MethodGet
 	case "BackendTest":
 		return "/api/v1/kms/backend/test", http.MethodPost
-
-	// DEK (Data Encryption Key) operations
-	case "CreateDEK":
-		return "/api/v1/kms/deks", http.MethodPost
-	case "GetDEK":
-		return "/api/v1/kms/deks/{name}", http.MethodGet
-	case "ListDEKs":
-		return "/api/v1/kms/deks", http.MethodGet
-	case "RotateDEK":
-		return "/api/v1/kms/deks/{name}/rotate", http.MethodPost
-	case "DeleteDEK":
-		return "/api/v1/kms/deks/{name}", http.MethodDelete
-	case "GetDEKStatus":
-		return "/api/v1/kms/deks/{name}/status", http.MethodGet
-	case "SetDefaultDEK":
-		return "/api/v1/kms/deks/{name}/default", http.MethodPost
-	case "SetDEKSafety":
-		return "/api/v1/kms/deks/{name}/safety", http.MethodPut
-	case "ClearDEKSafety":
-		return "/api/v1/kms/deks/{name}/safety", http.MethodDelete
-
-	// Re-encryption operations
-	case "StartReencryption":
-		return "/api/v1/kms/reencryption/start", http.MethodPost
-	case "GetReencryptionProgress":
-		return "/api/v1/kms/reencryption/progress", http.MethodGet
 
 	default:
 		return "/api/v1/kms/" + strings.ToLower(method), http.MethodPost

@@ -178,10 +178,6 @@ func TestHandleKMSGetKey_ReflectionPaths(t *testing.T) {
 	})
 }
 
-// dekPathReq mimics the dek SDK's unexported getDEKRequest{Path} so the
-// dekRequestPath reflection fallback is exercised.
-// TestDEKRequestPath_EdgeCases drives the structural extraction helper.
-// TestStringToKeyAlgorithm covers every branch of the string->enum mapping.
 // TestSDKAlgToKeyAttributes verifies the algorithm-to-attributes mapping.
 func TestSDKAlgToKeyAttributes(t *testing.T) {
 	assert.Equal(t, xkmssdk.SymmetricAES256GCM, sdkAlgToKeyAttributes(kmsclient.AlgorithmAES256GCM).SymmetricAlgorithm)
