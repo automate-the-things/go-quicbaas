@@ -83,9 +83,10 @@ quicbaas dek tenant rewrap --ciphertext <base64> --aad order-42
 `--ciphertext`, `--ciphertext-stdin` and `--ciphertext-file` are mutually
 exclusive.
 
-`encrypt` and `rewrap` refuse the embedded transport: the CLI's embedded node
-keeps its keyring in a temporary directory removed when the command exits, so
-a ciphertext it seals could never be opened again.
+`encrypt` and `rewrap` refuse the embedded transport: by default the CLI's
+embedded node keeps its keyring in a temporary directory removed when the
+command exits, so a ciphertext it seals could never be opened again. They
+refuse it also when `--data-dir` keeps the directory.
 
 ## Errors
 

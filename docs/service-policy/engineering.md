@@ -1,6 +1,6 @@
 # Policy model
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-25
 > Signed policy documents are on main. Kinds, verbs and enforcement marked *planned* are not.
 
 The one model every policy in the stack follows: what a policy document is,
@@ -51,8 +51,8 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 
 ## 2. Kinds
 
-A document of any kind marked "stored" can be put, signed and read back. Only
-the kinds marked "enforced" change what the platform does today.
+A document of a kind marked "enforced" or "stored" can be put, signed and read
+back. Only the kinds marked "enforced" change what the platform does today.
 
 | Kind | Decides | Subject | On main |
 |---|---|---|---|
@@ -77,8 +77,8 @@ own configured rules and does not read the document.
 Image admission at launch is configured in code, not by a document
 ([Measured launch](../service-plane/architecture.md#measured-launch)).
 
-`sandbox-network` and `workload-network` are different kinds: the first picks
-a network mode for a sandbox, the second is traffic policy between units.
+`sandbox-network` and `workload-network` are different kinds: the first limits
+the networks a sandbox may join, the second is traffic policy between units.
 
 Platform API authorization is not a policy kind. It is go-qrdb's decision
 point; the engine refuses a document whose kind names it (`iam`,
@@ -240,7 +240,7 @@ name:
 | `ErrInvalidDoc`, `ErrInvalidSpec` | The envelope or the spec fails validation |
 | `ErrReadOnlyKind` | A put names `admission`, which accepts no new documents. It is an `ErrInvalidDoc` |
 | `ErrNotLoaded` | A document is evaluated without `Engine.Load` |
-| `ErrStaleVersion` | A put whose version is not one the stored document accepts (§2) |
+| `ErrStaleVersion` | A put whose version is not one the stored document accepts (§1) |
 | `ErrNotFound` | No document of that kind and name is stored |
 | `ErrNoVerifier`, `ErrNoSigner` | The engine or the caller has no go-xkms verifier or signer |
 

@@ -358,7 +358,10 @@ Unknown combinations default to fire-and-forget to prevent accidental deadlocks.
 
 `ValidateCommunication` applies the topology and the advisory rule to one
 message. The control loop calls it before the lead assigns work to a worker,
-which every topology allows. Messages between workers need the peer messaging
+which every topology allows. The tenant's `communication`
+[policy document](../service-policy/engineering.md#2-kinds), when one is
+stored, is asked next and can refuse the assignment.
+Messages between workers need the peer messaging
 service (`NewPeerMessagingService`). The server does not create that service,
 so today no topology delivers worker-to-worker messages.
 
