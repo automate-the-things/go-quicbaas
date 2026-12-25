@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package mcp
+package api
 
 import (
 	"context"
@@ -66,29 +66,5 @@ func TestSDLCBindTool_RefusesABindingWithNoOpenPRCap(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "open_pr_cap") {
 		t.Fatalf("sdlc_bind with no cap: err = %v, want a refusal naming open_pr_cap", err)
-	}
-}
-
-// TestSDLCBindingSchema_DescribesClusteringNotTheTrain keeps the tool's schema
-// honest: an agent reading it learns the clustering policy exists, and finds
-// no merge_train setting, which is retired with the merge train (SF-TR-01).
-func TestSDLCBindingSchema_DescribesClusteringNotTheTrain(t *testing.T) {
-	properties := sdlcBindingSchema["properties"].(map[string]interface{})
-	if _, ok := properties["merge_train"]; ok {
-		t.Fatalf("the binding schema still describes the retired merge_train")
-	}
-	block, ok := properties["clustering"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("the binding schema lacks %q", "clustering")
-	}
-	fields := block["properties"].(map[string]interface{})
-	for _, key := range []string{"disabled", "max_size"} {
-		if _, ok := fields[key]; !ok {
-			t.Fatalf("clustering lacks %s", key)
-		}
-	}
-	capField, ok := properties["open_pr_cap"].(map[string]interface{})
-	if !ok || capField["type"] != "integer" || capField["minimum"] != 1 {
-		t.Fatalf("the binding schema does not describe open_pr_cap as an integer of at least 1: %v", properties["open_pr_cap"])
 	}
 }

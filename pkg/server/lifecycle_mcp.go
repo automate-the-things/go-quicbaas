@@ -19,6 +19,7 @@ import (
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
+	sdlcapi "github.com/jeremyhahn/go-quicbaas/pkg/sdlc/api"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -112,6 +113,9 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	mcpServer.SetRoleAssignmentAuthorizer(s.mcpRoleAssignmentAuthorizer)
 	// Signed policy documents: the same service REST and gRPC serve.
 	mcpServer.SetPolicyDocumentService(s.policyDocuments())
+	// The software factory's tools: pkg/api/mcp defines them, the factory
+	// answers them. The factory's service is looked up per call.
+	mcpServer.SetModuleTools(sdlcapi.NewMCPHandlers(s.quicBaaSService).Tools())
 	s.logger.Info("User and UserAuthFactor services wired into MCP server")
 
 	return mcpServer, nil

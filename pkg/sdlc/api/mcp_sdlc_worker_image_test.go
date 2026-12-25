@@ -13,29 +13,21 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package mcp
+package api
 
 import (
 	"context"
 	"errors"
 	"testing"
 
+	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
-// workerImageLoop is a refresh loop that answers from fields.
-type workerImageLoop struct {
-	status workerimage.Status
-	err    error
-}
-
-func (l *workerImageLoop) RequestRefresh() error      { return l.err }
-func (l *workerImageLoop) Status() workerimage.Status { return l.status }
-
-func workerImageRegistry(t *testing.T, svc *service.SDLCService) *ToolRegistry {
+func workerImageRegistry(t *testing.T, svc *service.SDLCService) *mcpapi.ToolRegistry {
 	t.Helper()
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	if err != nil {
@@ -43,7 +35,7 @@ func workerImageRegistry(t *testing.T, svc *service.SDLCService) *ToolRegistry {
 	}
 	mock := testutil.NewMockQuicBaaS()
 	mock.SetSDLCService(svc)
-	return NewToolRegistry(mock, log)
+	return newMCPRegistry(mock, log)
 }
 
 func TestSDLCWorkerImageTools_AnswerFromTheLoop(t *testing.T) {
@@ -52,14 +44,14 @@ func TestSDLCWorkerImageTools_AnswerFromTheLoop(t *testing.T) {
 	registry := workerImageRegistry(t, svc)
 	ctx := context.Background()
 
-	got, err := registry.executeSDLCTool(ctx, "quicbaas_sdlc_worker_image", nil)
+	got, err := registry.ExecuteTool(ctx, "quicbaas_sdlc_worker_image", nil)
 	if err != nil {
 		t.Fatalf("quicbaas_sdlc_worker_image: %v", err)
 	}
 	if status, ok := got.(workerimage.Status); !ok || !status.Serving {
 		t.Fatalf("quicbaas_sdlc_worker_image = %#v", got)
 	}
-	got, err = registry.executeSDLCTool(ctx, "quicbaas_sdlc_worker_image_refresh", nil)
+	got, err = registry.ExecuteTool(ctx, "quicbaas_sdlc_worker_image_refresh", nil)
 	if err != nil {
 		t.Fatalf("quicbaas_sdlc_worker_image_refresh: %v", err)
 	}
@@ -72,12 +64,12 @@ func TestSDLCWorkerImageTools_Refuse(t *testing.T) {
 	ctx := context.Background()
 	busy := &service.SDLCService{}
 	busy.SetWorkerImageRefresher(&workerImageLoop{err: &workerimage.RefreshInProgressError{}})
-	if _, err := workerImageRegistry(t, busy).executeSDLCTool(ctx, "quicbaas_sdlc_worker_image_refresh", nil); !errors.Is(err, workerimage.ErrBusy) {
+	if _, err := workerImageRegistry(t, busy).ExecuteTool(ctx, "quicbaas_sdlc_worker_image_refresh", nil); !errors.Is(err, workerimage.ErrBusy) {
 		t.Fatalf("a busy loop's refusal must reach the caller, got %v", err)
 	}
 	offline := workerImageRegistry(t, nil)
 	for _, name := range []string{"quicbaas_sdlc_worker_image", "quicbaas_sdlc_worker_image_refresh"} {
-		if _, err := offline.executeSDLCTool(ctx, name, nil); err == nil {
+		if _, err := offline.ExecuteTool(ctx, name, nil); err == nil {
 			t.Fatalf("%s answered without the module", name)
 		}
 	}

@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package mcp
+package api
 
 import (
 	"context"
@@ -41,7 +41,7 @@ func TestSDLCProjectOnboardTool_ReportsEveryStep(t *testing.T) {
 	registry, forge, _ := newMCPSDLCRig(t)
 	bindMCPProject(t, registry, profiledToolBinding(t, forge))
 
-	result, err := registry.executeSDLCTool(context.Background(), "sdlc_project_onboard", map[string]interface{}{
+	result, err := registry.ExecuteTool(context.Background(), "sdlc_project_onboard", map[string]interface{}{
 		"tenant_id": "tenant-a", "repo": "web", "like": "p1", "max_concurrency": float64(2), "paused": true,
 	})
 	if err != nil {
@@ -63,7 +63,7 @@ func TestSDLCProjectOnboardTool_CarriesPreflight(t *testing.T) {
 	registry, forge, _ := newMCPSDLCRig(t)
 	bindMCPProject(t, registry, profiledToolBinding(t, forge))
 
-	result, err := registry.executeSDLCTool(context.Background(), "sdlc_project_onboard", map[string]interface{}{
+	result, err := registry.ExecuteTool(context.Background(), "sdlc_project_onboard", map[string]interface{}{
 		"tenant_id": "tenant-a", "repo": "web", "like": "p1", "preflight": true,
 	})
 	if err != nil {
@@ -89,7 +89,7 @@ func TestSDLCProjectOnboardTool_RefusesMistypedArguments(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var invalid *sdlc.InvalidInputError
-			if _, err := registry.executeSDLCTool(context.Background(), "sdlc_project_onboard", args); !errors.As(err, &invalid) {
+			if _, err := registry.ExecuteTool(context.Background(), "sdlc_project_onboard", args); !errors.As(err, &invalid) {
 				t.Fatalf("err = %v, want an InvalidInputError", err)
 			}
 		})

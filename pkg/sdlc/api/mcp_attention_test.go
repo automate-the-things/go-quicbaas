@@ -13,11 +13,18 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package mcp
+package api
 
 import (
 	"context"
+	"errors"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // TestExecuteOrchestratorAttention_ModuleNotRunning proves both new tools
@@ -25,7 +32,7 @@ import (
 // when the SDLC module is absent from this node.
 func TestExecuteOrchestratorAttention_ModuleNotRunning(t *testing.T) {
 	t.Parallel()
-	reg := newSDLCToolRegistry(t, false)
+	reg := newFactoryRegistry(t, nil)
 
 	if _, err := reg.ExecuteTool(context.Background(), "quicbaas_orchestrator_attention_list",
 		map[string]interface{}{"tenant_id": "tenant-a"}); err == nil {
@@ -44,7 +51,7 @@ func TestExecuteOrchestratorAttention_ModuleNotRunning(t *testing.T) {
 // TestSDLCForgesToolIsDispatchable uses for "module present").
 func TestExecuteOrchestratorAttention_InboxNotWired(t *testing.T) {
 	t.Parallel()
-	reg := newSDLCToolRegistry(t, true)
+	reg := newFactoryRegistry(t, &service.SDLCService{})
 
 	if _, err := reg.ExecuteTool(context.Background(), "quicbaas_orchestrator_attention_list",
 		map[string]interface{}{"tenant_id": "tenant-a"}); err == nil {
@@ -54,4 +61,39 @@ func TestExecuteOrchestratorAttention_InboxNotWired(t *testing.T) {
 		map[string]interface{}{"tenant_id": "tenant-a", "task_id": "t1", "action": "readmit"}); err == nil {
 		t.Fatal("attention_resolve with no inbox wired: want an error, got none")
 	}
+}
+
+// TestAttentionTools_ActForTheBoundTenant: the inbox is read and resolved in
+// the caller's bound tenant.
+func TestAttentionTools_ActForTheBoundTenant(t *testing.T) {
+	t.Parallel()
+	reg, _ := newMCPSDLCRegistry(t)
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	_, err := reg.ExecuteTool(ctx, "quicbaas_orchestrator_attention_list",
+		map[string]interface{}{"tenant_id": "tenant-a"})
+	require.NoError(t, err)
+
+	_, err = reg.ExecuteTool(ctx, "quicbaas_orchestrator_attention_resolve",
+		map[string]interface{}{"task_id": "t1", "action": "readmit"})
+	var invalid *sdlc.InvalidInputError
+	if errors.As(err, &invalid) && invalid.Field == "tenant_id" {
+		t.Fatalf("resolve did not act for the bound tenant: %v", err)
+	}
+}
+
+// TestAttentionTools_RefuseAnUnboundCaller proves both tools refuse a caller
+// bound to no tenant, whether or not it names one.
+func TestAttentionTools_RefuseAnUnboundCaller(t *testing.T) {
+	t.Parallel()
+	reg, _ := newMCPSDLCRegistry(t)
+	var missing *tenantctx.MissingTenantError
+
+	_, err := reg.ExecuteTool(context.Background(), "quicbaas_orchestrator_attention_list",
+		map[string]interface{}{"tenant_id": "tenant-a"})
+	require.ErrorAs(t, err, &missing)
+
+	_, err = reg.ExecuteTool(context.Background(), "quicbaas_orchestrator_attention_resolve",
+		map[string]interface{}{"task_id": "t1", "action": "readmit"})
+	require.ErrorAs(t, err, &missing)
 }

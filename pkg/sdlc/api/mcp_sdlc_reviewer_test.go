@@ -13,7 +13,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package mcp
+package api
 
 import (
 	"context"
@@ -25,6 +25,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -90,9 +91,24 @@ func (mcpSDLCSecrets) GetSecret(context.Context, *service.GetSecretRequest) (*se
 	return &service.GetSecretResponse{Data: []byte("x")}, nil
 }
 
+// mcpSDLCTasks is a task service that holds no task and no fleet node.
+type mcpSDLCTasks struct{ orchestration.AgentService }
+
+func (mcpSDLCTasks) ListTasksPage(_ context.Context, _ string, filter *orchestration.TaskFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.Task], error) {
+	return orchestration.ApplyFacetedPage(nil, page, orchestration.TaskPageSpec(), orchestration.TaskFacetSpec(), filter.MatchesFacets)
+}
+
+func (mcpSDLCTasks) ListFleetNodesPage(_ context.Context, _ string, _ *orchestration.FleetNodeFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.FleetNode], error) {
+	return orchestration.ApplyPage(nil, page, orchestration.FleetNodePageSpec())
+}
+
+func (mcpSDLCTasks) GetTask(context.Context, string, string) (*orchestration.Task, error) {
+	return nil, orchestration.ErrTaskNotFound
+}
+
 // newMCPSDLCRegistry is a tool registry over a real SDLC service with one
 // bindable project, "p1", whose forge is an in-memory Gitea.
-func newMCPSDLCRegistry(t *testing.T) (*ToolRegistry, *giteafake.Server) {
+func newMCPSDLCRegistry(t *testing.T) (*mcpapi.ToolRegistry, *giteafake.Server) {
 	t.Helper()
 	registry, forge, _ := newMCPSDLCRig(t)
 	return registry, forge
@@ -100,7 +116,7 @@ func newMCPSDLCRegistry(t *testing.T) (*ToolRegistry, *giteafake.Server) {
 
 // newMCPSDLCRig is newMCPSDLCRegistry plus the project store, for tests that
 // read back what a bind wrote to the project.
-func newMCPSDLCRig(t *testing.T) (*ToolRegistry, *giteafake.Server, *mcpSDLCProjects) {
+func newMCPSDLCRig(t *testing.T) (*mcpapi.ToolRegistry, *giteafake.Server, *mcpSDLCProjects) {
 	t.Helper()
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	if err != nil {
@@ -130,7 +146,7 @@ func newMCPSDLCRig(t *testing.T) (*ToolRegistry, *giteafake.Server, *mcpSDLCProj
 	}}}
 	svc, err := service.NewSDLCService(service.SDLCServiceConfig{
 		Store: store, Routes: routes, Guard: guard, Projects: projects, ProjectWriter: projects,
-		Secrets: mcpSDLCSecrets{}, WebhookPublicURL: "https://factory.test", Tasks: &mockAgentService{},
+		Secrets: mcpSDLCSecrets{}, WebhookPublicURL: "https://factory.test", Tasks: mcpSDLCTasks{},
 		Auditor: &mcpIssueAuditor{},
 		Agents:  mcpSDLCAgents{},
 	})
@@ -139,7 +155,7 @@ func newMCPSDLCRig(t *testing.T) (*ToolRegistry, *giteafake.Server, *mcpSDLCProj
 	}
 	mock := testutil.NewMockQuicBaaS()
 	mock.SetSDLCService(svc)
-	return NewToolRegistry(mock, log), forge, projects
+	return newMCPRegistry(mock, log), forge, projects
 }
 
 // profiledToolBinding is the binding argument an MCP client sends, decoded
@@ -242,29 +258,6 @@ func TestSDLCReviewerTools_OverrideVerbs(t *testing.T) {
 	set["profile"] = "gpt-9"
 	if _, err := registry.ExecuteTool(ctx, "sdlc_reviewer_set", set); !errors.Is(err, sdlc.ErrInvalidInput) {
 		t.Fatalf("an unknown profile was set: %v", err)
-	}
-}
-
-func TestSDLCReviewerTools_RegisteredGatedAndRefusedWithoutTheModule(t *testing.T) {
-	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := NewToolRegistry(testutil.NewMockQuicBaaS(), log)
-	registered := map[string]bool{}
-	for _, tool := range registry.ListTools() {
-		registered[tool.Name] = true
-	}
-	for tool, action := range map[string]string{"sdlc_reviewer": "read", "sdlc_reviewer_set": "bind", "sdlc_reviewer_clear": "bind"} {
-		if !registered[tool] || !isSDLCTool(tool) {
-			t.Fatalf("%s is not registered and dispatched", tool)
-		}
-		if perm, ok := qrdbToolExactMapping[tool]; !ok || perm != (qrdbToolResource{"sdlc", action}) {
-			t.Fatalf("%s is gated %v, want sdlc:%s; REST and gRPC gate the same verb so", tool, perm, action)
-		}
-		if _, err := registry.executeSDLCTool(context.Background(), tool, map[string]interface{}{"project_id": "p", "pull_request": 1.0}); err == nil {
-			t.Fatalf("%s answered without the module", tool)
-		}
 	}
 }
 
