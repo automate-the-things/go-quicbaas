@@ -436,9 +436,15 @@ func (s *Server) startSDLC() error {
 	cfg := s.config.SDLC
 
 	// THE FACTORY NAMES NO INFERENCE PROVIDER: the providers and model
-	// families are the node's, installed before anything reads a family or
-	// hands a reviewer an endpoint. None configured refuses the module.
-	if err := sdlc.UseInference(sdlcInferenceFromConfig(cfg.Inference)); err != nil {
+	// families are the node's. None configured refuses the module, first.
+	//
+	// CHECKED HERE, INSTALLED ONLY WHEN THE RUNTIME GOES LIVE. The
+	// configuration is process-wide, so installing it before the rest of
+	// start-up succeeded would let a start that fails below replace the
+	// review policy of a factory already serving. Nothing built before the
+	// runtime is published reads a family or a provider.
+	inference := sdlcInferenceFromConfig(cfg.Inference)
+	if err := inference.Validate(); err != nil {
 		return &SDLCInitError{Component: "inference providers", Cause: err}
 	}
 
@@ -753,6 +759,9 @@ func (s *Server) startSDLC() error {
 
 	if err := registerSDLCModule(); err != nil {
 		return err
+	}
+	if err := sdlc.UseInference(inference); err != nil {
+		return &SDLCInitError{Component: "inference providers", Cause: err}
 	}
 	rt := &sdlcRuntime{
 		store: store, routes: routes, service: sdlcService, source: source, review: review,
