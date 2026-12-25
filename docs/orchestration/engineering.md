@@ -2200,8 +2200,12 @@ stateless adapter: `Validate` requires a `Description`, `ResumeState` is
 GET /api/v1/orchestrator/runners        permission: orchestrator:status
 {"runners":[{"name":"sdlc","states":[{"state":"initializing","label":"Initializing","session_backed":false}, …]},
             …],
- "count":5}
+ "count":5,"total":5,"limit":25,"offset":0}
 ```
+
+The list is paged like every other list here: it takes `limit`, `offset`, `sort`
+and `q`, and `next_offset` is present only when more runners follow. See
+[List paging, sorting and search](api.md#list-paging-sorting-and-search).
 
 This is **registry data, not tenant data** — the runners a daemon can drive
 are the same for every caller, so no tenant is derived — but it is still gated
