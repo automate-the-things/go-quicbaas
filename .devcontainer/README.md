@@ -220,13 +220,16 @@ docker volume rm quicbaas-data quicbaas-gomod-cache quicbaas-gobuild-cache
 
 ### Recommended Extensions
 
-All required extensions are automatically installed:
+These extensions are installed automatically:
 - Go (official)
 - Docker
+- Code Spell Checker
 - GitLens
+- Markdown All in One
 - YAML
 - Protocol Buffers
 - Error Lens
+- Todo Tree
 
 ### Debugging
 
