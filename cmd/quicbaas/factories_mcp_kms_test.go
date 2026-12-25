@@ -715,10 +715,10 @@ func TestMCPKMSClientMethods(t *testing.T) {
 			"key_id": "key-001", "safety_cleared": true,
 		}),
 		"quicbaas_kms_encrypt": toolResp(map[string]interface{}{
-			"ciphertext": "encrypted-data", "key_id": "key-001",
+			"ciphertext": "ZW5jcnlwdGVkLWRhdGE=", "key_id": "key-001",
 		}),
 		"quicbaas_kms_decrypt": toolResp(map[string]interface{}{
-			"plaintext": "decrypted-data", "key_id": "key-001",
+			"plaintext": "ZGVjcnlwdGVkLWRhdGE=", "key_id": "key-001",
 		}),
 	}
 
