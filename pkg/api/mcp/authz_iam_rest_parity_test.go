@@ -15,7 +15,18 @@
 
 package mcp
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
 
 // iamRESTParityTenantScopedTools are the federation and gdpr tools that read a
 // tenant_id argument: they must be in iamTenantScopedTools, or a tenant admin
@@ -53,7 +64,7 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
 		"quicbaas_iam_federation_listproviders":  {"tenants", "read"},
 		"quicbaas_iam_federation_deleteprovider": {"tenants", "delete"},
-		"quicbaas_iam_federation_linkaccount":    {"tenants", "create"},
+		"quicbaas_iam_federation_linkaccount":    {"federation", "link"},
 		"quicbaas_iam_federation_getuserlinks":   {"users", "read"},
 		"quicbaas_iam_federation_unlinkaccount":  {"users", "update"},
 		"quicbaas_iam_gdpr_consent_grant":        {"users", "update"},
@@ -85,6 +96,57 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 			t.Errorf("tool %q is gated %v, but its REST route takes %v; "+
 				"the grant must not depend on which transport carried the call",
 				tool, got, expected)
+		}
+	}
+}
+
+// TestLinkAccountMCP_PermissionTable pins who may create an account link over
+// MCP: the holder of federation:link alone, whether the target is the
+// caller's own account or another. The tool's own permission is put to an
+// authorizer that grants a fixed set, and an admitted call is executed.
+func TestLinkAccountMCP_PermissionTable(t *testing.T) {
+	const tool = "quicbaas_iam_federation_linkaccount"
+	callers := []struct {
+		name    string
+		granted string
+		allowed bool
+	}{
+		{"user", "users:read", false},
+		{"user manager", "users:update", false},
+		{"administrator", string(quicbaaspermission.FederationLink), true},
+		{"tenants:create only", "tenants:create", false},
+	}
+	targets := map[string]string{"own account": "30001", "another account": "30002"}
+	for _, caller := range callers {
+		for target, userID := range targets {
+			t.Run(caller.name+"/"+target, func(t *testing.T) {
+				linked := 0
+				reg := newFederationRegistry(t, &mockFederationManager{
+					linkAccountFn: func(context.Context, uint64, string, string, string) error { linked++; return nil },
+				})
+				identity := &qrdbsdk.Identity{Subject: "30001", TenantID: "acme"}
+				ctx := qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), "acme"), identity)
+
+				resource, action, ok := getToolQRDBPermission(tool)
+				require.True(t, ok, "the tool has no permission")
+				authz := &grantAuthorizer{grants: map[string]bool{caller.granted: true}}
+				err := authz.Authorize(ctx, identity, resource, action)
+				if err == nil {
+					_, err = reg.executeIAMTool(ctx, tool, map[string]interface{}{
+						"tenant_id": "acme", "user_id": userID, "provider_id": "okta", "external_token": "tok",
+					})
+				}
+
+				assert.Equal(t, []string{string(quicbaaspermission.FederationLink)}, authz.asked)
+				if caller.allowed {
+					require.NoError(t, err)
+					assert.Equal(t, 1, linked, "the administrator's link reaches the manager")
+					return
+				}
+				var denied *qrdbsdk.PermissionDeniedError
+				require.ErrorAs(t, err, &denied)
+				assert.Zero(t, linked, "a refused caller must not reach the manager")
+			})
 		}
 	}
 }

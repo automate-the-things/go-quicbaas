@@ -255,6 +255,15 @@ const (
 	// (TestAll_DoesNotShadowAQRDBPermission).
 	FederationLinkingManage qrdbsdk.Permission = "federation_linking:manage"
 
+	// FederationLink ("federation:link") authorizes creating a federated
+	// account link: attaching an external identity to a local account, so
+	// that identity can sign in as it. It is a credential act, so Admin alone
+	// among the built-in roles holds it, and a user or a user manager
+	// (users:*) is refused, for their own account too. It is self-scoped, so
+	// a tenant's administrator links accounts in its own tenant. Every
+	// transport asks it. Reading and removing a link keep their own grants.
+	FederationLink qrdbsdk.Permission = "federation:link"
+
 	// SpendReportRead ("spend_report:read") authorizes READING a tenant's
 	// spend report: every project, task, job and session id under the
 	// tenant that was charged, and the display name and allowance policy of
@@ -869,6 +878,10 @@ var contributions = []contribution{
 	// to an existing local account, so it is Admin's alone, like
 	// placement:manage. It touches no key material or module governance.
 	{permission: FederationLinkingManage, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// Linking an external identity to an account lets that identity sign in
+	// as the account, so it is Admin's alone, like federation_linking:manage.
+	// It touches no key material or module governance.
+	{permission: FederationLink, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 }
 
 // All returns every permission QuicBaaS contributes to qrdb's registry, in a
