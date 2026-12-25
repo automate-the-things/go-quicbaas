@@ -66,9 +66,6 @@ func TestSignalNotifier_ComposedInTheDaemon(t *testing.T) {
 // TestSignalNotifier_LinkedWithoutABuildTag proves the daemon built with no
 // tag, as the release binaries are for Signal, links the notifier.
 func TestSignalNotifier_LinkedWithoutABuildTag(t *testing.T) {
-	if testing.Short() {
-		t.Skip("runs go list over the daemon")
-	}
 	goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
 	out, err := exec.Command(goTool, "list", "-deps", ".").CombinedOutput()
 	if err != nil {

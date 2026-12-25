@@ -52,9 +52,6 @@ func testBuildTags() string {
 // the SDK's non-test dependency graph carries neither it nor its modules, under
 // the build tags this test was built with.
 func TestSDK_NoSignalBridgeImport(t *testing.T) {
-	if testing.Short() {
-		t.Skip("runs go list over the SDK module")
-	}
 	goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
 	out, err := exec.Command(goTool, "list", "-deps", "-tags", testBuildTags(), "./...").CombinedOutput()
 	if err != nil {
