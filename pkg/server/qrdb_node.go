@@ -745,7 +745,8 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdksrv.ServerOption
 		// The module now self-builds a non-listening REST surface
 		// (pkg/api/rest NewHostServer) around the resolved XKMSService when
 		// these options are supplied instead.
-		xkmssdk.WithServiceModuleQRDBClient(func() *qrdbsdk.Client { return s.GetQRDBNodeClient() }),
+		xkmssdk.WithServiceModuleQRDBClient(s.xkmsModuleQRDBClient),
+		xkmssdk.WithServiceModuleServiceContext(xkmsModuleServiceContext),
 		xkmssdk.WithServiceModuleWebAuthn(quicbaasWebAuthnConfigToXKMS(s.config.IAM.WebAuthn)),
 		xkmssdk.WithServiceModuleWebAuthnCredentialStoreDecorator(webauthnCredentialStoreDecorator),
 		// The session options (issuer, token lifetimes, login rate) come
