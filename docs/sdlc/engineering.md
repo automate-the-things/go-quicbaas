@@ -943,12 +943,25 @@ another family is refused at bind time. Such entries attribute the logins no
 profile uses, such as a person or an external bot. An advisory profile is
 exempt. A family with `refuses_review` never reviews.
 
-**Providers and families are the node's configuration**, `sdlc.inference`. A
+**Providers and families are the node's configuration**, `sdlc.inference`.
+Start-up checks it before anything else and installs it only as the module goes
+live, so a start that fails later leaves a running factory's policy as it was. A
 node that enables the module with no provider refuses to start it
-(`sdlc.ErrNoInferenceProvider`). The shipped default is in the
-[configuration](#configuration). A family is decided by the backend first, then
-by the model reference's prefix, then by its bare name's. A list set in the
-configuration file replaces the default list whole.
+(`sdlc.ErrNoInferenceProvider`); the module is the one place that makes this
+refusal. The shipped default is in the [configuration](#configuration). A family
+is decided by the backend first, then by the model reference's prefix, then by
+its bare name's. A list set in the configuration file replaces the default list
+whole: an entry inherits nothing from the shipped one at its index, and
+`providers: []` is no provider.
+
+A local provider's `reviewer_backend` must be one that routes a turn by its
+model's provider (`opencode`); any other is refused at start-up. The spawns of
+the local providers draw no pooled account.
+
+**A seat's endpoint is honored or the spawn is refused.** Two seats are refused
+with `sdlc.SeatEndpointMismatchError` (an `ErrReview`): one that pins an endpoint
+whose Agent no longer reviews on a local provider, and one with no endpoint whose
+Agent now does. Bind the seat again to clear it.
 
 #### A reviewer on a local model — opencode on ollama
 
