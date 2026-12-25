@@ -3,9 +3,10 @@
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 > Storing and reading secrets, in the order you do it.
 
-QuicBaaS stores secrets encrypted, keeps every version, and scopes each
-secret to the tenant that wrote it: two tenants can use the same path and get
-separate secrets.
+QuicBaaS stores secrets encrypted, keeps every version unless
+`secrets.versioning.max_versions` sets a limit, and scopes each secret to the
+tenant that wrote it: two tenants can use the same path and get separate
+secrets.
 
 ## Prerequisites
 
@@ -45,7 +46,9 @@ quicbaas secrets get database/prod --version 2
 quicbaas secrets rollback database/prod --version 2
 ```
 
-A rollback writes the old data as a new version; no version is lost.
+A rollback writes the old data as a new version. It removes no version unless
+`secrets.versioning.max_versions` is set; then the oldest versions beyond that
+limit are pruned.
 
 ### Change a value
 

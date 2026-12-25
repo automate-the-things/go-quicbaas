@@ -6,8 +6,9 @@
 
 ## Configuration
 
-The `secrets` block (`pkg/config/secrets.go`, defaults in
-`DefaultSecretsConfig`):
+The `secrets` block (`pkg/config/secrets.go`). The server does not apply
+`DefaultSecretsConfig`; the defaults that it loads are in
+`pkg/config/defaults.go`. An example with every key set:
 
 ```yaml
 secrets:
@@ -27,12 +28,12 @@ secrets:
 
 | Key | Default | Effect |
 |---|---|---|
-| `secrets.versioning.max_versions` | `10` | The manager prunes each secret to this many versions; 0 or a negative value keeps every version. It applies whatever `versioning.enabled` says, because every write is versioned. |
+| `secrets.versioning.max_versions` | `0` | The manager prunes each secret to this many versions; 0 or a negative value keeps every version. It applies whatever `versioning.enabled` says, because every write is versioned. |
 | `secrets.enabled` | `true` | None: the engine runs whenever it is compiled into the binary. |
-| `secrets.raft.shard_id`, `secrets.raft.replica_count` | `1001`, `3` | None: secrets live on the embedded go-qrdb node. |
-| `secrets.encryption.default_key_id` | `quicbaas-secrets-key` | None found. |
+| `secrets.raft.shard_id`, `secrets.raft.replica_count` | `0`, `0` | None: secrets live on the embedded go-qrdb node. |
+| `secrets.encryption.default_key_id` | (empty) | None found. |
 | `secrets.versioning.enabled` | `true` | None. |
-| `secrets.soft_delete.enabled`, `secrets.soft_delete.retention_days` | `true`, `30` | None found. |
+| `secrets.soft_delete.enabled`, `secrets.soft_delete.retention_days` | `true`, `0` | None found. |
 
 DISAGREEMENT: `pkg/config/secrets.go` declares `enabled`, `raft`,
 `encryption.default_key_id`, `versioning.enabled` and `soft_delete`, but the

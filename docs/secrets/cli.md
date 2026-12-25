@@ -21,7 +21,7 @@ Every command inherits these root flags (`cmd/quicbaas/main.go`).
 | `--data-dir` | `./data` | Data directory |
 | `--fips` | off | FIPS mode |
 
-The bearer token comes from `QUICBAAS_TOKEN`.
+The bearer token is the session token that `quicbaas auth login` stores.
 
 ## quicbaas secrets
 
@@ -74,10 +74,10 @@ DISAGREEMENT: `secrets` also declares `--tls`, `--cert`, `--key`, `--ca` and
 | `quic` | REST over HTTP/3 | see the note below |
 
 DISAGREEMENT: with `--transport quic`, `versions`, `rollback`, `rotate`,
-`enable`, `disable`, `get-prefix` and `watch` use paths
-(`/secrets/{path}/versions`, `/rollback`, `/rotate`, `/status`,
-`/secrets/prefix/`, `/secrets/watch/`) that are not the server's routes, and
-this repository serves no HTTP/3.
+`get-prefix` and `watch` use paths (`/secrets/{path}/versions`, `/rollback`,
+`/rotate`, `/secrets/prefix/`, `/secrets/watch/`) that are not the server's
+routes. `enable` and `disable` use `PUT /secrets/{path}/status`, which is a
+server route.
 
 ### Examples
 
