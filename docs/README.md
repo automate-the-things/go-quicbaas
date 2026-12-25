@@ -11,9 +11,8 @@ roadmap, [ROADMAP.md](../ROADMAP.md), and one specification,
 [SPEC.md](SPEC.md). New features get a folder; do not add a flat `.md` at the
 `docs/` root.
 
-The counts come from two commands: `ls docs/*/architecture.md | wc -l` gives
-46 folders with an architecture page, and `find docs -name '*.md' | wc -l`
-gives 442 Markdown files.
+`ls docs/*/architecture.md | wc -l` counts the folders with an architecture
+page: 46.
 
 These directories are not feature folders:
 

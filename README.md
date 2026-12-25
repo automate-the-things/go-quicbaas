@@ -46,7 +46,7 @@ make build
 | Binary | What it is |
 |--------|------------|
 | `bin/quicbaasd` | The server |
-| `bin/quicbaas` | The client CLI (with the desktop GUI when built with `WITH_GUI=1`) |
+| `bin/quicbaas` | The client CLI, with the desktop GUI built in |
 | `bin/quicbaas-git-sign` | Git commit signing helper |
 
 ### Build profiles
@@ -88,8 +88,9 @@ make build WITH_REST=0
 | `WITH_AWS_S3`, `WITH_GLACIER`, `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_AZURE_ARCHIVE`, `WITH_MINIO` | 0 | `awss3`, `glacier`, `gcpstorage`, `azureblob`, `azurearchive`, `minio` |
 
 `WITH_AWS=1`, `WITH_GCP=1` and `WITH_AZURE=1` turn on every switch for that
-cloud. Codec switches (`WITH_JSON`, `WITH_YAML`, `WITH_TOML`, `WITH_MSGPACK`,
-`WITH_BSON`, `WITH_CBOR`, `WITH_PROTOBUF`) default to 1. IAM has no switch and
+cloud. Codec switches (`WITH_CODEC_JSON`, `WITH_CODEC_YAML`,
+`WITH_CODEC_TOML`, `WITH_CODEC_MSGPACK`, `WITH_CODEC_BSON`, `WITH_CODEC_CBOR`,
+`WITH_CODEC_PROTOBUF`) default to 1. IAM has no switch and
 is always built. See
 [docs/multiprotocol-api/engineering.md](docs/multiprotocol-api/engineering.md)
 for the full tag reference.
@@ -123,7 +124,7 @@ for the full tag reference.
 | `--log-level` | `info` | Log level |
 | `--fips` | off | FIPS mode |
 | `--raft-port` | `63000` | Raft port (`node` and `cluster`) |
-| `--discovery` | none | `multicast`, `static`, `dns` or `kubernetes` (`node`) |
+| `--discovery` | `multicast` | `multicast`, `static`, `dns` or `kubernetes` (`node`) |
 | `--join-addresses` | none | Peers to join (`node`) |
 
 `make run-local` builds and starts one node with REST on port 18080 and the
