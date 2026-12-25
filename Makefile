@@ -3318,6 +3318,13 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	fi; \
 	echo ""; \
 	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	echo "$(YELLOW)Unsealing test-node1..3 over the API...$(NC)"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
+	echo ""; \
+	echo "$(YELLOW)Waiting for a raft leader on test-node1..3...$(NC)"; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
+	echo ""; \
 	echo "$(YELLOW)Verifying gRPC ports (50051) are ready...$(NC)"; \
 	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh grpc || exit 1; \
 	echo ""; \
@@ -3326,9 +3333,6 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo ""; \
 	echo "$(YELLOW)Waiting for storage backends (Floci, MinIO, Azurite) to be ready...$(NC)"; \
 	COMPOSE="$$WAIT_COMPOSE" DOCKER="$(DOCKER)" bash test/integration/wait_stack.sh storage || exit 1; \
-	echo ""; \
-	echo "$(YELLOW)Waiting for a raft leader on test-node1..3...$(NC)"; \
-	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
 	echo ""; \
 	if [ $$START_LOCAL_OLLAMA -eq 1 ]; then \
 		echo "$(YELLOW)Waiting for local Ollama container to be ready...$(NC)"; \
@@ -5164,6 +5168,10 @@ integration-bench: ## Run integration benchmarks
 	$(GOMODAUTH_CLEAR); \
 	echo "$(YELLOW)Waiting for services to be ready...$(NC)"; \
 	sleep 10; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
 	echo "$(BLUE)Running benchmarks...$(NC)"; \
 	$(GOTEST) -bench=. -benchmem ./test/integration/benchmarks/...; \
 	echo "$(GREEN)Integration benchmarks completed$(NC)"
@@ -5597,6 +5605,10 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | tail -5; \
 	echo "$(YELLOW)Starting agent orchestration environment...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d --wait quicbaas ollama 2>&1 | tail -10; \
+	echo "$(YELLOW)Unsealing the server over the API...$(NC)"; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=agents-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /data/certs/ca-chain.crt 120 quicbaas || exit 1; \
 	echo "$(YELLOW)Pulling Ollama models...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull all-minilm 2>&1 | tail -1; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull tinyllama 2>&1 | tail -1; \

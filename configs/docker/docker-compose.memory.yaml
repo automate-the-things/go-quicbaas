@@ -20,6 +20,9 @@ services:
       - QUICBAAS_SERVER_REST_PORT=8443
       - QUICBAAS_LOGGING_LEVEL=debug
       - QUICBAAS_LOGGING_FORMAT=console
+      # Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
     healthcheck:
       test: ["CMD", "quicbaas", "health"]
       interval: 10s

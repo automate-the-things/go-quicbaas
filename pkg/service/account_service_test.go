@@ -44,7 +44,7 @@ func (l noopLogger) WithError(error) interfaces.Logger                   { retur
 // newTestAccountService creates an AccountService backed by in-memory stores.
 func newTestAccountService(t *testing.T) AccountService {
 	t.Helper()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}
@@ -311,7 +311,7 @@ func TestAccountService_GetAccountUsage_NotConfigured(t *testing.T) {
 
 func TestAccountService_GetAccountUsage_WithTracker(t *testing.T) {
 	store := orchestration.NewInMemoryAccountStore()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}

@@ -32,7 +32,8 @@ import (
 func newServiceForScopeTest(t *testing.T) *secretsService {
 	t.Helper()
 	mgr, err := secrets.NewManager(&secrets.ManagerOptions{
-		Backend: secrets.NewMemoryBackend(),
+		AtRestEncrypted: true,
+		Backend:         secrets.NewMemoryBackend(),
 	})
 	if err != nil {
 		t.Fatalf("secrets.NewManager: %v", err)

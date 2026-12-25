@@ -31,6 +31,9 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      # Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Passwordless auth: WebAuthn, OIDC or mTLS.
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_JWT_SECRET=test-jwt-secret-for-integration-tests-only
@@ -74,6 +77,8 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Passwordless auth: WebAuthn, OIDC or mTLS.
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_JWT_SECRET=test-jwt-secret-for-integration-tests-only
@@ -119,6 +124,8 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Passwordless auth: WebAuthn, OIDC or mTLS.
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_JWT_SECRET=test-jwt-secret-for-integration-tests-only

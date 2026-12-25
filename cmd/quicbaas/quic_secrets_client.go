@@ -141,7 +141,7 @@ func newQUICRESTClient(component string) (*rest.RESTClient, error) {
 		Timeout:   globalTimeout,
 	}
 
-	restClient, err := rest.NewRESTClient(quicBaseURL(address), log, rest.WithHTTPClient(httpClient), rest.WithNamedTenant(namedTenantID()))
+	restClient, err := rest.NewRESTClient(quicBaseURL(address), log, rest.WithHTTPClient(httpClient), rest.WithNamedTenant(namedTenantID()), rest.WithAuthToken(loadStoredAuthToken()))
 	if err != nil {
 		return nil, errors.Wrapf(err, errors.ErrUnavailable, "newQUICRESTClient",
 			"failed to create QUIC client for server %s", address)

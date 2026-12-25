@@ -66,6 +66,11 @@ kms:
   backend: software
   auto_generate_key: true
 
+# Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+seal:
+  enabled: true
+  strategy: auto
+
 secrets:
   enabled: true
 
