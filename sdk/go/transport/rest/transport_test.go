@@ -232,6 +232,7 @@ func TestTransportRequest(t *testing.T) {
 			WithBaseURL(server.URL),
 			WithHeader("X-Custom", "custom-value"),
 			WithAuthToken("test-token"),
+			WithInsecurePlaintextCredentials(),
 		)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1094,6 +1095,7 @@ func TestStatusCodeMapping(t *testing.T) {
 		{http.StatusPreconditionFailed, errors.CodePreconditionFailed},
 		{http.StatusTooManyRequests, errors.CodeRateLimited},
 		{http.StatusInternalServerError, errors.CodeInternal},
+		{http.StatusNotImplemented, errors.CodeUnimplemented},
 		{http.StatusBadGateway, errors.CodeUnavailable},
 		{http.StatusServiceUnavailable, errors.CodeUnavailable},
 		{http.StatusGatewayTimeout, errors.CodeTimeout},

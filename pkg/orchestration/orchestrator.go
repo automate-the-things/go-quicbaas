@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,7 +31,9 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
 
@@ -56,26 +59,27 @@ type agentServiceImpl struct {
 	kvStore          interfaces.KVStore // KV store for job persistence
 	workflowLoader   *WorkflowLoader    // workflow loader for job resumption
 	promptResolver   PromptResolver     // where a job's prompt set is resolved; nil = embedded
+	intakePolicy     IntakePolicy       // the intake decision through the policy engine; nil = Go default
 	logger           interfaces.Logger
 	eventSubscribers sync.Map // map[string]*subscriberList keyed by tenantID/jobID
 	sandboxPolicy    SandboxPolicy
-	trustPolicy      TrustPolicy            // integrity floor every spawn resolves against
-	tenantPolicies   TenantPolicyProvider   // optional resolver for per-tenant overrides
-	remoteResolver   RemoteBackendResolver  // optional: routes daemon-kind registrations to RemoteACPBackend
-	sessionLog       SessionEventLog        // optional: append-only per-session event log for attach/replay
-	projectAuthz     *ProjectAuthz          // optional: enforces per-project agent role matrix
-	costTracker      CostTracker            // optional: per-tenant/account/project/job token counters
-	ledger           ConsumptionLedger      // optional: the append-only spend authority every cap is decided from
-	telemetry        *FleetTelemetryStore   // optional: fleet device telemetry turn energy is measured from; nil estimates every turn
-	occupancy        turnOccupancy          // which turns shared which device, for splitting measured energy
-	prices           *PriceBook             // optional: the list-price table every ledger entry is stamped from; nil prices nothing
-	tenantSpend      TenantSpendPolicyStore // optional: each tenant's own spend limits; nil means none are wired
-	costSettings     CostSettingsStore      // optional: each tenant's runtime electricity rate and engine draws
-	agentDirectory   *AgentDirectory        // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
-	lifecyclePolicy  JobLifecyclePolicy     // operator command allowlist + per-stage bounds handed to every control loop
-	projectStore     ProjectStore           // optional: durable project records for managed workspaces
-	mountPolicy      *MountPolicy           // optional: bind-mount policy; nil denies every host mount
-	workspaces       WorkspaceProvisioner   // optional: provisions named workspaces for in-process spawns; nil refuses them
+	trustPolicy      TrustPolicy                        // integrity floor every spawn resolves against
+	tenantPolicies   TenantPolicyProvider               // optional resolver for per-tenant overrides
+	remoteResolver   RemoteBackendResolver              // optional: routes daemon-kind registrations to RemoteACPBackend
+	sessionLog       SessionEventLog                    // optional: append-only per-session event log for attach/replay
+	projectAuthz     *ProjectAuthz                      // optional: enforces per-project agent role matrix
+	costTracker      CostTracker                        // optional: per-tenant/account/project/job token counters
+	ledger           ConsumptionLedger                  // optional: the append-only spend authority every cap is decided from
+	telemetry        *fleetregistry.FleetTelemetryStore // optional: fleet device telemetry turn energy is measured from; nil estimates every turn
+	occupancy        turnOccupancy                      // which turns shared which device, for splitting measured energy
+	prices           *PriceBook                         // optional: the list-price table every ledger entry is stamped from; nil prices nothing
+	tenantSpend      TenantSpendPolicyStore             // optional: each tenant's own spend limits; nil means none are wired
+	costSettings     CostSettingsStore                  // optional: each tenant's runtime electricity rate and engine draws
+	agentDirectory   *AgentDirectory                    // optional: the tenant agent catalog a spawn naming an Agent or pool resolves against
+	lifecyclePolicy  JobLifecyclePolicy                 // operator command allowlist + per-stage bounds handed to every control loop
+	projectStore     ProjectStore                       // optional: durable project records for managed workspaces
+	mountPolicy      *MountPolicy                       // optional: bind-mount policy; nil denies every host mount
+	workspaces       WorkspaceProvisioner               // optional: provisions named workspaces for in-process spawns; nil refuses them
 
 	// accountStore is the pooled provider account metadata store. Optional:
 	// without it rotation still selects a replacement, but the limit hold on
@@ -151,6 +155,22 @@ type agentServiceImpl struct {
 	// SetNode. Empty until the host names it.
 	node string
 
+	// incarnation is the random ID SetNode draws for this start of the
+	// node; its turn admissions and presence record name it.
+	incarnation string
+
+	// incarnationStarted is when SetNode drew the incarnation; the node's
+	// presence record carries it (account_admission_orphans.go).
+	incarnationStarted time.Time
+
+	// auditor records the service's own audited actions; see
+	// SetStoreAuditor. Nil disables them.
+	auditor StoreAuditor
+
+	// orphanClock is the time the orphaned-admission command judges expiry
+	// and presence by; nil is time.Now. Tests set it.
+	orphanClock func() time.Time
+
 	// jobLeases decides which node runs a job; leaseTTL is the heartbeat age
 	// past which a lease is stale. Never nil: NewAgentService installs a
 	// single-process store and a clustered host replaces it. See
@@ -218,6 +238,16 @@ type TenantTrustPolicyProvider interface {
 	// TrustPolicy returns the tenant's trust policy override if one is
 	// configured, or nil to defer to the server-level policy.
 	TrustPolicy(tenantID string) *TrustPolicy
+}
+
+// TenantPolicyLookup is the context-aware, fallible form of TenantPolicyProvider
+// and TenantTrustPolicyProvider. When the registered provider implements it,
+// the orchestrator asks it instead of those methods, and a lookup error
+// refuses the spawn: a tenant override that cannot be read or verified is never
+// treated as no override. A nil policy with a nil error defers to the server.
+type TenantPolicyLookup interface {
+	LookupSandboxPolicy(ctx context.Context, tenantID string) (*SandboxPolicy, error)
+	LookupTrustPolicy(ctx context.Context, tenantID string) (*TrustPolicy, error)
 }
 
 // RemoteBackendResolver lets the BackendDispatcher route a backend name to a
@@ -911,7 +941,8 @@ func (s *agentServiceImpl) SetSandboxPolicy(policy SandboxPolicy) {
 }
 
 // SetTenantPolicyProvider registers a resolver for per-tenant SandboxPolicy
-// overrides. Passing nil removes the provider.
+// overrides. Passing nil removes the provider. A provider that also implements
+// TenantPolicyLookup is asked through it.
 func (s *agentServiceImpl) SetTenantPolicyProvider(p TenantPolicyProvider) {
 	s.tenantPolicies = p
 }
@@ -1128,7 +1159,13 @@ func (s *agentServiceImpl) resolveSandboxMode(
 	backendHasRuntime bool,
 ) (SandboxMode, error) {
 	var tenantOverride *SandboxPolicy
-	if s.tenantPolicies != nil {
+	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
+		p, err := lookup.LookupSandboxPolicy(ctx, TenantFromContext(ctx))
+		if err != nil {
+			return SandboxModeDefault, fmt.Errorf("orchestration: tenant sandbox policy: %w", err)
+		}
+		tenantOverride = p
+	} else if s.tenantPolicies != nil {
 		tenantOverride = s.tenantPolicies.SandboxPolicy(TenantFromContext(ctx))
 	}
 	hasRuntime := backendHasRuntime ||
@@ -1148,7 +1185,13 @@ func (s *agentServiceImpl) resolveTrustLevel(
 	backend AgentBackend,
 ) (TrustLevel, error) {
 	var tenantOverride *TrustPolicy
-	if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
+	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
+		p, err := lookup.LookupTrustPolicy(ctx, TenantFromContext(ctx))
+		if err != nil {
+			return TrustLevelDefault, fmt.Errorf("orchestration: tenant trust policy: %w", err)
+		}
+		tenantOverride = p
+	} else if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
 		tenantOverride = provider.TrustPolicy(TenantFromContext(ctx))
 	}
 	return ResolveTrustLevel(requested, s.trustPolicy, tenantOverride, s.trustCapabilities(backend))
@@ -1428,10 +1471,63 @@ func (s *agentServiceImpl) unwindSpawnedProcess(
 	if backend == nil || sessionID == "" {
 		return
 	}
-	if err := backend.Close(ctx, sessionID); err != nil {
+	// A remote instance retired since the spawn (its node re-enrolled or its
+	// trust changed) admits no Close; the session still runs on the node, so
+	// it is closed through the backend its host resolves to now.
+	_, _, err := callResolvingRetired(backend,
+		func() (AgentBackend, error) { return s.resolveRetiredSessionBackend(ctx, backend, sessionID) },
+		func(b AgentBackend) (struct{}, error) { return struct{}{}, b.Close(ctx, sessionID) })
+	if err != nil {
 		s.logger.Warnf("orchestration: %s and its agent process could not be released: %s "+
 			"(session %s may still be running)", because, err.Error(), sessionID)
 	}
+}
+
+// resolveRetiredSessionBackend resolves, pinned to the node that runs
+// sessionID, the backend that replaces a retired remote instance.
+func (s *agentServiceImpl) resolveRetiredSessionBackend(
+	ctx context.Context, retired AgentBackend, sessionID string) (AgentBackend, error) {
+	remote, ok := retired.(*RemoteACPBackend)
+	if !ok || remote.registration == nil || remote.registration.Host == "" {
+		return nil, errRemoteBackendRetired
+	}
+	host := remote.registration.Host
+	backend, err := s.lookupBackendCtx(sessionCleanupContext(ctx, sessionID, host), remote.backend, "")
+	if err != nil {
+		return nil, err
+	}
+	// The session runs on this node; a backend for another agent at the same
+	// host never held it.
+	if spawnAgentID(backend) != remote.registration.ID {
+		return nil, errRemoteBackendRetired
+	}
+	return backend, nil
+}
+
+// resolveRetiredSpawnBackend resolves a spawn's backend again when the
+// instance it was placed on was retired before the spawn was sent. What was
+// derived from the placement (the session's host, its agent, a workspace
+// provisioned there) holds only on the same node, so the lookup keeps the
+// spawn's constraints, is pinned strictly to that host, and is refused unless
+// it lands on the same agent.
+func (s *agentServiceImpl) resolveRetiredSpawnBackend(
+	ctx context.Context, req *SpawnSessionRequest, host, agentID string) (AgentBackend, error) {
+	if host == "" || s.remoteResolver == nil {
+		return nil, errRemoteBackendRetired
+	}
+	// THE RETRY REBINDS, IT DOES NOT PLACE AGAIN. The first lookup admitted
+	// the spawn on this node and reserved its slot; a second admission would
+	// count that reservation against the spawn itself (refusing it on a node
+	// with room for one) or record two placements for one spawn.
+	pinned := WithHostAffinityStrict(WithHostAffinity(withoutSpawnAdmission(ctx), host))
+	backend, err := s.resolveRemoteBackend(pinned, req.Backend, req.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if backend == nil || spawnAgentID(backend) != agentID {
+		return nil, errRemoteBackendRetired
+	}
+	return backend, nil
 }
 
 // SpawnSession creates a persistent agent session on a backend.
@@ -1455,6 +1551,13 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	if req.Backend == "" {
 		return nil, &AgentServiceError{Sentinel: ErrBackendRequired}
 	}
+	// SESSION-ONLY OPTIONS ARE APPLIED OR THE SPAWN IS REFUSED, before any
+	// side effect. The caller's request is left as it was.
+	applied, err := req.withSessionOptions()
+	if err != nil {
+		return nil, err
+	}
+	req = applied
 
 	// Thread host-affinity and GPU requirement into the context so the
 	// remote-backend resolver can filter candidate daemons accordingly.
@@ -1769,7 +1872,11 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		spawnReq.Workspace = req.Workspace
 	}
 
-	session, err := backend.Spawn(ctx, spawnReq)
+	session, backend, err := callResolvingRetired(backend,
+		func() (AgentBackend, error) {
+			return s.resolveRetiredSpawnBackend(ctx, req, sessionHost, spawnedOnAgent)
+		},
+		func(b AgentBackend) (*Session, error) { return b.Spawn(ctx, spawnReq) })
 	if err != nil {
 		return nil, pinnedFleetNodeUnreachable(req, sessionHost, err)
 	}
@@ -2502,6 +2609,11 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	// the caller's tenant. A failure is returned rather than swallowed: the
 	// alternative is a fresh, context-free agent answering as though it
 	// remembered the conversation.
+	// A turn that queued behind another may hold a backend retired since it
+	// was planned; it is resolved again before anything is sent.
+	if err := s.refreshRetiredTurnBackend(ctx, plan); err != nil {
+		return nil, err
+	}
 	if err := s.ensureSessionLive(ctx, plan.backend, plan.request.SessionID); err != nil {
 		return nil, err
 	}
@@ -2553,6 +2665,16 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	// an active session and nothing else (session_reconcile.go joblessIdle).
 	s.markSessionTurn(ctx, plan.request.SessionID, true)
 	resp, err := plan.backend.Prompt(ctx, plan.request)
+	// A backend retired while the turn waited (its node re-enrolled or its
+	// trust changed) admits no RPC; the turn is sent on the backend the
+	// session's host resolves to now.
+	for attempt := 0; attempt < retiredBackendResolveAttempts && errors.Is(err, errRemoteBackendRetired); attempt++ {
+		if refreshErr := s.refreshRetiredTurnBackend(ctx, plan); refreshErr != nil {
+			err = refreshErr
+			break
+		}
+		resp, err = plan.backend.Prompt(ctx, plan.request)
+	}
 	elapsed := time.Since(started)
 	endOccupancy(started.Add(elapsed))
 	if err != nil {
@@ -2623,6 +2745,53 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 		Usage:      resp.Usage,
 		ToolUse:    resp.ToolUse,
 	}, nil
+}
+
+// retiredBackendResolveAttempts bounds how often a turn resolves its backend
+// again because the instance it was about to use was retired.
+const retiredBackendResolveAttempts = 2
+
+// callResolvingRetired runs call on backend and, while the remote instance it
+// holds refuses the call because it was retired before the RPC was sent,
+// resolves the backend again with resolve, which keeps the session pin and
+// the placement constraints of the first lookup, at most
+// retiredBackendResolveAttempts times. It answers the backend that served the
+// call.
+func callResolvingRetired[T any](
+	backend AgentBackend,
+	resolve func() (AgentBackend, error),
+	call func(AgentBackend) (T, error),
+) (T, AgentBackend, error) {
+	out, err := call(backend)
+	for attempt := 0; attempt < retiredBackendResolveAttempts && errors.Is(err, errRemoteBackendRetired); attempt++ {
+		next, resolveErr := resolve()
+		if resolveErr != nil {
+			var zero T
+			return zero, backend, resolveErr
+		}
+		backend = next
+		out, err = call(backend)
+	}
+	return out, backend, err
+}
+
+// refreshRetiredTurnBackend resolves the turn's backend again, pinned to the
+// session's host, when the instance it holds was retired. A live instance is
+// kept.
+func (s *agentServiceImpl) refreshRetiredTurnBackend(ctx context.Context, plan *promptTurnPlan) error {
+	remote, ok := plan.backend.(*RemoteACPBackend)
+	if !ok || !remote.isRetired() {
+		return nil
+	}
+	if plan.request.SessionID != "" {
+		ctx = s.pinSessionBackend(ctx, plan.request.SessionID)
+	}
+	backend, err := s.lookupBackendCtx(ctx, plan.backendName, plan.request.ProjectID)
+	if err != nil {
+		return err
+	}
+	plan.backend = backend
+	return nil
 }
 
 // markSessionTurn records on the durable session record whether a turn is in
@@ -2843,8 +3012,17 @@ func (s *agentServiceImpl) Infer(ctx context.Context, req *InferRequest) (<-chan
 		Infer(ctx context.Context, req *InferRequest) (<-chan *InferChunk, error)
 	}
 
-	if r, ok := backend.(inferrer); ok {
-		return r.Infer(inferCtx, req)
+	if _, ok := backend.(inferrer); ok {
+		ch, _, inferErr := callResolvingRetired(backend,
+			func() (AgentBackend, error) { return s.lookupBackendCtx(inferCtx, req.Backend, "") },
+			func(b AgentBackend) (<-chan *InferChunk, error) {
+				r, ok := b.(inferrer)
+				if !ok {
+					return nil, &AgentServiceError{Sentinel: ErrBackendNotFound}
+				}
+				return r.Infer(inferCtx, req)
+			})
+		return ch, inferErr
 	}
 
 	// Local-only path: reject session-based backends that require Spawn
@@ -2955,7 +3133,9 @@ func (s *agentServiceImpl) SessionStatus(ctx context.Context, req *SessionStatus
 		return nil, err
 	}
 
-	status, err := backend.Status(ctx, req.SessionID)
+	status, _, err := callResolvingRetired(backend,
+		func() (AgentBackend, error) { return s.lookupBackendCtx(ctx, backendName, "") },
+		func(b AgentBackend) (*SessionStatus, error) { return b.Status(ctx, req.SessionID) })
 	if err != nil {
 		return nil, err
 	}
@@ -3469,13 +3649,21 @@ func (s *agentServiceImpl) ListBackendModels(ctx context.Context, backendName st
 		return nil, err
 	}
 
-	lister, ok := backend.(ModelLister)
-	if !ok {
+	if _, ok := backend.(ModelLister); !ok {
 		// Backend exists but does not expose a model catalog.
 		return []string{}, nil
 	}
 
-	return lister.ListModels(ctx)
+	models, _, err := callResolvingRetired(backend,
+		func() (AgentBackend, error) { return s.lookupBackendCtx(ctx, backendName, "") },
+		func(b AgentBackend) ([]string, error) {
+			next, ok := b.(ModelLister)
+			if !ok {
+				return []string{}, nil
+			}
+			return next.ListModels(ctx)
+		})
+	return models, err
 }
 
 // ListBackends returns all registered agent backends.
@@ -4271,7 +4459,7 @@ func (s *agentServiceImpl) ListTasks(ctx context.Context, tenantID string, filte
 // ProjectAuthz helper is configured, the claiming agent must hold at least
 // the worker role in that project. Agents with the denied or observer role,
 // or agents absent from a scoped project's role matrix, are rejected with
-// ProjectAccessDeniedError. Empty FleetNodeRoles (legacy unscoped project) allows all.
+// ProjectAccessDeniedError. Empty FleetNodeRoles admits no agent.
 func (s *agentServiceImpl) ClaimTask(ctx context.Context, tenantID, taskID, agentID string) error {
 	if err := s.validateTenant(ctx); err != nil {
 		return err
@@ -5199,18 +5387,48 @@ func (s *agentServiceImpl) lookupBackendCtx(ctx context.Context, name, projectID
 	if localBackendPinned(ctx) {
 		return s.lookupBackend(name)
 	}
+	var resolveErr error
 	if s.remoteResolver != nil {
-		if backend, ok := s.remoteResolver(ctx, name, projectID); ok && backend != nil {
+		var backend AgentBackend
+		backend, resolveErr = s.resolveRemoteBackend(ctx, name, projectID)
+		if backend != nil {
 			return backend, nil
 		}
 	}
 	// A REMOTE SESSION IS ROUTED TO ITS HOST OR NOWHERE. The local backend
 	// never held it, and its "not found" would conclude a session that is
-	// still running on the agent. See session_routing.go.
+	// still running on the agent. See session_routing.go. The resolver's
+	// reason, when it gave one, travels with the session's error.
 	if pin, remote := remoteSessionPinFrom(ctx); remote {
-		return nil, &SessionHostUnavailableError{SessionID: pin.sessionID, Host: pin.host}
+		hostErr := &SessionHostUnavailableError{SessionID: pin.sessionID, Host: pin.host}
+		if resolveErr != nil {
+			return nil, errors.Join(hostErr, resolveErr)
+		}
+		return nil, hostErr
+	}
+	// The node the call was routed to could not be used: the call fails
+	// rather than run on a local backend it was never routed to.
+	var unusable *RemoteNodeUnusableError
+	if errors.As(resolveErr, &unusable) {
+		return nil, unusable
 	}
 	return s.lookupBackend(name)
+}
+
+// resolveRemoteBackend runs the remote resolver with a resolve-error holder of
+// its own, so the routing decision reads only what this resolution recorded,
+// never a refusal an earlier resolution left on the caller's holder. The
+// recorded error is returned, and also recorded on the caller's holder when
+// the context carries one, so the caller can still report it.
+func (s *agentServiceImpl) resolveRemoteBackend(ctx context.Context, name, projectID string) (AgentBackend, error) {
+	holder := NewResolveErrorHolder()
+	backend, ok := s.remoteResolver(WithResolveErrorHolder(ctx, holder), name, projectID)
+	resolveErr := holder.Err()
+	ResolveErrorHolderFromContext(ctx).Set(resolveErr)
+	if ok && backend != nil {
+		return backend, nil
+	}
+	return nil, resolveErr
 }
 
 // resolveBackendForSpawn resolves a backend at Spawn time and reports whether
@@ -5222,22 +5440,28 @@ func (s *agentServiceImpl) resolveBackendForSpawn(ctx context.Context, name, pro
 	// A local pin skips the fleet: the spawn continues a workspace that lives
 	// on this daemon (workspaceSpawnContext).
 	if s.remoteResolver != nil && !localBackendPinned(ctx) {
-		// The resolver reports a refusal through the context's holder; one
-		// is installed when the caller did not bring its own.
-		if ResolveErrorHolderFromContext(ctx) == nil {
-			ctx = WithResolveErrorHolder(ctx, NewResolveErrorHolder())
-		}
-		if b, ok := s.remoteResolver(WithSpawnPlacement(ctx), name, projectID); ok && b != nil {
+		b, resolveErr := s.resolveRemoteBackend(WithSpawnPlacement(ctx), name, projectID)
+		if b != nil {
 			return b, true, nil
 		}
 		// FAIL SAFE: every fleet node refused the spawn on health or
 		// capacity, and running it on an unmeasured local backend instead
 		// would be failing open.
 		var refused *FleetCapacityRefusedError
-		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &refused) {
+		if errors.As(resolveErr, &refused) {
 			return nil, false, refused
 		}
-		if err := strictAffinityRefusal(ctx, name); err != nil {
+		// The node the spawn was placed on could not be used: the spawn
+		// fails rather than run somewhere it was not placed.
+		var unusable *RemoteNodeUnusableError
+		if errors.As(resolveErr, &unusable) {
+			return nil, false, unusable
+		}
+		// The strict-affinity check reads this resolution's refusal only.
+		resolved := NewResolveErrorHolder()
+		resolved.Set(resolveErr)
+		if err := strictAffinityRefusal(WithResolveErrorHolder(ctx, resolved), name); err != nil {
+			ResolveErrorHolderFromContext(ctx).Set(err)
 			return nil, false, err
 		}
 	}
@@ -5602,7 +5826,9 @@ func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterF
 		Capabilities: req.Capabilities,
 		WorkDir:      req.WorkDir,
 		Status:       FleetNodeStatusRegistered,
-		Metadata:     req.Metadata,
+		// The cert_ keys are the enrolling certificate's to fill; a caller
+		// never sets one.
+		Metadata: fleetnodecert.CallerMetadata(req.Metadata),
 	}
 
 	if err := s.fleetRegistry.RegisterFleetNode(ctx, agent); err != nil {

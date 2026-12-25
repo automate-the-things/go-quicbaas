@@ -590,22 +590,15 @@ func TestServer_StartKMS_Disabled(t *testing.T) {
 
 func TestServer_StartSecrets_Disabled(t *testing.T) {
 	t.Run("returns nil when Secrets disabled", func(t *testing.T) {
-		srv := withTempServer(t)
+		srv := withSecretsTestNode(t, withTempServer(t))
 		srv.config.Secrets.Enabled = false
 		assert.NoError(t, srv.startSecrets())
 	})
 }
 
 // ---------------------------------------------------------------------------
-// Server.GetBarrierManager and GetCertificateAuthority tests
+// Server.GetCertificateAuthority tests
 // ---------------------------------------------------------------------------
-
-func TestServer_GetSealManager(t *testing.T) {
-	t.Run("returns nil before start", func(t *testing.T) {
-		srv := withTempServer(t)
-		assert.Nil(t, srv.GetBarrierManager())
-	})
-}
 
 func TestServer_GetCertificateAuthority(t *testing.T) {
 	t.Run("returns nil before start", func(t *testing.T) {

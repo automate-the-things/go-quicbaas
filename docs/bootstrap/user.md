@@ -102,12 +102,6 @@ Noise_NK, or SPKI-pinned TLS. They are alternatives, not layers. Which is right
 depends on what your environment can already vouch for: DNSSEC, a pre-shared
 static key, or a pinned public key.
 
-### Migrate an existing deployment
-
-```bash
-quicbaas migrate
-```
-
 ## Troubleshooting
 
 | Symptom | Likely cause |

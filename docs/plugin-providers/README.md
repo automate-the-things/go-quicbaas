@@ -1,0 +1,28 @@
+# Plugin providers
+
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-10
+> Conflicts with this document are defects. Fix them here first.
+
+## Scope
+
+Providers that sit behind a network protocol and hold only their own credentials (DNS-01 and DNS zone providers, notification channels) can be supplied by a plugin through a small contract per provider type. Key stores that hold the daemon's keys, verifier evidence formats, seal strategies, authentication factors and storage engines stay build-time registrations and are not plugins.
+
+## Acceptance
+
+A DNS-01 or notification provider implemented by a plugin passes the same suite as the built-in providers of its type
+
+The extension host offers a provider point for each safe class, as data: the class, its contract, its suite and the publisher classes allowed; a layer above registers its own points through `sdk/go`. A provider plugin is a verified publisher's and is admitted only with a counted result of its class's suite. It receives its own credential and the request, and never a key, a stored secret or a tenant's plaintext. A secret-store provider is admitted only with custody class `provider-envelope`; a request to register a key-store, seal-strategy, verifier-format or storage provider is refused with a typed error
+
+A provider is chosen by configuration by its plugin id; a core flow that calls one treats `extension unavailable` as the provider's failure and retries by its own job
+
+Key custody by another system is reached only through go-xkms `kmip-backend` or an appliance running go-xkms; no custody protocol is added here
+
+A DNS provider plugin implements go-xkms's provider contract for record sets (go-xkms `dns01-provider-tags`). The contract and the cloud providers' code are written once, in go-xkms, and a first-party DNS provider plugin is that code behind the plugin protocol; row `dns` chooses the provider per trusted domain
+
+Mail is a notification provider. `quicbaas.smtp` sends, from the tenant's mail sender address (`trusted-domains`), and is compiled in, because it must reach any mail server; `quicbaas.smtpd` receives as a sandboxed plugin, and its port is the host's listener (`plugin-ingress`)
+
+Seam: go-xkms's DNS-01 provider suite, re-exported through `sdk/go`
+
+Depends on `plugin-host`, `plugin-capabilities`, `plugin-conformance` and `plugin-ingress`
+
+Plan: [plans/3577.md](../plans/3577.md)

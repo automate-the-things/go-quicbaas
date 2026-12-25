@@ -59,7 +59,7 @@ const ENC = encodeURIComponent(NAME);
 // encoding/json carries as base64 of the PEM text: `wireEndorsement` is what
 // the server writes, `endorsement` what the client hands its caller.
 const PEM = '-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n-----END CERTIFICATE-----\n';
-const PEM_B64 = Buffer.from(PEM, 'utf8').toString('base64');
+const PEM_B64 = btoa(PEM);
 
 const endorsement = {
   name: NAME,
@@ -92,12 +92,12 @@ describe('RestAttestationClient', () => {
     // The body is what Go's json.Unmarshal into []byte accepts: base64 of the
     // PEM bytes, encoded once.
     expect(c.body).toEqual({ kind: 'ak-root', certificate_pem: PEM_B64 });
-    expect(Buffer.from(PEM_B64, 'base64').toString('utf8')).toBe(PEM);
+    expect(atob(PEM_B64)).toBe(PEM);
   });
 
   it('putEndorsement base64-encodes a public key PEM', async () => {
     const keyPEM = '-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQ\n-----END PUBLIC KEY-----\n';
-    const keyB64 = Buffer.from(keyPEM, 'utf8').toString('base64');
+    const keyB64 = btoa(keyPEM);
     fetchMock.mockResolvedValueOnce(respond(200, { name: NAME, kind: 'reference-signer', public_key_pem: keyB64, created_at: '2026-11-12T00:00:00Z' }));
     const client = new RestClient(BASE);
     const got = await client.attestation.putEndorsement(NAME, { kind: 'reference-signer', public_key_pem: keyPEM });

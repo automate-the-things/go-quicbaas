@@ -109,6 +109,29 @@ quicbaas --tenant acme account update acct_abc123 \
   --credential-secret-ref agents/claude/claude1/oauth_token
 ```
 
+### setup
+
+The first-login step. `setup` lists the tenant's accounts that await their first
+credential (the default account a new tenant gets for each frontier provider)
+and asks for each one's credential on stderr, in account ID order. An answer is
+one line: a long-lived token, or a credential JSON document on one line. An
+empty answer skips the account. On a terminal the answer is not echoed. With
+`--output json` it prints the IDs it `configured` and `skipped`.
+
+After a successful `quicbaas auth login`, while any account of the tenant awaits
+its first credential, the login names those accounts on stderr and points at
+this command:
+
+```text
+Provider accounts awaiting their first credential: default-claude, default-codex
+Set them with: quicbaas --tenant acme account setup
+```
+
+```bash
+quicbaas --tenant acme account setup
+printf '%s\n\n' "$TOKEN" | quicbaas --tenant acme account setup --output json
+```
+
 ### rotate, revoke, set-default, usage, delete
 
 | Command | Flags |

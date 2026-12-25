@@ -1445,6 +1445,28 @@ func TestValidateSDLC_RefusesTheZerosThatMeanNever(t *testing.T) {
 	}
 }
 
+// TestValidateSDLC_LeavesInferenceToTheModule proves the load passes an
+// enabled module's inference configuration, even one with no provider, to the
+// module, whose start refuses it with sdlc.ErrNoInferenceProvider. Refused
+// here, the boot would stop on a message that carries neither.
+func TestValidateSDLC_LeavesInferenceToTheModule(t *testing.T) {
+	for name, providers := range map[string][]SDLCInferenceProvider{
+		"none":    nil,
+		"unnamed": {{ID: " "}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			tmp := t.TempDir()
+			cfg.Storage.DataDir = tmp
+			cfg.Storage.WALDir = filepath.Join(tmp, "wal")
+			cfg.SDLC.Enabled = true
+			cfg.SDLC.Webhook.PublicURL = "https://factory.test"
+			cfg.SDLC.Inference.Providers = providers
+			require.NoError(t, Validate(cfg), "sdlc.inference is the module's to refuse")
+		})
+	}
+}
+
 // TestValidateSDLC_EmptyPublicURLMeansPollOnly proves an enabled module with
 // no public URL loads: the node takes no webhook deliveries and onboards only
 // poll-only bindings (go-quicbaas#2225).

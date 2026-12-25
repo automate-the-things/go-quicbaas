@@ -25,11 +25,24 @@ go-qrdb permission is in [api.md](api.md#how-each-transport-reaches-the-decision
 
 ```
 REST · QUIC · MCP ─► resource:action ─► go-qrdb authorizer (RBAC + ABAC decorator)
-gRPC · Unix       ─► resource:action ─► pkg/api/grpc/authz_interceptor.go   (SPEC D4)
+gRPC · Unix       ─► resource:action ─► platform-token validator (scp ceiling) ─► go-qrdb authorizer (RBAC + ABAC decorator)
 ```
 
-**Departure (SPEC D4):** the gRPC interceptor decides locally instead of
-calling go-qrdb's authorizer.
+The gRPC and Unix gate authenticates the token with the platform-token
+Validator and caps it by the token's scp, then asks go-qrdb's authorizer
+through the embedded node (`qrdbGRPCRBACAuthorizer`,
+`pkg/server/lifecycle_grpc_authz.go`); a request passes only when both allow,
+and a node that is not up refuses.
+
+Generating MFA backup codes, requesting a GDPR data export and creating a session belong to the tenant, and the system administrator naming another tenant is refused on every transport before any decision is rendered there (go-quicbaas#2945). On REST a user's own backup codes take `users:update` and their own export request `users:read`; another account's codes or export, and every admin-created session, keep the tenant-admin grant, `tenants:delete` in the URL tenant (owner ruling 361c, go-quicbaas#3864): `tenants:create` is cross-scope in go-qrdb, so no tenant identity holds it. gRPC and MCP leave the three unmapped, so they refuse every caller.
+
+How each is audited:
+
+| Operation | Refused system caller in another tenant | Allowed caller |
+|-----------|------------------------------------------|----------------|
+| Generate backup codes | 403; no record is written in the tenant | The MFA manager writes no audit event; the response carries the new codes to the caller |
+| Request a data export | 403; no export request is stored | `data_export.requested` and then `data_export.completed`, both naming the authenticated caller as actor; a `requested_by` in the body is validated and never used (`TestRequestDataExport_RequestedByIsTheCaller`) |
+| Create a session | 403; no session is stored | The session manager writes no audit event |
 
 ## The ABAC policy store
 

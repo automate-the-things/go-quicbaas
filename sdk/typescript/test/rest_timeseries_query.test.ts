@@ -5,6 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
+import type { TSQueryRequest } from '../src/interfaces.js';
 
 function makeFetch(body: unknown, status = 200) {
   return vi.fn(async (_url: string, _init?: RequestInit) =>
@@ -60,7 +61,7 @@ describe('RestTimeSeriesClient.query', () => {
 
   it('sends only the metric when no range, tags or limit is given', async () => {
     const f = makeFetch({ points: [], count: 0 });
-    await client(f).query({ metric: 'cpu' });
+    await client(f).query({ metric: 'cpu' } as TSQueryRequest);
     const { url, init } = call(f);
     expect(url.endsWith('/api/v1/timeseries/query')).toBe(true);
     expect(init.method).toBe('POST');

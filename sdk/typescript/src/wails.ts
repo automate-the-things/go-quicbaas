@@ -355,8 +355,15 @@ class WailsConnectionClient implements ConnectionClient {
   private _address = '';
   private _transport = 'wails';
 
-  async connect(address: string, _transport?: string, _tenantID?: string): Promise<void> {
-    await connectionBinding().Connect(address);
+  async connect(address: string, transport = 'grpc', tenantID = ''): Promise<void> {
+    try {
+      await connectionBinding().Connect(address, transport, tenantID);
+    } catch (error) {
+      // The binding disconnects the previous client before opening a new one.
+      this._address = '';
+      this._connected = false;
+      throw error;
+    }
     this._address = address;
     this._connected = true;
   }
@@ -1017,7 +1024,6 @@ export class WailsClient implements Client {
   readonly ceremony = unsupportedClient<CeremonyClient>('wails', 'ceremony', wailsUnsupported);
   readonly cluster = unsupportedClient<ClusterClient>('wails', 'cluster', wailsUnsupported);
   readonly backups = unsupportedClient<BackupClient>('wails', 'backups', wailsUnsupported);
-  readonly seal = unsupportedClient<Client['seal']>('wails', 'seal', wailsUnsupported);
   /**
    * sshKeys is the legacy backward-compat accessor.
    * Points to ssh.keys — the same WailsSSHKeysClient instance.

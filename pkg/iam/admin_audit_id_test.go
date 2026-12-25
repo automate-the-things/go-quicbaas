@@ -21,6 +21,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // breakAuditLogIDEntropy fails the audit-ID CSPRNG for the rest of the test
@@ -59,7 +61,7 @@ type adminAuditFixture struct {
 func newAdminAuditFixture(t *testing.T) *adminAuditFixture {
 	t.Helper()
 
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, auditLogger := createTestAdminManager(t)
 
 	assignment, err := manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
@@ -94,7 +96,7 @@ func newAdminAuditFixture(t *testing.T) *adminAuditFixture {
 // would have changed untouched -- an unaudited admin action is worse than a
 // refused one.
 func TestAdminManager_AuditedOperationsFailClosedWithoutAuditID(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	tests := []struct {
 		name string

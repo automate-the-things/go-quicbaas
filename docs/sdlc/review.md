@@ -123,14 +123,8 @@ description is the reason, such as "no usable codex account: re-login needed on
 is kept in process memory, so a restart posts it once more. It is never posted
 over a verdict the head already carries.
 
-A merge train asks the same check before it requests its review. While no
-account is usable, the train starts no review job and counts no ask. It audits
-`sdlc:train_review_held` and posts the same pending status on the train's head,
-once per reason. It ejects nobody, because an account nobody can use is the
-environment's fault, not any change's. It asks again on every pass and reviews
-once an account is usable. The account's own Needs-you item says
-what to fix ("needs a re-login" for a rejected login) and that reviews on it are
-held. The sweep re-checks on every
+The account's own Needs-you item says what to fix ("needs a re-login" for a
+rejected login) and that reviews on it are held. The sweep re-checks on every
 pass, so review resumes by itself once an account is usable. An availability
 that cannot be read is an error, never read as usable.
 
@@ -355,6 +349,43 @@ from the worker's own model family is still refused before a model is spent.
 An advisory profile is exempt: the gate ignores its verdict anyway, so a
 second opinion from the author's own family is a legitimate choice. The
 refusal of Claude as a reviewer is unconditional, as before.
+
+**Providers and families are the node's configuration.** The factory names no
+inference provider and no model family of its own: they are `sdlc.inference`.
+Start-up checks them before anything else and installs them only as the
+module goes live, so a start that fails later leaves a running factory's
+policy as it was. A node that enables the module with no provider refuses to
+start it (`sdlc.ErrNoInferenceProvider`); the module is the one place that
+refusal is made. The shipped default is the fleet's:
+
+```yaml
+sdlc:
+  inference:
+    providers:
+      - id: ollama               # the provider prefix of a model reference
+        local: true              # a seat on its models is handed its endpoint
+        reviewer_backend: opencode
+        display_name: Ollama
+    families:
+      - {name: anthropic, backends: [claude, claude-code], prefixes: ["anthropic/", "claude-"], refuses_review: true}
+      - {name: openai, backends: [codex], prefixes: ["openai/", "gpt-"]}
+      - {name: qwen, backends: [qwen], prefixes: ["qwen/", "qwen", "review-"]}
+```
+
+A family is decided by the backend first, then the model reference's prefix,
+then its bare name's. `refuses_review` is the unconditional refusal above. A
+list set in the configuration file replaces the default one whole: an entry
+inherits nothing from the shipped one at its index, and `providers: []` is no
+provider. A local provider's `reviewer_backend` must be one that routes a turn
+by its model's provider (`opencode`), the only kind a seat's endpoint can be
+handed to; any other is refused at start-up. The local providers are also the
+ones whose spawns draw no pooled account.
+
+**A seat's endpoint is honored or the spawn is refused.** A seat that pins an
+endpoint whose Agent no longer reviews on a local provider (the provider was
+dropped or made hosted, or the Agent moved backend), or a seat with no endpoint
+whose Agent now does, is refused at spawn with `sdlc.SeatEndpointMismatchError`
+(an `ErrReview`) rather than run off its endpoint. Rebind the seat.
 
 ### A reviewer on a local model — opencode on ollama
 
@@ -879,7 +910,6 @@ Node-level, in `sdlc:`:
 | `review_sweep_interval` | `5m` | how often the review floor visits every bound project |
 | `triage_sweep_interval` | `15m` | how often the triage backstop visits every bound project |
 | `unblock_sweep_interval` | `10m` | how often the unblock sweep re-examines every blocked task and returns the ones whose condition has cleared |
-| `train_sweep_interval` | `5m` | how often the merge-train backstop starts a train for a project with a change queued or a train in flight (see [merge-train.md](merge-train.md)) |
 
 The three share one goroutine and keep separate intervals: a triage pass starts
 a job per bound project, a review pass makes forge reads and starts work only

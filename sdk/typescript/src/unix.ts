@@ -299,7 +299,6 @@ export class UnixClient implements Client {
   readonly trust = unsupportedClient<TrustClient>('unix', 'trust', unixUnsupported);
   readonly crypto = unsupportedClient<CryptoClient>('unix', 'crypto', unixUnsupported);
   readonly dek = unsupportedClient<DEKClient>('unix', 'dek', unixUnsupported);
-  readonly dynamicSecrets = unsupportedClient<DynamicSecretsClient>('unix', 'dynamicSecrets', unixUnsupported);
   readonly entities = unsupportedClient<Client['entities']>('unix', 'entities', unixUnsupported);
   readonly attestation = unsupportedClient<Client['attestation']>('unix', 'attestation', unixUnsupported);
   readonly xkmsKeys = unsupportedClient<Client['xkmsKeys']>('unix', 'xkmsKeys', unixUnsupported);
@@ -313,12 +312,12 @@ export class UnixClient implements Client {
   readonly xkmsFido2 = unsupportedClient<Client['xkmsFido2']>('unix', 'xkmsFido2', unixUnsupported);
   readonly registry = unsupportedClient<Client['registry']>('unix', 'registry', unixUnsupported);
   readonly cache = unsupportedClient<Client['cache']>('unix', 'cache', unixUnsupported);
+  readonly dynamicSecrets = unsupportedClient<DynamicSecretsClient>('unix', 'dynamicSecrets', unixUnsupported);
   readonly barrier = unsupportedClient<BarrierClient>('unix', 'barrier', unixUnsupported);
   readonly tenantBarrier = unsupportedClient<TenantBarrierClient>('unix', 'tenantBarrier', unixUnsupported);
   readonly ceremony = unsupportedClient<CeremonyClient>('unix', 'ceremony', unixUnsupported);
   readonly cluster = unsupportedClient<ClusterClient>('unix', 'cluster', unixUnsupported);
   readonly backups = unsupportedClient<BackupClient>('unix', 'backups', unixUnsupported);
-  readonly seal = unsupportedClient<Client['seal']>('unix', 'seal', unixUnsupported);
   readonly sshKeys = unsupportedClient<SSHKeysClient>('unix', 'sshKeys', unixUnsupported);
   readonly ssh: SSHClient = {
     keys: this.sshKeys,

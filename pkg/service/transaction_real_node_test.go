@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/qrdbnode"
 )
@@ -22,12 +23,12 @@ func (p *realNodeProvider) ForShard(uint64) (*qrdbsdk.Client, error) { return p.
 func (p *realNodeProvider) Close() error                             { return nil }
 
 // TestTransactionService_Transaction_MixedReadWrite_RealNode drives a
-// transaction that reads and writes in both branches against a real qrdb
-// node (issue #1904, Codex 7453 P1 6). The native transaction encoder of
-// go-qrdb accepts only PUT and DELETE, and encodes both branches before it
-// evaluates the compares, so a translation that forwards GET to it fails
-// every transaction holding a GET, even in the branch not taken. A test
-// transport that implements GET itself masks that; the real node does not.
+// transaction that reads and writes one key against a real qrdb node. A
+// transaction carries no read: a Get answered outside qrdb's atomic
+// transaction would see the branch's own writes and could fail after they
+// committed. So a transaction holding a Get, in either branch, is refused
+// with invalid input before any write is dispatched, and the seeded value
+// stays as it was.
 func TestTransactionService_Transaction_MixedReadWrite_RealNode(t *testing.T) {
 	n := qrdbnode.Shared(t)
 	svc := createTestService(t, withQRDBClientProvider(&realNodeProvider{client: n.Node.Client()}))
@@ -45,66 +46,37 @@ func TestTransactionService_Transaction_MixedReadWrite_RealNode(t *testing.T) {
 	// Seed user 1 with a write-only transaction.
 	runTxn(t, svc, ctx, putUser(seeded))
 
-	// Mixed transaction: the compare holds, the success branch reads user 1
-	// and writes user 2; the failure branch (not taken) also holds a GET.
-	resp := runTxn(t, svc, ctx, &TransactionRequest{
-		Compare: []*CompareCondition{
-			{EntityType: "user", ID: 1, Target: CompareTargetExists, Operator: CompareOperatorEqual},
+	cases := map[string]*TransactionRequest{
+		// A Get then a Put on the seeded key, in the branch that runs.
+		"get and put in success": {
+			Success: []*TransactionOp{
+				{OpType: TransactionOpTypeGet, EntityType: "user", ID: 1},
+				{OpType: TransactionOpTypePut, EntityType: "user", ID: 1, Data: []byte(written)},
+			},
 		},
-		Success: []*TransactionOp{
-			{OpType: TransactionOpTypeGet, EntityType: "user", ID: 1},
-			{OpType: TransactionOpTypePut, EntityType: "user", ID: 2, Data: []byte(written)},
+		// The compare holds, so the success branch's Put would run; the Get
+		// sits only in the failure branch, which is not taken.
+		"get only in failure": {
+			Compare: []*CompareCondition{
+				{EntityType: "user", ID: 1, Target: CompareTargetExists, Operator: CompareOperatorEqual},
+			},
+			Success: []*TransactionOp{
+				{OpType: TransactionOpTypePut, EntityType: "user", ID: 1, Data: []byte(written)},
+			},
+			Failure: []*TransactionOp{
+				{OpType: TransactionOpTypeGet, EntityType: "user", ID: 1},
+			},
 		},
-		Failure: []*TransactionOp{
-			{OpType: TransactionOpTypeGet, EntityType: "user", ID: 3},
-			{OpType: TransactionOpTypeDelete, EntityType: "user", ID: 1},
-		},
-	})
-	require.True(t, resp.Succeeded, "the compare holds, so the success branch runs")
-	require.Len(t, resp.Responses, 2)
-	byOp := map[TransactionOpType]*TransactionOpResponse{}
-	for _, r := range resp.Responses {
-		byOp[r.OpType] = r
 	}
-	require.Contains(t, byOp, TransactionOpTypeGet)
-	require.Contains(t, byOp, TransactionOpTypePut)
-	assert.True(t, byOp[TransactionOpTypeGet].Success, byOp[TransactionOpTypeGet].Error)
-	assert.Equal(t, seeded, string(byOp[TransactionOpTypeGet].Data))
-	assert.True(t, byOp[TransactionOpTypePut].Success, byOp[TransactionOpTypePut].Error)
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			resp, err := svc.Transaction(ctx, req)
+			require.Error(t, err)
+			assert.Nil(t, resp)
+			requireQBCode(t, err, qberrors.ErrInvalidInput)
 
-	// The write landed and the failure branch's delete did not run.
-	assert.Equal(t, seeded, string(getUserData(t, svc, ctx)))
-	got := runTxn(t, svc, ctx, &TransactionRequest{
-		Success: []*TransactionOp{{OpType: TransactionOpTypeGet, EntityType: "user", ID: 2}},
-	})
-	require.Len(t, got.Responses, 1)
-	require.True(t, got.Responses[0].Success, got.Responses[0].Error)
-	assert.Equal(t, written, string(got.Responses[0].Data))
-
-	// Mixed transaction whose compare fails: the failure branch reads and
-	// writes, and the success branch (not taken) holds a GET.
-	resp = runTxn(t, svc, ctx, &TransactionRequest{
-		Compare: []*CompareCondition{
-			{EntityType: "user", ID: 9, Target: CompareTargetExists, Operator: CompareOperatorEqual},
-		},
-		Success: []*TransactionOp{
-			{OpType: TransactionOpTypeGet, EntityType: "user", ID: 9},
-		},
-		Failure: []*TransactionOp{
-			{OpType: TransactionOpTypeGet, EntityType: "user", ID: 2},
-			{OpType: TransactionOpTypeDelete, EntityType: "user", ID: 1},
-		},
-	})
-	require.False(t, resp.Succeeded, "user 9 does not exist, so the failure branch runs")
-	require.Len(t, resp.Responses, 2)
-	for _, r := range resp.Responses {
-		assert.True(t, r.Success, "%s: %s", r.OpType, r.Error)
-		if r.OpType == TransactionOpTypeGet {
-			assert.Equal(t, written, string(r.Data))
-		}
+			// The refusal came before the Put: the seeded value is unchanged.
+			assert.Equal(t, seeded, string(getUserData(t, svc, ctx)))
+		})
 	}
-	gone := runTxn(t, svc, ctx, getUser())
-	require.Len(t, gone.Responses, 1)
-	assert.False(t, gone.Responses[0].Success && gone.Responses[0].Data != nil,
-		"the failure branch deleted user 1")
 }

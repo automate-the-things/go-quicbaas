@@ -13,7 +13,7 @@ import type { AccountsClient } from './accounts.js';
 import type { PromptsClient } from './prompts.js';
 import type { ProjectsClient } from './projects.js';
 import type { SdlcClient } from './sdlc.js';
-import type { BarrierGenerateRecoveryKeysRequest, BarrierGenerateRootTokenRequest, BarrierEnableEncryptionRequest, BarrierEnableEncryptionResponse, BarrierHasRecoveryKeysResponse, BarrierInitRequest, BarrierRecoverWithKeysRequest, BarrierRecoveryKeysResponse, BarrierRekeyRequest, BarrierRekeyResponse, BarrierRootTokenResponse, BarrierShamirInitRequest, BarrierShamirInitResponse, BarrierStatusResponse, BarrierUnsealRequest, BarrierSealRequest, BarrierUnsealShareRequest, BarrierUnsealShareResponse, BarrierUnsealSharesRequest, CeremonyClaimCertBeginRequest, CeremonyClaimCertBeginResponse, CeremonyClaimCertCompleteRequest, CeremonyClaimCertCompleteResponse, CeremonyClaimShareBeginRequest, CeremonyClaimShareBeginResponse, CeremonyClaimShareCompleteRequest, CeremonyClaimShareCompleteResponse, CeremonyEnrollExternalOfficerRequest, CeremonyEnrollExternalOfficerResponse, CeremonyInitializeRequest, CeremonyInitializeResponse, CeremonySignCSRRequest, CeremonySignCSRResponse, CeremonyStatusResponse, ClientConfig } from './types.js';
+import type { BarrierGenerateRecoveryKeysRequest, BarrierGenerateRootTokenRequest, BarrierEnableEncryptionRequest, BarrierEnableEncryptionResponse, BarrierHasRecoveryKeysResponse, BarrierInitRequest, BarrierRecoverWithKeysRequest, BarrierRecoveryKeysResponse, BarrierRekeyRequest, BarrierRekeyResponse, BarrierRootTokenResponse, BarrierStatusResponse, BarrierUnsealRequest, BarrierSealRequest, BarrierUnsealShareRequest, BarrierUnsealShareResponse, BarrierUnsealSharesRequest, CeremonyClaimCertBeginRequest, CeremonyClaimCertBeginResponse, CeremonyClaimCertCompleteRequest, CeremonyClaimCertCompleteResponse, CeremonyClaimShareBeginRequest, CeremonyClaimShareBeginResponse, CeremonyClaimShareCompleteRequest, CeremonyClaimShareCompleteResponse, CeremonyEnrollExternalOfficerRequest, CeremonyEnrollExternalOfficerResponse, CeremonyInitializeRequest, CeremonyInitializeResponse, CeremonySignCSRRequest, CeremonySignCSRResponse, CeremonyStatusResponse, ClientConfig } from './types.js';
 import { TransportNotSupportedError } from './errors.js';
 export declare class QuicNotImplementedError extends TransportNotSupportedError {
     constructor(family: string, method: string, reason: string);
@@ -23,7 +23,6 @@ export declare class QuicBarrierClient implements BarrierClient {
     initialize(_req: BarrierInitRequest): Promise<void>;
     unseal(_req: BarrierUnsealRequest): Promise<void>;
     seal(_req?: BarrierSealRequest): Promise<void>;
-    initializeShamir(_req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse>;
     unsealWithShare(_req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse>;
     unsealWithShares(_req: BarrierUnsealSharesRequest): Promise<void>;
     rekey(_req: BarrierRekeyRequest): Promise<BarrierRekeyResponse>;
@@ -68,7 +67,6 @@ export declare class QuicClient implements Client {
     readonly trust: TrustClient;
     readonly crypto: CryptoClient;
     readonly dek: DEKClient;
-    readonly dynamicSecrets: DynamicSecretsClient;
     readonly entities: import("./entities.js").EntitiesClient;
     readonly attestation: import("./attestation.js").AttestationClient;
     readonly xkmsKeys: import("./xkms_keys.js").XKMSKeysClient;
@@ -82,12 +80,12 @@ export declare class QuicClient implements Client {
     readonly xkmsFido2: import("./xkms_fido2.js").XKMSFIDO2Client;
     readonly registry: import("./registry.js").RegistryClient;
     readonly cache: import("./cache.js").CacheClient;
+    readonly dynamicSecrets: DynamicSecretsClient;
     readonly barrier: BarrierClient;
     readonly tenantBarrier: TenantBarrierClient;
     readonly ceremony: CeremonyClient;
     readonly cluster: ClusterClient;
     readonly backups: BackupClient;
-    readonly seal: import("./interfaces.js").SealClient;
     readonly sshKeys: SSHKeysClient;
     readonly ssh: SSHClient;
     constructor(endpoint: string, _config?: ClientConfig);

@@ -169,7 +169,6 @@ export class UnixClient {
     trust = unsupportedClient('unix', 'trust', unixUnsupported);
     crypto = unsupportedClient('unix', 'crypto', unixUnsupported);
     dek = unsupportedClient('unix', 'dek', unixUnsupported);
-    dynamicSecrets = unsupportedClient('unix', 'dynamicSecrets', unixUnsupported);
     entities = unsupportedClient('unix', 'entities', unixUnsupported);
     attestation = unsupportedClient('unix', 'attestation', unixUnsupported);
     xkmsKeys = unsupportedClient('unix', 'xkmsKeys', unixUnsupported);
@@ -183,12 +182,12 @@ export class UnixClient {
     xkmsFido2 = unsupportedClient('unix', 'xkmsFido2', unixUnsupported);
     registry = unsupportedClient('unix', 'registry', unixUnsupported);
     cache = unsupportedClient('unix', 'cache', unixUnsupported);
+    dynamicSecrets = unsupportedClient('unix', 'dynamicSecrets', unixUnsupported);
     barrier = unsupportedClient('unix', 'barrier', unixUnsupported);
     tenantBarrier = unsupportedClient('unix', 'tenantBarrier', unixUnsupported);
     ceremony = unsupportedClient('unix', 'ceremony', unixUnsupported);
     cluster = unsupportedClient('unix', 'cluster', unixUnsupported);
     backups = unsupportedClient('unix', 'backups', unixUnsupported);
-    seal = unsupportedClient('unix', 'seal', unixUnsupported);
     sshKeys = unsupportedClient('unix', 'sshKeys', unixUnsupported);
     ssh = {
         keys: this.sshKeys,

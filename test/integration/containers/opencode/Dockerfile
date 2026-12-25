@@ -1,6 +1,6 @@
 # OpenCode agent container: opencode built with Go, minimal Alpine runtime; non-root, workspace at /workspace.
 
-FROM alpine:3.21 AS installer
+FROM alpine:3.25 AS installer
 
 # Install Go 1.23 and build dependencies for opencode
 RUN apk add --no-cache \
@@ -15,7 +15,7 @@ RUN GOPATH=/opt/go GOBIN=/opt/go/bin go install github.com/opencode-ai/opencode@
     && /opt/go/bin/opencode --version
 
 # Runtime stage - minimal Alpine
-FROM alpine:3.21
+FROM alpine:3.25
 
 # Install only runtime dependencies
 RUN apk add --no-cache \

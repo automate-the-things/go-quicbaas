@@ -22,11 +22,13 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
@@ -235,13 +237,14 @@ func (s *Server) startOrchestration() error {
 		SetPriceBook(prices *orchestration.PriceBook)
 		SetTenantSpendPolicyStore(store orchestration.TenantSpendPolicyStore)
 		SetCostSettingsStore(store orchestration.CostSettingsStore)
-		SetFleetTelemetryStore(store *orchestration.FleetTelemetryStore)
+		SetFleetTelemetryStore(store *fleetregistry.FleetTelemetryStore)
 		SetAccountStore(store orchestration.AccountStore)
 		SetAccountCredentialGenerations(reader orchestration.AccountCredentialGenerationReader)
 		SetSpendAuthority(spend orchestration.SpendAuthority)
 		SetAccountCredentialLeaser(leases orchestration.AccountCredentialLeaser)
 		SetJobLifecyclePolicy(policy orchestration.JobLifecyclePolicy)
 		SetNode(node string)
+		SetStoreAuditor(auditor orchestration.StoreAuditor)
 		SetJobLeaseStore(store orchestration.JobLeaseStore, ttl time.Duration)
 		SetIdleThresholds(thresholds orchestration.JobIdleThresholds)
 		SetFleetHeartbeatTimeout(timeout time.Duration)
@@ -289,6 +292,22 @@ func (s *Server) startOrchestration() error {
 		if projectStore == nil {
 			projectStore = orchestration.NewProjectStore(orchKV, orchStoreOpts...)
 		}
+		// Clear the name holds of renames that crashed before their swap
+		// landed and whose expiry has passed; never fails start-up.
+		if clearer, ok := projectStore.(interface {
+			ClearExpiredNameHolds(context.Context) (int, error)
+		}); ok {
+			clearCtx, cancelClear := context.WithTimeout(context.Background(), 30*time.Second)
+			cleared, clearErr := clearer.ClearExpiredNameHolds(clearCtx)
+			cancelClear()
+			if clearErr != nil {
+				// The error names how many expired holds failed out of how many
+				// were found; every failure is joined into it.
+				s.logger.Warn("Cleared " + strconv.Itoa(cleared) + " expired project name holds at startup; the rest could not be cleared and the next rename or create of each name clears it: " + clearErr.Error())
+			} else if cleared > 0 {
+				s.logger.Info("Cleared " + strconv.Itoa(cleared) + " expired project name holds left by crashed renames")
+			}
+		}
 		wirer.SetProjectAuthz(orchestration.NewProjectAuthz(projectStore))
 		s.logger.Info("Project authorization attached to orchestration service")
 
@@ -325,6 +344,21 @@ func (s *Server) startOrchestration() error {
 		}
 		wirer.SetTrustPolicy(trustPolicy)
 		s.logger.Infof("Agent trust policy: %s (integrity floor)", trustPolicy.String())
+		// Tenant overrides: each tenant's signed sandbox and trust documents
+		// tighten the two policies above; one that cannot be read or verified
+		// refuses that tenant's spawn.
+		if setter, setterOK := agentSvc.(interface {
+			SetTenantPolicyProvider(orchestration.TenantPolicyProvider)
+		}); setterOK {
+			provider, providerErr := s.tenantPolicyProvider()
+			if providerErr != nil {
+				return providerErr
+			}
+			if provider != nil {
+				setter.SetTenantPolicyProvider(provider)
+				s.logger.Info("Tenant sandbox and trust overrides read from signed policy documents")
+			}
+		}
 		// One manager over the projects root serves both halves of it: the
 		// managed project clones CreateProject provisions, and the named job
 		// workspaces a spawn on this daemon's own backend asks for
@@ -365,7 +399,8 @@ func (s *Server) startOrchestration() error {
 		// registrations are immediately visible to dispatch. Builds one over
 		// the same durable store only if IAM init never ran.
 		if s.fleetRegistry == nil {
-			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV, orchStoreOpts...)
+			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV,
+				append(orchStoreOpts, orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames))...)
 		}
 		wirer.SetFleetRegistry(s.fleetRegistry)
 		s.logger.Info("Fleet registry attached to orchestration service")
@@ -429,6 +464,16 @@ func (s *Server) startOrchestration() error {
 			return err
 		}
 		wirer.SetPromptResolver(resolver)
+
+		// Intake is decided through the policy engine: a project's signed
+		// intake document when it has one, the Go default otherwise; one still
+		// stored under the retired admission kind refuses the work.
+		if setter, ok := agentSvc.(interface {
+			SetIntakePolicy(policy orchestration.IntakePolicy)
+		}); ok {
+			evaluator := policyEvaluator{s: s}
+			setter.SetIntakePolicy(admission.Gate{Docs: evaluator, Stored: evaluator})
+		}
 
 		// The project service verifies a Project.DefaultWorkflow against the
 		// same tenant-scoped registry, so a project can never name a workflow
@@ -497,6 +542,7 @@ func (s *Server) startOrchestration() error {
 		s.orchJobLeaseStore = admitted
 		s.orchLeaseTTL = leaseTTL
 		wirer.SetNode(node)
+		wirer.SetStoreAuditor(storeAuditor)
 		wirer.SetJobLeaseStore(admitted, leaseTTL)
 		wirer.SetIdleThresholds(idle)
 		// The age past which a registered agent's silence counts as absence.
@@ -508,14 +554,6 @@ func (s *Server) startOrchestration() error {
 
 		// Interrupted jobs are recovered by recoverOrchestrationJobs, once
 		// every module has registered its hooks; see Server.Start.
-
-		// The maintenance sweep: the reaper concludes jobs whose node died,
-		// the stall detector ends jobs nothing is working. Both run on the
-		// heartbeat cadence, a third of the lease TTL, so a dead node is
-		// noticed within one TTL of its last heartbeat.
-		if sweeper, sweepOK := agentSvc.(jobSweeper); sweepOK {
-			s.startOrchestrationSweeps(sweeper, leaseTTL/3)
-		}
 
 		// Sessions run in containers only on the fleet node agent co-located
 		// with this server, which holds the one in-process runtime. The
@@ -636,7 +674,7 @@ func (s *Server) startOrchestration() error {
 			if retentionErr := series.ApplyRetention(); retentionErr != nil {
 				s.logger.Warn("Fleet device telemetry retention could not be applied at startup; it is retried on each tenant's next report: " + retentionErr.Error())
 			}
-			telemetry, telemetryErr := orchestration.NewFleetTelemetryStore(series)
+			telemetry, telemetryErr := fleetregistry.NewFleetTelemetryStore(series)
 			if telemetryErr != nil {
 				return telemetryErr
 			}
@@ -975,6 +1013,17 @@ func (s *Server) startOrchestration() error {
 		// Wire the lead agent if configured: the system tenant's Agent or
 		// pool, spawned by reference so it fails over like any other slot.
 		s.startLeadAgent(agentSvc, wirer)
+
+		// The maintenance sweep: the reaper concludes jobs whose node died,
+		// the stall detector ends jobs nothing is working, and the node's
+		// presence is beaten. All run on the heartbeat cadence, a third of
+		// the lease TTL, so a dead node is noticed within one TTL of its last
+		// heartbeat. It starts last, once every dependency it reads, the
+		// consumption ledger among them, is installed: the setters are not
+		// synchronized against the sweep goroutine.
+		if sweeper, sweepOK := agentSvc.(jobSweeper); sweepOK {
+			s.startOrchestrationSweeps(sweeper, leaseTTL/3)
+		}
 	}
 
 	// Attach to the QuicBaaS facade.
@@ -1114,6 +1163,9 @@ func (s *Server) startOrchestrationSweeps(sweeper jobSweeper, interval time.Dura
 	ctx, stop := context.WithCancel(context.Background())
 	sweeps := &orchestrationSweeps{stop: stop, done: make(chan struct{})}
 	s.orchSweeps = sweeps
+	if s.orchSweepStarting != nil {
+		s.orchSweepStarting(sweeper)
+	}
 	go func() {
 		defer close(sweeps.done)
 		ticker := time.NewTicker(interval)

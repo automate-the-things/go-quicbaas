@@ -16,6 +16,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"sort"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -23,6 +26,7 @@ import (
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // GetKVStore returns a KVStore for the given shard backed by the qrdb SDK.
@@ -64,7 +68,7 @@ func newSDKKVStore(client *qrdbsdk.Client, shardID uint64) interfaces.KVStore {
 		shardID: shardID,
 	}
 	if g, ok := client.KV().(transport.GuardedKVClient); ok {
-		return &guardedSDKKVStore{sdkKVStore: base, guarded: g}
+		return &guardedSDKKVStore{sdkKVStore: base, guarded: g, tx: client.Transaction()}
 	}
 	return &base
 }
@@ -96,12 +100,54 @@ func (s *sdkKVStore) ExecuteBatch(ctx context.Context, ops []transport.Op) error
 type guardedSDKKVStore struct {
 	sdkKVStore
 	guarded transport.GuardedKVClient
+	tx      transport.TransactionClient
 }
 
 // CompareAndSwap replaces key's value with next only while it still holds
 // expected, arbitrated in the store. An absent key is left absent.
 func (s *guardedSDKKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	return s.guarded.CompareAndSwap(ctx, key, expected, next)
+}
+
+// CommitIfCurrent commits puts in one go-qrdb transaction that applies only
+// while every guard key still holds its value. committed=false means a guard
+// no longer matched and nothing was written.
+func (s *guardedSDKKVStore) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	return commitIfCurrent(ctx, s.tx, guards, puts)
+}
+
+// commitIfCurrent runs guards and puts as one go-qrdb transaction: each guard
+// is a value-equal compare, each put an OpPut, and the failure branch is
+// empty, so a failed compare writes nothing. A store with no transaction
+// client refuses with kvstore.ErrNoTransaction.
+func commitIfCurrent(ctx context.Context, client transport.TransactionClient, guards, puts map[string][]byte) (bool, error) {
+	if client == nil {
+		return false, kvstore.ErrNoTransaction
+	}
+	req := &transport.TransactionRequest{}
+	for _, key := range slices.Sorted(maps.Keys(guards)) {
+		req.Compares = append(req.Compares, transport.Compare{
+			Key:    []byte(key),
+			Target: transport.CompareValue,
+			Result: transport.CompareEqual,
+			Value:  guards[key],
+		})
+	}
+	for _, key := range slices.Sorted(maps.Keys(puts)) {
+		req.SuccessOps = append(req.SuccessOps, transport.Op{
+			Type:  transport.OpPut,
+			Key:   []byte(key),
+			Value: puts[key],
+		})
+	}
+	resp, err := client.ExecuteTransaction(ctx, req)
+	if err != nil {
+		return false, fmt.Errorf("guarded commit of %d keys: %w", len(puts), err)
+	}
+	if resp == nil {
+		return false, errors.New("guarded commit: the transaction returned no response")
+	}
+	return resp.Succeeded, nil
 }
 
 // PutIfAbsent stores value only when key is absent, arbitrated in the store.

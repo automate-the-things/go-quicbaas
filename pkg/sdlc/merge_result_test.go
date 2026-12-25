@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,14 +71,126 @@ func TestMergeResult_ABranchLevelWithItsBaseCostsTheRefreshAndTheCount(t *testin
 	if len(container.fetches) != 1 {
 		t.Fatalf("fetches = %+v, want exactly the refresh of the base", container.fetches)
 	}
-	if got := container.fetches[0]; got.Remote != gitRemote || len(got.Refs) != 1 || got.Refs[0] != "main" {
-		t.Errorf("the refresh fetched %+v, want just the base from %q", got, gitRemote)
+	if got := container.fetches[0]; got.Remote != testOrchProject().Git.RepoURL || len(got.Refs) != 1 || got.Refs[0] != "+refs/heads/main:refs/remotes/origin/main" {
+		t.Errorf("the refresh fetched %+v, want just the base from %q", got, testOrchProject().Git.RepoURL)
 	}
 	if err := merged.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 	if len(container.worktreeRemovals) != 0 {
 		t.Errorf("a level branch removed a worktree it never made: %v", container.worktreeRemovals)
+	}
+}
+
+// TestFetchBase_ReadsTheBaseWithNoRepositoryConfig pins where the base comes
+// from: one ls-remote of the binding's repository by a git that reads no
+// checkout, global or system config, and a checkout that must hold the
+// answered commit.
+func TestFetchBase_ReadsTheBaseWithNoRepositoryConfig(t *testing.T) {
+	container := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), baseHead: "base-head-remote"}
+	pub := newTestPublisher(container, nil)
+
+	got, err := pub.FetchBase(testPublishPlan())
+	if err != nil {
+		t.Fatalf("FetchBase: %v", err)
+	}
+	if got != "base-head-remote" {
+		t.Errorf("FetchBase answered %q, want the base as the binding's repository names it", got)
+	}
+	if len(container.lsRemotes) != 1 {
+		t.Fatalf("ls-remotes = %+v, want exactly one read of the base", container.lsRemotes)
+	}
+	call := container.lsRemotes[0]
+	if call.Remote != testOrchProject().Git.RepoURL || call.Ref != "refs/heads/main" {
+		t.Errorf("ls-remote asked %q for %q, want %q for refs/heads/main", call.Remote, call.Ref, testOrchProject().Git.RepoURL)
+	}
+	for key, want := range map[string]string{
+		"GIT_DIR":             "/dev/null/no-repository",
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL":   "/dev/null",
+	} {
+		if call.Env[key] != want {
+			t.Errorf("ls-remote ran with %s=%q, want %q", key, call.Env[key], want)
+		}
+	}
+
+	missing := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), baseMissing: true}
+	got, err = newTestPublisher(missing, nil).FetchBase(testPublishPlan())
+	var cmdErr *PublishCommandError
+	if !errors.As(err, &cmdErr) {
+		t.Fatalf("FetchBase on a checkout lacking the base answered %q, %v; want a *PublishCommandError", got, err)
+	}
+	if got != "" {
+		t.Errorf("FetchBase refused but still answered %q", got)
+	}
+}
+
+// TestFetchBase_RefusesACredentialedURLBeforeRunningGit: the merge-result
+// lookup runs with GIT_CONFIG_NOSYSTEM, so the worker image's system-scope
+// transfer.credentialsInUrl=die cannot refuse a credentialed binding URL
+// there (go-quicbaas#3605). FetchBase refuses it before any git runs and never
+// echoes the URL; a clean URL's isolated lookup still carries git's own
+// refusal on its command line.
+func TestFetchBase_RefusesACredentialedURLBeforeRunningGit(t *testing.T) {
+	for name, repoURL := range map[string]string{
+		"user and password": "https://bot:probe-secret-token@" + "git.example.com/acme/api.git",
+		"token as the user": "https://probe-secret-token@" + "git.example.com/acme/api.git",
+		"upper-case scheme": "HTTPS://bot:probe-secret-token@" + "git.example.com/acme/api.git",
+		"plain http":        "http://bot:probe-secret-token@" + "git.example.com/acme/api.git",
+	} {
+		t.Run(name, func(t *testing.T) {
+			container := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), baseHead: "base-head-remote"}
+			pub := newTestPublisher(container, nil)
+			pub.project.Git.RepoURL = repoURL
+
+			got, err := pub.FetchBase(testPublishPlan())
+			var cmdErr *PublishCommandError
+			if !errors.As(err, &cmdErr) {
+				t.Fatalf("FetchBase of a credentialed URL answered %q, %v; want a *PublishCommandError", got, err)
+			}
+			if got != "" {
+				t.Errorf("FetchBase refused but still answered %q", got)
+			}
+			if strings.Contains(err.Error(), "probe-secret-token") {
+				t.Errorf("the refusal echoes the credential: %v", err)
+			}
+			if len(container.lsRemotes) != 0 {
+				t.Errorf("ls-remote ran with the credentialed URL: %+v", container.lsRemotes)
+			}
+			for _, e := range container.execs {
+				if strings.Contains(strings.Join(e.Cmd, " "), "probe-secret-token") {
+					t.Errorf("a command ran with the credentialed URL: %v", e.Cmd)
+				}
+			}
+		})
+	}
+
+	container := &fakeContainer{checkout: path.Join(orchestration.WorkspaceCheckoutRoot, "api"), baseHead: "base-head-remote"}
+	if _, err := newTestPublisher(container, nil).FetchBase(testPublishPlan()); err != nil {
+		t.Fatalf("FetchBase of a clean URL: %v", err)
+	}
+	if len(container.lsRemotes) != 1 {
+		t.Fatalf("ls-remotes = %+v, want exactly one read of the base", container.lsRemotes)
+	}
+	if !slices.Contains(container.lsRemotes[0].Config, "transfer.credentialsInUrl=die") {
+		t.Errorf("the isolated lookup ran without transfer.credentialsInUrl=die: %v", container.lsRemotes[0].Config)
+	}
+}
+
+func TestRepoURLCarriesCredential(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://git.example.com/acme/api.git":             false,
+		"https://bot:pw@" + "git.example.com/acme/api.git": true,
+		"https://bot@git.example.com/acme/api.git":         true,
+		"https://git.example.com/acme/a@b.git":             false,
+		"https://git.example.com?x=a@b":                    false,
+		"git@git.example.com:acme/api.git":                 false,
+		"ssh://git@git.example.com/acme/api.git":           false,
+		"":                                                 false,
+	} {
+		if got := repoURLCarriesCredential(raw); got != want {
+			t.Errorf("repoURLCarriesCredential(%q) = %v, want %v", raw, got, want)
+		}
 	}
 }
 
@@ -537,12 +650,12 @@ func TestMergeResult_ABaseTheContainerCannotResolveIsRefused(t *testing.T) {
 						counted = true
 						return tc.result, nil
 					}
-					// THE FETCH HAS TO LAND ON A COMMIT for the count to be
+					// THE BASE HAS TO RESOLVE TO A COMMIT for the count to be
 					// reached at all. A container that answered nothing here
 					// would refuse in FetchBase, and this test would pass
 					// without the count ever running.
-					if len(spec.Cmd) > 2 && spec.Cmd[1] == "rev-parse" && spec.Cmd[2] == "FETCH_HEAD" {
-						return &orchestration.ExecResult{Stdout: defaultBaseHead + "\n"}, nil
+					if n := len(spec.Cmd); n > 4 && spec.Cmd[n-4] == "ls-remote" {
+						return &orchestration.ExecResult{Stdout: defaultBaseHead + "\t" + spec.Cmd[len(spec.Cmd)-1] + "\n"}, nil
 					}
 					return &orchestration.ExecResult{}, nil
 				},

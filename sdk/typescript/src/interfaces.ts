@@ -166,24 +166,16 @@ import type {
   DisableFleetNodeResponse,
   EnableFleetNodeRequest,
   EnableFleetNodeResponse,
-  RekeyRequest,
-  RekeyResponse,
   RotateKeyResponse,
-  RotateRootKeyResponse,
   RotateSecretResponse,
   RotateSessionAccountRequest,
   RotateSessionAccountResponse,
   ListSecretVersionsResponse,
   SetDefaultKeyResponse,
-  SealInitRequest,
-  SealInitResponse,
-  SealStatus,
   BarrierStatusResponse,
   BarrierInitRequest,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierUnsealShareRequest,
   BarrierUnsealShareResponse,
   BarrierUnsealSharesRequest,
@@ -251,8 +243,6 @@ import type {
   StoreSecretRequest,
   SubscribeSessionEventsRequest,
   Task,
-  UnsealRequest,
-  UnsealResponse,
   WorkflowDefinition,
   AttentionItem,
   AttentionResolveRequest,
@@ -2369,13 +2359,12 @@ export interface SecretsClient {
 }
 
 // ---------------------------------------------------------------------------
-// Barrier sub-client (replaces SealClient)
+// Barrier sub-client
 // ---------------------------------------------------------------------------
 
 // BarrierClient manages the cryptographic barrier that protects data at
 // rest. Paths: /api/v1/barrier. Mirrors go-qrdb's transport.BarrierClient
-// surface. Replaces the legacy SealClient interface; existing
-// SealClient-typed callers continue to work via the deprecation alias below.
+// surface. The barrier is go-qrdb's; the SDK has no seal client of its own.
 export interface BarrierClient {
   // status returns the current sealed/unsealed state of the barrier.
   // Maps to GET /api/v1/barrier/status.
@@ -2394,9 +2383,6 @@ export interface BarrierClient {
   // Maps to POST /api/v1/barrier/seal.
   seal(req?: BarrierSealRequest): Promise<void>;
 
-  // initializeShamir initialises the barrier with Shamir secret sharing.
-  // Maps to POST /api/v1/barrier/shamir/initialize.
-  initializeShamir(req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse>;
 
   // unsealWithShare submits a single Shamir share toward the unseal threshold.
   // Maps to POST /api/v1/barrier/shamir/unseal-share.
@@ -2478,25 +2464,6 @@ export interface TenantBarrierClient {
   // tenantBarrierStatus returns the current state of the tenant's barrier.
   // Maps to GET /api/v1/tenants/{id}/barrier/status.
   tenantBarrierStatus(tenantId: string): Promise<TenantBarrierStatusResponse>;
-}
-
-/**
- * SealClient is the legacy alias for BarrierClient. Its surface is preserved
- * for one release so existing callers continue to compile. New code must use
- * BarrierClient directly.
- *
- * The runtime RestSealClient wraps RestBarrierClient and emits a single
- * deprecation warning per construction. See rest.ts for the implementation.
- *
- * @deprecated Use BarrierClient. The Seal* surface will be removed one
- *   release after the Barrier unification ships.
- */
-export interface SealClient {
-  status(): Promise<SealStatus>;
-  unseal(req: UnsealRequest): Promise<UnsealResponse>;
-  seal(): Promise<void>;
-  rekey(req: RekeyRequest): Promise<RekeyResponse>;
-  rotateRootKey(): Promise<RotateRootKeyResponse>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2834,7 +2801,7 @@ export interface Client {
   /**
    * PIV slots of an xkms backend: list slots, generate keys and CSRs, and
    * store, read or delete slot certificates (/api/v1/xkms/piv/slots*).
-   * Null on transports that do not carry it.
+   * Rejects with a typed error on transports that do not carry it.
    */
   readonly piv: PIVClient;
   /**
@@ -2901,7 +2868,7 @@ export interface Client {
   readonly dynamicSecrets: DynamicSecretsClient;
   /**
    * barrier is the canonical surface for sealed-storage operations.
-   * Replaces the legacy seal accessor; new code must use barrier.
+   * The barrier is go-qrdb's; there is no separate seal accessor.
    */
   readonly barrier: BarrierClient;
   /**
@@ -2922,11 +2889,6 @@ export interface Client {
   readonly cluster: ClusterClient;
   /** Path: /api/v1/backups */
   readonly backups: BackupClient;
-  /**
-   * @deprecated Use barrier. Kept for one release so existing callers
-   * continue to compile. The seal accessor proxies to barrier.
-   */
-  readonly seal: SealClient;
   /**
    * sshKeys is the legacy flat accessor for backward compatibility.
    * Existing callers using client.sshKeys.list()/create()/get()/remove()

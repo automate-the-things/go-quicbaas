@@ -1,7 +1,7 @@
 # QuicBaaS production image: multi-stage build of a static binary.
 
 # Build arguments
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG DATE=unknown
@@ -26,7 +26,7 @@ COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then . /run/secrets/gomodauth; fi; \
-    go mod download
+    for i in 1 2 3; do go mod download && break; [ $i = 3 ] && exit 1; sleep 15; done
 
 # Copy source code
 COPY . .
@@ -50,11 +50,14 @@ RUN CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=f
 RUN file quicbaasd && file quicbaas
 
 # Stage 2: minimal runtime.
-FROM alpine:3.24.1
+FROM alpine:3.25.0
 
 # Runtime dependencies, patched; the daemon runs worker and train containers through the docker CLI and needs git.
+# The build runs both, so an image without them fails here, not at the first SDLC job.
 RUN apk upgrade --no-cache && \
-    apk --no-cache add ca-certificates tzdata docker-cli git
+    apk --no-cache add ca-certificates tzdata docker-cli git && \
+    docker --version && \
+    git --version
 
 # Create non-root user
 RUN addgroup -g 1000 quicbaas && \

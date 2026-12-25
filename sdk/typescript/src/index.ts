@@ -37,8 +37,6 @@ export type {
   BootstrapClient,
   ClusterClient,
   BackupClient,
-  /** @deprecated Use BarrierClient. */
-  SealClient,
   SecretsClient,
   UpdateUserRequest,
   UpdateTenantRequest,
@@ -256,7 +254,6 @@ export type {
   ReviewerSelection,
   AdoptIssueRequest,
   Adoption,
-  MergeTrainPolicy,
   ClusteringPolicy,
   ProjectBinding,
   FileIssueRequest,

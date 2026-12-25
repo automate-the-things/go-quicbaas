@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -703,15 +704,19 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
 	// Writes run as the system admin, reads as the tenant's admin.
+	sys := cluster
 	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	for _, format := range []string{"csv", "xml"} {
 		t.Run(format+"_refused", func(t *testing.T) {
+			// The format is checked after the caller (go-quicbaas#2945): the
+			// tenant admin's own export request is refused for its format.
+			caller, callerTenant, userID := ownExportCaller(t, sys)
 			body, err := json.Marshal(ExportRequest{Format: format})
 			require.NoError(t, err)
 
-			resp, err := cluster.rawPost(
-				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+generateGDPRUserID()+"/gdpr/export",
+			resp, err := caller.rawPost(
+				caller.httpEndpoint+"/api/v1/tenants/"+callerTenant+"/users/"+userID+"/gdpr/export",
 				"application/json",
 				bytes.NewReader(body),
 			)
@@ -722,9 +727,35 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 		})
 	}
 
+	// Another account's export request keeps the tenant-admin grant,
+	// tenants:delete in the URL tenant (owner ruling 361c): the tenant's own
+	// admin holds it and is accepted, and the system admin is refused outside
+	// its tenant (go-quicbaas#2945).
+	for name, want := range map[string]int{"tenant_admin": http.StatusAccepted, "system_admin": http.StatusForbidden} {
+		caller := cluster
+		if name == "system_admin" {
+			caller = sys
+		}
+		t.Run("another_account_"+name, func(t *testing.T) {
+			otherID := createTestUser(t, sys, tenantID, generateGDPRUserID())
+			body, err := json.Marshal(ExportRequest{Format: "json"})
+			require.NoError(t, err)
+
+			resp, err := caller.rawPost(
+				caller.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+otherID+"/gdpr/export",
+				"application/json",
+				bytes.NewReader(body),
+			)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			assert.Equal(t, want, resp.StatusCode, "another account's export request as the %s", name)
+		})
+	}
+
 	for _, format := range []string{"json"} {
 		t.Run(format, func(t *testing.T) {
-			userID := generateGDPRUserID()
+			cluster, tenantID, userID := ownExportCaller(t, sys)
 
 			exportReq := ExportRequest{
 				Format: format,
@@ -762,12 +793,8 @@ func TestGDPR_RequestExport_DuplicatePending(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := sharedGDPRTenantID(t, cluster)
-	defer cleanupTestTenant(t, cluster, tenantID)
-	// Writes run as the system admin, reads as the tenant's admin.
-	cluster = cluster.asGDPRCaller(t, tenantID)
-
-	userID := generateGDPRUserID()
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Request first export
 	exportReq := ExportRequest{
@@ -808,12 +835,8 @@ func TestGDPR_GetExportStatus_Transitions(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := sharedGDPRTenantID(t, cluster)
-	defer cleanupTestTenant(t, cluster, tenantID)
-	// Writes run as the system admin, reads as the tenant's admin.
-	cluster = cluster.asGDPRCaller(t, tenantID)
-
-	userID := generateGDPRUserID()
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Request export
 	exportReq := ExportRequest{
@@ -886,15 +909,9 @@ func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := sharedGDPRTenantID(t, cluster)
-	defer cleanupTestTenant(t, cluster, tenantID)
-
-	userID := generateGDPRUserID()
-
-	// Create user with some data
-	userID = createTestUser(t, cluster, tenantID, userID)
-	// Writes run as the system admin, reads as the tenant's admin.
-	cluster = cluster.asGDPRCaller(t, tenantID)
+	// The tenant's admin requests its own export (ownExportCaller); the
+	// consents below are its account's data.
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Grant some consents
 	for _, purpose := range []string{"marketing", "analytics"} {
@@ -954,14 +971,9 @@ func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := sharedGDPRTenantID(t, cluster)
-	defer cleanupTestTenant(t, cluster, tenantID)
-
-	userID := generateGDPRUserID()
-	userID = createTestUser(t, cluster, tenantID, userID)
-	// Writes run as the system admin, reads as the tenant's admin.
+	// The tenant's admin requests its own export (ownExportCaller).
 	sys := cluster
-	cluster = cluster.asGDPRCaller(t, tenantID)
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Grant consent
 	consent := ConsentRequest{Purpose: "marketing", Version: "1.0"}
@@ -1010,12 +1022,12 @@ func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
 		body, err := json.Marshal(exportReq)
 		require.NoError(t, err)
 
-		// Need different user to avoid duplicate pending conflict
-		userID2 := generateGDPRUserID()
-		userID2 = createTestUser(t, sys, tenantID, userID2)
+		// Another tenant's admin, so that IncludeOnly's pending export is
+		// not a duplicate: each admin exports only its own account.
+		cluster2, tenantID2, userID2 := ownExportCaller(t, sys)
 
-		resp, err := cluster.rawPost(
-			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID2+"/gdpr/export",
+		resp, err := cluster2.rawPost(
+			cluster2.httpEndpoint+"/api/v1/tenants/"+tenantID2+"/users/"+userID2+"/gdpr/export",
 			"application/json",
 			bytes.NewReader(body),
 		)
@@ -1250,10 +1262,10 @@ func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
 	assert.NotNil(t, cancelResult.CancelledAt, "CancelledAt should be set")
 }
 
-// TestGDPR_CancelDeletion_AfterProcessing tests that a deletion request is
+// TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel tests that a deletion request is
 // not processed on submission, that cancelling it records the authenticated
 // caller, and that a request no longer pending cannot be cancelled again.
-func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
+func TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
@@ -1366,8 +1378,10 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, resp.StatusCode, "Should not be able to cancel a request that is no longer pending")
 }
 
-// TestGDPR_ProcessDeletion_Success tests successful data deletion processing.
-func TestGDPR_ProcessDeletion_Success(t *testing.T) {
+// TestGDPR_RequestDeletion_StaysPendingDuringGracePeriod files a deletion
+// request with a zero grace period: the request takes the default window and
+// stays pending, so the user and their consent stay in place.
+func TestGDPR_RequestDeletion_StaysPendingDuringGracePeriod(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
@@ -1463,12 +1477,12 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	assert.Equal(t, "granted", consentResult.Status)
 }
 
-// TestGDPR_ProcessDeletion_PartialCategories files a deletion of one category
+// TestGDPR_RequestDeletion_PartialCategoriesStayPending files a deletion of one category
 // with a zero grace period: the request takes the default window, records the
 // category asked for, and stays pending, so the user and their consents stay
 // in place. Processing after the window is covered by the pkg/iam
 // ProcessDeletion tests.
-func TestGDPR_ProcessDeletion_PartialCategories(t *testing.T) {
+func TestGDPR_RequestDeletion_PartialCategoriesStayPending(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
@@ -1522,12 +1536,12 @@ func TestGDPR_ProcessDeletion_PartialCategories(t *testing.T) {
 	assert.NotEmpty(t, consents, "Consents should exist during the grace period")
 }
 
-// TestGDPR_ProcessDeletion_PreserveCategories files a deletion that preserves
+// TestGDPR_RequestDeletion_PreserveCategoriesStayPending files a deletion that preserves
 // two categories with a zero grace period: the request takes the default
 // window, records the preserved categories, and stays pending, so the user's
 // consents stay in place. Processing after the window is covered by the
 // pkg/iam ProcessDeletion tests.
-func TestGDPR_ProcessDeletion_PreserveCategories(t *testing.T) {
+func TestGDPR_RequestDeletion_PreserveCategoriesStayPending(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
@@ -1760,10 +1774,8 @@ func TestGDPR_RequestDataExport(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := sharedGDPRTenantID(t, cluster)
-	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// Writes run as the system admin, reads as the tenant's admin.
-	cluster = cluster.asGDPRCaller(t, tenantID)
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	exportReq := ExportRequest{
 		Format: "json",
@@ -1796,10 +1808,8 @@ func TestGDPR_GetExportStatus(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := sharedGDPRTenantID(t, cluster)
-	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// Writes run as the system admin, reads as the tenant's admin.
-	cluster = cluster.asGDPRCaller(t, tenantID)
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Request export
 	exportReq := ExportRequest{
@@ -1940,10 +1950,8 @@ func TestGDPR_SelectiveExport(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := sharedGDPRTenantID(t, cluster)
-	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// Writes run as the system admin, reads as the tenant's admin.
-	cluster = cluster.asGDPRCaller(t, tenantID)
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Request export with specific categories
 	exportReq := ExportRequest{
@@ -2066,18 +2074,16 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 
 // TestGDPR_ExportFormats tests that only JSON exports are accepted (#1724).
 func TestGDPR_ExportFormats(t *testing.T) {
-	cluster := setupGDPRCluster(t)
-	defer cluster.Close()
-
-	tenantID := sharedGDPRTenantID(t, cluster)
-	// Writes run as the system admin, reads as the tenant's admin.
-	sys := cluster
-	cluster = cluster.asGDPRCaller(t, tenantID)
+	sys := setupGDPRCluster(t)
+	defer sys.Close()
 
 	formats := []string{"json", "csv", "xml"}
 
 	for _, format := range formats {
-		userID := createTestUser(t, sys, tenantID, generateGDPRUserID())
+		// The format is checked after the caller (go-quicbaas#2945), so every
+		// format is the tenant admin's own export (ownExportCaller): a CSV or
+		// XML request is then refused for its format alone.
+		caller, callerTenant, userID := ownExportCaller(t, sys)
 
 		exportReq := ExportRequest{
 			Format: format,
@@ -2086,8 +2092,8 @@ func TestGDPR_ExportFormats(t *testing.T) {
 		body, err := json.Marshal(exportReq)
 		require.NoError(t, err)
 
-		resp, err := cluster.rawPost(
-			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
+		resp, err := caller.rawPost(
+			caller.httpEndpoint+"/api/v1/tenants/"+callerTenant+"/users/"+userID+"/gdpr/export",
 			"application/json",
 			bytes.NewReader(body),
 		)
@@ -2140,7 +2146,7 @@ func createTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 	require.NoError(t, err)
 
 	resp, err := cluster.rawPost(
-		cluster.httpEndpoint+"/api/v1/tenants",
+		helpers.TenantWriteEndpoint(context.Background(), cluster.httpEndpoint)+"/api/v1/tenants",
 		"application/json",
 		bytes.NewReader(body),
 	)
@@ -2163,6 +2169,23 @@ func sharedGDPRTenantID(t *testing.T, cluster *testCluster) string {
 	return provisionSharedTenant(t, cluster.httpEndpoint, "gdpr", generateUniqueTenantID).id
 }
 
+// ownExportCaller returns the asGDPRCaller view of a fresh tenant, that
+// tenant and the account ID of its admin, the caller the view's export
+// requests run as. The system admin is refused a tenant's export requests
+// (go-quicbaas#2945), so the export tests run as the tenant's own admin and
+// export its own account, which needs only the route's users:read; another
+// account's export keeps the tenant-admin grant, tenants:delete in the URL
+// tenant (owner ruling 361c, TestGDPR_RequestExport_AllFormats). The
+// tenant is the test's own so that no other test's pending export makes its
+// request a duplicate; asTenantAdmin provisions it and deletes it when t
+// ends.
+func ownExportCaller(t *testing.T, cluster *testCluster) (*testCluster, string, string) {
+	t.Helper()
+	tenantID := generateUniqueTenantID()
+	view := cluster.asGDPRCaller(t, tenantID)
+	return view, tenantID, cluster.tenantAdminAccountID(t, tenantID)
+}
+
 // cleanupTestTenant removes a test tenant.
 func cleanupTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 	t.Helper()
@@ -2173,7 +2196,7 @@ func cleanupTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 
 	req, err := http.NewRequest(
 		http.MethodDelete,
-		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID,
+		helpers.TenantWriteEndpoint(context.Background(), cluster.httpEndpoint)+"/api/v1/tenants/"+tenantID,
 		nil,
 	)
 	if err != nil {
@@ -2198,6 +2221,8 @@ func createTestUser(t *testing.T, cluster *testCluster, tenantID, name string) s
 		"email":    name + "@test.local",
 		"username": "gdpr-" + name,
 		"name":     "GDPR Test User " + name,
+		// A create must name at least one role (#75).
+		"roles": fixtureRoles(tenantID),
 	}
 
 	body, err := json.Marshal(user)

@@ -23,7 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/tenantctx"
 )
 
 // fakeSessions is the orchestrator a smoke drives.
@@ -42,7 +42,7 @@ type fakeSessions struct {
 func (f *fakeSessions) SpawnSession(ctx context.Context, req *orchestration.SpawnSessionRequest) (*orchestration.SpawnSessionResponse, error) {
 	f.spawned = req
 	f.spawnTenant = orchestration.TenantFromContext(ctx)
-	f.boundTenant, _ = tenantctx.Lookup(ctx)
+	f.boundTenant, _ = tenantctx.FromContext(ctx, "smoke")
 	f.strict = orchestration.HostAffinityStrictFromContext(ctx)
 	if f.spawnErr != nil {
 		return nil, f.spawnErr

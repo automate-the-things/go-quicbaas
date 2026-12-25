@@ -154,9 +154,9 @@ func TestServer_QRDBCredentialServicer_NilWhenCeremonyServicesUnset(t *testing.T
 func TestServer_BuildQRDBRegisterOptions_EmptyWhenNoServices(t *testing.T) {
 	srv := withTempServer(t)
 	opts := srv.buildQRDBRegisterOptions()
-	// The barrier, user, user-auth-factor, backup and time-series lazy proxies
+	// The barrier, user, user-auth-factor, backup, DEK and time-series lazy proxies
 	// are always registered; the conditional credential/ceremony options are absent.
-	assert.Len(t, opts, 5, "only the always-on barrier/user-surface/backup/timeseries proxy options expected when ceremonyServices is nil")
+	assert.Len(t, opts, 6+len(srv.qrdbRAGRegisterOptions()), "only the always-on barrier/user-surface/backup/dek/timeseries proxy options expected when ceremonyServices is nil")
 }
 
 func TestServer_RegisterQRDBService_RegistersWithoutPanic(t *testing.T) {
@@ -412,8 +412,7 @@ func TestIAMComponents_GetSessionStorage_NonNilIAMVariant(t *testing.T) {
 }
 
 func TestIAMComponents_GetAuditLogger_NonNilIAMVariant(t *testing.T) {
-	al, err := iam.NewAuditLogger()
-	require.NoError(t, err)
+	al := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c := &iamComponents{auditLogger: al}
 	assert.NotNil(t, c.GetAuditLogger())
 }

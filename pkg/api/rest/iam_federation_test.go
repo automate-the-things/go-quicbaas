@@ -44,11 +44,14 @@ type mockFederationManager struct {
 	beginLoginErr       error
 	handleCallbackErr   error
 	linkAccountErr      error
+	linkAccountToken    string
+	linkAccountCode     string
 	unlinkAccountErr    error
 	getUserLinksErr     error
-	beginLoginRedirect  *iam.LoginRedirect
-	callbackResult      *iam.FederationResult
-	linkAccountToken    string
+	// userLinks is what GetUserLinks answers.
+	userLinks          []*iam.FederatedIdentity
+	beginLoginRedirect *iam.LoginRedirect
+	callbackResult     *iam.FederationResult
 	// linkedProviders names the provider IDs that have linked accounts.
 	linkedProviders map[string]bool
 	hasLinksErr     error
@@ -194,6 +197,12 @@ func (m *mockFederationManager) LinkAccount(ctx context.Context, userID uint64, 
 	return nil
 }
 
+// LinkAccountWithCode records the auth code it is asked to exchange and link.
+func (m *mockFederationManager) LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error {
+	m.linkAccountCode = authCode
+	return m.linkAccountErr
+}
+
 func (m *mockFederationManager) UnlinkAccount(ctx context.Context, userID uint64, tenantID, providerID string) error {
 	if m.unlinkAccountErr != nil {
 		return m.unlinkAccountErr
@@ -212,6 +221,9 @@ func (m *mockFederationManager) HasProviderLinks(_ context.Context, _, providerI
 func (m *mockFederationManager) GetUserLinks(ctx context.Context, userID uint64, tenantID string) ([]*iam.FederatedIdentity, error) {
 	if m.getUserLinksErr != nil {
 		return nil, m.getUserLinksErr
+	}
+	if m.userLinks != nil {
+		return m.userLinks, nil
 	}
 	return []*iam.FederatedIdentity{}, nil
 }
@@ -324,13 +336,13 @@ func TestRegisterProvider_Success(t *testing.T) {
 	assert.Equal(t, "tenant123", resp.TenantID)
 	assert.Equal(t, "google-client-id", resp.ClientID)
 	assert.Equal(t, "https://www.googleapis.com/oauth2/v3/certs", resp.JWKSURL)
+
 	var stored *iam.ExternalProvider
 	for _, p := range fedMgr.providers {
 		stored = p
 	}
 	require.NotNil(t, stored)
-	assert.Equal(t, "https://www.googleapis.com/oauth2/v3/certs", stored.JWKSURL,
-		"the stored provider must carry the registered JWKS URL")
+	assert.Equal(t, "https://www.googleapis.com/oauth2/v3/certs", stored.JWKSURL, "the stored provider must carry the registered JWKS URL")
 }
 
 // TestRegisterProvider_MissingTenantID tests provider registration with missing tenant ID.
@@ -1254,6 +1266,7 @@ func TestUnlinkAccount_Success(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -1309,6 +1322,7 @@ func TestUnlinkAccount_MissingProviderID(t *testing.T) {
 	rctx.URLParams.Add("tenant_id", "tenant123")
 	rctx.URLParams.Add("user_id", "10123")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -1780,6 +1794,60 @@ func TestHandleFederatedCallback_ServiceError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
+// failingTakeKV refuses every guarded delete with a backend error whose text
+// must never reach a caller.
+type failingTakeKV struct {
+	*introspectMemKV
+	err error
+}
+
+func (k *failingTakeKV) CompareAndDelete(context.Context, string, []byte) (bool, error) {
+	return false, k.err
+}
+
+// TestHandleFederatedCallback_FailedStateTakeIsSanitized drives a real
+// federation manager whose state store cannot consume the state: the callback
+// answers a server error with a stable sentence, and the backend's text stays
+// out of the response (#3661).
+func TestHandleFederatedCallback_FailedStateTakeIsSanitized(t *testing.T) {
+	const backendText = "shard 7 raft log corrupt at /var/lib/quicbaas/secret-path"
+	states := iam.NewBackendStateStorage(&failingTakeKV{introspectMemKV: newIntrospectMemKV(), err: errors.New(backendText)}, nil)
+	realMgr, err := iam.NewFederationManager(
+		iam.WithProviderStorage(iam.NewMemoryProviderStorage()),
+		iam.WithLinkStorage(iam.NewMemoryFederationStorage()),
+		iam.WithStateStorage(states),
+		iam.WithFederationIdentityStore(&iam.IdentityStore{}),
+	)
+	require.NoError(t, err)
+	state := &iam.LoginState{
+		Nonce:      "state-take-fails",
+		TenantID:   "tenant123",
+		ProviderID: "provider-1",
+		ExpiresAt:  time.Now().Add(5 * time.Minute),
+	}
+	require.NoError(t, states.SaveState(context.Background(), state))
+
+	_, callbackErr := realMgr.HandleCallback(context.Background(), state.Nonce, "auth_code_123")
+	require.Error(t, callbackErr)
+
+	fedMgr := newMockFederationManager()
+	fedMgr.handleCallbackErr = callbackErr
+	handler, _ := createFederationTestHandler(fedMgr)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers/tenant123/google/callback?code=auth_code_123&state="+state.Nonce, nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("tenant_id", "tenant123")
+	rctx.URLParams.Add("provider_name", "google")
+	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+
+	rec := httptest.NewRecorder()
+	handler.HandleFederatedCallback(rec, req)
+
+	assert.GreaterOrEqual(t, rec.Code, http.StatusInternalServerError)
+	assert.NotContains(t, rec.Body.String(), backendText)
+	assert.NotContains(t, rec.Body.String(), "raft log corrupt")
+}
+
 // TestLinkAccount_ServiceError tests account linking with service error.
 func TestLinkAccount_ServiceError(t *testing.T) {
 	fedMgr := newMockFederationManager()
@@ -1819,6 +1887,7 @@ func TestUnlinkAccount_ServiceError(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -2217,35 +2286,6 @@ func TestLinkAccount_WithAccessToken(t *testing.T) {
 	assert.Equal(t, "google_user_123", resp.ExternalID)
 }
 
-// TestLinkAccount_ForwardsAccessTokenToManager verifies that the handler
-// passes the request's access_token to the federation manager, which needs it
-// to read the provider's claims.
-func TestLinkAccount_ForwardsAccessTokenToManager(t *testing.T) {
-	fedMgr := newMockFederationManager()
-	handler, _ := createFederationTestHandler(fedMgr)
-
-	body := LinkAccountOptions{
-		ProviderID:  "prov_google",
-		ExternalID:  "google_user_123",
-		AccessToken: "provider_access_token",
-	}
-	bodyBytes, _ := json.Marshal(body)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant123/users/user123/links", bytes.NewReader(bodyBytes))
-	req.Header.Set("Content-Type", "application/json")
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("tenant_id", "tenant123")
-	rctx.URLParams.Add("user_id", "10123")
-	req = req.WithContext(callerRouteContext(req.Context(), rctx))
-
-	rec := httptest.NewRecorder()
-	handler.LinkAccount(rec, req)
-
-	assert.Equal(t, http.StatusCreated, rec.Code)
-	assert.Equal(t, "provider_access_token", fedMgr.linkAccountToken)
-}
-
 // fedErrorReader is a reader that always returns an error.
 type fedErrorReader struct{}
 
@@ -2520,6 +2560,7 @@ func TestUnlinkAccount_FederationManagerError(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -2715,6 +2756,7 @@ func TestUnlinkAccount_FederationManagerNotAvailable(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
