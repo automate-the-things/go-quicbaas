@@ -54,6 +54,14 @@ var ErrCertCorrupted = qberrors.New(
 var ErrChainCorrupted = qberrors.New(
 	qberrors.ErrDataLoss, "certstore", "stored certificate chain data is corrupted")
 
+// ErrStorageOpen indicates a failure opening the certificate records.
+var ErrStorageOpen = qberrors.New(
+	qberrors.ErrStorage, "certstore", "failed to open certificate storage")
+
+// ErrStorageGet indicates a failure reading from the KVStore.
+var ErrStorageGet = qberrors.New(
+	qberrors.ErrStorage, "certstore", "failed to read certificate from storage")
+
 // ErrStoragePut indicates a failure writing to the KVStore.
 var ErrStoragePut = qberrors.New(
 	qberrors.ErrStorage, "certstore", "failed to write certificate to storage")
