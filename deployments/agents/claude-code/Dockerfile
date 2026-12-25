@@ -143,7 +143,7 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 LABEL org.opencontainers.image.title="QuicBaaS Claude Code Agent" \
       org.opencontainers.image.description="Claude Code AI agent container for QuicBaaS integration testing" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="${CLAUDE_CODE_VERSION}" \
       io.quicbaas.agent.claude-code.version="${CLAUDE_CODE_VERSION}" \
       io.quicbaas.agent.gopls.version="${GOPLS_VERSION}" \
