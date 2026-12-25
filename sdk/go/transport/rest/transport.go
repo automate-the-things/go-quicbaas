@@ -439,6 +439,10 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 		return t.batchHandler.handleRequest(ctx, method, req)
 	}
 
+	if service == transactionServiceName && method == "Execute" {
+		return t.executeTransaction(ctx, req)
+	}
+
 	// Route SSH requests through the SSH handler. The routes it targets are
 	// the same /api/v1/ssh mount the go-xkms REST SSH client alias uses, so
 	// the SDK and that client observe one server surface.
@@ -915,7 +919,7 @@ func (t *Transport) mapBatchMethod(method string) (string, string) {
 func (t *Transport) mapTransactionMethod(method string) (string, string) {
 	switch method {
 	case "Execute":
-		return "/api/v1/transaction/execute", http.MethodPost
+		return "/api/v1/transaction", http.MethodPost
 	case "Begin":
 		return "/api/v1/transaction/begin", http.MethodPost
 	case "Commit":
