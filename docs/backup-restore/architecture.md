@@ -22,6 +22,8 @@ when `backup.enabled` is true. The configuration keys are in
 
 go-qrdb's own backup service (`qrdb.v1`) is a different feature, documented in
 [go-qrdb's backup pages](https://github.com/automate-the-things/go-qrdb/blob/main/docs/backup-restore/architecture.md).
+QuicBaaS's own backup manager, targets and snapshot format are a parallel
+implementation that [SPEC](../SPEC.md) row `backup-restore` plans to remove.
 
 ## Create
 
@@ -32,7 +34,8 @@ go-qrdb's own backup service (`qrdb.v1`) is a different feature, documented in
    store into one snapshot of length-prefixed key/value records. The server
    passes no raft node, so there is one snapshot, shard `0`, with Raft index
    and term `0`. With a raft node the manager makes one snapshot per shard the
-   node reports and records each shard's index and term.
+   node reports and records each shard's config-change index and term, or `0`
+   for both when it cannot read them.
 3. Each snapshot gets a SHA-256 checksum over its records.
 4. The whole `Backup` value is JSON-encoded, compressed (`none`, `gzip` or
    `zstd`), then encrypted (`none` or `aes-256-gcm`). The stored object is
