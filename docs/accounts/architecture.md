@@ -1316,7 +1316,7 @@ Every heartbeat carries one sample per device the daemon can read
 The control plane files each report in the qrdb node's time-series engine,
 tenant-scoped, under `fleet.device.power_watts`, `.utilization`,
 `.memory_used_bytes` and `.memory_total_bytes`, tagged `node`, `host`, `kind`,
-`device` and `provenance` (`fleet_telemetry.go`). A storage failure is logged
+`device` and `provenance` (`pkg/fleetregistry/telemetry.go`). A storage failure is logged
 and never marks a node dead. Every `fleet.device.*` series carries a retention
 policy of `orchestration.pricing.telemetry_retention` (14 days by default,
 `fleet_telemetry_series.go`). Expiring points is the time-series engine's job.

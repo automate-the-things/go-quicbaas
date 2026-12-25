@@ -140,13 +140,17 @@ func (c *tenantCreation) run(ctx context.Context, exists bool) (*Tenant, error) 
 		if interrupted(ctx, err) {
 			return nil, mapQRDBTenantError(op, err)
 		}
-		marker, owned := c.rollBack(ctx, err, nil)
+		var undo []undoStep
+		if exists {
+			undo = c.m.undoContents(id) // an earlier call may have made them
+		}
+		marker, owned := c.rollBack(ctx, err, undo)
 		if !owned {
 			return nil, tenantAlreadyExistsError(id)
 		}
 		return nil, joinIntoQBError(mapQRDBTenantError(op, err), marker)
 	}
-	if undo, msg, err := c.m.provisionTenantContents(ctx, id); err != nil {
+	if undo, msg, err := c.m.provisionTenantContents(ctx, id, exists); err != nil {
 		if interrupted(ctx, err) {
 			return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", msg)
 		}
