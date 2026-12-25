@@ -59,6 +59,10 @@ flowchart TD
 A cluster is several `quicbaasd` processes. Each has its own go-qrdb node, and
 the nodes replicate to each other with Raft over QUIC.
 
+go-trusted-platform is such a host program. Its
+[Stack Architecture](https://github.com/automate-the-things/go-trusted-platform/blob/main/docs/unified-architecture.md)
+page draws the whole stack, down to the hardware roots.
+
 ## One node per process
 
 Each process runs one embedded go-qrdb node, built in `pkg/server/qrdb_node.go`.
