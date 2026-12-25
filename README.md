@@ -338,21 +338,24 @@ first, err := sec.Secrets().Get(ctx, "apps/myapp/db", quicbaas.WithSecretVersion
 ### REST
 
 ```bash
+# The server's own CA issued its certificate; this is the CA chain it writes
+CA=./data/certs/ca-chain.crt
+
 # Key-value: the body is {"value": <JSON>} or the raw value
-curl -X PUT http://localhost:8443/api/v1/kv/users/1 \
+curl -X PUT --cacert "$CA" https://localhost:8443/api/v1/kv/users/1 \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"value":{"name":"Alice"}}'
-curl http://localhost:8443/api/v1/kv/users/1 -H "Authorization: Bearer $TOKEN"
+curl --cacert "$CA" https://localhost:8443/api/v1/kv/users/1 -H "Authorization: Bearer $TOKEN"
 
 # Vector similarity search
-curl -X POST http://localhost:8443/api/v1/vector/namespaces/docs/search/similar \
+curl -X POST --cacert "$CA" https://localhost:8443/api/v1/vector/namespaces/docs/search/similar \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"query_vector":[0.1,0.2,0.3],"k":10,"include_metadata":true}'
 
 # RAG query
-curl -X POST http://localhost:8443/api/v1/rag/query \
+curl -X POST --cacert "$CA" https://localhost:8443/api/v1/rag/query \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"query":"What is QuicBaaS?","namespace":"docs","top_k":5,"max_tokens":4000}'
