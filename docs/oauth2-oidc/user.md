@@ -36,7 +36,7 @@ A new client has no permissions, so its token gives access to nothing. Grant wha
 client needs. You can grant only what you hold yourself:
 
 ```bash
-quicbaas oauth2 client update "$CLIENT_ID" --scope projects:read
+quicbaas oauth2 client update "$CLIENT_ID" --tenant acme --scope projects:read
 ```
 
 ## Common tasks
@@ -45,13 +45,13 @@ quicbaas oauth2 client update "$CLIENT_ID" --scope projects:read
 
 ```bash
 quicbaas oauth2 client list --tenant acme
-quicbaas oauth2 client show "$CLIENT_ID"
+quicbaas oauth2 client show "$CLIENT_ID" --tenant acme
 ```
 
 ### Replace a secret
 
 ```bash
-quicbaas oauth2 client rotate-secret "$CLIENT_ID"
+quicbaas oauth2 client rotate-secret "$CLIENT_ID" --tenant acme
 ```
 
 The old secret stops working at once. Plan a short interruption, or register a second
@@ -102,7 +102,7 @@ The answer has `"active": false` when the token is expired, revoked or not ours.
 quicbaas iam session list --user <user-id>
 quicbaas iam session revoke <session-id>
 quicbaas iam session revoke-all --user <user-id>
-quicbaas oauth2 client delete "$CLIENT_ID"
+quicbaas oauth2 client delete "$CLIENT_ID" --tenant acme
 ```
 
 Deleting a client stops new tokens. Tokens that it already has stay valid until they

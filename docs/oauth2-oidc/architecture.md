@@ -59,11 +59,12 @@ certificate of this enrollment, so a renewed certificate keeps working on
 
 ### Refusals can be diagnosed but not enumerated
 
-The server log says which check refused a client: unknown id, wrong tenant, wrong
-secret, or an unusable stored digest (`BackendStorage.warnClientAuthFailed`). It
-never contains a secret. The response is one `invalid_client` for every reason, and
-every refusal performs one key derivation, so neither the answer nor its timing
-shows whether a client exists.
+The server log says which check refused a client: empty secret, unknown id, a
+client record that does not decode, wrong secret, or an unusable stored digest
+(`BackendStorage.warnClientAuthFailed`). It never contains a secret. The response
+is one `invalid_client` for every reason. An empty secret is refused before the
+client is looked up; every other refusal in this list performs one key
+derivation, so neither the answer nor its timing shows whether a client exists.
 
 ## 4. Layers
 

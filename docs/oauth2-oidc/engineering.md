@@ -244,7 +244,7 @@ Wired call sites:
 #### Audit store layout
 
 The audit trail is written by `iam.NodeAuditLogger` onto the go-qrdb node's
-audit chain (`newQRDBAuditSink`, `pkg/server/server.go`): **one node-wide
+audit chain (`newQRDBAuditSink`, `pkg/server/qrdb_node.go`): **one node-wide
 chain shared by all tenants**, not a physically per-tenant store. Each event is
 stamped with `tenant_id` and queries are tenant-scoped, so cross-tenant reads
 are not possible through the API, but the events for all tenants live on one

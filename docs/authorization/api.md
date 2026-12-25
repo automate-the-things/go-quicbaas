@@ -35,13 +35,17 @@ such as `route_permissions_rag.golden`).
 
 Routes classed `RouteAuthPublic` carry their own credential or none: health
 and version, the `/.well-known/` discovery documents and JWKS, ACME, the OCI
-registry under `/v2`, OAuth2 authorize, client registration reads and
-userinfo, login (`/api/v1/auth/login/*`, `/api/v1/auth/register/*`, PIV login,
-provider login and callback), token refresh, fleet enrollment, invite lookup
-and activation, and the `/docs` and `/ui` pages.
+registry under `/v2`, OAuth2 authorize, token, token-mtls, revoke, introspect
+and userinfo, reading, updating and deleting a client registration
+(`/oauth2/register/{client_id}`), the SDLC webhook
+(`/api/v1/sdlc/webhook/{projectID}`), login (`/api/v1/auth/login/*`,
+`/api/v1/auth/register/*`, PIV login, provider login and callback), token
+refresh, fleet enrollment, invite lookup and activation, and the `/docs` and
+`/ui` pages.
 
-Permission strings in the REST and MCP tables are literals rather than
-go-qrdb's `Permission*` constants (SPEC D10).
+Entries in the REST and MCP tables use go-qrdb's `Permission*` constants,
+through `permEntry` and `toolPerm`, or a `resource:action` literal. Both forms
+are present.
 
 ## Roles: `quicbaas.RBAC` — SDK package `sdk/go/client/rbac`
 
@@ -58,8 +62,10 @@ Roles only; users are go-qrdb's and are administered over the IAM surface
 | `RevokeRole` | `DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}` | `QuicBaaS.RevokeRole` | `quicbaas_role_revoke` | yes | `roles:unassign` | `roles:unassign` |
 
 The gRPC service is `quicbaas.v1.QuicBaaS`. The server serves the MCP tools,
-but the SDK's MCP transport has no `quicbaas.RBAC` handler: an SDK client on
-MCP cannot call these methods (`MISSING`). The server also serves
+and the SDK's MCP transport maps each verb to its tool, so the call reaches the
+server. The transport does not decode the answer, so the client returns the
+error "invalid response type" and these methods do not work over MCP
+(`MISSING`). The server also serves
 `GET` and `PUT /api/v1/tenants/{tenant_id}/roles/{role_id}` and
 `POST /api/v1/tenants/{tenant_id}/roles/reconcile`, which this SDK package does
 not wrap. The CLI's role verbs go through the IAM client
