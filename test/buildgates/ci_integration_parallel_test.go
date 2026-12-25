@@ -101,23 +101,11 @@ func TestIntegrationParallelFallsBackToFour(t *testing.T) {
 }
 
 // TestIntegrationParallelHostedLimitCoversEveryShard checks that the limit on
-// GitHub-hosted runners, the expression's last number, is not below the number
-// of shards in IT_SHARDS, so no hosted shard waits for another.
+// GitHub-hosted runners is the number of shards in IT_SHARDS, one machine per
+// shard (#3199), so no hosted shard waits for another.
 func TestIntegrationParallelHostedLimitCoversEveryShard(t *testing.T) {
-	expr := integrationMaxParallel(t)
-	m := regexp.MustCompile(`\|\| (\d+) \}\}$`).FindStringSubmatch(expr)
-	if m == nil {
-		t.Fatalf("integration job's max-parallel does not end in a hosted limit: %s", expr)
-	}
-	limit, err := strconv.Atoi(m[1])
-	if err != nil {
-		t.Fatalf("parse the hosted limit %q: %v", m[1], err)
-	}
-	shards, _ := integrationShards(t)
-	if len(shards) == 0 {
-		t.Fatal("integration-shards' IT_SHARDS names no shard")
-	}
-	if limit < len(shards) {
-		t.Errorf("the hosted max-parallel is %d for %d shards in IT_SHARDS; raise it", limit, len(shards))
+	parts, n := integrationMaxParallelParts(t)
+	if want := strconv.Itoa(n); parts[4] != want {
+		t.Errorf("the hosted max-parallel is %s; want %s, the number of shards in IT_SHARDS", parts[4], want)
 	}
 }
