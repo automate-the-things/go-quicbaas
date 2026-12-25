@@ -1,6 +1,7 @@
 DELETE /api/v1/admin/assignments/{assignment_id} permission roles:unassign
 DELETE /api/v1/admin/object-backends/{name} permission roles:unassign
 DELETE /api/v1/agent-accounts/{id} permission agent_accounts:delete
+DELETE /api/v1/agent-accounts/{id}/admissions/{sid} permission agent_accounts:delete
 DELETE /api/v1/agent-accounts/{id}/reservations/{rid} permission agent_accounts:materialize
 DELETE /api/v1/agent-pools/{poolID} permission agents:write
 DELETE /api/v1/agents/{agentID} permission agents:write
@@ -88,6 +89,7 @@ GET /api/v1/admin/storage/stats permission roles:read
 GET /api/v1/admin/users/{user_id}/assignments permission roles:list
 GET /api/v1/admin/users/{user_id}/impersonations permission users:read
 GET /api/v1/agent-accounts/ permission agent_accounts:list
+GET /api/v1/agent-accounts/admissions permission agent_accounts:delete
 GET /api/v1/agent-accounts/{id} permission agent_accounts:read
 GET /api/v1/agent-accounts/{id}/usage permission agent_accounts:read
 GET /api/v1/agent-pools permission agents:read

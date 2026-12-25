@@ -2345,6 +2345,422 @@ func (x *ReleaseAccountSessionResponse) GetTimestamp() int64 {
 	return 0
 }
 
+// OrphanedTurnAdmission is one turn admission whose holding node is gone.
+type OrphanedTurnAdmission struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	TenantId  string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	AccountId string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	SessionId string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// holder names the node process and turn that took the admission, and node
+	// the node alone.
+	Holder         string `protobuf:"bytes,4,opt,name=holder,proto3" json:"holder,omitempty"`
+	Node           string `protobuf:"bytes,5,opt,name=node,proto3" json:"node,omitempty"`
+	TurnId         string `protobuf:"bytes,6,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	AdmittedAtUnix int64  `protobuf:"varint,7,opt,name=admitted_at_unix,json=admittedAtUnix,proto3" json:"admitted_at_unix,omitempty"`
+	// expires_at_unix is when the admission expired: its holder stopped
+	// renewing it.
+	ExpiresAtUnix int64 `protobuf:"varint,8,opt,name=expires_at_unix,json=expiresAtUnix,proto3" json:"expires_at_unix,omitempty"`
+	// unrecorded is true when the turn had marked consumption it could not
+	// record.
+	Unrecorded bool `protobuf:"varint,9,opt,name=unrecorded,proto3" json:"unrecorded,omitempty"`
+	// holds_entry is true when the admission keeps that consumption. It is
+	// recorded to the ledger before the admission is cleared.
+	HoldsEntry    bool `protobuf:"varint,10,opt,name=holds_entry,json=holdsEntry,proto3" json:"holds_entry,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OrphanedTurnAdmission) Reset() {
+	*x = OrphanedTurnAdmission{}
+	mi := &file_api_proto_account_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OrphanedTurnAdmission) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OrphanedTurnAdmission) ProtoMessage() {}
+
+func (x *OrphanedTurnAdmission) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_account_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OrphanedTurnAdmission.ProtoReflect.Descriptor instead.
+func (*OrphanedTurnAdmission) Descriptor() ([]byte, []int) {
+	return file_api_proto_account_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *OrphanedTurnAdmission) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *OrphanedTurnAdmission) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *OrphanedTurnAdmission) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *OrphanedTurnAdmission) GetHolder() string {
+	if x != nil {
+		return x.Holder
+	}
+	return ""
+}
+
+func (x *OrphanedTurnAdmission) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
+}
+
+func (x *OrphanedTurnAdmission) GetTurnId() string {
+	if x != nil {
+		return x.TurnId
+	}
+	return ""
+}
+
+func (x *OrphanedTurnAdmission) GetAdmittedAtUnix() int64 {
+	if x != nil {
+		return x.AdmittedAtUnix
+	}
+	return 0
+}
+
+func (x *OrphanedTurnAdmission) GetExpiresAtUnix() int64 {
+	if x != nil {
+		return x.ExpiresAtUnix
+	}
+	return 0
+}
+
+func (x *OrphanedTurnAdmission) GetUnrecorded() bool {
+	if x != nil {
+		return x.Unrecorded
+	}
+	return false
+}
+
+func (x *OrphanedTurnAdmission) GetHoldsEntry() bool {
+	if x != nil {
+		return x.HoldsEntry
+	}
+	return false
+}
+
+type ListOrphanedTurnAdmissionsRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	TenantId string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// account_id narrows the listing to one account; empty lists the tenant.
+	AccountId string `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// Paging, sorting and search — the contract every list endpoint speaks
+	// (docs/software-factory/api.md). limit 0 takes the default page (25);
+	// anything above 100 is capped. sort is "<field>" or "<field>:desc",
+	// naming a field from the endpoint's allow-list; an unknown field is
+	// refused with InvalidArgument. q is a case-insensitive substring
+	// matched against the endpoint's documented text fields.
+	Limit         int32  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	Offset        int32  `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`
+	Sort          string `protobuf:"bytes,5,opt,name=sort,proto3" json:"sort,omitempty"`
+	Q             string `protobuf:"bytes,6,opt,name=q,proto3" json:"q,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrphanedTurnAdmissionsRequest) Reset() {
+	*x = ListOrphanedTurnAdmissionsRequest{}
+	mi := &file_api_proto_account_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrphanedTurnAdmissionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrphanedTurnAdmissionsRequest) ProtoMessage() {}
+
+func (x *ListOrphanedTurnAdmissionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_account_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrphanedTurnAdmissionsRequest.ProtoReflect.Descriptor instead.
+func (*ListOrphanedTurnAdmissionsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_account_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *ListOrphanedTurnAdmissionsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *ListOrphanedTurnAdmissionsRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ListOrphanedTurnAdmissionsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListOrphanedTurnAdmissionsRequest) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *ListOrphanedTurnAdmissionsRequest) GetSort() string {
+	if x != nil {
+		return x.Sort
+	}
+	return ""
+}
+
+func (x *ListOrphanedTurnAdmissionsRequest) GetQ() string {
+	if x != nil {
+		return x.Q
+	}
+	return ""
+}
+
+type ListOrphanedTurnAdmissionsResponse struct {
+	state      protoimpl.MessageState   `protogen:"open.v1"`
+	Admissions []*OrphanedTurnAdmission `protobuf:"bytes,1,rep,name=admissions,proto3" json:"admissions,omitempty"`
+	Total      int32                    `protobuf:"varint,2,opt,name=total,proto3" json:"total,omitempty"`
+	Timestamp  int64                    `protobuf:"varint,3,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	// The paging envelope. total counts the records that matched the filters
+	// and the search BEFORE the page was cut; limit and offset are the values
+	// the server APPLIED. next_offset is the offset of the following page and
+	// is zero on the last page.
+	Limit         int32 `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
+	Offset        int32 `protobuf:"varint,5,opt,name=offset,proto3" json:"offset,omitempty"`
+	NextOffset    int32 `protobuf:"varint,6,opt,name=next_offset,json=nextOffset,proto3" json:"next_offset,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrphanedTurnAdmissionsResponse) Reset() {
+	*x = ListOrphanedTurnAdmissionsResponse{}
+	mi := &file_api_proto_account_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrphanedTurnAdmissionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrphanedTurnAdmissionsResponse) ProtoMessage() {}
+
+func (x *ListOrphanedTurnAdmissionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_account_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrphanedTurnAdmissionsResponse.ProtoReflect.Descriptor instead.
+func (*ListOrphanedTurnAdmissionsResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_account_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *ListOrphanedTurnAdmissionsResponse) GetAdmissions() []*OrphanedTurnAdmission {
+	if x != nil {
+		return x.Admissions
+	}
+	return nil
+}
+
+func (x *ListOrphanedTurnAdmissionsResponse) GetTotal() int32 {
+	if x != nil {
+		return x.Total
+	}
+	return 0
+}
+
+func (x *ListOrphanedTurnAdmissionsResponse) GetTimestamp() int64 {
+	if x != nil {
+		return x.Timestamp
+	}
+	return 0
+}
+
+func (x *ListOrphanedTurnAdmissionsResponse) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListOrphanedTurnAdmissionsResponse) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *ListOrphanedTurnAdmissionsResponse) GetNextOffset() int32 {
+	if x != nil {
+		return x.NextOffset
+	}
+	return 0
+}
+
+type ClearOrphanedTurnAdmissionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	SessionId     string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClearOrphanedTurnAdmissionRequest) Reset() {
+	*x = ClearOrphanedTurnAdmissionRequest{}
+	mi := &file_api_proto_account_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClearOrphanedTurnAdmissionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClearOrphanedTurnAdmissionRequest) ProtoMessage() {}
+
+func (x *ClearOrphanedTurnAdmissionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_account_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClearOrphanedTurnAdmissionRequest.ProtoReflect.Descriptor instead.
+func (*ClearOrphanedTurnAdmissionRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_account_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *ClearOrphanedTurnAdmissionRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *ClearOrphanedTurnAdmissionRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ClearOrphanedTurnAdmissionRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+type ClearOrphanedTurnAdmissionResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Admission     *OrphanedTurnAdmission `protobuf:"bytes,1,opt,name=admission,proto3" json:"admission,omitempty"`
+	Timestamp     int64                  `protobuf:"varint,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClearOrphanedTurnAdmissionResponse) Reset() {
+	*x = ClearOrphanedTurnAdmissionResponse{}
+	mi := &file_api_proto_account_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClearOrphanedTurnAdmissionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClearOrphanedTurnAdmissionResponse) ProtoMessage() {}
+
+func (x *ClearOrphanedTurnAdmissionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_account_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClearOrphanedTurnAdmissionResponse.ProtoReflect.Descriptor instead.
+func (*ClearOrphanedTurnAdmissionResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_account_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *ClearOrphanedTurnAdmissionResponse) GetAdmission() *OrphanedTurnAdmission {
+	if x != nil {
+		return x.Admission
+	}
+	return nil
+}
+
+func (x *ClearOrphanedTurnAdmissionResponse) GetTimestamp() int64 {
+	if x != nil {
+		return x.Timestamp
+	}
+	return 0
+}
+
 var File_api_proto_account_proto protoreflect.FileDescriptor
 
 const file_api_proto_account_proto_rawDesc = "" +
@@ -2580,7 +2996,51 @@ const file_api_proto_account_proto_rawDesc = "" +
 	"\x0ereservation_id\x18\x03 \x01(\tR\rreservationId\"d\n" +
 	"\x1dReleaseAccountSessionResponse\x12%\n" +
 	"\x0ereservation_id\x18\x01 \x01(\tR\rreservationId\x12\x1c\n" +
-	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp2\xc4\r\n" +
+	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"\xca\x02\n" +
+	"\x15OrphanedTurnAdmission\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x03 \x01(\tR\tsessionId\x12\x16\n" +
+	"\x06holder\x18\x04 \x01(\tR\x06holder\x12\x12\n" +
+	"\x04node\x18\x05 \x01(\tR\x04node\x12\x17\n" +
+	"\aturn_id\x18\x06 \x01(\tR\x06turnId\x12(\n" +
+	"\x10admitted_at_unix\x18\a \x01(\x03R\x0eadmittedAtUnix\x12&\n" +
+	"\x0fexpires_at_unix\x18\b \x01(\x03R\rexpiresAtUnix\x12\x1e\n" +
+	"\n" +
+	"unrecorded\x18\t \x01(\bR\n" +
+	"unrecorded\x12\x1f\n" +
+	"\vholds_entry\x18\n" +
+	" \x01(\bR\n" +
+	"holdsEntry\"\xaf\x01\n" +
+	"!ListOrphanedTurnAdmissionsRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\x04 \x01(\x05R\x06offset\x12\x12\n" +
+	"\x04sort\x18\x05 \x01(\tR\x04sort\x12\f\n" +
+	"\x01q\x18\x06 \x01(\tR\x01q\"\xf3\x01\n" +
+	"\"ListOrphanedTurnAdmissionsResponse\x12J\n" +
+	"\n" +
+	"admissions\x18\x01 \x03(\v2*.quicbaas.account.v1.OrphanedTurnAdmissionR\n" +
+	"admissions\x12\x14\n" +
+	"\x05total\x18\x02 \x01(\x05R\x05total\x12\x1c\n" +
+	"\ttimestamp\x18\x03 \x01(\x03R\ttimestamp\x12\x14\n" +
+	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\x05 \x01(\x05R\x06offset\x12\x1f\n" +
+	"\vnext_offset\x18\x06 \x01(\x05R\n" +
+	"nextOffset\"~\n" +
+	"!ClearOrphanedTurnAdmissionRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x03 \x01(\tR\tsessionId\"\x8c\x01\n" +
+	"\"ClearOrphanedTurnAdmissionResponse\x12H\n" +
+	"\tadmission\x18\x01 \x01(\v2*.quicbaas.account.v1.OrphanedTurnAdmissionR\tadmission\x12\x1c\n" +
+	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp2\x9a\x10\n" +
 	"\x0eAccountService\x12\x80\x01\n" +
 	"\rCreateAccount\x12).quicbaas.account.v1.CreateAccountRequest\x1a*.quicbaas.account.v1.CreateAccountResponse\"\x18\xc2\xf3\x18\x14agent_accounts:write\x12v\n" +
 	"\n" +
@@ -2594,7 +3054,9 @@ const file_api_proto_account_proto_rawDesc = "" +
 	"\x0fGetAccountUsage\x12+.quicbaas.account.v1.GetAccountUsageRequest\x1a,.quicbaas.account.v1.GetAccountUsageResponse\"\x17\xc2\xf3\x18\x13agent_accounts:read\x12\xb3\x01\n" +
 	"\x1cMaterializeAccountCredential\x128.quicbaas.account.v1.MaterializeAccountCredentialRequest\x1a9.quicbaas.account.v1.MaterializeAccountCredentialResponse\"\x1e\xc2\xf3\x18\x1aagent_accounts:materialize\x12\x9e\x01\n" +
 	"\x15ReserveAccountSession\x121.quicbaas.account.v1.ReserveAccountSessionRequest\x1a2.quicbaas.account.v1.ReserveAccountSessionResponse\"\x1e\xc2\xf3\x18\x1aagent_accounts:materialize\x12\x9e\x01\n" +
-	"\x15ReleaseAccountSession\x121.quicbaas.account.v1.ReleaseAccountSessionRequest\x1a2.quicbaas.account.v1.ReleaseAccountSessionResponse\"\x1e\xc2\xf3\x18\x1aagent_accounts:materializeB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\x15ReleaseAccountSession\x121.quicbaas.account.v1.ReleaseAccountSessionRequest\x1a2.quicbaas.account.v1.ReleaseAccountSessionResponse\"\x1e\xc2\xf3\x18\x1aagent_accounts:materialize\x12\xa8\x01\n" +
+	"\x1aListOrphanedTurnAdmissions\x126.quicbaas.account.v1.ListOrphanedTurnAdmissionsRequest\x1a7.quicbaas.account.v1.ListOrphanedTurnAdmissionsResponse\"\x19\xc2\xf3\x18\x15agent_accounts:delete\x12\xa8\x01\n" +
+	"\x1aClearOrphanedTurnAdmission\x126.quicbaas.account.v1.ClearOrphanedTurnAdmissionRequest\x1a7.quicbaas.account.v1.ClearOrphanedTurnAdmissionResponse\"\x19\xc2\xf3\x18\x15agent_accounts:deleteB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_account_proto_rawDescOnce sync.Once
@@ -2608,7 +3070,7 @@ func file_api_proto_account_proto_rawDescGZIP() []byte {
 	return file_api_proto_account_proto_rawDescData
 }
 
-var file_api_proto_account_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
+var file_api_proto_account_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
 var file_api_proto_account_proto_goTypes = []any{
 	(*Account)(nil),                              // 0: quicbaas.account.v1.Account
 	(*AccountBilling)(nil),                       // 1: quicbaas.account.v1.AccountBilling
@@ -2639,69 +3101,80 @@ var file_api_proto_account_proto_goTypes = []any{
 	(*ReserveAccountSessionResponse)(nil),        // 26: quicbaas.account.v1.ReserveAccountSessionResponse
 	(*ReleaseAccountSessionRequest)(nil),         // 27: quicbaas.account.v1.ReleaseAccountSessionRequest
 	(*ReleaseAccountSessionResponse)(nil),        // 28: quicbaas.account.v1.ReleaseAccountSessionResponse
-	nil,                                          // 29: quicbaas.account.v1.AccountCredential.EnvEntry
-	nil,                                          // 30: quicbaas.account.v1.AccountCredential.FilesEntry
-	nil,                                          // 31: quicbaas.account.v1.AccountUsage.ByAgentEntry
-	nil,                                          // 32: quicbaas.account.v1.ListAccountsResponse.FacetsEntry
-	nil,                                          // 33: quicbaas.account.v1.MaterializedAccountCredential.EnvEntry
-	nil,                                          // 34: quicbaas.account.v1.MaterializedAccountCredential.FilesEntry
-	(*AccountSpendPolicy)(nil),                   // 35: quicbaas.spend.v1.AccountSpendPolicy
-	(*SpendHeadroom)(nil),                        // 36: quicbaas.spend.v1.SpendHeadroom
-	(*FacetCounts)(nil),                          // 37: quicbaas.common.v1.FacetCounts
+	(*OrphanedTurnAdmission)(nil),                // 29: quicbaas.account.v1.OrphanedTurnAdmission
+	(*ListOrphanedTurnAdmissionsRequest)(nil),    // 30: quicbaas.account.v1.ListOrphanedTurnAdmissionsRequest
+	(*ListOrphanedTurnAdmissionsResponse)(nil),   // 31: quicbaas.account.v1.ListOrphanedTurnAdmissionsResponse
+	(*ClearOrphanedTurnAdmissionRequest)(nil),    // 32: quicbaas.account.v1.ClearOrphanedTurnAdmissionRequest
+	(*ClearOrphanedTurnAdmissionResponse)(nil),   // 33: quicbaas.account.v1.ClearOrphanedTurnAdmissionResponse
+	nil,                        // 34: quicbaas.account.v1.AccountCredential.EnvEntry
+	nil,                        // 35: quicbaas.account.v1.AccountCredential.FilesEntry
+	nil,                        // 36: quicbaas.account.v1.AccountUsage.ByAgentEntry
+	nil,                        // 37: quicbaas.account.v1.ListAccountsResponse.FacetsEntry
+	nil,                        // 38: quicbaas.account.v1.MaterializedAccountCredential.EnvEntry
+	nil,                        // 39: quicbaas.account.v1.MaterializedAccountCredential.FilesEntry
+	(*AccountSpendPolicy)(nil), // 40: quicbaas.spend.v1.AccountSpendPolicy
+	(*SpendHeadroom)(nil),      // 41: quicbaas.spend.v1.SpendHeadroom
+	(*FacetCounts)(nil),        // 42: quicbaas.common.v1.FacetCounts
 }
 var file_api_proto_account_proto_depIdxs = []int32{
 	1,  // 0: quicbaas.account.v1.Account.billing:type_name -> quicbaas.account.v1.AccountBilling
-	35, // 1: quicbaas.account.v1.Account.spend:type_name -> quicbaas.spend.v1.AccountSpendPolicy
-	29, // 2: quicbaas.account.v1.AccountCredential.env:type_name -> quicbaas.account.v1.AccountCredential.EnvEntry
-	30, // 3: quicbaas.account.v1.AccountCredential.files:type_name -> quicbaas.account.v1.AccountCredential.FilesEntry
-	31, // 4: quicbaas.account.v1.AccountUsage.by_agent:type_name -> quicbaas.account.v1.AccountUsage.ByAgentEntry
+	40, // 1: quicbaas.account.v1.Account.spend:type_name -> quicbaas.spend.v1.AccountSpendPolicy
+	34, // 2: quicbaas.account.v1.AccountCredential.env:type_name -> quicbaas.account.v1.AccountCredential.EnvEntry
+	35, // 3: quicbaas.account.v1.AccountCredential.files:type_name -> quicbaas.account.v1.AccountCredential.FilesEntry
+	36, // 4: quicbaas.account.v1.AccountUsage.by_agent:type_name -> quicbaas.account.v1.AccountUsage.ByAgentEntry
 	2,  // 5: quicbaas.account.v1.CreateAccountRequest.credential:type_name -> quicbaas.account.v1.AccountCredential
 	1,  // 6: quicbaas.account.v1.CreateAccountRequest.billing:type_name -> quicbaas.account.v1.AccountBilling
-	35, // 7: quicbaas.account.v1.CreateAccountRequest.spend:type_name -> quicbaas.spend.v1.AccountSpendPolicy
+	40, // 7: quicbaas.account.v1.CreateAccountRequest.spend:type_name -> quicbaas.spend.v1.AccountSpendPolicy
 	0,  // 8: quicbaas.account.v1.CreateAccountResponse.account:type_name -> quicbaas.account.v1.Account
 	0,  // 9: quicbaas.account.v1.GetAccountResponse.account:type_name -> quicbaas.account.v1.Account
 	0,  // 10: quicbaas.account.v1.ListAccountsResponse.accounts:type_name -> quicbaas.account.v1.Account
-	32, // 11: quicbaas.account.v1.ListAccountsResponse.facets:type_name -> quicbaas.account.v1.ListAccountsResponse.FacetsEntry
+	37, // 11: quicbaas.account.v1.ListAccountsResponse.facets:type_name -> quicbaas.account.v1.ListAccountsResponse.FacetsEntry
 	1,  // 12: quicbaas.account.v1.UpdateAccountRequest.billing:type_name -> quicbaas.account.v1.AccountBilling
-	35, // 13: quicbaas.account.v1.UpdateAccountRequest.spend:type_name -> quicbaas.spend.v1.AccountSpendPolicy
+	40, // 13: quicbaas.account.v1.UpdateAccountRequest.spend:type_name -> quicbaas.spend.v1.AccountSpendPolicy
 	0,  // 14: quicbaas.account.v1.UpdateAccountResponse.account:type_name -> quicbaas.account.v1.Account
 	2,  // 15: quicbaas.account.v1.RotateAccountCredentialRequest.credential:type_name -> quicbaas.account.v1.AccountCredential
 	0,  // 16: quicbaas.account.v1.RevokeAccountResponse.account:type_name -> quicbaas.account.v1.Account
 	3,  // 17: quicbaas.account.v1.GetAccountUsageResponse.usage:type_name -> quicbaas.account.v1.AccountUsage
-	36, // 18: quicbaas.account.v1.GetAccountUsageResponse.spend:type_name -> quicbaas.spend.v1.SpendHeadroom
-	33, // 19: quicbaas.account.v1.MaterializedAccountCredential.env:type_name -> quicbaas.account.v1.MaterializedAccountCredential.EnvEntry
-	34, // 20: quicbaas.account.v1.MaterializedAccountCredential.files:type_name -> quicbaas.account.v1.MaterializedAccountCredential.FilesEntry
+	41, // 18: quicbaas.account.v1.GetAccountUsageResponse.spend:type_name -> quicbaas.spend.v1.SpendHeadroom
+	38, // 19: quicbaas.account.v1.MaterializedAccountCredential.env:type_name -> quicbaas.account.v1.MaterializedAccountCredential.EnvEntry
+	39, // 20: quicbaas.account.v1.MaterializedAccountCredential.files:type_name -> quicbaas.account.v1.MaterializedAccountCredential.FilesEntry
 	22, // 21: quicbaas.account.v1.MaterializeAccountCredentialResponse.credential:type_name -> quicbaas.account.v1.MaterializedAccountCredential
-	37, // 22: quicbaas.account.v1.ListAccountsResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
-	4,  // 23: quicbaas.account.v1.AccountService.CreateAccount:input_type -> quicbaas.account.v1.CreateAccountRequest
-	6,  // 24: quicbaas.account.v1.AccountService.GetAccount:input_type -> quicbaas.account.v1.GetAccountRequest
-	8,  // 25: quicbaas.account.v1.AccountService.ListAccounts:input_type -> quicbaas.account.v1.ListAccountsRequest
-	10, // 26: quicbaas.account.v1.AccountService.UpdateAccount:input_type -> quicbaas.account.v1.UpdateAccountRequest
-	12, // 27: quicbaas.account.v1.AccountService.DeleteAccount:input_type -> quicbaas.account.v1.DeleteAccountRequest
-	14, // 28: quicbaas.account.v1.AccountService.RotateAccountCredential:input_type -> quicbaas.account.v1.RotateAccountCredentialRequest
-	16, // 29: quicbaas.account.v1.AccountService.RevokeAccount:input_type -> quicbaas.account.v1.RevokeAccountRequest
-	18, // 30: quicbaas.account.v1.AccountService.SetDefaultAccount:input_type -> quicbaas.account.v1.SetDefaultAccountRequest
-	20, // 31: quicbaas.account.v1.AccountService.GetAccountUsage:input_type -> quicbaas.account.v1.GetAccountUsageRequest
-	23, // 32: quicbaas.account.v1.AccountService.MaterializeAccountCredential:input_type -> quicbaas.account.v1.MaterializeAccountCredentialRequest
-	25, // 33: quicbaas.account.v1.AccountService.ReserveAccountSession:input_type -> quicbaas.account.v1.ReserveAccountSessionRequest
-	27, // 34: quicbaas.account.v1.AccountService.ReleaseAccountSession:input_type -> quicbaas.account.v1.ReleaseAccountSessionRequest
-	5,  // 35: quicbaas.account.v1.AccountService.CreateAccount:output_type -> quicbaas.account.v1.CreateAccountResponse
-	7,  // 36: quicbaas.account.v1.AccountService.GetAccount:output_type -> quicbaas.account.v1.GetAccountResponse
-	9,  // 37: quicbaas.account.v1.AccountService.ListAccounts:output_type -> quicbaas.account.v1.ListAccountsResponse
-	11, // 38: quicbaas.account.v1.AccountService.UpdateAccount:output_type -> quicbaas.account.v1.UpdateAccountResponse
-	13, // 39: quicbaas.account.v1.AccountService.DeleteAccount:output_type -> quicbaas.account.v1.DeleteAccountResponse
-	15, // 40: quicbaas.account.v1.AccountService.RotateAccountCredential:output_type -> quicbaas.account.v1.RotateAccountCredentialResponse
-	17, // 41: quicbaas.account.v1.AccountService.RevokeAccount:output_type -> quicbaas.account.v1.RevokeAccountResponse
-	19, // 42: quicbaas.account.v1.AccountService.SetDefaultAccount:output_type -> quicbaas.account.v1.SetDefaultAccountResponse
-	21, // 43: quicbaas.account.v1.AccountService.GetAccountUsage:output_type -> quicbaas.account.v1.GetAccountUsageResponse
-	24, // 44: quicbaas.account.v1.AccountService.MaterializeAccountCredential:output_type -> quicbaas.account.v1.MaterializeAccountCredentialResponse
-	26, // 45: quicbaas.account.v1.AccountService.ReserveAccountSession:output_type -> quicbaas.account.v1.ReserveAccountSessionResponse
-	28, // 46: quicbaas.account.v1.AccountService.ReleaseAccountSession:output_type -> quicbaas.account.v1.ReleaseAccountSessionResponse
-	35, // [35:47] is the sub-list for method output_type
-	23, // [23:35] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	29, // 22: quicbaas.account.v1.ListOrphanedTurnAdmissionsResponse.admissions:type_name -> quicbaas.account.v1.OrphanedTurnAdmission
+	29, // 23: quicbaas.account.v1.ClearOrphanedTurnAdmissionResponse.admission:type_name -> quicbaas.account.v1.OrphanedTurnAdmission
+	42, // 24: quicbaas.account.v1.ListAccountsResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
+	4,  // 25: quicbaas.account.v1.AccountService.CreateAccount:input_type -> quicbaas.account.v1.CreateAccountRequest
+	6,  // 26: quicbaas.account.v1.AccountService.GetAccount:input_type -> quicbaas.account.v1.GetAccountRequest
+	8,  // 27: quicbaas.account.v1.AccountService.ListAccounts:input_type -> quicbaas.account.v1.ListAccountsRequest
+	10, // 28: quicbaas.account.v1.AccountService.UpdateAccount:input_type -> quicbaas.account.v1.UpdateAccountRequest
+	12, // 29: quicbaas.account.v1.AccountService.DeleteAccount:input_type -> quicbaas.account.v1.DeleteAccountRequest
+	14, // 30: quicbaas.account.v1.AccountService.RotateAccountCredential:input_type -> quicbaas.account.v1.RotateAccountCredentialRequest
+	16, // 31: quicbaas.account.v1.AccountService.RevokeAccount:input_type -> quicbaas.account.v1.RevokeAccountRequest
+	18, // 32: quicbaas.account.v1.AccountService.SetDefaultAccount:input_type -> quicbaas.account.v1.SetDefaultAccountRequest
+	20, // 33: quicbaas.account.v1.AccountService.GetAccountUsage:input_type -> quicbaas.account.v1.GetAccountUsageRequest
+	23, // 34: quicbaas.account.v1.AccountService.MaterializeAccountCredential:input_type -> quicbaas.account.v1.MaterializeAccountCredentialRequest
+	25, // 35: quicbaas.account.v1.AccountService.ReserveAccountSession:input_type -> quicbaas.account.v1.ReserveAccountSessionRequest
+	27, // 36: quicbaas.account.v1.AccountService.ReleaseAccountSession:input_type -> quicbaas.account.v1.ReleaseAccountSessionRequest
+	30, // 37: quicbaas.account.v1.AccountService.ListOrphanedTurnAdmissions:input_type -> quicbaas.account.v1.ListOrphanedTurnAdmissionsRequest
+	32, // 38: quicbaas.account.v1.AccountService.ClearOrphanedTurnAdmission:input_type -> quicbaas.account.v1.ClearOrphanedTurnAdmissionRequest
+	5,  // 39: quicbaas.account.v1.AccountService.CreateAccount:output_type -> quicbaas.account.v1.CreateAccountResponse
+	7,  // 40: quicbaas.account.v1.AccountService.GetAccount:output_type -> quicbaas.account.v1.GetAccountResponse
+	9,  // 41: quicbaas.account.v1.AccountService.ListAccounts:output_type -> quicbaas.account.v1.ListAccountsResponse
+	11, // 42: quicbaas.account.v1.AccountService.UpdateAccount:output_type -> quicbaas.account.v1.UpdateAccountResponse
+	13, // 43: quicbaas.account.v1.AccountService.DeleteAccount:output_type -> quicbaas.account.v1.DeleteAccountResponse
+	15, // 44: quicbaas.account.v1.AccountService.RotateAccountCredential:output_type -> quicbaas.account.v1.RotateAccountCredentialResponse
+	17, // 45: quicbaas.account.v1.AccountService.RevokeAccount:output_type -> quicbaas.account.v1.RevokeAccountResponse
+	19, // 46: quicbaas.account.v1.AccountService.SetDefaultAccount:output_type -> quicbaas.account.v1.SetDefaultAccountResponse
+	21, // 47: quicbaas.account.v1.AccountService.GetAccountUsage:output_type -> quicbaas.account.v1.GetAccountUsageResponse
+	24, // 48: quicbaas.account.v1.AccountService.MaterializeAccountCredential:output_type -> quicbaas.account.v1.MaterializeAccountCredentialResponse
+	26, // 49: quicbaas.account.v1.AccountService.ReserveAccountSession:output_type -> quicbaas.account.v1.ReserveAccountSessionResponse
+	28, // 50: quicbaas.account.v1.AccountService.ReleaseAccountSession:output_type -> quicbaas.account.v1.ReleaseAccountSessionResponse
+	31, // 51: quicbaas.account.v1.AccountService.ListOrphanedTurnAdmissions:output_type -> quicbaas.account.v1.ListOrphanedTurnAdmissionsResponse
+	33, // 52: quicbaas.account.v1.AccountService.ClearOrphanedTurnAdmission:output_type -> quicbaas.account.v1.ClearOrphanedTurnAdmissionResponse
+	39, // [39:53] is the sub-list for method output_type
+	25, // [25:39] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_account_proto_init() }
@@ -2719,7 +3192,7 @@ func file_api_proto_account_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_account_proto_rawDesc), len(file_api_proto_account_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   35,
+			NumMessages:   40,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

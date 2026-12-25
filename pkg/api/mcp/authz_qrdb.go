@@ -521,6 +521,8 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// pkg/api/grpc/authz_mapping.go.
 	"quicbaas_agent_account_reserve_session": toolPerm(quicbaaspermission.AgentAccountMaterialize),
 	"quicbaas_agent_account_release_session": toolPerm(quicbaaspermission.AgentAccountMaterialize),
+	"quicbaas_agent_account_admission_list":  toolPerm(quicbaaspermission.AgentAccountDelete),
+	"quicbaas_agent_account_admission_clear": toolPerm(quicbaaspermission.AgentAccountDelete),
 	"quicbaas_agent_account_revoke":          toolPerm(quicbaaspermission.AgentAccountWrite),
 	"quicbaas_agent_account_set_default":     toolPerm(quicbaaspermission.AgentAccountWrite),
 	"quicbaas_agent_account_usage":           toolPerm(quicbaaspermission.AgentAccountRead),

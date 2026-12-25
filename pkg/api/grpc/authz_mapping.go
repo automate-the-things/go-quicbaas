@@ -1224,6 +1224,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// before it, by the same principal, for the session the release serves.
 	"/quicbaas.account.v1.AccountService/ReserveAccountSession": {"agent_accounts", "materialize"},
 	"/quicbaas.account.v1.AccountService/ReleaseAccountSession": {"agent_accounts", "materialize"},
+	// The orphaned turn admissions are the pool's recovery surface. Both
+	// verbs require agent_accounts:delete: every fleet node daemon holds
+	// agent_accounts:list, and a daemon must not read the admissions of
+	// other nodes.
+	"/quicbaas.account.v1.AccountService/ListOrphanedTurnAdmissions": {"agent_accounts", "delete"},
+	"/quicbaas.account.v1.AccountService/ClearOrphanedTurnAdmission": {"agent_accounts", "delete"},
 
 	// ---- quicbaas.ssh.v1.SSHService ----
 	// SSH assets are cryptographic keys, so they authorize with the qrdb

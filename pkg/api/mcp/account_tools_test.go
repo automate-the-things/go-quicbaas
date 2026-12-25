@@ -406,6 +406,8 @@ func TestAccountToolsHaveQRDBPermissionMapping(t *testing.T) {
 		"quicbaas_agent_account_materialize":     {"agent_accounts", "materialize"},
 		"quicbaas_agent_account_reserve_session": {"agent_accounts", "materialize"},
 		"quicbaas_agent_account_release_session": {"agent_accounts", "materialize"},
+		"quicbaas_agent_account_admission_list":  {"agent_accounts", "delete"},
+		"quicbaas_agent_account_admission_clear": {"agent_accounts", "delete"},
 	}
 	for name := range accountToolHandlers {
 		expected, declared := want[name]
