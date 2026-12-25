@@ -26,6 +26,7 @@ A `PlacementSpec` places a workload class onto **hosts**:
 | `role` | What it places (see [classes](#actuation)); the archive's `workload_class` |
 | `hosts` | The admissible hosts; empty means any host that passes the capability check |
 | `required_capabilities` | All must be present on a host. A hard match, never a score |
+| `profile` | An optional `FleetJobProfile` for the role. It is stored and validated; admission does not read it |
 | `actuate` | False: report drift only. True: the actuator may move work |
 | `generation` | Orders edits. A put that read generation N writes N+1 by compare-and-swap, so two racing edits cannot lose one silently. A withdraw leaves a tombstone, so a recreated spec continues the name's generations and never matches an old client's edit or an old grant |
 
@@ -254,15 +255,18 @@ commits are mapped. The ancestors the two branches share are out of scope for #7
 Service layer (`pkg/service`, over orchestration). Transports call only this:
 
 ```go
-type PlacementService interface {
-    DeclarePlacement(ctx context.Context, tenantID string, spec *PlacementSpec) (*PlacementSpec, error)
-    GetPlacement(ctx context.Context, tenantID, name string) (*PlacementSpec, error)
-    ListPlacements(ctx context.Context, tenantID string) ([]*PlacementSpec, error)
-    WithdrawPlacement(ctx context.Context, tenantID, name string) error
-    ReportDrift(ctx context.Context, tenantID, name string) (*DriftReport, error)
-    ListConsentRequests(ctx context.Context, tenantID string, state ConsentState) ([]*PlacementConsentRequest, error)
-    AnswerConsent(ctx context.Context, tenantID, requestID string, answer ConsentAnswer) (*PlacementConsentRequest, error)
-    ListActuations(ctx context.Context, tenantID string, filter *ActuationFilter) ([]*ActuationRecord, error)
+type FleetPlacementService interface {
+    DeclarePlacementSpec(ctx context.Context, tenantID string, spec *orchestration.PlacementSpec) (*orchestration.PlacementSpec, error)
+    GetPlacementSpec(ctx context.Context, tenantID, name string) (*orchestration.PlacementSpec, error)
+    ListPlacementSpecs(ctx context.Context, tenantID string) ([]*orchestration.PlacementSpec, error)
+    WithdrawPlacementSpec(ctx context.Context, tenantID, name string) error
+    GetPlacementDrift(ctx context.Context, tenantID, name string) (*orchestration.DriftReport, error)
+    ListConsentRequests(ctx context.Context, tenantID string, state orchestration.ConsentState) ([]*orchestration.PlacementConsentRequest, error)
+    AnswerConsent(ctx context.Context, tenantID, requestID string, answer orchestration.ConsentAnswer) (*orchestration.PlacementConsentRequest, error)
+    // An empty spec lists the records of every spec.
+    ListActuations(ctx context.Context, tenantID, spec string) ([]*orchestration.ActuationRecord, error)
+    // The same records, one page at a time.
+    ListActuationsPage(ctx context.Context, tenantID, spec string, page *orchestration.Page) (*orchestration.PageResult[*orchestration.ActuationRecord], error)
 }
 ```
 
@@ -280,9 +284,11 @@ the system-tenant rule applies, as for every fleet verb. `ConsentAnswer.By`
 is the subject. A request body cannot name the decider.
 
 **SDK.** New methods on the orchestrator client (`sdk/go/client/orchestrator`,
-beside `ListFleetNodes`): `DeclarePlacement`, `GetPlacement`, `ListPlacements`,
-`WithdrawPlacement`, `GetPlacementDrift`, `ListPlacementConsents`,
-`AnswerPlacementConsent`, `ListPlacementActuations`.
+beside `ListFleetNodes`): `DeclareFleetPlacementSpec`,
+`GetFleetPlacementSpec`, `ListFleetPlacementSpecs`,
+`WithdrawFleetPlacementSpec`, `GetFleetPlacementDrift`,
+`ListFleetPlacementConsents`, `AnswerFleetPlacementConsent`,
+`ListFleetPlacementActuations`.
 
 **Transports.** Every verb reaches REST, gRPC, QUIC, MCP and Unix, plus the
 embedded transport, and the CLI (`quicbaas fleet placement …`). A transport
