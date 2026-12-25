@@ -20,7 +20,6 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -103,20 +102,18 @@ func (e *EmbeddedDataDirRefusedError) Error() string {
 func (e *EmbeddedDataDirRefusedError) Unwrap() error { return e.Cause }
 
 // claimEmbeddedDataDir makes dir the embedded CLI's store, or refuses it. The
-// directory is created if missing and narrowed to 0700 either way, since it
-// holds the node's CA, admin credential and KMS keys. A non-empty directory
-// without the marker holds some other store (a server's, say) and is refused;
-// one whose marker names another trust domain is refused; and one another
-// invocation is using (its marker locked) is refused.
+// directory is created if missing. A non-empty directory without the marker
+// holds some other store (a server's, say) and is refused; one whose marker
+// names another trust domain is refused; and one another invocation is using
+// (its marker locked) is refused. A directory that is claimed is narrowed to
+// 0700, since it holds the node's CA, admin credential and KMS keys; one that
+// is refused keeps the permissions it had.
 func claimEmbeddedDataDir(dir string) error {
 	refuse := func(reason string, cause error) error {
 		return &EmbeddedDataDirRefusedError{Dir: dir, Reason: reason, Cause: cause}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return refuse("create", err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return refuse("restrict permissions", err)
 	}
 	marker := filepath.Join(dir, embeddedDataDirMarker)
 	content, err := os.ReadFile(marker)
@@ -143,9 +140,13 @@ func claimEmbeddedDataDir(dir string) error {
 	if err != nil {
 		return refuse("open marker", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockEmbeddedMarker(f); err != nil {
 		_ = f.Close()
 		return refuse("another invocation is using it", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = f.Close()
+		return refuse("restrict permissions", err)
 	}
 	releaseEmbeddedDataDir()
 	embeddedDataDirLock = f

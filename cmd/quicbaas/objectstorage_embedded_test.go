@@ -16,7 +16,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -242,7 +241,7 @@ func TestObjectCLI_EmbeddedClaimsOwnStore(t *testing.T) {
 	holder, err := os.OpenFile(marker, os.O_RDWR, 0600)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = holder.Close() })
-	require.NoError(t, syscall.Flock(int(holder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	require.NoError(t, lockEmbeddedMarker(holder))
 	objectFile, objectOutputPath = "", filepath.Join(t.TempDir(), "out.bin")
 	err = runObjectGetCommand(nil, []string{"docs/claimed.txt"})
 	require.ErrorContains(t, err, "another invocation is using it")

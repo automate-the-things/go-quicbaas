@@ -37,6 +37,7 @@ func TestEmbeddedDataDir_TempUnlessConfigured(t *testing.T) {
 	t.Run("set", func(t *testing.T) {
 		want := filepath.Join(t.TempDir(), "nested", "store")
 		t.Setenv(embeddedDataDirEnv, want)
+		t.Cleanup(releaseEmbeddedDataDir)
 		dir, removeOnExit, err := embeddedDataDir()
 		require.NoError(t, err)
 		assert.False(t, removeOnExit)
