@@ -16,6 +16,8 @@
 package rest
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +27,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -75,6 +78,111 @@ func TestHandleListVectors_IncludeVectors(t *testing.T) {
 			} else {
 				assert.NotContains(t, resp.Vectors[0], "vector")
 			}
+		})
+	}
+}
+
+// pagedVectorService answers SearchByMetadata as the vector service does over
+// count vectors with IDs from 1: at most 1000 vectors a page, and an offset
+// at or past the end gives the first page again.
+type pagedVectorService struct {
+	*MockVectorService
+	count  int
+	failOn int // the call that fails, counted from 1; 0 is none
+	calls  int
+}
+
+// SearchByMetadata returns one page. It fails after ten calls, so a reader
+// that does not see the end stops.
+func (p *pagedVectorService) SearchByMetadata(_ context.Context, req *service.SearchByMetadataRequest) (*service.SearchByMetadataResponse, error) {
+	p.calls++
+	if p.calls == p.failOn || p.calls > 10 {
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "search",
+			Err:  &errors.MessageError{Message: "read failed"},
+		}
+	}
+	limit := min(req.Limit, 1000)
+	first := 0
+	if req.Offset < p.count {
+		first = req.Offset
+	}
+	resp := &service.SearchByMetadataResponse{}
+	for i := first; i < p.count && len(resp.Results) < limit; i++ {
+		resp.Results = append(resp.Results, &service.VectorData{
+			ID:     uint64(i + 1),
+			Vector: []float32{float32(i + 1), 1},
+		})
+	}
+	return resp, nil
+}
+
+// exportVectors posts an export request for vectors served by vectorSvc.
+func exportVectors(t *testing.T, vectorSvc *pagedVectorService, body ExportVectorsRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	server, mockSvc, cleanup := setupMockServer(t)
+	defer cleanup()
+	vectorSvc.MockVectorService = &MockVectorService{}
+	mockSvc.VectorService = vectorSvc
+
+	data, err := json.Marshal(body)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/vector/admin/export/test-ns", bytes.NewReader(data))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	server.GetRouter().ServeHTTP(w, req)
+	return w
+}
+
+// requireExportedOnce checks that an export answered 200 with count lines,
+// each a different vector.
+func requireExportedOnce(t *testing.T, w *httptest.ResponseRecorder, count int) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, w.Code)
+	ids := make(map[string]struct{}, count)
+	lines := 0
+	for dec := json.NewDecoder(w.Body); dec.More(); lines++ {
+		var v VectorEntity
+		require.NoError(t, dec.Decode(&v))
+		assert.Len(t, v.Vector, 2, "vector %s", v.ID)
+		ids[v.ID] = struct{}{}
+	}
+	assert.Equal(t, count, lines, "exported lines")
+	assert.Len(t, ids, count, "different IDs")
+}
+
+// TestHandleExportVectors_BatchSizeAbovePageLimit checks that a batch size
+// above the service's page limit does not end the export after one page.
+func TestHandleExportVectors_BatchSizeAbovePageLimit(t *testing.T) {
+	w := exportVectors(t, &pagedVectorService{count: 1500}, ExportVectorsRequest{BatchSize: 2000})
+	requireExportedOnce(t, w, 1500)
+}
+
+// TestHandleExportVectors_ExactMultipleEnds checks that an export whose
+// length is a multiple of the batch size ends and repeats no vector.
+func TestHandleExportVectors_ExactMultipleEnds(t *testing.T) {
+	w := exportVectors(t, &pagedVectorService{count: 4}, ExportVectorsRequest{
+		BatchSize:       2,
+		MetadataFilters: map[string]string{"k": "v"},
+	})
+	requireExportedOnce(t, w, 4)
+}
+
+// TestHandleExportVectors_ReadErrorIsNotOK checks that a failed read is
+// answered as an error, not as a short file with status 200.
+func TestHandleExportVectors_ReadErrorIsNotOK(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		failOn int
+	}{
+		{"first read", 1},
+		{"second read", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := exportVectors(t, &pagedVectorService{count: 4, failOn: tc.failOn}, ExportVectorsRequest{BatchSize: 2})
+			assert.Equal(t, http.StatusInternalServerError, w.Code)
+			assert.Empty(t, w.Header().Get("Content-Disposition"))
 		})
 	}
 }

@@ -1494,7 +1494,12 @@ func (s *Server) HandleGetCompactionProgress(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// HandleExportVectors exports vectors from a namespace.
+// maxExportPageSize is the most vectors the service returns for one page. A
+// larger page size would make a full page look like the last one.
+const maxExportPageSize = 1000
+
+// HandleExportVectors exports vectors from a namespace. Every vector is
+// exported once.
 func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	namespace := chi.URLParam(r, "namespace")
@@ -1511,8 +1516,9 @@ func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 		req.Format = "json"
 	}
 	if req.BatchSize <= 0 {
-		req.BatchSize = 1000
+		req.BatchSize = maxExportPageSize
 	}
+	req.BatchSize = min(req.BatchSize, maxExportPageSize)
 
 	// Get vector service capability
 	vectorService := s.service.Vector()
@@ -1523,13 +1529,10 @@ func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set response headers for download
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s-export.json", namespace))
-	w.WriteHeader(http.StatusOK)
-
-	// Stream vectors in batches
-	encoder := json.NewEncoder(w)
+	// Read every page before the status is written: a read that fails must
+	// not answer 200 with part of the vectors.
+	var vectors []*service.VectorData
+	seen := make(map[uint64]struct{})
 	offset := 0
 
 	for {
@@ -1549,31 +1552,43 @@ func (s *Server) HandleExportVectors(w http.ResponseWriter, r *http.Request) {
 				"offset":    offset,
 				"error":     err,
 			}).Error("failed to export vectors")
+			s.handleServiceError(w, r, err)
 			return
 		}
 
-		if len(searchResp.Results) == 0 {
-			break
-		}
-
-		// Write each vector as a JSON line
+		read := len(vectors)
 		for _, vec := range searchResp.Results {
-			exportVec := VectorEntity{
-				ID:       fmt.Sprintf("%d", vec.ID),
-				Vector:   vec.Vector,
-				Metadata: convertInterfaceMapToString(vec.Metadata),
+			if _, ok := seen[vec.ID]; ok {
+				continue
 			}
-			if err := encoder.Encode(exportVec); err != nil {
-				s.logger.WithError(err).Error("failed to encode vector")
-				return
-			}
+			seen[vec.ID] = struct{}{}
+			vectors = append(vectors, vec)
 		}
-
 		offset += len(searchResp.Results)
 
-		// Break if we got less than requested
-		if len(searchResp.Results) < req.BatchSize {
+		// A short page is the last one. So is a page without a new vector:
+		// an offset at the end can give the first page again.
+		if len(searchResp.Results) < req.BatchSize || len(vectors) == read {
 			break
+		}
+	}
+
+	// Set response headers for download
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s-export.json", namespace))
+	w.WriteHeader(http.StatusOK)
+
+	// Write each vector as a JSON line
+	encoder := json.NewEncoder(w)
+	for _, vec := range vectors {
+		exportVec := VectorEntity{
+			ID:       fmt.Sprintf("%d", vec.ID),
+			Vector:   vec.Vector,
+			Metadata: convertInterfaceMapToString(vec.Metadata),
+		}
+		if err := encoder.Encode(exportVec); err != nil {
+			s.logger.WithError(err).Error("failed to encode vector")
+			return
 		}
 	}
 }
