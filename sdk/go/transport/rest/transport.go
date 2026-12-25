@@ -553,6 +553,10 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 		return nil, err
 	}
 
+	if service == queryServiceName && method == "Execute" {
+		return t.executeQuery(ctx, req)
+	}
+
 	return t.requestWithRetry(ctx, service, method, req)
 }
 
