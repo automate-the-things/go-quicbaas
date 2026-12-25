@@ -1186,7 +1186,10 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 	}
 	v.validateSDLCWorkerImage(&cfg.WorkerImage)
 	v.validateSDLCFirstResponder(&cfg.FirstResponder)
-	v.validateSDLCInference(&cfg.Inference)
+	// sdlc.inference is not checked here. The module checks it as it starts
+	// (sdlc.Inference.Validate), which is the one place the refusal of a node
+	// with no provider is sdlc.ErrNoInferenceProvider; a check here would
+	// refuse the boot first with a message that carries neither.
 }
 
 // SDLCFirstResponderMinInterval mirrors sdlc.MinFirstResponderInterval: the
@@ -1254,21 +1257,6 @@ func (v *Validator) validateSDLCFirstResponderSignal(cfg *SDLCFirstResponderSign
 	}
 	if strings.TrimSpace(cfg.StatePath) == "" {
 		v.addError("sdlc.first_responder.signal.state_path", "must name the directory of the account registered with `quicbaas signalbridge register`")
-	}
-}
-
-// validateSDLCInference refuses an enabled module with no inference provider:
-// the factory names none of its own, and every runner it owns spawns a model.
-// The rest of the configuration is checked where it is installed
-// (sdlc.UseInference), so the two cannot disagree.
-func (v *Validator) validateSDLCInference(cfg *SDLCInference) {
-	if len(cfg.Providers) == 0 {
-		v.addError("sdlc.inference.providers", "must name at least one inference provider; the software factory names none of its own")
-	}
-	for i, provider := range cfg.Providers {
-		if strings.TrimSpace(provider.ID) == "" {
-			v.addError("sdlc.inference.providers["+strconv.Itoa(i)+"].id", "must name the provider prefix a model reference carries")
-		}
 	}
 }
 
