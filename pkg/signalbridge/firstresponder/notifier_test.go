@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package firstresponder
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
+	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge"
+)
+
+// allowAll is a node authorizer that grants every permission.
+type allowAll struct{}
+
+func (allowAll) Authorize(context.Context, *qrdbsdk.Identity, string, string) error { return nil }
+
+// storedRoles is a role resolver over a map of subject to roles.
+type storedRoles map[string][]string
+
+func (r storedRoles) RecipientRoles(_ context.Context, _, subjectID string) ([]string, error) {
+	return r[subjectID], nil
+}
+
+// recordingSender records the conversation of each message it is asked to
+// send.
+type recordingSender struct{ sent []string }
+
+func (r *recordingSender) Send(_ context.Context, msg signalbridge.OutboundMessage) error {
+	r.sent = append(r.sent, msg.ConversationID)
+	return nil
+}
+
+func testLogger(t *testing.T) interfaces.Logger {
+	t.Helper()
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout", Component: "test"})
+	require.NoError(t, err)
+	return logger.NewAdapter(log)
+}
+
+// writeSignalAccount registers a Signal account in dir as `quicbaas
+// signalbridge register` leaves it.
+func writeSignalAccount(t *testing.T, dir string) {
+	t.Helper()
+	keys, err := signalbridge.NewLibSignalAdapter().GenerateIdentityKeyPair()
+	require.NoError(t, err)
+	store, err := signalbridge.NewFileStateStore(filepath.Join(dir, stateFile), true)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveAccount(&signalbridge.SignalAccount{
+		ACI: "aci-first-responder", DeviceID: 1, RegistrationID: 42,
+		IdentityKeyPairSerialized: keys.Serialized, Password: "pw",
+	}))
+	require.NoError(t, store.Close())
+}
+
+func TestNewSDLCSignalClient(t *testing.T) {
+	log := testLogger(t)
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	cfg := config.SDLCFirstResponderSignal{GoSignalURL: "https://signal.example", StatePath: dir}
+	if _, err := newClient(ctx, cfg, log); err == nil || !strings.Contains(err.Error(), "signalbridge register") {
+		t.Fatalf("no account: err = %v, want a refusal naming `quicbaas signalbridge register`", err)
+	}
+
+	writeSignalAccount(t, dir)
+	client, err := newClient(ctx, cfg, log)
+	require.NoError(t, err)
+	if client.Account().ACI != "aci-first-responder" {
+		t.Fatalf("logged in as %q, want the registered account", client.Account().ACI)
+	}
+	require.NoError(t, client.Close())
+
+	bad := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(bad, []byte("not a certificate"), 0o600))
+	cfg.CAFile = bad
+	if _, err := newClient(ctx, cfg, log); err == nil || !strings.Contains(err.Error(), "ca_file") {
+		t.Fatalf("bad CA file: err = %v, want a ca_file refusal", err)
+	}
+}
+
+// TestOpen proves Open sends from the registered account, and refuses to open
+// without an account or without either half of the recipient check.
+func TestOpen(t *testing.T) {
+	ctx, log, dir := context.Background(), testLogger(t), t.TempDir()
+	cfg := config.SDLCFirstResponderSignal{GoSignalURL: "https://signal.example", StatePath: dir}
+	_, err := Open(ctx, cfg, allowAll{}, storedRoles{}, log)
+	require.ErrorContains(t, err, "quicbaas signalbridge register")
+
+	writeSignalAccount(t, dir)
+	_, err = Open(ctx, cfg, nil, storedRoles{}, log)
+	require.Error(t, err, "opened without the node's authorizer")
+	_, err = Open(ctx, cfg, allowAll{}, nil, log)
+	require.Error(t, err, "opened without a role resolver")
+
+	notifier, err := Open(ctx, cfg, allowAll{}, storedRoles{}, log)
+	require.NoError(t, err)
+	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{{ACI: "aci-ops", Subject: "ops"}})
+	require.NoError(t, err)
+	require.True(t, channel.Secure(), "Signal is end-to-end encrypted")
+	require.NoError(t, notifier.Close())
+}
+
+// TestChannel proves a channel sends to the recipients the check allows and to
+// no other, and is not built from a recipient with no ACI or no subject.
+func TestChannel(t *testing.T) {
+	sender := &recordingSender{}
+	notifier, err := New(sender, allowAll{}, storedRoles{"ops": {"operator"}})
+	require.NoError(t, err)
+	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{
+		{ACI: " aci-ops ", Subject: " ops "},
+		{ACI: "aci-ghost", Subject: "ghost"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, channel.Deliver(context.Background(), notify.Notification{
+		TenantID: "t1", Key: "k", Severity: notify.SeverityWarning, Subject: "s",
+	}))
+	require.Equal(t, []string{"aci-ops"}, sender.sent)
+
+	for _, recipient := range []config.SDLCFirstResponderSignalRecipient{{Subject: "ops"}, {ACI: "aci-ops", Subject: " "}} {
+		_, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{recipient})
+		require.ErrorContains(t, err, "signal_recipients[0] needs an aci and a subject")
+	}
+	require.NoError(t, notifier.Close(), "closing leaves the caller's sender alone")
+}

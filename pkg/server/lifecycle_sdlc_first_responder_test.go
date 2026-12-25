@@ -140,6 +140,22 @@ func TestNewSDLCFirstResponders_Refuses(t *testing.T) {
 	if _, err := newSDLCFirstResponders(good(), sdlcFirstResponderDeps{Attention: inbox, Secrets: secrets}); err != nil {
 		t.Fatalf("a good configuration was refused: %v", err)
 	}
+	withRecipient := func(recipient config.SDLCFirstResponderSignalRecipient) func() config.SDLCFirstResponder {
+		return func() config.SDLCFirstResponder {
+			c := good()
+			c.Tenants[0].SignalRecipients = []config.SDLCFirstResponderSignalRecipient{recipient}
+			return c
+		}
+	}
+	notifier, _ := openSignalOver(t, testReconcileServer(t), &recordingSignal{})
+	ops := withRecipient(config.SDLCFirstResponderSignalRecipient{ACI: "aci-ops", Subject: "ops"})
+	if _, err := newSDLCFirstResponders(ops(), sdlcFirstResponderDeps{Attention: inbox, Secrets: secrets, Signal: notifier}); err != nil {
+		t.Fatalf("a good Signal configuration was refused: %v", err)
+	}
+	noSubject := withRecipient(config.SDLCFirstResponderSignalRecipient{ACI: "aci-ops", Subject: " "})
+	if _, err := newSDLCFirstResponders(noSubject(), sdlcFirstResponderDeps{Attention: inbox, Secrets: secrets, Signal: notifier}); err == nil {
+		t.Fatal("built with a Signal recipient that has no subject, want a refusal")
+	}
 	cases := map[string]struct {
 		cfg     func() config.SDLCFirstResponder
 		inbox   sdlc.AttentionLister
@@ -167,11 +183,7 @@ func TestNewSDLCFirstResponders_Refuses(t *testing.T) {
 			c.Tenants[0].SlackWebhookSecret = ""
 			return c
 		}, inbox, secrets},
-		"signal recipients without a signal account": {func() config.SDLCFirstResponder {
-			c := good()
-			c.Tenants[0].SignalRecipients = []config.SDLCFirstResponderSignalRecipient{{ACI: "aci-ops", Subject: "ops"}}
-			return c
-		}, inbox, secrets},
+		"signal recipients without a signal account": {ops, inbox, secrets},
 		"interval below the minimum": {func() config.SDLCFirstResponder {
 			c := good()
 			c.Interval = time.Second
