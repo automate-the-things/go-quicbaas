@@ -438,10 +438,9 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
-      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -570,10 +569,9 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
-      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -703,10 +701,9 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
-      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -938,10 +935,9 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
-      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -1059,10 +1055,9 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
-      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      # Secrets require a seal. The node has no TPM, so it starts sealed; the harness unseals it over the API.
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service

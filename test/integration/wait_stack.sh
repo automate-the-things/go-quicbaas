@@ -312,8 +312,51 @@ barriers_unsealed() {
     [ "$ready" -eq $# ]
 }
 
+# services_unsealed CA_PATH SERVICE... succeeds when every Compose service's
+# system barrier reports unsealed. Each round copies the CA at CA_PATH out of
+# the first service into WAIT_STACK_CA, because a node may write it only while
+# it starts, and looks up the host port each service publishes for 8080. The
+# certificates are valid for localhost. barriers_unsealed does the rest.
+services_unsealed() {
+    local ca_path=$1
+    local service limit addr port i
+    local missing=
+    local urls=()
+    shift
+
+    PROGRESS="no CA at ${ca_path} in $1"
+    limit=$(probe_limit) || return 1
+    # shellcheck disable=SC2086 # COMPOSE is a command with its flags.
+    timeout "$limit" $COMPOSE exec -T "$1" cat "$ca_path" >"${WAIT_STACK_CA:?}" 2>/dev/null || return 1
+    [ -s "$WAIT_STACK_CA" ] || return 1
+    for service in "$@"; do
+        addr=
+        if limit=$(probe_limit); then
+            # shellcheck disable=SC2086 # COMPOSE is a command with its flags.
+            addr=$(timeout "$limit" $COMPOSE port "$service" 8080 2>/dev/null) || addr=
+        fi
+        port=${addr##*:}
+        case $port in
+        '' | 0 | *[!0-9]*) missing="${missing} ${service}" ;;
+        *) urls+=("https://localhost:${port}") ;;
+        esac
+    done
+    if [ -n "$missing" ]; then
+        PROGRESS="no host port for 8080:${missing}"
+        return 1
+    fi
+    barriers_unsealed "${urls[@]}" && return 0
+    # Name the services, not the host ports, in the wait and timeout lines.
+    i=0
+    for service in "$@"; do
+        PROGRESS=${PROGRESS/"${urls[i]}="/"${service}="}
+        i=$((i + 1))
+    done
+    return 1
+}
+
 usage() {
-    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|leader|ready|unseal NAME TIMEOUT URL...|add-node TIMEOUT URL..." >&2
+    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|leader|ready NAME TIMEOUT URL...|unseal NAME TIMEOUT URL...|unseal-services CA_PATH TIMEOUT SERVICE...|add-node TIMEOUT URL..." >&2
     exit 2
 }
 
@@ -343,6 +386,22 @@ unseal)
         exit 1
     fi
     wait_for "${name} to report its system barrier unsealed" "$timeout" 3 barriers_unsealed "$@"
+    ;;
+unseal-services)
+    [ $# -ge 3 ] || usage
+    for var in COMPOSE WAIT_STACK_SEAL_PASSPHRASE; do
+        if [ -z "${!var:-}" ]; then
+            echo "✗ unseal-services: ${var} is not set" >&2
+            usage
+        fi
+    done
+    ca_path=$1
+    timeout=$2
+    shift 2
+    ca_file=$(mktemp) || exit 1
+    trap 'rm -f "${ca_file:?}"' EXIT
+    WAIT_STACK_CA=$ca_file
+    wait_for "$* to report the system barrier unsealed" "$timeout" 3 services_unsealed "$ca_path" "$@"
     ;;
 add-node)
     [ $# -ge 2 ] || usage

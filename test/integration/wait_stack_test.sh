@@ -21,7 +21,7 @@ fail() {
 	exit 1
 }
 
-mkdir "$tmp/bin"
+mkdir "$tmp/bin" "$tmp/barrier" "$tmp/gate-tmp"
 
 # STUB_DOWN names what never becomes ready: NODE:PORT for a port inside a
 # node, a service name for a storage backend or ollama, a URL prefix for an
@@ -66,15 +66,23 @@ exec "$@"
 EOF
 
 # The stub compose answers `exec -T NODE sh -c "nc -z localhost PORT"`,
-# `exec -T ollama ollama list` and `ps -q SERVICE`.
+# `exec -T ollama ollama list`, `ps -q SERVICE`, `exec -T SERVICE cat PATH`
+# with a CA that names both and exists from STUB_CA_AT on, and
+# `port SERVICE 8080` with host port 3N080 for test-nodeN, or none for the
+# service STUB_NO_PORT names.
 cat >"$tmp/bin/compose" <<'EOF'
 #!/bin/sh
-while [ $# -gt 0 ] && [ "$1" != exec ] && [ "$1" != ps ]; do
+while [ $# -gt 0 ] && [ "$1" != exec ] && [ "$1" != ps ] && [ "$1" != port ]; do
 	shift
 done
 case $1 in
 exec)
 	"$(dirname "$0")/advance" "${STUB_PROBE_SECS:-0}" "${STUB_LIMIT:?compose exec ran without timeout}" || exit 124
+	if [ "$4" = cat ]; then
+		[ "$(cat "$STUB_CLOCK")" -ge "${STUB_CA_AT:-0}" ] || exit 1
+		echo "CA $5 of $3"
+		exit 0
+	fi
 	if [ "$3" = ollama ]; then
 		target=ollama
 	else
@@ -83,6 +91,11 @@ exec)
 	[ "$target" != "${STUB_DOWN:-}" ] || exit 1
 	;;
 ps) echo "id-$3" ;;
+port)
+	: "${STUB_LIMIT:?compose port ran without timeout}"
+	[ "$2" != "${STUB_NO_PORT:-}" ] || exit 1
+	echo "0.0.0.0:3${2#test-node}080"
+	;;
 esac
 exit 0
 EOF
@@ -100,6 +113,13 @@ EOF
 
 # The stub curl prints the -w status for its last argument, the URL: 503 for a
 # URL under STUB_DOWN or while the stub clock is before STUB_UP_AT, else 200.
+#
+# The barrier routes play the node whose state is the file $STUB_BARRIER/PORT:
+# "new" (never initialised), "sealed" (initialised), "open" (unsealed), "booted"
+# (the status route asks for a credential) or "stuck" (refuses to unseal).
+# initialize opens a new barrier, unseal a sealed one, and each appends its name,
+# the port and the body it read to $STUB_BARRIER/posts. The CA file every call
+# verifies with is copied to $STUB_BARRIER/ca.
 cat >"$tmp/bin/curl" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >>"$STUB_CALLS"
@@ -116,6 +136,38 @@ echo "${limit:?curl ran without --max-time}" >>"$STUB_LIMITS"
 	exit 28
 }
 case $url in
+*/api/v1/barrier/*)
+	ca=
+	prev=
+	for arg; do
+		[ "$prev" != --cacert ] || ca=$arg
+		prev=$arg
+	done
+	cat "${ca:?curl ran without --cacert}" >"$STUB_BARRIER/ca"
+	port=${url#https://localhost:}
+	port=${port%%/*}
+	state=$(cat "$STUB_BARRIER/$port")
+	;;
+esac
+case $url in
+*/api/v1/barrier/status)
+	case $state in
+	new) printf '{"sealed":true,"initialized_at":"0001-01-01T00:00:00Z"}\n200' ;;
+	sealed | stuck) printf '{"sealed":true,"initialized_at":"2026-01-02T03:04:05Z"}\n200' ;;
+	open) printf '{"sealed":false,"initialized_at":"2026-01-02T03:04:05Z"}\n200' ;;
+	booted) printf '{"error":"unauthorized"}\n401' ;;
+	esac
+	;;
+*/api/v1/barrier/initialize | */api/v1/barrier/unseal)
+	echo "${url##*/} $port $(cat)" >>"$STUB_BARRIER/posts"
+	case ${url##*/}:$state in
+	initialize:new | unseal:sealed)
+		echo open >"$STUB_BARRIER/$port"
+		printf 200
+		;;
+	*) printf 403 ;;
+	esac
+	;;
 "${STUB_DOWN:-none}"*) printf 503 ;;
 */api/v1/iam/login/piv) printf '{"access_token":"stub-token"}\n200' ;;
 *) if [ "$(cat "$STUB_CLOCK")" -lt "${STUB_UP_AT:-0}" ]; then printf 503; else printf 200; fi ;;
@@ -148,6 +200,8 @@ run_gate() {
 		STUB_LIMITS="$tmp/limits" \
 		STUB_SLEEPS="$tmp/sleeps" \
 		STUB_CALLS="$tmp/calls" \
+		STUB_BARRIER="$tmp/barrier" \
+		TMPDIR="$tmp/gate-tmp" \
 		bash "$script" "$@" >"$tmp/out" 2>&1
 }
 
@@ -330,6 +384,108 @@ while IFS= read -r args; do
 	*) fail "TLS ready: curl ran without --cacert: $args" ;;
 	esac
 done <"$tmp/curl-args"
+
+# (xi-c) unseal-services finds each service's host port, verifies the nodes with
+# the CA it copies out of the first service and unseals them over the API.
+ca_path=/etc/quicbaas/certs/ca.crt
+passphrase=stub-seal-passphrase
+passphrase_b64=$(printf '%s' "$passphrase" | base64)
+
+# barrier_states STATE1 STATE2 STATE3 sets the barriers of test-node1..3.
+barrier_states() {
+	: >"$tmp/barrier/posts"
+	: >"$tmp/barrier/ca"
+	echo "$1" >"$tmp/barrier/31080"
+	echo "$2" >"$tmp/barrier/32080"
+	echo "$3" >"$tmp/barrier/33080"
+}
+
+# expect_verified LABEL: every curl call of the gate just run verified the node
+# with the copied CA, none carried the passphrase or printed it, and the copy is
+# gone.
+expect_verified() {
+	[ -s "$tmp/calls" ] || fail "$1: curl never ran"
+	if grep -v -e '--cacert ' "$tmp/calls" | grep -q .; then
+		fail "$1: a curl call ran without --cacert"
+	fi
+	if grep -q -e ' -k ' -e '--insecure' "$tmp/calls"; then
+		fail "$1: a curl call turned certificate verification off"
+	fi
+	[ "$(cat "$tmp/barrier/ca")" = "CA $ca_path of test-node1" ] ||
+		fail "$1: the nodes were verified with '$(cat "$tmp/barrier/ca")', want test-node1's CA"
+	if grep -qF -e "$passphrase" -e "$passphrase_b64" "$tmp/calls" "$tmp/out"; then
+		fail "$1: the passphrase is on a curl command line or in the output"
+	fi
+	[ -z "$(ls "$tmp/gate-tmp")" ] || fail "$1: the copied CA was left behind"
+}
+
+WAIT_STACK_SEAL_PASSPHRASE=$passphrase
+export WAIT_STACK_SEAL_PASSPHRASE
+nodes="test-node1 test-node2 test-node3"
+
+# test-node1 was never initialised, test-node2 is initialised and sealed, and
+# test-node3 asks for a credential: it booted, so it is left alone.
+barrier_states new sealed booted
+status=0
+# shellcheck disable=SC2086 # nodes is a list of services.
+run_gate unseal-services "$ca_path" 9 $nodes || status=$?
+[ "$status" = 0 ] || fail "unseal-services: exit $status, want 0; output: $(tail -n 3 "$tmp/out")"
+grep -qF 'ready after 3s' "$tmp/out" || fail "unseal-services: not ready in the round after the unseal"
+grep -qF 'waiting for test-node1 test-node2 test-node3 to report the system barrier unsealed: barrier test-node1=initialize:200 test-node2=unseal:200 test-node3=unsealed(booted)' "$tmp/out" ||
+	fail "unseal-services: the wait line does not name what each service did; output: $(tail -n 3 "$tmp/out")"
+want=$(printf 'initialize 31080 {"secret":"%s","barrier_strategy":"passphrase"}\nunseal 32080 {"secret":"%s"}' "$passphrase_b64" "$passphrase_b64")
+[ "$(cat "$tmp/barrier/posts")" = "$want" ] ||
+	fail "unseal-services: wrong barrier calls: $(cut -d' ' -f1,2 "$tmp/barrier/posts" | tr '\n' ' ')"
+expect_verified "unseal-services"
+
+# A node that stays sealed is named when the time is up.
+barrier_states open stuck open
+# shellcheck disable=SC2086
+expect_timeout "sealed node" 2 \
+	"✗ Timeout after 6s waiting for test-node1 test-node2 test-node3 to report the system barrier unsealed: barrier test-node1=unsealed test-node2=unseal:403 test-node3=unsealed" \
+	unseal-services "$ca_path" 6 $nodes
+expect_verified "sealed node"
+
+# The CA appears only at the second try.
+barrier_states open open open
+status=0
+# shellcheck disable=SC2086
+STUB_CA_AT=3 run_gate unseal-services "$ca_path" 9 $nodes || status=$?
+[ "$status" = 0 ] || fail "late CA: exit $status, want 0; output: $(tail -n 3 "$tmp/out")"
+grep -qF "no CA at $ca_path in test-node1" "$tmp/out" || fail "late CA: the wait line does not name the missing CA"
+grep -qF 'ready after 3s' "$tmp/out" || fail "late CA: not ready at the second try"
+expect_verified "late CA"
+
+# A CA that never appears is a timeout, and no node is called without one.
+# shellcheck disable=SC2086
+STUB_CA_AT=99 expect_timeout "no CA" 2 "no CA at $ca_path in test-node1" unseal-services "$ca_path" 6 $nodes
+[ ! -s "$tmp/calls" ] || fail "no CA: a node was called without a CA"
+[ -z "$(ls "$tmp/gate-tmp")" ] || fail "no CA: the temporary file was left behind"
+
+# A service that publishes no port is a timeout that names it.
+# shellcheck disable=SC2086
+STUB_NO_PORT=test-node2 expect_timeout "no port" 2 "no host port for 8080: test-node2" unseal-services "$ca_path" 6 $nodes
+
+# Compose calls are bounded by the time left: the CA copy takes 5s and leaves 1s
+# for the port lookups and the status calls.
+barrier_states open open open
+# shellcheck disable=SC2086
+STUB_PROBE_SECS=5 expect_timeout "slow unseal" 0 "✗ Timeout after 6s waiting for $nodes" unseal-services "$ca_path" 6 $nodes
+expect_clock "slow unseal" 6 "5 1 1 1 1"
+
+# Without the passphrase, COMPOSE or a service it is a usage error.
+status=0
+# shellcheck disable=SC2086
+WAIT_STACK_SEAL_PASSPHRASE='' run_gate unseal-services "$ca_path" 6 $nodes || status=$?
+[ "$status" = 2 ] || fail "unseal-services without a passphrase: exit $status, want 2"
+grep -qF 'WAIT_STACK_SEAL_PASSPHRASE is not set' "$tmp/out" || fail "unseal-services without a passphrase: no message naming it"
+status=0
+COMPOSE='' bash "$script" unseal-services "$ca_path" 6 test-node1 >"$tmp/out" 2>&1 || status=$?
+[ "$status" = 2 ] || fail "unseal-services without COMPOSE: exit $status, want 2"
+grep -qF 'COMPOSE is not set' "$tmp/out" || fail "unseal-services without COMPOSE: no message naming it"
+status=0
+run_gate unseal-services "$ca_path" 6 || status=$?
+[ "$status" = 2 ] || fail "unseal-services without a service: exit $status, want 2"
 
 # (xii) Every Makefile call stops its target when the gate times out: each is
 # followed by `|| exit 1` or is the condition of an `if !` that exits 1.
