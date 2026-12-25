@@ -61,6 +61,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **multi-tenancy** — `tenant barrier unseal-share` takes its share off argv — DC: [#488](../../issues/488) — blocked: see issue
 - **multiprotocol-api** — go-qrdb's tenant and auth chain inherited on every transport — DC: [#1150](../../issues/1150), [#1141](../../issues/1141) — blocked: see issue
 - **object-storage** — objects, buckets and multipart served through go-qrdb `tenant-object-storage` over go-objstore `object-catalog`; `pkg/catalog` removed; the Object storage navigation item after Dev complete — DC: [#1673](../../issues/1673) — blocked: go-qrdb `tenant-object-storage` (go-qrdb#2745) and go-objstore `object-catalog` (go-objstore#342) in the pinned tags
+- **object-storage** — create-only writes, versioning and a retention floor per bucket for tenants, through go-qrdb `tenant-object-storage` — DC: [#4093](../../issues/4093) — blocked: go-qrdb `tenant-object-storage`, go-objstore `object-versioning`
 - **projects** — the project record serves the Software Factory on QuicBaaS — [milestone 2](../../milestone/2) — done
 - **rag** — re-export go-qrdb's RAG service; the own pipeline is removed — [#1321](../../pulls/1321) — blocked: held for approval
 - **ssh** — re-export the go-xkms SSH service; the own facade and key store are removed — [#1321](../../pulls/1321) — blocked: held for approval
@@ -80,11 +81,18 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **product-configuration** — go-quicbaas's keys declared once on its struct in the one configuration system; lower layers' keys under their owners' names; no loader, hand-bound environment name or settings store here — DC: [#3854](../../issues/3854), [docs/plans/3854.md](docs/plans/3854.md) — blocked: waits on go-xkms `product-configuration` and go-qrdb `stored-configuration`
 - **iac-contract** — create, full read-back, update, delete and lookup by name for tenant, role, assignment, policy, user and project, tested over the kind table — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **writer-class** — every object records its writer class (seed, api, descriptor, controller); a delete from another class is refused — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **cloud-accounts** — a record of each account at AWS, GCP or Azure a deployment or a tenant uses; backends name one; federation first, no static key — DC: [#4064](../../issues/4064), [docs/plans/4064.md](docs/plans/4064.md) — blocked: waits on go-xkms `provider-identity`, `iac-contract`, `writer-class`
+- **provider-registry** — exported registration for every compiled-in provider class; one call lists every provider a deployment has — DC: [#4065](../../issues/4065), [docs/plans/4065.md](docs/plans/4065.md) — open: slice `architecture-test`; the rest waits on go-xkms `backend-registry`
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 freeze; the extension contracts listed at level preview or stable — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **unit-supervision** — the node agent supervises every unit; each stops, starts and restarts alone, with one runtime contract (notify socket, identity files, host socket) — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **unit-process-class** — a signed host binary as a unit, confined by its signed policy and measured — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **static-units** — units started from a signed package manifest in the node package before the store is reachable — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **measurement-register** — the launch path on go-xkms's register, with its four backends (`tpm`, `svsm-vtpm`, `report-bound`, `tdx-rtmr`); evidence names the backend and its boundary — DC: [#3416](../../issues/3416), [docs/plans/3416.md](docs/plans/3416.md) — open: slice `identified-log-hash`; the rest waits on go-xkms `measurement-register`
+- **unit-manifest-claims** — the unit layer of the attestation manifest from the launch record, carried in the round of continual attestation — DC: [#4073](../../issues/4073), [docs/plans/4073.md](docs/plans/4073.md) — blocked: waits on go-xkms `attestation-manifest`, `attestation-results`
+- **application-manifest-claims** — release identity, provenance and declarations for the application layer — DC: [#4074](../../issues/4074), [docs/plans/4074.md](docs/plans/4074.md) — blocked: waits on go-xkms `build-provenance-claims`, `manifest-declarations`
+- **manifest-placement** — placement constrained by a manifest policy — DC: [#4075](../../issues/4075), [docs/plans/4075.md](docs/plans/4075.md) — blocked: waits on go-xkms `manifest-policy`
+- **manifest-call-policy** — which manifests a service accepts from callers and requires of callees; a kind of the policy engine — DC: [#4076](../../issues/4076), [docs/plans/4076.md](docs/plans/4076.md) — blocked: waits on go-xkms `manifest-policy`, `service-policy`
+- **manifest-sdk** — go-xkms's manifest code and read verbs re-exported; the handler on the host listener where no platform fronts a service — DC: [#4077](../../issues/4077), [docs/plans/4077.md](docs/plans/4077.md) — blocked: waits on go-xkms `attestation-manifest`
 - **unit-identity** — an instance's identity and secrets released only on its attested launch measurement — DC: [docs/unit-identity/](docs/unit-identity/) — open
 - **unit-config** — parameters and secrets as environment or files, resolved at launch — DC: [docs/unit-config/](docs/unit-config/) — open
 - **unit-composition** — init, main and sidecar containers in one sandbox, each a measured launch — DC: [docs/unit-composition/](docs/unit-composition/) — open
@@ -159,9 +167,9 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **agents** — users create their own agents, any name, each with its account and model — DC: [#2471](../../issues/2471) — open
 - **project-agents** — a new software-factory project chooses its agents and accounts, reusing an existing agent or creating a project-specific one — DC: [#2472](../../issues/2472) — open
 - **ai-native-sdlc** — the AI-native SDLC built in: managed settings, OpenTelemetry session export, weekly security scans and a first responder, notifying over Signal (preferred) and Slack — DC: [#2463](../../issues/2463) — open
+- **websocket** — folded into `extract-websocket` ([#3818](../../issues/3818)): the server is the plugin `quicbaas.websocket`, served through the host's listener — [docs/plans/3818.md](docs/plans/3818.md) — open
 
 ## Future
-- **websocket** — folded into `extract-websocket` ([#3818](../../issues/3818)): the server is the plugin `quicbaas.websocket`, served through the host's listener — [docs/plans/3818.md](docs/plans/3818.md) — open
 - **tenant-agent** — a Tenant Agent: a tenant-level agent that works as the coordinator for its tenant; configuring a tenant creates its default Tenant Agent on its provider's default account — [milestone 2](../../milestone/2) — open
 - **provider-accounts** — one default model-provider account per frontier provider (Anthropic and OpenAI now, more later), its credential set at first login and never shown again — [#2470](../../issues/2470) — open
 - **agent-sessions** — session-only options at session start: reasoning effort, context window size and similar — [#2473](../../issues/2473) — open
