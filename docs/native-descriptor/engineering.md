@@ -35,13 +35,19 @@ has no envelope, and its field names differ from §3 and §4.
 | `ports`, `role`, `placement`, `scale`, `rollout` | As §3 |
 | `class` | `standard` or `broker`: the `privilegeClass` of §4 |
 
-- The launcher runs one `main` container and refuses `env`, secret and
-  parameter volumes, a second container and the roles `init` and `sidecar`.
+- The launcher runs the `init`, `main` and `sidecar` containers of a unit, and
+  refuses more than one container when the engine has no sandbox. It delivers
+  literal `env` values. It delivers parameter references and parameter volumes
+  only to a unit of one container, on a node that measures its launches. It
+  refuses secret references in `env`, secret volumes, probes and a restart
+  policy.
 - The plane serves one replica with `ab-switch` and refuses other values of
   `scale` and `rollout`.
 - A policy name is a built-in one: `default` for `sandbox`; `ro-root` or
   `rw-root` for `mount`; `egress-none` or `egress-allow` for `network`.
-- `JobManifest` holds a signed job (§5). Nothing runs it.
+- `JobManifest` holds a signed job (§5). `Plane.DeployJob` records it and files a
+  scheduler job, whose built-in `service-job` handler runs it. No API or command
+  deploys a job.
 - `Release` (§8) is `kind`, `version`, `manifest`, `policy_digest`,
   `reference_values` and `provenance`, signed as one object.
 - `pkg/writerclass` implements §1.4.
@@ -51,8 +57,9 @@ has no envelope, and its field names differ from §3 and §4.
   code uses the package yet: no built-in kind is registered, and no transport
   or command takes a descriptor.
 
-There is no `quicbaas apply`, isolation class, probe, restart policy, unit
-class `process`, exposure or static set.
+There is no `quicbaas apply`, isolation class, unit class `process`, exposure or
+static set. A manifest can name probes and a `restartPolicy`, but the node
+refuses both.
 
 ## 1. Envelope
 
