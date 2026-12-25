@@ -887,7 +887,9 @@ func (p *Plane) renew(ctx context.Context, scanned *Service) (*Service, error) {
 	}
 	svc := cur.svc
 	// release clears the claim. updated reports whether the record changed
-	// beyond the claim: a renewal that changed nothing leaves UpdatedAt.
+	// beyond the claim: a renewal that changed nothing leaves UpdatedAt. It
+	// settles on its own context: what was renewed is recorded and the claim
+	// is dropped although the caller has gone.
 	release := func(refs map[GrantKind]string) (*stored, error) {
 		next := *cur.svc
 		next.RenewClaim = nil
@@ -901,7 +903,9 @@ func (p *Plane) renew(ctx context.Context, scanned *Service) (*Service, error) {
 			}
 			next.UpdatedAt = p.now()
 		}
-		return p.store.swap(ctx, "renew", cur, &next)
+		sctx, cancel := settleCtx(ctx)
+		defer cancel()
+		return p.store.swap(sctx, "renew", cur, &next)
 	}
 
 	m := activeManifest(svc)
@@ -979,7 +983,9 @@ func (p *Plane) renew(ctx context.Context, scanned *Service) (*Service, error) {
 		// stay: they are the stored ones, and the verb's grants against the
 		// record's references replace them.
 		if ref, ok := refs[GrantName]; ok {
-			_ = p.grants[GrantName].Revoke(ctx, m, ref)
+			sctx, cancel := settleCtx(ctx)
+			_ = p.grants[GrantName].Revoke(sctx, m, ref)
+			cancel()
 		}
 		if !errors.Is(err, ErrConflict) {
 			errs = append(errs, err)
