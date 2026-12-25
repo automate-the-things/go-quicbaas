@@ -98,6 +98,18 @@ func (l *Launcher) Active() int {
 	return len(l.active)
 }
 
+// Report reports svc's instance ready or not to plane, as the node agent
+// that probes it does; an instance not launched, or halted, is gone.
+func (l *Launcher) Report(ctx context.Context, plane *serviceplane.Plane, svc *serviceplane.Service, ready bool, reason string) error {
+	l.mu.Lock()
+	_, ok := l.active[instanceKey(svc)]
+	l.mu.Unlock()
+	if !ok {
+		return serviceplane.ErrInstanceGone
+	}
+	return plane.SetReady(serviceplane.WithSlot(ctx, svc.Slot), svc.Tenant, svc.Name, ready, reason)
+}
+
 // Refresh records that renewed credentials were delivered to svc's running
 // instance.
 func (l *Launcher) Refresh(_ context.Context, svc *serviceplane.Service) error {
