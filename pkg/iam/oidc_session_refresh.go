@@ -187,16 +187,36 @@ func (p *OIDCProvider) IssueRefreshForSessionBearer(ctx context.Context, bearer 
 	})
 }
 
-// consumeRefreshToken spends the refresh credential jti through storage's
-// conditional revocation, refusing a storage without ConditionalTokenRevoker:
-// a refresh fails closed rather than letting two redemptions of one
-// credential both succeed.
-func consumeRefreshToken(ctx context.Context, storage any, jti string) (bool, error) {
-	revoker, ok := storage.(ConditionalTokenRevoker)
-	if !ok {
-		return false, &SessionRefreshRotationUnsupportedError{}
+// refreshTokenConsumer is the name ConditionalTokenRevoker's method had in a
+// caller's own TokenStorage before it was renamed, with the same contract.
+type refreshTokenConsumer interface {
+	ConsumeRefreshToken(ctx context.Context, jti string) (consumed bool, err error)
+}
+
+// conditionalRevocation returns storage's conditional revocation:
+// RevokeTokenIfLive when it implements ConditionalTokenRevoker, else
+// ConsumeRefreshToken when it has only that. A storage with neither is
+// refused with SessionRefreshRotationUnsupportedError.
+func conditionalRevocation(storage any) (func(ctx context.Context, jti string) (bool, error), error) {
+	if revoker, ok := storage.(ConditionalTokenRevoker); ok {
+		return revoker.RevokeTokenIfLive, nil
 	}
-	return revoker.RevokeTokenIfLive(ctx, jti)
+	if consumer, ok := storage.(refreshTokenConsumer); ok {
+		return consumer.ConsumeRefreshToken, nil
+	}
+	return nil, &SessionRefreshRotationUnsupportedError{}
+}
+
+// consumeRefreshToken spends the refresh credential jti through storage's
+// conditional revocation, RevokeTokenIfLive or else ConsumeRefreshToken,
+// refusing a storage with neither: a refresh fails closed rather than letting
+// two redemptions of one credential both succeed.
+func consumeRefreshToken(ctx context.Context, storage any, jti string) (bool, error) {
+	revokeIfLive, err := conditionalRevocation(storage)
+	if err != nil {
+		return false, err
+	}
+	return revokeIfLive(ctx, jti)
 }
 
 // SessionRefreshUnknownTokenError reports that the token store holds no
@@ -331,9 +351,9 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	// returned, and what was stored for them is revoked again. If that
 	// compensating revoke fails too, the record left behind resolves a secret
 	// nobody holds.
-	revoker, ok := p.tokenService.storage.(ConditionalTokenRevoker)
-	if !ok {
-		return nil, &SessionRefreshRotationUnsupportedError{}
+	revokeIfLive, err := conditionalRevocation(p.tokenService.storage)
+	if err != nil {
+		return nil, err
 	}
 
 	now := time.Now()
@@ -401,7 +421,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	}
 
 	// The last write, and the only one that touches the presented credential.
-	spent, err := revoker.RevokeTokenIfLive(withTokenTenant(ctx, stored.TenantID), stored.JTI)
+	spent, err := revokeIfLive(withTokenTenant(ctx, stored.TenantID), stored.JTI)
 	if err != nil {
 		// A store failure is an outage, not a rejected credential.
 		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, successor.JTI, &sessionRefreshStoreError{Cause: err})
