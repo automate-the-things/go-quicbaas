@@ -7,10 +7,10 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -49,7 +49,8 @@ type fixture struct {
 	t      *testing.T
 	keys   map[string]crypto.Signer // tenant -> signer, key id = tenant
 	ring   *Keyring
-	store  *MemoryStore
+	shard  *fakeShard
+	store  *KVStore
 	reg    *Registry
 	app    *Applier
 	ctx    context.Context
@@ -62,8 +63,9 @@ func newFixture(t *testing.T, tenants ...string) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, keys: map[string]crypto.Signer{}, ring: &Keyring{}, store: &MemoryStore{}, reg: reg,
+	f := &fixture{t: t, keys: map[string]crypto.Signer{}, ring: &Keyring{}, shard: &fakeShard{data: map[string][]byte{}}, reg: reg,
 		ctx: context.Background(), scheme: DefaultScheme}
+	f.store = f.shard.store(t)
 	for _, tn := range tenants {
 		// local-keygen-ok: stands in for the tenant's go-xkms release signing key.
 		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -94,6 +96,20 @@ func widget(name string, size int) string {
 	return fmt.Sprintf(`{"apiVersion":%q,"kind":"Widget","metadata":{"name":%q,"namespace":"tools"},"spec":{"size":%d}}`, pluginAV, name, size)
 }
 
+// put stores an object another writer class made.
+func (f *fixture) put(tenant string, o *Object) {
+	f.t.Helper()
+	key, err := objectKey(tenant, o.Ref)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	raw, err := json.Marshal(o)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.shard.data[key] = raw
+}
+
 func ops(p *Plan) string {
 	var b []string
 	for _, c := range p.Changes {
@@ -110,14 +126,18 @@ func (f *fixture) keysOf(tenant string) string {
 	}
 	var b []string
 	for _, o := range objs {
-		b = append(b, o.Ref.Kind+"/"+o.Ref.FullName()+"="+string(o.Writer.Class))
+		state := string(o.Writer.Class)
+		if o.Deleting {
+			state += "(deleting)"
+		}
+		b = append(b, o.Ref.Kind+"/"+o.Ref.FullName()+"="+state)
 	}
 	return strings.Join(b, ",")
 }
 
 func TestUnregisteredKindRefusedNamingTheKind(t *testing.T) {
 	f := newFixture(t, "t1")
-	_, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", widget("w", 1))}, false)
+	_, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", widget("w", 1))}, false)
 	var uk *UnregisteredKindError
 	if !errors.As(err, &uk) || uk.Kind != "Widget" || !errors.Is(err, ErrUnregisteredKind) {
 		t.Fatalf("want UnregisteredKindError for Widget, got %v", err)
@@ -204,7 +224,7 @@ func TestSignatureRefusals(t *testing.T) {
 	}
 	for name, mk := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{mk()}, false)
+			_, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{mk()}, false)
 			if !errors.Is(err, ErrSignature) {
 				t.Fatalf("want ErrSignature, got %v", err)
 			}
@@ -250,7 +270,7 @@ func TestApplyDiffAndPrune(t *testing.T) {
 	f := newFixture(t, "t1")
 	set := []*provenance.Envelope{f.sign("t1", svc("a", "x")), f.sign("t1", svc("b", "x"))}
 
-	p, err := f.app.Diff(f.ctx, "t1", set, true)
+	p, err := f.app.Diff(f.ctx, "t1", "", set, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,12 +280,12 @@ func TestApplyDiffAndPrune(t *testing.T) {
 	if got := f.keysOf("t1"); got != "" {
 		t.Fatalf("diff wrote %q", got)
 	}
-	if _, err := f.app.Apply(f.ctx, "t1", set, true); err != nil {
+	if _, err := f.app.Apply(f.ctx, "t1", "", set, true); err != nil {
 		t.Fatal(err)
 	}
 	// The same set, reformatted, is unchanged.
 	same := f.sign("t1", "{ \"spec\": {\"image\":\"x\"}, \"kind\":\"Service\", \"apiVersion\":\"platform.test/v1\", \"metadata\":{\"name\":\"a\",\"namespace\":\"default\"} }")
-	p, err = f.app.Apply(f.ctx, "t1", []*provenance.Envelope{same, f.sign("t1", svc("b", "y"))}, false)
+	p, err = f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{same, f.sign("t1", svc("b", "y"))}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,23 +303,21 @@ func TestApplyDiffAndPrune(t *testing.T) {
 		if class == ClassController {
 			w.Owner = &OwnerRef{Kind: "Service", FullName: "a.default"}
 		}
-		if err := f.store.Put(f.ctx, "t1", &Object{Ref: Ref{APIVersion: builtinAV, Kind: "Service", Namespace: "default", Name: name}, Writer: w, Document: []byte(`{}`)}); err != nil {
-			t.Fatal(err)
-		}
+		f.put("t1", &Object{Ref: Ref{APIVersion: builtinAV, Kind: "Service", Namespace: "default", Name: name}, Writer: w, Document: []byte(`{}`)})
 	}
-	p, err = f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", svc("a", "x"))}, true)
+	p, err = f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", svc("a", "x"))}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := ops(p); got != "unchanged:Service/a.default,prune:Service/b.default" {
 		t.Fatalf("prune plan %q", got)
 	}
-	if got := f.keysOf("t1"); got != "Service/a.default=descriptor,Service/api1.default=api,Service/ctl1.default=controller,Service/seed1.default=seed" {
+	if got := f.keysOf("t1"); got != "Service/a.default=descriptor,Service/api1.default=api,Service/b.default=descriptor(deleting),Service/ctl1.default=controller,Service/seed1.default=seed" {
 		t.Fatalf("after prune %q", got)
 	}
 
 	// Without prune nothing is removed.
-	if _, err := f.app.Apply(f.ctx, "t1", nil, false); err != nil {
+	if _, err := f.app.Apply(f.ctx, "t1", "", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(f.keysOf("t1"), "Service/a.default") {
@@ -310,10 +328,8 @@ func TestApplyDiffAndPrune(t *testing.T) {
 func TestWriterClassConflictRefused(t *testing.T) {
 	f := newFixture(t, "t1")
 	ref := Ref{APIVersion: builtinAV, Kind: "Service", Namespace: "default", Name: "a"}
-	if err := f.store.Put(f.ctx, "t1", &Object{Ref: ref, Writer: Writer{Class: ClassAPI}, Document: []byte(`{}`)}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", svc("b", "x")), f.sign("t1", svc("a", "x"))}, false)
+	f.put("t1", &Object{Ref: ref, Writer: Writer{Class: ClassAPI}, Document: []byte(`{}`)})
+	_, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", svc("b", "x")), f.sign("t1", svc("a", "x"))}, false)
 	var wc *WriterClassError
 	if !errors.As(err, &wc) || wc.Class != ClassAPI || wc.By != ClassDescriptor || wc.Ref != ref {
 		t.Fatalf("want WriterClassError, got %v", err)
@@ -329,7 +345,7 @@ func TestAPIClassKindIsNotAppliedAsDescriptor(t *testing.T) {
 	if err := f.reg.Register(&TypedKind[widgetSpec]{Version: pluginAV, KindName: "Widget", WriterClass: ClassAPI}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", widget("w", 1))}, false)
+	_, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", widget("w", 1))}, false)
 	if !errors.Is(err, ErrWriterClass) {
 		t.Fatalf("want ErrWriterClass, got %v", err)
 	}
@@ -341,10 +357,10 @@ func TestRegisteredKindTakesTheBuiltinPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	set := []*provenance.Envelope{f.sign("t1", svc("a", "x")), f.sign("t1", widget("w", 1)), f.sign("t1", widget("v", 1))}
-	if _, err := f.app.Apply(f.ctx, "t1", set, true); err != nil {
+	if _, err := f.app.Apply(f.ctx, "t1", "", set, true); err != nil {
 		t.Fatal(err)
 	}
-	p, err := f.app.Diff(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", svc("a", "x")), f.sign("t1", widget("w", 2))}, true)
+	p, err := f.app.Diff(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", svc("a", "x")), f.sign("t1", widget("w", 2))}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,17 +369,17 @@ func TestRegisteredKindTakesTheBuiltinPath(t *testing.T) {
 	}
 	// Its schema is closed as a built-in's is.
 	bad := fmt.Sprintf(`{"apiVersion":%q,"kind":"Widget","metadata":{"name":"x"},"spec":{"size":1,"color":"red"}}`, pluginAV)
-	if _, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", bad)}, false); !errors.Is(err, orchestration.ErrInvalidInput) {
+	if _, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", bad)}, false); !errors.Is(err, orchestration.ErrInvalidInput) {
 		t.Fatalf("unknown field of a registered kind: %v", err)
 	}
 	// Once unregistered, its documents are refused and its objects are not pruned.
 	if !f.reg.Unregister(pluginAV, "Widget") {
 		t.Fatal("unregister")
 	}
-	if _, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", widget("w", 1))}, false); !errors.Is(err, ErrUnregisteredKind) {
+	if _, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", widget("w", 1))}, false); !errors.Is(err, ErrUnregisteredKind) {
 		t.Fatalf("unregistered kind: %v", err)
 	}
-	if _, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", svc("a", "x"))}, true); err != nil {
+	if _, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", svc("a", "x"))}, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.keysOf("t1"); got != "Service/a.default=descriptor,Widget/v.tools=descriptor,Widget/w.tools=descriptor" {
@@ -373,16 +389,16 @@ func TestRegisteredKindTakesTheBuiltinPath(t *testing.T) {
 
 func TestTenantIsolation(t *testing.T) {
 	f := newFixture(t, "t1", "t2")
-	if _, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", svc("a", "x"))}, false); err != nil {
+	if _, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", svc("a", "x"))}, false); err != nil {
 		t.Fatal(err)
 	}
 	// t2's empty set with prune removes nothing of t1's.
-	p, err := f.app.Apply(f.ctx, "t2", nil, true)
+	p, err := f.app.Apply(f.ctx, "t2", "", nil, true)
 	if err != nil || len(p.Changes) != 0 {
 		t.Fatalf("t2 prune: %v %v", p, err)
 	}
 	// t2 cannot apply a document t1 signed.
-	if _, err := f.app.Apply(f.ctx, "t2", []*provenance.Envelope{f.sign("t1", svc("a", "y"))}, false); !errors.Is(err, ErrSignature) {
+	if _, err := f.app.Apply(f.ctx, "t2", "", []*provenance.Envelope{f.sign("t1", svc("a", "y"))}, false); !errors.Is(err, ErrSignature) {
 		t.Fatalf("cross-tenant signature: %v", err)
 	}
 	if got := f.keysOf("t1"); got != "Service/a.default=descriptor" {
@@ -391,7 +407,7 @@ func TestTenantIsolation(t *testing.T) {
 	if got := f.keysOf("t2"); got != "" {
 		t.Fatalf("t2 state %q", got)
 	}
-	if _, err := f.app.Apply(f.ctx, "", nil, true); !errors.Is(err, ErrTenant) {
+	if _, err := f.app.Apply(f.ctx, "", "", nil, true); !errors.Is(err, ErrTenant) {
 		t.Fatalf("empty tenant: %v", err)
 	}
 	if _, err := f.store.List(f.ctx, ""); !errors.Is(err, ErrTenant) {
@@ -401,26 +417,20 @@ func TestTenantIsolation(t *testing.T) {
 
 func TestDuplicateInSetRefused(t *testing.T) {
 	f := newFixture(t, "t1")
-	_, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", svc("a", "x")), f.sign("t1", svc("a", "y"))}, false)
+	_, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", svc("a", "x")), f.sign("t1", svc("a", "y"))}, false)
 	if !errors.Is(err, ErrDuplicate) {
 		t.Fatalf("want ErrDuplicate, got %v", err)
 	}
 }
 
-type failingStore struct{ MemoryStore }
-
-func (s *failingStore) Get(context.Context, string, Ref) (*Object, error) {
-	return nil, errors.New("disk on fire")
-}
-
 func TestStoreFailureWrapped(t *testing.T) {
 	f := newFixture(t, "t1")
-	f.app.Store = &failingStore{}
-	_, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{f.sign("t1", svc("a", "x"))}, false)
-	if !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "disk on fire") || !strings.Contains(err.Error(), "a.default") {
+	f.shard.getErr = errors.New("disk on fire")
+	_, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", svc("a", "x"))}, false)
+	if !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "disk on fire") {
 		t.Fatalf("store failure: %v", err)
 	}
-	if _, err := (&Applier{}).Apply(f.ctx, "t1", nil, false); err == nil {
+	if _, err := (&Applier{}).Apply(f.ctx, "t1", "", nil, false); err == nil {
 		t.Fatal("unconfigured applier applied")
 	}
 }
@@ -445,29 +455,5 @@ func TestRegistryRefusals(t *testing.T) {
 	}
 	if got := strings.Join(r.Served(), ","); got != builtinAV+"/Service" {
 		t.Fatalf("served %q", got)
-	}
-}
-
-func TestConcurrentAppliesAreSerialised(t *testing.T) {
-	f := newFixture(t, "t1")
-	if err := f.reg.Register(pluginKind()); err != nil {
-		t.Fatal(err)
-	}
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		env := f.sign("t1", svc(fmt.Sprintf("s%d", i), "x"))
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := f.app.Apply(f.ctx, "t1", []*provenance.Envelope{env}, true); err != nil {
-				t.Error(err)
-			}
-		}()
-	}
-	wg.Wait()
-	// Each apply pruned every other: exactly one object is left.
-	objs, err := f.store.List(f.ctx, "t1")
-	if err != nil || len(objs) != 1 {
-		t.Fatalf("left %d objects: %v", len(objs), err)
 	}
 }

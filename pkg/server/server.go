@@ -896,6 +896,10 @@ type Server struct {
 	// Each shard gets its own embedded-transport SDK client on first access.
 	qrdbClient *ShardedClient
 
+	// localTransactors holds the one guarded-write arbiter of each shard
+	// client in single-node modes (sdlcTransactor).
+	localTransactors localTransactorSet
+
 	// clusterClientCAs caches the cluster members' published platform CA
 	// bundles the listeners trust as client CAs (cluster_client_cas.go).
 	clusterClientCAs clusterClientCACache

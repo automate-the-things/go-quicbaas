@@ -14,9 +14,12 @@
 // scheme is an identified parameter inside what is signed; a verifier
 // refuses a scheme outside the tenant's policy.
 //
-// Every stored object records its writer class; apply writes and prune
-// removes only objects of class descriptor, and a document naming an object
-// another class manages is refused with a WriterClassError.
+// An apply names a descriptor set and commits it in one go-qrdb transaction:
+// the whole set changes or nothing does. Every stored object records its
+// writer class and its set. Apply and prune change only objects of class
+// descriptor in the set applied; a document naming an object of another
+// class is refused with a WriterClassError, and one of another set with an
+// OtherSetError. A pruned object is marked deleting and its record stays.
 //
 // The package links no Kubernetes code.
 package descriptor
