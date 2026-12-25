@@ -1527,7 +1527,7 @@ IAM_TEST_TAGS := $(TEST_TAGS)
 # TEST_CHECKS are the repository validations every unit-test pass runs first.
 # Both `test` and `coverage` (the CI test stage) list this one variable, so
 # CI cannot drop a check that `make test` runs.
-TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare
+TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare check-repro-putback
 
 .PHONY: test
 test: $(TEST_CHECKS) ## Run unit tests (excludes integration tests)
@@ -1673,6 +1673,28 @@ check-release-build: ## Prove scripts/release-build.sh builds a release leg as a
 check-repro-compare: ## Prove scripts/repro-compare.sh names every file two builds disagree on or leak a builder into
 	@echo "$(BLUE)Checking the build comparison names every differing file...$(NC)"
 	@bash scripts/repro-compare_test.sh
+
+.PHONY: check-repro-putback
+# scripts/repro-check_test.sh proves scripts/repro-leg.sh (one leg of the
+# double build and its builder identity) and scripts/repro-check.sh (two
+# legs from two exports of HEAD, compared) on one linux leg, and that the
+# comparison fails naming quicbaasd-<version>-linux-<arch> when BuildTime is
+# put back to the clock (SPEC row reproducible-builds).
+check-repro-putback: ## Prove a double build of HEAD compares identical and fails naming the binary when a clock stamp is put back
+	@echo "$(BLUE)Checking a double build compares identical and a clock stamp fails it...$(NC)"
+	@bash scripts/repro-check_test.sh
+
+.PHONY: repro-check
+# Every release binary target of COMMIT (default HEAD) built twice on this
+# machine from two exports, the second in another path, umask, time zone and
+# locale, then compared by scripts/repro-compare.sh: exit 1 names each file
+# that differs or holds a builder's path or host. Cross-compiles twelve
+# binaries per leg; REPRO_TARGETS and RELEASE_BUILD_CMDS narrow it. Leg B
+# compiles from an empty build cache (with -trimpath a shared cache would let
+# it only link again), so a full run needs the time and the disk space, under
+# TMPDIR, of a cold build of every target.
+repro-check: ## Build every release target of COMMIT (default HEAD) twice and fail naming each file that differs
+	@sh scripts/repro-check.sh $(COMMIT)
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
@@ -4779,6 +4801,7 @@ deploy-prod: ## Deploy to production environment
 # the pin exists to stop. main.Version is stamped because a bare build reports
 # "Version: dev" (go-luks2#21). The floors go to one `go get`, so a floor list
 # that disagrees with itself fails here instead of shipping a lowered floor.
+# gosec is then resolved again: a raised module can import a module go.sum lacks.
 .PHONY: install-gosec
 install-gosec: ## Build and install gosec at GOSEC_VERSION with GO_TOOL_DEPENDENCY_FLOORS
 	@echo "$(BLUE)Building gosec $(GOSEC_VERSION) with $(GO_TOOL_DEPENDENCY_FLOORS)...$(NC)"
@@ -4793,7 +4816,7 @@ install-gosec: ## Build and install gosec at GOSEC_VERSION with GO_TOOL_DEPENDEN
 	for floor in $(GO_TOOL_DEPENDENCY_FLOORS); do \
 		if go list -m "$${floor%@*}" >/dev/null 2>&1; then floors="$$floors $$floor"; fi; \
 	done; \
-	if [ -n "$$floors" ]; then go get $$floors; fi; \
+	if [ -n "$$floors" ]; then go get $$floors; go get github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION); fi; \
 	CGO_ENABLED=0 go build -ldflags "-X main.Version=$(GOSEC_VERSION)" -o "$$gobin/gosec" github.com/securego/gosec/v2/cmd/gosec; \
 	"$$gobin/gosec" -version
 	@echo "$(GREEN)gosec installed$(NC)"
