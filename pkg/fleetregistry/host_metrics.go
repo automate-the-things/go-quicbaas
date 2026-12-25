@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+package fleetregistry
 
 import (
 	"errors"
@@ -23,9 +23,9 @@ import (
 // HostMetrics is one fleet node's host-wide state at one heartbeat: CPU, load,
 // memory and the disk its work lives on. The daemon collects it
 // (pkg/fleet HostMetricsSampler) and reports it on the heartbeat
-// (FleetNodeObservation.HostMetrics); the control plane keeps the latest
-// sample on the node's record and judges the node's health from it
-// (fleet_health.go).
+// (pkg/orchestration FleetNodeObservation.HostMetrics); the control plane keeps
+// the latest sample on the node's record and judges the node's health from it
+// (pkg/orchestration fleet_health.go).
 //
 // EVERY SIGNAL IS A Reading, so an absent signal is reported as absent and
 // never as zero. A host whose memory could not be read has not reported that
@@ -34,7 +34,7 @@ import (
 type HostMetrics struct {
 	// CollectedAt is when the daemon took the sample. It is what lets a
 	// sample delivered late be aged from when it was TAKEN rather than from
-	// when it arrived (FleetHealthJudge). Required.
+	// when it arrived (pkg/orchestration FleetHealthJudge). Required.
 	CollectedAt time.Time `json:"collected_at"`
 
 	// CPUUtilization is the fraction of host-wide CPU time spent busy over
@@ -124,17 +124,6 @@ func (m *HostMetrics) Validate() error {
 		}
 	}
 	return nil
-}
-
-// usedFraction is the fraction of total not available, and whether both
-// halves were read and the total is non-zero.
-func usedFraction(available, total measure.Reading) (float64, bool) {
-	a, aok := available.Value()
-	t, tok := total.Value()
-	if !aok || !tok || t <= 0 {
-		return 0, false
-	}
-	return 1 - a/t, true
 }
 
 var (
