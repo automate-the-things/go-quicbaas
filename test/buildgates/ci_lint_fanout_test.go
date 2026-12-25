@@ -2,6 +2,8 @@ package buildgates
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -249,5 +251,75 @@ func TestLintFanOutRunsEveryLintCheck_Mutations(t *testing.T) {
 				t.Fatalf("want a problem containing %q, got %v", c.want, p)
 			}
 		})
+	}
+}
+
+// lintBaselineStep is the lint job's step that fetches main, the baseline
+// make proto-breaking (run by make lint-core) compares api/proto with.
+const lintBaselineStep = "Fetch main for the public-surface guards"
+
+// TestLintJobFetchesTheProtoBaseline runs the step's own command in a checkout
+// as actions/checkout leaves a merge_group run: a squashed queue commit, one
+// commit deep, with no main. The merge base with origin/main must then resolve.
+func TestLintJobFetchesTheProtoBaseline(t *testing.T) {
+	steps := mapValue(ciJobNode([]byte(readFile(t, ciWorkflowPath)), "lint"), "steps")
+	if steps == nil {
+		t.Fatal("ci.yml has no lint job with steps")
+	}
+	fetchAt, lintAt, command := -1, -1, ""
+	for i, s := range steps.Content {
+		run := mapValue(s, "run")
+		if run == nil {
+			continue
+		}
+		if name := mapValue(s, "name"); name != nil && name.Value == lintBaselineStep {
+			fetchAt, command = i, run.Value
+			cond := mapValue(s, "if")
+			for _, event := range []string{"merge_group", "workflow_dispatch"} {
+				if cond == nil || !strings.Contains(cond.Value, "github.event_name == '"+event+"'") {
+					t.Errorf("step %q does not run on %s", lintBaselineStep, event)
+				}
+			}
+		}
+		if lintAt < 0 && strings.Contains(run.Value, lintCoreRun) {
+			lintAt = i
+		}
+	}
+	if fetchAt < 0 || lintAt < fetchAt {
+		t.Fatalf("the lint job must run step %q before make lint-core (steps %d and %d)", lintBaselineStep, fetchAt, lintAt)
+	}
+
+	const queueRef = "refs/heads/gh-readonly-queue/main/pr-1"
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	origin, checkout := t.TempDir(), t.TempDir()
+	git(origin, "init", "-q", "-b", "main")
+	git(origin, "commit", "-q", "--allow-empty", "-m", "first")
+	git(origin, "commit", "-q", "--allow-empty", "-m", "main tip")
+	mainTip := git(origin, "rev-parse", "HEAD")
+	queued := git(origin, "commit-tree", "-p", mainTip, "-m", "queued", "HEAD^{tree}")
+	git(origin, "update-ref", queueRef, queued)
+
+	git(checkout, "init", "-q")
+	git(checkout, "remote", "add", "origin", "file://"+origin)
+	git(checkout, "fetch", "-q", "--no-tags", "--depth=1", "origin", queueRef)
+	git(checkout, "checkout", "-q", "--detach", queued)
+
+	cmd := exec.Command("bash", "-e", "-c", command)
+	cmd.Dir = checkout
+	cmd.Env = append(os.Environ(), "GITHUB_SHA="+queued)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("step %q: %v\n%s", lintBaselineStep, err, out)
+	}
+	if got := git(checkout, "merge-base", "HEAD", "origin/main"); got != mainTip {
+		t.Errorf("merge base of the queue commit and origin/main = %s, want main's tip %s", got, mainTip)
 	}
 }

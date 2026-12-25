@@ -2696,6 +2696,15 @@ jobs:
       - name: Validate the merge result, not the head alone
         run: .github/scripts/ci-merge-base.sh "${{ github.event_name }}" "${{ github.base_ref }}" "${{ github.event.pull_request.base.sha }}"
 
+      # go-quicbaas (#3527): make proto-breaking, a guard of make lint-core,
+      # compares api/proto with the merge base of HEAD and main. The step above
+      # fetches main for a pull request only; a merge_group or dispatched run is
+      # one commit deep, and a queue commit is squashed, so it has no second
+      # parent to stand in for main. The lint container has no network.
+      - name: Fetch main for the public-surface guards
+        if: ${{ github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' }}
+        run: git fetch --no-tags --unshallow origin "$GITHUB_SHA" "+refs/heads/main:refs/remotes/origin/main"
+
       # A hosted runner is a fresh VM per job, so nothing removed here is
       # shared: the .NET, Android and GHC toolchains
       # free well over 20 GB for the image builds.
