@@ -228,6 +228,16 @@ func (e *measuredContainers) IsRunning(ctx context.Context, containerID string) 
 	return rt.IsRunning(ctx, containerID)
 }
 
+// Exec runs a command in the running container. It is not a launch, so
+// nothing is measured.
+func (e *measuredContainers) Exec(ctx context.Context, containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	rt, err := e.measuring()
+	if err != nil {
+		return nil, err
+	}
+	return rt.Exec(ctx, containerID, spec)
+}
+
 // ExitCode reports the container's exit code once it has exited.
 func (e *measuredContainers) ExitCode(ctx context.Context, containerID string) (int, bool, error) {
 	return e.exits.ExitCode(ctx, containerID)

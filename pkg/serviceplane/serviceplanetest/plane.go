@@ -163,6 +163,20 @@ func (l *Launcher) Launch(_ context.Context, svc *serviceplane.Service) error {
 	return nil
 }
 
+// Report reports to plane whether the instance of tenant/name in slot is
+// ready, as the node that runs its probes does; reason is why it is not. An
+// instance not launched, or halted, has no probes: it answers
+// ErrInstanceGone.
+func (l *Launcher) Report(ctx context.Context, plane *serviceplane.Plane, tenant, name, slot string, ready bool, reason string) error {
+	l.mu.Lock()
+	_, ok := l.active[instanceKey(&serviceplane.Service{Tenant: tenant, Name: name, Slot: slot})]
+	l.mu.Unlock()
+	if !ok {
+		return serviceplane.ErrInstanceGone
+	}
+	return plane.SetReady(serviceplane.WithSlot(ctx, slot), tenant, name, ready, reason)
+}
+
 // ServingAt reports the release version of the instance a request to
 // endpoint reaches, as a client following a resolved name would.
 func (l *Launcher) ServingAt(endpoint string) (version string, ok bool) {
