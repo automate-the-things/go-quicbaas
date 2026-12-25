@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 	xkmsresolver "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/resolver"
 )
 
@@ -164,6 +165,7 @@ func (v *Validator) Validate(cfg *Config) error {
 	v.validateIAM(&cfg.IAM)
 	v.validateAddressBindings(cfg)
 	v.validateWebAuthnRPIDSource(cfg)
+	v.validatePluginHost(cfg.PluginHost)
 
 	// Return errors if any
 	if len(v.errors) > 0 {
@@ -769,6 +771,18 @@ func (v *Validator) validateBootstrap(cfg BootstrapConfig) {
 	if err := cfg.checkStartup(); err != nil {
 		v.errors = append(v.errors, ValidationError{
 			Field:   "bootstrap",
+			Message: err.Error(),
+			Cause:   err,
+		})
+	}
+}
+
+// validatePluginHost refuses a plugin host this build cannot run. The typed
+// cause stays reachable: errors.Is(err, pluginhost.ErrNotBuilt).
+func (v *Validator) validatePluginHost(cfg pluginhost.Config) {
+	if err := cfg.Validate(); err != nil {
+		v.errors = append(v.errors, ValidationError{
+			Field:   pluginHostEnabledKey,
 			Message: err.Error(),
 			Cause:   err,
 		})

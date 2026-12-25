@@ -65,6 +65,7 @@ var serveFlagFields = map[string]string{
 	"projects-root":               "ProjectsRoot",
 	"sockets-root":                "SocketsRoot",
 	"go-cache-dir":                "GoCacheDir",
+	"plugin-host":                 "PluginHost",
 	"node-cert":                   "NodeCertFile",
 	"node-key":                    "NodeKeyFile",
 	"server-ca":                   "ServerCAFile",

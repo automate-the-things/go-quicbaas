@@ -188,6 +188,16 @@ The sandboxed-plugin host is compiled under build tag `quicbaas_plugin_host`
 and is off in configuration by default. A binary built without the tag has no
 plugin channel and no code that opens one.
 
+The host is the package `pkg/pluginhost`, linked into `quicbaasd` and into the
+node agent (`quicbaas fleet serve`). `plugin_host.enabled` turns it on in
+either (`QUICBAAS_PLUGIN_HOST_ENABLED` for `quicbaasd`, `--plugin-host` for the
+agent). A binary built without the tag refuses to start with it on, with a
+typed error that names the tag. `make build GO_BUILD_TAGS=quicbaas_plugin_host`
+builds the host in. The package itself is only the gate; all host code is in
+the packages beneath it, every file of which carries the tag, and
+`make integration-test-plugin-host` proves that neither default binary links
+them.
+
 The handshake is `plugin.v1` (go-qrdb `plugin-contract`):
 
 1. Register: the plugin presents its id, version and manifest digest. The host

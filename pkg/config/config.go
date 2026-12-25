@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 	xkmsresolver "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/resolver"
 )
 
@@ -524,6 +525,9 @@ type Config struct {
 	// `bootstrap` block, distinct from the join-side bootstrap block
 	// (RaftBootstrapConfig), which a joining node uses to fetch its bundle.
 	Bootstrap BootstrapConfig `mapstructure:"bootstrap"`
+	// PluginHost turns the sandboxed-plugin host on in this node. It is off by
+	// default, and Validate refuses it on in a build without the host.
+	PluginHost pluginhost.Config `mapstructure:"plugin_host"`
 	// Trust configures quicbaasd's outbound trust resolver used when dialing
 	// upstream TLS endpoints during bootstrap and inter-node communication.
 	// When non-nil, the config is validated at startup via Trust.Validate().
