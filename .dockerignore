@@ -25,6 +25,8 @@ coverage.html
 
 # Ignore Docker files
 Dockerfile*
+# The integration test runner's node-package tests build this one (#3522).
+!Dockerfile
 docker-compose*.yml
 .dockerignore
 

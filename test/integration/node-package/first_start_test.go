@@ -439,10 +439,6 @@ func (n *node) barrierStatus(t *testing.T, c client, transport string) barrierSt
 	return st
 }
 
-// TestNodePackage_BinaryFirstStart: a node with a virtual TPM starts from one
-// configuration file on an empty data directory and unseals with no person —
-// no init, no passphrase, no unseal call — then serves with mTLS on every
-// transport.
 // initBarrier is the first unseal over the API of a node with no TPM: the
 // operator initialises the barrier over gRPC, which unseals it, and the first
 // boot then issues the administrator's certificate. The PIN files are paths
@@ -458,6 +454,10 @@ func (n *node) initBarrier(t *testing.T, operator client, soPINFile, userPINFile
 	n.waitForFile(t, n.adminCert(), "first boot after the unseal issues the admin certificate")
 }
 
+// TestNodePackage_BinaryFirstStart: a node with a virtual TPM starts from one
+// configuration file on an empty data directory and unseals with no person —
+// no init, no passphrase, no unseal call — then serves with mTLS on every
+// transport.
 func TestNodePackage_BinaryFirstStart(t *testing.T) {
 	requireGate(t)
 	n := startNode(t, requireBinary(t, "QUICBAASD_TPMSIM_BINARY"), true)
