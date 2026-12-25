@@ -44,8 +44,8 @@ with `quicbaas_certificate_`.
 | `GetCABundle` | `GET /ca/bundle` | `MISSING` | `MISSING` | `certs:read` |
 | `CAInfo` | `GET /ca/info` | `MISSING` | `MISSING` | `certs:read` |
 | `ListCertificates` | `GET /ca/list` | `MISSING` | `MISSING` | `certs:read` |
-| `GenerateCRL` | `MISSING` | `MISSING` | `MISSING` | embedded only |
-| `IsInitialized` | `MISSING` | `MISSING` | `MISSING` | embedded only |
+| `GenerateCRL` | `POST /api/v1/xkms/ca/crl` | `MISSING` | `MISSING` | `certs:revoke` |
+| `IsInitialized` | `GET /ca` | `MISSING` | `MISSING` | `certs:read` |
 | `IsRevoked` | `MISSING` | `MISSING` | `MISSING` | embedded only |
 
 For a CRL or a revocation check over the network, use the go-xkms routes

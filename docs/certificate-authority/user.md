@@ -74,7 +74,7 @@ quicbaas ca revoke 7a4f3c1d
 |---|---|
 | Every `ca` verb fails after a restart | The server is sealed. Run `quicbaas barrier status`, then unseal it. |
 | `ca info`, `bundle`, `list` or `export-bundle` fails as not implemented | These four verbs work over REST, QUIC and embedded only. Add `--transport rest`. |
-| `GenerateCRL`, `IsRevoked` or `IsInitialized` fails in your program | They work in embedded mode only. Use the routes in [api.md](api.md#certificates). |
+| `GenerateCRL`, `IsRevoked` or `IsInitialized` fails in your program | `IsRevoked` works in embedded mode only. `GenerateCRL` and `IsInitialized` work over REST, QUIC and embedded; gRPC, Unix and MCP do not serve them. Use the routes in [api.md](api.md#certificates). |
 | `ca revoke` rejects the argument | It takes the certificate serial in hex. |
 | `acme renew` always fails | A renewal needs a new CSR. Create a new order and finalize it. |
 | ACME validation is refused for a device on a private network | Reserved addresses are refused by default. Set `server.acme.allow_private_challenge_targets: true`. |

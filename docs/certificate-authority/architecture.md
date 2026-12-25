@@ -56,9 +56,11 @@ the re-export of the go-xkms services replaces it ([SPEC](../SPEC.md) rows
 ## Transports
 
 The transports do not serve the same set of certificate methods.
-`GenerateCRL`, `IsInitialized` and `IsRevoked` are served in embedded mode
-only. `CAInfo`, `GetCABundle` and `ListCertificates` are served over REST, QUIC
-and embedded only. The matrix is in [api.md](api.md#certificates).
+`GenerateCRL`, `IsInitialized`, `CAInfo`, `GetCABundle` and `ListCertificates`
+work over REST, QUIC and embedded. `IsRevoked` works in embedded mode only,
+because the server does not register the REST route that the SDK calls. gRPC, the
+Unix socket and MCP serve none of these six. The matrix is in
+[api.md](api.md#certificates).
 
 ## Key Custody — who creates a private key, and where
 

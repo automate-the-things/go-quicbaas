@@ -44,8 +44,11 @@ configuration is refused when FIPS mode is not available on the system.
 additional SANs. It is issued again at start when a configured name is missing.
 It is valid for `ca.default_validity_days` (default 365).
 
-**With a certificate configured**, the server presents it as it is and never
-issues it again:
+**With a certificate configured** that the server's own CA did not issue, the
+server presents it as it is and never issues it again. A configured certificate
+that this CA issued for this server stays managed: the server issues it again
+when a name is missing and writes it back to the configured paths. For a
+certificate from another issuer:
 
 ```yaml
 security:
