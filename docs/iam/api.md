@@ -22,9 +22,8 @@ Every row below is derived from source, not from prose. The columns mean:
 - **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
   `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
   (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
+  carried over HTTP/3, on the REST port. See
+  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md#quic-sdk-client-only).
 - **MCP** — whether the SDK routes the service to an MCP tool; the registered
   server-side tool names are listed above the table.
 - **Embedded** — the `service/method` key registered in
