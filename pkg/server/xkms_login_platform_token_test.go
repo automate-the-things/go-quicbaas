@@ -30,6 +30,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
+	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -426,11 +427,31 @@ func postPasskeyAssertion(router http.Handler, path, assertion string) *httptest
 	return rec
 }
 
+// passkeySDKRequest is the request go-xkms's SDK posts to finish a login:
+// assertion, the browser's credential JSON, carried as a string.
+func passkeySDKRequest(t *testing.T, assertion string) string {
+	t.Helper()
+	encoded, err := json.Marshal(xkmstransport.FinishAuthenticationRequest{
+		SessionID:     "sdk-session-test",
+		Email:         "passkey-user-test@example.com",
+		AssertionJSON: assertion,
+	})
+	require.NoError(t, err)
+	return string(encoded)
+}
+
+// passkeyBrowserRequest is the request a browser posts to finish a login: the
+// credential JSON itself.
+func passkeyBrowserRequest(_ *testing.T, assertion string) string { return assertion }
+
 // passkeyFinishRoutes pairs each go-xkms passkey finish route with the body
-// its ceremony answers.
-var passkeyFinishRoutes = []struct{ path, body string }{
-	{passkeyLoginFinishRoute, passkeyLoginBody},
-	{passkeySDKFinishRoute, passkeySDKBody},
+// its ceremony answers and the request format its clients post.
+var passkeyFinishRoutes = []struct {
+	path, body string
+	request    func(t *testing.T, assertion string) string
+}{
+	{passkeyLoginFinishRoute, passkeyLoginBody, passkeyBrowserRequest},
+	{passkeySDKFinishRoute, passkeySDKBody, passkeySDKRequest},
 }
 
 // TestXKMSLoginPlatformToken_PasskeyRevokedFactorRefused proves that on both
@@ -445,7 +466,7 @@ func TestXKMSLoginPlatformToken_PasskeyRevokedFactorRefused(t *testing.T) {
 			check := &passkeyFactorCheck{err: &iam.WebAuthnLoginFactorInactiveError{TenantID: qrdbsdk.SystemTenantID, UserID: user.ID}}
 			router := passkeyFactorRouter(t, srv, user, route.body, check)
 
-			rec := postPasskeyAssertion(router, route.path, passkeyAssertion(passkeyAssertedCredential))
+			rec := postPasskeyAssertion(router, route.path, route.request(t, passkeyAssertion(passkeyAssertedCredential)))
 
 			assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 			assert.NotContains(t, rec.Body.String(), "token")
@@ -499,7 +520,7 @@ func TestXKMSLoginPlatformToken_PasskeyActiveFactorTokensAreNotStored(t *testing
 			check := &passkeyFactorCheck{}
 			router := passkeyFactorRouter(t, srv, user, route.body, check)
 
-			rec := postPasskeyAssertion(router, route.path, passkeyAssertion(passkeyAssertedCredential))
+			rec := postPasskeyAssertion(router, route.path, route.request(t, passkeyAssertion(passkeyAssertedCredential)))
 
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
@@ -522,6 +543,45 @@ func TestXKMSAssertedCredential(t *testing.T) {
 	assert.Nil(t, xkmsAssertedCredential([]byte(`{"rawId":"!!"}`)), "rawId is not base64")
 	assert.Nil(t, xkmsAssertedCredential([]byte(`not json`)))
 	assert.Nil(t, xkmsAssertedCredential(nil))
+}
+
+// TestXKMSSDKAssertedCredential pins which credential id an SDK finish
+// request names: that of its assertion_json, and never one beside it.
+func TestXKMSSDKAssertedCredential(t *testing.T) {
+	other := base64.RawURLEncoding.EncodeToString([]byte("other-credential"))
+	raw := base64.RawURLEncoding.EncodeToString(passkeyAssertedCredential)
+	valid := passkeyAssertion(passkeyAssertedCredential)
+	quoted, err := json.Marshal(valid)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name string
+		body string
+		want []byte
+	}{
+		{"valid request", passkeySDKRequest(t, valid), passkeyAssertedCredential},
+		{"empty assertion_json", passkeySDKRequest(t, ""), nil},
+		{"assertion_json is not JSON", passkeySDKRequest(t, "not json"), nil},
+		{"id and rawId disagree in assertion_json", passkeySDKRequest(t, `{"id":"`+other+`","rawId":"`+raw+`"}`), nil},
+		{"only a top-level rawId", `{"rawId":"` + raw + `"}`, nil},
+		{"browser format", valid, nil},
+		{"top-level rawId beside an empty assertion_json", `{"rawId":"` + raw + `","assertion_json":""}`, nil},
+		{"top-level rawId differs", `{"rawId":"` + other + `","assertion_json":` + string(quoted) + `}`, passkeyAssertedCredential},
+		{"body is not JSON", "not json", nil},
+		{"empty body", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := xkmsSDKAssertedCredential([]byte(tc.body))
+			if tc.want == nil {
+				assert.Nil(t, got)
+				return
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	assert.Nil(t, xkmsAssertedCredential([]byte(passkeySDKRequest(t, valid))),
+		"the browser route never reads assertion_json")
 }
 
 // TestLogoutBearerToken proves the logout reads a token only from an

@@ -23,6 +23,7 @@ import (
 
 	xkmslib "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
@@ -103,7 +104,6 @@ func TestXKMSPasskeyLogin_TokenVerifiesAgainstJWKS(t *testing.T) {
 func TestXKMSPasskeyLogin_RevokedFactorRefused(t *testing.T) {
 	key, _ := newPasskeyAuthenticator(t)
 	srv, _ := newPasskeyJWKSNode(t)
-	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
 	const email = "passkey-revoked-test@example.com"
 
 	hosted, err := srv.hostXKMSModule(newXKMSPasskeyLoginModule(t, srv))
@@ -141,10 +141,87 @@ func TestXKMSPasskeyLogin_RevokedFactorRefused(t *testing.T) {
 	require.Len(t, handle, 8)
 	uid := binary.BigEndian.Uint64(handle)
 
-	// Revoke the fido2 factor, keeping the account active with another
-	// factor, and leave the credential in place.
+	revokePasskeyFactor(t, srv, uid)
+
+	rec = login()
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "token")
+}
+
+// TestXKMSPasskeyLogin_SDKFormat drives a real FIDO2 login through the hosted
+// go-xkms module in the format its SDK posts: the credential JSON as the
+// assertion_json string of the finish request. While the passkey's factor is
+// active the login answers a token that verifies against the node's JWKS;
+// once the factor is revoked it is refused with 401 and no token.
+func TestXKMSPasskeyLogin_SDKFormat(t *testing.T) {
+	key, _ := newPasskeyAuthenticator(t)
+	srv, components := newPasskeyJWKSNode(t)
+	const email = "passkey-sdk-test@example.com"
+
+	hosted, err := srv.hostXKMSModule(newXKMSPasskeyLoginModule(t, srv))
+	require.NoError(t, err)
+	router := moduleRouter(hosted)
+
+	options, session := postPasskeyCeremony(t, router, "/api/v1/webauthn/registration/begin", "",
+		map[string]any{"email": email})
+	_, _ = postPasskeyCeremony(t, router, "/api/v1/webauthn/registration/finish", session,
+		key.register(options))
+
+	login := func() *httptest.ResponseRecorder {
+		begun, _ := postPasskeyCeremony(t, router, "/api/v1/webauthn/sdk/authentication/begin", "",
+			xkmstransport.BeginAuthenticationRequest{Email: email})
+		sessionID, ok := begun["session_id"].(string)
+		require.True(t, ok, "the begin route answers a session: %v", begun)
+		optionsJSON, ok := begun["options_json"].(string)
+		require.True(t, ok, "the begin route answers the options: %v", begun)
+		body, err := json.Marshal(xkmstransport.FinishAuthenticationRequest{
+			SessionID:     sessionID,
+			Email:         email,
+			AssertionJSON: key.assert(optionsJSON),
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/sdk/authentication/finish", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", passkeyOrigin)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := login()
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var answer xkmstransport.FinishAuthenticationResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
+	assert.True(t, answer.Success)
+	require.NotEmpty(t, answer.Token, "the SDK reads the session token from token")
+	assertPasskeyPlatformToken(t, components, rec.Body.String())
+	claims := verifyAgainstJWKS(t, components.GetOIDCProvider(), answer.Token)
+	assert.Equal(t, qrdbsdk.SystemTenantID, claims["tenant_id"])
+
+	// The SDK answer names no user id; the verified token does.
+	subject, ok := claims["sub"].(string)
+	require.True(t, ok, "the token names its subject: %v", claims)
+	uid, err := strconv.ParseUint(subject, 10, 64)
+	require.NoError(t, err)
+	user, err := components.GetIdentityStore().GetUser(context.Background(), qrdbsdk.SystemTenantID, uid)
+	require.NoError(t, err)
+	assert.Equal(t, email, user.Email, "the token is for the enrolled account")
+
+	revokePasskeyFactor(t, srv, uid)
+
+	rec = login()
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "token")
+}
+
+// revokePasskeyFactor revokes the one fido2 login factor of the system-tenant
+// user uid, keeping the account active with another factor and leaving the
+// passkey's credential in place.
+func revokePasskeyFactor(t *testing.T, srv *Server, uid uint64) {
+	t.Helper()
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
 	factors := srv.GetQRDBNodeClient().UserAuthFactors()
-	_, err = factors.AddAuthFactor(ctx, &qrdbtransport.AuthFactorAddRequest{
+	_, err := factors.AddAuthFactor(ctx, &qrdbtransport.AuthFactorAddRequest{
 		UserID: uid, Type: string(qrdbtransport.FactorTypeMTLS), Label: "spare",
 		Credential: []byte("spare-mtls-factor-test-0123456789"),
 	})
@@ -161,10 +238,6 @@ func TestXKMSPasskeyLogin_RevokedFactorRefused(t *testing.T) {
 		revoked++
 	}
 	require.Equal(t, 1, revoked, "the passkey enrolled one fido2 factor")
-
-	rec = login()
-	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
-	assert.NotContains(t, rec.Body.String(), "token")
 }
 
 // newPasskeyJWKSNode builds the node newOperatorTLSIntegrationNode builds,

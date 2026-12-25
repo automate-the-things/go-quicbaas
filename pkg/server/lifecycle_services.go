@@ -66,6 +66,7 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 		if l, ok := rt.Launcher.(*containerLauncher); ok {
 			if _, ok := rt.Verifier.(serviceplane.JobVerifier); ok {
 				cfg.Placer, cfg.Node = placement.NewFromClient(shard), l.node
+				cfg.Scheduler = servicePlaneScheduler{engine: s.schedulerEngine}
 			}
 		}
 		built, err := serviceplane.NewPlane(cfg)

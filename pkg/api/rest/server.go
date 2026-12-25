@@ -31,6 +31,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/rest/internal/stdmethod"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/rest/ui"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -685,7 +686,7 @@ func (s *Server) registerRoutes(r chi.Router) {
 			// http.HandlerFunc-shaped (GET /metrics/performance rides the
 			// table like every other route).
 			g.Route("/metrics", func(m chi.Router) {
-				m.Handle("/", promhttp.HandlerFor(
+				stdmethod.Handle(m, "/", promhttp.HandlerFor(
 					metrics.Registry(),
 					promhttp.HandlerOpts{
 						EnableOpenMetrics: true,

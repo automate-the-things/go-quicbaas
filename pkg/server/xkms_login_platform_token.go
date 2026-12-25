@@ -20,6 +20,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
+	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -27,13 +28,22 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
-// xkmsPasskeyLoginRoutes are the go-xkms passkey (FIDO2) login routes whose
-// successful answer carries a module-issued session token: the browser
-// ceremony's finish, which answers {"token","refresh_token"}, and the SDK
-// ceremony's finish, which answers {"success","token","username","message"}.
+// go-xkms's passkey (FIDO2) login routes whose successful answer carries a
+// module-issued session token.
+const (
+	// xkmsBrowserLoginFinishRoute finishes the browser ceremony: it receives
+	// the credential JSON itself and answers {"token","refresh_token"}.
+	xkmsBrowserLoginFinishRoute = "/api/v1/webauthn/login/finish"
+	// xkmsSDKLoginFinishRoute finishes the SDK ceremony: it receives
+	// {"session_id","email","assertion_json"}, the credential JSON as a
+	// string, and answers {"success","token","username","message"}.
+	xkmsSDKLoginFinishRoute = "/api/v1/webauthn/sdk/authentication/finish"
+)
+
+// xkmsPasskeyLoginRoutes are the passkey login routes the exchange wraps.
 var xkmsPasskeyLoginRoutes = []string{
-	"/api/v1/webauthn/login/finish",
-	"/api/v1/webauthn/sdk/authentication/finish",
+	xkmsBrowserLoginFinishRoute,
+	xkmsSDKLoginFinishRoute,
 }
 
 // go-xkms's session lifecycle routes. A client that logged in through the
@@ -121,12 +131,14 @@ type xkmsLoginExchange struct {
 	// replaceToken also replaces the body's token field, which go-xkms's
 	// passkey clients read the session token from.
 	replaceToken bool
-	// loginFactor, when set, buffers the request's WebAuthn assertion and
-	// refuses the login unless the credential it names (its rawId) is an
-	// active fido2 login factor of the resolved user: go-xkms reads
-	// credentials whose qrdb factor was revoked, and a failed credential
-	// deletion leaves one readable after its factor is revoked.
-	loginFactor bool
+	// assertedCredential, when set, returns the credential id the login's
+	// request body asserts, in the format of the route it was posted to, or
+	// nil when the body names none. The exchange then refuses the login
+	// unless that credential is an active fido2 login factor of the resolved
+	// user: go-xkms reads credentials whose qrdb factor was revoked, and a
+	// failed credential deletion leaves one readable after its factor is
+	// revoked.
+	assertedCredential func(body []byte) []byte
 }
 
 // newXKMSLoginPlatformTokenModule wraps mod so that a successful login on one
@@ -200,11 +212,15 @@ func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdksrv.ModuleHTTPRegi
 			} else if _, ok := m.passkeyRoutes[pattern]; ok {
 				// The exchange sees no attestation evidence, so a passkey
 				// login claims amr webauthn and never hwk, with no acr.
+				assertedCredential := xkmsAssertedCredential
+				if pattern == xkmsSDKLoginFinishRoute {
+					assertedCredential = xkmsSDKAssertedCredential
+				}
 				h = m.exchangeLoginTokens(h, xkmsLoginExchange{
-					resolve:      m.resolvePasskeyUser,
-					amr:          []string{"webauthn"},
-					replaceToken: true,
-					loginFactor:  true,
+					resolve:            m.resolvePasskeyUser,
+					amr:                []string{"webauthn"},
+					replaceToken:       true,
+					assertedCredential: assertedCredential,
 				})
 			}
 			r.HandlePublic(method, pattern, h)
@@ -559,9 +575,9 @@ func decodeXKMSBase64(encoded string) []byte {
 }
 
 // xkmsAssertedCredential returns the credential id (rawId) of a WebAuthn
-// assertion body, or nil when it names none or its id disagrees with its
-// rawId. The ceremony has already verified the assertion against that
-// credential when the exchange reads it.
+// assertion, the body of the browser route, or nil when it names none or its
+// id disagrees with its rawId. The ceremony has already verified the assertion
+// against that credential when the exchange reads it.
 func xkmsAssertedCredential(assertion []byte) []byte {
 	var body struct {
 		ID    string `json:"id"`
@@ -580,6 +596,19 @@ func xkmsAssertedCredential(assertion []byte) []byte {
 	return raw
 }
 
+// xkmsSDKAssertedCredential returns the credential id asserted by the body of
+// the SDK route, a go-xkms FinishAuthenticationRequest: that of its
+// assertion_json, the only part the SDK ceremony verifies. It returns nil when
+// the body does not decode or carries no assertion_json; an id or rawId beside
+// assertion_json is never read.
+func xkmsSDKAssertedCredential(body []byte) []byte {
+	var req xkmstransport.FinishAuthenticationRequest
+	if json.Unmarshal(body, &req) != nil || req.AssertionJSON == "" {
+		return nil
+	}
+	return xkmsAssertedCredential([]byte(req.AssertionJSON))
+}
+
 // passkeyLoginFactors returns the passkey login factor check: the test
 // override when set, else the node's WebAuthn relying-party factory, or nil
 // when IAM has bound none.
@@ -593,13 +622,14 @@ func (m *xkmsLoginPlatformTokenModule) passkeyLoginFactors() xkmsPasskeyLoginFac
 	return nil
 }
 
-// checkPasskeyLoginFactor checks the credential assertion names against
-// user's active fido2 login factors in the user's tenant (the system tenant
-// the module's ceremony enrolls into when the user carries none). It returns
-// 0 when the factor is active; otherwise the status and message the login is
+// checkPasskeyLoginFactor checks credentialID, the credential the login
+// asserted, against user's active fido2 login factors in the user's tenant
+// (the system tenant the module's ceremony enrolls into when the user carries
+// none). A nil credentialID is still asked about, and refused. It returns 0
+// when the factor is active; otherwise the status and message the login is
 // refused with: 401 for a revoked, missing or unnamed factor, 503 when the
 // factor store is absent or cannot be read.
-func (m *xkmsLoginPlatformTokenModule) checkPasskeyLoginFactor(ctx context.Context, user *iam.User, assertion []byte) (int, string) {
+func (m *xkmsLoginPlatformTokenModule) checkPasskeyLoginFactor(ctx context.Context, user *iam.User, credentialID []byte) (int, string) {
 	factors := m.passkeyLoginFactors()
 	if factors == nil {
 		slog.Default().Error("xkms passkey login: no login factor store is bound; the login is refused",
@@ -610,7 +640,7 @@ func (m *xkmsLoginPlatformTokenModule) checkPasskeyLoginFactor(ctx context.Conte
 	if tenantID == "" {
 		tenantID = xkmsModuleWebAuthnTenantID
 	}
-	err := factors.CheckActiveLoginFactor(ctx, tenantID, user.ID, xkmsAssertedCredential(assertion))
+	err := factors.CheckActiveLoginFactor(ctx, tenantID, user.ID, credentialID)
 	if err == nil {
 		return 0, ""
 	}
@@ -631,14 +661,14 @@ func (m *xkmsLoginPlatformTokenModule) checkPasskeyLoginFactor(ctx context.Conte
 // resolved becomes 401 and none of the module's tokens reach the client.
 func (m *xkmsLoginPlatformTokenModule) exchangeLoginTokens(next http.HandlerFunc, ex xkmsLoginExchange) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var assertion []byte
-		if ex.loginFactor {
+		var credentialID []byte
+		if ex.assertedCredential != nil {
 			raw, err := readLifecycleBody(w, r)
 			if err != nil {
 				http.Error(w, "invalid assertion response", http.StatusBadRequest)
 				return
 			}
-			assertion = raw
+			credentialID = ex.assertedCredential(raw)
 		}
 		rec := newBufferedResponseWriter()
 		next(rec, r)
@@ -668,8 +698,8 @@ func (m *xkmsLoginPlatformTokenModule) exchangeLoginTokens(next http.HandlerFunc
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return
 		}
-		if ex.loginFactor {
-			if status, message := m.checkPasskeyLoginFactor(r.Context(), user, assertion); status != 0 {
+		if ex.assertedCredential != nil {
+			if status, message := m.checkPasskeyLoginFactor(r.Context(), user, credentialID); status != 0 {
 				http.Error(w, message, status)
 				return
 			}

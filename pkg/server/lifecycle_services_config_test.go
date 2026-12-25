@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -47,22 +51,44 @@ func (f *fakeParameterReader) GetParameter(ctx context.Context, req *interfaces.
 }
 
 // fakeRoleAuthorizer permits the parameters read permission to the
-// "<tenant>:<role>" pairs allow names, in that tenant only.
+// "<tenant>:<role>" pairs allow names, in that tenant only. A call on a
+// parameter path is answered from answers, or, as the real PDP answers a
+// path no rule names, with a *qrdbsdk.PermissionDeniedError.
 type fakeRoleAuthorizer struct {
-	allow    map[string]bool
+	allow map[string]bool
+	// answers maps "<resource> <action>" to the answer for a call that does
+	// not ask the plain parameters read permission.
+	answers  map[string]error
 	subjects []iam.Subject
+	calls    []fakeAuthorizeCall
+}
+
+// fakeAuthorizeCall is the resource and action of one Authorize call; its
+// subject is at the same index in fakeRoleAuthorizer.subjects.
+type fakeAuthorizeCall struct {
+	resource, action string
 }
 
 func (a *fakeRoleAuthorizer) Authorize(ctx context.Context, subject *iam.Subject, resource, action string) error {
 	a.subjects = append(a.subjects, *subject)
+	a.calls = append(a.calls, fakeAuthorizeCall{resource: resource, action: action})
 	tenant, _ := tenantctx.Lookup(ctx)
-	if resource != serviceConfigResource || action != serviceConfigAction || tenant != subject.TenantID {
+	if tenant != subject.TenantID {
 		return errors.New("permission denied")
 	}
-	for _, r := range subject.Roles {
-		if a.allow[tenant+":"+r] {
-			return nil
+	if resource == serviceConfigResource && action == serviceConfigAction {
+		for _, r := range subject.Roles {
+			if a.allow[tenant+":"+r] {
+				return nil
+			}
 		}
+		return errors.New("permission denied")
+	}
+	if err, ok := a.answers[resource+" "+action]; ok {
+		return err
+	}
+	if strings.HasPrefix(resource, serviceConfigPathResource) {
+		return &qrdbsdk.PermissionDeniedError{Resource: resource, Action: action, Subject: subject.ID}
 	}
 	return errors.New("permission denied")
 }
@@ -158,9 +184,18 @@ func TestContainerLauncher_Launch_ParameterEnv(t *testing.T) {
 	if len(reader.reads) != 1 || reader.reads[0] != "acme:/web/db-url" {
 		t.Fatalf("reads = %v, want the service tenant's parameter", reader.reads)
 	}
-	if len(authz.subjects) != 1 || authz.subjects[0].ID != configTestPrincipal || authz.subjects[0].TenantID != "acme" ||
-		len(authz.subjects[0].Roles) != 1 || authz.subjects[0].Roles[0] != "reader" {
-		t.Fatalf("authorized subjects = %+v, want the service's bound role", authz.subjects)
+	wantCalls := []fakeAuthorizeCall{
+		{serviceConfigResource, "read"},
+		{"parameters:/web/db-url", "read"},
+		{"parameters:/web/db-url", "parameter:read"},
+	}
+	if !slices.Equal(authz.calls, wantCalls) || len(authz.subjects) != len(wantCalls) {
+		t.Fatalf("authorize calls = %+v, want %+v", authz.calls, wantCalls)
+	}
+	for _, subject := range authz.subjects {
+		if subject.ID != configTestPrincipal || subject.TenantID != "acme" || len(subject.Roles) != 1 || subject.Roles[0] != "reader" {
+			t.Fatalf("authorized subjects = %+v, want the service's bound role", authz.subjects)
+		}
 	}
 	assertConfigRecorded(t, svc, "/web/db-url")
 }
@@ -237,6 +272,9 @@ func TestContainerLauncher_Launch_UnresolvedParameterStartsNothing(t *testing.T)
 		"no authorizer": {func(l *containerLauncher, _ *serviceplane.Service, _ *fakeParameterReader, _ *fakeRoleAuthorizer) {
 			l.authorizer = nil
 		}},
+		"denied on the path": {func(_ *containerLauncher, _ *serviceplane.Service, _ *fakeParameterReader, a *fakeRoleAuthorizer) {
+			a.answers = map[string]error{"parameters:/web/conf read": configTestPathDeny("parameters:/web/conf", "read")}
+		}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -272,6 +310,162 @@ func TestContainerLauncher_Launch_UnresolvedParameterStartsNothing(t *testing.T)
 				if !strings.HasPrefix(read, "acme:") {
 					t.Fatalf("read %s outside the service's tenant", read)
 				}
+			}
+		})
+	}
+}
+
+// configTestPathDeny is the PDP's answer to a request an ABAC deny rule
+// matches.
+func configTestPathDeny(resource, action string) error {
+	return &qrdbsdk.ABACPolicyDeniedError{Policy: "deny-path", Rule: "deny", Subject: configTestPrincipal, Resource: resource, Action: action, TenantID: "acme"}
+}
+
+// TestContainerLauncher_Launch_ParameterPathAuthorization: the launcher
+// asks the PDP about each referenced path, after the parameters read
+// permission and before the read. A deny on the path, or any answer other
+// than "no rule names it", refuses the launch; nothing is read from that
+// path and nothing starts.
+func TestContainerLauncher_Launch_ParameterPathAuthorization(t *testing.T) {
+	type reference struct {
+		with  func(*serviceplane.Service) *serviceplane.Service
+		path  string
+		value string
+	}
+	references := map[string]reference{
+		"environment": {withParameterEnv, "/web/db-url", configTestDBURL},
+		"volume":      {withParameterVolume, "/web/conf", configTestConf},
+	}
+	cases := map[string]struct {
+		mutate  func(a *fakeRoleAuthorizer, resource string)
+		refused bool
+	}{
+		"no rule on the path": {func(*fakeRoleAuthorizer, string) {}, false},
+		"the path allowed": {func(a *fakeRoleAuthorizer, resource string) {
+			a.answers = map[string]error{resource + " read": nil, resource + " parameter:read": nil}
+		}, false},
+		"a deny on another path": {func(a *fakeRoleAuthorizer, _ string) {
+			a.answers = map[string]error{
+				"parameters:/other/conf read":           configTestPathDeny("parameters:/other/conf", "read"),
+				"parameters:/other/conf parameter:read": configTestPathDeny("parameters:/other/conf", "parameter:read"),
+			}
+		}, false},
+		"a deny on the path with read": {func(a *fakeRoleAuthorizer, resource string) {
+			a.answers = map[string]error{resource + " read": configTestPathDeny(resource, "read")}
+		}, true},
+		"a deny on the path with parameter:read": {func(a *fakeRoleAuthorizer, resource string) {
+			a.answers = map[string]error{resource + " parameter:read": configTestPathDeny(resource, "parameter:read")}
+		}, true},
+		"an evaluation error on the path": {func(a *fakeRoleAuthorizer, resource string) {
+			a.answers = map[string]error{resource + " read": errors.New("policy evaluation failed")}
+		}, true},
+		"no node on the path call": {func(a *fakeRoleAuthorizer, resource string) {
+			a.answers = map[string]error{resource + " parameter:read": &QRDBNodeClientUnavailableError{}}
+		}, true},
+		"the path allowed without the parameters read permission": {func(a *fakeRoleAuthorizer, resource string) {
+			a.allow = map[string]bool{}
+			a.answers = map[string]error{resource + " read": nil, resource + " parameter:read": nil}
+		}, true},
+	}
+	for refName, ref := range references {
+		for name, tc := range cases {
+			t.Run(refName+"/"+name, func(t *testing.T) {
+				fake := measuringEngine()
+				reader, authz := configTestReader(), configTestAuthorizer()
+				tc.mutate(authz, serviceConfigPathResource+ref.path)
+				l := configTestLauncher(t, fake, reader, authz)
+				svc := ref.with(configTestService())
+				err := l.Launch(context.Background(), svc)
+				if !tc.refused {
+					if err != nil {
+						t.Fatalf("Launch: %v", err)
+					}
+					if len(fake.runs) != 1 {
+						t.Fatalf("runs = %d, want 1", len(fake.runs))
+					}
+					assertParameterDelivered(t, fake.runs[0], ref.path, ref.value)
+					assertConfigRecorded(t, svc, ref.path)
+					return
+				}
+				if !errors.Is(err, orchestration.ErrConfigUnresolved) {
+					t.Fatalf("Launch = %v, want ErrConfigUnresolved", err)
+				}
+				var unresolved *ConfigUnresolvedError
+				if !errors.As(err, &unresolved) || unresolved.Path != ref.path {
+					t.Fatalf("Launch = %v, want a ConfigUnresolvedError naming %s", err, ref.path)
+				}
+				if slices.Contains(reader.reads, "acme:"+ref.path) {
+					t.Fatalf("reads = %v, the refused path was read", reader.reads)
+				}
+				if len(fake.runs) != 0 {
+					t.Fatalf("runs = %d, want nothing started", len(fake.runs))
+				}
+				if svc.Config != nil {
+					t.Fatalf("a refused launch recorded config %+v", svc.Config)
+				}
+			})
+		}
+	}
+}
+
+// assertParameterDelivered checks the started container got the value of
+// the parameter at path: as DB_URL for the environment reference, as the
+// file mounted at /etc/web for the volume reference.
+func assertParameterDelivered(t *testing.T, run *orchestration.ContainerSpec, path, value string) {
+	t.Helper()
+	if path == "/web/db-url" {
+		if run.Env["DB_URL"] != value {
+			t.Fatalf("env = %v, want the parameter", run.Env)
+		}
+		return
+	}
+	for _, m := range run.Mounts {
+		if m.Target == "/etc/web" {
+			data, err := os.ReadFile(filepath.Join(m.Source, "conf"))
+			if err != nil || string(data) != value {
+				t.Fatalf("parameter file = %q, %v", data, err)
+			}
+			return
+		}
+	}
+	t.Fatalf("mounts = %+v, want /etc/web", run.Mounts)
+}
+
+// TestServiceConfig_AuthorizeRead_PathForm: a path not in the store's
+// canonical form is refused before the PDP is asked.
+func TestServiceConfig_AuthorizeRead_PathForm(t *testing.T) {
+	for _, tc := range []struct {
+		path  string
+		asked bool
+	}{
+		{"web/conf", false},
+		{"/web/conf/", false},
+		{"/web//conf", false},
+		{"/web/./conf", false},
+		{"/web/../conf", false},
+		{"", false},
+		{"/web/conf", true},
+	} {
+		t.Run(fmt.Sprintf("%q", tc.path), func(t *testing.T) {
+			authz := configTestAuthorizer()
+			l := configTestLauncher(t, measuringEngine(), configTestReader(), authz)
+			c := &serviceConfig{launcher: l, svc: configTestService()}
+			subject, err := c.subject()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.authorizeRead(tenantctx.WithTenant(context.Background(), "acme"), subject, tc.path)
+			if tc.asked {
+				if err != nil || len(authz.calls) != 3 {
+					t.Fatalf("authorizeRead = %v after calls %+v, want the PDP asked and nil", err, authz.calls)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "not in the store's form") {
+				t.Fatalf("authorizeRead = %v, want the path form refused", err)
+			}
+			if len(authz.calls) != 0 {
+				t.Fatalf("authorize calls = %+v, want none", authz.calls)
 			}
 		})
 	}
