@@ -575,7 +575,7 @@ func startEventForwarder(
 	}
 	tlsCfg, err := buildFleetTLSConfig(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	forwarder, fwErr := fleet.NewEventForwarder(fleet.EventForwarderConfig{
 		ServerAddr:  addr,
