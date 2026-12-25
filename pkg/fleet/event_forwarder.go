@@ -472,6 +472,9 @@ func (c *tls13OnlyCreds) ClientHandshake(ctx context.Context, authority string, 
 		c.refused.Store(refusal)
 		return conn, info, refusal
 	}
+	if err == nil {
+		c.refused.Store(nil)
+	}
 	return conn, info, err
 }
 
