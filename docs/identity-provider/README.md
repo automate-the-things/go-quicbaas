@@ -30,7 +30,7 @@ A provider returns claims only: the contract has no call that writes a role, and
 
 ## Okta
 
-Okta is the first provider. Today Okta onboarding is reached through `OktaOnboarder.OnboardTenant` in `pkg/iam`, which provisions through `pkg/iam/oktaprovision`; no Okta `IdentityProviderServer` is registered with the host yet. Routing Okta through the contract, with an import guard so that no package outside the provider imports it (`extract-okta`), is planned.
+Okta is the first provider. Today Okta onboarding is reached through `OktaOnboarder.OnboardTenant` in `pkg/iam`, which provisions through `pkg/idp/okta`; no Okta `IdentityProviderServer` is registered with the host yet. Routing Okta through the contract, with an import guard so that no package outside the provider imports it (`extract-okta`), is planned.
 
 ## Acceptance
 
