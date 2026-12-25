@@ -19,18 +19,28 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// fleetPlacementSessionRole names the placement role of a session. A
-// SessionRecord carries no role yet (open question 2 of
-// docs/agent-fleet/placement.md), so the one classification the record
-// supports is used: a local session (BackendLocal) ran on the control plane,
-// which no placement spec governs, and a remote session is agent work, with
-// or without a recorded host. A remote session with no recorded host is then
-// refused by the drift report as unnameable, not dropped from it.
+// The placement roles the session store records.
+const (
+	fleetPlacementRoleAgent  = "agent"
+	fleetPlacementRoleReview = "review"
+)
+
+// fleetPlacementSessionRole names the placement role of a session. A local
+// session (BackendLocal) ran on the control plane, which no placement spec
+// governs. A remote session spawned as a reviewer is review work and any
+// other is agent work, including a record written before sessions kept their
+// role: agent work is never moved without consent. A remote session with no
+// recorded host keeps its role, so the drift report refuses it as unnameable
+// instead of dropping it.
 func fleetPlacementSessionRole(record *orchestration.SessionRecord) string {
-	if record.BackendLocal {
+	switch {
+	case record.BackendLocal:
 		return ""
+	case record.Role == orchestration.AgentRoleReview:
+		return fleetPlacementRoleReview
+	default:
+		return fleetPlacementRoleAgent
 	}
-	return "agent"
 }
 
 // bindFleetPlacement binds the facade's fleet placement service to a spec
@@ -53,9 +63,10 @@ func bindFleetPlacement(svc any, kv interfaces.KVStore, registry orchestration.F
 	if err != nil {
 		return err
 	}
-	// Sessions carry no role, so only agent work is observed: a report for
-	// any other role is refused rather than reported clean.
-	work, err := orchestration.NewSessionWorkSourceForRoles(sessions, fleetPlacementSessionRole, "agent")
+	// No session is recorded as any other role (ci among them), so a report
+	// for one is refused rather than reported clean.
+	work, err := orchestration.NewSessionWorkSourceForRoles(sessions, fleetPlacementSessionRole,
+		fleetPlacementRoleAgent, fleetPlacementRoleReview)
 	if err != nil {
 		return err
 	}
