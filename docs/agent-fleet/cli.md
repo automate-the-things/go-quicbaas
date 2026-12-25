@@ -182,7 +182,10 @@ under `/bin/sh` and files are staged beside their destination and renamed into
 place, as the sftp upload does. Everything else is the ssh deploy's own: the
 same preflight, the same rendered unit or nohup launcher, the same
 `--systemd auto|yes|no`. The preflight skips only the ssh, host-key and
-deploy-key checks.
+deploy-key checks. The names of the node certificate are checked against the
+CA's fleet-node profile. A build without that profile, the CLI-only build,
+leaves that check to the CA when it signs; its `--local --preflight` runs the
+other checks and then ends with `LocalNamesUncheckedError`.
 
 `--local` is refused with `LocalSSHConflictError` alongside `--ssh`, a spec
 that names a `host`, or any ssh setting (`ssh_user`, `ssh_key_name`,

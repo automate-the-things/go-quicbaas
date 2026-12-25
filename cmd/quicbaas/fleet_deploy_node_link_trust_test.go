@@ -15,9 +15,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -81,6 +89,30 @@ func TestFleetDeploy_IncompleteMemberCAsRefused(t *testing.T) {
 	}
 }
 
+// nonSigningCAPEM is a certificate marked a CA whose key usage allows digital
+// signatures only.
+func nonSigningCAPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "non-signing CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
 // The CLI-only build has no source of the member CAs: its default refuses
 // at once, and an empty bundle, or one that is not a set of CA certificates
 // alone, is refused the same way. None builds a deploy service, so nothing is
@@ -95,6 +127,22 @@ func TestFleetDeploy_UnavailableMemberCAsRefused(t *testing.T) {
 		},
 		"a CA and text": func(context.Context) ([]byte, error) {
 			return append(memberCAsPEM(t, 1), "member 3 CA\n"...), nil
+		},
+		"text before a CA": func(context.Context) ([]byte, error) {
+			return append([]byte("member 1 CA\n"), memberCAsPEM(t, 1)...), nil
+		},
+		"text between two CAs": func(context.Context) ([]byte, error) {
+			return bytes.Join([][]byte{memberCAsPEM(t, 1), memberCAsPEM(t, 1)}, []byte("member 2 CA\n")), nil
+		},
+		"a damaged block between two CAs": func(context.Context) ([]byte, error) {
+			damaged := []byte("-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n")
+			return bytes.Join([][]byte{memberCAsPEM(t, 1), memberCAsPEM(t, 1)}, damaged), nil
+		},
+		"a CA and a non-CA certificate": func(context.Context) ([]byte, error) {
+			return append(memberCAsPEM(t, 1), leafPEMForTest(t)...), nil
+		},
+		"a CA that may not sign certificates": func(context.Context) ([]byte, error) {
+			return nonSigningCAPEM(t), nil
 		},
 	}
 	for name, source := range sources {

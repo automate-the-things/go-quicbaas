@@ -215,6 +215,10 @@ opens on the first stateless backend whose models list.
 deploy` runs the same checks first and stops, with every failure at once,
 when any fails; `--skip-preflight` deploys without them. Each failure is a
 typed error that carries its fix — the command or edit that resolves it.
+In a build without the CA's fleet-node profile (the CLI-only build),
+`--local --preflight` runs the other checks and then ends with
+`LocalNamesUncheckedError`, because only the CA checks the names of the node
+certificate, when it signs.
 
 | Check | Fails with | Fix it names |
 |---|---|---|
