@@ -3,6 +3,15 @@
 # The Go toolchain the projects this factory builds pin in their go.mod.
 GO_VERSION := 1.27.5
 
+# The Go Cryptographic Module every FIPS artifact is built with (GOFIPS140): the
+# module of NIST certificate 5581. It follows the certificate, not the newest
+# release, so neither name ends in _VERSION: the currency check asks upstream for
+# a newer release of every *_VERSION pin. FIPS_MODULE_RECORD is what
+# `go version -m` shows for a binary built with it; scripts/check-fips-module.sh
+# refuses an artifact that shows anything else. Change the two together.
+FIPS_MODULE := v1.26.0
+FIPS_MODULE_RECORD := v1.26.0-cd900eea
+
 # golangci-lint pin. Held at v2.14.0: v2.15.0's errcheck reports discarded
 # error-channel receives the tree has not been swept for; bump with that sweep.
 GOLANGCI_VERSION := v2.14.0
