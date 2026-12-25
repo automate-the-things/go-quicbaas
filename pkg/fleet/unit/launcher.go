@@ -85,15 +85,23 @@ func childEnv(base []string, notify string) []string {
 // in microseconds, as sd_watchdog_enabled(3) reads it.
 const WatchdogUsecEnv = "WATCHDOG_USEC"
 
+// watchdogPidEnv is the variable that names the process a watchdog interval
+// is meant for. sd_watchdog_enabled(3) treats the watchdog as not enabled
+// when it names another process, and ignores it when it is absent.
+const watchdogPidEnv = "WATCHDOG_PID"
+
 // launchEnv is the unit's environment: base with the unit's own
 // NOTIFY_SOCKET (childEnv), and WATCHDOG_USEC set to the unit's watchdog
 // interval in place of any inherited one, or absent when the interval is
-// zero.
+// zero. An inherited WATCHDOG_PID is dropped and none is set: it names the
+// supervisor, so a unit that saw it would send no keep-alive, and the unit's
+// own pid is not known before the start. WATCHDOG_USEC alone enables the
+// watchdog.
 func launchEnv(base []string, spec Spec) []string {
 	inherited := childEnv(base, spec.NotifySocket)
 	env := make([]string, 0, len(inherited)+1)
 	for _, kv := range inherited {
-		if strings.HasPrefix(kv, WatchdogUsecEnv+"=") {
+		if strings.HasPrefix(kv, WatchdogUsecEnv+"=") || strings.HasPrefix(kv, watchdogPidEnv+"=") {
 			continue
 		}
 		env = append(env, kv)
@@ -120,6 +128,9 @@ type Child interface {
 
 // Launcher starts unit processes. ExecLauncher is the plain one; a unit
 // class that needs more (a privilege drop, a sandbox) implements its own.
+//
+// The ctx of Launch bounds the start only: once a Child is returned, a
+// cancellation of ctx does not touch it, and the supervisor alone signals it.
 type Launcher interface {
 	Launch(ctx context.Context, spec Spec) (Child, error)
 }
@@ -135,13 +146,17 @@ type ExecLauncher struct {
 	Stdout, Stderr *os.File
 }
 
-// Launch implements Launcher.
+// Launch implements Launcher. ctx bounds the start only: a ctx that has ended
+// starts nothing, and one that ends later leaves the started unit alone.
 func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	def := spec.Definition
 	if def.Command == "" {
 		return nil, &UnitLaunchError{Unit: def.Name, Cause: errors.New("no command")}
 	}
-	cmd := exec.CommandContext(ctx, def.Command, def.Args...) // #nosec G204 -- the command is the unit's definition
+	if err := ctx.Err(); err != nil {
+		return nil, &UnitLaunchError{Unit: def.Name, Cause: err}
+	}
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), def.Command, def.Args...) // #nosec G204 -- the command is the unit's definition
 	base := l.Env
 	if base == nil {
 		base = os.Environ()
@@ -157,15 +172,8 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 		cmd.Stderr = l.Stderr
 	}
 	cmd.SysProcAttr = sysProcAttr(spec)
-	// exec.CommandContext's default cancellation is Process.Kill. A unit is
-	// asked to stop instead, so it can run its own stop path; escalating to
-	// SIGKILL is the supervisor's job, bounded by StopTimeout.
-	cmd.Cancel = func() error {
-		if err := signalGroup(cmd.Process.Pid, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return err
-		}
-		return nil
-	}
+	// A later cancellation of ctx does not signal the unit: the supervisor
+	// sends SIGTERM once and escalates to SIGKILL after StopTimeout.
 	if err := cmd.Start(); err != nil {
 		return nil, &UnitLaunchError{Unit: def.Name, Cause: err}
 	}
