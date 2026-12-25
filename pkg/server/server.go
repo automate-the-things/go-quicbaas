@@ -376,9 +376,12 @@ type Server struct {
 	// catalogKV is the KV catalogManager's storage runs on. The state
 	// backend keeps its locks in it (lifecycle_statebackend.go), so that a
 	// state write's catalog transaction can be conditional on its lock.
-	catalogKV      catalog.KV
-	backendManager catalog.BackendManager
-	workerManager  *catalog.WorkerManager
+	catalogKV catalog.KV
+	// stateBackendGate admits state backend requests until
+	// stopCatalogManager closes it.
+	stateBackendGate stateBackendGate
+	backendManager   catalog.BackendManager
+	workerManager    *catalog.WorkerManager
 
 	// Certificate Authority - manages TLS certificate issuance
 	xkmsCA xkmssdk.TrustedCA
