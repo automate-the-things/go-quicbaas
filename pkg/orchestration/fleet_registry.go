@@ -705,7 +705,7 @@ func (r *fleetRegistry) observeTenantFleetNodes(ctx context.Context, tenantID st
 		}
 		node := &FleetNode{}
 		if unmarshalErr := json.Unmarshal(value, node); unmarshalErr != nil {
-			decodeErr = &PlacementInventoryInvalidError{
+			decodeErr = &fleetregistry.PlacementInventoryInvalidError{
 				TenantID: tenantID,
 				NodeID:   strings.TrimPrefix(key, prefix),
 				Reason:   "does not decode",
