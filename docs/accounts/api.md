@@ -162,10 +162,10 @@ Every response that carries an account uses `AccountRESTResponse`
 }
 ```
 
-Empty fields are omitted: `billing` and `spend` when not configured,
-`available_at` except on a `limited` account, `credential_expires_at` when the
-expiry is unknown, and `credential_secret_file`, `last_refreshed_at` and
-`last_error` when not set. `status` is `awaiting_credential`, `active`,
+`billing`, `spend`, `credential_secret_file` and `last_error` are omitted when
+not set. The time fields `available_at`, `credential_expires_at`,
+`last_validated_at`, `last_used_at` and `last_refreshed_at` are always present;
+one that is not set is the zero time, `0001-01-01T00:00:00Z`. `status` is `awaiting_credential`, `active`,
 `revoked`, `error` or `limited`. `credential_health` is `unknown`, `valid`,
 `expiring` or `expired`.
 
