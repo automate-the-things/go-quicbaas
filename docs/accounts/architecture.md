@@ -1002,6 +1002,8 @@ ID), or finds the turn's entry in the ledger, then deletes the record. An
 expired record whose turn is in neither, an unrecorded record not yet expired,
 and a record that cannot be read refuse the account's turns on every node.
 Nothing is reclaimed by age.
+An operator lists the records whose holding node is gone and clears a named one
+with `quicbaas account admission` (see [cli.md](cli.md#admission-list-admission-clear)).
 
 Owner decision (2026-12-03): "cross-node admission is in scope: recovery data persisted, any node reconciles, fail closed."
 
