@@ -1068,16 +1068,25 @@ func (t *Transport) connect(ctx context.Context) error {
 }
 
 // classifyInitError returns a session-setup failure caused by the caller's
-// context being canceled or past its deadline as a CodeCanceled or
-// CodeTimeout QBError, the way convertHTTPError does for tool calls, so
-// errors.IsCanceled and errors.IsTimeout hold however far the request got.
+// context being canceled or past its deadline, or by an HTTP 401, as a
+// CodeCanceled, CodeTimeout or CodeUnauthorized QBError, the way
+// convertHTTPError does for tool calls, so errors.IsCanceled,
+// errors.IsTimeout and errors.IsUnauthorized hold however far the request got.
 // The QBError wraps initErr, so errors.As still finds the
 // *InitializationError. Any other failure is returned unchanged.
 func (t *Transport) classifyInitError(initErr *InitializationError) error {
-	if stderrors.Is(initErr.Err, context.Canceled) || stderrors.Is(initErr.Err, context.DeadlineExceeded) {
+	if stderrors.Is(initErr.Err, context.Canceled) || stderrors.Is(initErr.Err, context.DeadlineExceeded) ||
+		isHTTPUnauthorized(initErr.Err) {
 		return t.convertHTTPError(initErr, initErr.Op)
 	}
 	return initErr
+}
+
+// isHTTPUnauthorized reports whether err is mcp-go's error for an HTTP 401:
+// transport.ErrAuthorizationRequired (v1.6.0+, via
+// *AuthorizationRequiredError) or transport.ErrUnauthorized (older paths).
+func isHTTPUnauthorized(err error) bool {
+	return stderrors.Is(err, mcptransport.ErrAuthorizationRequired) || stderrors.Is(err, mcptransport.ErrUnauthorized)
 }
 
 // ensureRawTransport lazily constructs and starts the independent MCP
@@ -1732,11 +1741,9 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 		return errors.Wrap(err, errors.CodeInternal, op, "internal error")
 	}
 
-	// An HTTP 401 surfaces as transport.ErrAuthorizationRequired (mcp-go
-	// v1.6.0+, via *AuthorizationRequiredError) or transport.ErrUnauthorized
-	// (older paths); both map to the SDK's unauthorized code, as on the other
+	// An HTTP 401 maps to the SDK's unauthorized code, as on the other
 	// transports. The cause stays reachable through Unwrap.
-	if stderrors.Is(err, mcptransport.ErrAuthorizationRequired) || stderrors.Is(err, mcptransport.ErrUnauthorized) {
+	if isHTTPUnauthorized(err) {
 		return errors.Wrap(err, errors.CodeUnauthorized, op, "unauthorized")
 	}
 

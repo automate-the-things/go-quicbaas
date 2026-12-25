@@ -84,3 +84,52 @@ func TestCallRPC_OtherStatusesAreNotUnauthorized(t *testing.T) {
 		})
 	}
 }
+
+// requestAgainstStatus makes the first Request of a transport against a server
+// that answers every call with status, so the refusal lands in session setup.
+func requestAgainstStatus(t *testing.T, status int) error {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, http.StatusText(status), status)
+	}))
+	t.Cleanup(srv.Close)
+	tr, err := New(&sdktransport.Config{Address: srv.URL, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	_, err = tr.Request(context.Background(), "quicbaas.KV", "Get", map[string]interface{}{"key": "k"})
+	if err == nil {
+		t.Fatalf("Request against HTTP %d: err = nil, want an error", status)
+	}
+	var initErr *InitializationError
+	if !stderrors.As(err, &initErr) {
+		t.Fatalf("errors.As(err, *InitializationError) = false (err %v)", err)
+	}
+	return err
+}
+
+func TestSessionStart_HTTP401IsUnauthorized(t *testing.T) {
+	err := requestAgainstStatus(t, http.StatusUnauthorized)
+	if !sdkerrors.IsUnauthorized(err) {
+		t.Fatalf("code = %v, want %v (err %v)", sdkerrors.Code(err), sdkerrors.CodeUnauthorized, err)
+	}
+	if !stderrors.Is(err, mcpclienttransport.ErrAuthorizationRequired) {
+		t.Errorf("errors.Is(err, ErrAuthorizationRequired) = false (err %v)", err)
+	}
+	var authErr *mcpclienttransport.AuthorizationRequiredError
+	if !stderrors.As(err, &authErr) {
+		t.Errorf("errors.As(err, *AuthorizationRequiredError) = false (err %v)", err)
+	}
+}
+
+func TestSessionStart_OtherStatusesAreNotUnauthorized(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			err := requestAgainstStatus(t, status)
+			if sdkerrors.IsUnauthorized(err) {
+				t.Fatalf("HTTP %d reads as unauthorized (err %v)", status, err)
+			}
+		})
+	}
+}
