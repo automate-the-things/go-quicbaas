@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
@@ -192,15 +193,23 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 		return p.slotSettle(ctx, "fill", cur, prior, ErrLaunch, err, func(next *Service) {
 			delete(next.Slots, slot)
 			next.SlotEndpoints = slotEndpoints(next.SlotEndpoints, slot, "")
+			next.SlotPublished = slotPublished(next.SlotPublished, slot, nil)
 			next.SlotConfig = slotConfig(next.SlotConfig, slot, nil)
+			next.SlotUnready = slotUnready(next.SlotUnready, slot, "")
 		})
+	}
+	unready := ""
+	if m.ReadinessGated() {
+		unready = awaitingReady
 	}
 	// The slot's instance is published at its own endpoint; its name is
 	// registered there only when a switch makes the slot active.
 	return p.slotSettle(ctx, "fill", cur, prior, nil, nil, func(next *Service) {
 		next.Slots[slot] = *rel
 		next.SlotEndpoints = slotEndpoints(next.SlotEndpoints, slot, inst.Endpoint)
+		next.SlotPublished = slotPublished(next.SlotPublished, slot, inst.Published)
 		next.SlotConfig = slotConfig(next.SlotConfig, slot, inst.Config)
+		next.SlotUnready = slotUnready(next.SlotUnready, slot, unready)
 	})
 }
 
@@ -214,8 +223,15 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 // to the prior set; the deployed instance a failed first switch halted
 // is relaunched, and only if that relaunch fails is the service settled
 // halted.
+//
+// A slot whose instance is not ready is waited for, up to slotReadyTimeout,
+// and then refused with the active instance untouched: a rollout never moves
+// the name to an instance its probes hold back.
 func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot string) error {
 	ctx = asPlatform(ctx)
+	if err := p.awaitSlotReady(ctx, epoch, tenant, name, slot); err != nil {
+		return err
+	}
 	cur, prior, err := p.slotClaim(ctx, "switch", tenant, name, epoch)
 	if err != nil {
 		return err
@@ -226,6 +242,10 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 	rel, ok := cur.svc.Slots[slot]
 	if !ok {
 		return p.slotSettle(ctx, "switch", cur, prior, ErrTransition, fmt.Errorf("slot %s holds no release", slot), nil)
+	}
+	if why := cur.svc.SlotUnready[slot]; why != "" {
+		// It stopped being ready between the wait and the claim.
+		return p.slotSettle(ctx, "switch", cur, prior, ErrTransition, slotUnreadyError(slot, why), nil)
 	}
 	// deployed is the instance Deploy launched, once the first switch has
 	// halted it.
@@ -273,7 +293,11 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 			}
 			next.Cleanup = cleanup || incomplete
 			if deployed != nil && relaunchErr == nil {
-				next.Config = deployed.Config
+				next.Config, next.Endpoint = deployed.Config, deployed.Endpoint
+				next.Published = deployed.Published
+				if deployed.Manifest.ReadinessGated() {
+					next.Unready = awaitingReady
+				}
 			}
 			if next.Slot == "" && (deployed == nil || relaunchErr != nil) {
 				// The deployed instance was halted for the switch and
@@ -288,7 +312,11 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 		// its instance resolved.
 		if next.Slot != "" {
 			next.SlotConfig = slotConfig(next.SlotConfig, next.Slot, next.Config)
+			next.SlotUnready = slotUnready(next.SlotUnready, next.Slot, next.Unready)
+			next.SlotPublished = slotPublished(next.SlotPublished, next.Slot, next.Published)
 		}
+		next.Unready = ""
+		next.Published = next.SlotPublished[slot]
 		next.Config = next.SlotConfig[slot]
 		next.Release, next.Manifest, next.Slot = &r, r.Manifest, slot
 		next.Endpoint = endpoint
@@ -307,8 +335,9 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 // the switch back fails and the target is left running.
 func (p *Plane) switchBack(ctx context.Context, cur *stored, prior State, slot string) error {
 	g := p.grants[GrantName]
-	if g == nil || prior != StateRunning {
-		// No name to route, or no running instance it could route to.
+	if g == nil || prior != StateRunning || cur.svc.Unready != "" {
+		// No name to route, or no running and ready instance it could
+		// route to.
 		return p.slotSettle(ctx, "switch", cur, prior, nil, nil, nil)
 	}
 	m := &cur.svc.Manifest
@@ -366,7 +395,49 @@ func (p *Plane) DrainSlot(ctx context.Context, epoch uint64, tenant, name, slot 
 	return p.slotSettle(ctx, "drain", cur, prior, nil, nil, func(next *Service) {
 		delete(next.Slots, slot)
 		next.SlotConfig = slotConfig(next.SlotConfig, slot, nil)
+		next.SlotPublished = slotPublished(next.SlotPublished, slot, nil)
+		next.SlotUnready = slotUnready(next.SlotUnready, slot, "")
 	})
+}
+
+// slotReadyTimeout bounds how long a switch waits for its slot's instance to
+// be ready, and slotReadyPoll is how often it looks. Variables only so a
+// test can shorten them.
+var (
+	slotReadyTimeout = 5 * time.Minute
+	slotReadyPoll    = time.Second
+)
+
+// awaitSlotReady waits until slot's instance is ready, holding no claim. It
+// answers nil as soon as there is nothing to wait for, a switch the claim
+// will refuse included, and ErrTransition once slotReadyTimeout has passed.
+func (p *Plane) awaitSlotReady(ctx context.Context, epoch uint64, tenant, name, slot string) error {
+	timeout := time.NewTimer(slotReadyTimeout)
+	defer timeout.Stop()
+	poll := time.NewTicker(slotReadyPoll)
+	defer poll.Stop()
+	for {
+		cur, err := p.store.load(ctx, "switch", tenant, name)
+		if err != nil {
+			return err
+		}
+		why := cur.svc.SlotUnready[slot]
+		if why == "" || epoch < cur.svc.Epoch {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return p.fail("switch", cur.svc, ErrTransition, errors.Join(slotUnreadyError(slot, why), ctx.Err()))
+		case <-timeout.C:
+			return p.fail("switch", cur.svc, ErrTransition, slotUnreadyError(slot, why))
+		case <-poll.C:
+		}
+	}
+}
+
+// slotUnreadyError refuses a switch to a slot whose instance is not ready.
+func slotUnreadyError(slot, why string) error {
+	return fmt.Errorf("the instance in slot %s is not ready: %s", slot, why)
 }
 
 // slotInstance is the service as it runs in slot: rel's manifest, under
@@ -377,8 +448,16 @@ func slotInstance(svc *Service, slot string, rel *Release) *Service {
 	inst.Release, inst.Manifest, inst.Slot = &r, r.Manifest, slot
 	// The slot's own endpoint, never the active instance's.
 	inst.Endpoint = svc.SlotEndpoints[slot]
+	inst.Published = svc.SlotPublished[slot]
 	inst.Config = svc.SlotConfig[slot]
+	inst.Unready = svc.SlotUnready[slot]
 	return &inst
+}
+
+// slotUnready returns a copy of reasons with slot's set, or removed when
+// reason is empty; nil when none is left.
+func slotUnready(reasons map[string]string, slot, reason string) map[string]string {
+	return slotEndpoints(reasons, slot, reason)
 }
 
 // slotEndpoints returns a copy of eps with slot's endpoint set, or removed
@@ -392,6 +471,24 @@ func slotEndpoints(eps map[string]string, slot, endpoint string) map[string]stri
 		delete(out, slot)
 	} else {
 		out[slot] = endpoint
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// slotPublished returns a copy of all with the ports slot's instance is
+// published at set, or removed when there are none; nil when none is left.
+func slotPublished(all map[string]map[string]string, slot string, ports map[string]string) map[string]map[string]string {
+	out := make(map[string]map[string]string, len(all)+1)
+	for s, p := range all {
+		out[s] = p
+	}
+	if len(ports) == 0 {
+		delete(out, slot)
+	} else {
+		out[slot] = ports
 	}
 	if len(out) == 0 {
 		return nil
