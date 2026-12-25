@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -77,9 +78,9 @@ func TestActAsTenantAdminSharesTheProvisioningLogin(t *testing.T) {
 	runners, requests := harnessRunners(t, (*TestRunner).ActAsTenantAdmin)
 	for _, r := range runners {
 		require.NoError(t, r.tenantAdmin.prepare(t))
-		token, err := os.ReadFile(r.tenantAdmin.tokenPath)
+		token, err := quicli.LoadToken(r.tenantAdmin.tokenPath)
 		require.NoError(t, err)
-		require.Contains(t, string(token), "provisioned")
+		require.Contains(t, token.AccessToken, "provisioned")
 	}
 	require.Same(t, runners[0].tenantAdmin.admin, runners[1].tenantAdmin.admin)
 	require.Zero(t, requests.Load(), "requests sent to the cluster")
@@ -94,7 +95,8 @@ func TestActAsTenantAdminWithOwnLoginLogsIn(t *testing.T) {
 		var modeErr *TenantAdminModeError
 		require.ErrorAs(t, r.tenantAdmin.prepare(t), &modeErr)
 		require.Equal(t, "tenant admin login", modeErr.Step)
-		require.NoFileExists(t, r.tenantAdmin.tokenPath)
+		_, err := quicli.LoadToken(r.tenantAdmin.tokenPath)
+		require.True(t, os.IsNotExist(err), "a failed login stored a session: %v", err)
 	}
 	require.NotSame(t, runners[0].tenantAdmin.admin, runners[1].tenantAdmin.admin)
 }

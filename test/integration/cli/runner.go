@@ -222,7 +222,7 @@ func NewTestRunner(t *testing.T, transport Transport, address string) *TestRunne
 //
 // The system admin is the suite's interim principal: one credential that
 // holds on every transport, so that the suite's outcome does not depend on a
-// token file an earlier test left behind. Narrower sessions chosen per
+// session an earlier test left stored. Narrower sessions chosen per
 // command group (tenant operator, data plane, tenant admin) are planned and
 // replace it family by family; ActAsTenantAdmin is the first of them.
 //
@@ -253,7 +253,7 @@ func (e *MCPAuthEnvError) Error() string {
 }
 
 // systemAdminSession is the system admin's session home for this test
-// process. The CLI has one bearer source, the session file at
+// process. The CLI has one bearer source, the token store directory at
 // $HOME/.quicbaas/token (loadStoredAuthToken in cmd/quicbaas/client.go), so a
 // session of its own means a HOME of its own. It replaces the shared
 // ~/.quicbaas/token, which every test package wrote and read.
@@ -297,7 +297,7 @@ func systemAdminSessionEnv() ([]string, error) {
 
 	tokenPath := filepath.Join(systemAdminSession.home, ".quicbaas", "token")
 	// Concurrent tests share this HOME, so CLI processes may be reading the
-	// token while it is replaced; SaveToken renames a complete file over it.
+	// token while it is replaced; SaveToken renames a complete record over it.
 	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: expiresAt, TokenType: "Bearer"}); err != nil {
 		return nil, err
 	}
@@ -626,7 +626,7 @@ func RunForTransports(t *testing.T, name string, excludeTransports []Transport, 
 			// Every transport presents the system admin, the suite's interim
 			// principal; narrower sessions per command group are planned (see
 			// Authenticate). Before, only MCP logged in and the other
-			// transports were authenticated by the token file it left behind.
+			// transports were authenticated by the stored session it left behind.
 			if err := runner.Authenticate(); err != nil {
 				t.Fatalf("[%s] system admin authentication failed: %v", cfg.Transport, err)
 			}
