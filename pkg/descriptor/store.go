@@ -32,6 +32,10 @@ type Object struct {
 	// Envelope is the signed envelope the document was applied from; it is
 	// nil for an object no descriptor wrote.
 	Envelope *provenance.Envelope `json:"envelope,omitempty"`
+
+	// revision is the stored value this object was read as; a write of the
+	// object is a compare-and-swap against it. Nil for a new object.
+	revision []byte
 }
 
 // Store holds tenants' desired state. Every call is scoped to one tenant;
@@ -40,7 +44,8 @@ type Store interface {
 	Get(ctx context.Context, tenant string, ref Ref) (*Object, error)
 	List(ctx context.Context, tenant string) ([]*Object, error)
 	Put(ctx context.Context, tenant string, obj *Object) error
-	Delete(ctx context.Context, tenant string, ref Ref) error
+	// Delete removes obj, as read by Get or List.
+	Delete(ctx context.Context, tenant string, obj *Object) error
 }
 
 // MemoryStore is an in-memory Store. Its zero value is ready.
@@ -120,7 +125,8 @@ func (m *MemoryStore) Put(_ context.Context, tenant string, obj *Object) error {
 }
 
 // Delete implements Store.
-func (m *MemoryStore) Delete(_ context.Context, tenant string, ref Ref) error {
+func (m *MemoryStore) Delete(_ context.Context, tenant string, obj *Object) error {
+	ref := obj.Ref
 	if tenant == "" {
 		return ErrTenant
 	}
