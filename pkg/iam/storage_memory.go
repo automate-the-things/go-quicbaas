@@ -1340,10 +1340,10 @@ func (m *MemoryStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
-// ConsumeRefreshToken revokes the credential jti only if it is still live,
-// as one check-and-set under m.mu, and reports whether this call revoked it:
-// of concurrent redemptions of one refresh credential exactly one wins.
-func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+// RevokeTokenIfLive marks a token revoked only if it is not already, and
+// reports whether this call did it. The check and the write happen under one
+// lock, so of two concurrent calls exactly one returns true.
+func (m *MemoryStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -1354,6 +1354,12 @@ func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bo
 	m.revokedTokens[jti] = true
 	token.Revoked = true
 	return true, nil
+}
+
+// ConsumeRefreshToken is the earlier name of RevokeTokenIfLive, kept for
+// callers that use it.
+func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	return m.RevokeTokenIfLive(ctx, jti)
 }
 
 func (m *MemoryStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {

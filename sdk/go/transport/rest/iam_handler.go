@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"math"
@@ -30,7 +31,10 @@ import (
 
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/iamlist"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyloaderror"
 )
 
@@ -170,8 +174,19 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/users
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users", nil)
+		// GET /api/v1/tenants/{tenant_id}/users?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleUserRequest", getMap(reqMap, "request"))
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "users"), nil
 
 	case "AssignRole":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles
@@ -317,8 +332,19 @@ func (h *iamRESTHandler) handleTenantRequest(ctx context.Context, method string,
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID, nil)
 
 	case "List":
-		// GET /api/v1/tenants
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants", nil)
+		// GET /api/v1/tenants?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleTenantRequest", reqMap)
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "tenants"), nil
 
 	case "Provision":
 		// POST /api/v1/tenants/{tenant_id}/provision
@@ -377,8 +403,19 @@ func (h *iamRESTHandler) handleRoleRequest(ctx context.Context, method string, r
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/roles/"+roleID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/roles
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles", nil)
+		// GET /api/v1/tenants/{tenant_id}/roles?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleRoleRequest", getMap(reqMap, "request"))
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "roles"), nil
 
 	case "Reconcile":
 		// POST /api/v1/tenants/{tenant_id}/roles/reconcile
@@ -1012,7 +1049,8 @@ func (h *iamRESTHandler) handleMFARequest(ctx context.Context, method string, re
 			"enrollment_id": getString(reqMap, "enrollment_id"),
 			"code":          getString(reqMap, "code"),
 		}
-		return h.doRequest(ctx, http.MethodPost, basePath+"/verify", verifyBody)
+		// The one-time code is in the body (#3153).
+		return h.doRequest(bodysecret.With(ctx), http.MethodPost, basePath+"/verify", verifyBody)
 
 	case "CancelEnrollment":
 		// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll/{enrollment_id}
@@ -1036,7 +1074,8 @@ func (h *iamRESTHandler) handleMFARequest(ctx context.Context, method string, re
 		challengeBody := map[string]interface{}{
 			"session_token": getString(reqMap, "session_token"),
 		}
-		return h.doRequest(ctx, http.MethodPost, basePath+"/challenge", challengeBody)
+		// The session token is in the body (#3153).
+		return h.doRequest(bodysecret.With(ctx), http.MethodPost, basePath+"/challenge", challengeBody)
 
 	case "VerifyChallenge":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify-challenge
@@ -1045,7 +1084,8 @@ func (h *iamRESTHandler) handleMFARequest(ctx context.Context, method string, re
 			"challenge_id": getString(reqMap, "challenge_id"),
 			"code":         getString(reqMap, "code"),
 		}
-		return h.doRequest(ctx, http.MethodPost, basePath+"/verify-challenge", verifyChallengeBody)
+		// The one-time code is in the body (#3153).
+		return h.doRequest(bodysecret.With(ctx), http.MethodPost, basePath+"/verify-challenge", verifyChallengeBody)
 
 	case "GenerateBackupCodes":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes
@@ -1377,7 +1417,8 @@ func (h *iamRESTHandler) handleFederationRequest(ctx context.Context, method str
 			}
 		}
 		providerBody = mapProviderCreateRequest(providerBody)
-		return h.doRequest(ctx, http.MethodPost, basePath, providerBody)
+		// The body can hold the provider's client secret (#3153).
+		return h.doRequest(bodysecret.With(ctx), http.MethodPost, basePath, providerBody)
 
 	case "GetProvider":
 		// GET /api/v1/tenants/{tenant_id}/providers/{provider_id}
@@ -1417,7 +1458,8 @@ func (h *iamRESTHandler) handleFederationRequest(ctx context.Context, method str
 		if err != nil {
 			return nil, err
 		}
-		return h.doRequest(ctx, http.MethodPut, basePath+"/"+providerID, updateBody)
+		// The body can hold the provider's client secret (#3153).
+		return h.doRequest(bodysecret.With(ctx), http.MethodPut, basePath+"/"+providerID, updateBody)
 
 	case "DeleteProvider":
 		// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
@@ -1472,7 +1514,8 @@ func (h *iamRESTHandler) handleIdentityRequest(ctx context.Context, method strin
 		} else if code := getString(reqMap, "auth_code"); code != "" {
 			linkBody["auth_code"] = code
 		}
-		return h.doRequest(ctx, http.MethodPost, basePath, linkBody)
+		// The provider token or auth code is in the body (#3153).
+		return h.doRequest(bodysecret.With(ctx), http.MethodPost, basePath, linkBody)
 
 	case "UnlinkIdentity":
 		// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
@@ -1528,6 +1571,13 @@ func (h *iamRESTHandler) doRequest(ctx context.Context, httpMethod, path string,
 
 	resp, err := h.transport.client.Do(httpReq)
 	if err != nil {
+		// The URL of an invite call holds the invite token.
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
+		// A refusal of the shared credential policy is a policy decision,
+		// not a connection failure (#3153).
+		if stderrors.Is(err, sdktransport.ErrInsecureRedirect) || stderrors.Is(err, ErrPlaintextBearer) {
+			return nil, h.transport.convertHTTPError(err, "iamRESTHandler.doRequest")
+		}
 		return nil, errors.Wrap(err, errors.CodeConnection, "iamRESTHandler.doRequest", "HTTP request failed")
 	}
 	defer resp.Body.Close()
