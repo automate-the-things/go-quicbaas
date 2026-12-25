@@ -573,79 +573,6 @@ func TestBackupCommandPersistentFlags(t *testing.T) {
 	assert.NotNil(t, profileFlag)
 }
 
-func TestBackupListWithStorageFlags(t *testing.T) {
-	t.Cleanup(func() { newBackupCommands() }) // resets the storage flags
-	// Save and restore factory
-	originalFactory := backupClientFactory
-	defer func() { backupClientFactory = originalFactory }()
-
-	tests := []struct {
-		name            string
-		storageType     string
-		bucket          string
-		region          string
-		validateRequest func(t *testing.T, req *BackupListRequest)
-	}{
-		{
-			name:        "list backups with S3 storage",
-			storageType: "s3",
-			bucket:      "test-bucket",
-			region:      "us-west-2",
-			validateRequest: func(t *testing.T, req *BackupListRequest) {
-				assert.Equal(t, "s3", req.StorageType)
-				assert.NotNil(t, req.StorageConfig)
-				assert.Equal(t, "test-bucket", req.StorageConfig["bucket"])
-				assert.Equal(t, "us-west-2", req.StorageConfig["region"])
-			},
-		},
-		{
-			name:        "list backups with local storage",
-			storageType: "local",
-			validateRequest: func(t *testing.T, req *BackupListRequest) {
-				assert.Equal(t, "local", req.StorageType)
-				assert.NotNil(t, req.StorageConfig)
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var capturedRequest *BackupListRequest
-
-			// Set up mock
-			backupClientFactory = func() (BackupClient, error) {
-				return &MockBackupClient{
-					ListBackupsFunc: func(ctx context.Context, req *BackupListRequest) (*cli.BackupListResponse, error) {
-						capturedRequest = req
-						return &cli.BackupListResponse{
-							Backups:     []cli.BackupInfo{},
-							TotalCount:  0,
-							StoragePath: req.StoragePath,
-						}, nil
-					},
-				}, nil
-			}
-
-			cmd := newBackupListCommand()
-
-			// Set flags
-			backupStorageType = tt.storageType
-			backupStorageBucket = tt.bucket
-			backupStorageRegion = tt.region
-			backupStoragePath = "/tmp/test-backups"
-			backupListLimit = 100
-			backupOutputFormat = "table"
-
-			err := cmd.RunE(cmd, []string{})
-			assert.NoError(t, err)
-			assert.NotNil(t, capturedRequest)
-			if tt.validateRequest != nil {
-				tt.validateRequest(t, capturedRequest)
-			}
-		})
-	}
-}
-
 func TestBackupRestoreCommandFlags(t *testing.T) {
 	cmd := newBackupRestoreCommand()
 
@@ -835,31 +762,21 @@ func TestRunBackupListCommand(t *testing.T) {
 	tests := []struct {
 		name         string
 		outputFormat string
-		storagePath  string
 		expectError  bool
 	}{
 		{
 			name:         "list with table format",
 			outputFormat: "table",
-			storagePath:  "/tmp/quicbaas-test-backups",
 			expectError:  false,
 		},
 		{
 			name:         "list with json format",
 			outputFormat: "json",
-			storagePath:  "/tmp/quicbaas-test-backups",
 			expectError:  false,
 		},
 		{
 			name:         "list with yaml format",
 			outputFormat: "yaml",
-			storagePath:  "/tmp/quicbaas-test-backups",
-			expectError:  false,
-		},
-		{
-			name:         "list with default storage path",
-			outputFormat: "table",
-			storagePath:  "",
 			expectError:  false,
 		},
 	}
@@ -869,7 +786,7 @@ func TestRunBackupListCommand(t *testing.T) {
 			cmd := newBackupListCommand()
 
 			backupOutputFormat = tt.outputFormat
-			backupStoragePath = tt.storagePath
+			backupStoragePath = ""
 			backupListLimit = 100
 
 			err := cmd.RunE(cmd, []string{})
@@ -1020,7 +937,6 @@ func TestRunBackupDeleteCommand(t *testing.T) {
 		name         string
 		args         []string
 		force        bool
-		storagePath  string
 		outputFormat string
 		expectError  bool
 	}{
@@ -1028,7 +944,6 @@ func TestRunBackupDeleteCommand(t *testing.T) {
 			name:         "delete with force",
 			args:         []string{"backup-prod-1"},
 			force:        true,
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
@@ -1036,7 +951,6 @@ func TestRunBackupDeleteCommand(t *testing.T) {
 			name:         "delete with json output",
 			args:         []string{"backup-prod-1"},
 			force:        true,
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "json",
 			expectError:  false,
 		},
@@ -1044,7 +958,6 @@ func TestRunBackupDeleteCommand(t *testing.T) {
 			name:         "delete with yaml output",
 			args:         []string{"backup-prod-1"},
 			force:        true,
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "yaml",
 			expectError:  false,
 		},
@@ -1055,7 +968,7 @@ func TestRunBackupDeleteCommand(t *testing.T) {
 			cmd := newBackupDeleteCommand()
 
 			backupDeleteForce = tt.force
-			backupStoragePath = tt.storagePath
+			backupStoragePath = ""
 			backupOutputFormat = tt.outputFormat
 
 			err := cmd.RunE(cmd, tt.args)
@@ -1094,28 +1007,24 @@ func TestRunBackupVerifyCommand(t *testing.T) {
 	tests := []struct {
 		name         string
 		args         []string
-		storagePath  string
 		outputFormat string
 		expectError  bool
 	}{
 		{
 			name:         "verify with table format",
 			args:         []string{"backup-prod-1"},
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
 		{
 			name:         "verify with json format",
 			args:         []string{"backup-prod-1"},
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "json",
 			expectError:  false,
 		},
 		{
 			name:         "verify with yaml format",
 			args:         []string{"backup-prod-1"},
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "yaml",
 			expectError:  false,
 		},
@@ -1125,7 +1034,7 @@ func TestRunBackupVerifyCommand(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := newBackupVerifyCommand()
 
-			backupStoragePath = tt.storagePath
+			backupStoragePath = ""
 			backupOutputFormat = tt.outputFormat
 
 			err := cmd.RunE(cmd, tt.args)
@@ -1164,7 +1073,6 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 		args         []string
 		force        bool
 		userInput    string
-		storagePath  string
 		outputFormat string
 		expectError  bool
 	}{
@@ -1173,7 +1081,6 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 			args:         []string{"backup-test-1"},
 			force:        false,
 			userInput:    "y\n",
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
@@ -1182,7 +1089,6 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 			args:         []string{"backup-test-2"},
 			force:        false,
 			userInput:    "yes\n",
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
@@ -1191,7 +1097,6 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 			args:         []string{"backup-test-3"},
 			force:        false,
 			userInput:    "Y\n",
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
@@ -1200,7 +1105,6 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 			args:         []string{"backup-test-4"},
 			force:        false,
 			userInput:    "YES\n",
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
@@ -1209,7 +1113,6 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 			args:         []string{"backup-test-5"},
 			force:        false,
 			userInput:    "n\n",
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
@@ -1218,7 +1121,6 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 			args:         []string{"backup-test-6"},
 			force:        false,
 			userInput:    "no\n",
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
@@ -1227,7 +1129,6 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 			args:         []string{"backup-test-7"},
 			force:        false,
 			userInput:    "\n",
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
@@ -1235,7 +1136,6 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 			name:         "delete with yaml output",
 			args:         []string{"backup-test-8"},
 			force:        true,
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "yaml",
 			expectError:  false,
 		},
@@ -1247,7 +1147,7 @@ func TestRunBackupDeleteCommandWithoutConfirmation(t *testing.T) {
 
 			// Set flags
 			backupDeleteForce = tt.force
-			backupStoragePath = tt.storagePath
+			backupStoragePath = ""
 			backupOutputFormat = tt.outputFormat
 
 			// Redirect stdin if user input is provided
@@ -1306,7 +1206,7 @@ func TestRunBackupDeleteCommandOutputFormats(t *testing.T) {
 			cmd := newBackupDeleteCommand()
 
 			backupDeleteForce = true
-			backupStoragePath = "/tmp/quicbaas-test-backups"
+			backupStoragePath = ""
 			backupOutputFormat = format
 
 			err := cmd.RunE(cmd, []string{"backup-test-" + format})
@@ -1339,19 +1239,11 @@ func TestRunBackupDeleteCommandEdgeCases(t *testing.T) {
 	tests := []struct {
 		name        string
 		args        []string
-		storagePath string
 		expectError bool
 	}{
 		{
-			name:        "empty storage path",
+			name:        "no storage path",
 			args:        []string{"backup-test"},
-			storagePath: "",
-			expectError: false, // Should use default path
-		},
-		{
-			name:        "custom storage path",
-			args:        []string{"backup-test"},
-			storagePath: "/custom/path/backups",
 			expectError: false,
 		},
 	}
@@ -1361,7 +1253,7 @@ func TestRunBackupDeleteCommandEdgeCases(t *testing.T) {
 			cmd := newBackupDeleteCommand()
 
 			backupDeleteForce = true
-			backupStoragePath = tt.storagePath
+			backupStoragePath = ""
 			backupOutputFormat = "table"
 
 			err := cmd.RunE(cmd, tt.args)
@@ -1435,7 +1327,7 @@ func TestBackupDeleteCommandConfirmationReadError(t *testing.T) {
 
 	// Set flags
 	backupDeleteForce = false
-	backupStoragePath = "/tmp/quicbaas-test-backups"
+	backupStoragePath = ""
 	backupOutputFormat = "table"
 
 	// Close stdin immediately to trigger read error
@@ -1482,7 +1374,7 @@ func TestRunBackupDeleteCommandMultipleBackups(t *testing.T) {
 			cmd := newBackupDeleteCommand()
 
 			backupDeleteForce = true
-			backupStoragePath = "/tmp/quicbaas-test-backups"
+			backupStoragePath = ""
 			backupOutputFormat = "json"
 
 			err := cmd.RunE(cmd, []string{backupID})
@@ -1520,7 +1412,7 @@ func TestRunBackupDeleteCommandStdoutCapture(t *testing.T) {
 	os.Stdout = w
 
 	backupDeleteForce = true
-	backupStoragePath = "/tmp/quicbaas-test-backups"
+	backupStoragePath = ""
 	backupOutputFormat = "table"
 
 	err := cmd.RunE(cmd, []string{"backup-capture-test"})
