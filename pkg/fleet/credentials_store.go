@@ -23,9 +23,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
-// credentialsEntityType is the DAO entity type of the node's enrollment
+// enrollmentEntityType is the DAO entity type of the node's enrollment
 // credentials.
-const credentialsEntityType = "fleet_credentials"
+const enrollmentEntityType = "fleet_credentials"
 
 // credentialsRecordID is the entity ID of the one credentials record a work
 // directory holds.
@@ -46,7 +46,7 @@ func (c *credentialsRecord) EntityID() uint64 { return c.ID }
 func (c *credentialsRecord) SetEntityID(id uint64) { c.ID = id }
 
 func openCredentialsStore(dir string) (*kvstore.FileDAO[*credentialsRecord], error) {
-	return kvstore.OpenFileDAO(dir, credentialsEntityType, func() *credentialsRecord { return &credentialsRecord{} })
+	return kvstore.OpenFileDAO(dir, enrollmentEntityType, func() *credentialsRecord { return &credentialsRecord{} })
 }
 
 // credentialsPath returns the directory of the credentials store inside the
