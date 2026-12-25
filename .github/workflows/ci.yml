@@ -2934,10 +2934,12 @@ jobs:
 
       # v1.86.0: the component contract, on every event: a Go package that
       # embeds a file of a CI_COMPONENTS component would let a component-only
-      # pull request skip the Go jobs that read it.
+      # pull request skip the Go jobs that read it. `go list` over the whole
+      # module took over 13 minutes on a busy runner, and the step fails closed
+      # at the limit, so it gets 40 minutes instead of the default 15.
       - name: Component contract (v1.86.0)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.CI_COMPONENTS != '' }}
-        run: python3 -I scripts/ci-affected.py contract --image "$TOOLCHAIN_IMAGE"
+        run: python3 -I scripts/ci-affected.py contract --image "$TOOLCHAIN_IMAGE" --golist-timeout 2400
 
       # v1.32 to v1.33.2: the internal-name gate. Its patterns are internal
       # values, so they never live in this repository: the Actions secret
