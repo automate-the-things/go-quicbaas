@@ -21,14 +21,17 @@ import (
 	"testing"
 	"time"
 
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 const (
@@ -161,20 +164,37 @@ func TestAccountTools_OrphanedAdmissionsNeedASubject(t *testing.T) {
 	require.Nil(t, admissions.clear)
 }
 
+// TestAccountTools_OrphanedAdmissionRefusalsReachTheCaller checks the result
+// an MCP caller reads: each refusal keeps its reason and the class gRPC gives
+// it (convertAccountError), and a store failure is answered without its cause.
 func TestAccountTools_OrphanedAdmissionRefusalsReachTheCaller(t *testing.T) {
-	for _, refusal := range []error{
-		orchestration.ErrTurnAdmissionHolderLive,
-		orchestration.ErrTurnAdmissionNotFound,
-		orchestration.ErrTurnAdmissionOperatorRequired,
-		orchestration.ErrTurnAdmissionAuditUnavailable,
-		orchestration.ErrTurnAdmissionsUnsupported,
-		&service.AccountTurnAdmissionsNotConfiguredError{},
-		errors.New("store failed"),
+	notFound := &orchestration.TurnAdmissionNotFoundError{TenantID: "tenant-1", AccountID: "acct-1", SessionID: "sess-1"}
+	holderLive := &orchestration.TurnAdmissionHolderLiveError{TenantID: "tenant-1", AccountID: "acct-1", SessionID: "sess-1", Node: "node-a"}
+	storeFailed := errors.New("store failed")
+	for _, tc := range []struct {
+		refusal error
+		code    int
+		message string
+	}{
+		{holderLive, mcptransport.MCPPreconditionFailed, holderLive.Error()},
+		{notFound, mcptransport.MCPResourceNotFound, notFound.Error()},
+		{orchestration.ErrTurnAdmissionOperatorRequired, mcptransport.MCPAuthenticationRequired, orchestration.ErrTurnAdmissionOperatorRequired.Error()},
+		{orchestration.ErrTurnAdmissionAuditUnavailable, mcptransport.MCPServiceUnavailable, orchestration.ErrTurnAdmissionAuditUnavailable.Error()},
+		{orchestration.ErrTurnAdmissionsUnsupported, mcptransport.MCPServiceUnavailable, orchestration.ErrTurnAdmissionsUnsupported.Error()},
+		{&service.AccountTurnAdmissionsNotConfiguredError{}, mcptransport.MCPServiceUnavailable, "account: turn admissions not configured"},
+		{storeFailed, mcptransport.JSONRPCInternalError, qberrors.ServerFailureMessage},
 	} {
-		reg := newAccountRegistry(t, refusingAdmissions(refusal))
+		reg := newAccountRegistry(t, refusingAdmissions(tc.refusal))
 		for _, tool := range []string{admissionListTool, admissionClearTool} {
 			_, err := reg.ExecuteTool(operatorCtx(), tool, admissionArgs())
-			require.ErrorIs(t, err, refusal, tool)
+			require.ErrorIs(t, err, tc.refusal, tool)
+
+			result := ToolErrorResult(nil, tool, err)
+			require.True(t, result.IsError, tool)
+			require.Equal(t, mcptransport.ToolError{Code: tc.code}, result.StructuredContent, "%s: %v", tool, tc.refusal)
+			text, ok := mcpgo.AsTextContent(result.Content[0])
+			require.True(t, ok, tool)
+			require.Equal(t, tc.message, text.Text, tool)
 		}
 	}
 }

@@ -301,12 +301,12 @@ One admission is:
 ledger first. A clear also writes an audit event naming the authenticated
 caller before it deletes the record; no request field names the operator.
 
-| Refusal | REST | gRPC |
-| --- | --- | --- |
-| The holder is live: the record has not expired, or its node is still present | 409 | `FailedPrecondition` |
-| No such admission | 404 | `NotFound` |
-| No authenticated operator | 403 | `Unauthenticated` |
-| The clear cannot be audited, or this server keeps no turn admissions | 503 | `Unavailable` |
+| Refusal | REST | gRPC | MCP error code |
+| --- | --- | --- | --- |
+| The holder is live: the record has not expired, or its node is still present | 409 | `FailedPrecondition` | `-32009` |
+| No such admission | 404 | `NotFound` | `-32004` |
+| No authenticated operator | 403 | `Unauthenticated` | `-32001` |
+| The clear cannot be audited, or this server keeps no turn admissions | 503 | `Unavailable` | `-32006` |
 
 ## The release verb
 
