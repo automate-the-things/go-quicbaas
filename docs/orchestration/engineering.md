@@ -2219,26 +2219,29 @@ The same list is on gRPC
 (`client.Orchestrator().ListRunners` in Go). The gRPC request carries no
 tenant, for the same reason.
 
-The stall detector reads the registry too. `DefaultJobIdleThresholds()`
-and the detector's session-backed set are derived from `KnownJobStates()`, so
-`JobStateSpec.IdleThreshold` and `.SessionBacked` are what the detector acts
-on and the engine's bounds live on `workflowRunner.States()` — the runner that
-waits is the one that says how long the wait may be. `WatchedJobStates()`,
+The stall detector reads the registry too, once, when it is built.
+`DefaultJobIdleThresholds()` is derived from `KnownJobStates()`, so
+`JobStateSpec.IdleThreshold` is what the detector acts on, and the engine's
+bounds live on `workflowRunner.States()` — the runner that waits is the one
+that says how long the wait may be. `SessionBacked` is read per runner: a job is
+judged by the declaration of the runner that drives it. `WatchedJobStates()`,
 which a configuration validator reads, is the same derived set.
 
-**A state two runners share has one envelope-wide answer**, because the
-detector reads `JobStatus.State`. `mergeJobStateSpec` folds the declarations:
-`SessionBacked` is a disjunction (a state any runner drives with a live session
-is session-backed, so a stalled job there is still ended), `IdleThreshold`
-takes the longest declared bound (a shorter one would judge another runner's
-job late by a clock that is not its), and `Label` takes the first non-empty in
-registry order. A state no runner bounds takes `DefaultJobIdleThreshold`.
+**A state two runners share has one envelope-wide bound.** `mergeJobStateSpec`
+folds the declarations: `IdleThreshold` takes the longest declared bound (a
+shorter one would judge another runner's job late by a clock that is not its),
+and `Label` takes the first non-empty in registry order. `SessionBacked` is a
+disjunction, and the detector uses it only for a job whose runner is not
+registered or does not declare the state. Two runners can mean different things
+by one state: the workflow runner's `reviewing` is a lead session at work, and
+the `sdlc` runner's `reviewing` waits on the forge with no session.
+A state no runner bounds takes `DefaultJobIdleThreshold`.
 
-**The disjunction is a safety net, not a substitute for declaring.** A runner
-that leaves `SessionBacked` off a state it drives with a live session gets the
-right effective answer only for as long as some other runner declares the same
-state, and loses it silently the day that runner changes. Each runner's own
-`States()` is what its tests assert on.
+**Each runner declares its own states in full.** The declaration of another
+runner does not help. When a registered runner leaves `SessionBacked` off a
+state it drives with a live session, a job that stalls there is reported and
+left running, not ended. Each runner's own `States()` is what its tests assert
+on.
 
 **One copy remains, and it is not the engine's.**
 `config.OrchestrationWatchedJobStates` restates the vocabulary for the early
