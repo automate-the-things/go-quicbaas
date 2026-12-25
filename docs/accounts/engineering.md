@@ -132,7 +132,7 @@ Every error is a typed struct with a sentinel reachable through `errors.Is`.
 | Error | REST | gRPC |
 | --- | --- | --- |
 | `service.AccountNotFoundError` | 404 | `NotFound` |
-| `service.AccountInvalidError` (every write-time validation failure) | 400 | `InvalidArgument` |
+| `service.AccountInvalidError` (every write-time validation failure); a refused list parameter (`ErrPageParamInvalid`, `ErrPageSortFieldUnknown`) | 400 | `InvalidArgument` |
 | `AccountSessionCountChangedError` (`ErrAccountSessionCountChanged`) | 412 | `Aborted` |
 | `AccountsSaturatedError` (`ErrAccountsSaturated`) | 409 | `ResourceExhausted` |
 | `service.AccountNotReleasableError` (revoked, errored or held account) | 409 | `FailedPrecondition` |
@@ -142,7 +142,7 @@ Every error is a typed struct with a sentinel reachable through `errors.Is`.
 | `AccountBreakerOpenError`, `AccountBreakerTrialHeldError` | 409 | `Unavailable` |
 | `AccountLimitedError` | 409 | `FailedPrecondition` |
 | `AccountSpendUnknownVerdictError`, `SpendAuthorityConfigError` (the spend authority cannot decide) | 503 | `Unavailable` |
-| `service.AccountProjectScopeError`, `ErrAccountTenantScope` | 403 | `PermissionDenied` |
+| `service.AccountProjectScopeError`, `ErrAccountTenantScope`, `tenantctx.MissingTenantError` (the caller carries no tenant) | 403 | `PermissionDenied` |
 | `AccountVersionConflictError` (`ErrAccountVersionConflict`), including an overtaken rotation | 409 | `Aborted` |
 | `service.AccountUsageTrackerNotConfiguredError`, `AccountTokenManagerNotConfiguredError`, `AccountSessionReserverNotConfiguredError`, `AccountSecretResolverNotConfiguredError` | 503 | `Unavailable` |
 | Anything else | 500 | `Internal` |
@@ -182,7 +182,7 @@ spend policy or window that could not be read).
 **Job admission**: `JobLeaseError` (`ErrJobLeaseInvalidInput`,
 `ErrJobLeaseUnreadable`, `ErrJobLeaseSubjectMismatch`, `ErrJobLeaseBackend`),
 `JobLeaseTakenError`, `JobSupersededError`,
-`JobLeaseNotFoundError`, `ProjectCapacityExceededError` (`:1228`, also a refused
+`JobLeaseNotFoundError`, `ProjectCapacityExceededError` (`job_lease.go`, also a refused
 `Rebudget`, on which the job waits), `FleetCapacityExceededError`
 (`ErrFleetCapacityExceeded`), `AttemptConcludedError`, `JobStalledError`,
 `JobIdleThresholdError`, `DrainTimeoutError` (`ErrDrainTimeout`),
@@ -328,7 +328,8 @@ tests on every transport with `make integration-test-account`.
 Each item is a defect or limitation in the code, recorded here rather than
 fixed in a docs change.
 
-1. **A proto comment cites a missing document.** `account.proto` points at
+1. **Two code comments cite a missing document.** `account.proto` and
+   `pkg/permission/permission.go` point at
    `docs/agent-orchestration/accounts.md`, which does not exist. The page is
    now [architecture.md](architecture.md#the-release-verb).
 2. **The reservation table is per control-plane node.** It lives in process
