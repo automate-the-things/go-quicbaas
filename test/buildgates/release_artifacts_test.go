@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -26,7 +25,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// #2614: every binary of a release is built with the same tags, the checksum
+// #2614: every binary of a release is built with the same tags and settings, the checksum
 // manifest is complete or the release fails, and the standard and the FIPS
 // image never share a tag.
 
@@ -68,40 +67,247 @@ func artifactStepNamed(t *testing.T, jobs map[string]artifactJob, job, step stri
 	return artifactStep{}
 }
 
-var (
-	goBuildLineRe = regexp.MustCompile(`(?m)^[^#\n]*\bgo build\b[^\n]*$`)
-	goBuildTagsRe = regexp.MustCompile(`\s-tags[ =]["']?([A-Za-z0-9_,]+)`)
-)
-
-// goBuildTagSets returns the -tags value of every go build command of a job,
-// "" for a command that has none.
-func goBuildTagSets(job artifactJob) []string {
-	var sets []string
-	for _, st := range job.Steps {
-		for _, line := range goBuildLineRe.FindAllString(st.Run, -1) {
-			tags := ""
-			if m := goBuildTagsRe.FindStringSubmatch(line); m != nil {
-				tags = m[1]
-			}
-			sets = append(sets, tags)
-		}
-	}
-	return sets
+// releaseLeg is one matrix entry of a job that builds release binaries.
+type releaseLeg struct {
+	Job      string `yaml:"-"`
+	GOOS     string `yaml:"-"`
+	Platform string `yaml:"platform"`
+	Arch     string `yaml:"arch"`
+	Variant  string `yaml:"variant"`
 }
 
-func TestReleaseBinariesShareTheirBuildTags(t *testing.T) {
-	jobs := artifactJobs(t)
-	for _, job := range []string{"build-binaries", "build-darwin-binaries"} {
-		sets := goBuildTagSets(jobs[job])
-		if len(sets) != 2 {
-			t.Errorf("job %s has %d go build commands, want 2 (quicbaasd and quicbaas)", job, len(sets))
-		}
-		for i, tags := range sets {
-			if tags != "gms_pure_go" {
-				t.Errorf("job %s: go build command %d has -tags %q, want %q", job, i+1, tags, "gms_pure_go")
-			}
+// releaseLegs returns every leg of the two jobs that build binaries.
+func releaseLegs(t *testing.T, jobs map[string]artifactJob) []releaseLeg {
+	t.Helper()
+	var linux []releaseLeg
+	include := jobs["build-binaries"].Strategy.Matrix["include"]
+	if err := include.Decode(&linux); err != nil {
+		t.Fatal(err)
+	}
+	for i := range linux {
+		linux[i].Job, linux[i].GOOS = "build-binaries", "linux"
+	}
+	var arches []string
+	arch := jobs["build-darwin-binaries"].Strategy.Matrix["arch"]
+	if err := arch.Decode(&arches); err != nil {
+		t.Fatal(err)
+	}
+	legs := linux
+	for _, a := range arches {
+		legs = append(legs, releaseLeg{Job: "build-darwin-binaries", GOOS: "darwin", Arch: a})
+	}
+	return legs
+}
+
+// fill puts the leg's values and version in for the expressions of a workflow
+// value, and fails the test on an expression it does not know.
+func (l releaseLeg) fill(t *testing.T, value, version string) string {
+	t.Helper()
+	suffix := ""
+	if l.Variant == "fips" {
+		suffix = "-fips"
+	}
+	filled := strings.NewReplacer(
+		releaseVersion, version,
+		"${{ matrix.platform }}", l.Platform,
+		"${{ matrix.arch }}", l.Arch,
+		"${{ matrix.variant }}", l.Variant,
+		"${{ matrix.variant == 'fips' && '-fips' || '' }}", suffix,
+	).Replace(value)
+	if strings.Contains(filled, "${{") {
+		t.Fatalf("job %s: this test cannot fill in %q", l.Job, value)
+	}
+	return filled
+}
+
+// uploads returns the files the job's upload step lists for the leg.
+func (l releaseLeg) uploads(t *testing.T, jobs map[string]artifactJob, version string) []string {
+	t.Helper()
+	return strings.Fields(l.fill(t, artifactStepNamed(t, jobs, l.Job, "Upload release assets").With["files"], version))
+}
+
+const releaseTestCommit = "0123456789abcdef0123456789abcdef01234567"
+
+// The stand-ins a build step finds on PATH. FAKE_STATE is a variable of the
+// step alone: the container does not get it, so git and docker fail there.
+const (
+	// fakeReleaseGit knows one commit, made one day into the epoch.
+	fakeReleaseGit = `#!/bin/sh
+[ -n "${FAKE_STATE:-}" ] || { echo "git: not found in the container" >&2; exit 127; }
+case "$*" in
+  "rev-parse HEAD") echo ` + releaseTestCommit + ` ;;
+  "log -1 --format=%ct") echo 86400 ;;
+  *) echo "unexpected: git $*" >&2; exit 2 ;;
+esac
+`
+	// fakeBuildDocker runs one container: its file system is $FAKE_STATE/src,
+	// and its command sees PATH and the -e values only.
+	fakeBuildDocker = `#!/bin/sh
+set -eu
+state=${FAKE_STATE:?}
+bad() { echo "unexpected: docker $*" >&2; exit 2; }
+all=$*
+case "$all" in
+  create\ *)
+    shift
+    workdir=
+    : > "${state:?}/env"
+    while [ $# -gt 0 ]; do
+      case $1 in
+        -w) workdir=$2; shift 2 ;;
+        -e) case $2 in *=*) ;; *) bad "$all" ;; esac
+            printf '%s\n' "$2" >> "${state:?}/env"; shift 2 ;;
+        -*) bad "$all" ;;
+        *) break ;;
+      esac
+    done
+    [ "$workdir" = /src ] && [ $# -ge 2 ] || bad "$all"
+    printf '%s' "$1" > "${state:?}/image"
+    shift
+    printf '%s\n' "$@" > "${state:?}/command"
+    echo cid ;;
+  "cp . cid:/src") mkdir "${state:?}/src"; cp -R . "${state:?}/src" ;;
+  "start -a cid")
+    set --
+    while IFS= read -r line; do set -- "$@" "$line"; done < "${state:?}/env"
+    while IFS= read -r line; do set -- "$@" "$line"; done < "${state:?}/command"
+    cd "${state:?}/src"
+    exec env -i "PATH=$PATH" "$@" ;;
+  "cp cid:/src/dist/. .") cp -R "${state:?}/src/dist/." . ;;
+  "rm cid") ;;
+  *) bad "$all" ;;
+esac
+`
+	// fakeReleaseGo writes how it was called into the file named by -o.
+	fakeReleaseGo = `#!/bin/sh
+out= prev=
+for arg in "$@"; do
+  [ "$prev" != -o ] || out=$arg
+  prev=$arg
+done
+{
+  echo "go $* "
+  echo "CGO_ENABLED=${CGO_ENABLED:-}"
+  echo "GOOS=${GOOS:-}"
+  echo "GOARCH=${GOARCH:-}"
+  echo "GOFIPS140=${GOFIPS140:-}"
+} > "${out:?}"
+`
+	fakeFailingGo = "#!/bin/sh\necho 'go: build failed' >&2\nexit 1\n"
+)
+
+// runBuildStep runs the leg's "Build binaries" step as the runner does, with
+// goTool as the go command, and returns the directory it ran in.
+func runBuildStep(t *testing.T, jobs map[string]artifactJob, leg releaseLeg, version, goTool string) (string, error) {
+	t.Helper()
+	st := artifactStepNamed(t, jobs, leg.Job, "Build binaries")
+	if strings.Contains(st.Run, "${{") {
+		t.Fatalf("job %s: step %q has an expression in its script; pass it through env", leg.Job, st.Name)
+	}
+	work, bin, state := t.TempDir(), t.TempDir(), t.TempDir()
+	for name, script := range map[string]string{"git": fakeReleaseGit, "docker": fakeBuildDocker, "go": goTool} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil { // #nosec G306 -- the stand-in has to be executable
+			t.Fatal(err)
 		}
 	}
+	// The checkout's VERSION file is not the released version: the step has to
+	// pass its own.
+	if err := os.Mkdir(filepath.Join(work, "scripts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"VERSION":                  "0.0.1-checkout\n",
+		"scripts/release-build.sh": readFile(t, filepath.Join(repoRoot, "scripts", "release-build.sh")),
+	} {
+		if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image := parseReleaseRuns(t, readRelease(t)).Env["GO_TOOLCHAIN_IMAGE"]
+
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-e", "-c", st.Run) // #nosec G204 -- the repository's own workflow script
+	cmd.Dir = work
+	// Nothing of this process but PATH: a VERSION or GIT_COMMIT it holds would
+	// hide one the step does not set.
+	cmd.Env = []string{
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"FAKE_STATE=" + state,
+		"GO_TOOLCHAIN_IMAGE=" + image,
+	}
+	for name, value := range st.Env {
+		cmd.Env = append(cmd.Env, name+"="+leg.fill(t, value, version))
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return work, fmt.Errorf("step %q: %w\n%s", st.Name, err, out)
+	}
+	if got := readFile(t, filepath.Join(state, "image")); got != image {
+		t.Errorf("job %s builds in %q, want %q", leg.Job, got, image)
+	}
+	return work, nil
+}
+
+// TestReleaseBuildStepsMakeTheUploadedFiles runs the build step of every leg
+// (#3809): it writes each file the upload step lists, and each binary is built
+// for its leg from the commit alone.
+func TestReleaseBuildStepsMakeTheUploadedFiles(t *testing.T) {
+	jobs := artifactJobs(t)
+	version := strings.TrimPrefix(releaseAlphaTag, "v")
+	legs := releaseLegs(t, jobs)
+	if len(legs) != 6 {
+		t.Fatalf("the release has %d binary legs, want 6: %+v", len(legs), legs)
+	}
+	for _, leg := range legs {
+		t.Run(strings.TrimSuffix(leg.GOOS+"-"+leg.Arch+"-"+leg.Variant, "-"), func(t *testing.T) {
+			work, err := runBuildStep(t, jobs, leg, version, fakeReleaseGo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fips := "off"
+			if leg.Variant == "fips" {
+				fips = "v1.0.0"
+			}
+			const stamp = " -X github.com/jeremyhahn/go-quicbaas/pkg/version."
+			files := leg.uploads(t, jobs, version)
+			if len(files) != 4 {
+				t.Errorf("the upload step lists %d files, want 4: %v", len(files), files)
+			}
+			for _, name := range files {
+				raw, err := os.ReadFile(filepath.Join(work, name)) // #nosec G304 -- a file of this test's directory
+				if err != nil {
+					t.Errorf("the upload step lists a file the build step does not write: %v", err)
+					continue
+				}
+				if len(raw) == 0 {
+					t.Errorf("%s is empty", name)
+				}
+				if strings.HasSuffix(name, ".sha256") {
+					continue
+				}
+				command, _, _ := strings.Cut(name, "-")
+				for _, want := range []string{
+					"go build ", " -trimpath ", " -buildvcs=false ", " -tags gms_pure_go ",
+					stamp + "Version=" + version + " ",
+					stamp + "GitCommit=" + releaseTestCommit + " ",
+					stamp + "BuildTime=1970-01-02T00:00:00Z ",
+					" ./cmd/" + command + " \n",
+					"\nCGO_ENABLED=0\n", "\nGOOS=" + leg.GOOS + "\n", "\nGOARCH=" + leg.Arch + "\n", "\nGOFIPS140=" + fips + "\n",
+				} {
+					if !strings.Contains(string(raw), want) {
+						t.Errorf("%s was not built with %q:\n%s", name, want, raw)
+					}
+				}
+			}
+		})
+	}
+	t.Run("go fails", func(t *testing.T) {
+		for _, leg := range []releaseLeg{legs[0], legs[len(legs)-1]} {
+			if _, err := runBuildStep(t, jobs, leg, version, fakeFailingGo); err == nil {
+				t.Errorf("job %s: the build step passed although go failed", leg.Job)
+			} else if !strings.Contains(err.Error(), "go: build failed") {
+				t.Errorf("job %s: the build step failed before go did: %v", leg.Job, err)
+			}
+		}
+	})
 }
 
 // checksumUploads returns every .sha256 file the build jobs upload for
