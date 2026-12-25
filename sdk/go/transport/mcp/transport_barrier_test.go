@@ -20,7 +20,6 @@ package mcp
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 

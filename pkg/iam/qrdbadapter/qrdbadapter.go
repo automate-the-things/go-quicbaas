@@ -237,7 +237,7 @@ func (a *RoleAdapter) SeedBuiltInRoles(ctx context.Context, tenantID string) err
 	// purge role records, and CreateTenant only calls DeleteBuiltInRoles for
 	// a seed that succeeded — so without this, a seed that failed half-way
 	// would leave exactly the orphans the name check below has to refuse.
-	var created []string
+	var created []*qrdbsdk.Role
 
 	for _, r := range qrdbsdk.BuiltInRoles(tenantID) {
 		_, err := a.CreateRole(ctx, &qrdbsdk.CreateRoleRequest{
@@ -247,7 +247,7 @@ func (a *RoleAdapter) SeedBuiltInRoles(ctx context.Context, tenantID string) err
 			Permissions: r.Permissions,
 		})
 		if err == nil {
-			created = append(created, r.ID)
+			created = append(created, r)
 			continue
 		}
 
@@ -266,14 +266,12 @@ func (a *RoleAdapter) SeedBuiltInRoles(ctx context.Context, tenantID string) err
 			// operator resolving a genuine conflict is a deliberate act; a
 			// silent one is how the wrong permissions become permanent.
 			if verifyErr := a.verifyCanonicalRole(ctx, tenantID, r); verifyErr != nil {
-				a.deleteRoles(ctx, tenantID, created)
-				return verifyErr
+				return a.undoSeed(ctx, tenantID, created, verifyErr)
 			}
 			continue
 		}
 
-		a.deleteRoles(ctx, tenantID, created)
-		return &RoleSeedError{Role: r.Name, TenantID: tenantID, Cause: err}
+		return a.undoSeed(ctx, tenantID, created, &RoleSeedError{Role: r.Name, TenantID: tenantID, Cause: err})
 	}
 	return nil
 }
@@ -346,14 +344,27 @@ func (a *RoleAdapter) verifyCanonicalRole(ctx context.Context, tenantID string, 
 	return nil
 }
 
-// deleteRoles removes roles this seeding run created, best-effort, so a failed
-// seed does not leave partial state behind for the next attempt to trip over.
-// Errors are deliberately dropped: the caller is already failing, and a
-// cleanup failure must not mask the reason.
-func (a *RoleAdapter) deleteRoles(ctx context.Context, tenantID string, ids []string) {
-	for _, id := range ids {
-		_ = a.store.DeleteRole(ctx, tenantID, id)
+// undoSeed removes the roles a failed seeding run created and returns the
+// error the run reports: seedErr, or an *iam.RoleSeedCleanupError carrying it
+// when some of those roles could not be removed.
+func (a *RoleAdapter) undoSeed(ctx context.Context, tenantID string, created []*qrdbsdk.Role, seedErr error) error {
+	if err := a.deleteRoles(ctx, tenantID, created); err != nil {
+		return &iam.RoleSeedCleanupError{TenantID: tenantID, Seed: seedErr, Cleanup: err}
 	}
+	return seedErr
+}
+
+// deleteRoles removes roles this seeding run created, so a failed seed does
+// not leave partial state behind for the next attempt to trip over. Every role
+// is attempted; the failures are returned joined, each naming its role.
+func (a *RoleAdapter) deleteRoles(ctx context.Context, tenantID string, roles []*qrdbsdk.Role) error {
+	var errs []error
+	for _, r := range roles {
+		if err := a.store.DeleteRole(ctx, tenantID, r.ID); err != nil {
+			errs = append(errs, &RoleSeedError{Role: r.Name, TenantID: tenantID, Cause: err})
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // samePermissions reports whether two permission lists hold the same set,

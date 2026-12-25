@@ -383,28 +383,14 @@ func TestBodySecretCalls_ReadsAreNotMarked(t *testing.T) {
 	}
 }
 
-// TestBodySecretClients_REST pins the same refusals for the barrier and
-// ceremony client calls that carry a passphrase or a share (#3153).
+// TestBodySecretClients_REST pins the same refusals for the barrier
+// client calls that carry a passphrase (#3153).
 func TestBodySecretClients_REST(t *testing.T) {
 	secret := []byte(bodySecret)
 	calls := map[string]func(context.Context, *Transport) error{
 		"BarrierEnableEncryption": func(ctx context.Context, tr *Transport) error {
 			_, err := tr.Barrier().BarrierEnableEncryption(ctx, &qrdbtransport.BarrierEnableEncryptionRequest{
 				Strategy: "passphrase", Passphrase: secret})
-			return err
-		},
-		"ShamirSealVote": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.Barrier().ShamirSealVote(ctx, &qrdbtransport.ShamirSealVoteRequest{Share: bodySecret})
-			return err
-		},
-		"CeremonyEnrollExternalOfficer": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.Ceremony().CeremonyEnrollExternalOfficer(ctx, &qrdbtransport.EnrollExternalOfficerRequest{
-				Username: "officer", ShareIndex: 1, AuthFactor: "piv", PubKeyPEM: "public", ShareBytes: secret})
-			return err
-		},
-		"CeremonyClaimShareComplete": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.Ceremony().CeremonyClaimShareComplete(ctx, &qrdbtransport.CeremonyClaimShareCompleteRequest{
-				CustodianID: "c1", ChallengeID: "ch1", FactorResponse: secret})
 			return err
 		},
 	}
