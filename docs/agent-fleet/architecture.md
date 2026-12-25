@@ -173,7 +173,8 @@ exposes it. Its place in the design is in
   daemon, never in `quicbaasd`. `quicbaasd` stays `CGO_ENABLED=0`, and
   `TestDaemonNeverLinksContainerRuntime` fails if the daemon links the
   package.
-- **The agent runs jobs through it.** `containerruntime.JobRuntime` serves
+- **The agent registers it but runs no job through it.**
+  `containerruntime.JobRuntime` serves
   `orchestration.ContainerRuntime` in-process. The agent's `main` registers
   it through `internal/inprocessruntime`; `pkg/fleet` never imports the
   runtime, because `quicbaasd` links `pkg/fleet`. No
@@ -394,7 +395,8 @@ is refused with `PlacementRoleUnobservedError`, a failed precondition.
 | `role_unclassified` | The role is not in the [class table](#actuation) |
 
 Each finding carries a remedy (`relocate` with its admissible destinations,
-`no_candidate` or `operator_decision`) and the spec's disposition.
+`no_candidate` or `operator_decision`). The report carries the spec's
+disposition.
 
 **The report is exhaustive by construction.** An operator trusts it instead of
 looking, and a silent omission reads as "no drift". Every `PlacementSpec` field

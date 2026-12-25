@@ -184,15 +184,16 @@ one that is not set is the zero time, `0001-01-01T00:00:00Z`. `status` is `await
 List takes `tenant_id` (required), `provider`, `project_id`, `status` and the
 shared paging parameters (see
 [../orchestration/api.md](../orchestration/api.md#list-paging-sorting-and-search)).
-The `status` filter is REST and QUIC only. `facets` counts the matches by
-provider and by status.
+The `status` filter is served on REST, QUIC and the embedded transport; gRPC,
+Unix and MCP do not take it. `facets` counts the matches by provider and by
+status.
 
 Usage answers:
 
 ```json
 {
   "usage": {"total_tokens": 5200, "budget_limit": 0, "percent_used": 0,
-            "by_agent": {"agent-01": 5200}, "last_updated": 1767225600},
+            "by_agent": {"agent-01": 5200}, "last_updated": 1767225600000000000},
   "live_sessions": 1,
   "spend": {"admits": false, "refusal": "quota_exhausted", "window": "five-hour",
             "axis": "tokens", "used": 2000000, "limit": 2000000,

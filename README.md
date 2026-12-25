@@ -145,7 +145,7 @@ storage:
   data_dir: /var/lib/quicbaas
   wal_dir: /var/lib/quicbaas/wal
   cache_size: 268435456      # 256 MB
-  sync_writes: true
+  sync_writes: false
   compression_type: snappy
 ```
 
