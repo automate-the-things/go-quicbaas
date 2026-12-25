@@ -86,7 +86,7 @@ func runFakeTool(args []string) int {
 		// that lookup, so a test can prove the Makefile actually exported
 		// the variable down to this process rather than merely naming it on
 		// the command line.
-		for _, name := range []string{"DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY"} {
+		for _, name := range []string{"DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY", "DEVCACHE_APT_PROXY"} {
 			if v, ok := os.LookupEnv(name); ok {
 				fmt.Fprintln(logFile, "ENV "+name+"="+v)
 			}

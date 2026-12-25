@@ -174,10 +174,22 @@ import (
 // public because the registry authenticates each request itself.
 // PLUS 1 for the namespace-less vector index progress poll
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
+// PLUS 3 for a user's role bindings (GET/POST .../users/{user_id}/role-bindings,
+// DELETE .../role-bindings/{role}, iam_user_role_bindings.go, go-quicbaas#1689)
+// under users:read, roles:assign and roles:unassign.
 // PLUS 2 for signed policy documents put and get
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
-// PLUS 1 for the fleet placement actuation list
-// (GET /api/v1/fleet/placement-actuations) under placement:read.
+// PLUS 1 for the placement actuation list
+// (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
+// PLUS 1 for the control-plane member CAs a remote fleet deploy writes
+// (GET /api/v1/xkms/ca/node-link-trust, go-quicbaas#3762).
+// PLUS 5 for the OpenTofu http state backend (GET, POST, DELETE, LOCK and
+// UNLOCK /api/v1/state/{name}, stateBackendRouteSpecs, go-quicbaas#3548)
+// under objstore:get, objstore:put and objstore:delete.
+// MINUS 7 for the path-addressed DEK routes (/api/v1/kms/deks…), retired by
+// row #1653 (R4, owner decision 2026-12-09).
+// MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
+// and POST /v1/barrier/shamir/initialize), removed by #1830.
 const baseRouteTableSize = 702
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
@@ -547,7 +559,6 @@ func TestModuleRoutes_ExcludesInitOnly(t *testing.T) {
 		"DELETE /api/v1/barrier/recovery",
 		"POST /api/v1/barrier/root-token",
 		"POST /api/v1/barrier/initialize",
-		"POST /api/v1/barrier/shamir/initialize",
 		"POST /api/v1/barrier/shamir/unseal-share",
 		"POST /api/v1/barrier/shamir/unseal-shares",
 		"POST /api/v1/barrier/enable-encryption",

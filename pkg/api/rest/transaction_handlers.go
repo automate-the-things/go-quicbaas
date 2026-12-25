@@ -89,6 +89,8 @@ func (s *Server) HandleTransaction(w http.ResponseWriter, r *http.Request) {
 			ID:         opResp.ID,
 			Data:       json.RawMessage(opResp.Data),
 			Success:    opResp.Success,
+			Version:    opResp.Version,
+			Error:      opResp.Error,
 		})
 	}
 
@@ -98,6 +100,7 @@ func (s *Server) HandleTransaction(w http.ResponseWriter, r *http.Request) {
 		Responses: responses,
 		Timestamp: time.Unix(0, serviceResp.Timestamp),
 		Message:   serviceResp.Message,
+		Revision:  serviceResp.Revision,
 	}
 
 	RespondJSON(w, r, http.StatusOK, resp)

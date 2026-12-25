@@ -33,7 +33,7 @@ func newTestTransport(t *testing.T, server *httptest.Server) *Transport {
 	tr, err := New(&transport.Config{
 		Address:    server.URL,
 		MaxRetries: 0, // Disable retries to keep error-path tests fast and deterministic.
-	})
+	}, WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -448,15 +448,16 @@ func TestCertificateRESTHandler_GetTLSConfig_HappyPath(t *testing.T) {
 		if r.URL.Path != "/api/v1/certificate/tls-config" {
 			t.Errorf("expected /api/v1/certificate/tls-config, got %s", r.URL.Path)
 		}
-		var req getTLSConfigRESTRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("failed to decode request: %v", err)
+		var raw map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Errorf("failed to decode request: %v", err)
+			return
 		}
-		if req.ServerName != "node1.example.com" {
-			t.Errorf("expected ServerName 'node1.example.com', got %q", req.ServerName)
+		if raw["server_name"] != "node1.example.com" {
+			t.Errorf("expected server_name 'node1.example.com', got %v", raw["server_name"])
 		}
-		if req.MinVersion != "1.3" {
-			t.Errorf("expected MinVersion '1.3', got %q", req.MinVersion)
+		if _, ok := raw["min_version"]; ok {
+			t.Errorf("request body must not carry min_version, got %v", raw)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(getTLSConfigRESTResponse{Configured: true})
@@ -469,7 +470,6 @@ func TestCertificateRESTHandler_GetTLSConfig_HappyPath(t *testing.T) {
 	result, err := tr.Request(context.Background(), "quicbaas.Certificate", "GetTLSConfig",
 		&certificate.GetTLSConfigRequest{
 			ServerName: "node1.example.com",
-			MinVersion: "1.3",
 		})
 	if err != nil {
 		t.Fatalf("GetTLSConfig failed: %v", err)

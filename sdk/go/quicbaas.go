@@ -2000,6 +2000,9 @@ func createRESTTransport(address string, opts *clientOptions) (Transport, error)
 	if opts.tenantID != "" {
 		restOpts = append(restOpts, rest.WithDefaultTenant(opts.tenantID))
 	}
+	if opts.insecurePlaintextCredentials {
+		restOpts = append(restOpts, rest.WithInsecurePlaintextCredentials())
+	}
 
 	return rest.New(cfg, restOpts...)
 }
@@ -2093,6 +2096,9 @@ func createMCPTransport(address string, opts *clientOptions) (Transport, error) 
 		// Use credentials for auto-authentication
 		mcpOpts = append(mcpOpts, mcp.WithCredentials(opts.mcpUsername, opts.mcpPassword))
 	}
+	if opts.insecurePlaintextCredentials {
+		mcpOpts = append(mcpOpts, mcp.WithInsecurePlaintextCredentials())
+	}
 
 	return mcp.New(cfg, mcpOpts...)
 }
@@ -2141,7 +2147,7 @@ func (c *client) KV() KVClient {
 	defer c.mu.Unlock()
 
 	if c.kvClient == nil {
-		c.kvClient = newKVClient(c.transport)
+		c.kvClient = newKVClient(c.namedTenantTransport())
 	}
 	return c.kvClient
 }
@@ -2293,7 +2299,7 @@ func (c *client) secrets() SecretsClient {
 	defer c.mu.Unlock()
 
 	if c.secretsClient == nil {
-		c.secretsClient = newSecretsClient(c.transport)
+		c.secretsClient = newSecretsClient(c.namedTenantTransport())
 	}
 	return c.secretsClient
 }

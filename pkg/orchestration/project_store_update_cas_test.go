@@ -64,7 +64,7 @@ func (k *markBeforeSwapKV) beforeRecordWrite(ctx context.Context, key string) {
 		read, err := k.other.Get(ctx, k.tenantID, k.projectID)
 		if err != nil {
 			k.t.Errorf("second node Get: %v", err)
-		} else if _, err := k.other.MarkDeleting(ctx, k.tenantID, k.projectID, read.UpdatedAt); err != nil {
+		} else if _, err := k.other.MarkDeleting(asAPIWriter(ctx), k.tenantID, k.projectID, read.UpdatedAt); err != nil {
 			k.t.Errorf("second node MarkDeleting: %v", err)
 		}
 	}
@@ -117,7 +117,7 @@ func TestProjectStore_UpdateRacingMarkDeletingOnAnotherNodeKeepsTheDeletingState
 	changed.Description = "changed while another node deleted it"
 	changed.Provisioning.State = ProvisioningStateReady
 
-	err = store.Update(ctx, &changed)
+	err = store.Update(asAPIWriter(ctx), &changed)
 	var deleting *ProjectDeletingError
 	if !errors.As(err, &deleting) {
 		t.Fatalf("Update racing MarkDeleting = %v, want a ProjectDeletingError", err)
@@ -142,7 +142,7 @@ func TestProjectStore_RenameRacingMarkDeletingOnAnotherNodeReleasesTheNewName(t 
 	renamed := *read
 	renamed.Name = "renamed-during-delete"
 
-	err = store.Update(ctx, &renamed)
+	err = store.Update(asAPIWriter(ctx), &renamed)
 	var deleting *ProjectDeletingError
 	if !errors.As(err, &deleting) {
 		t.Fatalf("rename racing MarkDeleting = %v, want a ProjectDeletingError", err)
@@ -183,7 +183,7 @@ func TestProjectStore_UpdateRetriesALostSwapAndLands(t *testing.T) {
 	}
 	changed := *read
 	changed.Description = "the update that lost its first swap"
-	if err := store.Update(ctx, &changed); err != nil {
+	if err := store.Update(asAPIWriter(ctx), &changed); err != nil {
 		t.Fatalf("Update after a lost swap: %v", err)
 	}
 	current, err := store.Get(ctx, settleTenant, project.ID)
@@ -225,7 +225,7 @@ func (k *renameBeforeReserveKV) PutIfAbsent(ctx context.Context, key string, val
 			k.t.Errorf("second node Get: %v", err)
 		} else {
 			read.Name = k.newName
-			if err := k.other.Update(ctx, read); err != nil {
+			if err := k.other.Update(asAPIWriter(ctx), read); err != nil {
 				k.t.Errorf("second node rename: %v", err)
 			}
 		}
@@ -291,7 +291,7 @@ func TestProjectStore_ConcurrentRenameToOneNameKeepsTheWinnersReservation(t *tes
 	}
 	renamed := *read
 	renamed.Name = newName
-	if err := store.Update(ctx, &renamed); err != nil {
+	if err := store.Update(asAPIWriter(ctx), &renamed); err != nil {
 		t.Fatalf("rename racing the same rename on another node: %v", err)
 	}
 	if !racing.renamed {
@@ -320,7 +320,7 @@ func TestProjectStore_ConcurrentRenameToOneNameKeepsTheWinnersReservation(t *tes
 		t.Fatalf("GetByName(%q) = %q, want %q", newName, byName.ID, project.ID)
 	}
 	intruder := newTestProject("proj-intruder", settleTenant, newName)
-	err = other.Create(ctx, intruder)
+	err = other.Create(asAPIWriter(ctx), intruder)
 	var exists *ProjectAlreadyExistsError
 	if !errors.As(err, &exists) {
 		t.Fatalf("Create of a second project named %q = %v, want ProjectAlreadyExistsError", newName, err)
@@ -369,7 +369,7 @@ func (k *renameBeforeSwapKV) beforeRecordWrite(ctx context.Context, key string) 
 		} else {
 			k.otherRead = true
 			read.Name = k.newName
-			k.otherErr = k.other.Update(ctx, read)
+			k.otherErr = k.other.Update(asAPIWriter(ctx), read)
 		}
 	}
 }
@@ -411,7 +411,7 @@ func TestProjectStore_RenameRacingTheSameRenameAfterItsReservationKeepsTheNameHe
 	}
 	renamed := *read
 	renamed.Name = newName
-	if err := store.Update(ctx, &renamed); err != nil {
+	if err := store.Update(asAPIWriter(ctx), &renamed); err != nil {
 		t.Fatalf("rename racing the same rename on another node: %v", err)
 	}
 	if !racing.otherRead {
@@ -434,7 +434,7 @@ func TestProjectStore_RenameRacingTheSameRenameAfterItsReservationKeepsTheNameHe
 		t.Fatalf("GetByName(%q) = %q, want %q", newName, byName.ID, project.ID)
 	}
 	intruder := newTestProject("proj-intruder", settleTenant, newName)
-	err = other.Create(ctx, intruder)
+	err = other.Create(asAPIWriter(ctx), intruder)
 	var exists *ProjectAlreadyExistsError
 	if !errors.As(err, &exists) {
 		t.Fatalf("Create of a second project named %q = %v, want ProjectAlreadyExistsError", newName, err)
@@ -481,13 +481,13 @@ func TestProjectStore_PendingNameHoldOfALandedRenameIsResolvedAndReleased(t *tes
 
 	next := *byName
 	next.Name = nextName
-	if err := store.Update(ctx, &next); err != nil {
+	if err := store.Update(asAPIWriter(ctx), &next); err != nil {
 		t.Fatalf("rename away from a pending hold: %v", err)
 	}
 	if held, err := inner.Get(ctx, crashedKey); err == nil && held != nil {
 		t.Fatalf("name index for %q = %q after the rename, want it released", crashedName, held)
 	}
-	if err := store.Create(ctx, newTestProject("proj-reuse", settleTenant, crashedName)); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("proj-reuse", settleTenant, crashedName)); err != nil {
 		t.Fatalf("Create of a project named %q after release: %v", crashedName, err)
 	}
 }
@@ -544,7 +544,7 @@ func TestProjectStore_UpdateRefusesAStoreWithNoGuardedSwap(t *testing.T) {
 		t.Fatal("the wrapper was supposed to offer no guarded swap")
 	}
 	project := newTestProject("proj-noswap", "tenant-noswap", "kept-name")
-	if err := store.Create(ctx, project); err != nil {
+	if err := store.Create(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	recordKey, err := projectRecordKey(project.TenantID, project.ID)
@@ -570,7 +570,7 @@ func TestProjectStore_UpdateRefusesAStoreWithNoGuardedSwap(t *testing.T) {
 			}
 			changed := *read
 			tc.mutate(&changed)
-			err = store.Update(ctx, &changed)
+			err = store.Update(asAPIWriter(ctx), &changed)
 			var storeErr *ProjectStoreError
 			if !errors.As(err, &storeErr) {
 				t.Fatalf("Update = %v, want a ProjectStoreError", err)
@@ -634,7 +634,7 @@ func (k *changeBeforeSwapKV) beforeRecordWrite(ctx context.Context, key string) 
 			k.t.Errorf("second node Get: %v", err)
 		} else {
 			read.Description = "the other node's change"
-			if err := k.other.Update(ctx, read); err != nil {
+			if err := k.other.Update(asAPIWriter(ctx), read); err != nil {
 				k.t.Errorf("second node Update: %v", err)
 			}
 		}

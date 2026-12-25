@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -61,7 +63,7 @@ func TestRemoteResolver_AnAgentWithAStaleSampleIsNotPlacedOn(t *testing.T) {
 func TestRemoteResolver_AnUnhealthyAgentIsPassedOverForAHealthyOne(t *testing.T) {
 	t.Parallel()
 	saturated := seenAgo("agent-02", "vs02:9091", time.Second)
-	saturated.HostMetrics.CPUUtilization = orchestration.Derived(0.97)
+	saturated.HostMetrics.CPUUtilization = measure.Derived(0.97)
 	healthy := seenAgo("agent-03", "vs03:9091", time.Second)
 	// The saturated agent is the less loaded one; health still decides.
 	pool := balancingPool(map[string]int{"vs03:9091": 3}, saturated, healthy)
@@ -77,7 +79,7 @@ func TestRemoteResolver_AnUnhealthyAgentIsPassedOverForAHealthyOne(t *testing.T)
 func TestRemoteResolver_PlacementNeverExceedsTheDeclaredWidth(t *testing.T) {
 	t.Parallel()
 	agent := seenAgo("agent-02", "vs02:9091", time.Second)
-	agent.HostMetrics.CPUUtilization = orchestration.Derived(0)
+	agent.HostMetrics.CPUUtilization = measure.Derived(0)
 	agent.MaxConcurrentJobs = 2
 	refusals := refusedPlacement(t, balancingPool(map[string]int{"vs02:9091": 2}, agent))
 	if len(refusals) != 1 || refusals[0].Reason != orchestration.FleetAdmissionAtWidth {
@@ -90,7 +92,7 @@ func TestRemoteResolver_SpawnsPlacedSinceTheSampleUseUpItsRoom(t *testing.T) {
 	t.Parallel()
 	agent := seenAgo("agent-02", "vs02:9091", time.Second)
 	// 10% of 16 cores below the ceiling: room for one job.
-	agent.HostMetrics.CPUUtilization = orchestration.Derived(0.80)
+	agent.HostMetrics.CPUUtilization = measure.Derived(0.80)
 	pool := balancingPool(map[string]int{}, agent)
 
 	ctx, _ := placingContext()
@@ -175,7 +177,7 @@ func TestRemoteResolver_TheEmbeddedAgentIsMeasuredByThisHost(t *testing.T) {
 		t.Fatalf("chooseDaemon without a sampler = (%v, %+v), want the unmeasured embedded agent refused", got, refusals)
 	}
 
-	pool.embeddedMetrics = func(context.Context) *orchestration.HostMetrics {
+	pool.embeddedMetrics = func(context.Context) *fleetregistry.HostMetrics {
 		return roomyHostMetrics(placementClock)
 	}
 	regs = pool.measureEmbedded(ctx, []*orchestration.FleetNode{embedded, nil})
