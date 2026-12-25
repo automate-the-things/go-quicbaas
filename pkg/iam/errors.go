@@ -574,22 +574,6 @@ var (
 		Err:  &IAMMessageError{Message: "audit event not found"},
 	}
 
-	// ErrAuditStorageClosed is returned when operating on closed audit storage.
-	ErrAuditStorageClosed = &dberrors.QBError{
-		Code: dberrors.ErrForbidden,
-		Op:   "iam.audit",
-		Err:  &IAMMessageError{Message: "audit storage is closed"},
-	}
-
-	// ErrAuditEventExists is returned when an audit event is saved under an
-	// ID the store already holds. Overwriting it would silently erase an
-	// audit record, so the store refuses the second write.
-	ErrAuditEventExists = &dberrors.QBError{
-		Code: dberrors.ErrAlreadyExists,
-		Op:   "iam.audit",
-		Err:  &IAMMessageError{Message: "audit event ID already exists"},
-	}
-
 	// Delegated Admin errors.
 
 	// ErrAdminAssignmentNotFound is returned when an admin assignment is not found.
@@ -655,6 +639,36 @@ var (
 		Code: dberrors.ErrInternal,
 		Op:   "iam.admin.impersonate",
 		Err:  &IAMMessageError{Message: "impersonation target resolver not configured"},
+	}
+
+	// ErrAdminAuditLoggerRequired is returned when CreateAssignment or
+	// StartImpersonation is invoked on a manager with no AuditLogger: a
+	// grant is never stored without its audit record, so with no logger
+	// it is not stored at all (#3060, SPEC row audit-record-before-grant).
+	ErrAdminAuditLoggerRequired = &dberrors.QBError{
+		Code: dberrors.ErrInternal,
+		Op:   "iam.admin.audit",
+		Err:  &IAMMessageError{Message: "admin audit logger not configured"},
+	}
+
+	// ErrAdminGrantOutcomeUnconfirmed is returned when the store of an
+	// admin assignment or impersonation session failed and whether the
+	// grant was nevertheless persisted could not be confirmed. The trail
+	// keeps the grant's pending record, uncorrected: the outcome is
+	// indeterminate, and the record says no more than is known.
+	ErrAdminGrantOutcomeUnconfirmed = &dberrors.QBError{
+		Code: dberrors.ErrInternal,
+		Op:   "iam.admin.audit",
+		Err:  &IAMMessageError{Message: "grant store failed and its persisted state could not be confirmed"},
+	}
+
+	// ErrAdminGrantOutcomeUnrecorded is returned when a grant was stored
+	// but the record of its confirmed outcome could not be written. The
+	// grant's pending record names it, so it is never unaudited.
+	ErrAdminGrantOutcomeUnrecorded = &dberrors.QBError{
+		Code: dberrors.ErrInternal,
+		Op:   "iam.admin.audit",
+		Err:  &IAMMessageError{Message: "grant stored but its outcome record could not be written"},
 	}
 
 	// ErrImpersonationSessionNotFound is returned when an impersonation session is not found.
@@ -757,11 +771,20 @@ var (
 		Err:  &IAMMessageError{Message: "deletion was cancelled"},
 	}
 
+	// ErrDeletionNotAuthorized is returned when the deletion worker finds a
+	// request without a stored authorization record, or with one that does
+	// not match the request. Nothing is erased.
+	ErrDeletionNotAuthorized = &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.gdpr.deletion",
+		Err:  &IAMMessageError{Message: "deletion request has no stored authorization record"},
+	}
+
 	// ErrGracePeriodActive is returned when trying to process during grace period.
 	ErrGracePeriodActive = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
 		Op:   "iam.gdpr.deletion",
-		Err:  &IAMMessageError{Message: "grace period still active"},
+		Err:  &GracePeriodActiveError{},
 	}
 
 	// Invite / passwordless activation errors.
@@ -1473,6 +1496,27 @@ func (e *AuthorizeDirectError) Unwrap() error {
 	return e.OAuthError
 }
 
+// AuthorizeTenantMismatchError is returned by OIDCProvider.Authorize when the
+// authenticated end user is not in the client's tenant (#1922). The client
+// and redirect URI are already validated, so it carries access_denied and the
+// transport redirects it to the client (RFC 6749 §4.1.2.1). The description
+// names neither tenant.
+type AuthorizeTenantMismatchError struct {
+	*OAuthError
+}
+
+// newAuthorizeTenantMismatchError builds the access_denied refusal.
+func newAuthorizeTenantMismatchError() *AuthorizeTenantMismatchError {
+	return &AuthorizeTenantMismatchError{
+		OAuthError: NewOAuthError(ErrOAuthAccessDenied, "the end user is not in the client's tenant"),
+	}
+}
+
+// Unwrap returns the OAuth error, so errors.As reaches it.
+func (e *AuthorizeTenantMismatchError) Unwrap() error {
+	return e.OAuthError
+}
+
 // ErrPKCEPlainMethodNotAllowed is returned when the plain PKCE method is used.
 // OAuth 2.1 prohibits the plain method; only S256 is allowed.
 var ErrPKCEPlainMethodNotAllowed = &OAuthError{
@@ -1567,7 +1611,10 @@ func (e *HRDNotFoundError) Error() string {
 }
 
 // HRDConflictError is returned when a domain/host is already registered to a
-// different tenant, or an unregister is attempted by a non-owner.
+// different tenant, or an unregister is attempted by a non-owner. On
+// registration, Owner is the holder the store confirmed with a guarded swap;
+// it is empty when the name stayed bound to another tenant but no read named
+// a holder the store confirmed.
 type HRDConflictError struct {
 	Owner string
 }
@@ -1575,6 +1622,20 @@ type HRDConflictError struct {
 // Error implements the error interface.
 func (e *HRDConflictError) Error() string {
 	return "home-realm directory: routing entry owned by another tenant"
+}
+
+// HRDRegistrationContendedError is returned when a domain/host registration
+// could not settle who owns the name: the guarded create found the name bound,
+// yet a later read found it unbound, because the binding kept changing
+// between the two. A name that stays bound to another tenant is an
+// *HRDConflictError instead.
+type HRDRegistrationContendedError struct {
+	Attempts int
+}
+
+// Error implements the error interface.
+func (e *HRDRegistrationContendedError) Error() string {
+	return "home-realm directory: registration contended: ownership unsettled after " + strconv.Itoa(e.Attempts) + " attempts"
 }
 
 // SyncInProgressError is returned when a sync is already in progress.

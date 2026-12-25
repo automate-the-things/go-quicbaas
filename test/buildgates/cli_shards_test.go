@@ -24,7 +24,9 @@ const (
 )
 
 // cliOutOfScopeConstraints are the constraints whose cli tests no cli shard
-// runs: the rag and Ollama phases run them with their own -run.
+// runs: each such file is named in cli_excluded in
+// test/integration/shard_packages.sh (`--excluded`), which gives the reason and
+// the on-demand command, and TestCLIShardsListEveryFile checks that it is.
 var cliOutOfScopeConstraints = []string{"integration && rag", "integration && ollama"}
 
 // cliFileScope reads the //go:build line of a parsed cli test file.
@@ -195,4 +197,105 @@ func TestCLIShardsCoverEveryTest(t *testing.T) {
 	if len(leaked) > 0 {
 		t.Errorf("rag or Ollama cli tests matched by a cli shard:\n  %s", strings.Join(leaked, "\n  "))
 	}
+}
+
+// shardScriptLines runs test/integration/shard_packages.sh with args and
+// returns the words it prints.
+func shardScriptLines(t *testing.T, args ...string) []string {
+	t.Helper()
+	cmd := exec.Command("sh", append([]string{"test/integration/shard_packages.sh"}, args...)...)
+	cmd.Dir = repoRoot
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("shard_packages.sh %s: %v", strings.Join(args, " "), err)
+	}
+	return strings.Fields(string(out))
+}
+
+// TestCLIShardsListEveryFile checks the cli test FILES, not only their Test
+// funcs: a file with exactly the integration build tag is in exactly one cli
+// shard's cli_files list (so a file of helpers only is not forgotten), and
+// every other cli test file is named in cli_excluded, never in a list.
+func TestCLIShardsListEveryFile(t *testing.T) {
+	dir := filepath.Join(repoRoot, "test", "integration", "cli")
+	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		t.Fatalf("no test files in %s", dir)
+	}
+	scope := map[string]cliTestScope{}
+	fset := token.NewFileSet()
+	for _, path := range paths {
+		f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		scope[filepath.Base(path)] = cliFileScope(t, path, f)
+	}
+
+	listedIn := map[string][]string{} // file -> cli shards listing it
+	var cliShards int
+	for _, shard := range shardScriptLines(t, "--list") {
+		if !strings.HasPrefix(shard, "cli-") {
+			continue
+		}
+		cliShards++
+		for _, name := range shardScriptLines(t, "--files", shard) {
+			listedIn[name] = append(listedIn[name], shard)
+		}
+	}
+	if cliShards == 0 {
+		t.Fatal("shard_packages.sh --list names no cli-N shard")
+	}
+	excluded := map[string]bool{}
+	for _, name := range shardScriptLines(t, "--excluded") {
+		excluded[name] = true
+	}
+
+	var none, several, notExcluded, inExcluded, missing []string
+	for name, s := range scope {
+		in := listedIn[name]
+		if s == cliInScope {
+			switch {
+			case len(in) == 0:
+				none = append(none, name)
+			case len(in) > 1:
+				several = append(several, name+" in "+strings.Join(in, ", "))
+			}
+			if excluded[name] {
+				inExcluded = append(inExcluded, name)
+			}
+			continue
+		}
+		if !excluded[name] {
+			notExcluded = append(notExcluded, name)
+		}
+		if len(in) > 0 {
+			several = append(several, name+" (rag or Ollama) in "+strings.Join(in, ", "))
+		}
+	}
+	for name, in := range listedIn {
+		if _, ok := scope[name]; !ok {
+			missing = append(missing, name+" (listed in "+strings.Join(in, ", ")+")")
+		}
+	}
+	for name := range excluded {
+		if _, ok := scope[name]; !ok {
+			missing = append(missing, name+" (in cli_excluded)")
+		}
+	}
+	report := func(list []string, format string) {
+		if len(list) == 0 {
+			return
+		}
+		sort.Strings(list)
+		t.Errorf(format, strings.Join(list, "\n  "))
+	}
+	report(none, "cli test files in no cli shard list (add it to cli_files in test/integration/shard_packages.sh):\n  %s")
+	report(several, "cli test files in more than one cli shard list, or rag or Ollama files in a list:\n  %s")
+	report(notExcluded, "rag or Ollama cli test files not named in cli_excluded in test/integration/shard_packages.sh:\n  %s")
+	report(inExcluded, "cli test files with exactly the integration tag named in cli_excluded (add it to one cli_files list instead):\n  %s")
+	report(missing, "names in test/integration/shard_packages.sh that are not a test file in test/integration/cli:\n  %s")
 }

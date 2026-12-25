@@ -265,6 +265,12 @@ func (s *IAMServer) callerAccountID(ctx context.Context) (uint64, error) {
 	if !ok || !subject.Authenticated || subject.ID == "" {
 		return 0, status.Error(codes.Unauthenticated, "caller is not authenticated")
 	}
+	// A service token names no account: its subject may equal a username or
+	// email in the tenant, and resolving it would record that user as the
+	// actor of what the service did.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return 0, status.Error(codes.PermissionDenied, "caller is not a user")
+	}
 	if s.callers == nil {
 		return 0, status.Error(codes.Internal, "caller account resolution not available")
 	}
@@ -328,6 +334,17 @@ func (s *IAMServer) authorizeArguments(ctx context.Context, fullMethod, tenantID
 		}
 		perms = append([]string{resource + ":" + action}, perms...)
 	}
+	return s.authorizeStoredPermissions(ctx, identity, tenantID, perms)
+}
+
+// authorizeStoredPermissions asks go-qrdb's authorizer, in tenantID, for
+// each of perms on the caller's current stored grants, so a grant revoked
+// since the token was issued no longer authorizes. identity is go-qrdb's on
+// the unified path (held to its token scope first, as authorizeArguments
+// describes) and nil on the legacy path, where the token-validated subject
+// the interceptor bound is asked. It fails closed: a caller with no identity
+// and a missing authorizer are refused.
+func (s *IAMServer) authorizeStoredPermissions(ctx context.Context, identity *qrdbsdk.Identity, tenantID string, perms []string) error {
 	if len(perms) == 0 {
 		return nil
 	}
@@ -1292,24 +1309,48 @@ func (s *IAMServer) CreatePolicy(ctx context.Context, req *iampb.CreatePolicyReq
 	if req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy name is required")
 	}
-	if len(req.SpecYaml) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "spec_yaml is required")
+	if len(req.SpecYaml) > 0 && len(req.Rules) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "set spec_yaml or rules, not both")
+	}
+	if len(req.SpecYaml) == 0 && len(req.Rules) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "spec_yaml or rules is required")
 	}
 
-	// Parse without the request's name so a full document keeps its own
-	// metadata.name for the check below.
-	policy, err := iam.ParsePolicyYAML(req.SpecYaml, iam.PolicyMetadata{
-		Tenant:      req.TenantId,
-		Description: req.Description,
-		Labels:      req.Labels,
-		Priority:    int(req.Priority),
-	})
-	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "invalid spec_yaml: %v", err)
-	}
-	// The request selects the name; the document may not name another policy.
-	if err := iam.CheckPolicyName(policy, req.Name); err != nil {
-		return nil, convertIAMError(err)
+	var policy *iam.Policy
+	if len(req.Rules) > 0 {
+		rules, err := policyRulesFromProto(req.Rules)
+		if err != nil {
+			return nil, err
+		}
+		policy = &iam.Policy{
+			APIVersion: "v1",
+			Kind:       "Policy",
+			Metadata: iam.PolicyMetadata{
+				Name:        req.Name,
+				Tenant:      req.TenantId,
+				Description: req.Description,
+				Labels:      req.Labels,
+				Priority:    int(req.Priority),
+			},
+			Spec: iam.PolicySpec{Rules: rules},
+		}
+	} else {
+		// Parse without the request's name so a full document keeps its own
+		// metadata.name for the check below.
+		parsed, err := iam.ParsePolicyYAML(req.SpecYaml, iam.PolicyMetadata{
+			Tenant:      req.TenantId,
+			Description: req.Description,
+			Labels:      req.Labels,
+			Priority:    int(req.Priority),
+		})
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid spec_yaml: %v", err)
+		}
+		// The request selects the name; the document may not name another policy.
+		if err := iam.CheckPolicyName(parsed, req.Name); err != nil {
+			return nil, convertIAMError(err)
+		}
+		policy = parsed
 	}
 
 	created, err := s.iamService.CreatePolicy(ctx, policy)
@@ -1362,6 +1403,19 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 	if req.PolicyName == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy_name is required")
 	}
+	if len(req.SpecYaml) > 0 && len(req.Rules) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "set spec_yaml or rules, not both")
+	}
+	if req.ClearLabels && len(req.Labels) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "set labels or clear_labels, not both")
+	}
+	var rules []iam.Rule
+	if len(req.Rules) > 0 {
+		var err error
+		if rules, err = policyRulesFromProto(req.Rules); err != nil {
+			return nil, err
+		}
+	}
 
 	// Read-modify-write: the stored policy is the base, so a metadata-only
 	// update keeps the stored spec rather than replacing it with an empty one.
@@ -1380,8 +1434,25 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 			return nil, convertIAMError(err)
 		}
 		policy.Spec = parsed.Spec
+		if existing.LoadError != nil {
+			// A flagged record's stored header did not decode, so the
+			// corrected document supplies it. The name, tenant and
+			// creation time stay those of the stored record.
+			policy.APIVersion = parsed.APIVersion
+			policy.Kind = parsed.Kind
+			policy.Metadata.Description = parsed.Metadata.Description
+			policy.Metadata.Labels = parsed.Metadata.Labels
+			policy.Metadata.Priority = parsed.Metadata.Priority
+		}
+		// A document that parsed strictly repairs a flagged record.
+		policy.LoadError = nil
 	}
-	applyPolicyMetadata(&policy.Metadata, req.Description, req.Labels, req.Priority)
+	if rules != nil {
+		// Structured rules replace the stored rules; the stored subjects
+		// and variables stay.
+		policy.Spec.Rules = rules
+	}
+	applyPolicyMetadata(&policy.Metadata, req)
 
 	updated, err := s.iamService.UpdatePolicy(ctx, &policy)
 	if err != nil {
@@ -1390,6 +1461,28 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 
 	// The response describes the stored policy, never the request's spec_yaml.
 	return convertPolicyToProto(updated)
+}
+
+// policyRulesFromProto maps structured request rules to engine rules. A
+// rule's effect must be exactly "allow" or "deny"; anything else is
+// InvalidArgument naming the rule, so nothing is stored.
+func policyRulesFromProto(in []*iampb.PolicyRule) ([]iam.Rule, error) {
+	rules := make([]iam.Rule, 0, len(in))
+	for i, r := range in {
+		effect := iam.Effect(r.GetEffect())
+		if effect != iam.EffectAllow && effect != iam.EffectDeny {
+			return nil, status.Errorf(codes.InvalidArgument,
+				"rules[%d].effect must be %q or %q, got %q", i, iam.EffectAllow, iam.EffectDeny, r.GetEffect())
+		}
+		rules = append(rules, iam.Rule{
+			Name:      r.GetName(),
+			Effect:    effect,
+			Priority:  int(r.GetPriority()),
+			Actions:   append([]string(nil), r.GetActions()...),
+			Resources: append([]string(nil), r.GetResources()...),
+		})
+	}
+	return rules, nil
 }
 
 // parsePolicyDocument parses a spec_yaml document. A document that names its
@@ -1402,18 +1495,22 @@ func parsePolicyDocument(specYAML []byte) (*iam.Policy, error) {
 	return policy, nil
 }
 
-// applyPolicyMetadata overlays the request's metadata fields that are set.
-// proto3 cannot tell an unset field from a zero one, so zero values keep the
-// existing metadata.
-func applyPolicyMetadata(meta *iam.PolicyMetadata, description string, labels map[string]string, priority int32) {
-	if description != "" {
-		meta.Description = description
+// applyPolicyMetadata overlays the request's metadata fields that are
+// present. A present description or priority replaces the stored one, also
+// when empty or zero; non-empty labels replace the stored labels and
+// clear_labels removes them. The caller refuses clear_labels with labels.
+func applyPolicyMetadata(meta *iam.PolicyMetadata, req *iampb.UpdatePolicyRequest) {
+	if req.Description != nil {
+		meta.Description = req.GetDescription()
 	}
-	if len(labels) > 0 {
-		meta.Labels = labels
+	if len(req.Labels) > 0 {
+		meta.Labels = req.Labels
 	}
-	if priority != 0 {
-		meta.Priority = int(priority)
+	if req.ClearLabels {
+		meta.Labels = nil
+	}
+	if req.Priority != nil {
+		meta.Priority = int(req.GetPriority())
 	}
 }
 
@@ -2088,7 +2185,13 @@ func (s *IAMServer) RequestExport(ctx context.Context, req *iampb.RequestExportR
 	if err != nil {
 		return nil, err
 	}
-	requestedBy, err := parseUserID("requested_by", req.RequestedBy)
+	// requested_by must still be a user id, but it never names the
+	// requester: that is the authenticated caller, recorded as the actor of
+	// the export's audit events.
+	if _, err := parseUserID("requested_by", req.RequestedBy); err != nil {
+		return nil, err
+	}
+	requestedBy, err := s.callerAccountID(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2146,9 +2249,10 @@ func (s *IAMServer) GenerateExport(ctx context.Context, req *iampb.GenerateExpor
 
 // RequestDeletion creates a new data deletion request.
 //
-// grace_period_days passes through to the GDPR manager, which applies the
-// default to a zero or negative value and refuses one above
-// iam.MaxGracePeriodDays (InvalidArgument). requested_by must still be a
+// A negative grace_period_days is refused (InvalidArgument); an omitted or
+// zero value is handed to the GDPR manager as 0 and takes the manager's
+// configured default grace period, and the GDPR manager refuses
+// one above iam.MaxGracePeriodDays (InvalidArgument). requested_by must still be a
 // user id, but the request is always recorded as made by the authenticated
 // caller's own account.
 func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDeletionRequest) (*iampb.DataDeletionRequest, error) {
@@ -2182,18 +2286,26 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 	if err != nil {
 		return nil, err
 	}
-	// A grace period of zero makes the manager erase the user's data at once,
-	// which is ProcessDeletion's work and not this verb's. proto3 cannot tell
-	// an omitted grace_period_days from an explicit 0, so both take the
-	// default grace period, as an omitted field does over MCP; a negative
-	// value is refused.
+	// Erasing another user's account takes tenants:delete. The GDPR manager
+	// decides it itself, with the decider the authorization interceptor
+	// bound; the handler refuses early with the same decider. That decider
+	// authorizes the caller's token, which requireCallerTenant above has
+	// bound to req.TenantId, so the grant is decided in the request's tenant
+	// as over REST and MCP.
+	if requestedBy != userID {
+		if err := requireCallerGrant(ctx, "tenants", "delete"); err != nil {
+			return nil, err
+		}
+	}
+	// proto3 cannot tell an omitted grace_period_days from an explicit 0, so
+	// both are handed to the GDPR manager as 0, and the manager applies its
+	// configured default grace period, as it does over REST and MCP; a
+	// request never schedules the erasure to run at once. A negative value
+	// is refused.
 	if req.GracePeriodDays < 0 {
 		return nil, status.Error(codes.InvalidArgument, "grace_period_days must not be negative")
 	}
 	gracePeriodDays := int(req.GracePeriodDays)
-	if gracePeriodDays == 0 {
-		gracePeriodDays = iam.DefaultGracePeriodDays
-	}
 	deletionReq, err := s.iamService.RequestDeletion(
 		ctx,
 		req.TenantId,
@@ -2300,7 +2412,7 @@ func convertIAMError(err error) error {
 		return status.Error(codes.Internal, errMsgServerFailure)
 	}
 	message := dErr.Error()
-	if !requestErrorCodes[dErr.Code] {
+	if !echoesErrorText(dErr.Code) {
 		message = errMsgServerFailure
 	}
 

@@ -15,6 +15,8 @@ package grpc
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"strconv"
 	"testing"
 	"time"
@@ -28,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -681,6 +684,22 @@ func (m *adapter91MockDeletionStorage) UpdateDeletionRequest(ctx context.Context
 	return nil
 }
 
+func (m *adapter91MockDeletionStorage) UpdateDeletionRequestIf(ctx context.Context, req *iam.DataDeletionRequest, cond func(current *iam.DataDeletionRequest) bool) (bool, error) {
+	current, err := m.GetDeletionRequest(ctx, req.ID)
+	if err != nil {
+		return false, err
+	}
+	if !cond(current) {
+		return false, nil
+	}
+	if m.updateFunc != nil {
+		if err := m.updateFunc(ctx, req); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 func (m *adapter91MockDeletionStorage) ListDeletionRequests(ctx context.Context, opts iam.ListDeletionRequestsOptions) ([]*iam.DataDeletionRequest, error) {
 	if m.listFunc != nil {
 		return m.listFunc(ctx, opts)
@@ -767,6 +786,7 @@ func createTestIAMAdapter91(t *testing.T) *IAMServiceAdapter {
 	adminMgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         &adapter91MockAdminStorage{},
 		ImpersonationStorage: &adapter91MockImpersonationStorage{},
+		AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 	})
 	require.NoError(t, err)
 
@@ -783,6 +803,108 @@ func createTestIAMAdapter91(t *testing.T) *IAMServiceAdapter {
 	adapter := NewIAMServiceAdapter(tenantMgr, identityStore, policyEngine, appManager, adminMgr, gdprMgr)
 	adapter.SetInviteStore(iamtest.NewMemoryInviteStore())
 	return adapter
+}
+
+// countingFilterUserStorage answers ListUsers like the qrdb adapter's
+// filtered path (every call scans the whole tenant; Limit 0 is all
+// matches) and counts the calls.
+type countingFilterUserStorage struct {
+	*iam.MemoryStorage
+	users []*iam.User
+	calls int
+}
+
+func (s *countingFilterUserStorage) ListUsers(_ context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	s.calls++
+	role, _ := opts.Filter["role"].(string)
+	var matches []*iam.User
+	for _, u := range s.users {
+		if u.TenantID != tenantID {
+			continue
+		}
+		for _, r := range u.Roles {
+			if role == "" || r == role {
+				matches = append(matches, u)
+				break
+			}
+		}
+	}
+	start := min(max(opts.Offset, 0), len(matches))
+	end := len(matches)
+	if opts.Limit > 0 {
+		end = min(start+opts.Limit, len(matches))
+	}
+	return matches[start:end], nil
+}
+
+func TestIAMServiceAdapter_FilteredUserCount_OneTraversal(t *testing.T) {
+	const matching = 1200
+	store := &countingFilterUserStorage{MemoryStorage: iam.NewMemoryStorage()}
+	for i := 1; i <= matching; i++ {
+		store.users = append(store.users, &iam.User{ID: uint64(i), TenantID: "tenant-1", Roles: []string{"editor"}})
+	}
+	// Users of another role do not count.
+	for i := matching + 1; i <= matching+50; i++ {
+		store.users = append(store.users, &iam.User{ID: uint64(i), TenantID: "tenant-1", Roles: []string{"viewer"}})
+	}
+	a := &IAMServiceAdapter{identityStore: iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: store, RoleStorage: store})}
+	filter := map[string]string{"role": "editor"}
+
+	cases := []struct {
+		name          string
+		limit, offset int
+		wantFirst     uint64
+		wantLen       int
+	}{
+		{"first page", 50, 0, 1, 50},
+		{"middle page", 100, 1000, 1001, 100},
+		{"short last page", 100, 1150, 1151, 50},
+		{"no limit is the rest", 0, 1190, 1191, 10},
+		{"offset past the end", 50, 5000, 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store.calls = 0
+			users, total, err := a.ListUsers(context.Background(), "tenant-1", tc.limit, tc.offset, filter)
+			require.NoError(t, err)
+			assert.Equal(t, matching, total)
+			require.Len(t, users, tc.wantLen)
+			if tc.wantLen > 0 {
+				assert.Equal(t, tc.wantFirst, users[0].ID)
+				assert.Equal(t, tc.wantFirst+uint64(tc.wantLen)-1, users[len(users)-1].ID)
+			}
+			assert.LessOrEqual(t, store.calls, 2, "a filtered listing and its count scan the tenant at most twice")
+		})
+	}
+}
+
+// TestIAMServiceAdapter_ListUsers_MemoryStoreFilters pins that a listing over
+// the plain memory store honours the email and role filters the adapter
+// trusts the store to apply.
+func TestIAMServiceAdapter_ListUsers_MemoryStoreFilters(t *testing.T) {
+	ctx := context.Background()
+	store := iam.NewMemoryStorage()
+	for _, u := range []*iam.User{
+		{ID: 1, TenantID: "tenant-1", Email: "ed1@example.com", Roles: []string{"editor"}},
+		{ID: 2, TenantID: "tenant-1", Email: "vi@example.com", Roles: []string{"viewer"}},
+		{ID: 3, TenantID: "tenant-1", Email: "ed2@example.com", Roles: []string{"editor"}},
+	} {
+		require.NoError(t, store.CreateUser(ctx, u))
+	}
+	a := &IAMServiceAdapter{identityStore: iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: store, RoleStorage: store})}
+
+	users, total, err := a.ListUsers(ctx, "tenant-1", 0, 0, map[string]string{"email": "vi@example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, total)
+	require.Len(t, users, 1)
+	assert.Equal(t, uint64(2), users[0].ID)
+
+	users, total, err = a.ListUsers(ctx, "tenant-1", 0, 0, map[string]string{"role": "editor"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, total)
+	require.Len(t, users, 2)
+	assert.Equal(t, uint64(1), users[0].ID)
+	assert.Equal(t, uint64(3), users[1].ID)
 }
 
 // =============================================================================
@@ -1565,7 +1687,9 @@ func TestAdapter91_AdminMethods(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			tt.run(t, context.Background(), createTestIAMAdapter91(t))
+			// The adapter passes the caller's context through; the gRPC auth
+			// interceptor binds the tenant, so bind the system tenant here.
+			tt.run(t, tenantctx.WithSystem(context.Background()), createTestIAMAdapter91(t))
 		})
 	}
 }
@@ -1583,7 +1707,9 @@ func TestAdapter91_GDPRMethods(t *testing.T) {
 	}
 	requestDeletion := func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) *iam.DataDeletionRequest {
 		t.Helper()
-		result, err := a.RequestDeletion(ctx, "tenant-1", 10001, 30021, "GDPR request", nil, nil, 30)
+		// 30021 erases another account, which takes tenants:delete.
+		granted := iam.WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return nil })
+		result, err := a.RequestDeletion(granted, "tenant-1", 10001, 30021, "GDPR request", nil, nil, 30)
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		return result
@@ -1855,4 +1981,194 @@ func TestSessionServiceAdapter_RevokeOtherSessions_ListError(t *testing.T) {
 	adapter := NewSessionServiceAdapter(storage)
 	_, err := adapter.RevokeOtherSessions(context.Background(), "t1", "keep")
 	require.Error(t, err)
+}
+
+// TestIAMServiceAdapter_ListPagesContinue walks the user and role lists page
+// by page the way the SDK does (iamPagination: another page while
+// offset+returned < total). On BASE the walk stopped after the first page
+// because total equalled the page length.
+// orderedListStorage lists policies and apps in name order. MemoryStorage
+// lists them in map order, which changes between calls, so a page walk over
+// it can repeat or skip items whatever total the adapter reports.
+type orderedListStorage struct{ *iam.MemoryStorage }
+
+func orderedPage[T any](items []T, opts iam.ListOptions, less func(a, b T) bool) []T {
+	sort.Slice(items, func(i, j int) bool { return less(items[i], items[j]) })
+	if opts.Offset >= len(items) {
+		return []T{}
+	}
+	end := len(items)
+	if opts.Limit > 0 && opts.Offset+opts.Limit < end {
+		end = opts.Offset + opts.Limit
+	}
+	return items[opts.Offset:end]
+}
+
+func (s orderedListStorage) ListPolicies(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.Policy, error) {
+	all, err := s.MemoryStorage.ListPolicies(ctx, tenantID, iam.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return orderedPage(all, opts, func(a, b *iam.Policy) bool { return a.Metadata.Name < b.Metadata.Name }), nil
+}
+
+func (s orderedListStorage) ListApps(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.Application, error) {
+	all, err := s.MemoryStorage.ListApps(ctx, tenantID, iam.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return orderedPage(all, opts, func(a, b *iam.Application) bool { return a.Name < b.Name }), nil
+}
+
+// createOrderedListAdapter is createTestIAMAdapter91 with its policy engine
+// and app manager backed by orderedListStorage.
+func createOrderedListAdapter(t *testing.T) *IAMServiceAdapter {
+	t.Helper()
+	a := createTestIAMAdapter91(t)
+	storage := orderedListStorage{iam.NewMemoryStorage()}
+	a.policyEngine = iam.NewPolicyEngine(iam.PolicyEngineOptions{
+		Storage: storage,
+		Cache: iam.NewPolicyCache(&iam.CacheConfig{
+			TTL:               5 * time.Minute,
+			MaxSize:           100,
+			BloomFilterSize:   1000,
+			BloomFilterHashes: 3,
+		}),
+	})
+	a.appManager = iam.NewAppManager(storage, &adapter91MockTenantManager{})
+	return a
+}
+
+func TestIAMServiceAdapter_ListPagesContinue(t *testing.T) {
+	const limit = 2
+
+	t.Run("users", func(t *testing.T) {
+		a := createTestIAMAdapter91(t)
+		ctx := context.Background()
+		for i := 0; i < 5; i++ {
+			_, _, _, err := a.CreateUser(ctx, &iam.User{
+				TenantID: "tenant-1", Email: fmt.Sprintf("page%d@example.com", i), Name: "Pager",
+			}, 0)
+			require.NoError(t, err)
+		}
+		all, _, err := a.ListUsers(ctx, "tenant-1", 0, 0, nil)
+		require.NoError(t, err)
+		var want []string
+		for _, u := range all {
+			want = append(want, fmt.Sprint(u.ID))
+		}
+		require.GreaterOrEqual(t, len(want), 5)
+
+		var got []string
+		offset := 0
+		for i := 0; ; i++ {
+			require.Less(t, i, 10, "the walk must end")
+			page, total, err := a.ListUsers(ctx, "tenant-1", limit, offset, nil)
+			require.NoError(t, err)
+			for _, u := range page {
+				got = append(got, fmt.Sprint(u.ID))
+			}
+			if total <= offset+len(page) {
+				break
+			}
+			offset += len(page)
+		}
+		require.Equal(t, want, got)
+	})
+
+	t.Run("roles", func(t *testing.T) {
+		a := createTestIAMAdapter91(t)
+		ctx := context.Background()
+		for i := 0; i < 5; i++ {
+			_, err := a.CreateRole(ctx, &iam.Role{TenantID: "tenant-1", Name: fmt.Sprintf("pager-%d", i)})
+			require.NoError(t, err)
+		}
+		all, _, err := a.ListRoles(ctx, "tenant-1", 0, 0)
+		require.NoError(t, err)
+		var want []string
+		for _, r := range all {
+			want = append(want, fmt.Sprint(r.ID))
+		}
+		require.GreaterOrEqual(t, len(want), 5)
+
+		var got []string
+		offset := 0
+		for i := 0; ; i++ {
+			require.Less(t, i, 10, "the walk must end")
+			page, total, err := a.ListRoles(ctx, "tenant-1", limit, offset)
+			require.NoError(t, err)
+			for _, r := range page {
+				got = append(got, fmt.Sprint(r.ID))
+			}
+			if total <= offset+len(page) {
+				break
+			}
+			offset += len(page)
+		}
+		require.Equal(t, want, got)
+	})
+
+	t.Run("apps", func(t *testing.T) {
+		a := createOrderedListAdapter(t)
+		ctx := context.Background()
+		want := map[string]bool{}
+		for i := 0; i < 5; i++ {
+			name := fmt.Sprintf("pager-app-%d", i)
+			_, err := a.RegisterApp(ctx, &iam.Application{
+				TenantID: "tenant-1", Name: name,
+				RedirectURIs: []string{"http://localhost/callback"},
+				GrantTypes:   []string{"authorization_code"}, ResponseTypes: []string{"code"},
+			})
+			require.NoError(t, err)
+			want[name] = true
+		}
+
+		got := map[string]bool{}
+		offset, pages := 0, 0
+		for i := 0; ; i++ {
+			require.Less(t, i, 10, "the walk must end")
+			page, total, err := a.ListApps(ctx, "tenant-1", limit, offset)
+			require.NoError(t, err)
+			pages++
+			for _, app := range page {
+				got[app.Name] = true
+			}
+			if total <= offset+len(page) {
+				break
+			}
+			offset += len(page)
+		}
+		require.Equal(t, want, got)
+		require.Equal(t, 3, pages)
+	})
+
+	t.Run("policies", func(t *testing.T) {
+		a := createOrderedListAdapter(t)
+		ctx := context.Background()
+		want := map[string]bool{}
+		for i := 0; i < 5; i++ {
+			name := fmt.Sprintf("pager-policy-%d", i)
+			_, err := a.CreatePolicy(ctx, makeTestPolicy91(name, "tenant-1"))
+			require.NoError(t, err)
+			want[name] = true
+		}
+
+		got := map[string]bool{}
+		offset, pages := 0, 0
+		for i := 0; ; i++ {
+			require.Less(t, i, 10, "the walk must end")
+			page, total, err := a.ListPolicies(ctx, "tenant-1", limit, offset)
+			require.NoError(t, err)
+			pages++
+			for _, p := range page {
+				got[p.Metadata.Name] = true
+			}
+			if total <= offset+len(page) {
+				break
+			}
+			offset += len(page)
+		}
+		require.Equal(t, want, got)
+		require.Equal(t, 3, pages)
+	})
 }

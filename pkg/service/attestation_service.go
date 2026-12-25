@@ -97,6 +97,40 @@ type AttestationService interface {
 	AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error)
 }
 
+// AttestationVerifier is the Verifier of the attestation row: endorsement
+// and reference-values CRUD and quote appraisal, all scoped to the tenant
+// of ctx. The go-xkms Verifier is supplied to the service through it
+// (WithAttestationVerifier); when one is injected, the Verifier verbs of
+// AttestationService delegate to it on every transport, and without one
+// the in-tree appraisal answers.
+type AttestationVerifier interface {
+	// PutEndorsement stores (or replaces) a trust anchor of the Verifier.
+	PutEndorsement(ctx context.Context, req *PutEndorsementRequest) (*Endorsement, error)
+
+	// ListEndorsements lists the tenant's endorsements, optionally of one
+	// kind.
+	ListEndorsements(ctx context.Context, req *ListEndorsementsRequest) (*ListEndorsementsResponse, error)
+
+	// DeleteEndorsement removes an endorsement.
+	DeleteEndorsement(ctx context.Context, req *DeleteEndorsementRequest) error
+
+	// PutReferenceValues verifies and stores signed reference values.
+	PutReferenceValues(ctx context.Context, req *PutReferenceValuesRequest) (*ReferenceValues, error)
+
+	// GetReferenceValues returns stored reference values.
+	GetReferenceValues(ctx context.Context, req *GetReferenceValuesRequest) (*ReferenceValues, error)
+
+	// ListReferenceValues lists stored reference values.
+	ListReferenceValues(ctx context.Context) (*ListReferenceValuesResponse, error)
+
+	// DeleteReferenceValues removes stored reference values.
+	DeleteReferenceValues(ctx context.Context, req *DeleteReferenceValuesRequest) error
+
+	// AppraiseQuote appraises TPM quote evidence and returns the
+	// attestation result.
+	AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error)
+}
+
 // ContainerAttestor is the application-supplied orchestration hook the
 // attestation service calls to obtain container attestation evidence.
 //
@@ -344,6 +378,10 @@ type attestationService struct {
 	// leaves those verbs reporting AttestationStoreUnavailableError.
 	store AttestationStore
 
+	// appraiser, when set, answers the Verifier verbs in place of the
+	// in-tree appraisal.
+	appraiser AttestationVerifier
+
 	// now is the appraisal clock.
 	now func() time.Time
 }
@@ -364,6 +402,31 @@ func WithAttestationClock(now func() time.Time) AttestationOption {
 	return func(s *attestationService) { s.now = now }
 }
 
+// WithAttestationVerifier injects the Verifier the service's public
+// Verifier verbs delegate to: the endorsement and reference-values CRUD
+// verbs and AppraiseQuote. The service still validates names and request
+// shape, resolves the tenant of ctx (refusing a ctx with none) and wraps
+// the verifier's errors before and after each delegated call.
+//
+// The verifier answers only those public verbs. The in-tree host appraiser
+// (NewHostAppraiser: launch admission and host appraisal) reads the
+// in-tree AttestationStore, so it refuses with ErrHostAppraiserExternalVerifier
+// when built with a verifier, and a service built with both a verifier and
+// measured launch is refused (ErrMeasuredLaunchWithVerifier): admission
+// never trusts a store the public verbs no longer write.
+//
+// A nil v, or an interface holding a typed nil (for example a nil
+// *MyVerifier), is treated as no verifier: the in-tree appraisal answers.
+func WithAttestationVerifier(v AttestationVerifier) AttestationOption {
+	if isNilInterface(v) {
+		v = nil
+	}
+	return func(s *attestationService) { s.appraiser = v }
+}
+
+// attestationVerifierSet reports whether v is a usable verifier: neither a
+// nil interface nor an interface holding a nil pointer (or other nil-able
+// value), which would otherwise panic on the first delegated call.
 // NewAttestationService creates an AttestationService.
 //
 // trustAnchors are the roots every verification is anchored against; callers

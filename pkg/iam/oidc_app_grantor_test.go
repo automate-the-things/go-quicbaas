@@ -302,3 +302,156 @@ func TestUpdateAppGrantorGate_TokenCarriesOnlyGrantedScopes(t *testing.T) {
 		t.Fatalf("token scope = %q, want x:read", resp.Scope)
 	}
 }
+
+// errUserLookup is the user lookup failure the bearer tests inject.
+var errUserLookup = errors.New("user lookup unavailable")
+
+// fakeGrantorUsers is a map-backed GrantorUserLookup. A key present with a
+// nil user returns (nil, nil); err, when set, is returned for every lookup.
+type fakeGrantorUsers struct {
+	users map[uint64]*User
+	err   error
+}
+
+func (f *fakeGrantorUsers) GetUser(_ context.Context, tenantID string, userID uint64) (*User, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	user, ok := f.users[userID]
+	if !ok {
+		return nil, ErrUserNotFound
+	}
+	if user != nil && user.TenantID != tenantID {
+		return nil, ErrUserNotFound
+	}
+	return user, nil
+}
+
+// bearerGrantorContext binds a bearer-token identity in tenant-1 for userID:
+// no Roles, as the REST and gRPC bearer paths bind it, and the token's own
+// ScopePermissions.
+func bearerGrantorContext(userID uint64, scopePermissions ...string) context.Context {
+	return qrdbsdk.WithIdentity(context.Background(), auth.MarkTokenSubject(&qrdbsdk.Identity{
+		Subject:          "42",
+		TenantID:         "tenant-1",
+		ScopePermissions: scopePermissions,
+	}, userID))
+}
+
+// newBearerGrantorTestApp registers a client-credentials app in tenant-1 on
+// an AppManager whose grantor gate reads newGrantorRBAC and, when users is
+// not nil, looks bearer callers up through users.
+func newBearerGrantorTestApp(t *testing.T, users GrantorUserLookup) (*AppManager, *Application) {
+	t.Helper()
+	opts := []AppManagerOption{WithGrantorPermissions(&fakePermissionResolver{client: newGrantorRBAC()})}
+	if users != nil {
+		opts = append(opts, WithGrantorUsers(users))
+	}
+	mgr := NewAppManager(NewMemoryStorage(), nil, opts...)
+	app, err := mgr.RegisterApp(context.Background(), "tenant-1", RegisterAppOptions{
+		Name:       "svc",
+		GrantTypes: []string{GrantTypeClientCredentials},
+	})
+	if err != nil {
+		t.Fatalf("RegisterApp: %v", err)
+	}
+	return mgr, app
+}
+
+func TestUpdateAppGrantorGate_BearerHoldsStoredRole(t *testing.T) {
+	t.Parallel()
+	tests := map[string]*User{
+		"user roles": {ID: 42, TenantID: "tenant-1", Roles: []string{"reader"}},
+		"same-tenant role binding": {ID: 42, TenantID: "tenant-1", RoleBindings: []qrdbsdk.RoleBinding{
+			{RoleID: "reader", TenantID: "tenant-1"},
+		}},
+	}
+	for name, user := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mgr, app := newBearerGrantorTestApp(t, &fakeGrantorUsers{users: map[uint64]*User{42: user}})
+			scopes := []string{"x:read"}
+			if _, err := mgr.UpdateAppInTenant(bearerGrantorContext(42, "x:read"), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &scopes}); err != nil {
+				t.Fatalf("UpdateAppInTenant: %v", err)
+			}
+			assertAppUnchanged(t, mgr, app.ClientID, "svc", scopes)
+		})
+	}
+}
+
+func TestUpdateAppGrantorGate_BearerRevokedRoleRefused(t *testing.T) {
+	t.Parallel()
+	users := &fakeGrantorUsers{users: map[uint64]*User{42: {ID: 42, TenantID: "tenant-1"}}}
+	mgr, app := newBearerGrantorTestApp(t, users)
+
+	scopes := []string{"x:read"}
+	_, err := mgr.UpdateAppInTenant(bearerGrantorContext(42, "x:read"), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &scopes})
+	var notGrantable *ScopeNotGrantableError
+	if !errors.As(err, &notGrantable) || notGrantable.Scope != "x:read" {
+		t.Fatalf("err = %v, want *ScopeNotGrantableError for x:read", err)
+	}
+	assertForbidden(t, err)
+	assertAppUnchanged(t, mgr, app.ClientID, "svc", nil)
+}
+
+func TestUpdateAppGrantorGate_BearerNarrowTokenRefused(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		role      string
+		tokenPerm []string
+		scopes    []string
+		refused   string
+	}{
+		"token lists another scope": {role: "reader", tokenPerm: []string{"y:write"}, scopes: []string{"x:read"}, refused: "x:read"},
+		"token lists no scope":      {role: "reader", tokenPerm: nil, scopes: []string{"x:read"}, refused: "x:read"},
+		"token carries one of two":  {role: "x-admin", tokenPerm: []string{"x:read"}, scopes: []string{"x:read", "x:write"}, refused: "x:write"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			users := &fakeGrantorUsers{users: map[uint64]*User{42: {ID: 42, TenantID: "tenant-1", Roles: []string{tc.role}}}}
+			mgr, app := newBearerGrantorTestApp(t, users)
+			scopes := tc.scopes
+			_, err := mgr.UpdateAppInTenant(bearerGrantorContext(42, tc.tokenPerm...), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &scopes})
+			var notGrantable *ScopeNotGrantableError
+			if !errors.As(err, &notGrantable) || notGrantable.Scope != tc.refused {
+				t.Fatalf("err = %v, want *ScopeNotGrantableError for %s", err, tc.refused)
+			}
+			assertForbidden(t, err)
+			assertAppUnchanged(t, mgr, app.ClientID, "svc", nil)
+		})
+	}
+}
+
+func TestUpdateAppGrantorGate_BearerUnresolvedUserRefused(t *testing.T) {
+	t.Parallel()
+	reader := &User{ID: 42, TenantID: "tenant-1", Roles: []string{"reader"}}
+	tests := map[string]struct {
+		users     GrantorUserLookup
+		userID    uint64
+		wantCause error
+	}{
+		"unknown user":    {users: &fakeGrantorUsers{users: map[uint64]*User{7: reader}}, userID: 42, wantCause: ErrUserNotFound},
+		"lookup error":    {users: &fakeGrantorUsers{err: errUserLookup}, userID: 42, wantCause: errUserLookup},
+		"nil user":        {users: &fakeGrantorUsers{users: map[uint64]*User{42: nil}}, userID: 42},
+		"user ID 0":       {users: &fakeGrantorUsers{users: map[uint64]*User{0: reader, 42: reader}}, userID: 0},
+		"no lookup wired": {users: nil, userID: 42},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mgr, app := newBearerGrantorTestApp(t, tc.users)
+			scopes := []string{"x:read"}
+			_, err := mgr.UpdateAppInTenant(bearerGrantorContext(tc.userID, "x:read"), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &scopes})
+			var unresolved *GrantorUnresolvedError
+			if !errors.As(err, &unresolved) {
+				t.Fatalf("err = %v, want *GrantorUnresolvedError", err)
+			}
+			if tc.wantCause != nil && !errors.Is(err, tc.wantCause) {
+				t.Fatalf("err = %v, want it to wrap %v", err, tc.wantCause)
+			}
+			assertForbidden(t, err)
+			assertAppUnchanged(t, mgr, app.ClientID, "svc", nil)
+		})
+	}
+}

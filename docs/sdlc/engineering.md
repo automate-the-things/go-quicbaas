@@ -21,7 +21,7 @@ a file is edited.
 | `sdlc.ForgeConfig` | `pkg/sdlc/binding.go` | The `forge:` half: type, API root, owner/repo, trigger label, label map, secret refs, pinned `SSHHostKey` |
 | `sdlc.ReviewPolicy` / `sdlc.RankingPolicy` | `pkg/sdlc/binding.go` | The review gate, and the project's contribution to dependency ranking |
 | `orchestration.AgentRef` | `pkg/orchestration` | The binding's `worker` and `triage` slots: an Agent or a pool, which carries the backend, the model and the image |
-| `sdlc.MergeTrainPolicy` / `sdlc.ClusteringPolicy` / `sdlc.OnboardingConfig` | `merge_train.go`, `triage_cluster.go`, `onboarding_config.go` | The binding's `merge_train`, `clustering` and `onboarding` blocks |
+| `sdlc.ClusteringPolicy` / `sdlc.OnboardingConfig` | `triage_cluster.go`, `onboarding_config.go` | The binding's `clustering` and `onboarding` blocks |
 | `sdlc.Delivery` | `pkg/sdlc/delivery.go` | What one attempt delivered: branch, base, target, head SHA, `DeliveryPullRequest`, `[]ReviewRecord`, `[]CheckRecord`, CI reruns and the last turn |
 | `sdlc.IssueSource` | `pkg/sdlc/issue_source.go` | The `forge_issue` `TaskSource`; `NewIssueSource(bindings, forges, clusters, pageLimit)` |
 | `sdlc.Hooks` | `pkg/sdlc/hooks.go` | The lifecycle moments; `NewHooks(HooksConfig)` |
@@ -62,7 +62,7 @@ the operator has to fix.
 | Error | HTTP | gRPC |
 |---|---|---|
 | `sdlc.ErrNotFound`, an orchestration not-found error, `service.ProjectNotFoundError` | `404` | `NotFound` |
-| `sdlc.BindInProgressError` (another bind or unbind holds the project's bind lease) | `409` | `FailedPrecondition` |
+| `sdlc.BindInProgressError` (another bind, unbind or onboard holds the project's bind lease) | `409` | `FailedPrecondition` |
 | `sdlc.ErrAlreadyExists`, `sdlc.ErrVersionConflict`, `sdlc.ErrWebhookRouteConflict`, `orchestration.ErrTaskSourceAlreadyAdopted` | `409` | `AlreadyExists` |
 | `sdlc.ErrAdoptionRefused`, `orchestration.ErrTaskInvalidState` (an attention item another caller already resolved) | `409` | `FailedPrecondition` |
 | `sdlc.ErrInvalidInput`, `sdlc.ForgeNotRegisteredError`, `sdlc.StrategyNotRegisteredError`, `orchestration.ErrWorkflowValidation`, `orchestration.ErrInvalidInput` | `400` | `InvalidArgument` |
@@ -123,8 +123,9 @@ module owns besides the delivery.
 | `discovery` | `poll`, `webhook` or `both` (the default) | [architecture.md](architecture.md) |
 | `readiness` | What an issue must satisfy before it becomes a Task | [../software-factory/admission-and-readiness.md](../software-factory/admission-and-readiness.md) |
 | `onboarding` | What provisioning writes to the forge and what conformance checks | [Onboarding a repository](architecture.md#onboarding-a-repository) |
-| `merge_train` | Whether approved pull requests land through the train; on by default | [merge-train.md](merge-train.md) |
 | `clustering` | Whether triage adopts related ready issues as one task; on by default | [triage.md](triage.md#clustering--related-ready-issues-become-one-task) |
+| `open_pr_cap` | Required, no default: the most non-draft open pull requests the repository may hold (SF-TR-01); a bind without a positive value is refused | [merge-train.md](merge-train.md#the-open-pr-cap) |
+| `hooks` | The project's format and lint commands, bug labels and test paths; stored and reported, not yet enforced | [api.md](api.md#the-sdlc-module) |
 | `rulers` | Forge logins with owner-ruling authority for this project | below |
 
 The rest of this section documents the **forge half** of the record —
@@ -386,7 +387,6 @@ sdlc:
   triage_sweep_interval: 15m        # re-triage every bound project
   review_sweep_interval: 5m         # review green, unjudged pull requests
   unblock_sweep_interval: 10m       # readmit blocked tasks whose condition cleared
-  train_sweep_interval: 5m          # start a merge train where a change waits
   worker_image:                     # the scheduled, gated refresh; see "The worker image"
     enabled: true
     repository: quicbaas-software-factory-worker
@@ -394,9 +394,10 @@ sdlc:
     registry_username: ""           # these three together, or none
     registry_token_secret: ""       # a tenant secret name, never a file
     registry_token_tenant: ""
-    npm_registry_url: https://registry.npmjs.org
+    npm_registry_url: https://registry.npmjs.org  # must be https; an http URL is refused
     refresh_interval: 24h
     pass_timeout: 1h
+    smoke_backend: claude
     smoke_model: claude-opus-5-5
     smoke_host: ""
   first_responder:                  # pushes each new attention inbox item to operators
@@ -413,6 +414,13 @@ sdlc:
       go_signal_url: https://signal.example.test   # https only
       state_path: /var/lib/quicbaas/first-responder-signal  # from `quicbaas signalbridge register`
       ca_file: ""                   # PEM trusted for go-signal; empty uses system roots
+  inference:                        # the providers and model families; the factory names none
+    providers:                      # at least one, or the module refuses to start
+      - {id: ollama, local: true, reviewer_backend: opencode, display_name: Ollama}
+    families:                       # see review.md, "Providers and families"
+      - {name: anthropic, backends: [claude, claude-code], prefixes: ["anthropic/", "claude-"], refuses_review: true}
+      - {name: openai, backends: [codex], prefixes: ["openai/", "gpt-"]}
+      - {name: qwen, backends: [qwen], prefixes: ["qwen/", "qwen", "review-"]}
   surfacing:                        # the Blocked hook's post to the issue
     retry_attempts: 5
     retry_interval: 2m

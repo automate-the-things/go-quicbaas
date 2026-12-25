@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -91,17 +90,10 @@ func TestHandleImportKey_ServicePath(t *testing.T) {
 		server, mockService, cleanup := setupMockServer(t)
 		defer cleanup()
 
+		// Only the untenanted KMS manager is wired: the import is refused
+		// and never reaches it.
 		mockService.DisableKMS = true
 		mockKMS := &MockKMSManager{}
-		mockKMS.On("ImportKey", mock.Anything, "my-import-key", mock.Anything, "RSA-4096").Return(
-			&kms.KeyMetadata{
-				KeyID:     "my-import-key",
-				Algorithm: "RSA-4096",
-				Version:   1,
-				State:     kms.KeyStateEnabled,
-				Created:   time.Now(),
-				Updated:   time.Now(),
-			}, nil).Once()
 		mockService.On("KMSManager").Return(mockKMS)
 
 		body, _ := json.Marshal(map[string]interface{}{
@@ -118,7 +110,9 @@ func TestHandleImportKey_ServicePath(t *testing.T) {
 
 		server.HandleImportKey(w, req)
 
-		assert.Equal(t, http.StatusCreated, w.Code)
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Contains(t, w.Body.String(), ErrKMSServiceUnavailable.Error())
+		mockKMS.AssertNotCalled(t, "ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
 
 	t.Run("nil KMS manager", func(t *testing.T) {

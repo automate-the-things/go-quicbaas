@@ -154,6 +154,12 @@ func (h *iamHandler) handleUserRequest(ctx context.Context, method string, req i
 		return h.handleRevokeRole(ctx, client, req)
 	case "Approve":
 		return h.handleApproveUser(ctx, client, req)
+	case "ListRoleBindings":
+		return h.handleListUserRoleBindings(ctx, client, req)
+	case "AddRoleBinding":
+		return h.handleAddUserRoleBinding(ctx, client, req)
+	case "RemoveRoleBinding":
+		return h.handleRemoveUserRoleBinding(ctx, client, req)
 	default:
 		return nil, errors.NewUnimplemented("iamHandler.handleUserRequest",
 			"unsupported method: "+method)

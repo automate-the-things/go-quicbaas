@@ -20,6 +20,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // recipientResource and recipientAction name the permission a recipient
@@ -51,7 +52,8 @@ type PermissionRecipientAuthorizerConfig struct {
 // subject receives a tenant's notifications only when go-qrdb grants it
 // sdlc:read in that tenant on its stored roles. A denial answers false, and
 // a check that cannot decide answers an error, so NotifyChannel skips the
-// target either way.
+// target either way. The recipient identity carries no user-id mark, so
+// ABAC policies that match user-record attributes do not see them.
 type PermissionRecipientAuthorizer struct {
 	authz qrdbsdk.Authorizer
 	roles RecipientRoleResolver
@@ -73,10 +75,11 @@ func NewPermissionRecipientAuthorizer(cfg PermissionRecipientAuthorizerConfig) (
 }
 
 // MayReceive reports whether subjectID holds sdlc:read in tenantID on its
-// stored roles, asking go-qrdb with tenantID bound as the target tenant. A
-// subject with no roles, or one go-qrdb denies, answers
+// stored roles. A subject with no roles, or one go-qrdb denies, answers
 // false with a nil error; a failed role lookup or a check that cannot
-// decide answers false with an error.
+// decide answers false with an error. The decision is made in tenantID
+// whatever tenant ctx carries: tenantID is bound to the context before the
+// role lookup and go-qrdb's check.
 func (a *PermissionRecipientAuthorizer) MayReceive(ctx context.Context, tenantID, subjectID string) (bool, error) {
 	const op = "signalbridge.PermissionRecipientAuthorizer.MayReceive"
 	if tenantID == "" {
@@ -85,17 +88,15 @@ func (a *PermissionRecipientAuthorizer) MayReceive(ctx context.Context, tenantID
 	if subjectID == "" {
 		return false, newError(op, ErrKindInvalidInput, "subject id is required")
 	}
+	ctx = tenantctx.WithTenant(ctx, tenantID)
 	roles, err := a.roles.RecipientRoles(ctx, tenantID, subjectID)
 	if err != nil {
-		return false, wrapError(op, ErrKindStorage, err, "roles of subject "+subjectID+" could not be read")
+		return false, wrapError(op, ErrKindStorage, err, "roles of the subject could not be read")
 	}
 	if len(roles) == 0 {
 		return false, nil
 	}
-	// The node resolves a self-scope permission against the target tenant
-	// bound to the context; without it the target is the system tenant and
-	// every recipient is denied.
-	err = a.authz.Authorize(qrdbsdk.ContextWithTenant(ctx, tenantID), &qrdbsdk.Identity{
+	err = a.authz.Authorize(ctx, &qrdbsdk.Identity{
 		Subject:  subjectID,
 		TenantID: tenantID,
 		Roles:    append([]string(nil), roles...),
@@ -108,5 +109,5 @@ func (a *PermissionRecipientAuthorizer) MayReceive(ctx context.Context, tenantID
 	if errors.As(err, &rbacDenied) || errors.As(err, &abacDenied) {
 		return false, nil
 	}
-	return false, wrapError(op, ErrKindUnauthorized, err, "permission of subject "+subjectID+" could not be checked")
+	return false, wrapError(op, ErrKindUnauthorized, err, "permission of the subject could not be checked")
 }

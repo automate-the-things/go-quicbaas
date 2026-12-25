@@ -1,6 +1,6 @@
 # Codex agent container: Alpine, Node.js and the codex CLI; non-root, workspace at /workspace.
 
-FROM alpine:3.21 AS base
+FROM alpine:3.25 AS base
 
 # Install Node.js 20 LTS and runtime dependencies
 RUN apk add --no-cache \
@@ -13,7 +13,11 @@ RUN apk add --no-cache \
     && npm --version
 
 # Codex CLI, installed globally.
-RUN npm install -g @openai/codex@latest \
+# The npm cache, when the build passes it as the devcache_npm_registry secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -e; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
+    npm install -g @openai/codex@latest \
     && codex --version
 
 # Create non-root agent user

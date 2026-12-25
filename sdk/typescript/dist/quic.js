@@ -170,7 +170,6 @@ export class QuicBarrierClient {
     async initialize(_req) { return frameOnly('barrier', 'initialize'); }
     async unseal(_req) { return frameOnly('barrier', 'unseal'); }
     async seal(_req) { return frameOnly('barrier', 'seal'); }
-    async initializeShamir(_req) { return frameOnly('barrier', 'initializeShamir'); }
     async unsealWithShare(_req) { return frameOnly('barrier', 'unsealWithShare'); }
     async unsealWithShares(_req) { return frameOnly('barrier', 'unsealWithShares'); }
     async rekey(_req) { return frameOnly('barrier', 'rekey'); }
@@ -219,13 +218,25 @@ export class QuicClient {
     trust = unsupportedClient('quic', 'trust', quicUnsupported);
     crypto = unsupportedClient('quic', 'crypto', quicUnsupported);
     dek = unsupportedClient('quic', 'dek', quicUnsupported);
+    entities = unsupportedClient('quic', 'entities', quicUnsupported);
+    attestation = unsupportedClient('quic', 'attestation', quicUnsupported);
+    xkmsKeys = unsupportedClient('quic', 'xkmsKeys', quicUnsupported);
+    piv = unsupportedClient('quic', 'piv', quicUnsupported);
+    xkms = unsupportedClient('quic', 'xkms', quicUnsupported);
+    clusterNodes = unsupportedClient('quic', 'clusterNodes', quicUnsupported);
+    kmsAdmin = unsupportedClient('quic', 'kmsAdmin', quicUnsupported);
+    objectStorageAdmin = unsupportedClient('quic', 'objectStorageAdmin', quicUnsupported);
+    parameters = unsupportedClient('quic', 'parameters', quicUnsupported);
+    vectorAdmin = unsupportedClient('quic', 'vectorAdmin', quicUnsupported);
+    xkmsFido2 = unsupportedClient('quic', 'xkmsFido2', quicUnsupported);
+    registry = unsupportedClient('quic', 'registry', quicUnsupported);
+    cache = unsupportedClient('quic', 'cache', quicUnsupported);
     dynamicSecrets = unsupportedClient('quic', 'dynamicSecrets', quicUnsupported);
     barrier;
     tenantBarrier = unsupportedClient('quic', 'tenantBarrier', quicUnsupported);
     ceremony;
     cluster = unsupportedClient('quic', 'cluster', quicUnsupported);
     backups = unsupportedClient('quic', 'backups', quicUnsupported);
-    seal = unsupportedClient('quic', 'seal', quicUnsupported);
     sshKeys = unsupportedClient('quic', 'sshKeys', quicUnsupported);
     ssh = {
         keys: this.sshKeys,
