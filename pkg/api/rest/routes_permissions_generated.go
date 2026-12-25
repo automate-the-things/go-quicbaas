@@ -120,7 +120,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"DELETE /api/v1/messaging/channels/{name}":                                                {auth: RouteAuthPermission, resource: "messaging", action: "channel_delete"},
 	"DELETE /api/v1/messaging/subscribe/{id}":                                                 {auth: RouteAuthPermission, resource: "messaging", action: "unsubscribe"},
 	"DELETE /api/v1/objects/*":                                                                {auth: RouteAuthPermission, resource: "objstore", action: "delete"},
-	"DELETE /api/v1/fleet/declared-nodes/{id}":                                                {auth: RouteAuthPermission, resource: "orchestrator", action: "close"},
+	"DELETE /api/v1/fleet/declared-nodes/{id}":                                                {auth: RouteAuthPermission, resource: "orchestrator", action: "agent_remove"},
 	"DELETE /api/v1/state/{name}":                                                             {auth: RouteAuthPermission, resource: "objstore", action: "delete"},
 	"DELETE /api/v1/fleet/placements/{name}":                                                  permEntry(quicbaaspermission.PlacementManage),
 	"DELETE /api/v1/fleet/{nodeID}":                                                           {auth: RouteAuthPermission, resource: "orchestrator", action: "close"},

@@ -134,7 +134,7 @@ func TestFleetNodeDeclarationToolsListedAndAuthorized(t *testing.T) {
 		"quicbaas_fleet_node_declare":            {"orchestrator", "agent_register"},
 		"quicbaas_fleet_node_declaration_get":    {"orchestrator", "status"},
 		"quicbaas_fleet_node_declaration_list":   {"orchestrator", "status"},
-		"quicbaas_fleet_node_declaration_delete": {"orchestrator", "close"},
+		"quicbaas_fleet_node_declaration_delete": {"orchestrator", "agent_remove"},
 	} {
 		if !listed[name] || !isFleetNodeDeclarationTool(name) {
 			t.Errorf("%s: listed %v, dispatched %v", name, listed[name], isFleetNodeDeclarationTool(name))

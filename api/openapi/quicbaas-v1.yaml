@@ -2593,7 +2593,7 @@ paths:
         default:
           description: Response of DELETE /api/v1/fleet/declared-nodes/{id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: orchestrator:close
+      x-quicbaas-permission: orchestrator:agent_remove
     get:
       operationId: get_api_v1_fleet_declared_nodes_id
       tags:

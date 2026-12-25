@@ -22,7 +22,7 @@ DELETE /api/v1/kv/{type}/{key} permission kv:delete
 DELETE /api/v1/messaging/channels/{name} permission messaging:channel_delete
 DELETE /api/v1/messaging/subscribe/{id} permission messaging:unsubscribe
 DELETE /api/v1/objects/* permission objstore:delete
-DELETE /api/v1/fleet/declared-nodes/{id} permission orchestrator:close
+DELETE /api/v1/fleet/declared-nodes/{id} permission orchestrator:agent_remove
 DELETE /api/v1/state/{name} permission objstore:delete
 DELETE /api/v1/fleet/placements/{name} permission placement:manage
 DELETE /api/v1/fleet/{nodeID} permission orchestrator:close

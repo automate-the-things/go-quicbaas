@@ -26,7 +26,15 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -104,6 +112,49 @@ func TestFleetNodeDeclarationRoutes(t *testing.T) {
 
 	require.Equal(t, http.StatusNoContent, call("acme", http.MethodDelete, "/"+created.ID, "").Code)
 	require.Equal(t, http.StatusNotFound, call("acme", http.MethodGet, "/"+created.ID, "").Code)
+}
+
+// builtInRoleServicer resolves a role to its built-in grants.
+type builtInRoleServicer struct {
+	role.RoleServicer
+}
+
+func (builtInRoleServicer) ResolvePermissions(_ context.Context, roles []string) ([]permission.Permission, error) {
+	var granted []permission.Permission
+	for _, name := range roles {
+		granted = append(granted, qrdbsdk.PermissionsForRole(name)...)
+	}
+	return granted, nil
+}
+
+// go-qrdb authorizes these routes before their handlers run. Its authorizer
+// lets a tenant's admins and operators declare and delete a node; the other
+// built-in roles only read, and nobody acts in another tenant.
+func TestFleetNodeDeclarationRoutes_BuiltInRoles(t *testing.T) {
+	quicbaaspermission.Register()
+	authorizer := rbac.New(builtInRoleServicer{})
+	for _, route := range []struct {
+		method, path string
+		writes       bool
+	}{
+		{http.MethodPost, "/api/v1/fleet/declared-nodes", true},
+		{http.MethodDelete, "/api/v1/fleet/declared-nodes/{id}", true},
+		{http.MethodGet, "/api/v1/fleet/declared-nodes", false},
+		{http.MethodGet, "/api/v1/fleet/declared-nodes/{id}", false},
+	} {
+		resource, action, ok := routePermissionForPath(route.path, route.method)
+		require.True(t, ok, "%s %s has no permission", route.method, route.path)
+		for name, manages := range map[string]bool{
+			permission.RoleAdmin: true, permission.RoleOperator: true,
+			permission.RoleUser: false, permission.RoleAuditor: false,
+		} {
+			caller := &qrdbauth.Identity{Subject: "caller", TenantID: "acme", Roles: []string{name}}
+			err := authorizer.Authorize(tenant.WithTenantID(context.Background(), "acme"), caller, resource, action)
+			require.Equal(t, manages || !route.writes, err == nil, "%s %s as %s: %v", route.method, route.path, name, err)
+			require.Error(t, authorizer.Authorize(tenant.WithTenantID(context.Background(), "other"), caller, resource, action),
+				"%s %s as %s of another tenant", route.method, route.path, name)
+		}
+	}
 }
 
 func TestFleetNodeDeclarationRoutes_Unavailable(t *testing.T) {
