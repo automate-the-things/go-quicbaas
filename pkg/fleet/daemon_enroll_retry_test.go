@@ -15,8 +15,14 @@ package fleet
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -216,6 +222,56 @@ func TestDaemon_Start_TerminalEnrollFailureDoesNotRetry(t *testing.T) {
 				t.Error("spawn server must not start after a terminal enrollment failure")
 			}
 		})
+	}
+}
+
+// TestDaemon_Start_TLS12ControlPlaneDoesNotRetry: through a real handshake, a
+// control plane that stops at TLS 1.2 ends the daemon's start. Waiting cannot
+// repair it.
+func TestDaemon_Start_TLS12ControlPlaneDoesNotRetry(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the TLS 1.2 control plane received a request")
+	}))
+	srv.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	defer srv.Close()
+
+	cfg := fastRetryConfig(t)
+	cfg.EnrollRetryBase = time.Hour
+	cfg.EnrollRetryMax = time.Hour
+	cfg.ServerAddr = srv.URL
+	cfg.ServerCAFile = filepath.Join(t.TempDir(), "server-ca.pem")
+	block := &pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}
+	if err := os.WriteFile(cfg.ServerCAFile, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := &fakeSpawnServer{}
+	d, err := NewDaemon(cfg, DaemonDeps{
+		Runtime:     newTestRuntime(t),
+		Enroller:    NewProductionEnroller(ProductionEnrollerDeps{Logger: newTestLogger(t)}),
+		SpawnServer: server,
+		Logger:      newTestLogger(t),
+	})
+	if err != nil {
+		t.Fatalf("NewDaemon: %v", err)
+	}
+	startErr := startWithin(t, d, context.Background(), 10*time.Second)
+	var terminal *EnrollmentTerminalError
+	if !errors.As(startErr, &terminal) {
+		t.Fatalf("Start err: got %T (%v), want *EnrollmentTerminalError", startErr, startErr)
+	}
+	if !strings.Contains(terminal.Reason, "TLS 1.3") {
+		t.Errorf("reason %q does not name TLS 1.3", terminal.Reason)
+	}
+	if addr := srv.Listener.Addr().String(); !strings.Contains(startErr.Error(), addr) {
+		t.Errorf("error %q does not name the control plane %s", startErr, addr)
+	}
+	if got := d.State(); got != "failed" {
+		t.Errorf("state: got %q, want %q", got, "failed")
+	}
+	if server.started.Load() {
+		t.Error("spawn server must not start after a terminal enrollment failure")
 	}
 }
 

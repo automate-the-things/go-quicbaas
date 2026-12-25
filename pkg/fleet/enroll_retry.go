@@ -185,6 +185,16 @@ var enrollmentRules = []enrollmentRule{
 		match:  func(err error) bool { return enrollmentHTTPStatus(err) != 0 },
 	},
 	{
+		// The control plane stops at TLS 1.2 and waiting does not upgrade
+		// it. The match reads the error text, and an error with a status
+		// can carry a response body, so the two status rules above must
+		// decide first. net/http returns the server's alert as a
+		// *net.OpError, so the network rules below must come after.
+		class:  EnrollmentTerminal,
+		reason: constReason("control plane does not speak TLS 1.3"),
+		match:  isTLSVersionRefusal,
+	},
+	{
 		// The control plane's name does not resolve. At boot this is
 		// routinely a resolver that has not started yet.
 		class:  EnrollmentTransient,
