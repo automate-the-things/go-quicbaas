@@ -132,8 +132,8 @@ Rules:
 | peer `selector` | selector (§3) | | Exactly one of `selector`, `identity`, `cidr`, `host` per peer |
 | peer `identity` | SPIFFE ID of this tenant | | |
 | peer `cidr` | IPv4 or IPv6 prefix | | Names a peer outside the tenant by address |
-| peer `host` | A DNS name | | Egress only. Names an outside host by name; the enforcement point resolves it through go-xkms `validating-resolver` and checks the address (row `plugin-egress`). A network that cannot enforce it refuses the document at apply |
-| peer `http` | `{methods, paths}` | every method and path | Only on a `host` peer. `methods` is a list of HTTP methods and `paths` a list of path prefixes. It is enforced where the connection is inspected, and it turns inspection on for that host ([traffic inspection](../traffic-inspection/engineering.md) §5) |
+| peer `host` | A DNS name | | *Planned:* on main a document with this field is refused. Egress only. Names an outside host by name; the enforcement point resolves it through go-xkms `validating-resolver` and checks the address (row `plugin-egress`). A network that cannot enforce it refuses the document at apply |
+| peer `http` | `{methods, paths}` | every method and path | *Planned:* on main a document with this field is refused. Only on a `host` peer. `methods` is a list of HTTP methods and `paths` a list of path prefixes. It is enforced where the connection is inspected, and it turns inspection on for that host ([traffic inspection](../traffic-inspection/engineering.md) §5) |
 | port `protocol` | string | `TCP` | `TCP` or `UDP` |
 | port `port`, `endPort` | integer | | 1 to 65535; `endPort` not below `port`; a single port when `endPort` is absent (a present `endPort`, `0` included, is validated) |
 

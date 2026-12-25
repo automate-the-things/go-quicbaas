@@ -11,7 +11,8 @@ The go-quicbaas service manifest is to be the one deployment descriptor: signed,
 
 - A service is deployed from the signed JSON `Manifest` of `pkg/serviceplane`, which has no `apiVersion`, `kind` or `metadata` envelope; [engineering.md](engineering.md#on-main) lists its fields.
 - `pkg/writerclass` holds the four writer classes and refuses a write from another class.
-- There is no stored descriptor set, no kind registry, no diff or prune, and no `quicbaas apply`, `diff`, `get` or `delete`.
+- `pkg/descriptor` parses the envelope, checks the signature, and applies, diffs and prunes a descriptor set through a kind registry, with the desired state in go-qrdb. `sdk/go/descriptor` exports the envelope and the registry.
+- No server code uses that package yet: no built-in kind is registered, no transport serves descriptors, and there is no `quicbaas apply`, `diff`, `get` or `delete`.
 
 ## Acceptance
 
