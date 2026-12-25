@@ -2,8 +2,8 @@
 # shard_packages_test.sh runs shard_packages.sh against a fixed package list:
 # each shard prints exactly its packages, the package shards and any one
 # shard of each file-split package together partition the list (the cli
-# package runs in each of cli-1 to cli-7, iam in iam-1 and iam-2, secrets in
-# secrets-1 and secrets-2, every other package in exactly one shard), --run
+# package runs in each of cli-1 to cli-7, iam in iam-1 and iam-2, cluster in
+# core-1 to core-3, every other package in exactly one shard), --run
 # prints each file-split shard's -run pattern, an empty shard prints every
 # package, an unknown
 # shard and a missing argument exit 2, a shard that selects no package exits 1,
@@ -62,32 +62,32 @@ $(cat "$work/want")"
 }
 
 # (i) Each shard's exact output. vector/grpcauthz is in rest2-3 by its own
-# exact pattern; secrets-resolver is not in secrets-N, and iamx is not in
-# iam-N: both land in rest1-2, the catch-all.
+# exact pattern; secrets-resolver is not in rest2-2 with secrets, and iamx is
+# not in iam-N: both land in rest1-2, the catch-all.
 for s in cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7; do
 	expect "$s" "$it/cli"
 done
 expect iam-1 "$it/iam"
 expect iam-2 "$it/iam"
 expect core-1 "$it/cluster"
-expect core-2 "$it/api/grpc" "$it/auth" "$it/scheduler"
-expect secrets-1 "$it/secrets"
-expect secrets-2 "$it/secrets"
-expect rest1-1 "$it/orchestration"
+expect core-2 "$it/cluster"
+expect core-3 "$it/cluster"
+expect rest1-1 "$it/api/grpc" "$it/auth" "$it/orchestration"
 expect rest1-2 "$it/iamx" "$it/secrets-resolver" "$m/cmd/quicbaasd"
+expect rest1-3 "$it/scheduler"
 expect rest2-1 "$it/api/rest" "$it/multiprotocol" "$it/state-backend"
-expect rest2-2 "$it/kms" "$it/storage/object"
+expect rest2-2 "$it/kms" "$it/secrets" "$it/storage/object"
 expect rest2-3 "$it/vector/grpcauthz"
 
 # (ii) --list names the shards, and together they partition the list.
-want_list='cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 iam-1 iam-2 core-1 core-2 secrets-1 secrets-2 rest1-1 rest1-2 rest2-1 rest2-2 rest2-3'
+want_list='cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 iam-1 iam-2 core-1 core-2 core-3 rest1-1 rest1-2 rest1-3 rest2-1 rest2-2 rest2-3'
 [ "$(sh "$script" --list)" = "$want_list" ] ||
 	fail "--list printed '$(sh "$script" --list)'"
 : >"$work/all"
 # The shards of a file-split package all select that package and split it
 # by test, so the package shards plus one shard of each file-split package
 # partition the list.
-for s in cli-1 iam-1 core-1 core-2 secrets-1 rest1-1 rest1-2 rest2-1 rest2-2 rest2-3; do
+for s in cli-1 iam-1 core-1 rest1-1 rest1-2 rest1-3 rest2-1 rest2-2 rest2-3; do
 	cat "$work/got.$s" >>"$work/all"
 done
 sort "$work/all" >"$work/all.sorted"
@@ -128,7 +128,7 @@ nonl() {
 nonl cli-1 "$it/cli"
 nonl cli-3 "$it/cli"
 nonl iam-2 "$it/iam"
-nonl core-2 "$it/api/grpc"
+nonl rest1-1 "$it/api/grpc"
 nonl rest2-1 "$it/api/rest"
 nonl '' "$it/api/grpc
 $it/api/rest
@@ -150,8 +150,9 @@ case "$(cat "$work/err")" in
 *) fail "no argument printed no usage: $(cat "$work/err")" ;;
 esac
 
-# (viii) The old unsplit shards are gone: each is unknown and exits 2.
-for s in cli iam core secrets rest1 rest2; do
+# (viii) The old unsplit shards and the former secrets shards are gone: each
+# is unknown and exits 2.
+for s in cli iam core secrets secrets-1 secrets-2 rest1 rest2; do
 	rc=0
 	sh "$script" "$s" <"$work/pkgs" >/dev/null 2>&1 || rc=$?
 	[ "$rc" -eq 2 ] || fail "shard '$s' exited $rc, want 2"
@@ -160,11 +161,11 @@ done
 # (ix) --run: the package shards and the empty shard print nothing, each
 # file-split shard prints one ^(Test...|...)$ line, and an unknown shard
 # exits 2.
-for s in core-1 core-2 rest1-1 rest1-2 rest2-1 rest2-2 rest2-3 ''; do
+for s in rest1-1 rest1-2 rest1-3 rest2-1 rest2-2 rest2-3 ''; do
 	got=$(sh "$script" --run "$s") || fail "--run '$s' exited $?"
 	[ -z "$got" ] || fail "--run '$s' printed '$got', want nothing"
 done
-for s in cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 iam-1 iam-2 secrets-1 secrets-2; do
+for s in cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 iam-1 iam-2 core-1 core-2 core-3; do
 	sh "$script" --run "$s" >"$work/run.$s" || fail "--run $s exited $?"
 	[ "$(wc -l <"$work/run.$s")" -eq 1 ] || fail "--run $s printed more than one line"
 	case "$(cat "$work/run.$s")" in
@@ -187,28 +188,29 @@ case "$(cat "$work/err")" in
 *account_test.go*) ;;
 *) fail "--run with a missing cli file does not name it: $(cat "$work/err")" ;;
 esac
-for f in account_test.go ceremony_test.go kms_test.go orchestrator_test.go \
-	scheduler_test.go vector_test.go; do
+for f in account_test.go data_crosstransport_test.go iam_admin_test.go \
+	iam_invite_test.go iam_tenant_test.go; do
 	printf 'package cli\n\nfunc helper() {}\n' >"$work/fx/cli/$f"
 done
 rc=0
 sh "$work/fx/shard_packages.sh" --run cli-2 >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 1 ] || fail "--run with no Test func exited $rc, want 1"
-printf 'package cli\n\nfunc TestFixture(t *testing.T) {\n}\n' >>"$work/fx/cli/kms_test.go"
+printf 'package cli\n\nfunc TestFixture(t *testing.T) {\n}\n' >>"$work/fx/cli/account_test.go"
 [ "$(sh "$work/fx/shard_packages.sh" --run cli-2)" = '^(TestFixture)$' ] ||
 	fail "--run fixture printed '$(sh "$work/fx/shard_packages.sh" --run cli-2)'"
 
 # (xi) --files prints a file-split shard's files one per line and nothing
 # for the package shards, an unknown shard exits 2, and --excluded prints
-# exactly the cli files no shard runs.
+# exactly the cli files no shard runs, --excluded cluster the cluster files,
+# and --excluded with any other package exits 2.
 [ "$(sh "$script" --files cli-1 | sed -n 1p)" = backup_test.go ] ||
 	fail "--files cli-1 printed '$(sh "$script" --files cli-1 | sed -n 1p)' first, want backup_test.go"
 [ "$(sh "$script" --files iam-1 | sed -n 1p)" = admin_assignment_retry_test.go ] ||
 	fail "--files iam-1 printed '$(sh "$script" --files iam-1 | sed -n 1p)' first, want admin_assignment_retry_test.go"
-[ "$(sh "$script" --files secrets-2 | sed -n 1p)" = multiprotocol_test.go ] ||
-	fail "--files secrets-2 printed '$(sh "$script" --files secrets-2 | sed -n 1p)' first, want multiprotocol_test.go"
-got=$(sh "$script" --files core-1) || fail "--files core-1 exited $?"
-[ -z "$got" ] || fail "--files core-1 printed '$got', want nothing"
+[ "$(sh "$script" --files core-1 | sed -n 1p)" = a_qrdb_cluster_test.go ] ||
+	fail "--files core-1 printed '$(sh "$script" --files core-1 | sed -n 1p)' first, want a_qrdb_cluster_test.go"
+got=$(sh "$script" --files rest1-3) || fail "--files rest1-3 exited $?"
+[ -z "$got" ] || fail "--files rest1-3 printed '$got', want nothing"
 rc=0
 sh "$script" --files nope >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail "--files nope exited $rc, want 2"
@@ -216,12 +218,18 @@ sh "$script" --files nope >/dev/null 2>&1 || rc=$?
 ollama_test.go
 orchestrator_inference_ollama_test.go' ] ||
 	fail "--excluded printed '$(sh "$script" --excluded)'"
+[ "$(sh "$script" --excluded cluster)" = 'deployment_proof_test.go
+scheduler_leader_test.go' ] ||
+	fail "--excluded cluster printed '$(sh "$script" --excluded cluster)'"
+rc=0
+sh "$script" --excluded nope >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "--excluded nope exited $rc, want 2"
 
 # (xii) --select (#3518): a file of test/integration/cli that is not a test
 # file cli_owners can narrow selects every cli shard (the seven share one
 # package, its TestMain and its helpers; (xiii) narrows), a file
 # of another integration package
-# (or its testdata) that package's shard, and a path outside
+# (or its testdata) that package's shard (all three for cluster), and a path outside
 # test/integration/<dir>/ nothing. The output is in --list order, once each.
 files() {
 	printf '%s\n' "$@" | sh "$script" --select | tr '\n' ' '
@@ -230,8 +238,8 @@ files() {
 	fail "--select cli/main_test.go printed '$(files test/integration/cli/main_test.go)', want every cli shard"
 [ "$(files test/integration/cli/runner.go)" = 'cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 ' ] ||
 	fail "--select cli/runner.go printed '$(files test/integration/cli/runner.go)', want every cli shard"
-[ "$(files test/integration/cluster/rebalance_test.go)" = 'core-1 ' ] ||
-	fail "--select cluster/ printed '$(files test/integration/cluster/rebalance_test.go)', want core-1"
+[ "$(files test/integration/cluster/rebalance_test.go)" = 'core-1 core-2 core-3 ' ] ||
+	fail "--select cluster/ printed '$(files test/integration/cluster/rebalance_test.go)', want every core shard"
 [ "$(files test/integration/raft/x_test.go)" = 'rest1-1 ' ] ||
 	fail "--select raft/ printed '$(files test/integration/raft/x_test.go)', want rest1-1"
 [ "$(files test/integration/helpers/testdata/a/b.json)" = 'rest2-1 ' ] ||
@@ -241,7 +249,7 @@ files() {
 [ -z "$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)" ] ||
 	fail "--select outside test/integration/<dir>/ printed '$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)', want nothing"
 got=$(files test/integration/raft/a_test.go test/integration/cluster/b_test.go test/integration/cli/runner.go test/integration/raft/c.go)
-[ "$got" = 'cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 core-1 rest1-1 ' ] || fail "--select mixed printed '$got', want 'cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 core-1 rest1-1 '"
+[ "$got" = 'cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 core-1 core-2 core-3 rest1-1 ' ] || fail "--select mixed printed '$got', want 'cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 core-1 core-2 core-3 rest1-1 '"
 
 # (xiii) --select (#3499): a changed cli test file selects only the cli shard
 # whose cli_files lists it when no other file of the package names what it
