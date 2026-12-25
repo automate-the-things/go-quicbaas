@@ -554,7 +554,8 @@ Query Parameters:
 |-----------|-------------|
 | `limit` | Max results (default 100) |
 | `offset` | Pagination offset |
-| `email` | Filter by email |
+| `email` | Filter by email, exact match without regard to case |
+| `username` | Filter by username, exact match |
 | `role` | Filter by role |
 
 **Create User**
