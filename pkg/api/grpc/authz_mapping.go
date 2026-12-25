@@ -979,6 +979,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.orchestrator.v1.OrchestratorService/GetFleetPlacementDrift":      {"placement", "read"},
 	"/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementConsents":  {"placement", "read"},
 	"/quicbaas.orchestrator.v1.OrchestratorService/AnswerFleetPlacementConsent": {"placement", "consent"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementActuations": {"placement", "read"},
 	"/quicbaas.orchestrator.v1.OrchestratorService/SetCostSettings":             {"cost_settings", "write"},
 	"/quicbaas.orchestrator.v1.OrchestratorService/CreateTask":                  {"orchestrator", "task_create"},
 	"/quicbaas.orchestrator.v1.OrchestratorService/GetTask":                     {"orchestrator", "task_read"},
