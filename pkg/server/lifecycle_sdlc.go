@@ -892,14 +892,43 @@ func (s *Server) stopSDLC() {
 // to be present — the same rule as the task claim arbiter. Single-node modes
 // arbitrate in-process, the only substrate they have; cluster-like modes
 // must reach the transaction plane, and failing to is fatal.
+//
+// In single-node modes every call for one shard client returns the same
+// arbiter: the sdlc, service, grants and descriptor stores write one
+// keyspace, and two arbiters over it would not exclude each other.
 func (s *Server) sdlcTransactor(shard *qrdbsdk.Client) (cas.Transactor, error) {
 	if !config.IsClusterLikeMode(s.getEffectiveMode()) {
-		return cas.NewLocalTransactor(shard.KV())
+		return s.localTransactors.forClient(shard)
 	}
 	tx := shard.Transaction()
 	if err := verifyTransactionPlane(context.Background(), tx); err != nil {
 		return nil, err
 	}
+	return tx, nil
+}
+
+// localTransactorSet holds one process-local arbiter per shard client. Its
+// zero value is ready.
+type localTransactorSet struct {
+	mu       sync.Mutex
+	byClient map[*qrdbsdk.Client]*cas.LocalTransactor
+}
+
+// forClient returns the arbiter of shard, built on first use.
+func (l *localTransactorSet) forClient(shard *qrdbsdk.Client) (cas.Transactor, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if tx, ok := l.byClient[shard]; ok {
+		return tx, nil
+	}
+	tx, err := cas.NewLocalTransactor(shard.KV(), shard.Batch())
+	if err != nil {
+		return nil, err
+	}
+	if l.byClient == nil {
+		l.byClient = map[*qrdbsdk.Client]*cas.LocalTransactor{}
+	}
+	l.byClient[shard] = tx
 	return tx, nil
 }
 
