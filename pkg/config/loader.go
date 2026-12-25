@@ -299,7 +299,21 @@ func BindStorageDirEnv(v *viper.Viper) {
 // quicbaasd shares, which keeps the presence of a bare bootstrap.seed or
 // bootstrap.seed_trust key that the decoder alone would read as absent.
 func decode(v *viper.Viper, cfg *Config) error {
+	replaceSetLists(v, cfg)
 	return bootstrapdecode.Decode(v, cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust)
+}
+
+// replaceSetLists empties each shipped list a source of v sets, so the decode
+// replaces it whole. Decoded over the shipped list, element i of the source
+// would keep every field of shipped element i it does not name. See
+// SDLCInference.
+func replaceSetLists(v *viper.Viper, cfg *Config) {
+	if v.IsSet("sdlc.inference.providers") {
+		cfg.SDLC.Inference.Providers = nil
+	}
+	if v.IsSet("sdlc.inference.families") {
+		cfg.SDLC.Inference.Families = nil
+	}
 }
 
 // DeriveWALDir places the WAL at <storage.data_dir>/wal when storage.data_dir
