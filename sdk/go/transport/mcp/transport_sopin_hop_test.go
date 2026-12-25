@@ -297,7 +297,6 @@ func userPINCeremonyInit(tr *Transport) error {
 	_, err := tr.CeremonyInitialize(context.Background(), &qrdbtransport.CeremonyInitializeRequest{
 		UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2,
 	})
-	return err
 }
 
 // The TestUserPINHop_ tests cover calls that carry only a user PIN. At

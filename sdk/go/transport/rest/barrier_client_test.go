@@ -146,6 +146,49 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 	}
 }
 
+// TestBarrierClient_InitializeShamirRemoved pins #1830:
+// go-quicbaas serves no system init-shamir route, so the SDK's REST
+// BarrierInitializeShamir fails without sending the secret or a PIN.
+func TestBarrierClient_InitializeShamirRemoved(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		hits int
+	)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"threshold":2,"total_shares":3,"share_count":3}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	tr, err := New(&transport.Config{Address: srv.URL, TLSConfig: trustServer(srv), MaxRetries: 0})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+
+	resp, err := tr.Barrier().BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{
+		Secret: []byte("secret"), Threshold: 2, TotalShares: 3, SOPin: "123456", UserPin: "654321",
+	})
+	if err == nil || !strings.Contains(err.Error(), "#1830") {
+		t.Fatalf("BarrierInitializeShamir: got resp=%v err=%v, want the #1830 removal error", resp, err)
+	}
+	if resp != nil {
+		t.Errorf("BarrierInitializeShamir returned a response: %+v", resp)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits != 0 {
+		t.Errorf("requests reaching the server: got %d, want 0", hits)
+	}
+}
+
 // TestBarrierClient_EmptyResponseIsAnError checks that every barrier verb
 // that returns a value refuses an empty 200 or 204 body instead of
 // returning a zero value with no error (go-quicbaas#2538): a zero

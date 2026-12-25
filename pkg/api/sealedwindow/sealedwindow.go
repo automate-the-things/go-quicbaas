@@ -57,8 +57,9 @@
 //     the barrier is unsealed;
 //   - barrier enable-encryption — the migration requires an unsealed data
 //     plane;
-//   - Shamir share management (list/delete shares) and custodian
-//     enroll/revoke — post-unseal administrative surfaces;
+//   - custodian enroll/revoke — a post-unseal administrative surface
+//     (barrier share management is go-qrdb's; go-quicbaas serves no share
+//     verb, #1650);
 //   - the per-tenant barrier surface (tenant.*) — tenant barriers are
 //     delegated to the embedded qrdb node and require the unsealed system
 //     data plane;
@@ -219,7 +220,8 @@ var Verbs = []Verb{
 // its sealed window on EVERY transport, mapped to the reason. qrdb allowlists
 // ceremony initialize and sign-csr (it withdrew external officer enrollment
 // itself in v0.25); quicbaas withholds all three (owner decision — adopt go-xkms's strict
-// model).
+// model). It also withholds the system init-shamir verb, which go-quicbaas
+// removed from every transport (#1830).
 //
 // The verbs keep their full entries in Table so the quicbaas table still
 // diffs mechanically against qrdb's, and every derivation below skips them,
@@ -236,6 +238,9 @@ var StrictCeremonyExclusions = map[Verb]string{
 		"Runs in-process during `quicbaasd init`.",
 	VerbCeremonySignCSR: "issues a certificate from the ceremony CA. Requires the SO PIN and " +
 		"an already-enrolled operator, so it stays authenticated and authorized.",
+	VerbShamirInitialize: "initialises the system barrier with Shamir custody; go-quicbaas serves no " +
+		"init-shamir verb (#1830). Shamir initialisation runs in-process " +
+		"during `quicbaasd init --barrier-strategy shamir`.",
 }
 
 // Excluded reports whether v is withheld from the quicbaas sealed window by
@@ -300,6 +305,9 @@ var Table = map[Verb]Names{
 		MCP:      []string{"qrdb_barrier_unseal"},
 	},
 
+	// EXCLUDED by StrictCeremonyExclusions (#1830). Only go-qrdb's names stay
+	// listed, for the diff against qrdb's table: go-quicbaas serves no route,
+	// RPC or tool of its own for the verb.
 	VerbShamirInitialize: {
 		REST:     []string{"/v1/barrier/shamir/initialize"},
 		GRPC:     []string{"BarrierShamirInitialize"},

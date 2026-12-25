@@ -151,10 +151,12 @@ protocol, so the server converts it to bytes in one function (`credentialArg`)
 and wipes the result after use.
 
 `enable-encryption` on `/api/v1` is the one shape that is NOT an alias: the
-migration is a QuicBaaS-native verb served on four QuicBaaS surfaces (REST
-system, REST per-tenant, gRPC, MCP) that all name the target
-`target_strategy`, and go-qrdb has no per-tenant counterpart, so renaming only
-the REST copy would de-align it from its siblings. Its `passphrase` still
+migration is a QuicBaaS-native verb served on three QuicBaaS surfaces (REST
+system, REST per-tenant, gRPC) that all name the target `target_strategy`, and
+go-qrdb has no per-tenant counterpart, so renaming only the REST copy would
+de-align it from its siblings. The MCP enable-encryption tools are not among
+them: they take go-qrdb's native `strategy` only, the argument go-qrdb's own
+tool and both SDKs send (#1465). Its `passphrase` still
 follows the byte rule above. The go-qrdb wire mount
 `POST /v1/barrier/enable-encryption` is served by a separate handler,
 `HandleBarrierWireEnableEncryption`, whose request IS the alias
@@ -190,7 +192,7 @@ and an empty request still seals.
 | gRPC / Unix `qrdb.v1.QRDBService/BarrierSeal` (the Go SDK's route) | `x-qrdb-so-pin` metadata, else `BarrierSealRequest.so_pin` |
 | MCP `qrdb_barrier_seal` | `so_pin` tool argument |
 | Go SDK `Security().Barrier().BarrierSeal(ctx)` | bound to `ctx` with `WithSOPIN`; REST and MCP send it, over TLS only |
-| CLI `quicbaas barrier seal` | `--so-pin-stdin`, then `QUICBAAS_BARRIER_SO_PIN`; `--so-pin` is accepted but visible in `ps` |
+| CLI `quicbaas barrier seal` | `--so-pin-stdin`, then `QUICBAAS_BARRIER_SO_PIN`; there is no `--so-pin` (#226) |
 | TypeScript `barrier.seal({ so_pin })` | REST body and MCP tool argument, over `https://` only (`SOPINRequiresTLSError` otherwise) |
 
 The go-qrdb SDK's gRPC and Unix transports call go-qrdb's own `qrdb.v1`

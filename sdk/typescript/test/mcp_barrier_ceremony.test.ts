@@ -147,7 +147,7 @@ describe('McpBarrierClient tools', () => {
       call: (c) => c.barrier.enableEncryption({ strategy: 'passphrase', passphrase: utf8('pw') }),
       tool: 'qrdb_barrier_enable_encryption',
       args: {
-        target_strategy: 'passphrase',
+        strategy: 'passphrase',
         mechanism: '',
         availability: '',
         passphrase: 'pw',
@@ -171,7 +171,7 @@ describe('McpBarrierClient tools', () => {
       tool: 'qrdb_tenant_barrier_enable_encryption',
       args: {
         tenant_id: 'tenant-a',
-        target_strategy: 'shamir',
+        strategy: 'shamir',
         mechanism: 'swap',
         availability: 'online',
         passphrase: '',

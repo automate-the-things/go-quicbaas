@@ -381,7 +381,7 @@ func TestBarrierRequestShapesMatchQRDBTransport(t *testing.T) {
 // cleanup contract: the closure must wipe the slice the decode left behind,
 // not the nil slice that existed when the closure was registered.
 //
-// The body below is the exact hazard — `secret` is well-formed and `threshold`
+// The body below is the exact hazard — `secret` is well-formed and `so_pin`
 // is not, so encoding/json populates the credential and THEN reports an error.
 // The request is refused, the service is never called, and without this
 // cleanup the plaintext stays on the heap.

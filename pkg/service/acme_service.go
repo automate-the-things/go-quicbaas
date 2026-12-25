@@ -108,8 +108,9 @@ type ACMECA interface {
 }
 
 // ACMECertResolver is the narrow capability the Renew verb needs to confirm
-// that a certificate identified by serial number was issued by the composed CA
-// and to revoke it. It is satisfied by the xkms TrustedCA the ACME service is
+// that a certificate identified by serial number was issued by the composed CA.
+// RevokeBySerial is part of the capability but Renew never calls it: Renew
+// cannot issue a replacement, so it never revokes. It is satisfied by the xkms TrustedCA the ACME service is
 // already constructed with (params.CA exposes CertStore / Revoke), so Renew
 // requires no additional dependency.
 type ACMECertResolver interface {
@@ -197,8 +198,8 @@ type ACMEFinalizeOrderResponse struct {
 // "/acme/cert/<serial>" suffix is also accepted.
 type ACMERenewRequest struct {
 	CertURL string `json:"cert_url"`
-	// Revoke, when true, revokes the resolved certificate after confirming it
-	// was issued by the composed CA.
+	// Revoke is accepted for compatibility and not acted on, because Renew
+	// cannot issue a replacement; the certificate stays valid.
 	Revoke bool `json:"revoke"`
 }
 
@@ -250,8 +251,8 @@ var (
 	// identified by the supplied serial number.
 	ErrACMECertNotFound = &errors.QBError{Code: errors.ErrNotFound, Op: "ACMEService.Renew", Err: errACMECertNotFound}
 
-	// ErrACMERenewNeedsCSR is returned when Renew has resolved (and optionally
-	// revoked) the existing certificate but cannot re-issue a usable leaf: the
+	// ErrACMERenewNeedsCSR is returned when Renew has resolved the existing
+	// certificate, which it leaves valid, but cannot re-issue a usable leaf: the
 	// broker-as-CA holds no subscriber private key and the renew request
 	// carries no CSR. RFC 8555 renewal is a fresh order + finalize.
 	ErrACMERenewNeedsCSR = &errors.QBError{Code: errors.ErrInvalidInput, Op: "ACMEService.Renew", Err: errACMERenewNeedsCSR}
@@ -572,8 +573,8 @@ func (s *acmeService) FinalizeOrder(ctx context.Context, req *ACMEFinalizeOrderR
 	}, nil
 }
 
-// Renew resolves an existing certificate by serial number and, when requested,
-// revokes it. The broker-as-CA holds no subscriber private key and the renew
+// Renew resolves an existing certificate by serial number and never revokes
+// it, even when Revoke is set, because it cannot issue a replacement. The broker-as-CA holds no subscriber private key and the renew
 // request carries no CSR, so a usable renewed leaf cannot be re-signed
 // in-process; Renew confirms the certificate was issued by the composed CA and
 // returns ErrACMERenewNeedsCSR directing the caller to NewOrder/FinalizeOrder.
@@ -604,22 +605,13 @@ func (s *acmeService) Renew(ctx context.Context, req *ACMERenewRequest) (*ACMERe
 		return nil, &errors.QBError{Code: errors.ErrInternal, Op: "ACMEService.Renew", Err: err}
 	}
 
-	revoked := false
-	if req.Revoke {
-		// reason 0 == unspecified (RFC 5280 CRLReason).
-		if err := s.certResolver.RevokeBySerial(serialHex, 0); err != nil {
-			return nil, &errors.QBError{Code: errors.ErrInternal, Op: "ACMEService.Renew", Err: err}
-		}
-		revoked = true
-	}
-
-	// The certificate was resolved (and optionally revoked) successfully, but
-	// the broker cannot re-issue without a CSR. Surface the resolved cert plus
+	// The certificate was resolved and stays valid (Revoke is not acted on),
+	// but the broker cannot re-issue without a CSR. Surface the resolved cert plus
 	// the precise limitation so callers can drive NewOrder/FinalizeOrder.
 	return &ACMERenewResponse{
 			CertificatePEM: certPEM,
 			SerialNumber:   serialHex,
-			Revoked:        revoked,
+			Revoked:        false,
 			Renewable:      false,
 		},
 		ErrACMERenewNeedsCSR

@@ -961,7 +961,7 @@ func TestOrchestratorSessions(t *testing.T) {
 // TestOrchestratorTaskLifecycle tests the complete task lifecycle via CLI:
 // create task -> get task -> list tasks -> claim task -> complete task.
 func TestOrchestratorTaskLifecycle(t *testing.T) {
-	RunForAllTransportsAsTenantAdmin(t, "TaskLifecycle", "orch-tenant", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "TaskLifecycle", "orch-lifecycle", func(t *testing.T, runner *TestRunner) {
 		subject := fmt.Sprintf("lifecycle-test-%d", time.Now().UnixNano())
 		agentID := fmt.Sprintf("agent-%d", time.Now().UnixNano())
 
@@ -1198,7 +1198,7 @@ func TestOrchestratorOutputFormats(t *testing.T) {
 
 // TestOrchestratorTaskClaimComplete tests the claim and complete workflow.
 func TestOrchestratorTaskClaimComplete(t *testing.T) {
-	RunForAllTransportsAsTenantAdmin(t, "ClaimAndComplete", "orch-tenant", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "ClaimAndComplete", "orch-claim-complete", func(t *testing.T, runner *TestRunner) {
 		subject := fmt.Sprintf("claim-complete-%d", time.Now().UnixNano())
 		agentID := fmt.Sprintf("agent-%d", time.Now().UnixNano())
 
@@ -1236,7 +1236,7 @@ func TestOrchestratorTaskClaimComplete(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	RunForAllTransportsAsTenantAdmin(t, "CompleteWithResult", "orch-tenant", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "CompleteWithResult", "orch-claim-complete", func(t *testing.T, runner *TestRunner) {
 		subject := fmt.Sprintf("complete-result-%d", time.Now().UnixNano())
 		agentID := fmt.Sprintf("agent-%d", time.Now().UnixNano())
 
@@ -1276,7 +1276,7 @@ func TestOrchestratorTaskClaimComplete(t *testing.T) {
 
 // TestOrchestratorTaskGet tests getting a specific task by ID across all transports.
 func TestOrchestratorTaskGet(t *testing.T) {
-	RunForAllTransportsAsTenantAdmin(t, "GetTask", "orch-tenant", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "GetTask", "orch-get", func(t *testing.T, runner *TestRunner) {
 		subject := fmt.Sprintf("get-task-%d", time.Now().UnixNano())
 
 		// Create a task first
@@ -1318,7 +1318,7 @@ func TestOrchestratorTaskGet(t *testing.T) {
 
 // TestOrchestratorTaskClaim tests claiming a task for an agent across all transports.
 func TestOrchestratorTaskClaim(t *testing.T) {
-	RunForAllTransportsAsTenantAdmin(t, "ClaimTask", "orch-tenant", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "ClaimTask", "orch-claim", func(t *testing.T, runner *TestRunner) {
 		subject := fmt.Sprintf("claim-task-%d", time.Now().UnixNano())
 		agentID := fmt.Sprintf("claim-agent-%d", time.Now().UnixNano())
 
@@ -1356,7 +1356,7 @@ func TestOrchestratorTaskClaim(t *testing.T) {
 
 // TestOrchestratorTaskComplete tests completing a task across all transports.
 func TestOrchestratorTaskComplete(t *testing.T) {
-	RunForAllTransportsAsTenantAdmin(t, "CompleteTask", "orch-tenant", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "CompleteTask", "orch-complete", func(t *testing.T, runner *TestRunner) {
 		subject := fmt.Sprintf("complete-task-%d", time.Now().UnixNano())
 		agentID := fmt.Sprintf("complete-agent-%d", time.Now().UnixNano())
 
@@ -1391,7 +1391,7 @@ func TestOrchestratorTaskComplete(t *testing.T) {
 		t.Logf("Task after completion: %v", taskResp)
 	})
 
-	RunForAllTransportsAsTenantAdmin(t, "CompleteTaskWithoutResult", "orch-tenant", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "CompleteTaskWithoutResult", "orch-complete", func(t *testing.T, runner *TestRunner) {
 		subject := fmt.Sprintf("complete-noresult-%d", time.Now().UnixNano())
 		agentID := fmt.Sprintf("complete-noresult-agent-%d", time.Now().UnixNano())
 

@@ -22,7 +22,10 @@
 //	barrier unseal         --passphrase-stdin | --passphrase <passphrase>
 //	                                                    (strategy passphrase replay)
 //	barrier seal           [--so-pin-stdin] [-y|--assume-yes]
-//	barrier recovery generate   --threshold N [--so-pin <pin>]
+//	barrier recovery generate   --threshold N [--so-pin-file <path>|-]
+//
+// No verb takes a PIN on argv (#226): each reads it from a -file flag
+// (seal: --so-pin-stdin) or the environment.
 //
 // The system barrier is brought up only by the init ceremony (`quicbaasd
 // init`, or `quicbaas init initialize` in the sealed window): go-qrdb refuses
@@ -76,7 +79,6 @@ var (
 	barrierOutputFmt    string
 	barrierAssumeYes    bool
 	barrierStrategy     string
-	barrierSOPin        string
 	barrierTenantID     string
 	barrierMechanism    string
 	barrierAvailability string
@@ -296,10 +298,10 @@ func runBarrierUnsealCommand(cmd *cobra.Command, _ []string) error {
 // The SDK's BarrierSeal takes no request, so the SO PIN rides the call
 // context: the verb binds it with WithSOPIN and the server verifies it
 // against its PIN backend before sealing (#946). The PIN is read from
-// --so-pin-stdin or QUICBAAS_BARRIER_SO_PIN; --so-pin stays accepted to keep
-// the flag surface in lock-step with the other barrier verbs, but the help
-// never shows it in an example, because a PIN on argv sits in
-// /proc/<pid>/cmdline for every local process to read (#491).
+// --so-pin-stdin, QUICBAAS_SO_PIN or QUICBAAS_BARRIER_SO_PIN, in that order.
+// There is no --so-pin: a PIN on
+// argv sits in /proc/<pid>/cmdline for every local process to read (#491,
+// #226).
 //
 // TestBarrierSeal_HelpAndBehaviourAgreeOnTheSOPin holds the help and the
 // behaviour together: the help asks for a PIN exactly when the verb forwards
@@ -334,7 +336,7 @@ Examples:
   quicbaas barrier seal -y`,
 		RunE: runBarrierSealCommand,
 	}
-	addSOPINFlags(cmd, &barrierSOPin)
+	addSOPINFlags(cmd)
 	cmd.Flags().BoolVarP(&barrierAssumeYes, "assume-yes", "y", false,
 		"Skip the interactive confirmation prompt")
 	return cmd
@@ -344,7 +346,7 @@ Examples:
 func runBarrierSealCommand(cmd *cobra.Command, _ []string) error {
 	// The PIN is resolved before the prompt so --so-pin-stdin consumes its
 	// own line and nothing else.
-	soPIN, err := resolveSOPIN(cmd, "barrier.seal", barrierSOPin)
+	soPIN, err := resolveSOPIN(cmd, "barrier.seal")
 	if err != nil {
 		return formatError(err)
 	}
@@ -421,7 +423,7 @@ Example:
 	}
 	cmd.Flags().IntVar(&barrierThreshold, "threshold", 0,
 		"Minimum keys required for recovery (M); one key per enrolled recovery officer")
-	addPINFlags(cmd, "required when a PINBackend is configured; ", soPINInput(&barrierSOPin))
+	addPINFileFlags(cmd, "required when a PINBackend is configured; ", soPINInput(nil))
 	return cmd
 }
 
@@ -431,7 +433,7 @@ func runBarrierRecoveryGenerateCommand(cmd *cobra.Command, _ []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.recovery.generate",
 			"--threshold must be >= 2")
 	}
-	pins, release, err := resolvePINs(cmd, "barrier.recovery.generate", soPINInput(&barrierSOPin))
+	pins, release, err := resolvePINs(cmd, "barrier.recovery.generate", soPINInput(nil))
 	if err != nil {
 		return formatError(err)
 	}

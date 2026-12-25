@@ -1074,12 +1074,17 @@ message GetPolicyRequest {
 message UpdatePolicyRequest {
   string tenant_id = 1;
   string policy_name = 2;
-  string description = 3;
+  // An absent description or priority keeps the stored value; a present
+  // one replaces it, also when empty or zero.
+  optional string description = 3;
+  // Non-empty labels replace the stored labels; empty labels keep them.
   map<string, string> labels = 4;
-  int32 priority = 5;
+  optional int32 priority = 5;
   bytes spec_yaml = 6;
   // Structured rules; set either these or spec_yaml, not both.
   repeated PolicyRule rules = 7;
+  // clear_labels removes the stored labels; it may not be set with labels.
+  bool clear_labels = 8;
 }
 
 message DeletePolicyRequest {
