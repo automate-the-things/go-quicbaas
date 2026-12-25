@@ -348,6 +348,12 @@ func initConfig() {
 		os.Exit(1)
 	}
 
+	// The decoder must read a boolean from the object storage variable.
+	if err := config.NormalizeObjectStorageEnv(); err != nil {
+		fmt.Fprintf(os.Stderr, "Invalid configuration: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Unmarshal config into struct, through the decode the Loader shares, so
 	// a bare bootstrap.seed or seed_trust key stays present and is refused.
 	// A list the file sets replaces the shipped one whole, as in the Loader.
@@ -607,7 +613,7 @@ func parseSpecialEnvVars() error {
 		config.EnvBool("QUICBAAS_TIMESERIES_ENABLED", &cfg.TimeSeries.Enabled),
 		config.EnvBool("QUICBAAS_VECTOR_ENABLED", &cfg.Vector.Enabled),
 		config.EnvBool("QUICBAAS_BACKUP_ENABLED", &cfg.Backup.Enabled),
-		config.EnvBool("QUICBAAS_OBJECTSTORAGE_ENABLED", &cfg.ObjectStorage.Enabled),
+		config.ApplyObjectStorageEnv(cfg),
 	)
 }
 

@@ -22,6 +22,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/origin"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -160,7 +162,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 			// before; it keeps doing so through the guard.
 			t.baseTransport = httpTransport
 		}
-		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: t.credentialGuard(base)}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
+		c.Transport = qrdbtransport.SOPINRoundTripper(t.hopGuard(base), "rest", qrdbtransport.ConfiguredHost(t.baseURL))
 		// A request carrying credentials refuses plaintext and cross-host redirects; the caller's policy decides the rest.
 		c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
 		t.client = &c
@@ -280,7 +282,7 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	// secret; it sits on every hop either way, and leaves a bound PIN's
 	// refusals to the SO PIN guard's typed errors.
 	return &http.Client{
-		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: t.credentialGuard(httpTransport)}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
+		Transport: qrdbtransport.SOPINRoundTripper(t.hopGuard(httpTransport), "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
 		// A request carrying credentials refuses plaintext and cross-host redirects; others keep net/http's default.
 		CheckRedirect: transport.CredentialRedirectPolicy(nil),
@@ -312,12 +314,31 @@ func withSecretHop(ctx context.Context, verb string) context.Context {
 // else; go-qrdb's SOPINRoundTripper does the same for a bound SO PIN.
 // Credentials on a plaintext hop are left to base, the shared policy's
 // guard (see credentialGuard), which runs after these checks.
+//
+// It also holds every hop of an object storage request to origin, the base
+// URL (see refuseForeignObjectHop).
 type secretHopRoundTripper struct {
-	base http.RoundTripper
+	base   http.RoundTripper
+	origin *url.URL
+}
+
+// hopGuard puts secretHopRoundTripper and the credential guard over base. A
+// base URL that does not parse leaves no origin, so object requests are
+// refused.
+func (t *Transport) hopGuard(base http.RoundTripper) http.RoundTripper {
+	configured, err := url.Parse(t.baseURL)
+	if err != nil {
+		configured = nil
+	}
+	return secretHopRoundTripper{base: t.credentialGuard(base), origin: configured}
 }
 
 // RoundTrip implements http.RoundTripper.
 func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := refuseForeignObjectHop(req, s.origin); err != nil {
+		closeRequestBody(req)
+		return nil, err
+	}
 	if verb, secret := req.Context().Value(secretHopKey{}).(string); secret {
 		if req.Response != nil {
 			closeRequestBody(req)
@@ -354,6 +375,47 @@ func markedCredentialHop(req *http.Request) bool {
 	_, secret := req.Context().Value(secretHopKey{}).(string)
 	bearerMarked, _ := req.Context().Value(tenantBearerHopKey{}).(bool)
 	return secret || bearerMarked
+}
+
+// objectHopKey marks the context of an object storage request; its value
+// names the method for the refusal error.
+type objectHopKey struct{}
+
+// withObjectHop marks ctx so secretHopRoundTripper checks every hop of an
+// object storage request, redirects included, with refuseForeignObjectHop.
+func withObjectHop(ctx context.Context, method string) context.Context {
+	return context.WithValue(ctx, objectHopKey{}, method)
+}
+
+// refuseForeignObjectHop refuses a hop of an object storage request that
+// is not https, unless it goes to a loopback host the base URL could name
+// too, any hop that leaves an https base URL, and any hop to another origin
+// (scheme, host name or port, the default port filled in) than configured,
+// the base URL's. A supplied RoundTripper may leave Response.Request unset,
+// so the hop a redirect came from is not what it is compared with. The base
+// URL check (refusePlaintextObjectRequest) covers only
+// the first hop; without this a server, or anyone answering for it, could
+// redirect an upload's data and tenant header to plaintext http, or to
+// another host, whether or not a credential rides along: a client that
+// authenticates with mutual TLS only sends no credential header, so the
+// shared CredentialRedirectPolicy does not stop that redirect.
+func refuseForeignObjectHop(req *http.Request, configured *url.URL) error {
+	method, ok := req.Context().Value(objectHopKey{}).(string)
+	if !ok {
+		return nil
+	}
+	if req.URL.Scheme != "https" {
+		downgrade := configured != nil && strings.EqualFold(configured.Scheme, "https")
+		if downgrade || !isLoopbackHost(req.URL.Hostname()) {
+			return errors.New(errors.CodeForbidden, "rest.objectstorage."+method,
+				"refusing to send an object request over "+req.URL.Scheme+" to "+req.URL.Host+": object operations need https")
+		}
+	}
+	if !origin.Same(req.URL, configured) {
+		return errors.New(errors.CodeForbidden, "rest.objectstorage."+method,
+			"refusing to send an object request to "+req.URL.Host+", which is not the configured origin: an object request stays on its origin")
+	}
+	return nil
 }
 
 // closeRequestBody honours the RoundTripper contract that RoundTrip
@@ -545,6 +607,12 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 		return t.handleObjectStorageAdminRequest(ctx, method, req)
 	}
 
+	// ObjectStorage verbs go to the /api/v1/objects routes with typed
+	// replies.
+	if isObjectStorageService(service) {
+		return t.handleObjectStorageRequest(ctx, method, req)
+	}
+
 	if err := refuseQueryPaging(service, method, req); err != nil {
 		return nil, err
 	}
@@ -564,6 +632,16 @@ func isKVService(service string) bool {
 
 // requestWithRetry executes a request with retry logic.
 func (t *Transport) requestWithRetry(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	return t.withRetry(ctx, func() (interface{}, error) {
+		return t.doRequest(ctx, service, method, req)
+	})
+}
+
+// withRetry runs attempt under the transport's retry policy: up to
+// MaxRetries further attempts (3 when unset) after a retryable error, with
+// exponential backoff from RetryBackoff capped at MaxRetryBackoff. A
+// non-retryable error ends it at once.
+func (t *Transport) withRetry(ctx context.Context, attempt func() (interface{}, error)) (interface{}, error) {
 	var lastErr error
 	backoff := t.cfg.RetryBackoff
 	if backoff == 0 {
@@ -571,12 +649,9 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 	}
 
 	maxRetries := t.cfg.MaxRetries
-	if maxRetries == 0 {
-		maxRetries = 3
-	}
 
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if attempt > 0 {
+	for try := 0; try <= maxRetries; try++ {
+		if try > 0 {
 			select {
 			case <-ctx.Done():
 				// Name the attempt that led to this wait: without it the
@@ -588,7 +663,7 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 			}
 		}
 
-		resp, err := t.doRequest(ctx, service, method, req)
+		resp, err := attempt()
 		if err == nil {
 			return resp, nil
 		}

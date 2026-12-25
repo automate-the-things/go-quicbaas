@@ -1332,6 +1332,31 @@ func TestDeleteObject_Success(t *testing.T) {
 
 	assert.Equal(t, "test:delete", resp.Key)
 	assert.True(t, resp.Success)
+	assert.True(t, resp.Permanent, "every copy was removed")
+}
+
+// A delete whose backend removal fails still drops the catalog entry, but
+// does not report the deletion as permanent: a backend copy may survive.
+func TestDeleteObject_BackendFailureIsNotPermanent(t *testing.T) {
+	svc, catalogMgr, _, storage := createObjstoreTestService(t)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	storage.deleteWithContextFn = func(context.Context, string) error {
+		return errors.New("backend unreachable")
+	}
+	entry := catalog.NewCatalogEntry("test:delete-partial", 4, nil)
+	entry.PrimaryStore = catalog.StoreLocation{
+		Store:     "local",
+		ObjectRef: "partial-ref",
+		Status:    catalog.LocationStatusActive,
+	}
+	require.NoError(t, catalogMgr.Put(ctx, entry))
+
+	resp, err := svc.DeleteObject(ctx, &DeleteObjectRequest{Key: "test:delete-partial"})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Success)
+	assert.False(t, resp.Permanent)
 }
 
 func TestDeleteObject_NotFound(t *testing.T) {

@@ -454,10 +454,12 @@ func TestExecuteObjectDelete(t *testing.T) {
 				Success:   true,
 				Size:      1024,
 				Timestamp: time.Now().UnixNano(),
+				Permanent: true,
 			}, nil)
 
 		args := map[string]interface{}{
-			"key": "test:object.txt",
+			"key":       "test:object.txt",
+			"permanent": true,
 		}
 
 		result, err := registry.executeObjectDelete(context.Background(), args)
@@ -466,7 +468,23 @@ func TestExecuteObjectDelete(t *testing.T) {
 
 		resultMap := result.(map[string]interface{})
 		assert.Equal(t, true, resultMap["success"])
+		assert.Equal(t, true, resultMap["permanent"])
 		mockSvc.AssertExpectations(t)
+	})
+
+	// A delete that left a backend copy reports permanent=false.
+	t.Run("backend copy left", func(t *testing.T) {
+		mockSvc := &mockObjectStorageService{}
+		registry := newTestObjectStorageRegistry(mockSvc)
+
+		mockSvc.On("DeleteObject", mock.Anything, mock.AnythingOfType("*service.DeleteObjectRequest")).
+			Return(&service.DeleteObjectResponse{Key: "test:object.txt", Success: true}, nil)
+
+		result, err := registry.executeObjectDelete(context.Background(), map[string]interface{}{"key": "test:object.txt"})
+		require.NoError(t, err)
+		resultMap := result.(map[string]interface{})
+		assert.Equal(t, true, resultMap["success"])
+		assert.Equal(t, false, resultMap["permanent"])
 	})
 
 	t.Run("missing key", func(t *testing.T) {

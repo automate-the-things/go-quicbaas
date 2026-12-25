@@ -96,11 +96,35 @@ func TestObjectStorageGRPC_TenantIsolation(t *testing.T) {
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
 
 	// tenant-a deleting tenant-b's key finds nothing.
-	_, err = srv.DeleteObject(a, &pb.DeleteObjectRequest{Key: key})
+	_, err = srv.DeleteObject(a, &pb.DeleteObjectRequest{Permanent: true, Key: key})
 	assert.Equal(t, codes.NotFound, status.Code(err), "%v", err)
 
 	// The owner's object survives.
 	got, err := srv.GetObject(tenantctx.WithTenant(context.Background(), "tenant-b"), &pb.GetObjectRequest{Key: key})
 	require.NoError(t, err)
 	assert.Equal(t, "tenant-b data", string(got.Value))
+}
+
+// A delete with permanent=false asks for a soft delete, which the service does
+// not keep: the server refuses it before anything is removed, and the object
+// still reads back afterward.
+func TestObjectStorageGRPC_SoftDeleteRefusedBeforeMutation(t *testing.T) {
+	svc := newIsolationObjectStorageGRPC(t)
+	const key = "docs:keep.txt"
+	owner := tenantctx.WithTenant(context.Background(), "tenant-b")
+	_, err := svc.PutObject(owner, &service.PutObjectRequest{Key: key, Value: []byte("kept")})
+	require.NoError(t, err)
+
+	srv := NewObjectStorageServer(svc)
+	_, err = srv.DeleteObject(owner, &pb.DeleteObjectRequest{Key: key})
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err), "%v", err)
+
+	got, err := srv.GetObject(owner, &pb.GetObjectRequest{Key: key})
+	require.NoError(t, err, "the refused soft delete removed nothing")
+	assert.Equal(t, "kept", string(got.Value))
+
+	_, err = srv.DeleteObject(owner, &pb.DeleteObjectRequest{Key: key, Permanent: true})
+	require.NoError(t, err)
+	_, err = srv.GetObject(owner, &pb.GetObjectRequest{Key: key})
+	assert.Equal(t, codes.NotFound, status.Code(err), "%v", err)
 }

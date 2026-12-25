@@ -42,7 +42,7 @@ func mcpSigner(cfg *gitsign.Config) gitsign.OpenSigner {
 		if err != nil {
 			return nil, nil, &gitsign.InvalidConfigError{Variable: orchestration.MCPCertEnvVar, Message: "load the session certificate", Cause: err}
 		}
-		conn, err := mcp.New(&transport.Config{Address: cfg.MCPURL, TLSConfig: tlsConfig, Timeout: requestTimeout})
+		conn, err := mcp.New(&transport.Config{Address: cfg.MCPURL, TLSConfig: tlsConfig, Timeout: requestTimeout, MaxRetries: 3})
 		if err != nil {
 			return nil, nil, &gitsign.InvalidConfigError{Variable: gitsign.EnvMCPURL, Message: "build the MCP transport", Cause: err}
 		}

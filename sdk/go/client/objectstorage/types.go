@@ -134,6 +134,11 @@ type DeleteObjectRequest struct {
 
 	// TenantID filters by tenant (optional for access control).
 	TenantID string
+
+	// Permanent requests permanent deletion: every backend copy and the
+	// catalog entry are removed. The server keeps no soft-deleted copy, so
+	// callers that need a recoverable delete must not send the request.
+	Permanent bool
 }
 
 // DeleteObjectResponse contains the result of deleting an object.
@@ -149,6 +154,10 @@ type DeleteObjectResponse struct {
 
 	// Timestamp is the deletion timestamp (Unix nanoseconds).
 	Timestamp int64
+
+	// Permanent reports that the server removed every backend copy. It is
+	// false when a backend copy survived the deletion of the catalog entry.
+	Permanent bool
 }
 
 // HeadObjectRequest contains parameters for retrieving object metadata.

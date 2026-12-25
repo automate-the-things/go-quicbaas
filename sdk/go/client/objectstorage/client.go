@@ -18,6 +18,7 @@ import (
 	"context"
 	stderrors "errors"
 	"io"
+	"strconv"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -292,8 +293,15 @@ func (c *client) ListByTag(ctx context.Context, req *ListByTagRequest) (*ListByT
 	return listResp, nil
 }
 
-// ListByTenant lists objects owned by a specific tenant.
+// ListByTenant lists objects owned by a specific tenant: the request's, else
+// the one bound to ctx by transport.ContextWithTenant. A request and a context
+// naming different tenants are refused, on every transport, before anything
+// is sent, as is a call where neither names one.
 func (c *client) ListByTenant(ctx context.Context, req *ListByTenantRequest) (*ListByTenantResponse, error) {
+	req, err := resolveListByTenant(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	if err := validateListByTenantRequest(req); err != nil {
 		return nil, err
 	}
@@ -1145,6 +1153,22 @@ func validateListByTagRequest(req *ListByTagRequest) error {
 		return errors.NewInvalidInput("objectstorage.ListByTag", "tag name is required")
 	}
 	return nil
+}
+
+// resolveListByTenant returns req with the tenant it lists: its own, else the
+// one bound to ctx, set on a copy. It refuses two different tenants.
+func resolveListByTenant(ctx context.Context, req *ListByTenantRequest) (*ListByTenantRequest, error) {
+	bound := transport.TenantFromContext(ctx)
+	if req == nil || bound == "" || req.TenantID == bound {
+		return req, nil
+	}
+	if req.TenantID != "" {
+		return nil, errors.NewInvalidInput("objectstorage.ListByTenant",
+			"the request names tenant "+strconv.Quote(req.TenantID)+" and the context is bound to tenant "+strconv.Quote(bound))
+	}
+	resolved := *req
+	resolved.TenantID = bound
+	return &resolved, nil
 }
 
 func validateListByTenantRequest(req *ListByTenantRequest) error {

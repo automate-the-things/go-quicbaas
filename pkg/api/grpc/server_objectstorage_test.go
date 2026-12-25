@@ -544,8 +544,9 @@ func TestDeleteObject_Success(t *testing.T) {
 	server := NewObjectStorageServer(mockSvc).(*objectStorageServer)
 
 	req := &pb.DeleteObjectRequest{
-		Key:      "test/object1",
-		TenantId: "tenant1",
+		Key:       "test/object1",
+		TenantId:  "tenant1",
+		Permanent: true,
 	}
 
 	resp, err := server.DeleteObject(tenantctx.WithSystem(context.Background()), req)
@@ -571,6 +572,51 @@ func TestHeadObject_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, req.Key, resp.Key)
 	assert.True(t, resp.Exists)
+}
+
+// The gRPC responses carry the service's owner, times, backend, replica
+// count and delete outcome instead of dropping them.
+func TestObjectStorageServer_ResponsesCarryServiceMetadata(t *testing.T) {
+	created := time.Date(2026, 2, 3, 4, 5, 6, 7, time.UTC)
+	modified := created.Add(time.Minute)
+	mockSvc := &mockObjectStorageService{
+		getObjectFunc: func(_ context.Context, req *service.GetObjectRequest) (*service.GetObjectResponse, error) {
+			return &service.GetObjectResponse{
+				Key: req.Key, Value: []byte("v"), TenantID: "owner",
+				CreatedAt: created.UnixNano(), ModifiedAt: modified.UnixNano(), Backend: "s3-east",
+			}, nil
+		},
+		headObjectFunc: func(_ context.Context, req *service.HeadObjectRequest) (*service.HeadObjectResponse, error) {
+			return &service.HeadObjectResponse{Key: req.Key, Exists: true, TenantID: "owner", Backend: "s3-east", ReplicaCount: 3, CreatedAt: created.UnixNano()}, nil
+		},
+		deleteObjectFunc: func(_ context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
+			return &service.DeleteObjectResponse{Key: req.Key, Success: true, Permanent: req.Key == "ns:all"}, nil
+		},
+	}
+	server := NewObjectStorageServer(mockSvc).(*objectStorageServer)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	get, err := server.GetObject(ctx, &pb.GetObjectRequest{Key: "ns:a", TenantId: "owner"})
+	require.NoError(t, err)
+	assert.Equal(t, "owner", get.TenantId)
+	assert.Equal(t, "s3-east", get.Backend)
+	assert.Equal(t, created, get.CreatedAt.AsTime())
+	assert.Equal(t, modified, get.ModifiedAt.AsTime())
+
+	head, err := server.HeadObject(ctx, &pb.HeadObjectRequest{Key: "ns:a", TenantId: "owner"})
+	require.NoError(t, err)
+	assert.Equal(t, "owner", head.TenantId)
+	assert.Equal(t, "s3-east", head.Backend)
+	assert.Equal(t, int32(3), head.ReplicaCount)
+	assert.Equal(t, created, head.CreatedAt.AsTime())
+
+	del, err := server.DeleteObject(ctx, &pb.DeleteObjectRequest{Permanent: true, Key: "ns:all", TenantId: "owner"})
+	require.NoError(t, err)
+	assert.True(t, del.Permanent)
+	del, err = server.DeleteObject(ctx, &pb.DeleteObjectRequest{Permanent: true, Key: "ns:partial", TenantId: "owner"})
+	require.NoError(t, err)
+	assert.True(t, del.Deleted)
+	assert.False(t, del.Permanent)
 }
 
 // =============================================================================
@@ -667,7 +713,10 @@ func TestObjectStorageServer_NilService(t *testing.T) {
 	}{
 		{"PutObject", func() error { _, err := srv.PutObject(ctx, &pb.PutObjectRequest{Key: "k"}); return err }},
 		{"GetObject", func() error { _, err := srv.GetObject(ctx, &pb.GetObjectRequest{Key: "k"}); return err }},
-		{"DeleteObject", func() error { _, err := srv.DeleteObject(ctx, &pb.DeleteObjectRequest{Key: "k"}); return err }},
+		{"DeleteObject", func() error {
+			_, err := srv.DeleteObject(ctx, &pb.DeleteObjectRequest{Permanent: true, Key: "k"})
+			return err
+		}},
 		{"HeadObject", func() error { _, err := srv.HeadObject(ctx, &pb.HeadObjectRequest{Key: "k"}); return err }},
 		{"ListObjects", func() error { _, err := srv.ListObjects(ctx, &pb.ListObjectsRequest{}); return err }},
 		{"ListByTag", func() error { _, err := srv.ListByTag(ctx, &pb.ListByTagRequest{Tag: "t"}); return err }},
@@ -741,7 +790,10 @@ func TestObjectStorageServer_ValidationErrors(t *testing.T) {
 	}{
 		{"PutObject_EmptyKey", func() error { _, err := srv.PutObject(ctx, &pb.PutObjectRequest{Key: ""}); return err }},
 		{"GetObject_EmptyKey", func() error { _, err := srv.GetObject(ctx, &pb.GetObjectRequest{Key: ""}); return err }},
-		{"DeleteObject_EmptyKey", func() error { _, err := srv.DeleteObject(ctx, &pb.DeleteObjectRequest{Key: ""}); return err }},
+		{"DeleteObject_EmptyKey", func() error {
+			_, err := srv.DeleteObject(ctx, &pb.DeleteObjectRequest{Permanent: true, Key: ""})
+			return err
+		}},
 		{"HeadObject_EmptyKey", func() error { _, err := srv.HeadObject(ctx, &pb.HeadObjectRequest{Key: ""}); return err }},
 		{"ListByTag_EmptyTag", func() error { _, err := srv.ListByTag(ctx, &pb.ListByTagRequest{Tag: ""}); return err }},
 		{"ListByTenant_EmptyTenantID", func() error {
@@ -894,7 +946,10 @@ func TestObjectStorageServer_ServiceErrors(t *testing.T) {
 	}{
 		{"PutObject", func() error { _, err := srv.PutObject(ctx, &pb.PutObjectRequest{Key: "k"}); return err }},
 		{"GetObject", func() error { _, err := srv.GetObject(ctx, &pb.GetObjectRequest{Key: "k"}); return err }},
-		{"DeleteObject", func() error { _, err := srv.DeleteObject(ctx, &pb.DeleteObjectRequest{Key: "k"}); return err }},
+		{"DeleteObject", func() error {
+			_, err := srv.DeleteObject(ctx, &pb.DeleteObjectRequest{Permanent: true, Key: "k"})
+			return err
+		}},
 		{"HeadObject", func() error { _, err := srv.HeadObject(ctx, &pb.HeadObjectRequest{Key: "k"}); return err }},
 		{"ListObjects", func() error { _, err := srv.ListObjects(ctx, &pb.ListObjectsRequest{}); return err }},
 		{"ListByTag", func() error { _, err := srv.ListByTag(ctx, &pb.ListByTagRequest{Tag: "t"}); return err }},

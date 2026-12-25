@@ -36,6 +36,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -313,6 +315,56 @@ func TestTransport_SOPINRefusesForeignRedirect(t *testing.T) {
 	case <-foreignHit:
 		t.Fatal("the redirect target received the PIN-bound request")
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// An object put that the server redirects, with 307 or 308, to another
+// https origin is refused with Forbidden before anything reaches it, though
+// the request carries no credential header, and is not retried.
+func TestTransport_ObjectPutRefusesForeignRedirect(t *testing.T) {
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var foreignHits sync.Map
+			foreignAddr, shutdownForeign := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				foreignHits.Store(r.URL.Path, true)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer shutdownForeign()
+
+			var originCount int32
+			var mu sync.Mutex
+			addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				originCount++
+				mu.Unlock()
+				http.Redirect(w, r, "https://"+foreignAddr+r.URL.RequestURI(), code)
+			}))
+			defer shutdown()
+
+			cfg := testTransportConfig(t, addr)
+			cfg.MaxRetries = 3
+			cfg.RetryBackoff = time.Millisecond
+			tr, err := New(cfg)
+			require.NoError(t, err)
+			defer tr.Close()
+
+			_, err = objectstorage.NewClient(tr).PutObject(context.Background(), &objectstorage.PutObjectRequest{
+				Key: "docs:secret", Value: []byte("object data"), TenantID: "acme",
+			})
+			require.Error(t, err)
+			assert.True(t, sdkerrors.IsForbidden(err), "want Forbidden, got %v", err)
+			assert.Contains(t, err.Error(), "stays on its origin")
+
+			mu.Lock()
+			n := originCount
+			mu.Unlock()
+			assert.Equal(t, int32(1), n, "a refused redirect is not retried")
+			foreignHits.Range(func(k, _ any) bool {
+				t.Fatalf("the redirect target received an object request for %v", k)
+				return false
+			})
+		})
 	}
 }
 

@@ -23,7 +23,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
-const objectStorageEnabledEnv = "QUICBAAS_OBJECTSTORAGE_ENABLED"
+const objectStorageEnabledEnv = config.ObjectStorageEnabledEnv
 
 // unsetEnvForTest removes key from the environment for the duration of the
 // test and restores its previous value afterwards.
@@ -33,52 +33,60 @@ func unsetEnvForTest(t *testing.T, key string) {
 	require.NoError(t, os.Unsetenv(key))
 }
 
+// useDefaultConfig sets the package's cfg to a default configuration with
+// object storage enabled as given, and restores the previous cfg when the
+// test ends.
+func useDefaultConfig(t *testing.T, objectStorageEnabled bool) {
+	t.Helper()
+	orig := cfg
+	t.Cleanup(func() { cfg = orig })
+	cfg = config.Default()
+	cfg.ObjectStorage.Enabled = objectStorageEnabled
+}
+
 // TestParseSpecialEnvVars_ObjectStorageEnabledTrue pins that the daemon reads
-// QUICBAAS_OBJECTSTORAGE_ENABLED: a node configured only by environment (as a
+// config.ObjectStorageEnabledEnv: a node configured only by environment (as a
 // container node is) must start object storage.
 func TestParseSpecialEnvVars_ObjectStorageEnabledTrue(t *testing.T) {
-	cfg = config.Default()
-	cfg.ObjectStorage.Enabled = false
+	useDefaultConfig(t, false)
 	t.Setenv(objectStorageEnabledEnv, "true")
 
 	require.NoError(t, parseSpecialEnvVars())
 
 	assert.True(t, cfg.ObjectStorage.Enabled,
-		"QUICBAAS_OBJECTSTORAGE_ENABLED=true must enable object storage")
+		"%s=true must enable object storage", objectStorageEnabledEnv)
 }
 
 // TestParseSpecialEnvVars_ObjectStorageEnabledUnsetKeepsFile pins that an
 // unset variable leaves the value from the configuration file alone.
 func TestParseSpecialEnvVars_ObjectStorageEnabledUnsetKeepsFile(t *testing.T) {
 	for _, fileValue := range []bool{true, false} {
-		cfg = config.Default()
-		cfg.ObjectStorage.Enabled = fileValue
+		useDefaultConfig(t, fileValue)
 		unsetEnvForTest(t, objectStorageEnabledEnv)
 
 		require.NoError(t, parseSpecialEnvVars())
 
 		assert.Equal(t, fileValue, cfg.ObjectStorage.Enabled,
-			"an unset QUICBAAS_OBJECTSTORAGE_ENABLED must keep the file's value")
+			"an unset %s must keep the file's value", objectStorageEnabledEnv)
 	}
 }
 
 // TestParseSpecialEnvVars_ObjectStorageEnabledFalseOverridesFile pins that
 // "false" turns off object storage the configuration file turned on.
 func TestParseSpecialEnvVars_ObjectStorageEnabledFalseOverridesFile(t *testing.T) {
-	cfg = config.Default()
-	cfg.ObjectStorage.Enabled = true
+	useDefaultConfig(t, true)
 	t.Setenv(objectStorageEnabledEnv, "false")
 
 	require.NoError(t, parseSpecialEnvVars())
 
 	assert.False(t, cfg.ObjectStorage.Enabled,
-		"QUICBAAS_OBJECTSTORAGE_ENABLED=false must override the file's true")
+		"%s=false must override the file's true", objectStorageEnabledEnv)
 }
 
 // TestParseSpecialEnvVars_ObjectStorageEnabledMalformed pins that a malformed
 // value refuses the boot with an error that names the variable.
 func TestParseSpecialEnvVars_ObjectStorageEnabledMalformed(t *testing.T) {
-	cfg = config.Default()
+	useDefaultConfig(t, false)
 	t.Setenv(objectStorageEnabledEnv, "maybe")
 
 	err := parseSpecialEnvVars()

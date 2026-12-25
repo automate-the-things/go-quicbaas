@@ -102,6 +102,10 @@ func (r *ToolRegistry) registerObjectStorageTools() {
 					"type":        "string",
 					"description": "Tenant ID for access control",
 				},
+				"permanent": map[string]interface{}{
+					"type":        "boolean",
+					"description": "Must be true or omitted (any other value is refused): the server keeps no soft-deleted copy, so every delete is permanent; the result's permanent field reports whether every copy was removed",
+				},
 			},
 			"required": []string{"key"},
 		},
@@ -670,6 +674,13 @@ func (r *ToolRegistry) getObjectStorageService() (service.ObjectStorageService, 
 // Object CRUD Operations
 // =============================================================================
 
+// marshalObjectResult is marshalResult with numbers decoded as json.Number:
+// the service seeds object IDs from UnixNano, above the 2^53 a float64
+// holds exactly, so adjacent IDs would otherwise answer the same token.
+func marshalObjectResult(v interface{}) (interface{}, error) {
+	return marshalResultNumbers(v, true)
+}
+
 func (r *ToolRegistry) executeObjectPut(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	svc, err := r.getObjectStorageService()
 	if err != nil {
@@ -715,7 +726,7 @@ func (r *ToolRegistry) executeObjectPut(ctx context.Context, args map[string]int
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"key":        resp.Key,
 		"object_id":  resp.ObjectID,
 		"checksum":   hex.EncodeToString(resp.Checksum),
@@ -774,7 +785,7 @@ func (r *ToolRegistry) executeObjectGet(ctx context.Context, args map[string]int
 		result["tenant_id"] = resp.TenantID
 	}
 
-	return marshalResult(result)
+	return marshalObjectResult(result)
 }
 
 func (r *ToolRegistry) executeObjectDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -787,6 +798,14 @@ func (r *ToolRegistry) executeObjectDelete(ctx context.Context, args map[string]
 	if key == "" {
 		return nil, api.NewRequiredFieldError("key")
 	}
+	// Every delete is permanent: the server keeps no soft-deleted copy. An
+	// explicit permanent that is not true asks for something the server does
+	// not do, so it is refused rather than silently deleting for good.
+	if v, ok := args["permanent"]; ok {
+		if b, isBool := v.(bool); !isBool || !b {
+			return nil, api.NewInvalidInputError("permanent must be true or omitted: the server keeps no soft-deleted copy, so every delete is permanent")
+		}
+	}
 
 	req := &service.DeleteObjectRequest{
 		Key:      key,
@@ -798,11 +817,12 @@ func (r *ToolRegistry) executeObjectDelete(ctx context.Context, args map[string]
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"key":       resp.Key,
 		"success":   resp.Success,
 		"size":      resp.Size,
 		"timestamp": resp.Timestamp,
+		"permanent": resp.Permanent,
 	})
 }
 
@@ -852,7 +872,7 @@ func (r *ToolRegistry) executeObjectHead(ctx context.Context, args map[string]in
 		}
 	}
 
-	return marshalResult(result)
+	return marshalObjectResult(result)
 }
 
 // =============================================================================
@@ -947,7 +967,7 @@ func (r *ToolRegistry) executeObjectBatchPut(ctx context.Context, args map[strin
 		})
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"results":       results,
 		"success_count": successCount,
 		"fail_count":    failCount,
@@ -1022,7 +1042,7 @@ func (r *ToolRegistry) executeObjectBatchGet(ctx context.Context, args map[strin
 		results = append(results, result)
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"results":       results,
 		"success_count": successCount,
 		"fail_count":    failCount,
@@ -1085,7 +1105,7 @@ func (r *ToolRegistry) executeObjectBatchDelete(ctx context.Context, args map[st
 		})
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"results":       results,
 		"success_count": successCount,
 		"fail_count":    failCount,
@@ -1139,7 +1159,7 @@ func (r *ToolRegistry) executeObjectList(ctx context.Context, args map[string]in
 		objects = append(objects, item)
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"objects":     objects,
 		"next_cursor": resp.NextCursor,
 		"has_more":    resp.HasMore,
@@ -1189,7 +1209,7 @@ func (r *ToolRegistry) executeObjectListByTag(ctx context.Context, args map[stri
 		})
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"objects":     objects,
 		"next_cursor": resp.NextCursor,
 		"has_more":    resp.HasMore,
@@ -1242,7 +1262,7 @@ func (r *ToolRegistry) executeObjectListByTenant(ctx context.Context, args map[s
 		objects = append(objects, item)
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"objects":     objects,
 		"next_cursor": resp.NextCursor,
 		"has_more":    resp.HasMore,
@@ -1284,7 +1304,7 @@ func (r *ToolRegistry) executeObjectCopy(ctx context.Context, args map[string]in
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"key":        resp.Key,
 		"object_id":  resp.ObjectID,
 		"size":       resp.Size,
@@ -1350,7 +1370,7 @@ func (r *ToolRegistry) executeObjectReplicate(ctx context.Context, args map[stri
 		}
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"key":       resp.Key,
 		"status":    resp.Status,
 		"results":   results,
@@ -1391,7 +1411,7 @@ func (r *ToolRegistry) executeObjectMigrate(ctx context.Context, args map[string
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"key":                 resp.Key,
 		"source_backend":      resp.SourceBackend,
 		"target_backend":      resp.TargetBackend,
@@ -1433,7 +1453,7 @@ func (r *ToolRegistry) executeObjectArchive(ctx context.Context, args map[string
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"key":                  resp.Key,
 		"archive_store":        resp.ArchiveStore,
 		"success":              resp.Success,
@@ -1464,7 +1484,7 @@ func (r *ToolRegistry) executeObjectRestore(ctx context.Context, args map[string
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"key":         resp.Key,
 		"backend":     resp.Backend,
 		"success":     resp.Success,
@@ -1519,7 +1539,7 @@ func (r *ToolRegistry) executeObjectVerify(ctx context.Context, args map[string]
 		}
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"key":       resp.Key,
 		"valid":     resp.Valid,
 		"results":   results,
@@ -1600,7 +1620,7 @@ func (r *ToolRegistry) executeObjectSetPolicy(ctx context.Context, args map[stri
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"key":       resp.Key,
 		"success":   resp.Success,
 		"version":   resp.Version,
@@ -1660,7 +1680,7 @@ func (r *ToolRegistry) executeObjectGetPolicy(ctx context.Context, args map[stri
 		}
 	}
 
-	return marshalResult(result)
+	return marshalObjectResult(result)
 }
 
 // =============================================================================
@@ -1706,7 +1726,7 @@ func (r *ToolRegistry) executeObjectListBackends(ctx context.Context, args map[s
 		backends = append(backends, item)
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"backends":  backends,
 		"timestamp": resp.Timestamp,
 	})
@@ -1732,7 +1752,7 @@ func (r *ToolRegistry) executeObjectBackendHealth(ctx context.Context, args map[
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"name":       resp.Name,
 		"healthy":    resp.Healthy,
 		"latency":    resp.Latency,
@@ -1766,7 +1786,7 @@ func (r *ToolRegistry) executeObjectTenantUsage(ctx context.Context, args map[st
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"tenant_id":      resp.TenantID,
 		"object_count":   resp.ObjectCount,
 		"total_size":     resp.TotalSize,
@@ -1796,7 +1816,7 @@ func (r *ToolRegistry) executeObjectTenantQuotas(ctx context.Context, args map[s
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"tenant_id":          resp.TenantID,
 		"max_storage_bytes":  resp.MaxStorageBytes,
 		"max_object_size":    resp.MaxObjectSize,
@@ -1830,7 +1850,7 @@ func (r *ToolRegistry) executeObjectSetTenantQuotas(ctx context.Context, args ma
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	return marshalObjectResult(map[string]interface{}{
 		"tenant_id":  resp.TenantID,
 		"updated_at": resp.UpdatedAt,
 		"success":    true,

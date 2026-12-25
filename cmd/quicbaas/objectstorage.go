@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	stdlog "log"
@@ -33,18 +34,13 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 )
 
 // Object storage command flags.
 var (
 	// Common flags.
 	objectOutputFormat string
-
-	// TLS flags.
-	objectTLSEnabled bool
-	objectTLSCert    string
-	objectTLSKey     string
-	objectTLSCA      string
 
 	// Connection flags.
 	objectMaxRetries   int
@@ -74,7 +70,10 @@ var (
 	// Migrate/Replicate flags.
 	objectDestBackend  string
 	objectDeleteSource bool
-	objectSync         bool
+
+	// objectDeletePermanent is object delete's --permanent.
+	objectDeletePermanent bool
+	objectSync            bool
 
 	// Archive flags.
 	objectTargetStore       string
@@ -106,18 +105,13 @@ func newObjectStorageCommands() *cobra.Command {
 		Long: `Object storage commands for interacting with QuicBaaS distributed object storage.
 
 These commands allow you to store, retrieve, and manage objects with support for
-multi-tenancy, replication, archival, and policy-based lifecycle management.
-All commands connect to a running QuicBaaS server via gRPC.`,
+multi-tenancy, replication, archival, and policy-based lifecycle management.`,
 	}
 
 	// Add persistent flags for all object commands.
 	cmd.PersistentFlags().StringVar(&objectOutputFormat, "output", "table", "Output format (json, yaml, table, raw)")
 
-	// TLS flags.
-	cmd.PersistentFlags().BoolVar(&objectTLSEnabled, "tls", false, "Enable TLS")
-	cmd.PersistentFlags().StringVar(&objectTLSCert, "tls-cert", "", "TLS client certificate file")
-	cmd.PersistentFlags().StringVar(&objectTLSKey, "tls-key", "", "TLS client key file")
-	cmd.PersistentFlags().StringVar(&objectTLSCA, "tls-ca", "", "TLS CA certificate file")
+	// TLS comes from the root --tls, --tls-ca, --tls-cert and --tls-key flags.
 
 	// Connection flags.
 	cmd.PersistentFlags().IntVar(&objectMaxRetries, "max-retries", 3, "Maximum number of retry attempts")
@@ -202,11 +196,13 @@ Examples:
 
 // runObjectPutCommand executes the put command.
 func runObjectPutCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key, err := objectStorageKey(args[0])
+	if err != nil {
+		return err
+	}
 
 	// Read object data from file or stdin.
 	var data []byte
-	var err error
 
 	if objectFile != "" {
 		data, err = os.ReadFile(objectFile)
@@ -235,29 +231,29 @@ func runObjectPutCommand(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	client, err := objectStorageClientFactory()
+	client, release, err := objectSDKClientFactory()
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	req := &pb.PutObjectRequest{
+	req := &objectstorage.PutObjectRequest{
 		Key:         key,
 		Value:       data,
 		ContentType: objectContentType,
-		TenantId:    globalTenantID,
+		TenantID:    namedTenantID(),
 		Tags:        tags,
 	}
 
-	resp, err := client.ObjectStoragePutObject(ctx, req)
+	resp, err := client.PutObject(ctx, req)
 	if err != nil {
 		return formatError(err)
 	}
 
-	return formatObjectPutResponse(resp)
+	return formatObjectPutResponse(objectPutRespToProto(resp))
 }
 
 // newObjectGetCommand creates the get command.
@@ -288,27 +284,31 @@ Examples:
 
 // runObjectGetCommand executes the get command.
 func runObjectGetCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
-
-	client, err := objectStorageClientFactory()
+	key, err := objectStorageKey(args[0])
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+
+	client, release, err := objectSDKClientFactory()
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	req := &pb.GetObjectRequest{
+	req := &objectstorage.GetObjectRequest{
 		Key:             key,
-		TenantId:        globalTenantID,
+		TenantID:        namedTenantID(),
 		IncludeMetadata: objectIncludeMeta,
 	}
 
-	resp, err := client.ObjectStorageGetObject(ctx, req)
+	sdkResp, err := client.GetObject(ctx, req)
 	if err != nil {
 		return formatError(err)
 	}
+	resp := objectGetRespToProto(sdkResp)
 
 	if !resp.Found {
 		return errors.Newf(errors.ErrNotFound, "object get", "object not found: %s", key)
@@ -334,45 +334,56 @@ func newObjectDeleteCommand() *cobra.Command {
 		Long: `Delete an object from the distributed object storage system.
 
 Examples:
-  # Delete an object (soft delete by default)
-  quicbaas object delete mybucket/mykey
-
   # Permanently delete an object
-  quicbaas object delete mybucket/mykey --permanent`,
+  quicbaas object delete mybucket/mykey --permanent
+
+The server keeps no soft-deleted copy, so a delete without --permanent is
+refused before anything is deleted.`,
 		Args: cobra.ExactArgs(1),
 		RunE: runObjectDeleteCommand,
 	}
 
-	cmd.Flags().BoolVar(&objectDeleteSource, "permanent", false, "Permanently delete (bypass soft delete)")
+	cmd.Flags().BoolVar(&objectDeletePermanent, "permanent", false, "Permanently delete (the server supports no soft delete)")
 
 	return cmd
 }
 
+// errObjectSoftDeleteUnsupported refuses a delete without --permanent: the
+// server removes every copy and keeps no recoverable one.
+var errObjectSoftDeleteUnsupported = errors.New(errors.ErrInvalidInput, "object delete",
+	"soft delete is not supported: the server removes every copy of the object; pass --permanent to delete it")
+
 // runObjectDeleteCommand executes the delete command.
 func runObjectDeleteCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
-
-	client, err := objectStorageClientFactory()
+	key, err := objectStorageKey(args[0])
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+	if !objectDeletePermanent {
+		return errObjectSoftDeleteUnsupported
+	}
+
+	client, release, err := objectSDKClientFactory()
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	req := &pb.DeleteObjectRequest{
+	req := &objectstorage.DeleteObjectRequest{
 		Key:       key,
-		TenantId:  globalTenantID,
-		Permanent: objectDeleteSource,
+		TenantID:  namedTenantID(),
+		Permanent: true,
 	}
 
-	resp, err := client.ObjectStorageDeleteObject(ctx, req)
+	resp, err := client.DeleteObject(ctx, req)
 	if err != nil {
 		return formatError(err)
 	}
 
-	return formatObjectDeleteResponse(resp)
+	return formatObjectDeleteResponse(objectDeleteRespToProto(resp))
 }
 
 // newObjectHeadCommand creates the head command.
@@ -396,28 +407,31 @@ Examples:
 
 // runObjectHeadCommand executes the head command.
 func runObjectHeadCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
-
-	client, err := objectStorageClientFactory()
+	key, err := objectStorageKey(args[0])
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+
+	client, release, err := objectSDKClientFactory()
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	req := &pb.HeadObjectRequest{
+	req := &objectstorage.HeadObjectRequest{
 		Key:      key,
-		TenantId: globalTenantID,
+		TenantID: namedTenantID(),
 	}
 
-	resp, err := client.ObjectStorageHeadObject(ctx, req)
+	resp, err := client.HeadObject(ctx, req)
 	if err != nil {
 		return formatError(err)
 	}
 
-	return formatObjectHeadResponse(resp)
+	return formatObjectHeadResponse(objectHeadRespToProto(resp))
 }
 
 // =============================================================================
@@ -427,20 +441,24 @@ func runObjectHeadCommand(cmd *cobra.Command, args []string) error {
 // newObjectListCommand creates the list command.
 func newObjectListCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "list <bucket>",
-		Short: "List objects in a bucket",
-		Long: `List objects in a bucket with optional prefix filtering and pagination.
+		Use:   "list [bucket]",
+		Short: "List objects",
+		Long: `List the caller's tenant's objects, or those of one bucket, with optional
+prefix filtering and pagination.
 
 Examples:
-  # List all objects in a bucket
+  # List all objects
+  quicbaas object list
+
+  # List the objects of one bucket
   quicbaas object list mybucket
 
-  # List with prefix filter
+  # List the objects of one bucket under a prefix
   quicbaas object list mybucket --prefix images/
 
   # List with pagination
   quicbaas object list mybucket --limit 50`,
-		Args: cobra.ExactArgs(1),
+		Args: cobra.MaximumNArgs(1),
 		RunE: runObjectListCommand,
 	}
 
@@ -454,32 +472,34 @@ Examples:
 
 // runObjectListCommand executes the list command.
 func runObjectListCommand(cmd *cobra.Command, args []string) error {
-	namespace := args[0]
-
-	client, err := objectStorageClientFactory()
+	client, release, err := objectSDKClientFactory()
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	req := &pb.ListObjectsRequest{
-		Namespace:       namespace,
-		Prefix:          objectPrefix,
-		TenantId:        globalTenantID,
-		Limit:           objectLimit,
-		Cursor:          objectCursor,
-		IncludeMetadata: objectIncludeMeta,
+	bucket := ""
+	if len(args) == 1 {
+		bucket = args[0]
 	}
 
-	resp, err := client.ObjectStorageListObjects(ctx, req)
+	req := &objectstorage.ListObjectsRequest{
+		Prefix:      objectListPrefix(bucket, objectPrefix),
+		TenantID:    namedTenantID(),
+		Limit:       int(objectLimit),
+		Cursor:      objectCursor,
+		IncludeTags: objectIncludeMeta,
+	}
+
+	resp, err := client.ListObjects(ctx, req)
 	if err != nil {
 		return formatError(err)
 	}
 
-	return formatObjectListResponse(resp)
+	return formatObjectListResponse(objectListRespToProto(resp))
 }
 
 // newObjectListByTagCommand creates the list-by-tag command.
@@ -550,8 +570,12 @@ func newObjectListByTenantCommand() *cobra.Command {
 
 Examples:
   quicbaas object list-by-tenant --tenant tenant-123
-  quicbaas object list-by-tenant --tenant tenant-123 --limit 100`,
-		RunE: runObjectListByTenantCommand,
+  quicbaas object list-by-tenant --tenant tenant-123 --limit 100
+
+The tenant must be named with --tenant: the root flag's default tenant is
+not used, so a bare list-by-tenant is refused.`,
+		PreRunE: requireExplicitTenantFlag,
+		RunE:    runObjectListByTenantCommand,
 	}
 
 	cmd.Flags().Int32VarP(&objectLimit, "limit", "n", 100, "Maximum number of objects to return")
@@ -561,30 +585,44 @@ Examples:
 	return cmd
 }
 
+// errListByTenantNeedsTenant is returned when list-by-tenant runs without an
+// explicit --tenant flag.
+var errListByTenantNeedsTenant = stderrors.New("list-by-tenant requires an explicit --tenant")
+
+// requireExplicitTenantFlag refuses the command unless --tenant was given on
+// the command line, so the root flag's default tenant is never listed by
+// accident.
+func requireExplicitTenantFlag(cmd *cobra.Command, _ []string) error {
+	if f := cmd.Flags().Lookup("tenant"); f == nil || !f.Changed {
+		return errListByTenantNeedsTenant
+	}
+	return nil
+}
+
 // runObjectListByTenantCommand executes the list-by-tenant command.
 func runObjectListByTenantCommand(cmd *cobra.Command, args []string) error {
-	client, err := objectStorageClientFactory()
+	client, release, err := objectSDKClientFactory()
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	req := &pb.ListByTenantRequest{
-		TenantId:        globalTenantID,
-		Limit:           objectLimit,
-		Cursor:          objectCursor,
-		IncludeMetadata: objectIncludeMeta,
+	req := &objectstorage.ListByTenantRequest{
+		TenantID:    globalTenantID,
+		Limit:       int(objectLimit),
+		Cursor:      objectCursor,
+		IncludeTags: objectIncludeMeta,
 	}
 
-	resp, err := client.ObjectStorageListByTenant(ctx, req)
+	resp, err := client.ListByTenant(ctx, req)
 	if err != nil {
 		return formatError(err)
 	}
 
-	return formatObjectListByTenantResponse(resp)
+	return formatObjectListByTenantResponse(objectListByTenantRespToProto(resp, objectIncludeMeta))
 }
 
 // =============================================================================
@@ -618,8 +656,8 @@ Examples:
 
 // runObjectCopyCommand executes the copy command.
 func runObjectCopyCommand(cmd *cobra.Command, args []string) error {
-	sourceKey := args[0]
-	destKey := args[1]
+	sourceKey := objectKeyArg(args[0])
+	destKey := objectKeyArg(args[1])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -669,7 +707,7 @@ Examples:
 
 // runObjectArchiveCommand executes the archive command.
 func runObjectArchiveCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -719,7 +757,7 @@ Examples:
 
 // runObjectRestoreCommand executes the restore command.
 func runObjectRestoreCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -779,7 +817,7 @@ Examples:
 
 // runObjectVerifyCommand executes the verify command.
 func runObjectVerifyCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -830,7 +868,7 @@ Examples:
 
 // runObjectReplicateCommand executes the replicate command.
 func runObjectReplicateCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	// Support multiple destinations separated by comma.
 	targets := strings.Split(objectDestBackend, ",")
@@ -889,7 +927,7 @@ Examples:
 
 // runObjectMigrateCommand executes the migrate command.
 func runObjectMigrateCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -939,7 +977,7 @@ Examples:
 
 // runObjectMetadataGetCommand executes the metadata get command.
 func runObjectMetadataGetCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -987,7 +1025,7 @@ Examples:
 
 // runObjectMetadataUpdateCommand executes the metadata update command.
 func runObjectMetadataUpdateCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	// Parse policy from JSON.
 	var policyUpdate struct {
@@ -1215,25 +1253,23 @@ func createObjectStorageGRPCClient() (*grpc.Client, error) {
 		grpc.WithMaxRetryBackoff(5 * time.Second),
 	}
 
-	// Add TLS configuration. QuicBaaS bans insecure TLS — explicit CA
-	// trust required (via --tls-ca or mTLS via --tls-cert/--tls-key).
-	switch {
-	case objectTLSEnabled && objectTLSCert != "" && objectTLSKey != "":
-		opts = append(opts, grpc.WithTLS(objectTLSCert, objectTLSKey, objectTLSCA))
-	case objectTLSEnabled && objectTLSCA != "":
-		opt, err := grpcCAOnlyTLSOption(objectTLSCA)
-		if err != nil {
-			return nil, errors.Wrapf(err, errors.ErrConfiguration,
-				"createObjectStorageGRPCClient", "failed to load --tls-ca")
-		}
-		opts = append(opts, opt)
-	default:
+	// TLS follows the rule every other verb uses (buildTLSConfig): --tls-ca,
+	// else the data directory's CA, plus an optional --tls-cert/--tls-key
+	// client pair. gRPC always runs over TLS, so --tls adds nothing; with no
+	// CA and no client pair the connection is refused before dialing.
+	tlsCfg, err := buildTLSConfig()
+	if err != nil {
+		return nil, errors.Wrapf(err, errors.ErrConfiguration,
+			"createObjectStorageGRPCClient", "failed to load TLS configuration")
+	}
+	if tlsCfg == nil {
 		return nil, errors.Newf(
 			errors.ErrConfiguration,
 			"createObjectStorageGRPCClient",
-			"TLS is required for gRPC connections (use --tls-cert, --tls-key, and --tls-ca)",
+			"TLS is required for gRPC connections (use --tls-ca, or --tls-cert and --tls-key, or a data directory with certs/ca-chain.crt)",
 		)
 	}
+	opts = append(opts, grpc.WithTLSConfig(tlsCfg))
 
 	client, err := grpc.NewClient(address, opts...)
 	if err != nil {
@@ -1365,7 +1401,7 @@ func formatObjectDeleteResponse(resp *pb.DeleteObjectResponse) error {
 			if resp.Permanent {
 				fmt.Println("Deletion type: permanent")
 			} else {
-				fmt.Println("Deletion type: soft delete (recoverable)")
+				fmt.Println("Deletion type: catalog entry removed; a backend copy may remain")
 			}
 			if resp.DeletedAt != nil {
 				fmt.Printf("Deleted at: %s\n", resp.DeletedAt.AsTime().Format(time.RFC3339))

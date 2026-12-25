@@ -29,22 +29,23 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// embeddedServer manages the lifecycle of an embedded QuicBaaS server for CLI use.
 // embeddedDataDirEnv names a directory the CLI's embedded node keeps its
-// store in across invocations (an explicit --data-dir takes precedence and is
-// kept alike; storage.data_dir from a config file or the environment is not
-// read). Unset, each invocation boots a throwaway node in
-// a temporary directory removed at exit, so nothing one command writes is
-// there for the next. Set, the directory is created if missing and never
-// removed, so a put in one invocation is read by a get in the next.
+// store in across invocations. An explicit --data-dir takes precedence and is
+// kept alike. With neither, the object verbs keep their store under
+// <storage.data_dir>/embedded (embeddedObjectStateDir), and any other verb
+// boots a throwaway node in a temporary directory removed at exit, so nothing
+// it writes is there for the next. A named directory is created if missing and
+// never removed, so a put in one invocation is read by a get in the next.
 const embeddedDataDirEnv = "QUICBAAS_EMBEDDED_DATA_DIR"
 
 // embeddedDataDir returns the directory the embedded node stores its data in
-// and whether shutdown removes it. Only a directory the invocation names
-// explicitly is kept: the --data-dir flag on the command line, then
-// embeddedDataDirEnv. storage.data_dir from a config file or the environment
-// is a server's store, never the CLI's, so it is not read here. Without either
-// the store is temporary.
+// and whether shutdown removes it. The store is the first that is set of the
+// --data-dir flag on the command line, embeddedDataDirEnv and, for the object
+// verbs only, embeddedStateDir; it is claimed (claimEmbeddedDataDir) and kept.
+// storage.data_dir itself, from a config file or the environment, is a
+// server's store, never the CLI's: only the object verbs' own directory below
+// it is used. With none of the three the store is temporary. The caller holds
+// embeddedServerInitMu, which guards embeddedStateDir and the store's lock.
 func embeddedDataDir() (dir string, removeOnExit bool, err error) {
 	flagDir := ""
 	if f := rootCmd.PersistentFlags().Lookup("data-dir"); f != nil && f.Changed {
@@ -56,7 +57,7 @@ func embeddedDataDir() (dir string, removeOnExit bool, err error) {
 // embeddedDataDirFrom is embeddedDataDir with the --data-dir the command
 // line set (empty when it set none).
 func embeddedDataDirFrom(flagDir string) (dir string, removeOnExit bool, err error) {
-	for _, named := range []string{flagDir, os.Getenv(embeddedDataDirEnv)} {
+	for _, named := range []string{flagDir, os.Getenv(embeddedDataDirEnv), embeddedStateDir} {
 		if named == "" {
 			continue
 		}
@@ -159,6 +160,7 @@ func releaseEmbeddedDataDir() {
 	}
 }
 
+// embeddedServer manages the lifecycle of an embedded QuicBaaS server for CLI use.
 type embeddedServer struct {
 	server  *server.Server
 	service service.QuicBaaS
@@ -186,11 +188,10 @@ var embeddedServerInitMu sync.Mutex
 // synthesize a deployment identifier, which is forbidden because configuring a
 // real trust domain later would silently invalidate every certificate issued
 // under the guessed one. Nothing can be invalidated here: the value is fixed, so
-// a persistent store (--data-dir or embeddedDataDirEnv) reboots under the
-// domain it was issued under, which its marker records; a directory holding
-// any other store, or one issued under another domain, is refused
-// (claimEmbeddedDataDir), so a real deployment's store is never booted under
-// this domain; the node binds no listener, and its admin credential is never
+// a persistent store (embeddedDataDir) reboots under the domain it was issued
+// under, which its marker records; a directory holding any other store, or one
+// issued under another domain, is refused (claimEmbeddedDataDir), so a real
+// deployment's store is never booted under this domain; the node binds no listener, and its admin credential is never
 // presented to anything.
 //
 // `.invalid` is reserved by RFC 2606, so the value cannot collide with a real
@@ -234,6 +235,14 @@ func embeddedServerConfig(tempDir string) *config.Config {
 	// issue a usable admin certificate and refuses the boot — see
 	// embeddedCLITrustDomain.
 	cfg.IAM.SPIFFETrustDomain = embeddedCLITrustDomain
+	// The object verbs run on this node too. With object storage off the
+	// server skips the catalog manager and the embedded handler answers every
+	// object verb with service-not-configured. Enabled with no backend, the
+	// server creates one memory backend as the primary; a persistent store
+	// replaces it with one kept under the data directory
+	// (persistEmbeddedObjectStorage), so an object outlives the invocation
+	// that put it.
+	cfg.ObjectStorage.Enabled = true
 	// KMS on: the services that sign with a tenant key (policy documents)
 	// answer Unavailable on a node without one. Its keys live under the data
 	// directory, so a persistent store (embeddedDataDirEnv) keeps them.
@@ -270,6 +279,38 @@ func getOrCreateEmbeddedServer() (*embeddedServer, error) {
 	return srv, nil
 }
 
+// embeddedStateDir is the store the next embedded node uses when the
+// invocation names none: neither --data-dir nor embeddedDataDirEnv
+// (embeddedDataDir). The object verbs set it; empty, as for every other verb,
+// the store is temporary. Guarded by embeddedServerInitMu, which
+// getOrCreateEmbeddedServer holds while the node is created.
+var embeddedStateDir string
+
+// setEmbeddedStateDir sets the store the next embedded node uses when neither
+// --data-dir nor embeddedDataDirEnv names one ("" for a temporary one). A node
+// already running keeps its own.
+func setEmbeddedStateDir(dir string) {
+	embeddedServerInitMu.Lock()
+	defer embeddedServerInitMu.Unlock()
+	embeddedStateDir = dir
+}
+
+// persistEmbeddedObjectStorage gives the embedded node an object store that
+// outlives it: a local backend under dataDir/objects as the primary, beside
+// the catalog the node keeps in dataDir/data. Every persistent store gets it,
+// whichever verb starts the node. Without it the node would create a memory
+// backend and an object put by one invocation would be gone in the next.
+func persistEmbeddedObjectStorage(cfg *config.Config, dataDir string) {
+	cfg.ObjectStorage.Backends = map[string]*config.StorageBackendConfig{
+		"primary": {
+			Type:        "local",
+			Config:      map[string]string{"path": filepath.Join(dataDir, "objects")},
+			Description: "embedded CLI object store",
+		},
+	}
+	cfg.ObjectStorage.PrimaryBackend = "primary"
+}
+
 // createEmbeddedServer creates and starts a new embedded QuicBaaS server.
 func createEmbeddedServer() (*embeddedServer, error) {
 	dataDir, removeOnExit, err := embeddedDataDir()
@@ -290,6 +331,9 @@ func createEmbeddedServer() (*embeddedServer, error) {
 	}
 
 	cfg := embeddedServerConfig(dataDir)
+	if !removeOnExit {
+		persistEmbeddedObjectStorage(cfg, dataDir)
+	}
 
 	// Create server
 	srv, err := server.NewServer(cfg)

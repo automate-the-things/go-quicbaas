@@ -297,8 +297,12 @@ func BindStorageDirEnv(v *viper.Viper) {
 
 // decode unmarshals every source v holds into cfg through the decode
 // quicbaasd shares, which keeps the presence of a bare bootstrap.seed or
-// bootstrap.seed_trust key that the decoder alone would read as absent.
+// bootstrap.seed_trust key that the decoder alone would read as absent. The
+// object storage variable is normalized first, so the decoder reads a boolean.
 func decode(v *viper.Viper, cfg *Config) error {
+	if err := NormalizeObjectStorageEnv(); err != nil {
+		return err
+	}
 	ReplaceSetLists(v, cfg)
 	return bootstrapdecode.Decode(v, cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust)
 }
@@ -402,7 +406,7 @@ func (l *Loader) applyEnvironmentOverrides(cfg *Config) error {
 		EnvDuration("QUICBAAS_ORCHESTRATION_HEARTBEAT_TIMEOUT", &cfg.Orchestration.HeartbeatTimeout),
 
 		// Object storage and backup
-		EnvBool("QUICBAAS_OBJECTSTORAGE_ENABLED", &cfg.ObjectStorage.Enabled),
+		ApplyObjectStorageEnv(cfg),
 		EnvBool("QUICBAAS_BACKUP_ENABLED", &cfg.Backup.Enabled),
 		EnvDuration("QUICBAAS_BACKUP_TIMEOUT", &cfg.Backup.Timeout),
 

@@ -1,0 +1,47 @@
+### Breaking
+
+- The node's environment variable for object storage is
+  `QUICBAAS_OBJECT_STORAGE_ENABLED` and no other (#1673). The spelling
+  `QUICBAAS_OBJECTSTORAGE_ENABLED` is no longer read, and a node that still
+  sets it gets no warning: rename it in the node's environment.
+- `quicbaas object` changes with the move to the Go SDK (#1673):
+  - `object delete` needs `--permanent`. The server keeps no soft-deleted
+    copy, so a delete without the flag is refused before anything is deleted.
+  - The object-level `--tls`, `--tls-cert`, `--tls-key` and `--tls-ca` flags
+    are gone. The root flags apply by the rule every other verb uses:
+    `--tls-ca`, else the data directory's CA, plus an optional client pair.
+  - `object list [bucket]` takes zero or one argument; `--prefix` narrows
+    within the bucket.
+  - `object list-by-tenant` needs an explicit `--tenant`.
+  - Keys are typed and shown as `<bucket>/<key>`.
+
+### Changed
+
+- Six `quicbaas object` verbs run through the Go SDK on every transport
+  (#1673): `put`, `get`, `delete`, `head`, `list` and `list-by-tenant`. The
+  other verbs are not served yet and answer with an unsupported-transport
+  error: `list-by-tag`, `metadata get`, `metadata update`, `copy`, `archive`,
+  `restore`, `verify`, `replicate`, `migrate`, `stats`, `lifecycle set` and
+  `lifecycle get`.
+- With `--transport embedded` the object verbs keep their objects in the store
+  that `--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names, else under
+  `embedded` in the configured `storage.data_dir`.
+- The SDK's object `ListByTenant` lists the tenant bound to the context when
+  the request names none, and refuses a request that names another one.
+- The SDK's REST and MCP object transports refuse a redirect that leaves the
+  configured server.
+- The REST `GET /api/v1/objects/by-tenant/{tenant}` route needs `objstore:list` instead of
+  `objstore:get`.
+- GetObject and HeadObject carry the tenant, the times, the backend and the
+  replica count. DeleteObject reports `permanent`. REST GET and HEAD send them
+  as headers, including `X-Tenant-ID`. REST GET sends `X-Object-Tags` only
+  with `?metadata=true`. A tag-encoding failure answers with the standard
+  internal-error body.
+- The SDK's REST object transport sends requests over https only (plain http
+  only to a loopback host). The gRPC and MCP transports send put and delete
+  once and retry only reads.
+- MCP `object_delete` refuses a `permanent` argument that is present and not
+  `true`.
+- `QUICBAAS_OBJECT_STORAGE_ENABLED` accepts `yes`, `on`, `no` and `off` in any
+  case besides `true`, `1`, `false` and `0`, also over a config file that sets
+  `object_storage.enabled`. Any other value refuses the start.

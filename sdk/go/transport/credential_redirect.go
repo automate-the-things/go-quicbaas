@@ -18,9 +18,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/origin"
 )
 
 // ErrInsecureRedirect is wrapped by the error an HTTP-based transport (REST,
@@ -69,21 +69,6 @@ func HasCredentialHeader(h http.Header) bool {
 // redirect hop the first request's context, so the mark holds for the chain.
 func carriesCredential(req *http.Request) bool {
 	return HasCredentialHeader(req.Header) || bodysecret.Marked(req.Context())
-}
-
-// redirectHostPort returns u's lower-cased host and its port, the scheme's
-// default port when u names none.
-func redirectHostPort(u *url.URL) string {
-	port := u.Port()
-	if port == "" {
-		switch strings.ToLower(u.Scheme) {
-		case "https":
-			port = "443"
-		case "http":
-			port = "80"
-		}
-	}
-	return strings.ToLower(u.Hostname()) + ":" + port
 }
 
 // CredentialRedirectPolicy wraps prev, an http.Client CheckRedirect (nil for
@@ -138,7 +123,7 @@ func checkCredentialRedirect(first, to *url.URL) error {
 	if to.Scheme != "https" {
 		return fmt.Errorf("%w: scheme %q: %s", ErrInsecureRedirect, to.Scheme, bodysecret.Origin(to))
 	}
-	if to.Host != first.Host || redirectHostPort(to) != redirectHostPort(first) {
+	if to.Host != first.Host || origin.HostPort(to) != origin.HostPort(first) {
 		return fmt.Errorf("%w: host %q differs from %q: %s", ErrInsecureRedirect, to.Host, first.Host, bodysecret.Origin(to))
 	}
 	return nil
