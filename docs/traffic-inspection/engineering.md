@@ -71,20 +71,33 @@ authority key and verifies no chain of its own.
 - A tenant has at most one inspection authority, made when the tenant first
   turns inspection on, separate from its identity authority. Its key stays
   in go-xkms.
-- An inspecting point makes its own key and obtains a signing certificate
-  for it through a control-plane member. The certificate lives one hour,
+- An inspecting point's key is generated and held in go-xkms's key backend
+  on the point's node, through `sdk/go`. It is never exported, lives as long
+  as its signing certificate and is destroyed with it.
+- The point obtains a signing certificate for that key through a
+  control-plane member. The certificate lives one hour,
   signs server certificates only, and is issued only while the node's
   attestation is good. The member lists the host names that tenant approved
   for the workloads on that node, and they become the certificate's name
   constraints. Where the tenant's rules allow any host there is no finite
   list; the certificate then has no name constraint and the record says so.
+- A certificate for a name is minted by go-xkms's certificate authority
+  code, through `sdk/go`, signing with the point's key in the key backend.
+  go-quicbaas generates no key, signs no certificate and holds no
+  certificate issuer of its own.
 - A minted certificate lives no longer than the signing certificate and is
   kept for its name until it expires.
-- The host delivers to an instance two bundles: the identity bundle of the
-  unit runtime contract, and a bundle of roots for outside hosts. The
-  tenant's inspection authority is put only into the second, only for that
-  tenant's instances, and only while inspection is on for them. It is never
-  in the bundle an instance uses to check the platform or another unit.
+- The key types, signatures and hashes of the signing certificate and of a
+  minted certificate are identified parameters of go-xkms
+  `inspection-authority`, negotiated per the cryptographic agility contract
+  (go-xkms `docs/crypto-agility/engineering.md`). This page fixes none.
+- The host delivers the tenant's inspection authority certificate to an
+  instance as the inspection bundle of the unit runtime contract
+  ([native-descriptor/engineering.md](../native-descriptor/engineering.md)
+  §4.7): a file of its own beside the identity files, only for that
+  tenant's instances and only while inspection is on for them. It holds no
+  key and is never added to the trust bundle, which an instance uses to
+  check the platform or another unit.
 - When an inspecting point cannot renew its signing certificate, inspected
   connections are refused. Nothing falls back to uninspected.
 
@@ -121,7 +134,8 @@ path prefixes allowed.
 - A request with a secret's handle is made by a control-plane member
   ([extension host](../plugin-host/engineering.md) §10). The member applies
   the same rules, budgets and record; nothing is minted, because the member
-  is the TLS client.
+  is the TLS client. No detection engine sees such a request: engines are
+  consumed at `node` (§7), and a member hands a request to none.
 
 ## 6. The record and the budgets
 
@@ -131,8 +145,12 @@ path prefixes allowed.
 | Inspection off | Each connection | The time, the plugin or unit, the tenant, the host, the port, the bytes, the duration |
 
 - No record holds a body or a query.
-- The record is the tenant's. Where the operator's policy required
-  inspection, the operator reads it too.
+- A record is an entry in the tenant's audit log (`audit-logging`). It is
+  kept for the audit log's retention and counts in the tenant's usage.
+  Where the operator's policy required inspection, the operator reads it
+  too.
+- An inspected connection whose record cannot be written is refused.
+  Nothing passes unrecorded.
 - A budget is requests a minute and bytes a day for a destination and a
   tenant. Over budget is refused and recorded.
 
@@ -147,6 +165,9 @@ An engine is a provider of the extension point `inspection-engine`
   allow or refuse. It changes nothing.
 - If it fails or does not answer in time, the traffic is refused, unless
   the tenant's document says `pass` for that engine.
+- An engine sees only what an inspecting point on a node reads. A request
+  with a secret's handle is sent by a control-plane member and reaches no
+  engine (§5).
 - Version 1 ships the point and no engine of ours.
 
 ## 8. Building an allow list
@@ -180,7 +201,8 @@ An engine is a provider of the extension point `inspection-engine`
 
 - The inspection code is one package, pure Go, linked by the host's egress
   path and exported through `sdk/go` so that a layer above links the same
-  code. There is no second implementation.
+  code. There is no second implementation. It holds no cryptographic code
+  of its own: keys and signing are go-xkms's (§3).
 - A plugin, a container and an agent session's sandbox take the same path, the same documents, the same record and the same tools of §8. What differs is only how the connection reaches the host: a plugin asks on its channel, any other unit dials.
 - A connection is inspected once, by the point that knows whose it is.
 - A connection that is not inspected never reaches the package. Address and
@@ -194,10 +216,11 @@ An engine is a provider of the extension point `inspection-engine`
 - Outbound traffic stops for an instance whose evidence stops being good.
   For a node whose attestation fails, its signing certificate is not
   renewed and its link is dropped at once.
-- The operator's ceiling may carry a deny list
+- The operator's admission policy may carry a deny list of hosts, in the
+  `egress` field of the `plugin-admission` policy kind
   ([capability grant](../plugin-capabilities/engineering.md) §7). It wins
-  over every allow. It is part of the ceiling and not a policy document, so
-  documents still only add up.
+  over every allow. It is not a `workload-network` document: those still
+  only add up, and none of them lifts a denied host.
 - For a workload that is not a plugin package, the ceiling, the deny list
   and the requirement of inspection are the operator's configuration
   ([policy model](../service-policy/engineering.md) §5), which a tenant's
