@@ -23,7 +23,8 @@
   `sdk/go/client/dynamicsecrets` (`Security().DynamicSecrets()`). The SDK
   method runs on whichever transport the client was built with; the embedded
   transport registers every method below under `quicbaas.Secrets/<Method>` and
-  `quicbaas.DynamicSecrets/<Method>`.
+  `quicbaas.DynamicSecrets/<Method>`; `GetWithBytes` runs as
+  `quicbaas.Secrets/GetData`.
 - **Permission**: `resource:action` from
   `pkg/api/rest/routes_permissions_generated.go`,
   `pkg/api/grpc/authz_mapping.go` and `pkg/api/mcp/authz_qrdb.go`. The
@@ -107,7 +108,7 @@ one concurrent caller gets `generated: true`.
 | `encoding` | yes | `base64`, `hex`, `numeric` or `raw`. |
 | `tenant_id` | no | As for Store. |
 
-Response: `secret_id`, `data` (the value is under the key `value`),
+Response: `secret_id`, `data` (the value, base64-encoded),
 `generated`, `version`, `timestamp`. A stored secret whose recorded length or
 encoding differs from the request is refused, and its value is not returned.
 
@@ -137,7 +138,7 @@ takes `start_version`. Each event is a `SecretChange`: `path`, `change_type`
 |---|---|---|
 | `POST /api/v1/secrets/{path}?action=rotate` | `data`, `metadata` | `secret_id`, `old_version`, `new_version`, `timestamp` |
 | `POST /api/v1/secrets/{path}?action=rollback` | `version` | `secret_id`, `new_version`, `timestamp` |
-| `PUT /api/v1/secrets/{path}/status` | `status`: `enabled` or `disabled` | `secret_id`, `old_status`, `new_status`, `timestamp` |
+| `PUT /api/v1/secrets/{path}/status` | `status`: `enabled`, `disabled` or `deleted` | `secret_id`, `old_status`, `new_status`, `timestamp` |
 | `POST /api/v1/secrets/{path}/enable`, `.../disable` | none | as for `PUT .../status` |
 | `DELETE /api/v1/secrets/{path}` | none; `permanent=true` or `destroy=true` deletes permanently | `secret_id`, `deleted`, `timestamp` |
 
