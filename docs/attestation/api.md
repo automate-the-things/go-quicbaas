@@ -89,9 +89,7 @@ Send exactly one of the two. A certificate must be a CA certificate. A name has
 
 `appraise-quote` also reads `launch_log` (the node measurement log of a measured
 launch) and `pcr_bank` (the bank the PCRs were quoted in, such as `sha256`). The
-result then has a `launch-log` check. These two fields exist on the REST and QUIC
-route only; gRPC, the Unix socket, MCP and the SDK request type do not carry them:
-`MISSING`.
+result then has a `launch-log` check. Both fields are optional. No CLI flag sends them.
 
 ### Answers and errors
 
