@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/kmstenant"
@@ -63,6 +64,27 @@ func (m kmsScopeCryptoManager) Decrypt(ctx context.Context, keyID string, cipher
 	return sealed.Ciphertext, nil
 }
 
+// kmsScopeManager keeps the status a whole-key enable or disable sets, which
+// kmstenant.Manager drops.
+type kmsScopeManager struct{ *kmstenant.Manager }
+
+func (m kmsScopeManager) setState(ctx context.Context, keyID string, state kms.KeyState) error {
+	key, err := m.GetKey(ctx, keyID)
+	if err != nil {
+		return err
+	}
+	key.(*kms.KeyMetadata).State = state
+	return nil
+}
+
+func (m kmsScopeManager) EnableKey(ctx context.Context, keyID string) error {
+	return m.setState(ctx, keyID, kms.KeyStateEnabled)
+}
+
+func (m kmsScopeManager) DisableKey(ctx context.Context, keyID string) error {
+	return m.setState(ctx, keyID, kms.KeyStateDisabled)
+}
+
 type kmsScopeCall func(context.Context, map[string]interface{}) (interface{}, error)
 
 // TestKMSToolsAreTenantScoped proves that the encrypt, decrypt, key
@@ -75,7 +97,7 @@ func TestKMSToolsAreTenantScoped(t *testing.T) {
 	svc, err := service.NewServiceBuilder().
 		WithConfig(&service.ServiceConfig{NodeID: 1, RequestTimeout: 5 * time.Second}).
 		WithRaftNode(&kmsScopeRaftNode{}).
-		WithKMSManager(manager).
+		WithKMSManager(kmsScopeManager{manager}).
 		WithCryptoManager(kmsScopeCryptoManager{keys: manager}).
 		WithKVStoreProvider(func(uint64) interface{} { return store }).
 		Build()
@@ -140,12 +162,9 @@ func TestKMSToolsAreTenantScoped(t *testing.T) {
 		})
 	}
 
-	// The owner's verbs work by name, and a disable takes effect.
-	for _, status := range []string{"disabled", "enabled"} {
-		_, err = r.executeKMSKeyStatusUpdate(owner, map[string]interface{}{
-			"key_id": kmstenant.KeyName, "version": float64(1), "status": status,
-		})
-		require.NoError(t, err)
+	// listedStatus reads the status of the key's one version.
+	listedStatus := func(t *testing.T) string {
+		t.Helper()
 		listed, err := r.executeKMSKeyVersions(owner, map[string]interface{}{"key_id": kmstenant.KeyName})
 		require.NoError(t, err)
 		raw, err := json.Marshal(listed)
@@ -159,6 +178,29 @@ func TestKMSToolsAreTenantScoped(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &got))
 		require.Len(t, got.Versions, 1)
 		require.Equal(t, uint64(1), got.Versions[0].Version)
-		require.Equal(t, status, got.Versions[0].Status)
+		return got.Versions[0].Status
+	}
+
+	// Without a version the update sets the status of the whole key. This
+	// runs before any update of version 1, whose own status would then be the
+	// one listed.
+	for _, status := range []string{"disabled", "enabled"} {
+		_, err = r.executeKMSKeyStatusUpdate(owner, map[string]interface{}{
+			"key_id": kmstenant.KeyName, "status": status,
+		})
+		require.NoError(t, err)
+		key, err := svc.KMS().GetKey(owner, &service.GetKeyRequest{KeyID: kmstenant.KeyName})
+		require.NoError(t, err)
+		require.Equal(t, status, string(key.Metadata.Status), "status of the key")
+		require.Equal(t, status, listedStatus(t), "status of the key's version")
+	}
+
+	// The owner's verbs work by name, and a disable of a version takes effect.
+	for _, status := range []string{"disabled", "enabled"} {
+		_, err = r.executeKMSKeyStatusUpdate(owner, map[string]interface{}{
+			"key_id": kmstenant.KeyName, "version": float64(1), "status": status,
+		})
+		require.NoError(t, err)
+		require.Equal(t, status, listedStatus(t))
 	}
 }
