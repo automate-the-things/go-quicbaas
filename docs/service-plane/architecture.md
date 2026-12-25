@@ -25,9 +25,9 @@ three libraries:
 - `go.podman.io/storage` for layer unpack;
 - runc `libcontainer` for create, start, kill and delete.
 
-The agent offers it for container jobs. A second runtime,
-`orchestration.ExecContainerRuntime`, calls the Docker or Podman command and
-is the one the agent's `--container-runtime` setting selects. What each
+The agent registers it, but no `--container-runtime` value selects it and `auto`
+never takes it. Container jobs run on `orchestration.ExecContainerRuntime`, which
+calls the Docker or Podman command that `--container-runtime` selects. What each
 does today is in
 [agent-fleet: Container runtime](../agent-fleet/architecture.md#container-runtime).
 
@@ -112,8 +112,8 @@ that runs there as a separate process. This includes a single-node deployment.
 - **Builds.** `make build-agent` builds the agent with `CGO_ENABLED=1`, and
   `make build-agent-fips` its FIPS twin.
 - **Bind address.** `fleet serve` binds `127.0.0.1:9091` unless `--bind` names
-  another address. `fleet deploy` binds the advertised host, never the
-  wildcard.
+  another address. `fleet deploy` binds the advertised host by default; it binds
+  a wildcard only when `--bind` names one.
 - **Work-dir lock.** The owner label on containers is the work dir, and each
   startup sweep (`SweepOwned`) removes every container that carries its label.
   Each runtime therefore takes an exclusive lock on its work dir at startup. A
@@ -144,10 +144,13 @@ in the SDK as `SDK().Compute().Services()`.
 **Composition.** A node serves the verbs only when the program that builds it
 passes `server.WithServicePlane` a `ServicePlaneRuntime`; there is no
 configuration key for it. Its `Verifier` is the only trust in manifests.
-Without a `Launcher` the node runs each instance as one container through the
-host's Docker or Podman; that launcher refuses a unit with more than one
-container, one with an `env`, `secret` or `parameter` volume, and one that names a
-probe or a restart policy. It attaches a service's volumes through the provider in
+Without a `Launcher` the node runs each instance through the host's Docker or
+Podman, with the `init`, `main` and `sidecar` containers of its unit. That
+launcher refuses more than one container when the engine has no sandbox. It
+refuses a `secret` volume and an environment variable that references a secret.
+It refuses a reference to a parameter (as a variable or a volume) when the node
+does not measure its launches, and in a unit of more than one container. It
+refuses a probe and a restart policy. It attaches a service's volumes through the provider in
 `ServicePlaneRuntime.Volumes`: see
 [Service volumes](../orchestration/architecture.md#service-volumes).
 
@@ -197,8 +200,9 @@ another ID is reissued and the old one revoked. Undeploy revokes the
 certificates, removes the role and destroys what was stored.
 
 *Planned:* secrets released only against the instance's launch measurement
-(`unit-identity`), more than one container in a unit on the node's own launcher
-(`unit-composition`), and more than one replica (`service-scale`).
+(`unit-identity`), the rest of unit composition (`unit-composition`: the node's
+own launcher already runs a unit of several containers on an engine with a
+sandbox), and more than one replica (`service-scale`).
 
 **Placement** reuses `pkg/scheduler/placement`, with the service as the
 placement group. It does not use the fleet `PlacementSpec` of row

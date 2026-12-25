@@ -10,7 +10,7 @@ A unit that runs to completion. Completions, parallelism and a retry limit are d
 ## On main
 
 - `pkg/serviceplane/job.go` has the signed `JobManifest`, `SignJob`, `VerifyJob` and the job's `PlacementRequest`.
-- Nothing runs a job: there is no job verb and no `service-job` scheduler handler.
+- `pkg/serviceplane/job_run.go` has `DeployJob`, `UndeployJob`, `GetJob`, `ListJobs` and `RunJob`. `DeployJob` files a scheduler job, and the built-in `service-job` handler (`pkg/scheduler/handlers/service_job.go`) runs it and records the unit's result. No transport or CLI command serves these verbs.
 
 ## Acceptance
 
