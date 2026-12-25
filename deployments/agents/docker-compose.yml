@@ -26,10 +26,9 @@ services:
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
-      # Secrets require a seal.
+      # Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=agents-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
     volumes:
       - quicbaas-agents-data:/data
       - quicbaas-agents-logs:/var/log/quicbaas
