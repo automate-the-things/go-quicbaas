@@ -128,11 +128,20 @@ func (h *IAMHandler) CreateTenant(w http.ResponseWriter, r *http.Request) {
 		IsolationType      qrdbsdk.TenantIsolationType `json:"isolation_type,omitempty"`
 		EngineQuotas       json.RawMessage             `json:"engine_quotas,omitempty"`
 		EngineEntitlements json.RawMessage             `json:"engine_entitlements,omitempty"`
+		// Description, Metadata and Status are not stored yet: they are
+		// parsed only so a create that sets one is refused (#3524).
+		Description string                 `json:"description,omitempty"`
+		Metadata    map[string]interface{} `json:"metadata,omitempty"`
+		Status      *json.RawMessage       `json:"status,omitempty"`
 	}
 
 	if err := json.Unmarshal(body, &req); err != nil {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "invalid JSON body"))
+		return
+	}
+	if err := iam.CheckTenantFieldsStored(req.Description != "", len(req.Metadata) > 0, req.Status != nil); err != nil {
+		refuseUnstoredTenantFields(w, r, err)
 		return
 	}
 
@@ -339,6 +348,15 @@ func (h *IAMHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, r, http.StatusOK, tenant)
 }
 
+// refuseUnstoredTenantFields answers a tenant create or update that sets a
+// field the tenant does not store with the coded refusal every other transport
+// returns, keeping the field names the sentinel alone does not carry (#1518).
+func refuseUnstoredTenantFields(w http.ResponseWriter, r *http.Request, err error) {
+	refused := iam.ErrTenantFieldNotStored
+	RespondError(w, r, refused.Code.HTTPStatus(),
+		&errors.QBError{Code: refused.Code, Op: refused.Op, Err: err})
+}
+
 // UpdateTenant handles PUT /api/v1/tenants/{tenant_id} - Update a tenant.
 func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -381,11 +399,7 @@ func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := iam.CheckTenantFieldsStored(req.Description != "", len(req.Metadata) > 0, req.Status != nil); err != nil {
-		// Answer with the coded refusal every other transport returns,
-		// keeping the field names the sentinel alone does not carry (#1518).
-		refused := iam.ErrTenantFieldNotStored
-		RespondError(w, r, refused.Code.HTTPStatus(),
-			&errors.QBError{Code: refused.Code, Op: refused.Op, Err: err})
+		refuseUnstoredTenantFields(w, r, err)
 		return
 	}
 
