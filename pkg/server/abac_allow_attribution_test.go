@@ -57,7 +57,8 @@ func TestPEPCheck_NamesTheDecidingPolicy(t *testing.T) {
 		{name: "deny by policy", subject: "mallory", wantPolicy: "block-mallory"},
 		{name: "default deny", subject: "bob"},
 	}
-	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenant)
+	ctx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), tenant),
+		&qrdbsdk.Identity{Subject: "resolver", TenantID: tenant})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			resp, err := engine.Evaluate(ctx, &iam.CheckRequest{
@@ -164,6 +165,132 @@ func TestABACAllowAttribution_EvaluatorOrder(t *testing.T) {
 				converted = append(converted, c)
 			}
 			policy, rule := newABACAllowAttribution(converted).allowedBy(ctx, identity, "kv/orders", "read")
+			assert.Equal(t, tt.wantPolicy, policy)
+			assert.Equal(t, tt.wantRule, rule)
+		})
+	}
+}
+
+// attributionVisibilityServer syncs a system-tenant grant for alice and an
+// acme grant for bob, both on kv/**, with tenants acme and globex.
+func attributionVisibilityServer(t *testing.T) *Server {
+	t.Helper()
+	s, _ := newABACTestServer(t, true)
+	storage := &abacTestPolicies{byTenant: map[string][]*iam.Policy{
+		qrdbsdk.SystemTenantID: {abacTestPolicy("platform-grant", qrdbsdk.SystemTenantID, "alice", "kv/**", iam.EffectAllow)},
+		"acme":                 {abacTestPolicy("acme-grant", "acme", "bob", "kv/**", iam.EffectAllow)},
+	}}
+	tenants := &abacTestTenants{tenants: []*iam.Tenant{{ID: "acme"}, {ID: "globex"}}}
+	require.NoError(t, newQRDBABACSync(s, tenants, storage).Sync(context.Background()))
+	return s
+}
+
+// A tenant caller allowed by a system-tenant policy learns that a system
+// policy granted the request, not that policy's or rule's name (#2944).
+func TestPEPCheck_TenantCallerAllowedBySystemPolicy_NamesWithheld(t *testing.T) {
+	s := attributionVisibilityServer(t)
+	engine := iam.NewPolicyEngine(iam.PolicyEngineOptions{
+		Storage:        iam.NewMemoryStorage(),
+		RBACAuthorizer: newQRDBPEPRBACAuthorizer(s),
+	})
+	ctx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), "acme"),
+		&qrdbsdk.Identity{Subject: "resolver", TenantID: "acme"})
+
+	resp, err := engine.Evaluate(ctx, &iam.CheckRequest{
+		Subject:  iam.Subject{ID: "alice", TenantID: "acme", Authenticated: true},
+		Resource: "kv/orders",
+		Action:   "read",
+	})
+	require.NoError(t, err)
+	require.True(t, resp.Allowed, "the system-tenant policy grants alice")
+	assert.Equal(t, systemPolicyAttribution, resp.MatchedPolicy)
+	assert.Empty(t, resp.MatchedRule)
+	assert.NotContains(t, resp.Reason, "platform-grant")
+
+	// The tenant's own policy is still named to its own caller.
+	resp, err = engine.Evaluate(ctx, &iam.CheckRequest{
+		Subject:  iam.Subject{ID: "bob", TenantID: "acme", Authenticated: true},
+		Resource: "kv/orders",
+		Action:   "read",
+	})
+	require.NoError(t, err)
+	require.True(t, resp.Allowed)
+	assert.Equal(t, "acme-grant", resp.MatchedPolicy)
+	assert.Equal(t, "allow-bob", resp.MatchedRule)
+}
+
+// A tenant caller that names a system-tenant subject in its check request,
+// as the REST body and the MCP tenant_id argument let it, still sees no
+// system policy's names: disclosure follows the authenticated caller, not
+// the subject the request names (#2944).
+func TestPEPCheck_TenantCallerNamingSystemSubject_NamesWithheld(t *testing.T) {
+	s := attributionVisibilityServer(t)
+	engine := iam.NewPolicyEngine(iam.PolicyEngineOptions{
+		Storage:        iam.NewMemoryStorage(),
+		RBACAuthorizer: newQRDBPEPRBACAuthorizer(s),
+	})
+	ctx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), "acme"),
+		&qrdbsdk.Identity{Subject: "resolver", TenantID: "acme"})
+
+	resp, err := engine.Evaluate(ctx, &iam.CheckRequest{
+		Subject:  iam.Subject{ID: "alice", TenantID: qrdbsdk.SystemTenantID, Authenticated: true},
+		Resource: "kv/orders",
+		Action:   "read",
+	})
+	require.NoError(t, err)
+	require.True(t, resp.Allowed, "the system-tenant policy grants alice")
+	assert.Equal(t, systemPolicyAttribution, resp.MatchedPolicy)
+	assert.Empty(t, resp.MatchedRule)
+	assert.NotContains(t, resp.Reason, "platform-grant")
+	assert.NotContains(t, resp.Reason, "allow-alice")
+}
+
+// AllowedBy names a policy only to an authenticated caller of the policy's
+// tenant or of the system tenant; every other caller, and a context with no
+// authenticated caller, gets a fixed label and no rule. The subject's own
+// tenant never widens what the caller sees.
+func TestQRDBPEPRBACAuthorizer_AllowedBy_TenantVisibility(t *testing.T) {
+	pep := newQRDBPEPRBACAuthorizer(attributionVisibilityServer(t))
+	base := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	as := func(tenant string) context.Context {
+		return qrdbsdk.WithIdentity(base, &qrdbsdk.Identity{Subject: "resolver", TenantID: tenant})
+	}
+	tests := []struct {
+		name       string
+		ctx        context.Context
+		subject    *iam.Subject
+		wantPolicy string
+		wantRule   string
+	}{
+		{name: "tenant caller, system policy", ctx: as("acme"), subject: &iam.Subject{ID: "alice", TenantID: "acme"},
+			wantPolicy: systemPolicyAttribution},
+		{name: "tenant caller naming a system subject, system policy", ctx: as("acme"),
+			subject:    &iam.Subject{ID: "alice", TenantID: qrdbsdk.SystemTenantID},
+			wantPolicy: systemPolicyAttribution},
+		{name: "tenant caller naming a system subject by legacy alias", ctx: as("acme"),
+			subject:    &iam.Subject{ID: "alice", Tenant: qrdbsdk.SystemTenantID},
+			wantPolicy: systemPolicyAttribution},
+		{name: "no authenticated caller, system subject", ctx: base,
+			subject:    &iam.Subject{ID: "alice", TenantID: qrdbsdk.SystemTenantID},
+			wantPolicy: systemPolicyAttribution},
+		{name: "caller bound to no tenant, system subject", ctx: as(""),
+			subject:    &iam.Subject{ID: "alice", TenantID: qrdbsdk.SystemTenantID},
+			wantPolicy: systemPolicyAttribution},
+		{name: "no authenticated caller, acme policy", ctx: base, subject: &iam.Subject{ID: "bob", TenantID: "acme"},
+			wantPolicy: foreignPolicyAttribution},
+		{name: "system caller, system policy", ctx: as(qrdbsdk.SystemTenantID), subject: &iam.Subject{ID: "alice", TenantID: "acme"},
+			wantPolicy: "platform-grant", wantRule: "allow-alice"},
+		{name: "own tenant caller, own policy", ctx: as("acme"), subject: &iam.Subject{ID: "bob", TenantID: "acme"},
+			wantPolicy: "acme-grant", wantRule: "allow-bob"},
+		{name: "other tenant caller naming an acme subject", ctx: as("globex"), subject: &iam.Subject{ID: "bob", TenantID: "acme"},
+			wantPolicy: foreignPolicyAttribution},
+		{name: "system caller, acme policy", ctx: as(qrdbsdk.SystemTenantID), subject: &iam.Subject{ID: "bob", TenantID: "acme"},
+			wantPolicy: "acme-grant", wantRule: "allow-bob"},
+		{name: "no grant names nothing", ctx: as("acme"), subject: &iam.Subject{ID: "carol", TenantID: "acme"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy, rule := pep.AllowedBy(tt.ctx, tt.subject, "kv/orders", "read")
 			assert.Equal(t, tt.wantPolicy, policy)
 			assert.Equal(t, tt.wantRule, rule)
 		})

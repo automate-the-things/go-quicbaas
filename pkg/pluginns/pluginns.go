@@ -85,7 +85,7 @@ var projectLabels = map[string]struct{}{
 var coreProtoSecondLabels = map[string]struct{}{
 	"v1": {}, "account": {}, "agents": {}, "attestation": {}, "barrier": {},
 	"ceremony": {}, "certificate": {}, "common": {}, "dynamicsecrets": {},
-	"embedding": {}, "fido2": {}, "fleet": {}, "iam": {}, "kms": {},
+	"embedding": {}, "fido2": {}, "fleet": {}, "iam": {}, "idp": {}, "kms": {},
 	"login": {}, "messaging": {}, "objectstorage": {}, "ociregistry": {},
 	"ollama": {}, "orchestrator": {}, "parameterstore": {}, "piv": {},
 	"policydocs": {}, "project": {}, "prompt": {}, "rag": {}, "registry": {},
