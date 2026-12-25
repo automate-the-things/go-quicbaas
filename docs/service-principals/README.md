@@ -5,7 +5,7 @@
 
 ## Scope
 
-Every service in go-quicbaas is a service principal record: go-quicbaas's own service, each service outside the core, an OAuth client, a service a tenant deploys, and a plugin. None is identified or granted in code. The install step makes each built-in service's principal and role with the installer's own permissions, from the permissions the release declares, and a plugin's principal is made the same way when the plugin is enabled. A plugin has one principal for each tenant that enabled it, given authority only by the plugin host from the signed grant and usable only on the plugin channel. The record itself is go-qrdb's (`service-principals`).
+Every service in go-quicbaas is a service principal record: go-quicbaas's own service, each service outside the core, an OAuth client, a service a tenant deploys, and a plugin. None is identified or granted in code. The install step makes each built-in service's principal and role from the declaration inside the signed release: exactly that list, for exactly the service it names, by a caller that needs only the permission to install; at first boot the declarations travel in the signed seed, which the init step writes and signs locally where none is supplied. A plugin's principal is made when the plugin is enabled, with the permissions of the one who enables it. A plugin has one principal for each tenant that enabled it, given authority only by the plugin host from the signed grant and usable only on the plugin channel. The record itself is go-qrdb's (`service-principals`).
 
 ## Acceptance
 
