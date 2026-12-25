@@ -472,6 +472,7 @@ func (f *WebAuthnServiceFactory) buildService(ctx context.Context, tenantID stri
 		return nil, err
 	}
 	logger := f.tenantLogger(tenantID)
+	f.carryOverLegacyCredentials(ctx, tenantID, creds, logger)
 	writeThrough, err := f.newFactorWriteThrough(creds, users, tenantID)
 	if err != nil {
 		return nil, err
@@ -484,6 +485,64 @@ func (f *WebAuthnServiceFactory) buildService(ctx context.Context, tenantID stri
 		CredentialStore: writeThrough,
 		Logger:          logger,
 	})
+}
+
+// carryOverLegacyCredentials moves tenantID's passkeys out of the keyspace an
+// earlier version kept every tenant's passkeys in and into creds. It runs
+// before the store serves a ceremony and is repeatable: a passkey already moved
+// is not moved again, and one owned in another tenant stays where it is until
+// that tenant's store opens.
+//
+// It works for the tenant and not for the caller whose ceremony happens to open
+// the store, so it drops that caller's principal and outlives its request. The
+// owner lookup is the client's own Users, which finds only users of the bound
+// tenant: go-qrdb has no lookup of a user by ID across tenants, so a passkey of
+// another tenant and one whose owner is gone are both reported as an owner not
+// found here. Neither is a fault of this tenant's store.
+//
+// A passkey that cannot be moved is logged and stays in place; it does not keep
+// the tenant from the passkeys its store already holds.
+func (f *WebAuthnServiceFactory) carryOverLegacyCredentials(ctx context.Context, tenantID string, creds xkmssdk.WebAuthnCredentialStore, logger *slog.Logger) {
+	client := f.params.InProcessQRDB
+	if client == nil {
+		return
+	}
+	ctx = qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.WithoutCancel(ctx), tenantID), nil)
+	report, err := xkmssdk.MigrateWebAuthnLegacyCredentials(ctx, xkmswebauthn.LegacyCredentialMigration{
+		Legacy:   client.KV(),
+		Users:    client.Users(),
+		TenantID: tenantID,
+		Store:    creds,
+	})
+	ownerElsewhere, cause := legacyCredentialFailures(report, err)
+	counts := []any{"migrated", report.Migrated, "skipped", report.Skipped,
+		"owner_not_in_tenant", ownerElsewhere, "failed", report.Failed - ownerElsewhere}
+	switch {
+	case cause != nil:
+		logger.WarnContext(ctx, "passkeys of an earlier version were not all carried over", append(counts, "error", cause)...)
+	case report.Migrated > 0 || ownerElsewhere > 0:
+		logger.InfoContext(ctx, "passkeys of an earlier version carried over", counts...)
+	}
+}
+
+// legacyCredentialFailures separates the passkeys whose owner is not a user of
+// the tenant from the ones that could not be moved. cause is the first of the
+// latter, or err when the run failed without reaching a passkey, and nil when
+// nothing went wrong.
+func legacyCredentialFailures(report xkmswebauthn.CredentialMigrationReport, err error) (ownerElsewhere int, cause error) {
+	for _, failure := range report.Failures {
+		var unresolved *xkmswebauthn.CredentialOwnerUnresolvedError
+		var notFound *qrdbtransport.UserNotFoundError
+		if errors.As(failure, &unresolved) && errors.As(failure, &notFound) {
+			ownerElsewhere++
+		} else if cause == nil {
+			cause = failure
+		}
+	}
+	if cause == nil && len(report.Failures) == 0 {
+		cause = err
+	}
+	return ownerElsewhere, cause
 }
 
 // tenantLogger returns the logger every per-tenant WebAuthn component in this
