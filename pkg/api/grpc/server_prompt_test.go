@@ -44,7 +44,7 @@ func (p fixedPromptProvider) Prompts() *service.PromptService { return p.svc }
 func promptRig(t *testing.T) (*PromptServer, *pt.Fixture) {
 	t.Helper()
 	f := pt.New(t)
-	return NewPromptServer(fixedPromptProvider{svc: f.Service}, sdlcTestLogger(t)), f
+	return NewPromptServer(fixedPromptProvider{svc: f.Service}, createOrchestratorGRPCTestLogger()), f
 }
 
 // promptCtx is a call from the fixture's author in tenant.
@@ -194,8 +194,8 @@ func TestPromptServer_UnreachableBackendIsUnavailable(t *testing.T) {
 
 func TestPromptServer_UnmountedIsUnavailable(t *testing.T) {
 	servers := map[string]*PromptServer{
-		"nil provider": NewPromptServer(nil, sdlcTestLogger(t)),
-		"no store":     NewPromptServer(fixedPromptProvider{}, sdlcTestLogger(t)),
+		"nil provider": NewPromptServer(nil, createOrchestratorGRPCTestLogger()),
+		"no store":     NewPromptServer(fixedPromptProvider{}, createOrchestratorGRPCTestLogger()),
 	}
 	ctx := promptCtx(pt.Tenant)
 	addr := charterAt("tenant")

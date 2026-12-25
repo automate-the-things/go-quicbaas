@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package grpc
+package api
 
 import (
 	"context"
@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -464,7 +465,7 @@ func TestSDLCServer_AttentionRefusesWithoutTheModule(t *testing.T) {
 }
 
 func TestAttentionConverters(t *testing.T) {
-	if attentionItemToProto(nil) != nil || facetsToProto(nil) != nil {
+	if attentionItemToProto(nil) != nil || grpcapi.FacetsToProto(nil) != nil {
 		t.Fatal("nil must stay nil")
 	}
 	item := attentionItemToProto(&sdlc.AttentionItem{ID: "t1", Kind: sdlc.AttentionKind("parked_task"), Attempts: 2,
@@ -472,7 +473,7 @@ func TestAttentionConverters(t *testing.T) {
 	if item.GetId() != "t1" || item.GetAttempts() != 2 || len(item.GetActions()) != 2 || !item.GetRulingPosted() || item.GetCreatedAt() != 10 {
 		t.Fatalf("item = %+v", item)
 	}
-	facets := facetsToProto(orchestration.Facets{"kind": {"parked_task": 3}})
+	facets := grpcapi.FacetsToProto(orchestration.Facets{"kind": {"parked_task": 3}})
 	if facets["kind"].GetCounts()["parked_task"] != 3 {
 		t.Fatalf("facets = %+v", facets)
 	}

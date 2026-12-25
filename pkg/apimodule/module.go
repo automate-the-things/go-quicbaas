@@ -190,6 +190,7 @@ import (
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	sdlcapi "github.com/jeremyhahn/go-quicbaas/pkg/sdlc/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -899,7 +900,7 @@ func (m *Module) bind() (*grpcServers, error) {
 	// the module is disabled.
 	built.registry = grpcapi.NewRegistryServer(svc.Registry())
 	built.services = grpcapi.NewServicesServer(svc.Services())
-	built.sdlc = grpcapi.NewSDLCServer(svc, m.log)
+	built.sdlc = sdlcapi.NewSDLCServer(svc, m.log)
 
 	// OCIRegistryService carries /v2 exchanges into the REST server's
 	// registry handler, resolved per call, so the registry's own gates run

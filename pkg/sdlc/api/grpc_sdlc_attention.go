@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package grpc
+package api
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -40,7 +41,7 @@ func (s *SDLCServer) ListAttention(ctx context.Context, req *pb.ListAttentionReq
 	if err != nil {
 		return nil, err
 	}
-	page, err := pageFromRPC(req.GetLimit(), req.GetOffset(), req.GetSort(), req.GetQ())
+	page, err := grpcapi.PageFromRPC(req.GetLimit(), req.GetOffset(), req.GetSort(), req.GetQ())
 	if err != nil {
 		return nil, err
 	}
@@ -48,18 +49,18 @@ func (s *SDLCServer) ListAttention(ctx context.Context, req *pb.ListAttentionReq
 		ProjectID: req.GetProjectId(), Kind: sdlc.AttentionKind(req.GetKind()),
 	}, page)
 	if err != nil {
-		return nil, convertListError(err, convertSDLCError)
+		return nil, grpcapi.ListStatusError(err, convertSDLCError)
 	}
 	items := make([]*pb.AttentionItem, 0, len(result.Items))
 	for _, item := range result.Items {
 		items = append(items, attentionItemToProto(item))
 	}
 	response := &pb.ListAttentionResponse{
-		Items: items, Total: pageInt32(result.Total), Limit: pageInt32(result.Limit),
-		Offset: pageInt32(result.Offset), Facets: facetsToProto(result.Facets),
+		Items: items, Total: grpcapi.PageInt32(result.Total), Limit: grpcapi.PageInt32(result.Limit),
+		Offset: grpcapi.PageInt32(result.Offset), Facets: grpcapi.FacetsToProto(result.Facets),
 	}
 	if result.HasNext {
-		response.NextOffset = pageInt32(result.NextOffset)
+		response.NextOffset = grpcapi.PageInt32(result.NextOffset)
 	}
 	return response, nil
 }
@@ -116,7 +117,7 @@ func attentionItemToProto(item *sdlc.AttentionItem) *pb.AttentionItem {
 		BlockKind: string(item.BlockKind), Condition: string(item.Condition),
 		Question: item.Question, Recommendation: item.Recommendation, Truncated: item.Truncated,
 		RulingPosted: item.RulingPosted, Message: item.Message, Severity: item.Severity,
-		CreatedAt: item.CreatedAt, StatusChangedAt: item.StatusChangedAt, Attempts: pageInt32(item.Attempts),
+		CreatedAt: item.CreatedAt, StatusChangedAt: item.StatusChangedAt, Attempts: grpcapi.PageInt32(item.Attempts),
 		Actions: actions,
 	}
 }
