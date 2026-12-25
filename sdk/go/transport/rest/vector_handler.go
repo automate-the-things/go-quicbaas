@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -770,26 +771,33 @@ func (h *vectorHandler) handleListVectors(ctx context.Context, req interface{}) 
 	}
 
 	endpoint := "/api/v1/vector/namespaces/" + sdkReq.Namespace + "/vectors"
-	params := []string{}
+	q := url.Values{}
 	if sdkReq.PageSize > 0 {
-		params = append(params, "page_size="+vectorItoa(int(sdkReq.PageSize)))
+		q.Set("limit", strconv.Itoa(int(sdkReq.PageSize)))
 	}
 	if sdkReq.PageToken != "" {
-		params = append(params, "page_token="+sdkReq.PageToken)
+		// The server's page token is the offset of the next page.
+		offset, err := strconv.Atoi(sdkReq.PageToken)
+		if err != nil || offset < 0 {
+			return nil, errors.NewInvalidInput("vectorHandler.handleListVectors",
+				"page token is not one this server returned")
+		}
+		q.Set("offset", strconv.Itoa(offset))
 	}
 	if sdkReq.IncludeVectors {
-		params = append(params, "include_vectors=true")
+		q.Set("include_vectors", "true")
 	}
 	if sdkReq.IncludeMetadata {
-		params = append(params, "include_metadata=true")
+		q.Set("include_metadata", "true")
 	}
-	if len(params) > 0 {
-		endpoint += "?" + strings.Join(params, "&")
+	if len(q) > 0 {
+		endpoint += "?" + q.Encode()
 	}
 
 	var wire struct {
 		Vectors []struct {
 			ID        string            `json:"id"`
+			Vector    []float32         `json:"vector,omitempty"`
 			Metadata  map[string]string `json:"metadata,omitempty"`
 			Version   int64             `json:"version"`
 			CreatedAt time.Time         `json:"created_at,omitempty"`
@@ -813,6 +821,7 @@ func (h *vectorHandler) handleListVectors(ctx context.Context, req interface{}) 
 		out.Vectors = append(out.Vectors, &vector.VectorEntity{
 			ID:        v.ID,
 			Namespace: sdkReq.Namespace,
+			Vector:    v.Vector,
 			Version:   v.Version,
 			Metadata:  v.Metadata,
 			CreatedAt: v.CreatedAt,
