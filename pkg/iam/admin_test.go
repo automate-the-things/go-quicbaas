@@ -412,9 +412,13 @@ func TestAdminManager_CreateAssignment(t *testing.T) {
 				assert.NoError(t, err)
 				require.NotNil(t, assignment)
 
-				// Verify audit log was created
-				assert.Len(t, auditLogger.events, 1)
+				// Verify the attempt was recorded and then resolved as a
+				// success once stored (#3853 finding 3).
+				require.Len(t, auditLogger.events, 2)
 				assert.Equal(t, "admin.assignment.create", auditLogger.events[0].Action)
+				assert.Equal(t, AuditOutcomePending, auditLogger.events[0].Outcome)
+				assert.Equal(t, "admin.assignment.create", auditLogger.events[1].Action)
+				assert.Equal(t, AuditOutcomeSuccess, auditLogger.events[1].Outcome)
 
 				if tt.validate != nil {
 					tt.validate(t, assignment)
@@ -1316,8 +1320,11 @@ func TestAdminManager_StartImpersonation(t *testing.T) {
 
 				// Verify audit log was created and names the authenticated
 				// caller as the actor (go-quicbaas#383).
-				assert.Len(t, auditLogger.events, 1)
+				require.Len(t, auditLogger.events, 2)
 				assert.Equal(t, "admin.impersonation.start", auditLogger.events[0].Action)
+				assert.Equal(t, AuditOutcomePending, auditLogger.events[0].Outcome)
+				assert.Equal(t, AuditOutcomeSuccess, auditLogger.events[1].Outcome)
+				assert.Equal(t, auditLogger.events[0].ID, auditLogger.events[1].Details["resolves_event_id"])
 				require.NotNil(t, auditLogger.events[0].Actor)
 				assert.Equal(t, strconv.FormatUint(tt.actor, 10), auditLogger.events[0].Actor.UserID)
 
@@ -2996,9 +3003,12 @@ func TestAdminManager_ImpersonationAuditLogging(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Verify start event
-	require.Len(t, auditLogger.events, 1)
+	// Verify start event: the attempt, then its resolution as a success.
+	require.Len(t, auditLogger.events, 2)
 	startEvent := auditLogger.events[0]
+	assert.Equal(t, AuditOutcomePending, startEvent.Outcome)
+	assert.Equal(t, AuditOutcomeSuccess, auditLogger.events[1].Outcome)
+	assert.Equal(t, session.ID, auditLogger.events[1].ImpersonationSessionID)
 	assert.Equal(t, "admin.impersonation.start", startEvent.Action)
 	assert.Equal(t, session.ID, startEvent.ImpersonationSessionID)
 	assert.Equal(t, session.ID, startEvent.CorrelationID)

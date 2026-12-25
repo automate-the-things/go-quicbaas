@@ -1,0 +1,220 @@
+# Traffic inspection
+
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-24
+> Conflicts with this document are defects. Fix them here first.
+
+How a tenant sees inside its own outbound TLS: the switch, the tenant's
+inspection authority, what the inspecting point checks and records, the
+detection engines, and the tools that build an allow list. Rows
+`traffic-inspection`, `plugin-egress`, `plugin-secrets` and `unit-network`
+cite it and do not restate it.
+
+Related contracts: egress and secrets by handle
+([plugin-host/engineering.md](../plugin-host/engineering.md) §10); the policy
+model ([service-policy/engineering.md](../service-policy/engineering.md)); the
+capability grant
+([plugin-capabilities/engineering.md](../plugin-capabilities/engineering.md));
+the unit runtime contract
+([native-descriptor/engineering.md](../native-descriptor/engineering.md) §4.7);
+the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+
+## 1. Two states
+
+Every hop is encrypted in both.
+
+| Hop | Inspection off (the default) | Inspection on |
+|---|---|---|
+| Workload to host | The workload's own TLS to the outside host. For a plugin it is carried inside the channel's mutual TLS 1.3 | The workload's TLS to the inspecting point, which answers with a minted certificate. For a plugin it is carried inside the channel's mutual TLS 1.3 |
+| Host to outside host | The same session, end to end | The inspecting point's own TLS 1.3 session, the real certificate checked first |
+| What the platform decides by | Host and port | Host, port, method and path |
+
+Plaintext exists in one place: the memory of the inspecting code, while a
+request passes. Nothing is stored but the record (§6), and the record holds
+no body.
+
+## 2. The switch
+
+A policy document of kind `inspection`
+([policy model](../service-policy/engineering.md) §2), signed by the
+tenant's key like every other.
+
+| Field | Holds | Default |
+|---|---|---|
+| `selector` | The workloads it applies to: a plugin id, or a selector of the policy model | Every workload of the tenant |
+| `destinations` | The hosts it applies to | Every approved host |
+| `mode` | `on` or `off` | `off` when no document exists |
+| `bypass` | Hosts never inspected | Empty |
+| `engines` | The detection engines that see the traffic (§7), each with what happens when it fails: `refuse` or `pass` | None; `refuse` |
+| `budgets` | Requests a minute and bytes a day, for each destination | None |
+
+- Inspection is off by default. A tenant's administrator turns it on for
+  the tenant, for a plugin or for a destination.
+- The operator's configuration may require inspection for the deployment.
+  A tenant's document only tightens: it turns inspection on, never off
+  where the operator requires it, and its bypass list does not exceed the
+  operator's.
+- A rule by method or path on a host (§5) turns inspection on for that host.
+- Every change of the switch is audited with who made it. It is a new
+  generation for the tenant's instances, because their bundle changes (§3).
+- A destination that pins a key of its own or asks the workload for a
+  client certificate cannot be inspected. It goes on the bypass list or is
+  refused.
+- Never inspected, whatever is written: a name at or under a trusted domain
+  of the deployment. Traffic to the platform's own names ends in the
+  platform's proxies with genuine certificates.
+
+## 3. The tenant's authority
+
+The authority is go-xkms's (`inspection-authority`). go-quicbaas holds no
+authority key and verifies no chain of its own.
+
+- A tenant has at most one inspection authority, made when the tenant first
+  turns inspection on, separate from its identity authority. Its key stays
+  in go-xkms.
+- An inspecting point makes its own key and obtains a signing certificate
+  for it through a control-plane member. The certificate lives one hour,
+  signs server certificates only, and is issued only while the node's
+  attestation is good. The member lists the host names that tenant approved
+  for the workloads on that node, and they become the certificate's name
+  constraints. Where the tenant's rules allow any host there is no finite
+  list; the certificate then has no name constraint and the record says so.
+- A minted certificate lives no longer than the signing certificate and is
+  kept for its name until it expires.
+- The host delivers to an instance two bundles: the identity bundle of the
+  unit runtime contract, and a bundle of roots for outside hosts. The
+  tenant's inspection authority is put only into the second, only for that
+  tenant's instances, and only while inspection is on for them. It is never
+  in the bundle an instance uses to check the platform or another unit.
+- When an inspecting point cannot renew its signing certificate, inspected
+  connections are refused. Nothing falls back to uninspected.
+
+## 4. An inspected connection
+
+1. The workload asks for a connection to an approved host, or opens one
+   that the network under the node steers to an inspecting point.
+2. The connection must open with a TLS handshake that names the approved
+   host. Anything else to an inspected destination is refused.
+3. The inspecting point resolves the name and checks the address as the
+   egress path does ([extension host](../plugin-host/engineering.md) §10),
+   opens TLS 1.3 to the outside host, and checks its certificate against
+   go-xkms's roots and, where the manifest pins a key, against the pin. A
+   failure refuses the connection; nothing is passed with a warning.
+4. Only then does it answer the workload with a certificate minted for that
+   name.
+5. It reads each request, applies the rules (§5) and the budgets, hands it
+   to the engines (§7), writes the record (§6) and sends it on.
+
+QUIC to an inspected destination is refused, so a client uses TLS.
+
+## 5. Rules by method and path
+
+A `host` peer of a `workload-network` egress rule may carry an `http` block
+([policy model](../service-policy/engineering.md) §4): the methods and the
+path prefixes allowed.
+
+- A path is normalised once before it is matched. A request whose path does
+  not normalise cleanly is refused.
+- HTTP/1.1 and HTTP/2 are read. After a WebSocket upgrade the stream is
+  carried as bytes.
+- A manifest's `egress` entry may carry the same block as the publisher's
+  request; a tenant's grant narrows it and never widens it.
+- A request with a secret's handle is made by a control-plane member
+  ([extension host](../plugin-host/engineering.md) §10). The member applies
+  the same rules, budgets and record; nothing is minted, because the member
+  is the TLS client.
+
+## 6. The record and the budgets
+
+| State | One record for | Holds |
+|---|---|---|
+| Inspection on | Each request | The time, the plugin or unit, the tenant, the host, the method, the path without its query, the status, the sizes |
+| Inspection off | Each connection | The time, the plugin or unit, the tenant, the host, the port, the bytes, the duration |
+
+- No record holds a body or a query.
+- The record is the tenant's. Where the operator's policy required
+  inspection, the operator reads it too.
+- A budget is requests a minute and bytes a day for a destination and a
+  tenant. Over budget is refused and recorded.
+
+## 7. Detection engines
+
+An engine is a provider of the extension point `inspection-engine`
+([extension host](../plugin-host/engineering.md) §2), consumed at `node`.
+
+- An engine is a plugin of a verified publisher. Only the tenant can grant
+  it, because it sees the tenant's plaintext.
+- It receives each request and response as they pass and returns a verdict:
+  allow or refuse. It changes nothing.
+- If it fails or does not answer in time, the traffic is refused, unless
+  the tenant's document says `pass` for that engine.
+- Version 1 ships the point and no engine of ours.
+
+## 8. Building an allow list
+
+| Tool | For whom | What it does |
+|---|---|---|
+| The refused list | A tenant's administrator, an operator | A live feed of refused requests for each plugin and tenant: the host and port, and with inspection on the method and path; how often, first and last seen |
+| Allow | A tenant's administrator | For one entry: proposes the narrowest rule that would have allowed it, shows it, and on confirmation writes it as a signed change to the tenant's grant |
+| Learning, publisher | A plugin's developer | In the test host, `quicbaas plugin run --learn` records every destination the plugin reaches and writes the manifest's `egress` list for review |
+| Learning, tenant | A tenant's administrator | For a stated time, one hour by default and 24 at most, what the tenant's own rules would refuse is permitted and recorded. At the end rules are proposed; nothing applies until the administrator approves. Starting and ending it is audited |
+
+- None of them goes beyond the plugin's signed manifest and the operator's
+  ceiling ([capability grant](../plugin-capabilities/engineering.md) §7). A
+  request outside the manifest is in the list, flagged, and cannot be
+  allowed: the publisher ships a version that asks for it.
+- The always-refused addresses, the operator's deny list and the rule for
+  private addresses hold during learning.
+- An entry shows a host's registered domain and its plain form. Entries are
+  grouped, so one request is not buried under many.
+- The same tools serve a tenant's own units and their `workload-network`
+  documents.
+
+## 9. Where it runs
+
+| Workload | Its way out | Inspected by |
+|---|---|---|
+| A plugin instance | The host's egress path | The host on its node |
+| A unit on a node with no network attacher: any container, and the sandbox of an agent session | The same egress path (`unit-network`). The unit dials as usual; the host answers names inside it and carries the connection | The host on its node |
+| A request with a secret's handle | A control-plane member | That member (§5) |
+| A workload with a network interface of its own | The network under the node | A gateway of the layer that supplies that network, with this same package |
+
+- The inspection code is one package, pure Go, linked by the host's egress
+  path and exported through `sdk/go` so that a layer above links the same
+  code. There is no second implementation.
+- A plugin, a container and an agent session's sandbox take the same path, the same documents, the same record and the same tools of §8. What differs is only how the connection reaches the host: a plugin asks on its channel, any other unit dials.
+- A connection is inspected once, by the point that knows whose it is.
+- A connection that is not inspected never reaches the package. Address and
+  port rules and steering stay where they are.
+- Inspection runs where the instance's memory can already be read: the
+  host on the node for a container, inside the guest for a virtual machine.
+  For a tenant on confidential nodes it runs on the tenant's own nodes.
+
+## 10. Other rules
+
+- Outbound traffic stops for an instance whose evidence stops being good.
+  For a node whose attestation fails, its signing certificate is not
+  renewed and its link is dropped at once.
+- The operator's ceiling may carry a deny list
+  ([capability grant](../plugin-capabilities/engineering.md) §7). It wins
+  over every allow. It is part of the ceiling and not a policy document, so
+  documents still only add up.
+- For a workload that is not a plugin package, the ceiling, the deny list
+  and the requirement of inspection are the operator's configuration
+  ([policy model](../service-policy/engineering.md) §5), which a tenant's
+  documents only tighten.
+- An agent session's allow list starts with the host of its model
+  provider, written into the session's unit template by the orchestrator
+  from the provider account; the tenant's `workload-network` documents add
+  the rest.
+- Where the network under the node provides one, outbound traffic leaves
+  from a fixed source address.
+
+## 11. Level and figures
+
+At version 1 of the platform the `inspection` policy kind, the `http` block,
+the record, the extension point `inspection-engine` and the verbs of §8 are
+at level `stable` (SPEC row `public-surface-stability`).
+
+The row's acceptance records, measured on the reference hardware: new
+inspected connections a second, requests a second on open connections and
+bulk transfer, each for one core, and the delay added to a request.
