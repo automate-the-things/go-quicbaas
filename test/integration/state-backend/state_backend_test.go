@@ -546,6 +546,21 @@ func TestStateBackend_NoClientCertRefused(t *testing.T) {
 	status, body = anonymous.do(t, http.MethodDelete, statePath(name, ""), nil, nil)
 	assert.Contains(t, refused, status, "DELETE without a client certificate: %s", body)
 
+	// A valid bearer of the tenant's operator, which holds the permission,
+	// does not stand in for the certificate.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	bearer, err := helpers.NewTenantAdminSession(restEndpoint(), &helpers.ProvisionedTenant{
+		TenantID: tenant.id, AdminCertPEM: tenant.certPEM, AdminKeyPEM: tenant.keyPEM,
+	}).Bearer(ctx)
+	require.NoError(t, err, "log the operator in")
+	withBearer := http.Header{"Authorization": {"Bearer " + bearer}, "X-Tenant-Id": {tenant.id}}
+	status, body = anonymous.do(t, http.MethodGet, "/api/v1/objects/"+stateKeyspace+name, nil, withBearer)
+	require.Equal(t, http.StatusOK, status, "the bearer is valid and holds objstore:get: %s", body)
+	status, body = anonymous.do(t, http.MethodGet, statePath(name, ""), nil, withBearer)
+	assert.Equal(t, http.StatusForbidden, status, "GET with a bearer and no client certificate: %s", body)
+	assert.NotContains(t, string(body), marker, "a refused GET leaks no state")
+
 	certless := newTofuWorkspace(t, restEndpoint(), name, nil)
 	out, err := certless.run(t, "init", "-input=false", "-no-color")
 	if err == nil {
