@@ -66,12 +66,8 @@ func newBackupCommands() *cobra.Command {
 		Long: `Backup and restore operations for QuicBaaS.
 
 These commands allow you to create, list, restore, delete, verify, and monitor backups.
-Backups support compression (gzip, zstd), encryption (aes256), and both full
-and incremental backup types.
-
-Storage backends:
-  - local: Store backups on local filesystem
-  - s3: Store backups on S3-compatible storage (coming soon)`,
+Backups are full or incremental. The node's own backup settings decide the
+compression, the encryption and the storage of its backups.`,
 	}
 
 	// Add persistent flags for all backup commands
@@ -104,36 +100,29 @@ func newBackupCreateCommand() *cobra.Command {
 		Short: "Create a new backup",
 		Long: `Create a new backup of the QuicBaaS database.
 
-This command creates a backup of all data in the database with optional
-compression and encryption. A --compression or --encryption that is not set
-leaves the choice to the node's own setting, and the command prints the
-compression and encryption the node reported. The backup can be either a full backup (default)
-or an incremental backup based on the last full backup.
+This command creates a backup of all data in the database, with the
+compression and encryption as the node is configured. The backup can be either
+a full backup (default) or an incremental backup based on the last full backup.
+
+The node chooses the compression, the encryption and the storage from its own
+backup settings, and no request can change them: --compression, --encryption,
+--encrypt-key and the storage flags are refused, and no backup is made. The
+node identifies the backup by the backup ID it prints, not by the name.
 
 Examples:
-  # Create a full backup with the node's compression and encryption
+  # Create a full backup
   quicbaas backup create my-backup
 
-  # Create a backup with gzip compression
-  quicbaas backup create my-backup --compression gzip
-
-  # Create an encrypted backup with AES-256 (the node encrypts with its
-  # own backup.encryption_key)
-  quicbaas backup create my-backup --encryption aes256
-
   # Create an incremental backup
-  quicbaas backup create my-backup --incremental
-
-  # Create a backup to a specific storage path
-  quicbaas backup create my-backup --storage-path /var/backups/quicbaas`,
+  quicbaas backup create my-backup --incremental`,
 		Args: cobra.ExactArgs(1),
 		RunE: runBackupCreateCommand,
 	}
 
-	cmd.Flags().StringVar(&backupCompression, "compression", "zstd", "Compression algorithm (none, gzip, zstd); unset means the node's own setting")
-	cmd.Flags().StringVar(&backupEncryption, "encryption", "none", "Encryption algorithm (none, aes256); unset means the node's own setting")
+	cmd.Flags().StringVar(&backupCompression, "compression", "", "Not supported: the node uses its own backup compression")
+	cmd.Flags().StringVar(&backupEncryption, "encryption", "", "Not supported: the node uses its own backup encryption")
 	cmd.Flags().BoolVar(&backupIncremental, "incremental", false, "Create incremental backup")
-	cmd.Flags().StringVar(&backupStoragePath, "storage-path", "", "Storage path for backups (default: /var/lib/quicbaas/backups)")
+	cmd.Flags().StringVar(&backupStoragePath, "storage-path", "", "Not supported: the node stores backups in its own configured backup storage")
 	cmd.Flags().StringVar(&backupEncryptKey, "encrypt-key", "", "Not supported: the node encrypts with its own backup.encryption_key")
 
 	return cmd
@@ -152,22 +141,28 @@ func runBackupCreateCommand(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Validate the names; an unset flag sends no value, so the node uses
-	// its own setting.
-	compressionType, err := parseCompressionType(backupCompression)
-	if err != nil {
+	if backupCompression != "" {
+		if _, err := parseCompressionType(backupCompression); err != nil {
+			return err
+		}
+	}
+	if backupEncryption != "" {
+		if _, err := parseEncryptionType(backupEncryption); err != nil {
+			return err
+		}
+	}
+
+	// The node's create reads neither setting on any transport: a value
+	// given here would leave, for example, an unencrypted backup reported
+	// as a success.
+	if backupCompression != "" {
+		return &BackupCLIError{Op: "create", Message: createCompressionRefusal}
+	}
+	if backupEncryption != "" {
+		return &BackupCLIError{Op: "create", Message: createEncryptionRefusal}
+	}
+	if err := refuseBackupStorageFlags(cmd, "create"); err != nil {
 		return err
-	}
-	encryptionType, err := parseEncryptionType(backupEncryption)
-	if err != nil {
-		return err
-	}
-	var compression, encryption string
-	if cmd.Flags().Changed("compression") {
-		compression = string(compressionType)
-	}
-	if cmd.Flags().Changed("encryption") {
-		encryption = string(encryptionType)
 	}
 
 	// Determine backup type
@@ -176,33 +171,9 @@ func runBackupCreateCommand(cmd *cobra.Command, args []string) error {
 		backupType = "incremental"
 	}
 
-	// Determine storage path
-	storagePath := backupStoragePath
-	if storagePath == "" {
-		storagePath = "/var/lib/quicbaas/backups"
-	}
-
 	// Create context with timeout
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
-
-	// Build storage configuration
-	storageFlags := &BackupStorageFlags{
-		StorageType: backupStorageType,
-		Bucket:      backupStorageBucket,
-		Region:      backupStorageRegion,
-		Endpoint:    backupStorageEndpoint,
-		Container:   backupStorageContainer,
-	}
-	builder := NewBackupStorageBuilder(storageFlags, backupCredentialsFile, backupStorageProfile)
-	storageType, storageConfig, err := builder.Build(ctx)
-	if err != nil {
-		return &BackupCLIError{
-			Op:      "create",
-			Message: "failed to build storage configuration",
-			Cause:   err,
-		}
-	}
 
 	// Create client using factory
 	client, err := backupClientFactory()
@@ -217,13 +188,8 @@ func runBackupCreateCommand(cmd *cobra.Command, args []string) error {
 
 	// Build request
 	req := &BackupCreateRequest{
-		Name:          backupName,
-		BackupType:    backupType,
-		Compression:   compression,
-		Encryption:    encryption,
-		StoragePath:   storagePath,
-		StorageType:   storageType,
-		StorageConfig: storageConfig,
+		Name:       backupName,
+		BackupType: backupType,
 		Tags: map[string]string{
 			"name": backupName,
 		},
@@ -231,10 +197,6 @@ func runBackupCreateCommand(cmd *cobra.Command, args []string) error {
 
 	fmt.Fprintf(os.Stdout, "Creating backup '%s'...\n", backupName)
 	fmt.Fprintf(os.Stdout, "  Type: %s\n", backupType)
-	fmt.Fprintf(os.Stdout, "  Compression: %s\n", backupSettingOrDefault(compression))
-	fmt.Fprintf(os.Stdout, "  Encryption: %s\n", backupSettingOrDefault(encryption))
-	fmt.Fprintf(os.Stdout, "  Storage type: %s\n", storageType)
-	fmt.Fprintf(os.Stdout, "  Storage path: %s\n", storagePath)
 
 	// Execute backup via REST API
 	resp, err := client.CreateBackup(ctx, req)
@@ -381,9 +343,11 @@ func newBackupRestoreCommand() *cobra.Command {
 		Long: `Restore data from a backup.
 
 This command restores data from a previously created backup, and can verify
-backup integrity before restoring. The node restores the whole backup and
-overwrites existing keys: --skip-existing and --point-in-time are refused,
-and nothing is restored.
+backup integrity before restoring. The node restores the whole backup from
+its own configured backup storage, decrypts it with its own
+backup.encryption_key and overwrites existing keys: --skip-existing,
+--point-in-time, --encrypt-key and the storage flags are refused, and nothing
+is restored.
 
 WARNING: This operation will overwrite existing data in the database!
 Use with caution and ensure you have recent backups before restoring.
@@ -394,9 +358,7 @@ Examples:
 
   # Restore with checksum verification
   quicbaas backup restore backup-prod-1729123456 --verify
-
-  # Restore from specific storage path
-  quicbaas backup restore backup-prod-1729123456 --storage-path /var/backups/quicbaas`,
+`,
 		Args: cobra.ExactArgs(1),
 		RunE: runBackupRestoreCommand,
 	}
@@ -404,8 +366,8 @@ Examples:
 	cmd.Flags().StringVar(&backupRestorePointInTime, "point-in-time", "", "Not supported: the node restores the whole backup; nothing is restored")
 	cmd.Flags().BoolVar(&backupRestoreVerify, "verify", true, "Verify backup integrity before restoring")
 	cmd.Flags().BoolVar(&backupRestoreSkipExisting, "skip-existing", false, "Not supported: the node overwrites existing keys and cannot skip them; nothing is restored")
-	cmd.Flags().StringVar(&backupStoragePath, "storage-path", "", "Storage path for backups (default: /var/lib/quicbaas/backups)")
-	cmd.Flags().StringVar(&backupEncryptKey, "encrypt-key", "", "Encryption key if backup is encrypted (32 bytes for AES-256)")
+	cmd.Flags().StringVar(&backupStoragePath, "storage-path", "", "Not supported: the node restores from its own configured backup storage; nothing is restored")
+	cmd.Flags().StringVar(&backupEncryptKey, "encrypt-key", "", "Not supported: the node decrypts with its own backup.encryption_key; nothing is restored")
 
 	return cmd
 }
@@ -413,11 +375,6 @@ Examples:
 // runBackupRestoreCommand executes the backup restore command.
 func runBackupRestoreCommand(cmd *cobra.Command, args []string) error {
 	backupID := args[0]
-
-	storagePath := backupStoragePath
-	if storagePath == "" {
-		storagePath = "/var/lib/quicbaas/backups"
-	}
 
 	// Parse point-in-time if provided
 	var pitTimestamp time.Time
@@ -441,28 +398,16 @@ func runBackupRestoreCommand(cmd *cobra.Command, args []string) error {
 	if !pitTimestamp.IsZero() {
 		return &BackupCLIError{Op: "restore", Message: restorePointInTimeRefusal}
 	}
+	if backupEncryptKey != "" {
+		return &BackupCLIError{Op: "restore", Message: restoreEncryptKeyRefusal}
+	}
+	if err := refuseBackupStorageFlags(cmd, "restore"); err != nil {
+		return err
+	}
 
 	// Create context with timeout
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
-
-	// Build storage configuration
-	storageFlags := &BackupStorageFlags{
-		StorageType: backupStorageType,
-		Bucket:      backupStorageBucket,
-		Region:      backupStorageRegion,
-		Endpoint:    backupStorageEndpoint,
-		Container:   backupStorageContainer,
-	}
-	builder := NewBackupStorageBuilder(storageFlags, backupCredentialsFile, backupStorageProfile)
-	storageType, storageConfig, err := builder.Build(ctx)
-	if err != nil {
-		return &BackupCLIError{
-			Op:      "restore",
-			Message: "failed to build storage configuration",
-			Cause:   err,
-		}
-	}
 
 	// Create client using factory
 	client, err := backupClientFactory()
@@ -479,15 +424,10 @@ func runBackupRestoreCommand(cmd *cobra.Command, args []string) error {
 	req := &BackupRestoreRequest{
 		BackupID:       backupID,
 		VerifyChecksum: backupRestoreVerify,
-		StoragePath:    storagePath,
-		StorageType:    storageType,
-		StorageConfig:  storageConfig,
-		EncryptionKey:  backupEncryptKey,
 	}
 
 	fmt.Fprintf(os.Stdout, "Restoring from backup '%s'...\n", backupID)
 	fmt.Fprintf(os.Stdout, "  Verify checksums: %v\n", backupRestoreVerify)
-	fmt.Fprintf(os.Stdout, "  Storage path: %s\n", storagePath)
 
 	// Execute restore via REST API
 	resp, err := client.RestoreBackup(ctx, req)
@@ -611,7 +551,13 @@ func runBackupDeleteCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	return formatter.FormatBackupDeleteResponse(resp, format, os.Stdout)
+	if err := formatter.FormatBackupDeleteResponse(resp, format, os.Stdout); err != nil {
+		return err
+	}
+	if !resp.Deleted {
+		return &BackupCLIError{Op: "delete", Message: fmt.Sprintf("the node did not delete backup '%s'", backupID)}
+	}
+	return nil
 }
 
 // newBackupVerifyCommand creates the backup verify command.
@@ -893,13 +839,37 @@ func parseEncryptionType(s string) (backup.EncryptionType, error) {
 // not carry.
 const backupNotReported = "not reported by the node"
 
-// backupSettingOrDefault names a setting the command sends: an empty value
-// sends none, so the node uses its own.
-func backupSettingOrDefault(v string) string {
-	if v == "" {
-		return "node default"
+// Refusals of the options a create or a restore does not carry out: the
+// node's backup service reads none of them on any transport.
+const (
+	createCompressionRefusal = "--compression is not supported: the node compresses with its own backup compression setting; no backup was made"
+	createEncryptionRefusal  = "--encryption is not supported: the node's own backup settings decide whether a backup is encrypted; no backup was made"
+	restoreEncryptKeyRefusal = "--encrypt-key is not supported: the node decrypts with its own backup.encryption_key, and the key was not sent; nothing was restored"
+	backupStorageRefusal     = "the node uses its own configured backup storage; nothing was sent to the node"
+)
+
+// refuseBackupStorageFlags fails when a storage flag is given: no request
+// carries a storage setting, so the node would use its own store.
+func refuseBackupStorageFlags(cmd *cobra.Command, op string) error {
+	given := []struct {
+		flag string
+		set  bool
+	}{
+		{"storage-path", backupStoragePath != ""},
+		{"storage-type", cmd.Flags().Changed("storage-type") || (backupStorageType != "" && backupStorageType != "local")},
+		{"bucket", backupStorageBucket != ""},
+		{"region", backupStorageRegion != ""},
+		{"endpoint", backupStorageEndpoint != ""},
+		{"container", backupStorageContainer != ""},
+		{"credentials-file", backupCredentialsFile != ""},
+		{"profile", backupStorageProfile != ""},
 	}
-	return v
+	for _, g := range given {
+		if g.set {
+			return &BackupCLIError{Op: op, Message: fmt.Sprintf("--%s is not supported: %s", g.flag, backupStorageRefusal)}
+		}
+	}
+	return nil
 }
 
 // BackupCLIError is an error type for backup CLI operations.

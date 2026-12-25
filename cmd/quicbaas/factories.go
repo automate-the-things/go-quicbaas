@@ -335,8 +335,10 @@ type BackupVerifyRequest struct {
 // When TLS certificate files are provided via CLI flags, mTLS is configured.
 // Otherwise, a default TLS configuration is used. It sends the stored
 // session's platform bearer on every call (see grpcClientOptions).
-func createGRPCClient() (*grpc.Client, error) {
-	return grpc.NewClient(address, grpcClientOptions()...)
+//
+// extra options are applied after the shared ones.
+func createGRPCClient(extra ...grpc.ClientOption) (*grpc.Client, error) {
+	return grpc.NewClient(address, append(grpcClientOptions(), extra...)...)
 }
 
 // grpcClientOptions returns the options every CLI gRPC client is built with:
@@ -491,7 +493,7 @@ func createBackupClient() (BackupClient, error) {
 // never repeated: the client's retry also repeats INTERNAL and
 // DEADLINE_EXCEEDED, so a slow create or restore would run more than once.
 func createGRPCBackupClient() (BackupClient, error) {
-	client, err := grpc.NewClient(address, append(grpcClientOptions(), grpc.WithRetry(0, time.Second))...)
+	client, err := createGRPCClient(grpc.WithRetry(0, time.Second))
 	if err != nil {
 		return nil, err
 	}
@@ -562,40 +564,13 @@ func grpcBackupNoAnswer(op string) error {
 	return &BackupCLIError{Op: op, Message: "the node returned no answer"}
 }
 
-// grpcBackupCompression maps a compression name to the wire value. An empty
-// name and "zstd", which the wire cannot carry, leave the choice to the node.
-func grpcBackupCompression(name string) (pb.CompressionType, error) {
-	switch name {
-	case "", "zstd":
-		return pb.CompressionType_COMPRESSION_TYPE_UNSPECIFIED, nil
-	case "none":
-		return pb.CompressionType_COMPRESSION_TYPE_NONE, nil
-	case "gzip":
-		return pb.CompressionType_COMPRESSION_TYPE_GZIP, nil
-	default:
-		return pb.CompressionType_COMPRESSION_TYPE_UNSPECIFIED, &BackupCLIError{
-			Op:      "create",
-			Message: fmt.Sprintf("unsupported compression type: %s (valid: none, gzip, zstd)", name),
-		}
+// grpcBackupStorageRefusal refuses a storage setting: no backup message has
+// a field for one, so the node would use its own store.
+func grpcBackupStorageRefusal(op, path, storageType string, config map[string]interface{}) error {
+	if path == "" && storageType == "" && len(config) == 0 {
+		return nil
 	}
-}
-
-// grpcBackupEncryption maps an encryption name to the wire value. An empty
-// name leaves the choice to the node.
-func grpcBackupEncryption(name string) (pb.EncryptionType, error) {
-	switch name {
-	case "":
-		return pb.EncryptionType_ENCRYPTION_TYPE_UNSPECIFIED, nil
-	case "none":
-		return pb.EncryptionType_ENCRYPTION_TYPE_NONE, nil
-	case "aes256", "aes-256-gcm":
-		return pb.EncryptionType_ENCRYPTION_TYPE_AES256, nil
-	default:
-		return pb.EncryptionType_ENCRYPTION_TYPE_UNSPECIFIED, &BackupCLIError{
-			Op:      "create",
-			Message: fmt.Sprintf("unsupported encryption type: %s (valid: none, aes256)", name),
-		}
-	}
+	return &BackupCLIError{Op: op, Message: "a storage setting is not supported: " + backupStorageRefusal}
 }
 
 // grpcBackupTypeName names a wire backup type; an unset type has no name.
@@ -652,25 +627,25 @@ func grpcBackupTime(nanos int64) time.Time {
 
 // CreateBackup asks the node to create a backup. The answer carries the
 // node's id, size, duration and time; the create response has no
-// compression or encryption, so both stay empty.
+// compression or encryption, so both stay empty. A setting the request has
+// no field for, or the node does not read, is refused before any call.
 func (a *grpcBackupAdapter) CreateBackup(ctx context.Context, req *BackupCreateRequest) (*cli.BackupCreateResponse, error) {
 	backupType := pb.BackupType_BACKUP_TYPE_FULL
 	if req.BackupType == "incremental" {
 		backupType = pb.BackupType_BACKUP_TYPE_INCREMENTAL
 	}
-	compression, err := grpcBackupCompression(req.Compression)
-	if err != nil {
-		return nil, err
+	if req.Compression != "" {
+		return nil, &BackupCLIError{Op: "create", Message: createCompressionRefusal}
 	}
-	encryption, err := grpcBackupEncryption(req.Encryption)
-	if err != nil {
+	if req.Encryption != "" {
+		return nil, &BackupCLIError{Op: "create", Message: createEncryptionRefusal}
+	}
+	if err := grpcBackupStorageRefusal("create", req.StoragePath, req.StorageType, req.StorageConfig); err != nil {
 		return nil, err
 	}
 	resp, err := a.client.CreateBackup(ctx, &pb.CreateBackupRequest{
-		BackupType:  backupType,
-		Compression: compression,
-		Encryption:  encryption,
-		Tags:        req.Tags,
+		BackupType: backupType,
+		Tags:       req.Tags,
 	})
 	if err != nil {
 		return nil, err
@@ -730,6 +705,12 @@ func (a *grpcBackupAdapter) RestoreBackup(ctx context.Context, req *BackupRestor
 	}
 	if !req.PointInTime.IsZero() {
 		return nil, &BackupCLIError{Op: "restore", Message: restorePointInTimeRefusal}
+	}
+	if req.EncryptionKey != "" {
+		return nil, &BackupCLIError{Op: "restore", Message: restoreEncryptKeyRefusal}
+	}
+	if err := grpcBackupStorageRefusal("restore", req.StoragePath, req.StorageType, req.StorageConfig); err != nil {
+		return nil, err
 	}
 	resp, err := a.client.RestoreBackup(ctx, &pb.RestoreBackupRequest{
 		BackupId:       req.BackupID,

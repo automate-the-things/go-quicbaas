@@ -529,11 +529,11 @@ func TestBackupCreateCommandFlags(t *testing.T) {
 	// Check required flags exist
 	compressionFlag := cmd.Flags().Lookup("compression")
 	assert.NotNil(t, compressionFlag)
-	assert.Equal(t, "zstd", compressionFlag.DefValue)
+	assert.Empty(t, compressionFlag.DefValue)
 
 	encryptionFlag := cmd.Flags().Lookup("encryption")
 	assert.NotNil(t, encryptionFlag)
-	assert.Equal(t, "none", encryptionFlag.DefValue)
+	assert.Empty(t, encryptionFlag.DefValue)
 
 	incrementalFlag := cmd.Flags().Lookup("incremental")
 	assert.NotNil(t, incrementalFlag)
@@ -573,148 +573,8 @@ func TestBackupCommandPersistentFlags(t *testing.T) {
 	assert.NotNil(t, profileFlag)
 }
 
-func TestBackupCreateWithStorageFlags(t *testing.T) {
-	// Save and restore factory
-	originalFactory := backupClientFactory
-	defer func() { backupClientFactory = originalFactory }()
-
-	tests := []struct {
-		name            string
-		args            []string
-		storageType     string
-		bucket          string
-		region          string
-		endpoint        string
-		container       string
-		compression     string
-		encryption      string
-		expectError     bool
-		validateRequest func(t *testing.T, req *BackupCreateRequest)
-	}{
-		{
-			name:        "create backup with S3 storage",
-			args:        []string{"test-backup"},
-			storageType: "s3",
-			bucket:      "test-bucket",
-			region:      "us-west-2",
-			compression: "zstd",
-			encryption:  "none",
-			expectError: false,
-			validateRequest: func(t *testing.T, req *BackupCreateRequest) {
-				assert.Equal(t, "s3", req.StorageType)
-				assert.NotNil(t, req.StorageConfig)
-				assert.Equal(t, "test-bucket", req.StorageConfig["bucket"])
-				assert.Equal(t, "us-west-2", req.StorageConfig["region"])
-			},
-		},
-		{
-			name:        "create backup with Azure storage",
-			args:        []string{"test-backup"},
-			storageType: "azure",
-			container:   "test-container",
-			compression: "zstd",
-			encryption:  "none",
-			expectError: false,
-			validateRequest: func(t *testing.T, req *BackupCreateRequest) {
-				assert.Equal(t, "azure", req.StorageType)
-				assert.NotNil(t, req.StorageConfig)
-				assert.Equal(t, "test-container", req.StorageConfig["container"])
-			},
-		},
-		{
-			name:        "create backup with GCS storage",
-			args:        []string{"test-backup"},
-			storageType: "gcs",
-			bucket:      "gcs-bucket",
-			compression: "zstd",
-			encryption:  "none",
-			expectError: false,
-			validateRequest: func(t *testing.T, req *BackupCreateRequest) {
-				assert.Equal(t, "gcs", req.StorageType)
-				assert.NotNil(t, req.StorageConfig)
-				assert.Equal(t, "gcs-bucket", req.StorageConfig["bucket"])
-			},
-		},
-		{
-			name:        "create backup with MinIO storage",
-			args:        []string{"test-backup"},
-			storageType: "minio",
-			bucket:      "minio-bucket",
-			endpoint:    "localhost:9000",
-			compression: "zstd",
-			encryption:  "none",
-			expectError: false,
-			validateRequest: func(t *testing.T, req *BackupCreateRequest) {
-				assert.Equal(t, "minio", req.StorageType)
-				assert.NotNil(t, req.StorageConfig)
-				assert.Equal(t, "minio-bucket", req.StorageConfig["bucket"])
-				assert.Equal(t, "localhost:9000", req.StorageConfig["endpoint"])
-			},
-		},
-		{
-			name:        "create backup with local storage (default)",
-			args:        []string{"test-backup"},
-			storageType: "local",
-			compression: "zstd",
-			encryption:  "none",
-			expectError: false,
-			validateRequest: func(t *testing.T, req *BackupCreateRequest) {
-				assert.Equal(t, "local", req.StorageType)
-				assert.NotNil(t, req.StorageConfig)
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var capturedRequest *BackupCreateRequest
-
-			// Set up mock
-			backupClientFactory = func() (BackupClient, error) {
-				return &MockBackupClient{
-					CreateBackupFunc: func(ctx context.Context, req *BackupCreateRequest) (*cli.BackupCreateResponse, error) {
-						capturedRequest = req
-						return &cli.BackupCreateResponse{
-							BackupID:  "backup-" + req.Name,
-							Type:      req.BackupType,
-							Size:      1024 * 1024 * 100,
-							Duration:  5 * time.Second,
-							Timestamp: time.Now(),
-						}, nil
-					},
-				}, nil
-			}
-
-			cmd := newBackupCreateCommand()
-
-			// Set flags
-			backupStorageType = tt.storageType
-			backupStorageBucket = tt.bucket
-			backupStorageRegion = tt.region
-			backupStorageEndpoint = tt.endpoint
-			backupStorageContainer = tt.container
-			backupCompression = tt.compression
-			backupEncryption = tt.encryption
-			backupIncremental = false
-			backupStoragePath = "/tmp/test-backups"
-			backupOutputFormat = "table"
-
-			err := cmd.RunE(cmd, tt.args)
-
-			if tt.expectError {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-				assert.NotNil(t, capturedRequest)
-				if tt.validateRequest != nil {
-					tt.validateRequest(t, capturedRequest)
-				}
-			}
-		})
-	}
-}
-
 func TestBackupListWithStorageFlags(t *testing.T) {
+	t.Cleanup(func() { newBackupCommands() }) // resets the storage flags
 	// Save and restore factory
 	originalFactory := backupClientFactory
 	defer func() { backupClientFactory = originalFactory }()
@@ -777,82 +637,6 @@ func TestBackupListWithStorageFlags(t *testing.T) {
 			backupOutputFormat = "table"
 
 			err := cmd.RunE(cmd, []string{})
-			assert.NoError(t, err)
-			assert.NotNil(t, capturedRequest)
-			if tt.validateRequest != nil {
-				tt.validateRequest(t, capturedRequest)
-			}
-		})
-	}
-}
-
-func TestBackupRestoreWithStorageFlags(t *testing.T) {
-	// Save and restore factory
-	originalFactory := backupClientFactory
-	defer func() { backupClientFactory = originalFactory }()
-
-	tests := []struct {
-		name            string
-		storageType     string
-		bucket          string
-		region          string
-		validateRequest func(t *testing.T, req *BackupRestoreRequest)
-	}{
-		{
-			name:        "restore backup with S3 storage",
-			storageType: "s3",
-			bucket:      "test-bucket",
-			region:      "us-west-2",
-			validateRequest: func(t *testing.T, req *BackupRestoreRequest) {
-				assert.Equal(t, "s3", req.StorageType)
-				assert.NotNil(t, req.StorageConfig)
-				assert.Equal(t, "test-bucket", req.StorageConfig["bucket"])
-				assert.Equal(t, "us-west-2", req.StorageConfig["region"])
-			},
-		},
-		{
-			name:        "restore backup with local storage",
-			storageType: "local",
-			validateRequest: func(t *testing.T, req *BackupRestoreRequest) {
-				assert.Equal(t, "local", req.StorageType)
-				assert.NotNil(t, req.StorageConfig)
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var capturedRequest *BackupRestoreRequest
-
-			// Set up mock
-			backupClientFactory = func() (BackupClient, error) {
-				return &MockBackupClient{
-					RestoreBackupFunc: func(ctx context.Context, req *BackupRestoreRequest) (*cli.BackupRestoreResponse, error) {
-						capturedRequest = req
-						return &cli.BackupRestoreResponse{
-							BackupID:       req.BackupID,
-							KeysRestored:   10000,
-							ShardsRestored: 3,
-							Duration:       30 * time.Second,
-							Timestamp:      time.Now(),
-							Success:        true,
-						}, nil
-					},
-				}, nil
-			}
-
-			cmd := newBackupRestoreCommand()
-
-			// Set flags
-			backupStorageType = tt.storageType
-			backupStorageBucket = tt.bucket
-			backupStorageRegion = tt.region
-			backupStoragePath = "/tmp/test-backups"
-			backupRestoreVerify = true
-			backupRestoreSkipExisting = false
-			backupOutputFormat = "table"
-
-			err := cmd.RunE(cmd, []string{"backup-test-1"})
 			assert.NoError(t, err)
 			assert.NotNil(t, capturedRequest)
 			if tt.validateRequest != nil {
@@ -926,56 +710,24 @@ func TestRunBackupCreateCommand(t *testing.T) {
 		compression string
 		encryption  string
 		incremental bool
-		storagePath string
 		encryptKey  string
 		expectError bool
 		errorMsg    string
-		// wantEncryption, when set, is the encryption the client must receive.
-		wantEncryption string
 	}{
 		{
-			name:        "successful backup with default compression",
-			args:        []string{"test-backup"},
-			compression: "zstd",
-			encryption:  "none",
-			incremental: false,
-			storagePath: "/tmp/quicbaas-test-backups",
-			expectError: false,
-		},
-		{
-			name:        "successful backup with gzip compression",
-			args:        []string{"test-backup-gzip"},
-			compression: "gzip",
-			encryption:  "none",
-			incremental: false,
-			storagePath: "/tmp/quicbaas-test-backups",
-			expectError: false,
+			name: "successful backup",
+			args: []string{"test-backup"},
 		},
 		{
 			name:        "successful incremental backup",
 			args:        []string{"test-backup-inc"},
-			compression: "zstd",
-			encryption:  "none",
 			incremental: true,
-			storagePath: "/tmp/quicbaas-test-backups",
-			expectError: false,
-		},
-		{
-			name:        "successful encrypted backup",
-			args:        []string{"test-backup-enc"},
-			compression: "zstd",
-			encryption:  "aes256",
-			incremental: false,
-			storagePath: "/tmp/quicbaas-test-backups",
-			expectError: false,
 		},
 		{
 			name:        "invalid compression type",
 			args:        []string{"test-backup"},
 			compression: "invalid",
 			encryption:  "none",
-			incremental: false,
-			storagePath: "/tmp/quicbaas-test-backups",
 			expectError: true,
 			errorMsg:    "unsupported compression type",
 		},
@@ -984,30 +736,14 @@ func TestRunBackupCreateCommand(t *testing.T) {
 			args:        []string{"test-backup"},
 			compression: "zstd",
 			encryption:  "invalid",
-			incremental: false,
-			storagePath: "/tmp/quicbaas-test-backups",
 			expectError: true,
 			errorMsg:    "unsupported encryption type",
-		},
-		{
-			name:        "encryption without key",
-			args:        []string{"test-backup"},
-			compression: "zstd",
-			encryption:  "aes256",
-			incremental: false,
-			storagePath: "/tmp/quicbaas-test-backups",
-			encryptKey:  "",
-			expectError: false,
-			// The node encrypts with its own key: none is needed here.
-			wantEncryption: string(backup.EncryptionAES256GCM),
 		},
 		{
 			name:        "encryption with invalid key length",
 			args:        []string{"test-backup"},
 			compression: "zstd",
 			encryption:  "aes256",
-			incremental: false,
-			storagePath: "/tmp/quicbaas-test-backups",
 			encryptKey:  "short",
 			expectError: true,
 			errorMsg:    "--encrypt-key is not supported",
@@ -1043,7 +779,6 @@ func TestRunBackupCreateCommand(t *testing.T) {
 			require.NoError(t, cmd.Flags().Set("compression", tt.compression))
 			require.NoError(t, cmd.Flags().Set("encryption", tt.encryption))
 			require.NoError(t, cmd.Flags().Set("incremental", strconv.FormatBool(tt.incremental)))
-			require.NoError(t, cmd.Flags().Set("storage-path", tt.storagePath))
 			if tt.encryptKey != "" {
 				require.NoError(t, cmd.Flags().Set("encrypt-key", tt.encryptKey))
 			}
@@ -1060,9 +795,11 @@ func TestRunBackupCreateCommand(t *testing.T) {
 				assert.NoError(t, err)
 				assert.True(t, factoryCalled)
 				require.NotNil(t, gotReq)
-				if tt.wantEncryption != "" {
-					assert.Equal(t, tt.wantEncryption, gotReq.Encryption)
+				wantType := "full"
+				if tt.incremental {
+					wantType = "incremental"
 				}
+				assert.Equal(t, wantType, gotReq.BackupType)
 			}
 		})
 	}
@@ -1158,7 +895,6 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 		pointInTime  string
 		verify       bool
 		skipExisting bool
-		storagePath  string
 		outputFormat string
 		expectError  bool
 		errorMsg     string
@@ -1169,7 +905,6 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 			pointInTime:  "",
 			verify:       true,
 			skipExisting: false,
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  false,
 		},
@@ -1179,7 +914,6 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 			pointInTime:  "2025-10-14T12:00:00Z",
 			verify:       true,
 			skipExisting: false,
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			// The node restores the whole backup: refused, nothing restored.
 			expectError: true,
@@ -1191,7 +925,6 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 			pointInTime:  "",
 			verify:       false,
 			skipExisting: false,
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "json",
 			expectError:  false,
 		},
@@ -1201,7 +934,6 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 			pointInTime:  "",
 			verify:       true,
 			skipExisting: true,
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			// The node overwrites existing keys: refused, nothing restored.
 			expectError: true,
@@ -1213,7 +945,6 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 			pointInTime:  "invalid-timestamp",
 			verify:       true,
 			skipExisting: false,
-			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
 			expectError:  true,
 			errorMsg:     "invalid point-in-time timestamp",
@@ -1246,7 +977,6 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 			backupRestorePointInTime = tt.pointInTime
 			backupRestoreVerify = tt.verify
 			backupRestoreSkipExisting = tt.skipExisting
-			backupStoragePath = tt.storagePath
 			backupOutputFormat = tt.outputFormat
 
 			err := cmd.RunE(cmd, tt.args)
@@ -3161,7 +2891,7 @@ func TestRunBackupCreateCommand_InvalidEncryptionType(t *testing.T) {
 	}()
 
 	cmd := newBackupCreateCommand()
-	backupCompression = "zstd"
+	backupCompression = ""
 	backupEncryption = "triple-des"
 	err := runBackupCreateCommand(cmd, []string{"test-backup"})
 	assert.Error(t, err)
@@ -3195,12 +2925,11 @@ func TestRunBackupCreateCommand_AES256NoKey(t *testing.T) {
 	cmd := newBackupCreateCommand()
 	require.NoError(t, cmd.Flags().Set("encryption", "aes256"))
 
-	// The node encrypts with its own backup.encryption_key: no key is
-	// needed on the command line.
+	// The node's own settings decide whether a backup is encrypted, so the
+	// request is refused rather than reported as an encrypted backup.
 	err := runBackupCreateCommand(cmd, []string{"test-backup"})
-	require.NoError(t, err)
-	require.NotNil(t, gotReq)
-	assert.Equal(t, string(backup.EncryptionAES256GCM), gotReq.Encryption)
+	require.ErrorContains(t, err, createEncryptionRefusal)
+	assert.Nil(t, gotReq, "nothing is sent to the node")
 }
 
 func TestRunBackupCreateCommand_AES256WrongKeyLength(t *testing.T) {
@@ -3214,7 +2943,7 @@ func TestRunBackupCreateCommand_AES256WrongKeyLength(t *testing.T) {
 	}()
 
 	cmd := newBackupCreateCommand()
-	backupCompression = "zstd"
+	backupCompression = ""
 	backupEncryption = "aes256"
 	backupEncryptKey = "tooshort"
 
@@ -3255,8 +2984,8 @@ func TestRunBackupCreateCommand_IncrementalType(t *testing.T) {
 	}
 
 	cmd := newBackupCreateCommand()
-	backupCompression = "zstd"
-	backupEncryption = "none"
+	backupCompression = ""
+	backupEncryption = ""
 	backupIncremental = true
 	backupOutputFormat = "json"
 	err := runBackupCreateCommand(cmd, []string{"incremental-backup"})
@@ -3282,8 +3011,8 @@ func TestRunBackupCreateCommand_ClientError(t *testing.T) {
 	}
 
 	cmd := newBackupCreateCommand()
-	backupCompression = "zstd"
-	backupEncryption = "none"
+	backupCompression = ""
+	backupEncryption = ""
 	err := runBackupCreateCommand(cmd, []string{"test-backup"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create backup client")
@@ -3314,8 +3043,8 @@ func TestRunBackupCreateCommand_CreateError(t *testing.T) {
 	}
 
 	cmd := newBackupCreateCommand()
-	backupCompression = "zstd"
-	backupEncryption = "none"
+	backupCompression = ""
+	backupEncryption = ""
 	backupOutputFormat = ""
 	err := runBackupCreateCommand(cmd, []string{"test-backup"})
 	assert.Error(t, err)

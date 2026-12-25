@@ -103,11 +103,9 @@ func TestGRPCBackupAdapter_CreateBackup(t *testing.T) {
 	}}
 	client := startFakeBackupNode(t, node)
 	req := &BackupCreateRequest{
-		Name:        "test-backup",
-		BackupType:  "full",
-		Compression: "gzip",
-		Encryption:  "aes256",
-		Tags:        map[string]string{"env": "test"},
+		Name:       "test-backup",
+		BackupType: "full",
+		Tags:       map[string]string{"env": "test"},
 	}
 
 	resp, err := client.CreateBackup(context.Background(), req)
@@ -117,8 +115,8 @@ func TestGRPCBackupAdapter_CreateBackup(t *testing.T) {
 	reqs := node.created()
 	require.Len(t, reqs, 1)
 	assert.Equal(t, pb.BackupType_BACKUP_TYPE_FULL, reqs[0].GetBackupType())
-	assert.Equal(t, pb.CompressionType_COMPRESSION_TYPE_GZIP, reqs[0].GetCompression())
-	assert.Equal(t, pb.EncryptionType_ENCRYPTION_TYPE_AES256, reqs[0].GetEncryption())
+	assert.Equal(t, pb.CompressionType_COMPRESSION_TYPE_UNSPECIFIED, reqs[0].GetCompression())
+	assert.Equal(t, pb.EncryptionType_ENCRYPTION_TYPE_UNSPECIFIED, reqs[0].GetEncryption())
 	assert.Equal(t, map[string]string{"env": "test"}, reqs[0].GetTags())
 
 	assert.True(t, resp.Success)

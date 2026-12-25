@@ -36,6 +36,7 @@ import (
 	grpclib "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -59,6 +60,9 @@ type fakeBackupNode struct {
 	restoreResp *pb.RestoreBackupResponse
 	deleteResp  *pb.DeleteBackupResponse
 	verifyResp  *pb.VerifyBackupResponse
+
+	// deleteAuth is the authorization metadata of the last delete.
+	deleteAuth []string
 
 	// err, when set, is the answer to every call.
 	err error
@@ -94,9 +98,10 @@ func (f *fakeBackupNode) RestoreBackup(_ context.Context, req *pb.RestoreBackupR
 	return f.restoreResp, nil
 }
 
-func (f *fakeBackupNode) DeleteBackup(_ context.Context, req *pb.DeleteBackupRequest) (*pb.DeleteBackupResponse, error) {
+func (f *fakeBackupNode) DeleteBackup(ctx context.Context, req *pb.DeleteBackupRequest) (*pb.DeleteBackupResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.deleteAuth = metadata.ValueFromIncomingContext(ctx, "authorization")
 	f.deleteReqs = append(f.deleteReqs, req)
 	if f.err != nil {
 		return nil, f.err
@@ -217,56 +222,71 @@ func startFakeBackupNode(t *testing.T, node *fakeBackupNode) BackupClient {
 }
 
 func TestGRPCBackupAdapter_CreateSendsWireValues(t *testing.T) {
-	tests := []struct {
-		name        string
-		backupType  string
-		compression string
-		encryption  string
-		wantType    pb.BackupType
-		wantComp    pb.CompressionType
-		wantEnc     pb.EncryptionType
-	}{
-		{"unset leaves the node's setting", "", "", "", pb.BackupType_BACKUP_TYPE_FULL,
-			pb.CompressionType_COMPRESSION_TYPE_UNSPECIFIED, pb.EncryptionType_ENCRYPTION_TYPE_UNSPECIFIED},
-		{"none and none", "full", "none", "none", pb.BackupType_BACKUP_TYPE_FULL,
-			pb.CompressionType_COMPRESSION_TYPE_NONE, pb.EncryptionType_ENCRYPTION_TYPE_NONE},
-		{"zstd is the node's setting", "incremental", "zstd", "aes256", pb.BackupType_BACKUP_TYPE_INCREMENTAL,
-			pb.CompressionType_COMPRESSION_TYPE_UNSPECIFIED, pb.EncryptionType_ENCRYPTION_TYPE_AES256},
-		{"gzip and aes-256-gcm", "full", "gzip", "aes-256-gcm", pb.BackupType_BACKUP_TYPE_FULL,
-			pb.CompressionType_COMPRESSION_TYPE_GZIP, pb.EncryptionType_ENCRYPTION_TYPE_AES256},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			node := &fakeBackupNode{createResp: &pb.CreateBackupResponse{BackupId: "bk-node"}}
+	for backupType, want := range map[string]pb.BackupType{
+		"":            pb.BackupType_BACKUP_TYPE_FULL,
+		"full":        pb.BackupType_BACKUP_TYPE_FULL,
+		"incremental": pb.BackupType_BACKUP_TYPE_INCREMENTAL,
+	} {
+		t.Run("type "+backupType, func(t *testing.T) {
+			node := &fakeBackupNode{createResp: &pb.CreateBackupResponse{
+				BackupId: "bk-node", Duration: int64(1500 * time.Millisecond),
+			}}
 			client := startFakeBackupNode(t, node)
 
-			_, err := client.CreateBackup(context.Background(), &BackupCreateRequest{
-				BackupType:  tt.backupType,
-				Compression: tt.compression,
-				Encryption:  tt.encryption,
-			})
+			resp, err := client.CreateBackup(context.Background(), &BackupCreateRequest{BackupType: backupType})
 			require.NoError(t, err)
+			assert.Equal(t, 1500*time.Millisecond, resp.Duration, "the wire duration is in nanoseconds")
 			reqs := node.created()
 			require.Len(t, reqs, 1)
-			got := reqs[0]
-			assert.Equal(t, tt.wantType, got.GetBackupType())
-			assert.Equal(t, tt.wantComp, got.GetCompression())
-			assert.Equal(t, tt.wantEnc, got.GetEncryption())
+			assert.Equal(t, want, reqs[0].GetBackupType())
+			assert.Equal(t, pb.CompressionType_COMPRESSION_TYPE_UNSPECIFIED, reqs[0].GetCompression())
+			assert.Equal(t, pb.EncryptionType_ENCRYPTION_TYPE_UNSPECIFIED, reqs[0].GetEncryption())
 		})
 	}
 }
 
-func TestGRPCBackupAdapter_CreateRefusesUnknownEncryption(t *testing.T) {
-	node := &fakeBackupNode{createResp: &pb.CreateBackupResponse{BackupId: "bk-node"}}
-	client := startFakeBackupNode(t, node)
+func TestGRPCBackupAdapter_CreateRefusesWhatTheNodeCannotDo(t *testing.T) {
+	tests := map[string]*BackupCreateRequest{
+		"zstd":           {Compression: "zstd"},
+		"gzip":           {Compression: "gzip"},
+		"aes256":         {Encryption: "aes256"},
+		"storage path":   {StoragePath: "/mnt/backups"},
+		"storage type":   {StorageType: "s3"},
+		"storage config": {StorageConfig: map[string]interface{}{"bucket": "b"}},
+	}
+	for name, req := range tests {
+		t.Run(name, func(t *testing.T) {
+			node := &fakeBackupNode{createResp: &pb.CreateBackupResponse{BackupId: "bk-node"}}
+			client := startFakeBackupNode(t, node)
 
-	resp, err := client.CreateBackup(context.Background(), &BackupCreateRequest{Encryption: "rot13"})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	var cliErr *BackupCLIError
-	assert.True(t, errors.As(err, &cliErr), "want a BackupCLIError, got %T", err)
-	create, _, _, _, _ := node.calls()
-	assert.Zero(t, create, "an unknown encryption name must not reach the node")
+			resp, err := client.CreateBackup(context.Background(), req)
+			var cliErr *BackupCLIError
+			require.ErrorAs(t, err, &cliErr)
+			assert.Contains(t, err.Error(), "is not supported")
+			assert.Nil(t, resp)
+			assert.Empty(t, node.created(), "a refused create must not reach the node")
+		})
+	}
+}
+
+// TestGRPCBackupClient_SendsTheStoredSession checks that the backup client
+// authenticates as every other gRPC command does.
+func TestGRPCBackupClient_SendsTheStoredSession(t *testing.T) {
+	node := &fakeBackupNode{deleteResp: &pb.DeleteBackupResponse{Success: true}}
+	startFakeBackupNode(t, node)
+	authTokenFile = writeValidTokenFile(t)
+	token := loadStoredAuthToken()
+	require.NotEmpty(t, token)
+
+	client, err := createGRPCBackupClient()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	_, err = client.DeleteBackup(context.Background(), &BackupDeleteRequest{BackupID: "bk-1"})
+	require.NoError(t, err)
+
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	assert.Equal(t, []string{"Bearer " + token}, node.deleteAuth)
 }
 
 func TestGRPCBackupAdapter_ServerErrorIsAnError(t *testing.T) {
@@ -361,8 +381,12 @@ func TestGRPCBackupAdapter_ListMapsUnsetToEmpty(t *testing.T) {
 
 func TestGRPCBackupAdapter_RestoreRefusesWhatTheNodeCannotDo(t *testing.T) {
 	tests := map[string]*BackupRestoreRequest{
-		"skip existing": {BackupID: "bk-1", SkipExisting: true},
-		"point in time": {BackupID: "bk-1", PointInTime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+		"skip existing":  {BackupID: "bk-1", SkipExisting: true},
+		"point in time":  {BackupID: "bk-1", PointInTime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+		"encrypt key":    {BackupID: "bk-1", EncryptionKey: "12345678901234567890123456789012"},
+		"storage path":   {BackupID: "bk-1", StoragePath: "/mnt/backups"},
+		"storage type":   {BackupID: "bk-1", StorageType: "s3"},
+		"storage config": {BackupID: "bk-1", StorageConfig: map[string]interface{}{"bucket": "b"}},
 	}
 	for name, req := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -374,7 +398,7 @@ func TestGRPCBackupAdapter_RestoreRefusesWhatTheNodeCannotDo(t *testing.T) {
 			assert.Nil(t, resp)
 			var cliErr *BackupCLIError
 			assert.True(t, errors.As(err, &cliErr), "want a BackupCLIError, got %T", err)
-			assert.Contains(t, err.Error(), "nothing was restored")
+			assert.Contains(t, err.Error(), "is not supported")
 			_, _, restore, _, _ := node.calls()
 			assert.Zero(t, restore, "a refused restore must not reach the node")
 		})
