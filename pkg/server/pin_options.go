@@ -229,7 +229,7 @@ func (p sealSharedTPMPINProvider) PlatformAuth() (xkmssdk.TPMPlatformAuthProvide
 	if !pks.IsInitialized() {
 		logger.Warn("PIN backend: TPM2 seal backend present but no PlatformSRK is initialized; " +
 			"falling back to software (no operator passphrase was supplied to enroll one at " +
-			"first boot — set QUICBAAS_SEAL_PASSPHRASE, or enroll out-of-band via xKey)")
+			"first boot — enroll one out-of-band via xKey)")
 		return nil, false
 	}
 
@@ -336,7 +336,7 @@ func enrollTPMPlatformSRKFirstBoot(cfg *config.Config, sharedTPM *xkmssdk.TPM2Ba
 	}
 	if len(operatorPIN) == 0 {
 		logger.Warn("PIN backend: tpm2 PIN selected but no operator passphrase supplied; " +
-			"cannot enroll the TPM PlatformSRK at first boot (set QUICBAAS_SEAL_PASSPHRASE); " +
+			"cannot enroll the TPM PlatformSRK at first boot (enroll it out-of-band via xKey); " +
 			"PIN verification will fall back to software until a PlatformSRK is enrolled")
 		return nil
 	}

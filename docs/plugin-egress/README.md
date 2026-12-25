@@ -21,6 +21,8 @@ The approved list is bound as a signed policy document (`service-policy`): `work
 
 The same egress path carries the outbound connections of every unit on a node with no platform (`unit-network`)
 
+A connection is carried untouched unless the tenant turned inspection on for it (`traffic-inspection`); every connection has a record of its host, port, bytes and duration; the operator's ceiling may carry a deny list, which wins over every allow
+
 Acceptance: a test shows a listed host reached, and an unlisted host, a listed host on another port, a cluster address, a name that resolves to a private address and a host under a pattern that the tenant did not name each refused
 
 Depends on `plugin-manifest`, `plugin-host` and `plugin-capabilities`

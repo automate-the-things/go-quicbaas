@@ -44,6 +44,14 @@ type Client interface {
 	// List returns the backups the service reports, up to its default page
 	// of 100 backups.
 	List(ctx context.Context) (*ListBackupsResponse, error)
+
+	// Delete deletes the backup named by BackupID and returns whether the
+	// service reports it deleted.
+	Delete(ctx context.Context, req *DeleteRequest) (*DeleteResponse, error)
+
+	// Verify checks the backup named by BackupID and returns the service's
+	// verdict. An invalid backup is an answer with Valid false, not an error.
+	Verify(ctx context.Context, req *VerifyRequest) (*VerifyResponse, error)
 }
 
 // BackupRequest is a request to create a backup.
@@ -110,6 +118,36 @@ type BackupInfo struct {
 	CreatedAt time.Time
 	// Encrypted is always false: the backup service does not report a backup's encryption state.
 	Encrypted bool
+}
+
+// DeleteRequest is a request to delete a backup.
+type DeleteRequest struct {
+	// BackupID identifies the backup to delete. It is required.
+	BackupID string
+}
+
+// DeleteResponse is the response from deleting a backup.
+type DeleteResponse struct {
+	// Deleted is the service's report that the backup was deleted.
+	Deleted bool
+	// Message is the service's message, if any.
+	Message string
+}
+
+// VerifyRequest is a request to verify a backup.
+type VerifyRequest struct {
+	// BackupID identifies the backup to verify. It is required.
+	BackupID string
+}
+
+// VerifyResponse is the service's verdict on a backup.
+type VerifyResponse struct {
+	// Valid is true when the service found the backup intact.
+	Valid bool
+	// ChecksumMatch is true when the backup's checksum matched.
+	ChecksumMatch bool
+	// Issues lists what the service found wrong with the backup, if anything.
+	Issues []string
 }
 
 // client implements the Client interface.
@@ -232,6 +270,69 @@ func (c *client) List(ctx context.Context) (*ListBackupsResponse, error) {
 		})
 	}
 	return out, nil
+}
+
+// Delete deletes the backup named by BackupID.
+func (c *client) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResponse, error) {
+	if ctx == nil {
+		return nil, errors.NewInvalidInput("backup.Delete", "context is required")
+	}
+	if req == nil {
+		return nil, errors.NewInvalidInput("backup.Delete", "request is required")
+	}
+	if req.BackupID == "" {
+		return nil, errors.NewInvalidInput("backup.Delete", "backup ID is required")
+	}
+
+	resp, err := c.transport.Request(ctx, serviceName, "Delete", &service.DeleteBackupRequest{BackupID: req.BackupID})
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.NewInternal("backup.Delete", "nil response from server")
+	}
+	deleted, ok := resp.(*service.DeleteBackupResponse)
+	if !ok {
+		return nil, errors.NewInternal("backup.Delete", "invalid response type")
+	}
+	if deleted == nil {
+		return nil, errors.NewInternal("backup.Delete", "nil response from server")
+	}
+	return &DeleteResponse{Deleted: deleted.Success, Message: deleted.Message}, nil
+}
+
+// Verify checks the backup named by BackupID. A backup the service finds
+// invalid is an answer with Valid false, not an error.
+func (c *client) Verify(ctx context.Context, req *VerifyRequest) (*VerifyResponse, error) {
+	if ctx == nil {
+		return nil, errors.NewInvalidInput("backup.Verify", "context is required")
+	}
+	if req == nil {
+		return nil, errors.NewInvalidInput("backup.Verify", "request is required")
+	}
+	if req.BackupID == "" {
+		return nil, errors.NewInvalidInput("backup.Verify", "backup ID is required")
+	}
+
+	resp, err := c.transport.Request(ctx, serviceName, "Verify", &service.VerifyBackupRequest{BackupID: req.BackupID})
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.NewInternal("backup.Verify", "nil response from server")
+	}
+	verified, ok := resp.(*service.VerifyBackupResponse)
+	if !ok {
+		return nil, errors.NewInternal("backup.Verify", "invalid response type")
+	}
+	if verified == nil {
+		return nil, errors.NewInternal("backup.Verify", "nil response from server")
+	}
+	return &VerifyResponse{
+		Valid:         verified.Valid,
+		ChecksumMatch: verified.ChecksumMatch,
+		Issues:        append([]string(nil), verified.Issues...),
+	}, nil
 }
 
 // Validation functions
