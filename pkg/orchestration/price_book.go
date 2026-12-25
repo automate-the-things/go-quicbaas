@@ -19,6 +19,8 @@ import (
 	"strconv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // =============================================================================
@@ -97,7 +99,7 @@ type PriceBook struct {
 
 	// engineDevices binds a local engine to the device class its turns draw
 	// on, so their energy can be measured (turn_energy.go).
-	engineDevices map[string]DeviceKind
+	engineDevices map[string]fleetregistry.DeviceKind
 }
 
 // electricityConfig is one configuration scope's electricity rate and engine
@@ -119,12 +121,12 @@ func NewPriceBook(cfg config.PricingConfig) (*PriceBook, error) {
 		tenants:           make(map[string]map[priceKey]modelPrice, len(cfg.Tenants)),
 		electricity:       electricityConfig{pricePerKWh: cfg.ElectricityPricePerKWh, engineWatts: cfg.EnginePowerWatts},
 		tenantElectricity: make(map[string]electricityConfig, len(cfg.Tenants)),
-		engineDevices:     make(map[string]DeviceKind, len(cfg.EngineDevices)),
+		engineDevices:     make(map[string]fleetregistry.DeviceKind, len(cfg.EngineDevices)),
 	}
 	for engine, device := range cfg.EngineDevices {
 		// Validated above; a binding config accepted is a kind this package
 		// knows.
-		if kind, ok := ParseDeviceKind(device); ok {
+		if kind, ok := fleetregistry.ParseDeviceKind(device); ok {
 			book.engineDevices[engine] = kind
 		}
 	}
@@ -362,7 +364,7 @@ func (b *PriceBook) stampElectricity(entry *ConsumptionEntry, draw powerDraw, pr
 	entry.PriceBasis = PriceBasisElectricity
 	entry.Provider = provider
 	entry.PriceRef = b.electricityRef(entry, draw, rate)
-	entry.EnergyProvenance = ProvenanceEstimated
+	entry.EnergyProvenance = measure.ProvenanceEstimated
 	return true
 }
 
@@ -389,7 +391,7 @@ func (b *PriceBook) stampMeasuredElectricity(entry *ConsumptionEntry, energy *Me
 
 // EngineDevice returns the device class engine's turns draw on, or false when
 // the deployment binds it to none (orchestration.pricing.engine_devices).
-func (b *PriceBook) EngineDevice(engine string) (DeviceKind, bool) {
+func (b *PriceBook) EngineDevice(engine string) (fleetregistry.DeviceKind, bool) {
 	if b == nil {
 		return "", false
 	}

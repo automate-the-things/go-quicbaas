@@ -310,3 +310,25 @@ func TestUpstreamToolContext_ProjectsQRDBIdentity(t *testing.T) {
 		t.Fatal("identity-less context must not gain a Subject")
 	}
 }
+
+// TestModuleTools_NoShamirInitializeTool pins #1830 on the module-mode MCP
+// surface: the system Shamir initialise tool is removed, so neither the
+// module enumeration nor the served registry lists a shamir_initialize tool,
+// and dispatching the old name fails. The go-qrdb native tools a composed
+// node also serves are go-qrdb's surface, not this module's.
+func TestModuleTools_NoShamirInitializeTool(t *testing.T) {
+	for _, spec := range ModuleTools() {
+		if strings.Contains(spec.Name, "shamir_initialize") || strings.Contains(string(spec.Tool), "shamir_initialize") {
+			t.Errorf("ModuleTools exposes removed tool %q (sanitized %q)", spec.Name, spec.Tool)
+		}
+	}
+	for _, def := range newModuleSupportMCPServer(t).tools.ListTools() {
+		if strings.Contains(def.Name, "shamir_initialize") {
+			t.Errorf("served registry lists removed tool %q", def.Name)
+		}
+	}
+	_, err := newModuleSupportMCPServer(t).InvokeTool(context.Background(), "qrdb_barrier_shamir_initialize", map[string]interface{}{"threshold": 2, "total_shares": 3})
+	if err == nil {
+		t.Fatal("InvokeTool(qrdb_barrier_shamir_initialize) = nil error, want an error for the removed tool")
+	}
+}

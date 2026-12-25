@@ -299,7 +299,26 @@ func BindStorageDirEnv(v *viper.Viper) {
 // quicbaasd shares, which keeps the presence of a bare bootstrap.seed or
 // bootstrap.seed_trust key that the decoder alone would read as absent.
 func decode(v *viper.Viper, cfg *Config) error {
+	ReplaceSetLists(v, cfg)
 	return bootstrapdecode.Decode(v, cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust)
+}
+
+// ReplaceSetLists empties each shipped list a source of v sets, so the decode
+// replaces it whole. Decoded over the shipped list, element i of the source
+// would keep every field of shipped element i it does not name. See
+// SDLCInference.
+//
+// It is called before the decode of v into cfg. It is exported because
+// quicbaasd decodes its own viper rather than going through the Loader, so
+// it calls this itself right before that decode, as it does DeriveWALDir and
+// RefuseRemovedKeys.
+func ReplaceSetLists(v *viper.Viper, cfg *Config) {
+	if v.IsSet("sdlc.inference.providers") {
+		cfg.SDLC.Inference.Providers = nil
+	}
+	if v.IsSet("sdlc.inference.families") {
+		cfg.SDLC.Inference.Families = nil
+	}
 }
 
 // DeriveWALDir places the WAL at <storage.data_dir>/wal when storage.data_dir
@@ -341,6 +360,7 @@ func (l *Loader) applyEnvironmentOverrides(cfg *Config) error {
 	envString("QUICBAAS_BACKUP_DEFAULT_ENCRYPTION", &cfg.Backup.DefaultEncryption)
 	envString("QUICBAAS_OLLAMA_BASE_URL", &cfg.Ollama.BaseURL)
 	envString("QUICBAAS_OLLAMA_DEFAULT_EMBEDDING_MODEL", &cfg.Ollama.DefaultEmbeddingModel)
+	envStringList("QUICBAAS_CA_TCG_TRUST_ANCHOR_PATHS", &cfg.CA.TCG.TrustAnchorPaths)
 
 	// Every malformed parsed value is collected, so the operator sees all of
 	// them in one failed start instead of fixing one per restart.

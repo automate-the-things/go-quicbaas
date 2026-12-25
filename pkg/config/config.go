@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1002,46 +1003,51 @@ type SDLCConfig struct {
 }
 
 // SDLCInference is the factory's inference configuration (sdlc.Inference).
+//
+// A LIST SET BY THE CONFIGURATION FILE REPLACES THE SHIPPED ONE WHOLE
+// (Loader.Load): merged element by element, a provider the file names would
+// inherit the shipped provider's fields at its index. Each field carries its
+// yaml key too, so SaveToFile writes the keys Load reads back.
 type SDLCInference struct {
 	// Providers are the inference providers the factory's agents run on. At
 	// least one when the module is enabled.
-	Providers []SDLCInferenceProvider `mapstructure:"providers"`
+	Providers []SDLCInferenceProvider `mapstructure:"providers" yaml:"providers"`
 
 	// Families are the model families the independence rule is decided on.
-	Families []SDLCModelFamily `mapstructure:"families"`
+	Families []SDLCModelFamily `mapstructure:"families" yaml:"families"`
 }
 
 // SDLCInferenceProvider is one inference provider (sdlc.InferenceProvider).
 type SDLCInferenceProvider struct {
 	// ID is the provider prefix a model reference names: "<id>/<model>".
-	ID string `mapstructure:"id"`
+	ID string `mapstructure:"id" yaml:"id"`
 
 	// Local marks a provider whose models run on a model server the fleet
 	// operates; a review seat on one is handed the seat's endpoint.
-	Local bool `mapstructure:"local"`
+	Local bool `mapstructure:"local" yaml:"local"`
 
 	// ReviewerBackend is the CLI a reviewer on this local provider runs on.
 	// Required when Local, refused otherwise.
-	ReviewerBackend string `mapstructure:"reviewer_backend"`
+	ReviewerBackend string `mapstructure:"reviewer_backend" yaml:"reviewer_backend"`
 
 	// DisplayName is what the reviewer's CLI shows for the endpoint. Empty
 	// takes ID.
-	DisplayName string `mapstructure:"display_name"`
+	DisplayName string `mapstructure:"display_name" yaml:"display_name"`
 }
 
 // SDLCModelFamily is one model family (sdlc.ModelFamilyRule).
 type SDLCModelFamily struct {
 	// Name is the family.
-	Name string `mapstructure:"name"`
+	Name string `mapstructure:"name" yaml:"name"`
 
 	// Backends are the backend names whose sessions are always this family.
-	Backends []string `mapstructure:"backends"`
+	Backends []string `mapstructure:"backends" yaml:"backends"`
 
 	// Prefixes are the model-name prefixes of this family.
-	Prefixes []string `mapstructure:"prefixes"`
+	Prefixes []string `mapstructure:"prefixes" yaml:"prefixes"`
 
 	// RefusesReview marks a family that reviews nothing in this fleet.
-	RefusesReview bool `mapstructure:"refuses_review"`
+	RefusesReview bool `mapstructure:"refuses_review" yaml:"refuses_review"`
 }
 
 // SDLCWorkerImage configures the worker image refresh: how often it looks for
@@ -3137,6 +3143,26 @@ type CAConfig struct {
 	// secret registry after the credential store is online — so any reference
 	// scheme supported by the registry is valid here.
 	RootKeyPassword string `mapstructure:"root_key_password"`
+
+	// TCG names the trust anchors the CA verifies a TPM endorsement key (EK)
+	// certificate chain against before it issues an IAK or IDevID
+	// certificate (TCG DevID v1.10 §6.1.2 step 5b).
+	TCG CATCGConfig `mapstructure:"tcg"`
+}
+
+// CATCGConfig is the ca.tcg section: the PEM files of the TCG EK trust
+// anchors. It holds file paths only; the go-xkms TCG configuration is built
+// from them, and go-quicbaas keeps no copy of that type.
+type CATCGConfig struct {
+	// TrustAnchorPaths lists PEM files, each holding one or more CA
+	// certificates: TPM-manufacturer roots and the platform EK-issuer
+	// intermediate (TCG EK Credential Profile v2.6 §2.2). The go-quicbaas
+	// root is never an EK anchor: Validate refuses a self-signed certificate
+	// whose subject is the configured or default root subject
+	// (ca.root_common_name, ca.root_organization). Empty means no anchors:
+	// every EK chain check is refused and IAK/IDevID issuance is disabled.
+	// Environment: QUICBAAS_CA_TCG_TRUST_ANCHOR_PATHS (comma-separated).
+	TrustAnchorPaths []string `mapstructure:"trust_anchor_paths"`
 }
 
 // NetworkServing reports whether any network protocol is enabled. Network
@@ -3185,6 +3211,11 @@ func (c *Config) Clone() *Config {
 	if c.Databases.AllowedBackends != nil {
 		clone.Databases.AllowedBackends = make([]string, len(c.Databases.AllowedBackends))
 		copy(clone.Databases.AllowedBackends, c.Databases.AllowedBackends)
+	}
+
+	// Deep copy the EK trust anchor paths, so the clone does not share them.
+	if c.CA.TCG.TrustAnchorPaths != nil {
+		clone.CA.TCG.TrustAnchorPaths = slices.Clone(c.CA.TCG.TrustAnchorPaths)
 	}
 
 	// Deep copy SealConfig.PreferenceOrder slice

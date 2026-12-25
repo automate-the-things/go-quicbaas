@@ -26,7 +26,7 @@ COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then . /run/secrets/gomodauth; fi; \
-    go mod download
+    for i in 1 2 3; do go mod download && break; [ $i = 3 ] && exit 1; sleep 15; done
 
 # Copy source code
 COPY . .
@@ -106,4 +106,4 @@ CMD ["--config", "/data/config.yaml"]
 LABEL org.opencontainers.image.title="QuicBaaS" \
       org.opencontainers.image.description="High-performance distributed key-value database" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"
