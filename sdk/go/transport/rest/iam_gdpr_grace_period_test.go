@@ -68,3 +68,44 @@ func TestIAMHandlerRequestDeletionGracePeriodDays(t *testing.T) {
 		})
 	}
 }
+
+// TestIAMHandlerRequestDeletionRetainCategories pins that the typed SDK's
+// retain_categories reaches the server as the preserve_categories it reads,
+// and that an explicit preserve_categories wins.
+func TestIAMHandlerRequestDeletionRetainCategories(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		deletion map[string]interface{}
+		want     []interface{}
+	}{
+		{"retain list renamed", map[string]interface{}{
+			"retain_categories": []interface{}{"consents"},
+		}, []interface{}{"consents"}},
+		{"explicit preserve list wins", map[string]interface{}{
+			"preserve_categories": []interface{}{"sessions"},
+			"retain_categories":   []interface{}{"consents"},
+		}, []interface{}{"sessions"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := newIAMRecorder(t)
+			tr := newTestTransport(t, rec.server)
+			_, err := tr.Request(context.Background(), iamGDPRServicePrefix, "RequestDeletion", map[string]interface{}{
+				"tenant_id": "t1", "user_id": "u1", "deletion": tc.deletion,
+			})
+			if err != nil {
+				t.Fatalf("RequestDeletion() = %v, want nil", err)
+			}
+			var body map[string]interface{}
+			if err := json.Unmarshal(rec.gotBody, &body); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			if _, ok := body["retain_categories"]; ok {
+				t.Fatalf("retain_categories sent (body %s)", rec.gotBody)
+			}
+			got, ok := body["preserve_categories"].([]interface{})
+			if !ok || len(got) != len(tc.want) || got[0] != tc.want[0] {
+				t.Fatalf("preserve_categories = %v, want %v", body["preserve_categories"], tc.want)
+			}
+		})
+	}
+}

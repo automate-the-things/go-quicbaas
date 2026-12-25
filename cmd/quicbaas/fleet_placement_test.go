@@ -23,6 +23,7 @@ import (
 	"time"
 
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 )
 
 // fakePlacementClient records the placement verbs; the embedded nil
@@ -103,6 +104,7 @@ func runPlacement(t *testing.T, args ...string) error {
 	placementRole, placementHosts, placementHostCount, placementCapabilities = "", nil, 0, nil
 	placementActuate, placementGeneration, placementFile = false, 0, ""
 	placementConsentState, placementConsentGrant, placementConsentRefuse, placementConsentReason = "", false, false, ""
+	placementActuationsPage = pageFlags{}
 	cmd := newFleetPlacementCommand()
 	cmd.SetArgs(args)
 	cmd.SetOut(&bytes.Buffer{})
@@ -307,6 +309,20 @@ func TestFleetPlacementActuationsCommand(t *testing.T) {
 	if err := runPlacement(t, "actuations", "a", "b"); err == nil {
 		t.Fatal("actuations with two specs: want a usage error")
 	}
+	if got := fake.actuationsListed.Params; got != (page.Params{}) {
+		t.Fatalf("actuations with no paging flags sent %+v, want the server's default page", got)
+	}
+	if err := runPlacement(t, "actuations", "agents", "--limit", "5", "--offset", "10", "--sort", "ordered_at:desc", "--search", "s1"); err != nil {
+		t.Fatalf("actuations with paging flags: %v", err)
+	}
+	if got := fake.actuationsListed; got.Spec != "agents" ||
+		got.Params != (page.Params{Limit: 5, Offset: 10, Sort: "ordered_at:desc", Query: "s1"}) {
+		t.Fatalf("actuations with paging flags sent %+v", got)
+	}
+	fake.actuationsListed = nil
+	if err := runPlacement(t, "actuations", "--limit", "-1"); err == nil || fake.actuationsListed != nil {
+		t.Fatalf("actuations --limit -1 = %v (sent %+v), want a refusal before any call", err, fake.actuationsListed)
+	}
 
 	fake.actuationsListed = nil
 	withFakePlacement(t, &specOnlyPlacementClient{OrchestratorClient: fake, fleetPlacementClient: fake})
@@ -353,6 +369,17 @@ func TestFormatFleetPlacementTable(t *testing.T) {
 				t.Errorf("%T table lacks %q:\n%s", tc.v, want, out.String())
 			}
 		}
+	}
+	var unordered bytes.Buffer
+	if err := formatFleetPlacement(&orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{
+		{ID: "a2", Outcome: "failed", Detail: "relocation failed"}}, Count: 1}, "table", &unordered); err != nil {
+		t.Fatalf("actuation with no time: %v", err)
+	}
+	if strings.Contains(unordered.String(), "0001-01-01") || !strings.Contains(unordered.String(), "relocation failed") {
+		t.Fatalf("an unset ordered time must print an empty cell, not the zero time:\n%s", unordered.String())
+	}
+	if placementTime(time.Time{}) != "" {
+		t.Fatalf("placementTime(zero) = %q, want empty", placementTime(time.Time{}))
 	}
 	var out bytes.Buffer
 	if err := formatFleetPlacement(&orchestratorSDK.FleetPlacementSpec{Name: "ci"}, "json", &out); err != nil ||

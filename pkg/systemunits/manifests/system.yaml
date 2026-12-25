@@ -1,0 +1,14 @@
+# The system manifest (SPEC row system-units): every go-quicbaas service
+# outside the core, as a unit of the system tenant. The all-in-one, split and
+# units modes start this one list. Each entry names a directory holding the
+# unit's plugin manifest (plugin.yaml) and the unit template it names.
+apiVersion: systemunits.quicbaas.automatethethings.com/v1
+units:
+  - messaging
+  - orchestration
+  - sdlc
+  - agents
+  - scheduler
+  - cache
+  - objectstorage
+  - ociregistry

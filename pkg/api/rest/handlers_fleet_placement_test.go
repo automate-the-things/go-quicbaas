@@ -351,7 +351,7 @@ func TestFleetPlacementREST_Actuations(t *testing.T) {
 
 	w := callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x", "alice", "", nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.JSONEq(t, `{"actuations":[],"count":0}`, w.Body.String())
+	assert.JSONEq(t, `{"actuations":[],"count":0,"total":0,"limit":25,"offset":0,"next_offset":0}`, w.Body.String())
 
 	for _, m := range []struct{ tenant, spec, work string }{
 		{"acme", "reviews", "s1"}, {"acme", "builds", "s2"}, {"globex", "reviews", "s9"},
@@ -382,4 +382,27 @@ func TestFleetPlacementREST_Actuations(t *testing.T) {
 
 	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?tenant_id=globex", "alice", "", nil)
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+
+	// Paged like the other fleet lists: one record a page, walked by
+	// next_offset, and the paging parameters refused when no list takes them.
+	var first, second ListFleetPlacementActuationsRESTResponse
+	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?limit=1", "alice", "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &first))
+	require.Len(t, first.Actuations, 1)
+	assert.Equal(t, 1, first.Count)
+	assert.Equal(t, 2, first.Total)
+	assert.Equal(t, 1, first.Limit)
+	assert.Equal(t, 1, first.NextOffset)
+	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?limit=1&offset=1", "alice", "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &second))
+	require.Len(t, second.Actuations, 1)
+	assert.Equal(t, 1, second.Offset)
+	assert.Equal(t, 0, second.NextOffset)
+	assert.NotEqual(t, first.Actuations[0].ID, second.Actuations[0].ID)
+	for _, query := range []string{"/x?limit=-1", "/x?offset=x", "/x?sort=detail"} {
+		w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, query, "alice", "", nil)
+		assert.Equalf(t, http.StatusBadRequest, w.Code, "%s: %s", query, w.Body.String())
+	}
 }
