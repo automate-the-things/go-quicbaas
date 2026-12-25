@@ -347,6 +347,13 @@ func (s *certificateService) RevokeCertificate(ctx context.Context, req *RevokeC
 	}, nil
 }
 
+// VerifyCertificate reports whether this server's CA issued the certificate, it
+// is in its validity window and it is not revoked. The request names no
+// purpose, so the extended key usage does not decide the answer.
+//
+// A certificate that is refused for itself (bad PEM, bad DER, revoked, expired,
+// another issuer) is answered with Valid false, a message and a nil error. A
+// lookup that could not be made is an error.
 func (s *certificateService) VerifyCertificate(ctx context.Context, req *VerifyCertificateRequest) (*VerifyCertificateResponse, error) {
 	if req == nil || req.CertificatePEM == "" {
 		return nil, ErrCertMissingPEM
@@ -376,10 +383,11 @@ func (s *certificateService) VerifyCertificate(ctx context.Context, req *VerifyC
 		SerialNumber: cert.SerialNumber.Text(16),
 	})
 	if err != nil {
-		return &VerifyCertificateResponse{
-			Valid:        false,
-			ErrorMessage: err.Error(),
-		}, nil
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "CertificateService.VerifyCertificate",
+			Err:  err,
+		}
 	}
 
 	if isRevokedResp.Revoked {
@@ -391,23 +399,27 @@ func (s *certificateService) VerifyCertificate(ctx context.Context, req *VerifyC
 
 	caResp, err := s.caService.GetCACertificate(ctx, &xkmstransport.GetCACertificateRequest{})
 	if err != nil {
-		return &VerifyCertificateResponse{
-			Valid:        false,
-			ErrorMessage: err.Error(),
-		}, nil
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "CertificateService.VerifyCertificate",
+			Err:  err,
+		}
 	}
 
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(caResp.CertificatePEM) {
-		return &VerifyCertificateResponse{
-			Valid:        false,
-			ErrorMessage: "failed to parse CA certificate",
-		}, nil
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "CertificateService.VerifyCertificate",
+			Err:  errCertInvalidPEM,
+		}
 	}
 
 	_, err = cert.Verify(x509.VerifyOptions{
 		Roots:       roots,
 		CurrentTime: time.Now(),
+		// The request names no purpose, so any extended key usage is accepted.
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
 	if err != nil {
 		return &VerifyCertificateResponse{
