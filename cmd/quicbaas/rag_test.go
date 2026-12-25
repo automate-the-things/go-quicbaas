@@ -16,6 +16,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -320,6 +323,50 @@ func TestRunRAGQueryCommand_MinScoreFlag(t *testing.T) {
 	require.NoError(t, runRAGQueryCommand(cmd, []string{"test query"}))
 	require.NotNil(t, capturedReq)
 	assert.False(t, capturedReq.MinScoreSet, "an unset --min-score keeps the server default")
+	assert.Zero(t, capturedReq.MinScore, "an unset --min-score sends no threshold")
+}
+
+// TestRunRAGQueryCommand_MinScoreOnTheWire drives the query command through
+// the SDK's REST transport and checks the request body: an omitted
+// --min-score sends no min_score at all, an explicit 0 sends 0.
+func TestRunRAGQueryCommand_MinScoreOnTheWire(t *testing.T) {
+	restore := saveAndRestoreRAGState(t)
+	defer restore()
+
+	var bodies []map[string]json.RawMessage
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var raw map[string]json.RawMessage
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.NoError(t, json.Unmarshal(body, &raw))
+		bodies = append(bodies, raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"context":"","tokens":0,"truncated":false,"result_count":0}`))
+	}))
+	defer server.Close()
+
+	sdkClientFactory = func() (quicbaas.Client, error) {
+		return quicbaas.NewClient(server.URL, quicbaas.WithREST())
+	}
+	globalTimeout = 30 * time.Second
+	outputFormat = "json"
+
+	cmd := newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"omitted"}))
+
+	cmd = newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, cmd.Flags().Set("min-score", "0"))
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"explicit zero"}))
+
+	require.Len(t, bodies, 2)
+	_, sent := bodies[0]["min_score"]
+	assert.False(t, sent, "an omitted --min-score sends no min_score: %v", bodies[0])
+	zero, sent := bodies[1]["min_score"]
+	require.True(t, sent, "an explicit --min-score 0 is sent")
+	assert.JSONEq(t, "0", string(zero))
 }
 
 func TestRunRAGQueryCommand_EmptyQuery(t *testing.T) {

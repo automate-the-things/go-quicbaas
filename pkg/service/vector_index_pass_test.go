@@ -160,11 +160,13 @@ func TestRAGIndexPass_FailingPassKeepsThePublishedIndex(t *testing.T) {
 	assert.Same(t, old, vs.indexes[vectorIndexKey("", "ns")], "a failed pass publishes nothing")
 }
 
-// TestRAGIndexPass_OverReportedCountLoadsTheListedSet loads a namespace whose
-// stored count stays above the IDs it lists, as go-qrdb's raft state machine
-// reports after an overwrite (it counts every upsert): quiet walks in a row
-// end the load with every listed vector, and no error.
-func TestRAGIndexPass_OverReportedCountLoadsTheListedSet(t *testing.T) {
+// TestRAGIndexPass_UnverifiedCoverageIsRefused: a namespace whose unordered
+// offset pages keep omitting a live vector (here ID 11 is never listed) lists
+// fewer IDs than its stored count on every walk. The load cannot tell that
+// from an over-reported count, so it fails with IndexPassIncompleteError
+// rather than reporting success with a partial index searches would miss
+// the vector from.
+func TestRAGIndexPass_UnverifiedCoverageIsRefused(t *testing.T) {
 	store := &shuffledStore{}
 	for id := uint64(1); id <= 10; id++ {
 		store.add(id)
@@ -173,18 +175,18 @@ func TestRAGIndexPass_OverReportedCountLoadsTheListedSet(t *testing.T) {
 	inner := vs.storage.(*vecMockStorage).getNamespaceInfoFn
 	vs.storage.(*vecMockStorage).getNamespaceInfoFn = func(ctx context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
 		info, err := inner(ctx, ns)
-		info.VectorCount += 5 // five overwrites counted as new vectors
+		info.VectorCount++ // vector 11 is live but the pages never list it
 		return info, err
 	}
 	idx := &countingIndex{inserts: map[uint64]int{}}
 
-	loaded, err := vs.loadIndexVectors(context.Background(), "ns", idx)
-	require.NoError(t, err)
-	assert.Equal(t, 10, loaded)
-	for id := uint64(1); id <= 10; id++ {
-		assert.Equalf(t, 1, idx.inserts[id], "vector %d is indexed once", id)
-	}
-	assert.Empty(t, idx.deleted)
+	_, err := vs.loadIndexVectors(context.Background(), "ns", idx)
+	var incomplete *IndexPassIncompleteError
+	require.ErrorAs(t, err, &incomplete)
+	assert.Equal(t, "ns", incomplete.Namespace)
+	assert.Equal(t, 10, incomplete.Loaded)
+	assert.Equal(t, uint64(11), incomplete.Stored)
+	assert.Equal(t, indexPassMaxRounds, incomplete.Walks)
 }
 
 // TestRAGIndexPass_IncompleteLoadIsRefused gives up, with a typed error, on a
