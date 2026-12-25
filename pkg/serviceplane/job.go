@@ -17,7 +17,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
-// RestartPolicy says what becomes of a job instance that exits non-zero.
+// RestartPolicy says what becomes of a failed instance. For a job, an
+// instance fails when it exits non-zero; the job takes OnFailure or Never,
+// and empty is OnFailure (JobManifest.RestartPolicy). For a service, an
+// instance fails when a container exits or its liveness or startup probe
+// fails; the service takes Always, OnFailure or Never, and empty is Always
+// (Manifest.RestartPolicy).
 type RestartPolicy string
 
 const (
@@ -128,6 +133,11 @@ func (j *JobManifest) Validate() error {
 		return &ManifestError{Field: "scale", Reason: jobServiceOnly["scale"]}
 	case j.Rollout != nil:
 		return &ManifestError{Field: "rollout", Reason: jobServiceOnly["rollout"]}
+	case j.Manifest.RestartPolicy != "":
+		// The embedded manifest's policy is signed as restartPolicy and the
+		// job's own as restart_policy: a job has one restart policy, its
+		// own, so the embedded one is refused.
+		return &ManifestError{Field: "restartPolicy", Reason: "a job sets its own restart policy, JobManifest.RestartPolicy, not the embedded manifest's"}
 	}
 	if err := j.Manifest.Validate(); err != nil {
 		return err
@@ -247,6 +257,9 @@ func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	if err := checkJobLimits(payload); err != nil {
 		return nil, err
 	}
+	if err := refuseNullHealth(payload); err != nil {
+		return nil, err
+	}
 	return &j, nil
 }
 
@@ -329,9 +342,12 @@ type Job struct {
 	// Grants holds, per kind, the reference the grant returned for the
 	// job's unit; UndeployJob revokes them. A job takes no name grant: it
 	// declares no ports and is never registered.
-	Grants    map[GrantKind]string `json:"grants,omitempty"`
-	CreatedAt time.Time            `json:"created_at"`
-	UpdatedAt time.Time            `json:"updated_at"`
+	Grants map[GrantKind]string `json:"grants,omitempty"`
+	// SchedulerJob is the ID of the scheduler job that starts the job's
+	// runs; UndeployJob deletes it.
+	SchedulerJob uint64    `json:"scheduler_job,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // runPhase is where a run is: running until its completions succeed, its
