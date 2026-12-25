@@ -408,8 +408,15 @@ func (p Peer) matches(tenant string, u Unit) bool {
 		if !ok {
 			return false
 		}
-		// The issued identity carries its tenant; a short-form identity
-		// takes the unit's recorded tenant, and the two never disagree.
+		// The service plane issues spiffe://<tenant>/svc/<name>.<namespace>:
+		// the trust domain is the tenant. The rule's own trust domain is then
+		// not compared, since a rule may name the operator's. Any other
+		// identity without a tenant takes the unit's recorded tenant, and the
+		// two never disagree.
+		if got.tenant == "" && got.domain == tenant {
+			got.tenant = got.domain
+			want.domain = got.domain
+		}
 		if got.tenant == "" {
 			got.tenant = u.Tenant
 		} else if u.Tenant != "" && u.Tenant != got.tenant {
@@ -450,10 +457,11 @@ type serviceID struct {
 	domain, tenant, name, namespace string
 }
 
-// parseServiceID parses a service identity in either spelling: the policy
-// model's spiffe://<trust domain>/svc/<name>.<namespace>, or the identity the
-// service plane issues (grants.SPIFFEID),
-// spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>.
+// parseServiceID parses a service identity in either spelling:
+// spiffe://<trust domain>/svc/<name>.<namespace>, or
+// spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>. The identity
+// the service plane issues (grants.SPIFFEID) has the first spelling with the
+// tenant as its trust domain; Peer.matches reads it so.
 func parseServiceID(id string) (serviceID, bool) {
 	rest, ok := strings.CutPrefix(id, "spiffe://")
 	if !ok {
