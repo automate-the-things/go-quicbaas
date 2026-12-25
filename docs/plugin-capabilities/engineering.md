@@ -89,7 +89,7 @@ of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
 
 | Part of the grant | Bound as | Decided by |
 |---|---|---|
-| Host API and own permissions | The role `ext.<id>` holding exactly the approved permissions, bound to the plugin's service principal | go-qrdb's decision point (go-qrdb `permission-namespaces`) |
+| Host API and own permissions | The role `ext.<id>` holding exactly the approved permissions, bound to the plugin's service principal: a record of kind service in the enabling tenant, managed by the plugin host, to which nobody else binds a role (`service-principals`) | go-qrdb's decision point (go-qrdb `permission-namespaces`, `service-principals`) |
 | Acting inside a tenant (scope `system`) | That tenant's delegation to the plugin's principal: it only narrows, the tenant revokes it, and calls land in the tenant's audit trail | go-qrdb `delegation-principals`, `tenant-delegation` |
 | Data | The role confined to the prefix `ext/<id>/` in the enabling tenant's store and object storage | go-qrdb `namespace-scoped-grants` |
 | Key ring | Keys under `ext/<id>/` in the tenant's key ring, usable only by the plugin's principal | go-xkms `key-ring-namespaces` |
@@ -163,8 +163,10 @@ launch. Admission is the operator's act. Each refusal is typed.
 | ceiling | The capabilities no grant may exceed |
 | scope | Whether `system`, `tenant` or both are allowed |
 | tenancy | Whether `tenancy: shared` is allowed |
-| egress | The hosts and ports approved for the package, exact or by pattern: the ceiling for what a tenant may name. Optionally the private address ranges the package may reach; without one a private address is refused |
+| egress | The hosts and ports approved for the package, exact or by pattern: the ceiling for what a tenant may name. Optionally the private address ranges the package may reach; without one a private address is refused. Optionally a deny list of hosts, which wins over every allow |
+| inspection | Whether outbound traffic must be inspected for the deployment, and the operator's bypass list; a tenant's `inspection` document only tightens ([traffic inspection](../traffic-inspection/engineering.md) §2) |
 | conformance | Whose conformance results count, and which versions of the suite. By default: for a package of ours, the run in our release pipeline; for an outside publisher's, the operator's own run at install. A publisher's own result is its claim and never counts |
+| providers | A package that provides a provider point is admitted only from a verified publisher and with a counted result of that class's suite; a secret-store provider only with custody class `provider-envelope`; a key-store, seal-strategy, verifier-format or storage provider never (`plugin-providers`) |
 | attestation | Whether instances must run on an attested node; a tenant's policy may require it for every plugin it enables |
 | launch set | Optionally, the set of plugins that may have launched on a node since boot; a key-release policy may require it |
 
