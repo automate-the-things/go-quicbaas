@@ -510,8 +510,13 @@ func (h *kmsRESTHandler) handleDeleteKey(ctx context.Context, req interface{}) (
 		return nil, err
 	}
 	endpoint := "/api/v1/kms/keys/" + url.PathEscape(keyID)
+	// The server reads force from the body; a delete without it sends none.
+	var body interface{}
+	if r, ok := req.(*service.DeleteKeyRequest); ok && r != nil && r.Force {
+		body = map[string]bool{"force": true}
+	}
 	var wire kmsDeleteKeyWire
-	if err := h.transport.doJSONRequest(ctx, http.MethodDelete, endpoint, nil, &wire); err != nil {
+	if err := h.transport.doJSONRequest(ctx, http.MethodDelete, endpoint, body, &wire); err != nil {
 		return nil, err
 	}
 	return &service.DeleteKeyResponse{
