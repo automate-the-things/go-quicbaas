@@ -55,8 +55,9 @@ quicbaas oauth2 client register --tenant acme --name "portal" \
 ```
 
 Registration does not store `--scope`, `--cert-pem` or `--cert-thumbprint`. Set
-them with `client update` after registration. Registration with
-`--auth-method self_signed_tls_client_auth` is refused for the same reason.
+the scopes with `client update` after registration. Registration with
+`--auth-method self_signed_tls_client_auth` is refused for the same reason: see
+[client update](#quicbaas-oauth2-client-update) for the way to set that method.
 
 ### The client secret is shown once
 
@@ -65,28 +66,35 @@ only a digest, so the secret cannot be shown again. If it is lost, rotate it.
 
 ## quicbaas oauth2 client update
 
-`update` takes the flags of `register` and also `--scope`, `--cert-pem` and
-`--cert-thumbprint`. Only the flags that you pass are applied. A repeatable flag
-**replaces** the stored list.
+`update` takes `--name`, `--grant-type`, `--redirect-uri`, `--response-type`,
+`--resource-prefix` and `--scope`. Only the flags that you pass are applied. A
+repeatable flag **replaces** the stored list.
 
 ```bash
 quicbaas oauth2 client update app_acme_ABC123 --name "Portal"
 
 # Grant scopes. You can grant only scopes that you hold yourself.
 quicbaas oauth2 client update app_acme_ABC123 --scope projects:read
-
-# Change to a self-signed client certificate (RFC 8705)
-quicbaas oauth2 client update app_acme_ABC123 \
-  --auth-method self_signed_tls_client_auth --cert-pem ./client.pem
 ```
 
-`--cert-thumbprint` is the unpadded base64url SHA-256 of the certificate, as an
-alternative to `--cert-pem`.
+The command cannot change the authentication method. To change a client to a
+self-signed client certificate (RFC 8705), send
+`PUT /api/v1/tenants/{tenant_id}/apps/{client_id}` with both fields:
+
+```json
+{
+  "token_endpoint_auth_method": "self_signed_tls_client_auth",
+  "mtls_cert_thumbprint": "<thumbprint>"
+}
+```
+
+The thumbprint is the unpadded base64url SHA-256 of the DER certificate.
 
 ## quicbaas oauth2 client pin-cert
 
 Replaces the pinned certificate of a client that already uses an mTLS method.
-Give `--cert-pem` or `--cert-thumbprint`.
+Give `--cert-pem`, or `--cert-thumbprint` with the unpadded base64url SHA-256 of
+the certificate.
 
 ```bash
 quicbaas oauth2 client pin-cert app_acme_ABC123 --cert-pem ./client-new.pem
