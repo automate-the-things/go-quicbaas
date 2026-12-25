@@ -21,6 +21,8 @@ func TestConsentStatus_MarshalUnmarshalJSON(t *testing.T) {
 		"granted":   ConsentStatusGranted,
 		"withdrawn": ConsentStatusWithdrawn,
 		"expired":   ConsentStatusExpired,
+		"denied":    ConsentStatusDenied,
+		"pending":   ConsentStatusPending,
 	}
 	for in, want := range strCases {
 		var got ConsentStatus

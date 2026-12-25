@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -182,15 +183,34 @@ func (h *iamHandler) handleRequestExport(ctx context.Context, client iampb.IAMSe
 	if requestedBy == "" {
 		requestedBy = userID
 	}
-	format, _ := getInt(reqMap, "format")
 	includeCategories, _ := getStringSlice(reqMap, "include_categories")
 	excludeCategories, _ := getStringSlice(reqMap, "exclude_categories")
+
+	// The typed SDK sends these fields nested under "export"; older callers
+	// send them at the top level. A nested value fills an empty top-level one.
+	formatSource := reqMap
+	if export, ok := getMap(reqMap, "export"); ok {
+		if v, _ := getStringSlice(export, "include_categories"); len(includeCategories) == 0 {
+			includeCategories = v
+		}
+		if v, _ := getStringSlice(export, "exclude_categories"); len(excludeCategories) == 0 {
+			excludeCategories = v
+		}
+		switch reqMap["format"] {
+		case nil, "", 0, int32(0), int64(0), float32(0), float64(0):
+			formatSource = export
+		}
+	}
+	format, err := exportFormatToProto(formatSource)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.RequestExportRequest{
 		TenantId:          tenantID,
 		UserId:            userID,
 		RequestedBy:       requestedBy,
-		Format:            iampb.DataExportFormat(format),
+		Format:            format,
 		IncludeCategories: includeCategories,
 		ExcludeCategories: excludeCategories,
 	}
@@ -201,6 +221,55 @@ func (h *iamHandler) handleRequestExport(ctx context.Context, client iampb.IAMSe
 	}
 
 	return convertProtoDataExportRequestToSDK(resp), nil
+}
+
+// exportFormatToProto reads the export format in m: a name (json, csv or xml)
+// or the proto number. A missing format or 0 is UNSPECIFIED, which the server
+// reads as its default. Anything else is refused.
+func exportFormatToProto(m map[string]interface{}) (iampb.DataExportFormat, error) {
+	const unspecified = iampb.DataExportFormat_DATA_EXPORT_FORMAT_UNSPECIFIED
+	invalid := errors.NewInvalidInput("handleRequestExport", "export format must be json, csv or xml")
+
+	switch f := m["format"].(type) {
+	case nil:
+		return unspecified, nil
+	case string:
+		switch f {
+		case "json":
+			return iampb.DataExportFormat_DATA_EXPORT_FORMAT_JSON, nil
+		case "csv":
+			return iampb.DataExportFormat_DATA_EXPORT_FORMAT_CSV, nil
+		case "xml":
+			return iampb.DataExportFormat_DATA_EXPORT_FORMAT_XML, nil
+		}
+		return unspecified, invalid
+	case float64:
+		// getInt drops a fraction, so refuse one here.
+		if f != math.Trunc(f) {
+			return unspecified, invalid
+		}
+	case float32:
+		if float64(f) != math.Trunc(float64(f)) {
+			return unspecified, invalid
+		}
+	}
+
+	n, ok := getInt(m, "format")
+	if !ok {
+		return unspecified, invalid
+	}
+	switch n {
+	case int(unspecified):
+		return unspecified, nil
+	case int(iampb.DataExportFormat_DATA_EXPORT_FORMAT_JSON):
+		return iampb.DataExportFormat_DATA_EXPORT_FORMAT_JSON, nil
+	case int(iampb.DataExportFormat_DATA_EXPORT_FORMAT_CSV):
+		return iampb.DataExportFormat_DATA_EXPORT_FORMAT_CSV, nil
+	case int(iampb.DataExportFormat_DATA_EXPORT_FORMAT_XML):
+		return iampb.DataExportFormat_DATA_EXPORT_FORMAT_XML, nil
+	default:
+		return unspecified, invalid
+	}
 }
 
 // handleGetExportStatus handles GetExportStatus requests.
@@ -428,17 +497,78 @@ func convertProtoConsentToSDK(c *iampb.Consent) *iam.Consent {
 	return resp
 }
 
-// convertProtoConsentStatus maps proto ConsentStatus enum to SDK ConsentStatus.
-// Proto: UNSPECIFIED=0, GRANTED=1, DENIED=2, WITHDRAWN=3, PENDING=4
-// SDK:   Granted=0, Withdrawn=1, Revoked=2, Expired=3
+// unknownEnumValue is the SDK value of a proto enum value that is unspecified
+// or not recognized. Every SDK enum prints it as "unknown".
+const unknownEnumValue = -1
+
+// convertProtoConsentStatus maps a proto ConsentStatus to the SDK status of
+// the same name. The two enums are numbered differently, and the SDK's
+// Expired has no proto value.
 func convertProtoConsentStatus(s iampb.ConsentStatus) iam.ConsentStatus {
 	switch s {
 	case iampb.ConsentStatus_CONSENT_STATUS_GRANTED:
 		return iam.ConsentStatusGranted
+	case iampb.ConsentStatus_CONSENT_STATUS_DENIED:
+		return iam.ConsentStatusDenied
 	case iampb.ConsentStatus_CONSENT_STATUS_WITHDRAWN:
 		return iam.ConsentStatusWithdrawn
+	case iampb.ConsentStatus_CONSENT_STATUS_PENDING:
+		return iam.ConsentStatusPending
 	default:
-		return iam.ConsentStatus(s)
+		return unknownEnumValue
+	}
+}
+
+// convertProtoExportFormat maps a proto DataExportFormat to the SDK format of
+// the same name.
+func convertProtoExportFormat(f iampb.DataExportFormat) iam.ExportFormat {
+	switch f {
+	case iampb.DataExportFormat_DATA_EXPORT_FORMAT_JSON:
+		return iam.ExportFormatJSON
+	case iampb.DataExportFormat_DATA_EXPORT_FORMAT_CSV:
+		return iam.ExportFormatCSV
+	case iampb.DataExportFormat_DATA_EXPORT_FORMAT_XML:
+		return iam.ExportFormatXML
+	default:
+		return unknownEnumValue
+	}
+}
+
+// convertProtoExportStatus maps a proto DataExportStatus to the SDK status of
+// the same name.
+func convertProtoExportStatus(s iampb.DataExportStatus) iam.ExportStatus {
+	switch s {
+	case iampb.DataExportStatus_DATA_EXPORT_STATUS_PENDING:
+		return iam.ExportStatusPending
+	case iampb.DataExportStatus_DATA_EXPORT_STATUS_PROCESSING:
+		return iam.ExportStatusProcessing
+	case iampb.DataExportStatus_DATA_EXPORT_STATUS_COMPLETED:
+		return iam.ExportStatusCompleted
+	case iampb.DataExportStatus_DATA_EXPORT_STATUS_FAILED:
+		return iam.ExportStatusFailed
+	case iampb.DataExportStatus_DATA_EXPORT_STATUS_EXPIRED:
+		return iam.ExportStatusExpired
+	default:
+		return unknownEnumValue
+	}
+}
+
+// convertProtoDeletionStatus maps a proto DeletionStatus to the SDK status of
+// the same name. The SDK's Scheduled has no proto value.
+func convertProtoDeletionStatus(s iampb.DeletionStatus) iam.DeletionStatus {
+	switch s {
+	case iampb.DeletionStatus_DELETION_STATUS_PENDING:
+		return iam.DeletionStatusPending
+	case iampb.DeletionStatus_DELETION_STATUS_PROCESSING:
+		return iam.DeletionStatusProcessing
+	case iampb.DeletionStatus_DELETION_STATUS_COMPLETED:
+		return iam.DeletionStatusCompleted
+	case iampb.DeletionStatus_DELETION_STATUS_FAILED:
+		return iam.DeletionStatusFailed
+	case iampb.DeletionStatus_DELETION_STATUS_CANCELLED:
+		return iam.DeletionStatusCancelled
+	default:
+		return unknownEnumValue
 	}
 }
 
@@ -452,8 +582,8 @@ func convertProtoDataExportRequestToSDK(r *iampb.DataExportRequest) *iam.DataExp
 		ID:                r.Id,
 		UserID:            r.UserId,
 		TenantID:          r.TenantId,
-		Format:            iam.ExportFormat(r.Format),
-		Status:            iam.ExportStatus(r.Status),
+		Format:            convertProtoExportFormat(r.Format),
+		Status:            convertProtoExportStatus(r.Status),
 		IncludeCategories: r.IncludeCategories,
 		ExcludeCategories: r.ExcludeCategories,
 		DownloadURL:       r.DownloadUrl,
@@ -485,7 +615,7 @@ func convertProtoDataDeletionRequestToSDK(r *iampb.DataDeletionRequest) *iam.Dat
 		ID:               r.Id,
 		UserID:           r.UserId,
 		TenantID:         r.TenantId,
-		Status:           iam.DeletionStatus(r.Status),
+		Status:           convertProtoDeletionStatus(r.Status),
 		Reason:           r.Reason,
 		RetainCategories: r.PreserveCategories,
 		ErrorMessage:     r.ErrorMessage,
@@ -525,7 +655,7 @@ func convertProtoUserDataExportToSDK(e *iampb.UserDataExport) *iam.UserDataExpor
 	if e.ExportMetadata != nil {
 		resp.RequestID = e.ExportMetadata.ExportId
 		resp.UserID = e.ExportMetadata.UserId
-		resp.Format = iam.ExportFormat(e.ExportMetadata.Format)
+		resp.Format = convertProtoExportFormat(e.ExportMetadata.Format)
 		resp.Categories = e.ExportMetadata.Categories
 	}
 

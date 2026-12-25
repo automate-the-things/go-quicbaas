@@ -214,9 +214,9 @@ func TestConvertProtoConsentStatus_AllBranches(t *testing.T) {
 	if convertProtoConsentStatus(iampb.ConsentStatus_CONSENT_STATUS_WITHDRAWN) != iam.ConsentStatusWithdrawn {
 		t.Error("withdrawn mismatch")
 	}
-	// Default branch casts the enum directly.
-	if got := convertProtoConsentStatus(iampb.ConsentStatus_CONSENT_STATUS_DENIED); got != iam.ConsentStatus(iampb.ConsentStatus_CONSENT_STATUS_DENIED) {
-		t.Errorf("default branch mismatch: %v", got)
+	// Denied maps by name, not by number.
+	if got := convertProtoConsentStatus(iampb.ConsentStatus_CONSENT_STATUS_DENIED); got != iam.ConsentStatusDenied {
+		t.Errorf("denied mismatch: %v", got)
 	}
 }
 
