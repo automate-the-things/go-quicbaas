@@ -97,7 +97,7 @@ nothing changes.
 Delete removes the record and its name reservation. A managed project is
 marked as being deleted, then its workspace directory is torn down, then the
 record goes; an update that arrives after the mark is refused with
-`sdlc.DeleteInProgressError`. A workspace the operator named is never touched.
+`service.ProjectDeleteInProgressError`. A workspace the operator named is never touched.
 
 A project with an SDLC binding is refused with `ProjectBoundError`, before
 anything is torn down. Delete never cascades into offboarding: unbind first

@@ -18,7 +18,7 @@
 
 | Key | Default | Environment |
 |---|---|---|
-| `scheduler.enabled` | `false` | `QUICBAAS_ENABLE_SCHEDULER` |
+| `scheduler.enabled` | `true` | `QUICBAAS_ENABLE_SCHEDULER` |
 | `scheduler.tick_interval` | `1s` | `QUICBAAS_SCHEDULER_TICK_INTERVAL` |
 | `scheduler.max_concurrent_jobs` | `10` | `QUICBAAS_SCHEDULER_MAX_CONCURRENT_JOBS` |
 
@@ -30,8 +30,8 @@ builds its own engine and has a 5 minute default timeout.
 
 | Name | Registered by the server | Work |
 |---|---|---|
-| `kms.rotation` | yes | Rotates due KMS keys |
-| `ledger.pricing` | yes | Prices usage-ledger entries recorded without a price |
+| `kms.rotation` | with a KMS | Rotates due KMS keys |
+| `ledger.pricing` | with orchestration enabled | Prices usage-ledger entries recorded without a price |
 | `secrets.rotation` | with a secrets manager | Rotates due secrets |
 | `kms.grace_period` | with a KMS | Disables an old key version (`key_id`, `version`); only the KMS schedules it |
 | `noop`, `test-handler`, `cron-handler`, `retry-handler`, `delayed-handler`, `priority-handler`, `timeout-handler`, `concurrent-handler`, `kms-grace-period` | yes | Do nothing and succeed; for tests |
@@ -83,9 +83,10 @@ engine := scheduler.New(config, storage)                                  // one
 engine, err := scheduler.NewWithClustering(config, storage, nodeID, leader) // cluster
 ```
 
-`leader` implements `LeaderChecker` (`IsLeader() (bool, error)`), and the storage
-must implement `FiringClaimer`; without either, `NewWithClustering` returns an
-error. A cluster-wide recurring job every node declares is a system job:
+`leader` implements `LeaderChecker` (`IsLeader() (bool, error)`), and a nil
+`leader` means this node always leads. The storage must implement
+`FiringClaimer`; without it, `NewWithClustering` returns an error. A cluster-wide
+recurring job every node declares is a system job:
 `engine.RegisterSystemJob(job)`, with an ID at or above `SystemJobIDFloor`.
 
 ## Counters

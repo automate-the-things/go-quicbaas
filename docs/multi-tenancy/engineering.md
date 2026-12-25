@@ -221,11 +221,11 @@ tenant with `transport.ContextWithTenant` acts in that tenant only.
 These services store data in QuicBaaS's KVStore. All storage keys are prefixed with the tenant namespace:
 
 ```
-# Single-tenant (tenantID = "")
-kms/keys/my-key
+# KMS key of the system tenant
+my-key
 
-# Multi-tenant (tenantID = "acme-corp")
-kms/tenant/acme-corp/keys/my-key
+# KMS key of tenant acme-corp
+tenant/acme-corp/my-key
 ```
 
 List operations return only the requesting tenant's data with prefixes stripped from the response.
@@ -348,8 +348,8 @@ documented in the [Barrier API](../barrier/api.md).
 
 ## KMS key names
 
-The key service stores a key of the system tenant at `kms/keys/{keyID}` and one
-of any other tenant at `kms/tenant/{tenantID}/keys/{keyID}`. Generate, import,
+The key service names a key of the system tenant `{keyID}` and a key of any other
+tenant `tenant/{tenantID}/{keyID}`. Generate, import,
 get, list, rotate and delete all act on the caller's tenant: another tenant's
 key is not found, and a list returns only the caller's keys. The service is
 described in [../kms/architecture.md](../kms/architecture.md).

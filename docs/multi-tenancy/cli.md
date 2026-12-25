@@ -43,7 +43,7 @@ Inherited from the `iam` group:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--output` | string | `table` | `json` for JSON from `create`, `get` and `list`; any other value prints text |
+| `--output` | string | `table` | `json` prints JSON from `create`, `get`, `list` and `provision`; `yaml`, `table` and `raw` print text; any other value is refused. `update` and `delete` ignore the flag |
 | `--yes`, `-y` | bool | `false` | Skip the prompt of `delete` |
 
 Plus the root persistent flags — `--transport`, `--address`, `--tenant`,
@@ -136,7 +136,7 @@ other transport.
 | Flag | Verbs | Description |
 |---|---|---|
 | `--tenant` | all | The tenant whose barrier to act on (required) |
-| `--output` | all | `table` (default), `json` or `yaml` |
+| `--output` | `status`, `init`, `unseal-share`, `officer list` and `officer status` | `table` (default) or `json`; `yaml` is accepted and prints the table |
 | `--strategy` | `init` | Required: `passphrase`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` or `vault` |
 | `--shares`, `--threshold` | `init` | Shamir share count and quorum; the threshold is at least 2 and at most the share count |
 | `--passphrase-stdin`, `--passphrase` | `init`, `unseal` | The passphrase; see below |
