@@ -226,8 +226,8 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 	}
 	// Nor would a probe be run: a job's instance is never registered, and it
 	// ends by exiting.
-	for i := range j.Manifest.Containers {
-		c := &j.Manifest.Containers[i]
+	for i := range j.Containers {
+		c := &j.Containers[i]
 		for _, f := range []struct {
 			name  string
 			probe *Probe
