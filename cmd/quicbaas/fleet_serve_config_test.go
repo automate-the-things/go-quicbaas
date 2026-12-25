@@ -352,8 +352,9 @@ func TestStartEventForwarder_UnusableTLSFileRefusesStart(t *testing.T) {
 			t.Cleanup(cancel)
 
 			logger := newCaptureLogger()
-			err = startEventForwarder(ctx, enroller, cfg, rt, &noopTokenSource{}, logger)
+			stop, err := startEventForwarder(ctx, enroller, cfg, rt, &noopTokenSource{}, logger)
 			require.Error(t, err)
+			assert.Nil(t, stop, "a stop function was returned alongside an error")
 			assert.Contains(t, err.Error(), tc.want)
 			for _, line := range *logger.infos.Load() {
 				assert.NotContains(t, line, "event forwarder started")
