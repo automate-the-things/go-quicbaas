@@ -466,6 +466,9 @@ func (a *admittingLauncher) Wait(context.Context, *Service) (ExitStatus, error) 
 // noPlacer is a Placer the tests here never reach.
 type noPlacer struct{ Placer }
 
+// noScheduler is a JobScheduler a test never reaches: a call panics.
+type noScheduler struct{ JobScheduler }
+
 // admitFixture is a fixture whose launcher is an admittingLauncher; jobs
 // makes its plane one that runs jobs.
 func admitFixture(t *testing.T, jobs bool) (*fixture, *admittingLauncher) {
@@ -474,7 +477,7 @@ func admitFixture(t *testing.T, jobs bool) (*fixture, *admittingLauncher) {
 	f := newFixture(t, func(c *Config) {
 		c.Launcher = adm
 		if jobs {
-			c.Placer, c.Node = noPlacer{}, "n1"
+			c.Placer, c.Node, c.Scheduler = noPlacer{}, "n1", noScheduler{}
 		}
 	})
 	f.launcher = adm.launcher
