@@ -76,6 +76,9 @@ type ServiceRecord struct {
 // registry and IAM identity store. The appraiser, when supplied, lets the
 // node run the rollout controller that redeploys signed releases.
 type ServicePlaneRuntime struct {
+	// Launcher runs the units; nil is the node's own. One that does not
+	// declare the confidential-vm isolation class (IsolationEnforcer) runs
+	// node units only: the plane refuses the others.
 	Launcher serviceplane.Launcher
 	// SandboxProviders holds the providers that run units of the
 	// confidential-vm isolation class, for the node's own launcher. Nil has

@@ -459,18 +459,24 @@ func (e *ServiceNodeUnreachableError) Is(target error) bool {
 // launcher's node on a service not yet placed when place is set. The owning
 // node is checked first; the engine is then the one of the unit's isolation
 // class (engineFor). A confidential-vm unit without a provider is refused
-// with serviceplane.ErrSandboxProvider, never answered the node's engine.
+// with serviceplane.ErrSandboxProvider, never answered the node's engine. A
+// refused service is left as it was: no node is recorded on it.
 func (l *containerLauncher) owner(svc *serviceplane.Service, place bool) (serviceContainers, error) {
 	if l.node == "" {
 		return nil, &ServiceNodeUnreachableError{Tenant: svc.Tenant, Name: svc.Name, Node: svc.Node}
 	}
-	if svc.Node == "" && place {
-		svc.Node = l.node
-	}
-	if svc.Node != l.node {
+	unplaced := svc.Node == "" && place
+	if svc.Node != l.node && !unplaced {
 		return nil, &ServiceNodeUnreachableError{Tenant: svc.Tenant, Name: svc.Name, Node: svc.Node, Local: l.node}
 	}
-	return l.engineFor(&svc.Manifest)
+	engine, err := l.engineFor(&svc.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	if unplaced {
+		svc.Node = l.node
+	}
+	return engine, nil
 }
 
 // engineFor answers the engine that runs units of m's isolation class: the
@@ -1079,6 +1085,13 @@ func healthServed(m *serviceplane.Manifest) error {
 		}
 	}
 	return nil
+}
+
+// EnforcesIsolation reports true for confidential-vm: engineFor answers such
+// a unit its sandbox provider or refuses it, and never the node's engine
+// (serviceplane IsolationEnforcer).
+func (l *containerLauncher) EnforcesIsolation(class serviceplane.IsolationClass) bool {
+	return class == serviceplane.IsolationConfidentialVM
 }
 
 // AdmitManifest refuses a manifest this launcher would refuse at every

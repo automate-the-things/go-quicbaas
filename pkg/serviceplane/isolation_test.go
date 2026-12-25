@@ -88,7 +88,7 @@ func TestManifestValidate_IsolationClass(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+		sig := ed25519.Sign(key, append([]byte(ManifestDomain), payload...))
 		_, err = Keyring{"k1": pub}.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
 		wantIsolationError(t, err)
 	})
