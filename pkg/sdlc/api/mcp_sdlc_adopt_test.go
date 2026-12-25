@@ -13,41 +13,15 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package mcp
+package api
 
 import (
 	"context"
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
-
-// TestSDLCAdoptTool_RegisteredGatedAndRefusedWithoutTheModule: the tool is
-// registered, dispatched, gated as task creation is on REST and gRPC, and
-// answers an error without the module.
-func TestSDLCAdoptTool_RegisteredGatedAndRefusedWithoutTheModule(t *testing.T) {
-	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := NewToolRegistry(testutil.NewMockQuicBaaS(), log)
-	registered := false
-	for _, tool := range registry.ListTools() {
-		registered = registered || tool.Name == "sdlc_adopt_issue"
-	}
-	if !registered || !isSDLCTool("sdlc_adopt_issue") {
-		t.Fatal("sdlc_adopt_issue is not registered and dispatched")
-	}
-	if perm := qrdbToolExactMapping["sdlc_adopt_issue"]; perm != (qrdbToolResource{"orchestrator", "task_create"}) {
-		t.Fatalf("sdlc_adopt_issue is gated %v, want orchestrator:task_create", perm)
-	}
-	if _, err := registry.executeSDLCTool(context.Background(), "sdlc_adopt_issue", map[string]interface{}{"project_id": "p", "issue": 1.0}); err == nil {
-		t.Fatal("sdlc_adopt_issue answered without the module")
-	}
-}
 
 // TestSDLCAdoptTool_ReachesTheAdopter: the arguments reach the adopter, which
 // refuses an unbound project and a request naming no issue.

@@ -103,7 +103,7 @@ func TestSDLCBindingSchema_DescribesEverySlotsAppendAndItsAgent(t *testing.T) {
 }
 
 func TestSDLCReviewerSetTool_SaysItNeverCancels(t *testing.T) {
-	for _, tool := range newSDLCToolRegistry(t, true).ListTools() {
+	for _, tool := range newModuleToolRegistry(t).ListTools() {
 		if tool.Name == "sdlc_reviewer_set" {
 			assert.True(t, strings.Contains(tool.Description, "never cancels"), tool.Description)
 			return

@@ -13,16 +13,15 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package mcp
+package api
 
 import (
 	"context"
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // mcpIssueAuditor accepts every filing the MCP rig's service audits.
@@ -30,7 +29,7 @@ type mcpIssueAuditor struct{}
 
 func (mcpIssueAuditor) RecordIssueFiled(context.Context, sdlc.IssueFiledEvent) {}
 
-func bindMCPProject(t *testing.T, registry *ToolRegistry, binding map[string]interface{}) {
+func bindMCPProject(t *testing.T, registry *mcpapi.ToolRegistry, binding map[string]interface{}) {
 	t.Helper()
 	if _, err := registry.ExecuteTool(context.Background(), "sdlc_bind", map[string]interface{}{
 		"tenant_id": "tenant-a", "project_id": "p1", "binding": binding,
@@ -185,28 +184,5 @@ func TestSDLCOperatorTools_OpenPRCapSurvivesARebindAndIsChecked(t *testing.T) {
 	}
 	if got := read.(*sdlc.ProjectBinding).OpenPRCap; got != 3 {
 		t.Fatalf("open_pr_cap = %d, want 3", got)
-	}
-}
-
-func TestSDLCOperatorTools_RegisteredGatedAndRefusedWithoutTheModule(t *testing.T) {
-	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := NewToolRegistry(testutil.NewMockQuicBaaS(), log)
-	registered := map[string]bool{}
-	for _, tool := range registry.ListTools() {
-		registered[tool.Name] = true
-	}
-	for tool, action := range map[string]string{"sdlc_issue_create": "issue_create", "sdlc_collaborators": "read"} {
-		if !registered[tool] || !isSDLCTool(tool) {
-			t.Fatalf("%s is not registered and dispatched", tool)
-		}
-		if perm, ok := qrdbToolExactMapping[tool]; !ok || perm != (qrdbToolResource{"sdlc", action}) {
-			t.Fatalf("%s is gated %v, want sdlc:%s", tool, perm, action)
-		}
-		if _, err := registry.executeSDLCTool(context.Background(), tool, map[string]interface{}{"project_id": "p", "title": "t"}); err == nil {
-			t.Fatalf("%s answered without the module", tool)
-		}
 	}
 }

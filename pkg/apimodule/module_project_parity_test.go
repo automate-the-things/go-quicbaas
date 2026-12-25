@@ -229,6 +229,7 @@ func parityTransports(t *testing.T, facade service.QuicBaaS, registerGRPC func(g
 	// MCP: the production module registration over a real streamable-HTTP
 	// MCP server, binding the tenant the way the REST row does.
 	mcpBackend := mcpapi.NewServer(facade, nil, log)
+	mcpBackend.SetModuleTools(sdlcapi.NewMCPHandlers(facade).Tools())
 	module, err := NewModule(func() service.QuicBaaS { return facade }, log,
 		WithMCPServer(func() *mcpapi.Server { return mcpBackend }))
 	require.NoError(t, err)
