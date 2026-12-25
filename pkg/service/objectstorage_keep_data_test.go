@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"testing/iotest"
@@ -25,7 +26,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 const (
@@ -402,4 +406,42 @@ func TestMigrateObject_RemoveLocationFailureKeepsSource(t *testing.T) {
 	assert.False(t, resp.DeletedFromSource)
 	assert.Equal(t, [][]byte{[]byte(keepDataValue)}, storedBlobs(env.local), "a source the catalog still names is kept")
 	env.requireReadable(t)
+}
+
+func TestDeleteBackend_MigrateToNeverLosesObjects(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
+			env := newKeepDataEnv(t)
+			env.put(t)
+
+			resp, err := env.admin.DeleteBackend(tenantctx.WithSystem(context.Background()), &DeleteBackendRequest{
+				Name: "local", MigrateTo: "cold", Force: force,
+			})
+			assert.Nil(t, resp)
+			var qb *dberrors.QBError
+			if assert.ErrorAs(t, err, &qb) {
+				assert.Equal(t, dberrors.ErrUnimplemented, qb.Code)
+			}
+			var unsupported *api.BackendMigrationUnsupportedError
+			if assert.ErrorAs(t, err, &unsupported) {
+				assert.Equal(t, "local", unsupported.Backend)
+				assert.Equal(t, "cold", unsupported.Target)
+			}
+			assert.Contains(t, env.backends.ListBackends(), "local")
+			env.requireReadable(t)
+		})
+	}
+}
+
+func TestDeleteBackend_UsageErrorKeepsBackend(t *testing.T) {
+	svc, catalogMgr, backendMgr := createTestAdminService(t)
+	backendMgr.AddBackend("local", nil, &catalog.BackendConfig{Type: "local"})
+	catalogMgr.getStoreUsageFn = func(context.Context, string) (*catalog.StoreUsage, error) {
+		return nil, errors.New("catalog unavailable")
+	}
+
+	resp, err := svc.DeleteBackend(tenantctx.WithSystem(context.Background()), &DeleteBackendRequest{Name: "local"})
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Contains(t, backendMgr.ListBackends(), "local")
 }

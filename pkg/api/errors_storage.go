@@ -591,6 +591,32 @@ func NewCompactionUnsupportedError(op, backend string) *dberrors.QBError {
 	}
 }
 
+// BackendMigrationUnsupportedError indicates a backend that still holds
+// objects was to be deleted with its objects moved to another backend, which
+// a delete cannot do.
+type BackendMigrationUnsupportedError struct {
+	// Backend is the backend the request named.
+	Backend string
+
+	// Target is the backend the objects were to be moved to.
+	Target string
+}
+
+// Error implements the error interface.
+func (e *BackendMigrationUnsupportedError) Error() string {
+	return "backend " + e.Backend + " still holds objects, and moving them to " + e.Target + " on delete is not supported"
+}
+
+// NewBackendMigrationUnsupportedError creates a QBError for a request to
+// delete a backend that still holds objects and to move them to target.
+func NewBackendMigrationUnsupportedError(op, backend, target string) *dberrors.QBError {
+	return &dberrors.QBError{
+		Code: dberrors.ErrUnimplemented,
+		Op:   op,
+		Err:  &BackendMigrationUnsupportedError{Backend: backend, Target: target},
+	}
+}
+
 // GarbageCollectionDeleteUnsupportedError indicates a garbage collection
 // request asked to delete objects, which this build cannot do safely: each
 // node's catalog is local, so no node can prove an object on a shared backend
