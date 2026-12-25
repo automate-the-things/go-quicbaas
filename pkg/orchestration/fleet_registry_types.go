@@ -105,7 +105,7 @@ type FleetNode struct {
 
 	// Reachability is whether the control plane dialed Host when it last
 	// registered the node. Empty on a record that predates the field.
-	Reachability FleetNodeReachability `json:"reachability,omitempty"`
+	Reachability fleetregistry.FleetNodeReachability `json:"reachability,omitempty"`
 
 	// MaxConcurrentJobs is how many orchestration jobs this daemon can run at
 	// once -- its contribution to the fleet's worker-slot capacity.
