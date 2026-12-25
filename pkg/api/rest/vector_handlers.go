@@ -708,6 +708,7 @@ func (s *Server) HandleListVectors(w http.ResponseWriter, r *http.Request) {
 	}
 
 	includeMetadata := r.URL.Query().Get("include_metadata") == "true"
+	includeVectors := r.URL.Query().Get("include_vectors") == "true"
 
 	// Get vector service capability with metadata search
 	vectorService := s.service.Vector()
@@ -724,7 +725,7 @@ func (s *Server) HandleListVectors(w http.ResponseWriter, r *http.Request) {
 		Filters:         map[string]interface{}{},
 		Limit:           limit,
 		Offset:          offset,
-		IncludeVectors:  false,
+		IncludeVectors:  includeVectors,
 		IncludeMetadata: includeMetadata,
 	}
 
@@ -740,6 +741,7 @@ func (s *Server) HandleListVectors(w http.ResponseWriter, r *http.Request) {
 	for i, vec := range searchResp.Results {
 		vectors[i] = VectorListItem{
 			ID:        fmt.Sprintf("%d", vec.ID),
+			Vector:    vec.Vector,
 			Metadata:  convertInterfaceMapToString(vec.Metadata),
 			Version:   ints.Int64("version", vec.Version),
 			CreatedAt: timestampToTime(vec.CreatedAt),
