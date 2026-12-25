@@ -98,12 +98,28 @@ authority key and verifies no chain of its own.
   tenant's instances and only while inspection is on for them. It holds no
   key and is never added to the trust bundle, which an instance uses to
   check the platform or another unit.
+- An instance checks an inspected host's certificate against the
+  inspection bundle. A host that is not inspected, one on the bypass list
+  or outside the document's `destinations` (§2), presents its own
+  certificate, and the instance checks it against the roots it already
+  uses for outside hosts, exactly as with inspection off. The inspection
+  bundle is added beside those roots and replaces none of them.
 - When the tenant's inspection authority is destroyed (go-xkms
-  `inspection-authority`), a control-plane member tells every node agent on
-  the node link (`node-link`), and each agent removes the inspection bundle
-  from that tenant's instances at once, without waiting for a refresh. From
-  that moment an instance accepts no certificate the authority signed, and
-  that tenant's inspected connections are refused.
+  `inspection-authority`), its key is destroyed with it: no signing
+  certificate is issued under it again, and nothing new chains to it. A
+  control-plane member tells every node agent on the node link
+  (`node-link`). Each agent removes the inspection bundle from that
+  tenant's instances at once, without waiting for a refresh, and each
+  inspecting point destroys its signing key and certificate for that
+  tenant and the certificates it minted. From then that tenant's inspected
+  connections are refused, and the authority is no longer part of the unit
+  runtime contract of its instances.
+- Removing the file does not make a running instance forget a root it
+  already read, which is why the points' certificates are destroyed in the
+  same step: nothing is left that could present a certificate under the
+  authority. A node the member cannot reach holds its signing certificate
+  for no longer than that certificate lives, one hour, and cannot renew
+  it.
 - When an inspecting point cannot renew its signing certificate, inspected
   connections are refused. Nothing falls back to uninspected.
 
@@ -140,9 +156,10 @@ path prefixes allowed.
 - A request with a secret's handle is made by a control-plane member
   ([extension host](../plugin-host/engineering.md) §10). The member applies
   the same rules, budgets and record; nothing is minted, because the member
-  is the TLS client. The member hands such a request and its response to
-  the tenant's detection engines as well (§7), with the secret's value
-  replaced; an engine never receives the value.
+  is the TLS client. The member hands such a request to the tenant's
+  detection engines as well (§7), with the secret redacted at the place
+  the member put it; an engine never receives the value. The response
+  body of such a request is not given to an engine.
 
 ## 6. The record and the budgets
 
@@ -175,11 +192,24 @@ control-plane member that sends it.
 - If it fails or does not answer in time, the traffic is refused, unless
   the tenant's document says `pass` for that engine.
 - An engine sees what an inspecting point on a node reads, and each request
-  with a secret's handle that a control-plane member sends (§5). The member
-  hands it that request and its response with the secret's value replaced
-  by a marker of fixed form, wherever the value stands in either. The
-  engine never receives the value, its length or a digest of it. The
+  with a secret's handle that a control-plane member sends (§5). The
   verdict and the failure mode are the same as on a node.
+- The member redacts by place and never by a search for the value. It put
+  the secret into the request itself, at the place the manifest declares
+  (a named header after a fixed prefix, basic authentication, or a field
+  of the body), so it builds the engine's copy with a marker of fixed form
+  at that place before any encoding is applied. The basic credential is
+  the marker and not an encoding of user and secret; a form field or a
+  JSON field holds the marker; a body the member compresses is compressed
+  after the marker is set.
+- The engine's copy is a message of its own and not the bytes that are
+  sent. Its `Content-Length`, the length of its `Authorization` value and
+  its framing are those of the copy with the marker. The engine learns
+  neither the value, an encoding of it, its length nor a digest of it.
+- The response body of a request with a secret's handle is not given to an
+  engine. It can carry a credential made with the secret, such as the
+  token a login returns. Whether an engine receives such a response, and
+  redacted how, is an open question of [plan 4020](../plans/4020.md).
 - Version 1 ships the point and no engine of ours.
 
 ## 8. Building an allow list
@@ -208,7 +238,7 @@ control-plane member that sends it.
 |---|---|---|
 | A plugin instance | The host's egress path | The host on its node |
 | A unit on a node with no network attacher: any container, and the sandbox of an agent session | The same egress path (`unit-network`). The unit dials as usual; the host answers names inside it and carries the connection | The host on its node |
-| A request with a secret's handle | A control-plane member | That member (§5), which also hands it to the tenant's engines with the secret's value replaced (§7) |
+| A request with a secret's handle | A control-plane member | That member (§5), which also hands it to the tenant's engines with the secret redacted at its place, and no response body (§7) |
 | A workload with a network interface of its own | The network under the node | A gateway of the layer that supplies that network, with this same package |
 
 - The inspection code is one package, pure Go, linked by the host's egress
