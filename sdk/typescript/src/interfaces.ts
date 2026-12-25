@@ -176,19 +176,15 @@ import type {
   BarrierInitRequest,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierUnsealShareRequest,
-  BarrierUnsealShareResponse,
-  BarrierUnsealSharesRequest,
-  BarrierRekeyRequest,
-  BarrierRekeyResponse,
+  BarrierQuorumBeginRequest,
+  BarrierQuorumChallenge,
+  BarrierQuorumOutcome,
+  BarrierQuorumSubmitRequest,
   BarrierGenerateRecoveryKeysRequest,
   BarrierRecoveryKeysResponse,
-  BarrierRecoverWithKeysRequest,
   BarrierHasRecoveryKeysResponse,
-  BarrierGenerateRootTokenRequest,
   BarrierEnableEncryptionRequest,
   BarrierEnableEncryptionResponse,
-  BarrierRootTokenResponse,
   TenantBarrierInitRequest,
   TenantBarrierInitResponse,
   TenantBarrierUnsealShareResponse,
@@ -2383,27 +2379,22 @@ export interface BarrierClient {
   // Maps to POST /api/v1/barrier/seal.
   seal(req?: BarrierSealRequest): Promise<void>;
 
+  // quorumBegin asks for the one-use factor challenge a holder answers in
+  // quorumSubmit. A sealed node accepts it.
+  // Maps to POST /v1/barrier/quorum/begin.
+  quorumBegin(req: BarrierQuorumBeginRequest): Promise<BarrierQuorumChallenge>;
 
-  // unsealWithShare submits a single Shamir share toward the unseal threshold.
-  // Maps to POST /api/v1/barrier/shamir/unseal-share.
-  unsealWithShare(req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse>;
-
-  // unsealWithShares submits multiple Shamir shares in a single call.
-  // Maps to POST /api/v1/barrier/shamir/unseal-shares.
-  unsealWithShares(req: BarrierUnsealSharesRequest): Promise<void>;
-
-
-  // rekey generates new Shamir shares for the existing root key.
-  // Maps to POST /api/v1/barrier/rekey.
-  rekey(req: BarrierRekeyRequest): Promise<BarrierRekeyResponse>;
+  // quorumSubmit submits one holder's share with the factor's response to the
+  // challenge. Each holder counts once per round, and the round completes at
+  // the threshold: req.op then unseals, seals, rekeys or recovers the barrier,
+  // or returns the root token. A sealed node accepts it. The share travels in
+  // the body, so the endpoint must be https://.
+  // Maps to POST /v1/barrier/quorum/submit.
+  quorumSubmit(req: BarrierQuorumSubmitRequest): Promise<BarrierQuorumOutcome>;
 
   // generateRecoveryKeys generates Shamir recovery shares for disaster recovery.
   // Maps to POST /api/v1/barrier/recovery/generate.
   generateRecoveryKeys(req: BarrierGenerateRecoveryKeysRequest): Promise<BarrierRecoveryKeysResponse>;
-
-  // recoverWithKeys unseals the barrier using recovery shares.
-  // Maps to POST /api/v1/barrier/recovery/recover.
-  recoverWithKeys(req: BarrierRecoverWithKeysRequest): Promise<void>;
 
   // deleteRecoveryKeys removes recovery key metadata from storage.
   // Maps to DELETE /api/v1/barrier/recovery.
@@ -2412,11 +2403,6 @@ export interface BarrierClient {
   // recoveryStatus reports whether recovery key metadata exists.
   // Maps to GET /api/v1/barrier/recovery/status.
   recoveryStatus(): Promise<BarrierHasRecoveryKeysResponse>;
-
-  // generateRootToken creates a new root token by proving knowledge of the
-  // master key through Shamir shares.
-  // Maps to POST /api/v1/barrier/root-token.
-  generateRootToken(req: BarrierGenerateRootTokenRequest): Promise<BarrierRootTokenResponse>;
 
   // enableEncryption starts migrating an unencrypted barrier to a keyed
   // strategy. req.tenant_id selects a tenant's barrier; omitted, the system

@@ -54,15 +54,32 @@ each other and the difference matters when reading a deployment's access logs.
 | `POST /api/v1/barrier/initialize` | `HandleBarrierInitialize` |
 | `POST /api/v1/barrier/unseal` | `HandleBarrierUnseal` |
 | `POST /api/v1/barrier/seal` | `HandleBarrierSeal` |
-| `POST /api/v1/barrier/rekey` | `HandleBarrierRekey` |
-| `POST /api/v1/barrier/root-token` | `HandleBarrierRootToken` |
 | `POST /api/v1/barrier/enable-encryption` | `HandleBarrierEnableEncryption` |
-| `POST /api/v1/barrier/shamir/unseal-share` | `HandleBarrierShamirUnsealShare` |
-| `POST /api/v1/barrier/shamir/unseal-shares` | `HandleBarrierShamirUnsealShares` |
 | `GET /api/v1/barrier/recovery/status` | `HandleBarrierRecoveryStatus` |
 | `POST /api/v1/barrier/recovery/generate` | `HandleBarrierRecoveryGenerate` |
-| `POST /api/v1/barrier/recovery/recover` | `HandleBarrierRecoveryRecover` |
 | `DELETE /api/v1/barrier/recovery` | `HandleBarrierRecoveryDelete` |
+
+#### Holder quorum
+
+A sealed Shamir barrier is unsealed, sealed, rekeyed and recovered, and a root
+token is generated, by a quorum of share holders. go-qrdb serves the two
+routes on its wire mount; they have no `/api/v1` form, and a sealed node
+accepts both:
+
+| Route | Request | Reply |
+|---|---|---|
+| `POST /v1/barrier/quorum/begin` | `domain`, `op`, `username`, `factor` (optional: the designated factor when absent) | `challenge_id`, `domain`, `op`, `username`, `factor`, `nonce` (base64), `method_data` (optional), `expires_at` |
+| `POST /v1/barrier/quorum/submit` | `domain`, `op`, `username`, `challenge_id`, `factor`, `response` (base64), `response_metadata` (optional), `share` (base64) | `domain`, `op`, `required`, `submitted`, `complete`; for a completed `root-token` round `root_token` and `root_token_created_at`; for a completed `rekey` round `threshold`, `total_shares` and `share_count` |
+
+`domain` is `unseal` or `recovery`. `op` is `unseal`, `seal`, `root-token`,
+`rekey` or `recover`. Each holder begins, answers the one-use challenge with
+its factor, and submits its share. A holder counts once per round, and the
+round completes at the threshold.
+
+The share is plaintext in the request body. The TypeScript SDK's
+`barrier.quorumSubmit` therefore sends it over `https://` only
+(`BarrierShareRequiresTLSError` otherwise). `barrier.quorumBegin` carries no
+secret. The gRPC-Web, MCP and QUIC TypeScript transports refuse both calls.
 
 #### Request shapes — a credential is bytes, and the shapes are aliases
 
@@ -89,7 +106,7 @@ So, on every REST client including the TypeScript SDK:
 | `secret` (initialize, unseal) | `[]byte` | base64 |
 | `passphrase` (enable-encryption, tenant barrier/init) | `[]byte` | base64 |
 | `key` (tenant barrier/unseal) | `[]byte` | base64 |
-| `share`, `shares`, `keys` | `string` | plain text — a Shamir share is already a printable encoding |
+| `response`, `share` (quorum/submit) | `[]byte` | base64 |
 
 On every return path of every handler that carries a credential — the four
 system shapes above and the three per-tenant ones (`barrier/init`,

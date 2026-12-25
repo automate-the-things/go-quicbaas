@@ -90,6 +90,19 @@ export class SOPINRequiresTLSError extends QuicBaaSError {
         this.transport = transport;
     }
 }
+/**
+ * BarrierShareRequiresTLSError is thrown before any request is sent when a
+ * call carries a barrier share and the endpoint is not https://. The share
+ * never travels in plaintext, loopback included.
+ */
+export class BarrierShareRequiresTLSError extends QuicBaaSError {
+    transport;
+    constructor(transport) {
+        super(`${transport} transport refuses to send a barrier share over a non-TLS endpoint; use https://`);
+        this.name = 'BarrierShareRequiresTLSError';
+        this.transport = transport;
+    }
+}
 // McpError is an MCP server's refusal: a JSON-RPC error (`code` set) or a
 // tool result flagged isError (`code` undefined). `tool` names the tool the
 // call was for, or the JSON-RPC method when the failure is the handshake.

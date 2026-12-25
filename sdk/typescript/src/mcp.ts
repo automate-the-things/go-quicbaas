@@ -59,22 +59,18 @@ import type {
   AgentBackendInfo,
   JobRunnerInfo,
   BarrierGenerateRecoveryKeysRequest,
-  BarrierGenerateRootTokenRequest,
   BarrierEnableEncryptionRequest,
   BarrierEnableEncryptionResponse,
   BarrierHasRecoveryKeysResponse,
   BarrierInitRequest,
-  BarrierRecoverWithKeysRequest,
+  BarrierQuorumBeginRequest,
+  BarrierQuorumChallenge,
+  BarrierQuorumOutcome,
+  BarrierQuorumSubmitRequest,
   BarrierRecoveryKeysResponse,
-  BarrierRekeyRequest,
-  BarrierRekeyResponse,
-  BarrierRootTokenResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierUnsealShareRequest,
-  BarrierUnsealShareResponse,
-  BarrierUnsealSharesRequest,
   CeremonyClaimCertBeginRequest,
   CeremonyClaimCertBeginResponse,
   CeremonyClaimCertCompleteRequest,
@@ -920,25 +916,10 @@ export class McpBarrierClient implements BarrierClient {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_seal', req?.so_pin ? { so_pin: req.so_pin } : {});
   }
 
-  async unsealWithShare(req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> {
-    return this.session.callTool<BarrierUnsealShareResponse>('qrdb_barrier_shamir_unseal_share', { share: req.share });
-  }
-
-  async unsealWithShares(req: BarrierUnsealSharesRequest): Promise<void> {
-    await this.session.callTool<Record<string, unknown>>('qrdb_barrier_shamir_unseal_shares', { shares: req.shares });
-  }
-
-  // The rekey tool reports the new quorum but never returns share material:
-  // officers claim shares through the qrdb share-claim flow.
-  async rekey(req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> {
-    requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
-    const reply = await this.session.callTool<Partial<BarrierRekeyResponse>>('qrdb_barrier_rekey', {
-      threshold: req.threshold,
-      total: req.total,
-      ...(req.so_pin ? { so_pin: req.so_pin } : {}),
-    });
-    return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
-  }
+  // The server has no MCP tool for the holder quorum; the Go SDK's MCP
+  // transport refuses both calls too.
+  async quorumBegin(_req: BarrierQuorumBeginRequest): Promise<BarrierQuorumChallenge> { return notImpl('barrier.quorumBegin'); }
+  async quorumSubmit(_req: BarrierQuorumSubmitRequest): Promise<BarrierQuorumOutcome> { return notImpl('barrier.quorumSubmit'); }
 
   // The recovery tool reports the quorum but never the recovery keys.
   async generateRecoveryKeys(req: BarrierGenerateRecoveryKeysRequest): Promise<BarrierRecoveryKeysResponse> {
@@ -951,10 +932,6 @@ export class McpBarrierClient implements BarrierClient {
     return { threshold: reply.threshold ?? 0, total: reply.total ?? 0, share_count: reply.share_count ?? 0 };
   }
 
-  async recoverWithKeys(req: BarrierRecoverWithKeysRequest): Promise<void> {
-    await this.session.callTool<Record<string, unknown>>('qrdb_barrier_recovery_recover', { keys: req.keys });
-  }
-
   async deleteRecoveryKeys(): Promise<void> {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_recovery_delete', {});
   }
@@ -963,11 +940,6 @@ export class McpBarrierClient implements BarrierClient {
   async recoveryStatus(): Promise<BarrierHasRecoveryKeysResponse> {
     const reply = await this.session.callTool<{ has_recovery_keys?: boolean }>('qrdb_barrier_recovery_status', {});
     return { has_keys: reply.has_recovery_keys === true };
-  }
-
-  async generateRootToken(req: BarrierGenerateRootTokenRequest): Promise<BarrierRootTokenResponse> {
-    const reply = await this.session.callTool<Partial<BarrierRootTokenResponse>>('qrdb_barrier_root_token', { shares: req.shares });
-    return { token: reply.token ?? '', created_at: reply.created_at ?? '' };
   }
 
   // A tenant request goes to the tenant tool: the system tool ignores
