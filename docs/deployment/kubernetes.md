@@ -28,7 +28,7 @@ no Helm chart.
 - A default StorageClass that provisions `ReadWriteOnce` volumes. Each replica
   claims 20Gi.
 - A CNI that enforces NetworkPolicy, if you rely on `networkpolicy.yaml`.
-- Access to `ghcr.io/jeremyhahn/go-quicbaas/quicbaasd`.
+- Access to `ghcr.io/automate-the-things/go-quicbaas/quicbaasd`.
 - A container runtime that gives each container an `RLIMIT_MEMLOCK` of at
   least 3 MiB. The daemon locks its secrets in memory and sizes that budget as
   the limit minus 2 MiB of headroom (the full default budget when the limit is
@@ -129,7 +129,7 @@ same build.
 The shipped `newTag` is a placeholder that names no image. Before the first
 apply, set it to a release whose image serves REST, because the probes and
 clients use it: edit the `newTag` line, or run
-`kustomize edit set image ghcr.io/jeremyhahn/go-quicbaas/quicbaasd:<release>` in
+`kustomize edit set image ghcr.io/automate-the-things/go-quicbaas/quicbaasd:<release>` in
 `deployments/kubernetes`. 0.16.0-alpha and 0.16.1-alpha were built with
 `gms_pure_go` alone. They register no REST routes and never pass a probe, so
 the build gate refuses them. Releases built from this Dockerfile's default
