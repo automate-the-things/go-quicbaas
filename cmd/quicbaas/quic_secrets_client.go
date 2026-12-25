@@ -43,9 +43,15 @@ type QUICSecretsClient struct {
 	client *rest.RESTClient
 }
 
-// StoreSecret stores a new secret.
+// StoreSecret stores a new secret. The expiry travels in the metadata, because
+// the REST store route does not read the request's expires_at field.
 func (c *QUICSecretsClient) StoreSecret(ctx context.Context, req *service.StoreSecretRequest) (*service.StoreSecretResponse, error) {
-	return c.client.StoreSecret(ctx, req)
+	if req == nil {
+		return c.client.StoreSecret(ctx, nil)
+	}
+	withExpiry := *req
+	withExpiry.Metadata = secretMetadataWithExpiry(req)
+	return c.client.StoreSecret(ctx, &withExpiry)
 }
 
 // GetSecret retrieves a secret by ID.
