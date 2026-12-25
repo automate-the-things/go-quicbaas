@@ -103,6 +103,16 @@ type AccountService interface {
 
 	// ReleaseAccountSession gives a reservation back, for a spawn that failed.
 	ReleaseAccountSession(ctx context.Context, req *ReleaseAccountSessionRequest) (*ReleaseAccountSessionResponse, error)
+
+	// ListOrphanedTurnAdmissions lists the tenant's turn admissions whose
+	// holding node is gone, optionally of one account. See
+	// account_admission.go.
+	ListOrphanedTurnAdmissions(ctx context.Context, req *ListOrphanedTurnAdmissionsRequest) (*ListOrphanedTurnAdmissionsResponse, error)
+
+	// ClearOrphanedTurnAdmission clears the named admission when its holding
+	// node is gone, so the session admits its next turn. A live holder is
+	// refused with orchestration.ErrTurnAdmissionHolderLive.
+	ClearOrphanedTurnAdmission(ctx context.Context, req *ClearOrphanedTurnAdmissionRequest) (*ClearOrphanedTurnAdmissionResponse, error)
 }
 
 // =============================================================================
@@ -490,6 +500,10 @@ type accountServiceImpl struct {
 	// reservation table the reserve/release verbs write. Optional for the
 	// reason usage is; see SetSessionReserver.
 	sessions orchestration.AccountSessionReserver
+
+	// orphans is the operator command over turn admissions a dead node left
+	// behind. Optional for the reason usage is; see SetTurnAdmissionOrphans.
+	orphans orchestration.TurnAdmissionOrphanService
 }
 
 // NewAccountService creates a new AccountService backed by store and
@@ -522,6 +536,13 @@ func (s *accountServiceImpl) SetUsageTracker(tracker orchestration.CostTracker) 
 // daemon balances on, and reserves against, one count.
 func (s *accountServiceImpl) SetSessionReserver(sessions orchestration.AccountSessionReserver) {
 	s.sessions = sessions
+}
+
+// SetTurnAdmissionOrphans wires the command ListOrphanedTurnAdmissions and
+// ClearOrphanedTurnAdmission run: the control plane's agent service, which
+// owns the admission records and decides whether a holder is live.
+func (s *accountServiceImpl) SetTurnAdmissionOrphans(orphans orchestration.TurnAdmissionOrphanService) {
+	s.orphans = orphans
 }
 
 // SetLogger wires the logger non-fatal bookkeeping failures are reported on.
