@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 > The `quicbaas msg` commands. Feature folder: `docs/messaging/`.
 
-All commands take the global flags, such as `--server` and `--transport`, and
+All commands take the global flags, such as `--address` and `--transport`, and
 `--output table|json|yaml` (default `table`).
 
 | Command | Flags | What it does |
