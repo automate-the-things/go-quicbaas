@@ -1780,7 +1780,20 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 		return nil, api.NewCrossTenantAccessError("objectstorage.MigrateObject")
 	}
 
-	sourceBackend := entry.PrimaryStore.Store
+	source := entry.PrimaryStore
+
+	// The object is already where it should be: its primary is both the source
+	// and the target, so there is nothing to copy and nothing to delete.
+	if req.TargetBackend == source.Store {
+		return &MigrateObjectResponse{
+			Key:               req.Key,
+			SourceBackend:     source.Store,
+			TargetBackend:     req.TargetBackend,
+			Success:           true,
+			DeletedFromSource: false,
+			Timestamp:         time.Now().UnixNano(),
+		}, nil
+	}
 
 	// Replicate to target first
 	replicateReq := &ReplicateObjectRequest{
@@ -1790,8 +1803,14 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 		Synchronous: true,
 	}
 
-	_, err = s.ReplicateObject(ctx, replicateReq)
+	replicated, err := s.ReplicateObject(ctx, replicateReq)
 	if err != nil {
+		return nil, err
+	}
+	if err := replicationFailure("objectstorage.MigrateObject", replicated, req.TargetBackend); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("migrate_object", "replication_error").Inc()
+		}
 		return nil, err
 	}
 
@@ -1805,23 +1824,19 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 
 	deletedFromSource := false
 
-	// Delete from source if requested
+	// Delete from source if requested. A blob the catalog still names is kept.
 	if req.DeleteFromSource {
-		if err := s.catalogMgr.RemoveLocation(ctx, osTenantScopedKey(req.TenantID, req.Key), sourceBackend); err != nil {
+		if err := s.catalogMgr.RemoveLocation(ctx, osTenantScopedKey(req.TenantID, req.Key), source.Store); err != nil {
 			s.logger.WithFields(map[string]interface{}{
 				"key":    req.Key,
-				"source": sourceBackend,
+				"source": source.Store,
 				"error":  err.Error(),
 			}).Warn("failed to remove source location from catalog")
-		}
-
-		// Delete from source backend
-		srcBackend, err := s.backendMgr.GetBackend(sourceBackend)
-		if err == nil {
-			if err := srcBackend.DeleteWithContext(ctx, entry.PrimaryStore.ObjectRef); err != nil {
+		} else if srcBackend, err := s.backendMgr.GetBackend(source.Store); err == nil {
+			if err := srcBackend.DeleteWithContext(ctx, source.ObjectRef); err != nil {
 				s.logger.WithFields(map[string]interface{}{
 					"key":    req.Key,
-					"source": sourceBackend,
+					"source": source.Store,
 					"error":  err.Error(),
 				}).Warn("failed to delete object from source backend")
 			} else {
@@ -1832,7 +1847,7 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 
 	return &MigrateObjectResponse{
 		Key:               req.Key,
-		SourceBackend:     sourceBackend,
+		SourceBackend:     source.Store,
 		TargetBackend:     req.TargetBackend,
 		Success:           true,
 		DeletedFromSource: deletedFromSource,

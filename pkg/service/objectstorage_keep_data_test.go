@@ -365,3 +365,41 @@ func TestRestoreObject_FailedCopyStaysArchived(t *testing.T) {
 	assert.Equal(t, catalog.StatusArchived, env.entry(t).Status)
 	env.requireReadable(t)
 }
+
+func TestMigrateObject_ToCurrentPrimaryKeepsObject(t *testing.T) {
+	env := newKeepDataEnv(t)
+	env.put(t)
+
+	steps := []struct {
+		target  string
+		deleted bool
+	}{
+		{target: "local", deleted: false},
+		{target: "cold", deleted: true},
+		{target: "cold", deleted: false},
+	}
+	for i, step := range steps {
+		resp, err := env.svc.MigrateObject(callerOf(keepDataTenant), &MigrateObjectRequest{
+			Key: keepDataKey, TargetBackend: step.target, DeleteFromSource: true,
+		})
+		require.NoError(t, err, "migration %d", i)
+		assert.True(t, resp.Success, "migration %d", i)
+		assert.Equal(t, step.target, resp.TargetBackend, "migration %d", i)
+		assert.Equal(t, step.deleted, resp.DeletedFromSource, "migration %d", i)
+		env.requireReadable(t)
+	}
+}
+
+func TestMigrateObject_RemoveLocationFailureKeepsSource(t *testing.T) {
+	env := newKeepDataEnv(t)
+	env.put(t)
+	env.catalog.removeErr = errors.New("catalog unavailable")
+
+	resp, err := env.svc.MigrateObject(callerOf(keepDataTenant), &MigrateObjectRequest{
+		Key: keepDataKey, TargetBackend: "cold", DeleteFromSource: true,
+	})
+	require.NoError(t, err)
+	assert.False(t, resp.DeletedFromSource)
+	assert.Equal(t, [][]byte{[]byte(keepDataValue)}, storedBlobs(env.local), "a source the catalog still names is kept")
+	env.requireReadable(t)
+}
