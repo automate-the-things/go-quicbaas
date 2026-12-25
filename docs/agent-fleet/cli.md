@@ -9,12 +9,13 @@ quicbaas fleet register|list|status|remove|heartbeat   registry operations
 quicbaas fleet placement declare|get|list|withdraw|drift   placement specs
 quicbaas fleet placement consent list|answer           per-move consent requests
 quicbaas fleet placement actuations [spec]             the actuator's ledger
+quicbaas fleet declared-node declare|list|get|delete   the nodes that may exist
 quicbaas fleet serve                                   run the node daemon
 quicbaas fleet deploy|stop|start|undeploy              manage a node over SSH (deploy --local: this host)
 ```
 
-There is no `inspect`, `events`, `update`, `delete`, `disable` or `enable`
-verb. Disabling a node is REST/MCP only ([api.md](api.md#rest)). Provider
+A registered node has no `inspect`, `events`, `update`, `delete`, `disable` or
+`enable` verb. Disabling a node is REST/MCP only ([api.md](api.md#rest)). Provider
 accounts live under `quicbaas account`.
 
 The registry and deploy verbs use the global connection flags (`--address`,
@@ -58,6 +59,25 @@ quicbaas fleet placement drift agents --tenant acme --output json
 quicbaas fleet placement consent list --state pending --tenant acme
 quicbaas fleet placement consent answer CONSENT_ID --grant --reason "maintenance window" --tenant acme
 quicbaas fleet placement actuations agents --tenant acme
+```
+
+## fleet declared-node
+
+A declaration says that a fleet node may exist and reserves its names in the
+tenant (go-quicbaas#3550; [user.md](user.md#declaring-a-node)). The default
+`--transport unix` and `--transport grpc` do not carry these verbs yet and
+answer that the method is unsupported: use `--transport rest`, `quic` or `mcp`.
+The tenant is `--tenant`.
+
+| Verb | Flags | Notes |
+|---|---|---|
+| `fleet declared-node declare <name>` | `--dns-name` (repeatable) | Declares the node and reserves its name and DNS names. A name that is held is refused. No field can be changed later. |
+| `fleet declared-node list` | `--name` | The tenant's declarations sorted by name, or the one of `--name`; a name that is not declared is an error. |
+| `fleet declared-node get <id>` | | One declaration. |
+| `fleet declared-node delete <id>` | | Deletes the declaration and frees its names. The id is never reused. |
+
+```sh
+quicbaas --transport rest fleet declared-node declare edge-1 --dns-name edge-1.example.com --tenant acme
 ```
 
 ## fleet serve
