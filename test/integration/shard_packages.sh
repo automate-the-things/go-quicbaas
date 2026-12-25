@@ -8,16 +8,19 @@
 #   shard_packages.sh --list       print the shard names, in order
 #   shard_packages.sh --run SHARD  print the go test -run pattern of SHARD:
 #                                  for a file-split shard (cli-N, iam-N,
-#                                  secrets-N) one line ^(TestA|TestB|...)$ of
+#                                  core-N) one line ^(TestA|TestB|...)$ of
 #                                  the Test funcs in that shard's files; for
 #                                  every other shard nothing
 #   shard_packages.sh --files SHARD
 #                                  print the test files of its package that
 #                                  file-split shard SHARD runs, one per line;
 #                                  for every other shard nothing
-#   shard_packages.sh --excluded   print the test files of test/integration/cli
-#                                  that no cli shard runs (cli_excluded), one
-#                                  per line
+#   shard_packages.sh --excluded [PKG]
+#                                  print the test files of
+#                                  test/integration/PKG, cli (the default) or
+#                                  cluster, that no shard runs (cli_excluded,
+#                                  cluster_excluded), one per line; any other
+#                                  PKG exits 2
 #   shard_packages.sh --select     read repository-relative file paths on
 #                                  stdin and print, in --list order, the
 #                                  shards that run them: a test file of
@@ -32,23 +35,22 @@
 #                                  shard, because the seven share one package,
 #                                  its TestMain and its helpers; a file in any
 #                                  other test/integration/ package directory
-#                                  selects that package's shard. A path outside
+#                                  selects that package's shard, or all the
+#                                  shards of its split. A path outside
 #                                  test/integration/<dir>/ selects nothing
 #                                  here; scripts/ci-integration-shards.py
 #                                  decides it
 #
-# The shards split the suite so each fits its own job limit (#3002), and no
-# shard's tests take more than about 10 minutes (#3054, #3482):
+# The shards split the suite so each fits its own job limit (#3002), and are
+# balanced by measured test time (#3054, #3482):
 #   cli-1 .. cli-7     the package ending /test/integration/cli, each running
 #                      only the Test funcs of its own test files (cli_files)
 #   iam-1, iam-2       the package ending /test/integration/iam, split by test
 #                      file the same way (iam_files)
-#   secrets-1, -2      the package ending /test/integration/secrets, split by
-#                      test file (secrets_files)
-#   core-1             the package ending /test/integration/cluster
-#   core-2             the packages ending /api/grpc, /auth and /scheduler
+#   core-1 .. core-3   the package ending /test/integration/cluster, split by
+#                      test file (cluster_files)
 #   rest2-1 .. rest2-3 the packages named in in_shard's rest2-N lists
-#   rest1-1            the packages named in in_shard's rest1-1 list
+#   rest1-1, rest1-3   the packages named in in_shard's lists of those names
 #   rest1-2            every other package: the catch-all, where a new
 #                      package lands
 #
@@ -59,24 +61,24 @@
 # hold no Test func. test/buildgates/cli_shards_test.go checks, for each
 # file-split package, that every Test func falls in exactly one of its shards,
 # and that every test FILE is listed in exactly one of its shards (or, for
-# cli, named in cli_excluded).
+# cli and cluster, named in cli_excluded or cluster_excluded).
 #
 # Run by the integration-test service (docker-compose.integration.yml) and by
 # run_packages.sh with QUICBAAS_TEST_SHARD; tested by shard_packages_test.sh and
 # test/buildgates/ci_integration_partition_test.go.
 set -eu
 
-# Estimated test minutes per shard (#3482): each old shard's slowest time in
-# three green merge-queue runs (cli-1 10, cli-2 19, cli-3 21 of the three-way
-# cli split; iam 11, core 15, secrets 11, rest1 13, rest2 17), shared across
-# its packages, or its files, by their count of Test funcs:
-#   cli-1 7.7  cli-2 6.9  cli-3 6.3  cli-4 7.9  cli-5 7.5  cli-6 7.9
-#   cli-7 5.8  iam-1 5.5  iam-2 5.5  core-1 8.6  core-2 6.4  secrets-1 5.3
-#   secrets-2 5.7  rest1-1 6.5  rest1-2 6.5  rest2-1 5.6  rest2-2 5.7  rest2-3 5.7
-SHARDS='cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 iam-1 iam-2 core-1 core-2 secrets-1 secrets-2 rest1-1 rest1-2 rest2-1 rest2-2 rest2-3'
+# Measured test seconds per shard (#3482): the sum of its packages', or its
+# files', test times, as the mean of four green merge-queue runs. A job adds a
+# fixed part of about 400 s (setup, image downloads, cluster start, building,
+# teardown) that no list can move:
+#   cli-1 152  cli-2 151  cli-3 153  cli-4 152  cli-5 153  cli-6 151
+#   cli-7 154  iam-1 98  iam-2 104  core-1 132  core-2 130  core-3 132
+#   rest1-1 124  rest1-2 159  rest1-3 144  rest2-1 136  rest2-2 140  rest2-3 157
+SHARDS='cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7 iam-1 iam-2 core-1 core-2 core-3 rest1-1 rest1-2 rest1-3 rest2-1 rest2-2 rest2-3'
 
 usage() {
-	echo "usage: shard_packages.sh SHARD < packages | shard_packages.sh --list | shard_packages.sh --run SHARD | shard_packages.sh --files SHARD | shard_packages.sh --excluded | shard_packages.sh --select < files" >&2
+	echo "usage: shard_packages.sh SHARD < packages | shard_packages.sh --list | shard_packages.sh --run SHARD | shard_packages.sh --files SHARD | shard_packages.sh --excluded [cli|cluster] | shard_packages.sh --select < files" >&2
 	echo "shards: $SHARDS (empty: every package)" >&2
 }
 
@@ -85,50 +87,47 @@ unknown() {
 	exit 2
 }
 
-# The seven lists are balanced by the estimates above (#3482).
+# The seven lists are balanced by the times above (#3482).
 # cli_files prints the test files of test/integration/cli that cli shard $1
 # runs. A file with exactly the integration build tag is in one list; every
 # other cli test file is in cli_excluded.
 cli_files() {
 	case "$1" in
 	cli-1)
-		echo backup_test.go cache_test.go dek_tenant_test.go \
-			iam_mfa_test.go iam_policy_test.go runner_tenant_admin_test.go
+		echo backup_test.go agent_catalog_test.go cache_test.go \
+			cli_e2e_test.go dek_tenant_test.go fleet_test.go iam_policy_test.go \
+			iam_user_role_bindings_test.go kms_test.go orchestrator_test.go \
+			policy_documents_test.go runner_tenant_admin_test.go secrets_test.go
 		;;
 	cli-2)
-		echo account_test.go ceremony_test.go kms_test.go \
-			orchestrator_test.go scheduler_test.go vector_test.go
+		echo account_test.go data_crosstransport_test.go iam_admin_test.go \
+			iam_invite_test.go iam_tenant_test.go
 		;;
 	cli-3)
-		echo call_deadline_test.go dek_path_retired_test.go iam_audit_test.go \
-			iam_federation_test.go iam_pep_test.go \
-			iam_user_ids_test.go iam_user_role_bindings_test.go \
-			main_test.go orchestrator_inference_test.go \
-			plaintext_credentials_test.go policy_documents_test.go \
-			registry_test.go timeseries_test.go
+		echo dek_path_retired_test.go fleet_placement_consent_test.go \
+			iam_audit_test.go iam_mfa_test.go iam_pep_test.go \
+			iam_user_ids_test.go main_test.go orchestrator_inference_test.go \
+			plaintext_credentials_test.go xkms_login_exchange_test.go
 		;;
 	cli-4)
-		echo attestation_verifier_test.go cli_e2e_test.go \
-			credential_test.go iam_gdpr_test.go iam_tenant_test.go \
-			secrets_test.go
+		echo attestation_verifier_test.go barrier_seal_test.go \
+			call_deadline_test.go iam_federation_test.go timeseries_test.go
 		;;
 	cli-5)
-		echo barrier_ports_test.go barrier_start_config_test.go \
-			cluster_ops_test.go command_output_test.go \
-			credential_probe_test.go iam_app_test.go \
-			iam_invite_test.go iam_session_test.go \
-			objectstorage_test.go runner_admin_cert_test.go \
-			runner_trust_paths_test.go session_token_write_test.go
+		echo attestation_measured_launch_test.go barrier_ports_test.go \
+			barrier_start_config_test.go cluster_ops_test.go \
+			command_output_test.go credential_probe_test.go crypto_test.go \
+			iam_app_test.go iam_gdpr_test.go iam_session_test.go \
+			messaging_test.go objectstorage_test.go runner_admin_cert_test.go \
+			runner_trust_paths_test.go scheduler_test.go \
+			session_token_write_test.go transaction_test.go vector_test.go
 		;;
 	cli-6)
-		echo attestation_measured_launch_test.go barrier_test.go \
-			ca_test.go fleet_placement_consent_test.go \
-			fleet_test.go iam_admin_test.go messaging_test.go
+		echo barrier_test.go ca_test.go ceremony_test.go \
+			dynamic_secrets_test.go registry_test.go
 		;;
 	cli-7)
-		echo agent_catalog_test.go crypto_test.go data_crosstransport_test.go \
-			data_test.go dynamic_secrets_test.go rag_test.go \
-			transaction_test.go xkms_login_exchange_test.go
+		echo credential_test.go data_test.go rag_test.go
 		;;
 	esac
 }
@@ -138,36 +137,46 @@ cli_files() {
 iam_files() {
 	case "$1" in
 	iam-1)
-		echo admin_assignment_retry_test.go cli_test.go dpop_test.go \
-			fixture_roles_test.go pep_batch_mixed_test.go piv_invite_test.go user_suspend_test.go \
-			iam_register_self_test.go identity_test.go mfa_test.go \
-			pep_test.go policy_test.go session_refresh_test.go \
-			session_test.go
+		echo admin_assignment_retry_test.go audit_test.go cli_test.go \
+			dpop_test.go fixture_roles_test.go iam_register_self_test.go \
+			identity_test.go mfa_test.go multiprotocol_test.go \
+			pep_batch_mixed_test.go pep_test.go piv_invite_test.go policy_test.go \
+			session_refresh_test.go session_test.go user_suspend_test.go
 		;;
 	iam-2)
-		echo admin_test.go app_test.go audit_test.go \
-			auth_cluster_test.go auth_views_a_test.go \
-			auth_views_d_test.go auth_views_e_test.go \
-			auth_views_r_test.go auth_views_s_test.go \
-			daemon_rest_guard_test.go gdpr_test.go \
-			grpc_unmapped_test.go iam_test.go \
-			multiprotocol_test.go oidc_test.go session_guard_test.go \
-			shared_tenant_test.go tenant_provision_test.go \
+		echo admin_test.go app_test.go auth_cluster_test.go \
+			auth_views_a_test.go auth_views_d_test.go auth_views_e_test.go \
+			auth_views_r_test.go auth_views_s_test.go daemon_rest_guard_test.go \
+			gdpr_test.go grpc_unmapped_test.go iam_test.go oidc_test.go \
+			session_guard_test.go shared_tenant_test.go tenant_provision_test.go \
 			tenant_test.go
 		;;
 	esac
 }
 
-# secrets_files prints the test files of test/integration/secrets that secrets
-# shard $1 runs. Every secrets test file is in exactly one list; none is
-# excluded.
-secrets_files() {
+# cluster_files prints the test files of test/integration/cluster that core
+# shard $1 runs. a_qrdb_cluster_test.go must meet a fresh cluster, so it is
+# first in core-1. cross_node_token_test.go and multiprotocol_test.go also need
+# the grpc build tag: they are listed so that they run if the suite's tags ever
+# include it. Every other cluster test file is in cluster_excluded.
+cluster_files() {
 	case "$1" in
-	secrets-1)
-		echo isolation_test.go main_test.go
+	core-1)
+		echo a_qrdb_cluster_test.go cluster_consistency_test.go \
+			create_if_absent_cluster_test.go e2e_cluster_test.go poll_test.go \
+			scheduler_proof_tag_test.go
 		;;
-	secrets-2)
-		echo multiprotocol_test.go secrets_integration_test.go
+	core-2)
+		echo cluster_management_test.go cluster_principals_more_test.go \
+			cluster_shard_operations_test.go cluster_test.go \
+			deployment_proof_tag_test.go leader_election_test.go main_test.go \
+			multiprotocol_test.go transaction_create_if_absent_cluster_test.go
+		;;
+	core-3)
+		echo cluster_failure_test.go cluster_lifecycle_test.go \
+			cluster_principals_test.go cluster_tls_helpers_test.go \
+			cross_node_token_test.go failover_integration_test.go \
+			failover_test.go rebalancing_e2e_test.go sigkill_durability_test.go
 		;;
 	esac
 }
@@ -178,7 +187,7 @@ split_package() {
 	case "$1" in
 	cli-*) echo cli ;;
 	iam-*) echo iam ;;
-	secrets-*) echo secrets ;;
+	core-*) echo cluster ;;
 	esac
 }
 
@@ -187,7 +196,7 @@ split_files() {
 	case "$1" in
 	cli-*) cli_files "$1" ;;
 	iam-*) iam_files "$1" ;;
-	secrets-*) secrets_files "$1" ;;
+	core-*) cluster_files "$1" ;;
 	esac
 }
 
@@ -213,6 +222,15 @@ cli_excluded() {
 	echo embedding_test.go ollama_test.go orchestrator_inference_ollama_test.go
 }
 
+# cluster_excluded prints the test files of test/integration/cluster that no
+# core shard runs. Each has a build tag of its own, in no Makefile tag set of
+# the suite, and its own make target against its own stack:
+#   deployment_proof_test.go  build tag `integration && deployment_proof`
+#   scheduler_leader_test.go  build tag `integration && scheduler_proof`
+cluster_excluded() {
+	echo deployment_proof_test.go scheduler_leader_test.go
+}
+
 if [ $# -lt 1 ]; then
 	usage
 	exit 2
@@ -226,7 +244,15 @@ if [ "$shard" = --list ]; then
 fi
 
 if [ "$shard" = --excluded ]; then
-	for f in $(cli_excluded); do
+	case "${2-cli}" in
+	cli) excluded=$(cli_excluded) ;;
+	cluster) excluded=$(cluster_excluded) ;;
+	*)
+		usage
+		exit 2
+		;;
+	esac
+	for f in $excluded; do
 		echo "$f"
 	done
 	exit 0
@@ -283,37 +309,47 @@ in_shard() {
 	case "$1" in
 	*/test/integration/cli) owners='cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 cli-7' ;;
 	*/test/integration/iam) owners='iam-1 iam-2' ;;
-	*/test/integration/secrets) owners='secrets-1 secrets-2' ;;
-	*/test/integration/cluster) owners=core-1 ;;
+	*/test/integration/cluster) owners='core-1 core-2 core-3' ;;
 	*/test/integration/api/grpc | */test/integration/auth | \
-		*/test/integration/scheduler) owners=core-2 ;;
-	*/test/integration/api/rest | \
-		*/test/integration/helpers | \
-		*/test/integration/multiprotocol | \
-		*/test/integration/placement | */test/integration/routing | \
-		*/test/integration/state-backend) owners=rest2-1 ;;
-	*/test/integration/durability | */test/integration/kms | \
-		*/test/integration/server | \
-		*/test/integration/session_attach | \
-		*/test/integration/storage/object | \
-		*/test/integration/transactions) owners=rest2-2 ;;
-	*/test/integration/batch | */test/integration/certfixture/cmd | \
-		*/test/integration/embedded | */test/integration/lifecycle | \
-		*/test/integration/vector | \
-		*/test/integration/vector/grpcauthz | \
-		*/test/integration/workerimage) owners=rest2-3 ;;
-	*/test/integration/cache | */test/integration/certfixture | \
+		*/test/integration/cache | */test/integration/certfixture | \
 		*/test/integration/containerruntime | \
 		*/test/integration/dataplane | \
 		*/test/integration/fleet_enrollment | \
 		*/test/integration/iam/bootstrap | \
+		*/test/integration/observability | \
 		*/test/integration/orchestration | \
 		*/test/integration/orchestration_gpu | \
 		*/test/integration/orchestrator | \
 		*/test/integration/orchestrator/embeddedspawn | \
 		*/test/integration/raft | */test/integration/seal | \
 		*/test/integration/standalone | \
-		*/test/integration/tenantbarrier) owners=rest1-1 ;;
+		*/test/integration/tenantbarrier | \
+		*/test/integration/transport) owners=rest1-1 ;;
+	*/test/integration/iac-contract | */test/integration/login | \
+		*/test/integration/messaging | */test/integration/node-package | \
+		*/test/integration/project | */test/integration/scheduler | \
+		*/test/integration/vector | \
+		*/test/integration/workerimage) owners=rest1-3 ;;
+	*/test/integration/api/rest | */test/integration/backup | \
+		*/test/integration/helpers | */test/integration/mcp | \
+		*/test/integration/multiprotocol | \
+		*/test/integration/openapi-generated | \
+		*/test/integration/parameter_store | \
+		*/test/integration/plugin_ingress | */test/integration/routing | \
+		*/test/integration/services | \
+		*/test/integration/state-backend) owners=rest2-1 ;;
+	*/test/integration/durability | */test/integration/init | \
+		*/test/integration/kms | \
+		*/test/integration/kubernetes_build_tag | \
+		*/test/integration/secrets | */test/integration/server | \
+		*/test/integration/session_attach | \
+		*/test/integration/storage/object | \
+		*/test/integration/timeseries | \
+		*/test/integration/transactions) owners=rest2-2 ;;
+	*/test/integration/batch | */test/integration/certfixture/cmd | \
+		*/test/integration/embedded | */test/integration/lifecycle | \
+		*/test/integration/plugin_namespace | \
+		*/test/integration/vector/grpcauthz) owners=rest2-3 ;;
 	*) owners=rest1-2 ;;
 	esac
 	for o in $owners; do

@@ -25,25 +25,6 @@ import (
 
 const integrationModule = "github.com/jeremyhahn/go-quicbaas"
 
-// oldIntegrationShard is the four-shard rule of test/integration/shard_packages.sh
-// at BASE 6d06be82c (before #3002): cli, iam, core (cluster, api/grpc, auth,
-// scheduler), and rest for every other package.
-func oldIntegrationShard(pkg string) string {
-	switch {
-	case strings.HasSuffix(pkg, "/test/integration/cli"):
-		return "cli"
-	case strings.HasSuffix(pkg, "/test/integration/iam"):
-		return "iam"
-	case strings.HasSuffix(pkg, "/test/integration/cluster"),
-		strings.HasSuffix(pkg, "/test/integration/api/grpc"),
-		strings.HasSuffix(pkg, "/test/integration/auth"),
-		strings.HasSuffix(pkg, "/test/integration/scheduler"):
-		return "core"
-	default:
-		return "rest"
-	}
-}
-
 // integrationPackages lists every directory under test/integration holding a
 // .go file, as an import path, plus cmd/quicbaasd (the compose command's
 // CMD_E2E_PKGS).
@@ -94,27 +75,21 @@ func shardScript(t *testing.T, stdin string, args ...string) string {
 
 // TestIntegrationShardsPartitionTodaysSuite proves the eighteen integration
 // shards (#3002, #3054, #3482) run today's suite exactly once: every package
-// in exactly one shard except the file-split packages (cli, iam, secrets),
+// in exactly one shard except the file-split packages (cli, iam, cluster),
 // each shared by its own shards and split by test file (checked by
-// cli_shards_test.go), and each shard drawn from one of the four former
-// shards.
+// cli_shards_test.go), and each shard of a file-split package selecting only
+// that package.
 func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 	pkgs := integrationPackages(t)
 
 	names := strings.Fields(shardScript(t, "", "--list"))
 	wantNames := []string{
 		"cli-1", "cli-2", "cli-3", "cli-4", "cli-5", "cli-6", "cli-7",
-		"iam-1", "iam-2", "core-1", "core-2", "secrets-1", "secrets-2",
-		"rest1-1", "rest1-2", "rest2-1", "rest2-2", "rest2-3",
+		"iam-1", "iam-2", "core-1", "core-2", "core-3",
+		"rest1-1", "rest1-2", "rest1-3", "rest2-1", "rest2-2", "rest2-3",
 	}
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("shard_packages.sh --list = %v; want %v", names, wantNames)
-	}
-	from := map[string]string{
-		"cli-1": "cli", "cli-2": "cli", "cli-3": "cli", "cli-4": "cli", "cli-5": "cli", "cli-6": "cli", "cli-7": "cli",
-		"iam-1": "iam", "iam-2": "iam", "core-1": "core", "core-2": "core",
-		"secrets-1": "rest", "secrets-2": "rest",
-		"rest1-1": "rest", "rest1-2": "rest", "rest2-1": "rest", "rest2-2": "rest", "rest2-3": "rest",
 	}
 	// splitShards maps each file-split package to the shards that share it.
 	splitShards := map[string][]string{}
@@ -137,10 +112,11 @@ func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 		if len(sel) == 0 {
 			t.Errorf("shard %s selects no package", name)
 		}
+		sp := fileSplitPackageOf(name)
 		for _, p := range sel {
 			selectedBy[p] = append(selectedBy[p], name)
-			if old := oldIntegrationShard(p); old != from[name] {
-				t.Errorf("shard %s selects %s, which ran in the old %s shard; want only old %s packages", name, p, old, from[name])
+			if sp != nil && p != integrationModule+"/test/integration/"+sp.dir {
+				t.Errorf("shard %s selects %s; want only the %s package it splits", name, p, sp.dir)
 			}
 		}
 	}

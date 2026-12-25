@@ -5338,9 +5338,9 @@ jobs:
       # CUSTOMIZE: the Integration shards in `shard_packages.sh --list`
       # order, each with its timeout: setup takes about 17 minutes, plus
       # the shard's per-package limits in test/integration/run_packages.sh.
-      # Eighteen shards (#3054, #3482): cli-1..cli-7 split the cli package
-      # and iam-1, iam-2, secrets-1 and secrets-2 theirs by test file;
-      # core-1, core-2, rest1-1, rest1-2 (the catch-all) and rest2-1 to
+      # Eighteen shards (#3054, #3482): cli-1..cli-7, iam-1, iam-2 and
+      # core-1..core-3 (the cluster package) are split by test file;
+      # rest1-1 to rest1-3 (rest1-2 is the catch-all) and rest2-1 to
       # rest2-3 split the other packages by directory.
       IT_SHARDS: |
         [
@@ -5355,10 +5355,10 @@ jobs:
           {"shard": "iam-2", "minutes": 90},
           {"shard": "core-1", "minutes": 90},
           {"shard": "core-2", "minutes": 90},
-          {"shard": "secrets-1", "minutes": 90},
-          {"shard": "secrets-2", "minutes": 90},
+          {"shard": "core-3", "minutes": 90},
           {"shard": "rest1-1", "minutes": 90},
           {"shard": "rest1-2", "minutes": 90},
+          {"shard": "rest1-3", "minutes": 90},
           {"shard": "rest2-1", "minutes": 90},
           {"shard": "rest2-2", "minutes": 90},
           {"shard": "rest2-3", "minutes": 90}
