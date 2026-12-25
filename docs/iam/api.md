@@ -1044,9 +1044,9 @@ no TOTP factor. The routes are per user under
 
 A route under `…/users/` takes a `users:*` grant, with the exceptions of
 owner ruling 361c: the routes that administer a credential or bulk personal
-data keep the tenant-admin grant, so a `users:*` profile editor or reader
+data take a grant administrators hold, so a `users:*` profile editor or reader
 cannot reach them. They are account-link creation (`POST …/links/`,
-`tenants:create`) and reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
+`federation:link`) and reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
 `tenants:read`). `TestTenantUserRoutesNeverTakeATenantPermission` holds every
 other route there to the `users:*` rule (#341). Backup-code generation
 (`POST …/mfa/backup-codes`, `users:update`), GDPR export requests

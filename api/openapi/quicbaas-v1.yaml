@@ -8272,7 +8272,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: federation:link
   /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}:
     delete:
       operationId: delete_api_v1_tenants_tenant_id_users_user_id_links_provider_id

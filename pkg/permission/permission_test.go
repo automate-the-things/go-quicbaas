@@ -592,6 +592,22 @@ func TestPlacement_PermissionsAreRegisteredWithTheRightRolePlacement(t *testing.
 		"placement:consent must not be Operator's")
 }
 
+// TestFederationLink_IsTheAdministratorsAlone pins that creating a federated
+// account link is held by Admin alone among the built-in roles, carries no
+// Security Officer duty, and acts on the identity's own tenant.
+func TestFederationLink_IsTheAdministratorsAlone(t *testing.T) {
+	contributed := make(map[qrdbsdk.Permission]contribution)
+	for _, c := range contributions {
+		contributed[c.permission] = c
+	}
+	c, ok := contributed[FederationLink]
+	require.Truef(t, ok, "%s is not contributed", FederationLink)
+	assert.Equal(t, []string{qrdbsdk.PermissionRoleAdmin}, c.roles,
+		"federation:link attaches a sign-in to an account and must be Admin's alone")
+	assert.Equal(t, dutyOutsideSecurityOfficer, c.duty)
+	assert.Equal(t, scopeSelf, c.scope)
+}
+
 // TestAgentAccountWrites_AreTheTenantAdminsAlone pins the go-quicbaas#1355
 // ruling (CA m579): the pooled-account write verbs are tenant-scoped and
 // held by the tenant-admin role only, so a tenant's own Admin can write its
