@@ -15,6 +15,7 @@ package embedded
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"testing"
@@ -38,6 +39,8 @@ var errCert = errors.New("certificate: boom")
 type fakeCertService struct {
 	failNext    bool
 	initialized bool
+	// tlsConfig is the Config GetTLSConfig answers with.
+	tlsConfig *tls.Config
 
 	CrossSignFunc           func(ctx context.Context, req *service.CrossSignRequest) (*service.CrossSignResponse, error)
 	ChainFunc               func(ctx context.Context, req *service.CertificateChainRequest) (*service.CertificateChainResponse, error)
@@ -90,7 +93,7 @@ func (f *fakeCertService) GetTLSConfig(ctx context.Context, req *service.GetTLSC
 	if err := f.maybeErr(); err != nil {
 		return nil, err
 	}
-	return &service.GetTLSConfigResponse{}, nil
+	return &service.GetTLSConfigResponse{Config: f.tlsConfig}, nil
 }
 
 func (f *fakeCertService) GetCABundle(ctx context.Context, req *service.GetCABundleRequest) (*service.GetCABundleResponse, error) {
@@ -194,6 +197,22 @@ func certCases() []certCase {
 			&certclient.DeviceIdentityRequest{Type: certclient.DeviceIdentityEK, DeviceID: "d", EKPub: []byte("k")},
 			&service.PutRequest{}},
 	}
+}
+
+// TestTransport_GetTLSConfig_ServiceConfigReachesCaller: through the SDK
+// client, the Config the certificate service builds reaches the caller with
+// its TLS 1.3 floor, and the request carries only the caller's options.
+func TestTransport_GetTLSConfig_ServiceConfigReachesCaller(t *testing.T) {
+	svcCfg := &tls.Config{ServerName: "s", MinVersion: tls.VersionTLS13}
+	tr := newCertTransport(t, &fakeCertService{tlsConfig: svcCfg})
+
+	resp, err := certclient.NewClient(tr).GetTLSConfig(context.Background(),
+		&certclient.GetTLSConfigRequest{ServerName: "s"})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.NotNil(t, resp.Config)
+	assert.Same(t, svcCfg, resp.Config)
+	assert.Equal(t, uint16(tls.VersionTLS13), resp.Config.MinVersion)
 }
 
 func TestTransport_CertificateOperations_ServiceType(t *testing.T) {

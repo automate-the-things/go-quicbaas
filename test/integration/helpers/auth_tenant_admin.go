@@ -209,7 +209,9 @@ func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, role
 	}
 
 	if err := ActivateInvitePIV(ctx, baseURL, tenantID, inviteToken, certPEM); err != nil {
-		return "", nil, nil, &TenantProvisionError{Step: "activate user " + userID, TenantID: tenantID, Cause: err}
+		// The user exists: its ID goes back with the error so the caller can
+		// delete it, or the next enrollment under this name collides with it.
+		return userID, nil, nil, &TenantProvisionError{Step: "activate user " + userID, TenantID: tenantID, Cause: err}
 	}
 	return userID, certPEM, keyPEM, nil
 }
@@ -412,10 +414,11 @@ func postLoginWithCert(ctx context.Context, baseURL string, certPEM, keyPEM []by
 		},
 	}
 
-	// A tenant-scoped cert login is served by quicbaas's OIDC-session
-	// PIVLogin at /api/v1/iam/login/piv (pkg/api/rest/routes_iam.go). On a
-	// composed node /api/v1/auth/login/piv belongs to xkms's module, which
-	// does not resolve a tenant-scoped user and rejects it with 401.
+	// This helper logs in at quicbaas's OIDC-session PIVLogin,
+	// /api/v1/iam/login/piv (pkg/api/rest/routes_iam.go). The xkms
+	// /api/v1/auth/login/piv, mounted only under allow_unattested, also
+	// answers a tenant admin's certificate with a tenant-bound platform
+	// bearer.
 	endpoint := baseURL + "/api/v1/iam/login/piv"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {

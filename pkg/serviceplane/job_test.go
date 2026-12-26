@@ -332,6 +332,43 @@ func TestVerifyJob_RefusesTampered(t *testing.T) {
 	wantErr(t, err, ErrConfig)
 }
 
+func TestJobManifest_RestartPolicyIsTheJobs(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := Keyring{"k1": pub}
+	j := validJob()
+	j.RestartPolicy = RestartOnFailure
+	sj, err := SignJob(j, "k1", key)
+	if err != nil {
+		t.Fatalf("SignJob: %v", err)
+	}
+	got, err := ring.VerifyJob(sj)
+	if err != nil {
+		t.Fatalf("VerifyJob: %v", err)
+	}
+	if got.RestartPolicy != RestartOnFailure || got.Manifest.RestartPolicy != "" {
+		t.Fatalf("verified job policy = %q, embedded %q; want OnFailure on the job's field and the embedded one empty",
+			got.RestartPolicy, got.Manifest.RestartPolicy)
+	}
+
+	// A job has one restart policy, its own: the embedded manifest's is
+	// refused.
+	for _, p := range []RestartPolicy{RestartOnFailure, RestartNever, RestartAlways} {
+		embedded := validJob()
+		embedded.Manifest.RestartPolicy = p
+		var me *ManifestError
+		err := embedded.Validate()
+		if !errors.As(err, &me) || me.Field != "restartPolicy" || !errors.Is(err, ErrInvalidManifest) {
+			t.Fatalf("embedded policy %q: Validate = %v, want a ManifestError on restartPolicy", p, err)
+		}
+		if _, err := SignJob(embedded, "k1", key); !errors.Is(err, ErrInvalidManifest) {
+			t.Fatalf("embedded policy %q: SignJob = %v, want ErrInvalidManifest", p, err)
+		}
+	}
+}
+
 func TestStore_JobRunRoundTrip(t *testing.T) {
 	ctx := apiCtx()
 	g := &memGuard{kv: kvstore.NewMemory()}

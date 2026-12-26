@@ -95,7 +95,7 @@ var certCases = []struct {
 	{"RevokeCertificate", "RevokeCertificate", &certificate.RevokeCertificateRequest{SerialNumber: "01"}},
 	{"VerifyCertificate", "VerifyCertificate", &certificate.VerifyCertificateRequest{CertificatePEM: "cert"}},
 	{"GetCACertificate", "GetCACertificate", &certificate.GetCACertificateRequest{}},
-	{"GetTLSConfig", "GetTLSConfig", &certificate.GetTLSConfigRequest{ServerName: "host", IsServer: true, MinVersion: "1.3"}},
+	{"GetTLSConfig", "GetTLSConfig", &certificate.GetTLSConfigRequest{ServerName: "host", IsServer: true}},
 }
 
 func TestCertificateHandler_AllMethods_Success(t *testing.T) {

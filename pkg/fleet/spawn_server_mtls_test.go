@@ -185,7 +185,7 @@ func startNodeLink(t *testing.T) *nodeLink {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -193,7 +193,7 @@ func startNodeLink(t *testing.T) *nodeLink {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: NodeLinkServerTLSConfig(nodeCert, ca.pool),
 	})
 	if err != nil {
@@ -355,7 +355,7 @@ func TestSpawnServer_NoTLSConfigRefusesToStart(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -363,7 +363,7 @@ func TestSpawnServer_NoTLSConfigRefusesToStart(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:  rt,
 		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err == nil {
 		err = srv.Start(context.Background())
@@ -455,7 +455,7 @@ func TestSpawnServer_SecondMemberCredentialServed(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -463,7 +463,7 @@ func TestSpawnServer_SecondMemberCredentialServed(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: NodeLinkServerTLSConfig(nodeCert, pool),
 	})
 	if err != nil {
@@ -495,7 +495,7 @@ func TestSpawnServer_GetConfigForClientRefused(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -507,7 +507,7 @@ func TestSpawnServer_GetConfigForClientRefused(t *testing.T) {
 	_, err = NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: base,
 	})
 	var tlsErr *SpawnServerTLSRequiredError

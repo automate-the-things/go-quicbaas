@@ -80,4 +80,4 @@ CMD ["exec /usr/local/bin/quicbaas fleet serve \
 LABEL org.opencontainers.image.title="QuicBaaS Agent Daemon" \
       org.opencontainers.image.description="Fleet node daemon for QuicBaaS sandbox-first execution" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later AND Commercial"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

@@ -3,7 +3,7 @@ ARG BASE=ghcr.io/jeremyhahn/quicbaas-software-factory-worker:current
 FROM ${BASE} AS trivy
 USER root
 ARG TRIVY_VERSION=v0.77.0
-ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.61.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0"
+ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.21.0 golang.org/x/crypto@v0.62.0 golang.org/x/mod@v0.44.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.54.0 google.golang.org/grpc@v1.86.0"
 RUN set -eu; \
     export PATH="/usr/local/go/bin:$PATH" CGO_ENABLED=0 GOFLAGS=; \
     tmp="$(mktemp -d)"; \
@@ -15,6 +15,7 @@ RUN set -eu; \
     for floor do \
       if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
     done; \
+    go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}"; \
     go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" -o /out/trivy github.com/aquasecurity/trivy/cmd/trivy; \
     cd /; go clean -modcache; rm -rf "$tmp"; \
     case "$(/out/trivy --version)" in *"Version: ${TRIVY_VERSION#v}"*) ;; *) echo "trivy does not match ${TRIVY_VERSION}" >&2; exit 1 ;; esac
