@@ -164,7 +164,10 @@
 // federation_linking:manage for a provider create or update that sets
 // allow_linking, roles:assign for a CreateUser naming roles) are decided by
 // the module itself, through the authorizer WithRequestFieldAuthorizer
-// supplies, exactly as the legacy interceptor decides them. The small set of methods the legacy
+// supplies, exactly as the legacy interceptor decides them. A method, route or
+// tool whose permission is reserved for the Security Officer is checked by the
+// module too (security_officer_gate.go), because a standalone host's authorizer
+// admits a seeded Owner. The small set of methods the legacy
 // gRPC interceptor exempts from authentication entirely (Health, the login
 // ceremony, and the FIDO2 authentication ceremony) are declared through
 // PublicGRPCMethods, below.
@@ -383,6 +386,9 @@ type Module struct {
 	// resolveFieldAuthz yields the authorizer for request-field permissions
 	// and caller grants.
 	resolveFieldAuthz RequestFieldAuthorizer
+	// resolveSecurityOfficer yields the authorizer for the permissions reserved
+	// for the Security Officer; nil leaves the module's own check in force.
+	resolveSecurityOfficer SecurityOfficerAuthorizer
 
 	// servers memoizes the lazily-constructed gRPC server bundle. Lock-free:
 	// concurrent first calls may both construct, and CompareAndSwap keeps
@@ -604,7 +610,7 @@ func (m *Module) PublicGRPCMethods() []string {
 // never a nil dereference.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	for _, entry := range grpcRegistrations {
-		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields, m.bindCallerGrant)
+		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequest, m.bindCallerGrant)
 		if entry.unixOnly {
 			desc = unixPeerOnly(desc)
 		}
@@ -622,7 +628,7 @@ func (m *Module) RegisterQUIC(reg grpc.ServiceRegistrar) {
 		if entry.grpcOnly || entry.unixOnly {
 			continue
 		}
-		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields, m.bindCallerGrant), nil)
+		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequest, m.bindCallerGrant), nil)
 	}
 }
 

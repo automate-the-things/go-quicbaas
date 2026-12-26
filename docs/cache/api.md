@@ -64,7 +64,10 @@ role holds. The gRPC `ClearCache` and `UpdateCacheConfig` RPCs and the MCP tools
 `quicbaas_cache_clear` and `quicbaas_cache_config_update` take the same grant. A
 tenant Admin gets 403 (#1656, #3156). The authorization decision also
 requires the system Security Officer role itself, so the system Owner, which a
-standard-posture first boot seeds with every permission, gets 403 as well.
+standard-posture first boot seeds with every permission, gets 403 as well. A
+standalone SDK host that mounts the module gets the same check from the module
+itself: it admits only a certificate identity holding that role, unless the host
+supplies its own authorizer (`WithServiceModuleSecurityOfficerAuthorizer`).
 
 ### DEFECT — the REST/QUIC client method names do not reach the server
 

@@ -39,8 +39,8 @@ import (
 // surfaces: until the MCP wiring composes, every tool answers a tool error.
 // Authorization is layered: qrdb's MCP middleware authorizes each tool call
 // against the permissions this module declares via MCPToolPermissions
-// (below), and the quicbaas-internal sealed-window gate runs inside
-// InvokeTool.
+// (below), the module checks a tool reserved for the Security Officer, and
+// the quicbaas-internal sealed-window gate runs inside InvokeTool.
 func (m *Module) RegisterMCP(srv *mcpserver.MCPServer) {
 	if m.resolveMCP == nil {
 		return
@@ -89,6 +89,9 @@ func (m *Module) MCPToolPermissions() map[string]qrdbsdk.Permission {
 // lazy backend resolution.
 func (m *Module) mcpToolHandler(spec mcpapi.ToolSpec) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		if err := m.requireSecurityOfficer(ctx, qrdbsdk.Permission(spec.Resource+":"+spec.Action)); err != nil {
+			return mcpapi.ToolErrorResult(m.log, spec.Name, err), nil
+		}
 		backend := m.resolveMCP()
 		if backend == nil {
 			return mcpapi.ToolErrorResult(m.log, spec.Name, &SurfaceComposingError{Surface: "mcp surface"}), nil

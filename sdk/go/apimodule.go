@@ -57,6 +57,20 @@ var NewServiceModule = apimodule.NewModule
 // module's Embedding facade constructor requires.
 var WithServiceModuleNodeInfo = apimodule.WithNodeInfo
 
+// SecurityOfficerAuthorizer returns the authorizer that decides the
+// permissions reserved for the Security Officer, or nil while the host has
+// none yet.
+type SecurityOfficerAuthorizer = apimodule.SecurityOfficerAuthorizer
+
+// WithServiceModuleSecurityOfficerAuthorizer replaces the module's own check
+// on the permissions reserved for the Security Officer (the shared cache and
+// embedding-provider writes). By default the module admits only a
+// system-tenant certificate identity carrying the system Security Officer
+// role, whatever the host's authorizer decides. The supplied authorizer must
+// itself admit only a holder of that role: go-qrdb's RBAC authorizer alone
+// does not, because it admits a seeded Owner.
+var WithServiceModuleSecurityOfficerAuthorizer = apimodule.WithSecurityOfficerAuthorizer
+
 // =============================================================================
 // Module-host seam — mounting a HOST's own ServiceModule
 // =============================================================================

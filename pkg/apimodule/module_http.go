@@ -37,7 +37,8 @@ const identityGatedPermission = qrdbsdk.PermissionIdentityGated
 //   - identity-gated routes (no mapped PEP permission) register under the
 //     identity-gated sentinel (auth required, authorization deferred);
 //   - permission routes register under their qrdb-canonical
-//     resource:action, enforced by qrdb's authorization layer.
+//     resource:action, enforced by qrdb's authorization layer; one reserved
+//     for the Security Officer is checked by the module as well.
 //
 // Handlers late-bind through the REST resolver exactly like the gRPC
 // surface: until the REST wiring composes, every route answers 503. A route
@@ -76,8 +77,8 @@ func (m *Module) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 		case restapi.RouteAuthSession:
 			r.Handle(method, pattern, identityGatedPermission, h)
 		default:
-			r.Handle(method, pattern,
-				qrdbsdk.Permission(lead.Resource+":"+lead.Action), h)
+			perm := qrdbsdk.Permission(lead.Resource + ":" + lead.Action)
+			r.Handle(method, pattern, perm, m.securityOfficerHTTP(perm, h))
 		}
 	}
 
