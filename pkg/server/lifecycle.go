@@ -2398,6 +2398,12 @@ func (s *Server) startService() error {
 		return api.NewOperationFailedError("create QuicBaaS", err)
 	}
 
+	// Checked before the facade serves a project delete: without the profile
+	// that uses a project, the project would look free.
+	if err := s.checkRecordedProfiles(context.Background()); err != nil {
+		return err
+	}
+
 	// Publish the facade under s.mu so unified-server request goroutines
 	// (which resolve it via quicBaaSServiceRef, see pkg/server/qrdb_node.go)
 	// observe either the pre-composition nil or the fully-built svc, never a
