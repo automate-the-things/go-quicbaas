@@ -200,6 +200,21 @@ func TestRESTBarrierScopeAuthorizer_StoredUserOutageIsUnavailable(t *testing.T) 
 	}
 }
 
+// A certificate caller's account was loaded, group roles included, while the
+// request was authenticated, so its decision is the node's alone: no stored
+// user is read, here with no identity store to read one from.
+func TestRESTBarrierScopeAuthorizer_CertificateCallerIsDecidedOnce(t *testing.T) {
+	inner := &recordingAuthorizer{}
+	authz := &restBarrierScopeAuthorizer{server: serverWithNodeAuthorizer(inner)}
+	identity := &qrdbsdk.Identity{TenantID: "acme", Roles: []string{"group-role"}}
+	identity.BindUser(42, "carol")
+	require.Equal(t, uint64(42), auth.SubjectFromIdentity(identity).UserID)
+
+	require.NoError(t, authz.Authorize(context.Background(), identity, "seal", "enable_encryption"))
+	assert.Equal(t, 1, inner.calls)
+	assert.Same(t, identity, inner.identity)
+}
+
 // The node is resolved per call, not at construction: an adapter built before
 // the node (as lifecycle builds it) fails closed until the capture records the
 // node's authorizer, and delegates from then on.

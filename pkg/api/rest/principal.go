@@ -162,11 +162,11 @@ func (s *Server) lazyCallerAccount(w http.ResponseWriter, r *http.Request, subje
 // (/api/v1/tenants/{tenant_id}/users/{user_id}/sessions), which is
 // path-scoped and PEP-mapped.
 //
-// A user_id naming neither the subject ID nor the username may still be the
-// caller's own numeric account ID (a username login carries the name, not
-// the ID, in the subject). Only then is callerAccount consulted; a failure
-// there is never a match, and its response stands. Writes a 403 response
-// and returns false on mismatch.
+// A numeric user_id that is not the subject ID may still be the caller's own
+// account ID (a username login carries the name, not the ID, in the subject).
+// Only then is callerAccount consulted; a failure there is never a
+// match, and its response stands. Writes a 403 response and returns false on
+// mismatch.
 func queryIdentityMatches(w http.ResponseWriter, r *http.Request, subject interfaces.Subject, callerAccount callerAccountFunc) bool {
 	if userID := r.URL.Query().Get("user_id"); userID != "" && !subjectUserMatches(subject, userID) {
 		matched, ok := callerAccountMatches(userID, callerAccount)
@@ -209,7 +209,14 @@ func callerAccountMatches(userID string, callerAccount callerAccountFunc) (match
 // broker's external user ID) and the human-readable username claim — and a
 // legitimate caller may self-reference with either representation. Any other
 // value names a foreign identity and must be rejected by the caller.
+//
+// A numeric value names an account ID and matches only a subject identified by
+// its account ID: a username may be all digits, so the user named "105" is not
+// the account with ID 105.
 func subjectUserMatches(subject interfaces.Subject, userID string) bool {
+	if _, err := parseUserIDParam(userID); err == nil {
+		return subject.IDKind == interfaces.SubjectIDUserID && userID == subject.ID
+	}
 	if userID == subject.ID {
 		return true
 	}

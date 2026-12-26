@@ -46,6 +46,54 @@ func TestSubjectFromIdentity_UnmarkedIsUsername(t *testing.T) {
 	}
 }
 
+// resolvedIdentity is identity as go-qrdb's middleware leaves it once it
+// resolved the account: BindUser sets the id, the username and the subject.
+func resolvedIdentity(identity *qrdbsdk.Identity, userID uint64, username string) *qrdbsdk.Identity {
+	identity.BindUser(userID, username)
+	return identity
+}
+
+// An account qrdb resolved is named by its username and keyed by its id,
+// whichever credential authenticated it and even when the username is the id of
+// another account.
+func TestSubjectFromIdentity_ResolvedAccount(t *testing.T) {
+	cases := map[string]struct {
+		identity *qrdbsdk.Identity
+		username string
+	}{
+		"certificate":                  {identity: &qrdbsdk.Identity{Subject: "alice", TenantID: "t1"}, username: "alice"},
+		"certificate, numeric name":    {identity: &qrdbsdk.Identity{Subject: "7", TenantID: "t1"}, username: "7"},
+		"token, login by email":        {identity: MarkTokenSubject(&qrdbsdk.Identity{Subject: "a@example.com", TenantID: "t1"}, 42), username: "alice"},
+		"token, renamed after minting": {identity: MarkTokenSubject(&qrdbsdk.Identity{Subject: "old", TenantID: "t1"}, 42), username: "new"},
+	}
+	for name, tc := range cases {
+		subject := SubjectFromIdentity(resolvedIdentity(tc.identity, 42, tc.username))
+		if subject.Username != tc.username || subject.UserID != 42 || subject.ID != "42" || subject.IDKind != interfaces.SubjectIDUserID {
+			t.Errorf("%s: projected %+v, want Username %q, UserID 42 and ID 42 as a user ID", name, subject, tc.username)
+		}
+	}
+}
+
+// A service token names no account, so an account its client name also matches
+// lends it neither its id nor its name.
+func TestSubjectFromIdentity_ServiceTokenTakesNoAccount(t *testing.T) {
+	identity := resolvedIdentity(MarkTokenSubject(&qrdbsdk.Identity{Subject: "alice", TenantID: "t1"}, 0), 42, "alice")
+	subject := SubjectFromIdentity(identity)
+	if subject.UserID != 0 || subject.Username == "alice" || !IsUnboundTokenSubject(identity) {
+		t.Fatalf("projected %+v, want no account", subject)
+	}
+}
+
+// The name of an account other than the one the token's uid names is not the
+// caller's.
+func TestSubjectFromIdentity_NameOfAnotherAccountIsNotTaken(t *testing.T) {
+	identity := resolvedIdentity(MarkTokenSubject(&qrdbsdk.Identity{Subject: "alice", TenantID: "t1"}, 42), 43, "bob")
+	subject := SubjectFromIdentity(identity)
+	if subject.UserID != 42 || subject.Username == "bob" {
+		t.Fatalf("projected %+v, want UserID 42 without the name of account 43", subject)
+	}
+}
+
 // A token's sub is the ceremony's email or username; it is classified by what
 // it is, never as a user ID, and the verified uid travels separately.
 func TestSubjectFromIdentity_TokenSubject(t *testing.T) {
