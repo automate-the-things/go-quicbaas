@@ -14,9 +14,13 @@
 package fleet
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -75,19 +79,64 @@ func TestRuntime_RemovePersistedSession_EmptyIDIsNoOp(t *testing.T) {
 	rt.removePersistedSession("")
 }
 
+// warnRecorder is a testLogger that keeps the warnings it is given.
+type warnRecorder struct {
+	*testLogger
+	warnMu sync.Mutex
+	warned []string
+}
+
+func (l *warnRecorder) Warnf(format string, args ...any) {
+	l.warnMu.Lock()
+	l.warned = append(l.warned, fmt.Sprintf(format, args...))
+	l.warnMu.Unlock()
+	l.testLogger.Warnf(format, args...)
+}
+
+func (l *warnRecorder) warnings() []string {
+	l.warnMu.Lock()
+	defer l.warnMu.Unlock()
+	return append([]string(nil), l.warned...)
+}
+
+// sessionRecordFile walks the store at dir and returns the one file that
+// holds the record of sessionID.
+func sessionRecordFile(t *testing.T, dir, sessionID string) string {
+	t.Helper()
+	var found []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(data, []byte(sessionID)) {
+			found = append(found, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+	if len(found) != 1 {
+		t.Fatalf("files holding session %s = %v, want one", sessionID, found)
+	}
+	return found[0]
+}
+
 // TestRuntime_RemovePersistedSession_UnremovableFileIsLogged verifies that
-// a file that can't be removed (e.g., due to permissions) does not return
-// an error but logs a warning. This exercises the os.Remove error branch.
+// a record file that cannot be removed does not return an error but logs a
+// warning, and that the record is kept.
 func TestRuntime_RemovePersistedSession_UnremovableFileIsLogged(t *testing.T) {
 	t.Parallel()
-	if os.Getuid() == 0 {
-		t.Skip("root can remove any file")
-	}
 
 	workDir := t.TempDir()
+	logger := &warnRecorder{testLogger: newTestLogger(t)}
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   newTestLogger(t),
+		Logger:   logger,
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -98,15 +147,31 @@ func TestRuntime_RemovePersistedSession_UnremovableFileIsLogged(t *testing.T) {
 		t.Fatalf("persistSession: %v", err)
 	}
 
-	// Make the record's directory read-only so the delete fails.
-	recordDir := filepath.Join(workDir, "sessions", sessionEntityType)
-	if err := os.Chmod(recordDir, 0o555); err != nil {
-		t.Fatalf("chmod record dir: %v", err)
+	// Move the record's directory out of the store and link to it. The store
+	// still reads the record through the link, but it removes files only
+	// beneath its own root, so the delete fails for every user, root included.
+	recordDir := filepath.Dir(sessionRecordFile(t, filepath.Join(workDir, "sessions"), sessID))
+	movedDir := filepath.Join(t.TempDir(), "record")
+	if err := os.Rename(recordDir, movedDir); err != nil {
+		t.Fatalf("move record dir: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(recordDir, 0o700) })
+	if err := os.Symlink(movedDir, recordDir); err != nil {
+		t.Fatalf("link record dir: %v", err)
+	}
 
 	// Must not panic: the failure is logged, and the record is still there.
 	rt.removePersistedSession(sessID)
+	if warned := logger.warnings(); len(warned) != 1 || !strings.Contains(warned[0], sessID) {
+		t.Fatalf("warnings after a failed remove = %q, want one naming %s", warned, sessID)
+	}
+
+	// Listing does not follow links, so put the directory back to read it.
+	if err := os.Remove(recordDir); err != nil {
+		t.Fatalf("unlink record dir: %v", err)
+	}
+	if err := os.Rename(movedDir, recordDir); err != nil {
+		t.Fatalf("restore record dir: %v", err)
+	}
 	loaded, err := rt.LoadPersistedSessions(context.Background())
 	if err != nil || len(loaded) != 1 || loaded[0].SessionID != sessID {
 		t.Fatalf("after a failed remove the store holds %+v, %v; want %s", loaded, err, sessID)
