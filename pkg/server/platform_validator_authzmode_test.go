@@ -155,6 +155,8 @@ func TestPlatformBearerAuthenticator_AccountIsVerifiedUserID(t *testing.T) {
 			require.Equal(t, "12345", subject.ID)
 			require.Equal(t, interfaces.SubjectIDUsername, subject.IDKind)
 			require.Equal(t, tc.wantUser, subject.UserID)
+			// go-qrdb resolves the account by this id, not by the numeric sub.
+			require.Equal(t, tc.wantUser, identity.UserID)
 		})
 	}
 }

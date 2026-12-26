@@ -251,6 +251,9 @@ func TestOIDCSessionIssuer_ResolveNamesAccountByVerifiedUserID(t *testing.T) {
 			if subject.ID != tc.sub || subject.IDKind != tc.wantKind || subject.UserID != tc.wantUser {
 				t.Fatalf("subject = %+v, want ID %q, IDKind %v, UserID %d", subject, tc.sub, tc.wantKind, tc.wantUser)
 			}
+			if resolved.UserID != tc.wantUser {
+				t.Fatalf("identity UserID = %d, want the verified uid %d", resolved.UserID, tc.wantUser)
+			}
 		})
 	}
 }
