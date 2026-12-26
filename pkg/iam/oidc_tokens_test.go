@@ -71,19 +71,6 @@ func (m *mockTokenStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData
 	return nil
 }
 
-func (m *mockTokenStorage) GetAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
-	authCode, ok := m.authCodes[code]
-	if !ok {
-		return nil, ErrUserNotFound
-	}
-	return authCode, nil
-}
-
-func (m *mockTokenStorage) DeleteAuthCode(ctx context.Context, code string) error {
-	delete(m.authCodes, code)
-	return nil
-}
-
 func (m *mockTokenStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
 	authCode, ok := m.authCodes[code]
 	if !ok {
@@ -393,9 +380,9 @@ func TestTokenService_GenerateAuthCode(t *testing.T) {
 	}
 
 	// Verify code is stored
-	authCode, err := service.storage.GetAuthCode(ctx, code)
+	authCode, err := service.storage.TakeAuthCode(ctx, code)
 	if err != nil {
-		t.Fatalf("GetAuthCode() error = %v", err)
+		t.Fatalf("TakeAuthCode() error = %v", err)
 	}
 
 	if authCode.UserID != 1000123 {
@@ -440,7 +427,7 @@ func TestTokenService_ValidateAuthCode(t *testing.T) {
 	}
 
 	// Verify code is deleted after validation (one-time use)
-	_, err = service.storage.GetAuthCode(ctx, code)
+	_, err = service.storage.TakeAuthCode(ctx, code)
 	if err == nil {
 		t.Error("auth code should be deleted after validation")
 	}

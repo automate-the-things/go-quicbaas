@@ -243,12 +243,6 @@ type TokenStorage interface {
 	// StoreAuthCode stores an authorization code.
 	StoreAuthCode(ctx context.Context, code *AuthCodeData) error
 
-	// GetAuthCode retrieves an authorization code.
-	GetAuthCode(ctx context.Context, code string) (*AuthCodeData, error)
-
-	// DeleteAuthCode removes an authorization code (one-time use).
-	DeleteAuthCode(ctx context.Context, code string) error
-
 	// TakeAuthCode removes an authorization code and returns it, in one
 	// guarded operation: of concurrent takes of one code exactly one gets
 	// it, and every other gets a not-found error.

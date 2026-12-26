@@ -160,17 +160,14 @@ func TestBackendStateStorage_TokenRouting(t *testing.T) {
 		t.Fatalf("state nonce not tenant-encoded: %q", state.Nonce)
 	}
 
-	// GetState with empty context resolves via the encoded token.
-	got, err := store.GetState(context.Background(), state.Nonce)
+	// TakeState with empty context resolves via the encoded token.
+	got, err := store.TakeState(context.Background(), state.Nonce)
 	if err != nil || got.ProviderID != "p1" {
-		t.Fatalf("GetState = %v, %v", got, err)
+		t.Fatalf("TakeState = %v, %v", got, err)
 	}
 
-	if err := store.DeleteState(context.Background(), state.Nonce); err != nil {
-		t.Fatalf("DeleteState: %v", err)
-	}
-	if _, err := store.GetState(context.Background(), state.Nonce); !errors.Is(err, ErrStateNotFound) {
-		t.Fatalf("after delete GetState err = %v, want ErrStateNotFound", err)
+	if _, err := store.TakeState(context.Background(), state.Nonce); !errors.Is(err, ErrStateNotFound) {
+		t.Fatalf("second TakeState err = %v, want ErrStateNotFound", err)
 	}
 }
 
