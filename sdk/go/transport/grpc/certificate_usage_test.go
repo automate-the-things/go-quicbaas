@@ -17,7 +17,6 @@ import (
 	"context"
 	"testing"
 
-	xkmsv1 "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"google.golang.org/grpc"
 
@@ -53,7 +52,7 @@ func TestCertificateHandler_UnknownUsageIsNotSent(t *testing.T) {
 			legacy, canonical := &countingCertificateServer{}, &fakeKeystoreServer{}
 			srv := newHandlerServer(t, func(s *grpc.Server) {
 				pb.RegisterCertificateServiceServer(s, legacy)
-				xkmsv1.RegisterKeystoreServiceServer(s, canonical)
+				xkmssdk.ProtoRegisterKeystoreServiceServer(s, canonical)
 			})
 			_, err := newCertificateHandler(srv.dial(t)).handleRequest(context.Background(), "quicbaas.Certificate", method, req)
 			if !errors.IsInvalidInput(err) {
@@ -84,7 +83,7 @@ func TestCertificateHandler_SignCSRCanonical_Usage(t *testing.T) {
 		t.Run("usage="+tt.usage, func(t *testing.T) {
 			fake := &fakeKeystoreServer{}
 			srv := newHandlerServer(t, func(s *grpc.Server) {
-				xkmsv1.RegisterKeystoreServiceServer(s, fake)
+				xkmssdk.ProtoRegisterKeystoreServiceServer(s, fake)
 			})
 			_, err := newCertificateHandler(srv.dial(t)).signCSRCanonical(context.Background(),
 				&certificate.SignCSRRequest{CSRPEM: "csr", Usage: tt.usage})
