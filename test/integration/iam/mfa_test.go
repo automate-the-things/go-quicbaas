@@ -53,7 +53,8 @@ type BackupCodesResponse struct {
 	Codes []string `json:"codes"`
 }
 
-// setupUserForMFATests creates a test user and returns tenant ID and user ID.
+// setupUserForMFATests creates a test user, as the tenant's own admin, and
+// returns the tenant ID and user ID.
 func setupUserForMFATests(t *testing.T, cluster *testCluster) (string, string) {
 	tenantID := sharedMFATenantID(t, cluster)
 
@@ -68,7 +69,7 @@ func setupUserForMFATests(t *testing.T, cluster *testCluster) (string, string) {
 	var user struct {
 		ID string `json:"id"`
 	}
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
 	require.NoError(t, err)
 
 	return tenantID, user.ID
@@ -90,7 +91,8 @@ func cleanupMFATests(cluster *testCluster, tenantID string) {
 func TestMFAStatusNotEnrolled(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The system admin creates the test's tenant and acts in it by the tenant lift.
+	// The system admin's view deletes a tenant that is not shared; every call
+	// inside the tenant is its own admin's.
 	cluster := base.asSystemAdmin()
 
 	tenantID, userID := setupUserForMFATests(t, cluster)
@@ -113,7 +115,8 @@ func TestMFAStatusNotEnrolled(t *testing.T) {
 func TestMFAEnrollmentBegin(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The system admin creates the test's tenant and acts in it by the tenant lift.
+	// The system admin's view deletes a tenant that is not shared; every call
+	// inside the tenant is its own admin's.
 	cluster := base.asSystemAdmin()
 
 	tenantID, userID := setupUserForMFATests(t, cluster)
@@ -123,8 +126,9 @@ func TestMFAEnrollmentBegin(t *testing.T) {
 		"method": "totp",
 	}
 
+	admin := base.asTenantAdmin(t, tenantID)
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 	require.NoError(t, err, "Should begin enrollment")
 
 	assert.NotEmpty(t, enrollment.EnrollmentID, "EnrollmentID should not be empty")
@@ -137,7 +141,8 @@ func TestMFAEnrollmentBegin(t *testing.T) {
 func TestMFAEnrollmentCancel(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The system admin creates the test's tenant and acts in it by the tenant lift.
+	// The system admin's view deletes a tenant that is not shared; every call
+	// inside the tenant is its own admin's.
 	cluster := base.asSystemAdmin()
 
 	tenantID, userID := setupUserForMFATests(t, cluster)
@@ -148,12 +153,10 @@ func TestMFAEnrollmentCancel(t *testing.T) {
 		"method": "totp",
 	}
 
-	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
-	require.NoError(t, err)
-
-	// The system principal is refused the tenant's data; the tenant admin acts on it.
 	admin := base.asTenantAdmin(t, tenantID)
+	var enrollment MFAEnrollmentResponse
+	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	require.NoError(t, err)
 
 	// Cancel enrollment
 	err = admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollment.EnrollmentID))
@@ -170,7 +173,8 @@ func TestMFAEnrollmentCancel(t *testing.T) {
 func TestMFABackupCodesBeforeEnrollment(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The system admin creates the test's tenant and acts in it by the tenant lift.
+	// The system admin's view deletes a tenant that is not shared; every call
+	// inside the tenant is its own admin's.
 	cluster := base.asSystemAdmin()
 
 	tenantID, userID := setupUserForMFATests(t, cluster)
@@ -192,14 +196,15 @@ func TestMFABackupCodesBeforeEnrollment(t *testing.T) {
 func TestMFADisableNotEnrolled(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The system admin creates the test's tenant and acts in it by the tenant lift.
+	// The system admin's view deletes a tenant that is not shared; every call
+	// inside the tenant is its own admin's.
 	cluster := base.asSystemAdmin()
 
 	tenantID, userID := setupUserForMFATests(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
 
 	// Try to disable MFA when not enrolled
-	err := cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID))
+	err := base.asTenantAdmin(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID))
 
 	// Should either succeed (no-op) or return error
 	// Implementation dependent - just verify it doesn't crash
@@ -212,7 +217,8 @@ func TestMFADisableNotEnrolled(t *testing.T) {
 func TestMFAInvalidMethod(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The system admin creates the test's tenant and acts in it by the tenant lift.
+	// The system admin's view deletes a tenant that is not shared; every call
+	// inside the tenant is its own admin's.
 	cluster := base.asSystemAdmin()
 
 	tenantID, userID := setupUserForMFATests(t, cluster)
@@ -222,8 +228,9 @@ func TestMFAInvalidMethod(t *testing.T) {
 		"method": "invalid-method",
 	}
 
+	admin := base.asTenantAdmin(t, tenantID)
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 
 	// Should fail with invalid method
 	if err == nil && enrollment.EnrollmentID != "" {
@@ -235,14 +242,15 @@ func TestMFAInvalidMethod(t *testing.T) {
 func TestMFAStatusNonExistentUser(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The system admin creates the test's tenant and acts in it by the tenant lift.
+	// The system admin's view deletes a tenant that is not shared; every call
+	// inside the tenant is its own admin's.
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedMFATenantID(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
 
 	var status MFAStatusResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/nonexistent-user/mfa", tenantID), &status)
+	err := base.asTenantAdmin(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/nonexistent-user/mfa", tenantID), &status)
 
 	// Either returns error (user not found) or default disabled status
 	if err != nil {
@@ -256,7 +264,8 @@ func TestMFAStatusNonExistentUser(t *testing.T) {
 func TestMFAEnrollmentMultipleAttempts(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The system admin creates the test's tenant and acts in it by the tenant lift.
+	// The system admin's view deletes a tenant that is not shared; every call
+	// inside the tenant is its own admin's.
 	cluster := base.asSystemAdmin()
 
 	tenantID, userID := setupUserForMFATests(t, cluster)
@@ -267,13 +276,14 @@ func TestMFAEnrollmentMultipleAttempts(t *testing.T) {
 	}
 
 	// Start first enrollment
+	admin := base.asTenantAdmin(t, tenantID)
 	var enrollment1 MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment1)
+	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment1)
 	require.NoError(t, err)
 
 	// Start second enrollment (should either fail or replace first)
 	var enrollment2 MFAEnrollmentResponse
-	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment2)
+	err = admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment2)
 
 	if err != nil {
 		// Expected if concurrent enrollments not allowed
@@ -288,7 +298,8 @@ func TestMFAEnrollmentMultipleAttempts(t *testing.T) {
 func TestMFAEndpointPaths(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The system admin creates the test's tenant and acts in it by the tenant lift.
+	// The system admin's view deletes a tenant that is not shared; every call
+	// inside the tenant is its own admin's.
 	cluster := base.asSystemAdmin()
 
 	tenantID, userID := setupUserForMFATests(t, cluster)

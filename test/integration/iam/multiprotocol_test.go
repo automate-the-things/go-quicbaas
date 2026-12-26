@@ -1916,10 +1916,9 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "User Test Tenant")
 			defer endTenant()
 
-			// The system principal is refused the tenant's user reads: the
-			// create, reads and delete act as the tenant's admin. The update's
-			// route is mapped to a system-only permission, so it acts as the
-			// system principal (client, on REST and QUIC).
+			// The tenant's users are its own: go-qrdb refuses every users:*
+			// call to the system admin, so all of them act as the tenant's
+			// admin.
 			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
 			defer endAdmin()
 
@@ -1962,7 +1961,7 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				user, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
+				user, err := admin.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 				require.NoError(t, err, "Failed to update user via %s", protocol)
 				assert.Equal(t, "Updated Test User", user.Name)
 			})
@@ -2151,16 +2150,16 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "MFA Test Tenant")
 			defer endTenant()
 
-			email := fmt.Sprintf("mfa-user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
-
-			user, err := client.CreateUser(ctx, tenantID, email, "MFA Test User")
-			require.NoError(t, err)
-			userID := strconv.FormatUint(user.ID, 10)
-
-			// The system principal is refused the tenant's MFA state: the
-			// status reads and the cancel act as the tenant's admin.
+			// The user and its MFA state are the tenant's own: the system
+			// admin is refused both, so every call acts as the tenant's admin.
 			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
 			defer endAdmin()
+
+			email := fmt.Sprintf("mfa-user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
+
+			user, err := admin.CreateUser(ctx, tenantID, email, "MFA Test User")
+			require.NoError(t, err)
+			userID := strconv.FormatUint(user.ID, 10)
 
 			if expectMFARefusedOnGRPC(t, protocol, func() error {
 				_, _, err := admin.GetMFAStatus(ctx, tenantID, userID)
@@ -2180,7 +2179,7 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			// Begin MFA Enrollment
 			var enrollmentID string
 			t.Run("BeginEnrollment", func(t *testing.T) {
-				id, secret, err := client.BeginMFAEnrollment(ctx, tenantID, userID, "totp")
+				id, secret, err := admin.BeginMFAEnrollment(ctx, tenantID, userID, "totp")
 				require.NoError(t, err, "Failed to begin MFA enrollment via %s", protocol)
 				assert.NotEmpty(t, id, "Enrollment ID should not be empty")
 				assert.NotEmpty(t, secret, "Secret should not be empty")
