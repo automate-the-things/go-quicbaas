@@ -1997,6 +1997,10 @@ func (s *Server) startService() error {
 		builder = builder.WithRaftNode(s.raftNode)
 	}
 
+	// A secret read for a caller, as for a backend's credential references,
+	// is decided by the node authorizer with the stored-user re-check.
+	builder = builder.WithSecretReadAuthorizer(s.secretReadAuthorizer())
+
 	// Add KMS manager if initialized
 	if s.kmsManager != nil {
 		builder = builder.WithKMSManager(s.kmsManager)
@@ -2368,6 +2372,12 @@ func (s *Server) startService() error {
 			}
 		}
 		return api.NewOperationFailedError("create QuicBaaS", err)
+	}
+
+	// Checked before the facade serves a project delete: without the profile
+	// that uses a project, the project would look free.
+	if err := s.checkRecordedProfiles(context.Background()); err != nil {
+		return err
 	}
 
 	// Publish the facade under s.mu so unified-server request goroutines
