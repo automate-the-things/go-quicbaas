@@ -63,7 +63,7 @@ func (h *IAMHandler) ListPolicies(w http.ResponseWriter, r *http.Request) {
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -74,7 +74,7 @@ func (h *IAMHandler) ListPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
@@ -386,7 +386,7 @@ func (h *IAMHandler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -397,7 +397,7 @@ func (h *IAMHandler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
@@ -444,7 +444,7 @@ func (h *IAMHandler) GetPolicy(w http.ResponseWriter, r *http.Request) {
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -455,7 +455,7 @@ func (h *IAMHandler) GetPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
@@ -583,7 +583,7 @@ func (h *IAMHandler) policyEngine(w http.ResponseWriter, r *http.Request, ctx co
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return nil, false
 	}
@@ -593,7 +593,7 @@ func (h *IAMHandler) policyEngine(w http.ResponseWriter, r *http.Request, ctx co
 		return nil, false
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return nil, false
 	}
@@ -625,7 +625,7 @@ func (h *IAMHandler) DeletePolicy(w http.ResponseWriter, r *http.Request) {
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -636,7 +636,7 @@ func (h *IAMHandler) DeletePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
@@ -687,7 +687,7 @@ func (h *IAMHandler) ValidatePolicy(w http.ResponseWriter, r *http.Request) {
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -698,7 +698,7 @@ func (h *IAMHandler) ValidatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
@@ -762,7 +762,7 @@ func (h *IAMHandler) TestPolicy(w http.ResponseWriter, r *http.Request) {
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -773,7 +773,7 @@ func (h *IAMHandler) TestPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
@@ -817,7 +817,7 @@ func (h *IAMHandler) CheckAccess(w http.ResponseWriter, r *http.Request) {
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -828,7 +828,7 @@ func (h *IAMHandler) CheckAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
@@ -895,7 +895,7 @@ func (h *IAMHandler) BatchCheckAccess(w http.ResponseWriter, r *http.Request) {
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -906,7 +906,7 @@ func (h *IAMHandler) BatchCheckAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
@@ -994,7 +994,7 @@ func (h *IAMHandler) SimulatePolicy(w http.ResponseWriter, r *http.Request) {
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -1005,7 +1005,7 @@ func (h *IAMHandler) SimulatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
@@ -1067,7 +1067,7 @@ func (h *IAMHandler) GetEffectivePermissions(w http.ResponseWriter, r *http.Requ
 		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not available"))
 		return
 	}
@@ -1078,7 +1078,7 @@ func (h *IAMHandler) GetEffectivePermissions(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
 	}
