@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
 
@@ -61,7 +62,7 @@ func TestStartSecrets_SecretsAreTheOneEmbeddedNode(t *testing.T) {
 	before, err := shard.KV().Scan(ctx, "")
 	require.NoError(t, err)
 
-	require.NoError(t, srv.secretsManager.Store(ctx, "row1652/one-store",
+	require.NoError(t, srv.secretsManager.Store(auth.NewSystemContext(ctx), "row1652/one-store",
 		map[string][]byte{"v": []byte("s3cret")}, nil))
 
 	after, err := shard.KV().Scan(ctx, "")

@@ -371,6 +371,30 @@ func TestNodeSecrets_WorksInThePathsTenant(t *testing.T) {
 	assert.Empty(t, nodeSecretKeys(t, srv))
 }
 
+// TestNodeSecrets_ListWithoutATenantStaysInThePlatform proves a prefix that
+// names no tenant lists the platform's secrets and never a tenant's, although
+// the node's sweep over the same store finds them.
+func TestNodeSecrets_ListWithoutATenantStaysInThePlatform(t *testing.T) {
+	srv := newEnforcingNode(t)
+	_, err := srv.rawQRDBTenantServicer().CreateTenant(context.Background(), "acme", "acme", qrdbtenant.IsolationPrefix)
+	require.NoError(t, err)
+	require.NoError(t, srv.startSecrets())
+	node := &nodeSecrets{manager: srv.secretsManager}
+	ctx := context.Background()
+	require.NoError(t, node.Store(ctx, "tenant/acme/app/db", map[string][]byte{"data": []byte("t")}, nil))
+	require.NoError(t, node.Store(ctx, "platform/key", map[string][]byte{"data": []byte("p")}, nil))
+
+	swept, err := srv.secretsManager.List(auth.NewSystemContext(ctx), "")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"platform/key", "tenant/acme/app/db"}, swept)
+	listed, err := node.List(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"platform/key"}, listed)
+	listed, err = node.List(ctx, "tenant/")
+	require.NoError(t, err)
+	assert.Empty(t, listed)
+}
+
 // TestTenantSecretsKVStore_SystemMarkKeepsTheKeysTenant proves the platform's
 // own work still names the tenant it works in: the mark alone opens no
 // tenant's key.
