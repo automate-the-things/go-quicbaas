@@ -915,7 +915,7 @@ func TestCatalogEntry_ShouldArchive(t *testing.T) {
 	})
 
 	t.Run("should archive based on last access", func(t *testing.T) {
-		oldTime := time.Now().AddDate(0, -6, 0).Unix() // 6 months ago
+		oldTime := time.Now().AddDate(0, -6, 0).UnixNano() // 6 months ago
 		entry := &CatalogEntry{
 			Status:        StatusActive,
 			LastAccessAt:  oldTime,
@@ -943,7 +943,7 @@ func TestCatalogEntry_ShouldDelete(t *testing.T) {
 	})
 
 	t.Run("should delete based on creation time", func(t *testing.T) {
-		oldTime := time.Now().AddDate(-1, 0, 0).Unix() // 1 year ago
+		oldTime := time.Now().AddDate(-1, 0, 0).UnixNano() // 1 year ago
 		entry := &CatalogEntry{
 			CreatedAt:       oldTime,
 			RetentionPolicy: &RetentionPolicy{Enabled: true, RetentionDays: 180},
