@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -398,7 +399,7 @@ type remoteBackendPool struct {
 	// embeddedMetrics samples this host for the embedded agent, which
 	// heartbeats nothing. Nil leaves the embedded agent unmeasured, which
 	// admission refuses.
-	embeddedMetrics func(context.Context) *orchestration.HostMetrics
+	embeddedMetrics func(context.Context) *fleetregistry.HostMetrics
 
 	// placeMu guards placements and admission.
 	placeMu sync.Mutex
@@ -952,7 +953,7 @@ func (p *remoteBackendPool) measureEmbedded(ctx context.Context, regs []*orchest
 		return regs
 	}
 	measured := make([]*orchestration.FleetNode, len(regs))
-	var sample *orchestration.HostMetrics
+	var sample *fleetregistry.HostMetrics
 	for i, r := range regs {
 		measured[i] = r
 		if r == nil || r.EffectiveKind() != orchestration.FleetNodeKindEmbedded {

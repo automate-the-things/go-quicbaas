@@ -563,6 +563,9 @@ func parseListTenantsResponse(resp interface{}) (*ListTenantsResponse, error) {
 		if v, ok := pagination["next_page_token"].(string); ok {
 			listResp.Pagination.NextPageToken = v
 		}
+		if v, ok := pagination["has_more"].(bool); ok {
+			listResp.Pagination.HasMore = v
+		}
 	}
 
 	return listResp, nil
