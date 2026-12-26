@@ -225,26 +225,33 @@ for pkg in "$@"; do
 		pkg_timeout=$CLI_PACKAGE_TIMEOUT
 		pkg_kill_timeout=$CLI_PACKAGE_KILL_TIMEOUT
 		pkg_test_limit=$CLI_TEST_LIMIT_SECONDS
-		# A cli-N shard runs only the Test funcs of its own files, unless
-		# FLAGS already holds a -run (filter mode, Phase 2b).
-		case "${QUICBAAS_TEST_SHARD:-}" in
-		cli-*)
-			if ! flags_have_run "$flags"; then
-				if shard_run=$(sh "$here/shard_packages.sh" --run "$QUICBAAS_TEST_SHARD") &&
-					[ -n "$shard_run" ]; then
-					pkg_flags="$flags -run $shard_run"
-				else
-					pkg_error="shard_packages.sh --run $QUICBAAS_TEST_SHARD printed no -run pattern"
-				fi
-			fi
-			;;
-		esac
 		;;
 	*/integration/cluster | */integration/cluster/ | */integration/cluster/...)
 		pkg_timeout=$CLUSTER_PACKAGE_TIMEOUT
 		pkg_kill_timeout=$CLUSTER_PACKAGE_KILL_TIMEOUT
 		;;
 	esac
+	# A file-split shard (cli-N, iam-N, secrets-N) runs only the Test funcs
+	# of its own files in the package it splits, unless FLAGS already holds
+	# a -run (filter mode, Phase 2b).
+	split=
+	case "${QUICBAAS_TEST_SHARD:-}" in
+	cli-*) split=cli ;;
+	iam-*) split=iam ;;
+	secrets-*) split=secrets ;;
+	esac
+	if [ -n "$split" ] && ! flags_have_run "$flags"; then
+		case "$pkg" in
+		*/integration/"$split" | */integration/"$split"/ | */integration/"$split"/...)
+			if shard_run=$(sh "$here/shard_packages.sh" --run "$QUICBAAS_TEST_SHARD") &&
+				[ -n "$shard_run" ]; then
+				pkg_flags="$flags -run $shard_run"
+			else
+				pkg_error="shard_packages.sh --run $QUICBAAS_TEST_SHARD printed no -run pattern"
+			fi
+			;;
+		esac
+	fi
 	offset=0
 	if [ "$pkg_test_limit" -gt 0 ] && [ -f "$log" ]; then
 		offset=$(wc -c <"$log" | tr -d ' ')

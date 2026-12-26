@@ -85,3 +85,54 @@ type UnreadableRecordsError struct {
 func (e *UnreadableRecordsError) Error() string {
 	return fmt.Sprintf("engine profile records: read %d of %d", e.Read, e.Total)
 }
+
+// NilProfileError refuses a nil engine profile. Index is its place among the
+// composed profiles.
+type NilProfileError struct {
+	Index int
+}
+
+func (e *NilProfileError) Error() string {
+	return fmt.Sprintf("engine profile: the profile at index %d is nil", e.Index)
+}
+
+// DuplicateProfileError refuses two engine profiles of one name.
+type DuplicateProfileError struct {
+	Profile string
+}
+
+func (e *DuplicateProfileError) Error() string {
+	return fmt.Sprintf("engine profile %q is composed twice", e.Profile)
+}
+
+// InUseCheckerConflictError refuses a second project-in-use checker: a project
+// delete is fenced in one checker's records.
+type InUseCheckerConflictError struct {
+	Owners []string
+}
+
+func (e *InUseCheckerConflictError) Error() string {
+	return fmt.Sprintf("engine profile: %s each bring a project-in-use checker; a server serves one", strings.Join(e.Owners, ", "))
+}
+
+// HostUnavailableError reports an engine service this node does not have.
+type HostUnavailableError struct {
+	Component string
+}
+
+func (e *HostUnavailableError) Error() string {
+	return fmt.Sprintf("engine profile host: this node has no %s", e.Component)
+}
+
+// StartError reports the part of an engine profile's composition that failed.
+type StartError struct {
+	Profile   string
+	Component string
+	Cause     error
+}
+
+func (e *StartError) Error() string {
+	return fmt.Sprintf("engine profile %q: %s: %v", e.Profile, e.Component, e.Cause)
+}
+
+func (e *StartError) Unwrap() error { return e.Cause }

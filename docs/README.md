@@ -76,6 +76,7 @@ one specification, [SPEC.md](SPEC.md), which lists every feature.
 | [multi-tenancy/](multi-tenancy/) | Tenant lifecycle and per-tenant barriers |
 | [parameter-store/](parameter-store/) | Tenanted configuration parameters |
 | [object-storage/](object-storage/) | Tenanted object storage: backends, tiering, replication, catalog |
+| [state-backend/](state-backend/) | The OpenTofu `http` state backend: state in object storage, its lock in go-qrdb |
 | [observability/](observability/) | Health, liveness, readiness, metrics, logging, tracing |
 
 ### Composed stack — this repository's surface over the layers below
