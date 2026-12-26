@@ -26,6 +26,13 @@ import (
 //	POST   /api/v1/services/{name}/stop     stop           services:control
 //	POST   /api/v1/services/{name}/resume   resume         services:control
 //	POST   /api/v1/services/{name}/restart  restart        services:control
+//	POST   /api/v1/services/jobs            deploy a job   services:deploy
+//	DELETE /api/v1/services/jobs/{name}     undeploy a job services:deploy
+//	GET    /api/v1/services/jobs/{name}     get a job      services:control
+//	GET    /api/v1/services/jobs            list the jobs  services:control
+//
+// A service may be named jobs: no job route shares a method and a pattern
+// with a service route.
 
 // HandleServicesDeploy deploys a signed manifest.
 func (s *Server) HandleServicesDeploy(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +125,66 @@ func (s *Server) handleServicesName(w http.ResponseWriter, r *http.Request, pick
 		return
 	}
 	RespondJSON(w, r, http.StatusOK, rec)
+}
+
+// HandleServicesDeployJob deploys a signed job; the body is {"job": {...}}.
+func (s *Server) HandleServicesDeployJob(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.servicesService(w, r)
+	if !ok {
+		return
+	}
+	var req service.DeployJobRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		RespondBadRequest(w, r, "invalid JSON body")
+		return
+	}
+	rec, err := svc.DeployJob(r.Context(), &req)
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+	RespondJSON(w, r, http.StatusCreated, rec)
+}
+
+// HandleServicesUndeployJob undeploys a job.
+func (s *Server) HandleServicesUndeployJob(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.servicesService(w, r)
+	if !ok {
+		return
+	}
+	if err := svc.UndeployJob(r.Context(), &service.ServiceNameRequest{Name: chi.URLParam(r, "name")}); err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+	RespondNoContent(w, r)
+}
+
+// HandleServicesGetJob answers one of the caller tenant's jobs.
+func (s *Server) HandleServicesGetJob(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.servicesService(w, r)
+	if !ok {
+		return
+	}
+	rec, err := svc.GetJob(r.Context(), &service.ServiceNameRequest{Name: chi.URLParam(r, "name")})
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+	RespondJSON(w, r, http.StatusOK, rec)
+}
+
+// HandleServicesListJobs answers the caller tenant's jobs as a JSON array.
+func (s *Server) HandleServicesListJobs(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.servicesService(w, r)
+	if !ok {
+		return
+	}
+	recs, err := svc.ListJobs(r.Context())
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+	RespondJSON(w, r, http.StatusOK, recs)
 }
 
 func (s *Server) servicesService(w http.ResponseWriter, r *http.Request) (service.ServicesService, bool) {

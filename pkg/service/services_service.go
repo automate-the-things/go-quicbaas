@@ -18,8 +18,8 @@ import (
 )
 
 // ServicesService serves the service plane's seven lifecycle verbs (deploy,
-// undeploy, redeploy, start, stop, resume, restart) and its two reads to
-// every transport. Every verb acts in the caller's tenant: a manifest that
+// undeploy, redeploy, start, stop, resume, restart) and its four job verbs
+// (deploy, undeploy, get, list) to every transport. Every verb acts in the caller's tenant: a manifest that
 // names another tenant is refused, and the name verbs address the caller's
 // own services only.
 type ServicesService interface {
@@ -30,6 +30,13 @@ type ServicesService interface {
 	Stop(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error)
 	Resume(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error)
 	Restart(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error)
+	// DeployJob stores a signed job and grants it its identity. GetJob,
+	// ListJobs and UndeployJob address the caller tenant's jobs, which are
+	// named apart from its services.
+	DeployJob(ctx context.Context, req *DeployJobRequest) (*JobRecord, error)
+	UndeployJob(ctx context.Context, req *ServiceNameRequest) error
+	GetJob(ctx context.Context, req *ServiceNameRequest) (*JobRecord, error)
+	ListJobs(ctx context.Context) ([]*JobRecord, error)
 }
 
 // DeployServiceRequest carries a signed manifest to Deploy or Redeploy.
@@ -42,7 +49,13 @@ type RedeployServiceRequest struct {
 	Release *serviceplane.SignedRelease `json:"release"`
 }
 
-// ServiceNameRequest names one of the caller tenant's services.
+// DeployJobRequest carries the signed job a job deploy stores.
+type DeployJobRequest struct {
+	Job *serviceplane.SignedJob `json:"job"`
+}
+
+// ServiceNameRequest names one of the caller tenant's services, or one of
+// its jobs on the job verbs.
 type ServiceNameRequest struct {
 	Name string `json:"name"`
 }
@@ -65,6 +78,25 @@ type ServiceRecord struct {
 	// Writer is the service's writer-class record (class api for a service
 	// the verbs deployed); nil only for a record stored without one.
 	Writer *writerclass.Record `json:"writer,omitempty"`
+}
+
+// JobRecord is a deployed job as every transport answers it: the manifest its
+// runs follow (decoded from the signed payload), how many runs it has
+// started and the references its grants returned.
+type JobRecord struct {
+	Tenant     string `json:"tenant"`
+	Name       string `json:"name"`
+	Generation string `json:"generation"`
+	Runs       int64  `json:"runs"`
+	// Grants maps each grant kind to the reference its grant returned.
+	Grants map[string]string `json:"grants,omitempty"`
+	// SchedulerJob is the scheduler job that starts the runs of a job with
+	// a schedule; zero for a job without one.
+	SchedulerJob uint64                    `json:"scheduler_job,omitempty"`
+	CreatedAt    time.Time                 `json:"created_at"`
+	UpdatedAt    time.Time                 `json:"updated_at"`
+	KeyID        string                    `json:"key_id"`
+	Manifest     *serviceplane.JobManifest `json:"manifest"`
 }
 
 // ServicePlaneRuntime is what an application supplies for the service plane
@@ -228,6 +260,93 @@ func (s *servicesService) byName(ctx context.Context, req *ServiceNameRequest, o
 	return serviceRecord(svc), nil
 }
 
+// DeployJob stores the signed job in the caller's tenant.
+func (s *servicesService) DeployJob(ctx context.Context, req *DeployJobRequest) (*JobRecord, error) {
+	if req == nil || req.Job == nil {
+		return nil, ErrServicesNilRequest
+	}
+	ctx, p, tenant, err := s.plane(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The plane checks the caller's tenant against the verified payload.
+	job, err := p.DeployJob(ctx, tenant, req.Job)
+	if err != nil {
+		return nil, jobsError("ServicesService.deploy_job", err)
+	}
+	return jobRecord(job), nil
+}
+
+// UndeployJob removes the caller tenant's job and revokes its grants.
+func (s *servicesService) UndeployJob(ctx context.Context, req *ServiceNameRequest) error {
+	if req == nil {
+		return ErrServicesNilRequest
+	}
+	ctx, p, tenant, err := s.plane(ctx)
+	if err != nil {
+		return err
+	}
+	if err := p.UndeployJob(ctx, tenant, req.Name); err != nil {
+		return jobsError("ServicesService.undeploy_job", err)
+	}
+	return nil
+}
+
+// GetJob answers one of the caller tenant's jobs.
+func (s *servicesService) GetJob(ctx context.Context, req *ServiceNameRequest) (*JobRecord, error) {
+	if req == nil {
+		return nil, ErrServicesNilRequest
+	}
+	ctx, p, tenant, err := s.plane(ctx)
+	if err != nil {
+		return nil, err
+	}
+	job, err := p.GetJob(ctx, tenant, req.Name)
+	if err != nil {
+		return nil, jobsError("ServicesService.get_job", err)
+	}
+	return jobRecord(job), nil
+}
+
+// ListJobs answers the caller tenant's jobs, an empty list when it has none.
+func (s *servicesService) ListJobs(ctx context.Context) ([]*JobRecord, error) {
+	ctx, p, tenant, err := s.plane(ctx)
+	if err != nil {
+		return nil, err
+	}
+	jobs, err := p.ListJobs(ctx, tenant)
+	if err != nil {
+		return nil, jobsError("ServicesService.list_jobs", err)
+	}
+	recs := make([]*JobRecord, 0, len(jobs))
+	for _, job := range jobs {
+		recs = append(recs, jobRecord(job))
+	}
+	return recs, nil
+}
+
+func jobRecord(job *serviceplane.Job) *JobRecord {
+	m := job.Manifest
+	rec := &JobRecord{
+		Tenant:       job.Tenant,
+		Name:         job.Name,
+		Generation:   job.Generation,
+		Runs:         job.Runs,
+		SchedulerJob: job.SchedulerJob,
+		CreatedAt:    job.CreatedAt,
+		UpdatedAt:    job.UpdatedAt,
+		KeyID:        job.Signed.KeyID,
+		Manifest:     &m,
+	}
+	if len(job.Grants) > 0 {
+		rec.Grants = make(map[string]string, len(job.Grants))
+		for k, v := range job.Grants {
+			rec.Grants[string(k)] = v
+		}
+	}
+	return rec
+}
+
 func serviceRecord(svc *serviceplane.Service) *ServiceRecord {
 	if svc == nil {
 		return nil
@@ -280,6 +399,17 @@ func servicesErrorCode(err error) errors.ErrorCode {
 		// ErrGrant, ErrLaunch and ErrStore: a dependency of the plane failed.
 		return errors.ErrUnavailable
 	}
+}
+
+// jobsError codes a job verb's failure by the plane's sentinels alone. The
+// plane's job error is no ServiceError, so servicesError would answer the
+// code of whatever dependency failed under it.
+func jobsError(op string, err error) error {
+	var refused *writerclass.RefusedError
+	if stderrors.As(err, &refused) {
+		return api.NewWriterClassRefusedError(op, refused)
+	}
+	return &errors.QBError{Code: servicesErrorCode(err), Op: op, Err: err}
 }
 
 // servicesError codes a plane failure. A failure that is already coded and

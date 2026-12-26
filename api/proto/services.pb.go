@@ -540,6 +540,354 @@ func (x *ServiceWriterRecord) GetOwnerName() string {
 	return ""
 }
 
+// SignedServiceJob is a job manifest as its signer produced it: the JSON
+// payload the signature covers, the signing key's ID in the node's keyring,
+// and the signature.
+type SignedServiceJob struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
+	KeyId         string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignedServiceJob) Reset() {
+	*x = SignedServiceJob{}
+	mi := &file_api_proto_services_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignedServiceJob) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignedServiceJob) ProtoMessage() {}
+
+func (x *SignedServiceJob) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_services_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignedServiceJob.ProtoReflect.Descriptor instead.
+func (*SignedServiceJob) Descriptor() ([]byte, []int) {
+	return file_api_proto_services_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *SignedServiceJob) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *SignedServiceJob) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *SignedServiceJob) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+type DeployServiceJobRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Job is the signed job manifest to deploy.
+	Job           *SignedServiceJob `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeployServiceJobRequest) Reset() {
+	*x = DeployServiceJobRequest{}
+	mi := &file_api_proto_services_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeployServiceJobRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeployServiceJobRequest) ProtoMessage() {}
+
+func (x *DeployServiceJobRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_services_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeployServiceJobRequest.ProtoReflect.Descriptor instead.
+func (*DeployServiceJobRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_services_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *DeployServiceJobRequest) GetJob() *SignedServiceJob {
+	if x != nil {
+		return x.Job
+	}
+	return nil
+}
+
+type UndeployServiceJobResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UndeployServiceJobResponse) Reset() {
+	*x = UndeployServiceJobResponse{}
+	mi := &file_api_proto_services_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UndeployServiceJobResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UndeployServiceJobResponse) ProtoMessage() {}
+
+func (x *UndeployServiceJobResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_services_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UndeployServiceJobResponse.ProtoReflect.Descriptor instead.
+func (*UndeployServiceJobResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_services_proto_rawDescGZIP(), []int{10}
+}
+
+type ListServiceJobsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListServiceJobsRequest) Reset() {
+	*x = ListServiceJobsRequest{}
+	mi := &file_api_proto_services_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListServiceJobsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListServiceJobsRequest) ProtoMessage() {}
+
+func (x *ListServiceJobsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_services_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListServiceJobsRequest.ProtoReflect.Descriptor instead.
+func (*ListServiceJobsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_services_proto_rawDescGZIP(), []int{11}
+}
+
+type ListServiceJobsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Jobs are the caller tenant's jobs, in name order.
+	Jobs          []*ServiceJobRecord `protobuf:"bytes,1,rep,name=jobs,proto3" json:"jobs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListServiceJobsResponse) Reset() {
+	*x = ListServiceJobsResponse{}
+	mi := &file_api_proto_services_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListServiceJobsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListServiceJobsResponse) ProtoMessage() {}
+
+func (x *ListServiceJobsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_services_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListServiceJobsResponse.ProtoReflect.Descriptor instead.
+func (*ListServiceJobsResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_services_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *ListServiceJobsResponse) GetJobs() []*ServiceJobRecord {
+	if x != nil {
+		return x.Jobs
+	}
+	return nil
+}
+
+// ServiceJobRecord is a deployed job and the manifest its runs follow.
+type ServiceJobRecord struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Tenant string                 `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"`
+	Name   string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// Generation names the deployment; a job deployed again gets another.
+	Generation string `protobuf:"bytes,3,opt,name=generation,proto3" json:"generation,omitempty"`
+	// Runs counts the runs started under the generation.
+	Runs int64 `protobuf:"varint,4,opt,name=runs,proto3" json:"runs,omitempty"`
+	// Grants are the references each grant kind returned, by kind.
+	Grants map[string]string `protobuf:"bytes,5,rep,name=grants,proto3" json:"grants,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// SchedulerJob is the ID of the scheduler job that starts the runs.
+	SchedulerJob      uint64 `protobuf:"varint,6,opt,name=scheduler_job,json=schedulerJob,proto3" json:"scheduler_job,omitempty"`
+	CreatedAtUnixNano int64  `protobuf:"varint,7,opt,name=created_at_unix_nano,json=createdAtUnixNano,proto3" json:"created_at_unix_nano,omitempty"`
+	UpdatedAtUnixNano int64  `protobuf:"varint,8,opt,name=updated_at_unix_nano,json=updatedAtUnixNano,proto3" json:"updated_at_unix_nano,omitempty"`
+	// KeyId names the key that signed the job manifest.
+	KeyId string `protobuf:"bytes,9,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	// ManifestJson is the verified job manifest, JSON-encoded.
+	ManifestJson  []byte `protobuf:"bytes,10,opt,name=manifest_json,json=manifestJson,proto3" json:"manifest_json,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServiceJobRecord) Reset() {
+	*x = ServiceJobRecord{}
+	mi := &file_api_proto_services_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServiceJobRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServiceJobRecord) ProtoMessage() {}
+
+func (x *ServiceJobRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_services_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServiceJobRecord.ProtoReflect.Descriptor instead.
+func (*ServiceJobRecord) Descriptor() ([]byte, []int) {
+	return file_api_proto_services_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *ServiceJobRecord) GetTenant() string {
+	if x != nil {
+		return x.Tenant
+	}
+	return ""
+}
+
+func (x *ServiceJobRecord) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ServiceJobRecord) GetGeneration() string {
+	if x != nil {
+		return x.Generation
+	}
+	return ""
+}
+
+func (x *ServiceJobRecord) GetRuns() int64 {
+	if x != nil {
+		return x.Runs
+	}
+	return 0
+}
+
+func (x *ServiceJobRecord) GetGrants() map[string]string {
+	if x != nil {
+		return x.Grants
+	}
+	return nil
+}
+
+func (x *ServiceJobRecord) GetSchedulerJob() uint64 {
+	if x != nil {
+		return x.SchedulerJob
+	}
+	return 0
+}
+
+func (x *ServiceJobRecord) GetCreatedAtUnixNano() int64 {
+	if x != nil {
+		return x.CreatedAtUnixNano
+	}
+	return 0
+}
+
+func (x *ServiceJobRecord) GetUpdatedAtUnixNano() int64 {
+	if x != nil {
+		return x.UpdatedAtUnixNano
+	}
+	return 0
+}
+
+func (x *ServiceJobRecord) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *ServiceJobRecord) GetManifestJson() []byte {
+	if x != nil {
+		return x.ManifestJson
+	}
+	return nil
+}
+
 var File_api_proto_services_proto protoreflect.FileDescriptor
 
 const file_api_proto_services_proto_rawDesc = "" +
@@ -582,7 +930,35 @@ const file_api_proto_services_proto_rawDesc = "" +
 	"\n" +
 	"owner_kind\x18\x02 \x01(\tR\townerKind\x12\x1d\n" +
 	"\n" +
-	"owner_name\x18\x03 \x01(\tR\townerName2\xa9\x06\n" +
+	"owner_name\x18\x03 \x01(\tR\townerName\"a\n" +
+	"\x10SignedServiceJob\x12\x18\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\x12\x15\n" +
+	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x1c\n" +
+	"\tsignature\x18\x03 \x01(\fR\tsignature\"S\n" +
+	"\x17DeployServiceJobRequest\x128\n" +
+	"\x03job\x18\x01 \x01(\v2&.quicbaas.services.v1.SignedServiceJobR\x03job\"\x1c\n" +
+	"\x1aUndeployServiceJobResponse\"\x18\n" +
+	"\x16ListServiceJobsRequest\"U\n" +
+	"\x17ListServiceJobsResponse\x12:\n" +
+	"\x04jobs\x18\x01 \x03(\v2&.quicbaas.services.v1.ServiceJobRecordR\x04jobs\"\xbc\x03\n" +
+	"\x10ServiceJobRecord\x12\x16\n" +
+	"\x06tenant\x18\x01 \x01(\tR\x06tenant\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x03 \x01(\tR\n" +
+	"generation\x12\x12\n" +
+	"\x04runs\x18\x04 \x01(\x03R\x04runs\x12J\n" +
+	"\x06grants\x18\x05 \x03(\v22.quicbaas.services.v1.ServiceJobRecord.GrantsEntryR\x06grants\x12#\n" +
+	"\rscheduler_job\x18\x06 \x01(\x04R\fschedulerJob\x12/\n" +
+	"\x14created_at_unix_nano\x18\a \x01(\x03R\x11createdAtUnixNano\x12/\n" +
+	"\x14updated_at_unix_nano\x18\b \x01(\x03R\x11updatedAtUnixNano\x12\x15\n" +
+	"\x06key_id\x18\t \x01(\tR\x05keyId\x12#\n" +
+	"\rmanifest_json\x18\n" +
+	" \x01(\fR\fmanifestJson\x1a9\n" +
+	"\vGrantsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x012\x93\n" +
+	"\n" +
 	"\x0fServicesService\x12n\n" +
 	"\x06Deploy\x12*.quicbaas.services.v1.DeployServiceRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x13\xc2\xf3\x18\x0fservices:deploy\x12r\n" +
 	"\bRedeploy\x12,.quicbaas.services.v1.RedeployServiceRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x13\xc2\xf3\x18\x0fservices:deploy\x12x\n" +
@@ -590,7 +966,11 @@ const file_api_proto_services_proto_rawDesc = "" +
 	"\x05Start\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:control\x12k\n" +
 	"\x04Stop\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:control\x12m\n" +
 	"\x06Resume\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:control\x12n\n" +
-	"\aRestart\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:controlB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\aRestart\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:control\x12w\n" +
+	"\tDeployJob\x12-.quicbaas.services.v1.DeployServiceJobRequest\x1a&.quicbaas.services.v1.ServiceJobRecord\"\x13\xc2\xf3\x18\x0fservices:deploy\x12~\n" +
+	"\vUndeployJob\x12(.quicbaas.services.v1.ServiceNameRequest\x1a0.quicbaas.services.v1.UndeployServiceJobResponse\"\x13\xc2\xf3\x18\x0fservices:deploy\x12p\n" +
+	"\x06GetJob\x12(.quicbaas.services.v1.ServiceNameRequest\x1a&.quicbaas.services.v1.ServiceJobRecord\"\x14\xc2\xf3\x18\x10services:control\x12}\n" +
+	"\bListJobs\x12,.quicbaas.services.v1.ListServiceJobsRequest\x1a-.quicbaas.services.v1.ListServiceJobsResponse\"\x14\xc2\xf3\x18\x10services:controlB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_services_proto_rawDescOnce sync.Once
@@ -604,42 +984,60 @@ func file_api_proto_services_proto_rawDescGZIP() []byte {
 	return file_api_proto_services_proto_rawDescData
 }
 
-var file_api_proto_services_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_api_proto_services_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_api_proto_services_proto_goTypes = []any{
-	(*SignedServiceManifest)(nil),   // 0: quicbaas.services.v1.SignedServiceManifest
-	(*DeployServiceRequest)(nil),    // 1: quicbaas.services.v1.DeployServiceRequest
-	(*SignedServiceRelease)(nil),    // 2: quicbaas.services.v1.SignedServiceRelease
-	(*RedeployServiceRequest)(nil),  // 3: quicbaas.services.v1.RedeployServiceRequest
-	(*ServiceNameRequest)(nil),      // 4: quicbaas.services.v1.ServiceNameRequest
-	(*UndeployServiceResponse)(nil), // 5: quicbaas.services.v1.UndeployServiceResponse
-	(*ServiceRecord)(nil),           // 6: quicbaas.services.v1.ServiceRecord
-	(*ServiceWriterRecord)(nil),     // 7: quicbaas.services.v1.ServiceWriterRecord
-	nil,                             // 8: quicbaas.services.v1.ServiceRecord.GrantsEntry
+	(*SignedServiceManifest)(nil),      // 0: quicbaas.services.v1.SignedServiceManifest
+	(*DeployServiceRequest)(nil),       // 1: quicbaas.services.v1.DeployServiceRequest
+	(*SignedServiceRelease)(nil),       // 2: quicbaas.services.v1.SignedServiceRelease
+	(*RedeployServiceRequest)(nil),     // 3: quicbaas.services.v1.RedeployServiceRequest
+	(*ServiceNameRequest)(nil),         // 4: quicbaas.services.v1.ServiceNameRequest
+	(*UndeployServiceResponse)(nil),    // 5: quicbaas.services.v1.UndeployServiceResponse
+	(*ServiceRecord)(nil),              // 6: quicbaas.services.v1.ServiceRecord
+	(*ServiceWriterRecord)(nil),        // 7: quicbaas.services.v1.ServiceWriterRecord
+	(*SignedServiceJob)(nil),           // 8: quicbaas.services.v1.SignedServiceJob
+	(*DeployServiceJobRequest)(nil),    // 9: quicbaas.services.v1.DeployServiceJobRequest
+	(*UndeployServiceJobResponse)(nil), // 10: quicbaas.services.v1.UndeployServiceJobResponse
+	(*ListServiceJobsRequest)(nil),     // 11: quicbaas.services.v1.ListServiceJobsRequest
+	(*ListServiceJobsResponse)(nil),    // 12: quicbaas.services.v1.ListServiceJobsResponse
+	(*ServiceJobRecord)(nil),           // 13: quicbaas.services.v1.ServiceJobRecord
+	nil,                                // 14: quicbaas.services.v1.ServiceRecord.GrantsEntry
+	nil,                                // 15: quicbaas.services.v1.ServiceJobRecord.GrantsEntry
 }
 var file_api_proto_services_proto_depIdxs = []int32{
 	0,  // 0: quicbaas.services.v1.DeployServiceRequest.manifest:type_name -> quicbaas.services.v1.SignedServiceManifest
 	2,  // 1: quicbaas.services.v1.RedeployServiceRequest.release:type_name -> quicbaas.services.v1.SignedServiceRelease
-	8,  // 2: quicbaas.services.v1.ServiceRecord.grants:type_name -> quicbaas.services.v1.ServiceRecord.GrantsEntry
+	14, // 2: quicbaas.services.v1.ServiceRecord.grants:type_name -> quicbaas.services.v1.ServiceRecord.GrantsEntry
 	7,  // 3: quicbaas.services.v1.ServiceRecord.writer:type_name -> quicbaas.services.v1.ServiceWriterRecord
-	1,  // 4: quicbaas.services.v1.ServicesService.Deploy:input_type -> quicbaas.services.v1.DeployServiceRequest
-	3,  // 5: quicbaas.services.v1.ServicesService.Redeploy:input_type -> quicbaas.services.v1.RedeployServiceRequest
-	4,  // 6: quicbaas.services.v1.ServicesService.Undeploy:input_type -> quicbaas.services.v1.ServiceNameRequest
-	4,  // 7: quicbaas.services.v1.ServicesService.Start:input_type -> quicbaas.services.v1.ServiceNameRequest
-	4,  // 8: quicbaas.services.v1.ServicesService.Stop:input_type -> quicbaas.services.v1.ServiceNameRequest
-	4,  // 9: quicbaas.services.v1.ServicesService.Resume:input_type -> quicbaas.services.v1.ServiceNameRequest
-	4,  // 10: quicbaas.services.v1.ServicesService.Restart:input_type -> quicbaas.services.v1.ServiceNameRequest
-	6,  // 11: quicbaas.services.v1.ServicesService.Deploy:output_type -> quicbaas.services.v1.ServiceRecord
-	6,  // 12: quicbaas.services.v1.ServicesService.Redeploy:output_type -> quicbaas.services.v1.ServiceRecord
-	5,  // 13: quicbaas.services.v1.ServicesService.Undeploy:output_type -> quicbaas.services.v1.UndeployServiceResponse
-	6,  // 14: quicbaas.services.v1.ServicesService.Start:output_type -> quicbaas.services.v1.ServiceRecord
-	6,  // 15: quicbaas.services.v1.ServicesService.Stop:output_type -> quicbaas.services.v1.ServiceRecord
-	6,  // 16: quicbaas.services.v1.ServicesService.Resume:output_type -> quicbaas.services.v1.ServiceRecord
-	6,  // 17: quicbaas.services.v1.ServicesService.Restart:output_type -> quicbaas.services.v1.ServiceRecord
-	11, // [11:18] is the sub-list for method output_type
-	4,  // [4:11] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	8,  // 4: quicbaas.services.v1.DeployServiceJobRequest.job:type_name -> quicbaas.services.v1.SignedServiceJob
+	13, // 5: quicbaas.services.v1.ListServiceJobsResponse.jobs:type_name -> quicbaas.services.v1.ServiceJobRecord
+	15, // 6: quicbaas.services.v1.ServiceJobRecord.grants:type_name -> quicbaas.services.v1.ServiceJobRecord.GrantsEntry
+	1,  // 7: quicbaas.services.v1.ServicesService.Deploy:input_type -> quicbaas.services.v1.DeployServiceRequest
+	3,  // 8: quicbaas.services.v1.ServicesService.Redeploy:input_type -> quicbaas.services.v1.RedeployServiceRequest
+	4,  // 9: quicbaas.services.v1.ServicesService.Undeploy:input_type -> quicbaas.services.v1.ServiceNameRequest
+	4,  // 10: quicbaas.services.v1.ServicesService.Start:input_type -> quicbaas.services.v1.ServiceNameRequest
+	4,  // 11: quicbaas.services.v1.ServicesService.Stop:input_type -> quicbaas.services.v1.ServiceNameRequest
+	4,  // 12: quicbaas.services.v1.ServicesService.Resume:input_type -> quicbaas.services.v1.ServiceNameRequest
+	4,  // 13: quicbaas.services.v1.ServicesService.Restart:input_type -> quicbaas.services.v1.ServiceNameRequest
+	9,  // 14: quicbaas.services.v1.ServicesService.DeployJob:input_type -> quicbaas.services.v1.DeployServiceJobRequest
+	4,  // 15: quicbaas.services.v1.ServicesService.UndeployJob:input_type -> quicbaas.services.v1.ServiceNameRequest
+	4,  // 16: quicbaas.services.v1.ServicesService.GetJob:input_type -> quicbaas.services.v1.ServiceNameRequest
+	11, // 17: quicbaas.services.v1.ServicesService.ListJobs:input_type -> quicbaas.services.v1.ListServiceJobsRequest
+	6,  // 18: quicbaas.services.v1.ServicesService.Deploy:output_type -> quicbaas.services.v1.ServiceRecord
+	6,  // 19: quicbaas.services.v1.ServicesService.Redeploy:output_type -> quicbaas.services.v1.ServiceRecord
+	5,  // 20: quicbaas.services.v1.ServicesService.Undeploy:output_type -> quicbaas.services.v1.UndeployServiceResponse
+	6,  // 21: quicbaas.services.v1.ServicesService.Start:output_type -> quicbaas.services.v1.ServiceRecord
+	6,  // 22: quicbaas.services.v1.ServicesService.Stop:output_type -> quicbaas.services.v1.ServiceRecord
+	6,  // 23: quicbaas.services.v1.ServicesService.Resume:output_type -> quicbaas.services.v1.ServiceRecord
+	6,  // 24: quicbaas.services.v1.ServicesService.Restart:output_type -> quicbaas.services.v1.ServiceRecord
+	13, // 25: quicbaas.services.v1.ServicesService.DeployJob:output_type -> quicbaas.services.v1.ServiceJobRecord
+	10, // 26: quicbaas.services.v1.ServicesService.UndeployJob:output_type -> quicbaas.services.v1.UndeployServiceJobResponse
+	13, // 27: quicbaas.services.v1.ServicesService.GetJob:output_type -> quicbaas.services.v1.ServiceJobRecord
+	12, // 28: quicbaas.services.v1.ServicesService.ListJobs:output_type -> quicbaas.services.v1.ListServiceJobsResponse
+	18, // [18:29] is the sub-list for method output_type
+	7,  // [7:18] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_services_proto_init() }
@@ -653,7 +1051,7 @@ func file_api_proto_services_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_services_proto_rawDesc), len(file_api_proto_services_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
