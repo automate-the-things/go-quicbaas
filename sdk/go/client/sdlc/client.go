@@ -375,6 +375,11 @@ type ProjectBinding struct {
 	// refuses a bind without it, because the cap has no default.
 	OpenPRCap int `json:"open_pr_cap" yaml:"open_pr_cap"`
 
+	// Hooks are the settings of the project's worker hooks. The server
+	// enforces them before review. Carried for the reason Reviewers is: a
+	// bind replaces the whole record, so a bind without hooks clears them.
+	Hooks HookConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+
 	CreatedAt time.Time `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
 }
@@ -388,6 +393,26 @@ type ClusteringPolicy struct {
 	// MaxSize bounds how many issues one task covers, the anchor included;
 	// zero takes the module's default.
 	MaxSize int `json:"max_size,omitempty" yaml:"max_size,omitempty"`
+}
+
+// HookConfig is what a project's worker hooks need to know about it. Every
+// field is optional; the conformance report of an ai-native binding names each
+// one that is unset. The server enforces them before review: work that is not
+// formatted, fails lint, or changes a test a bug fix must keep is sent back.
+type HookConfig struct {
+	// Format is the project's format commands, in order. The server refuses a
+	// blank entry.
+	Format []string `json:"format,omitempty" yaml:"format,omitempty"`
+
+	// Lint is the project's lint commands, in order. The server refuses a
+	// blank entry.
+	Lint []string `json:"lint,omitempty" yaml:"lint,omitempty"`
+
+	// BugLabels are the forge labels that mark an issue as a bug.
+	BugLabels []string `json:"bug_labels,omitempty" yaml:"bug_labels,omitempty"`
+
+	// TestPaths are the paths of the repository that hold its tests.
+	TestPaths []string `json:"test_paths,omitempty" yaml:"test_paths,omitempty"`
 }
 
 // OnboardingConfig declares what provisioning writes to the forge and what

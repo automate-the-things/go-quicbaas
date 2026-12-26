@@ -62,6 +62,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
+	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
@@ -134,6 +135,10 @@ type serverOptions struct {
 	// go-xkms's, so one node serves all three across gRPC, unix, REST and
 	// MCP under a single authorizer. See module_host.go.
 	hostModules []qrdbsdk.ServiceModule
+
+	// profiles are the engine profiles this server is composed with, in
+	// registration order. See WithProfile.
+	profiles []profile.Profile
 
 	// spiffeTrustDomain, when set by WithSPIFFETrustDomain, overrides
 	// iam.spiffe_trust_domain for this node.
@@ -250,7 +255,9 @@ func WithServicePlane(rt service.ServicePlaneRuntime) ServerOption {
 // default deny — a verified image signature, verified provenance and a
 // listing in the signed cluster manifest, or an audited allow-unsigned
 // grant. The Verifier's appraisal, endorsements and cluster manifest are
-// read from the server's own attestation store. It and
+// read from the server's own attestation store. A composed service plane
+// (WithServicePlane) then starts every service container as a measured
+// launch. It and
 // WithContainerAttestor are exclusive: the server refuses to start with
 // both.
 func WithMeasuredLaunch(cfg service.MeasuredLaunchConfig) ServerOption {
@@ -374,9 +381,12 @@ type Server struct {
 	// catalogKV is the KV catalogManager's storage runs on. The state
 	// backend keeps its locks in it (lifecycle_statebackend.go), so that a
 	// state write's catalog transaction can be conditional on its lock.
-	catalogKV      catalog.KV
-	backendManager catalog.BackendManager
-	workerManager  *catalog.WorkerManager
+	catalogKV catalog.KV
+	// stateBackendGate admits state backend requests until
+	// stopCatalogManager closes it.
+	stateBackendGate stateBackendGate
+	backendManager   catalog.BackendManager
+	workerManager    *catalog.WorkerManager
 
 	// Certificate Authority - manages TLS certificate issuance
 	xkmsCA xkmssdk.TrustedCA
@@ -443,6 +453,9 @@ type Server struct {
 	// the inbox's ListByTenant) for the account_error alert — a pooled
 	// credential whose last refresh failed.
 	orchAccountStore orchestration.AccountStore
+
+	// startedProfiles is the engine profiles whose start was tried, in order.
+	startedProfiles []profile.Profile
 
 	// orchAgentDirectory is the tenant AI agent catalog startOrchestration
 	// built: every slot's Agent or pool resolves against it. Nil when
@@ -526,6 +539,9 @@ type Server struct {
 	// servicePlaneRecovery settles abandoned service claims, stopped at
 	// shutdown.
 	servicePlaneRecovery *orchestrationSweeps
+	// serviceVolumes releases the locks of the node launcher's volume
+	// runtime, closed at shutdown; nil when the launcher attaches no volumes.
+	serviceVolumes io.Closer
 
 	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
 	// requests whose grace window has ended, stopped at shutdown.
@@ -996,6 +1012,17 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	var options serverOptions
 	for _, opt := range opts {
 		opt(&options)
+	}
+
+	if err := profile.Validate(options.profiles); err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.NewServer",
+			Err:  err,
+		}
+	}
+	for _, p := range options.profiles {
+		options.hostModules = append(options.hostModules, p.Modules()...)
 	}
 
 	// Validate host-supplied capability modules (WithModule) before anything
@@ -1534,6 +1561,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the SDLC module first, so its registered seams answer
 		// unavailable before the stores beneath them go away.
 		s.stopSDLC()
+		s.stopProfiles()
 
 		// The task-source poller creates tasks through the facade and the
 		// dispatcher starts jobs through it; stop both before the facade and
@@ -1547,6 +1575,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.stopWorkspaceSweep()
 		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
+		if err := s.closeServiceVolumes(); err != nil {
+			errs = append(errs, err)
+			s.logger.WithError(err).Error("Failed to close the service volume runtime")
+		}
 
 		// Nothing starts new jobs from here on, so the running ones can be
 		// drained: they get a bounded window to conclude while the stores
@@ -2508,6 +2540,10 @@ const (
 	startupBeforeRecoverJobs = "before_recover_jobs"
 	startupRecoverJobs       = "recover_jobs"
 	startupTaskDispatcher    = "task_dispatcher"
+
+	// The two profile steps carry the profile's name after a colon.
+	startupRegisterProfile = "register_profile"
+	startupProfile         = "profile"
 )
 
 // orchestrationStartup is the orchestration plane's startup, in order.
@@ -2526,6 +2562,8 @@ const (
 //   - The SDLC module's RUNTIME follows the engine, because its hooks and
 //     runner are built over the engine's services, and its backstop sweepers
 //     dispatch jobs — so it follows the embedded agent too.
+//   - An engine profile (WithProfile) registers and starts at the same two
+//     points as the SDLC module, for the same reasons.
 //   - Interrupted jobs are recovered once every module's hooks and every
 //     executing host are in place. The WithBeforeJobRecovery hook runs just
 //     before, so an embedder's agent backends are registered before a
@@ -2545,9 +2583,16 @@ func (s *Server) orchestrationStartup() []startupStep {
 		}
 	}
 	add(s.config.SDLC.Enabled, startupRegisterSDLC, registerSDLCModule)
+	profiles := s.enabledProfiles()
+	for _, p := range profiles {
+		add(true, startupRegisterProfile+":"+p.Name(), func() error { return profile.Register(p.Name(), p.Registrations()) })
+	}
 	add(s.config.Orchestration.Enabled, startupOrchestration, s.startOrchestration)
 	add(s.config.Server.EmbeddedFleetNode.Enabled, startupEmbeddedFleetNode, s.startEmbeddedFleetNode)
 	add(s.config.SDLC.Enabled, startupSDLC, s.startSDLC)
+	for _, p := range profiles {
+		add(true, startupProfile+":"+p.Name(), func() error { return s.startProfile(context.Background(), p) })
+	}
 	add(s.config.Orchestration.Enabled && s.opts.beforeJobRecovery != nil, startupBeforeRecoverJobs, func() error {
 		return s.opts.beforeJobRecovery(s)
 	})

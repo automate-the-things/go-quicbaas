@@ -57,6 +57,9 @@ type mcpToolExpectation struct {
 	// rawText overrides result with a literal text content payload
 	// (used to test malformed/non-JSON responses).
 	rawText string
+	// opts are extra options of the transport, such as the plaintext
+	// opt-in a tool whose arguments carry a secret needs over http.
+	opts []Option
 }
 
 // newFakeMCPServer starts a real in-process MCP server answering the
@@ -93,7 +96,7 @@ func newFakeMCPServer(t *testing.T, exp mcpToolExpectation) (*Transport, func())
 
 	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 
-	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second}, exp.opts...)
 	if err != nil {
 		httpSrv.Close()
 		t.Fatalf("failed to create transport: %v", err)
