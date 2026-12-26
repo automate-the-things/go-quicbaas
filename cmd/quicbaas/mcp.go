@@ -548,7 +548,7 @@ func newMCPCallCommand() *cobra.Command {
 		Long: `Call "tools/call" for the named tool and print the server's reply.
 
 Examples:
-  quicbaas mcp call quicbaas_health
+  quicbaas mcp call quicbaas_cluster_status
   quicbaas mcp call quicbaas_kv_get --args '{"entityType":"user","id":1}'`,
 		Args: cobra.ExactArgs(1),
 		RunE: runMCPCall,
