@@ -231,7 +231,8 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 - `quicbaas_scheduler_*` — scheduler nodes, jobs and placements
 - `quicbaas_registry_*` — service registry: register, renew, resolve, watch
 - `quicbaas_services_*` — the service plane: deploy, redeploy, undeploy,
-  start, stop, resume and restart a tenant's signed services
+  start, stop, resume and restart a tenant's signed services; deploy_job,
+  undeploy_job, get_job and list_jobs for its signed jobs
 
 ### Identity, sessions and access
 
