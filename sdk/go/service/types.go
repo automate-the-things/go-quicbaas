@@ -1134,6 +1134,11 @@ type (
 	// building a clustered service cannot construct one without this alias.
 	SchedulerClustering = pkgservice.SchedulerClustering
 
+	// ParameterKVStore is the key-value store the parameter service keeps its
+	// records in. It is reachable from ServiceBuilder, so an SDK consumer
+	// cannot name the store it hands the builder without this alias.
+	ParameterKVStore = pkgservice.ParameterKVStore
+
 	// StreamWriter is a helper interface for streaming responses.
 	StreamWriter = pkgservice.StreamWriter
 
