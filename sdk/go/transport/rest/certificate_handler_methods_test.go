@@ -36,7 +36,7 @@ func TestCertificateHandlerReadMethods(t *testing.T) {
 				`"key_usage":"digital_signature","dns_names":["a.example.com"]}],"total_count":1}`))
 		case "/api/v1/certificate/ca":
 			_, _ = w.Write([]byte(`{"ca_certificate_pem":"PEM","ca_bundle_pem":"BUNDLE","identity":"root"}`))
-		case "/api/v1/certificate/revoked/0a":
+		case "/api/v1/xkms/ca/revoked/0a":
 			_, _ = w.Write([]byte(`{"revoked":true,"reason":1,"message":"key compromise"}`))
 		default:
 			_, _ = w.Write([]byte(`{}`))
@@ -62,7 +62,7 @@ func TestCertificateHandlerReadMethods(t *testing.T) {
 		{"GetCACertificate", "GetCACertificate", nil, http.MethodGet, "/api/v1/certificate/ca"},
 		{"IsRevoked", "IsRevoked",
 			&certificate.IsRevokedRequest{SerialNumber: "0a"},
-			http.MethodGet, "/api/v1/certificate/revoked/0a"},
+			http.MethodGet, "/api/v1/xkms/ca/revoked/0a"},
 		{"IsInitialized", "IsInitialized", nil, http.MethodGet, "/api/v1/certificate/ca"},
 	}
 
@@ -83,6 +83,41 @@ func TestCertificateHandlerReadMethods(t *testing.T) {
 				t.Errorf("URI: want %s, got %s", tc.wantURI, gotURI)
 			}
 		})
+	}
+}
+
+// TestCertificateHandlerIsRevokedReadsTheAnswer pins the route the server
+// serves the revocation lookup on, and that a lookup the server refuses is an
+// error, never an answer that says not revoked.
+func TestCertificateHandlerIsRevokedReadsTheAnswer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/xkms/ca/revoked/0a" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"revoked":true,"reason":1,"message":"key compromise"}`))
+	}))
+	defer server.Close()
+
+	tr := newTestTransport(t, server)
+	ctx := context.Background()
+
+	resp, err := tr.Request(ctx, "Certificate", "IsRevoked", &certificate.IsRevokedRequest{SerialNumber: "0a"})
+	if err != nil {
+		t.Fatalf("IsRevoked: %v", err)
+	}
+	got, ok := resp.(*certificate.IsRevokedResponse)
+	if !ok {
+		t.Fatalf("unexpected response type %T", resp)
+	}
+	if !got.Revoked || got.Reason != 1 || got.Message != "key compromise" {
+		t.Errorf("IsRevoked = %+v, want revoked, reason 1, message %q", got, "key compromise")
+	}
+
+	if resp, err := tr.Request(ctx, "Certificate", "IsRevoked", &certificate.IsRevokedRequest{SerialNumber: "0b"}); err == nil {
+		t.Fatalf("IsRevoked on a 404 = %+v, want an error", resp)
 	}
 }
 
