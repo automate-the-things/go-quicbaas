@@ -21,6 +21,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -76,6 +77,38 @@ func (h profileHost) JobLeases() (orchestration.JobLeaseStore, time.Duration) {
 func (h profileHost) PromptResolver() (*prompts.Resolver, error) { return h.s.promptResolver() }
 func (h profileHost) SocketsRoot() (string, error)               { return h.s.socketsRoot() }
 func (h profileHost) AuditLogger() iam.AuditLogger               { return h.s.auditLoggerForStores() }
+
+func (h profileHost) PlatformTransactor() (cas.Transactor, error) {
+	shard, err := h.PlatformShard()
+	if err != nil {
+		return nil, err
+	}
+	return h.s.sdlcTransactor(shard)
+}
+
+func (h profileHost) ExecutionGuard() (orchestration.ExecutionGuard, error) {
+	return h.s.executionGuard()
+}
+func (h profileHost) TaskStore() orchestration.TaskStore { return h.s.orchTaskStore }
+func (h profileHost) TenantBarrier() service.TenantBarrierServicer {
+	return h.s.buildTenantBarrierService()
+}
+
+func (h profileHost) Tenants() orchestration.TenantLister {
+	if h.s.iamComponents == nil || h.s.iamComponents.GetTenantManager() == nil {
+		return nil
+	}
+	return &iamTenantLister{tenants: h.s.iamComponents.GetTenantManager()}
+}
+
+func (h profileHost) NudgeProject(ctx context.Context, tenantID, projectID string) error {
+	return h.s.NudgeProject(ctx, tenantID, projectID)
+}
+func (h profileHost) NodeName() string { return h.s.nodeName() }
+func (h profileHost) ContainerRuntime() *orchestration.ExecContainerRuntime {
+	return h.s.orchContainerRuntime
+}
+func (h profileHost) FleetRegistry() orchestration.FleetRegistry { return h.s.fleetRegistry }
 
 // enabledProfiles is the composed profiles this node's configuration turns on.
 func (s *Server) enabledProfiles() []profile.Profile {

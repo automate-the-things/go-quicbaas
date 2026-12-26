@@ -20,6 +20,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -101,6 +102,37 @@ type Host interface {
 	// AuditLogger is the platform audit logger, or nil until IAM has
 	// published it. Ask on every event; do not keep the answer.
 	AuditLogger() iam.AuditLogger
+
+	// PlatformTransactor decides guarded writes on the platform shard. It
+	// refuses with *HostUnavailableError on a node without that shard.
+	PlatformTransactor() (cas.Transactor, error)
+
+	// ExecutionGuard admits the verification commands the node allows.
+	ExecutionGuard() (orchestration.ExecutionGuard, error)
+
+	// TaskStore is the engine's task store, or nil on a node without one.
+	TaskStore() orchestration.TaskStore
+
+	// TenantBarrier is the tenant barrier facade, or nil until the node's
+	// tenant service answers.
+	TenantBarrier() service.TenantBarrierServicer
+
+	// Tenants lists the node's tenants. It is nil without a tenant manager.
+	Tenants() orchestration.TenantLister
+
+	// NudgeProject sweeps one project's task sources and queue now.
+	NudgeProject(ctx context.Context, tenantID, projectID string) error
+
+	// NodeName is the name this node writes into shared records.
+	NodeName() string
+
+	// ContainerRuntime builds and pushes images. It is nil on a node with no
+	// container engine.
+	ContainerRuntime() *orchestration.ExecContainerRuntime
+
+	// FleetRegistry is the registry of the fleet's nodes, or nil on a node
+	// without one.
+	FleetRegistry() orchestration.FleetRegistry
 }
 
 // Validate refuses a nil or unnamed profile and two profiles of one name.
