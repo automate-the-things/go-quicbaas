@@ -2457,10 +2457,6 @@ jobs:
       - name: Code review workflow tests (v5.22.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
-      # CODEX_REVIEW=off: no Codex job is created and Claude reviews (code-review v5.23.0).
-      - name: Code review workflow tests (v5.23.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2486,12 +2482,6 @@ jobs:
       - name: Image handover and cache class tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
-      # Scoped pull-request CI: the selector, the component scope, the queue
-      # sweep and the free-disk script (ci-template v1.86.0; data in
-      # .github/ci-template-data.json).
-      - name: Scoped pull request tests (v1.86.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/ci-v186-tests.py
       # The docs-only push to main: the diff step and CI Gate, run under bash,
       # the job conditions, and the one rule of what documentation is.
       - name: Docs-only push tests (v1.87.0)
@@ -2524,6 +2514,35 @@ jobs:
             echo "hit=false" >> "$GITHUB_OUTPUT"
             echo "::notice title=toolchain-image::no published toolchain image for this content hash; the toolchain job builds it once for this run"
           fi
+
+  # CUSTOMIZE (go-quicbaas, #4279): the two template tests that import PyYAML.
+  # In a merge group preflight runs on a merge queue runner, which has no
+  # PyYAML; ubuntu-latest has it, so runs-on is that literal in every event,
+  # never the preflight runner output. The job runs wherever these steps ran
+  # as preflight steps: in every run that is not held, a docs-only one and
+  # one whose tree is already proven included, so CI Gate checks it as `pr`.
+  # The tests read files of the checkout only, no git history.
+  template-tests:
+    name: Template tests [PyYAML]
+    needs: [preflight]
+    if: ${{ needs.preflight.outputs.verdict != 'held' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # CODEX_REVIEW=off: no Codex job is created and Claude reviews (code-review v5.23.0).
+      - name: Code review workflow tests (v5.23.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
+      # Scoped pull-request CI: the selector, the component scope, the queue
+      # sweep and the free-disk script (ci-template v1.86.0; data in
+      # .github/ci-template-data.json).
+      - name: Scoped pull request tests (v1.86.0)
+        run: python3 -I .github/workflows/testdata/ci-v186-tests.py
 
   # v1.85.0: the run's one toolchain image, when the toolchain jobs run
   # GitHub-hosted (a pool job builds from its host's cache: no artifact
@@ -6112,7 +6131,7 @@ jobs:
     # the matrix, needs.integration.result is failure if any shard fails.
     # go-quicbaas (#3507): integration-test-image builds the test-runner image.
     # #3518: integration-shards selects the shards a pull request runs.
-    needs: [preflight, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-shards, integration-image, integration-test-image, integration, containerruntime-integration, gitleaks]
+    needs: [preflight, template-tests, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-shards, integration-image, integration-test-image, integration, containerruntime-integration, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6220,8 +6239,8 @@ jobs:
             done
           }
           # v1.87.0: docs_push_skip_ok <job> <class>: the jobs a docs-only push
-          # to main skips by design. preflight and lint (`pr`) are not among
-          # them. CUSTOMIZE (go-quicbaas): the two lint jobs split from lint.
+          # to main skips by design. preflight, template-tests and lint (`pr`)
+          # are not among them. CUSTOMIZE (go-quicbaas): the two lint jobs split from lint.
           docs_push_skip_ok() {
             [ "${DOCS_PUSH}" = true ] || return 1
             case "$2" in once | code | scoped | full | selected) return 0;; esac
@@ -6288,6 +6307,8 @@ jobs:
           # workflow_dispatch is nightly; every other job is pr. v1.30: a job
           # that skips on a docs-only PR is code, and lint-gates is scoped.
           check preflight   "${{ needs.preflight.result }}" pr
+          # #4279: the template tests that need PyYAML; never skipped by design.
+          check template-tests "${{ needs.template-tests.result }}" pr
           check toolchain   "${{ needs.toolchain.result }}" once
           check lint        "${{ needs.lint.result }}" pr
           check lint-secure-analyzer "${{ needs.lint-secure-analyzer.result }}" pr
@@ -6393,7 +6414,7 @@ jobs:
     name: Failure issue (schedule, v1.81)
     # go-quicbaas (#3507): integration-test-image is a job above; (#3518)
     # integration-shards picks the integration matrix.
-    needs: [preflight, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration-shards, integration, containerruntime-integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
+    needs: [preflight, template-tests, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration-shards, integration, containerruntime-integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
