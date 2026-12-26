@@ -95,9 +95,9 @@ func NewDataPlaneHTTPClient(t *testing.T, timeout time.Duration) *http.Client {
 }
 
 // enrollDataPlanePrincipal has the system admin provision a tenant for this
-// suite process (ProvisionTenant) and create a role in it holding exactly
-// dataplane.Permissions; the tenant's own admin then creates a PIV user bound
-// to that role.
+// suite process (ProvisionTenant); the tenant's own admin then creates a role
+// in it holding exactly dataplane.Permissions and a PIV user bound to that
+// role.
 // The tenant is unique per process so suite packages running against one
 // cluster never share or collide on a principal.
 func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
@@ -106,16 +106,16 @@ func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPri
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "system admin login", Cause: err}
 	}
 
-	// The system admin provisions the tenant and creates the data-plane role:
-	// the role route requires tenants:create, which only a system-tenant
-	// identity can exercise. The user is the tenant admin's to create.
+	// The system admin only provisions the tenant. The role and the user are the
+	// tenant admin's to create: roles:create and users:create are decided in the
+	// caller's own tenant.
 	tenantID := dataplane.TenantPrefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "provision tenant", TenantID: tenantID, Cause: err}
 	}
 
-	roleID, err := ensureDataPlaneRole(ctx, baseURL, tenantID, systemBearer, tenant.AdminBearer)
+	roleID, err := ensureDataPlaneRole(ctx, baseURL, tenantID, tenant.AdminBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "create role", TenantID: tenantID, Cause: err}
 	}
@@ -155,9 +155,9 @@ func (e *DataPlaneRoleMismatchError) Error() string {
 // id. A 409 means the id is already claimed: the existing role is reused when
 // it is this tenant's role holding exactly dataplane.Permissions (an earlier
 // attempt that created it before failing a later step), and refused otherwise.
-// systemBearer creates the role; adminBearer, the tenant's own admin, reads an
-// existing one, because a tenant's roles are read only from inside it.
-func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, systemBearer, adminBearer string) (string, error) {
+// adminBearer, the tenant's own admin, creates the role and reads an existing
+// one: a tenant's roles are written and read from inside it.
+func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, adminBearer string) (string, error) {
 	roleID := dataplane.TenantRoleID(tenantID)
 	role := map[string]interface{}{
 		"id":          roleID,
@@ -165,7 +165,7 @@ func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, systemBearer, a
 		"permissions": dataplane.Permissions,
 	}
 	rolesURL := baseURL + "/api/v1/tenants/" + tenantID + "/roles"
-	_, err := postJSON(ctx, rolesURL, systemBearer, role)
+	_, err := postJSON(ctx, rolesURL, adminBearer, role)
 	var status *AuthBadStatusError
 	if err == nil || !errors.As(err, &status) || status.Status != http.StatusConflict {
 		return roleID, err

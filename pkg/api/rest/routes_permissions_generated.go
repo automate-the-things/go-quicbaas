@@ -363,8 +363,8 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/tenants/{tenant_id}/policies/{policy_name}":                           {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/providers/":                                       {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/providers/{provider_id}":                          {auth: RouteAuthPermission, resource: "tenants", action: "read"},
-	"GET /api/v1/tenants/{tenant_id}/roles/":                                           {auth: RouteAuthPermission, resource: "tenants", action: "read"},
-	"GET /api/v1/tenants/{tenant_id}/roles/{role_id}":                                  {auth: RouteAuthPermission, resource: "tenants", action: "read"},
+	"GET /api/v1/tenants/{tenant_id}/roles/":                                           permEntry(qrdbsdk.PermissionRolesList),
+	"GET /api/v1/tenants/{tenant_id}/roles/{role_id}":                                  permEntry(qrdbsdk.PermissionRolesRead),
 	"GET /api/v1/tenants/{tenant_id}/users/":                                           {auth: RouteAuthPermission, resource: "users", action: "list"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}":                                  {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}":           {auth: RouteAuthPermission, resource: "users", action: "read"},
@@ -649,12 +649,12 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	// The same grant as POST /api/v1/tenants/: provisioning creates the tenant,
 	// and its admin is seeded only inside that tenant (go-quicbaas#358).
 	"POST /api/v1/tenants/{tenant_id}/provision": permEntry(qrdbsdk.PermissionTenantsCreate),
-	"POST /api/v1/tenants/{tenant_id}/roles/":    permEntry(qrdbsdk.PermissionTenantsCreate),
+	"POST /api/v1/tenants/{tenant_id}/roles/":    permEntry(qrdbsdk.PermissionRolesCreate),
 	// The role-CREATE family, on go-qrdb's guidance (go-quicbaas#573), not a
 	// roles:reconcile verb of its own: such a verb would be absent from every
 	// role seeded before it existed, so nobody would hold the grant needed to
 	// repair exactly that absence.
-	"POST /api/v1/tenants/{tenant_id}/roles/reconcile":                                permEntry(qrdbsdk.PermissionTenantsCreate),
+	"POST /api/v1/tenants/{tenant_id}/roles/reconcile":                                permEntry(qrdbsdk.PermissionRolesCreate),
 	"POST /api/v1/tenants/{tenant_id}/users/":                                         {auth: RouteAuthPermission, resource: "users", action: "create"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent":                   {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion":                  {auth: RouteAuthPermission, resource: "users", action: "delete"},
@@ -760,7 +760,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"PUT /api/v1/tenants/{tenant_id}/apps/{client_id}":                                permEntry(qrdbsdk.PermissionTenantsCreate),
 	"PUT /api/v1/tenants/{tenant_id}/policies/{policy_name}":                          permEntry(qrdbsdk.PermissionTenantsCreate),
 	"PUT /api/v1/tenants/{tenant_id}/providers/{provider_id}":                         permEntry(qrdbsdk.PermissionTenantsCreate),
-	"PUT /api/v1/tenants/{tenant_id}/roles/{role_id}":                                 permEntry(qrdbsdk.PermissionTenantsCreate),
+	"PUT /api/v1/tenants/{tenant_id}/roles/{role_id}":                                 permEntry(qrdbsdk.PermissionRolesUpdate),
 	"PUT /api/v1/tenants/{tenant_id}/users/{user_id}":                                 {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"PUT /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw": {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"PUT /api/v1/tenants/{tenant}/quotas":                                             permEntry(qrdbsdk.PermissionTenantsCreate),

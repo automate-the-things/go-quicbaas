@@ -359,7 +359,7 @@ func TestReconcileRoles_RouteReachesHandler(t *testing.T) {
 
 // TestReconcileRoles_RouteSpecUsesRoleCreateGrant pins the authorization
 // decision, not just its presence in the frozen table. Reconciliation is
-// gated on the role-CREATE family (tenants:create) on go-qrdb's guidance
+// gated on the role-CREATE family (roles:create) on go-qrdb's guidance
 // (go-quicbaas#573): a dedicated roles:reconcile verb would be missing from
 // every role seeded before that verb existed, so no principal would hold the
 // grant needed to repair precisely that absence. Re-permissioning this route
@@ -374,7 +374,7 @@ func TestReconcileRoles_RouteSpecUsesRoleCreateGrant(t *testing.T) {
 		}
 		found = true
 		assert.Equal(t, RouteAuthPermission, spec.Auth)
-		assert.Equal(t, "tenants", spec.Resource)
+		assert.Equal(t, "roles", spec.Resource)
 		assert.Equal(t, "create", spec.Action)
 
 		for _, sibling := range Routes() {

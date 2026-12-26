@@ -247,8 +247,8 @@ GET /api/v1/tenants/{tenant_id}/policies/ permission tenants:read
 GET /api/v1/tenants/{tenant_id}/policies/{policy_name} permission tenants:read
 GET /api/v1/tenants/{tenant_id}/providers/ permission tenants:read
 GET /api/v1/tenants/{tenant_id}/providers/{provider_id} permission tenants:read
-GET /api/v1/tenants/{tenant_id}/roles/ permission tenants:read
-GET /api/v1/tenants/{tenant_id}/roles/{role_id} permission tenants:read
+GET /api/v1/tenants/{tenant_id}/roles/ permission roles:list
+GET /api/v1/tenants/{tenant_id}/roles/{role_id} permission roles:read
 GET /api/v1/tenants/{tenant_id}/users/ permission users:list
 GET /api/v1/tenants/{tenant_id}/users/{user_id} permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose} permission users:read
@@ -530,8 +530,8 @@ POST /api/v1/tenants/{tenant_id}/policies/test permission tenants:create
 POST /api/v1/tenants/{tenant_id}/policies/validate permission tenants:create
 POST /api/v1/tenants/{tenant_id}/providers/ permission tenants:create
 POST /api/v1/tenants/{tenant_id}/provision permission tenants:create
-POST /api/v1/tenants/{tenant_id}/roles/ permission tenants:create
-POST /api/v1/tenants/{tenant_id}/roles/reconcile permission tenants:create
+POST /api/v1/tenants/{tenant_id}/roles/ permission roles:create
+POST /api/v1/tenants/{tenant_id}/roles/reconcile permission roles:create
 POST /api/v1/tenants/{tenant_id}/users/ permission users:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion permission users:delete
@@ -653,7 +653,7 @@ PUT /api/v1/tenants/{tenant_id} permission tenants:create
 PUT /api/v1/tenants/{tenant_id}/apps/{client_id} permission tenants:create
 PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} permission tenants:create
 PUT /api/v1/tenants/{tenant_id}/providers/{provider_id} permission tenants:create
-PUT /api/v1/tenants/{tenant_id}/roles/{role_id} permission tenants:create
+PUT /api/v1/tenants/{tenant_id}/roles/{role_id} permission roles:update
 PUT /api/v1/tenants/{tenant_id}/users/{user_id} permission users:update
 PUT /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw permission users:update
 PUT /api/v1/tenants/{tenant}/quotas permission tenants:create
