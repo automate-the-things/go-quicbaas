@@ -68,6 +68,12 @@ also fails a case whose curl command line carries the token.
      pool label, with a ::notice. Unset or empty changes nothing; an invalid
      value is not used, with one ::warning. A merge_group run, a hosted
      selection and the main-only lists never take it.
+  S. ci-template v1.89.0 (#4279): under balanced, a merge_group run with a
+     valid CI_QUEUE_RUNNER_LABEL takes the merge queue runners first, whatever
+     the hosted share, the caps and the other events' self-hosted jobs say.
+     Hosted is the overflow, only when a job that asks for the queue label has
+     waited past OW and longer than the oldest queued hosted job. No label, or
+     another event: unchanged.
 
 Run: python3 -I software/templates/github-actions/testdata/runner-select-tests.py
 """
@@ -599,8 +605,9 @@ case("Q11 off github.com, label set: no selection, no label",
      [], HOSTED, HOSTED, ["not github.com"], QNONE, calls=0, server="gitea", ql="merge-queue")
 case("Q12 merge_group, label set, self-hosted by the balance: the label beside the pool label, a notice",
      WIN, Q_SELF, Q_SELF_D, ["::notice::", Q_NOTE, "run on the Dells"], [REFUSED, "::warning::"], ql="merge-queue", **QUEUE)
-case("Q13 merge_group, label set, hosted by the balance: hosted, no label",
-     pool(h=2, s1=5), HOSTED, HOSTED, [HF], QNONE + [REFUSED, "::warning::"], ql="merge-queue", **QUEUE)
+case("Q13 merge_group, label set, hosted below its share: the queue lists, not hosted (v1.89.0; hosted before it)",
+     pool(h=2, s1=5), Q_SELF, Q_SELF_D, ["merge queue units first (v1.89.0)", Q_NOTE], [HF, REFUSED, "::warning::"],
+     ql="merge-queue", **QUEUE)
 case("Q14 merge_group, label set, CI_RUNNER_POOL=hosted: hosted, no label, no call",
      WIN, HOSTED, HOSTED, [HOSTED_NOTE], QNONE + [REFUSED, "::warning::"], calls=0, pool="hosted", ql="merge-queue", **QUEUE)
 for p in ("self-hosted", "balanced"):
@@ -656,6 +663,28 @@ case("R9 push to main with the main-only labels, label set: the main-only lists,
      [MAIN_ONLY], RNONE + ["::warning::"], calls=0, ml="main-a", mld="main-b", pl="pr-tier")
 case("R10 same-repository pull request, the queue label set too: only the pull request label",
      WIN, PR_SELF, PR_SELF_D, ["::notice::", PR_NOTE], QNONE + ["::warning::"], ql="merge-queue", pl="pr-tier", **SAME_PR)
+
+# S. v1.89.0 (#4279): the merge queue runners first for a merge_group run.
+MF, MO = "merge queue units first (v1.89.0)", "merge queue overflow (v1.89.0)"
+MQ = dict(ql="merge-queue", **QUEUE)
+QB1 = ["self-hosted", "linux", "x64", "bigdisk", "merge-queue"]
+QB2 = ["self-hosted", "linux", "x64", "bigdisk-docker", "merge-queue"]
+case("S1 merge_group, nothing runs anywhere: the queue lists", pool(), Q_SELF, Q_SELF_D, [MF], [HF], **MQ)
+case("S2 merge_group, both self-hosted caps reached and jobs of other events queued there: still the queue lists",
+     pool(s1=10, s1q=3, s2=10, s2q=9), Q_SELF, Q_SELF_D, [MF], ["the self-hosted pool is full"], **MQ)
+case("S3 merge_group, a pool job without the queue label queued 900 s: still the queue lists",
+     pool(extra=[jobj(101, "queued", SH, 900)]), Q_SELF, Q_SELF_D, [MF], ["two-way overflow", MO], **MQ)
+case("S4 merge_group, a queue job queued 900 s, no hosted job queued: hosted, the overflow",
+     pool(extra=[jobj(101, "queued", QB2, 900)]), HOSTED, HOSTED, [MO], [MF], **MQ)
+case("S4b the same on the plain queue list", pool(extra=[jobj(101, "queued", QB1, 900)]), HOSTED, HOSTED, [MO], [MF], **MQ)
+case("S5 merge_group, a queue job queued 30 s: the queue lists",
+     pool(extra=[jobj(101, "queued", QB2, 30)]), Q_SELF, Q_SELF_D, [MF], [MO], **MQ)
+case("S6 merge_group, a queue job queued 900 s but a hosted job queued 7200 s: the queue lists, the shorter wait",
+     pool(extra=[jobj(101, "queued", QB2, 900), jobj(101, "queued", U, 7200)]), Q_SELF, Q_SELF_D, [MF], [MO], **MQ)
+case("S7 merge_group, an old queue job in progress is no wait: the queue lists",
+     pool(extra=[jobj(101, "in_progress", QB2, 9000)]), Q_SELF, Q_SELF_D, [MF], [MO], **MQ)
+case("S8 pull request, the queue label set, hosted below its share: hosted first, as before",
+     pool(h=2), HOSTED, HOSTED, [HF], [MF, MO], event="pull_request", head="o/r", ref="refs/pull/7/merge", ql="merge-queue")
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)
