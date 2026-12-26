@@ -147,6 +147,25 @@ func TestLiveNodeDatabases_IsolatedTenantRecordStaysInItsHome(t *testing.T) {
 	require.Len(t, records, 1)
 }
 
+// A database that cannot be recorded is not created: the caller is told that
+// the node is unavailable, and nothing is left under the data directory.
+func TestLiveNodeDatabases_CreateWithoutADataPlaneLeavesNothing(t *testing.T) {
+	dataDir := t.TempDir()
+	live := &liveNodeDatabases{services: func() *lifecycle.Node { return nil }}
+	manager := qrdbsdk.NewManager(nil, dataDir)
+	t.Cleanup(func() { require.NoError(t, manager.Close()) })
+	manager.SetKeyspaceReclaimer(live)
+	manager.SetCatalog(live)
+
+	_, err := manager.CreateForTenant(qrdbtenant.WithTenantID(context.Background(), "acme"),
+		qrdbsdk.DatabaseConfig{Name: "orders", Backend: qrdbsdk.BackendPebble})
+
+	require.ErrorIs(t, err, ErrTenantStoreUnavailable)
+	require.True(t, hasErrorCode(err, pkgerrors.ErrUnavailable), "got %v", err)
+	require.Empty(t, manager.List())
+	require.NoDirExists(t, filepath.Join(dataDir, "databases", "tenants.d", "acme", "orders"))
+}
+
 // Every call is refused as unavailable while the node serves no data plane,
 // and while its resolver cannot tell an isolated tenant from a shared one.
 func TestLiveNodeDatabases_RefusedWithoutADataPlane(t *testing.T) {
