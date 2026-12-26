@@ -73,7 +73,7 @@ var (
 				},
 				"usage": {
 					Type:        "string",
-					Description: "Certificate usage: client, server, or both",
+					Description: "Certificate usage: client, server, or both. both is refused until the go-xkms release in use carries the tls-peer profile",
 					Enum:        []string{"client", "server", "both"},
 				},
 				"is_ca": {
@@ -115,7 +115,7 @@ var (
 				},
 				"usage": {
 					Type:        "string",
-					Description: "Certificate usage: client, server, or both",
+					Description: "Certificate usage: client, server, or both. both is refused until the go-xkms release in use carries the tls-peer profile",
 					Enum:        []string{"client", "server", "both"},
 				},
 			},

@@ -68,7 +68,8 @@ quicbaas ca issue --common-name api-server \
   --dns api.example.com \
   --ip 192.0.2.10
 
-# Issue certificate for both client and server auth
+# Issue certificate for both client and server auth (refused until the
+# go-xkms release in use carries the tls-peer profile)
 quicbaas ca issue --common-name mtls-service --usage both --validity-days 365
 ```
 

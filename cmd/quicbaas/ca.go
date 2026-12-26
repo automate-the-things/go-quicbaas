@@ -303,7 +303,7 @@ Examples:
 	cmd.Flags().StringSliceVar(&caIssueDNSNames, "dns", nil, "DNS SAN entries (repeatable)")
 	cmd.Flags().StringSliceVar(&caIssueIPAddresses, "ip", nil, "IP SAN entries (repeatable)")
 	cmd.Flags().IntVar(&caIssueValidityDays, "validity-days", 0, "Certificate validity in days (0 = profile default)")
-	cmd.Flags().StringVar(&caIssueUsage, "usage", "", "Usage profile (client | server | both)")
+	cmd.Flags().StringVar(&caIssueUsage, "usage", "", "Usage profile (client | server | both); both is refused until the go-xkms release in use carries the tls-peer profile")
 	cmd.Flags().StringVar(&caIssueKeyAlgorithm, "key-algorithm", "", "Key algorithm (ecdsa | rsa)")
 	cmd.Flags().IntVar(&caIssueKeySize, "key-size", 0, "Key size in bits (0 = algorithm default)")
 	return cmd
