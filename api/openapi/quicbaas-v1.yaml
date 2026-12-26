@@ -7822,6 +7822,29 @@ paths:
           description: Response of PUT /api/v1/tenants/{tenant_id}/roles/{role_id}
       x-quicbaas-auth: permission
       x-quicbaas-permission: tenants:create
+  /api/v1/tenants/{tenant_id}/roles/by-name/{name}:
+    get:
+      operationId: get_api_v1_tenants_tenant_id_roles_by_name_name
+      tags:
+        - tenants
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/tenants/{tenant_id}/roles/by-name/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: tenants:read
   /api/v1/tenants/{tenant_id}/roles/reconcile:
     post:
       operationId: post_api_v1_tenants_tenant_id_roles_reconcile

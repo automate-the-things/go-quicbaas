@@ -845,11 +845,12 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_webauthn_credential_delete":      {"users", "delete"},
 	"quicbaas_iam_webauthn_credentials_delete_all": {"users", "delete"},
 
-	"quicbaas_iam_role_create": {"roles", "create"},
-	"quicbaas_iam_role_get":    {"roles", "read"},
-	"quicbaas_iam_role_list":   {"roles", "list"},
-	"quicbaas_iam_role_update": {"roles", "update"},
-	"quicbaas_iam_role_delete": {"roles", "delete"},
+	"quicbaas_iam_role_create":      {"roles", "create"},
+	"quicbaas_iam_role_get":         {"roles", "read"},
+	"quicbaas_iam_role_get_by_name": {"roles", "read"},
+	"quicbaas_iam_role_list":        {"roles", "list"},
+	"quicbaas_iam_role_update":      {"roles", "update"},
+	"quicbaas_iam_role_delete":      {"roles", "delete"},
 
 	// Built-in role reconciliation carries the role-CREATE grant rather than a
 	// verb of its own. A dedicated "roles:reconcile" would be absent from every

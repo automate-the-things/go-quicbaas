@@ -96,6 +96,8 @@ service IAMService {
   // Role management
   rpc CreateRole(CreateRoleRequest) returns (Role);
   rpc GetRole(GetRoleRequest) returns (Role);
+  // GetRoleByName reads a role by its name within one tenant.
+  rpc GetRoleByName(GetRoleByNameRequest) returns (Role);
   rpc UpdateRole(UpdateRoleRequest) returns (Role);
   rpc DeleteRole(DeleteRoleRequest) returns (DeleteRoleResponse);
   rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
@@ -787,6 +789,12 @@ message CreateRoleRequest {
 message GetRoleRequest {
   string tenant_id = 1;
   string role_id = 2;
+}
+
+// GetRoleByNameRequest names a role by its name within one tenant.
+message GetRoleByNameRequest {
+  string tenant_id = 1;
+  string name = 2;
 }
 
 message UpdateRoleRequest {

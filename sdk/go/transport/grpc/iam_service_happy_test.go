@@ -175,6 +175,16 @@ func (f *fakeIAMServer) GetRole(context.Context, *iampb.GetRoleRequest) (*iampb.
 	}
 	return sampleRole(), nil
 }
+func (f *fakeIAMServer) GetRoleByName(_ context.Context, req *iampb.GetRoleByNameRequest) (*iampb.Role, error) {
+	if err := f.err(); err != nil {
+		return nil, err
+	}
+	// The handler must carry both fields onto the wire.
+	if req.GetTenantId() != "t1" || req.GetName() != "ops" {
+		return nil, status.Errorf(codes.InvalidArgument, "got tenant %q name %q", req.GetTenantId(), req.GetName())
+	}
+	return sampleRole(), nil
+}
 func (f *fakeIAMServer) UpdateRole(context.Context, *iampb.UpdateRoleRequest) (*iampb.Role, error) {
 	if err := f.err(); err != nil {
 		return nil, err
@@ -297,6 +307,7 @@ var iamServiceCases = []iamCase{
 	// Role service.
 	{"CreateRole", "quicbaas.IAM.Role", "Create", map[string]interface{}{"tenant_id": "t1", "request": map[string]interface{}{"name": "role", "permissions": []string{"p1"}}}},
 	{"GetRole", "quicbaas.IAM.Role", "Get", map[string]interface{}{"tenant_id": "t1", "role_id": "r1"}},
+	{"GetRoleByName", "quicbaas.IAM.Role", "GetByName", map[string]interface{}{"tenant_id": "t1", "name": "ops"}},
 	{"UpdateRole", "quicbaas.IAM.Role", "Update", map[string]interface{}{"tenant_id": "t1", "role_id": "r1", "request": map[string]interface{}{"name": "role"}}},
 	{"DeleteRole", "quicbaas.IAM.Role", "Delete", map[string]interface{}{"tenant_id": "t1", "role_id": "r1"}},
 	{"ListRoles", "quicbaas.IAM.Role", "List", map[string]interface{}{"tenant_id": "t1", "request": map[string]interface{}{"page_size": 10}}},

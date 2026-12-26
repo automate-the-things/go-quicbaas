@@ -194,16 +194,25 @@ quicbaas iam role create <id> --tenant <tenant-id>
 ```
 
 #### Flags
-- `--name string`: Role display name (required)
-- `--description string`: Role description
+- `--name string`: Role display name (required). The role record does not
+  store it; the role's name is its ID until `role update --name` changes it
+- `--description string`: Role description (not stored either)
+- `--permissions strings`: Comma-separated list of permissions the role grants
 
 ### role get
 
-Get role details.
+Get role details, by ID or by the role's name in the tenant.
 
 ```bash
 quicbaas iam role get <id> --tenant <tenant-id>
+quicbaas iam role get --name <name> --tenant <tenant-id>
 ```
+
+#### Flags
+- `--name string`: Look the role up by name instead of ID; give one or the other
+
+A name only another tenant's role holds is not found, like a name no role
+holds. gRPC and Unix refuse role administration, this lookup included.
 
 ### role update
 
@@ -214,8 +223,15 @@ quicbaas iam role update <id> --tenant <tenant-id>
 ```
 
 #### Flags
-- `--name string`: New role name
-- `--description string`: New role description
+- `--name string`: New role name; renames the role, its ID stays
+- `--description string`: New role description (the role record does not store it)
+- `--permissions strings`: Comma-separated list of permissions the role
+  grants; replaces the current list
+
+```bash
+quicbaas iam role update auditor --tenant acme-corp --name senior-auditor \
+  --permissions users:read,roles:read
+```
 
 ### role delete
 

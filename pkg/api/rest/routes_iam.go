@@ -201,6 +201,7 @@ func iamManagedRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: tenants + "/roles/", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.ListRoles })},
 		{Method: "POST", Pattern: tenants + "/roles/", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.CreateRole })},
 		{Method: "POST", Pattern: tenants + "/roles/reconcile", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.ReconcileRoles })},
+		{Method: "GET", Pattern: tenants + "/roles/by-name/{name}", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.GetRoleByName })},
 		{Method: "GET", Pattern: tenants + "/roles/{role_id}", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.GetRole })},
 		{Method: "PUT", Pattern: tenants + "/roles/{role_id}", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.UpdateRole })},
 		{Method: "DELETE", Pattern: tenants + "/roles/{role_id}", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.DeleteRole })},

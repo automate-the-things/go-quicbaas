@@ -684,9 +684,10 @@ This document provides a comprehensive overview of all CLI commands in QuicBaaS,
 
 | Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
 |---------|------|------|------|------|-----|-------|--------|
-| `iam role create` | Y | Y | Y | - | Y | B | Complete |
+| `iam role create [--permissions]` | Y | Y | Y | - | Y | B | Complete |
 | `iam role get` | Y | Y | Y | - | Y | B | Complete |
-| `iam role update` | Y | Y | Y | - | Y | B | Complete |
+| `iam role get --name` | - | Y | Y | - | Y | B | Complete |
+| `iam role update [--name] [--permissions]` | Y | Y | Y | - | Y | B | Complete |
 | `iam role delete` | Y | Y | Y | - | Y | B | Complete |
 | `iam role list` | Y | Y | Y | - | Y | B | Complete |
 | `iam role assign` | Y | Y | Y | - | Y | B | Complete |

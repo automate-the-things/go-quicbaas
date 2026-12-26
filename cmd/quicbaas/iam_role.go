@@ -34,7 +34,18 @@ var (
 	iamRoleDescription string
 	iamRoleUserID      string
 	iamRoleID          string
+	iamRolePermissions []string
 )
+
+// roleDisplayName is the name the text output shows for a role: its display
+// name, or its name when the role has none (the role record does not store a
+// display name).
+func roleDisplayName(role *iam.Role) string {
+	if role.DisplayName != "" {
+		return role.DisplayName
+	}
+	return role.Name
+}
 
 // newIAMRoleCommand creates the role command group.
 func newIAMRoleCommand() *cobra.Command {
@@ -77,13 +88,17 @@ Examples:
   quicbaas iam role create team-lead --tenant acme-corp --name "Team Lead"
 
   # Create role with description
-  quicbaas iam role create team-lead --tenant acme-corp --name "Team Lead" --description "Can manage team resources"`,
+  quicbaas iam role create team-lead --tenant acme-corp --name "Team Lead" --description "Can manage team resources"
+
+  # Create role that grants permissions
+  quicbaas iam role create auditor --tenant acme-corp --name "Auditor" --permissions users:read,roles:read`,
 		Args: cobra.ExactArgs(1),
 		RunE: runIAMRoleCreateCommand,
 	}
 
 	cmd.Flags().StringVar(&iamRoleName, "name", "", "Role display name (required)")
 	cmd.Flags().StringVar(&iamRoleDescription, "description", "", "Role description")
+	cmd.Flags().StringSliceVar(&iamRolePermissions, "permissions", nil, "Comma-separated list of permissions the role grants")
 	cmd.MarkFlagRequired("name")
 
 	return cmd
@@ -115,6 +130,7 @@ func runIAMRoleCreateCommand(cmd *cobra.Command, args []string) error {
 		Name:        roleID,
 		DisplayName: iamRoleName,
 		Description: iamRoleDescription,
+		Permissions: iamRolePermissions,
 	})
 	if err != nil {
 		return formatError(err)
@@ -135,7 +151,7 @@ func runIAMRoleCreateCommand(cmd *cobra.Command, args []string) error {
 	default:
 		fmt.Println("Role created successfully:")
 		fmt.Printf("  ID: %s\n", role.ID)
-		fmt.Printf("  Name: %s\n", role.DisplayName)
+		fmt.Printf("  Name: %s\n", roleDisplayName(role))
 		fmt.Printf("  Tenant: %s\n", role.TenantID)
 		if role.Description != "" {
 			fmt.Printf("  Description: %s\n", role.Description)
@@ -149,26 +165,48 @@ func runIAMRoleCreateCommand(cmd *cobra.Command, args []string) error {
 // newIAMRoleGetCommand creates the role get command.
 func newIAMRoleGetCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "get <id>",
+		Use:   "get [id]",
 		Short: "Get role details",
-		Long: `Retrieve detailed information about a specific role.
+		Long: `Retrieve detailed information about a specific role, by its ID or,
+with --name, by its name in the tenant.
 
 Examples:
   # Get role details
   quicbaas iam role get team-lead --tenant acme-corp
 
+  # Get role by name
+  quicbaas iam role get --name auditor --tenant acme-corp
+
   # Get role as JSON
   quicbaas iam role get team-lead --tenant acme-corp --output json`,
-		Args: cobra.ExactArgs(1),
+		Args: cobra.MaximumNArgs(1),
 		RunE: runIAMRoleGetCommand,
 	}
+
+	cmd.Flags().StringVar(&iamRoleName, "name", "", "Look the role up by name instead of ID")
 
 	return cmd
 }
 
 // runIAMRoleGetCommand executes the role get command.
 func runIAMRoleGetCommand(cmd *cobra.Command, args []string) error {
-	roleID := args[0]
+	// The shared iamRoleName may be left set by another command, so the
+	// lookup is by name only when --name was given on this one.
+	byName := cmd.Flags().Changed("name")
+	var roleID, roleName string
+	switch {
+	case byName && len(args) > 0:
+		return errors.Newf(errors.ErrInvalidInput, "iam.role.get", "give a role ID or --name, not both")
+	case byName:
+		roleName = iamRoleName
+		if roleName == "" {
+			return errors.Newf(errors.ErrInvalidInput, "iam.role.get", "--name must not be empty")
+		}
+	case len(args) == 0:
+		return errors.Newf(errors.ErrInvalidInput, "iam.role.get", "a role ID or --name is required")
+	default:
+		roleID = args[0]
+	}
 
 	// Validate required flags
 	if globalTenantID == "" {
@@ -186,8 +224,14 @@ func runIAMRoleGetCommand(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	// Get role using SDK sub-client
-	log.Infof("Getting role: %s in tenant: %s", roleID, globalTenantID)
-	role, err := iamClient.Role().Get(ctx, globalTenantID, roleID)
+	var role *iam.Role
+	if byName {
+		log.Infof("Getting role named: %s in tenant: %s", roleName, globalTenantID)
+		role, err = iamClient.Role().GetByName(ctx, globalTenantID, roleName)
+	} else {
+		log.Infof("Getting role: %s in tenant: %s", roleID, globalTenantID)
+		role, err = iamClient.Role().Get(ctx, globalTenantID, roleID)
+	}
 	if err != nil {
 		return formatError(err)
 	}
@@ -207,9 +251,12 @@ func runIAMRoleGetCommand(cmd *cobra.Command, args []string) error {
 	default:
 		fmt.Println("Role Details:")
 		fmt.Printf("  ID: %s\n", role.ID)
-		fmt.Printf("  Name: %s\n", role.DisplayName)
+		fmt.Printf("  Name: %s\n", roleDisplayName(role))
 		fmt.Printf("  Tenant: %s\n", role.TenantID)
 		fmt.Printf("  Description: %s\n", role.Description)
+		if len(role.Permissions) > 0 {
+			fmt.Printf("  Permissions: %s\n", strings.Join(role.Permissions, ", "))
+		}
 		if len(role.RetiredPermissions) > 0 {
 			// Permissions this role still carries that the server build no
 			// longer defines. 'iam role reconcile' clears them.
@@ -232,17 +279,21 @@ func newIAMRoleUpdateCommand() *cobra.Command {
 At least one flag must be specified to update the role.
 
 Examples:
-  # Update role name
-  quicbaas iam role update team-lead --tenant acme-corp --name "Senior Team Lead"
+  # Rename the role
+  quicbaas iam role update team-lead --tenant acme-corp --name senior-team-lead
 
   # Update role description
-  quicbaas iam role update team-lead --tenant acme-corp --description "Can manage team and resources"`,
+  quicbaas iam role update team-lead --tenant acme-corp --description "Can manage team and resources"
+
+  # Replace the permissions the role grants
+  quicbaas iam role update team-lead --tenant acme-corp --permissions users:read,roles:read`,
 		Args: cobra.ExactArgs(1),
 		RunE: runIAMRoleUpdateCommand,
 	}
 
 	cmd.Flags().StringVar(&iamRoleName, "name", "", "New role name")
 	cmd.Flags().StringVar(&iamRoleDescription, "description", "", "New role description")
+	cmd.Flags().StringSliceVar(&iamRolePermissions, "permissions", nil, "Comma-separated list of permissions the role grants")
 
 	return cmd
 }
@@ -257,8 +308,8 @@ func runIAMRoleUpdateCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Check if at least one update flag is provided
-	if !cmd.Flags().Changed("name") && !cmd.Flags().Changed("description") {
-		return errors.Newf(errors.ErrInvalidInput, "iam.role.update", "at least one of --name or --description must be specified")
+	if !cmd.Flags().Changed("name") && !cmd.Flags().Changed("description") && !cmd.Flags().Changed("permissions") {
+		return errors.Newf(errors.ErrInvalidInput, "iam.role.update", "at least one of --name, --description or --permissions must be specified")
 	}
 
 	// Create IAM client
@@ -274,10 +325,13 @@ func runIAMRoleUpdateCommand(cmd *cobra.Command, args []string) error {
 	// Build update request
 	updateReq := &iam.UpdateRoleRequest{}
 	if cmd.Flags().Changed("name") {
-		updateReq.DisplayName = iamRoleName
+		updateReq.Name = iamRoleName
 	}
 	if cmd.Flags().Changed("description") {
 		updateReq.Description = iamRoleDescription
+	}
+	if cmd.Flags().Changed("permissions") {
+		updateReq.Permissions = iamRolePermissions
 	}
 
 	// Update role using SDK sub-client
@@ -289,7 +343,7 @@ func runIAMRoleUpdateCommand(cmd *cobra.Command, args []string) error {
 
 	fmt.Println("Role updated successfully:")
 	fmt.Printf("  ID: %s\n", role.ID)
-	fmt.Printf("  Name: %s\n", role.DisplayName)
+	fmt.Printf("  Name: %s\n", roleDisplayName(role))
 	fmt.Printf("  Description: %s\n", role.Description)
 
 	return nil

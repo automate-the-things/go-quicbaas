@@ -93,11 +93,12 @@ var iamToolMap = map[string]string{
 	"User.RemoveRoleBinding": "quicbaas_iam_user_remove_role_binding",
 
 	// Role Operations
-	"Role.Create": "quicbaas_iam_role_create",
-	"Role.Get":    "quicbaas_iam_role_get",
-	"Role.Update": "quicbaas_iam_role_update",
-	"Role.Delete": "quicbaas_iam_role_delete",
-	"Role.List":   "quicbaas_iam_role_list",
+	"Role.Create":    "quicbaas_iam_role_create",
+	"Role.Get":       "quicbaas_iam_role_get",
+	"Role.GetByName": "quicbaas_iam_role_get_by_name",
+	"Role.Update":    "quicbaas_iam_role_update",
+	"Role.Delete":    "quicbaas_iam_role_delete",
+	"Role.List":      "quicbaas_iam_role_list",
 
 	// Built-in role reconciliation. The tool answers with the same
 	// {tenant_id, roles[], changed} report the other transports return, so the

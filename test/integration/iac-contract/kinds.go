@@ -136,7 +136,7 @@ type Kind struct {
 }
 
 // Kinds is the iac-contract table.
-var Kinds = []Kind{policyKind, projectKind}
+var Kinds = []Kind{policyKind, projectKind, roleKind}
 
 // readPath returns f's read path.
 func (f Field) readPath() string {

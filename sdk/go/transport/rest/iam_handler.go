@@ -385,6 +385,14 @@ func (h *iamRESTHandler) handleRoleRequest(ctx context.Context, method string, r
 		}
 		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles/"+roleID, nil)
 
+	case "GetByName":
+		// GET /api/v1/tenants/{tenant_id}/roles/by-name/{name}
+		name := getString(reqMap, "name")
+		if name == "" {
+			return nil, errors.NewInvalidInput("iamRESTHandler.handleRoleRequest", "name is required")
+		}
+		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles/by-name/"+url.PathEscape(name), nil)
+
 	case "Update":
 		// PUT /api/v1/tenants/{tenant_id}/roles/{role_id}
 		roleID := getString(reqMap, "role_id")

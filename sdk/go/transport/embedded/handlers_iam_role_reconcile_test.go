@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -47,6 +48,15 @@ type driftingRoleStorage struct {
 
 func (s *driftingRoleStorage) GetRole(ctx context.Context, tenantID, roleID string) (*iam.Role, error) {
 	role, err := s.RoleStorage.GetRole(ctx, tenantID, roleID)
+	if err != nil {
+		return nil, err
+	}
+	role.RetiredPermissions = s.retired
+	return role, nil
+}
+
+func (s *driftingRoleStorage) GetRoleByName(ctx context.Context, tenantID, name string) (*iam.Role, error) {
+	role, err := s.RoleStorage.GetRoleByName(ctx, tenantID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -296,6 +306,51 @@ func TestHandleIAMRoleReadsCarryRetiredPermissions(t *testing.T) {
 			t.Fatal("expected an error for an unknown role")
 		}
 	})
+
+	t.Run("get by name", func(t *testing.T) {
+		out, err := handleIAMRoleGetByName(ctx, svc, &embeddedGetRoleByNameEnvelope{TenantID: "t-1", Name: "auditor"})
+		if err != nil {
+			t.Fatalf("handleIAMRoleGetByName failed: %v", err)
+		}
+		got, ok := out.(*iamsdk.Role)
+		if !ok {
+			t.Fatalf("expected *iamsdk.Role, got %T", out)
+		}
+		if got.ID != role.ID || got.Name != "auditor" {
+			t.Errorf("expected role %s named auditor, got %s named %q", role.ID, got.ID, got.Name)
+		}
+		if len(got.RetiredPermissions) != 1 || got.RetiredPermissions[0] != "legacy:read" {
+			t.Errorf("expected retired [legacy:read], got %v", got.RetiredPermissions)
+		}
+	})
+
+	t.Run("get by name of another tenant's role is not found, as an unknown name", func(t *testing.T) {
+		if _, err := store.CreateRole(ctx, "t-2", iam.CreateRoleOptions{
+			Name:        "globex-only",
+			Permissions: []string{"audit:read"},
+		}); err != nil {
+			t.Fatalf("CreateRole failed: %v", err)
+		}
+		_, otherErr := handleIAMRoleGetByName(ctx, svc, &embeddedGetRoleByNameEnvelope{TenantID: "t-1", Name: "globex-only"})
+		if otherErr == nil {
+			t.Fatal("expected an error for another tenant's role name")
+		}
+		_, missingErr := handleIAMRoleGetByName(ctx, svc, &embeddedGetRoleByNameEnvelope{TenantID: "t-1", Name: "nobody"})
+		if missingErr == nil {
+			t.Fatal("expected an error for an unknown role name")
+		}
+		other := strings.ReplaceAll(otherErr.Error(), "globex-only", "NAME")
+		missing := strings.ReplaceAll(missingErr.Error(), "nobody", "NAME")
+		if other != missing {
+			t.Errorf("another tenant's role and a missing role answer differently: %q vs %q", other, missing)
+		}
+	})
+}
+
+// embeddedGetRoleByNameEnvelope mirrors the SDK client's internal get-by-name wrapper.
+type embeddedGetRoleByNameEnvelope struct {
+	TenantID string
+	Name     string
 }
 
 // embeddedGetRoleEnvelope mirrors the SDK client's internal get/delete wrapper.
