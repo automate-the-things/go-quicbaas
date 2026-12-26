@@ -71,6 +71,8 @@
 package permission
 
 import (
+	"slices"
+
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -911,21 +913,65 @@ func SecurityOfficerOnly(p qrdbsdk.Permission) bool {
 // its role placement exist before any role is seeded, any role create/update is
 // validated, and any transport PEP resolves a permission.
 func Register() {
-	qrdbsdk.RegisterPermissions(All()...)
+	registerContributions(contributions, nil)
+}
+
+// RegisterVocabulary registers every QuicBaaS-contributed permission with its
+// declared scope and duty, as Register does, but records only the Security
+// Officer placement of the permissions SecurityOfficerOnly names. A host that
+// mounts the API module without server.NewServer calls it through the module.
+// The scopes are the point: a permission such as worker_images:refresh is
+// cross-tenant because the refresher it drives is host-wide, and a permission
+// no transport annotation names (federation_linking:manage, checked on a
+// request field) must still be admitted by role validation. It records no
+// other role grant (#3453): the module then gives Admin and Owner the
+// permissions its transports name that no built-in role holds, except those
+// WithheldFromTenantAdmin reports. Register stays the composition root's call.
+func RegisterVocabulary() {
+	registerContributions(contributions, func(c contribution) bool { return c.securityOfficerOnly })
+}
+
+// WithheldFromTenantAdmin reports whether QuicBaaS declares p in a way that
+// bars granting it to Admin on a host that never called Register: p reaches
+// past the caller's own tenant, is reserved for the Security Officer, or is
+// declared without Admin among its roles (agent:runtime:*, held only through
+// a tenant role). A permission QuicBaaS does not declare is not withheld.
+func WithheldFromTenantAdmin(p qrdbsdk.Permission) bool {
+	for _, c := range contributions {
+		if c.permission == p {
+			return c.scope != scopeSelf || c.securityOfficerOnly ||
+				!slices.Contains(c.roles, qrdbsdk.PermissionRoleAdmin)
+		}
+	}
+	return false
+}
+
+// registerContributions registers cs in Register's order: permissions, then
+// scopes, then duties, then role grants. A nil placed records every role
+// grant; otherwise only those of the contributions placed reports.
+func registerContributions(cs []contribution, placed func(contribution) bool) {
+	perms := make([]qrdbsdk.Permission, 0, len(cs))
+	for _, c := range cs {
+		perms = append(perms, c.permission)
+	}
+	qrdbsdk.RegisterPermissions(perms...)
 	// Scope before duty and grants: the authorizer resolves a permission's
 	// reach on every call, so a grant that lands before its scope would be
 	// refused in the window between.
-	for _, c := range contributions {
+	for _, c := range cs {
 		if qrdbScope, stated := qrdbScopes[c.scope]; stated {
 			qrdbsdk.RegisterPermissionScope(qrdbScope, c.permission)
 		}
 	}
-	for _, c := range contributions {
+	for _, c := range cs {
 		if qrdbDuty, declared := qrdbDuties[c.duty]; declared {
 			qrdbsdk.RegisterPermissionDuty(qrdbDuty, c.permission)
 		}
 	}
-	for _, c := range contributions {
+	for _, c := range cs {
+		if placed != nil && !placed(c) {
+			continue
+		}
 		for _, role := range c.roles {
 			qrdbsdk.RegisterPermissionRoleGrant(role, c.permission)
 		}

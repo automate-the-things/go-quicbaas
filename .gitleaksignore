@@ -21,6 +21,14 @@ c7e66b7e54bf95eb3339f61dfcf794b84c911676:pkg/sdlc/lane_verify_provenance_test.go
 d8245cf9145d5bde75613b5199a7b945d1045eae:sdk/go/transport/mcp/body_secret_test.go:generic-api-key:40
 97ab41553d65b76ec7e40aac745ff14ba55eea08:sdk/go/transport/rest/body_secret_test.go:generic-api-key:38
 
+# The backend settings test first passed the plain value "plain-secret-2"
+# as an s3 secret_key, to show that a plaintext credential is refused;
+# generic-api-key read it as a key. It is no credential. The test now passes
+# "plain-2", which the rule does not flag. The commit exists under two
+# hashes (the lane's and its copy on the pull request).
+45247efa9cb6994a92578f10cb57151c5560ba20:pkg/service/objectstorage_backend_settings_test.go:generic-api-key:153
+f403988b74bf24c7a04f874eae86c5b2017b0ac0:pkg/service/objectstorage_backend_settings_test.go:generic-api-key:153
+#
 # A barrier parity test once used the root-token fixture "hvs.root-1650";
 # generic-api-key read it as a key. The test now uses "root-1650".
 c62cb5a1e1468219ef137e44b02429e9c51dd44e:pkg/server/barrier_transport_parity_test.go:generic-api-key:385
