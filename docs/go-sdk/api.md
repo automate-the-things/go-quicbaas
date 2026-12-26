@@ -1467,8 +1467,11 @@ the quicbaas SDK.
 | `sdk/go/inference` | Constants and errors: `RoleSystem`, `RoleUser`, `RoleAssistant`, `RoleTool`, `FinishReasonStop`, `FinishReasonLength`, `FinishReasonToolUse`, `FinishReasonError`, `CapabilityTools`, `CapabilityVision`, `CapabilityThinking`, `CapabilityStreaming`, `ErrProviderNotRegistered`, `ErrProviderAlreadyRegistered`, `ErrInvalidProviderConfig`, `ErrNilFactory`, `ErrEmptyProvider` | go-quicbaas `pkg/inference` |
 | `sdk/go/inference` | Functions and the registry: `NewRegistry`, `Register`, `MustRegister`, `Create`, `Providers`, `Default` | go-quicbaas `pkg/inference` |
 
-An adapter registered through it is found by the server that links it.
-quicbaas ships no provider adapter.
+`Register` adds an adapter to the same default registry as `pkg/inference`, and
+`Create` builds a backend from it. The registry is a library seam only: no
+server path looks a provider up in it, so a server that links an adapter does
+not use it. quicbaas ships no provider adapter. See
+[Inference Backends](../orchestration/engineering.md#inference-backends).
 
 ## Tenant context re-exports (`sdk/go/tenantctx`)
 
