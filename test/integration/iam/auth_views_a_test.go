@@ -28,10 +28,11 @@ import (
 )
 
 // asTenantAuditor returns a view of tc whose HTTP helpers send the bearer of
-// an auditor of tenantID: a PIV user the system admin creates in the tenant
-// and binds to go-qrdb's built-in Auditor role, which holds the self-scoped
-// audit:read and audit:query the audit routes check. The tenant must already
-// exist; the caller deletes it, and the user with it. The fixture CA issues
+// an auditor of tenantID: a PIV user the tenant's own admin creates and binds
+// to go-qrdb's built-in Auditor role, which holds the self-scoped audit:read
+// and audit:query the audit routes check. The tenant is asTenantAdmin's: a
+// shared one, or one it provisions and deletes when t ends, so the caller
+// does not create it. The fixture CA issues
 // the user's client certificate, whose tenant-scoped SPIFFE SAN is what PIV
 // login resolves the tenant from; the invite flow binds the certificate to
 // the user and the user logs in once, so every call through the view reuses
@@ -39,7 +40,7 @@ import (
 // no-op.
 func (tc *testCluster) asTenantAuditor(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
-	admin := tc.asSystemAdmin()
+	admin := tc.asTenantAdmin(t, tenantID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
