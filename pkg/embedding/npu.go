@@ -25,7 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference"
+	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 )
 
 // Defaults for the NPU embedding provider. The dimensionality and token limit
