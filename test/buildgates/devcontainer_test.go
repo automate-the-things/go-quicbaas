@@ -99,6 +99,76 @@ func TestDevcontainerStagesInstallXzBeforeTheyUnpackTarXz(t *testing.T) {
 	}
 }
 
+// copiedSources names the files the stage's COPY instructions take from the
+// build context; a COPY --from takes them from another stage or image.
+func copiedSources(stage string) []string {
+	var sources []string
+	starts := dockerInstruction.FindAllStringSubmatchIndex(stage, -1)
+	for i, m := range starts {
+		if stage[m[2]:m[3]] != "COPY" {
+			continue
+		}
+		end := len(stage)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		var paths []string
+		fromContext := true
+		for line := range strings.SplitSeq(stage[m[1]:end], "\n") {
+			if strings.HasPrefix(line, "#") {
+				continue
+			}
+			for _, field := range strings.Fields(strings.TrimSuffix(strings.TrimSpace(line), `\`)) {
+				switch {
+				case strings.HasPrefix(field, "--from="):
+					fromContext = false
+				case !strings.HasPrefix(field, "--"):
+					paths = append(paths, field)
+				}
+			}
+		}
+		if fromContext && len(paths) > 1 {
+			sources = append(sources, paths[:len(paths)-1]...)
+		}
+	}
+	return sources
+}
+
+// devcontainerInputs matches the DEVCONTAINER_INPUTS assignment, continued
+// over backslash-newlines.
+var devcontainerInputs = regexp.MustCompile(`(?m)^DEVCONTAINER_INPUTS := ((?:.*\\\n)*.*)$`)
+
+// The toolchain image's tag is a hash of DEVCONTAINER_INPUTS. A file the
+// stage copies and the list lacks can change without a new tag, and CI then
+// reuses the image built from the old file (#4298).
+func TestToolchainImageTagCoversEveryFileTheStageCopies(t *testing.T) {
+	assignment := devcontainerInputs.FindStringSubmatch(readFile(t, filepath.Join(repoRoot, "Makefile")))
+	if assignment == nil {
+		t.Fatal("the Makefile has no DEVCONTAINER_INPUTS")
+	}
+	inputs := map[string]bool{}
+	list := strings.NewReplacer("\\\n", " ", "$(DEVCONTAINER_DIR)", "build/docker/devcontainer").Replace(assignment[1])
+	for _, input := range strings.Fields(list) {
+		inputs[input] = true
+	}
+	for _, s := range parseDockerStages(readFile(t, devcontainerDockerfilePath)) {
+		if s.name != "toolchain" {
+			continue
+		}
+		sources := copiedSources(s.body)
+		if len(sources) == 0 {
+			t.Fatalf("%s: found no COPY from the build context in the toolchain stage", devcontainerDockerfilePath)
+		}
+		for _, source := range sources {
+			if !inputs[source] {
+				t.Errorf("the toolchain stage copies %s, which is not in the Makefile's DEVCONTAINER_INPUTS", source)
+			}
+		}
+		return
+	}
+	t.Fatalf("%s has no toolchain stage", devcontainerDockerfilePath)
+}
+
 func TestStagesExtractingXzWithoutXzFindsAStageWithoutXz(t *testing.T) {
 	const base = "FROM golang:1 AS base\nRUN apt-get install -y --no-install-recommends jq; \\\n    rm -rf /var/lib/apt/lists/*\n"
 	cases := map[string]struct {
