@@ -35,9 +35,12 @@ import (
 	"google.golang.org/grpc"
 
 	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -82,6 +85,12 @@ type ErrEmbeddedClientNotInitialized struct{}
 
 func (e ErrEmbeddedClientNotInitialized) Error() string {
 	return "embedded client not initialized"
+}
+
+// platformCaller returns ctx with an authenticated caller that acts for the
+// system tenant: an embedded secrets call carries its own identity.
+func platformCaller(ctx context.Context) context.Context {
+	return tenantctx.WithSystem(auth.SubjectIntoContext(ctx, interfaces.Subject{ID: "integration", Authenticated: true}))
 }
 
 // EmbeddedClient implements ProtocolClient for embedded SDK access.
@@ -135,7 +144,7 @@ func (c *EmbeddedClient) StoreSecret(ctx context.Context, path string, data []by
 		}
 	}
 
-	_, err := c.client.Security().Secrets().Store(ctx, &quicbaas.StoreSecretRequest{
+	_, err := c.client.Security().Secrets().Store(platformCaller(ctx), &quicbaas.StoreSecretRequest{
 		Path: path,
 		Data: dataMap,
 	})
@@ -152,7 +161,7 @@ func (c *EmbeddedClient) GetSecret(ctx context.Context, path string) ([]byte, er
 		return nil, ErrEmbeddedClientNotInitialized{}
 	}
 
-	secret, err := c.client.Security().Secrets().Get(ctx, path)
+	secret, err := c.client.Security().Secrets().Get(platformCaller(ctx), path)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "NotFound") {
 			return nil, &secrets.SecretNotFoundError{
@@ -185,7 +194,7 @@ func (c *EmbeddedClient) DeleteSecret(ctx context.Context, path string) error {
 		return ErrEmbeddedClientNotInitialized{}
 	}
 
-	err := c.client.Security().Secrets().Delete(ctx, path)
+	err := c.client.Security().Secrets().Delete(platformCaller(ctx), path)
 	if err != nil && !strings.Contains(err.Error(), "not found") && !strings.Contains(err.Error(), "NotFound") {
 		return &qberrors.WrappedMessageError{Message: "deleting secret via embedded SDK", Cause: err}
 	}
