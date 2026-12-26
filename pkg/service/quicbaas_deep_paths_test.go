@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -370,13 +369,11 @@ func TestTimeSeriesQuery_ContextCancellation(t *testing.T) {
 // =============================================================================
 
 // =============================================================================
-// GetMigrationProgress - Non-migration type, ETA calculation, not found
+// GetMigrationProgress - input checks, then the not-implemented refusal
 // =============================================================================
 
 func TestGetMigrationProgress_NilRequest(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log}
-	opsSvc := newOperationsService(svc)
+	opsSvc := newOperationsService()
 
 	resp, err := opsSvc.GetMigrationProgress(tenantctx.WithSystem(context.Background()), nil)
 	require.Error(t, err)
@@ -388,9 +385,7 @@ func TestGetMigrationProgress_NilRequest(t *testing.T) {
 }
 
 func TestGetMigrationProgress_EmptyMigrationID(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log}
-	opsSvc := newOperationsService(svc)
+	opsSvc := newOperationsService()
 
 	resp, err := opsSvc.GetMigrationProgress(tenantctx.WithSystem(context.Background()), &GetMigrationProgressRequest{
 		MigrationID: "",
@@ -404,9 +399,7 @@ func TestGetMigrationProgress_EmptyMigrationID(t *testing.T) {
 }
 
 func TestGetMigrationProgress_NotFound(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log}
-	opsSvc := newOperationsService(svc)
+	opsSvc := newOperationsService()
 
 	resp, err := opsSvc.GetMigrationProgress(tenantctx.WithSystem(context.Background()), &GetMigrationProgressRequest{
 		MigrationID: "nonexistent-id",
@@ -416,22 +409,11 @@ func TestGetMigrationProgress_NotFound(t *testing.T) {
 
 	var qbErr *errors.QBError
 	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, errors.ErrNotFound, qbErr.Code)
+	assert.Equal(t, errors.ErrUnimplemented, qbErr.Code)
 }
 
 func TestGetMigrationProgress_NonMigrationType(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log}
-	opsSvc := newOperationsService(svc)
-
-	// Insert a job that is NOT of type "migration"
-	opsSvc.jobsMu.Lock()
-	opsSvc.jobs["upgrade-job-1"] = &operationJob{
-		ID:     "upgrade-job-1",
-		Type:   "upgrade",
-		Status: "running",
-	}
-	opsSvc.jobsMu.Unlock()
+	opsSvc := newOperationsService()
 
 	resp, err := opsSvc.GetMigrationProgress(tenantctx.WithSystem(context.Background()), &GetMigrationProgressRequest{
 		MigrationID: "upgrade-job-1",
@@ -441,58 +423,35 @@ func TestGetMigrationProgress_NonMigrationType(t *testing.T) {
 
 	var qbErr *errors.QBError
 	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+	assert.Equal(t, errors.ErrUnimplemented, qbErr.Code)
 }
 
 func TestGetMigrationProgress_ETACalculation(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log}
-	opsSvc := newOperationsService(svc)
-
-	// Insert a migration job with partial progress
-	opsSvc.jobsMu.Lock()
-	opsSvc.jobs["mig-eta"] = &operationJob{
-		ID:            "mig-eta",
-		Type:          "migration",
-		Status:        "running",
-		Progress:      50.0, // 50% done
-		StartTime:     time.Now().Add(-10 * time.Second),
-		ItemsMigrated: 500,
-		TotalItems:    1000,
-	}
-	opsSvc.jobsMu.Unlock()
+	opsSvc := newOperationsService()
 
 	resp, err := opsSvc.GetMigrationProgress(tenantctx.WithSystem(context.Background()), &GetMigrationProgressRequest{
 		MigrationID: "mig-eta",
 	})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, "mig-eta", resp.MigrationID)
-	assert.Equal(t, 50.0, resp.Progress)
-	assert.True(t, resp.ETA > 0, "ETA should be positive for partially complete migration")
+	require.Error(t, err)
+	assert.Nil(t, resp)
+
+	var qbErr *errors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, errors.ErrUnimplemented, qbErr.Code)
 }
 
 func TestGetMigrationProgress_ZeroProgress_NoETA(t *testing.T) {
-	log := createTestLogger(t)
-	svc := &quicBaaS{logger: log}
-	opsSvc := newOperationsService(svc)
-
-	opsSvc.jobsMu.Lock()
-	opsSvc.jobs["mig-zero"] = &operationJob{
-		ID:        "mig-zero",
-		Type:      "migration",
-		Status:    "initiated",
-		Progress:  0.0,
-		StartTime: time.Now().Add(-5 * time.Second),
-	}
-	opsSvc.jobsMu.Unlock()
+	opsSvc := newOperationsService()
 
 	resp, err := opsSvc.GetMigrationProgress(tenantctx.WithSystem(context.Background()), &GetMigrationProgressRequest{
 		MigrationID: "mig-zero",
 	})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, int64(0), resp.ETA) // no ETA when progress is 0
+	require.Error(t, err)
+	assert.Nil(t, resp)
+
+	var qbErr *errors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, errors.ErrUnimplemented, qbErr.Code)
 }
 
 // =============================================================================

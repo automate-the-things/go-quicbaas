@@ -642,7 +642,7 @@ func (s *Server) HandleStartMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleStartMigration", "cluster migration start"))
+	RespondError(w, r, http.StatusNotImplemented, api.NewUnimplementedOperationError("rest.HandleStartMigration", "cluster migration start"))
 }
 
 // HandleGetMigrationStatus refuses: this build has no data migration.
@@ -658,7 +658,7 @@ func (s *Server) HandleGetMigrationStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleGetMigrationStatus", "cluster migration status"))
+	RespondError(w, r, http.StatusNotImplemented, api.NewUnimplementedOperationError("rest.HandleGetMigrationStatus", "cluster migration status"))
 }
 
 // HandleCancelMigration refuses: this build has no data migration.
@@ -674,7 +674,7 @@ func (s *Server) HandleCancelMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleCancelMigration", "cluster migration cancel"))
+	RespondError(w, r, http.StatusNotImplemented, api.NewUnimplementedOperationError("rest.HandleCancelMigration", "cluster migration cancel"))
 }
 
 // =============================================================================
@@ -713,11 +713,11 @@ func (s *Server) HandleStartUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleStartUpgrade", "cluster upgrade start"))
+	RespondError(w, r, http.StatusNotImplemented, api.NewUnimplementedOperationError("rest.HandleStartUpgrade", "cluster upgrade start"))
 }
 
 // HandleGetUpgradeStatus refuses: this build has no rolling upgrade.
 // GET /api/v1/cluster/upgrade/status.
 func (s *Server) HandleGetUpgradeStatus(w http.ResponseWriter, r *http.Request) {
-	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleGetUpgradeStatus", "cluster upgrade status"))
+	RespondError(w, r, http.StatusNotImplemented, api.NewUnimplementedOperationError("rest.HandleGetUpgradeStatus", "cluster upgrade status"))
 }

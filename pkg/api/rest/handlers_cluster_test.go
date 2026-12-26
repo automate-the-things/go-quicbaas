@@ -865,6 +865,20 @@ func TestHandleGetRebalancePlan(t *testing.T) {
 // Migration Tests
 // =============================================================================
 
+// requireOperationRefused checks a not-implemented answer: the error envelope
+// names the operation and the body carries no operation id and no status.
+func requireOperationRefused(operation string) func(*testing.T, *httptest.ResponseRecorder) {
+	return func(t *testing.T, w *httptest.ResponseRecorder) {
+		t.Helper()
+		var body map[string]interface{}
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+		assert.Equal(t, errors.ErrUnimplemented.String(), body["code"])
+		assert.Contains(t, body["error"], operation)
+		assert.NotContains(t, body, "operation_id")
+		assert.NotContains(t, body, "status")
+	}
+}
+
 func TestHandleStartMigration(t *testing.T) {
 	server, _, cleanup := setupMockServer(t)
 	defer cleanup()
@@ -876,21 +890,14 @@ func TestHandleStartMigration(t *testing.T) {
 		checkResponse  func(*testing.T, *httptest.ResponseRecorder)
 	}{
 		{
-			name: "start migration successfully",
+			name: "valid migration is refused",
 			body: MigrationRequest{
 				SourceShardID: 1,
 				TargetShardID: 2,
 				EntityTypes:   []string{"users"},
 			},
-			expectedStatus: http.StatusAccepted,
-			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
-				var resp MigrationResponse
-				err := json.NewDecoder(w.Body).Decode(&resp)
-				require.NoError(t, err)
-				assert.Equal(t, "started", resp.Status)
-				assert.Equal(t, uint64(1), resp.SourceShardID)
-				assert.Equal(t, uint64(2), resp.TargetShardID)
-			},
+			expectedStatus: http.StatusNotImplemented,
+			checkResponse:  requireOperationRefused("cluster migration start"),
 		},
 		{
 			name: "missing source_shard_id",
@@ -936,16 +943,10 @@ func TestHandleGetMigrationStatus(t *testing.T) {
 		checkResponse  func(*testing.T, *httptest.ResponseRecorder)
 	}{
 		{
-			name:           "get migration status",
+			name:           "valid status request is refused",
 			operationID:    "migration-123",
-			expectedStatus: http.StatusOK,
-			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
-				var resp MigrationStatusResponse
-				err := json.NewDecoder(w.Body).Decode(&resp)
-				require.NoError(t, err)
-				assert.Equal(t, "migration-123", resp.OperationID)
-				assert.Equal(t, "not_found", resp.Status)
-			},
+			expectedStatus: http.StatusNotImplemented,
+			checkResponse:  requireOperationRefused("cluster migration status"),
 		},
 		{
 			name:           "missing operation_id",
@@ -985,16 +986,10 @@ func TestHandleCancelMigration(t *testing.T) {
 		checkResponse  func(*testing.T, *httptest.ResponseRecorder)
 	}{
 		{
-			name:           "cancel migration",
+			name:           "valid cancel request is refused",
 			operationID:    "migration-123",
-			expectedStatus: http.StatusOK,
-			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
-				var resp CancelMigrationResponse
-				err := json.NewDecoder(w.Body).Decode(&resp)
-				require.NoError(t, err)
-				assert.Equal(t, "migration-123", resp.OperationID)
-				assert.True(t, resp.Cancelled)
-			},
+			expectedStatus: http.StatusNotImplemented,
+			checkResponse:  requireOperationRefused("cluster migration cancel"),
 		},
 		{
 			name:           "missing operation_id",
@@ -1038,19 +1033,13 @@ func TestHandleStartUpgrade(t *testing.T) {
 		checkResponse  func(*testing.T, *httptest.ResponseRecorder)
 	}{
 		{
-			name: "start upgrade successfully",
+			name: "valid upgrade is refused",
 			body: UpgradeRequest{
 				TargetVersion: "2.0.0",
 				NodeID:        0,
 			},
-			expectedStatus: http.StatusAccepted,
-			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
-				var resp UpgradeResponse
-				err := json.NewDecoder(w.Body).Decode(&resp)
-				require.NoError(t, err)
-				assert.Equal(t, "started", resp.Status)
-				assert.Equal(t, "2.0.0", resp.TargetVersion)
-			},
+			expectedStatus: http.StatusNotImplemented,
+			checkResponse:  requireOperationRefused("cluster upgrade start"),
 		},
 		{
 			name:           "missing target_version",
@@ -1085,12 +1074,8 @@ func TestHandleGetUpgradeStatus(t *testing.T) {
 
 	server.GetRouter().ServeHTTP(w, req)
 
-	assert.Equal(t, http.StatusOK, w.Code)
-
-	var resp UpgradeStatusResponse
-	err := json.NewDecoder(w.Body).Decode(&resp)
-	require.NoError(t, err)
-	assert.Equal(t, "not_running", resp.Status)
+	assert.Equal(t, http.StatusNotImplemented, w.Code)
+	requireOperationRefused("cluster upgrade status")(t, w)
 }
 
 // =============================================================================
