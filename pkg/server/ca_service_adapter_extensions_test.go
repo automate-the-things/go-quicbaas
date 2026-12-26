@@ -236,6 +236,12 @@ func TestIssuerChainPEM_RealCA(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, caCert.Subject.CommonName, issuer.Subject.CommonName)
 	assert.True(t, issuer.IsCA)
+
+	leafBlock, _ := pem.Decode(leafResp.CertificatePEM)
+	require.NotNil(t, leafBlock)
+	leaf, err := x509.ParseCertificate(leafBlock.Bytes)
+	require.NoError(t, err)
+	require.NoError(t, leaf.CheckSignatureFrom(issuer))
 }
 
 func TestIssuerChainPEM_SelfSignedHasEmptyChain(t *testing.T) {
@@ -278,6 +284,162 @@ func TestIssuerChainPEM_Errors(t *testing.T) {
 		_, err := empty.IssuerChainPEM(ctx, []byte("x"))
 		assert.ErrorIs(t, err, ErrCAServiceAdapterNilCA)
 	})
+}
+
+// TestIssuerChainPEM_ReplacedCAOfTheSameName resolves a leaf against a CA that
+// has the name of the leaf's issuer and another key: the state after a CA was
+// replaced by one of the same name.
+func TestIssuerChainPEM_ReplacedCAOfTheSameName(t *testing.T) {
+	ctx := context.Background()
+	oldCA := newRealAdapter(t)
+	newCA := newRealAdapter(t)
+
+	leafResp, err := oldCA.IssueCertificate(ctx, newLeafIssueRequest("replaced-ca-leaf.example.com"))
+	require.NoError(t, err)
+
+	chain, err := newCA.IssuerChainPEM(ctx, leafResp.CertificatePEM)
+	require.ErrorIs(t, err, ErrCAChainIssuerNotFound)
+	assert.Nil(t, chain, "no part of a chain may be returned")
+
+	chain, err = oldCA.IssuerChainPEM(ctx, leafResp.CertificatePEM)
+	require.NoError(t, err)
+	oldCACert, err := oldCA.getCA().CACertificate()
+	require.NoError(t, err)
+	requireVerifiedChain(t, leafResp.CertificatePEM, chain, oldCACert)
+}
+
+// TestIssuerChainPEM_IssuerSharesTheSubjectCommonName proves that a
+// certificate is not taken for self-signed because of its names.
+func TestIssuerChainPEM_IssuerSharesTheSubjectCommonName(t *testing.T) {
+	const commonName = "shared-name.example.com"
+
+	for _, tc := range []struct {
+		name    string
+		leafOrg string
+	}{
+		{name: "different organizations", leafOrg: "Leaf Org"},
+		{name: "equal full subjects", leafOrg: "CA Org"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := newRealAdapter(t)
+			root := newChainCert(t, pkix.Name{CommonName: commonName, Organization: []string{"CA Org"}}, true, nil)
+			leaf := newChainCert(t, pkix.Name{CommonName: commonName, Organization: []string{tc.leafOrg}}, false, root)
+			require.NoError(t, adapter.getCA().CertStore().StoreCertificate(root.cert))
+
+			chain, err := adapter.IssuerChainPEM(context.Background(), leaf.pem())
+			require.NoError(t, err)
+			requireVerifiedChain(t, leaf.pem(), chain, root.cert)
+		})
+	}
+}
+
+func TestIssuerChainPEM_EveryLinkVerifies(t *testing.T) {
+	adapter := newRealAdapter(t)
+	root := newChainCert(t, pkix.Name{CommonName: "Chain Root CA"}, true, nil)
+	intermediate := newChainCert(t, pkix.Name{CommonName: "Chain Intermediate CA"}, true, root)
+	leaf := newChainCert(t, pkix.Name{CommonName: "two-tier-leaf.example.com"}, false, intermediate)
+
+	store := adapter.getCA().CertStore()
+	require.NoError(t, store.StoreCertificate(root.cert))
+	require.NoError(t, store.StoreCertificate(intermediate.cert))
+
+	chain, err := adapter.IssuerChainPEM(context.Background(), leaf.pem())
+	require.NoError(t, err)
+	requireVerifiedChain(t, leaf.pem(), chain, intermediate.cert, root.cert)
+}
+
+// TestIssuerChainPEM_StoreEntryIsNotTheIssuer proves that another certificate
+// under the CA's common name does not hide the CA's own certificate.
+func TestIssuerChainPEM_StoreEntryIsNotTheIssuer(t *testing.T) {
+	ctx := context.Background()
+	adapter := newRealAdapter(t)
+	caCert, err := adapter.getCA().CACertificate()
+	require.NoError(t, err)
+
+	leafResp, err := adapter.IssueCertificate(ctx, newLeafIssueRequest("hidden-ca-leaf.example.com"))
+	require.NoError(t, err)
+
+	other := newChainCert(t, caCert.Subject, true, nil)
+	store := adapter.getCA().CertStore()
+	require.NoError(t, store.StoreCertificate(other.cert))
+	held, err := store.GetCertificate(caCert.Subject.CommonName)
+	require.NoError(t, err)
+	require.Equal(t, other.cert.Raw, held.Raw, "the store must hold the other certificate")
+
+	chain, err := adapter.IssuerChainPEM(ctx, leafResp.CertificatePEM)
+	require.NoError(t, err)
+	requireVerifiedChain(t, leafResp.CertificatePEM, chain, caCert)
+}
+
+func TestIssuerChainPEM_SelfSignedNonCAHasEmptyChain(t *testing.T) {
+	adapter := newRealAdapter(t)
+	selfSigned := newChainCert(t, pkix.Name{CommonName: "self-signed-leaf.example.com"}, false, nil)
+
+	chain, err := adapter.IssuerChainPEM(context.Background(), selfSigned.pem())
+	require.NoError(t, err)
+	assert.Empty(t, chain, "a self-signed certificate has no issuers above it")
+}
+
+// chainCert is a certificate made with crypto/x509, with its key.
+type chainCert struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+// pem returns the certificate in PEM form.
+func (c *chainCert) pem() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.cert.Raw})
+}
+
+// newChainCert makes a certificate for subject, signed by issuer, or
+// self-signed when issuer is nil.
+func newChainCert(t *testing.T, subject pkix.Name, isCA bool, issuer *chainCert) *chainCert {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               subject,
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  isCA,
+	}
+	if isCA {
+		template.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+	}
+
+	parent, signer := template, key
+	if issuer != nil {
+		parent, signer = issuer.cert, issuer.key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, parent, &key.PublicKey, signer)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return &chainCert{cert: cert, key: key}
+}
+
+// requireVerifiedChain requires chain to be exactly want, issuer first, and
+// each certificate, from the leaf up, to be signed by the next one.
+func requireVerifiedChain(t *testing.T, leafPEM []byte, chain [][]byte, want ...*x509.Certificate) {
+	t.Helper()
+
+	require.Len(t, chain, len(want))
+	current, err := parseCertificatePEM(leafPEM)
+	require.NoError(t, err)
+	for i := range want {
+		issuer, err := parseCertificatePEM(chain[i])
+		require.NoError(t, err)
+		require.Equal(t, want[i].Raw, issuer.Raw, "chain entry %d", i)
+		require.NoError(t, current.CheckSignatureFrom(issuer), "chain link %d", i)
+		current = issuer
+	}
 }
 
 // newForeignSignedLeafPEM builds a leaf signed by a throwaway CA that the
