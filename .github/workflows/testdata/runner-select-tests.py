@@ -58,6 +58,11 @@ also fails a case whose curl command line carries the token.
      merge_group run only, and #2427 keeps merge_group hosted here, so no
      list takes it: a push to main (main-only lists included), a pull
      request and a hosted selection are unchanged, with no notice or warning.
+  R. ci-template v1.88.0 (#4279): with CI_PR_RUNNER_LABEL set, a self-hosted
+     list of a pull request or of a push to main gets that label after its
+     pool label, with a ::notice. Unset or empty changes nothing; an invalid
+     value is not used, with one ::warning. A merge_group run, a hosted
+     selection and the main-only lists never take it.
 
 Run: python3 -I software/templates/github-actions/testdata/runner-select-tests.py
 """
@@ -145,7 +150,7 @@ def jobs(*js, total=None):
 
 
 def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="push", head="", ref="refs/heads/main", private="false",
-        pool="balanced", ml="", mld="", ql=None, run_d="5"):
+        pool="balanced", ml="", mld="", ql=None, pl=None, run_d="5"):
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         (d / "bin").mkdir()
@@ -171,6 +176,8 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
             env["POOL"] = pool
         if ql is not None:
             env["QL"] = ql
+        if pl is not None:
+            env["PL"] = pl
         p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
                            env=env, capture_output=True, text=True, timeout=60)
         outs = dict(l.split("=", 1) for l in (d / "out").read_text().splitlines() if "=" in l)
@@ -576,6 +583,42 @@ case("Q10 a fork's pull request, label set: hosted, no label",
      ref="refs/pull/7/merge", ql="merge-queue")
 case("Q11 off github.com, label set: no selection, no label",
      [], HOSTED, HOSTED, ["not github.com"], QNONE, calls=0, server="gitea", ql="merge-queue")
+
+# R. v1.88.0 (#4279): CI_PR_RUNNER_LABEL is appended beside the pool label on
+# a self-hosted list of a pull request or of a push to main, and on nothing
+# else.
+PR_SELF = '["self-hosted","linux","x64","bigdisk","pr-tier"]'
+PR_SELF_D = '["self-hosted","linux","x64","bigdisk-docker","pr-tier"]'
+PR_NOTE = "the label pr-tier from CI_PR_RUNNER_LABEL"
+RNONE = ["CI_PR_RUNNER_LABEL", "pr-tier"]
+SAME_PR = dict(event="pull_request", head="o/r", ref="refs/pull/7/merge")
+ONE_WARNING = re.compile(r"\A(?!.*::warning::.*::warning::).*::warning::", re.DOTALL)
+for label, kw in (("push to main", {}), ("same-repository pull request", SAME_PR)):
+    case(f"R1 {label}, label set, self-hosted by the balance: the label beside the pool label, a notice",
+         WIN, PR_SELF, PR_SELF_D, ["::notice::", PR_NOTE, "run on the Dells"], ["::warning::"], pl="pr-tier", **kw)
+    case(f"R2 {label}, label set, CI_RUNNER_POOL=self-hosted: the label beside the pool label, a notice",
+         WIN, PR_SELF, PR_SELF_D, ["::notice::", PR_NOTE], ["::warning::"], calls=0, pool="self-hosted", pl="pr-tier", **kw)
+    for state, v in (("unset", None), ("empty", "")):
+        case(f"R3 {label}, label {state}: both lists unchanged, no notice",
+             WIN, SELF, SELF_D, ["run on the Dells"], RNONE + ["::warning::"], pl=v, **kw)
+    case(f"R4 {label}, label set, hosted by the balance: hosted, no label",
+         pool(h=2, s1=5), HOSTED, HOSTED, [HF], RNONE + ["::warning::"], pl="pr-tier", **kw)
+    case(f"R5 {label}, an invalid label: not used, one warning, both lists unchanged",
+         WIN, SELF, SELF_D, [ONE_WARNING, "CI_PR_RUNNER_LABEL='bad?x' is not a runner label", "run on the Dells"],
+         ['bad"x', "from CI_PR_RUNNER_LABEL"], pl='bad"x', **kw)
+case("R6 a fork's pull request, label set: hosted, no label",
+     WIN, HOSTED, HOSTED, ["a fork"], RNONE + ["::warning::"], calls=0, event="pull_request", head="f/r",
+     ref="refs/pull/7/merge", pl="pr-tier")
+case("R7 off github.com, label set: no selection, no label",
+     [], HOSTED, HOSTED, ["not github.com"], RNONE + ["::warning::"], calls=0, server="gitea", pl="pr-tier")
+case("R8 merge_group, label set: hosted by the #2427 refusal, no label",
+     WIN, HOSTED, HOSTED, ["a merge_group event", REFUSED], RNONE + ["::warning::"], calls=0,
+     event="merge_group", ref=QREF, pl="pr-tier")
+case("R9 push to main with the main-only labels, label set: the main-only lists, unchanged",
+     WIN, '["self-hosted","linux","x64","main-a"]', '["self-hosted","linux","x64","main-b"]',
+     [MAIN_ONLY], RNONE + ["::warning::"], calls=0, ml="main-a", mld="main-b", pl="pr-tier")
+case("R10 same-repository pull request, the queue label set too: only the pull request label",
+     WIN, PR_SELF, PR_SELF_D, ["::notice::", PR_NOTE], QNONE + ["::warning::"], ql="merge-queue", pl="pr-tier", **SAME_PR)
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)
