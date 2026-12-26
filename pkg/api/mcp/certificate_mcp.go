@@ -19,6 +19,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -251,11 +252,18 @@ func (r *ToolRegistry) handleCertificateGetCA(ctx context.Context, svc service.C
 	}, nil
 }
 
-// handleCertificateGetTLSConfig handles the quicbaas_certificate_get_tls_config tool.
+// handleCertificateGetTLSConfig handles the quicbaas_certificate_get_tls_config
+// tool. An argument the tool's schema does not define, such as the removed
+// min_version, is refused.
 func (r *ToolRegistry) handleCertificateGetTLSConfig(ctx context.Context, svc service.CertificateService, args map[string]interface{}) (interface{}, error) {
+	for _, name := range toolArgNames(args) {
+		if _, ok := CertificateGetTLSConfigTool.InputSchema.Properties[name]; !ok {
+			return nil, api.NewInvalidInputError(fmt.Sprintf("unknown argument %q", name))
+		}
+	}
+
 	req := &service.GetTLSConfigRequest{
 		ServerName: getString(args, "server_name"),
-		MinVersion: getString(args, "min_version"),
 	}
 
 	// Parse boolean flags
@@ -276,7 +284,6 @@ func (r *ToolRegistry) handleCertificateGetTLSConfig(ctx context.Context, svc se
 		"configured": resp.Config != nil,
 	}
 	if resp.Config != nil {
-		result["min_version"] = resp.Config.MinVersion
 		result["server_name"] = resp.Config.ServerName
 	}
 

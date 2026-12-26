@@ -830,6 +830,14 @@ func TestHandleGetCACertificate(t *testing.T) {
 // Test HandleGetTLSConfig
 // =============================================================================
 
+// acceptingTLSConfigService answers every GetTLSConfig, so a refusal in a test
+// is the handler's.
+func acceptingTLSConfigService() *MockCertificateService {
+	svc := &MockCertificateService{}
+	svc.On("GetTLSConfig", mock.Anything, mock.Anything).Return(&service.GetTLSConfigResponse{Config: &tls.Config{}}, nil).Maybe()
+	return svc
+}
+
 func TestHandleGetTLSConfig(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -844,15 +852,13 @@ func TestHandleGetTLSConfig(t *testing.T) {
 				ServerName:        "example.com",
 				RequireClientCert: true,
 				IsServer:          true,
-				MinVersion:        "1.3",
 			},
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				mockCertSvc := &MockCertificateService{}
 				mockCertSvc.On("GetTLSConfig", mock.Anything, mock.MatchedBy(func(req *service.GetTLSConfigRequest) bool {
 					return req.ServerName == "example.com" &&
 						req.RequireClientCert == true &&
-						req.IsServer == true &&
-						req.MinVersion == "1.3"
+						req.IsServer == true
 				})).Return(&service.GetTLSConfigResponse{
 					Config: &tls.Config{},
 				}, nil).Once()
@@ -888,7 +894,7 @@ func TestHandleGetTLSConfig(t *testing.T) {
 		{
 			name: "get TLS config with minimal settings",
 			body: GetTLSConfigRESTRequest{
-				MinVersion: "1.2",
+				ServerName: "example.com",
 			},
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				mockCertSvc := &MockCertificateService{}
@@ -910,6 +916,23 @@ func TestHandleGetTLSConfig(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Contains(t, errResp.Error, "invalid JSON")
 			},
+		},
+		{
+			name:           "min_version is an unknown field",
+			body:           `{"server_name":"example.com","min_version":"1.3"}`,
+			setupMock:      func(m *testutil.MockQuicBaaS) { m.CertificateSvc = acceptingTLSConfigService() },
+			expectedStatus: http.StatusBadRequest,
+			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
+				var errResp ErrorResponse
+				assert.NoError(t, json.NewDecoder(w.Body).Decode(&errResp))
+				assert.Contains(t, errResp.Error, "min_version")
+			},
+		},
+		{
+			name:           "data after the JSON body",
+			body:           `{"server_name":"example.com"}{"min_version":"1.2"}`,
+			setupMock:      func(m *testutil.MockQuicBaaS) { m.CertificateSvc = acceptingTLSConfigService() },
+			expectedStatus: http.StatusBadRequest,
 		},
 		{
 			name: "certificate service not available",

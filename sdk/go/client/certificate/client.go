@@ -160,12 +160,12 @@ type GetCABundleResponse struct {
 	BundlePEM string `json:"bundle_pem"`
 }
 
-// GetTLSConfigRequest contains parameters for TLS configuration.
+// GetTLSConfigRequest contains parameters for TLS configuration. The
+// configuration is always TLS 1.3, so there is no version to ask for.
 type GetTLSConfigRequest struct {
 	ServerName        string `json:"server_name,omitempty"`
 	RequireClientCert bool   `json:"require_client_cert,omitempty"`
 	IsServer          bool   `json:"is_server,omitempty"`
-	MinVersion        string `json:"min_version,omitempty"` // "1.2", "1.3"
 }
 
 // GetTLSConfigResponse contains the TLS configuration.
@@ -388,10 +388,6 @@ func (c *client) GetTLSConfig(ctx context.Context, req *GetTLSConfigRequest) (*G
 		req = &GetTLSConfigRequest{}
 	}
 
-	if err := validateGetTLSConfigRequest(req); err != nil {
-		return nil, err
-	}
-
 	resp, err := c.transport.Request(ctx, serviceName, "GetTLSConfig", req)
 	if err != nil {
 		return nil, err
@@ -579,20 +575,6 @@ func validateVerifyCertificateRequest(req *VerifyCertificateRequest) error {
 	}
 	if req.CertificatePEM == "" {
 		return errors.NewInvalidInput("certificate.VerifyCertificate", "certificate PEM is required")
-	}
-	return nil
-}
-
-func validateGetTLSConfigRequest(req *GetTLSConfigRequest) error {
-	if req.MinVersion != "" {
-		switch req.MinVersion {
-		case "1.2", "1.3":
-			// Valid min version
-		default:
-			return errors.NewInvalidInput("certificate.GetTLSConfig", "invalid TLS min version").
-				WithContext("min_version", req.MinVersion).
-				WithContext("valid_values", []string{"1.2", "1.3"})
-		}
 	}
 	return nil
 }

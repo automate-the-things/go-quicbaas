@@ -292,7 +292,6 @@ func (h *certificateHandler) handleGetTLSConfig(ctx context.Context, client pb.C
 		ServerName:        sdkReq.ServerName,
 		RequireClientCert: sdkReq.RequireClientCert,
 		IsServer:          sdkReq.IsServer,
-		MinVersion:        tlsVersionToProto(sdkReq.MinVersion),
 	}
 
 	if _, err := client.GetTLSConfig(ctx, pbReq); err != nil {
@@ -329,17 +328,5 @@ func certKeyAlgToProto(alg string) pb.CertKeyAlgorithm {
 		return pb.CertKeyAlgorithm_CERT_KEY_ALG_RSA
 	default:
 		return pb.CertKeyAlgorithm_CERT_KEY_ALG_UNSPECIFIED
-	}
-}
-
-// tlsVersionToProto converts the SDK TLS-version string to the proto enum.
-func tlsVersionToProto(version string) pb.TLSVersion {
-	switch version {
-	case "1.2":
-		return pb.TLSVersion_TLS_VERSION_1_2
-	case "1.3":
-		return pb.TLSVersion_TLS_VERSION_1_3
-	default:
-		return pb.TLSVersion_TLS_VERSION_UNSPECIFIED
 	}
 }

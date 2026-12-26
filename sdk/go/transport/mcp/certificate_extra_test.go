@@ -18,6 +18,7 @@
 package mcp
 
 import (
+	"crypto/tls"
 	"testing"
 	"time"
 
@@ -110,10 +111,9 @@ func TestCertificateGetTLSConfigNotConfigured(t *testing.T) {
 
 func TestCertificateGetTLSConfigDefaultsAndClientAuth(t *testing.T) {
 	h := newCertHandler(t)
-	// is_server + require_client_cert and an explicit 1.2 min version.
 	out, err := h.transformResponse("GetTLSConfig",
 		&certificate.GetTLSConfigRequest{
-			ServerName: "svc", MinVersion: "1.2", IsServer: true, RequireClientCert: true},
+			ServerName: "svc", IsServer: true, RequireClientCert: true},
 		map[string]interface{}{"configured": true})
 	if err != nil {
 		t.Fatalf("transformResponse: %v", err)
@@ -121,6 +121,12 @@ func TestCertificateGetTLSConfigDefaultsAndClientAuth(t *testing.T) {
 	cfg := out.(*certificate.GetTLSConfigResponse).Config
 	if cfg.ServerName != "svc" {
 		t.Errorf("server name = %q", cfg.ServerName)
+	}
+	if cfg.MinVersion != tls.VersionTLS13 {
+		t.Errorf("min version = %#x, want TLS 1.3", cfg.MinVersion)
+	}
+	if cfg.ClientAuth != tls.RequireAndVerifyClientCert {
+		t.Errorf("client auth = %v", cfg.ClientAuth)
 	}
 }
 

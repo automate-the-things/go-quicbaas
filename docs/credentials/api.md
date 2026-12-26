@@ -398,7 +398,6 @@ message GetTLSConfigRequest {
   string server_name = 1;
   bool require_client_cert = 2;
   bool is_server = 3;
-  string min_version = 4;  // "1.2", "1.3"
 }
 
 message GetTLSConfigResponse {
@@ -409,7 +408,6 @@ message GetTLSConfigResponse {
   bytes key_pem = 3;
   string server_name = 4;
   bool client_auth_required = 5;
-  string min_version = 6;
 }
 ```
 

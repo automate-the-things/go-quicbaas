@@ -18,6 +18,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -568,54 +569,24 @@ func TestCertificateService_GetTLSConfig(t *testing.T) {
 	svc := NewCertificateService(caServiceMock)
 	ctx := systemTenantCtx()
 
-	t.Run("success with nil request", func(t *testing.T) {
-		resp, err := svc.GetTLSConfig(ctx, nil)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if resp.Config == nil {
-			t.Error("expected TLS config")
-		}
-	})
-
-	t.Run("success with TLS 1.3", func(t *testing.T) {
-		resp, err := svc.GetTLSConfig(ctx, &GetTLSConfigRequest{
-			ServerName: "test.example.com",
-			MinVersion: "1.3",
-			IsServer:   true,
+	for name, req := range map[string]*GetTLSConfigRequest{
+		"nil request": nil,
+		"server":      {ServerName: "test.example.com", IsServer: true},
+		"client":      {RequireClientCert: true},
+	} {
+		t.Run("TLS 1.3 for "+name, func(t *testing.T) {
+			resp, err := svc.GetTLSConfig(ctx, req)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if resp.Config == nil {
+				t.Fatal("expected TLS config")
+			}
+			if resp.Config.MinVersion != tls.VersionTLS13 {
+				t.Errorf("min version = %#x, want TLS 1.3", resp.Config.MinVersion)
+			}
 		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if resp.Config == nil {
-			t.Error("expected TLS config")
-		}
-	})
-
-	t.Run("success with TLS 1.2", func(t *testing.T) {
-		resp, err := svc.GetTLSConfig(ctx, &GetTLSConfigRequest{
-			MinVersion:        "1.2",
-			RequireClientCert: true,
-		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if resp.Config == nil {
-			t.Error("expected TLS config")
-		}
-	})
-
-	t.Run("success with unknown version", func(t *testing.T) {
-		resp, err := svc.GetTLSConfig(ctx, &GetTLSConfigRequest{
-			MinVersion: "unknown",
-		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if resp.Config == nil {
-			t.Error("expected TLS config")
-		}
-	})
+	}
 
 	t.Run("ca service error", func(t *testing.T) {
 		errMock := &mockCAService{
