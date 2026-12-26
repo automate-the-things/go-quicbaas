@@ -27,7 +27,7 @@ import (
 
 // startSealedRESTServer brings up the sealed-phase REST listener on the same
 // address the full boot will use, composed over the minimal sealed facade
-// and gated with the constant-sealed probe + the canonical REST allowlist.
+// and gated by go-qrdb's sealed-window listener gate + the canonical REST allowlist.
 // Only the barrier / ceremony / init / bootstrap / health surface is
 // reachable; everything else returns 503 with qrdb's sealed envelope.
 //
@@ -82,10 +82,10 @@ func (s *Server) startSealedRESTServer() error {
 	// discovery must work in every daemon state.
 	restServer.SetBootstrapService(service.NewBootstrapService(nil))
 
-	// Constant-sealed gate: this listener only ever serves the sealed
-	// window; it is torn down when the barrier unseals and the full boot
-	// replaces it.
-	restServer.SetSealedWindowGate(constantSealedProbe{}, s.OperationalProbe(),
+	// go-qrdb's gate for a listener of the sealed window: it serves the
+	// allowlist while the barrier is sealed and refuses every request once it
+	// unseals, until this listener is torn down and the full boot replaces it.
+	restServer.SetSealedWindowListenerGate(s.sealedListenerProbe(), s.OperationalProbe(),
 		sealedwindow.RESTAllowlist())
 
 	// Allowlisted routes quicbaas does not serve natively (officer
@@ -97,6 +97,10 @@ func (s *Server) startSealedRESTServer() error {
 	// The /health, /v1/health and /status aliases, which qrdb's sealed
 	// handler cannot answer without an admin service, are served by the
 	// REST server's own health and barrier-status handlers.
+	//
+	// This handler gates itself, behind the listener's gate, which holds the
+	// window's admission for the whole request. It therefore has a probe of
+	// its own: with the window's probe an unseal would wait for itself.
 	restServer.SetSealedWindowHandler(qrdbsdksrv.NewSealedWindowHandler(
 		s.qrdbBarrierServicer(), s.qrdbCeremonyServicer(), s.qrdbCredentialServicer(),
 		qrdbsdksrv.NewSealedWindowListenerProbe(liveSealedWindowProbe{sealed: s.sealedWindowNodeSealed},

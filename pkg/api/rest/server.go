@@ -356,6 +356,12 @@ type Server struct {
 	sealedProbe     qrdbserver.SealedWindowProbe
 	sealedAllowlist []string
 
+	// sealedListenerProbe is set on a listener that exists only while the
+	// node is sealed (SetSealedWindowListenerGate). setupRouter then installs
+	// qrdb's listener gate, which refuses every request once the barrier has
+	// unsealed, instead of the lifetime gate, which then passes them through.
+	sealedListenerProbe qrdbserver.SealedWindowListenerProbe
+
 	// sealedWindowHandler is qrdb's sealed REST surface
 	// (rest.NewSealedWindowHandler) over the node's own seal services. When
 	// set, setupRouter mounts it on every allowlisted route the native
@@ -554,7 +560,14 @@ func (s *Server) setupRouter() {
 	// mirror qrdb's pre-auth sealed surface (handlers enforce their own
 	// credentials, e.g. officer cert + nonce checks). Pass-through when the
 	// probe reports unsealed.
-	if s.sealedProbe != nil {
+	//
+	// A listener that exists only while sealed has its own gate instead: it
+	// serves the verbs qrdb reserves for such a listener, and refuses every
+	// request once the barrier has unsealed (SetSealedWindowListenerGate).
+	switch {
+	case s.sealedListenerProbe != nil:
+		r.Use(qrdbserver.SealedWindowListenerMiddleware(s.sealedListenerProbe, s.sealedAllowlist))
+	case s.sealedProbe != nil:
 		r.Use(qrdbserver.SealedWindowMiddleware(s.sealedProbe, s.sealedAllowlist))
 	}
 
