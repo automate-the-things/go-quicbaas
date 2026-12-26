@@ -822,6 +822,10 @@ type Server struct {
 	// the qrdb node releases it on shutdown.
 	sealStrategy qrdbsdk.SealingStrategy
 
+	// heldSealStrategy is a strategy seal.strategy auto built and the node was
+	// not given, because another strategy is recorded. This Server closes it.
+	heldSealStrategy qrdbsdk.SealingStrategy
+
 	// sealTPM2Backend is the open TPM2 backend held inside sealStrategy when the
 	// seal strategy is TPM-backed. It is shared with the PIN backend (P3) so the
 	// TPM is opened EXACTLY ONCE for both seal and PIN verification. Nil when the

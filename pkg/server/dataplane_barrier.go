@@ -269,7 +269,7 @@ func buildDataPlaneBarrierService(
 	// none strategy instead of the "passphrase" config default. For shamir the
 	// persisted threshold/total are returned too so the barrier registers the
 	// same M-of-N the init ceremony recorded.
-	strategy, threshold, totalShares, _, err := resolveBarrierStrategy(cfg, cfg.Seal.StrategyExplicit)
+	strategy, threshold, totalShares, fromMarker, err := resolveBarrierStrategy(cfg, cfg.Seal.StrategyExplicit)
 	if err != nil {
 		_ = pebble.Close()
 		return nil, nil, nil, nil, err
@@ -278,9 +278,11 @@ func buildDataPlaneBarrierService(
 	// Hardware/cloud strategies (tpm2/pkcs11/awskms/gcpkms/azurekv/vault) are
 	// supplied by go-xkms via the hardware factory registry
 	// (seal_factories.go). Software/none/shamir fall through to the pure-qrdb
-	// strategy builder below. buildHardwareSealStrategies returns (nil, nil)
-	// for the non-hardware IDs, which is the signal to use buildSealStrategies.
-	strategies, err := buildHardwareSealStrategies(cfg)
+	// strategy builder below. No strategies for the non-hardware IDs is the
+	// signal to use buildSealStrategies. Under auto the recorded strategy
+	// decides (see dataPlaneSealStrategies).
+	const rootKeyPath = "root-key"
+	strategies, strategy, err := dataPlaneSealStrategies(cfg, logger, backend, rootKeyPath, strategy, fromMarker)
 	if err != nil {
 		_ = pebble.Close()
 		return nil, nil, nil, nil, &DataPlaneBarrierError{Stage: "build hardware strategies", Cause: err}
@@ -299,7 +301,7 @@ func buildDataPlaneBarrierService(
 	// 4. Construct the StorageBarrier.
 	// ------------------------------------------------------------------ //
 	barrierCfg := qrdbsdk.BarrierConfig{
-		RootKeyPath: "root-key",
+		RootKeyPath: rootKeyPath,
 	}
 	if strategy == qrdbsdk.StrategyShamir {
 		barrierCfg.Shamir = &qrdbsdk.ShamirConfig{
@@ -315,9 +317,10 @@ func buildDataPlaneBarrierService(
 
 	// The actually-built primary strategy is authoritative for status/logging.
 	// Under `seal.strategy: auto` this surfaces the auto-selected tpm2 (or the
-	// passphrase fallback) rather than the literal "auto" sentinel.
+	// passphrase fallback) rather than the literal "auto" sentinel. A recorded
+	// hardware strategy is named even when only its placeholder was built.
 	effectiveStrategy := strategy
-	if len(strategies) > 0 {
+	if len(strategies) > 0 && !isHardwareStrategy(strategy) {
 		effectiveStrategy = strategies[0].ID()
 	}
 
