@@ -217,7 +217,7 @@ func TestOneTimeUse_AuthCode_ExpiredCodeIsConsumed(t *testing.T) {
 	if _, err := svc.ValidateAuthCode(ctx, "code-expired"); err == nil || dberrors.IsNotFound(err) {
 		t.Fatalf("ValidateAuthCode on an expired code: got %v, want an expired error", err)
 	}
-	if _, err := storage.GetAuthCode(ctx, "code-expired"); !dberrors.IsNotFound(err) {
+	if _, err := storage.TakeAuthCode(ctx, "code-expired"); !dberrors.IsNotFound(err) {
 		t.Fatalf("an expired code is still stored after validation: %v", err)
 	}
 }

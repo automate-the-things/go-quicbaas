@@ -948,7 +948,7 @@ func (s *BackendFederationStorage) DeleteUserLinks(ctx context.Context, userID u
 
 // BackendStateStorage implements StateStorage over the per-tenant routing
 // KVStore. State tokens are tenant-encoded (minted at BeginLogin where the
-// tenant is known) so GetState / DeleteState route to the owning tenant.
+// tenant is known) so TakeState routes to the owning tenant.
 type BackendStateStorage struct {
 	kv      interfaces.KVStore
 	tenants tenantLister
@@ -981,35 +981,6 @@ func (s *BackendStateStorage) SaveState(ctx context.Context, state *LoginState) 
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.state.save", Err: err}
 	}
 	return s.kv.Put(ctx, fedStateKey(state.Nonce), data)
-}
-
-// GetState decodes the tenant from the token, routes, and returns the state if
-// not expired.
-func (s *BackendStateStorage) GetState(ctx context.Context, token string) (*LoginState, error) {
-	tenantID, fullToken := decodeTenantID(token)
-	ctx = withTenant(ctx, tenantID)
-	data, err := s.kv.Get(ctx, fedStateKey(fullToken))
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return nil, ErrStateNotFound
-		}
-		return nil, err
-	}
-	var state LoginState
-	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.state.get", Err: err}
-	}
-	if state.IsExpired() {
-		return nil, ErrStateExpired
-	}
-	return &state, nil
-}
-
-// DeleteState decodes the tenant and removes the state.
-func (s *BackendStateStorage) DeleteState(ctx context.Context, token string) error {
-	tenantID, fullToken := decodeTenantID(token)
-	ctx = withTenant(ctx, tenantID)
-	return s.kv.Delete(ctx, fedStateKey(fullToken))
 }
 
 // TakeState decodes the tenant, reads the state and removes it with a guarded

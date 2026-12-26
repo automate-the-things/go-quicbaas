@@ -285,18 +285,15 @@ func TestBackendStorage_AuthCodeOperations(t *testing.T) {
 	err := storage.StoreAuthCode(ctx, authCode)
 	require.NoError(t, err)
 
-	// Get
-	retrieved, err := storage.GetAuthCode(ctx, authCode.Code)
+	// Take
+	retrieved, err := storage.TakeAuthCode(ctx, authCode.Code)
 	require.NoError(t, err)
 	assert.Equal(t, authCode.Code, retrieved.Code)
 	assert.Equal(t, authCode.ClientID, retrieved.ClientID)
 
-	// Delete
-	err = storage.DeleteAuthCode(ctx, authCode.Code)
-	require.NoError(t, err)
-
-	_, err = storage.GetAuthCode(ctx, authCode.Code)
-	assert.Error(t, err)
+	// The take consumed it
+	_, err = storage.TakeAuthCode(ctx, authCode.Code)
+	assert.True(t, dberrors.IsNotFound(err), "second take: got %v, want a not-found error", err)
 }
 
 func TestBackendStorage_PolicyCRUD(t *testing.T) {
@@ -1274,9 +1271,9 @@ func TestFederationManager_BeginLogin_BackendStateRoundTrip(t *testing.T) {
 	if got := parsed.Query().Get("state"); got != redirect.State {
 		t.Fatalf("AuthURL state = %q, want %q", got, redirect.State)
 	}
-	state, err := stateStorage.GetState(context.Background(), redirect.State)
+	state, err := stateStorage.TakeState(context.Background(), redirect.State)
 	if err != nil {
-		t.Fatalf("GetState(redirect.State) failed: %v", err)
+		t.Fatalf("TakeState(redirect.State) failed: %v", err)
 	}
 	if state.ProviderID != provider.ID {
 		t.Fatalf("state ProviderID = %q, want %q", state.ProviderID, provider.ID)
@@ -2316,7 +2313,7 @@ func TestBackendStorage_ValidateClientSecret(t *testing.T) {
 }
 
 // =============================================================================
-// Storage Backend - StoreAuthCode and GetAuthCode
+// Storage Backend - StoreAuthCode and TakeAuthCode
 // =============================================================================
 
 func TestBackendStorage_AuthCodeOps_Boost(t *testing.T) {
@@ -2340,10 +2337,10 @@ func TestBackendStorage_AuthCodeOps_Boost(t *testing.T) {
 		t.Fatalf("StoreAuthCode failed: %v", err)
 	}
 
-	// Get auth code
-	retrieved, err := storage.GetAuthCode(ctx, code.Code)
+	// Take auth code
+	retrieved, err := storage.TakeAuthCode(ctx, code.Code)
 	if err != nil {
-		t.Fatalf("GetAuthCode failed: %v", err)
+		t.Fatalf("TakeAuthCode failed: %v", err)
 	}
 
 	if retrieved.Code != code.Code {
@@ -2497,10 +2494,10 @@ func TestBackendStorage_UpdateTenant_NotFound(t *testing.T) {
 // BackendStorage no longer persists users (qrdb owns the user record).
 
 // =============================================================================
-// Storage Backend - DeleteAuthCode
+// Storage Backend - TakeAuthCode consumes the code
 // =============================================================================
 
-func TestBackendStorage_DeleteAuthCode(t *testing.T) {
+func TestBackendStorage_TakeAuthCode_Consumes(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore91()
 	storage := NewBackendStorage(kv)
@@ -2517,15 +2514,19 @@ func TestBackendStorage_DeleteAuthCode(t *testing.T) {
 		t.Fatalf("StoreAuthCode failed: %v", err)
 	}
 
-	// Delete auth code
-	if err := storage.DeleteAuthCode(ctx, code.Code); err != nil {
-		t.Fatalf("DeleteAuthCode failed: %v", err)
+	// Take auth code
+	retrieved, err := storage.TakeAuthCode(ctx, code.Code)
+	if err != nil {
+		t.Fatalf("TakeAuthCode failed: %v", err)
+	}
+	if retrieved.Code != code.Code {
+		t.Errorf("expected code %s, got %s", code.Code, retrieved.Code)
 	}
 
-	// Verify deleted
-	_, err := storage.GetAuthCode(ctx, code.Code)
-	if err == nil {
-		t.Error("expected error for deleted auth code")
+	// The take consumed it
+	_, err = storage.TakeAuthCode(ctx, code.Code)
+	if !dberrors.IsNotFound(err) {
+		t.Errorf("second TakeAuthCode error = %v, want a not-found error", err)
 	}
 }
 
@@ -3670,15 +3671,15 @@ func TestBackendStorage_UpdateQuota_Update(t *testing.T) {
 	}
 }
 
-// Test GetAuthCode not found
-func TestBackendStorage_GetAuthCode_NotFound(t *testing.T) {
+// Test TakeAuthCode not found
+func TestBackendStorage_TakeAuthCode_NotFound(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore91()
 	storage := NewBackendStorage(kv)
 
-	_, err := storage.GetAuthCode(ctx, "non-existent-code")
-	if err == nil {
-		t.Error("expected error for non-existent auth code")
+	_, err := storage.TakeAuthCode(ctx, "non-existent-code")
+	if !dberrors.IsNotFound(err) {
+		t.Errorf("TakeAuthCode error = %v, want a not-found error", err)
 	}
 }
 
@@ -3772,7 +3773,7 @@ func TestBackendStorage_DeleteExpiredTokens_NoExpired(t *testing.T) {
 	}
 }
 
-// Test StoreAuthCode and DeleteAuthCode roundtrip
+// Test StoreAuthCode and TakeAuthCode roundtrip
 func TestBackendStorage_AuthCode_Roundtrip(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore91()
@@ -3792,24 +3793,19 @@ func TestBackendStorage_AuthCode_Roundtrip(t *testing.T) {
 		t.Fatalf("StoreAuthCode failed: %v", err)
 	}
 
-	// Get
-	retrieved, err := storage.GetAuthCode(ctx, code.Code)
+	// Take
+	retrieved, err := storage.TakeAuthCode(ctx, code.Code)
 	if err != nil {
-		t.Fatalf("GetAuthCode failed: %v", err)
+		t.Fatalf("TakeAuthCode failed: %v", err)
 	}
 	if retrieved.Code != code.Code {
 		t.Errorf("expected code %s, got %s", code.Code, retrieved.Code)
 	}
 
-	// Delete
-	if err := storage.DeleteAuthCode(ctx, code.Code); err != nil {
-		t.Fatalf("DeleteAuthCode failed: %v", err)
-	}
-
-	// Verify deleted
-	_, err = storage.GetAuthCode(ctx, code.Code)
-	if err == nil {
-		t.Error("expected error for deleted auth code")
+	// The take consumed it
+	_, err = storage.TakeAuthCode(ctx, code.Code)
+	if !dberrors.IsNotFound(err) {
+		t.Errorf("second TakeAuthCode error = %v, want a not-found error", err)
 	}
 }
 
@@ -4313,9 +4309,9 @@ func TestBackendStorage_StoreAuthCode_Roundtrip91(t *testing.T) {
 	}
 
 	// Retrieve
-	retrieved, err := storage.GetAuthCode(ctx, code.Code)
+	retrieved, err := storage.TakeAuthCode(ctx, code.Code)
 	if err != nil {
-		t.Fatalf("GetAuthCode failed: %v", err)
+		t.Fatalf("TakeAuthCode failed: %v", err)
 	}
 
 	if retrieved.Code != code.Code {
