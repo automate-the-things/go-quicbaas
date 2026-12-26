@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -21,10 +23,23 @@ import (
 
 // The permission a service's role must hold for the launcher to read a
 // parameter it references: the one the parameters read route requires of
-// any caller.
+// any caller, and no rule may deny it on the parameter's path.
+//
+// The path is asked as the resource "parameters:<path>", the form the
+// parameter store's policies name it in, once with the read route's action
+// "read" and once with the store's own "parameter:read": a policy may write
+// a rule on the path with either, so a deny of either refuses. With no ABAC
+// rule on the path, RBAC decides, and it matches a permission's resource
+// exactly: a role that holds the plain parameters read permission, already
+// asked, is answered a *qrdbsdk.PermissionDeniedError for the path. That
+// answer means no rule names the path, and the plain permission covers
+// every path, so it is not a refusal. An ABAC deny, and any other error,
+// refuses.
 const (
-	serviceConfigResource = "parameters"
-	serviceConfigAction   = "read"
+	serviceConfigResource     = "parameters"
+	serviceConfigAction       = "read"
+	serviceConfigPathResource = serviceConfigResource + ":"
+	serviceConfigPathAction   = "parameter:read"
 )
 
 // serviceParameterReader reads one parameter in the tenant the context
@@ -140,7 +155,8 @@ func (l *containerLauncher) deliverConfig(svc *serviceplane.Service, spec *orche
 
 // ResolveConfig resolves each reference in the service's own tenant, as
 // the principal the service's role is bound to: the role must hold the
-// parameters read permission (go-qrdb's PDP decides), and the value is
+// parameters read permission and no rule may deny it on the parameter's
+// path (go-qrdb's PDP decides both), and the value is
 // read from the tenant's parameter store. An environment reference
 // answers the value; a volume reference writes it, read-only, as one file
 // named by the parameter path's last segment into a private directory
@@ -181,8 +197,8 @@ func (c *serviceConfig) resolve(ctx context.Context, refs []orchestration.Contai
 		if subjectErr != nil {
 			return nil, unresolved(subjectErr)
 		}
-		if err := c.launcher.authorizer.Authorize(tenantCtx, subject, serviceConfigResource, serviceConfigAction); err != nil {
-			return nil, unresolved(fmt.Errorf("role %q may not read parameters: %w", c.svc.Manifest.Role, err))
+		if err := c.authorizeRead(tenantCtx, subject, ref.Path); err != nil {
+			return nil, unresolved(err)
 		}
 		resp, err := reader.GetParameter(tenantCtx, &interfaces.GetParameterRequest{Path: ref.Path, WithDecryption: true})
 		if err != nil {
@@ -208,6 +224,53 @@ func (c *serviceConfig) resolve(ctx context.Context, refs []orchestration.Contai
 		})
 	}
 	return out, nil
+}
+
+// authorizeRead decides whether subject, the principal the service's role
+// is bound to, may read the parameter at path: the path must be in the
+// store's canonical form, the role must hold the parameters read
+// permission, and no rule may deny it on the path (see
+// serviceConfigPathResource).
+func (c *serviceConfig) authorizeRead(ctx context.Context, subject *iam.Subject, path string) error {
+	if err := checkParameterPath(path); err != nil {
+		return err
+	}
+	role := c.svc.Manifest.Role
+	if err := c.launcher.authorizer.Authorize(ctx, subject, serviceConfigResource, serviceConfigAction); err != nil {
+		return fmt.Errorf("role %q may not read parameters: %w", role, err)
+	}
+	for _, action := range []string{serviceConfigAction, serviceConfigPathAction} {
+		err := c.launcher.authorizer.Authorize(ctx, subject, serviceConfigPathResource+path, action)
+		if err == nil || noRuleNamesPath(err) {
+			continue
+		}
+		return fmt.Errorf("role %q may not read parameter %q (%s): %w", role, path, action, err)
+	}
+	return nil
+}
+
+// noRuleNamesPath reports whether err is RBAC's answer that no permission
+// names a path resource, and no ABAC deny.
+func noRuleNamesPath(err error) bool {
+	var rbacDenied *qrdbsdk.PermissionDeniedError
+	var abacDenied *qrdbsdk.ABACPolicyDeniedError
+	return errors.As(err, &rbacDenied) && !errors.As(err, &abacDenied)
+}
+
+// checkParameterPath refuses a path that is not in the parameter store's
+// canonical form: it starts with "/", does not end with "/", and holds no
+// empty, "." or ".." segment. Another spelling of a path could otherwise
+// pass a rule written on that path. The path is never rewritten.
+func checkParameterPath(p string) error {
+	if !strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/") {
+		return fmt.Errorf("parameter path %q is not in the store's form: it must start with \"/\" and not end with \"/\"", p)
+	}
+	for _, seg := range strings.Split(p[1:], "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("parameter path %q is not in the store's form: it holds an empty, \".\" or \"..\" segment", p)
+		}
+	}
+	return nil
 }
 
 // reader answers the parameter store, refusing when none is attached.

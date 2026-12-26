@@ -27,7 +27,7 @@ race shards already run, and keeps its integration-only files.
 | `pkg/storage/memory` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
 | `pkg/watch` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
 | `test/benchmark` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
-| `cmd/quicbaasd` | ci.yml `integration`, shard `rest1` (the compose command's `CMD_E2E_PKGS`) |
+| `cmd/quicbaasd` | ci.yml `integration`, shard `rest1-2` (the compose command's `CMD_E2E_PKGS`) |
 | `internal/containerruntime` | None. It needs a privileged container, a local registry and cgo (`make integration-test-containerruntime`, Docker). The integration image builds with `CGO_ENABLED=0`, and no CI runner grants a privileged container. |
 
 `INTEGRATION_TAGGED_PKGS` in the Makefile lists the packages that the
@@ -41,13 +41,13 @@ tag does not compile in a shard, so no shard runs it.
 
 | Package | CI job, or why none |
 |---|---|
-| `test/integration/seal` | Shard `rest1` runs the files tagged only `integration`. The `awskms`, `pkcs11`, `tpm2` and `vault` files need emulators or SoftHSM2 and swtpm (`make integration-test-seal`, `make integration-test-seal-hardware`), and no CI job starts those. |
+| `test/integration/seal` | Shard `rest1-1` runs the files tagged only `integration`. The `awskms`, `pkcs11`, `tpm2` and `vault` files need emulators or SoftHSM2 and swtpm (`make integration-test-seal`, `make integration-test-seal-hardware`), and no CI job starts those. |
 | `test/integration/tenantbarrier` | Nightly `tenantbarrier-integration` (`make integration-test-tenantbarrier`). It needs the seal-enabled harness (`docker-compose.seal.yml`), so the shards drop it. |
 | `test/integration/agent` | None. It needs an Ollama model backend (`make integration-test-agent`). The shards run the Ollama phase only with `QUICBAAS_TEST_OLLAMA`, which no CI job sets. |
 | `test/integration/agents` | None. It needs host OIDC credentials for real agents (`make integration-test-agents`), and CI holds no credentials. |
 | `test/integration/fleet_runtime` | None. It needs an Ollama model, qwen3:1.7b (`make integration-test-fleet-runtime`). |
 | `test/integration/containerruntime` | None. It needs cgo and a privileged container with a local registry (`make integration-test-containerruntime`). |
-| `test/integration/signalbridge` | Shard `rest1` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
+| `test/integration/signalbridge` | Shard `rest1-2` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
 | `test/integration/orchestration_gpu` | None. It needs an NVIDIA GPU and Ollama (`make integration-test-orchestration-gpu`). |
 
 ## Go SDK suites
