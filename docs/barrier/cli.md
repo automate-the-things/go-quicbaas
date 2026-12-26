@@ -31,7 +31,7 @@ quicbaas barrier unseal         --passphrase-stdin | --passphrase <pp>
 quicbaas barrier seal           [--so-pin-stdin]              (SO PIN; required with a PIN backend -- #946)
                                 [-y | --assume-yes]           (pair with --so-pin-stdin)
 quicbaas barrier recovery generate
-                                --threshold N --total M
+                                --threshold M
                                 [--so-pin-file <path>|-]
 ```
 
@@ -153,8 +153,7 @@ CLI-side validation lives in the verbs' run functions ([`cmd/quicbaas/barrier.go
 |------|---------|-------|
 | `--passphrase` empty | `unseal` | `errors.ErrInvalidInput` |
 | `--so-pin` or `--user-pin` (a PIN on argv) | every barrier verb | `unknown flag` (#226) |
-| `--threshold` / `--total` not paired | `recovery generate` | `errors.ErrInvalidInput` |
-| `--threshold < 2` or `--total < --threshold` | `recovery generate` | `errors.ErrInvalidInput` |
+| `--threshold` missing or `< 2` | `recovery generate` | `errors.ErrInvalidInput` |
 
 ---
 
@@ -293,8 +292,11 @@ quicbaasd init --barrier-strategy none
 ### Disaster-recovery key set
 
 ```bash
-quicbaas barrier recovery generate --threshold 3 --total 5 --so-pin-file /run/secrets/so-pin
+quicbaas barrier recovery generate --threshold 3 --so-pin-file /run/secrets/so-pin
 ```
+
+The command takes no total: one key is sealed to each enrolled recovery officer,
+and `--threshold` of them are needed to recover.
 
 ### Enable-encryption
 

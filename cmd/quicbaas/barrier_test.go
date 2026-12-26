@@ -435,6 +435,35 @@ func TestBarrierRecoveryGenerate_Success(t *testing.T) {
 	assert.Contains(t, out.String(), "RECOVERY KEYS GENERATED")
 }
 
+// TestBarrierRecoveryGenerate_SuiteFlags runs the verb with the flags the CLI
+// integration suite sends: --threshold, with the SO PIN in the environment.
+// One key goes to each enrolled recovery officer, so a total is not a flag.
+func TestBarrierRecoveryGenerate_SuiteFlags(t *testing.T) {
+	t.Setenv(soPINEnv, "")
+	t.Setenv(barrierSOPINEnv, "SO123")
+
+	run := func(fc *fakeBarrierClient, args ...string) error {
+		defer resetBarrierFlags()
+		defer withFakeBarrier(fc)()
+		cmd := newBarrierRecoveryGenerateCommand()
+		cmd.SetArgs(args)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		return cmd.Execute()
+	}
+
+	accepted := &fakeBarrierClient{}
+	require.NoError(t, run(accepted, "--threshold", "2"))
+	require.NotNil(t, accepted.lastGenRecoveryReq)
+	assert.Equal(t, 2, accepted.lastGenRecoveryReq.Threshold)
+	assert.Equal(t, "SO123", string(accepted.lastGenRecoveryReq.SOPin))
+
+	refused := &fakeBarrierClient{}
+	require.ErrorContains(t, run(refused, "--threshold", "2", "--total", "3"), "unknown flag: --total")
+	assert.Nil(t, refused.lastGenRecoveryReq, "no request may be sent")
+}
+
 // =============================================================================
 // recovery recover
 // =============================================================================

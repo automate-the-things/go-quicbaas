@@ -248,17 +248,17 @@ func BarrierRemovedVerbCommand(args ...string) CommandDef {
 // =============================================================================
 
 // BarrierRecoveryGenerateCommand builds the canonical recovery generate verb:
-// `barrier recovery generate --threshold <M> --total <N>`, with
-// defaultBarrierSOPin in the environment. The per-test daemon provisions that
+// `barrier recovery generate --threshold <M>`, with defaultBarrierSOPin in the
+// environment. There is no total: one key goes to each enrolled recovery
+// officer. The per-test daemon provisions that
 // PIN at init and the server verifies it on recovery generate as it does on
 // seal, so the verb sends it to reach the recovery distributor.
-func BarrierRecoveryGenerateCommand(threshold, total int) CommandDef {
+func BarrierRecoveryGenerateCommand(threshold int) CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("barrier recovery generate (SO PIN in env) %d-of-%d", threshold, total),
+		Name: fmt.Sprintf("barrier recovery generate (SO PIN in env) threshold=%d", threshold),
 		Args: []string{
 			"barrier", "recovery", "generate",
 			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
 		},
 		Env:            barrierSealSOPinEnv(),
 		ExpectSuccess:  true,
@@ -268,16 +268,15 @@ func BarrierRecoveryGenerateCommand(threshold, total int) CommandDef {
 }
 
 // BarrierRecoveryGenerateWithoutSOPinCommand builds the recovery generate verb
-// with the same threshold/total pair as BarrierRecoveryGenerateCommand but no
+// with the same threshold as BarrierRecoveryGenerateCommand but no
 // SO PIN. The server refuses it at the SO-PIN check, before the request
 // reaches the recovery distributor.
-func BarrierRecoveryGenerateWithoutSOPinCommand(threshold, total int) CommandDef {
+func BarrierRecoveryGenerateWithoutSOPinCommand(threshold int) CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("barrier recovery generate (no SO PIN) %d-of-%d", threshold, total),
+		Name: fmt.Sprintf("barrier recovery generate (no SO PIN) threshold=%d", threshold),
 		Args: []string{
 			"barrier", "recovery", "generate",
 			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
 		},
 		ExpectSuccess:  false,
 		Timeout:        30 * time.Second,
@@ -293,7 +292,6 @@ func BarrierRecoveryGenerateBadThresholdCommand() CommandDef {
 		Args: []string{
 			"barrier", "recovery", "generate",
 			"--threshold", "1",
-			"--total", "3",
 		},
 		ExpectSuccess:  false,
 		ExpectError:    []string{"--threshold must be >= 2"},

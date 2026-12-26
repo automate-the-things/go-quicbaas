@@ -1368,7 +1368,7 @@ func TestBarrierEmbeddedDispatch(t *testing.T) {
 		cmd  func(t *testing.T) CommandDef
 	}{
 		{"unseal", func(*testing.T) CommandDef { return BarrierUnsealCommand("not-the-root-secret") }},
-		{"recovery_generate", func(*testing.T) CommandDef { return BarrierRecoveryGenerateCommand(2, 3) }},
+		{"recovery_generate", func(*testing.T) CommandDef { return BarrierRecoveryGenerateCommand(2) }},
 	}
 	for _, tc := range refused {
 		tc := tc
@@ -1553,7 +1553,7 @@ func TestBarrierRecovery_Dispatch(t *testing.T) {
 		// 2. Without the SO PIN the server refuses recovery generate at the
 		//    PIN check, before the distributor, so its officers answer
 		//    never surfaces.
-		noPinOut, noPinErr, err := runner.Run(BarrierRecoveryGenerateWithoutSOPinCommand(2, 3))
+		noPinOut, noPinErr, err := runner.Run(BarrierRecoveryGenerateWithoutSOPinCommand(2))
 		require.Errorf(t, err,
 			"recovery generate without the SO PIN must be refused: stdout=%s stderr=%s",
 			noPinOut, noPinErr)
@@ -1563,7 +1563,7 @@ func TestBarrierRecovery_Dispatch(t *testing.T) {
 
 		// 3. recovery generate with the provisioned SO PIN → rejected: no
 		//    recovery officers enrolled.
-		stdout, stderr, err := runner.Run(BarrierRecoveryGenerateCommand(2, 3))
+		stdout, stderr, err := runner.Run(BarrierRecoveryGenerateCommand(2))
 		combined := stdout + stderr
 		require.Errorf(t, err,
 			"recovery generate without enrolled officers must be rejected: stdout=%s stderr=%s",
