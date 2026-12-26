@@ -332,7 +332,7 @@ func (h *IAMHandler) ListProviders(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantAdmin(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -395,7 +395,7 @@ func (h *IAMHandler) GetProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantAdmin(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -432,7 +432,7 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantAdmin(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -579,7 +579,7 @@ func (h *IAMHandler) DeleteProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantAdmin(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}

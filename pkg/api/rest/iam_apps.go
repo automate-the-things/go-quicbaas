@@ -37,7 +37,7 @@ func (h *IAMHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantAdmin(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -202,7 +202,7 @@ func (h *IAMHandler) GetApp(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, callerTenant, ok := h.server.urlTenantAdmin(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -253,7 +253,7 @@ func (h *IAMHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, callerTenant, ok := h.server.urlTenantAdmin(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -331,7 +331,7 @@ func (h *IAMHandler) DeleteApp(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, callerTenant, ok := h.server.urlTenantAdmin(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
