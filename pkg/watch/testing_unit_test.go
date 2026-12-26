@@ -16,6 +16,7 @@ package watch
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,6 +47,55 @@ func TestMockWatchStream_Send(t *testing.T) {
 	responses := stream.getResponses()
 	require.Len(t, responses, 1)
 	assert.Equal(t, resp1, responses[0])
+}
+
+// TestMockWatchStream_SendCopiesTheEvent verifies a recorded response survives
+// the reuse of its event, as the manager's pool reuses it after Send.
+func TestMockWatchStream_SendCopiesTheEvent(t *testing.T) {
+	stream := newMockWatchStream()
+	event := &WatchEvent{
+		Type:     PUT,
+		Kv:       &KeyValue{Key: []byte("key-1"), Value: []byte("new-1")},
+		PrevKv:   &KeyValue{Key: []byte("key-1"), Value: []byte("old-1")},
+		Revision: 1,
+	}
+	resp := &WatchResponse{WatchID: 7, Events: []*WatchEvent{event, nil}, Revision: 1}
+	require.NoError(t, stream.Send(resp))
+
+	copy(event.Kv.Value, "XXXXX")
+	event.PrevKv.Key = []byte("key-2")
+	event.Type, event.Revision = DELETE, 2
+	event.Kv, event.PrevKv = &KeyValue{Key: []byte("key-2")}, nil
+	resp.Events[1] = event
+	resp.WatchID = 8
+
+	responses := stream.getResponses()
+	require.Len(t, responses, 1)
+	assert.Equal(t, &WatchResponse{
+		WatchID: 7,
+		Events: []*WatchEvent{{
+			Type:     PUT,
+			Kv:       &KeyValue{Key: []byte("key-1"), Value: []byte("new-1")},
+			PrevKv:   &KeyValue{Key: []byte("key-1"), Value: []byte("old-1")},
+			Revision: 1,
+		}, nil},
+		Revision: 1,
+	}, responses[0])
+}
+
+// TestMockWatchStream_WaitForResponses verifies the wait ends with the
+// expected delivery, and at its timeout without one.
+func TestMockWatchStream_WaitForResponses(t *testing.T) {
+	stream := newMockWatchStream()
+	assert.Empty(t, stream.waitForResponses(1, 5*time.Millisecond))
+
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		_ = stream.Send(&WatchResponse{WatchID: 1})
+	}()
+	responses := stream.waitForResponses(1, mockDeliveryTimeout)
+	require.Len(t, responses, 1)
+	assert.Equal(t, int64(1), responses[0].WatchID)
 }
 
 // TestMockWatchStream_SendMultiple verifies multiple responses.
