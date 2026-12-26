@@ -63,6 +63,14 @@ them a piece of go-quicbaas uses follows from whose data it touches:
 - An own store takes its tenant from the call as it was authorized, never from
   a request field. A call with no identity or no tenant is refused before a
   store is opened.
+- That rule has no exception on the embedded client, and none for secrets. A
+  call there with no identity, with no tenant, or with only the system tenant
+  bound is refused for a secret as it is for a parameter; no missing identity
+  is read as the platform (company ruling 2042). That the embedded transport is
+  no authorization boundary means that the embedding program chooses the
+  identity it binds, never that a call without one is the platform's own.
+  Start-up code, a test and an embedding application bind the service
+  principal, or an identity of their own, before the call.
 - No user or role is given a go-qrdb data permission so that a go-quicbaas verb
   works: `kv:get` would read every record of the tenant past the service that
   guards it.
