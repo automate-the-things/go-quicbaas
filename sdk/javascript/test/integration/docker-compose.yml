@@ -39,7 +39,7 @@ services:
       - sdk-js-net
     command: >
       sh -c "npm ci --silent &&
-             npx jest --testPathPattern=$${JS_TEST_PATTERN} --testTimeout=30000"
+             npx jest --testPathPatterns=$${JS_TEST_PATTERN} --testTimeout=30000"
 
 networks:
   sdk-js-net:
