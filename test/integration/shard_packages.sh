@@ -142,7 +142,7 @@ iam_files() {
 			fixture_roles_test.go pep_batch_mixed_test.go piv_invite_test.go user_suspend_test.go \
 			iam_register_self_test.go identity_test.go mfa_test.go \
 			pep_test.go policy_test.go session_refresh_test.go \
-			session_test.go
+			session_test.go user_uniqueness_test.go
 		;;
 	iam-2)
 		echo admin_test.go app_test.go audit_test.go \
