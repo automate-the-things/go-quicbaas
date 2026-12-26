@@ -266,7 +266,7 @@ GET /api/v1/tenants/{tenant}/quotas permission tenants:read
 GET /api/v1/tenants/{tenant}/usage permission tenants:read
 GET /api/v1/timeseries/metrics permission timeseries:query
 GET /api/v1/timeseries/retention/{metric} permission timeseries:query
-GET /api/v1/trust/cross-signed-roots permission trust:read
+GET /api/v1/trust/cross-signed-roots permission certs:read
 GET /api/v1/vector/admin/compact/progress permission vector:get_compaction_progress
 GET /api/v1/vector/admin/stats/global permission vector:get_index_stats
 GET /api/v1/vector/cluster/stats permission vector:get_index_stats
@@ -388,7 +388,7 @@ POST /api/v1/bootstrap/dane permission trust:write
 POST /api/v1/bootstrap/noise permission trust:write
 POST /api/v1/bootstrap/spki permission trust:write
 POST /api/v1/cache/clear permission shared_state:manage
-POST /api/v1/certificate/chain permission certs:generate
+POST /api/v1/certificate/chain permission trust:write
 POST /api/v1/certificate/cross-sign permission ca:create
 POST /api/v1/certificate/device-identity permission certs:generate
 POST /api/v1/certificate/issue permission certs:generate
@@ -577,6 +577,10 @@ POST /api/v1/xkms/ca/crl permission certs:revoke
 POST /api/v1/xkms/ca/issue permission certs:generate
 POST /api/v1/xkms/ca/revoke permission certs:revoke
 POST /api/v1/xkms/ca/sign permission certs:generate
+POST /api/v1/xkms/ca/tcg/ak permission certs:generate
+POST /api/v1/xkms/ca/tcg/ek permission certs:generate
+POST /api/v1/xkms/ca/tcg/enroll permission certs:generate
+POST /api/v1/xkms/ca/tcg/sign-csr permission certs:generate
 POST /api/v1/xkms/certs permission certs:generate
 POST /api/v1/xkms/fido2/authenticate/begin permission user_authfactors:get
 POST /api/v1/xkms/fido2/authenticate/finish permission user_authfactors:get

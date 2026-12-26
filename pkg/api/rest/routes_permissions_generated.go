@@ -90,7 +90,7 @@ import (
 //   tenants: delete, list, read
 //   timeseries: delete_series, query, write
 //   transaction: execute
-//   trust: read, write
+//   trust: write
 //   user_authfactors: add, get
 //   users: create, delete, disable, enable, list, read, update
 //   vector: batch_delete, batch_upsert, compact, delete, get, get_compaction_progress, get_index_stats, get_rebuild_progress, hybrid_search, list, namespace_create, namespace_delete, namespace_info, namespace_list, rebuild_index, search_by_id, search_by_metadata, search_similar, update_metadata, upsert
@@ -382,7 +382,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/tenants/{tenant}/usage":                                               {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/timeseries/metrics":                                                   {auth: RouteAuthPermission, resource: "timeseries", action: "query"},
 	"GET /api/v1/timeseries/retention/{metric}":                                        {auth: RouteAuthPermission, resource: "timeseries", action: "query"},
-	"GET /api/v1/trust/cross-signed-roots":                                             {auth: RouteAuthPermission, resource: "trust", action: "read"},
+	"GET /api/v1/trust/cross-signed-roots":                                             {auth: RouteAuthPermission, resource: "certs", action: "read"},
 	"GET /api/v1/vector/admin/compact/progress":                                        {auth: RouteAuthPermission, resource: "vector", action: "get_compaction_progress"},
 	"GET /api/v1/vector/admin/stats/global":                                            {auth: RouteAuthPermission, resource: "vector", action: "get_index_stats"},
 	"GET /api/v1/vector/cluster/stats":                                                 {auth: RouteAuthPermission, resource: "vector", action: "get_index_stats"},
@@ -478,7 +478,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/bootstrap/noise":                                                     {auth: RouteAuthPermission, resource: "trust", action: "write"},
 	"POST /api/v1/bootstrap/spki":                                                      {auth: RouteAuthPermission, resource: "trust", action: "write"},
 	"POST /api/v1/cache/clear":                                                         permEntry(quicbaaspermission.SharedStateManage),
-	"POST /api/v1/certificate/chain":                                                   {auth: RouteAuthPermission, resource: "certs", action: "generate"},
+	"POST /api/v1/certificate/chain":                                                   {auth: RouteAuthPermission, resource: "trust", action: "write"},
 	"POST /api/v1/certificate/cross-sign":                                              permEntry(qrdbsdk.PermissionCACreate),
 	"POST /api/v1/certificate/device-identity":                                         {auth: RouteAuthPermission, resource: "certs", action: "generate"},
 	"POST /api/v1/certificate/issue":                                                   {auth: RouteAuthPermission, resource: "certs", action: "generate"},
@@ -700,6 +700,10 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/xkms/ca/issue":                                                      {auth: RouteAuthPermission, resource: "certs", action: "generate"},
 	"POST /api/v1/xkms/ca/revoke":                                                     {auth: RouteAuthPermission, resource: "certs", action: "revoke"},
 	"POST /api/v1/xkms/ca/sign":                                                       {auth: RouteAuthPermission, resource: "certs", action: "generate"},
+	"POST /api/v1/xkms/ca/tcg/ak":                                                     {auth: RouteAuthPermission, resource: "certs", action: "generate"},
+	"POST /api/v1/xkms/ca/tcg/ek":                                                     {auth: RouteAuthPermission, resource: "certs", action: "generate"},
+	"POST /api/v1/xkms/ca/tcg/enroll":                                                 {auth: RouteAuthPermission, resource: "certs", action: "generate"},
+	"POST /api/v1/xkms/ca/tcg/sign-csr":                                               {auth: RouteAuthPermission, resource: "certs", action: "generate"},
 	"POST /api/v1/xkms/certs":                                                         {auth: RouteAuthPermission, resource: "certs", action: "generate"},
 	"POST /api/v1/xkms/fido2/authenticate/begin":                                      {auth: RouteAuthPermission, resource: "user_authfactors", action: "get"},
 	"POST /api/v1/xkms/fido2/authenticate/finish":                                     {auth: RouteAuthPermission, resource: "user_authfactors", action: "get"},
