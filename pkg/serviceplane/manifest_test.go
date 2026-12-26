@@ -47,6 +47,11 @@ func TestManifest_Validate(t *testing.T) {
 		{"ports.protocol", func(m *Manifest) { m.Ports[0].Protocol = "sctp" }},
 		{"ports.port", func(m *Manifest) { m.Ports[0].Port = 0 }},
 		{"ports.port", func(m *Manifest) { m.Ports = append(m.Ports, Port{Name: "alt", Port: 8443, Protocol: "tcp"}) }},
+		{"ports.name", func(m *Manifest) { m.Ports = append(m.Ports, Port{Name: "https", Port: 9443, Protocol: "tcp"}) }},
+		{"ports.name", func(m *Manifest) { m.Ports = append(m.Ports, Port{Name: "https", Port: 8443, Protocol: "udp"}) }},
+		{"ports.name", func(m *Manifest) {
+			m.Ports = []Port{{Name: "https", Port: 8443, Protocol: "udp"}, {Name: "https", Port: 8443, Protocol: "tcp"}}
+		}},
 	}
 	if err := validManifest().Validate(); err != nil {
 		t.Fatalf("valid manifest refused: %v", err)

@@ -20,7 +20,10 @@ import (
 	"strconv"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -895,12 +898,19 @@ func trimIAMListPage[T any](pg iamListPage, items []T) ([]T, iamsdk.PaginationIn
 }
 
 // sdkPolicyFromInternal converts the internal iam.Policy (apiVersion + spec
-// shape) to the SDK Policy DTO. Only metadata fields the dashboard renders
-// are populated; rules/targets/conditions are intentionally elided to keep
-// the embedded path lightweight — full policy retrieval still goes through
-// gRPC when callers need the full document.
-func sdkPolicyFromInternal(p *iam.Policy) iamsdk.Policy {
+// shape) to the SDK Policy DTO. SpecYAML is the complete stored policy, as
+// gRPC returns it: rule conditions (when, unless), variables and subjects
+// are only there, because the SDK Rule has no field for them. Rules is a
+// summary of the rules for callers that render them. A record that failed
+// to load is marshalled too, so its stored form stays readable.
+func sdkPolicyFromInternal(p *iam.Policy) (iamsdk.Policy, error) {
+	specYAML, err := yaml.Marshal(p)
+	if err != nil {
+		return iamsdk.Policy{}, errors.NewInternal("embedded.quicbaas.IAM.Policy",
+			"spec_yaml: "+err.Error())
+	}
 	out := iamsdk.Policy{
+		SpecYAML:    specYAML,
 		Name:        p.Metadata.Name,
 		TenantID:    p.Metadata.Tenant,
 		Description: p.Metadata.Description,
@@ -919,7 +929,7 @@ func sdkPolicyFromInternal(p *iam.Policy) iamsdk.Policy {
 			UnknownKeys: p.LoadError.UnknownKeys,
 		}
 	}
-	return out
+	return out, nil
 }
 
 func handleIAMPolicyList(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
@@ -940,7 +950,11 @@ func handleIAMPolicyList(ctx context.Context, svc service.QuicBaaS, req interfac
 	}
 	out := &iamsdk.ListPoliciesResponse{Policies: make([]iamsdk.Policy, 0, len(policies))}
 	for _, p := range policies {
-		out.Policies = append(out.Policies, sdkPolicyFromInternal(p))
+		sp, err := sdkPolicyFromInternal(p)
+		if err != nil {
+			return nil, err
+		}
+		out.Policies = append(out.Policies, sp)
 	}
 	return out, nil
 }
@@ -956,7 +970,10 @@ func handleIAMPolicyGet(ctx context.Context, svc service.QuicBaaS, req interface
 	if err != nil {
 		return nil, err
 	}
-	out := sdkPolicyFromInternal(p)
+	out, err := sdkPolicyFromInternal(p)
+	if err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 
@@ -1020,7 +1037,10 @@ func handleIAMPolicyCreate(ctx context.Context, svc service.QuicBaaS, req interf
 	if err := pe.CreatePolicy(ctx, tenantID, policy); err != nil {
 		return nil, err
 	}
-	out := sdkPolicyFromInternal(policy)
+	out, err := sdkPolicyFromInternal(policy)
+	if err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 
@@ -1049,15 +1069,49 @@ func checkNoUntranslatableFields(req *iamsdk.CreatePolicyRequest) error {
 	if len(req.Targets) > 0 {
 		return refuse("targets")
 	}
-	for i, r := range req.Rules {
-		if len(r.Conditions) > 0 {
-			return refuse("rules[" + strconv.Itoa(i) + "].conditions")
-		}
-		if len(r.Subjects) > 0 {
-			return refuse("rules[" + strconv.Itoa(i) + "].subjects")
-		}
+	if field := untranslatableRuleField(req.Rules); field != "" {
+		return refuse(field)
 	}
 	return nil
+}
+
+// untranslatableRuleField names the first rule field the engine's policy
+// cannot store, or returns "" when every rule translates. iamRulesFromSDK
+// keeps only a rule's name, effect, action patterns and resource patterns,
+// so any other field would be dropped silently: a dropped Negate would turn
+// "every action except X" into "X". REST, gRPC and MCP refuse the same
+// fields.
+func untranslatableRuleField(rules []iamsdk.Rule) string {
+	for i, r := range rules {
+		prefix := "rules[" + strconv.Itoa(i) + "]."
+		if r.Description != "" {
+			return prefix + "description"
+		}
+		if len(r.Conditions) > 0 {
+			return prefix + "conditions"
+		}
+		if len(r.Subjects) > 0 {
+			return prefix + "subjects"
+		}
+		for j, a := range r.Actions {
+			if a.Negate {
+				return prefix + "actions[" + strconv.Itoa(j) + "].negate"
+			}
+		}
+		for j, res := range r.Resources {
+			at := prefix + "resources[" + strconv.Itoa(j) + "]."
+			if res.Negate {
+				return at + "negate"
+			}
+			if res.Type != "" {
+				return at + "type"
+			}
+			if len(res.Attributes) > 0 {
+				return at + "attributes"
+			}
+		}
+	}
+	return ""
 }
 
 // sdkRulesFromInternal maps the engine's stored rules to the SDK model, as

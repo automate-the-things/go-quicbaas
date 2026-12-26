@@ -38,7 +38,7 @@ func TestGRPCSpawnServer_Start_BindsTCPWhenNoListenerOverride(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
@@ -69,7 +69,7 @@ func TestGRPCSpawnServer_Start_FailsOnInvalidAddr(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "256.256.256.256:9999",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
@@ -98,7 +98,7 @@ func TestGRPCSpawnServer_AddrAfterTCPStart(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
@@ -128,7 +128,7 @@ func TestGRPCSpawnServer_Start_CalledTwiceIsIdempotent(t *testing.T) {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
@@ -186,7 +186,7 @@ func TestWriteAtomic_ViaPersistSession_Success(t *testing.T) {
 	workDir := t.TempDir()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &uniqueIDBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {

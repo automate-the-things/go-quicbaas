@@ -44,6 +44,33 @@ type LaneProvenanceInput struct {
 	// TrustedSignerKeys are authorized_keys lines; a commit signature must
 	// be by one of them.
 	TrustedSignerKeys []string
+	// CheckoutAuthorName, CheckoutAuthorEmail and CheckoutSigningKey are
+	// the commit identity the factory's checkout wrote into the clone's
+	// config (cloner.identify): the author's name and email, and the public
+	// key text given to signingConfig. The clone may set exactly those
+	// keys to exactly those values; a blank field expects no key.
+	CheckoutAuthorName  string
+	CheckoutAuthorEmail string
+	CheckoutSigningKey  string
+}
+
+// laneCheckoutConfig is the config cloner.identify writes into a factory
+// checkout for this identity, with the same skipping of blank values.
+func laneCheckoutConfig(in LaneProvenanceInput) []gitConfigField {
+	identity := []gitConfigField{
+		{"user.name", in.CheckoutAuthorName},
+		{"user.email", in.CheckoutAuthorEmail},
+	}
+	if in.CheckoutSigningKey != "" {
+		identity = append(identity, signingConfig(in.CheckoutSigningKey)...)
+	}
+	expected := identity[:0]
+	for _, field := range identity {
+		if strings.TrimSpace(field.Value) != "" {
+			expected = append(expected, field)
+		}
+	}
+	return expected
 }
 
 // LaneProvenanceCheck names the SF-VG-02 check a verdict refused on.
@@ -168,6 +195,17 @@ func laneCloneConfigAllowed(key string) bool {
 	return false
 }
 
+// laneExpectedConfigField returns the expected checkout key that key, as
+// `git config --name-only --list` prints it, names without regard to case.
+func laneExpectedConfigField(expected []gitConfigField, key string) (gitConfigField, bool) {
+	for _, field := range expected {
+		if strings.EqualFold(field.Key, key) {
+			return field, true
+		}
+	}
+	return gitConfigField{}, false
+}
+
 // laneProvenanceSigFormat prints one line per commit: SHA, signature status,
 // author email and signing key fingerprint.
 const laneProvenanceSigFormat = "--format=%H%x1f%G?%x1f%ae%x1f%GF"
@@ -221,11 +259,40 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 	if err != nil {
 		return LaneProvenanceVerdict{}, err
 	}
+	// The factory's checkout writes its commit identity there too: such a
+	// key passes only when the clone holds exactly the one value the
+	// checkout wrote, read with --null so no value can fake a second line.
+	expected := laneCheckoutConfig(in)
+	read := map[string]bool{}
 	for _, line := range strings.Split(config, "\n") {
 		key := strings.TrimSpace(line)
-		if key != "" && !laneCloneConfigAllowed(key) {
-			return LaneProvenanceVerdict{Check: LaneProvenanceRepoConfig,
-				Detail: "the clone's config sets " + truncateLaneStderr(redactSecrets(key))}, nil
+		if key == "" || laneCloneConfigAllowed(key) {
+			continue
+		}
+		refused := LaneProvenanceVerdict{Check: LaneProvenanceRepoConfig,
+			Detail: "the clone's config sets " + truncateLaneStderr(redactSecrets(key))}
+		field, ok := laneExpectedConfigField(expected, key)
+		if !ok {
+			return refused, nil
+		}
+		if read[field.Key] {
+			continue
+		}
+		read[field.Key] = true
+		value, err := runLaneProvenance(ctx, runner, laneProvenanceGit("config", "--local", "--null", "--get-all", field.Key))
+		var pe *LaneProvenanceError
+		if errors.As(err, &pe) && pe.ExitCode == 1 {
+			// git config exits 1 when the expected name holds no value: the
+			// listed key differs from it in a part git compares by case.
+			refused.Detail += ", which the checkout does not write"
+			return refused, nil
+		}
+		if err != nil {
+			return LaneProvenanceVerdict{}, err
+		}
+		if value != field.Value+"\x00" {
+			refused.Detail += " to a value the checkout did not write"
+			return refused, nil
 		}
 	}
 
@@ -399,10 +466,14 @@ func runLaneProvenance(ctx context.Context, runner LaneCommandRunner, argv []str
 // still read clean. It returns a refusing verdict, or nil when no entry is
 // flagged.
 //
-// The listing holds one record per index entry, and the exec layer may keep
-// only the tail of a long stdout. So the tip's files are counted first: the
-// status check has already proved the index matches the tip, and a listing
-// with any other number of records is an error, never a pass.
+// The listing holds one line per index entry, and the exec layer keeps only
+// the tail of a long stdout, so the listing is never read whole: a fixed
+// script in the container (laneIndexScript) answers with at most two lines,
+// the first entry that is not a plain cached one (tag H), if any, and an X
+// line with the listing's exit status and its line count. The tip's files
+// are counted first: the status check has already proved the index matches
+// the tip, and an answer with any other count, a failed listing or a line
+// that does not parse is an error, never a pass.
 func laneIndexFlagsVerdict(ctx context.Context, runner LaneCommandRunner, tipSHA string) (*LaneProvenanceVerdict, error) {
 	emptyCmd := laneProvenanceGit("hash-object", "-t", "tree", "/dev/null")
 	emptyOut, err := runLaneProvenance(ctx, runner, emptyCmd)
@@ -424,42 +495,62 @@ func laneIndexFlagsVerdict(ctx context.Context, runner LaneCommandRunner, tipSHA
 		return nil, &LaneProvenanceError{Command: strings.Join(statCmd, " "),
 			Stderr: "unexpected output: the tip's file count did not parse"}
 	}
-	listCmd := laneProvenanceGit("ls-files", "-v", "-z")
+	listCmd := append([]string{laneEnvPath, "LC_ALL=C", "/bin/sh", "-c", laneIndexScript, "lane-index"},
+		laneProvenanceGit("ls-files", "-v")...)
 	listOut, err := runLaneProvenance(ctx, runner, listCmd)
 	if err != nil {
 		return nil, err
 	}
-	records := strings.Split(listOut, "\x00")
-	if records[len(records)-1] != "" {
-		return nil, &LaneProvenanceError{Command: strings.Join(listCmd, " "),
-			Stderr: "unexpected output: the index listing does not end with a complete record"}
+	listErr := func(msg string) error {
+		return &LaneProvenanceError{Command: strings.Join(listCmd, " "), Stderr: "unexpected output: " + msg}
 	}
-	records = records[:len(records)-1]
-	for _, record := range records {
-		if len(record) < 3 || record[1] != ' ' {
+	line, _, _ := strings.Cut(listOut, "\n")
+	if len(line) < 3 || line[1] != ' ' {
+		return nil, listErr("the index answer did not parse")
+	}
+	var flag string
+	switch tag := line[0]; {
+	case tag == 'X':
+		fields := strings.Split(line[2:], " ")
+		if len(fields) != 2 {
+			return nil, listErr("the index answer did not parse")
+		}
+		status, statusErr := strconv.Atoi(fields[0])
+		count, countErr := strconv.Atoi(fields[1])
+		switch {
+		case statusErr != nil || countErr != nil:
+			return nil, listErr("the index answer did not parse")
+		case status != 0:
+			return nil, listErr("the index listing exited " + strconv.Itoa(status))
+		case count != want:
 			return nil, &LaneProvenanceError{Command: strings.Join(listCmd, " "),
-				Stderr: "unexpected output: an index record did not parse"}
+				Stderr: "index listing incomplete: " + strconv.Itoa(count) + " of " + strconv.Itoa(want) + " entries read"}
 		}
-		var flag string
-		switch tag := record[0]; {
-		case tag == 'S':
-			flag = "skip-worktree"
-		case tag == 's':
-			flag = "assume-unchanged and skip-worktree"
-		case tag >= 'a' && tag <= 'z':
-			flag = "assume-unchanged"
-		default:
-			continue
-		}
-		return &LaneProvenanceVerdict{Check: LaneProvenanceCleanClone,
-			Detail: truncateLaneStderr(redactSecrets(record[2:])) + " is flagged " + flag + " in the index"}, nil
+		return nil, nil
+	case tag == 'S':
+		flag = "skip-worktree"
+	case tag == 's':
+		flag = "assume-unchanged and skip-worktree"
+	case tag >= 'a' && tag <= 'z':
+		flag = "assume-unchanged"
+	default:
+		return nil, listErr("an index entry has tag " + strconv.QuoteRune(rune(tag)))
 	}
-	if len(records) != want {
-		return nil, &LaneProvenanceError{Command: strings.Join(listCmd, " "),
-			Stderr: "index listing incomplete: " + strconv.Itoa(len(records)) + " of " + strconv.Itoa(want) + " entries read"}
-	}
-	return nil, nil
+	return &LaneProvenanceVerdict{Check: LaneProvenanceCleanClone,
+		Detail: truncateLaneStderr(redactSecrets(line[2:])) + " is flagged " + flag + " in the index"}, nil
 }
+
+// laneIndexScript is the fixed script laneIndexFlagsVerdict runs with
+// `git ls-files -v` as its arguments, never with a value formatted into it.
+// It counts the listing's lines, then lists again and appends an X line
+// with the listing's exit status and that count, drops every plain cached
+// entry (tag H) and keeps two lines: so the answer is the first flagged or
+// unexpected entry, or the X line, however large the index. Without -z git
+// quotes a path that holds a line break, so each entry is one line and the
+// listing holds no NUL byte. grep takes only -v, which every grep has: busybox
+// grep, which some images install as /usr/bin/grep, refuses -a, and under
+// LC_ALL=C GNU grep needs no -a for a listing with no NUL byte.
+const laneIndexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -v '^H ' | /usr/bin/head -n 2`
 
 // laneShortstatFiles reads the file count of a --shortstat line under
 // LC_ALL=C (" 3 files changed, 9 insertions(+)"). An empty output is a tip

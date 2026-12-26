@@ -56,7 +56,7 @@ func startClusterNodeLink(t *testing.T) *clusterNodeLink {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("runtime: %v", err)
@@ -64,7 +64,7 @@ func startClusterNodeLink(t *testing.T) *clusterNodeLink {
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         rt,
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: NodeLinkServerTLSConfig(nodeCert, clientCAs),
 	})
 	if err != nil {

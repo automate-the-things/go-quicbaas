@@ -66,7 +66,7 @@ func TestCachingTokenSource_InvalidClientTriggersReenrollAndRetry(t *testing.T) 
 			return "fresh-jwt", time.Now().Add(time.Hour), nil
 		},
 		Reregisterer: rereg,
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 	}
 
 	tok, err := src.Token(context.Background())
@@ -100,7 +100,7 @@ func TestCachingTokenSource_InvalidClientReregisterBudgetExhausted(t *testing.T)
 			return "", time.Time{}, invalidClientTokenError()
 		},
 		Reregisterer: rereg,
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 	}
 
 	var lastErr error
@@ -170,7 +170,7 @@ func TestCachingTokenSource_NonInvalidClient401DoesNotReenroll(t *testing.T) {
 					}
 				},
 				Reregisterer: rereg,
-				Logger:       &testLogger{t: t},
+				Logger:       newTestLogger(t),
 			}
 
 			_, err := src.Token(context.Background())
@@ -222,7 +222,7 @@ func TestCachingTokenSource_SetReregisterer(t *testing.T) {
 		},
 	}
 	src.SetReregisterer(rereg)
-	src.SetLogger(&testLogger{t: t})
+	src.SetLogger(newTestLogger(t))
 
 	tok, err := src.Token(context.Background())
 	if err != nil {
@@ -251,7 +251,7 @@ func TestCachingTokenSource_NonTokenExchangeErrorPropagatesUnchanged(t *testing.
 			return "", time.Time{}, rawErr
 		},
 		Reregisterer: rereg,
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 	}
 
 	_, err := src.Token(context.Background())

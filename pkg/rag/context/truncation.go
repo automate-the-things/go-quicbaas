@@ -114,13 +114,18 @@ func TruncateContent(content string, maxTokens int, tokenizer Tokenizer) string 
 		return content
 	}
 
-	// Binary search for the right number of words
+	// Binary search for the right number of words. A prefix shorter than
+	// the content carries the ellipsis, so the ellipsis is counted with it:
+	// the returned passage fits maxTokens.
 	left, right := 0, len(words)
 	bestFit := 0
 
 	for left <= right {
 		mid := (left + right) / 2
 		truncated := strings.Join(words[:mid], " ")
+		if mid < len(words) {
+			truncated += "..."
+		}
 		tokens := tokenizer.Count(truncated)
 
 		if tokens <= maxTokens {

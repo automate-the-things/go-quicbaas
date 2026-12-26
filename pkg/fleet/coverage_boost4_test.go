@@ -39,7 +39,7 @@ func TestDaemon_SendHeartbeat_NilIdentityIsNoOp(t *testing.T) {
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 		Heartbeat:   hb,
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -65,7 +65,7 @@ func TestRuntime_RemovePersistedSession_EmptyIDIsNoOp(t *testing.T) {
 	workDir := t.TempDir()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -87,7 +87,7 @@ func TestRuntime_RemovePersistedSession_UnremovableFileIsLogged(t *testing.T) {
 	workDir := t.TempDir()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -134,7 +134,7 @@ func TestRuntime_PersistSession_SessionsDirFailure(t *testing.T) {
 
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -165,7 +165,7 @@ func TestNewDaemon_NilHeartbeatIsAccepted(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 		Heartbeat:   nil, // optional
 	})
 	if err != nil {

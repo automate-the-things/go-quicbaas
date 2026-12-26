@@ -78,7 +78,10 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 	argvEmptyTree := pinned("hash-object", "-t", "tree", "/dev/null")
 	argvTreeStat := pinned("diff-tree", "-r", "--no-renames", "--shortstat", emptyTree, tip)
-	argvIndex := pinned("ls-files", "-v", "-z")
+	// The index is read through a fixed script that answers in two lines
+	// at most, however large the listing is.
+	const indexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -v '^H ' | /usr/bin/head -n 2`
+	argvIndex := append([]string{"/usr/bin/env", "LC_ALL=C", "/bin/sh", "-c", indexScript, "lane-index"}, pinned("ls-files", "-v")...)
 	argvCount := pinned("rev-list", "--count", rangeSpec)
 	argvSig := pinned("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+keygen,
 		"-c", "gpg.ssh.allowedSignersFile="+signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec)
@@ -96,7 +99,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			key(argvStatus):    {Stdout: ""},
 			key(argvEmptyTree): {Stdout: emptyTree + "\n"},
 			key(argvTreeStat):  {Stdout: " 2 files changed, 9 insertions(+)\n"},
-			key(argvIndex):     {Stdout: "H go.mod\x00H pkg/x.go\x00"},
+			key(argvIndex):     {Stdout: "X 0 2\n"},
 			key(argvCount):     {Stdout: "2\n"},
 			key(argvSig): {Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "G", " Agent@Example.TEST ", trustedFP) + "\n"},
@@ -177,13 +180,13 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			m[key(argvStatus)] = &orchestration.ExecResult{Stdout: "!! hidden_test.go\n"}
 		}, LaneProvenanceCleanClone, "", 4},
 		{"assume-unchanged file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\x00h pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "h pkg/x.go\nX 0 2\n"}
 		}, LaneProvenanceCleanClone, "", 7},
 		{"skip-worktree file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "S go.mod\x00H pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "S go.mod\nX 0 2\n"}
 		}, LaneProvenanceCleanClone, "", 7},
 		{"assume-unchanged and skip-worktree file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\x00s pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "s pkg/x.go\nX 0 2\n"}
 		}, LaneProvenanceCleanClone, "", 7},
 		{"zero commits", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvCount)] = &orchestration.ExecResult{Stdout: "0\n"}
@@ -249,6 +252,10 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	repoConfigRefusals := []string{
 		"gpg.ssh.program",
 		"gpg.format",
+		"user.name",
+		"user.email",
+		"user.signingkey",
+		"commit.gpgsign",
 		"gpg.ssh.allowedsignersfile",
 		"gpg.program",
 		"include.path",
@@ -295,6 +302,119 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 		}
 	})
 
+	// A factory checkout writes the commit identity into the clone's config
+	// (cloner.identify): each such key passes only with the expected fields
+	// set and only when the clone holds exactly the one value expected.
+	const (
+		checkoutName  = "agent-api"
+		checkoutEmail = "agent-api@example.test"
+	)
+	checkoutInput := func() LaneProvenanceInput {
+		in := input()
+		in.CheckoutAuthorName, in.CheckoutAuthorEmail, in.CheckoutSigningKey = checkoutName, checkoutEmail, trusted
+		return in
+	}
+	checkoutValues := map[string]string{
+		"user.name":                  checkoutName,
+		"user.email":                 checkoutEmail,
+		"gpg.format":                 "ssh",
+		"user.signingkey":            "key::" + trusted,
+		"commit.gpgsign":             "true",
+		"gpg.ssh.allowedSignersFile": allowedSignersPath,
+	}
+	checkoutOrder := []string{"user.name", "user.email", "gpg.format", "user.signingkey", "commit.gpgsign", "gpg.ssh.allowedSignersFile"}
+	argvGetAll := func(k string) []string { return pinned("config", "--local", "--null", "--get-all", k) }
+	checkoutResults := func() map[string]*orchestration.ExecResult {
+		res := cleanResults()
+		res[key(argvConfig)] = &orchestration.ExecResult{Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\n" +
+			"remote.origin.url\nremote.origin.fetch\nuser.name\nuser.email\ngpg.format\nuser.signingkey\ncommit.gpgsign\n" +
+			"gpg.ssh.allowedsignersfile\nbranch.issue/25-fix-the-thing.remote\nbranch.issue/25-fix-the-thing.merge\n"}
+		for k, v := range checkoutValues {
+			res[key(argvGetAll(k))] = &orchestration.ExecResult{Stdout: v + "\x00"}
+		}
+		return res
+	}
+
+	t.Run("the identity a factory checkout writes passes with each key read once", func(t *testing.T) {
+		res := checkoutResults()
+		res[key(argvConfig)].Stdout += "User.Name\n"
+		r := &fakeProvenanceRunner{results: res}
+		v, err := VerifyLaneProvenance(context.Background(), r, checkoutInput())
+		if err != nil || !v.Passed {
+			t.Fatalf("verdict = %+v, err = %v; want pass", v, err)
+		}
+		want := [][]string{argvConfig}
+		for _, k := range checkoutOrder {
+			want = append(want, argvGetAll(k))
+		}
+		want = append(want, argvShallow, argvHead, argvStatus, argvEmptyTree, argvTreeStat, argvIndex, argvCount, argvSig, argvBody)
+		if !reflect.DeepEqual(r.calls, want) {
+			t.Fatalf("calls = %q\nwant %q", r.calls, want)
+		}
+	})
+
+	t.Run("the identity a factory checkout writes is refused without the expected fields", func(t *testing.T) {
+		r := &fakeProvenanceRunner{results: checkoutResults()}
+		v, err := VerifyLaneProvenance(context.Background(), r, input())
+		if err != nil || v.Passed || v.Check != LaneProvenanceRepoConfig || !strings.Contains(v.Detail, "user.name") || len(r.calls) != 1 {
+			t.Fatalf("verdict = %+v, err = %v, calls = %q; want repo_config on user.name with no further command", v, err, r.calls)
+		}
+	})
+
+	checkoutRefusals := []struct {
+		name, configKey string
+		mutate          func(map[string]*orchestration.ExecResult)
+	}{
+		{"a different author email", "user.email", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("user.email"))] = &orchestration.ExecResult{Stdout: "human@example.test\x00"}
+		}},
+		{"a different signing key", "user.signingkey", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("user.signingkey"))] = &orchestration.ExecResult{Stdout: "key::ssh-ed25519 AAAAother\x00"}
+		}},
+		{"a second value for a key", "gpg.format", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("gpg.format"))] = &orchestration.ExecResult{Stdout: "ssh\x00openpgp\x00"}
+		}},
+		{"a value with no NUL", "user.name", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("user.name"))] = &orchestration.ExecResult{Stdout: checkoutName + "\n"}
+		}},
+		{"a listed key the expected name does not read", "commit.gpgsign", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("commit.gpgsign"))] = &orchestration.ExecResult{ExitCode: 1}
+		}},
+		{"gpg.program beside the identity", "gpg.program", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvConfig)].Stdout += "gpg.program\n"
+		}},
+		{"gpg.ssh.program beside the identity", "gpg.ssh.program", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvConfig)].Stdout += "gpg.ssh.program\n"
+		}},
+		{"core.hookspath beside the identity", "core.hookspath", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvConfig)].Stdout += "core.hookspath\n"
+		}},
+	}
+	for _, tc := range checkoutRefusals {
+		t.Run("checkout identity: "+tc.name+" is refused", func(t *testing.T) {
+			res := checkoutResults()
+			tc.mutate(res)
+			r := &fakeProvenanceRunner{results: res}
+			v, err := VerifyLaneProvenance(context.Background(), r, checkoutInput())
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if v.Passed || v.Check != LaneProvenanceRepoConfig || !strings.Contains(v.Detail, tc.configKey) {
+				t.Fatalf("verdict = %+v, want repo_config naming %q", v, tc.configKey)
+			}
+			for _, secret := range []string{"human@example.test", "AAAAother", "openpgp"} {
+				if strings.Contains(v.Detail, secret) {
+					t.Fatalf("detail %q prints a value", v.Detail)
+				}
+			}
+			for _, c := range r.calls {
+				if key(c) == key(argvShallow) {
+					t.Fatalf("ran %q after refusing the config", r.calls)
+				}
+			}
+		})
+	}
+
 	t.Run("a config that cannot be read is an error", func(t *testing.T) {
 		res := cleanResults()
 		res[key(argvConfig)] = &orchestration.ExecResult{ExitCode: 1, Stderr: "fatal: not in a git directory"}
@@ -308,7 +428,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	t.Run("a flagged entry's detail names its path and flag", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\x00h pkg/x_test.go\x00"}
+		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: "h pkg/x_test.go\nX 0 2\n"}
 		v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
 		if err != nil || v.Passed || v.Detail != "pkg/x_test.go is flagged assume-unchanged in the index" {
 			t.Fatalf("verdict = %+v, err = %v", v, err)
@@ -318,7 +438,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	t.Run("a tip with no file passes on an empty index", func(t *testing.T) {
 		res := cleanResults()
 		res[key(argvTreeStat)] = &orchestration.ExecResult{Stdout: ""}
-		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: ""}
+		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 0\n"}
 		v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
 		if err != nil || !v.Passed {
 			t.Fatalf("verdict = %+v, err = %v; want pass", v, err)
@@ -349,13 +469,34 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 				"Co-Authored-By: Claude <noreply@example.test>\n\x00" + c2 + "\x1ffeat: two\n\x00"}
 		}},
 		{"an index listing shorter than the tip's files", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 1\n"}
 		}},
-		{"an index listing cut mid-record", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\x00H pkg/x.go"}
+		{"an index listing longer than the tip's files", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 3\n"}
+		}},
+		{"an index answer with no X line", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: ""}
+		}},
+		{"an index listing that exited non-zero", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 128 2\n"}
 		}},
 		{"an index record that does not parse", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "go.mod\x00H pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "go.mod\nX 0 2\n"}
+		}},
+		{"an index entry with another tag", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "M pkg/x.go\nX 0 2\n"}
+		}},
+		{"a plain cached entry in the index answer", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\nX 0 2\n"}
+		}},
+		{"an X line with no count", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0\n"}
+		}},
+		{"an X line whose count does not parse", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 two\n"}
+		}},
+		{"an X line after a blank line", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "\nX 0 2\n"}
 		}},
 		{"a file count that does not parse", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvTreeStat)] = &orchestration.ExecResult{Stdout: " 2 Dateien geändert\n"}
@@ -372,8 +513,9 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			res := cleanResults()
 			tc.mutate(res)
 			v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
-			if err == nil || v.Passed {
-				t.Fatalf("verdict = %+v, err = nil; want an error", v)
+			var pe *LaneProvenanceError
+			if err == nil || v.Passed || !errors.As(err, &pe) {
+				t.Fatalf("verdict = %+v, err = %v; want a LaneProvenanceError", v, err)
 			}
 		})
 	}

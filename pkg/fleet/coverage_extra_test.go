@@ -171,7 +171,7 @@ func TestHandleNotFound_RetryFailsUnderBudget(t *testing.T) {
 		TenantID:     "tenant-a",
 		HTTPClient:   tlsClientFromServer(srv),
 		Tokens:       tokens,
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 		Reregisterer: rereg,
 	})
 	if err != nil {
@@ -209,7 +209,7 @@ func TestBuildEndpoint_ParseError(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: http.DefaultClient,
 		Tokens:     &staticToken{tokens: []string{"tok"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewHTTPHeartbeatSender: %v", err)

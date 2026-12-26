@@ -205,6 +205,8 @@ RUN --mount=type=secret,id=devcache_goproxy \
     # later floor below what an earlier one requires (x/text v0.42.0 after
     # x/net v0.62.0, which requires x/text v0.43.0) silently downgrades the
     # earlier one; resolved together, an inconsistent list fails the build.
+    # The tool is then resolved again at its pin: a raised module can import a
+    # module that go.sum does not have yet, and `go build` never adds one.
     #
     #   $1  binary name        $2  main package        $3  its pin
     #   $4  -ldflags           $5  a module the tool is released in lockstep
@@ -221,6 +223,7 @@ RUN --mount=type=secret,id=devcache_goproxy \
             if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
         done; \
         if [ -n "$floors" ]; then go get $floors; fi; \
+        go get "$2@$3"; \
         if [ -n "$5" ]; then go mod edit -replace "$5=$5@$held"; fi; \
         go build -trimpath -ldflags "$4" -o "${GOBIN}/$1" "$2"; \
         cd /; \

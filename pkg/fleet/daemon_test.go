@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,25 +79,79 @@ func (f *fakeHeartbeat) SendHeartbeat(ctx context.Context, identity *orchestrati
 	return f.err
 }
 
-// testLogger adapts *testing.T to the interfaces.Logger surface.
+// testLogger adapts *testing.T to the interfaces.Logger surface. A line that
+// arrives after the test has ended is dropped: a goroutine the test started may
+// still log while it winds down, and writing to t by then is a data race and a
+// panic. Create one with newTestLogger, before registering a cleanup whose own
+// lines should be written.
 type testLogger struct {
 	t *testing.T
+
+	mu    sync.Mutex
+	ended bool // guarded by mu; set by the cleanup newTestLogger registers
 }
 
-func (l *testLogger) Debug(msg string, args ...any) {
-	l.t.Log(append([]any{"DEBUG:", msg}, args...)...)
+// newTestLogger returns a logger that writes to t until t's cleanups reach the
+// one registered here. Cleanups run last first, so lines logged by a cleanup
+// registered after this call are still written.
+func newTestLogger(t *testing.T) *testLogger {
+	l := &testLogger{t: t}
+	t.Cleanup(func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.ended = true
+	})
+	return l
 }
-func (l *testLogger) Debugf(format string, args ...interface{}) { l.t.Logf("DEBUG: "+format, args...) }
-func (l *testLogger) Info(msg string, args ...any)              { l.t.Log(append([]any{"INFO:", msg}, args...)...) }
-func (l *testLogger) Infof(format string, args ...interface{})  { l.t.Logf("INFO: "+format, args...) }
-func (l *testLogger) Warn(msg string, args ...any)              { l.t.Log(append([]any{"WARN:", msg}, args...)...) }
-func (l *testLogger) Warnf(format string, args ...interface{})  { l.t.Logf("WARN: "+format, args...) }
-func (l *testLogger) Error(msg string, args ...any) {
-	l.t.Log(append([]any{"ERROR:", msg}, args...)...)
+
+// log writes one line of args unless the test has ended.
+func (l *testLogger) log(level, msg string, args []any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ended {
+		return
+	}
+	l.t.Helper()
+	l.t.Log(append([]any{level, msg}, args...)...)
 }
-func (l *testLogger) Errorf(format string, args ...interface{}) { l.t.Logf("ERROR: "+format, args...) }
-func (l *testLogger) Fatal(msg string)                          { l.t.Fatal(msg) }
-func (l *testLogger) Fatalf(format string, args ...interface{}) { l.t.Fatalf(format, args...) }
+
+// logf writes one formatted line unless the test has ended.
+func (l *testLogger) logf(format string, args []any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ended {
+		return
+	}
+	l.t.Helper()
+	l.t.Logf(format, args...)
+}
+
+// hasEnded reports whether the test has ended. Fatal and Fatalf ask it and
+// release the mutex before they call t, because t.Fatal leaves the goroutine.
+func (l *testLogger) hasEnded() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ended
+}
+
+func (l *testLogger) Debug(msg string, args ...any)             { l.log("DEBUG:", msg, args) }
+func (l *testLogger) Debugf(format string, args ...interface{}) { l.logf("DEBUG: "+format, args) }
+func (l *testLogger) Info(msg string, args ...any)              { l.log("INFO:", msg, args) }
+func (l *testLogger) Infof(format string, args ...interface{})  { l.logf("INFO: "+format, args) }
+func (l *testLogger) Warn(msg string, args ...any)              { l.log("WARN:", msg, args) }
+func (l *testLogger) Warnf(format string, args ...interface{})  { l.logf("WARN: "+format, args) }
+func (l *testLogger) Error(msg string, args ...any)             { l.log("ERROR:", msg, args) }
+func (l *testLogger) Errorf(format string, args ...interface{}) { l.logf("ERROR: "+format, args) }
+func (l *testLogger) Fatal(msg string) {
+	if !l.hasEnded() {
+		l.t.Fatal(msg)
+	}
+}
+func (l *testLogger) Fatalf(format string, args ...interface{}) {
+	if !l.hasEnded() {
+		l.t.Fatalf(format, args...)
+	}
+}
 func (l *testLogger) WithField(key string, value interface{}) interfaces.Logger {
 	return l
 }
@@ -105,6 +160,41 @@ func (l *testLogger) WithFields(fields map[string]interface{}) interfaces.Logger
 }
 func (l *testLogger) WithError(err error) interfaces.Logger {
 	return l
+}
+
+// TestTestLogger_DropsALineThatArrivesAfterItsTest calls each non-fatal method
+// once the logger's test has ended. The testing package hands a finished
+// subtest's late line to its running parent instead of panicking, so the test
+// takes t away: a call that still reached it would panic.
+func TestTestLogger_DropsALineThatArrivesAfterItsTest(t *testing.T) {
+	var logger *testLogger
+	t.Run("ended", func(t *testing.T) { logger = newTestLogger(t) })
+	logger.t = nil
+
+	for name, write := range map[string]func(){
+		"Debug":  func() { logger.Debug("late", "key", "value") },
+		"Debugf": func() { logger.Debugf("late %d", 1) },
+		"Info":   func() { logger.Info("late", "key", "value") },
+		"Infof":  func() { logger.Infof("late %d", 1) },
+		"Warn":   func() { logger.Warn("late", "key", "value") },
+		"Warnf":  func() { logger.Warnf("late %d", 1) },
+		"Error":  func() { logger.Error("late", "key", "value") },
+		"Errorf": func() { logger.Errorf("late %d", 1) },
+		"With": func() {
+			logger.WithField("key", "value").Warnf("late %d", 1)
+			logger.WithFields(map[string]interface{}{"key": "value"}).Warnf("late %d", 1)
+			logger.WithError(errors.New("late")).Warnf("late %d", 1)
+		},
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s after the test ended panicked: %v", name, r)
+				}
+			}()
+			write()
+		}()
+	}
 }
 
 // mockBackend is a minimal AgentBackend for constructing a Runtime in tests.
@@ -135,7 +225,7 @@ func newTestRuntime(t *testing.T) *Runtime {
 	t.Helper()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -327,7 +417,7 @@ func TestDaemon_Start_TransitionsThroughStates(t *testing.T) {
 		Enroller:    &fakeEnroller{identity: identity},
 		Heartbeat:   &fakeHeartbeat{},
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	}
 	d, err := NewDaemon(cfg, deps)
 	if err != nil {
@@ -375,7 +465,7 @@ func TestDaemon_Start_EnrollFailurePreventsStart(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    enroller,
 		SpawnServer: server,
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	}
 	d, err := NewDaemon(cfg, deps)
 	if err != nil {
@@ -407,7 +497,7 @@ func TestDaemon_Start_IsIdempotent(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    enroller,
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	}
 	d, err := NewDaemon(cfg, deps)
 	if err != nil {
@@ -435,7 +525,7 @@ func TestDaemon_HeartbeatLoop_Emits(t *testing.T) {
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 		Heartbeat:   hb,
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	}
 	d, err := NewDaemon(cfg, deps)
 	if err != nil {
@@ -471,7 +561,7 @@ func TestDaemon_HeartbeatLoop_ExitsOnReregisterFailure(t *testing.T) {
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 		Heartbeat:   hb,
 		SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	}
 	d, err := NewDaemon(cfg, deps)
 	if err != nil {
@@ -517,7 +607,7 @@ func TestDaemon_RunErrorIsNeverVisibleBeforeTheFailedState(t *testing.T) {
 			Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 			Heartbeat:   &fakeHeartbeat{err: ErrNodeReRegisterFailed},
 			SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-			Logger:      &testLogger{t: t},
+			Logger:      newTestLogger(t),
 		}
 		d, err := NewDaemon(cfg, deps)
 		if err != nil {
@@ -557,7 +647,7 @@ func TestDaemon_Stop_IsIdempotent(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
 		SpawnServer: &fakeSpawnServer{},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	}
 	d, err := NewDaemon(cfg, deps)
 	if err != nil {
@@ -580,7 +670,7 @@ func TestNewDaemon_MissingDeps(t *testing.T) {
 	rt := newTestRuntime(t)
 	enroller := &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a"}}
 	server := &fakeSpawnServer{}
-	logger := &testLogger{t: t}
+	logger := newTestLogger(t)
 
 	cases := []struct {
 		name string
@@ -607,7 +697,7 @@ func TestRuntime_Spawn_ResolvesSandboxMode(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -646,7 +736,7 @@ func TestRuntime_ImageFor_QualifiesWithRegistry(t *testing.T) {
 		Backends:      map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ImageMap:      map[string]string{"mock": "mock:v1", "full": "ghcr.io/x/full:v1"},
 		ImageRegistry: "ghcr.io/example",
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
