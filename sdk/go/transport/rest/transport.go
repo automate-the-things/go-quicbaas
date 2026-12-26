@@ -545,6 +545,12 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 		return t.handleObjectStorageAdminRequest(ctx, method, req)
 	}
 
+	// The cache client's methods go to the /api/v1/cache routes with typed
+	// replies; other Cache method names keep the generic mapping.
+	if handler, ok := cacheMethods[method]; ok && isCacheService(service) {
+		return handler(t, ctx, req)
+	}
+
 	if err := refuseQueryPaging(service, method, req); err != nil {
 		return nil, err
 	}
