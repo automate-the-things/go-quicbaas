@@ -19,6 +19,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -134,6 +135,71 @@ func TestModuleAuthFallback_EndToEnd(t *testing.T) {
 			handler.ServeHTTP(w, req)
 			if w.Code != tc.want {
 				t.Errorf("status = %d, want %d (body: %s)", w.Code, tc.want, w.Body.String())
+			}
+		})
+	}
+}
+
+// TestValidateClient_RefusedLoginIsNotAVerdict proves a caller whose own login
+// is refused on the validate-client route never gets the text that says the
+// checked pair is not valid: the SDK's REST transport tells the two 401s apart
+// by it. The pipeline is the one TestModuleAuthFallback_EndToEnd wires.
+func TestValidateClient_RefusedLoginIsNotAVerdict(t *testing.T) {
+	const (
+		routeMethod  = "POST"
+		routePattern = "/api/v1/iam/validate-client"
+	)
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restSrv, err := restapi.NewServer(testutil.NewMockQuicBaaS(), restapi.DefaultConfig(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restSrv.SetModuleTokenAuthorizer(&fakeTokenAuthorizer{tokens: map[string]fakeToken{
+		"other-scope": {subject: "svc-app", tenant: "tenant-a", scopes: []string{"keys:list"}},
+	}})
+	m, err := NewModule(
+		func() service.QuicBaaS { return nil }, // never invoked: no request passes the login
+		log,
+		WithRESTServer(func() *restapi.Server { return restSrv }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	am := middleware.New(rbac.New(&fakeRoleServicer{}),
+		middleware.WithAuthenticator(neverAuthenticates{}),
+		middleware.WithUserService(&fakeUserServicer{}),
+	)
+	routes := middleware.NewRESTRouteRegistry()
+	routes.Register(routeMethod, routePattern, permission.Permission("tenants:read"))
+	routes.SetFallback(routeMethod, routePattern, m)
+	handler := am.RESTMiddleware(routes, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a refused caller reached the handler")
+	}))
+
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  int
+	}{
+		{"no token", "", http.StatusUnauthorized},
+		{"token not recognized", "not-a-real-token", http.StatusUnauthorized},
+		{"token without tenants:read", "other-scope", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(routeMethod, routePattern, strings.NewReader(`{"client_id":"c1","client_secret":"s1"}`))
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.want {
+				t.Errorf("status = %d, want %d (body: %s)", w.Code, tc.want, w.Body.String())
+			}
+			if strings.Contains(strings.ToLower(w.Body.String()), "invalid client credentials") {
+				t.Errorf("a refused login answers the text of an invalid pair: %s", w.Body.String())
 			}
 		})
 	}
