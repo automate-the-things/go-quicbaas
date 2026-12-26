@@ -53,7 +53,8 @@ func readInitMarker(dataDir string) (*initmarker.Marker, error) {
 //  1. Explicit operator override (operatorOverride == true) — the config /env
 //     value in cfg.Seal wins unconditionally. This is the escape hatch for an
 //     operator who deliberately runs `quicbaasd start` against a data dir whose
-//     init decision they want to supersede.
+//     init decision they want to supersede. seal.strategy auto names no
+//     strategy, so it is never an override: the marker is read first.
 //  2. Persisted init marker — when no explicit override is present and the data
 //     dir holds a `.quicbaasd_init_done` marker, the strategy (and shamir
 //     threshold/total) recorded at init time wins. This is the common path that
@@ -85,7 +86,7 @@ func resolveBarrierStrategy(
 	totalShares := cfg.Seal.TotalShares
 
 	// (1) Explicit operator override short-circuits the marker lookup.
-	if operatorOverride {
+	if operatorOverride && !isAutoSealStrategy(cfg) {
 		return qrdbsdk.StrategyID(cfgStrategy), threshold, totalShares, false, nil
 	}
 
