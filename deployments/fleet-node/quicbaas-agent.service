@@ -36,6 +36,7 @@ StateDirectory=quicbaas-agent
 #   QUICBAAS_NODE_CERT=/var/lib/quicbaas-agent/agent.crt
 #   QUICBAAS_NODE_KEY=/var/lib/quicbaas-agent/agent.key
 #   QUICBAAS_SERVER_CA=/var/lib/quicbaas-agent/server-ca.crt
+#   QUICBAAS_MEMBER_CA=/var/lib/quicbaas-agent/member-ca.crt
 #
 # Optional -- the flag is omitted entirely when the variable is unset:
 #   QUICBAAS_SANDBOX_NETWORK=bridge
@@ -61,6 +62,7 @@ ExecStart=/bin/sh -c 'exec /usr/local/bin/quicbaas fleet serve \
   --node-cert "$${QUICBAAS_NODE_CERT:-/var/lib/quicbaas-agent/agent.crt}" \
   --node-key "$${QUICBAAS_NODE_KEY:-/var/lib/quicbaas-agent/agent.key}" \
   --server-ca "$${QUICBAAS_SERVER_CA:-/var/lib/quicbaas-agent/server-ca.crt}" \
+  --member-ca "$${QUICBAAS_MEMBER_CA:-/var/lib/quicbaas-agent/member-ca.crt}" \
   --work-dir /var/lib/quicbaas-agent/work \
   $${QUICBAAS_SANDBOX_NETWORK:+--sandbox-network "$${QUICBAAS_SANDBOX_NETWORK}"} \
   $${QUICBAAS_SANDBOX_CAP_ADD:+--sandbox-cap-add "$${QUICBAAS_SANDBOX_CAP_ADD}"} \
