@@ -486,6 +486,15 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestKMSPublicKey(ctx, reqBody)
 	}
 
+	// These Crypto and ObjectTransfer verbs decode into the types their
+	// clients accept; the rest keep the generic path below.
+	if verb, ok := cryptoVerbs[method]; ok && isMCPCryptoService(service) {
+		return t.requestToolVerb(ctx, "mcp.crypto."+method, verb, reqBody)
+	}
+	if verb, ok := objectTransferVerbs[method]; ok && isMCPObjectTransferService(service) {
+		return t.requestToolVerb(ctx, "mcp.objecttransfer."+method, verb, reqBody)
+	}
+
 	// Check if this is a service that needs special handling
 	isVector := isMCPVectorService(service)
 	isScheduler := isMCPSchedulerService(service)
@@ -852,6 +861,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// client accepts.
 	if isMCPBackupService(service) {
 		return transformBackupResponse(method, result)
+	}
+
+	// Decode the version list into the service response the secrets client
+	// accepts.
+	if method == "ListVersions" && isMCPSecretsService(service) {
+		return decodeSecretVersions(result)
 	}
 
 	return result, nil
@@ -1335,6 +1350,19 @@ func ToolName(service, method string) string {
 		if verb, ok := policyDocumentVerbs[method]; ok {
 			return verb.tool
 		}
+	}
+	if isMCPCryptoService(service) {
+		if verb, ok := cryptoVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if isMCPObjectTransferService(service) {
+		if verb, ok := objectTransferVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if method == "ListVersions" && isMCPSecretsService(service) {
+		return secretVersionsTool
 	}
 
 	// Extract service name without package prefix

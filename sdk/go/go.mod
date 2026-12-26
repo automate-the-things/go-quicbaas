@@ -16,10 +16,11 @@ require (
 	github.com/jeremyhahn/go-quicbaas v0.16.1-alpha
 	github.com/jeremyhahn/go-xkms v0.66.0-alpha
 	github.com/jeremyhahn/go-xkms/sdk/go v0.66.0-alpha
-	github.com/mark3labs/mcp-go v1.6.0
+	github.com/jeremyhahn/trusted-firmware/sdk/go v0.4.2-alpha
+	github.com/mark3labs/mcp-go v1.6.0 // held: v1.10.0 answers a request without a session ID with 400, not the session-terminated 404 the MCP SDK transport maps (sdk/go/transport/mcp IsSessionTerminated)
 	github.com/quic-go/quic-go v0.65.0
 	github.com/stretchr/testify v1.12.1
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
@@ -144,7 +145,6 @@ require (
 	github.com/jeremyhahn/go-objstore v0.9.1-alpha // indirect
 	github.com/jeremyhahn/go-quicraft v0.24.3-alpha // indirect
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha // indirect
-	github.com/jeremyhahn/trusted-firmware/sdk/go v0.4.2-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
 	github.com/kevinburke/ssh_config v1.6.0 // indirect
@@ -190,7 +190,7 @@ require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
-	github.com/spf13/afero v1.15.0 // indirect
+	github.com/spf13/afero v1.16.1 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/spf13/cobra v1.10.2 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
