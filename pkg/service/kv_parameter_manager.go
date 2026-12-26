@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -24,21 +25,46 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-const (
-	// parameterPrefix is the key prefix for all parameters in the KV store.
-	parameterPrefix = "param:"
-)
+// parameterKeyRoot is the root of every parameter key. The tenant follows it,
+// because tenants without a barrier of their own share one store.
+const parameterKeyRoot = "_qb/parameters/"
 
-// kvParameterManager implements interfaces.ParameterManager using the qrdb SDK client.
+// parameterKeySeparator ends the tenant in a parameter key. No tenant ID can
+// contain it, so one tenant's keys are never a prefix of another's.
+const parameterKeySeparator = "/"
+
+// ParameterKVStore is the store the parameters are kept in. Each operation
+// reaches the store of the tenant bound to its context, and is refused when
+// that store cannot be opened. PutIfAbsent is decided by the store itself, so
+// of two writers only one creates a key.
+type ParameterKVStore interface {
+	interfaces.KVStore
+	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+}
+
+// ParameterCallerRequiredError refuses a parameter operation whose context
+// carries no authenticated caller and is not marked as the platform's own work.
+type ParameterCallerRequiredError struct {
+	Operation string
+}
+
+// Error implements the error interface.
+func (e *ParameterCallerRequiredError) Error() string {
+	return e.Operation + ": the call carries no authenticated caller"
+}
+
+// kvParameterManager implements interfaces.ParameterManager over the store of
+// the tenant each call was authorized for.
 type kvParameterManager struct {
-	clientProvider QRDBClientProvider
-	shardID        uint64
-	logger         interfaces.Logger
-	closed         atomic.Bool
+	store  ParameterKVStore
+	logger interfaces.Logger
+	closed atomic.Bool
 }
 
 // storedParameter is the serialized format for parameters in the KV store.
@@ -47,23 +73,67 @@ type storedParameter struct {
 	Metadata *interfaces.ParameterMetadata `json:"metadata"`
 }
 
-// newKVParameterManager creates a new parameter manager backed by the qrdb SDK client.
-func newKVParameterManager(clientProvider QRDBClientProvider, shardID uint64, logger interfaces.Logger) *kvParameterManager {
-	return &kvParameterManager{
-		clientProvider: clientProvider,
-		shardID:        shardID,
-		logger:         logger,
+// newKVParameterManager creates a parameter manager over store.
+func newKVParameterManager(store ParameterKVStore, logger interfaces.Logger) *kvParameterManager {
+	return &kvParameterManager{store: store, logger: logger}
+}
+
+// tenantScope returns the context the call reaches the store with and the
+// root of its tenant's keys. The tenant is the one the call was authorized
+// for. A call with no caller or no tenant is refused here, before any store is
+// opened.
+func (m *kvParameterManager) tenantScope(ctx context.Context, op string) (context.Context, string, error) {
+	if !parameterCallerBound(ctx) {
+		return nil, "", &errors.QBError{Code: errors.ErrUnauthorized, Op: op, Err: &ParameterCallerRequiredError{Operation: op}}
 	}
+	tenantID, err := tenantctx.FromContext(ctx, op)
+	if err != nil {
+		return nil, "", err
+	}
+	if !tenantctx.IsSystem(tenantID) {
+		if err := validateTenantID(tenantID); err != nil {
+			return nil, "", err
+		}
+	}
+	return tenantctx.WithTenant(ctx, tenantID), parameterKeyRoot + tenantID + parameterKeySeparator, nil
 }
 
-// getClient returns the qrdb SDK client for the configured shard.
-func (m *kvParameterManager) getClient() (*qrdbsdk.Client, error) {
-	return m.clientProvider.ForShard(m.shardID)
+// parameterCallerBound reports whether ctx carries an authenticated caller or
+// is marked as the platform's own work.
+func parameterCallerBound(ctx context.Context) bool {
+	if qrdbsdk.IdentityFromContext(ctx) != nil || auth.IsSystemContext(ctx) {
+		return true
+	}
+	subject, ok := auth.SubjectFromContext(ctx)
+	return ok && subject.Authenticated
 }
 
-// paramKey returns the full key for a parameter path.
-func (m *kvParameterManager) paramKey(path string) string {
-	return parameterPrefix + path
+// parameterStoreError reports a failed store operation. It keeps the code of
+// a typed cause; a sealed tenant is unavailable, and any other failure is
+// internal.
+func parameterStoreError(op, operation string, err error) error {
+	code := errors.ErrInternal
+	var typed *errors.QBError
+	switch {
+	case stderrors.Is(err, qrdbsdk.ErrTenantStoreSealed):
+		code = errors.ErrUnavailable
+	case stderrors.As(err, &typed):
+		code = typed.Code
+	}
+	return &errors.QBError{Code: code, Op: op, Err: &api.OperationFailedError{Operation: operation, Cause: err}}
+}
+
+// read returns the stored bytes at key and whether there are any. Only a
+// not-found answer means absent; every other failure is returned.
+func (m *kvParameterManager) read(ctx context.Context, op, key string) ([]byte, bool, error) {
+	data, err := m.store.Get(ctx, key)
+	switch {
+	case err != nil && errors.IsNotFound(err), err == nil && data == nil:
+		return nil, false, nil
+	case err != nil:
+		return nil, false, parameterStoreError(op, "read parameter", err)
+	}
+	return data, true, nil
 }
 
 // Store saves a parameter at the specified path.
@@ -81,21 +151,19 @@ func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, 
 		return errors.NewParameterNotFoundError("")
 	}
 
-	key := m.paramKey(path)
-
-	client, err := m.getClient()
+	const op = "kvParameterManager.StoreWithOptions"
+	ctx, root, err := m.tenantScope(ctx, op)
 	if err != nil {
-		return &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.StoreWithOptions",
-			Err:  &api.OperationFailedError{Operation: "get client", Cause: err},
-		}
+		return err
 	}
+	key := root + path
 
-	// Check if exists and overwrite is false
 	if !overwrite {
-		_, err := client.KV().Get(ctx, key)
-		if err == nil {
+		_, found, err := m.read(ctx, op, key)
+		if err != nil {
+			return err
+		}
+		if found {
 			return errors.NewParameterExistsError(path)
 		}
 	}
@@ -139,12 +207,19 @@ func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, 
 		}
 	}
 
-	// Store via SDK client
-	if err := client.KV().Put(ctx, key, data); err != nil {
-		return &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.StoreWithOptions",
-			Err:  &api.OperationFailedError{Operation: "store parameter", Cause: err},
+	if overwrite {
+		if err := m.store.Put(ctx, key, data); err != nil {
+			return parameterStoreError(op, "store parameter", err)
+		}
+	} else {
+		// The store decides the create, so a writer that created the path
+		// since the read above wins and this one is refused.
+		created, err := m.store.PutIfAbsent(ctx, key, data)
+		if err != nil {
+			return parameterStoreError(op, "store parameter", err)
+		}
+		if !created {
+			return errors.NewParameterExistsError(path)
 		}
 	}
 
@@ -161,20 +236,16 @@ func (m *kvParameterManager) Get(ctx context.Context, path string, withDecryptio
 		return nil, nil, api.NewServiceClosedError("kvParameterManager.Get", "parameter manager")
 	}
 
-	key := m.paramKey(path)
-
-	client, err := m.getClient()
+	const op = "kvParameterManager.Get"
+	ctx, root, err := m.tenantScope(ctx, op)
 	if err != nil {
-		return nil, nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.Get",
-			Err:  &api.OperationFailedError{Operation: "get client", Cause: err},
-		}
+		return nil, nil, err
 	}
-
-	// Read via SDK client
-	data, err := client.KV().Get(ctx, key)
+	data, found, err := m.read(ctx, op, root+path)
 	if err != nil {
+		return nil, nil, err
+	}
+	if !found {
 		return nil, nil, errors.NewParameterNotFoundError(path)
 	}
 
@@ -202,30 +273,21 @@ func (m *kvParameterManager) Delete(ctx context.Context, path string) error {
 		return api.NewServiceClosedError("kvParameterManager.Delete", "parameter manager")
 	}
 
-	key := m.paramKey(path)
-
-	client, err := m.getClient()
+	const op = "kvParameterManager.Delete"
+	ctx, root, err := m.tenantScope(ctx, op)
 	if err != nil {
-		return &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.Delete",
-			Err:  &api.OperationFailedError{Operation: "get client", Cause: err},
-		}
+		return err
 	}
-
-	// Check if exists
-	_, err = client.KV().Get(ctx, key)
+	key := root + path
+	_, found, err := m.read(ctx, op, key)
 	if err != nil {
+		return err
+	}
+	if !found {
 		return errors.NewParameterNotFoundError(path)
 	}
-
-	// Delete via SDK client
-	if err := client.KV().Delete(ctx, key); err != nil {
-		return &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "kvParameterManager.Delete",
-			Err:  &api.OperationFailedError{Operation: "delete parameter", Cause: err},
-		}
+	if err := m.store.Delete(ctx, key); err != nil {
+		return parameterStoreError(op, "delete parameter", err)
 	}
 
 	if m.logger != nil {
@@ -241,26 +303,21 @@ func (m *kvParameterManager) List(ctx context.Context, prefix string, recursive 
 		return nil, "", api.NewServiceClosedError("kvParameterManager.List", "parameter manager")
 	}
 
-	// Build the scan prefix
-	scanPrefix := parameterPrefix
-	if prefix != "" {
-		scanPrefix = parameterPrefix + prefix
-	}
-
-	// Scan keys from the KV store
-	keys, err := m.scanKeys(ctx, scanPrefix)
+	const op = "kvParameterManager.List"
+	ctx, root, err := m.tenantScope(ctx, op)
 	if err != nil {
 		return nil, "", err
+	}
+	keys, err := m.store.List(ctx, root+prefix)
+	if err != nil {
+		return nil, "", parameterStoreError(op, "list parameters", err)
 	}
 
 	// Filter and extract paths
 	var paths []string
 	for _, key := range keys {
-		// Remove the param: prefix to get the path
-		path := strings.TrimPrefix(string(key), parameterPrefix)
-
-		// Apply prefix filter
-		if prefix != "" && !strings.HasPrefix(path, prefix) {
+		path, own := strings.CutPrefix(key, root)
+		if !own || !strings.HasPrefix(path, prefix) {
 			continue
 		}
 
@@ -365,11 +422,14 @@ func (m *kvParameterManager) SearchByTags(ctx context.Context, tags map[string]s
 	// Filter by tags
 	var matchingPaths []string
 	for _, path := range allPaths {
-		value, metadata, err := m.Get(ctx, path, false)
+		_, metadata, err := m.Get(ctx, path, false)
 		if err != nil {
-			continue
+			// Deleted since the list, or expired: not a match.
+			if errors.IsNotFound(err) {
+				continue
+			}
+			return nil, "", err
 		}
-		_ = value // unused, we just need metadata
 
 		// Check if all tags match
 		matches := true
@@ -421,37 +481,4 @@ func (m *kvParameterManager) Close() error {
 		m.logger.Info("Parameter manager closed")
 	}
 	return nil
-}
-
-// scanKeys scans all keys with the given prefix using the qrdb SDK Scan method.
-func (m *kvParameterManager) scanKeys(ctx context.Context, prefix string) ([][]byte, error) {
-	client, err := m.getClient()
-	if err != nil {
-		if m.logger != nil {
-			m.logger.WithFields(map[string]interface{}{
-				"prefix": prefix,
-				"error":  err.Error(),
-			}).Debug("Failed to get client for prefix scan")
-		}
-		return nil, nil
-	}
-
-	results, err := client.KV().Scan(ctx, prefix)
-	if err != nil {
-		// If scan fails, return empty result
-		if m.logger != nil {
-			m.logger.WithFields(map[string]interface{}{
-				"prefix": prefix,
-				"error":  err.Error(),
-			}).Debug("Prefix scan failed")
-		}
-		return nil, nil
-	}
-
-	// Extract just the keys from the map
-	keys := make([][]byte, 0, len(results))
-	for k := range results {
-		keys = append(keys, []byte(k))
-	}
-	return keys, nil
 }

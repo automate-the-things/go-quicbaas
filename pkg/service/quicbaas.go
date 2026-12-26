@@ -790,9 +790,9 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			svc.objectStorageAdminService = objStorageAdminSvc
 		}
 	}
-	// Initialize Parameter Store service using the qrdb SDK client
-	if svc.qrdbClient != nil {
-		paramMgr := newKVParameterManager(svc.qrdbClient, 1, logger) // Use shard 1 for parameters
+	// Parameters live in the store of the tenant each call was authorized for.
+	if b.parameterStore != nil {
+		paramMgr := newKVParameterManager(b.parameterStore, logger)
 		paramStoreSvc, err := NewParameterStoreService(paramMgr, logger)
 		if err != nil {
 			if logger != nil {
