@@ -33,6 +33,7 @@ declare -A SOURCES=(
 	[GOVULNCHECK_VERSION]="goproxy:golang.org/x/vuln"
 	[GOPLS_VERSION]="goproxy:golang.org/x/tools/gopls"
 	[ACTIONLINT_VERSION]="goproxy:github.com/rhysd/actionlint"
+	[BUF_VERSION]="goproxy:github.com/bufbuild/buf"
 	[PROTOC_GEN_GO_VERSION]="goproxy:google.golang.org/protobuf"
 	[PROTOC_GEN_GO_GRPC_VERSION]="goproxy:google.golang.org/grpc/cmd/protoc-gen-go-grpc"
 	[SERENA_VERSION]="github:oraios/serena"

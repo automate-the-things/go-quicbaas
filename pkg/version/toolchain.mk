@@ -31,6 +31,8 @@ TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfb
 GO_IMAGE_DIGEST := sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 # Workflow linting: actionlint skips every SC rule without shellcheck; the shellcheck SHA-256s change with its version.
 ACTIONLINT_VERSION := v1.7.12
+# buf, which `make proto-breaking` runs against main; the toolchain image builds it with GO_TOOL_DEPENDENCY_FLOORS.
+BUF_VERSION := v1.76.0
 # Held at v0.11.0: v0.12.0 adds SC2337 (grep -q in a pipe under pipefail), which
 # it reports in the CI-template run blocks of ci.yml and automerge.yml; bump with
 # the template release that fixes them. The currency check accepts the pin only

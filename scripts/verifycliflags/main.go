@@ -72,6 +72,26 @@ var allowedDifferences = map[string]string{
 	"--token":    "xkmsctl uses --token for legacy auth; quicbaas uses mTLS",
 	"--user-pin": "xkmsctl PIN flow; QuicBaaS routes through the credential service",
 	"--verbose":  "quicbaas uses --log-level",
+
+	// quicbaas init is a verb group against a running daemon (cmd/quicbaas/init.go):
+	// the group carries only --output, and each flag below is on the verb that
+	// uses it, which `init --help` does not list.
+	"--server":    "on each quicbaas init verb (init status, init initialize, ...), not on the group",
+	"--spki-pin":  "on quicbaas init claim-cert",
+	"--so-pin":    "on quicbaas init initialize, with --so-pin-file",
+	"--threshold": "on quicbaas init initialize",
+	"--hostname":  "on quicbaas init initialize",
+	"--sans":      "on quicbaas init initialize",
+	"--shares":    "quicbaas init initialize takes one --so per officer; the share count is the number of officers",
+
+	// What xkmsctl init sets up locally is the running daemon's configuration
+	// in quicbaas, which init drives and does not configure.
+	"--backend":          "the key backend is the daemon's configuration, not an init flag",
+	"--key-dir":          "the key directory is the daemon's configuration, not an init flag",
+	"--pkcs11-module":    "the PKCS#11 backend is the daemon's configuration, not an init flag",
+	"--pkcs11-pin":       "the PKCS#11 backend is the daemon's configuration, not an init flag",
+	"--pkcs11-slot":      "the PKCS#11 backend is the daemon's configuration, not an init flag",
+	"--barrier-strategy": "the barrier strategy is the daemon's configuration; init initialize takes M-of-N with --threshold",
 }
 
 func main() {
