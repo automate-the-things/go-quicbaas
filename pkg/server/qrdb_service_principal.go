@@ -14,7 +14,8 @@ import (
 // quicbaasServicePrincipal is the name of the node-sanctioned service
 // principal quicbaas's own in-process calls run as against its embedded
 // go-qrdb node: loading and writing the stores quicbaas itself owns (the
-// platform role store, the vector namespaces), work no end user is behind.
+// platform role store) and loading the vector indexes, work no end user is
+// behind.
 // The node authorizes every such call against the grants registered under
 // this name, and nothing else.
 const quicbaasServicePrincipal = "quicbaas"
@@ -52,20 +53,18 @@ var quicbaasServicePrincipalPermissions = []qrdbperm.Permission{
 	// write (fleet_telemetry_series.go).
 	qrdbperm.TSListMetrics,
 	qrdbperm.TSSetRetention,
-	qrdbperm.VectorNamespaceCreate,
-	qrdbperm.VectorNamespaceUpdate,
-	qrdbperm.VectorNamespaceDelete,
+	// The vector service loads its indexes at start: it lists the namespaces,
+	// reads the settings of each and reads its vectors (pkg/service/vector.go).
 	qrdbperm.VectorNamespaceList,
 	qrdbperm.VectorNamespaceInfo,
-	qrdbperm.VectorUpsert,
-	qrdbperm.VectorGet,
-	qrdbperm.VectorDelete,
-	qrdbperm.VectorBatchUpsert,
-	qrdbperm.VectorBatchDelete,
 	qrdbperm.VectorList,
-	qrdbperm.VectorGetIndexStats,
-	qrdbperm.VectorCompact,
-	qrdbperm.VectorGetCompactProg,
+	qrdbperm.VectorGet,
+	// The RAG index creates its namespace when it is built, and writes and
+	// removes chunk vectors in calls that carry no caller
+	// (pkg/rag/indexing/vector_qrdb.go).
+	qrdbperm.VectorNamespaceCreate,
+	qrdbperm.VectorUpsert,
+	qrdbperm.VectorDelete,
 	// The platform's own stores on the node's key-value space: the scheduler's
 	// job store, the OIDC signing-key store, the IAM and catalog records.
 	qrdbperm.KVPut,
@@ -326,123 +325,4 @@ func reconcileFromService(report *role.ReconcileReport) *transport.ReconcileRole
 
 func (c *serviceRoleClient) ReconcileBuiltInRolesAllTenants(ctx context.Context) (*transport.ReconcileAllTenantsRolesResponse, error) {
 	return c.inner.ReconcileBuiltInRolesAllTenants(ctx)
-}
-
-// serviceVectorClient runs the vector calls of quicbaas's node vector
-// storage as the service principal.
-type serviceVectorClient struct {
-	transport.VectorClient
-	bind serviceContextFunc
-}
-
-func (c *serviceVectorClient) CreateNamespace(ctx context.Context, req *transport.CreateNamespaceRequest) (*transport.CreateNamespaceResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.CreateNamespace(ctx, req)
-}
-
-func (c *serviceVectorClient) UpdateNamespace(ctx context.Context, req *transport.UpdateNamespaceRequest) (*transport.UpdateNamespaceResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.UpdateNamespace(ctx, req)
-}
-
-func (c *serviceVectorClient) DeleteNamespace(ctx context.Context, req *transport.DeleteNamespaceRequest) (*transport.DeleteNamespaceResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.DeleteNamespace(ctx, req)
-}
-
-func (c *serviceVectorClient) ListNamespaces(ctx context.Context, req *transport.ListNamespacesRequest) (*transport.ListNamespacesResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.ListNamespaces(ctx, req)
-}
-
-func (c *serviceVectorClient) GetNamespaceInfo(ctx context.Context, req *transport.GetNamespaceInfoRequest) (*transport.GetNamespaceInfoResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.GetNamespaceInfo(ctx, req)
-}
-
-func (c *serviceVectorClient) UpsertVector(ctx context.Context, req *transport.UpsertVectorRequest) (*transport.UpsertVectorResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.UpsertVector(ctx, req)
-}
-
-func (c *serviceVectorClient) GetVector(ctx context.Context, req *transport.GetVectorRequest) (*transport.GetVectorResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.GetVector(ctx, req)
-}
-
-func (c *serviceVectorClient) DeleteVector(ctx context.Context, req *transport.DeleteVectorRequest) (*transport.DeleteVectorResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.DeleteVector(ctx, req)
-}
-
-func (c *serviceVectorClient) BatchUpsert(ctx context.Context, req *transport.BatchUpsertRequest) (*transport.BatchUpsertResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.BatchUpsert(ctx, req)
-}
-
-func (c *serviceVectorClient) BatchDeleteVectors(ctx context.Context, req *transport.BatchDeleteVectorsRequest) (*transport.BatchDeleteVectorsResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.BatchDeleteVectors(ctx, req)
-}
-
-func (c *serviceVectorClient) ListVectors(ctx context.Context, req *transport.ListVectorsRequest) (*transport.ListVectorsResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.ListVectors(ctx, req)
-}
-
-func (c *serviceVectorClient) GetIndexStats(ctx context.Context, req *transport.GetIndexStatsRequest) (*transport.GetIndexStatsResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.GetIndexStats(ctx, req)
-}
-
-func (c *serviceVectorClient) CompactNamespace(ctx context.Context, req *transport.CompactNamespaceRequest) (*transport.CompactNamespaceResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.CompactNamespace(ctx, req)
-}
-
-func (c *serviceVectorClient) GetCompactionProgress(ctx context.Context, req *transport.GetCompactionProgressRequest) (*transport.GetCompactionProgressResponse, error) {
-	ctx, err := c.bind(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.VectorClient.GetCompactionProgress(ctx, req)
 }

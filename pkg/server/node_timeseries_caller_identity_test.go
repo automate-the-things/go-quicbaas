@@ -34,7 +34,7 @@ func callerIn(tenantID string, roles ...string) context.Context {
 // its ID.
 func defineRole(t *testing.T, srv *Server, tenantID string, permissions ...string) string {
 	t.Helper()
-	const id = "caller-role"
+	id := "caller-role-" + tenantID
 	_, err := newNodeRoleStore(t, srv.getQRDBNode()).CreateRole(
 		systemRoleWorkIn(context.Background(), tenantID), tenantID,
 		iam.CreateRoleOptions{ID: id, Name: id, Permissions: permissions})
