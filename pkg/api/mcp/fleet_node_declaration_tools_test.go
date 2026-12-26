@@ -22,9 +22,17 @@ import (
 	"reflect"
 	"testing"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -142,6 +150,51 @@ func TestFleetNodeDeclarationToolsListedAndAuthorized(t *testing.T) {
 		resource, action, ok := getToolQRDBPermission(name)
 		if !ok || resource != want[0] || action != want[1] {
 			t.Errorf("%s: permission %s:%s (mapped %v), want %s:%s", name, resource, action, ok, want[0], want[1])
+		}
+	}
+}
+
+// builtInRoleServicer resolves a role to its built-in grants.
+type builtInRoleServicer struct {
+	role.RoleServicer
+}
+
+func (builtInRoleServicer) ResolvePermissions(_ context.Context, roles []string) ([]permission.Permission, error) {
+	var granted []permission.Permission
+	for _, name := range roles {
+		granted = append(granted, qrdbsdk.PermissionsForRole(name)...)
+	}
+	return granted, nil
+}
+
+// go-qrdb authorizes a tool call before the tool runs. Its authorizer refuses
+// declare and delete to a caller whose role only reads, and every tool to a
+// caller of another tenant.
+func TestFleetNodeDeclarationTools_BuiltInRoles(t *testing.T) {
+	quicbaaspermission.Register()
+	authorizer := rbac.New(builtInRoleServicer{})
+	for tool, writes := range map[string]bool{
+		"quicbaas_fleet_node_declare":            true,
+		"quicbaas_fleet_node_declaration_delete": true,
+		"quicbaas_fleet_node_declaration_get":    false,
+		"quicbaas_fleet_node_declaration_list":   false,
+	} {
+		resource, action, ok := getToolQRDBPermission(tool)
+		if !ok {
+			t.Fatalf("%s has no permission", tool)
+		}
+		for name, manages := range map[string]bool{
+			permission.RoleAdmin: true, permission.RoleOperator: true,
+			permission.RoleUser: false, permission.RoleAuditor: false,
+		} {
+			caller := &qrdbauth.Identity{Subject: "caller", TenantID: "acme", Roles: []string{name}}
+			err := authorizer.Authorize(tenant.WithTenantID(context.Background(), "acme"), caller, resource, action)
+			if admitted, want := err == nil, manages || !writes; admitted != want {
+				t.Errorf("%s as %s: admitted %v, want %v (%v)", tool, name, admitted, want, err)
+			}
+			if err := authorizer.Authorize(tenant.WithTenantID(context.Background(), "other"), caller, resource, action); err == nil {
+				t.Errorf("%s as %s of another tenant: want a refusal", tool, name)
+			}
 		}
 	}
 }
