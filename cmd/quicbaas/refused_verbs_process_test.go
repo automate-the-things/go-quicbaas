@@ -70,9 +70,6 @@ func TestBackupCommands_GRPCRefusedExitNonZero(t *testing.T) {
 // The upgrade commands reach the real service of an embedded node, which
 // refuses both verbs: each command exits non-zero and prints no operation.
 func TestUpgradeCommands_RefusedExitNonZero(t *testing.T) {
-	if testing.Short() {
-		t.Skip("boots an embedded node in two child processes")
-	}
 	cases := map[string]struct {
 		verb string
 		args []string
