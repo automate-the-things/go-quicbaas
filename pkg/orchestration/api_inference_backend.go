@@ -16,7 +16,7 @@ package orchestration
 import (
 	"context"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference"
+	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 )
 
 // APIInferenceBackend adapts an inference.APIInferenceBackend (the generic,
