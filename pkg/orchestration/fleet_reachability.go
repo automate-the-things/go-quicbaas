@@ -22,21 +22,6 @@ import (
 	"time"
 )
 
-// FleetNodeReachability is what the control plane last learned about whether
-// it can dial a fleet node at its registered address.
-type FleetNodeReachability string
-
-const (
-	// FleetNodeReachable means the control plane resolved and dialed the
-	// node's address when it registered.
-	FleetNodeReachable FleetNodeReachability = "reachable"
-
-	// FleetNodeReachabilityUnverified means the address was registered
-	// without a probe: a control plane with no prober wired, or a record
-	// re-published from a heartbeat.
-	FleetNodeReachabilityUnverified FleetNodeReachability = "unverified"
-)
-
 // DefaultAgentAddressProbeTimeout bounds one reachability probe: the
 // resolution and the dial together. Registration waits on it, so it is short.
 const DefaultAgentAddressProbeTimeout = 5 * time.Second

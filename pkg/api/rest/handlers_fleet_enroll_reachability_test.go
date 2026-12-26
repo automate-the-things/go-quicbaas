@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -75,7 +76,7 @@ func TestHandleFleetEnroll_RecordsAReachableAdvertisedAddress(t *testing.T) {
 	require.True(t, reg.called)
 	assert.Equal(t, l.Addr().String(), reg.req.Host)
 	assert.Equal(t, l.Addr().String(), reg.req.AdvertisedAddress)
-	assert.Equal(t, string(orchestration.FleetNodeReachable), reg.req.Reachability)
+	assert.Equal(t, string(fleetregistry.FleetNodeReachable), reg.req.Reachability)
 }
 
 // firstAddressRefused resolves every name to an address that refuses and
@@ -121,7 +122,7 @@ func TestHandleFleetEnroll_ReachableOnALaterResolvedAddress(t *testing.T) {
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.True(t, reg.called)
 	assert.Equal(t, address, reg.req.Host)
-	assert.Equal(t, string(orchestration.FleetNodeReachable), reg.req.Reachability)
+	assert.Equal(t, string(fleetregistry.FleetNodeReachable), reg.req.Reachability)
 }
 
 // TestHandleFleetEnroll_RefusesWhenNoResolvedAddressAnswers: a name none of
@@ -163,7 +164,7 @@ func TestHandleFleetEnroll_UnprobedAddressIsUnverified(t *testing.T) {
 	require.True(t, reg.called)
 	assert.Equal(t, "192.0.2.50:9091", reg.req.Host)
 	assert.Empty(t, reg.req.AdvertisedAddress)
-	assert.Equal(t, string(orchestration.FleetNodeReachabilityUnverified), reg.req.Reachability)
+	assert.Equal(t, string(fleetregistry.FleetNodeReachabilityUnverified), reg.req.Reachability)
 	assert.False(t, strings.Contains(w.Body.String(), "agent_address_unreachable"))
 }
 
@@ -229,7 +230,7 @@ func TestHandleFleetEnroll_SingleNodeAcceptsALoopbackAdvertise(t *testing.T) {
 
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.True(t, reg.called)
-	assert.Equal(t, string(orchestration.FleetNodeReachable), reg.req.Reachability)
+	assert.Equal(t, string(fleetregistry.FleetNodeReachable), reg.req.Reachability)
 }
 
 // TestHandleFleetEnroll_ClusterProbesARoutableAdvertise: on a cluster a
@@ -253,7 +254,7 @@ func TestHandleFleetEnroll_ClusterProbesARoutableAdvertise(t *testing.T) {
 	w := enrollAdvertising(t, srv, address)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.Equal(t, address, reg.req.Host)
-	assert.Equal(t, string(orchestration.FleetNodeReachable), reg.req.Reachability)
+	assert.Equal(t, string(fleetregistry.FleetNodeReachable), reg.req.Reachability)
 
 	unreachable := newFleetEnrollTestServer(t, "")
 	unreachable.SetFleetRegistrar(&fakeFleetRegistrar{})

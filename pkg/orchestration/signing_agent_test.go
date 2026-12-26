@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // TestEnsureSigningRootID_WritesOnceAndKeeps: the first call writes a fresh
@@ -31,7 +33,7 @@ func TestEnsureSigningRootID_WritesOnceAndKeeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureSigningRootID: %v", err)
 	}
-	if !validSigningRootID(first) {
+	if !fleetregistry.ValidSigningRootID(first) {
 		t.Fatalf("identifier %q is not the written shape", first)
 	}
 	info, err := os.Stat(filepath.Join(root, SigningRootMarkerFile))
@@ -116,10 +118,10 @@ func TestDiscoverSigningRootIDs(t *testing.T) {
 // the spawn predicate that reads the requirement off the mount itself.
 func TestSigningAgentPlacementPrimitives(t *testing.T) {
 	t.Parallel()
-	if got := SigningAgentTrait("abc"); got != "signing-agent:abc" || !isSigningAgentTrait(got) {
+	if got := fleetregistry.SigningAgentTrait("abc"); got != "signing-agent:abc" || !fleetregistry.IsSigningAgentTrait(got) {
 		t.Fatalf("trait = %q", got)
 	}
-	if isSigningAgentTrait(FleetNodeTraitGPU) {
+	if fleetregistry.IsSigningAgentTrait(FleetNodeTraitGPU) {
 		t.Fatal("gpu is not a signing-agent trait")
 	}
 	var nilCtx context.Context
@@ -153,15 +155,15 @@ func TestReconcileAgentBackends_SigningTraits(t *testing.T) {
 	t.Parallel()
 	const oldID, newID = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
 	record := func() *FleetNode {
-		return &FleetNode{Backend: "codex", Capabilities: []string{"codex", FleetNodeTraitGPU, SigningAgentTrait(oldID)}}
+		return &FleetNode{Backend: "codex", Capabilities: []string{"codex", FleetNodeTraitGPU, fleetregistry.SigningAgentTrait(oldID)}}
 	}
 	cases := map[string]struct {
 		signing []string
 		want    []string
 	}{
-		"unreported keeps": {signing: nil, want: []string{"codex", FleetNodeTraitGPU, SigningAgentTrait(oldID)}},
+		"unreported keeps": {signing: nil, want: []string{"codex", FleetNodeTraitGPU, fleetregistry.SigningAgentTrait(oldID)}},
 		"empty clears":     {signing: []string{}, want: []string{"codex", FleetNodeTraitGPU}},
-		"list replaces":    {signing: []string{newID}, want: []string{"codex", FleetNodeTraitGPU, SigningAgentTrait(newID)}},
+		"list replaces":    {signing: []string{newID}, want: []string{"codex", FleetNodeTraitGPU, fleetregistry.SigningAgentTrait(newID)}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
