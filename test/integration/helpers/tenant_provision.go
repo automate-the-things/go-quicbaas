@@ -209,12 +209,17 @@ func DeleteTenant(ctx context.Context, baseURL, tenantID, systemBearer string) e
 // newTenantAdminCSR generates a P-256 key and a CSR for it. The server sets
 // the certificate's tenant itself, so the CSR names only the admin.
 func newTenantAdminCSR() (csrPEM, keyPEM []byte, err error) {
+	return newClientCSR("admin")
+}
+
+// newClientCSR generates a P-256 key and a CSR for it naming commonName.
+func newClientCSR(commonName string) (csrPEM, keyPEM []byte, err error) {
 	signer, keyAlgorithm, err := dbxkms.GenerateRequesterKey(dbxkms.KeyAlgorithmECDSAP256)
 	if err != nil {
 		return nil, nil, err
 	}
 	csrPEM, err = xkmssdk.CreateCSRWithKey(&xkmssdk.TrustedCACertificateRequest{
-		Subject: xkmssdk.TrustedCASubject{CommonName: "admin"},
+		Subject: xkmssdk.TrustedCASubject{CommonName: commonName},
 	}, signer)
 	if err != nil {
 		return nil, nil, err
