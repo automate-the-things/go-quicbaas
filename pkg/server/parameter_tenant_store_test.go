@@ -56,6 +56,15 @@ func setParameter(ctx context.Context, params interfaces.ParameterStoreService, 
 	return err
 }
 
+// parameterValue reads the parameter at path as ctx's caller.
+func parameterValue(ctx context.Context, params interfaces.ParameterStoreService, path string) (string, error) {
+	resp, err := params.GetParameter(ctx, &interfaces.GetParameterRequest{Path: path, WithDecryption: true})
+	if err != nil {
+		return "", err
+	}
+	return string(resp.Parameter.Value), nil
+}
+
 // ownStoreKeys returns every key under prefix in the stores of the test's
 // tenants and of the system tenant.
 func ownStoreKeys(t *testing.T, srv *Server, prefix string) []string {

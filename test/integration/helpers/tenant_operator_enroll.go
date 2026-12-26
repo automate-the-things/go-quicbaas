@@ -41,6 +41,18 @@ func EnrollTenantOperatorIn(ctx context.Context, baseURL, tenantID, adminBearer 
 	return &ProvisionedTenant{TenantID: tenantID, AdminCertPEM: certPEM, AdminKeyPEM: keyPEM}, nil
 }
 
+// EnrollTenantUserIn enrols a new PIV user in tenantID holding roleID and
+// nothing more, for a test whose caller needs exactly that role's grants. The
+// user's names derive from principal and the tenant ID, so one tenant takes
+// one user per principal. adminBearer is the tenant's own admin's.
+func EnrollTenantUserIn(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (*ProvisionedTenant, error) {
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, principal, roleID, adminBearer)
+	if err != nil {
+		return nil, &PrincipalAuthError{Principal: principal, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
+	}
+	return &ProvisionedTenant{TenantID: tenantID, AdminCertPEM: certPEM, AdminKeyPEM: keyPEM}, nil
+}
+
 // secondTenantAdminPrincipal is the name prefix of the identity
 // EnrollSecondTenantAdminIn enrols.
 const secondTenantAdminPrincipal = "tenant-second-admin"
