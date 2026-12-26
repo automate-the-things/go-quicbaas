@@ -5499,7 +5499,11 @@ type CreateBackendRequest struct {
 	// tier is the storage tier.
 	// REQUIRED.
 	Tier StorageTier `protobuf:"varint,3,opt,name=tier,proto3,enum=quicbaas.objectstorage.v1.StorageTier" json:"tier,omitempty"`
-	// config contains backend-specific configuration.
+	// config contains backend-specific configuration (for example bucket,
+	// region, endpoint). Every value is a string. A credential is given as
+	// <name>_secret_ref (accessKey_secret_ref, secretKey_secret_ref,
+	// accountKey_secret_ref), the name of a secret in the caller's tenant; a
+	// plaintext credential is refused.
 	// REQUIRED.
 	Config map[string]string `protobuf:"bytes,4,rep,name=config,proto3" json:"config,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// enabled indicates if the backend should be enabled.
@@ -5635,7 +5639,11 @@ type UpdateBackendRequest struct {
 	// name is the backend name.
 	// REQUIRED.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	// config contains updated configuration.
+	// config contains updated configuration. Every value is a string. A
+	// credential is given as <name>_secret_ref (accessKey_secret_ref,
+	// secretKey_secret_ref, accountKey_secret_ref), the name of a secret in the
+	// caller's tenant, which needs secrets:read; a plaintext credential is
+	// refused. An empty _secret_ref removes that reference.
 	// OPTIONAL. Only specified keys are updated.
 	Config map[string]string `protobuf:"bytes,2,rep,name=config,proto3" json:"config,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// tier updates the storage tier.
