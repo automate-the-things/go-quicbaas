@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -68,6 +69,44 @@ func TestUnfinishedTenant_Refused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Writes that no quota check covers refuse an unfinished tenant themselves.
+func TestUnfinishedTenant_RefusesUncountedWrites(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, _ := interruptedTenant(t)
+	requireUnfinished := func(t *testing.T, err error) {
+		t.Helper()
+		requireCode(t, err, dberrors.ErrConflict)
+		var unfinished *TenantUnfinishedError
+		if !errors.As(err, &unfinished) {
+			t.Fatalf("error = %v, want *TenantUnfinishedError", err)
+		}
+	}
+	t.Run("role reconcile", func(t *testing.T) {
+		client := &fakeRoleClient{recResp: &qrdbtransport.ReconcileRolesResponse{TenantID: "keepid"}}
+		store := NewIdentityStore(IdentityStoreOptions{RoleStorage: NewQRDBRoleStorage(&fakeRoleResolver{client: client})})
+		store.tenants = mgr
+		_, err := store.ReconcileBuiltInRoles(ctx, "keepid")
+		requireUnfinished(t, err)
+		if _, err := store.ReconcileBuiltInRoles(ctx, "norecord"); err != nil {
+			t.Fatalf("tenant without a record: %v", err)
+		}
+	})
+	t.Run("identity provider", func(t *testing.T) {
+		federation, _, _, _, store, _ := setupTestFederationManager(t)
+		store.tenants = mgr
+		provider := func(tenantID string) *ExternalProvider {
+			return &ExternalProvider{
+				ID: "idp-" + tenantID, TenantID: tenantID, Name: "idp", Type: ProviderTypeOIDC,
+				ClientID: "client", ClientSecret: "secret", IssuerURL: "https://idp.example.com", Enabled: true,
+			}
+		}
+		requireUnfinished(t, federation.RegisterProvider(ctx, provider("keepid")))
+		if err := federation.RegisterProvider(ctx, provider("norecord")); err != nil {
+			t.Fatalf("tenant without a record: %v", err)
+		}
+	})
 }
 
 func TestDecideSelfRegistrationClaim_Unfinished(t *testing.T) {
