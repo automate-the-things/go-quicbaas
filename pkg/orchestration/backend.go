@@ -69,7 +69,7 @@ const (
 
 	// BackendKindAPIInference indicates a stateless HTTP-based frontier-model
 	// inference provider (e.g., anthropic, openai, xai). These backends are
-	// constructed from pkg/orchestration/inference.APIInferenceBackend
+	// constructed from pkg/inference.APIInferenceBackend
 	// implementations and adapted into the AgentBackend interface so the
 	// orchestrator can route to them uniformly.
 	BackendKindAPIInference BackendKind = "api_inference"
