@@ -64,18 +64,25 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	qrdbdatabase "github.com/jeremyhahn/go-qrdb/pkg/database"
+	qrdbkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
-// seededDatabaseName is the tenant database every test here leaves on disk
-// for the server to recover.
-const seededDatabaseName = "recovered-tenant-db"
+// seededDatabaseName is the tenant database every test here leaves behind for
+// the server to recover, and seededTenantID the tenant that owns it.
+const (
+	seededDatabaseName = "recovered-tenant-db"
+	seededTenantID     = "recovered-tenant"
+)
 
 // freePort reserves a loopback port for the test's server to bind. It is
 // reserved through netport rather than drawn from :0 and released, so nothing
@@ -107,16 +114,20 @@ func embeddedConfig(t *testing.T, dbRoot string) *config.Config {
 	cfg.Raft.ListenAddress = "127.0.0.1:" + strconv.Itoa(port)
 
 	// The subsystem under test: startDatabases builds the tenant database
-	// manager and recovers every database it finds under this directory.
+	// manager, which keeps each database's store under this directory, and
+	// opens every database the node's catalog records.
 	cfg.Databases.Enabled = true
 	cfg.Databases.DataDir = dbRoot
 
 	return cfg
 }
 
-// seedPersistentDatabase leaves under dbRoot exactly what a previous run of
-// the daemon would have left: a meta.json plus a pebble store that the next
-// startDatabases recovers through Manager.OpenAll.
+// seedPersistentDatabase leaves behind exactly what a previous run of the
+// daemon leaves: a tenant database's record in the catalog, which is in the
+// node's replicated store, and its pebble store under cfg.Databases.DataDir.
+// It is a previous run: a server boots on cfg, creates the tenant and the
+// database, and shuts down. The next server on cfg recovers the database
+// through Manager.OpenAll, which opens what the catalog records.
 //
 // BackendPebble, not BackendMemory, is the whole point of running this in the
 // integration tier. A memory-backed database releases nothing observable when
@@ -124,16 +135,63 @@ func embeddedConfig(t *testing.T, dbRoot string) *config.Config {
 // nil field; a pebble one is held by the process that opened it, so the
 // release can be proved from the outside by recovering the same directory
 // again.
-func seedPersistentDatabase(t *testing.T, dbRoot string) {
+func seedPersistentDatabase(t *testing.T, cfg *config.Config) {
 	t.Helper()
 
-	seed := qrdbsdk.NewManager(slog.Default(), dbRoot)
-	_, err := seed.Create(qrdbsdk.DatabaseConfig{
-		Name:    seededDatabaseName,
-		Backend: qrdbsdk.BackendPebble,
+	previous := *cfg
+	srv, err := server.NewServer(&previous)
+	require.NoError(t, err, "constructing the seeding server must succeed")
+	t.Cleanup(func() {
+		require.NoError(t, srv.Shutdown(context.Background()), "the seeding server must stay shut down")
 	})
+	require.NoError(t, srv.Start(), "the seeding server must boot")
+
+	_, err = srv.GetQRDBTenantServicer().CreateTenant(context.Background(),
+		seededTenantID, seededTenantID, qrdbtenant.IsolationPrefix)
+	require.NoError(t, err, "creating the tenant that owns the seeded database must succeed")
+	_, err = srv.Service().Database().CreateDatabase(
+		qrdbtenant.WithTenantID(context.Background(), seededTenantID),
+		&service.CreateDatabaseRequest{
+			Name:    seededDatabaseName,
+			Backend: string(qrdbsdk.BackendPebble),
+		})
 	require.NoError(t, err, "seeding a persistent tenant database must succeed")
-	require.NoError(t, seed.Close(), "the seeding manager must release the database again")
+	require.NoError(t, srv.Shutdown(context.Background()), "the seeding server must release the database again")
+}
+
+// recoverDatabases opens the seeded database under dbRoot with a manager that
+// has nothing to do with the server, and returns what that manager recovered.
+// The manager reads a catalog of its own that records the seeded database, so
+// whether it recovers it depends only on the store under dbRoot.
+func recoverDatabases(t *testing.T, dbRoot string) []qrdbsdk.DatabaseInfo {
+	t.Helper()
+
+	catalog, err := qrdbdatabase.NewKVCatalog(qrdbkvstore.NewMemoryKVStore(), nil)
+	require.NoError(t, err)
+	require.NoError(t, catalog.Create(context.Background(), qrdbdatabase.DatabaseMeta{
+		TenantID: seededTenantID,
+		Name:     seededDatabaseName,
+		Backend:  qrdbsdk.BackendPebble,
+	}))
+
+	manager := qrdbsdk.NewManager(slog.Default(), dbRoot)
+	manager.SetCatalog(catalog)
+	require.NoError(t, manager.OpenAll(context.Background()),
+		"a fresh manager must be able to read the catalog")
+	recovered := manager.List()
+	require.NoError(t, manager.Close(), "the verifying manager must release the database again")
+	return recovered
+}
+
+// requireDatabaseHeld proves that the server opened the seeded database when
+// it booted and still holds it: a second manager cannot open a store that is
+// already open. Without this precondition a server that recovered nothing
+// would satisfy requireDatabasesRecoverable too.
+func requireDatabaseHeld(t *testing.T, dbRoot string) {
+	t.Helper()
+
+	require.Empty(t, recoverDatabases(t, dbRoot),
+		"precondition: the server must have recovered the seeded database and hold its store open")
 }
 
 // requireDatabasesRecoverable proves that no store handle survives under
@@ -150,14 +208,7 @@ func seedPersistentDatabase(t *testing.T, dbRoot string) {
 func requireDatabasesRecoverable(t *testing.T, dbRoot string) {
 	t.Helper()
 
-	reopened := qrdbsdk.NewManager(slog.Default(), dbRoot)
-	require.NoError(t, reopened.OpenAll(context.Background()),
-		"a fresh manager must be able to recover the databases the server released")
-	t.Cleanup(func() {
-		require.NoError(t, reopened.Close(), "the verifying manager must release the database again")
-	})
-
-	recovered := reopened.List()
+	recovered := recoverDatabases(t, dbRoot)
 	require.Len(t, recovered, 1,
 		"the seeded database must be recoverable after shutdown; recovering none is how a "+
 			"surviving store handle manifests, because OpenAll skips what it cannot open")
@@ -181,13 +232,9 @@ func requireDatabasesRecoverable(t *testing.T, dbRoot string) {
 // and owned by a manager whose only closer is Shutdown.
 func TestServerStartFailure_ShutdownReleasesRecoveredDatabaseHandles(t *testing.T) {
 	dbRoot := t.TempDir()
-	seedPersistentDatabase(t, dbRoot)
-
 	cfg := embeddedConfig(t, dbRoot)
-	cfg.Orchestration.Enabled = true
-	cfg.Orchestration.IdleThresholds = map[string]time.Duration{
-		"not-a-watched-job-state": time.Hour,
-	}
+	seedPersistentDatabase(t, cfg)
+	abortStartAtOrchestration(cfg)
 
 	srv, err := server.NewServer(cfg)
 	require.NoError(t, err, "constructing the server must succeed; the failure under test belongs to Start")
@@ -201,6 +248,7 @@ func TestServerStartFailure_ShutdownReleasesRecoveredDatabaseHandles(t *testing.
 	var thresholdErr *orchestration.JobIdleThresholdError
 	require.ErrorAs(t, startErr, &thresholdErr,
 		"precondition: Start must fail at orchestration, which initialize reaches after startDatabases")
+	requireDatabaseHeld(t, dbRoot)
 
 	// The contract: Shutdown after a failed Start releases the partial start.
 	require.NoError(t, srv.Shutdown(context.Background()),
@@ -224,12 +272,14 @@ func TestServerStartFailure_ShutdownReleasesRecoveredDatabaseHandles(t *testing.
 // the partial-start branch would have left the commoner case leaking.
 func TestServerStartSuccess_ShutdownReleasesRecoveredDatabaseHandles(t *testing.T) {
 	dbRoot := t.TempDir()
-	seedPersistentDatabase(t, dbRoot)
+	cfg := embeddedConfig(t, dbRoot)
+	seedPersistentDatabase(t, cfg)
 
-	srv, err := server.NewServer(embeddedConfig(t, dbRoot))
+	srv, err := server.NewServer(cfg)
 	require.NoError(t, err, "constructing the server must succeed")
 
 	require.NoError(t, srv.Start(), "the clean embedded boot must succeed")
+	requireDatabaseHeld(t, dbRoot)
 	require.NoError(t, srv.Shutdown(context.Background()), "the clean shutdown must succeed")
 
 	requireDatabasesRecoverable(t, dbRoot)
@@ -286,20 +336,16 @@ func requireGoroutinesDownTo(t *testing.T, frame string, want int, msg string) {
 		msg, countGoroutinesWithFrame(frame), frame, want)
 }
 
-// failingEmbeddedConfig is embeddedConfig plus the configuration that aborts
-// Start well after startService has built the cache and KMS managers. The
-// same idle-threshold refusal the database test uses: startOrchestration
-// rejects a threshold naming a job state that does not exist, and initialize
-// reaches orchestration several steps after both managers exist.
-func failingEmbeddedConfig(t *testing.T, dbRoot string) *config.Config {
-	t.Helper()
-
-	cfg := embeddedConfig(t, dbRoot)
+// abortStartAtOrchestration adds to cfg the configuration that aborts Start
+// well after startService has built the cache and KMS managers and
+// startDatabases has recovered the databases: startOrchestration rejects a
+// threshold naming a job state that does not exist, and initialize reaches
+// orchestration several steps after both.
+func abortStartAtOrchestration(cfg *config.Config) {
 	cfg.Orchestration.Enabled = true
 	cfg.Orchestration.IdleThresholds = map[string]time.Duration{
 		"not-a-watched-job-state": time.Hour,
 	}
-	return cfg
 }
 
 // TestServerStartFailure_ShutdownJoinsBackgroundGoroutines is the goroutine
@@ -321,9 +367,9 @@ func failingEmbeddedConfig(t *testing.T, dbRoot string) *config.Config {
 // a particular test remembered to check.
 func TestServerStartFailure_ShutdownJoinsBackgroundGoroutines(t *testing.T) {
 	dbRoot := t.TempDir()
-	seedPersistentDatabase(t, dbRoot)
-
-	cfg := failingEmbeddedConfig(t, dbRoot)
+	cfg := embeddedConfig(t, dbRoot)
+	seedPersistentDatabase(t, cfg)
+	abortStartAtOrchestration(cfg)
 	// The KMS key cache is what makes the KMS manager observable: with it on,
 	// NewKMSService starts a cleanup goroutine the moment the manager exists.
 	cfg.KMS.Enabled = true
@@ -373,9 +419,8 @@ func TestServerStartFailure_ShutdownJoinsBackgroundGoroutines(t *testing.T) {
 // leaking.
 func TestServerStartSuccess_ShutdownJoinsBackgroundGoroutines(t *testing.T) {
 	dbRoot := t.TempDir()
-	seedPersistentDatabase(t, dbRoot)
-
 	cfg := embeddedConfig(t, dbRoot)
+	seedPersistentDatabase(t, cfg)
 	cfg.KMS.Enabled = true
 	cfg.KMS.Cache.Enabled = true
 
