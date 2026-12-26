@@ -102,7 +102,11 @@
 // Certificates can be issued for specific purposes:
 //   - "client": Client authentication only
 //   - "server": Server authentication only
-//   - "both": Both client and server authentication
+//   - "both": Both client and server authentication. Refused with an
+//     invalid-input error until the go-xkms release in use carries the
+//     tls-peer profile
+//
+// An empty usage is "server". Any other value is refused.
 //
 // # Key Algorithms
 //

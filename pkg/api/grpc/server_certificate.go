@@ -316,6 +316,8 @@ func refuseRetiredTLSConfigFields(req *pb.GetTLSConfigRequest) error {
 // =============================================================================
 
 // protoCertUsageToString converts proto CertificateUsage to service usage string.
+// UNSPECIFIED is the empty string, a request that names no usage. A number the
+// enum does not define becomes its decimal form, which the service refuses.
 func protoCertUsageToString(usage pb.CertificateUsage) string {
 	switch usage {
 	case pb.CertificateUsage_CERTIFICATE_USAGE_CLIENT:
@@ -324,8 +326,10 @@ func protoCertUsageToString(usage pb.CertificateUsage) string {
 		return "server"
 	case pb.CertificateUsage_CERTIFICATE_USAGE_BOTH:
 		return "both"
-	default:
+	case pb.CertificateUsage_CERTIFICATE_USAGE_UNSPECIFIED:
 		return ""
+	default:
+		return usage.String()
 	}
 }
 

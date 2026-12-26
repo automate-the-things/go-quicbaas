@@ -94,7 +94,7 @@ POST /api/v1/credentials/certificates
 | `email_addresses` | []string | No | Email Subject Alternative Names |
 | `uris` | []string | No | URI Subject Alternative Names |
 | `validity_days` | int | No | Certificate validity (default: 365) |
-| `usage` | string | No | `client`, `server`, or `both` (default: `client`) |
+| `usage` | string | No | `client`, `server`, or `both` (default: `server`); `both` is refused until the go-xkms release in use carries the `tls-peer` profile |
 | `is_ca` | bool | No | Issue as CA certificate |
 | `key_algorithm` | string | No | `ecdsa` or `rsa` (default: `ecdsa`) |
 | `key_size` | int | No | Key size (default: 256 for ECDSA) |
@@ -148,7 +148,7 @@ POST /api/v1/credentials/certificates/sign
 |-------|------|----------|-------------|
 | `csr_pem` | string | Yes | PEM-encoded CSR |
 | `validity_days` | int | No | Certificate validity (default: 365) |
-| `usage` | string | No | `client`, `server`, or `both` |
+| `usage` | string | No | `client`, `server`, or `both` (default: `server`); `both` is refused until the go-xkms release in use carries the `tls-peer` profile |
 
 #### Response
 
