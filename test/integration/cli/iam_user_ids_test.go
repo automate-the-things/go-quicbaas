@@ -32,7 +32,9 @@ const nonExistentNumericUserID = "999999999"
 // createTenantUserID creates a user in tenantID through the CLI and returns the
 // numeric user ID the server assigned. Since #389 a user ID is a uint64 the API
 // reads from a decimal string, so a test that acts on a user must pass a real
-// one. The user is removed with the tenant, which every caller deletes.
+// one. The runner acts as an admin of tenantID (ActAsTenantAdmin for a test
+// tenant), since users:create counts only in the caller's own tenant. The user
+// is removed with the tenant.
 //
 // On a transport the user-create command skips, it returns "" and the
 // caller's own commands, which carry the same skip list, are skipped too.
@@ -57,24 +59,25 @@ func createTenantUserID(t *testing.T, runner *TestRunner, tenantID, prefix strin
 	return id
 }
 
-// createImpersonationTarget creates a tenant and a user in it as the runner's
-// system admin, and returns both IDs. Impersonation start resolves the target
-// user in the named tenant before it mints a session, so the target must be a
-// real user; the runner stays the system admin, which holds user:impersonate.
-// The tenant, and with it the user, is deleted when the test ends.
+// createImpersonationTarget provisions a tenant, has the tenant's own admin
+// create a user in it, and returns both IDs. Impersonation start resolves the
+// target user in the named tenant before it mints a session, so the target
+// must be a real user; the runner is the system admin again on return, which
+// holds user:impersonate. The tenant, and with it the user, is deleted when
+// the test ends.
 func createImpersonationTarget(t *testing.T, runner *TestRunner, prefix string) (tenantID, userID string) {
 	t.Helper()
 
 	tenantID = UniqueKey(prefix + "-tenant")
-	runner.RunAndAssert(IAMTenantCreateCommand(tenantID, prefix))
-	t.Cleanup(func() {
-		runner.Run(IAMTenantDeleteCommand(tenantID))
-	})
+	systemAdmin := runner.tenantAdmin
+	runner.ActAsTenantAdminWithOwnLogin(tenantID)
+	userID = createTenantUserID(t, runner, tenantID, prefix+"-target")
+	runner.tenantAdmin = systemAdmin
 	// Tenants are isolated: the system admin may not act for this test tenant.
 	if expectCrossTenantRefusal(t, runner, IAMUserCreateCommand(tenantID, UniqueKey(prefix+"-target")+"@example.com", prefix+"-target")) {
 		return tenantID, ""
 	}
-	return tenantID, createTenantUserID(t, runner, tenantID, prefix+"-target")
+	return tenantID, userID
 }
 
 // tenantBootstrapAdminUsername is the username of the administrator the server

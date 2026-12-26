@@ -26,17 +26,13 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-// setupTenantForTests creates a test tenant and returns its ID. Creating a
-// tenant is a system-tenant route (tenants:create), so the create is sent as
-// the fixture system admin whichever view of the cluster the caller passes.
+// setupTenantForTests provisions a test tenant with its admin and returns its
+// ID. The system admin provisions it, whichever view of the cluster the caller
+// passes, and it is deleted when t ends (asTenantAdmin).
 func setupTenantForTests(t *testing.T, cluster *testCluster) string {
+	t.Helper()
 	tenantID := generateUniqueTenantID()
-	createReq := map[string]interface{}{
-		"id":   tenantID,
-		"name": "Test Tenant for Identity",
-	}
-	var tenant iam.Tenant
-	require.NoError(t, cluster.asSystemAdmin().postJSON("/api/v1/tenants", createReq, &tenant))
+	cluster.asTenantAdmin(t, tenantID)
 	return tenantID
 }
 

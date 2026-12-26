@@ -70,9 +70,9 @@ type AuditQueryResponse struct {
 }
 
 // setupTenantForAuditTests creates a test tenant and returns it with a view
-// of cluster that calls as the tenant's auditor. Creating a tenant is a
-// system-tenant route (tenants:create), so it is sent as the fixture system
-// admin. The audit queries that follow are not: the audit routes answer only
+// of cluster that calls as the tenant's auditor. The system admin provisions
+// the tenant with its admin, who creates the users (asTenantAdmin). The audit
+// queries that follow are the auditor's: the audit routes answer only
 // for the caller's own tenant (iam.ResolveRequestTenant) and check
 // audit:query / audit:read, so they go through the returned view, a user of
 // the tenant bound to go-qrdb's built-in Auditor role (asTenantAuditor).
@@ -81,7 +81,7 @@ type AuditQueryResponse struct {
 // counts its own events from auditBaseline does not count it.
 func setupTenantForAuditTests(t *testing.T, cluster *testCluster) (string, *testCluster) {
 	t.Helper()
-	tenantID := createAuditTenant(t, cluster)
+	tenantID := generateUniqueTenantID()
 	auditor := cluster.asTenantAuditor(t, tenantID)
 	waitForAuditSetup(t, auditor, tenantID)
 	return tenantID, auditor
@@ -94,25 +94,10 @@ func setupTenantForAuditTests(t *testing.T, cluster *testCluster) (string, *test
 // delta from an auditBaseline it reads first.
 func sharedTenantForAuditTests(t *testing.T, cluster *testCluster) (string, *testCluster) {
 	t.Helper()
-	shared := sharedTenantFor(t, cluster.httpEndpoint, "audit", func(t *testing.T) string {
-		return createAuditTenant(t, cluster)
-	})
+	shared := provisionSharedTenant(t, cluster.httpEndpoint, "audit", generateUniqueTenantID)
 	auditor := shared.auditorView(t, cluster)
 	waitForAuditSetup(t, auditor, shared.id)
 	return shared.id, auditor
-}
-
-// createAuditTenant creates an audit test tenant as the fixture system admin
-// and returns its ID.
-func createAuditTenant(t *testing.T, cluster *testCluster) string {
-	t.Helper()
-	tenantID := generateUniqueTenantID()
-	createTenantReq := map[string]interface{}{
-		"id":   tenantID,
-		"name": "Audit Test Tenant",
-	}
-	require.NoError(t, cluster.asSystemAdmin().postJSON("/api/v1/tenants", createTenantReq, nil))
-	return tenantID
 }
 
 // waitForAuditSetup waits until the auditor's own user_management setup
@@ -219,9 +204,9 @@ func TestAuditEventQueryWithFilters(t *testing.T) {
 	var user struct {
 		ID string `json:"id"`
 	}
-	// The user create acts in the test's tenant as the system admin
-	// (tenant lift, pkg/api/rest/tenant_target.go).
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
+	// The tenant's own admin creates the user: users:create counts
+	// only in the caller's own tenant.
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
 	require.NoError(t, err)
 
 	// Wait for the user creation event to become queryable
@@ -283,9 +268,9 @@ func TestAuditEventQueryPagination(t *testing.T) {
 			"roles":    fixtureRoles(tenantID),
 			"name":     fmt.Sprintf("Pagination Test User %d", i),
 		}
-		// The user create acts in the test's tenant as the system admin
-		// (tenant lift, pkg/api/rest/tenant_target.go).
-		err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
+		// The tenant's own admin creates the user: users:create counts
+		// only in the caller's own tenant.
+		err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
 		require.NoError(t, err)
 	}
 
@@ -335,9 +320,9 @@ func TestAuditEventQueryTimeRange(t *testing.T) {
 		"roles":    fixtureRoles(tenantID),
 		"name":     "Time Range Test User",
 	}
-	// The user create acts in the test's tenant as the system admin
-	// (tenant lift, pkg/api/rest/tenant_target.go).
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
+	// The tenant's own admin creates the user: users:create counts
+	// only in the caller's own tenant.
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
 	require.NoError(t, err)
 
 	// Wait for the user creation event to become queryable
@@ -446,9 +431,9 @@ func TestAuditEventDelete(t *testing.T) {
 			"roles":    fixtureRoles(tenantID),
 			"name":     fmt.Sprintf("Delete Test User %d", i),
 		}
-		// The user create acts in the test's tenant as the system admin
-		// (tenant lift, pkg/api/rest/tenant_target.go).
-		err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
+		// The tenant's own admin creates the user: users:create counts
+		// only in the caller's own tenant.
+		err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
 		require.NoError(t, err)
 	}
 
@@ -586,9 +571,9 @@ func TestAuditEventTenantIsolation(t *testing.T) {
 	var user1 struct {
 		ID string `json:"id"`
 	}
-	// The user create acts in the test's tenant as the system admin
-	// (tenant lift, pkg/api/rest/tenant_target.go).
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenant1ID), createUserReq, &user1)
+	// The tenant's own admin creates the user: users:create counts
+	// only in the caller's own tenant.
+	err := cluster.asTenantAdmin(t, tenant1ID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenant1ID), createUserReq, &user1)
 	require.NoError(t, err)
 
 	// Wait for the tenant1 user creation and the tenant2 creation events to become queryable
@@ -655,9 +640,9 @@ func TestAuditEventGeneration(t *testing.T) {
 					"roles":    fixtureRoles(tenantID),
 					"name":     "Event Gen Test User",
 				}
-				// The user create acts in the test's tenant as the system admin
-				// (tenant lift, pkg/api/rest/tenant_target.go).
-				return cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
+				// The tenant's own admin creates the user: users:create counts
+				// only in the caller's own tenant.
+				return cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
 			},
 			expectedEvent: "user_management",
 		},
