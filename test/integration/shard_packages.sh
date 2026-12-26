@@ -96,7 +96,7 @@ cli_files() {
 			iam_mfa_test.go iam_policy_test.go runner_tenant_admin_test.go
 		;;
 	cli-2)
-		echo account_test.go ceremony_test.go kms_test.go \
+		echo account_test.go ceremony_test.go kms_tenant_test.go kms_test.go \
 			orchestrator_test.go scheduler_test.go vector_test.go
 		;;
 	cli-3)
