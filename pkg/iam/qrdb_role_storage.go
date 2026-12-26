@@ -18,6 +18,7 @@ import (
 	"errors"
 	"slices"
 
+	qrdbrole "github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -352,6 +353,18 @@ func mapQRDBRoleError(op string, err error) error {
 	var tenantDeleted *qrdbsdk.TenantDeletedError
 	if errors.As(err, &tenantDeleted) {
 		return ErrTenantNotFound
+	}
+	// go-qrdb refused the caller: it lacks the permission for the operation, or
+	// the role would grant one it does not hold. The refusal describes the
+	// request, so it is forbidden rather than a server fault.
+	var denied *qrdbsdk.PermissionDeniedError
+	var exceedsHolder *qrdbrole.GrantExceedsHolderError
+	if errors.As(err, &denied) || errors.As(err, &exceedsHolder) {
+		return &dberrors.QBError{
+			Code: dberrors.ErrForbidden,
+			Op:   "iam.role.qrdb." + op,
+			Err:  err,
+		}
 	}
 	var invalidPerm *qrdbsdk.RoleInvalidPermissionError
 	if errors.As(err, &invalidPerm) {
