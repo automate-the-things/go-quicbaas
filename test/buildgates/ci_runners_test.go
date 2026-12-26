@@ -473,12 +473,13 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 }
 
 // jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs
-// (publish-images, the unit-passes aggregator and the privileged runtime
-// harness), the jobs that take a merge queue runner in a merge_group run
+// (publish-images, the template tests that need PyYAML, the unit-passes
+// aggregator and the privileged runtime harness), the jobs that take a merge queue runner in a merge_group run
 // (queueFirstJobs), the other jobs that build or run images (the Docker overflow class; since #2427 the unit shards, coverage and
 // the unit-pass legs too) and CI Gate.
 var jobRunners = map[string]string{
 	"preflight":                    queueFirstRunner,
+	"template-tests":               hostedRunner, // #4279: the merge queue runners have no PyYAML
 	"publish-images":               hostedRunner,
 	"toolchain":                    hostedRunner,
 	"unit":                         overflowRunnerDocker,
@@ -555,6 +556,7 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		{"gitleaks", hostedRunner, "job gitleaks runs on \"ubuntu-latest\""},
 		{"queue-sweep", hostedRunner, "job queue-sweep runs on \"ubuntu-latest\""},
 		{"publish-images", queueFirstRunner, "job publish-images runs on \"${{"},
+		{"template-tests", queueFirstRunner, "job template-tests runs on \"${{"},
 		{"toolchain", queueFirstRunner, "job toolchain runs on \"${{"},
 		{"unit-passes", queueFirstRunner, "job unit-passes runs on \"${{"},
 		{"containerruntime-integration", queueFirstRunner, "job containerruntime-integration runs on \"${{"},
@@ -578,6 +580,178 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		return strings.Contains(s, "unit-passes-renamed is not in the runs-on table")
 	}) || !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "job unit-passes is not in ci.yml") }) {
 		t.Errorf("a renamed job: want both the unknown and the missing job reported, got %v", p)
+	}
+}
+
+// templateTestsJob is the hosted job of the template tests that import
+// PyYAML (#4279), and templateTestsIf its condition: every run that is not
+// held, as the preflight test steps have it.
+const (
+	templateTestsJob = "template-tests"
+	templateTestsIf  = `${{ needs.preflight.outputs.verdict != 'held' }}`
+)
+
+// templateTestsRuns are the commands templateTestsJob runs.
+var templateTestsRuns = []string{
+	"python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml",
+	"python3 -I .github/workflows/testdata/ci-v186-tests.py",
+}
+
+var (
+	// pyImportRe is a Python import statement; group 1 is a from-import's
+	// module, group 2 an import's module list.
+	pyImportRe = regexp.MustCompile(`(?m)^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import\b|import[ \t]+([^#;\n]+))`)
+	// testdataScriptRe is a script under .github/workflows/testdata in a
+	// step's run.
+	testdataScriptRe = regexp.MustCompile(`\.github/workflows/testdata/([\w.-]+\.py)`)
+)
+
+// importsPyYAML reports whether the script <name> under
+// .github/workflows/testdata imports yaml, itself or through a module beside
+// it.
+func importsPyYAML(t *testing.T, name string, seen map[string]bool) bool {
+	t.Helper()
+	if seen[name] {
+		return false
+	}
+	seen[name] = true
+	dir := filepath.Join(workflowsDir, "testdata")
+	for _, m := range pyImportRe.FindAllStringSubmatch(readFile(t, filepath.Join(dir, name)), -1) {
+		for _, mod := range strings.Split(m[1]+m[2], ",") {
+			fields := strings.Fields(mod)
+			if len(fields) == 0 {
+				continue
+			}
+			root, _, _ := strings.Cut(fields[0], ".")
+			if root == "yaml" {
+				return true
+			}
+			if _, err := os.Stat(filepath.Join(dir, root+".py")); err == nil && importsPyYAML(t, root+".py", seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// templateTestsProblems lists what breaks the rule of #4279: preflight, which
+// runs on a merge queue runner without PyYAML in a merge group, runs no
+// testdata script that imports yaml; templateTestsJob runs those scripts on
+// hostedRunner in every run that is not held; and CI Gate needs the job and
+// checks it as `pr`, the tier a skipped job fails in a merge group.
+func templateTestsProblems(t *testing.T, body []byte) []string {
+	t.Helper()
+	var problems []string
+	runs := func(job string) []string {
+		var out []string
+		if steps := mapValue(ciJobNode(body, job), "steps"); steps != nil {
+			for _, s := range steps.Content {
+				r := mapValue(s, "run")
+				if r == nil {
+					continue
+				}
+				out = append(out, strings.TrimSpace(r.Value))
+				if job == templateTestsJob && (mapValue(s, "if") != nil || mapValue(s, "continue-on-error") != nil) {
+					problems = append(problems, "a step of "+job+" may be skipped or may fail: "+r.Value)
+				}
+			}
+		}
+		return out
+	}
+	scripts := 0
+	for _, r := range runs("preflight") {
+		for _, m := range testdataScriptRe.FindAllStringSubmatch(r, -1) {
+			scripts++
+			if importsPyYAML(t, m[1], map[string]bool{}) {
+				problems = append(problems, "preflight runs "+m[1]+", which imports yaml; run it in "+templateTestsJob)
+			}
+		}
+	}
+	if scripts == 0 {
+		problems = append(problems, "found no testdata script in preflight; the parse found too little")
+	}
+	job := ciJobNode(body, templateTestsJob)
+	if v := mapValue(job, "runs-on"); v == nil || v.Value != hostedRunner {
+		problems = append(problems, templateTestsJob+" does not run on "+hostedRunner)
+	}
+	if v := mapValue(job, "if"); v == nil || v.Value != templateTestsIf {
+		problems = append(problems, templateTestsJob+"'s if: is not "+templateTestsIf)
+	}
+	if mapValue(job, "continue-on-error") != nil {
+		problems = append(problems, templateTestsJob+" has continue-on-error")
+	}
+	got := runs(templateTestsJob)
+	for _, want := range templateTestsRuns {
+		if !slices.Contains(got, want) {
+			problems = append(problems, templateTestsJob+" does not run "+want)
+		}
+	}
+	_, bodies := ciJobs(t, string(body))
+	gate := bodies[gateJobName]
+	if !slices.Contains(gateNeeds(t, gate), templateTestsJob) {
+		problems = append(problems, gateJobName+" does not need "+templateTestsJob)
+	}
+	if tier := gateChecks(gate)[templateTestsJob]; tier != "pr" {
+		problems = append(problems, gateJobName+" checks "+templateTestsJob+" as "+strconv.Quote(tier)+"; want \"pr\"")
+	}
+	return problems
+}
+
+// TestCITemplateTestsRunHosted: the template tests that import PyYAML run in
+// their own hosted job, which CI Gate requires, and never in preflight.
+func TestCITemplateTestsRunHosted(t *testing.T) {
+	for _, r := range templateTestsRuns {
+		if m := testdataScriptRe.FindStringSubmatch(r); m == nil || !importsPyYAML(t, m[1], map[string]bool{}) {
+			t.Errorf("%q runs no script that imports yaml; the import check finds too little", r)
+		}
+	}
+	for _, p := range templateTestsProblems(t, readCI(t)) {
+		t.Error(p)
+	}
+}
+
+// TestCITemplateTestsRunHosted_Mutations: each part of the rule is caught
+// when it breaks.
+func TestCITemplateTestsRunHosted_Mutations(t *testing.T) {
+	body := string(readCI(t))
+	const preflightStep = "      - name: Runner select tests\n"
+	inJob := func(from, to string) func(string) string {
+		return func(b string) string {
+			i := strings.Index(b, "\n  "+templateTestsJob+":\n")
+			if i < 0 {
+				t.Fatalf("ci.yml has no job %s", templateTestsJob)
+			}
+			return b[:i] + strings.Replace(b[i:], from, to, 1)
+		}
+	}
+	replace := func(from, to string) func(string) string {
+		return func(b string) string { return strings.Replace(b, from, to, 1) }
+	}
+	for _, c := range []struct {
+		name   string
+		mutate func(string) string
+		want   string
+	}{
+		{"the code review suite back in preflight", replace(preflightStep, "      - name: Back\n        run: "+templateTestsRuns[0]+"\n"+preflightStep), "preflight runs code-review-v5230-tests.py"},
+		{"the scope suite back in preflight", replace(preflightStep, "      - name: Back\n        run: "+templateTestsRuns[1]+"\n"+preflightStep), "preflight runs ci-v186-tests.py"},
+		{"a merge queue runner", func(b string) string { return replaceJobRunner(t, b, templateTestsJob, queueFirstRunner) }, "does not run on " + hostedRunner},
+		{"a narrower condition", inJob(templateTestsIf, "${{ needs.preflight.outputs.verdict == 'run' }}"), "'s if: is not"},
+		{"a suite dropped", inJob("run: "+templateTestsRuns[1]+"\n", "run: true\n"), "does not run " + templateTestsRuns[1]},
+		{"a step with a condition", inJob("run: "+templateTestsRuns[0]+"\n", "if: false\n        run: "+templateTestsRuns[0]+"\n"), "may be skipped"},
+		{"CI Gate does not need it", replace("needs: [preflight, "+templateTestsJob+", toolchain, lint,", "needs: [preflight, toolchain, lint,"), "does not need " + templateTestsJob},
+		{"CI Gate does not check it", replace("          check "+templateTestsJob+" ", "          true "+templateTestsJob+" "), "checks " + templateTestsJob + " as \"\""},
+		{"CI Gate lets it skip", replace("needs."+templateTestsJob+".result }}\" pr", "needs."+templateTestsJob+".result }}\" code"), "as \"code\""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mutated := c.mutate(body)
+			if mutated == body {
+				t.Fatal("the mutation changed nothing")
+			}
+			p := templateTestsProblems(t, []byte(mutated))
+			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
+			}
+		})
 	}
 }
 
