@@ -97,7 +97,9 @@ var builtInRoleNames = []string{
 //     ever reach), not a withheld grant. The Security Officer role is
 //     checked but never a grant target here: SoD guards which permissions
 //     may reach SO, and quicbaas's broker data-plane surface is
-//     overwhelmingly operational, not module governance.
+//     overwhelmingly operational, not module governance. A permission
+//     QuicBaaS's own declaration withholds from a tenant Admin
+//     (quicbaaspermission.WithheldFromTenantAdmin) is not a gap either.
 //
 // As of go-qrdb v0.5.1-alpha the confirmed gap is the embedding:* family
 // (embedding:embed, embedding:list_models) — registered in
@@ -107,14 +109,21 @@ var builtInRoleNames = []string{
 // agent_accounts:* family (pkg/permission, go-quicbaas#734 and #1355).
 func registerRoleGrants() {
 	roleGrantOnce.Do(func() {
-		// QuicBaaS's own vocabulary first, with the scope, duty and role
-		// placement its author declared. A host may build this module without
-		// server.NewServer, the other caller of permission.Register; the
-		// derivation below would then meet a QuicBaaS permission such as
-		// shared_state:manage as novel, declare it self-scope and grant it to
-		// Admin and Owner, handing a tenant Admin what only the Security
-		// Officer may hold (#1656). Register is idempotent.
-		quicbaaspermission.Register()
+		// QuicBaaS's own vocabulary first, with the scope and duty its
+		// author declared and the Security Officer placement of the
+		// Security-Officer-only permissions. A host may build this module
+		// without server.NewServer, the caller of permission.Register; the
+		// derivation below would then meet QuicBaaS's permissions as novel,
+		// declare them self-scope and grant them to Admin and Owner: a tenant
+		// Admin could flush the cache every tenant shares (#1656) or drive the
+		// host-wide worker-image refresher, and a permission no annotation
+		// names (federation_linking:manage) would not be registered at all.
+		// It places no other role: placement:place on Operator, for one,
+		// would change who may do what on such a host, which this module does
+		// not decide (#3453). The gap fill below still gives Admin and Owner
+		// the tenant-scoped permissions nobody placed, placement:place among
+		// them. Both registrations are idempotent.
+		quicbaaspermission.RegisterVocabulary()
 
 		perms := derivedPermissions()
 
@@ -149,7 +158,7 @@ func registerRoleGrants() {
 			qrdbsdk.RegisterPermissionScope(qrdbsdk.PermissionScopeSelf, novel...)
 		}
 
-		gaps := roleGrantGaps(perms, hasAnyBuiltInGrant)
+		gaps := roleGrantGaps(perms, notAGap)
 		if len(gaps) == 0 {
 			return
 		}
@@ -207,21 +216,30 @@ func undeclaredPermissions(perms []qrdbsdk.Permission) []qrdbsdk.Permission {
 	return out
 }
 
-// roleGrantGaps returns, in input order, the permissions of perms that
-// heldByBuiltInRole reports no built-in role holds: the only permissions this
-// module grants to Admin and Owner. It reads no registry itself, so what the
+// roleGrantGaps returns, in input order, the permissions of perms that skip
+// does not report, such as those a built-in role already holds: the only
+// permissions this module grants to Admin and Owner. It reads no registry itself, so what the
 // module contributes can be proved apart from whatever another module (go-xkms
 // grants its whole vocabulary to Admin) has already placed in qrdb's
 // process-global registry.
-func roleGrantGaps(perms []qrdbsdk.Permission, heldByBuiltInRole func(qrdbsdk.Permission) bool) []qrdbsdk.Permission {
+func roleGrantGaps(perms []qrdbsdk.Permission, skip func(qrdbsdk.Permission) bool) []qrdbsdk.Permission {
 	var gaps []qrdbsdk.Permission
 	for _, p := range perms {
-		if heldByBuiltInRole(p) {
+		if skip(p) {
 			continue
 		}
 		gaps = append(gaps, p)
 	}
 	return gaps
+}
+
+// notAGap reports whether the gap fill leaves p alone: a built-in role
+// already holds it, or QuicBaaS's declaration of p withholds it from a tenant
+// Admin (cross-tenant reach, the Security Officer's, or a role list without
+// Admin). Every other permission no role holds is a gap this module fills,
+// one QuicBaaS declares included.
+func notAGap(p qrdbsdk.Permission) bool {
+	return quicbaaspermission.WithheldFromTenantAdmin(p) || hasAnyBuiltInGrant(p)
 }
 
 // hasAnyBuiltInGrant reports whether p is already placed on at least one of
