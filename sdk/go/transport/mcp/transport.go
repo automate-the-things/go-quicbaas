@@ -172,6 +172,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// sits beneath the PIN guards, which keep their typed refusals first.
 	base = transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
 		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials))
+	base = &statusRoundTripper{base: base}
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
@@ -960,7 +961,15 @@ func (t *Transport) authenticate(ctx context.Context) error {
 			return errors.Wrap(err, errors.CodeForbidden, "mcp.authenticate",
 				"refused to send the login credentials")
 		}
-		return errors.Wrap(err, errors.CodeUnauthorized, "mcp.authenticate",
+		// Only a refused login reads as wrong credentials: a login that never
+		// got its answer, or that was forbidden, keeps that cause.
+		code := errors.CodeUnauthorized
+		switch cause := errors.Code(err); cause {
+		case errors.CodeCanceled, errors.CodeTimeout, errors.CodeUnavailable,
+			errors.CodeConnection, errors.CodeForbidden:
+			code = cause
+		}
+		return errors.Wrap(err, code, "mcp.authenticate",
 			"failed to authenticate")
 	}
 
@@ -1051,6 +1060,7 @@ func (t *Transport) dynamicHeaders(context.Context) map[string]string {
 // client, starts the Streamable HTTP transport, and negotiates the MCP
 // protocol version with Initialize.
 func (t *Transport) connect(ctx context.Context) error {
+	ctx, rec := withStatusRecorder(ctx)
 	mcpClient, err := mcpclient.NewStreamableHttpClient(t.endpoint, t.streamableHTTPOptions()...)
 	if err != nil {
 		return &InitializationError{
@@ -1065,7 +1075,7 @@ func (t *Transport) connect(ctx context.Context) error {
 			Op:      "mcp.initialize",
 			Message: "failed to start MCP session",
 			Err:     err,
-		})
+		}, rec)
 	}
 
 	initReq := mcp.InitializeRequest{
@@ -1083,7 +1093,7 @@ func (t *Transport) connect(ctx context.Context) error {
 			Op:      "mcp.initialize",
 			Message: "failed to initialize MCP session",
 			Err:     err,
-		})
+		}, rec)
 	}
 
 	t.serverInfo = &serverInfo{Name: result.ServerInfo.Name, Version: result.ServerInfo.Version}
@@ -1097,11 +1107,19 @@ func (t *Transport) connect(ctx context.Context) error {
 // context being canceled or past its deadline as a CodeCanceled or
 // CodeTimeout QBError, the way convertHTTPError does for tool calls, so
 // errors.IsCanceled and errors.IsTimeout hold however far the request got.
-// The QBError wraps initErr, so errors.As still finds the
-// *InitializationError. Any other failure is returned unchanged.
-func (t *Transport) classifyInitError(initErr *InitializationError) error {
+// A setup the server refused with HTTP 403 or 401, as recorded in rec, is a
+// CodeForbidden or CodeUnauthorized QBError. The QBError wraps initErr, so
+// errors.As still finds the *InitializationError. Any other failure is
+// returned unchanged.
+func (t *Transport) classifyInitError(initErr *InitializationError, rec *statusRecorder) error {
 	if stderrors.Is(initErr.Err, context.Canceled) || stderrors.Is(initErr.Err, context.DeadlineExceeded) {
 		return t.convertHTTPError(initErr, initErr.Op)
+	}
+	switch rec.status() {
+	case http.StatusForbidden:
+		return errors.Wrap(initErr, errors.CodeForbidden, initErr.Op, "forbidden")
+	case http.StatusUnauthorized:
+		return errors.Wrap(initErr, errors.CodeUnauthorized, initErr.Op, "unauthorized")
 	}
 	return initErr
 }
@@ -1155,6 +1173,7 @@ func (t *Transport) callToolDecoded(ctx context.Context, name string, arguments 
 	if bodySecretTools[name] {
 		ctx = bodysecret.With(ctx)
 	}
+	ctx, rec := withStatusRecorder(ctx)
 	result, err := t.mcpClient.CallTool(ctx, mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      name,
@@ -1162,7 +1181,7 @@ func (t *Transport) callToolDecoded(ctx context.Context, name string, arguments 
 		},
 	})
 	if err != nil {
-		return nil, t.convertHTTPError(err, "mcp.callTool")
+		return nil, t.convertCallError(rec, err, "mcp.callTool")
 	}
 
 	// Check for tool error
@@ -1201,9 +1220,10 @@ func (t *Transport) sendRPC(ctx context.Context, method string, params interface
 		ctx = bodysecret.With(ctx)
 	}
 
+	ctx, rec := withStatusRecorder(ctx)
 	resp, err := raw.SendRequest(ctx, req)
 	if err != nil {
-		return nil, t.convertHTTPError(err, "mcp.sendRPC")
+		return nil, t.convertCallError(rec, err, "mcp.sendRPC")
 	}
 
 	if resp.Error != nil {
