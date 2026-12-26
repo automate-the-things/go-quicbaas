@@ -74,6 +74,21 @@ func expectDataOutRefusedToSystemAdmin(t *testing.T, runner *TestRunner, cmd Com
 	})
 }
 
+// expectUserWriteRefusedToSystemAdmin runs cmd, which changes the consent or
+// the deletion state of a user of the runner's tenant, as the system admin,
+// selected explicitly, on every transport, and requires FORBIDDEN: go-qrdb
+// confines users:update and users:delete to the caller's own tenant. It
+// returns true on gRPC, the Unix socket and MCP, where the refusal is the
+// whole test, and false on REST, where the caller goes on as the tenant's
+// admin.
+func expectUserWriteRefusedToSystemAdmin(t *testing.T, runner *TestRunner, cmd CommandDef) bool {
+	t.Helper()
+	runner.AsSystemAdmin(func() {
+		expectCrossTenantRefusal(t, runner, cmd, dataOutRefusers...)
+	})
+	return runner.transport != TransportREST
+}
+
 // runDataOutAsTenantAdminOnREST runs cmd on REST only, as the tenant admin
 // for every command (AsTenantAdminOnly), and returns its result for the
 // caller to assert on; ran is false on any other transport, where nothing

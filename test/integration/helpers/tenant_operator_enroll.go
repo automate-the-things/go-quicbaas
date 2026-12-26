@@ -40,3 +40,20 @@ func EnrollTenantOperatorIn(ctx context.Context, baseURL, tenantID, adminBearer 
 
 	return &ProvisionedTenant{TenantID: tenantID, AdminCertPEM: certPEM, AdminKeyPEM: keyPEM}, nil
 }
+
+// secondTenantAdminPrincipal is the name prefix of the identity
+// EnrollSecondTenantAdminIn enrols.
+const secondTenantAdminPrincipal = "tenant-second-admin"
+
+// EnrollSecondTenantAdminIn enrols a further PIV user in tenantID bound to the
+// tenant's Admin role, for a test that must tell two admins of one tenant
+// apart. adminBearer is the bearer of the admin the tenant already has. One
+// tenant takes one such user, because its names derive from the tenant ID.
+func EnrollSecondTenantAdminIn(ctx context.Context, baseURL, tenantID, adminBearer string) (*ProvisionedTenant, error) {
+	adminRoleID := qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameAdmin)
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, secondTenantAdminPrincipal, adminRoleID, adminBearer)
+	if err != nil {
+		return nil, &PrincipalAuthError{Principal: secondTenantAdminPrincipal, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
+	}
+	return &ProvisionedTenant{TenantID: tenantID, AdminCertPEM: certPEM, AdminKeyPEM: keyPEM}, nil
+}
