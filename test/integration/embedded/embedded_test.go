@@ -30,9 +30,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
@@ -676,13 +679,19 @@ func TestEmbedded_MultipleAlgorithms_ErrorHandling(t *testing.T) {
 // Secrets Lifecycle Tests
 // =============================================================================
 
+// platformCaller returns ctx with an authenticated caller that acts for the
+// system tenant: an embedded secrets call carries its own identity.
+func platformCaller(ctx context.Context) context.Context {
+	return tenantctx.WithSystem(auth.SubjectIntoContext(ctx, interfaces.Subject{ID: "integration", Authenticated: true}))
+}
+
 // TestEmbedded_SecretsLifecycle tests the full secrets lifecycle: store, get,
 // list, rotate (store new version), and delete through the embedded transport.
 func TestEmbedded_SecretsLifecycle(t *testing.T) {
 	client := newEmbeddedClient(t)
 	defer client.Close()
 
-	ctx := context.Background()
+	ctx := platformCaller(context.Background())
 	secretPath := uniqueKey("secret-lifecycle")
 	secretData := map[string]interface{}{
 		"username": "admin",
@@ -754,7 +763,7 @@ func TestEmbedded_SecretsLifecycle_ErrorHandling(t *testing.T) {
 	client := newEmbeddedClient(t)
 	defer client.Close()
 
-	ctx := context.Background()
+	ctx := platformCaller(context.Background())
 
 	// Store with empty path should fail
 	_, err := client.Security().Secrets().Store(ctx, &quicbaas.StoreSecretRequest{
@@ -1401,7 +1410,7 @@ func TestEmbedded_SecretsHierarchy(t *testing.T) {
 	client := newEmbeddedClient(t)
 	defer client.Close()
 
-	ctx := context.Background()
+	ctx := platformCaller(context.Background())
 	basePath := uniqueKey("hierarchy")
 
 	paths := []string{
@@ -1442,7 +1451,7 @@ func TestEmbedded_SecretsHierarchy_ErrorHandling(t *testing.T) {
 	client := newEmbeddedClient(t)
 	defer client.Close()
 
-	ctx := context.Background()
+	ctx := platformCaller(context.Background())
 
 	// List non-existent prefix should return empty list, not error
 	listResp, err := client.Security().Secrets().List(ctx, "nonexistent/prefix")
