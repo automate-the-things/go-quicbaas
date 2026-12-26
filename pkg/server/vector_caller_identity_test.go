@@ -56,7 +56,6 @@ func TestStartVector_TenantUsersCallKeepsTheUsersIdentity(t *testing.T) {
 	}
 }
 
-
 // startVectorOnEnforcingNode starts the vector service over a node that
 // decides every call, with the namespace "docs" created by a user of
 // aliceTenant, and returns the server and the role that may read it.
