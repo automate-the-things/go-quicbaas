@@ -47,12 +47,20 @@ type systemCredentialStore interface {
 	CredentialRetrieveBuffer(ctx context.Context, name string) (*qrdbsecure.Buffer, error)
 }
 
+// readableCredentialStore is a credential store that reads back the current
+// value of a credential. The generator mints only into such a store: its
+// teardown compares the stored value with the minted one.
+type readableCredentialStore interface {
+	credstore.Store
+	credstore.Retriever
+}
+
 // tenantCredentialStore reads and writes one tenant's credential store: the
 // node's credential service with the tenant bound on the call's context,
 // which go-qrdb routes to that tenant's barrier-backed store, the same store
 // a credential:// read or a direct credential API call in the tenant reaches.
 type tenantCredentialStore struct {
-	system   credstore.Store
+	system   readableCredentialStore
 	tenantID string
 }
 
@@ -86,6 +94,11 @@ func (t tenantCredentialStore) Delete(ctx context.Context, name string) error {
 	return t.system.Delete(t.bind(ctx), name)
 }
 
+// Retrieve reads the credential's current value from the store Put wrote it to.
+func (t tenantCredentialStore) Retrieve(ctx context.Context, name string) ([]byte, error) {
+	return t.system.Retrieve(t.bind(ctx), name)
+}
+
 func (t tenantVersionedCredentialStore) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
 	return t.versions.ListVersions(t.bind(ctx), name)
 }
@@ -105,6 +118,11 @@ func (a systemStoreAdapter) Put(ctx context.Context, name string, value []byte) 
 
 func (a systemStoreAdapter) Delete(ctx context.Context, name string) error {
 	return a.svc.CredentialDelete(ctx, name)
+}
+
+// Retrieve reads the credential's current value.
+func (a systemStoreAdapter) Retrieve(ctx context.Context, name string) ([]byte, error) {
+	return copyOutCredential(a.svc.CredentialRetrieveBuffer(ctx, name))
 }
 
 // copyOutCredential copies a retrieved credential out of protected memory
@@ -144,7 +162,7 @@ func (a systemVersionedStoreAdapter) RetrieveVersion(ctx context.Context, name s
 // systemStoreFor is the credential store over the system credential service
 // sys: one that reads retained versions when sys can, and one that cannot
 // otherwise.
-func systemStoreFor(sys systemCredentialStore) credstore.Store {
+func systemStoreFor(sys systemCredentialStore) readableCredentialStore {
 	plain := systemStoreAdapter{svc: sys}
 	if v, ok := sys.(systemCredentialVersions); ok {
 		return systemVersionedStoreAdapter{systemStoreAdapter: plain, versions: v}
