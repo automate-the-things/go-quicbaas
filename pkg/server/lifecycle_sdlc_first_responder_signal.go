@@ -1,0 +1,166 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
+)
+
+// =============================================================================
+// The first responder's Signal channel
+// =============================================================================
+//
+// Signal is the preferred channel: end-to-end encrypted, so it alone carries
+// an item's details (the dispatcher keeps a sensitive body off Slack). Each
+// tenant's signal_recipients become one channel, sent from the one account in
+// sdlc.first_responder.signal. Every delivery asks the permission system
+// first: a recipient's QuicBaaS subject must hold sdlc:read in the tenant on
+// the roles stored on its user record now, and its account must be one that
+// may log in, so a revoked role or a suspended account stops the messages
+// without a config change.
+//
+// The Signal client is composed by the daemon, not here: pkg/server is linked
+// into the QuicBaaS SDK (its embedded server), and the SDK's consumers must
+// not link the Signal bridge. cmd/quicbaasd calls SetSDLCSignalNotifierOpener
+// with pkg/signalbridge/firstresponder; without it a configuration that lists
+// signal_recipients is refused with errSDLCNoSignalNotifier.
+
+// SDLCRecipientRoleResolver reads the roles a subject holds in a tenant now,
+// as stored on its user record. An unknown subject, and an account that may
+// not log in, hold no roles.
+type SDLCRecipientRoleResolver interface {
+	RecipientRoles(ctx context.Context, tenantID, subjectID string) ([]string, error)
+}
+
+// SDLCSignalNotifier sends the first responder's notifications over Signal.
+type SDLCSignalNotifier interface {
+	// Channel is one tenant's channel to its signal_recipients. It asks the
+	// authorizer the notifier was opened with before each delivery, and skips
+	// a recipient the authorizer does not allow.
+	Channel(recipients []config.SDLCFirstResponderSignalRecipient) (notify.Channel, error)
+	// Close frees the Signal client, after the last delivery.
+	Close() error
+}
+
+// SDLCSignalNotifierOpener opens the notifier that sends from the account in
+// cfg. authorizer is the node's composed RBAC and ABAC authorizer and roles
+// reads a recipient's stored roles: together they decide who may receive a
+// tenant's notifications.
+type SDLCSignalNotifierOpener func(ctx context.Context, cfg config.SDLCFirstResponderSignal, authorizer qrdbsdk.Authorizer,
+	roles SDLCRecipientRoleResolver, log interfaces.Logger) (SDLCSignalNotifier, error)
+
+// openSDLCSignal is the composed Signal notifier; nil until the daemon sets it.
+var openSDLCSignal SDLCSignalNotifierOpener
+
+// SetSDLCSignalNotifierOpener composes the first responder's Signal notifier
+// and returns the opener it replaces, nil for none. The daemon calls it once
+// at start-up, before the SDLC module starts.
+func SetSDLCSignalNotifierOpener(open SDLCSignalNotifierOpener) SDLCSignalNotifierOpener {
+	previous := openSDLCSignal
+	openSDLCSignal = open
+	return previous
+}
+
+// errSDLCNoSignalNotifier is returned when no Signal notifier is composed.
+var errSDLCNoSignalNotifier = errors.New("a tenant lists signal_recipients, and this binary composes no Signal notifier (quicbaasd does)")
+
+// usesSDLCSignal reports whether any tenant lists Signal recipients.
+func usesSDLCSignal(cfg config.SDLCFirstResponder) bool {
+	for _, tenant := range cfg.Tenants {
+		if len(tenant.SignalRecipients) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// openSDLCSignalNotifier opens the composed Signal notifier for the account in
+// cfg. Its recipients are decided by the node's composed RBAC and ABAC
+// authorizer on the roles stored on their user records.
+func (s *Server) openSDLCSignalNotifier(ctx context.Context, cfg config.SDLCFirstResponderSignal) (SDLCSignalNotifier, error) {
+	if openSDLCSignal == nil {
+		return nil, errSDLCNoSignalNotifier
+	}
+	return openSDLCSignal(ctx, cfg, lazyNodeAuthorizer(s.capturedNodeAuthorizer),
+		identityStoreRecipientRoles(s.sdlcIdentityStore), logger.NewAdapter(s.logger))
+}
+
+// lazyNodeAuthorizer asks the node authorizer captured when the node was
+// built. Before that there is none, and the check cannot decide: an error,
+// so the recipient is skipped rather than allowed.
+type lazyNodeAuthorizer func() qrdbsdk.Authorizer
+
+var errNodeAuthorizerNotBuilt = errors.New("the node's authorizer is not built")
+
+func (f lazyNodeAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	authz := f()
+	if authz == nil {
+		return errNodeAuthorizerNotBuilt
+	}
+	return authz.Authorize(ctx, identity, resource, action)
+}
+
+// identityStoreRecipientRoles reads a recipient's roles from its user record:
+// a subject with "@" is the email the user logs in with, any other a
+// username. An unknown subject, and an account that may not log in, hold no
+// roles.
+type identityStoreRecipientRoles func(context.Context) (*iam.IdentityStore, error)
+
+var errIdentityStoreUnavailable = errors.New("identity store unavailable")
+
+func (f identityStoreRecipientRoles) RecipientRoles(ctx context.Context, tenantID, subjectID string) ([]string, error) {
+	store, err := f(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if store == nil {
+		return nil, errIdentityStoreUnavailable
+	}
+	var user *iam.User
+	if strings.Contains(subjectID, "@") {
+		user, err = store.GetUserByEmail(ctx, tenantID, subjectID)
+	} else {
+		user, err = store.GetUserByUsername(ctx, tenantID, subjectID)
+	}
+	if iam.IsUserNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if user == nil || !user.CanAuthenticate() {
+		return nil, nil
+	}
+	return slices.Clone(user.Roles), nil
+}
+
+// sdlcIdentityStore is the node's identity store, for the recipient check.
+func (s *Server) sdlcIdentityStore(ctx context.Context) (*iam.IdentityStore, error) {
+	accessor, ok := s.quicBaaSService.(identityStoreAccessor)
+	if !ok {
+		return nil, errIdentityStoreUnavailable
+	}
+	return accessor.GetIdentityStore(ctx)
+}

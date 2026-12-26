@@ -778,7 +778,18 @@ func (s *Server) startSDLC() error {
 	s.startSDLCLabelReconcile(hooks, sdlcService)
 	// The backstops start last, for the same reason: all three start work
 	// through the engine that runs this module's own runners.
-	s.startSDLCBackstops(triageJobs, reviewFloor, unblock)
+	// The weekly security scan files through each binding's own forge
+	// adapter, so it is built from the same service the review floor reads.
+	scan, err := sdlc.NewSecurityScanSweeper(sdlc.SecurityScanSweeperConfig{Bindings: sdlcService, Forges: sdlcService})
+	if err != nil {
+		return &SDLCInitError{Component: "security scan", Cause: err}
+	}
+	s.startSDLCBackstops(triageJobs, reviewFloor, unblock, scan)
+	// The first responder reads the attention inbox the module serves, so it
+	// too starts once the module is live.
+	if err := s.startSDLCFirstResponders(sdlcService.Attention()); err != nil {
+		return err
+	}
 	// The worker image refresh rebinds projects through the binding service,
 	// and smokes candidates through the engine, so it too starts once both
 	// are live.
@@ -887,6 +898,7 @@ func (s *Server) stopSDLC() {
 	// whose stores are on their way down.
 	s.stopSDLCLabelReconcile()
 	s.stopSDLCBackstops()
+	s.stopSDLCFirstResponders()
 	s.stopSDLCWorkerImage()
 	sdlcModule.live.CompareAndSwap(s.sdlc, nil)
 	s.sdlc = nil

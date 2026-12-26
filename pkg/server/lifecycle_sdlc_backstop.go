@@ -74,8 +74,8 @@ type sdlcBackstop struct {
 // path still works — it carries its own tenant in the route index — so the
 // module degrades to delivery-driven rather than stopping, and the log says
 // which of the two a reader is looking at.
-func (s *Server) startSDLCBackstops(triage, review, unblock sdlcBackstopSweeper) {
-	if triage == nil && review == nil && unblock == nil {
+func (s *Server) startSDLCBackstops(triage, review, unblock, scan sdlcBackstopSweeper) {
+	if triage == nil && review == nil && unblock == nil && scan == nil {
 		return
 	}
 	tenants, ok := s.sdlcBackstopTenants()
@@ -94,6 +94,10 @@ func (s *Server) startSDLCBackstops(triage, review, unblock sdlcBackstopSweeper)
 		sdlcBackstop{
 			what: "unblock sweep", counted: "returned to the queue",
 			interval: s.config.SDLC.UnblockSweepInterval, sweeper: unblock,
+		},
+		sdlcBackstop{
+			what: "security scan", counted: "filed the week's scan for",
+			interval: s.config.SDLC.SecurityScanSweepInterval, sweeper: scan,
 		},
 		tenants,
 	)
@@ -120,10 +124,11 @@ func (s *Server) sdlcBackstopTenants() (orchestration.TenantLister, bool) {
 // A BACKSTOP WITH NO SWEEPER IS LEFT OUT RATHER THAN FAKED: its ticker channel
 // stays nil, which a select never chooses, so a node that mounts one half of
 // the module runs one backstop and does not pretend to run the other.
-func (s *Server) runSDLCBackstops(triage, review, unblock sdlcBackstop, tenants orchestration.TenantLister) {
+func (s *Server) runSDLCBackstops(triage, review, unblock, scan sdlcBackstop, tenants orchestration.TenantLister) {
 	triage.interval = backstopInterval(triage.interval, sdlc.DefaultTriageSweepInterval)
 	review.interval = backstopInterval(review.interval, sdlc.DefaultReviewSweepInterval)
 	unblock.interval = backstopInterval(unblock.interval, sdlc.DefaultUnblockSweepInterval)
+	scan.interval = backstopInterval(scan.interval, sdlc.DefaultSecurityScanSweepInterval)
 
 	ctx, stop := context.WithCancel(context.Background())
 	backstops := &sdlcBackstops{stop: stop, done: make(chan struct{})}
@@ -136,10 +141,13 @@ func (s *Server) runSDLCBackstops(triage, review, unblock sdlcBackstop, tenants 
 		defer stopReview()
 		unblockTicks, stopUnblock := backstopTicker(unblock)
 		defer stopUnblock()
+		scanTicks, stopScan := backstopTicker(scan)
+		defer stopScan()
 
 		s.sweepSDLCBackstop(ctx, triage, tenants)
 		s.sweepSDLCBackstop(ctx, review, tenants)
 		s.sweepSDLCBackstop(ctx, unblock, tenants)
+		s.sweepSDLCBackstop(ctx, scan, tenants)
 		for {
 			select {
 			case <-ctx.Done():
@@ -150,11 +158,13 @@ func (s *Server) runSDLCBackstops(triage, review, unblock sdlcBackstop, tenants 
 				s.sweepSDLCBackstop(ctx, review, tenants)
 			case <-unblockTicks:
 				s.sweepSDLCBackstop(ctx, unblock, tenants)
+			case <-scanTicks:
+				s.sweepSDLCBackstop(ctx, scan, tenants)
 			}
 		}
 	}()
-	s.logger.Infof("sdlc: backstops started (triage=%s review=%s unblock=%s)",
-		triage.interval, review.interval, unblock.interval)
+	s.logger.Infof("sdlc: backstops started (triage=%s review=%s unblock=%s security_scan=%s)",
+		triage.interval, review.interval, unblock.interval, scan.interval)
 }
 
 // backstopInterval takes the module's default for an interval an operator

@@ -987,9 +987,21 @@ type SDLCConfig struct {
 	// Default: sdlc.DefaultUnblockSweepInterval (10m). Zero takes the default.
 	UnblockSweepInterval time.Duration `mapstructure:"unblock_sweep_interval"`
 
+	// SecurityScanSweepInterval is how often the weekly security scan pass
+	// visits every project whose binding opts in and files the week's scan
+	// issue where the repository has none. It files at most once per project
+	// per ISO week; the interval bounds how late in the week that comes.
+	//
+	// Default: sdlc.DefaultSecurityScanSweepInterval (1h). Zero takes the default.
+	SecurityScanSweepInterval time.Duration `mapstructure:"security_scan_sweep_interval"`
+
 	// WorkerImage configures the scheduled, gated refresh of the Software
 	// Factory worker image (pkg/sdlc/workerimage).
 	WorkerImage SDLCWorkerImage `mapstructure:"worker_image"`
+
+	// FirstResponder configures the first responder: the loop that pushes
+	// every new attention inbox item to the tenant's operators.
+	FirstResponder SDLCFirstResponder `mapstructure:"first_responder"`
 
 	// Inference names the inference providers the factory's agents run on
 	// and the model families its independence rule is decided on. The
@@ -1000,6 +1012,79 @@ type SDLCConfig struct {
 	// anthropic (refused as a reviewer, owner ruling 2026-09-13), openai and
 	// qwen families.
 	Inference SDLCInference `mapstructure:"inference"`
+}
+
+// SDLCFirstResponder configures the first responder (sdlc.FirstResponder):
+// for each tenant it names, the daemon sweeps the attention inbox and sends
+// each new item through that tenant's notification channels.
+//
+// Default: disabled. A tenant is notified only once an operator names where
+// its notifications go.
+type SDLCFirstResponder struct {
+	// Enabled runs the first responder for every tenant in Tenants.
+	Enabled bool `mapstructure:"enabled"`
+
+	// Interval is the time between sweeps of one tenant's inbox.
+	//
+	// Default: sdlc.DefaultFirstResponderInterval (1m). Zero takes the
+	// default; below sdlc.MinFirstResponderInterval (5s) is refused.
+	Interval time.Duration `mapstructure:"interval"`
+
+	// Tenants are the tenants whose operators are notified, each with its
+	// own channels. Required, and each tenant named once, when Enabled.
+	Tenants []SDLCFirstResponderTenant `mapstructure:"tenants"`
+
+	// Signal is the go-signal account the first responder sends from.
+	// Required when any tenant lists signal_recipients.
+	Signal SDLCFirstResponderSignal `mapstructure:"signal"`
+}
+
+// SDLCFirstResponderSignal is the Signal account the first responder sends
+// from: an account registered with `quicbaas signalbridge register`, whose
+// state directory this node reads at start. Use an account of its own: two
+// processes sending from one account race on its sessions.
+type SDLCFirstResponderSignal struct {
+	// GoSignalURL is the go-signal server's base URL. Required, https.
+	GoSignalURL string `mapstructure:"go_signal_url"`
+
+	// StatePath is the directory holding the registered account's
+	// state.json. Required.
+	StatePath string `mapstructure:"state_path"`
+
+	// CAFile is a PEM bundle trusted for go-signal's certificate. Empty
+	// trusts the system roots.
+	CAFile string `mapstructure:"ca_file"`
+}
+
+// SDLCFirstResponderSignalRecipient is one person a tenant's notifications
+// are sent to over Signal. The recipient receives them only while the
+// QuicBaaS subject holds sdlc:read in the tenant on its stored roles.
+type SDLCFirstResponderSignalRecipient struct {
+	// ACI is the recipient's Signal account identifier. Required.
+	ACI string `mapstructure:"aci"`
+
+	// Subject is the QuicBaaS user the ACI belongs to: a username, or the
+	// email the user logs in with. Required.
+	Subject string `mapstructure:"subject"`
+}
+
+// SDLCFirstResponderTenant is one tenant's notification channels.
+type SDLCFirstResponderTenant struct {
+	// TenantID names the tenant. Required.
+	TenantID string `mapstructure:"tenant_id"`
+
+	// SlackWebhookSecret names the tenant secret that holds the Slack
+	// incoming-webhook URL (an https URL). The URL is the credential, so it
+	// lives in the tenant's secrets, never in this file; it is read on each
+	// delivery, so a rotated webhook takes effect without a restart.
+	// Optional; a tenant needs this or SignalRecipients, or both.
+	SlackWebhookSecret string `mapstructure:"slack_webhook_secret"`
+
+	// SignalRecipients are the people the tenant's notifications are sent
+	// to over Signal, the preferred channel: it is end-to-end encrypted, so
+	// it alone carries an item's details. Each is checked against the
+	// permission system on every delivery.
+	SignalRecipients []SDLCFirstResponderSignalRecipient `mapstructure:"signal_recipients"`
 }
 
 // SDLCInference is the factory's inference configuration (sdlc.Inference).
@@ -1348,6 +1433,7 @@ var SDLCKeys = []string{
 	"sdlc.triage_sweep_interval",
 	"sdlc.review_sweep_interval",
 	"sdlc.unblock_sweep_interval",
+	"sdlc.security_scan_sweep_interval",
 	"sdlc.webhook.max_body",
 	"sdlc.webhook.public_url",
 	"sdlc.forge.read_timeout",
@@ -1410,6 +1496,22 @@ var SDLCWorkerImageKeys = []string{
 // environment variables (QUICBAAS_SDLC_WORKER_IMAGE_*).
 func BindSDLCWorkerImageEnv(v *viper.Viper) {
 	for _, key := range SDLCWorkerImageKeys {
+		_ = v.BindEnv(key)
+	}
+}
+
+// SDLCFirstResponderKeys are the first responder's scalar configuration
+// keys, bound to the environment by BindSDLCFirstResponderEnv for the reason
+// SDLCLabelReconcileKeys gives. The tenant list is set in the file.
+var SDLCFirstResponderKeys = []string{
+	"sdlc.first_responder.enabled",
+	"sdlc.first_responder.interval",
+}
+
+// BindSDLCFirstResponderEnv binds the first responder keys to their
+// environment variables (QUICBAAS_SDLC_FIRST_RESPONDER_*).
+func BindSDLCFirstResponderEnv(v *viper.Viper) {
+	for _, key := range SDLCFirstResponderKeys {
 		_ = v.BindEnv(key)
 	}
 }

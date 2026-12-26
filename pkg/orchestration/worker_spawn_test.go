@@ -325,6 +325,44 @@ func TestApplyWorkerSpawnEnvironment_NilAndForeignBackend(t *testing.T) {
 	}
 }
 
+// TestApplyWorkerSpawnEnvironment_ManagedSettingsReachClaudeCodeOnly: a
+// request carrying managed settings hands them to Claude Code as --settings,
+// once however often the environment is applied, and even when the caller
+// stated its own grant; a backend that does not read Claude Code settings is
+// not handed a flag that would kill it.
+func TestApplyWorkerSpawnEnvironment_ManagedSettingsReachClaudeCodeOnly(t *testing.T) {
+	t.Parallel()
+	doc := []byte(`{"permissions":{"deny":["Read(./.env)"]}}`)
+	for _, backend := range []string{"claude", "claude-code"} {
+		req := &SpawnSessionRequest{
+			Backend:         backend,
+			ExtraArgs:       []string{"--permission-mode", WorkerPermissionMode},
+			ManagedSettings: doc,
+		}
+		ApplyWorkerSpawnEnvironment(req, "/cfg")
+		ApplyWorkerSpawnEnvironment(req, "/cfg")
+		at := slices.Index(req.ExtraArgs, "--settings")
+		if at < 0 || at+1 >= len(req.ExtraArgs) || req.ExtraArgs[at+1] != string(doc) {
+			t.Fatalf("%s: managed settings were not handed over: %v", backend, req.ExtraArgs)
+		}
+		if slices.Index(req.ExtraArgs[at+1:], "--settings") >= 0 {
+			t.Fatalf("%s: managed settings stated twice: %v", backend, req.ExtraArgs)
+		}
+	}
+	for _, backend := range []string{"codex", "opencode", "ollama"} {
+		req := &SpawnSessionRequest{Backend: backend, ManagedSettings: doc}
+		ApplyWorkerSpawnEnvironment(req, "/cfg")
+		if slices.Contains(req.ExtraArgs, "--settings") {
+			t.Fatalf("%s was handed --settings: %v", backend, req.ExtraArgs)
+		}
+	}
+	plain := &SpawnSessionRequest{Backend: "claude"}
+	ApplyWorkerSpawnEnvironment(plain, "/cfg")
+	if slices.Contains(plain.ExtraArgs, "--settings") {
+		t.Fatalf("a request with no managed settings was handed --settings: %v", plain.ExtraArgs)
+	}
+}
+
 // TestHasPermissionGrant covers both spellings the CLI accepts, and that
 // nothing else is mistaken for one.
 func TestHasPermissionGrant(t *testing.T) {

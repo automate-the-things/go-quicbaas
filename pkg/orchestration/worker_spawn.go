@@ -457,6 +457,12 @@ func ApplyWorkerSpawnEnvironment(req *SpawnSessionRequest, configDir string) {
 	if !hasMCPConfig(req.ExtraArgs) {
 		req.ExtraArgs = append(req.ExtraArgs, WorkerMCPArgs(req.Backend, sandboxed)...)
 	}
+	// Managed settings are NOT behind either check: a caller that states its
+	// own grant or its own MCP set has not stated the project's policy, and
+	// the policy is what a session may never run without.
+	if args := ManagedSettingsArgs(req.Backend, req.ManagedSettings); args != nil && !hasArgPair(req.ExtraArgs, args) {
+		req.ExtraArgs = append(req.ExtraArgs, args...)
+	}
 	for k, v := range WorkerSpawnEnv(req.Backend, configDir) {
 		if req.Env == nil {
 			req.Env = make(map[string]string)
@@ -487,6 +493,33 @@ func hasPermissionGrant(args []string) bool {
 func hasMCPConfig(args []string) bool {
 	for _, a := range args {
 		if a == "--mcp-config" || a == "--strict-mcp-config" {
+			return true
+		}
+	}
+	return false
+}
+
+// ManagedSettingsArgs is the argv that runs a session under a managed
+// settings document, or nil when there is none or the backend does not read
+// Claude Code settings.
+//
+// --settings LOADS ABOVE EVERY FILE THE SESSION CAN EDIT. Claude Code merges
+// the document over the user's settings.json in CLAUDE_CONFIG_DIR and the
+// project's .claude/settings*.json in the checkout, and it unions permission
+// rules across them, so a deny rule given here stays in force whatever the
+// repository under work says about itself.
+func ManagedSettingsArgs(backend string, settings json.RawMessage) []string {
+	if !claudeCodeBackends[backend] || len(settings) == 0 {
+		return nil
+	}
+	return []string{"--settings", string(settings)}
+}
+
+// hasArgPair reports whether argv already holds the flag and value of pair,
+// adjacent, so applying the environment twice states them once.
+func hasArgPair(args, pair []string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == pair[0] && args[i+1] == pair[1] {
 			return true
 		}
 	}

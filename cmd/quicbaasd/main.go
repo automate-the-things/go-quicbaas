@@ -428,6 +428,7 @@ func bindEnvVars() {
 	config.BindSDLCSurfacingEnv(viper.GetViper())
 	config.BindSDLCLabelReconcileEnv(viper.GetViper())
 	config.BindSDLCWorkerImageEnv(viper.GetViper())
+	config.BindSDLCFirstResponderEnv(viper.GetViper())
 	config.BindIAMSelfServiceRegistrationEnv(viper.GetViper())
 	config.BindIAMScalarEnv(viper.GetViper())
 
