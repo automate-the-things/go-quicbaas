@@ -2261,7 +2261,7 @@ func (s *Server) startService() error {
 		s.logger.Info("Secrets manager attached to service")
 	}
 	if s.getQRDBNode() != nil {
-		builder = builder.WithParameterStore(newTenantRoutingKVStore(&resolverAdapter{inner: s.liveTenantStoreResolver()}))
+		builder = builder.WithParameterStore(s.ownTenantStore())
 	}
 
 	// Add KVStore provider for Scheduler and other services

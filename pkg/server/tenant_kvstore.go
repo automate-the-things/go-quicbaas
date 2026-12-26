@@ -88,6 +88,13 @@ func (s *Server) tenantRoutingStore() interfaces.KVStore {
 	if s.currentStoreResolver() == nil {
 		return nil
 	}
+	return s.ownTenantStore()
+}
+
+// ownTenantStore returns the per-tenant routing store go-quicbaas's own
+// records are kept in. It is never nil: while the node exposes no resolver
+// each operation is refused with ErrTenantStoreUnavailable.
+func (s *Server) ownTenantStore() *tenantRoutingKVStore {
 	return newTenantRoutingKVStore(&resolverAdapter{inner: s.liveTenantStoreResolver()})
 }
 
