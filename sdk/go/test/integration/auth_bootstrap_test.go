@@ -51,12 +51,12 @@ import (
 //   - default-deny scope table (pkg/api/rest/authz_default_deny.go)
 //   - PEP CRUD + special-rule maps  (pkg/api/rest/authz_pep_mapping.go)
 //
-// Surfaces the suite actually touches today: entity KV (/api/v1/entities ->
-// kv:*) and the scheduler (/api/v1/scheduler/jobs* -> scheduler:*; the scheduler
-// is absent from the default-deny scope table so it needs only a valid token,
-// but the scheduler verbs are requested anyway so the token authorizes if the
-// gate is ever tightened). The remaining data-plane families are requested so a
-// single token covers the broader REST data plane (kv/keys/certs/credentials/
+// The surface the suite touches with this token today is entity KV
+// (/api/v1/entities -> kv:*). The scheduler permissions are tenant-only, so the
+// scheduler tests act as a tenant operator instead
+// (scheduler_operator_test.go) and this system-tenant client does not request
+// them. The remaining data-plane families are requested so a single token
+// covers the broader REST data plane (kv/keys/certs/credentials/
 // tenants plus the broker data-plane families that have a registered perm set).
 var dataPlaneScopes = []string{
 	// KV data plane (entities/keys/kv/query/entity-types/batch).
@@ -81,11 +81,6 @@ var dataPlaneScopes = []string{
 	// Tenant barrier + ceremony lifecycle.
 	"tenant_barrier:status", "tenant_barrier:init", "tenant_barrier:seal", "tenant_barrier:unseal",
 	"ceremony:status", "ceremony:initialize",
-
-	// Scheduler job lifecycle (heavily exercised by scheduler_test.go).
-	"scheduler:read", "scheduler:list", "scheduler:create", "scheduler:update",
-	"scheduler:delete", "scheduler:trigger", "scheduler:pause", "scheduler:resume",
-	"scheduler:cancel", "scheduler:history", "scheduler:status",
 
 	// Object storage.
 	"objstore:get", "objstore:list", "objstore:put", "objstore:delete",
