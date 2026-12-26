@@ -53,6 +53,7 @@ var iamRESTTwinRoutes = map[string]string{
 	"/quicbaas.iam.v1.IAMService/UpdateApp":                 "PUT /api/v1/tenants/{tenant_id}/apps/{client_id}",
 	"/quicbaas.iam.v1.IAMService/DeleteApp":                 "DELETE /api/v1/tenants/{tenant_id}/apps/{client_id}",
 	"/quicbaas.iam.v1.IAMService/RotateAppSecret":           "POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret",
+	"/quicbaas.iam.v1.IAMService/ValidateAppCredentials":    "POST /api/v1/iam/validate-client",
 	"/quicbaas.iam.v1.IAMService/CreatePolicy":              "POST /api/v1/tenants/{tenant_id}/policies/",
 	"/quicbaas.iam.v1.IAMService/GetPolicy":                 "GET /api/v1/tenants/{tenant_id}/policies/{policy_name}",
 	"/quicbaas.iam.v1.IAMService/ListPolicies":              "GET /api/v1/tenants/{tenant_id}/policies/",

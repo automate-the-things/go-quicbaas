@@ -707,6 +707,18 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 		}
 		return h.doRequest(ctx, http.MethodPost, "/api/v1/tenants/"+tenantID+"/apps/"+clientID+"/rotate-secret", nil)
 
+	case "ValidateCredentials":
+		// POST /api/v1/iam/validate-client
+		result, err := h.doRequest(bodysecret.With(ctx), http.MethodPost, "/api/v1/iam/validate-client", map[string]interface{}{
+			"tenant_id":     tenantID,
+			"client_id":     getString(reqMap, "client_id"),
+			"client_secret": getString(reqMap, "client_secret"),
+		})
+		if isInvalidClientCredentials(err) {
+			return map[string]interface{}{"valid": false}, nil
+		}
+		return result, err
+
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleAppRequest", "unsupported method: "+method)
 	}
@@ -1536,6 +1548,18 @@ func (h *iamRESTHandler) handleIdentityRequest(ctx context.Context, method strin
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleIdentityRequest", "unsupported method: "+method)
 	}
+}
+
+// invalidClientCredentialsMessage is what doRequest reports for the
+// validate-client route's own refusal of a client ID and secret.
+const invalidClientCredentialsMessage = "unauthorized: invalid client credentials"
+
+// isInvalidClientCredentials reports whether err is the validate-client
+// route's verdict on the checked pair. The route answers 401 for it, as the
+// server does for a caller it cannot authenticate; only the text tells the two
+// apart, and any other 401 stays an error.
+func isInvalidClientCredentials(err error) bool {
+	return errors.IsUnauthorized(err) && errors.Message(err) == invalidClientCredentialsMessage
 }
 
 // doRequest performs an HTTP request with the given method, path, and body.

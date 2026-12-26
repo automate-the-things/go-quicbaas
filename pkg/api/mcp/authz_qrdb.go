@@ -875,6 +875,8 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// it takes effect only for the system tenant's Admin.
 	"quicbaas_iam_app_rotate_secret": toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
+	// REST POST /api/v1/iam/validate-client.
+	"quicbaas_iam_app_validate_credentials": {"tenants", "read"},
 
 	// Federation provider and account-link, gdpr and policy tools. By owner
 	// ruling each takes exactly its REST route's grant
