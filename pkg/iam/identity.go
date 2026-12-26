@@ -982,8 +982,13 @@ func (s *IdentityStore) DeleteUser(ctx context.Context, tenantID string, userID 
 	}
 	user.Lifecycle = LifecycleDeleting
 
+	// The revocation is a step of the deletion the caller has already been
+	// authorized for (users:delete). It runs in the tenant with no principal,
+	// as the user delete below does: passkeys are the platform's own records,
+	// and the caller holds no permission on the store that keeps them.
 	if s.webauthnCredentials != nil && user.Email != "" {
-		if _, rErr := s.webauthnCredentials.DeleteCredentials(ctx, tenantID, user.Email); rErr != nil {
+		revokeCtx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, tenantID), nil)
+		if _, rErr := s.webauthnCredentials.DeleteCredentials(revokeCtx, tenantID, user.Email); rErr != nil {
 			return api.NewOperationFailedError("delete webauthn credentials", rErr)
 		}
 	}

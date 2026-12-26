@@ -19,6 +19,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +33,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -218,4 +222,113 @@ func TestWebAuthnFactory_SignedInUserAddsAPasskey(t *testing.T) {
 	options, _, err := f.c.webauthnManager.Factory().BeginAddCredential(signedIn, provisionTenantID, owner.AdminUserID)
 	require.NoError(t, err)
 	assert.Len(t, options.Response.CredentialExcludeList, 1, "the ceremony read the user's existing passkey")
+}
+
+// revocation is one passkey revocation a deletion asked for.
+type revocation struct {
+	email   string
+	revoked int
+	err     error
+}
+
+// revocationRecorder is the node's own passkey revocation, recording what each
+// call removed.
+type revocationRecorder struct {
+	iam.WebAuthnCredentialReaper
+	mu    sync.Mutex
+	calls []revocation
+}
+
+func (r *revocationRecorder) DeleteCredentials(ctx context.Context, tenantID, email string) (int, error) {
+	revoked, err := r.WebAuthnCredentialReaper.DeleteCredentials(ctx, tenantID, email)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, revocation{email: email, revoked: revoked, err: err})
+	return revoked, err
+}
+
+// recordRevocations puts a recorder in front of the revocation the node's user
+// and tenant deletions run.
+func (f *passkeyFixture) recordRevocations(t *testing.T) *revocationRecorder {
+	t.Helper()
+	rec := &revocationRecorder{WebAuthnCredentialReaper: f.c.webauthnManager}
+	tenants, ok := f.c.tenantManager.(*iam.DefaultTenantManager)
+	require.True(t, ok)
+	tenants.SetWebAuthnCredentialReaper(rec)
+	f.c.identityStore.SetWebAuthnCredentialReaper(rec)
+	return rec
+}
+
+// deleteAs sends DELETE path to the node with a session of user, a user of
+// tenantID, and returns the status and the body.
+func (f *passkeyFixture) deleteAs(t *testing.T, tenantID string, user *iam.User, path string) (int, []byte) {
+	t.Helper()
+	bearer, _, err := f.c.oidcProvider.IssueSessionToken(context.Background(), iam.SessionIdentity{
+		Subject: user.Username, UserID: user.ID, TenantID: tenantID, AuthMethod: "mtls",
+	})
+	require.NoError(t, err)
+	return f.n.send(t, http.MethodDelete, path, nil, http.Header{"Authorization": {"Bearer " + bearer}})
+}
+
+// TestTenantDelete_RevokesThePasskeysOfItsUsers deletes a tenant through the
+// node's REST listener: another tenant's administrator is refused and changes
+// nothing, and the system administrator's delete succeeds and revokes the
+// passkey the tenant's user holds.
+func TestTenantDelete_RevokesThePasskeysOfItsUsers(t *testing.T) {
+	f := newPasskeyFixture(t)
+	ctx := context.Background()
+	owner := f.provisionPasskeyTenant(t, provisionTenantID)
+	f.enrollInvited(t, provisionTenantID, owner)
+	admin, err := f.c.identityStore.GetUser(ctx, provisionTenantID, owner.AdminUserID)
+	require.NoError(t, err)
+	resp := f.provisionPasskeyTenant(t, otherPasskeyTenant)
+	stranger, err := f.c.identityStore.CreateUser(ctx, otherPasskeyTenant, iam.CreateUserOptions{
+		Username: "mallory", Email: "mallory@globex.example",
+		Lifecycle: iam.LifecycleActive, Roles: []string{resp.AdminRoleID},
+	})
+	require.NoError(t, err)
+	system, err := f.c.identityStore.GetUserByEmail(ctx, qrdbsdk.SystemTenantID, "admin@system.qrdb.local")
+	require.NoError(t, err)
+	rec := f.recordRevocations(t)
+	path := "/api/v1/tenants/" + provisionTenantID
+
+	status, body := f.deleteAs(t, otherPasskeyTenant, stranger, path)
+	require.Equal(t, http.StatusForbidden, status, "%s", body)
+	assert.Empty(t, rec.calls)
+	assert.Equal(t, [][]byte{f.key.cred.ID}, f.credentialIDs(t, provisionTenantID, admin.ID))
+
+	status, body = f.deleteAs(t, qrdbsdk.SystemTenantID, system, path)
+	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, status, "%s", body)
+	assert.Equal(t, []revocation{{email: admin.Email, revoked: 1}}, rec.calls)
+	_, err = f.c.tenantManager.GetTenant(ctx, provisionTenantID)
+	require.Error(t, err, "the tenant is gone")
+}
+
+// TestUserDelete_RevokesThePasskeysOfTheUser deletes a user through the node's
+// REST listener as the tenant's administrator, who may delete users and holds
+// no permission on the records passkeys are kept in.
+func TestUserDelete_RevokesThePasskeysOfTheUser(t *testing.T) {
+	f := newPasskeyFixture(t)
+	ctx := context.Background()
+	resp := f.provisionPasskeyTenant(t, provisionTenantID)
+	bob, err := f.c.identityStore.CreateUser(ctx, provisionTenantID, iam.CreateUserOptions{
+		Username: "bob", Email: "bob@acme.example", Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	writeLegacyPasskey(t, f.inProcess(t), bob.ID, []byte("bob's passkey"))
+	f.enrollInvited(t, provisionTenantID, resp)
+	admin, err := f.c.identityStore.GetUser(ctx, provisionTenantID, resp.AdminUserID)
+	require.NoError(t, err)
+	rec := f.recordRevocations(t)
+	path := fmt.Sprintf("%s%d", tenantUsersPath(provisionTenantID), bob.ID)
+
+	status, body := f.deleteAs(t, provisionTenantID, bob, path)
+	require.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, status, "%s", body)
+	assert.Empty(t, rec.calls)
+
+	status, body = f.deleteAs(t, provisionTenantID, admin, path)
+	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, status, "%s", body)
+	assert.Equal(t, []revocation{{email: bob.Email, revoked: 1}}, rec.calls)
+	assert.Empty(t, f.credentialIDs(t, provisionTenantID, bob.ID))
+	assert.Len(t, f.credentialIDs(t, provisionTenantID, admin.ID), 1, "nobody else's passkey is touched")
 }
