@@ -93,6 +93,10 @@ func bodySecretCalls() []bodySecretCall {
 			req: func() interface{} {
 				return map[string]interface{}{"tenant_id": "t1", "provider_id": "p1", "client_secret": bodySecret}
 			}},
+		{name: "App.ValidateCredentials", service: iamAppServicePrefix, method: "ValidateCredentials",
+			req: func() interface{} {
+				return map[string]interface{}{"tenant_id": "t1", "client_id": "c1", "client_secret": bodySecret}
+			}},
 		{name: "Invite.GetInvite", service: iamInviteServicePrefix, method: "GetInvite", req: invite},
 		{name: "Invite.ActivateFIDO2Begin", service: iamInviteServicePrefix, method: "ActivateFIDO2Begin", req: invite},
 		{name: "Invite.ActivateFIDO2Finish", service: iamInviteServicePrefix, method: "ActivateFIDO2Finish", req: invite},
