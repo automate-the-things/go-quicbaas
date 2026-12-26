@@ -77,8 +77,8 @@ func (m *Module) RegisterHTTP(r *qrdbsdkserver.ModuleHTTPRegistrar) {
 		case restapi.RouteAuthSession:
 			r.Handle(method, pattern, identityGatedPermission, h)
 		default:
-			r.Handle(method, pattern,
-				qrdbsdk.Permission(lead.Resource+":"+lead.Action), h)
+			perm := qrdbsdk.Permission(lead.Resource + ":" + lead.Action)
+			r.Handle(method, pattern, perm, m.securityOfficerHTTP(perm, h))
 		}
 	}
 

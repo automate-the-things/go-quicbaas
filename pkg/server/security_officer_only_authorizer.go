@@ -18,53 +18,35 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
-	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/securityofficer"
 )
 
 // Denial reasons securityOfficerOnlyAuthorizer records on the
 // qrdbsdk.PermissionDeniedError it returns.
 const (
-	securityOfficerOnlyNoIdentity  = "security officer only: no identity"
-	securityOfficerOnlyNotSystem   = "security officer only: identity is outside the system tenant"
-	securityOfficerOnlyRoleMissing = "security officer only: identity does not hold the system Security Officer role"
+	securityOfficerOnlyNoIdentity  = securityofficer.ReasonNoIdentity
+	securityOfficerOnlyNotSystem   = securityofficer.ReasonNotSystem
+	securityOfficerOnlyRoleMissing = securityofficer.ReasonRoleMissing
 )
 
 // SecurityOfficerRoleUnresolvedError is returned when the authorizer cannot
-// learn the identifiers of the system Security Officer role, so it cannot
-// decide a permission reserved for that role. It is a failure to decide, not
-// a denial, and the request fails closed.
-type SecurityOfficerRoleUnresolvedError struct {
-	// Cause is the role store's error, or nil when no role store is wired.
-	Cause error
-}
-
-func (e *SecurityOfficerRoleUnresolvedError) Error() string {
-	if e.Cause == nil {
-		return "server: cannot resolve the system Security Officer role: no role store"
-	}
-	return "server: cannot resolve the system Security Officer role: " + e.Cause.Error()
-}
-
-func (e *SecurityOfficerRoleUnresolvedError) Unwrap() error { return e.Cause }
+// learn the stored system Security Officer role, so it cannot decide a
+// permission reserved for that role. It is a failure to decide, not a
+// denial, and the request fails closed.
+type SecurityOfficerRoleUnresolvedError = securityofficer.RoleUnresolvedError
 
 // securityOfficerOnlyAuthorizer decorates the node's authorizer so a
 // permission reserved for the Security Officer (permission.SecurityOfficerOnly)
 // is granted only to an identity in the system tenant that holds the system
-// Security Officer role. The inner decision still runs first and its denial
-// stands; this layer only narrows an allow.
+// Security Officer role (securityofficer.Require). The inner decision still
+// runs first and its denial stands; this layer only narrows an allow.
 //
 // A role placement cannot carry the rule alone: on a standard-posture
 // installation first boot seeds the system Owner with every registered
 // permission, so the Owner would otherwise pass the inner check and its
 // cross-tenant scope (#1656).
-//
-// The role is matched by the identifier the role store holds it under
-// (qrdbsdk.HoldsSystemRole), so a cluster seeded before system role
-// identifiers moved is matched on the one it stored.
 type securityOfficerOnlyAuthorizer struct {
 	inner qrdbsdk.Authorizer
 	// roles returns the role store to resolve the Security Officer role
@@ -78,71 +60,7 @@ var _ qrdbsdk.Authorizer = (*securityOfficerOnlyAuthorizer)(nil)
 
 // Authorize implements qrdbsdk.Authorizer.
 func (a *securityOfficerOnlyAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
-	if err := a.inner.Authorize(ctx, identity, resource, action); err != nil {
-		return err
-	}
-	if !permission.SecurityOfficerOnly(qrdbsdk.Permission(resource + ":" + action)) {
-		return nil
-	}
-	return a.requireSecurityOfficer(ctx, identity, resource, action)
-}
-
-// requireSecurityOfficer returns nil when identity is a system-tenant
-// identity holding the system Security Officer role.
-func (a *securityOfficerOnlyAuthorizer) requireSecurityOfficer(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
-	deny := func(subject, reason string) error {
-		return &qrdbsdk.PermissionDeniedError{Resource: resource, Action: action, Subject: subject, Reason: reason}
-	}
-	if identity == nil {
-		return deny("", securityOfficerOnlyNoIdentity)
-	}
-	// IsSystemTenant also answers true for "", which names no tenant here.
-	if identity.TenantID == "" || !qrdbsdk.IsSystemTenant(identity.TenantID) {
-		return deny(identity.Subject, securityOfficerOnlyNotSystem)
-	}
-	var resolver qrdbsdk.RoleNameResolver
-	if a.roles != nil {
-		resolver = a.roles()
-	}
-	if resolver == nil {
-		return &SecurityOfficerRoleUnresolvedError{}
-	}
-	lookupCtx := tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
-	holds, err := qrdbsdk.HoldsSystemRole(lookupCtx, resolver, qrdbsdk.SystemTenantID, identity.Roles, qrdbsdk.RoleNameSO)
-	if err != nil {
-		return &SecurityOfficerRoleUnresolvedError{Cause: err}
-	}
-	if holds {
-		return nil
-	}
-	// A platform bearer reaches the node's authorizer with the scp its
-	// account's roles granted at issuance and the account's verified uid, but
-	// no role identifiers (platformBearerAuthenticator), so the inner decision
-	// admits it on the scope alone. The scope never admits here: the roles
-	// the account holds now, read from the same store, decide.
-	stored, ok := resolver.(securityOfficerStoredRoles)
-	userID := auth.SubjectFromIdentity(identity).UserID
-	if !ok || userID == 0 {
-		return deny(identity.Subject, securityOfficerOnlyRoleMissing)
-	}
-	held, err := stored.storedRoleIDs(lookupCtx, qrdbsdk.SystemTenantID, userID)
-	if err != nil {
-		return &SecurityOfficerRoleUnresolvedError{Cause: err}
-	}
-	holds, err = qrdbsdk.HoldsSystemRole(lookupCtx, resolver, qrdbsdk.SystemTenantID, held, qrdbsdk.RoleNameSO)
-	if err != nil {
-		return &SecurityOfficerRoleUnresolvedError{Cause: err}
-	}
-	if holds {
-		return nil
-	}
-	return deny(identity.Subject, securityOfficerOnlyRoleMissing)
-}
-
-// securityOfficerStoredRoles is the part of the role store that reads the
-// role identifiers an account in tenantID holds now.
-type securityOfficerStoredRoles interface {
-	storedRoleIDs(ctx context.Context, tenantID string, userID uint64) ([]string, error)
+	return (&securityofficer.Authorizer{Inner: a.inner, Roles: a.roles}).Authorize(ctx, identity, resource, action)
 }
 
 // securityOfficerRoleStore is the identity store as the Security Officer
@@ -152,7 +70,11 @@ type securityOfficerRoleStore struct {
 	store *iam.IdentityStore
 }
 
-func (r securityOfficerRoleStore) storedRoleIDs(ctx context.Context, tenantID string, userID uint64) ([]string, error) {
+// Compile-time interface check.
+var _ securityofficer.StoredRoles = securityOfficerRoleStore{}
+
+// StoredRoleIDs implements securityofficer.StoredRoles.
+func (r securityOfficerRoleStore) StoredRoleIDs(ctx context.Context, tenantID string, userID uint64) ([]string, error) {
 	user, err := r.store.GetUser(ctx, tenantID, userID)
 	if err != nil {
 		if iam.IsUserNotFound(err) {
@@ -163,13 +85,20 @@ func (r securityOfficerRoleStore) storedRoleIDs(ctx context.Context, tenantID st
 	if user == nil {
 		return nil, nil
 	}
-	return user.Roles, nil
+	// The roles granted through a binding in the account's own tenant count
+	// as its direct roles do: an officer assigned only by binding holds the
+	// role.
+	return iam.EffectiveRoleIDs(user), nil
 }
 
 // securityOfficerRoleResolver returns the role store the IAM components
-// hold, or nil before IAM is up.
+// hold, or nil until IAM is published. The node's listeners start before
+// attachIAMComponents assigns s.iamComponents, so the field is read only
+// once iamReady reports the assignment complete, as the other late-bound
+// request paths read it (#3453); until then the reserved permission is
+// undecidable and fails closed.
 func (s *Server) securityOfficerRoleResolver() qrdbsdk.RoleNameResolver {
-	if s.iamComponents == nil {
+	if !s.iamReady.Load() || s.iamComponents == nil {
 		return nil
 	}
 	store := s.iamComponents.GetIdentityStore()
