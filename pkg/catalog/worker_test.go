@@ -2537,6 +2537,252 @@ func TestVerifyWorker_ChecksumMismatch(t *testing.T) {
 	}
 }
 
+// pausingStorage holds a read of pauseRef until release is closed, after
+// signalling reached, and then answers it as not found.
+func verifyMustNoError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func verifyMustError(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+func verifyMustEqual(t *testing.T, want, got any) {
+	t.Helper()
+	if want != got {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// statusCatalog is the mock catalog with UpdateLocationStatus applied as
+// the real manager applies it: by key and store, through Update.
+type statusCatalog struct{ *mockCatalogManager }
+
+func (c statusCatalog) UpdateLocationStatus(ctx context.Context, key, store string, status LocationStatus) error {
+	return c.Update(ctx, key, func(entry *CatalogEntry) error {
+		if entry.PrimaryStore.Store == store {
+			entry.PrimaryStore.Status = status
+			return nil
+		}
+		for i := range entry.Replicas {
+			if entry.Replicas[i].Store == store {
+				entry.Replicas[i].Status = status
+				return nil
+			}
+		}
+		return NewLocationNotFoundError(key, store)
+	})
+}
+
+type pausingStorage struct {
+	*mockStorage
+	pauseRef string
+	reached  chan struct{}
+	release  chan struct{}
+}
+
+func (s *pausingStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	if key == s.pauseRef {
+		close(s.reached)
+		<-s.release
+		return nil, errors.New("object not found")
+	}
+	return s.mockStorage.GetWithContext(ctx, key)
+}
+
+func TestVerifyWorker_OverwriteDuringVerifyKeepsNewPrimaryActive(t *testing.T) {
+	catalog := statusCatalog{newMockCatalogManager()}
+	backends := newMockBackendManager()
+	storage := &pausingStorage{
+		mockStorage: newMockStorage(),
+		pauseRef:    "obj-ref-a",
+		reached:     make(chan struct{}),
+		release:     make(chan struct{}),
+	}
+	backends.addBackend("primary", storage)
+
+	oldData := []byte("old data")
+	oldChecksum := sha256.Sum256(oldData)
+	storage.putRaw("obj-ref-a", oldData)
+	ctx := context.Background()
+	verifyMustNoError(t, catalog.Put(ctx, &CatalogEntry{
+		Key:          "test-key",
+		Checksum:     oldChecksum[:],
+		Status:       StatusActive,
+		PrimaryStore: StoreLocation{Store: "primary", ObjectRef: "obj-ref-a", Status: LocationStatusActive},
+	}))
+
+	w, err := NewVerifyWorker(catalog, backends, DefaultWorkerConfig(), &mockLogger{})
+	verifyMustNoError(t, err)
+	verifyMustNoError(t, w.Start(ctx))
+	defer w.Stop()
+
+	done := make(chan error, 1)
+	go func() { done <- w.executeVerify(&VerifyTask{Key: "test-key"}) }()
+	<-storage.reached
+
+	// The key is overwritten while the verify holds the old entry.
+	newData := []byte("new data")
+	newChecksum := sha256.Sum256(newData)
+	storage.putRaw("obj-ref-b", newData)
+	verifyMustNoError(t, catalog.Put(ctx, &CatalogEntry{
+		Key:          "test-key",
+		Checksum:     newChecksum[:],
+		Status:       StatusActive,
+		PrimaryStore: StoreLocation{Store: "primary", ObjectRef: "obj-ref-b", Status: LocationStatusActive},
+	}))
+	verifyMustNoError(t, storage.Delete("obj-ref-a"))
+
+	close(storage.release)
+	<-done
+
+	entry, err := catalog.Get(ctx, "test-key")
+	verifyMustNoError(t, err)
+	verifyMustEqual(t, "obj-ref-b", entry.PrimaryStore.ObjectRef)
+	verifyMustEqual(t, LocationStatusActive, entry.PrimaryStore.Status)
+}
+
+func TestVerifyWorker_FailedReadOfCurrentObjectStillMarksFailed(t *testing.T) {
+	catalog := statusCatalog{newMockCatalogManager()}
+	backends := newMockBackendManager()
+	storage := &pausingStorage{
+		mockStorage: newMockStorage(),
+		pauseRef:    "obj-ref-a",
+		reached:     make(chan struct{}),
+		release:     make(chan struct{}),
+	}
+	close(storage.release)
+	backends.addBackend("primary", storage)
+
+	checksum := sha256.Sum256([]byte("data"))
+	ctx := context.Background()
+	verifyMustNoError(t, catalog.Put(ctx, &CatalogEntry{
+		Key:          "test-key",
+		Checksum:     checksum[:],
+		Status:       StatusActive,
+		PrimaryStore: StoreLocation{Store: "primary", ObjectRef: "obj-ref-a", Status: LocationStatusActive},
+	}))
+
+	w, err := NewVerifyWorker(catalog, backends, DefaultWorkerConfig(), &mockLogger{})
+	verifyMustNoError(t, err)
+	verifyMustNoError(t, w.Start(ctx))
+	defer w.Stop()
+	verifyMustError(t, w.executeVerify(&VerifyTask{Key: "test-key"}))
+
+	entry, err := catalog.Get(ctx, "test-key")
+	verifyMustNoError(t, err)
+	verifyMustEqual(t, "obj-ref-a", entry.PrimaryStore.ObjectRef)
+	verifyMustEqual(t, LocationStatusFailed, entry.PrimaryStore.Status)
+}
+
+func TestArchiveWorker_DeletePrimaryDataKeepsOverwrittenPrimaryActive(t *testing.T) {
+	catalog := statusCatalog{newMockCatalogManager()}
+	backends := newMockBackendManager()
+	storage := newMockStorage()
+	backends.addBackend("primary", storage)
+	storage.putRaw("obj-ref-a", []byte("old data"))
+	storage.putRaw("obj-ref-b", []byte("new data"))
+
+	ctx := context.Background()
+	read := &CatalogEntry{
+		Key:          "test-key",
+		Status:       StatusActive,
+		PrimaryStore: StoreLocation{Store: "primary", ObjectRef: "obj-ref-a", Status: LocationStatusActive},
+	}
+	// The key was overwritten after the archive read its entry.
+	current := read.Clone()
+	current.PrimaryStore.ObjectRef = "obj-ref-b"
+	verifyMustNoError(t, catalog.Put(ctx, current))
+
+	w, err := NewArchiveWorker(catalog, backends, DefaultWorkerConfig(), &mockLogger{})
+	verifyMustNoError(t, err)
+	verifyMustNoError(t, w.deletePrimaryData(read))
+
+	entry, err := catalog.Get(ctx, "test-key")
+	verifyMustNoError(t, err)
+	verifyMustEqual(t, "obj-ref-b", entry.PrimaryStore.ObjectRef)
+	verifyMustEqual(t, LocationStatusActive, entry.PrimaryStore.Status)
+
+	// Without an overwrite the primary is marked stale, as before.
+	verifyMustNoError(t, catalog.Put(ctx, read))
+	verifyMustNoError(t, w.deletePrimaryData(read))
+	entry, err = catalog.Get(ctx, "test-key")
+	verifyMustNoError(t, err)
+	verifyMustEqual(t, LocationStatusStale, entry.PrimaryStore.Status)
+}
+
+// overwritingCatalog runs overwrite once before the first Update, as a
+// PutObject landing between the archive's read and its catalog update.
+type overwritingCatalog struct {
+	*mockCatalogManager
+	overwrite func()
+}
+
+func (c *overwritingCatalog) Update(ctx context.Context, key string, updater func(*CatalogEntry) error) error {
+	if c.overwrite != nil {
+		f := c.overwrite
+		c.overwrite = nil
+		f()
+	}
+	return c.mockCatalogManager.Update(ctx, key, updater)
+}
+
+func TestArchiveWorker_ArchiveAttachesOnlyToTheObjectItRead(t *testing.T) {
+	catalog := &overwritingCatalog{mockCatalogManager: newMockCatalogManager()}
+	backends := newMockBackendManager()
+	primary := newMockStorage()
+	archive := newMockStorage()
+	backends.addBackend("primary", primary)
+	backends.addBackend("archive", archive)
+	primary.putRaw("obj-ref-a", []byte("old data"))
+	primary.putRaw("obj-ref-b", []byte("new data"))
+
+	ctx := context.Background()
+	read := &CatalogEntry{
+		Key:          "test-key",
+		Status:       StatusActive,
+		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).Unix(),
+		PrimaryStore: StoreLocation{Store: "primary", ObjectRef: "obj-ref-a", Status: LocationStatusActive},
+		ArchivePolicy: &ArchivePolicy{
+			Enabled:           true,
+			ArchiveAfterDays:  7,
+			DeleteFromPrimary: true,
+		},
+	}
+	verifyMustNoError(t, catalog.Put(ctx, read))
+	catalog.overwrite = func() {
+		current := read.Clone()
+		current.PrimaryStore.ObjectRef = "obj-ref-b"
+		verifyMustNoError(t, catalog.Put(ctx, current))
+	}
+
+	w, err := NewArchiveWorker(catalog, backends, DefaultWorkerConfig(), &mockLogger{})
+	verifyMustNoError(t, err)
+	w.ctx = ctx
+	verifyMustNoError(t, w.executeArchive(&ArchiveTask{Key: "test-key", TargetStore: "archive"}))
+
+	entry, err := catalog.Get(ctx, "test-key")
+	verifyMustNoError(t, err)
+	verifyMustEqual(t, "obj-ref-b", entry.PrimaryStore.ObjectRef)
+	verifyMustEqual(t, StatusActive, entry.Status)
+	if entry.ArchiveStore != nil {
+		t.Fatalf("the replacement object was marked archived with the old bytes: %+v", entry.ArchiveStore)
+	}
+	archive.mu.Lock()
+	left := len(archive.data)
+	archive.mu.Unlock()
+	verifyMustEqual(t, 0, left)
+	ok, err := primary.Exists(ctx, "obj-ref-b")
+	verifyMustNoError(t, err)
+	verifyMustEqual(t, true, ok)
+}
+
 // Test VerifyWorker with no checksum - should skip
 func TestVerifyWorker_NoChecksum(t *testing.T) {
 	logger := &mockLogger{}

@@ -1,0 +1,70 @@
+// QuicBaaS OCI Registry Protocol Buffer Definitions v1
+//
+// The node's OCI registry is an OCI distribution (/v2) HTTP handler. This
+// service carries one /v2 exchange (method, path, query, headers, body) over
+// gRPC into that same handler, so a gRPC-only client reaches the registry
+// through the connection it already holds.
+//
+// SECURITY: the registry gates every request itself (verified workload
+// identity from the TLS peer, attestation, policy, limits). Exchange runs
+// those gates unchanged: the server builds the request's TLS state from the
+// gRPC peer's verified TLS state, never from request headers or metadata.
+// Like the public /v2 REST routes, Exchange carries no platform permission.
+//
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+
+syntax = "proto3";
+
+package quicbaas.ociregistry.v1;
+
+option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
+
+// =============================================================================
+// OCI Registry Service
+// =============================================================================
+
+// OCIRegistryService serves the OCI distribution API over gRPC.
+service OCIRegistryService {
+  // Exchange sends one /v2 distribution request to the node's registry
+  // handler and returns its response. The path must be /v2 or lie under
+  // /v2/; request and response bodies are bounded below the gRPC message
+  // cap.
+  rpc Exchange(OCIRegistryExchangeRequest) returns (OCIRegistryExchangeResponse);
+}
+
+// =============================================================================
+// Messages
+// =============================================================================
+
+// OCIRegistryHeader is one HTTP header with all of its values.
+message OCIRegistryHeader {
+  // name is the header name.
+  string name = 1;
+  // values are the header's values, in order.
+  repeated string values = 2;
+}
+
+// OCIRegistryExchangeRequest is one OCI distribution HTTP request.
+message OCIRegistryExchangeRequest {
+  // method is the HTTP method (GET, HEAD, POST, PUT, PATCH, DELETE).
+  string method = 1;
+  // path is the full request path, /v2 or under /v2/.
+  string path = 2;
+  // raw_query is the encoded query string, without the leading '?'.
+  string raw_query = 3;
+  // headers are the request headers.
+  repeated OCIRegistryHeader headers = 4;
+  // body is the request body.
+  bytes body = 5;
+}
+
+// OCIRegistryExchangeResponse is the registry's HTTP response.
+message OCIRegistryExchangeResponse {
+  // status is the HTTP status code.
+  int32 status = 1;
+  // headers are the response headers.
+  repeated OCIRegistryHeader headers = 2;
+  // body is the response body.
+  bytes body = 3;
+}

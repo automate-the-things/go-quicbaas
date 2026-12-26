@@ -1843,7 +1843,7 @@ func TestRestoreBackup_WithEncryption(t *testing.T) {
 	assert.Equal(t, []byte("enc-restore-value"), val)
 }
 
-// TestRestoreBackup_WithCompressionAndEncryption skipped - compression+encryption pipeline has known ordering issue
+// The compressed and encrypted restore round-trip is TestBackupPipeline_RoundTripsEveryOption in backup_pipeline_test.go.
 
 // ---------------------------------------------------------------------------
 // RestoreBackup - verify checksum mismatch
@@ -1973,7 +1973,7 @@ func TestApplyRetentionPolicy_MaxBackups_95(t *testing.T) {
 // Encryption - empty data round-trip with compression
 // ---------------------------------------------------------------------------
 
-// TestEncryptionCompressionPipeline_EmptyData skipped - compression+encryption pipeline has known ordering issue
+// The compressed and encrypted empty-store round-trip is a case of TestBackupPipeline_RoundTripsEveryOption in backup_pipeline_test.go.
 
 type testOpError struct {
 	Op      string

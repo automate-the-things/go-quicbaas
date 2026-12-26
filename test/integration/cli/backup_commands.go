@@ -408,6 +408,18 @@ func BackupDeleteCommand(backupID string, force bool) CommandDef {
 	}
 }
 
+// BackupDeleteInvalidIDCommand returns a backup delete with --yes that is expected to fail input validation.
+func BackupDeleteInvalidIDCommand(backupID string) CommandDef {
+	return CommandDef{
+		Name:           fmt.Sprintf("backup delete invalid %q", backupID),
+		Args:           []string{"backup", "delete", backupID, "--yes"},
+		ExpectSuccess:  false,
+		Timeout:        30 * time.Second,
+		RequiresUnseal: true,
+		SkipTransports: backupTransportsToSkip,
+	}
+}
+
 // BackupDeleteWithStoragePathCommand returns a command to delete from specific path.
 func BackupDeleteWithStoragePathCommand(backupID, storagePath string, force bool) CommandDef {
 	args := []string{"backup", "delete", backupID, "--storage-path", storagePath}

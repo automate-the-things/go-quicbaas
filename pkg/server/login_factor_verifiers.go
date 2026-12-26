@@ -15,8 +15,7 @@ package server
 
 import (
 	"context"
-	"crypto/x509"
-	"os"
+	"encoding/base64"
 	"sync/atomic"
 	"time"
 
@@ -109,7 +108,32 @@ func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID st
 // authenticating principal, never a default tenant. It fails closed when the
 // tenant is empty or the factory is unbound, and delegates the actual
 // verification crypto (including revoked-factor rejection) to the xkms verifier.
+//
+// The stored fido2 factor's Credential is the base64url text of the credential
+// ID (the form qrdb indexes and every client looks up by). A Credential that
+// does not decode to a non-empty credential ID is refused with
+// FIDO2CredentialEncodingError before any tenant verifier is resolved. The
+// pinned xkms verifier compares the challenge's credential_id metadata (the
+// base64url text the client sends) with the factor's Credential as stored, so
+// the factor is handed to it unchanged.
 func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID string, factor *qrdbsdk.AuthFactor, challenge qrdbtransport.VerifyChallenge) error {
+	if tenantID == "" {
+		return &EmptyLoginTenantError{Op: "VerifyTenant"}
+	}
+	if v.factory.Load() == nil {
+		return &UnboundWebAuthnFactoryError{}
+	}
+	if factor == nil {
+		return &FIDO2CredentialEncodingError{}
+	}
+	rawID, decErr := base64.RawURLEncoding.DecodeString(string(factor.Credential))
+	if decErr != nil {
+		return &FIDO2CredentialEncodingError{Cause: decErr}
+	}
+	if len(rawID) == 0 {
+		return &FIDO2CredentialEncodingError{}
+	}
+
 	verifier, err := v.tenantVerifier(ctx, tenantID, "VerifyTenant")
 	if err != nil {
 		return err
@@ -246,13 +270,13 @@ func (s *Server) bindPIVLoginVerifier(ver *lateBoundPIVVerifier) {
 		return
 	}
 
-	// Extend the daemon CA roots with the operator's PIV login CA
-	// (iam.piv_login.ca_file) so PIV factor logins verify certificates issued
-	// by the operator PKI — the SAME trust posture the REST PIV login path
-	// applies via appendPIVClientCAs. Startup already fails on an unreadable
-	// or empty ca_file (appendPIVClientCAsFn in startRESTServer), so a warn
-	// here is a defensive fallback, not a policy hole.
-	s.appendOperatorPIVLoginRoots(roots)
+	// Extend the daemon CA roots with the operator's security.tls_ca_file set
+	// so PIV factor logins verify certificates the operator PKI issued: the
+	// same anchors the TLS handshake trusts. The file was loaded, and its
+	// errors refused, at boot.
+	if s.config != nil && s.config.IAM.PIVLogin.Enabled {
+		s.clientTrustAnchors.appendTo(roots)
+	}
 
 	inner, err := xkmssdk.NewPIVHardwareFactorVerifier(roots, nil)
 	if err != nil {
@@ -261,28 +285,4 @@ func (s *Server) bindPIVLoginVerifier(ver *lateBoundPIVVerifier) {
 	}
 	ver.setVerifier(inner)
 	s.logger.Info("PIV login verifier bound to CA trust roots")
-}
-
-// appendOperatorPIVLoginRoots appends the operator's PIV login CA bundle
-// (iam.piv_login.ca_file) to the given trust pool when PIV login is enabled
-// and a ca_file is configured. Failures are logged and skipped: the daemon CA
-// roots remain in effect and PIV certs outside them fail closed at
-// verification time.
-func (s *Server) appendOperatorPIVLoginRoots(roots *x509.CertPool) {
-	if roots == nil || s.config == nil {
-		return
-	}
-	if !s.config.IAM.PIVLogin.Enabled || s.config.IAM.PIVLogin.CAFile == "" {
-		return
-	}
-	pemData, err := os.ReadFile(s.config.IAM.PIVLogin.CAFile)
-	if err != nil {
-		s.logger.WithError(err).Warnf("PIV login verifier: failed to read iam.piv_login.ca_file %s; operator PIV roots not added", s.config.IAM.PIVLogin.CAFile)
-		return
-	}
-	if !roots.AppendCertsFromPEM(pemData) {
-		s.logger.Warnf("PIV login verifier: no certificates parsed from iam.piv_login.ca_file %s; operator PIV roots not added", s.config.IAM.PIVLogin.CAFile)
-		return
-	}
-	s.logger.Infof("PIV login verifier: operator PIV roots appended from %s", s.config.IAM.PIVLogin.CAFile)
 }

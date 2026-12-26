@@ -47,7 +47,7 @@ func TestCeremonyStatus_REST_SendsPlatformBearer(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t-1700"))
+	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t-1700"), WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestCeremonyClient_MCP_UsesSDKTransport(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c, err := NewClient(srv.URL+"/mcp", WithMCP(), WithMCPAuthToken("t-1700"))
+	c, err := NewClient(srv.URL+"/mcp", WithMCP(), WithMCPAuthToken("t-1700"), WithInsecurePlaintextCredentials())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 

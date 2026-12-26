@@ -120,20 +120,3 @@ func attentionItemToProto(item *sdlc.AttentionItem) *pb.AttentionItem {
 		Actions: actions,
 	}
 }
-
-// facetsToProto renders a page's facet counts; nil stays nil, as a response
-// the server did not page carries none.
-func facetsToProto(facets orchestration.Facets) map[string]*pb.FacetCounts {
-	if facets == nil {
-		return nil
-	}
-	out := make(map[string]*pb.FacetCounts, len(facets))
-	for field, values := range facets {
-		counts := make(map[string]int32, len(values))
-		for value, n := range values {
-			counts[value] = pageInt32(n)
-		}
-		out[field] = &pb.FacetCounts{Counts: counts}
-	}
-	return out
-}
