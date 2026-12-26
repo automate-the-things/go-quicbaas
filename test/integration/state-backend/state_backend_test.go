@@ -131,7 +131,7 @@ func newStateClient(t *testing.T, baseURL string, tenant *stateTenant) *stateCli
 	t.Helper()
 	pool, err := helpers.IntegrationCertPool()
 	require.NoError(t, err, "cluster CA pool")
-	tlsConfig := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	tlsConfig := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
 	if tenant != nil {
 		cert, err := tls.X509KeyPair(tenant.certPEM, tenant.keyPEM)
 		require.NoError(t, err, "operator key pair")

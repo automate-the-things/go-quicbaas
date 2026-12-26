@@ -71,11 +71,11 @@ type IntrospectionLivenessChecker struct {
 }
 
 // NewIntrospectionLivenessChecker constructs an introspection-backed liveness
-// checker for the given RFC 7662 endpoint. A nil httpClient uses
-// http.DefaultClient.
+// checker for the given RFC 7662 endpoint. A nil httpClient uses a
+// client that accepts TLS 1.3 only.
 func NewIntrospectionLivenessChecker(endpoint string, httpClient *http.Client) *IntrospectionLivenessChecker {
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = sdktransport.NewTLS13Client(0)
 	}
 	return &IntrospectionLivenessChecker{endpoint: endpoint, httpClient: httpClient}
 }
@@ -106,13 +106,13 @@ type introspectionResponse struct {
 // plain http and whose redirect policy refuses a hop to http or to another
 // host; either refusal is the cause of the *LivenessCheckError. The
 // request body carries the token being checked, so every hop must be https,
-// with or without client credentials. The caller's client and
-// http.DefaultClient are never changed.
+// with or without client credentials. The caller's client is
+// never changed.
 func (c *IntrospectionLivenessChecker) guardedClient() *http.Client {
 	guarded := *c.httpClient
 	base := guarded.Transport
 	if base == nil {
-		base = http.DefaultTransport
+		base = sdktransport.TLS13Transport()
 	}
 	guarded.Transport = sdktransport.PlaintextCredentialGuard(base, errPlaintextIntrospection)
 	guarded.CheckRedirect = sdktransport.CredentialRedirectPolicy(c.httpClient.CheckRedirect)

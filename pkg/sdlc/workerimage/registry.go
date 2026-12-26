@@ -24,6 +24,7 @@ import (
 	"time"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // DefaultNPMRegistryURL is the public npm registry.
@@ -71,12 +72,12 @@ func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 		return nil, &InvalidConfigError{Field: "npm_registry_url", Message: "must be an absolute https URL"}
 	}
 	if client == nil {
-		client = &http.Client{Timeout: defaultRegistryTimeout}
+		client = sdktransport.NewTLS13Client(defaultRegistryTimeout)
 	}
 	c := *client
 	base := client.Transport
 	if base == nil {
-		base = http.DefaultTransport
+		base = sdktransport.TLS13Transport()
 	}
 	c.Transport = redirectLocationGuard{base: base}
 	previous := client.CheckRedirect
