@@ -219,7 +219,7 @@ func (s *registrationSweeper) expire(ctx context.Context, tenantID string) error
 	if s.stopped.Load() || s.tenants == nil {
 		return nil
 	}
-	tenant, err := s.tenants.GetTenant(ctx, tenantID)
+	tenant, err := iam.TenantRecord(ctx, s.tenants, tenantID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil

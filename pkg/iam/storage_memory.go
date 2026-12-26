@@ -173,7 +173,10 @@ func (m *MemoryStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error 
 	// Claim/Finish/DiscardSelfRegistration writers change it, so a caller's
 	// stale read copy can never undo a committed finish or discard.
 	t := *tenant
-	t.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
+	// Provisioning is CreateTenant's in the same way.
+	stored := copySelfRegTenant(cur)
+	t.SelfRegistration = stored.SelfRegistration
+	t.Provisioning = stored.Provisioning
 	t.Updated = time.Now()
 	m.tenants[tenant.ID] = &t
 

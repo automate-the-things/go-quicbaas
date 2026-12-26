@@ -340,6 +340,10 @@ func (m *DefaultFederationManager) RegisterProvider(ctx context.Context, provide
 		}
 	}
 
+	if err := m.identityStore.refuseUnfinishedTenant(ctx, provider.TenantID); err != nil {
+		return err
+	}
+
 	// A provider registered under an ID that surviving account links still
 	// name would inherit them, so that ID is refused, and so is one whose
 	// links cannot be ruled out.

@@ -82,7 +82,7 @@ func (a *TenantManagerOIDCSettings) DedicatedSigningTenants(ctx context.Context)
 	}
 	var ids []string
 	for _, t := range tenants {
-		if t != nil && t.Settings.OIDC != nil && t.Settings.OIDC.DedicatedSigningKey {
+		if t != nil && t.Provisioning == nil && t.Settings.OIDC != nil && t.Settings.OIDC.DedicatedSigningKey {
 			ids = append(ids, t.ID)
 		}
 	}

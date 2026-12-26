@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -122,7 +123,8 @@ func TestTenantRoutedKVStore_FollowsAReplacedServiceGraph(t *testing.T) {
 
 // newMigratableABACServer returns a Server holding a standalone qrdb node a
 // system encryption migration can run on: a seal-enabled, none-strategy
-// barrier over an on-disk pebble store, composed with WithABACLiveReload.
+// barrier over an on-disk pebble store, with a volume pool for barrier
+// tenants, composed with WithABACLiveReload.
 func newMigratableABACServer(t *testing.T) (*Server, *qrdbnode.Node) {
 	t.Helper()
 	cfg := qrdbsdk.DefaultDaemonConfig()
@@ -130,6 +132,9 @@ func newMigratableABACServer(t *testing.T) (*Server, *qrdbnode.Node) {
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "pebble"}}
 	cfg.Seal.Enabled = true
 	cfg.Seal.Strategy = "none"
+	cfg.Storage.VolumePools = []qrdbsdk.DaemonVolumePoolConfig{
+		{Name: "default", Paths: []string{filepath.Join(cfg.Raft.DataDir, defaultVolumePoolDirName)}, Strategy: "round_robin"},
+	}
 	cfg.Protocols.REST = false
 	cfg.Protocols.GRPC = false
 	cfg.Protocols.QUIC = false

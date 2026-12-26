@@ -182,6 +182,14 @@ func TestQRDBABACSync_allPolicies(t *testing.T) {
 			wantListed: []string{"acme", "globex", qrdbsdk.SystemTenantID},
 			wantNames:  []string{"acme", "globex", "sys"},
 		},
+		{
+			name: "an unfinished tenant is skipped",
+			tenants: &abacTestTenants{tenants: []*iam.Tenant{
+				{ID: "acme"}, {ID: "globex", Provisioning: &iam.TenantProvisioning{State: iam.TenantProvisioningUnfinished}},
+			}},
+			wantListed: []string{"acme", qrdbsdk.SystemTenantID},
+			wantNames:  []string{"acme", "sys"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

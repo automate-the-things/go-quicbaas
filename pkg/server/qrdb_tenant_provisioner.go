@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -33,10 +34,20 @@ type qrdbTenantProvisionerAdapter struct {
 
 // Compile-time assertion.
 var _ iam.QRDBTenantProvisioner = (*qrdbTenantProvisionerAdapter)(nil)
+var _ iam.QRDBTenantProber = (*qrdbTenantProvisionerAdapter)(nil)
 
 // newQRDBTenantProvisionerAdapter wraps svc as an iam.QRDBTenantProvisioner.
 func newQRDBTenantProvisionerAdapter(svc qrdbsdk.ServiceTenantServicer) iam.QRDBTenantProvisioner {
 	return &qrdbTenantProvisionerAdapter{svc: svc}
+}
+
+// EngineTenantExists reports whether the qrdb engine holds a live tenant id.
+func (a *qrdbTenantProvisionerAdapter) EngineTenantExists(ctx context.Context, id string) (bool, error) {
+	_, err := a.svc.GetTenant(ctx, id)
+	if errors.Is(err, qrdbsdk.ErrTenantMissing) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // CreateTenant calls the qrdb engine's TenantServicer.CreateTenant,

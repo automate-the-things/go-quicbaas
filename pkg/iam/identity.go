@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 
 	"github.com/google/uuid"
 	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -1344,6 +1345,9 @@ func (s *IdentityStore) ReconcileBuiltInRoles(ctx context.Context, tenantID stri
 	if !ok {
 		return nil, ErrRoleReconcileUnsupported
 	}
+	if err := s.refuseUnfinishedTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
 
 	report, err := reconciler.ReconcileBuiltInRoles(ctx, tenantID)
 	if err != nil {
@@ -1353,6 +1357,20 @@ func (s *IdentityStore) ReconcileBuiltInRoles(ctx context.Context, tenantID stri
 		report = &RoleReconcileReport{TenantID: tenantID}
 	}
 	return report, nil
+}
+
+// refuseUnfinishedTenant refuses a write into a tenant whose creation has not
+// finished, for the writes that no quota check covers. A tenant without a
+// catalog record passes, as it does in CheckQuota.
+func (s *IdentityStore) refuseUnfinishedTenant(ctx context.Context, tenantID string) error {
+	if s.tenants == nil {
+		return nil
+	}
+	_, err := s.tenants.GetTenant(tenantctx.WithSystem(ctx), tenantID) // the tenant catalog lives in the system namespace
+	if dberrors.IsNotFound(err) || dberrors.IsInvalidInput(err) {
+		return nil
+	}
+	return err
 }
 
 // roleSwapAttempts bounds how many times AssignRole and RevokeRole re-read and

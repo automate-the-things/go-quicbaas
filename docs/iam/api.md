@@ -418,6 +418,19 @@ The same three fields travel on every transport: `isolation_type` /
 names on the `quicbaas_iam_tenant_create` MCP tool, and the corresponding
 fields on the SDK's `iam.CreateTenantRequest` for the embedded transport.
 
+**Retrying a create.** A create with a caller-supplied `id` that a leader
+election interrupts answers `503`, and the ID is kept: send the same request
+again and it finishes the tenant. Until then the tenant is listed with
+`provisioning.state` `unfinished` (or `rolling-back`, once its rollback has
+started), and reading it, updating it or creating anything in it answers `409`.
+It does not expire: it stays until the request is repeated or `DELETE` removes
+it. A retry with any changed option, `settings` included, is refused with
+`409`, and so are a creation whose rollback has started and a second request
+sent while the first still runs. Any other failure of a create, once the engine
+tenant exists, rolls it back and retires the ID, as deleting a tenant does; a
+create that reuses a retired ID answers `409`. When a `DELETE` fails because
+the engine tenant could not be removed, send it again to finish the removal.
+
 **Get Tenant**
 ```
 GET /api/v1/tenants/{tenant_id}

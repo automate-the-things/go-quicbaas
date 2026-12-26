@@ -22,6 +22,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // TestRoleAdapter_SeedBuiltInRoles_MaterializesEveryBuiltIn proves a tenant
@@ -315,6 +316,24 @@ func TestRoleAdapter_SeedBuiltInRoles_PartialSeedRollsBack(t *testing.T) {
 			names = append(names, r.Name)
 		}
 		t.Errorf("a failed seed left %d role(s) behind: %v", len(roles), names)
+	}
+}
+
+// A caller that cleans up itself keeps what a failed seed wrote, so that a
+// resumed creation finds the roles.
+func TestRoleAdapter_SeedBuiltInRoles_PartialSeedKeptForCallerCleanup(t *testing.T) {
+	mem := iam.NewMemoryStorage()
+	store := iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: mem,
+		RoleStorage: &failAfterNRoleStorage{RoleStorage: mem, allow: 2, err: errors.New("role store went away")},
+	})
+	ctx := tenantctx.WithCallerCleanup(context.Background())
+	if err := WrapRole(store).SeedBuiltInRoles(ctx, "burnin"); err == nil {
+		t.Fatal("SeedBuiltInRoles succeeded despite the store failing part-way")
+	}
+	roles, err := mem.ListRoles(ctx, "burnin", iam.ListOptions{Limit: 100})
+	if err != nil || len(roles) != 2 {
+		t.Fatalf("roles = %d (%v), want the two that were written", len(roles), err)
 	}
 }
 

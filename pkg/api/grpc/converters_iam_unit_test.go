@@ -157,6 +157,19 @@ func TestConvertTenantToProto(t *testing.T) {
 				assert.Empty(t, result.Settings.NamedNetworks["empty"])
 			},
 		},
+		{
+			name: "unfinished_tenant_shows_no_attempt_or_request",
+			input: &iam.Tenant{
+				ID:           "tenant-3",
+				Provisioning: &iam.TenantProvisioning{Attempt: "secret-attempt", Request: "secret-request", State: iam.TenantProvisioningUnfinished},
+			},
+			validate: func(t *testing.T, result *iampb.Tenant) {
+				raw, err := proto.Marshal(result)
+				require.NoError(t, err)
+				assert.NotContains(t, string(raw), "secret-attempt")
+				assert.NotContains(t, string(raw), "secret-request")
+			},
+		},
 	}
 
 	for _, tt := range tests {
