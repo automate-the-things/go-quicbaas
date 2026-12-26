@@ -95,10 +95,10 @@ user is bound to.
 ### WebAuthn/FIDO2
 
 The relying party, its ceremonies and credential stores are go-xkms's:
-[WebAuthn Relying Party — Architecture](../../../go-xkms/docs/webauthn/architecture.md).
+[WebAuthn Relying Party — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md).
 QuicBaaS mounts it per tenant (each tenant has its own RP id and origins) and
 records each registered credential as a factor in go-qrdb's auth-factor store
-([Authentication Factors — Architecture](../../../go-qrdb/docs/auth-factors/architecture.md)).
+([Authentication Factors — Architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth-factors/architecture.md)).
 
 ### OAuth2/OIDC
 
@@ -148,8 +148,8 @@ Authorization is go-qrdb's. Every decision goes to the embedded node's
 `node.RBAC().Authorize` (`pkg/server/pep_rbac_authorizer.go`), and ABAC
 policies are installed through go-qrdb's live-reload seam. The tenant is the
 subject's OU. For the decision model, tenant scoping and the policy schema, see
-[ABAC Authorization Decorator](../../../go-qrdb/docs/auth/abac.md) and
-[Identity and RBAC — Architecture](../../../go-qrdb/docs/identity-rbac/architecture.md).
+[ABAC Authorization Decorator](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md) and
+[Identity and RBAC — Architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/architecture.md).
 
 **Departures.** QuicBaaS still owns two parts of this path. The policy store
 is being removed with the rest of QuicBaaS's own policy storage (SPEC `iam`
@@ -489,7 +489,6 @@ Admin operations are available via all protocols:
 |----------|---------------|
 | REST API | `pkg/api/rest/iam_admin.go` |
 | gRPC | `pkg/api/grpc/server_iam.go` |
-| QUIC | `pkg/api/quic/handler_iam_admin.go` |
 | MCP | `pkg/api/mcp/tools_iam_admin.go` |
 | CLI | `cmd/quicbaas/iam_admin.go` |
 
@@ -551,8 +550,8 @@ behind. A node with no invite store refuses pending creates as unavailable.
 in-process, or when the issuer is an IP literal.
 
 The tenant and the user of an invitation come from the authenticated
-principal and the invite record, never from a request body (owner ruling 133,
-go-quicbaas#1832, #1836). The invite is created in the tenant the caller is
+principal and the invite record, never from a request body (#1832,
+#1836). The invite is created in the tenant the caller is
 authenticated in. Over gRPC, a `tenant_id` field that names another tenant is
 refused. Over REST, the URL tenant must be the caller's own (the system
 administrator's IAM routes act in the tenant the URL names), and a
@@ -628,26 +627,35 @@ Service accounts (non-human identities) authenticate via **mTLS with a bound acc
 
 #### Register a Service Account with Self-Signed TLS
 
+Registration does not accept a certificate. Register the client first:
+
 ```bash
-quicbaas oauth2 client register \
-  --client-name "my-app" \
-  --auth-method self_signed_tls_client_auth \
-  --cert-pem /path/to/client.crt \
-  --key-pem /path/to/client.key
+quicbaas oauth2 client register --tenant acme --name "my-app"
 ```
 
-Returns:
+Then compute the thumbprint of the certificate, and set the authentication
+method and the thumbprint in one update:
+
+```bash
+THUMBPRINT=$(openssl x509 -in /path/to/client.crt -outform DER \
+  | openssl dgst -sha256 -binary | basenc --base64url | tr -d '=')
+
+curl -X PUT https://quicbaas.example.com/api/v1/tenants/acme/apps/app_acme_ABC123 \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"token_endpoint_auth_method\": \"self_signed_tls_client_auth\", \"mtls_cert_thumbprint\": \"$THUMBPRINT\"}"
+```
+
+The response is the application. It contains:
 ```json
 {
-  "client_id": "svc_abc123xyz",
-  "auth_method": "self_signed_tls_client_auth",
-  "cnf": {
-    "x5t#S256": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
-  }
+  "client_id": "app_acme_ABC123",
+  "token_endpoint_auth_method": "self_signed_tls_client_auth",
+  "mtls_cert_thumbprint": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
 }
 ```
 
-The `cnf.x5t#S256` is the SHA-256 thumbprint of the certificate (RFC 8705 §3.1). Every mTLS connection must present this certificate.
+`mtls_cert_thumbprint` is the unpadded base64url SHA-256 thumbprint of the certificate. Access tokens carry it as `cnf.x5t#S256` (RFC 8705 §3.1). Every mTLS connection must present this certificate.
 
 #### Known limits
 
@@ -665,11 +673,11 @@ The `cnf.x5t#S256` is the SHA-256 thumbprint of the certificate (RFC 8705 §3.1)
 The client application establishes a TLS connection and requests a token:
 
 ```bash
-curl -X POST https://quicbaas.example.com/oauth2/token \
+curl -X POST https://quicbaas.example.com/oauth2/token-mtls \
   --cert /path/to/client.crt \
   --key /path/to/client.key \
   --cacert /path/to/ca.crt \
-  -d "grant_type=client_credentials&client_id=svc_abc123xyz"
+  -d "grant_type=client_credentials&client_id=app_acme_ABC123"
 ```
 
 The server validates:
@@ -682,10 +690,7 @@ Returns:
 {
   "access_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEiLCJ...",
   "token_type": "Bearer",
-  "expires_in": 3600,
-  "cnf": {
-    "x5t#S256": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
-  }
+  "expires_in": 3600
 }
 ```
 
@@ -696,8 +701,8 @@ The token's `cnf` claim is bound to the certificate. Token theft is useless with
 #### FIDO2 / WebAuthn Attestation
 
 Attestation formats, trust paths and the verification rules are go-xkms's:
-[WebAuthn — Engineering](../../../go-xkms/docs/webauthn/engineering.md),
-[Attestation Verifier — Architecture](../../../go-xkms/docs/attestation-verifier/architecture.md).
+[WebAuthn — Engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md),
+[Attestation Verifier — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-verifier/architecture.md).
 QuicBaaS sets the policy with `iam.webauthn.attestation_preference` and
 `iam.webauthn.attestation_roots_file`, and admits authenticator models with
 `iam.aaguid.mode` (`enforce`, the default, or `log_only`) and
@@ -718,8 +723,8 @@ to bind.) Both writes are required and serve different lookups:
 | PIV cert thumbprint | user-side thumbprint index | the REST PIV login handler's user resolution |
 
 The mtls factor, its credential key and the SPKI thumbprint are go-qrdb's:
-[Firstboot — Architecture](../../../go-qrdb/docs/firstboot/architecture.md#admin-credential-paths),
-[Identity and RBAC — Architecture](../../../go-qrdb/docs/identity-rbac/architecture.md#the-canonical-login-key).
+[Firstboot — Architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/firstboot/architecture.md#admin-credential-paths),
+[Identity and RBAC — Architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/architecture.md#the-canonical-login-key).
 
 The enrollment happens **before** the binding is persisted. A failure to enroll
 therefore leaves nothing written and the operator sees a clean no-op, rather than
@@ -735,7 +740,7 @@ A service account's client certificate is classified by the root it chains to:
 (xkey-issued roots; `attest_method: "xkey"`). `tls_client_auth` clients
 (RFC 8705 §2.1) chain to `security.tls_ca_file`, the same anchor set the TLS
 handshake verifies against. TPM evidence
-itself is go-xkms's: [TPM 2.0 — Architecture](../../../go-xkms/docs/tpm2/architecture.md).
+itself is go-xkms's: [TPM 2.0 — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/architecture.md).
 
 ### id_token Claims
 
@@ -852,7 +857,7 @@ The WebAuthn ceremony policy keys (`assurance`, `resident_key_requirement`,
 > be a domain, not an IP literal.
 >
 > **A node reached by IP address needs an explicit `rp_id`.** If `server.host`
-> is a routable IP literal (a LAN address such as `192.168.1.50`, or an IPv6
+> is a routable IP literal (an address such as `192.0.2.50`, or an IPv6
 > address other than `::` / `::1`) and `iam.webauthn.rp_id` is not set,
 > configuration validation refuses the configuration at load, before any
 > listener starts, with an error on `iam.webauthn.rp_id`. A browser rejects
@@ -867,7 +872,7 @@ The WebAuthn ceremony policy keys (`assurance`, `resident_key_requirement`,
 | Issue | Cause | Solution |
 |---|---|---|
 | "Authenticator not allowed" | AAGUID is not in allowlist | Add the device AAGUID to the file named by `iam.aaguid.allowlist_file` |
-| "Certificate verification failed" | mTLS client cert not enrolled | Re-register the service account with `quicbaas oauth2 client register` |
+| "Certificate verification failed" | mTLS client cert not enrolled | Pin the certificate with `quicbaas oauth2 client pin-cert <client-id> --cert-pem <file>` |
 | "Token bound to wrong credential" | `cnf.x5t#S256` mismatch | Ensure client always presents the enrolled certificate; check cert renewal |
 | "Challenge expired" | WebAuthn ceremony took >60s | Increase `iam.webauthn.timeout` or prompt user to retry |
 | `auth login` returns bare `UNAUTHORIZED` at begin | Login sent no tenant scope; the per-tenant WebAuthn relying party fails closed | Pass `--tenant <id>` (defaults to `system`) |

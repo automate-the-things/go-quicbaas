@@ -1,13 +1,15 @@
 # Plugin secrets
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned: nothing on this page is on main yet.
 
 ## Scope
 
 A provider credential a plugin needs (an API token of an outside service, a signing key) stays in the tenant's secret store. The plugin is bound to a handle and asks the platform to send the secret in a request or to sign with it; it never reads the value. The contract is [plugin-host/engineering.md](../plugin-host/engineering.md) §10.
 
 ## Acceptance
+
+This feature is done when all of the following hold.
 
 A secret a tenant stored is never read by a plugin and never leaves the control plane. A tenant administrator stores it in the tenant's secret store and binds it to the plugin; the plugin holds a handle, and the binding is a line of the tenant's grant
 

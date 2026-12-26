@@ -1,337 +1,83 @@
 # Credentials — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Design, component boundaries and data flow. Feature folder: `docs/credentials/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-## Overview
+Named credentials are go-qrdb's versioned credential service. go-qrdb owns
+the store, the strategies, versioning, grace periods and garbage
+collection; its design is in
+[go-qrdb's credentials architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/credentials/architecture.md).
+This page covers what QuicBaaS adds: which credential service a node
+serves, how each transport reaches it, and the lease guard on credentials
+that dynamic secrets generate.
 
-The QuicBaaS Credentials Engine provides dynamic credential generation through a pluggable provider architecture. The design separates the service layer from provider implementations, allowing external CA systems to replace the built-in lightweight CA.
+Certificates are not part of this feature; see
+[Certificate Authority](../certificate-authority/architecture.md).
 
-## Component Layers
+## Data path
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│                           API Layer                                  │
-│  ┌───────────────┐  ┌───────────────┐  ┌───────────────────────────┐ │
-│  │   REST API    │  │   gRPC API    │  │         MCP API           │ │
-│  │ /api/v1/certs │  │ CertService   │  │   credentials_* tools     │ │
-│  └───────┬───────┘  └───────┬───────┘  └─────────────┬─────────────┘ │
-│          │                  │                        │               │
-└──────────┼──────────────────┼────────────────────────┼───────────────┘
-           │                  │                        │
-           ▼                  ▼                        ▼
-┌──────────────────────────────────────────────────────────────────────┐
-│                        Service Layer                                 │
-│  ┌─────────────────────────────────────────────────────────────────┐ │
-│  │                    CertificateService                           │ │
-│  │  - Request/Response translation                                 │ │
-│  │  - Input validation                                             │ │
-│  │  - Error wrapping (QRDBError)                                   │ │
-│  │  - Metrics and logging                                          │ │
-│  └─────────────────────────────┬───────────────────────────────────┘ │
-│                                │                                     │
-└────────────────────────────────┼─────────────────────────────────────┘
-                                 │
-                                 ▼
-┌──────────────────────────────────────────────────────────────────────┐
-│                       Provider Interface                             │
-│  ┌─────────────────────────────────────────────────────────────────┐ │
-│  │                   CertificateProvider                           │ │
-│  │  interface {                                                    │ │
-│  │    IssueCertificate(ctx, req) (*IssuedCertificate, error)       │ │
-│  │    SignCSR(ctx, csrPEM, req) (*IssuedCertificate, error)        │ │
-│  │    Revoke(ctx, cert) error                                      │ │
-│  │    Verify(ctx, cert) error                                      │ |
-│  │    CACertificate() (*x509.Certificate, error)                   │ │
-│  │    CACertificatePEM() ([]byte, error)                           │ │
-│  │    CABundle() ([]byte, error)                                   │ │
-│  │    TLSConfig(ctx, req) (*tls.Config, error)                     │ │
-│  │    Identity() string                                            │ │
-│  │    IsInitialized() bool                                         │ │
-│  │    Signer() crypto.Signer                                       │ │ 
-│  │  }                                                              │ │ 
-│  └─────────────────────────────────────────────────────────────────┘ │
-│                                                                      │
-└──────────────────────────────────────────────────────────────────────┘
-                                 │
-           ┌─────────────────────┴─────────────────────┐
-           ▼                                           ▼
-┌─────────────────────────────────┐     ┌─────────────────────────────┐
-│      BuiltinProvider            │     │    External Provider        │
-│  (pkg/credentials/certificate)  │     │    (go-xkms TrustedCA)      │
-├─────────────────────────────────┤     ├─────────────────────────────┤
-│  - Self-signed CA               │     │  - Full PKI integration     │
-│  - In-memory revocation         │     │  - HSM/TPM support          │
-│  - ECDSA/RSA key generation     │     │  - CRL/OCSP                 │
-│  - Basic mTLS support           │     │  - Certificate policies     │
-│  - Standalone deployments       │     │  - Enterprise features      │
-└─────────────────────────────────┘     └─────────────────────────────┘
+```text
+quicbaas credential <verb>
+        │
+        ▼
+Security().Credentials()              Go SDK, one client per transport
+        │
+        ├── rest / quic ──► go-qrdb REST routes /v1/credentials/...
+        ├── grpc / unix ──► qrdb.v1.QRDBService Credential* RPCs
+        ├── mcp ─────────► qrdb_credential_* tools
+        └── embedded ────► the credential servicer passed to WithEmbeddedQRDB
+        │
+        ▼
+leaseGuardedCredentialServicer        lease check on generated credentials
+        │
+        ▼
+go-qrdb versioned credential service  (barrier or manual strategy)
 ```
 
-## Built-in Provider
+## How each transport is served
 
-The `BuiltinProvider` is a lightweight CA for standalone QuicBaaS deployments. It provides basic mTLS certificate issuance without external dependencies.
+| Transport | Served by |
+|---|---|
+| REST | go-qrdb's own REST handlers on the QuicBaaS REST listener. QuicBaaS mounts no credential route of its own. |
+| QUIC | The same REST routes over HTTP/3. go-qrdb's REST server serves them on the REST port; see [QUIC](../multiprotocol-api/architecture.md#quic-sdk-client-only). |
+| gRPC | quicbaasd registers go-qrdb's `qrdb.v1.QRDBService` and points its credential servicer at the node's credential service through a proxy. With no credential service published, every credential RPC returns `UNIMPLEMENTED`. |
+| Unix socket | The same gRPC server on `server.unix.socket`. |
+| MCP | The `qrdb_credential_*` tools QuicBaaS registers (submit, strategy, delete, list, rotate, retrieve_version, list_versions, gc_expired). Store and retrieve have no tool on the QuicBaaS MCP server. |
+| Embedded | The SDK calls the credential servicer given in `WithEmbeddedQRDB(QRDBEmbeddedServicers{Credential: ...})` in process. |
 
-### Capabilities
+On gRPC, the Unix socket and MCP each RPC or tool is checked against its
+`credentials:*` permission; the table is in [API](api.md).
 
-| Capability | Supported |
-|------------|-----------|
-| Self-signed CA generation | Yes |
-| Load existing CA from PEM | Yes |
-| ECDSA key generation (P-256, P-384, P-521) | Yes |
-| RSA key generation (2048, 4096) | Yes |
-| CSR signing | Yes |
-| Certificate revocation (in-memory) | Yes |
-| Certificate verification | Yes |
-| TLS configuration generation | Yes |
-| CRL generation | No |
-| OCSP | No |
-| Certificate policies | No |
+## Which credential service a node serves
 
-### Internal Structure
+A direct credential call always reaches the node's system credential
+service, whatever tenant the caller carries.
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                      BuiltinProvider                             │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ┌─────────────────────────────────────────────────────────────┐ │
-│  │                    CA Key Material                          │ │
-│  │  caCert    *x509.Certificate  // Parsed CA certificate      │ │
-│  │  caKey     crypto.PrivateKey  // CA private key (ECDSA/RSA) │ │
-│  │  caCertPEM []byte             // PEM-encoded CA cert        │ │
-│  │  caKeyPEM  []byte             // PEM-encoded CA key         │ │
-│  └─────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  ┌─────────────────────────────────────────────────────────────┐ │
-│  │                  Revocation Tracking                        │ │
-│  │  revoked   map[string]time.Time  // serial -> revocation    │ │
-│  │  mu        sync.RWMutex          // Thread-safe access      │ │
-│  └─────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  ┌─────────────────────────────────────────────────────────────┐ │
-│  │                    Configuration                            │ │
-│  │  config    *ProviderConfig       // Provider settings       │ │
-│  │  logger    interfaces.Logger     // Logging interface       │ │
-│  └─────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
+| Node state | Credential service | Strategy |
+|---|---|---|
+| Unsealed data plane | Built over the node's persistent barrier, together with the ceremony service | `barrier` |
+| Bootstrap ceremony window | In-memory service for interactive PIN submission | `manual` |
 
-## Certificate Issuance Flow
+Credentials are a sealed-window exclusion: no credential route is
+reachable before the node is unsealed.
 
-```
-┌─────────┐      ┌──────────────────┐      ┌────────────────────┐
-│ Client  │      │CertificateService│      │ CertificateProvider│
-└────┬────┘      └────────┬─────────┘      └────────┬───────────┘
-     │                    │                         │
-     │ IssueCertificate   │                         │
-     │ (CommonName,       │                         │
-     │  Organization,     │                         │
-     │  DNSNames, etc.)   │                         │
-     │───────────────────>│                         │
-     │                    │                         │
-     │                    │ Validate Request        │
-     │                    │ (nil check, CN check)   │
-     │                    ├────────────>            │
-     │                    │                         │
-     │                    │ Build CertificateRequest│
-     │                    │ (map service types to   │
-     │                    │  provider types)        │
-     │                    ├────────────>            │
-     │                    │                         │
-     │                    │ IssueCertificate()      │
-     │                    │────────────────────────>│
-     │                    │                         │
-     │                    │                         │ Generate Key Pair
-     │                    │                         │ (ECDSA P-256 or RSA)
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │                         │ Create Certificate
-     │                    │                         │ Template
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │                         │ Sign with CA Key
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │   IssuedCertificate     │
-     │                    │<────────────────────────│
-     │                    │                         │
-     │                    │ Wrap Response           │
-     │                    │ (convert to service     │
-     │                    │  response types)        │
-     │                    ├────────────>            │
-     │                    │                         │
-     │ IssueCertificateResponse                     │
-     │ (CertificatePEM,   │                         │
-     │  PrivateKeyPEM,    │                         │
-     │  SerialNumber)     │                         │
-     │<───────────────────│                         │
-     │                    │                         │
-```
+`quicbaasd init --credential-strategy` (`manual` or `barrier`, default
+`barrier`) is recorded in the init marker. The served strategy comes from
+the table above.
 
-## CSR Signing Flow
+## Lease guard on generated credentials
 
-```
-┌─────────┐      ┌──────────────────┐      ┌────────────────────┐
-│ Client  │      │CertificateService│      │ CertificateProvider│
-└────┬────┘      └────────┬─────────┘      └────────┬───────────┘
-     │                    │                         │
-     │ SignCSR            │                         │
-     │ (CSRPEM,           │                         │
-     │  ValidityDays,     │                         │
-     │  Usage)            │                         │
-     │───────────────────>│                         │
-     │                    │                         │
-     │                    │ Validate CSR PEM        │
-     │                    ├────────────>            │
-     │                    │                         │
-     │                    │ SignCSR()               │
-     │                    │────────────────────────>│
-     │                    │                         │
-     │                    │                         │ Parse CSR
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │                         │ Verify CSR Signature
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │                         │ Create Certificate
-     │                    │                         │ (use CSR subject
-     │                    │                         │  and public key)
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │                         │ Sign with CA Key
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │   IssuedCertificate     │
-     │                    │   (no private key)      │
-     │                    │<────────────────────────│
-     │                    │                         │
-     │ SignCSRResponse    │                         │
-     │<───────────────────│                         │
-     │                    │                         │
-```
+Dynamic secrets store each credential they generate as a named credential
+called `dynamic-<id>`, resolved as `credential://dynamic-<id>`. The direct
+credential API wraps the node's credential service so that:
 
-## Certificate Verification Flow
+- the value and the versions of a generated credential are readable only
+  while its lease is active. The lease is checked on every read, so the
+  credential is unreadable from the moment its lease expires or is revoked;
+- a direct submit, store, rotate or delete of a generated credential is
+  refused. Only its generator and its lease's teardown change it. A name
+  the guard cannot classify is refused too;
+- a name that only looks generated, such as `dynamic-config`, or a
+  `dynamic-<id>` the service never minted, is passed through unchanged.
 
-```
-┌─────────┐      ┌──────────────────┐      ┌────────────────────┐
-│ Client  │      │CertificateService│      │ CertificateProvider│
-└────┬────┘      └────────┬─────────┘      └────────┬───────────┘
-     │                    │                         │
-     │ VerifyCertificate  │                         │
-     │ (CertificatePEM)   │                         │
-     │───────────────────>│                         │
-     │                    │                         │
-     │                    │ Parse PEM               │
-     │                    │ (check block type)      │
-     │                    ├────────────>            │
-     │                    │                         │
-     │                    │ Parse x509.Certificate  │
-     │                    ├────────────>            │
-     │                    │                         │
-     │                    │ Verify()                │
-     │                    │────────────────────────>│
-     │                    │                         │
-     │                    │                         │ Check revocation
-     │                    │                         │ (in-memory map)
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │                         │ Verify chain to CA
-     │                    │                         │ (x509.Verify)
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │                         │ Check expiration
-     │                    │                         ├─────────────>
-     │                    │                         │
-     │                    │     nil or error        │
-     │                    │<────────────────────────│
-     │                    │                         │
-     │ VerifyResponse     │                         │
-     │ (Valid, Error)     │                         │
-     │<───────────────────│                         │
-     │                    │                         │
-```
-
-## Error Handling
-
-All errors are wrapped as structured `QRDBError` values (see `pkg/errors`) for consistent API responses:
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                     Error Categorization                          │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│  Provider Errors          QRDBError Code      HTTP Status         │
-│  ────────────────────     ────────────────    ───────────         │
-│  ErrProviderNotInitialized → ErrNotInitialized → 503              │
-│  ErrMissingCACert          → ErrNotInitialized → 503              │
-│  ErrInvalidCSR             → ErrInvalidInput   → 400              │
-│  ErrMissingCommonName      → ErrInvalidInput   → 400              │
-│  ErrCertificateRevoked     → ErrRevoked        → 403              │
-│  ErrCertificateExpired     → ErrExpired        → 403              │
-│  ErrCertificateNotYetValid → ErrInvalidInput   → 400              │
-│  ErrVerificationFailed     → ErrInternal       → 500              │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
-
-## Service Registration
-
-The certificate provider is registered with the QuicBaaS service builder:
-
-```go
-// Create provider
-provider, err := certificate.NewBuiltinProvider(&certificate.ProviderConfig{
-    CommonName:   "My CA",
-    Organization: "My Org",
-}, logger)
-
-// Register with service
-svc, err := service.NewServiceBuilder().
-    WithConfig(cfg).
-    WithRaftNode(raftNode).
-    WithCertificateProvider(provider).  // <-- Register here
-    Build()
-
-// Access via service
-certSvc := svc.Certificate()
-resp, err := certSvc.IssueCertificate(ctx, req)
-```
-
-## Thread Safety
-
-The `BuiltinProvider` uses `sync.RWMutex` for thread-safe operations:
-
-| Operation | Lock Type |
-|-----------|-----------|
-| IssueCertificate | RLock (read CA) |
-| SignCSR | RLock (read CA) |
-| Revoke | Lock (write revoked map) |
-| Verify | RLock (read CA + revoked map) |
-| CACertificate | RLock |
-| TLSConfig | RLock |
-
-## External Provider Integration
-
-To integrate an external CA (e.g., go-xkms TrustedCA):
-
-```go
-// External provider must implement CertificateProvider
-type TrustedCAProvider struct {
-    client *trustedca.Client
-}
-
-func (p *TrustedCAProvider) IssueCertificate(ctx context.Context,
-    req *certificate.CertificateRequest) (*certificate.IssuedCertificate, error) {
-    // Delegate to go-xkms TrustedCA
-    return p.client.Issue(ctx, req)
-}
-
-// ... implement remaining interface methods ...
-
-// Register with QuicBaaS
-svc, err := service.NewServiceBuilder().
-    WithCertificateProvider(&TrustedCAProvider{client: tcaClient}).
-    Build()
-```
+The generators themselves, the tenant routing of their writes and the
+lease lifecycle are in [Dynamic Secrets](../secrets/dynamic-secrets.md).

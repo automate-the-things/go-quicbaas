@@ -1,26 +1,54 @@
 # Barrier — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Design, component boundaries and data flow. Feature folder: `docs/barrier/`.
 
-QuicBaaS imports the barrier subsystem from go-qrdb rather than
-duplicating it. The canonical reference for the barrier model lives at:
+The barrier is go-qrdb's. QuicBaaS runs it in its embedded node, authorises and
+audits each call, and forwards it. The barrier model is described in go-qrdb's
+[seal documentation](https://github.com/automate-the-things/go-qrdb/blob/main/docs/seal/README.md) and [sealed window](https://github.com/automate-the-things/go-qrdb/blob/main/docs/seal/sealed-window.md).
+This page covers what QuicBaaS adds.
 
-- go-qrdb/docs/seal/sealed-window.md — sealed-window endpoint allowlist, REST + gRPC contract, format-version sentinel, pre-host listener boot sequence.
+## Components
 
-This page documents only the QuicBaaS-specific deltas.
+| Concern | Where | Notes |
+|---|---|---|
+| REST handlers | `pkg/api/rest/handlers_barrier.go`, `handlers_tenant_barrier.go` | Request types are aliases of go-qrdb's, except `/api/v1` enable-encryption and seal |
+| gRPC handlers | `pkg/api/grpc/handler_barrier.go`, `handler_tenant_barrier.go` | Also serve the Unix socket |
+| MCP tools | `pkg/api/mcp` | `qrdb_barrier_*` and `qrdb_tenant_barrier_*` |
+| Service facade | `pkg/service/barrier_service.go` | One facade for REST, gRPC and MCP |
+| go-qrdb's own gRPC service | `pkg/server/qrdb_barrier_servicer_proxy.go` | Serves `qrdb.v1.QRDBService` to the Go SDK |
+| Seal strategies | `pkg/server/seal_*.go` | Build go-xkms strategies from `seal.*` |
+| Sealed window | `pkg/server/sealed_window.go`, `pkg/api/sealedwindow` | What is served while sealed |
+| CLI | `cmd/quicbaas/barrier.go` | Uses `Security().Barrier()` |
+| Offline initialisation | `cmd/quicbaasd/init.go` | `quicbaasd init` |
 
-## QuicBaaS-side surface
+## What the facade checks
 
-| Concern | Where it lives | Notes |
-|---------|----------------|-------|
-| REST routes | `pkg/api/rest/handlers_{barrier,ceremony,bootstrap}.go` | Mirrors go-qrdb's path layout under `/api/v1/{barrier,init,bootstrap}/*`. The legacy `/api/v1/seal/*` paths are removed (#1559). |
-| Service facade | `pkg/service/{barrier,ceremony}_service.go` | Thin wrappers that delegate to go-qrdb's `BarrierClient` / `CeremonyClient`. Enable-encryption is embedded-node-driven: the service layer dispatches to `s.qrdbNode` (wired as an `EncryptionMigrator`), NOT the qrdb `BarrierClient` transport. |
-| Barrier owner | go-qrdb | go-quicbaas has no seal service, seal manager or strategy adapter of its own. The barrier is go-qrdb's `BarrierClient`, reached through `Security().Barrier()` and served over gRPC by `pkg/server/qrdb_barrier_servicer_proxy.go` (#1650). |
-| CLI verbs | `cmd/quicbaas/{barrier,init,bootstrap}.go` | Mirror `xkmsctl` verb-for-verb. The `quicbaas seal …` alias is removed (#1559). |
-| Daemon CLI | `cmd/quicbaasd/init.go` | Mirrors `xkmsd init` — the `--barrier-strategy`, `--shares`, `--threshold`, `--so name:KIND:path`, `--trusted-ca` flag set is identical. |
-| Frontend | `cmd/quicbaas/frontend/src/views/security/{Barrier,Ceremony,Bootstrap}View.svelte` | Strategy-aware UX (disabled / software / shamir / tpm2 / pkcs11 / *kms / auto). Replaces `SealView.svelte`. |
-| TS SDK | `sdk/typescript/src/{types,interfaces,rest,factory}.ts` | `Barrier*` / `Ceremony*` / `Bootstrap*` types and interfaces. There is no `SealClient`, `client.seal` accessor or `Seal*` type; callers use `client.barrier` (#1650). |
+The facade forwards to go-qrdb's `BarrierClient`, and adds these checks:
+
+- Seal needs the Security Officer PIN when one is set.
+- Initialise with PINs is refused when the barrier exists or a PIN is set.
+- Initialise with another strategy than the configured one is refused.
+- Initialise without PINs on an existing barrier succeeds and changes nothing.
+- Enable-encryption for a tenant is refused when the caller is bound to another
+  tenant.
+
+Enable-encryption goes to the embedded node's `EncryptionMigrator`, not to the
+`BarrierClient`.
+
+## Boot
+
+1. The strategy is an explicit `seal.strategy`, else the one `quicbaasd init`
+   recorded in the data directory, else the default.
+2. With a hardware or cloud strategy, `auto` on a node with a provisioned TPM
+   included, or with a passphrase that an embedding program supplies, the node
+   unseals itself and boot goes on. The daemon reads no passphrase.
+3. Otherwise the daemon opens its listeners on `server.sealed_bind_host`
+   (default `127.0.0.1`) and serves only the sealed window. After an unseal on
+   any transport it completes the boot on the normal addresses.
+
+With `seal.enabled: false` there is no encryption at rest and no sealed window.
+Configuration keys are in [engineering.md](engineering.md#configuration).
 
 ## Per-tenant barrier
 
@@ -32,7 +60,7 @@ embedded go-qrdb node is in-process and has no listener of its own.
   audits and forwards.
 - **One facade.** `service.TenantBarrierServicer`
   (`pkg/service/tenant_barrier_service.go`) forwards to the embedded node's
-  tenant client, the system barrier's service one scope down. Request and
+  tenant client. Request and
   response types are the go-qrdb SDK's, re-exported in `sdk/go`; none is
   redeclared here.
 - **Every transport delegates to it**: REST under
@@ -58,50 +86,10 @@ Rejected alternatives:
 | A generic relay forwarding any go-qrdb wire frame to the embedded node | It bypasses the service facade, so authorization, ABAC and audit would not apply uniformly to an unseal path, and it would differ from every other barrier surface |
 | Barrier logic in QuicBaaS | go-qrdb owns barriers; composition is one-way |
 
-## YAML configuration
+## Authorization
 
-```yaml
-barrier:
-  enabled: true
-  strategy: shamir          # disabled|software|shamir|tpm2|pkcs11|awskms|gcpkms|azurekv|vault|auto
-  shamir:
-    threshold: 2
-    total_shares: 3
-  credential_strategy: barrier
-```
-
-When `barrier.enabled: false`, the daemon runs without encryption-at-rest
-and the sealed-window middleware is not installed.
-
-### `auto` strategy + the `BackendResolver`
-
-The `auto` sentinel is hardware-prefer: the canonical strategy resolver
-(`resolveBarrierStrategy` → `resolveEffectiveSealStrategy`, `pkg/server`) defers
-the hardware decision to `buildHardwareSealStrategies`, which uses the same
-one-time, non-provisioning `BackendResolver` TPM probe as the
-[`crypto:` block](../composition/engineering.md). A provisioned, seal-capable TPM is
-selected; anything else (fresh, inaccessible, or non-seal-capable TPM) falls back
-to the software strategy cleanly. The empty string and the `passphrase`/`software`
-default are returned unchanged — only explicit `auto` triggers detection.
-
-This selects the **root-key seal** only. The two barriers in a `quicbaasd` process
-(the embedded qrdb node barrier and the quicbaas data-plane barrier) both seal
-their root key via the configured strategy, but their per-epoch bulk AEAD stays
-**software AES-256-GCM** by design (the `crypto.subsystems.barrier_aead` resolver
-returns nil for both `software` and `tpm2`). The hardware boundary is the seal,
-not the per-block crypto — the envelope-encryption model. See
-[Crypto Backend Selection](../composition/engineering.md) and
-[Seal/Unseal](engineering.md).
-
-## Authorization (per-operation, all transports)
-
-Barrier operations are authorized **per operation** on every transport,
-aligned to go-qrdb's gRPC canon. The service facade
-(`pkg/service/barrier_service.go`) is pure delegation to the qrdb SDK
-`BarrierClient` and performs **no** authorization — the transport-level
-PEP map is the only request-time gate, so each transport maps every
-barrier operation to its exact permission and default-denies anything
-unmapped:
+Each transport maps each operation to one permission and denies an operation
+with no mapping. The permissions are the same on all of them:
 
 | Operation | Permission |
 |-----------|------------|
@@ -111,7 +99,6 @@ unmapped:
 | seal | `tenant_barrier:seal` |
 | enable-encryption (system) | `seal:enable_encryption` |
 | enable-encryption (tenant) | `tenant_barrier:enable_encryption` |
-| shamir initialize | `seal:initialize_shamir` |
 | unseal-share / unseal-shares | `barrier:unseal-share` |
 | rekey | `seal:rekey` |
 | recovery generate / delete | `seal:generate_recovery` |
@@ -119,87 +106,25 @@ unmapped:
 | recovery status | `seal:status` |
 | root-token | `seal:bootstrap` |
 
-Transport gates:
+The maps are `pkg/api/grpc/authz_mapping.go`, `pkg/api/mcp/authz_qrdb.go` and
+`pkg/api/rest/routes_permissions_generated.go`. MCP has no prefix rule for
+`qrdb_barrier`, so a new tool without a mapping is denied. While sealed there is
+no permission check; the allowlist of the sealed window is the control.
 
-- **gRPC** — `pkg/api/grpc/authz_mapping.go` (the canon).
-- **QUIC** — `pkg/api/quic/handler_authz_qrdb.go`: `OpBarrier` is
-  sub-op-aware; the gate inspects `payload[0]` and resolves the
-  permission from `barrierSubOpPermissions`. Empty payload or an unknown
-  sub-op is denied before dispatch.
-- **MCP** — `pkg/api/mcp/authz_qrdb.go`: each `qrdb_barrier_*` tool has
-  an exact mapping; there is deliberately **no** `qrdb_barrier` prefix
-  catch-all, so a future barrier tool added without a mapping fails
-  closed.
-- **REST** — `pkg/api/rest/authz_pep_mapping.go`: the single-source
-  `barrierGranularOps` table generates suffix rules for both the
-  `/api/v1/barrier` and `/v1/barrier` mounts and is shared by the
-  validator PEP and the default-deny scope gate
-  (`authz_default_deny.go`). The legacy `/api/v1/seal/*` routes are
-  removed (#1559).
+## Trust boundaries
 
-Guard tests enforce bidirectional set equality between each transport's
-barrier dispatch surface and its permission table
-(`handler_barrier_authz_guard_test.go`, `authz_qrdb_test.go`,
-`authz_barrier_granular_test.go`), so adding a barrier operation without
-an explicit permission mapping fails CI.
+- A passphrase, PIN or share enters over a transport and is wiped after use where
+  the code owns the bytes. go-qrdb's PIN check takes a string, which cannot be
+  wiped.
+- Hardware protects the root key only. The bulk encryption of data is AES-256-GCM
+  in software.
+- `quicbaasd init` accepts only `none`, `passphrase` and `shamir`. A hardware
+  strategy is refused there with `UnsupportedBarrierStrategyError`.
 
-## Entitlement-Denied Error Mapping
+## What it does not do
 
-Enable-encryption operations validate tenant quotas and entitlements via
-the embedded qrdb node. Quota/entitlement violations are mapped to HTTP
-status codes across all transports:
-
-| Error | HTTP Status | Transport path | Notes |
-|-------|-------------|-----------------|-------|
-| `ErrSharedBarrierImmutable` (barrier is shared, not per-tenant) | 403 Forbidden | all | Tenant cannot enable encryption on a shared barrier |
-| `EntitlementError` (barrier mode not in `AllowedBarrierModes`) | 403 Forbidden | all | Tenant's entitlements deny the requested barrier mode |
-| `ErrMigrationInProgress` | 409 Conflict | all | Another enable-encryption migration is in flight for this tenant |
-| `ErrMigrationSourceNotNone` (barrier not in `none` state) | 409 Conflict | all | Only migration from `none` to keyed is supported; barrier already encrypted |
-| `ErrMigrationProviderUnavailable` | 501 Not Implemented | all | Storage barrier provider (e.g., cloud KMS, HSM) is unreachable |
-| Invalid mechanism/availability/strategy | 400 Bad Request | all | Request fields do not match configured barrier provider |
-| Invalid passphrase/shamir target parameters | 400 Bad Request | all | E.g., `shamir_threshold > shamir_total` or passphrase empty for keyed strategy |
-
-When `barrier.enabled: true`, the daemon:
-
-1. Builds the seal sub-store (`<data-dir>/seal/`).
-2. Writes / validates the format-version sentinel
-   (`__sys/barrier_format_version`). Pre-encfs data dirs are rejected
-   with `seal.ErrLegacyDataDir`.
-3. Constructs `*seal.StorageBarrier` from the configured strategy chain.
-4. If sealed at boot, runs the pre-host listener serving only the
-   allowlist (`/v1/health`, `/v1/barrier/*`, `/v1/init/*`,
-   `/v1/bootstrap/*`). These sealed-phase listeners bind
-   `server.sealed_bind_host` (default `127.0.0.1`), not `server.host`;
-   remote Shamir officer ceremonies require an explicit opt-in via
-   `QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0`. Post-unseal listeners
-   keep the normal `server.host` / `bind_address` resolution.
-5. After unseal, opens the data-plane Pebble through the encrypting
-   `vfs.FS`, builds the full service graph, and starts the multi-protocol
-   server.
-
-## Migration
-
-There is **no in-place upgrade** from a pre-encfs data directory.
-Operators must export their data, deploy the new build to a fresh data
-directory, initialize the barrier, and re-import. See
-[../migrations/seal-to-barrier.md](engineering.md) for
-the operator-facing procedure.
-
-## Verification
-
-The repo ships three CI watchdogs that catch drift between QuicBaaS,
-go-qrdb, and go-xkms:
-
-- `make verify-naming` — two rules. Rule 1: the retired product-area word
-  appears in no tracked file (the area is the **Software Factory**, the git
-  module is the **SDLC module**); there is no allowlist, and the gate fails
-  closed when it cannot establish a git work tree. Rule 2: Seal* identifiers
-  ship only on the documented one-release alias surface. It runs inside
-  `make lint`, before golangci-lint.
-- `make verify-api-shapes` — fails if a go-qrdb canonical
-  Barrier/Ceremony/Bootstrap type is missing from the TypeScript SDK.
-- `make verify-cli-flags` — diffs the `init` flag set on
-  `xkmsctl init` and `quicbaas init`. Advisory by default; runs in
-  blocking mode under `STRICT=1`.
-
-`make verify` runs all three.
+- It has no seal service, seal manager or cryptography of its own.
+- It has no QUIC listener of its own: QUIC is the REST routes over HTTP/3; see
+  [api.md](api.md).
+- It does not convert a data directory between strategies, except from `none` to a
+  keyed strategy with enable-encryption.

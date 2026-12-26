@@ -1,7 +1,7 @@
 # Capability grant
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned: nothing on this page is on main yet.
 
 What a plugin may ask for, who approves it, how the approval is bound, and the
 isolation a publisher class needs. Rows `plugin-capabilities`,
@@ -13,7 +13,12 @@ Related contracts: the plugin manifest
 extension host and call context
 ([plugin-host/engineering.md](../plugin-host/engineering.md)); the policy
 model ([service-policy/engineering.md](../service-policy/engineering.md)); the
-cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)).
+
+The policy documents this contract binds to exist (`pkg/policy`), without the
+kinds `plugin-admission` and `plugin-grant`. The container runtime of the
+`container` class exists too (`internal/containerruntime`), and starts no
+plugin.
 
 ## 1. Model
 

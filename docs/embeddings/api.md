@@ -1,83 +1,59 @@
 # Embeddings — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> The capability on every transport, with permissions. Feature folder: `docs/embeddings/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-
+The calls that turn text into vectors and manage the embedding providers.
 
 ## Transport matrix
 
-Every row below is derived from source, not from prose. The columns mean:
+`MISSING` means that the transport has no such operation.
 
-- **SDK method** — the method name `sdk/go/client/<pkg>` passes to
-  `transport.Request(ctx, serviceName, "<method>", req)`.
-- **REST route (transport)** — where `sdk/go/transport/rest` sends it.
-- **Served?** — whether that exact method+path pair is registered in the
-  server's route table (`pkg/api/rest/*.go`). A **no** is a live SDK-to-server
-  mismatch, not a documentation gap.
-- **gRPC** — whether `sdk/go/transport/grpc` routes the service through a typed
-  handler. **Unix inherits this column exactly**: the Unix transport is gRPC
-  over `AF_UNIX` and delegates every `Request` to it
-  (`sdk/go/transport/unix/transport.go:114`).
-- **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
-  `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
-  (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
-- **MCP** — whether the SDK routes the service to an MCP tool; the registered
-  server-side tool names are listed above the table.
-- **Embedded** — the `service/method` key registered in
-  `sdk/go/transport/embedded/transport.go`.
-- **Permission** — `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go`.
-
-### `quicbaas.Embedding` — SDK package `sdk/go/client/embedding`
-
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 0; MCP tools registered server-side: 7.
-
-MCP tools: `quicbaas_embedding_batch`, `quicbaas_embedding_cache_clear`, `quicbaas_embedding_cache_stats`, `quicbaas_embedding_generate`, `quicbaas_embedding_get_provider`, `quicbaas_embedding_list_providers`, `quicbaas_embedding_set_default`
-
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
+| Capability | SDK method | REST | gRPC and Unix socket | MCP tool | Embedded key | Permission |
 |---|---|---|---|---|---|---|
-| `BatchGenerateEmbeddings` | `POST /api/v1/embedding/batch` | yes | yes | yes | MISSING | `embedding:embed` |
-| `ClearCache` | `DELETE /api/v1/embedding/cache` | yes | yes | yes | MISSING | `embedding:embed` |
-| `GenerateEmbedding` | `POST /api/v1/embedding/generate` | yes | yes | yes | MISSING | `embedding:embed` |
-| `GetCacheStats` | `GET /api/v1/embedding/cache/stats` | yes | yes | yes | MISSING | `embedding:list_models` |
-| `GetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | yes | yes | yes | MISSING | `embedding:list_models` |
-| `ListProviders` | `GET /api/v1/embedding/providers` | yes | yes | yes | MISSING | `embedding:list_models` |
-| `SetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | yes | yes | yes | MISSING | `embedding:list_models` |
+| Embed one text | `GenerateEmbedding` | `POST /api/v1/embedding/generate` | `EmbeddingGenerate` | `quicbaas_embedding_generate` | `quicbaas.Embedding/GenerateEmbedding` | `embedding:embed` |
+| Embed many texts | `BatchGenerateEmbeddings` | `POST /api/v1/embedding/batch` | `EmbeddingBatchGenerate` | `quicbaas_embedding_batch` | `quicbaas.Embedding/BatchGenerateEmbeddings` | `embedding:embed` |
+| List providers | `ListProviders` | `GET /api/v1/embedding/providers` | `EmbeddingListProviders` | `quicbaas_embedding_list_providers` | `quicbaas.Embedding/ListProviders` | `embedding:list_models` |
+| Read one provider | `GetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `EmbeddingGetProviderInfo` | `quicbaas_embedding_get_provider` | `quicbaas.Embedding/GetProviderInfo` | `embedding:list_models` |
+| Set the default provider | `SetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `EmbeddingSetDefaultProvider` | `quicbaas_embedding_set_default` | `quicbaas.Embedding/SetDefaultProvider` | `admin:capabilities` |
+| Turn a provider on or off | `MISSING` | `PUT /api/v1/embedding/providers/{name}/status` | `MISSING` | `MISSING` | `MISSING` | `admin:capabilities` |
+| Read cache figures | `GetCacheStats` | `GET /api/v1/embedding/cache/stats` | `EmbeddingGetCacheStats` | `quicbaas_embedding_cache_stats` | `quicbaas.Embedding/GetCacheStats` | `embedding:list_models` |
+| Report the cache size | `ClearCache` | `DELETE /api/v1/embedding/cache` | `EmbeddingClearCache` | `quicbaas_embedding_cache_clear` | `quicbaas.Embedding/ClearCache` | `admin:capabilities` |
 
-### `quicbaas.AI().QRDBEmbedding()` — go-qrdb's embedding service, re-exported
+- The gRPC service is `quicbaas.embedding.v1.EmbeddingService`. The Unix
+  socket carries gRPC.
+- QUIC is the REST row over HTTP/3, on the REST port; see
+  [the multiprotocol page](../multiprotocol-api/architecture.md).
+- `ClearCache` removes nothing. It returns the number of entries that the
+  cache holds.
 
-`sdk/go` re-exports go-qrdb's `transport.EmbeddingClient` as
-`quicbaas.QRDBEmbeddingClient` (`sdk/go/qrdb.go`), with its request and
-response types: `QRDBEmbedRequest`, `QRDBEmbedResponse`,
-`QRDBBatchEmbedRequest`, `QRDBBatchEmbedResponse`,
-`QRDBListEmbeddingModelsResponse` and `QRDBEmbeddingModelInfo`. A consumer
-calls go-qrdb's embedding service without importing `go-qrdb/sdk/go`:
+## Requests and answers
 
-```go
-ec, err := c.AI().QRDBEmbedding()
-if err != nil {
-    return err // the qrdb client failed to build, or its transport has no embedding surface
-}
-resp, err := ec.Embed(ctx, &quicbaas.QRDBEmbedRequest{Texts: []string{"hello"}, Provider: "ollama"})
+`generate` takes `text` (required), `provider`, `input_type`, `source`,
+`language`, `metadata` and `cache_bypass`:
+
+```json
+{ "text": "Hello", "provider": "ollama", "input_type": "document" }
 ```
 
-| Method | What it does |
-|---|---|
-| `Embed` | Embeds one or more texts with a provider and model (empty = the service defaults). A quicbaas node serves each provider with its configured model only and refuses another model as invalid input. |
-| `BatchEmbed` | Splits a long text list into provider sub-batches (`BatchSize`, default 256) and returns the vectors in input order. |
-| `ListEmbeddingModels` | Lists a provider's embedding models (empty provider = the default). |
+It answers with `embedding`, `model`, `provider`, `dimensions`, `tokens`,
+`cache_hit`, `processing_time` and `timestamp`.
 
-The client is the qrdb sub-client's `Embedding()`: it rides the same transport
-and address as the QuicBaaS client (REST, gRPC, QUIC, Unix, MCP or embedded).
-The accessor returns an `UNAVAILABLE` error, never a nil client, when the qrdb
-transport does not serve the embedding service.
+`batch` takes `items`, `provider` and `cache_bypass`. Each item needs an `id`
+and a `text`, and may have `input_type`, `source`, `language` and `metadata`.
+It answers with `results`, `success_count`, `error_count`, `total_tokens`,
+`processing_time` and `timestamp`; a failed item has an `error` in its result.
 
-This runs **in parallel** with QuicBaaS's own service above
-(`quicbaas.Embedding` / `AI().Embedding()`); QuicBaaS's own service is removed
-on the owner's word.
+`providers/default` takes `{"provider": "npu"}`. `providers/{name}/status`
+takes `{"enabled": false}`.
 
+Limits of the answers:
 
+- `tokens` is an estimate from the length of the text.
+- The model name in provider information is always `unknown`.
+- The cache figures always report 0 for capacity and evictions.
+
+## go-qrdb's embedding service
+
+The SDK also carries go-qrdb's own service as `AI().QRDBEmbedding()`, with
+`Embed`, `BatchEmbed` and `ListEmbeddingModels`. See
+[go-qrdb's API page](https://github.com/automate-the-things/go-qrdb/blob/main/docs/embeddings/api.md).

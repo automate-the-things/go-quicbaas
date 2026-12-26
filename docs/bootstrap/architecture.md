@@ -1,83 +1,60 @@
 # Bootstrap — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Design, component boundaries and data flow. Feature folder: `docs/bootstrap/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-Architectural migration from monolithic database engine to Backend-as-a-Service via the QRDB SDK.
+Bootstrap takes an empty data directory to a server that has a barrier, a
+certificate authority and one administrator. It also gives a new client a CA
+bundle it can trust.
 
-## Overview
+## Parts
 
-QuicBaaS migrated from a monolithic architecture -- where Raft consensus, PebbleDB storage, vector search, and MVCC were implemented locally -- to a BaaS architecture where all database operations route through the QRDB SDK. This reduces code duplication, centralizes storage logic in QRDB, and lets QuicBaaS focus on its BaaS capabilities (IAM, secrets, RAG, API gateway).
+| Part | Where it runs | What it does |
+|---|---|---|
+| `quicbaasd init` | The server host | Checks the operator's choices, runs first boot without listeners, writes the init marker |
+| First boot | The daemon, at start | Creates the `system` tenant, the built-in roles and the administrator |
+| Sealed window | The daemon, before unseal | Serves only health, status, barrier, officer, ceremony-status and claim operations, plus trust bootstrap and cluster key transport on REST |
+| Ceremony | The daemon, driven by `quicbaas init` | Enrols officers, releases certificates and Shamir shares |
+| Trust bootstrap | The client, or the daemon on a caller's behalf | Fetches a server's CA bundle over DANE, Noise, SPKI pin or plain HTTPS |
 
-## Before and After
+go-qrdb owns the barrier, the ceremony state machine and the generic first-boot
+steps. go-xkms owns the certificate authority and the trust-bootstrap library.
+QuicBaaS adds the daemon command, the administrator's credential delivery, the
+sealed-window rules and the transports.
 
-```
-BEFORE (Monolithic):                    AFTER (BaaS):
+- Ceremony: [go-qrdb ceremony](https://github.com/automate-the-things/go-qrdb/blob/main/docs/ceremony/architecture.md)
+- Barrier: [go-qrdb barrier seal](https://github.com/automate-the-things/go-qrdb/blob/main/docs/barrier-seal/architecture.md)
+- Trust bootstrap: [go-xkms trust bootstrap](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md)
 
-QuicBaaS                               QuicBaaS
-  |-- pkg/raft          (local)           |-- pkg/service     (business logic)
-  |-- pkg/statemachine  (local)           |-- pkg/server      (transport factory)
-  |-- pkg/storage/mvcc  (local)           |-- sdk/go          (QuicBaaS SDK)
-  |-- pkg/storage/index (local)           +-- go-qrdb/sdk/go  (QRDB SDK)
-  |-- pkg/storage/pebble(local)
-  |-- pkg/vector        (local)
-  |-- pkg/memory        (local)
-  |-- pkg/operations    (local)
-  |-- pkg/shard         (local)
-  |-- pkg/retention     (local)
-  +-- pkg/service       (business logic)
-```
+## From an empty directory to a running server
 
-## Deleted Packages
-
-The following local packages were removed and replaced by QRDB SDK operations:
-
-| Deleted Package | Replacement |
-|-----------------|-------------|
-| `pkg/raft` | `go-qrdb/sdk/go` cluster and consensus operations |
-| `pkg/statemachine` | `go-qrdb/sdk/go` state machine operations |
-| `pkg/storage/mvcc` | `go-qrdb/sdk/go` MVCC operations |
-| `pkg/storage/index` | `go-qrdb/sdk/go` index operations |
-| `pkg/storage/watch` | `go-qrdb/sdk/go` watch streaming |
-| `pkg/storage/partition` | `go-qrdb/sdk/go` shard routing |
-| `pkg/storage/pebble` | `go-qrdb/sdk/go` storage backend |
-| `pkg/storage/vector` | `go-qrdb/sdk/go` vector search |
-| `pkg/vector` | `go-qrdb/sdk/go` vector operations |
-| `pkg/memory` | `go-qrdb/sdk/go` in-memory operations |
-| `pkg/operations` | `go-qrdb/sdk/go` batch and admin operations |
-| `pkg/shard` | `go-qrdb/sdk/go` shard management |
-| `pkg/retention` | `go-qrdb/sdk/go` retention policies |
-
-## Import Policy
-
-**Only allowed QRDB import:** `github.com/jeremyhahn/go-qrdb/sdk/go/**`
-
-No direct imports from `go-quicraft` or `go-qrdb/pkg/**` are permitted in production or test code.
-
-## QRDB Client
-
-All QRDB SDK communication goes to the embedded go-qrdb node. go-qrdb under go-quicbaas is embedded today: the server's `ShardedClient` wraps the node's own SDK client (`node.Client()`), and every shard ID resolves to that client. go-quicbaas connects to no separate go-qrdb daemon; a dedicated go-qrdb cluster reached through the same client is SPEC row `remote-qrdb`.
-
-## Data Flow
-
-```
-QuicBaaS Service Layer
-        |
-        v
-  ShardedClient (every shard ID -> the node client)
-        |
-        v
-  Embedded qrdb node: in-process dispatch, no serialization
+```mermaid
+flowchart TD
+    A[quicbaasd init] --> B{barrier strategy}
+    B -->|none, disabled, passphrase| C[First boot runs without listeners]
+    C --> D[Marker written]
+    B -->|shamir| D
+    D --> E[quicbaasd start]
+    E --> F{barrier sealed?}
+    F -->|no| H[First-boot check, then all listeners]
+    F -->|yes| G[Sealed window]
+    G -->|unseal| H
 ```
 
-The node routes shards and Raft proposals itself.
+With `shamir`, `quicbaasd init` writes only the marker. The server starts sealed
+without a barrier, and first boot runs after the first unseal.
 
-## Key Architecture Decisions
+The marker is not required. A daemon started on an empty directory without one
+uses its configuration and runs first boot itself.
 
-1. **SDK-only access** -- All database operations go through the QRDB SDK, ensuring a clean separation between BaaS features and the database engine.
+## The sealed window
 
-2. **Embedded today** -- go-qrdb runs in the `quicbaasd` process, with no network transport between go-quicbaas and go-qrdb; the remote topology is SPEC row `remote-qrdb`.
+While the barrier is sealed the daemon binds its REST and gRPC TCP listeners to
+`server.sealed_bind_host` (default `127.0.0.1`), whatever the other bind
+addresses say. One table, `pkg/api/sealedwindow`, decides which operations
+answer on every transport. The [API page](api.md#the-sealed-window) lists them.
 
-3. **Local interfaces** -- `pkg/interfaces/raft.go`, `pkg/interfaces/timeseries.go`, and `pkg/interfaces/statemachine.go` define local type aliases so QuicBaaS does not import QRDB internal types.
+## See also
 
-4. **Mock infrastructure** -- `pkg/testutil/MockQuicBaaS` with `svcBoostMockQRDBProvider` provides test coverage without requiring a running QRDB instance.
+- [Engineering](engineering.md) · [API](api.md) · [CLI](cli.md) · [User guide](user.md)
+- [Composition](../composition/architecture.md)
+- [Barrier](../barrier/engineering.md#sealed-window)

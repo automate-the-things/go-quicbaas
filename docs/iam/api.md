@@ -22,9 +22,8 @@ Every row below is derived from source, not from prose. The columns mean:
 - **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
   `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
   (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
+  carried over HTTP/3, on the REST port. See
+  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md#quic-sdk-client-only).
 - **MCP** — whether the SDK routes the service to an MCP tool; the registered
   server-side tool names are listed above the table.
 - **Embedded** — the `service/method` key registered in
@@ -720,7 +719,7 @@ POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
 
 Decisions are go-qrdb's: QuicBaaS stores the tenant's policy documents and
 reloads them into the embedded node's ABAC authorizer on every write. See
-[ABAC Authorization Decorator](../../../go-qrdb/docs/auth/abac.md) for the
+[ABAC Authorization Decorator](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md) for the
 evaluation semantics, and
 [Authorization (ABAC) and the PEP](architecture.md#authorization-abac-and-the-pep)
 for the QuicBaaS-owned policy store that is still in place.
@@ -800,7 +799,7 @@ spec:
 The ceremonies, their request and response bodies
 (`PublicKeyCredentialCreationOptions`, the raw `navigator.credentials.*`
 JSON) and their verification are go-xkms's:
-[WebAuthn Relying Party — API](../../../go-xkms/docs/webauthn/api.md). QuicBaaS
+[WebAuthn Relying Party — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md). QuicBaaS
 mounts the go-xkms relying party per tenant at
 `/api/v1/iam/{tenant_id}/webauthn/*` (`pkg/api/rest/iam_xkms_webauthn_mount.go`):
 
@@ -1042,8 +1041,8 @@ no TOTP factor. The routes are per user under
 | `GET …/mfa/backup-codes` | `GetBackupCodeStatus` | → `BackupCodeStatus` (`total`, `remaining`, `used`, `generated_at`) | `users:read` |
 | `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update`, plus `tenants:delete` for another user's account; a system caller naming another tenant is refused (#2945) |
 
-A route under `…/users/` takes a `users:*` grant, with the exceptions of
-owner ruling 361c: the routes that administer a credential or bulk personal
+A route under `…/users/` takes a `users:*` grant, with two exceptions:
+the routes that administer a credential or bulk personal
 data keep the tenant-admin grant, so a `users:*` profile editor or reader
 cannot reach them. They are account-link creation (`POST …/links/`,
 `tenants:create`) and reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
@@ -1165,7 +1164,7 @@ the client authenticated with HTTP Basic, the response also carries
 ### WebAuthn Errors
 
 The mount returns go-xkms's WebAuthn errors unchanged; see
-[go-xkms WebAuthn API: status and error mapping](../../../go-xkms/docs/webauthn/api.md#status-and-error-mapping).
+[go-xkms WebAuthn API: status and error mapping](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md#status-and-error-mapping).
 
 ---
 

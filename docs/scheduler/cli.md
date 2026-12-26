@@ -1,6 +1,6 @@
 # Scheduler — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/scheduler/`.
 
 ## Overview
@@ -25,7 +25,11 @@ the global `--transport` flag selects, so each verb works the same over
 
 **Tenant.** `job create` makes the job owned by the `--tenant` tenant, and
 `job list` lists that tenant's jobs. `job delete` sends the tenant with the
-request.
+request. The other job commands act in the tenant you authenticated to. Naming
+a tenant other than that one is refused.
+
+No command updates a job, sets `node_affinity` or handles remote runs; use the
+[API](api.md) for those.
 
 ## Job commands
 
@@ -52,17 +56,22 @@ quicbaas scheduler job create <name> --handler <handler> [flags]
 **Examples:**
 
 ```bash
-quicbaas scheduler job create backup --type recurring --schedule "0 0 * * *" --handler backup.full
-quicbaas scheduler job create grace-disable --type one-shot --execute-at "2025-01-20T00:00:00Z" --handler kms.grace_period
-quicbaas scheduler job create cleanup --type delayed --delay 24h --handler audit.cleanup
+quicbaas scheduler job create backup --type recurring --schedule "0 0 * * *" --handler remote:backup
+quicbaas scheduler job create check --type one-shot --execute-at "2030-01-20T00:00:00Z" --handler noop
+quicbaas scheduler job create cleanup --type delayed --delay 24h --handler remote:cleanup
 ```
+
+`remote:<name>` is run by a worker you provide
+([remote handlers](architecture.md#remote-handlers)); any other name is a handler
+registered in the server. The platform's own handlers and `kms.grace_period` are
+refused.
 
 **Output** — the server answers a create with the new job's ID and first run
 only, so that is what is printed (`id`, `name`, `next_run`):
 ```
 ID:        42
 Name:      backup
-Next Run:  2026-10-02T00:00:00Z
+Next Run:  2030-01-02T00:00:00Z
 ```
 
 ### scheduler job list
@@ -82,7 +91,7 @@ quicbaas scheduler job list [flags]
 **Output:**
 ```
 ID  NAME     TYPE       HANDLER  STATUS   NEXT RUN
-42  nightly  recurring  noop     pending  2026-10-01T13:00:00Z
+42  nightly  recurring  noop     pending  2030-01-01T13:00:00Z
 
 Total: 1 jobs
 Next cursor: <cursor>
@@ -116,7 +125,7 @@ whether it was deleted.
 quicbaas scheduler job trigger <job-id>
 ```
 
-Runs the job now. Prints the job ID and the status it moved to.
+Runs a pending or paused job now. Prints the job ID and the status it had.
 
 ### scheduler job pause | resume | cancel
 
@@ -126,7 +135,8 @@ quicbaas scheduler job resume 42
 quicbaas scheduler job cancel 42 --reason "No longer needed"
 ```
 
-`cancel` stops future runs without deleting the job; `--reason` records why.
+`pause` takes a pending job, `resume` a paused one. `cancel` ends a job without
+deleting it and refuses a running job; `--reason` sends why.
 Each prints the job ID with its old and new status:
 ```
 Job ID:      42
@@ -151,7 +161,7 @@ says so; raise `--limit` to see them.
 **Output:**
 ```
 ID  STATUS     STARTED               DURATION  ERROR
-7   completed  2026-10-01T12:00:00Z  1s        -
+7   completed  2030-01-01T12:00:00Z  1s        -
 ```
 
 Errors longer than 50 characters are cut to fit. `json` and `yaml` give each
@@ -178,7 +188,7 @@ Running Jobs:   1
 Success Count:  3
 Failure Count:  1
 Uptime:         72h15m30s
-Last Tick:      2026-10-01T12:00:00Z
+Last Tick:      2030-01-01T12:00:00Z
 ```
 
 `json` and `yaml` give `running`, `total_jobs`, `running_jobs`,
@@ -205,7 +215,7 @@ quicbaas scheduler node register n1 --capacity cpu_millis=8000 --capacity memory
 Registers or refreshes a node's facts under a lease of `--ttl` seconds. Repeat
 it, or run `node renew`, inside the TTL.
 
-### scheduler node renew | deregister | get | cordon | uncordon | drain
+### scheduler node renew | deregister | get | list | cordon | uncordon | drain
 
 ```bash
 quicbaas scheduler node renew n1

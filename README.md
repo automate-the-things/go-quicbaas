@@ -1,241 +1,230 @@
 # QuicBaaS
 
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+
 ![QuicBaaS Logo](assets/logo.svg)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Go Version](https://img.shields.io/badge/Go-1.21+-00ADD8?logo=go)](https://go.dev/)
-[![Build Status](https://img.shields.io/badge/build-passing-brightgreen)]()
+[![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go)](https://go.dev/)
 
-**QuicBaaS** is a modern multi-model distributed database and Backend-as-a-Service built for the agentic cloud era.
+**QuicBaaS** is a multi-model database and Backend-as-a-Service. One server
+holds key-value data, vectors, time series and objects, and adds identity,
+key management, secrets, scheduling and AI retrieval on top. Clients reach it
+over gRPC, REST, QUIC, MCP or a Unix socket, or embed it in process.
 
-## What Makes QuicBaaS Different
+## Features
 
-| Capability | QuicBaaS | Traditional DBs | Vector DBs |
-|------------|----------|-----------------|------------|
-| **Multi-Model** | KV + Vector + Time-series + Objects | Usually single model | Vector only |
-| **AI-Native** | RAG pipelines, multi-provider embeddings, MCP tools | External integration required | Limited to search |
-| **Agentic Ready** | 520 MCP tools registered, 478 reachable by AI agents | No agent support | Minimal |
-| **Security** | IAM/ABAC/PEP, FIPS 140-3, per-tenant encryption | Varies | Basic |
-| **BaaS Features** | IAM, KMS, Secrets, Scheduler, Service Discovery | Separate services required | None |
-| **Auth** | WebAuthn, OAuth2/OIDC, SSO, MFA | Basic auth | API keys |
-| **Multi-Protocol** | gRPC, REST, QUIC, MCP, Unix | Usually 1-2 protocols | REST/gRPC |
-| **HA/Ops** | Multi-DC failover, zero-downtime ops | Manual | Limited |
+- **Key-value store** with versions, compare-and-swap transactions, batches,
+  leases and watches. Storage backends are `memory`, `file` and `pebble`.
+- **Clustering** with Raft consensus (`quicbaasd node` and `quicbaasd cluster`).
+- **Vector search** with namespaces, similarity search and hybrid search with
+  metadata filters. See [docs/vector/engineering.md](docs/vector/engineering.md)
+  for how the index searches.
+- **RAG**: embed, search and build a context within a token limit.
+  Embedding providers: Ollama, OpenAI, LM Studio and Voyage AI.
+- **MCP server** for AI agents, with tools filtered by the caller's permissions.
+- **Identity**: tenants, users, groups, roles, ABAC policies and a policy
+  enforcement point; WebAuthn and PIV sign-in; OAuth 2 / OIDC.
+- **KMS, crypto and secrets**: key generation and rotation, encrypt and
+  decrypt, versioned secrets. Optional KMS backends: AWS, GCP, Azure Key
+  Vault, HashiCorp Vault and PKCS#11.
+- **Encryption at rest** behind a barrier that is initialized and unsealed.
+- **Services**: scheduler, messaging, object storage, parameter store,
+  time series, cache, backup and restore.
 
-## Key Features
-
-### Core Database
-- **Strong Consistency** - Linearizable reads/writes via Raft consensus
-- **Multi-Raft Scaling** - Independent Raft groups for horizontal partitioning
-- **High Performance** - 15,865 ops/sec with sub-12ms P99 latency
-- **Modular Storage** - Pluggable backends: Memory, File, PebbleDB, or Raft-replicated
-- **Smart Caching** - Multi-tier L1/L2 cache with sharding, TTL, and tag-based invalidation
-- **Watch API** - Real-time change notifications with prefix watching
-
-### AI-Native Capabilities
-- **Vector Search** - HNSW/IVF indexing with similarity search, hybrid search, and metadata filtering
-- **RAG Pipelines** - Embed -> search -> rerank -> build context with token-aware limits
-- **Embedding Providers** - Ollama, OpenAI, LMStudio, Voyage AI with caching
-- **MCP Protocol** - 520 registered tools, 478 of them reachable, for AI agent integration (the server and SDK both use mark3labs/mcp-go; the official MCP Go SDK client is also run against the streamable HTTP transport, and no other client is)
-
-### Security & Identity
-- **IAM System** - Multi-tenant identity with users, groups, roles, policies, and sessions
-- **ABAC Policies + PEP** - Tenant policy administration and a gRPC PEP service; decisions are made by go-qrdb's RBAC + ABAC authorizer
-- **WebAuthn/FIDO2** - Passwordless authentication with passkeys and hardware keys
-- **MFA/TOTP** - Multi-factor authentication with backup codes
-- **OAuth2/OIDC** - Authorization server (client credentials, token exchange, introspection, discovery) and federated identity provider; the browser authorization-code flow does not complete yet, because `/oauth2/authorize` does not authenticate the user
-- **SSO** - Single Sign-On across applications
-- **FIPS 140-3** - Compliant cryptography for regulated environments
-- **GDPR Compliance** - Consent management, data export, and right-to-deletion
-
-### Encryption & Key Management
-- **KMS** - Multiple backends: AWS, GCP, Azure, HashiCorp Vault, PKCS#11 (HSM)
-- **Secrets Engine** - Versioned secrets with soft delete, rotation, and watch API
-- **Encryption at Rest** - Transparent barrier encryption with AES-256-GCM and ChaCha20-Poly1305
-- **Barrier Strategies** - Passphrase, Shamir M-of-N, TPM2, PKCS#11, AWS KMS, GCP KMS, Azure Key Vault, Vault
-- **Enable-Encryption** - Live migration from cleartext to encrypted barriers across all transports
-- **Tenant Entitlements** - Quota governance and per-tenant barrier mode restrictions
-- **Key Rotation** - Automatic rotation without downtime
-
-### Storage Options
-- **Key-Value** - Fast distributed KV with MVCC, transactions, and leases
-- **Vector Store** - Multi-tenant namespaces with per-tenant encryption
-- **Time-Series** - Metrics storage with aggregations and retention policies
-- **Object Storage** - S3/GCS/Azure/MinIO with catalog, tiering, and ACLs
-- **Parameter Store** - Configuration management with versioning and tags
-- **Distributed Cache** - High-performance caching with cluster-wide invalidation
-
-### High Availability & Operations
-- **HA/Failover** - Automatic failover with multi-datacenter support
-- **Multi-Protocol API** - gRPC, REST, QUIC, MCP, and Unix socket interfaces
-- **Prometheus Metrics** - Comprehensive observability with Grafana dashboards
-- **Container Secrets** - Works with Kubernetes, Docker, Podman
-- **Backup/Restore** - Full and incremental backups to object storage
-- **Node Replacement** - Zero-downtime node replacement and rebalancing
-
-## Modular Build System
-
-QuicBaaS uses Go build tags for modular compilation. Default builds include all features. Exclude features to reduce binary size or attack surface.
-
-### Build Profiles
-
-```bash
-# Full-featured build (default)
-make build
-
-# Pre-configured profiles
-make build-minimal     # Core KV + gRPC only (~60% smaller)
-make build-embedded    # Single-node, no clustering
-make build-standard    # Cluster mode, no AI features
-make build-cluster     # All features, no cloud KMS
-make build-enterprise  # All features + cloud KMS
-make build-full        # Everything including HSM, quantum
-
-# FIPS 140-3 compliant build
-make build-fips
-```
-
-### Feature Control
-
-Exclude specific features at build time:
-
-```bash
-# IAM is always compiled and cannot be excluded.
-
-# Without time series (~7 commands excluded)
-make build WITH_TIMESERIES=0
-
-# Without AI features
-make build WITH_VECTOR=0 WITH_RAG=0 WITH_MCP=0
-
-# Without REST API (gRPC only)
-make build WITH_REST=0
-
-# Multiple exclusions
-make build WITH_TIMESERIES=0 WITH_QUIC=0
-```
-
-### Build Tag Reference
-
-| Tag | Default | Commands | Description |
-|-----|---------|----------|-------------|
-| `raft` | ON | - | Distributed consensus and clustering |
-| `timeseries` | ON | 7 | Time series metrics storage |
-| `vector` | ON | - | Vector database (HNSW indexing) |
-| `rag` | ON | - | RAG pipelines (requires vector) |
-| `rest` | ON | - | REST/HTTP API server |
-| `quic` | ON | - | QUIC protocol support |
-| `mcp` | ON | - | MCP AI agent tools |
-| `fips` | OFF | - | FIPS 140-3 cryptography |
-
-IAM/ABAC (~96 commands) is always compiled into every binary and has no build
-tag; QuicBaaS is the central identity broker, so a no-IAM artifact is not
-supported.
-
-See [docs/multiprotocol-api/engineering.md](docs/multiprotocol-api/engineering.md) for the complete build-tag reference, including KMS backends, codecs and object-storage tags.
-
-## Storage Backend Configuration
-
-QuicBaaS supports multiple storage backends, configurable per use case:
-
-```yaml
-storage:
-  # Backend options: memory, file, pebble, raft
-  backend: pebble
-
-  # PebbleDB settings (production recommended)
-  pebble:
-    data_dir: /var/lib/quicbaas
-    cache_size: 512MB
-    wal_dir: /var/lib/quicbaas/wal
-
-  # Memory backend (testing, ephemeral data)
-  memory:
-    max_size: 1GB
-
-  # File backend (simple persistence)
-  file:
-    data_dir: /var/lib/quicbaas
-    sync_writes: true
-```
-
-| Backend | Use Case | Persistence | Performance |
-|---------|----------|-------------|-------------|
-| `memory` | Testing, caches | No | Fastest |
-| `file` | Simple deployments | Yes | Good |
-| `pebble` | Production | Yes | Best |
-| `raft` | Distributed | Yes + Replicated | Consistent |
-
-## Quick Start
-
-### Build
+## Build
 
 ```bash
 git clone https://github.com/jeremyhahn/go-quicbaas.git
 cd go-quicbaas
-make deps && make build
+make deps
+make build
 ```
 
-### Run Standalone Server
+`make build` writes three binaries to `bin/`:
+
+| Binary | What it is |
+|--------|------------|
+| `bin/quicbaasd` | The server |
+| `bin/quicbaas` | The client CLI, with the desktop GUI built in |
+| `bin/quicbaas-git-sign` | Git commit signing helper |
+
+### Build profiles
 
 ```bash
-./bin/quicbaas start \
-  --grpc-port 50051 \
-  --http-port 8080 \
+make build-minimal     # No Raft, time series, vector, RAG, REST, QUIC or MCP
+make build-embedded    # Same set as build-minimal
+make build-standard    # No vector, RAG or MCP
+make build-cluster     # Same as make build
+make build-enterprise  # Adds AWS, GCP, Azure and Vault KMS and storage
+make build-full        # build-enterprise plus PKCS#11, quantum and Redis L2 cache
+make build-fips        # bin/quicbaasd-fips, built with GOFIPS140=latest
+make build-static      # Static quicbaasd and quicbaas binaries for containers
+```
+
+### Build switches
+
+Each `WITH_<NAME>` variable turns a set of Go build tags on (`1`) or off (`0`).
+
+```bash
+make build WITH_TIMESERIES=0
+make build WITH_VECTOR=0 WITH_RAG=0 WITH_MCP=0
+make build WITH_REST=0
+```
+
+| Variable | Default | Build tags |
+|----------|---------|------------|
+| `WITH_RAFT` | 1 | `raft` |
+| `WITH_TIMESERIES` | 1 | `timeseries qrdb_ts` |
+| `WITH_VECTOR` | 1 | `vector qrdb_vector` |
+| `WITH_RAG` | 1 | `rag qrdb_vector` (needs `WITH_VECTOR=1`) |
+| `WITH_REST` | 1 | `rest` |
+| `WITH_QUIC` | 1 | `quic` |
+| `WITH_MCP` | 1 | `mcp` |
+| `WITH_MQTT`, `WITH_AMQP`, `WITH_STOMP` | 1 | `quicbaas_mqtt`, `quicbaas_amqp`, `quicbaas_stomp` |
+| `WITH_L2_REDIS` | 0 | `l2_redis` |
+| `WITH_AWS_KMS`, `WITH_GCP_KMS`, `WITH_AZURE_KV`, `WITH_VAULT` | 0 | `awskms`, `gcpkms`, `azurekv`, `vault` |
+| `WITH_PKCS11`, `WITH_QUANTUM` | 0 | `pkcs11`, `quantum` |
+| `WITH_AWS_S3`, `WITH_GLACIER`, `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_AZURE_ARCHIVE`, `WITH_MINIO` | 0 | `awss3`, `glacier`, `gcpstorage`, `azureblob`, `azurearchive`, `minio` |
+
+`WITH_AWS=1`, `WITH_GCP=1` and `WITH_AZURE=1` turn on every switch for that
+cloud. Codec switches (`WITH_CODEC_JSON`, `WITH_CODEC_YAML`,
+`WITH_CODEC_TOML`, `WITH_CODEC_MSGPACK`, `WITH_CODEC_BSON`, `WITH_CODEC_CBOR`,
+`WITH_CODEC_PROTOBUF`) default to 1. IAM has no switch and
+is always built. See
+[docs/multiprotocol-api/engineering.md](docs/multiprotocol-api/engineering.md)
+for the full tag reference.
+
+## Run
+
+`quicbaasd` has three modes:
+
+| Command | Mode |
+|---------|------|
+| `quicbaasd start` | One node on local PebbleDB, no Raft |
+| `quicbaasd cluster` | A one-node Raft cluster for development |
+| `quicbaasd node` | A member of a multi-node Raft cluster |
+
+```bash
+./bin/quicbaasd start \
+  --grpc-port 9443 \
+  --http-port 8443 \
+  --unix-socket /tmp/quicbaas.sock \
   --data-dir ./data
 ```
 
-### Run 3-Node Cluster
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--config` | none | YAML config file |
+| `--data-dir` | `./data` | Data directory |
+| `--grpc-port` | `server.grpc.port` (`9443`) | gRPC port; `0` serves gRPC on the Unix socket only |
+| `--http-port` | `server.rest.port` (`8443`) | REST port; `0` turns REST off |
+| `--http-address` | `127.0.0.1` | REST listen address |
+| `--unix-socket` | `~/quicbaas.sock` | Unix socket path |
+| `--log-level` | `info` | Log level |
+| `--fips` | off | FIPS mode |
+| `--raft-port` | `63000` | Raft port (`node` and `cluster`) |
+| `--discovery` | `multicast` | `multicast`, `static`, `dns` or `kubernetes` (`node`) |
+| `--join-addresses` | none | Peers to join (`node`) |
 
-```bash
-make dev-start          # Start cluster
-docker compose ps       # Check status
-make dev-down           # Stop cluster
+`make run-local` builds and starts one node with REST on port 18080 and the
+web UI at `/ui/`.
+
+A new server must be initialized and unsealed before it serves data. See
+[docs/bootstrap/](docs/bootstrap/) and [docs/barrier/](docs/barrier/).
+
+### Configuration
+
+Settings come from the file given with `--config`. In the config defaults the
+server listens on `127.0.0.1`, gRPC on 9443, REST on 8443 and MCP on 11443.
+Storage defaults:
+
+```yaml
+storage:
+  backend: pebble            # memory, file or pebble
+  data_dir: /var/lib/quicbaas
+  wal_dir: /var/lib/quicbaas/wal
+  cache_size: 268435456      # 256 MB
+  sync_writes: false
+  compression_type: snappy
 ```
 
-## Usage Examples
+Raft is not a storage backend: the server mode (`standalone`, `cluster` or
+`devcluster`) picks it. Environment variables named `QUICBAAS_*` override
+some keys; [docs/README.md](docs/README.md) says which ones.
 
-### Key-Value Operations
+### Three-node cluster with Docker Compose
+
+```bash
+make dev-start    # quicbaas-node1..3, Redis, Prometheus and Grafana
+make dev-logs
+make dev-down
+```
+
+## Use
+
+### CLI
+
+The CLI talks to the Unix socket by default. Use `--transport` (`unix`,
+`grpc`, `rest`, `quic`, `mcp` or `embedded`) and `--address` to pick another.
+
+```bash
+quicbaas --address /tmp/quicbaas.sock data put users 1 '{"name":"Alice"}'
+quicbaas --address /tmp/quicbaas.sock data get users 1
+quicbaas --address /tmp/quicbaas.sock vector namespace create docs --dimension 3
+quicbaas --address /tmp/quicbaas.sock vector upsert docs doc-1 --vector "0.1,0.2,0.3" --metadata title=intro
+quicbaas --address /tmp/quicbaas.sock vector search similar docs --vector "0.1,0.2,0.3" --k 10
+```
+
+### Go SDK
 
 ```go
 import quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
-client, _ := quicbaas.New(
-    quicbaas.WithAddress("localhost:50051"),
-    quicbaas.WithTransport(quicbaas.TransportGRPC),
-)
+client, err := quicbaas.NewClient("localhost:9443") // gRPC is the default transport
+if err != nil {
+    return err
+}
 defer client.Close()
+```
 
-// Basic operations
-client.KV().Put(ctx, "user:1", []byte(`{"name":"Alice"}`))
-value, _ := client.KV().Get(ctx, "user:1")
+Options pick the transport and credentials: `WithREST()`, `WithQUIC()`,
+`WithUnix()`, `WithEmbedded()`, `WithMCP()`, `WithTLS(...)`, `WithAuthToken(...)`,
+`WithTenant(...)` and `WithTimeout(...)`.
 
-// Transactions
-tx, _ := client.Transaction().Begin(ctx)
-tx.Put("account:1", []byte(`{"balance":1000}`))
-tx.Put("account:2", []byte(`{"balance":500}`))
-tx.Commit()
+#### Key-value
 
-// Watch for changes
-watcher, _ := client.KV().WatchPrefix(ctx, "user:")
+```go
+_, err = client.KV().Put(ctx, &quicbaas.PutRequest{
+    EntityType: "users",
+    ID:         1,
+    Data:       []byte(`{"name":"Alice"}`),
+})
+got, err := client.KV().Get(ctx, &quicbaas.GetRequest{EntityType: "users", ID: 1})
+fmt.Println(got.Found, string(got.Data), got.Version)
+
+// Watch every key under a prefix
+watcher, err := client.KV().WatchPrefix(ctx, "users/")
+defer watcher.Close()
 for event := range watcher.Events() {
-    fmt.Printf("Key %s changed: %s\n", event.Key, event.Type)
+    fmt.Println(event.Type, event.Key)
 }
 ```
 
-### IAM & Access Control
+`client.Transaction().Execute(ctx, &quicbaas.TxnRequest{...})` runs a
+compare-and-swap transaction. `client.Batch()` sends many writes at once.
 
-`Identity().IAM()` is the single IAM entry point: tenants, users, groups,
-roles, ABAC policies, the policy enforcement point, OAuth2 apps, sessions,
-audit, GDPR, delegated admin and invite-based activation all hang off it.
-A user record here IS the go-qrdb user record — QuicBaaS adds OIDC on top of
-it and keeps no second user table and no second identifier space.
+#### IAM and access control
+
+`client.Identity().IAM()` is the IAM entry point: tenants, users, groups,
+roles, policies, the policy enforcement point, OAuth 2 apps, sessions and
+audit.
 
 ```go
 import "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
 iamc := client.Identity().IAM()
 
-// Create a tenant
 tenant, err := iamc.Tenant().Create(ctx, &iam.CreateTenantRequest{
     Name:          "acme-corp",
     DisplayName:   "Acme Corporation",
@@ -243,17 +232,16 @@ tenant, err := iamc.Tenant().Create(ctx, &iam.CreateTenantRequest{
     IsolationType: iam.TenantIsolationBarrier,
 })
 
-// Create a user. Accounts are created `pending` and activate by enrolling a
-// hardware authenticator (WebAuthn or PIV) — there is no password.
+// A new user is pending until they enroll a WebAuthn or PIV authenticator.
+// There is no password. Roles holds role IDs.
 user, err := iamc.User().Create(ctx, tenant.ID, &iam.CreateUserRequest{
     Username:    "alice",
-    Email:       "alice@acme.com",
+    Email:       "alice@example.com",
     DisplayName: "Alice",
     AuthMethods: []string{"webauthn"},
     Roles:       []string{"developer"},
 })
 
-// Create an ABAC policy
 policy, err := iamc.Policy().Create(ctx, tenant.ID, &iam.CreatePolicyRequest{
     Name:        "dev-read-staging",
     Description: "Developers can read staging resources",
@@ -265,7 +253,6 @@ policy, err := iamc.Policy().Create(ctx, tenant.ID, &iam.CreatePolicyRequest{
     }},
 })
 
-// Check authorization through the policy enforcement point
 decision, err := iamc.PEP().Check(ctx, &iam.CheckRequest{
     TenantID: tenant.ID,
     Subject: iam.CheckSubject{
@@ -277,291 +264,179 @@ decision, err := iamc.PEP().Check(ctx, &iam.CheckRequest{
     Action:   "read",
     Resource: "staging://config/database",
 })
-fmt.Printf("Allowed: %v, Reason: %s\n", decision.Allowed, decision.Reason)
+fmt.Println(decision.Allowed, decision.Reason)
 ```
 
-### Vector Search & RAG
+#### Vector search and RAG
 
 ```go
-// Store vectors with metadata
-client.Vector().Upsert(ctx, "knowledge-base", "doc-1", embedding, map[string]string{
-    "title":    "QuicBaaS Architecture",
-    "category": "documentation",
+import (
+    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/rag"
+    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/vector"
+)
+
+_, err = client.Vector().Upsert(ctx, &vector.UpsertRequest{
+    Vector: &vector.VectorEntity{
+        ID:        "doc-1",
+        Namespace: "knowledge-base",
+        Vector:    embedding,
+        Metadata:  map[string]string{"category": "documentation"},
+    },
 })
 
-// Similarity search
-results, _ := client.Vector().Search(ctx, "knowledge-base", queryVector, 10)
+results, err := client.Vector().SearchSimilar(ctx, &vector.SearchSimilarRequest{
+    Namespace:       "knowledge-base",
+    QueryVector:     queryVector,
+    K:               10,
+    IncludeMetadata: true,
+})
 
-// Hybrid search (vector + metadata filter)
-results, _ := client.Vector().HybridSearch(ctx, &vector.HybridSearchRequest{
+hybrid, err := client.Vector().HybridSearch(ctx, &vector.HybridSearchRequest{
+    Namespace:   "knowledge-base",
+    QueryVector: queryVector,
+    K:           10,
+    MetadataFilters: []*vector.MetadataFilter{{
+        Key:      "category",
+        Operator: vector.FilterOperatorEquals,
+        Value:    "documentation",
+    }},
+})
+
+answer, err := client.RAG().Query(ctx, &rag.QueryRequest{
+    Query:     "How does Raft consensus work?",
     Namespace: "knowledge-base",
-    Vector:    queryVector,
-    Filters:   map[string]string{"category": "documentation"},
-    Limit:     10,
+    TopK:      5,
+    MaxTokens: 4000,
 })
-
-// RAG pipeline (embed -> search -> build context)
-ragResult, _ := client.RAG().Query(ctx, &rag.QueryRequest{
-    Query:      "How does Raft consensus work?",
-    Namespace:  "knowledge-base",
-    MaxTokens:  4000,
-    Model:      "nomic-embed-text",
-})
-fmt.Println(ragResult.Context) // Ready for LLM prompt
+fmt.Println(answer.Context) // text to put in an LLM prompt
 ```
 
-### Secrets & KMS
+#### KMS, crypto and secrets
 
 ```go
-// Store secrets with versioning
-client.Secrets().Put(ctx, "apps/myapp/db-password", map[string][]byte{
-    "username": []byte("admin"),
-    "password": []byte("secret123"),
+sec := client.Security()
+
+key, err := sec.KMS().GenerateKey(ctx, &quicbaas.GenerateKeyRequest{
+    Name:      "my-key",
+    Algorithm: quicbaas.AlgorithmAES256GCM,
+    Usage:     []quicbaas.KeyUsage{quicbaas.KeyUsageEncrypt, quicbaas.KeyUsageDecrypt},
 })
 
-// Get current version
-secret, _ := client.Secrets().Get(ctx, "apps/myapp/db-password")
+enc, err := sec.Crypto().Encrypt(ctx, &quicbaas.EncryptRequest{KeyID: key.KeyID, Plaintext: []byte("hello")})
+dec, err := sec.Crypto().Decrypt(ctx, &quicbaas.DecryptRequest{KeyID: key.KeyID, Ciphertext: enc.Ciphertext})
 
-// Get specific version
-secret, _ := client.Secrets().GetVersion(ctx, "apps/myapp/db-password", 2)
+_, err = sec.KMS().RotateKey(ctx, key.KeyID)
 
-// KMS encryption
-ciphertext, _ := client.KMS().Encrypt(ctx, "my-key", plaintext)
-plaintext, _ := client.KMS().Decrypt(ctx, "my-key", ciphertext)
-
-// Key rotation
-client.KMS().RotateKey(ctx, "my-key")
+stored, err := sec.Secrets().Store(ctx, &quicbaas.StoreSecretRequest{
+    Path: "apps/myapp/db",
+    Data: map[string]interface{}{"username": "admin", "password": "s3cret"},
+})
+current, err := sec.Secrets().Get(ctx, "apps/myapp/db")
+first, err := sec.Secrets().Get(ctx, "apps/myapp/db", quicbaas.WithSecretVersion(1))
 ```
 
-### Caching
-
-```go
-// Cache with TTL
-client.Cache().Set(ctx, "session:abc123", sessionData, 30*time.Minute)
-data, _ := client.Cache().Get(ctx, "session:abc123")
-
-// Cache with tags for bulk invalidation
-client.Cache().SetWithTags(ctx, "user:1:profile", profileData, []string{"user:1"}, 1*time.Hour)
-client.Cache().SetWithTags(ctx, "user:1:settings", settingsData, []string{"user:1"}, 1*time.Hour)
-
-// Invalidate all caches for a user
-client.Cache().InvalidateByTag(ctx, "user:1")
-```
-
-### REST API
+### REST
 
 ```bash
-# Key-Value
-curl -X PUT http://localhost:8080/api/v1/kv/user:1 \
-  -H "Content-Type: application/json" \
-  -d '{"value":"eyJuYW1lIjoiQWxpY2UifQ=="}'
+# The server's own CA issued its certificate; this is the CA chain it writes
+CA=./data/certs/ca-chain.crt
 
-# IAM - Create user
-curl -X POST http://localhost:8080/api/v1/iam/tenants/acme/users \
+# Key-value: the body is {"value": <JSON>} or the raw value
+curl -X PUT --cacert "$CA" https://localhost:8443/api/v1/kv/users/1 \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"username":"bob","email":"bob@acme.com","roles":["viewer"]}'
+  -H "Content-Type: application/json" \
+  -d '{"value":{"name":"Alice"}}'
+curl --cacert "$CA" https://localhost:8443/api/v1/kv/users/1 -H "Authorization: Bearer $TOKEN"
 
-# IAM - Check authorization
-curl -X POST http://localhost:8080/api/v1/iam/check \
+# Vector similarity search
+curl -X POST --cacert "$CA" https://localhost:8443/api/v1/vector/namespaces/docs/search/similar \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"tenant_id":"acme","subject":"user:bob","action":"read","resource":"docs:readme"}'
-
-# Vector Search
-curl -X POST http://localhost:8080/api/v1/vector/search \
   -H "Content-Type: application/json" \
-  -d '{"namespace":"docs","vector":[0.1,0.2,...],"limit":10}'
+  -d '{"query_vector":[0.1,0.2,0.3],"k":10,"include_metadata":true}'
 
-# RAG Query
-curl -X POST http://localhost:8080/api/v1/rag/query \
+# RAG query
+curl -X POST --cacert "$CA" https://localhost:8443/api/v1/rag/query \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"query":"What is QuicBaaS?","namespace":"docs","max_tokens":4000}'
+  -d '{"query":"What is QuicBaaS?","namespace":"docs","top_k":5,"max_tokens":4000}'
 ```
 
-### MCP Tools (AI Agents)
+The REST reference is in [docs/multiprotocol-api/](docs/multiprotocol-api/).
 
-QuicBaaS registers **520 MCP tools** (counted at the
-registration site, `pkg/api/mcp/tools.go`'s `registerTools`, on the default
-build; `WITH_RAG=0` drops the five RAG tools, leaving 515). Forty-two IAM tools
-(federation, GDPR, policy, identity linking, MFA and login) are declared
-deliberately unmapped in `pkg/api/mcp/authz_qrdb_unmapped.go` and are therefore
-filtered out of `tools/list` under the default-deny authorization gate, leaving
-**478 reachable tools** for AI agent integration:
+### MCP tools
 
-| Category | Tools | Description |
-|----------|-------|-------------|
-| **IAM** | 112 | Tenants, users, groups, roles, policies, sessions, MFA, GDPR, federation |
-| **Orchestration** | 47 | Agent sessions, jobs, tasks, fleet, pooled accounts, projects |
-| **go-xkms compat** | 47 | Keys, certs, CA, PIV, FIDO2, PIN |
-| **KMS + DEK** | 39 | Key generation, rotation, DEK management, cluster DEK sync |
-| **Object Storage** | 34 | Objects, admin, transfers, policies |
-| **Vector** | 24 | Upsert, search, namespaces, index rebuild |
-| **Secrets** | 21 | Versioned secrets, rotation, dynamic secrets |
-| **Barrier** | 20 | System and per-tenant barrier init, seal, unseal |
-| **SSH** | 14 | Key and certificate operations |
-| **Crypto** | 13 | Encrypt, decrypt, sign, verify, HMAC, hash |
-| **KV + batch** | 11 | CRUD, range, batch, transactions |
-| **Cluster ops** | 11 | Nodes, shards, rebalance, migration |
-| **Scheduler** | 11 | Jobs CRUD, trigger, pause/resume, history |
-| **Messaging** | 10 | Publish, subscribe, channel management |
-| **Ceremony** | 9 | Shamir M-of-N initialization ceremony |
-| **Certificates** | 9 | Issue, sign, revoke, verify, extensions |
-| **Credentials** | 8 | Versioned named-credential rotation |
-| **Parameters** | 8 | Config CRUD, batch, search |
-| **Seal/Unseal** | 8 | Initialization, seal status, rekey |
-| **Embedding** | 7 | Generation, batch ops, provider management |
-| **Time-Series** | 7 | Write, query, retention, metrics |
-| **RAG** | 5 | Query, context building, indexing |
-| **Ollama** | 5 | Embedding and model operations |
-| **Backup** | 5 | Create, restore, verify, list, delete |
-| **Cache** | 4 | Stats, clear, configuration |
-| **Attestation** | 3 | Verify, verify chain, attest container |
-| **Trust** | 3 | DANE publication, cross-signed pools, AIA import |
-| **Health** | 3 | Liveness, readiness, health check |
-| **Tenant admin** | 2 | Quota and entitlement updates |
+The MCP server listens on port 11443 in the config defaults and needs an
+authorized caller. Examples:
 
 ```json
-// Key-Value operations
-{"tool": "qrdb_put", "arguments": {"entityType": "user", "id": 1, "data": "base64data"}}
-// Conditional put: a stale expectedVersion is refused with a conflict and changes nothing
-{"tool": "qrdb_put", "arguments": {"entityType": "user", "id": 1, "data": "base64data", "expectedVersion": 1}}
-{"tool": "qrdb_get", "arguments": {"entityType": "user", "id": 1}}
-{"tool": "quicbaas_batch_put", "arguments": {"operations": [{"entityType": "user", "id": 1, "data": "base64data"}]}}
-
-// Vector search
-{"tool": "qrdb_vector_upsert", "arguments": {"namespace": "docs", "id": "doc1", "vector": "[0.1, 0.2]"}}
-{"tool": "quicbaas_vector_search", "arguments": {"namespace": "docs", "vector": [0.1, 0.2], "k": 10}}
-
-// RAG pipeline
-{"tool": "quicbaas_rag_query", "arguments": {"query": "How does Raft work?", "namespace": "docs", "top_k": 10}}
-
-// KMS operations
-{"tool": "quicbaas_kms_generate_key", "arguments": {"name": "my-key", "algorithm": "AES-256-GCM"}}
-{"tool": "quicbaas_crypto_encrypt", "arguments": {"key_id": "my-key", "plaintext": "base64data"}}
-
-// Secrets management
-{"tool": "quicbaas_secrets_store", "arguments": {"name": "myapp-db", "data": "base64data"}}
-{"tool": "quicbaas_secrets_get", "arguments": {"secret_id": "sec-123"}}
-
-// IAM operations
-{"tool": "quicbaas_iam_user_create", "arguments": {"tenant_id": "acme", "email": "alice@acme.com", "name": "Alice"}}
-{"tool": "quicbaas_iam_admin_check_permission", "arguments": {"user_id": "usr-1", "permission": "user:create"}}
-
-// Scheduler
-{"tool": "quicbaas_scheduler_create_job", "arguments": {"name": "backup", "type": "recurring", "schedule": "0 2 * * *", "handler": "backup"}}
+{"tool": "qrdb_put", "arguments": {"entityType": "users", "id": 1, "data": "eyJuYW1lIjoiQWxpY2UifQ=="}}
+{"tool": "qrdb_put", "arguments": {"entityType": "users", "id": 1, "data": "eyJuYW1lIjoiQWxpY2UifQ==", "expectedVersion": 1}}
+{"tool": "qrdb_get", "arguments": {"entityType": "users", "id": 1}}
+{"tool": "quicbaas_vector_search", "arguments": {"namespace": "docs", "vector": [0.1, 0.2, 0.3], "k": 10}}
+{"tool": "quicbaas_rag_query", "arguments": {"query": "What is QuicBaaS?", "namespace": "docs", "top_k": 5}}
 ```
 
-## Performance
+`data` is base64. A put with a stale `expectedVersion` is refused and changes
+nothing. The tool list is in [docs/mcp-server/](docs/mcp-server/).
 
-| Metric | Value |
-|--------|-------|
-| **Throughput** | 15,865 ops/sec |
-| **P50 Latency** | 2.52 ms |
-| **P99 Latency** | 11.64 ms |
-| **ABAC Evaluation** | < 5 microseconds |
-| **Cache Hit** | < 100 nanoseconds |
-| **Vector Search** | brute-force scan — `auto` and `hnsw` both resolve to in-memory linear search today ([details](docs/vector/engineering.md)) |
-
-## Documentation
-
-Features are listed in [docs/SPEC.md](docs/SPEC.md), with detail in folders
-under [`docs/`](docs/). Start at
-**[docs/README.md](docs/README.md)**, which is the index and the migration
-record.
-
-### Start here
-- [Documentation index](docs/README.md) — every feature folder
-- [Multiprotocol API](docs/multiprotocol-api/) — the transport model: how any capability reaches REST, gRPC, QUIC, MCP, Unix or embedded
-- [Go SDK](docs/go-sdk/) — the canonical entry point
-- [Composition](docs/composition/) — how the stack is assembled at startup
-
-### Core
-- [Data services](docs/data-services/) — KV, DAO, transactions, batch, sharding, storage engine
-- [Cache](docs/cache/) · [Codec](docs/codec/) · [Cluster](docs/cluster/) · [Backup & restore](docs/backup-restore/)
-
-### AI and agents
-- [Software Factory](docs/software-factory/) — agent sessions, jobs, workflows,
-  projects, pooled provider accounts, fleet, container trust, and the SDLC
-  module that turns a labelled forge issue into a merged pull request
-- [Vector](docs/vector/) · [RAG](docs/rag/) · [Embeddings](docs/embeddings/) · [Ollama](docs/ollama/)
-- [MCP server](docs/mcp-server/) — 520 tools, scope-filtered per principal
-
-### Security and identity
-- [IAM](docs/iam/) · [Authorization](docs/authorization/) · [OAuth 2.1 / OIDC](docs/oauth2-oidc/) · [Audit logging](docs/audit-logging/)
-- [Barrier](docs/barrier/) · [KMS](docs/kms/) · [Data encryption keys](docs/data-encryption-keys/) · [Secrets](docs/secrets/) · [Credentials](docs/credentials/)
-- [Certificate authority](docs/certificate-authority/) · [SSH](docs/ssh/) · [Multi-tenancy](docs/multi-tenancy/) · [Security hardening](docs/security-hardening/)
-
-### Services and surfaces
-- [Messaging](docs/messaging/) · [Scheduler](docs/scheduler/) · [Object storage](docs/object-storage/) · [Parameter store](docs/parameter-store/) · [Time series](docs/timeseries/)
-- [Desktop GUI](docs/desktop-gui/) · [Observability](docs/observability/) · [Signal bridge](docs/signal-bridge/) · [WebSocket](docs/websocket/)
-
-### Operations
-- [Bootstrap](docs/bootstrap/) — first-boot ceremony and trust bootstrap
-- [Production checklist](docs/deployment/production-checklist.md) · [Kubernetes](docs/deployment/kubernetes.md)
-
-## Architecture
-
-```
-+--------------------------------------------------------------+
-|                    Client Layer                              |
-|     Go SDK | gRPC | REST | QUIC | MCP (AI Agents) | Unix    |
-+--------------------------------------------------------------+
-|                    API Layer                                 |
-|   Authentication | Authorization (RBAC/ABAC) | Rate Limit   |
-+--------------------------------------------------------------+
-|                    Service Layer                             |
-|  KV | Vector | IAM | KMS | Secrets | Objects | RAG | Cache  |
-+--------------------------------------------------------------+
-|                    Raft Consensus Layer                      |
-|         Multi-Raft Groups | Leader Election | Replication   |
-+--------------------------------------------------------------+
-|                    Storage Layer                             |
-|   Memory | File | PebbleDB | HNSW Indexes | Object Backends |
-+--------------------------------------------------------------+
-```
-
-## Testing
+## Test
 
 ```bash
 make test              # Unit tests
-make integration-test  # Integration tests
-make perf-test         # Performance benchmarks
-make coverage          # Coverage report
+make coverage          # Unit tests with a coverage report
+make integration-test  # Integration tests (needs Docker)
+make perf-test         # Performance tests
+make benchmark         # Go benchmarks
 ```
 
-## Deployment
+## Deploy
 
-### Docker
+### Container image
 
 ```bash
-make image-build RUN_ID=local
-
-docker run -p 50051:50051 -p 8080:8080 quicbaas:latest-local
+make image-build RUN_ID=local    # tags quicbaas:latest-local
+docker run -p 8080:8080 -p 9090:9090 quicbaas:latest-local
 ```
+
+The image runs `quicbaasd --config /data/config.yaml` and exposes ports 8080,
+9090 and 63001-63010. `make image-build-fips` builds the FIPS image.
 
 ### Kubernetes
 
 ```bash
-kubectl apply -f deployments/kubernetes/
-helm install quicbaas ./deployments/helm/quicbaas
+kubectl apply -k deployments/kubernetes/
 ```
 
-## Contributing
+See [docs/deployment/kubernetes.md](docs/deployment/kubernetes.md) and the
+[production checklist](docs/deployment/production-checklist.md).
 
-Contributions welcome.
+## Documentation
+
+[docs/README.md](docs/README.md) indexes every feature folder.
+[docs/SPEC.md](docs/SPEC.md) lists the features. Good places to start:
+
+- [Multiprotocol API](docs/multiprotocol-api/): how a capability reaches REST, gRPC, QUIC, MCP, Unix and embedded callers
+- [Go SDK](docs/go-sdk/)
+- [Composition](docs/composition/): how the server is assembled at startup
+- [Data services](docs/data-services/) · [Cache](docs/cache/) · [Codec](docs/codec/) · [Cluster](docs/cluster/) · [Backup and restore](docs/backup-restore/)
+- [Software Factory](docs/software-factory/) · [Vector](docs/vector/) · [RAG](docs/rag/) · [Embeddings](docs/embeddings/) · [Ollama](docs/ollama/) · [MCP server](docs/mcp-server/)
+- [IAM](docs/iam/) · [Authorization](docs/authorization/) · [OAuth 2.1 / OIDC](docs/oauth2-oidc/) · [Audit logging](docs/audit-logging/)
+- [Barrier](docs/barrier/) · [KMS](docs/kms/) · [Data encryption keys](docs/data-encryption-keys/) · [Secrets](docs/secrets/) · [Credentials](docs/credentials/)
+- [Certificate authority](docs/certificate-authority/) · [SSH](docs/ssh/) · [Multi-tenancy](docs/multi-tenancy/) · [Security hardening](docs/security-hardening/)
+- [Messaging](docs/messaging/) · [Scheduler](docs/scheduler/) · [Object storage](docs/object-storage/) · [Parameter store](docs/parameter-store/) · [Time series](docs/timeseries/)
+- [Desktop GUI](docs/desktop-gui/) · [Observability](docs/observability/) · [Signal bridge](docs/signal-bridge/) · [WebSocket](docs/websocket/)
+- [Bootstrap](docs/bootstrap/)
+
+Runnable examples are in [examples/](examples/README.md).
 
 ## License
 
 QuicBaaS is dual-licensed:
 
-1. **GNU Affero General Public License v3.0 (AGPL-3.0)** - [LICENSE](LICENSE)
-2. **Commercial License** - Contact licensing@automatethethings.com
+1. **GNU Affero General Public License v3.0 (AGPL-3.0)**: [LICENSE](LICENSE)
+2. **Commercial License**: contact licensing@automatethethings.com
 
 ## Acknowledgments
 
-- [QuicRaft](https://github.com/jeremyhahn/go-quicraft) - Multi-group Raft library with QUIC transport
-- [PebbleDB](https://github.com/cockroachdb/pebble) - LSM-tree storage engine
-- [HNSW](https://github.com/nmslib/hnswlib) - Approximate nearest neighbor search
-
----
-
-**QuicBaaS** - The AI-native database for the agentic era.
+- [QuicRaft](https://github.com/jeremyhahn/go-quicraft): multi-group Raft library with QUIC transport
+- [PebbleDB](https://github.com/cockroachdb/pebble): LSM-tree storage engine

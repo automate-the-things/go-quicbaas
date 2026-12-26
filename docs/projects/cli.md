@@ -1,6 +1,6 @@
 # Projects — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every `quicbaas project` verb and flag, verified against
 > `cmd/quicbaas/project.go`. Conflicts with this document are defects.
 
@@ -29,7 +29,9 @@ tenant named by the global `--tenant` flag (default `system`).
 
 ## Shared mutation flags (`create` and `update`)
 
-Registered by `addProjectMutationFlags` (`cmd/quicbaas/project.go:249`).
+Registered by `addProjectMutationFlags` (`cmd/quicbaas/project.go`). No flag
+sets a managed workspace or its clone credential; those are set on create over
+an API ([api.md](api.md#the-wire-shape-is-flat)).
 
 | Flag | Type | Meaning |
 | --- | --- | --- |
@@ -52,7 +54,7 @@ Registered by `addProjectMutationFlags` (`cmd/quicbaas/project.go:249`).
 | `--clear-spend` | bool | remove every spend window |
 | `--gpu-minutes` | int64 | GPU budget; `0` is unlimited |
 | `--max-concurrency` | int | concurrent runs; `0` is unlimited |
-| `--workspace-tier` | string | `persistent` or `ephemeral` ([storage tiers](../software-factory/storage-tiers.md)) |
+| `--workspace-tier` | string | `persistent` or `ephemeral` ([storage tiers](../software-factory/architecture.md#workspace-storage-tiers)) |
 | `--workspace-tmpfs-mb` | int | ephemeral tmpfs size in MiB; `0` is unsized |
 | `--container-memory-mb` | int | container memory limit in MiB; `0` is the runtime default |
 | `--session-rotation` | string | `resume` (default) or `fresh` |
@@ -73,7 +75,7 @@ a field.
 
 ```bash
 quicbaas project create --tenant acme --name backend-service \
-  --git-repo https://git.quicbaas.example.com/acme/backend.git --git-branch main \
+  --git-repo https://git.example.com/acme/backend.git --git-branch main \
   --git-author-name agent-backend --git-author-email agent-backend@quicbaas.example.com \
   --git-signing --git-signing-key backend-signing \
   --git-signing-key-scope tenant --git-signing-key-owner acme \

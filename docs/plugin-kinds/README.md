@@ -1,13 +1,15 @@
 # Plugin kinds
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-10
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned: nothing on this page is on main yet.
 
 ## Scope
 
 A plugin adds declarative kinds by registering a closed schema under its publisher's API group. The host serves every registered kind itself; the plugin reconciles. No plugin code is in the request path, so there are no conversion or admission webhooks.
 
 ## Acceptance
+
+This feature is done when all of the following hold.
 
 A registered kind is created, read back field for field, updated, deleted, listed, looked up by name and watched through the host with no plugin code in the request path; its reconciler sets status and finalizers; a schema change that is not additive is refused at upgrade
 

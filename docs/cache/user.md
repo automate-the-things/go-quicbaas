@@ -1,231 +1,72 @@
 # Cache — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented guide to enabling, sizing and observing the cache.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> How to size, read and clear the server cache.
 
-High-performance in-memory LRU caching with entity-aware configuration.
+Every server node keeps recently used key-value records in memory. A read that asks for eventual consistency can be answered from there. All other reads go to storage.
 
-## Overview
+## Prerequisites
 
-QuicBaaS provides an L1 in-memory cache optimized for read-heavy workloads. The cache uses LRU eviction, supports per-entity TTLs, and provides O(1) operations for all cache access patterns.
+- A running `quicbaasd` server.
+- A token with `admin:status` to look at the cache and `admin:capabilities` to resize it. Only the system Security Officer can clear it; see [the permissions](api.md#transport-matrix).
 
-## Key Features
+## First run
 
-| Feature | Description |
-|---------|-------------|
-| **Two-Tier Caching** | L1 in-memory LRU + optional L2 Redis distributed cache |
-| **LRU Eviction** | Automatic eviction of least recently used entries |
-| **TTL Expiration** | Time-to-live based expiration with background cleanup |
-| **Entity-Specific Config** | Per-entity cache settings (TTL, size, enable/disable) |
-| **Write Policies** | WriteThroughSync, WriteThroughAsync, WriteBack |
-| **Cache Warming** | Pre-populate cache from storage on startup |
-| **Secure Credentials** | Redis password stored in encrypted internal secrets |
-| **Metrics Tracking** | Real-time hit/miss rates and performance monitoring |
-| **Thread-Safe** | Concurrent access with mutex protection |
-
-## Quick Start
-
-### Enable Cache
-
-```yaml
-# quicbaas.yaml
-cache:
-  enabled: true
-  default_ttl: 5m
-  max_size: 10000
-
-  entities:
-    user:
-      enabled: true
-      ttl: 10m
-      max_size: 5000
-```
-
-### View Statistics
-
-```bash
-quicbaas cache stats
-```
-
-```
-ENTITY      ENABLED   SIZE     CAPACITY   HIT RATE   HITS
-user        true      1,234    5,000      95.12%     45,678
-post        true      567      2,000      88.50%     12,345
-```
-
-### Clear Cache
-
-```bash
-quicbaas cache clear user --yes
-```
-
-### Enable/Disable Per Entity
-
-```bash
-# Enable caching for user entity
-quicbaas cache enable user
-
-# Disable caching for post entity
-quicbaas cache disable post
-```
-
-## Architecture
-
-```
-┌─────────────┐
-│   Client    │
-└──────┬──────┘
-       │
-       ▼
-┌─────────────────────────┐
-│    Cache Registry       │  ◄── Per-entity configuration
-└──────┬──────────────────┘
-       │
-       ▼
-┌─────────────────────────┐
-│    Cache Manager        │  ◄── TTL, metrics, cleanup
-└──────┬──────────────────┘
-       │
-       ▼
-┌─────────────────────────┐
-│      LRU Cache          │  ◄── O(1) operations
-└─────────────────────────┘
-```
-
-### Cache Flow
-
-```
-Read Request → Check Cache → Hit? → Return (hit++)
-                    │
-                   Miss
-                    │
-                    ▼
-              Query Storage → Populate Cache → Return (miss++)
-```
-
-## Performance
-
-| Operation | Complexity | Latency |
-|-----------|------------|---------|
-| Get | O(1) | <1μs |
-| Set | O(1) | <1μs |
-| Delete | O(1) | <1μs |
-| Eviction | O(1) | <1μs |
-
-**Throughput**: 1M+ ops/sec per cache instance
-
-## Building with Redis L2 Cache
-
-Redis L2 cache support is an optional build feature. By default, QuicBaaS builds without Redis dependencies to minimize binary size and external requirements.
-
-### Enable Redis Support
-
-```bash
-# Build with Redis L2 cache support
-make build WITH_L2_REDIS=1
-
-# Build FIPS-compliant version with Redis
-make build-fips WITH_L2_REDIS=1
-
-# Run tests with Redis support
-make test-cache WITH_L2_REDIS=1
-```
-
-When building without Redis support (`WITH_L2_REDIS=0` or omitted), stub implementations are provided that return `ErrNotImplemented` errors if Redis L2 features are accessed.
-
-### Docker Build with Redis
-
-```bash
-docker build --build-arg WITH_L2_REDIS=1 -t quicbaas:redis .
-```
-
-## Configuration Example
+The cache is always on. To choose its size and lifetime, set these keys in the server's configuration file and restart the server:
 
 ```yaml
 cache:
   enabled: true
-  default_ttl: 5m
-  max_size: 10000
+  max_size: 5000
+  default_ttl: 10m
   cleanup_interval: 1m
-  write_through: true
-
-  # L2 Redis Cache (optional)
-  l2_enabled: true
-  l2_ttl: 30m
-  l2_redis_addr: "localhost:6379"
-  l2_redis_db: 0
-  l2_redis_use_secrets: true  # Use internal secrets for password (recommended)
-  l2_redis_secret_path: "cache/redis/password"
-
-  # Cache warming (optional)
-  warming:
-    enabled: true
-    prefixes:
-      - "user:"
-      - "config:"
-
-  entities:
-    # Static data: longer TTL
-    config:
-      enabled: true
-      ttl: 1h
-
-    # User profiles: moderate TTL
-    user:
-      enabled: true
-      ttl: 10m
-      max_size: 5000
-
-    # Real-time data: disable
-    stock_price:
-      enabled: false
 ```
 
-## Metrics
+With `enabled: false` the server ignores the other keys and uses a cache of 1000 entries for 5 minutes each.
 
-| Metric | Description |
-|--------|-------------|
-| `l1_hits` | L1 cache hits |
-| `l1_misses` | L1 cache misses |
-| `l1_evictions` | LRU evictions |
-| `l1_expired` | TTL expirations |
-| `l1_size` | Current L1 entries |
-| `l1_capacity` | Maximum L1 capacity |
-| `l2_hits` | L2 cache hits |
-| `l2_misses` | L2 cache misses |
-| `l2_errors` | L2 connection/operation errors |
-| `l2_sets` | L2 write operations |
-| `writeback_success` | WriteBack L2 writes on eviction |
-| `writeback_failures` | Failed WriteBack L2 writes |
+Then look at it:
 
-### Hit Rate Formula
-
-```
-l1_hit_rate = l1_hits / (l1_hits + l1_misses) × 100%
-l2_hit_rate = l2_hits / (l2_hits + l2_misses) × 100%
+```bash
+curl -H "Authorization: Bearer $TOKEN" https://kms.example.com:8443/api/v1/cache/stats
 ```
 
-**Target**: >80% L1 hit rate, >60% L2 hit rate for optimal performance
+## Common tasks
 
-## Best Practices
+**Clear the cache of a node:**
 
-1. **Size cache based on working set** - Cover ~80% of frequently accessed data
-2. **Set appropriate TTLs** - Match data volatility (1m-1h typical range)
-3. **Monitor hit rates** - Low hit rate indicates undersized cache or poor access patterns
-4. **Disable for large objects** - Cache memory overhead is per-entry
-5. **Remember read-only semantics** - Always write to storage first
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" https://kms.example.com:8443/api/v1/cache/clear
+```
 
-## Documentation
+**Resize it until the next restart:**
 
-| Document | Description |
-|----------|-------------|
-| [Architecture](architecture.md) | Cache internals, LRU algorithm, data flow |
-| [Configuration](engineering.md) | Complete configuration reference |
-| [CLI Usage](cli.md) | Command-line interface guide |
-| [API Reference](api.md) | Go API and metrics endpoints |
+```bash
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"l1_size": 10000}' https://kms.example.com:8443/api/v1/cache/config
+```
 
-## See Also
+**Print the cache settings of a configuration file:**
 
-- [Storage Engine](../data-services/architecture.md)
-- Performance Tuning
-- CLI Reference
+```bash
+quicbaas cache config --config quicbaas.yaml
+```
+
+In a cluster, repeat a clear or resize on each node.
+
+## Troubleshooting
+
+| What you see | Cause and answer |
+|---|---|
+| `quicbaas cache stats` is always empty | The command does not read the server's cache. Use the REST call above. |
+| `quicbaas cache clear`, `enable` or `disable` has no effect | They do not reach the server. Use the REST calls above. |
+| No hits at all | Only reads with eventual consistency use the cache. |
+| An eventual read returns an old value | Another node took the write. Wait for the TTL, lower it, or use a stronger consistency level. |
+| Many evictions and few hits | The cache is too small for the data in use. Raise `max_size`. |
+| Redis settings have no effect | The server does not use a Redis cache. |
+| 403 on a cache call | The token lacks `admin:status` or `admin:capabilities`, or a caller other than the system Security Officer tried to clear the cache. |
+
+## See also
+
+- [api.md](api.md) — every operation on every transport
+- [cli.md](cli.md) — the `quicbaas cache` commands
+- [engineering.md](engineering.md) — every configuration key

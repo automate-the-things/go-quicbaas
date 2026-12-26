@@ -43,7 +43,7 @@ server:
 
 ```yaml
 server:
-  host: "10.0.1.100"          # Bind to internal network interface only
+  host: "192.0.2.10"           # Bind to internal network interface only
   port: 8080
   grpc_port: 9090
   unix_socket: "/var/run/quicbaas/quicbaas.sock"
@@ -73,11 +73,11 @@ server:
 
 ```bash
 # Allow internal network access to QuicBaaS ports
-iptables -A INPUT -p tcp -s 10.0.0.0/8 --dport 8080 -j ACCEPT
-iptables -A INPUT -p tcp -s 10.0.0.0/8 --dport 9090 -j ACCEPT
+iptables -A INPUT -p tcp -s 192.0.2.0/24 --dport 8080 -j ACCEPT
+iptables -A INPUT -p tcp -s 192.0.2.0/24 --dport 9090 -j ACCEPT
 
 # Allow Raft cluster communication between nodes
-iptables -A INPUT -p tcp -s 10.0.1.0/24 --dport 63000 -j ACCEPT
+iptables -A INPUT -p tcp -s 198.51.100.0/24 --dport 63000 -j ACCEPT
 
 # Drop all other traffic to QuicBaaS ports
 iptables -A INPUT -p tcp --dport 8080 -j DROP
@@ -89,9 +89,9 @@ iptables -A INPUT -p tcp --dport 63000 -j DROP
 
 ```bash
 # Allow from specific subnets
-ufw allow from 10.0.1.0/24 to any port 8080 proto tcp
-ufw allow from 10.0.1.0/24 to any port 9090 proto tcp
-ufw allow from 10.0.1.0/24 to any port 63000 proto tcp
+ufw allow from 198.51.100.0/24 to any port 8080 proto tcp
+ufw allow from 198.51.100.0/24 to any port 9090 proto tcp
+ufw allow from 198.51.100.0/24 to any port 63000 proto tcp
 
 # Deny from everywhere else
 ufw deny 8080/tcp
@@ -650,7 +650,7 @@ spec:
         - "**"
       when:
         # Flat conditions only: nested and/or/not is refused at write time.
-        - expression: 'context.source_ip in_cidr "10.0.0.0/8"'
+        - expression: 'context.source_ip in_cidr "192.0.2.0/24"'
 ```
 
 **Resource ownership policy:**
@@ -825,8 +825,8 @@ kms:
 
 QuicBaaS reaches TPM 2.0 through go-xkms; the configuration key below selects
 it. TPM behaviour, PCR binding and TPM policies are documented in go-xkms:
-[TPM 2.0](../../../go-xkms/docs/tpm2/user.md) and
-[TPM Policies](../../../go-xkms/docs/tpm-policies/user.md).
+[TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md) and
+[TPM Policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/user.md).
 
 ```yaml
 kms:
@@ -1093,7 +1093,7 @@ slice (#23).
   "result": "denied",
   "user_id": "user-123",
   "username": "alice",
-  "ip_address": "10.0.1.50",
+  "ip_address": "192.0.2.50",
   "error_msg": "insufficient permissions",
   "signature": "a1b2c3d4e5f6..."
 }
@@ -1359,10 +1359,8 @@ two distinct nonces and opens both; in the gate it runs under `fips140=only`.
 
 The list is not the evidence; a full-module run is. `pkg/policy` was never
 excluded, yet its test fixtures signed with HMAC keys under the 112-bit floor
-and failed the gate until the security-hardening row gave them 32-byte keys.
-The gate passed over all 194 packages it then selected, none excluded, on
-2026-12-15; it skipped `api/proto` until the security-hardening row removed
-that filter, and `api/proto` passes on its own under the gate.
+and failed the gate until they got 32-byte keys. The gate selects every
+package, `api/proto` included, and excludes none.
 
 The list may only shrink. An entry is one package with the remediation issue
 in its comment. test/buildgates checks that Make evaluates the list empty and

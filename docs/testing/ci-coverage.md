@@ -1,4 +1,6 @@
-# CI coverage of the test suites (#3438)
+# CI coverage of the test suites
+
+> **Status: REFERENCE** · Last verified: 2026-12-25
 
 This page lists the test suites that the default gating runs do not reach:
 the race shards (`make coverage-shard`), the unit-pass legs (`UNIT_PASSES`)
@@ -66,7 +68,7 @@ race shards already run, and keeps its integration-only files.
 | `pkg/watch` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
 | `test/benchmark` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
 | `cmd/quicbaasd` | ci.yml `integration`, shard `rest1-2` (the compose command's `CMD_E2E_PKGS`) |
-| `internal/containerruntime` | None. It needs a privileged container, a local registry and cgo (`make integration-test-containerruntime`, Docker). The integration image builds with `CGO_ENABLED=0`, and no CI runner grants a privileged container. |
+| `internal/containerruntime` | ci.yml and nightly `containerruntime-integration` (`make integration-test-containerruntime`). It needs a privileged container, a local registry and cgo, so it runs on a hosted runner and not in the integration image, which builds with `CGO_ENABLED=0`. |
 
 `INTEGRATION_TAGGED_PKGS` in the Makefile lists the packages that the
 `unit-pass-integration-tagged` leg runs.
@@ -84,7 +86,7 @@ tag does not compile in a shard, so no shard runs it.
 | `test/integration/agent` | None. It needs an Ollama model backend (`make integration-test-agent`). The shards run the Ollama phase only with `QUICBAAS_TEST_OLLAMA`, which no CI job sets. |
 | `test/integration/agents` | None. It needs host OIDC credentials for real agents (`make integration-test-agents`), and CI holds no credentials. |
 | `test/integration/fleet_runtime` | None. It needs an Ollama model, qwen3:1.7b (`make integration-test-fleet-runtime`). |
-| `test/integration/containerruntime` | None. It needs cgo and a privileged container with a local registry (`make integration-test-containerruntime`). |
+| `test/integration/containerruntime` | ci.yml and nightly `containerruntime-integration` (`make integration-test-containerruntime`). It holds the compose file of that job and tests of its own; the job also runs the `internal/containerruntime` suite. |
 | `test/integration/signalbridge` | Shard `rest1-2` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
 | `test/integration/orchestration_gpu` | None. It needs an NVIDIA GPU and Ollama (`make integration-test-orchestration-gpu`). |
 
@@ -99,11 +101,10 @@ tag does not compile in a shard, so no shard runs it.
 
 | Target | Why no gating job calls it |
 |---|---|
-| `make test-e2e*` | The Playwright suite needs a browser and a running UI. #2577 tracks it. |
 | `make test-desktop` | The Wails bindings need the webkit2gtk development libraries, which the toolchain image lacks. `make check-build-tags` reports the `desktop` constraint as compiled by no CI job. |
 | `make test-fips` | `make test-fips-conformance` covers it: the same `./pkg/fips/...`, under the stricter `GODEBUG=fips140=only`; no CI job runs either. |
 | `make test-fips-conformance` | No CI job runs it. Nightly `fips` runs `make test-fips-shard`. |
-| `make test-fips-gate` | Nightly `fips` runs `make test-fips-shard`, which tests all of `FIPS_PKGS` without `FIPS_EXCLUDE`. The gate gates nothing until that run is green. |
+| `make test-fips-gate` | Nightly `fips` runs `make test-fips-shard`, which tests all of `FIPS_PKGS` without `FIPS_EXCLUDE`. No push runs the gate yet: a ci.yml job for it waits on #2846. |
 | `make interop-test` | Each leg runs an external implementation in Docker. No gating job runs these legs. |
 | `make integration-test-sdk-js` | It needs Node and a standalone server in Docker. |
 | `make test-minimal`, `test-standard`, `test-lean` | The `unit-pass-minimal`, `unit-pass-standard` and `unit-pass-lean` legs run the packages whose test binary differs from the race run. The unfiltered pass would repeat the race shards. |
@@ -133,12 +134,7 @@ tag does not compile in a shard, so no shard runs it.
 
 Nightly `fips` (`make test-fips-shard`) runs `FIPS_PKGS` (`./...`) with no
 build tags. The tests gated on `rest`, `mcp` and `rag` therefore never run
-under `GODEBUG=fips140=only`. They stay out for now. Most of those tests sit
-in the packages that `FIPS_EXCLUDE` lists as refusing under `fips140=only`:
-`pkg/server`, `pkg/api/grpc`, `pkg/service` and `pkg/iam` (#2846, #1660).
-The untagged nightly run is not green either. A tagged run would fail on the
-same refusals until those fixes land.
+under `GODEBUG=fips140=only`.
 
-`make test-fips-gate` fails on a `FIPS_EXCLUDE` entry that names no package.
-Each entry is removed when its remediation issue lands. No check proves that
-every listed package still refuses.
+`make test-fips-gate` leaves out the packages that `FIPS_EXCLUDE` lists. The
+list is empty. The target fails on an entry that names no package.

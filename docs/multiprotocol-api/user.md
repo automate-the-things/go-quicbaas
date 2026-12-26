@@ -19,7 +19,6 @@ This document provides comprehensive documentation for all QuicBaaS services, th
    - [Cache Service](#cache-service)
 3. [Security Services](#security-services)
    - [Auth Service](#auth-service)
-   - [Seal Service](#seal-service)
    - [KMS Service](#kms-service)
    - [Secrets Service](#secrets-service)
    - [Crypto Service](#crypto-service)
@@ -43,7 +42,7 @@ This document provides comprehensive documentation for all QuicBaaS services, th
 8. [AI/ML Services](#aiml-services)
    - [Embedding Service](#embedding-service)
    - [Ollama Service](#ollama-service)
-9. [Transport Support Matrix](#transport-support-matrix)
+9. [Transport support](#transport-support)
 
 ---
 
@@ -206,7 +205,7 @@ The storage barrier: status, initialization, seal/unseal, rekey, recovery keys a
 |-----------|-------------|
 | `BarrierStatus` (status) | Returns the barrier state (fields below) |
 | `BarrierInitialize` (initialize) | Initializes a single-key (master key) barrier |
-| `BarrierInitializeShamir` (initialize-shamir) | Removed (#1830): answers `CodeUnimplemented`. Shamir initialisation runs during `quicbaasd init --barrier-strategy shamir` |
+| `BarrierInitializeShamir` (initialize-shamir) | Removed (#1830): answers `CodeUnimplemented`, or `PermissionDenied` over gRPC and Unix. `quicbaasd init --barrier-strategy shamir` records the split |
 | `BarrierUnseal` (unseal) | Unseals a single-key barrier |
 | `BarrierUnsealWithShare` / `BarrierUnsealWithShares` (unseal-share) | Submits one or more Shamir shares toward the unseal threshold |
 | `BarrierSeal` (seal) | Seals the barrier; data is unreachable until it is unsealed |
@@ -214,7 +213,7 @@ The storage barrier: status, initialization, seal/unseal, rekey, recovery keys a
 | `BarrierGenerateRecoveryKeys`, `BarrierRecoverWithKeys`, `BarrierHasRecoveryKeys`, `BarrierDeleteRecoveryKeys` (recovery) | Manage recovery keys; generation returns only `threshold`, `total` and `share_count` |
 | `BarrierGenerateRootToken` (root-token) | Generates a root token, a separate operation from initialization |
 
-Shamir init, rekey and recovery-key generation return counts only. Each share is sealed to an enrolled officer, who claims it through the share-claim flow (`OfficerRegister`, `ShareClaimBegin`, `ShareClaimComplete`; the `Recovery*` variants for recovery officers). A root token is never part of an init result; it comes from the root-token operation.
+Rekey and recovery-key generation return counts only. Each share is sealed to an enrolled officer, who claims it through the share-claim flow (`OfficerRegister`, `ShareClaimBegin`, `ShareClaimComplete`; the `Recovery*` variants for recovery officers). A root token is never part of an init result; it comes from the root-token operation.
 
 **Barrier status fields:**
 - `sealed` - Whether the barrier is currently sealed
@@ -821,68 +820,32 @@ Ollama API operations for local LLM embeddings.
 
 ---
 
-## Transport Support Matrix
+## Transport support
 
-QuicBaaS services are accessible through multiple transport protocols. All 28 services support all transport protocols.
-
-| Service | gRPC | REST | QUIC | Unix | Embedded |
-|---------|:----:|:----:|:----:|:----:|:--------:|
-| **Core Data Services** |
-| KV | Yes | Yes | Yes | Yes | Yes |
-| Batch | Yes | Yes | Yes | Yes | Yes |
-| Transaction | Yes | Yes | Yes | Yes | Yes |
-| Query | Yes | Yes | Yes | Yes | Yes |
-| **Cluster Services** |
-| Cluster | Yes | Yes | Yes | Yes | Yes |
-| Health | Yes | Yes | Yes | Yes | Yes |
-| Operations | Yes | Yes | Yes | Yes | Yes |
-| Cache | Yes | Yes | Yes | Yes | Yes |
-| **Security Services** |
-| Auth | Yes | Yes | Yes | Yes | Yes |
-| Seal | Yes | Yes | Yes | Yes | Yes |
-| KMS | Yes | Yes | Yes | Yes | Yes |
-| Secrets | Yes | Yes | Yes | Yes | Yes |
-| Crypto | Yes | Yes | Yes | Yes | Yes |
-| RBAC | Yes | Yes | Yes | Yes | Yes |
-| DynamicSecrets | Yes | Yes | Yes | Yes | Yes |
-| Certificate | Yes | Yes | Yes | Yes | Yes |
-| Tenant DEK | Yes | Yes | Yes | Yes | Yes |
-| **IAM Services** |
-| IAM | Yes | Yes | Yes | Yes | Yes |
-| **Storage Services** |
-| ObjectStorage | Yes | Yes | Yes | Yes | Yes |
-| ObjectStorageAdmin | Yes | Yes | Yes | Yes | Yes |
-| ObjectTransfer | Yes | Yes | Yes | Yes | Yes |
-| ParameterStore | Yes | Yes | Yes | Yes | Yes |
-| **Scheduling Services** |
-| Scheduler | Yes | Yes | Yes | Yes | Yes |
-| **Specialized Data Services** |
-| Vector | Yes | Yes | Yes | Yes | Yes |
-| TimeSeries | Yes | Yes | Yes | Yes | Yes |
-| Backup | Yes | Yes | Yes | Yes | Yes |
-| **AI/ML Services** |
-| Embedding | Yes | Yes | Yes | Yes | Yes |
-| Ollama | Yes | Yes | Yes | Yes | Yes |
+Not every operation is served on every transport. Each feature's `api.md` lists
+its operations per transport; `MISSING` marks an operation that a transport does
+not serve. See
+[Where the transports are documented](../README.md#where-the-transports-are-documented).
 
 ### Transport Details
 
 **gRPC** - High-performance binary protocol with streaming support
-- Port: Configurable (default 7000)
+- Port: `--grpc-port`, default `9443`; `0` serves gRPC on the Unix socket only
 - Authentication: mTLS, token-based
 - Best for: Service-to-service communication
 
 **REST** - HTTP/JSON API for broad compatibility
-- Port: Configurable (default 8080)
+- Port: `--http-port`, default `8443`; `0` turns REST off
 - Authentication: Bearer token, API key
 - Best for: Web applications, debugging
 
 **QUIC** - UDP-based multiplexed protocol
-- Port: Configurable (default 9000)
+- Port: the REST port; HTTP/3 is served there when TLS is configured
 - Authentication: mTLS
 - Best for: High-latency networks, mobile clients
 
 **Unix Socket** - Local IPC for same-host communication
-- Path: Configurable (default `/var/run/quicbaas.sock`)
+- Path: `--unix-socket`, default `~/quicbaas.sock`
 - Authentication: File permissions, credentials
 - Best for: Sidecar patterns, local agents
 
@@ -893,12 +856,11 @@ QuicBaaS services are accessible through multiple transport protocols. All 28 se
 
 ### MCP Protocol Support
 
-QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. The MCP server registers 520 tools on the default build (515 with `WITH_RAG=0`), counted from `pkg/api/mcp/tools.go`'s `registerTools`, enabling AI assistants and language models to interact with QuicBaaS programmatically. Forty-two of them are declared deliberately unmapped in `pkg/api/mcp/authz_qrdb_unmapped.go` and filtered out of `tools/list` by the authorization gate, so 478 are reachable — see the [README's category breakdown](../../README.md#mcp-tools-ai-agents).
+QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. The MCP server registers 520 tools on the default build (515 with `WITH_RAG=0`), counted from `pkg/api/mcp/tools.go`'s `registerTools`, enabling AI assistants and language models to interact with QuicBaaS programmatically. Twenty-five of them are declared deliberately unmapped in `pkg/api/mcp/authz_qrdb_unmapped.go` and filtered out of `tools/list` by the authorization gate, and the others are reachable with the right permission — see the [tool list by category](../mcp-server/api.md#available-tools).
 
 **Source:** `pkg/api/mcp/`
 
 **Features:**
-- Full coverage of all 28 services
 - Structured tool definitions for LLM consumption
 - Context-aware operations
 - Supports all authentication methods
@@ -912,7 +874,7 @@ QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. 
 | Main Service Interface | `pkg/service/service.go` |
 | SDK Client Interface | `sdk/go/quicbaas.go` |
 | Service Types | `sdk/go/service/types.go` |
-| QUIC Protocol | `sdk/go/transport/quic/protocol.go` |
+| QUIC Protocol | `sdk/go/transport/quic/transport.go` |
 | REST Transport | `sdk/go/transport/rest/transport.go` |
 | IAM Client | `sdk/go/client/iam/client.go` |
 | KMS Service | `pkg/service/kms_service.go` |

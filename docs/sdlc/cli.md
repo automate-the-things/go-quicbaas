@@ -1,6 +1,6 @@
 # SDLC — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag of `quicbaas sdlc` (`cmd/quicbaas/sdlc*.go`). The wire
 > surface behind each verb is [api.md](api.md). Conflicts with this document
 > are defects.
@@ -64,22 +64,22 @@ repairs it.
 | `--wait-timeout` | `worker-image refresh` | duration | `1h` | How long `--wait` follows the pass |
 
 ```bash
-quicbaas sdlc bind go-truststrap --file go-truststrap-binding.yaml
-quicbaas sdlc bind go-truststrap --file go-truststrap-binding.yaml --paused
-quicbaas sdlc binding go-truststrap --output json
-quicbaas sdlc conformance go-truststrap
-quicbaas sdlc onboard go-truststrap
-quicbaas sdlc project onboard --repo go-luks2 --like go-truststrap --max-concurrency 2 --paused
-quicbaas sdlc project onboard --repo go-luks2 --like go-truststrap --preflight
-quicbaas sdlc open-work go-truststrap
+quicbaas sdlc bind example-app --file example-app-binding.yaml
+quicbaas sdlc bind example-app --file example-app-binding.yaml --paused
+quicbaas sdlc binding example-app --output json
+quicbaas sdlc conformance example-app
+quicbaas sdlc onboard example-app
+quicbaas sdlc project onboard --repo example-lib --like example-app --max-concurrency 2 --paused
+quicbaas sdlc project onboard --repo example-lib --like example-app --preflight
+quicbaas sdlc open-work example-app
 quicbaas sdlc delivery 1788567351228350294
-quicbaas sdlc reviewer go-truststrap 42
-quicbaas sdlc reviewer set go-truststrap 42 qwen
-quicbaas sdlc reviewer clear go-truststrap 42
-quicbaas sdlc issue create go-truststrap --title "Split: codec half" --label task:ready --parent 41
-quicbaas sdlc collaborators go-truststrap
-quicbaas sdlc adopt go-luks2 141 --pull-request 194 --ruling "Land #194 as it stands."
-quicbaas sdlc unbind go-truststrap
+quicbaas sdlc reviewer example-app 42
+quicbaas sdlc reviewer set example-app 42 qwen
+quicbaas sdlc reviewer clear example-app 42
+quicbaas sdlc issue create example-app --title "Split: codec half" --label task:ready --parent 41
+quicbaas sdlc collaborators example-app
+quicbaas sdlc adopt example-lib 141 --pull-request 194 --ruling "Land the pull request as it stands."
+quicbaas sdlc unbind example-app
 quicbaas sdlc worker-image status
 quicbaas sdlc worker-image refresh --wait
 ```
@@ -94,18 +94,19 @@ quicbaas sdlc worker-image refresh --wait
 | `IssueNumberError` | `adopt` with an issue that is not a positive integer |
 | `PullRequestNumberError` | `reviewer` with a pull request that is not a positive integer |
 
-Three more are raised after the answer arrives: `SDLCNotConformantError` makes
+Four more are raised after the answer arrives: `SDLCNotConformantError` makes
 `conformance` exit non-zero when the project is not conformant,
 `SDLCRepoNotOnboardedError` makes `project onboard` exit non-zero when any
-step ends in a finding, and `WorkerImageWaitTimeoutError` ends `worker-image refresh --wait` when the pass
-outlives `--wait-timeout`.
+step ends in a finding, `WorkerImageRefreshFailedError` ends `worker-image
+refresh --wait` when the pass does not leave the bound images current or
+promoted, and `WorkerImageWaitTimeoutError` ends it when the pass outlives
+`--wait-timeout`.
 
 ## Verb notes
 
 `conformance` exits non-zero when the project is not conformant, so it gates a
-script the way a test command does — and it still prints the report either
-way, because an exit code that says "something is wrong" without saying what
-is the thing this verb exists to replace. The classes it reports are in
+script the way a test command does, and it prints the report either way. The
+classes it reports are in
 [architecture.md](architecture.md#what-conformance-checks).
 
 `project onboard` onboards a new repository the way `--like` was onboarded,
@@ -127,20 +128,21 @@ holds it — and is walked through in
 `reviewer` shows which reviewer profile reviews a pull request, whether an
 operator chose it, whether its verdict counts toward merge, and the status
 context it publishes under. See
-[review.md](review.md#the-per-pull-request-override).
+[engineering.md](engineering.md#the-per-pull-request-override).
 
 The `worker-image` verbs act on the host's worker image refresh and need the
 cross-tenant `worker_images:*` permissions; see
-[the worker image refresh](../agent-fleet/worker-image.md).
+[the worker image refresh](../agent-fleet/engineering.md#the-worker-image-refresh).
 
 The `table` rendering of a binding is one line per decision an operator
 checks: project, forge, trigger label, strategy, worker, worker prompt append
 (its size, not its text), verification commands, review policy, triage, triage
 prompt append, whether triage may close, the default reviewer and each
 alternate profile, review rounds, issue clustering, the open-PR cap, the hook
-settings (each one that is set, or `not set`), discovery, rulers, whether a
-webhook secret is configured, and the pinned SSH host key rendered as its
-algorithm and comment only. `delivery` prints the branch, the
+settings (each one that is set, or `not set`), discovery, rulers, the SDLC
+profile, whether a webhook secret is configured, the pinned SSH host key
+rendered as its algorithm and comment only, and when the binding was last
+updated. `delivery` prints the branch, the
 base, the head SHA, the pull request, then one line per review (reviewer,
 verdict, head, round) and one per check.
 

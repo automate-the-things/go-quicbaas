@@ -1,26 +1,39 @@
 # Software Factory — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-15
-> The Software Factory command groups: `quicbaas agents` and
-> `quicbaas prompts`. `quicbaas project`, `quicbaas account` and
-> `quicbaas sdlc` are in [../projects/cli.md](../projects/cli.md),
-> [../accounts/cli.md](../accounts/cli.md) and [../sdlc/cli.md](../sdlc/cli.md);
-> the orchestration engine's groups are in
-> [../orchestration/cli.md](../orchestration/cli.md). Feature folder: `docs/software-factory/`.
-> Conflicts with this document are defects.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+
+This page covers `quicbaas agents` and `quicbaas prompts`.
 
 Output formats, global flags, paging and the `quicbaas orchestrator` group are
 in [../orchestration/cli.md](../orchestration/cli.md); the same flags apply
 here. The `quicbaas fleet` group is in
 [../agent-fleet/cli.md](../agent-fleet/cli.md).
 
-## Agents
+## quicbaas agents
 
-`quicbaas agents list|get|create -f|update <id> -f|delete|used-by` and
-`quicbaas agents pools list|get|create -f|update <id> -f|delete|used-by`
-manage the tenant's [Agents and pools](agents.md). Definitions are YAML or
-JSON. Deleting an Agent or pool that something still references is refused,
-and the refusal lists every user.
+Manages the tenant's [Agents and pools](engineering.md#agents). The same verbs
+under `quicbaas agents pools` manage pools.
+
+| Verb | Does |
+|---|---|
+| `list` | Lists the Agents |
+| `get <id>` | Shows one |
+| `create -f FILE` | Creates one from YAML or JSON |
+| `update <id> -f FILE` | Replaces its definition |
+| `delete <id>` | Deletes it; refused, naming every user, while something references it |
+| `used-by <id>` | Lists what references it |
+
+Other commands name an Agent or a pool:
+
+```bash
+quicbaas orchestrator spawn --pool coders --role coding
+quicbaas orchestrator run "Add caching layer" --lead pool:leads
+quicbaas project update <id> --default-lead-agent agent:claude-lead
+```
+
+`orchestrator spawn`, `orchestrator run` and `orchestrator task create` add
+[run-time prompt material](engineering.md#run-time-prompt-material) with
+`--prompt-append <text>` or `--prompt-append-file <path>` (`-` reads stdin).
 
 ## quicbaas project
 
@@ -40,8 +53,8 @@ Every verb and flag of `quicbaas sdlc` is in
 ## quicbaas prompts
 
 Reads and edits the prompt sets the worker, the reviewer and the lead are
-given. The model — scopes, records, revisions, the stop marker — is in
-[prompt-sets.md](prompt-sets.md). Every verb goes through the Go SDK's `Prompts()`
+given. Scopes, records and revisions are explained in
+[Prompt sets](engineering.md#prompt-sets). Every verb goes through the Go SDK's `Prompts()`
 client, so it works on every transport.
 
 | Verb | Does |

@@ -1580,7 +1580,6 @@ is never silently upgraded from a presented proof.
 | Service verbs (`RefreshToken` / `Logout` / `ValidateToken`) | `pkg/service/quicbaas.go` (`authService`) |
 | Ceremony attaches the credential | `pkg/service/login_service.go` |
 | Boot-time wiring | `pkg/server/login_session_issuer.go` |
-| SPA renewal + 401 recovery | `cmd/quicbaas/frontend/src/stores/auth.svelte.ts`, `authFetch.ts` |
 | CLI renewal + write-back | `pkg/cli/token_refresh.go`, `cmd/quicbaas/client.go` |
 
 #### Why the ceremony layers it on in the service facade
@@ -1699,7 +1698,6 @@ for hours, survive well past the first 15-minute boundary.
 | Ceremony attaches the credential | `pkg/service/login_service_refresh_test.go` |
 | REST wiring + DPoP passthrough | `pkg/api/rest/iam_session_refresh_test.go` |
 | CLI renewal, rotation write-back, single-flight | `pkg/cli/token_refresh_test.go` |
-| SPA pre-emptive + 401 recovery | `cmd/quicbaas/frontend/test/authRefresh.test.ts` |
 | End to end against a live server | `test/integration/iam/session_refresh_test.go` |
 
 
@@ -1710,8 +1708,8 @@ for hours, survive well past the first 15-minute boundary.
 ### Overview
 
 The WebAuthn relying party, its ceremonies and its credential store are
-go-xkms's; see [go-xkms WebAuthn architecture](../../../go-xkms/docs/webauthn/architecture.md)
-and [engineering contract](../../../go-xkms/docs/webauthn/engineering.md). This section covers
+go-xkms's; see [go-xkms WebAuthn architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md)
+and [engineering contract](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md). This section covers
 what QuicBaaS adds on top.
 
 QuicBaaS wraps the go-xkms service in a multi-tenant manager
@@ -1906,7 +1904,7 @@ iam:
 
 How a card proves a slot key was generated on-card (the slot attestation
 certificate, the F9 intermediate and the vendor root) is go-xkms's; see
-[go-xkms PIV smart card: slot attestation](../../../go-xkms/docs/piv-smartcard/engineering.md#slot-attestation-reading-the-evidence-back).
+[go-xkms PIV smart card: slot attestation](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md#slot-attestation-reading-the-evidence-back).
 Only the vendor root is a trust anchor an operator configures; material
 presented by the party being verified is **never** promoted to a trust anchor.
 
@@ -2171,7 +2169,7 @@ browser supplied rather than one the authenticator proved.
 ### REST API Flow
 
 The ceremony request and response bodies are go-xkms's; see
-[go-xkms WebAuthn API: request and response schemas](../../../go-xkms/docs/webauthn/api.md#request-and-response-schemas).
+[go-xkms WebAuthn API: request and response schemas](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md#request-and-response-schemas).
 QuicBaaS serves them per tenant at the routes in
 [API: WebAuthn API](api.md#webauthn-api). `begin` returns the ceremony
 session id in the `X-Session-Id` header, and `finish` takes the raw
@@ -2218,11 +2216,8 @@ the email index and takes that record's id.
 The consequence is that **renaming a user keeps their passkeys**. qrdb moves
 the email index with the record, so the new address resolves the same
 credentials and the old address resolves to nothing — there is no orphan for
-the rename to leave behind. `IdentityStore.UpdateUser` used to revoke them on
-every email change on the opposite belief (true of xkms's standalone
-email-keyed store, never of the adapter this product wires), which cost a
-burn-in user their only passkey and returned `200`; that revocation is gone,
-and an email change now logs the credential tally on both sides of the write —
+the rename to leave behind. `IdentityStore.UpdateUser` does not revoke them on
+an email change. It logs the credential tally on both sides of the write:
 `webauthn credentials carried to the new address` at INFO, or a discrepancy at
 ERROR (go-quicbaas#582). A credential still outlives a **deleted** user, which
 is what the `DeleteUser` cascade and these operator verbs are for.
@@ -2263,8 +2258,8 @@ Credentials persist through go-xkms's qrdb adapter under the
 `__xkms:webauthn/` keyspace prefix; there is no separate credential store to
 configure. Challenge handling, sign-count checks, user verification and the
 error mapping are go-xkms's; see
-[go-xkms WebAuthn engineering: invariants](../../../go-xkms/docs/webauthn/engineering.md#invariants)
-and [API: status and error mapping](../../../go-xkms/docs/webauthn/api.md#status-and-error-mapping).
+[go-xkms WebAuthn engineering: invariants](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md#invariants)
+and [API: status and error mapping](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md#status-and-error-mapping).
 
 ### Diagnosing a rejected login
 
@@ -2388,10 +2383,10 @@ URL is matched verbatim, which is how native-application origins work.
 
 - [API Reference](api.md)
 - [MFA](api.md#mfa-api) - TOTP multi-factor authentication
-- [go-xkms WebAuthn](../../../go-xkms/docs/webauthn/architecture.md),
-  [attestation verifier](../../../go-xkms/docs/attestation-verifier/architecture.md),
-  [PIV smart card](../../../go-xkms/docs/piv-smartcard/architecture.md)
-- [go-qrdb auth factors](../../../go-qrdb/docs/auth-factors/architecture.md)
+- [go-xkms WebAuthn](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md),
+  [attestation verifier](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-verifier/architecture.md),
+  [PIV smart card](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/architecture.md)
+- [go-qrdb auth factors](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth-factors/architecture.md)
 
 
 ---
@@ -2727,7 +2722,6 @@ GDPR operations are available via all protocols:
 |----------|---------------|
 | REST API | `pkg/api/rest/iam_gdpr.go` |
 | gRPC | `pkg/api/grpc/server_iam.go` |
-| QUIC | `pkg/api/quic/handler_iam_gdpr.go` |
 | MCP | `pkg/api/mcp/tools_iam_gdpr.go` |
 | CLI | `cmd/quicbaas/iam_gdpr.go` |
 
@@ -2738,7 +2732,7 @@ GDPR operations are available via all protocols:
 
 QuicBaaS uses **passwordless, hardware-backed authentication exclusively**. Users authenticate via WebAuthn/FIDO2 or PIV smartcard. Service accounts use mTLS with bound OAuth2 tokens. See [Passwordless Authentication](architecture.md) for complete details.
 
-> **Breaking Change (v1.1.0):** MCP token parameters (`_token`, `accessToken`) in request body are no longer supported. Use `Authorization: Bearer <token>` header. See [MCP Authorization](../oauth2-oidc/api.md#migration-guide).
+> **Breaking Change (v1.1.0):** MCP token parameters (`_token`, `accessToken`) in request body are no longer supported. Use `Authorization: Bearer <token>` header. See [MCP Authorization](../mcp-server/api.md#authorization).
 >
 > **Breaking Change (v2.0.0):** Password-based authentication is removed. User passwords are no longer supported. All users must enroll a hardware authenticator (WebAuthn passkey, security key, or PIV smartcard).
 

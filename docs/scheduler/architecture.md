@@ -1,76 +1,51 @@
 # Scheduler — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Design, component boundaries and data flow. Feature folder: `docs/scheduler/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> How jobs are stored, dispatched and retried, and how workloads are placed. Feature folder: `docs/scheduler/`.
 
 ## Overview
 
-The QuicBaaS Scheduler provides a unified job scheduling system for automated tasks across the platform. It supports both system-level operations (database maintenance, audit cleanup) and tenant-scoped jobs (key rotation, grace period enforcement).
-
-The scheduler is designed for high availability, low latency, and distributed execution using lock-free algorithms and channel-based coordination.
+The scheduler runs jobs at a time, on a cron expression, or after a delay.
+Every server runs one `SchedulerEngine` (`pkg/scheduler`) over the replicated
+store. A job names a handler; the engine calls it when the job is due. The
+service layer (`pkg/service/scheduler_adapter.go`) applies tenancy before any
+engine call, and every transport calls that service. The same feature decides
+where a workload runs: see [Workload Placement](#workload-placement).
 
 ## Job Lifecycle States
 
-```
-                    +----------+
-                    | pending  |
-                    +----+-----+
-                         |
-            +------------+------------+
-            |            |            |
-            v            v            v
-       +---------+  +--------+  +-----------+
-       | running |  | paused |  | canceled  |
-       +----+----+  +--------+  +-----------+
-            |            |
-            +------------+
-            |
-    +-------+-------+
-    |               |
-    v               v
-+----------+   +--------+
-| completed|   | failed |
-+----------+   +--------+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: create
+    pending --> running: due or triggered
+    running --> completed: success (one-shot, delayed)
+    running --> pending: success or spent budget (recurring), or a retry
+    running --> failed: retry budget spent (one-shot, delayed)
+    pending --> paused: pause
+    paused --> pending: resume
+    paused --> running: trigger
+    pending --> canceled: cancel
+    paused --> canceled: cancel
+    failed --> canceled: cancel
 ```
 
-| State | Description |
-|-------|-------------|
-| `pending` | Job is scheduled and waiting for execution time |
-| `running` | Job is currently executing |
-| `completed` | Job finished successfully |
-| `failed` | Job execution failed (may retry based on policy) |
-| `paused` | Job is temporarily suspended |
-| `canceled` | Job was canceled and will not execute |
+A running job cannot be paused or canceled, and is deleted only with force. An
+update leaves an empty or zero field unchanged; a new schedule starts a new
+firing. The engine makes every change to one job under that job's lock.
 
 ## Data Partitioning
 
-Jobs are stored in QuicBaaS with key prefixes that separate system and tenant data.
+| Record | Key |
+|---|---|
+| System or delegated job | `__sys:scheduler/jobs/{id}` |
+| Tenant job | `t:{tenant}:scheduler/jobs/{id}` |
+| Execution | `__sys:scheduler/executions/{job}/{execution}` or `t:{tenant}:scheduler/executions/{job}/{execution}` |
+| Index of tenant jobs | `__sys:scheduler/tenant-jobs/{tenant}/{id}` |
+| Job ID counter | `__sys:scheduler/meta/job_id_counter` |
+| Firing claim | `__sys:scheduler/claims/{scope}{id}`, where `{scope}` is `sys:` or `t:{tenant}:` |
 
-### System Jobs
-
-```
-sys:scheduler/jobs/{jobID}
-sys:scheduler/jobs/{jobID}/history/{timestamp}
-sys:scheduler/handlers/{handlerType}
-sys:scheduler/locks/{jobID}
-```
-
-System jobs handle platform-wide operations:
-- Database compaction
-- Global audit cleanup
-- System health checks
-
-### Tenant Jobs
-
-```
-t:{tenantID}:scheduler/jobs/{jobID}
-t:{tenantID}:scheduler/jobs/{jobID}/history/{timestamp}
-```
-
-Tenant jobs are scoped to specific tenants:
-- Key version grace periods
-- Tenant-specific maintenance
-- Custom scheduled tasks
+A job ID is unique only within its scope, so a request, a trigger and a claim
+all carry the scope with the ID.
 
 ## Job IDs
 
@@ -95,204 +70,45 @@ the job that already holds it. Allocation is therefore durable:
 
 ## Ownership Model
 
-| Owner | Scope | Examples |
-|-------|-------|----------|
-| System | Platform-wide | db.compaction, audit.cleanup |
-| Tenant | Single tenant | kms.grace_period, custom handlers |
-| Delegated | Cross-tenant | Admin-managed tenant jobs |
+| Owner type | Namespace | Who creates it |
+|---|---|---|
+| `system` | system | the platform, or a system caller (its default) |
+| `tenant` | the tenant's | a tenant caller (its default), or a system caller naming no other tenant |
+| `delegated` | system | a system caller |
 
-### Access Control
+The tenant is the one the request is authenticated for
+(`pkg/tenantctx`):
 
-```go
-type Job struct {
-    ID          string
-    TenantID    string    // Empty for system jobs
-    OwnerType   OwnerType // System, Tenant, Delegated
-    OwnerID     string    // User or service account
-    HandlerType string
-    // ...
-}
-```
+- A request bound to no tenant is refused.
+- A request that names another tenant is refused, for a system caller too.
+- A tenant caller that asks for a `system` or `delegated` job is refused.
+- A tenant caller's list shows its own jobs only.
 
-## Lock-Free Design Patterns
+**Reserved handlers.** The API refuses, for every caller, to create a job with
+or move a job to a platform handler or `kms.grace_period`, and to trigger or
+reschedule a job that uses one. The list of platform handlers is
+`pkg/scheduler/platform_handlers.go`; the engine runs them only for a
+system-owned job.
 
-The scheduler avoids mutexes and blocking operations for maximum throughput.
+## Handlers
 
-### Atomic State Transitions
-
-```go
-type JobState uint32
-
-const (
-    StatePending JobState = iota
-    StateRunning
-    StateCompleted
-    StateFailed
-    StatePaused
-    StateCanceled
-)
-
-type Job struct {
-    state atomic.Uint32
-    // ...
-}
-
-func (j *Job) TransitionTo(newState JobState) bool {
-    for {
-        current := JobState(j.state.Load())
-        if !isValidTransition(current, newState) {
-            return false
-        }
-        if j.state.CompareAndSwap(uint32(current), uint32(newState)) {
-            return true
-        }
-    }
-}
-```
-
-### Channel-Based Coordination
-
-```go
-type Scheduler struct {
-    jobs       chan *Job
-    done       chan struct{}
-    ticker     *time.Ticker
-    wg         sync.WaitGroup
-}
-
-func (s *Scheduler) Run(ctx context.Context) {
-    for {
-        select {
-        case <-ctx.Done():
-            return
-        case <-s.ticker.C:
-            s.dispatchPendingJobs(ctx)
-        case job := <-s.jobs:
-            s.wg.Add(1)
-            go s.executeJob(ctx, job)
-        }
-    }
-}
-```
-
-### Distributed Locking
-
-Job execution uses optimistic locking with atomic compare-and-swap:
-
-```go
-func (s *Scheduler) acquireJobLock(ctx context.Context, jobID string) (bool, error) {
-    lockKey := fmt.Sprintf("sys:scheduler/locks/%s", jobID)
-    lockValue := fmt.Sprintf("%s:%d", s.nodeID, time.Now().UnixNano())
-
-    // Atomic put-if-absent
-    return s.db.PutIfAbsent(ctx, lockKey, lockValue, s.lockTTL)
-}
-```
-
-## Component Diagram
-
-```
-+------------------------------------------------------------------+
-|                        QuicBaaS Scheduler                         |
-+------------------------------------------------------------------+
-|                                                                   |
-|  +------------------+    +------------------+    +--------------+ |
-|  |   Job Queue      |    |  Handler Registry|    |   Executor   | |
-|  |   (channel)      |--->|   (map-based)    |--->|   (workers)  | |
-|  +------------------+    +------------------+    +--------------+ |
-|          ^                                             |          |
-|          |                                             v          |
-|  +------------------+                         +--------------+    |
-|  |  Ticker Loop     |                         |   Storage    |    |
-|  |  (select-based)  |                         |   (QuicBaaS) |    |
-|  +------------------+                         +--------------+    |
-|                                                                   |
-+------------------------------------------------------------------+
-           |                    |                    |
-           v                    v                    v
-    +------------+       +------------+       +------------+
-    |    REST    |       |    gRPC    |       |    MCP     |
-    +------------+       +------------+       +------------+
-```
-
-## Handler Interface
-
-```go
-type JobContext struct {
-    Context   context.Context
-    Job       *Job
-    Logger    *slog.Logger
-    DB        Database
-}
-
-type JobResult struct {
-    Success bool
-    Message string
-    Data    map[string]any
-}
-
-type JobHandler interface {
-    Type() string
-    Execute(ctx *JobContext) (*JobResult, error)
-    Validate(params map[string]any) error
-}
-```
+A handler is a `scheduler.JobHandler` function registered by name on the
+engine. [engineering.md](engineering.md#built-in-handlers) lists the built-in
+ones. Creation does not check that the name is registered: a job with an
+unknown handler fails when it fires.
 
 ## Retry Policy
 
-A job's retry budget is `MaxRetries`, or the engine's `DefaultRetries` (3)
-when unset, and it is **per firing**, not per job lifetime. Each failed run
-increments `FailCount` and, while the budget lasts, is retried after
-`RetryBackoff × FailCount`. When the budget is spent:
+A failed run is retried until the job's `max_retries` is used up (0 means the
+server default, 3). The wait before retry *n* is *n* times the backoff (5
+seconds in the server). When the budget is spent:
 
-| Job type | Outcome |
-|---|---|
-| recurring | this firing is abandoned; the job moves on to its next scheduled firing, `pending` |
-| one-shot / delayed | `failed` |
+- a one-shot or delayed job becomes `failed`;
+- a recurring job goes on to its next firing with a fresh budget.
 
-`FailCount` resets to zero whenever a firing ends or a new one starts: a
-successful run, a recurring firing whose budget is spent, a schedule change, a
-resume that skips a missed firing, and a system job re-armed at install. A run
-abandoned by a dead node (`RecoverAbandonedRun`) spends the budget exactly like
-a handler error. `LastError` keeps the last failure after a reset.
+Each run ends at the job's timeout (server default 30 seconds).
 
-On a clustered engine a run is concluded through a guarded write: the
-clustered store keeps one forward-only conclusion mark per job, swapped by
-compare-and-swap on the transaction plane that decides firings. The executing
-node and any recovering node must win it before writing the run's outcome, so
-exactly one of them concludes the run; the loser writes nothing (a recovery
-gets the `concluded_elsewhere` refusal). A clustered store without this guard
-refuses recovery with `RecoveryUnsupportedClusteredError`.
-
-A recurring job resumed after its scheduled run passed is rescheduled to the
-schedule's next occurrence strictly after the resume — never from `LastRun`,
-which for a long pause is an instant already in the past and would fire the job
-on the next tick. (`LastRun` wins only when it is ahead of this node's clock,
-so the new firing cannot land on the one another node just ran.)
-
-## Graceful Shutdown
-
-```go
-func (s *Scheduler) Shutdown(ctx context.Context) error {
-    close(s.done)
-
-    // Wait for in-flight jobs with timeout
-    done := make(chan struct{})
-    go func() {
-        s.wg.Wait()
-        close(done)
-    }()
-
-    select {
-    case <-done:
-        return nil
-    case <-ctx.Done():
-        return ctx.Err()
-    }
-}
-```
-
-### Runs interrupted by shutdown
+## Runs interrupted by shutdown
 
 A run the engine's own shutdown cuts short — the engine context is cancelled
 while the handler runs, whether the handler returns the cancellation or ignores
@@ -313,182 +129,11 @@ cancellation and bounded by `DefaultTimeout`, so an outcome reached as the
 engine stops is still recorded rather than refused, which would leave the job
 `running` forever.
 
-## Watch Integration for Custom Automation
+## Cluster Dispatch
 
-QuicBaaS's Watch API enables real-time notifications when scheduled jobs affect KMS keys. This allows applications to trigger custom automation workflows such as re-encryption routines when key versions are rotated or disabled.
-
-### KMS Key Watch Prefixes
-
-| Prefix | Events | Use Case |
-|--------|--------|----------|
-| `kms/keys/` | All key changes | Monitor all key operations |
-| `kms/keys/{keyID}` | Specific key changes | Monitor individual keys |
-| `kms/keys/{keyID}/versions/` | Version changes | Track version lifecycle |
-
-### Event Types
-
-When the scheduler executes grace period jobs, the following events are emitted:
-
-| Event Type | Description | Payload |
-|------------|-------------|---------|
-| `PUT` | Key metadata updated | Key with new status |
-| `DELETE` | Key version removed | Key identifier |
-
-### Example: Re-encryption Trigger
-
-Applications can watch for key status changes and trigger custom re-encryption workflows:
-
-```go
-package main
-
-import (
-    "context"
-    "encoding/json"
-    "log"
-
-    "github.com/jeremyhahn/go-quicbaas/pkg/client"
-)
-
-func main() {
-    ctx := context.Background()
-    db, err := client.Connect(ctx, &client.Config{
-        Address: "localhost:10443",
-    })
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer db.Close()
-
-    // Watch all KMS key changes
-    watchCh, err := db.Watch(ctx, "kms/keys/", client.WithPrefix())
-    if err != nil {
-        log.Fatal(err)
-    }
-
-    for event := range watchCh {
-        switch event.Type {
-        case client.EventPut:
-            var key KeyMetadata
-            if err := json.Unmarshal(event.Value, &key); err != nil {
-                log.Printf("failed to unmarshal key: %v", err)
-                continue
-            }
-
-            // Check if a version was disabled (grace period expired)
-            if key.Status == "disabled" {
-                log.Printf("Key version disabled: %s v%d", key.ID, key.Version)
-                triggerReEncryption(ctx, key.ID, key.Version)
-            }
-
-        case client.EventDelete:
-            log.Printf("Key deleted: %s", event.Key)
-        }
-    }
-}
-
-func triggerReEncryption(ctx context.Context, keyID string, oldVersion uint64) {
-    // Custom re-encryption logic:
-    // 1. Query data encrypted with old version
-    // 2. Decrypt with old version (still accessible during grace period)
-    // 3. Re-encrypt with current version
-    // 4. Update stored ciphertext
-    log.Printf("Starting re-encryption for data using %s v%d", keyID, oldVersion)
-}
-
-type KeyMetadata struct {
-    ID      string `json:"id"`
-    Version uint64 `json:"version"`
-    Status  string `json:"status"`
-}
-```
-
-### Grace Period Workflow with Watches
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                     Key Rotation with Grace Period                       │
-└─────────────────────────────────────────────────────────────────────────┘
-
-Time ─────────────────────────────────────────────────────────────────────►
-
-    T0                      T1 (Grace Period)                T2
-    │                           │                             │
-    ▼                           │                             ▼
-┌─────────┐                     │                      ┌─────────────┐
-│ Rotate  │                     │                      │ Disable     │
-│ Key     │                     │                      │ Old Version │
-└────┬────┘                     │                      └──────┬──────┘
-     │                          │                             │
-     │ Creates v2 (active)      │                             │ Scheduler executes
-     │ v1 remains enabled       │                             │ kms.grace_period
-     │                          │                             │
-     ▼                          ▼                             ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                         Watch Event Stream                               │
-├─────────────────────────────────────────────────────────────────────────┤
-│ PUT kms/keys/mykey          PUT kms/keys/mykey                          │
-│   version: 2                  version: 1                                 │
-│   status: active              status: disabled  ◄── Triggers automation │
-└─────────────────────────────────────────────────────────────────────────┘
-                                      │
-                                      ▼
-                          ┌─────────────────────┐
-                          │ Custom Automation    │
-                          │ - Re-encryption      │
-                          │ - Cache invalidation │
-                          │ - Audit logging      │
-                          └─────────────────────┘
-```
-
-### Best Practices
-
-1. **Use Specific Prefixes**: Watch specific key IDs rather than the entire `kms/keys/` prefix to reduce event volume.
-
-2. **Idempotent Handlers**: Design automation handlers to be idempotent since watch events may be replayed during reconnection.
-
-3. **Graceful Degradation**: Implement retry logic for re-encryption failures and maintain a dead-letter queue for failed operations.
-
-4. **Monitoring**: Track watch lag and automation success rates to ensure timely processing of key lifecycle events.
-
-5. **Security**: Ensure watch consumers have appropriate permissions and audit all automated key operations.
-
-## Tenant Isolation
-
-The scheduler service enforces tenant boundaries using the `TargetTenantID` field on each job rather than prefix-based key scoping.
-
-### Tenant ID Assignment
-
-`iam.TenantFromContext(ctx)` extracts the tenant ID from the request context. On `CreateJob`, the service sets `TargetTenantID` from the context. If the job already has a `TargetTenantID` set, the service enforces that it matches the context value and rejects mismatches with a typed error.
-
-### Operation Enforcement
-
-- **GetJob**: Returns the job only if its `TargetTenantID` matches the requesting tenant
-- **UpdateJob**: Validates `TargetTenantID` match before applying changes
-- **DeleteJob**: Validates `TargetTenantID` match before deletion
-- **ListJobs**: Filters results to include only jobs where `TargetTenantID` matches the requesting tenant
-
-### Single-Tenant Mode
-
-When the tenant ID from context is empty, the service operates in single-tenant mode. All jobs are visible regardless of their `TargetTenantID` value, and no enforcement is applied. This maintains backward compatibility with existing single-tenant deployments.
-
-### Cross-Tenant Access
-
-Attempts to read, update, or delete a job belonging to a different tenant return a typed `ErrTenantAccessDenied` error. Enforcement occurs at the service layer before any storage operations execute.
-
-
----
-
-## Scheduler — Cluster Dispatch Semantics
-
-Scheduler jobs in go-quicbaas are stored on the Platform shard
-(`PlatformShardID = 1`) which is Raft-replicated in cluster
-deployments. Every node runs its own `SchedulerEngine` and polls the
-same replicated storage. Without a dispatch gate, every due job
-would fire on every node once per tick — correct only if the handler
-is idempotent.
-
-This page documents the gate introduced in
-`pkg/scheduler/scheduler.go:NewWithClustering`.
+Jobs live on the platform shard, which every node of a cluster replicates.
+Every node runs an engine over the same store, so a gate and a claim decide
+which one runs a due job.
 
 ### The gate
 
@@ -515,9 +160,8 @@ And one per-job field:
 | `""` | non-nil | fires iff `IsLeader() == true` | falls through to leader gate |
 | `"N"` | non-nil | fires iff `IsLeader() == true` | fires iff `X == N` (leader status ignored) |
 
-Empty `nodeID` + nil `leader` (the backward-compatible default from
-`scheduler.New`) preserves the pre-clustering behavior: all jobs fire,
-every tick, on every node.
+`scheduler.New` sets neither, so a standalone engine fires every job. A
+leader check that returns an error counts as "not leader".
 
 ### Why node-affinity bypasses the leader gate
 
@@ -530,42 +174,17 @@ would mean the work never runs. So:
 > Affine jobs run on the affinity-matching node regardless of
 > leadership. Cluster-wide jobs run only on the leader.
 
-### Why the leader gate is belt-and-suspenders for cluster-wide jobs
+### Leader churn
 
-Without the leader gate, N nodes all observe the same due job, all
-call `UpdateJob(Running)`, and all invoke the handler. Raft
-serializes the writes, so the jobs' storage state becomes consistent,
-but the handler ran N times. Existing quicbaas handlers
-(`kms_grace`, `audit_cleanup`, `db_compaction`) tolerate this
-because they're idempotent — setting a flag twice, deleting
-already-deleted records, etc.
-
-ACME cert issuance is **not** idempotent in that sense: each call
-consumes ACME rate-limit budget and generates a fresh keypair.
-Leader-gating prevents the waste.
-
-### Leader churn, and why the gate is not enough
-
-The leader gate decides who *may* fire. It does not decide who
-*does*, and the difference is the whole reason the firing claim
-exists.
-
-During a raft transition a brief window exists where two nodes each
-believe they lead: the deposed leader has not yet learned otherwise
-while its successor is already elected. Both answer `IsLeader()`
-truthfully-as-they-see-it for the same tick, both pass the gate, and
-both dispatch the same job. The engine's per-job stripe mutex cannot
-help — the two nodes are different processes on different hosts.
-
-**Every due job is therefore also arbitrated by a firing claim.**
+The leader gate decides who may fire, not who does. During an election a
+deposed leader and its successor can both pass the gate in the same tick. Every
+due job is therefore also decided by a firing claim.
 
 ### The firing claim
 
 Each job carries one **monotonic high-water mark** at
-`__sys:scheduler/claims/{scope}/{jobID}` — where `{scope}` is `sys:` or
-`t:{tenantID}:`, the same discriminator job keys carry, because job IDs are
-unique only within a scope, holding the latest firing any node
-has claimed. Claiming firing *T* is one of:
+`__sys:scheduler/claims/{scope}{jobID}` — where `{scope}` is `sys:` or
+`t:{tenantID}:`. It holds the latest firing any node has claimed. Claiming firing *T* is one of:
 
 | State | Guard | Outcome |
 |---|---|---|
@@ -583,8 +202,7 @@ so contending nodes derive byte-identical identities.
 A failed compare is a **loss, never a retry**: the loser's re-read
 would only show the mark now at or past that firing.
 
-Three properties worth stating because they were each chosen against
-an alternative that looks reasonable:
+Three rules hold this together:
 
 - **A mark per job, not a record per firing.** Per-firing records must
   be pruned or grow forever, and pruning un-decides a decided firing:
@@ -601,7 +219,7 @@ an alternative that looks reasonable:
   not enumerable by a tenant prefix sweep. It is a discovery guard, not
   a confidentiality boundary and not a write ACL.
 
-The one cost, and it is real: the mark only moves forward, so a job
+The mark only moves forward, so a job
 whose `NextRun` is ever moved *below* its mark becomes unclaimable.
 That errs toward a miss rather than a duplicate. `TriggerJob` bypasses
 the claim and is the operator's recovery; `StrandedFirings()` counts
@@ -623,68 +241,14 @@ peer to race.
 Leadership is queried live per check, never cached — a cached bool is
 how a deposed leader goes on believing it leads.
 
-### Proving it on a 3-node cluster
+### Node-affine jobs
 
-`make integration-test-cluster-scheduler` boots a 3-node compose cluster
-with the scheduler on. It counts firings from run records
-(`GetJobHistory`), not from logs, in three tests that run in this order:
-
-1. `TestSchedulerLeaderFiring_NodeAffinity` — a job pinned to a follower
-   runs on that node only. Run records do not name the node, so the test
-   checks that the pinned node's `CompletedJobs` count goes up and the
-   other follower's stays the same.
-2. `TestSchedulerLeaderFiring_SteadyState` — a cluster-wide `@every 4s`
-   job shows the same history on all three nodes: one execution per
-   firing, no missed period.
-3. The target then stops the leader's container (the test runner gets no
-   Docker socket). `TestSchedulerLeaderFiring_AfterLeaderStop` waits for a
-   new leader. It asserts that no firing ran twice in any period, that the
-   job resumes within three periods, and that no firing is missed after
-   that.
-
-The tests carry the `scheduler_proof` build tag, and only this target
-passes it, so `make integration-test`, `integration-test-cluster` and any
-other runner built with just the `integration` tag never compile them.
-This target does not run in CI; run it by hand. Forced leadership transfer is
-not covered, because the go-qrdb SDK has no transfer-leadership call.
-
-### Wire-protocol exposure
-
-`Job.NodeAffinity` is exposed on:
-
-- `pkg/scheduler/types.go` — persisted JSON field `node_affinity`
-- `pkg/service/scheduler_service.go` `CreateSchedulerJobRequest`
-- `sdk/go/client/scheduler` `CreateJobRequest`
-- `api/proto/scheduler.proto` `CreateJobRequest.node_affinity` (field 16)
-- `pkg/api/grpc/server_scheduler.go` — wired in handler
-- `pkg/api/rest/handlers_scheduler.go` — wired in handler (`node_affinity`)
-- `pkg/api/mcp/scheduler_tools.go` — wired in tool schema + handler
-
-External clients can schedule node-affine jobs via all exposed
-protocols.
-
-### Example: platformd cert renewal
-
-Platformd on each node creates one job:
-
-```go
-sched.CreateJob(ctx, &scheduler.CreateJobRequest{
-    Name:         "platform.cert-renewal." + nodeID,
-    Handler:      "platform.cert-renewal",
-    JobType:      scheduler.JobTypeRecurring,
-    Schedule:     "0 2 * * *",
-    NodeAffinity: nodeID,
-    OwnerType:    scheduler.OwnerTypeSystem,
-    OwnerID:      nodeID,
-})
-```
-
-In a 3-node cluster there are three jobs (one per node, distinct
-names), each firing only on its owning node via the affinity gate.
-No two nodes ever race on the same cert renewal.
-
-See `go-trusted-platform/docs/architecture/bmc-tls.md` for the
-end-to-end cert lifecycle that rides on this scheduler pattern.
+In a cluster, a job created with `node_affinity` fires only on the node with that
+ID, leader or not. A server started as a single node gives the engine no node ID,
+so there the job fires whatever ID it names. Use it for work that needs that
+node's own files, keys or devices.
+Every transport accepts it on create. A job response does not return it, and
+an update cannot change it.
 
 ### System jobs
 
@@ -706,41 +270,18 @@ writable yet. Installing is idempotent across nodes and restarts:
 | `paused` / `canceled` | keeps the operator's status |
 | `running` | waits, retrying next tick, so the run's outcome write cannot overwrite the update |
 
-Registered today: `kms.rotation` (`handlers.KMSRotationJob`, ID
-`SystemJobIDFloor+1`), the PCI DSS 3.6 cryptoperiod scan — see
-[KMS architecture](../kms/architecture.md#cryptoperiod-enforcement-pci-dss-36).
+Registered by the server:
 
-### Construction cheat sheet
-
-```go
-// Single-node / test mode — no clustering:
-engine := scheduler.New(config, storage)
-
-// Cluster deployment:
-engine := scheduler.NewWithClustering(config, storage, "node-A", raftChecker)
-
-// Embedded from quicbaas service (platformd):
-engine := svc.SchedulerEngine()   // raw engine for RegisterHandler, etc.
-svc.Scheduler()                    // service-level surface (no RegisterHandler)
-```
-
-`LeaderChecker` is a one-method interface the caller implements
-against whatever raft client is available:
-
-```go
-type LeaderChecker interface {
-    IsLeader() (bool, error)
-}
-```
-
-Wire in by satisfying this against the platform's existing raft
-accessor (e.g., `server.IsLeader(shards.PlatformShardID)` for
-qrdb-backed deployments).
+| Handler | ID | Interval | Work |
+|---|---|---|---|
+| `kms.rotation` | `SystemJobIDFloor+1` | 5 minutes unless configured | [KMS key rotation](../kms/architecture.md#cryptoperiod-enforcement-pci-dss-36) |
+| `ledger.pricing` | `SystemJobIDFloor+2` | 1 hour | prices usage-ledger entries recorded without a price |
+| `secrets.rotation` | `SystemJobIDFloor+3` | 5 minutes | rotates due secrets, when the server has a secrets manager |
 
 ## Workload Placement
 
 The scheduler decides **where** a workload runs as well as **when** a job
-fires (handbook doc 00 §R, L1 amendment 2026-10-01). The engine is
+fires. The engine is
 `pkg/scheduler/placement`; the service is `service.PlacementService`; SDK
 callers reach it as the placement methods of `Async().Scheduler()`.
 
@@ -830,8 +371,8 @@ An operator declares a placement spec that maps workload roles (`ci`,
 compares the spec against where work actually runs, reports drift, and records
 every move it decides as an actuation. A `ci` or `review` move needs no
 consent; an `agent` move raises a consent request and stays report-only until
-per-host custody exists (owner ruling R15). That design is still in
-progress: see [placement, drift and actuation](../agent-fleet/placement.md),
+per-host custody exists. The server does not run the comparison on its own yet:
+see [placement, drift and actuation](../agent-fleet/architecture.md#placement-drift-and-actuation),
 the [placement API](../agent-fleet/api.md#placement-specs) and
 [`quicbaas fleet placement`](../agent-fleet/cli.md#fleet-placement).
 
@@ -839,8 +380,8 @@ the [placement API](../agent-fleet/api.md#placement-specs) and
 
 A handler registers in-process, so a client that reaches the scheduler over
 the wire has nothing to register on. A job whose handler is named
-`remote:<name>` is run by a worker that **pulls** its runs instead
-(go-quicbaas#1955). The engine fires it as any job, with the same firing
+`remote:<name>` is run by a worker that **pulls** its runs instead.
+The engine fires it as any job, with the same firing
 claim, `Running` transition and timeout, and then waits for the run's result:
 
 - `ListRemoteRuns(tenant, handlers)` returns the open runs of the named

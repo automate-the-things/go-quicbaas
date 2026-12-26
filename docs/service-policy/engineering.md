@@ -1,13 +1,13 @@
 # Policy model
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-10
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-25
+> Signed policy documents are on main. Kinds, verbs and enforcement marked *planned* are not.
 
 The one model every policy in the stack follows: what a policy document is,
 who it applies to, and where it is enforced. SPEC row `service-policy` owns
 it. go-trusted-platform's `workload-network-policy`, go-xkms's key-release and
-issuance conditions and the service plane's launch admission are enforcement
-points of this model and cite it. The design of the engine is in
+issuance conditions and the service plane's launch admission are planned as
+enforcement points of this model. The design of the engine is in
 [service-plane/architecture.md](../service-plane/architecture.md#service-policy).
 
 ## 1. Document
@@ -20,54 +20,70 @@ A policy is signed data. The types are `policy.Document` and
 | `kind` | string | What the document decides. Each kind has one evaluator (§2) |
 | `name` | string | 1 to 253 characters, no leading or trailing space; unique per kind in a tenant |
 | `tenant` | string | Required. A document loaded for another tenant is refused (`ErrWrongTenant`) |
-| `version` | integer | Rises with every change; a store write carries the version it read and is refused when stale |
+| `version` | integer | The next revision of the stored document; an older one, or the same one with other contents, is refused (`ErrStaleVersion`) |
 | `spec` | JSON object | By kind. Validated by the kind's evaluator before the document is used |
 
 `version` is the document's revision, not a schema version. A kind's spec
-schema follows the stability rule of SPEC row `public-surface-stability`: from
-the version 1 freeze a spec changes only by adding optional fields; an
+schema is to follow the stability rule of SPEC row `public-surface-stability`:
+from the version 1 freeze a spec changes only by adding optional fields, and an
 incompatible change is a new kind name.
 
-`SignedDocument` adds `key_id` and `signature`. No signature algorithm is
-fixed: the scheme is that of the key `key_id` names, an identified parameter
-negotiated per the cryptographic agility contract (go-xkms
-`docs/crypto-agility/engineering.md`); a verifier refuses a scheme outside the tenant's
-policy. When a scheme is retired, stored documents are re-signed through the
-tenant key's rotation. The signed bytes are
+`SignedDocument` adds `key_id` and `signature`. The signed bytes are
 `Document.Payload()`: the document as JSON with `spec` compacted. The tenant's
-key signs through go-xkms (`policy.Signer`) and go-xkms verifies
-(`policy.Verifier`). `Engine.Load` verifies the signature and validates the
-spec; only a loaded document can be evaluated (`ErrNotLoaded`).
+key signs through go-xkms (`policy.Signer`, implemented by
+`pkg/policy/xkmssign`) and go-xkms verifies (`policy.Verifier`). The key is
+created for the tenant on first use: ECDSA P-256 with SHA-256. A document is
+signed with the key's current generation and verified with the one it records, so
+a key rotation leaves stored documents valid. A cluster refuses a put when its
+KMS backend keeps keys on each node alone. No algorithm is fixed by the model: the scheme is that of the key `key_id` names.
 
-In a native descriptor a policy is the policy kind of the
+`Engine.Load` verifies the signature and validates the spec; only a loaded
+document can be evaluated (`ErrNotLoaded`). `policy.Store` keeps the signed
+documents in the tenant's go-qrdb store and verifies them again on every read.
+
+*Planned:* a tenant policy that names the accepted schemes, and re-signing when
+a scheme is retired, per the cryptographic agility contract that go-xkms plans
+([go-xkms docs](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)).
+
+*Planned:* in a native descriptor a policy is the policy kind of the
 [descriptor schema](../native-descriptor/engineering.md): its `metadata.name`
 is the document name and its `spec` holds `kind`, `version` and `spec`.
 
 ## 2. Kinds
 
-| Kind | Decides | Subject | Enforced at |
-|---|---|---|---|
-| `admission` | Whether an image may launch: signed, with provenance, listed in the reference values; the audited allow-unsigned exception | a launch | the node agent, before the container starts |
-| `intake` | Whether a project's queue admits new work: `open` leaves the project's park state in charge, `closed` refuses new tasks and jobs. Named by the project ID. Documents put under `admission` before this kind existed are read for the same project when no `intake` document is stored, and decide the same way | a project | the agent service's task dispatch and job start |
-| `sandbox` | The sandbox mode of a spawn | a spawn request | the orchestrator |
-| `sandbox-network` | The container network mode of an agent sandbox | a spawn request | the orchestrator |
-| `mount` | Which mounts a container may carry | a launch | the node agent |
-| `trust` | The trust tier of a workload | a launch | the orchestrator |
-| `communication` | Which agent roles may message which | an agent role | the orchestrator's message path |
-| `role` | What a workload class may do | an agent role | the orchestrator |
-| `lifecycle` | Lifecycle transitions | a task or agent | the orchestrator |
-| `spend` | Spend caps | an account | the orchestrator, per turn |
-| `workload-network` | Which units may exchange traffic (§4) | units, by selector | the network under the node: the node agent at every connection (`unit-network`), or the instance's port, by go-trusted-platform |
-| `plugin-admission` | Whether a package may be installed and its units launched: allowed publishers or publisher classes, required provenance and SBOM, the minimum isolation class per publisher class, the capability ceiling and the allowed scope | a package | the extension host at install, the node agent at every launch |
-| `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
-| `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | the extension host; its egress, mount and isolation parts through the kinds above |
+A document of a kind marked "enforced" or "stored" can be put, signed and read
+back. Only the kinds marked "enforced" change what the platform does today.
 
-`sandbox-network` and `workload-network` are different kinds: the first picks
-a network mode for a sandbox, the second is traffic policy between units.
+| Kind | Decides | Subject | On main |
+|---|---|---|---|
+| `sandbox` | The sandbox mode of a spawn | a spawn request | Enforced on every spawn: the tenant's document named `default` |
+| `trust` | The trust tier of a workload | a spawn request | Enforced on every spawn: the tenant's document named `default` |
+| `intake` | Whether a project's queue admits new work: `open` leaves the project's park state in charge, `closed` refuses new tasks and jobs | a project | Enforced at task dispatch and job start: the document named by the project ID. With no `intake` document, one stored under `admission` before this kind existed is verified and decides the same way |
+| `mount` | Which mounts a container may carry | a launch | Enforced on every spawn and resume that carries a host mount: the tenant's document named `default`, after the operator's mount policy |
+| `sandbox-network` | The container networks an agent sandbox may join | a spawn request | Enforced on every sandboxed spawn and resume: the tenant's document named `default` must list the network the operator configured |
+| `communication` | Which agent roles may message which | an agent role | Enforced on every worker assignment and peer message of a job: the tenant's document named `default`, after the workflow's topology |
+| `role` | What a workload class may do | an agent role | Stored |
+| `lifecycle` | Which commands a job's review criteria may run | a criterion command | Enforced before the command runs: the tenant's document named `default`, after the operator's allowlist |
+| `spend` | Spend caps | an account | Stored |
+| `workload-network` | Which units may exchange traffic (§4) | units, by selector | Stored |
+| `admission` | Whether an image may launch | a launch | Planned: the name is reserved. A new document of this kind is refused (`ErrReadOnlyKind`); a stored one is an `intake` document |
+| `plugin-admission` | Whether a package may be installed and its units launched ([capability grant](../plugin-capabilities/engineering.md) §7) | a package | Planned: unknown kind |
+| `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | Planned: unknown kind. To be enforced by whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
+| `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | Planned: unknown kind |
+
+`kinds.Evaluators()` (`pkg/policy/kinds`) registers the evaluator of every kind
+that is stored or enforced. For `role` and `spend` the orchestrator applies its
+own configured rules and does not read the document.
+Image admission at launch is configured in code, not by a document
+([Measured launch](../service-plane/architecture.md#measured-launch)).
+
+`sandbox-network` and `workload-network` are different kinds: the first limits
+the networks a sandbox may join, the second is traffic policy between units.
 
 Platform API authorization is not a policy kind. It is go-qrdb's decision
-point; the engine refuses a document whose kind names it (`ErrIAMKind`). The
-host API permissions of a `plugin-grant` are therefore bound as a go-qrdb
+point; the engine refuses a document whose kind names it (`iam`,
+`authorization`, `authz` or `access`) with `ErrIAMKind`. The
+host API permissions of a `plugin-grant` will therefore be bound as a go-qrdb
 role and decided there, never by this engine.
 
 ## 3. Subjects
@@ -84,8 +100,8 @@ Rules:
 
 - `matchLabels` is a map of label key to value; an empty map matches every
   unit of the namespace, or of the tenant when `namespace` is absent.
-- Labels and namespace come from the instance record the service plane
-  writes from the signed descriptor. A unit cannot set or change its own.
+- *Planned:* labels and namespace come from the instance record the service
+  plane writes from the signed descriptor. A unit cannot set or change its own.
 - A selector never crosses tenants. A peer outside the tenant is named by
   CIDR or, in an egress rule, by host name (§4).
 - An attested attribute (platform class, processor generation, TCB level) is
@@ -118,8 +134,8 @@ Rules:
 | peer `selector` | selector (§3) | | Exactly one of `selector`, `identity`, `cidr`, `host` per peer |
 | peer `identity` | SPIFFE ID of this tenant | | |
 | peer `cidr` | IPv4 or IPv6 prefix | | Names a peer outside the tenant by address |
-| peer `host` | A DNS name | | Egress only. Names an outside host by name; the enforcement point resolves it through go-xkms `validating-resolver` and checks the address (row `plugin-egress`). A network that cannot enforce it refuses the document at apply |
-| peer `http` | `{methods, paths}` | every method and path | Only on a `host` peer. `methods` is a list of HTTP methods and `paths` a list of path prefixes. It is enforced where the connection is inspected, and it turns inspection on for that host ([traffic inspection](../traffic-inspection/engineering.md) §5) |
+| peer `host` | A DNS name | | *Planned:* on main a document with this field is refused. Egress only. Names an outside host by name; the enforcement point resolves it through go-xkms `validating-resolver` and checks the address (row `plugin-egress`). A network that cannot enforce it refuses the document at apply |
+| peer `http` | `{methods, paths}` | every method and path | *Planned:* on main a document with this field is refused. Only on a `host` peer. `methods` is a list of HTTP methods and `paths` a list of path prefixes. It is enforced where the connection is inspected, and it turns inspection on for that host ([traffic inspection](../traffic-inspection/engineering.md) §5) |
 | port `protocol` | string | `TCP` | `TCP` or `UDP` |
 | port `port`, `endPort` | integer | | 1 to 65535; `endPort` not below `port`; a single port when `endPort` is absent (a present `endPort`, `0` included, is validated) |
 
@@ -127,7 +143,10 @@ A default applies only to an absent field: `null` is refused for every field.
 Every decision is bound to the verified document's tenant: the selected unit
 and every selector or identity peer must be the tenant's.
 
-Semantics:
+`pkg/policy/workloadnetwork` validates a document and decides one flow against
+one document. Nothing enforces the kind on main.
+
+Semantics the enforcement is built to (*planned*):
 
 1. **Default deny.** A unit accepts, in each direction, only what some
    document selecting it allows. A unit no document selects exchanges no
@@ -148,8 +167,14 @@ Semantics:
 ## 5. Precedence across layers
 
 - A tenant document can only tighten what the operator's configuration
-  allows, as the `sandbox` kind does today.
-- No Kubernetes object widens a policy. On the Kubernetes paths a
+  allows. A stored `sandbox`, `trust`, `mount` or `sandbox-network` document
+  that cannot be read or verified refuses the spawn. A `communication` or
+  `lifecycle` document that cannot be read or verified refuses the message or
+  the command, and an `intake` document refuses the work.
+- A node without a KMS cannot verify a document. There a stored document of
+  these kinds refuses, and only a confirmed absence leaves the operator's
+  configuration in charge.
+- *Planned:* no Kubernetes object widens a policy. On the Kubernetes paths a
   NetworkPolicy object is translated into `workload-network` documents;
   Kubernetes RBAC governs only the tenant's Kubernetes API and cannot change
   launch, key-release or network policy.
@@ -157,27 +182,40 @@ Semantics:
 
 ## 6. Enforcement points
 
+On main the orchestrator enforces the `sandbox`, `trust`, `mount`,
+`sandbox-network`, `communication`, `lifecycle` and `intake` documents, and
+go-qrdb decides every platform API call. The other rows are planned.
+
 | Decision | Enforced by | Repository | Reads |
 |---|---|---|---|
 | A container may start | the node agent's launch admission | go-quicbaas (`measured-launch`) | `admission`, `mount`, `trust` documents; the cluster manifest |
-| A key or secret is released; a certificate is issued | the Verifier and the key policy's release condition | go-xkms (`attested-key-release`, `attested-workload-identity`) | the key policy; the attestation result. Per the evidence and key-release protocol (go-xkms `docs/attested-key-release/engineering.md`) |
+| A key or secret is released; a certificate is issued | the Verifier and the key policy's release condition | go-xkms (`attested-key-release`, `attested-workload-identity`) | the key policy; the attestation result. Per the evidence and key-release protocol planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md) |
 | A unit opens or accepts a connection, on a node with no platform | the node agent's connection path, at both ends | go-quicbaas (`unit-network`) | `workload-network` documents and instance records |
 | A unit's port carries a packet, on a node with the platform | OpenFlow at the instance's port | go-trusted-platform (`workload-network-policy`) | `workload-network` documents and instance records, through `sdk/go` |
 | The host holds a plugin's port open to clients outside the platform | the host's listener | go-quicbaas (`plugin-ingress`) | the package's `workload-network` document in the system tenant ([extension host](../plugin-host/engineering.md) §11) |
 | An HTTP request reaches a workload that has no authorization of its own | the platform's reverse proxy | go-trusted-platform | the caller's service identity |
 | A platform API call is allowed | the RBAC and ABAC decision point | go-qrdb | roles and policies in go-qrdb |
 
-go-quicbaas signs, stores, verifies and serves every policy document. It
-enforces launch admission in the node agent. The `workload-network` kind is
-enforced by the network under the node: the node agent's connection path on a
+go-quicbaas signs, stores, verifies and serves every policy document.
+
+*Planned:* the node agent reads launch admission from documents. The
+`workload-network` kind is enforced by the network under the node: the node agent's connection path on a
 node with no platform, go-trusted-platform's SDN on a node with it, never
 both. A document with a rule the network under the node cannot enforce is
 refused at apply with a typed error naming the rule; none is stored
 unenforced. go-trusted-platform keeps no policy store of its own.
 
-## 7. What the platform reads
+## 7. Verbs
 
-Served on every transport and re-exported in `sdk/go`:
+| Verb | What it does | REST | gRPC | MCP tool |
+|---|---|---|---|---|
+| Put | Signs the document with the tenant's key and stores it | `PUT /api/v1/policy-documents/{kind}/{name}` | `PutPolicyDocument` | `quicbaas_policy_documents_put` |
+| Get | Returns the verified document | `GET /api/v1/policy-documents/{kind}/{name}` | `GetPolicyDocument` | `quicbaas_policy_documents_get` |
+
+The Go client is `sdk/go/client/policydocuments`, over the REST, gRPC, MCP,
+Unix and embedded transports.
+
+*Planned*, for the network under the node:
 
 | Verb | Returns |
 |---|---|
@@ -200,7 +238,10 @@ name:
 | `ErrUnknownKind` | No evaluator is registered for the kind |
 | `ErrIAMKind` | The kind names an IAM decision |
 | `ErrInvalidDoc`, `ErrInvalidSpec` | The envelope or the spec fails validation |
+| `ErrReadOnlyKind` | A put names `admission`, which accepts no new documents. It is an `ErrInvalidDoc` |
 | `ErrNotLoaded` | A document is evaluated without `Engine.Load` |
+| `ErrStaleVersion` | A put whose version is not one the stored document accepts (§1) |
+| `ErrNotFound` | No document of that kind and name is stored |
 | `ErrNoVerifier`, `ErrNoSigner` | The engine or the caller has no go-xkms verifier or signer |
 
 Every path fails closed: a document that cannot be verified or validated

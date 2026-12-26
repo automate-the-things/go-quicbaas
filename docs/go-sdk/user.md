@@ -13,7 +13,7 @@ The QuicBaaS Go SDK provides a type-safe, high-performance client library for in
 
 | Feature | Description |
 |---------|-------------|
-| **Unified Client** | Single client with access to all services via `client.KV()`, `client.KMS()`, etc. |
+| **Unified Client** | Single client with access to all services via `client.KV()`, `client.Security().KMS()`, etc. |
 | **Standalone Clients** | Use individual clients like `kv.NewClient(conn)` for specific needs |
 | **Multi-Protocol** | gRPC (default), REST, QUIC, MCP, and Embedded transport support |
 | **Connection Pooling** | High-performance connection management for gRPC |
@@ -39,10 +39,8 @@ package main
 import (
     "context"
     "log"
-    "time"
 
     "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kv"
 )
 
 func main() {
@@ -56,26 +54,26 @@ func main() {
     defer client.Close()
 
     // Put a value
-    _, err = client.KV().Put(ctx, &kv.PutRequest{
+    _, err = client.KV().Put(ctx, &quicbaas.PutRequest{
         EntityType: "users",
-        Key:        "user-123",
-        Value:      []byte(`{"name": "Alice", "email": "alice@example.com"}`),
+        ID:         123,
+        Data:       []byte(`{"name": "Alice", "email": "alice@example.com"}`),
     })
     if err != nil {
         log.Fatal(err)
     }
 
     // Get the value
-    resp, err := client.KV().Get(ctx, &kv.GetRequest{
+    resp, err := client.KV().Get(ctx, &quicbaas.GetRequest{
         EntityType: "users",
-        Key:        "user-123",
+        ID:         123,
     })
     if err != nil {
         log.Fatal(err)
     }
 
     if resp.Found {
-        log.Printf("User: %s", string(resp.Value))
+        log.Printf("User: %s", string(resp.Data))
     }
 }
 ```
@@ -146,12 +144,6 @@ client, _ := quicbaas.NewClient("localhost:50052", quicbaas.WithQUIC())
 // MCP (Model Context Protocol)
 client, _ := quicbaas.NewClient("http://localhost:8080", quicbaas.WithMCP())
 
-// MCP with auto-authentication
-client, _ := quicbaas.NewClient("http://localhost:8080",
-    quicbaas.WithMCP(),
-    quicbaas.WithMCPCredentials("admin", "admin"),
-)
-
 // MCP with pre-existing token
 client, _ := quicbaas.NewClient("http://localhost:8080",
     quicbaas.WithMCP(),
@@ -174,9 +166,9 @@ client, _ := quicbaas.NewClient("", quicbaas.WithEmbedded(svc))
 | `Registry()` | Service registry client (Register/Renew/Deregister/Resolve/Watch), served on every transport — see [docs/service-registry](../service-registry/user.md) |
 | `Health()` | Health checks and probes |
 | `Security().Barrier()` | Seal/unseal operations (go-qrdb `BarrierClient` re-export) |
-| `KMS()` | Key management service |
-| `Secrets()` | Secret storage with versioning |
-| `Crypto()` | Encryption/decryption as a service |
+| `Security().KMS()` | Key management service |
+| `Security().Secrets()` | Secret storage with versioning |
+| `Security().Crypto()` | Encryption/decryption as a service |
 | `Vector()` | Vector similarity search |
 | `TimeSeries()` | Time-series data storage |
 | `Backup()` | Backup and restore |
@@ -188,13 +180,13 @@ client, _ := quicbaas.NewClient("", quicbaas.WithEmbedded(svc))
 | `WithTimeout(d)` | Request timeout |
 | `WithTLS(cfg)` | mTLS configuration |
 | `WithTLSConfig(cfg)` | Custom `*tls.Config` |
-| `WithInsecure()` | Disable TLS (development only) |
+| `WithInsecure()` | Refused: it returns an invalid-input error. Use `WithTLSConfig` with `RootCAs` set |
 | `WithConnectionPool(min, max)` | Connection pool size |
 | `WithRetry(max, backoff)` | Retry configuration |
 | `WithREST()` | Use REST transport |
 | `WithQUIC()` | Use QUIC transport |
 | `WithMCP()` | Use MCP transport (JSON-RPC 2.0 over HTTP) |
-| `WithMCPCredentials(user, pass)` | Auto-authenticate MCP transport |
+| `WithMCPCredentials(user, pass)` | Log in by calling the `quicbaas_login` tool. The server serves no tool of that name, so use `WithMCPAuthToken` |
 | `WithMCPAuthToken(token)` | Pre-existing token for MCP transport |
 | `WithEmbedded(svc)` | Use embedded in-process transport |
 
@@ -210,8 +202,6 @@ The SDK includes runnable examples demonstrating common use cases:
 | **Secrets** | Secret storage with versioning | `examples/client/secrets/main.go` |
 | **IAM** | User, role, and policy management | `examples/client/iam/main.go` |
 | **ABAC** | Attribute-based access control | `examples/client/abac/main.go` |
-| **Watch** | Real-time key change notifications | `examples/watch/simple/main.go` |
-| **MVCC** | Multi-version concurrency control | `examples/mvcc/basic/main.go` |
 
 ### Running Examples
 
@@ -229,7 +219,7 @@ go run examples/timeseries/main.go
 go run examples/timeseries/main.go -transport quic -address localhost:50052
 ```
 
-See examples.md for complete code examples and detailed documentation.
+See [QuicBaaS Go SDK Examples](#quicbaas-go-sdk-examples) for complete code examples.
 
 ## Documentation
 
@@ -265,8 +255,6 @@ The SDK includes fully runnable example applications located in the `examples/` 
 | **Secrets** | Secret storage with versioning | `examples/client/secrets/main.go` |
 | **IAM** | User, role, and policy management | `examples/client/iam/main.go` |
 | **ABAC** | Attribute-based access control | `examples/client/abac/main.go` |
-| **Watch** | Real-time key change notifications | `examples/watch/simple/main.go` |
-| **MVCC** | Multi-version concurrency control | `examples/mvcc/basic/main.go` |
 
 Run any example with:
 
@@ -311,7 +299,6 @@ import (
     "time"
 
     quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kv"
 )
 
 func main() {
@@ -328,44 +315,43 @@ func main() {
     defer client.Close()
 
     // Store a key-value pair
-    putResp, err := client.KV().Put(ctx, &kv.PutRequest{
+    putResp, err := client.KV().Put(ctx, &quicbaas.PutRequest{
         EntityType: "users",
-        Key:        "user:1001",
-        Value:      []byte(`{"name": "Alice", "email": "alice@example.com"}`),
-        TTL:        24 * time.Hour, // Optional: auto-expire after 24 hours
+        ID:         1001,
+        Data:       []byte(`{"name": "Alice", "email": "alice@example.com"}`),
     })
     if err != nil {
         log.Fatalf("Put failed: %v", err)
     }
-    fmt.Printf("Stored at revision: %d\n", putResp.Revision)
+    fmt.Printf("Stored at version: %d\n", putResp.Version)
 
     // Retrieve the value
-    getResp, err := client.KV().Get(ctx, &kv.GetRequest{
+    getResp, err := client.KV().Get(ctx, &quicbaas.GetRequest{
         EntityType: "users",
-        Key:        "user:1001",
+        ID:         1001,
     })
     if err != nil {
         log.Fatalf("Get failed: %v", err)
     }
     if getResp.Found {
-        fmt.Printf("Value: %s (revision: %d)\n", string(getResp.Value), getResp.Revision)
+        fmt.Printf("Value: %s\n", string(getResp.Data))
     } else {
         fmt.Println("Key not found")
     }
 
     // Delete the key
-    delResp, err := client.KV().Delete(ctx, &kv.DeleteRequest{
+    delResp, err := client.KV().Delete(ctx, &quicbaas.DeleteRequest{
         EntityType: "users",
-        Key:        "user:1001",
+        ID:         1001,
     })
     if err != nil {
         log.Fatalf("Delete failed: %v", err)
     }
-    fmt.Printf("Deleted: %v (revision: %d)\n", delResp.Deleted, delResp.Revision)
+    fmt.Printf("Deleted: %v\n", delResp.Deleted)
 }
 ```
 
-#### List Keys with Pagination
+#### List Entities with Pagination
 
 ```go
 package main
@@ -376,7 +362,6 @@ import (
     "log"
 
     quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kv"
 )
 
 func main() {
@@ -388,27 +373,26 @@ func main() {
     }
     defer client.Close()
 
-    // List keys with a prefix, paginated
-    cursor := ""
+    // List the entities of a type, page by page
+    pageToken := ""
     for {
-        listResp, err := client.KV().List(ctx, &kv.ListRequest{
+        listResp, err := client.KV().List(ctx, &quicbaas.ListRequest{
             EntityType: "users",
-            Prefix:     "user:",
-            Limit:      100,
-            Cursor:     cursor,
+            PageSize:   100,
+            PageToken:  pageToken,
         })
         if err != nil {
             log.Fatalf("List failed: %v", err)
         }
 
-        for _, key := range listResp.Keys {
-            fmt.Printf("Key: %s\n", key)
+        for _, entity := range listResp.Entities {
+            fmt.Printf("ID: %d (version: %d)\n", entity.ID, entity.Version)
         }
 
-        if !listResp.HasMore {
+        if listResp.NextPageToken == "" {
             break
         }
-        cursor = listResp.NextCursor
+        pageToken = listResp.NextPageToken
     }
 }
 ```
@@ -761,7 +745,7 @@ func main() {
     defer client.Close()
 
     // Generate a new encryption key
-    genResp, err := client.KMS().GenerateKey(ctx, &kms.GenerateKeyRequest{
+    genResp, err := client.Security().KMS().GenerateKey(ctx, &kms.GenerateKeyRequest{
         Name:      "my-encryption-key",
         Algorithm: kms.AlgorithmAES256GCM,
         Usage: []kms.KeyUsage{
@@ -779,7 +763,7 @@ func main() {
     fmt.Printf("  Algorithm: %s\n", genResp.Algorithm.String())
 
     // List all keys
-    listResp, err := client.KMS().ListKeys(ctx)
+    listResp, err := client.Security().KMS().ListKeys(ctx)
     if err != nil {
         log.Fatalf("List keys failed: %v", err)
     }
@@ -790,7 +774,7 @@ func main() {
     }
 
     // Rotate the key
-    rotateResp, err := client.KMS().RotateKey(ctx, genResp.KeyID)
+    rotateResp, err := client.Security().KMS().RotateKey(ctx, genResp.KeyID)
     if err != nil {
         log.Fatalf("Key rotation failed: %v", err)
     }
@@ -823,7 +807,7 @@ func main() {
     defer client.Close()
 
     // Generate an encryption key
-    keyResp, err := client.KMS().GenerateKey(ctx, &kms.GenerateKeyRequest{
+    keyResp, err := client.Security().KMS().GenerateKey(ctx, &kms.GenerateKeyRequest{
         Name:      "data-key",
         Algorithm: kms.AlgorithmAES256GCM,
         Usage:     []kms.KeyUsage{kms.KeyUsageEncrypt, kms.KeyUsageDecrypt},
@@ -836,7 +820,7 @@ func main() {
     context := []byte("additional-authenticated-data") // Optional AAD
 
     // Encrypt data
-    encResp, err := client.Crypto().Encrypt(ctx, &crypto.EncryptRequest{
+    encResp, err := client.Security().Crypto().Encrypt(ctx, &crypto.EncryptRequest{
         KeyID:     keyResp.KeyID,
         Plaintext: plaintext,
         Context:   context,
@@ -848,7 +832,7 @@ func main() {
     fmt.Printf("Ciphertext length: %d bytes\n", len(encResp.Ciphertext))
 
     // Decrypt data
-    decResp, err := client.Crypto().Decrypt(ctx, &crypto.DecryptRequest{
+    decResp, err := client.Security().Crypto().Decrypt(ctx, &crypto.DecryptRequest{
         KeyID:      keyResp.KeyID,
         Ciphertext: encResp.Ciphertext,
         Context:    context,
@@ -890,7 +874,7 @@ func main() {
     defer client.Close()
 
     // Store a secret
-    storeResp, err := client.Secrets().Store(ctx, &secrets.StoreSecretRequest{
+    storeResp, err := client.Security().Secrets().Store(ctx, &secrets.StoreSecretRequest{
         Path: "database/production",
         Data: map[string]interface{}{
             "host":     "db.example.com",
@@ -909,7 +893,7 @@ func main() {
     fmt.Printf("Stored secret version: %d\n", storeResp.Version)
 
     // Update the secret (creates a new version)
-    storeResp, err = client.Secrets().Store(ctx, &secrets.StoreSecretRequest{
+    storeResp, err = client.Security().Secrets().Store(ctx, &secrets.StoreSecretRequest{
         Path: "database/production",
         Data: map[string]interface{}{
             "host":     "db.example.com",
@@ -929,7 +913,7 @@ func main() {
     fmt.Printf("Updated secret version: %d\n", storeResp.Version)
 
     // Retrieve the latest version
-    secret, err := client.Secrets().Get(ctx, "database/production")
+    secret, err := client.Security().Secrets().Get(ctx, "database/production")
     if err != nil {
         log.Fatalf("Get secret failed: %v", err)
     }
@@ -944,7 +928,7 @@ func main() {
     // destroys it on return. fn must not retain the slice. An empty field
     // name lends the whole stored payload. (Refused by the MCP transport,
     // whose tool results are text strings.)
-    err = client.Secrets().GetWithBytes(ctx, "database/production", "password",
+    err = client.Security().Secrets().GetWithBytes(ctx, "database/production", "password",
         func(password []byte) error {
             return connectDatabase(password)
         },
@@ -955,7 +939,7 @@ func main() {
     }
 
     // List all secrets under a path
-    listResp, err := client.Secrets().List(ctx, "database/")
+    listResp, err := client.Security().Secrets().List(ctx, "database/")
     if err != nil {
         log.Fatalf("List secrets failed: %v", err)
     }
@@ -965,7 +949,7 @@ func main() {
     }
 
     // Delete a secret
-    err = client.Secrets().Delete(ctx, "database/production")
+    err = client.Security().Secrets().Delete(ctx, "database/production")
     if err != nil {
         log.Fatalf("Delete secret failed: %v", err)
     }
@@ -1022,43 +1006,45 @@ func main() {
     documents := []struct {
         id       string
         vector   []float32
-        metadata map[string]interface{}
+        metadata map[string]string
     }{
         {
             id:     "doc-001",
             vector: []float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8},
-            metadata: map[string]interface{}{
+            metadata: map[string]string{
                 "title":    "Introduction to Go",
                 "category": "programming",
-                "year":     2023,
+                "year":     "2023",
             },
         },
         {
             id:     "doc-002",
             vector: []float32{0.15, 0.22, 0.31, 0.42, 0.51, 0.62, 0.71, 0.82},
-            metadata: map[string]interface{}{
+            metadata: map[string]string{
                 "title":    "Advanced Go Patterns",
                 "category": "programming",
-                "year":     2024,
+                "year":     "2024",
             },
         },
         {
             id:     "doc-003",
             vector: []float32{0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2},
-            metadata: map[string]interface{}{
+            metadata: map[string]string{
                 "title":    "Machine Learning Basics",
                 "category": "ml",
-                "year":     2024,
+                "year":     "2024",
             },
         },
     }
 
     for _, doc := range documents {
-        resp, err := client.Vector().Insert(ctx, &vector.InsertRequest{
-            Collection: "documents",
-            ID:         doc.id,
-            Vector:     doc.vector,
-            Metadata:   doc.metadata,
+        resp, err := client.Vector().Upsert(ctx, &vector.UpsertRequest{
+            Vector: &vector.VectorEntity{
+                Namespace: "documents",
+                ID:        doc.id,
+                Vector:    doc.vector,
+                Metadata:  doc.metadata,
+            },
         })
         if err != nil {
             log.Fatalf("Insert failed: %v", err)
@@ -1069,13 +1055,18 @@ func main() {
     // Search for similar vectors
     queryVector := []float32{0.12, 0.21, 0.32, 0.41, 0.52, 0.61, 0.72, 0.81}
 
-    searchResp, err := client.Vector().Search(ctx, &vector.SearchRequest{
-        Collection: "documents",
-        Vector:     queryVector,
-        TopK:       5,
-        Filter: map[string]interface{}{
-            "category": "programming", // Filter by metadata
+    searchResp, err := client.Vector().HybridSearch(ctx, &vector.HybridSearchRequest{
+        Namespace:   "documents",
+        QueryVector: queryVector,
+        K:           5,
+        MetadataFilters: []*vector.MetadataFilter{
+            {
+                Key:      "category",
+                Operator: vector.FilterOperatorEquals,
+                Value:    "programming", // Filter by metadata
+            },
         },
+        IncludeMetadata: true,
     })
     if err != nil {
         log.Fatalf("Search failed: %v", err)
@@ -1083,16 +1074,16 @@ func main() {
 
     fmt.Printf("\nSearch results (top %d):\n", len(searchResp.Results))
     for i, result := range searchResp.Results {
-        fmt.Printf("%d. ID: %s\n", i+1, result.ID)
+        fmt.Printf("%d. ID: %s\n", i+1, result.Vector.ID)
         fmt.Printf("   Score: %.4f\n", result.Score)
-        fmt.Printf("   Title: %v\n", result.Metadata["title"])
-        fmt.Printf("   Year: %v\n", result.Metadata["year"])
+        fmt.Printf("   Title: %v\n", result.Vector.Metadata["title"])
+        fmt.Printf("   Year: %v\n", result.Vector.Metadata["year"])
     }
 
     // Delete a vector
-    err = client.Vector().Delete(ctx, &vector.DeleteRequest{
-        Collection: "documents",
-        ID:         "doc-001",
+    _, err = client.Vector().Delete(ctx, &vector.DeleteRequest{
+        Namespace: "documents",
+        ID:        "doc-001",
     })
     if err != nil {
         log.Fatalf("Delete failed: %v", err)
@@ -1268,7 +1259,7 @@ func min(a, b int) int {
 
 ### Backup and Restore
 
-The Backup client provides data protection capabilities including full backups with optional compression and encryption.
+The Backup client creates and lists backups and restores from them. The backup service applies its own configured storage, compression and encryption.
 
 #### Create Backup and Restore
 
@@ -1331,46 +1322,7 @@ func main() {
 
     fmt.Printf("\nRestore completed:\n")
     fmt.Printf("  Success: %v\n", restoreResp.Restored)
-    fmt.Printf("  Duration: %v\n", restoreResp.Duration)
-}
-```
-
-#### Restore from External Source
-
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "log"
-
-    quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/backup"
-)
-
-func main() {
-    ctx := context.Background()
-
-    client, err := quicbaas.NewClient("localhost:50051")
-    if err != nil {
-        log.Fatalf("Failed to connect: %v", err)
-    }
-    defer client.Close()
-
-    // Restore from an external backup source
-    restoreResp, err := client.Backup().Restore(ctx, &backup.RestoreRequest{
-        Source: "s3://disaster-recovery/quicbaas-backup-20250115.tar.gz",
-    })
-    if err != nil {
-        log.Fatalf("Restore failed: %v", err)
-    }
-
-    if restoreResp.Restored {
-        fmt.Printf("Successfully restored in %v\n", restoreResp.Duration)
-    } else {
-        fmt.Println("Restore did not complete")
-    }
+    fmt.Printf("  Status: %s\n", restoreResp.Status)
 }
 ```
 
@@ -1501,7 +1453,6 @@ import (
     "log"
 
     quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-    "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kv"
     "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -1514,9 +1465,9 @@ func main() {
     }
     defer client.Close()
 
-    _, err = client.KV().Get(ctx, &kv.GetRequest{
+    _, err = client.KV().Get(ctx, &quicbaas.GetRequest{
         EntityType: "users",
-        Key:        "nonexistent-key",
+        ID:         999,
     })
     if err != nil {
         // Check error type using errors package
@@ -1524,13 +1475,13 @@ func main() {
             fmt.Println("Key not found - this is expected")
         } else if errors.IsInvalidInput(err) {
             fmt.Println("Invalid input provided")
-        } else if errors.IsConnectionError(err) {
+        } else if errors.IsUnavailable(err) {
             fmt.Println("Connection error - server may be unavailable")
         } else {
             // Get detailed error information
-            if qbErr, ok := err.(*errors.Error); ok {
+            if qbErr, ok := err.(*errors.QBError); ok {
                 fmt.Printf("Error code: %d\n", qbErr.Code)
-                fmt.Printf("Operation: %s\n", qbErr.Operation)
+                fmt.Printf("Operation: %s\n", qbErr.Op)
                 fmt.Printf("Message: %s\n", qbErr.Message)
             }
         }
