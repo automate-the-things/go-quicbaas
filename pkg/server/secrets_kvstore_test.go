@@ -11,6 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build !integration && raft && local && timeseries
+
 package server
 
 import (
@@ -177,6 +179,9 @@ func TestTenantSecrets_CallWithoutCallerOrTenantIsRefused(t *testing.T) {
 	} {
 		for verb, err := range everySecretVerb(ctx, svc, "app/db") {
 			require.Error(t, err, "%s: %s", name, verb)
+			if name == "no caller" {
+				assert.True(t, dberrors.Is(err, dberrors.ErrUnauthorized), "%s: %v", verb, err)
+			}
 		}
 	}
 	assert.Zero(t, resolver.calls, "no store is opened")
@@ -241,6 +246,7 @@ func TestTenantSecrets_ReadErrorWritesNothing(t *testing.T) {
 	svc := secretsServiceOver(t, srv, unreadableSecretsStore{srv.newTenantSecretsKVStore(), unreadable}).Secrets()
 	for verb, err := range everySecretVerb(callerIn(aliceTenant), svc, "app/db") {
 		require.ErrorIs(t, err, unreadable, verb)
+		assert.True(t, dberrors.Is(err, dberrors.ErrInternal), "%s: %v", verb, err)
 	}
 	assert.Empty(t, nodeSecretKeys(t, srv))
 }

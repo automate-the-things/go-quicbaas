@@ -11,11 +11,12 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build !integration && raft && local && timeseries
+
 package server
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -80,14 +81,6 @@ func embeddedSecretVerbs(tr transport.Transport) embeddedVerbs {
 		errs["delete"] = client.Delete(ctx, path)
 		return errs, returned
 	}
-}
-
-// refusedWithoutCaller reports a refusal for want of a caller. The secrets
-// service reports its store's refusal as a failed operation, so the cause is
-// looked for as well as the code.
-func refusedWithoutCaller(err error) bool {
-	var required *SecretCallerRequiredError
-	return sdkerrors.IsUnauthorized(err) || errors.As(err, &required)
 }
 
 // TestOwnStores_RefusedCallersEmbedded proves the SDK's embedded client is
@@ -169,10 +162,10 @@ func TestOwnStores_RefusedCallersEmbedded(t *testing.T) {
 				{"another tenant, bound", tenantctx.WithTenant(acme, aliceTenant), sdkerrors.IsForbidden},
 				{"another tenant, named", transport.ContextWithTenant(acme, aliceTenant), sdkerrors.IsForbidden},
 				{"no tenant", qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "bob"}), sdkerrors.IsForbidden},
-				{"no identity, naming a tenant", transport.ContextWithTenant(context.Background(), aliceTenant), refusedWithoutCaller},
+				{"no identity, naming a tenant", transport.ContextWithTenant(context.Background(), aliceTenant), sdkerrors.IsUnauthorized},
 			}
 			if !store.bareIsPlatform {
-				callers = append(callers, refusedCaller{"no identity", context.Background(), refusedWithoutCaller})
+				callers = append(callers, refusedCaller{"no identity", context.Background(), sdkerrors.IsUnauthorized})
 			}
 			for _, caller := range callers {
 				t.Run(caller.name, func(t *testing.T) {
