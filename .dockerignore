@@ -39,6 +39,9 @@ docker-compose*.yml
 # Build outputs (binaries are built inside the Docker image)
 bin/
 build/
+# The toolchain stage of build/docker/devcontainer/Dockerfile copies these two.
+!build/docker/devcontainer/npm-tar-stream.js
+!build/docker/devcontainer/npm-tar-stream_test.js
 dist/
 
 # Coverage outputs
