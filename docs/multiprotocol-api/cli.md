@@ -293,6 +293,7 @@ after the other layers, still overrides `--host`.
 
 `node` only:
 - `--discovery string`: `multicast` (default), `static`, `dns` or `kubernetes`
+  (`kubernetes` uses the static peer list)
 - `--join-addresses string`: comma-separated peers for `static` discovery
 
 ##### Examples

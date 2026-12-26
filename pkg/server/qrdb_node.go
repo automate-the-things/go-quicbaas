@@ -16,9 +16,12 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -326,6 +329,15 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	}
 	method, mok := discoveryMethodMap[cfg.Discovery.Type]
 	if !mok {
+		// Unset means static. Any other value is a mistake: running it as
+		// static would start a node that finds no peers.
+		if cfg.Discovery.Type != "" {
+			return nil, &config.ValidationError{
+				Field: "discovery.type",
+				Message: fmt.Sprintf("unknown discovery type %q; accepted values: %s",
+					cfg.Discovery.Type, strings.Join(slices.Sorted(maps.Keys(discoveryMethodMap)), ", ")),
+			}
+		}
 		method = "static"
 	}
 	qcfg.Discovery.Method = method

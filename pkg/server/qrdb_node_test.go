@@ -566,7 +566,7 @@ func TestBuildQRDBConfig_ClusterMode_DiscoveryMethodMap(t *testing.T) {
 		{"token", "token", "token"},
 		{"kubernetes_fallback", "kubernetes", "static"},
 		{"consul_fallback", "consul", "static"},
-		{"unknown_fallback", "unknown", "static"},
+		{"empty_default", "", "static"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -578,6 +578,29 @@ func TestBuildQRDBConfig_ClusterMode_DiscoveryMethodMap(t *testing.T) {
 			qcfg := mustBuildQRDBConfig(t, cfg, true)
 			assert.Equal(t, tt.wantQRDB, qcfg.Discovery.Method)
 		})
+	}
+}
+
+// TestBuildQRDBConfig_ClusterMode_UnknownDiscoveryTypeIsRefused verifies that a
+// discovery.type outside the accepted values stops the start, instead of the
+// node running as static and finding no peers.
+func TestBuildQRDBConfig_ClusterMode_UnknownDiscoveryTypeIsRefused(t *testing.T) {
+	cfg := clusterTestConfig()
+	cfg.Storage.Backend = config.StorageBackendMemory
+	cfg.Raft.NodeID = 1
+	cfg.Discovery.Type = "multicats"
+
+	qcfg, err := buildQRDBConfig(cfg, true)
+
+	require.Error(t, err)
+	assert.Nil(t, qcfg)
+	var validationErr *config.ValidationError
+	require.ErrorAs(t, err, &validationErr)
+	assert.Equal(t, "discovery.type", validationErr.Field)
+	assert.Contains(t, err.Error(), "discovery.type")
+	assert.Contains(t, err.Error(), `"multicats"`)
+	for _, accepted := range []string{"static", "multicast", "dns", "token", "kubernetes", "consul"} {
+		assert.Contains(t, err.Error(), accepted)
 	}
 }
 

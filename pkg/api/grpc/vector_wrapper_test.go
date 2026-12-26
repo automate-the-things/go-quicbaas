@@ -16,12 +16,21 @@ package grpc
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 func TestNewVectorDBWrapper(t *testing.T) {
@@ -425,4 +434,119 @@ func TestVectorDBWrapper_Health_Comprehensive(t *testing.T) {
 		assert.Equal(t, uint64(99999), resp.NodeId)
 		assert.Equal(t, "2.5.0", resp.Version)
 	})
+}
+
+// TestVectorDBWrapper_ServesEveryMethod calls every method of the VectorDB
+// service description through the registered wrapper. A method the wrapper only
+// has from the embedded UnimplementedVectorDBServer answers Unimplemented.
+func TestVectorDBWrapper_ServesEveryMethod(t *testing.T) {
+	srv, mockSvc := newMockTestServer(t)
+	// An empty request passes the validation of the methods that list
+	// namespaces, so those reach the service.
+	mockSvc.On("ListNamespaces", mock.Anything, mock.Anything).
+		Return(&service.ListNamespacesResponse{}, nil)
+
+	lis := bufconn.Listen(testBufSize)
+	grpcServer := grpc.NewServer()
+	pb.RegisterVectorDBServer(grpcServer, NewVectorDBWrapper(srv))
+	go func() { _ = grpcServer.Serve(lis) }()
+	t.Cleanup(grpcServer.Stop)
+
+	conn, err := createVectorTestClient(lis)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	desc := pb.VectorDB_ServiceDesc
+	require.NotEmpty(t, desc.Methods)
+	require.NotEmpty(t, desc.Streams)
+
+	for _, method := range desc.Methods {
+		t.Run(method.MethodName, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			err := conn.Invoke(ctx, "/"+desc.ServiceName+"/"+method.MethodName, &emptypb.Empty{}, &emptypb.Empty{})
+			requireServedByWrapper(t, method.MethodName, err)
+		})
+	}
+	for i := range desc.Streams {
+		streamDesc := &desc.Streams[i]
+		t.Run(streamDesc.StreamName, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			stream, err := conn.NewStream(ctx, streamDesc, "/"+desc.ServiceName+"/"+streamDesc.StreamName)
+			require.NoError(t, err)
+			require.NoError(t, stream.SendMsg(&emptypb.Empty{}))
+			require.NoError(t, stream.CloseSend())
+			requireServedByWrapper(t, streamDesc.StreamName, stream.RecvMsg(&emptypb.Empty{}))
+		})
+	}
+}
+
+// requireServedByWrapper fails when err says the method is not implemented, or
+// when the call did not reach a handler at all.
+func requireServedByWrapper(t *testing.T, method string, err error) {
+	t.Helper()
+	code := status.Code(err)
+	require.NotEqual(t, codes.Unimplemented, code, "VectorDBWrapper does not serve %s: %v", method, err)
+	require.NotEqual(t, codes.Unavailable, code, "%s did not reach the server: %v", method, err)
+	require.NotEqual(t, codes.DeadlineExceeded, code, "%s did not answer: %v", method, err)
+}
+
+// TestVectorDBWrapper_HybridSearch_Delegation tests the HybridSearch streaming delegation.
+func TestVectorDBWrapper_HybridSearch_Delegation(t *testing.T) {
+	srv, mockSvc := newMockTestServer(t)
+	mockSvc.On("HybridSearch", mock.Anything, mock.Anything).
+		Return(&service.HybridSearchResponse{
+			Results: []*service.VectorSearchResult{
+				{ID: 7, Score: 0.95, Metadata: map[string]interface{}{"cat": "A"}, Rank: 1},
+			},
+			TotalCandidates: 1,
+		}, nil)
+
+	// The interface is what gRPC registers and calls.
+	var wrapper pb.VectorDBServer = NewVectorDBWrapper(srv)
+	stream := NewMockHybridSearchStream(tenantctx.WithSystem(context.Background()))
+	err := wrapper.HybridSearch(&pb.HybridSearchRequest{
+		Namespace:   "test-ns",
+		QueryVector: []float32{1.0},
+		K:           10,
+	}, stream)
+
+	require.NoError(t, err)
+	msgs := stream.GetMessages()
+	require.Len(t, msgs, 1)
+	require.Len(t, msgs[0].Results, 1)
+	assert.Equal(t, "7", msgs[0].Results[0].Vector.Id)
+	assert.Equal(t, "A", msgs[0].Results[0].Vector.Metadata["cat"])
+	mockSvc.AssertExpectations(t)
+}
+
+// TestVectorDBWrapper_SearchByMetadata_Delegation tests the SearchByMetadata streaming delegation.
+func TestVectorDBWrapper_SearchByMetadata_Delegation(t *testing.T) {
+	srv, mockSvc := newMockTestServer(t)
+	mockSvc.On("SearchByMetadata", mock.Anything, mock.Anything).
+		Return(&service.SearchByMetadataResponse{
+			Results: []*service.VectorData{
+				{ID: 7, Metadata: map[string]interface{}{"category": "test"}},
+			},
+			TotalCount: 1,
+		}, nil)
+
+	// The interface is what gRPC registers and calls.
+	var wrapper pb.VectorDBServer = NewVectorDBWrapper(srv)
+	stream := NewMockSearchByMetadataStream(tenantctx.WithSystem(context.Background()))
+	err := wrapper.SearchByMetadata(&pb.SearchByMetadataRequest{
+		Namespace:       "test-ns",
+		MetadataFilters: []*pb.MetadataFilter{{Key: "category", Value: "test"}},
+	}, stream)
+
+	require.NoError(t, err)
+	msgs := stream.GetMessages()
+	require.Len(t, msgs, 1)
+	require.Len(t, msgs[0].Results, 1)
+	assert.Equal(t, "7", msgs[0].Results[0].Id)
+	assert.Equal(t, int64(1), msgs[0].TotalCount)
+	mockSvc.AssertExpectations(t)
 }

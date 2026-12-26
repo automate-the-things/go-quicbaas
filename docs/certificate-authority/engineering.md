@@ -17,7 +17,6 @@ QuicBaaS uses TLS encryption across multiple communication channels:
 | Client-Server (REST) | HTTPS connections to the REST API | `security.tls_*` |
 | Client-Server (gRPC) | Secure gRPC connections | `server.grpc_*` |
 | Inter-Node Raft | Cluster consensus communication | `raft.mtls.*` |
-| QUIC Transport | UDP-based encrypted transport | `server.quic_*` |
 | Redis L2 Cache | TLS to external Redis cache | `cache.l2_*` |
 | Tracing/Telemetry | Secure export of traces/metrics | Per-exporter config |
 
@@ -127,23 +126,6 @@ openssl s_client -connect localhost:8080 -servername quicbaas.example.com
 # Make HTTPS request
 curl --cacert /etc/quicbaas/certs/ca.crt https://localhost:8080/health
 ```
-
-### QUIC TLS Settings
-
-QUIC transport requires TLS 1.3:
-
-```yaml
-server:
-  quic_enabled: true
-  quic_port: 443
-
-security:
-  tls_enabled: true
-  tls_cert_file: "/etc/quicbaas/certs/server.crt"
-  tls_key_file: "/etc/quicbaas/certs/server.key"
-```
-
-QUIC automatically uses TLS 1.3 and does not support older versions.
 
 ## Mutual TLS (mTLS)
 
