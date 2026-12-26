@@ -16,7 +16,7 @@ env:
   # A new TRIVY_VERSION or GO_VERSION in pkg/version/toolchain.mk needs a new
   # tag and digest here; test/buildgates checks the tags.
   TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
-  GO_BUILD_IMAGE: golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
+  GO_TOOLCHAIN_IMAGE: golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
   REGISTRY: ${{ vars.REGISTRY || 'ghcr.io' }}
   # Images go under this repository's own package namespace
   # (<registry>/<owner>/<repo>/<image>, lower-cased by create-release), the
@@ -174,155 +174,45 @@ jobs:
           - platform: linux/amd64
             arch: amd64
             variant: standard
-            fips: false
           - platform: linux/arm64
             arch: arm64
             variant: standard
-            fips: false
           # FIPS 140-3 compliant builds (Linux only, uses GOFIPS140)
           - platform: linux/amd64
             arch: amd64
             variant: fips
-            fips: true
           - platform: linux/arm64
             arch: arm64
             variant: fips
-            fips: true
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          platforms: ${{ matrix.platform }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build binaries in native container
+      - name: Build binaries
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          VARIANT: ${{ matrix.variant }}
         run: |
-          # Create a build script
-          cat > build.sh << 'EOF'
-          #!/bin/bash
-          set -e
+          # The image has no git, so the commit and its time are read here.
+          # Each is an assignment of its own: a failure stops the step.
+          GIT_COMMIT=$(git rev-parse HEAD)
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 
-          # Install build dependencies. file: used by the "Verify binaries
-          # are statically linked" step below -- without it, `set -e` aborts
-          # the whole script there (on "file: command not found") even
-          # though both binaries already built successfully.
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            build-essential \
-            ca-certificates \
-            git \
-            file
-
-          # Build information
-          VERSION="${VERSION}"
-          GOARCH="${GOARCH}"
-          WITH_FIPS="${WITH_FIPS}"
-
-          # Handle FIPS builds (uses Go's built-in FIPS 140-3 mode)
-          if [ "$WITH_FIPS" = "true" ]; then
-            export GOFIPS140=v1.0.0
-            echo "Building FIPS 140-3 compliant binaries with GOFIPS140=v1.0.0"
-            echo "Note: Using static linking with CGO_ENABLED=0"
-          else
-            echo "Building standard binaries"
-          fi
-
-          # Static linking flags
-          LDFLAGS="-X github.com/jeremyhahn/go-quicbaas/pkg/version.Version=${VERSION} -X github.com/jeremyhahn/go-quicbaas/pkg/version.BuildTime=${DATE} -X github.com/jeremyhahn/go-quicbaas/pkg/version.GitCommit=${COMMIT} -s -w"
-
-          echo "Building for linux/${GOARCH} with CGO_ENABLED=0"
-
-          mkdir -p /src/dist
-
-          # Build daemon
-          # gms_pure_go: these are CGO_ENABLED=0 builds, and
-          # dolthub/go-mysql-server's internal/regex has no file satisfying
-          # `cgo && !gms_pure_go` without cgo, so the link fails on "build
-          # constraints exclude all Go files". Same tag the Makefile sets.
-          echo "Building quicbaasd..."
-          CGO_ENABLED=0 go build -tags gms_pure_go -buildvcs=false -ldflags="${LDFLAGS}" \
-            -o /src/dist/quicbaasd \
-            ./cmd/quicbaasd
-
-          # Build CLI
-          echo "Building quicbaas CLI..."
-          CGO_ENABLED=0 go build -tags gms_pure_go -buildvcs=false -ldflags="${LDFLAGS}" \
-            -o /src/dist/quicbaas \
-            ./cmd/quicbaas
-
-          # Verify binaries are statically linked
-          echo ""
-          echo "Verifying static builds..."
-          for binary in /src/dist/*; do
-            echo "Checking $binary:"
-            file "$binary"
-            ldd "$binary" 2>&1 || echo "  ✓ Static binary (no dynamic dependencies)"
-            echo ""
-          done
-
-          # Set permissions
-          chmod +x /src/dist/*
-          EOF
-
-          chmod +x build.sh
-
-          # Run the build in a native container for the target architecture.
+          # Every leg cross-compiles in the one digest-pinned image.
           CID=$(docker create \
-            --platform=${{ matrix.platform }} \
             -w /src \
-            -e VERSION="${{ needs.create-release.outputs.version }}" \
-            -e COMMIT="${{ github.sha }}" \
-            -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            -e GOARCH="${{ matrix.arch }}" \
-            -e WITH_FIPS="${{ matrix.fips }}" \
-            "$GO_BUILD_IMAGE" \
-            bash /src/build.sh)
+            -e VERSION="$VERSION" \
+            -e GIT_COMMIT="$GIT_COMMIT" \
+            -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            "$GO_TOOLCHAIN_IMAGE" \
+            sh scripts/release-build.sh dist linux "$ARCH" "$VARIANT")
           docker cp . "$CID":/src
           docker start -a "$CID"
-          mkdir -p dist
-          docker cp "$CID":/src/dist/. ./dist/
+          docker cp "$CID":/src/dist/. .
           docker rm "$CID" >/dev/null
 
-          # Verify binaries were created
-          echo "Build artifacts:"
-          ls -lh dist/
-
-      - name: Prepare release assets
-        run: |
-          # Set variant suffix based on build type
-          if [ "${{ matrix.variant }}" = "fips" ]; then
-            VARIANT_SUFFIX="-fips"
-          else
-            VARIANT_SUFFIX=""
-          fi
-
-          VERSION="${{ needs.create-release.outputs.version }}"
-          ARCH="${{ matrix.arch }}"
-
-          # Create renamed binaries with platform/variant info
-          cd dist
-
-          for binary in quicbaasd quicbaas; do
-            if [ -f "$binary" ]; then
-              # Create binary with full name including platform/arch/variant
-              NEW_NAME="${binary}-${VERSION}-linux-${ARCH}${VARIANT_SUFFIX}"
-              cp "$binary" "../${NEW_NAME}"
-
-              # Generate SHA256 for individual binary
-              cd ..
-              sha256sum "${NEW_NAME}" > "${NEW_NAME}.sha256"
-              cd dist
-            fi
-          done
-
-          cd ..
-
-          echo "Created release assets:"
+          echo "Release assets:"
           ls -lh quicbaasd-* quicbaas-*
 
       - name: Upload release assets
@@ -346,67 +236,30 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Build darwin binaries
+      - name: Build binaries
         env:
-          GOOS: darwin
-          GOARCH: ${{ matrix.arch }}
-          CGO_ENABLED: 0
           VERSION: ${{ needs.create-release.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          LDFLAGS="-X github.com/jeremyhahn/go-quicbaas/pkg/version.Version=${VERSION} -X github.com/jeremyhahn/go-quicbaas/pkg/version.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X github.com/jeremyhahn/go-quicbaas/pkg/version.GitCommit=${{ github.sha }} -s -w"
+          # The image has no git, so the commit and its time are read here.
+          # Each is an assignment of its own: a failure stops the step.
+          GIT_COMMIT=$(git rev-parse HEAD)
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 
-          mkdir -p dist
+          # Every leg cross-compiles in the one digest-pinned image.
+          CID=$(docker create \
+            -w /src \
+            -e VERSION="$VERSION" \
+            -e GIT_COMMIT="$GIT_COMMIT" \
+            -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            "$GO_TOOLCHAIN_IMAGE" \
+            sh scripts/release-build.sh dist darwin "$ARCH" standard)
+          docker cp . "$CID":/src
+          docker start -a "$CID"
+          docker cp "$CID":/src/dist/. .
+          docker rm "$CID" >/dev/null
 
-          echo "Building for darwin/${{ matrix.arch }} with CGO_ENABLED=0"
-
-          # gms_pure_go: the same tag as the linux binaries of this release.
-          # Build daemon
-          echo "Building quicbaasd..."
-          go build -tags gms_pure_go -buildvcs=false -ldflags="${LDFLAGS}" \
-            -o dist/quicbaasd \
-            ./cmd/quicbaasd
-
-          # Build CLI
-          echo "Building quicbaas..."
-          go build -tags gms_pure_go -buildvcs=false -ldflags="${LDFLAGS}" \
-            -o dist/quicbaas \
-            ./cmd/quicbaas
-
-          # Verify binaries
-          echo "Build artifacts:"
-          ls -lh dist/
-          file dist/*
-
-      - name: Prepare release assets
-        run: |
-          VERSION="${{ needs.create-release.outputs.version }}"
-          ARCH="${{ matrix.arch }}"
-
-          # Create renamed binaries with platform info
-          cd dist
-
-          for binary in quicbaasd quicbaas; do
-            if [ -f "$binary" ]; then
-              # Create binary with full name including platform/arch
-              NEW_NAME="${binary}-${VERSION}-darwin-${ARCH}"
-              cp "$binary" "../${NEW_NAME}"
-
-              # Generate SHA256 for individual binary
-              cd ..
-              shasum -a 256 "${NEW_NAME}" > "${NEW_NAME}.sha256"
-              cd dist
-            fi
-          done
-
-          cd ..
-
-          echo "Created release assets:"
+          echo "Release assets:"
           ls -lh quicbaasd-* quicbaas-*
 
       - name: Upload release assets

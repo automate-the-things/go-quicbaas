@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -61,6 +62,7 @@ type releaseWorkflow struct {
 		} `yaml:"push"`
 	} `yaml:"on"`
 	Permissions any                   `yaml:"permissions"`
+	Env         map[string]string     `yaml:"env"`
 	Jobs        map[string]releaseJob `yaml:"jobs"`
 }
 
@@ -147,6 +149,64 @@ func imagePushed(j releaseJob, dockerfile, image string) bool {
 		}
 	}
 	return meta && push
+}
+
+// shellCommentRe is a comment that takes a whole line of a script.
+var shellCommentRe = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
+
+// inlineBuilds is what a release build job must leave to
+// scripts/release-build.sh (#3809).
+var inlineBuilds = []struct {
+	what string
+	re   *regexp.Regexp
+}{
+	{"go build", regexp.MustCompile(`\bgo[\s\\]+build\b`)},
+	{"-ldflags", regexp.MustCompile(`-ldflags`)},
+	{"a pkg/version stamp", regexp.MustCompile(`pkg/version\.`)},
+	{"date", regexp.MustCompile("(?m)(?:^|[\\s;|&(/`])date(?:[\\s;|&)`]|$)")},
+}
+
+// releaseBuildProblems lists what keeps a job from building its binaries with
+// scripts/release-build.sh alone, in the one digest-pinned toolchain image.
+func releaseBuildProblems(name string, job releaseJob) []string {
+	const image = `"$GO_TOOLCHAIN_IMAGE"`
+	var problems, operands []string
+	add := func(p string) { problems = append(problems, "job "+name+" "+p) }
+	callsScript := false
+	for _, st := range job.Steps {
+		for _, action := range []string{"docker/setup-qemu-action", "actions/setup-go"} {
+			if strings.HasPrefix(st.Uses, action+"@") {
+				add("sets up " + action + ": its binaries cross-compile in GO_TOOLCHAIN_IMAGE")
+			}
+		}
+		script := shellCommentRe.ReplaceAllString(st.Run, "")
+		callsScript = callsScript || strings.Contains(script, "scripts/release-build.sh")
+		for _, b := range inlineBuilds {
+			if b.re.MatchString(script) {
+				add("runs " + b.what + " in step " + st.Name + ": scripts/release-build.sh does that")
+			}
+		}
+		if strings.Contains(script, "--platform") {
+			add("passes --platform in step " + st.Name + ": every leg cross-compiles on the runner's platform")
+		}
+		ops, err := imageOperands(st.Run)
+		if err != nil {
+			add("step " + st.Name + ": " + err.Error())
+		}
+		operands = append(operands, ops...)
+	}
+	if !callsScript {
+		add("does not call scripts/release-build.sh")
+	}
+	if len(operands) != 1 {
+		add("has " + strconv.Itoa(len(operands)) + " docker create or docker run commands, want 1")
+	}
+	for _, op := range operands {
+		if op != image {
+			add("builds in " + op + ", not in " + image)
+		}
+	}
+	return problems
 }
 
 // releaseProblems lists what keeps the release workflow from publishing a
@@ -258,6 +318,13 @@ func releaseProblems(raw []byte) []string {
 		}
 	}
 
+	if img := wf.Env["GO_TOOLCHAIN_IMAGE"]; !digestPinnedRe.MatchString(img) {
+		add("env GO_TOOLCHAIN_IMAGE is " + strconv.Quote(img) + ", not name:tag@sha256:<digest>")
+	}
+	for _, name := range []string{"build-binaries", "build-darwin-binaries"} {
+		problems = append(problems, releaseBuildProblems(name, wf.Jobs[name])...)
+	}
+
 	sdk := wf.Jobs["build-sdk"]
 	packs, checks := false, false
 	for _, st := range sdk.Steps {
@@ -303,6 +370,11 @@ func TestReleasePublishesACompleteAlphaPreRelease(t *testing.T) {
 }
 
 func TestReleaseProblemsCatchesRegressions(t *testing.T) {
+	const (
+		buildStep   = "      - name: Build binaries\n"
+		startBuild  = "          docker start -a \"$CID\"\n"
+		darwinSteps = "        arch: [amd64, arm64]\n    steps:\n"
+	)
 	raw := string(readRelease(t))
 	mutations := []struct {
 		name, old, new, want string
@@ -318,6 +390,11 @@ func TestReleaseProblemsCatchesRegressions(t *testing.T) {
 		{"no linux checksum", "            quicbaasd-${{ needs.create-release.outputs.version }}-linux-${{ matrix.arch }}${{ matrix.variant == 'fips' && '-fips' || '' }}.sha256\n", "", "-linux-"},
 		{"draft release", "draft: false", "draft: true", "pre-release"},
 		{"no alpha tags", "      - 'v*'\n", "      - 'v[0-9]*.[0-9]*.[0-9]'\n", "does not match"},
+		{"inline go build", startBuild, startBuild + "          go build -o dist/quicbaasd ./cmd/quicbaasd\n", "job build-binaries runs go build"},
+		{"clock stamp", "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)", "SOURCE_DATE_EPOCH=$(date +%s)", "job build-binaries runs date"},
+		{"QEMU back", buildStep, "      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0\n" + buildStep, "job build-binaries sets up docker/setup-qemu-action"},
+		{"setup-go back", darwinSteps, darwinSteps + "      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0\n", "job build-darwin-binaries sets up actions/setup-go"},
+		{"toolchain image by tag", "-alpine@sha256:", "-alpine-", "env GO_TOOLCHAIN_IMAGE is"},
 	}
 	for _, m := range mutations {
 		t.Run(m.name, func(t *testing.T) {
