@@ -70,6 +70,9 @@ Where a point is consumed is one of two values:
 - `node`: the node agent, or another unit on that node, asks, and receives
   the provider on that same node. The call never leaves the node.
 
+A point's registration names one of the two, or both where its contract is
+consumed in both places.
+
 A plugin is one kind of thing, installed once into the deployment. Where its
 code runs follows from the placement each of its units states
 ([manifest](../plugin-manifest/engineering.md) §3) and from where the points
@@ -89,7 +92,7 @@ it provides are consumed.
 | Identity providers | The identity provider contract (`identity-provider`): verify a login, onboard and offboard a tenant, report health; claims only, no call that writes a role | any |
 | Provider points | One for each safe class, as data: the class, its contract, its suite and the publisher classes allowed. go-quicbaas has points for DNS records, for notification and for inference (chat, embeddings, the model inventory, health); a layer above registers its own through `sdk/go`. A provider plugin passes its class's suite before it is admitted and receives its own credential and the request, never a key, a stored secret or a tenant's plaintext. A secret-store provider is admitted only with custody class `provider-envelope`; a request to register a key-store, seal-strategy, verifier-format or storage provider is refused with a typed error (plan [3577](../plans/3577.md)) | verified |
 | Front end | The plugin's web application, framed by a console (§9) | any |
-| Inspection engines | The contract of the point `inspection-engine`: each request and response of a tenant's inspected traffic, answered with a verdict ([traffic inspection](../traffic-inspection/engineering.md) §7). Consumed at `node`; granted only by the tenant | verified |
+| Inspection engines | The contract of the point `inspection-engine`: each request and response of a tenant's inspected traffic, answered with a verdict ([traffic inspection](../traffic-inspection/engineering.md) §7). Consumed at `node`, and at `cluster` by the member that sends a request with a secret's handle, which hands the request over with the secret redacted at the place it put it, and no response body; granted only by the tenant | verified |
 | Platform extension points | Registered by go-trusted-platform through `sdk/go`: network functions, compute drivers, node-image recipes | per point |
 
 Not extension points:
@@ -493,7 +496,10 @@ Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
   most 32 MiB each way and runs at most 5 minutes.
 - A request with a handle is held to the same rules by method and path, the
   same budgets and the same record as an inspected connection; nothing is
-  minted, because the member is the TLS client.
+  minted, because the member is the TLS client. The member hands the
+  request to the tenant's inspection engines as well, with the secret
+  redacted at the place it put it, and hands over no response body
+  ([traffic inspection](../traffic-inspection/engineering.md) §7).
 - A plugin compiled in is part of the daemon and takes a provider's
   credential from go-xkms `provider-identity`; it holds no handle.
 
