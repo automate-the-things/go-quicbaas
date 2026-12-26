@@ -1434,11 +1434,6 @@ func TestValidateSDLC_RefusesTheZerosThatMeanNever(t *testing.T) {
 			func(c *SDLCConfig) { c.Surfacing.PostTimeout = SDLCSurfacingMaxPostTimeout + 1 },
 			"sdlc.surfacing.post_timeout",
 		},
-		"no inference provider": {func(c *SDLCConfig) { c.Inference.Providers = nil }, "sdlc.inference.providers"},
-		"unnamed inference provider": {
-			func(c *SDLCConfig) { c.Inference.Providers = []SDLCInferenceProvider{{ID: " "}} },
-			"sdlc.inference.providers[0].id",
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := base()
@@ -1446,6 +1441,28 @@ func TestValidateSDLC_RefusesTheZerosThatMeanNever(t *testing.T) {
 			err := Validate(cfg)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.field)
+		})
+	}
+}
+
+// TestValidateSDLC_LeavesInferenceToTheModule proves the load passes an
+// enabled module's inference configuration, even one with no provider, to the
+// module, whose start refuses it with sdlc.ErrNoInferenceProvider. Refused
+// here, the boot would stop on a message that carries neither.
+func TestValidateSDLC_LeavesInferenceToTheModule(t *testing.T) {
+	for name, providers := range map[string][]SDLCInferenceProvider{
+		"none":    nil,
+		"unnamed": {{ID: " "}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			tmp := t.TempDir()
+			cfg.Storage.DataDir = tmp
+			cfg.Storage.WALDir = filepath.Join(tmp, "wal")
+			cfg.SDLC.Enabled = true
+			cfg.SDLC.Webhook.PublicURL = "https://factory.test"
+			cfg.SDLC.Inference.Providers = providers
+			require.NoError(t, Validate(cfg), "sdlc.inference is the module's to refuse")
 		})
 	}
 }
