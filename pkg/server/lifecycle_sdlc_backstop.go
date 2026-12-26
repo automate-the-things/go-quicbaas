@@ -101,12 +101,13 @@ func (s *Server) startSDLCBackstops(triage, review, unblock sdlcBackstopSweeper)
 
 // sdlcBackstopTenants is the tenant source the backstops walk.
 func (s *Server) sdlcBackstopTenants() (orchestration.TenantLister, bool) {
-	if s.iamComponents == nil || s.iamComponents.GetTenantManager() == nil {
+	tenants := (profileHost{s}).Tenants()
+	if tenants == nil {
 		s.logger.Info("sdlc: backstops not started: no tenant manager to enumerate tenants " +
 			"(webhook-driven triage and review are unaffected)")
 		return nil, false
 	}
-	return &iamTenantLister{tenants: s.iamComponents.GetTenantManager()}, true
+	return tenants, true
 }
 
 // runSDLCBackstops starts the loop: one pass each at boot, then on each

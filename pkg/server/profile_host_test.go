@@ -25,6 +25,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
@@ -254,6 +255,60 @@ func TestProfileHost_RefusesWhatTheNodeDoesNotHave(t *testing.T) {
 	shard, err := profileHost{srv}.PlatformShard()
 	require.NoError(t, err)
 	require.NotNil(t, shard)
+}
+
+// TestProfileHost_AnswersNilForWhatTheNodeDoesNotHave: an accessor of an
+// absent part answers a bare nil, which a profile's own nil check sees. A nil
+// pointer in the interface would pass that check.
+func TestProfileHost_AnswersNilForWhatTheNodeDoesNotHave(t *testing.T) {
+	srv := &Server{config: config.DefaultConfig(), logger: buildTestLogger(t)}
+	host := profileHost{srv}
+	require.True(t, host.TaskStore() == nil)
+	require.True(t, host.TenantBarrier() == nil)
+	require.True(t, host.Tenants() == nil)
+	require.True(t, host.FleetRegistry() == nil)
+	require.Nil(t, host.ContainerRuntime())
+
+	srv.iamComponents = &iamComponents{}
+	require.True(t, host.Tenants() == nil, "IAM without a tenant manager lists no tenants")
+
+	var unavailable *profile.HostUnavailableError
+	_, err := host.PlatformTransactor()
+	require.ErrorAs(t, err, &unavailable)
+	var notRunning *orchestration.TaskSourcePollerConfigError
+	require.ErrorAs(t, host.NudgeProject(context.Background(), "acme", "web"), &notRunning)
+}
+
+func TestProfileHost_AnswersTheServersOwn(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Raft.NodeID = 7
+	tasks := orchestration.NewInMemoryTaskStore()
+	fleet := orchestration.NewInMemoryFleetRegistry()
+	engine := &orchestration.ExecContainerRuntime{}
+	host := profileHost{&Server{
+		config:               cfg,
+		logger:               buildTestLogger(t),
+		orchTaskStore:        tasks,
+		fleetRegistry:        fleet,
+		orchContainerRuntime: engine,
+		iamComponents:        &iamComponents{tenantManager: catalogTenantManager{}},
+	}}
+	require.Same(t, tasks, host.TaskStore())
+	require.Same(t, fleet, host.FleetRegistry())
+	require.Same(t, engine, host.ContainerRuntime())
+	require.Equal(t, "quicbaasd-node-7", host.NodeName())
+	require.Equal(t, &iamTenantLister{tenants: catalogTenantManager{}}, host.Tenants())
+
+	guard, err := host.ExecutionGuard()
+	require.NoError(t, err)
+	var refused *orchestration.CommandRefusedError
+	require.ErrorAs(t, guard.CheckCommand("tests pass", "make test"), &refused)
+}
+
+func TestProfileHost_PlatformTransactorOnASingleNode(t *testing.T) {
+	transactor, err := profileHost{serverWithPlatformStore(t)}.PlatformTransactor()
+	require.NoError(t, err)
+	require.IsType(t, &cas.LocalTransactor{}, transactor)
 }
 
 // TestOrchestrationStartup_ProfileOrder: enabled profiles register before the
