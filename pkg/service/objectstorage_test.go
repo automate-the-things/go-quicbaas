@@ -450,6 +450,12 @@ func (m *objstoreMockBackendManager) RegisterBackend(name string, cfg *catalog.B
 	return nil
 }
 
+func (m *objstoreMockBackendManager) ReplaceBackend(string, *catalog.BackendConfig) error { return nil }
+
+func (m *objstoreMockBackendManager) SetBackendAttributes(string, bool, catalog.StorageTier) error {
+	return nil
+}
+
 func (m *objstoreMockBackendManager) UnregisterBackend(name string) error {
 	return nil
 }

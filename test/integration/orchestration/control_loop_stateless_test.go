@@ -727,51 +727,29 @@ func TestControlLoop_Stateless_StartJobAndStatus(t *testing.T) {
 	require.NotNil(t, resp)
 	assert.NotEmpty(t, resp.JobID, "job ID must not be empty")
 
-	// Poll for status. We expect the job to reach at least the decomposing
-	// state. Ollama may not produce valid JSON for decomposition, so the job
-	// might fail at decomposition. Either outcome validates the infrastructure.
+	// Poll until the job leaves the initializing state. The test model may not
+	// produce a valid plan, so a terminal failed state is allowed.
 	pollCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
-	var lastStatus *orchestration.JobStatus
-	reachedDecomposing := false
-
 	for {
+		status, statusErr := svc.GetJobStatus(ctx, tenantID, resp.JobID)
+		require.NoError(t, statusErr, "a started job has a status from the start")
+		require.NotNil(t, status)
+		require.Equal(t, resp.JobID, status.JobID)
+		require.Equal(t, tenantID, status.TenantID)
+
+		if status.State != orchestration.JobStateInitializing {
+			return
+		}
+
 		select {
 		case <-pollCtx.Done():
-			// Timeout - check what we got.
-			if lastStatus != nil {
-				t.Logf("final job state: %s", lastStatus.State)
-			}
-			// As long as we got past initializing, the infrastructure works.
-			if reachedDecomposing {
-				return
-			}
-			require.NotNil(t, lastStatus, "should have received at least one status update")
-			return
+			require.FailNow(t, "the job did not leave the initializing state before the timeout")
 		case <-ticker.C:
-			status, statusErr := svc.GetJobStatus(ctx, tenantID, resp.JobID)
-			if statusErr != nil {
-				t.Logf("GetJobStatus returned error (may be expected): %v", statusErr)
-				continue
-			}
-			lastStatus = status
-			t.Logf("job %s state: %s (iteration %d)", status.JobID, status.State, status.Iteration)
-
-			if status.State == orchestration.JobStateDecomposing ||
-				status.State == orchestration.JobStateScheduling ||
-				status.State == orchestration.JobStateAssigning ||
-				status.State == orchestration.JobStateExecuting {
-				reachedDecomposing = true
-			}
-
-			if orchestration.IsTerminalJobState(status.State) {
-				t.Logf("job reached terminal state: %s", status.State)
-				return
-			}
 		}
 	}
 }
@@ -789,7 +767,7 @@ func TestControlLoop_Stateless_StartJobAndStatus_MissingDescription(t *testing.T
 		TenantID:    tenantID,
 		Description: "",
 	})
-	require.Error(t, err, "StartJob without description should fail")
+	require.ErrorIs(t, err, orchestration.ErrTaskRequired, "StartJob without description should fail")
 }
 
 // =============================================================================
@@ -797,7 +775,7 @@ func TestControlLoop_Stateless_StartJobAndStatus_MissingDescription(t *testing.T
 // =============================================================================
 
 // TestControlLoop_Stateless_CancelJob verifies that a running job can be
-// cancelled and subsequently reports a terminal state.
+// cancelled and that its record is gone when CancelJob returns.
 func TestControlLoop_Stateless_CancelJob(t *testing.T) {
 	requireOllama(t)
 
@@ -819,31 +797,13 @@ func TestControlLoop_Stateless_CancelJob(t *testing.T) {
 	err = svc.CancelJob(ctx, tenantID, resp.JobID)
 	require.NoError(t, err, "CancelJob should succeed")
 
-	// Wait briefly for the cancellation to propagate, then verify status.
-	pollCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	// CancelJob removes the job record before it returns, and this service has
+	// no key-value store that would keep the final status.
+	_, err = svc.GetJobStatus(ctx, tenantID, resp.JobID)
+	require.ErrorIs(t, err, orchestration.ErrJobNotFound, "a cancelled job must have no status")
 
-	ticker := time.NewTicker(1 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-pollCtx.Done():
-			// Timeout is acceptable; the job may already be cleaned up.
-			return
-		case <-ticker.C:
-			status, statusErr := svc.GetJobStatus(ctx, tenantID, resp.JobID)
-			if statusErr != nil {
-				// Job may already be cleaned up.
-				t.Logf("GetJobStatus after cancel returned error: %v", statusErr)
-				return
-			}
-			if orchestration.IsTerminalJobState(status.State) {
-				t.Logf("job reached terminal state after cancel: %s", status.State)
-				return
-			}
-		}
-	}
+	err = svc.CancelJob(ctx, tenantID, resp.JobID)
+	require.ErrorIs(t, err, orchestration.ErrJobNotFound, "a cancelled job cannot be cancelled again")
 }
 
 // TestControlLoop_Stateless_CancelJob_NotFound verifies that cancelling a
@@ -854,7 +814,7 @@ func TestControlLoop_Stateless_CancelJob_NotFound(t *testing.T) {
 	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
 
 	err := svc.CancelJob(ctx, tenantID, "nonexistent-job-id")
-	require.Error(t, err, "cancelling a non-existent job should fail")
+	require.ErrorIs(t, err, orchestration.ErrJobNotFound, "cancelling a non-existent job should fail")
 }
 
 // =============================================================================
