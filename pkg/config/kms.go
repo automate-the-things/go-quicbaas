@@ -377,6 +377,17 @@ func (c *KMSConfig) Validate() error {
 		}
 	}
 
+	// Validate every enabled backend name, so a misspelt one is refused here
+	// instead of being dropped when the backends are registered
+	for _, b := range c.EnabledBackends {
+		if _, ok := validBackendTypes[b]; !ok {
+			return &ValidationError{
+				Field:   "kms.enabled_backends",
+				Message: "invalid backend type: " + string(b),
+			}
+		}
+	}
+
 	// A FIPS-activated process cannot serve an unapproved DEK algorithm, so a
 	// deployment that asks for one fails at startup rather than at its first
 	// key operation
