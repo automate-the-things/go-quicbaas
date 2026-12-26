@@ -214,8 +214,15 @@ diff_block = step_block(PRE, "Is every changed file docs or markdown?")
 for line in ("REF: ${{ github.ref }}", "BEFORE: ${{ github.event.before }}"):
     check("\n          " + line in diff_block, f"I2 the diff step reads {line}")
 check("\n          fetch-depth: 0\n" in PRE, "I3 preflight's checkout has the full history")
-for job in ("toolchain", "lint-secure-analyzer", "lint-vet"):
-    check(f" && {NOT_PUSH}" in job_if(job) and "||" not in job_if(job), f"I4 {job} skips on a docs-only push")
+# CUSTOMIZE (go-quicbaas, #4067): the two lint jobs carry the short pull request
+# run's term too. It is `and`ed whole, in its parentheses, so only that exact
+# term may hold an `||`.
+SHORT_RUN = (" && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true'"
+             " || contains(github.event.pull_request.labels.*.name, 'ci:full'))")
+for job, term in (("toolchain", ""), ("lint-secure-analyzer", SHORT_RUN), ("lint-vet", SHORT_RUN)):
+    cond = job_if(job)
+    check(f" && {NOT_PUSH}" in cond and term in cond and "||" not in cond.replace(term, "", 1),
+          f"I4 {job} skips on a docs-only push", cond)
 for step in ("Pull the toolchain image from the registry cache", "Build the toolchain image"):
     cond = step_if(step_block(LINT, step))
     check(NOT_PUSH in cond and "||" not in cond, f"I5 lint: `{step}` skips on a docs-only push")

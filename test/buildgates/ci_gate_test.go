@@ -455,12 +455,23 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	const verdictRun = "needs.preflight.outputs.verdict == 'run'"
 	tiers := gateChecks(gate)
 	for _, j := range order {
-		if j == gateJobName || nonGatingJobs[j] {
-			continue
-		}
 		cond := ""
 		if m := regexp.MustCompile(`(?m)^    if: (.*)$`).FindStringSubmatch(bodies[j]); m != nil {
 			cond = m[1]
+		}
+		// #4067: exactly the queue jobs carry the queue term, as one more
+		// top-level `&&`. Without it, each class check below is unchanged.
+		if queueTermJobs[j] {
+			if strings.Count(cond, " && "+queueTerm+" }}") != 1 {
+				t.Errorf("job %q runs in the merge queue but its `if:` (%s) does not end in && %s", j, cond, queueTerm)
+			}
+			cond = strings.Replace(cond, " && "+queueTerm, "", 1)
+		}
+		if strings.Contains(cond, queueTerm) {
+			t.Errorf("job %q's `if:` (%s) has the queue term out of place; only a queue job carries it, once", j, cond)
+		}
+		if j == gateJobName || nonGatingJobs[j] {
+			continue
 		}
 		switch tiers[j] {
 		case "pr":
