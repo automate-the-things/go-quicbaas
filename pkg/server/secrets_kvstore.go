@@ -18,7 +18,6 @@ import (
 	"errors"
 	"strings"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -64,9 +63,9 @@ func (e *SecretCallerRequiredError) Error() string {
 // own work (auth.NewSystemContext). Both are checked before a store is opened.
 type tenantSecretsKVStore struct {
 	store *tenantRoutingKVStore
-	// separateTenants lists the tenants with a store of their own, which a
-	// listing of the shared store does not reach.
-	separateTenants func(ctx context.Context) ([]string, error)
+	// tenants lists the node's tenants, whose stores the platform's sweep
+	// visits one by one: the system tenant's store holds none of their keys.
+	tenants func(ctx context.Context) ([]string, error)
 	// skipped is told of a tenant a sweep could not list.
 	skipped func(tenantID string, err error)
 }
@@ -76,30 +75,28 @@ var _ secrets.KVStoreWriter = (*tenantSecretsKVStore)(nil)
 // newTenantSecretsKVStore returns the store the secrets backend runs on.
 func (s *Server) newTenantSecretsKVStore() *tenantSecretsKVStore {
 	return &tenantSecretsKVStore{
-		store:           s.ownTenantStore(),
-		separateTenants: s.separateStoreTenants,
+		store:   s.ownTenantStore(),
+		tenants: s.secretTenants,
 		skipped: func(tenantID string, err error) {
 			s.logger.Warnf("secrets: tenant %s is left out of the sweep: %v", tenantID, err)
 		},
 	}
 }
 
-// separateStoreTenants lists the tenants whose records are not in the shared
-// store.
-func (s *Server) separateStoreTenants(ctx context.Context) ([]string, error) {
+// secretTenants lists the node's tenants without the system tenant. A node
+// that runs no tenant service yet cannot say which tenants it has, and the
+// error says so.
+func (s *Server) secretTenants(ctx context.Context) ([]string, error) {
 	if s.tenantUnsealRouter == nil {
-		return nil, nil
+		return nil, errTenantServiceUnavailable
 	}
 	infos, err := s.tenantUnsealRouter.ListTenants(ctx)
-	if errors.Is(err, errTenantServiceUnavailable) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	ids := make([]string, 0, len(infos))
 	for i := range infos {
-		if infos[i].ID != "" && infos[i].EffectiveIsolationType() != qrdbtenant.IsolationPrefix {
+		if !qrdbsdk.IsSystemTenant(infos[i].ID) {
 			ids = append(ids, infos[i].ID)
 		}
 	}
@@ -176,10 +173,10 @@ func (s *tenantSecretsKVStore) Delete(ctx context.Context, key string) error {
 // Scan iterates the pairs under prefix.
 //
 // A prefix inside a tenant's keys reads that tenant's store. Any other prefix
-// reads the platform's secrets and leaves out the tenants' keys that share its
-// store, except for the platform's own sweep (auth.NewSystemContext), which
-// gets the keys of every tenant. A tenant that cannot be read, such as a
-// sealed one, is reported and does not stop the sweep.
+// reads the platform's secrets only, except for the platform's own sweep
+// (auth.NewSystemContext), which then gets the keys of every tenant. A tenant
+// that cannot be read, such as a sealed one, is reported and does not stop the
+// sweep.
 func (s *tenantSecretsKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	path := strings.TrimPrefix(prefix, secretsKeyRoot)
 	scoped, err := s.scope(ctx, "scan", prefix)
@@ -189,22 +186,21 @@ func (s *tenantSecretsKVStore) Scan(ctx context.Context, prefix string, fn func(
 	if _, ok := secretPathTenant(path); ok {
 		return secretStoreError(s.store.Scan(scoped, prefix, fn))
 	}
-	sweep := auth.IsSystemContext(ctx)
 	err = s.store.Scan(scoped, prefix, func(key string, value []byte) error {
-		if _, ok := secretPathTenant(strings.TrimPrefix(key, secretsKeyRoot)); ok && !sweep {
+		if _, ok := secretPathTenant(strings.TrimPrefix(key, secretsKeyRoot)); ok {
 			return nil
 		}
 		return fn(key, value)
 	})
-	if err != nil || !sweep || !strings.HasPrefix(secretsTenantRoot, path) {
+	if err != nil || !auth.IsSystemContext(ctx) || !strings.HasPrefix(secretsTenantRoot, path) {
 		return secretStoreError(err)
 	}
-	return s.scanSeparate(ctx, fn)
+	return s.scanTenants(ctx, fn)
 }
 
-// scanSeparate iterates the secrets of each tenant with a store of its own.
-func (s *tenantSecretsKVStore) scanSeparate(ctx context.Context, fn func(key string, value []byte) error) error {
-	tenants, err := s.separateTenants(ctx)
+// scanTenants iterates the secrets of every tenant, each in its own store.
+func (s *tenantSecretsKVStore) scanTenants(ctx context.Context, fn func(key string, value []byte) error) error {
+	tenants, err := s.tenants(ctx)
 	if err != nil {
 		return err
 	}
