@@ -17,8 +17,10 @@ import (
 	"context"
 	"crypto/tls"
 	"strings"
+	"sync"
 
 	xkmsv1 "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -101,6 +103,11 @@ func (h *certificateHandler) handleIssueCertificate(ctx context.Context, client 
 			"invalid request type, expected *certificate.IssueCertificateRequest")
 	}
 
+	usage, err := certUsageToProto("certificateHandler.handleIssueCertificate", sdkReq.Usage)
+	if err != nil {
+		return nil, err
+	}
+
 	pbReq := &pb.IssueCertificateRequest{
 		CommonName:         sdkReq.CommonName,
 		Organization:       sdkReq.Organization,
@@ -113,7 +120,7 @@ func (h *certificateHandler) handleIssueCertificate(ctx context.Context, client 
 		EmailAddresses:     sdkReq.EmailAddresses,
 		Uris:               sdkReq.URIs,
 		ValidityDays:       int32(sdkReq.ValidityDays),
-		Usage:              certUsageToProto(sdkReq.Usage),
+		Usage:              usage,
 		IsCa:               sdkReq.IsCA,
 		MaxPathLen:         int32(sdkReq.MaxPathLen),
 		KeyAlgorithm:       certKeyAlgToProto(sdkReq.KeyAlgorithm),
@@ -146,10 +153,15 @@ func (h *certificateHandler) handleSignCSR(ctx context.Context, client pb.Certif
 			"invalid request type, expected *certificate.SignCSRRequest")
 	}
 
+	usage, err := certUsageToProto("certificateHandler.handleSignCSR", sdkReq.Usage)
+	if err != nil {
+		return nil, err
+	}
+
 	pbReq := &pb.SignCSRRequest{
 		CsrPem:       sdkReq.CSRPEM,
 		ValidityDays: int32(sdkReq.ValidityDays),
-		Usage:        certUsageToProto(sdkReq.Usage),
+		Usage:        usage,
 	}
 
 	pbResp, err := client.SignCSR(ctx, pbReq)
@@ -179,9 +191,14 @@ func (h *certificateHandler) handleSignCSR(ctx context.Context, client pb.Certif
 // the authenticated caller as the issuing tenant, so the tenant can revoke
 // what it signed.
 func (h *certificateHandler) signCSRCanonical(ctx context.Context, sdkReq *certificate.SignCSRRequest) (interface{}, error) {
+	profile, err := certUsageToProfile("certificateHandler.handleSignCSR", sdkReq.Usage, builtinCertProfiles())
+	if err != nil {
+		return nil, err
+	}
+
 	resp, err := xkmsv1.NewKeystoreServiceClient(h.conn).SignCSR(ctx, &xkmsv1.SignCSRRequest{
 		CsrPem:       []byte(sdkReq.CSRPEM),
-		Profile:      certUsageToProfile(sdkReq.Usage),
+		Profile:      profile,
 		ValidityDays: int32(sdkReq.ValidityDays),
 	})
 	if err != nil {
@@ -194,16 +211,35 @@ func (h *certificateHandler) signCSRCanonical(ctx context.Context, sdkReq *certi
 	}, nil
 }
 
+// profileTLSPeer is the go-xkms profile for server and client authentication.
+const profileTLSPeer = "tls-peer"
+
+// builtinCertProfiles returns the built-in profiles of the go-xkms release
+// the SDK pins. The registry is built once, on first use.
+var builtinCertProfiles = sync.OnceValue(xkmssdk.NewDefaultProfileRegistry)
+
 // certUsageToProfile maps the SDK usage string to the CA profile name, as
-// the server's legacy SignCSR does. Anything else leaves the profile to
-// the CA's default.
-func certUsageToProfile(usage string) string {
+// the server's legacy SignCSR does: both is the tls-peer profile and is an
+// invalid-input error when profiles does not carry it, and so is an unknown
+// usage. An empty usage leaves the profile to the CA's default.
+func certUsageToProfile(op, usage string, profiles xkmssdk.ProfileRegistry) (string, error) {
 	switch usage {
-	case "client", "server":
-		return usage
+	case "", "client", "server":
+		return usage, nil
+	case "both":
+		if _, err := profiles.Get(profileTLSPeer); err != nil {
+			return "", errors.NewInvalidInput(op,
+				"certificate usage both is refused: the SDK's go-xkms release has no profile for both usages")
+		}
+		return profileTLSPeer, nil
 	default:
-		return ""
+		return "", unknownCertUsage(op)
 	}
+}
+
+// unknownCertUsage is the error for a usage other than client, server and both.
+func unknownCertUsage(op string) error {
+	return errors.NewInvalidInput(op, "unknown certificate usage: must be client, server or both")
 }
 
 // handleRevokeCertificate converts the SDK revoke request to proto, calls
@@ -313,17 +349,21 @@ func (h *certificateHandler) handleGetTLSConfig(ctx context.Context, client pb.C
 // Conversion helpers
 // =============================================================================
 
-// certUsageToProto converts the SDK usage string to the proto enum.
-func certUsageToProto(usage string) pb.CertificateUsage {
+// certUsageToProto converts the SDK usage string to the proto enum. An empty
+// usage is UNSPECIFIED; an unknown one is an invalid-input error, because
+// UNSPECIFIED would ask the server for its default instead.
+func certUsageToProto(op, usage string) (pb.CertificateUsage, error) {
 	switch usage {
+	case "":
+		return pb.CertificateUsage_CERTIFICATE_USAGE_UNSPECIFIED, nil
 	case "client":
-		return pb.CertificateUsage_CERTIFICATE_USAGE_CLIENT
+		return pb.CertificateUsage_CERTIFICATE_USAGE_CLIENT, nil
 	case "server":
-		return pb.CertificateUsage_CERTIFICATE_USAGE_SERVER
+		return pb.CertificateUsage_CERTIFICATE_USAGE_SERVER, nil
 	case "both":
-		return pb.CertificateUsage_CERTIFICATE_USAGE_BOTH
+		return pb.CertificateUsage_CERTIFICATE_USAGE_BOTH, nil
 	default:
-		return pb.CertificateUsage_CERTIFICATE_USAGE_UNSPECIFIED
+		return pb.CertificateUsage_CERTIFICATE_USAGE_UNSPECIFIED, unknownCertUsage(op)
 	}
 }
 

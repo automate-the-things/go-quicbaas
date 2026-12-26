@@ -24,11 +24,13 @@ import (
 	stderrors "errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -204,6 +206,13 @@ var (
 	ErrCertMissingPEM        = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertMissingPEM}
 	ErrCertInvalidPEM        = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertInvalidPEM}
 	ErrCertParseFailed       = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertParseFailed}
+
+	// ErrCertUnknownUsage refuses a usage other than client, server and both.
+	ErrCertUnknownUsage = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertUnknownUsage}
+
+	// ErrCertBothUsageUnsupported refuses the usage both while the pinned
+	// go-xkms release carries no tls-peer profile.
+	ErrCertBothUsageUnsupported = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertBothUsageUnsupported}
 )
 
 var (
@@ -214,6 +223,9 @@ var (
 	errCertMissingPEM        = stderrors.New("certificate PEM is required")
 	errCertInvalidPEM        = stderrors.New("invalid PEM format")
 	errCertParseFailed       = stderrors.New("failed to parse certificate")
+
+	errCertUnknownUsage         = stderrors.New("unknown certificate usage: must be client, server or both")
+	errCertBothUsageUnsupported = stderrors.New("certificate usage both is refused: the server's go-xkms release has no profile for both usages")
 )
 
 type certificateService struct {
@@ -242,7 +254,10 @@ func (s *certificateService) IssueCertificate(ctx context.Context, req *IssueCer
 	}
 
 	sans := buildSANs(req.DNSNames, req.IPAddresses)
-	profile := usageToProfile(req.Usage)
+	profile, err := usageToProfile(req.Usage, builtinCertProfiles())
+	if err != nil {
+		return nil, err
+	}
 
 	xkmsReq := &xkmstransport.IssueCertificateRequest{
 		CommonName:   req.CommonName,
@@ -288,7 +303,10 @@ func (s *certificateService) SignCSR(ctx context.Context, req *SignCSRRequest) (
 		return nil, err
 	}
 
-	profile := usageToProfile(req.Usage)
+	profile, err := usageToProfile(req.Usage, builtinCertProfiles())
+	if err != nil {
+		return nil, err
+	}
 
 	xkmsReq := &xkmstransport.SignCSRRequest{
 		CSRPEM:       []byte(req.CSRPEM),
@@ -593,15 +611,30 @@ func buildSANs(dnsNames, ipAddresses []string) []string {
 	return sans
 }
 
-// usageToProfile converts a QuicBaaS usage string to an xkms certificate profile.
-func usageToProfile(usage string) string {
+// profileTLSPeer is the go-xkms profile for server and client authentication.
+const profileTLSPeer = "tls-peer"
+
+// builtinCertProfiles returns the built-in profiles of the pinned go-xkms
+// release. The registry is built once, on first use.
+var builtinCertProfiles = sync.OnceValue(xkmssdk.NewDefaultProfileRegistry)
+
+// usageToProfile returns the go-xkms profile a certificate usage names. An
+// empty usage is server, the documented default. The usage both needs the
+// tls-peer profile and is refused when profiles does not carry it; it never
+// falls back to a profile with only one of the two usages.
+func usageToProfile(usage string, profiles xkmssdk.ProfileRegistry) (string, error) {
 	switch usage {
-	case "client":
-		return "client"
-	case "server":
-		return "server"
+	case "client", "server":
+		return usage, nil
+	case "":
+		return "server", nil
+	case "both":
+		if _, err := profiles.Get(profileTLSPeer); err != nil {
+			return "", ErrCertBothUsageUnsupported
+		}
+		return profileTLSPeer, nil
 	default:
-		return "server"
+		return "", ErrCertUnknownUsage
 	}
 }
 

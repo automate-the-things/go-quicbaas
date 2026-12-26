@@ -23,6 +23,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // fakeCertificateServer implements CertificateService.
@@ -189,9 +190,12 @@ func TestCertificateHandler_SignCSR_LegacyErrorDoesNotFallBack(t *testing.T) {
 }
 
 func TestCertUsageToProfile(t *testing.T) {
-	for usage, want := range map[string]string{"client": "client", "server": "server", "both": "", "": ""} {
-		if got := certUsageToProfile(usage); got != want {
-			t.Errorf("certUsageToProfile(%q) = %q, want %q", usage, got, want)
+	for usage, want := range map[string]string{"client": "client", "server": "server", "": ""} {
+		if got, err := certUsageToProfile("op", usage, builtinCertProfiles()); err != nil || got != want {
+			t.Errorf("certUsageToProfile(%q) = %q, %v, want %q", usage, got, err, want)
 		}
+	}
+	if got, err := certUsageToProfile("op", "both", builtinCertProfiles()); got != "" || !errors.IsInvalidInput(err) {
+		t.Errorf("certUsageToProfile(both) = %q, %v, want an invalid-input error", got, err)
 	}
 }

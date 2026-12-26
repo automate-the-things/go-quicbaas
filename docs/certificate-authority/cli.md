@@ -120,7 +120,7 @@ quicbaas ca issue \
 | `--dns <name>` (repeatable) | (none) | DNS SAN entries |
 | `--ip <addr>` (repeatable) | (none) | IP SAN entries |
 | `--validity-days <int>` | `0` (profile default) | Certificate validity in days |
-| `--usage <profile>` | (server profile default) | `client` / `server` / `both` |
+| `--usage <profile>` | (server profile default) | `client` / `server` / `both`; `both` is refused until the go-xkms release in use carries the `tls-peer` profile |
 | `--key-algorithm <name>` | (profile default) | `ecdsa` / `rsa` |
 | `--key-size <int>` | `0` (algorithm default) | Key size in bits |
 

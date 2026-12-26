@@ -234,19 +234,15 @@ func TestCertificateService_IssueCertificate(t *testing.T) {
 		}
 	})
 
-	t.Run("success with both usage", func(t *testing.T) {
+	t.Run("both usage is refused", func(t *testing.T) {
 		resp, err := svc.IssueCertificate(ctx, &IssueCertificateRequest{
 			CommonName:   "test-both",
 			Organization: "Test Org",
 			ValidityDays: 30,
 			Usage:        "both",
 		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if resp.CertificatePEM == "" {
-			t.Error("expected certificate PEM")
-		}
+		assert.Same(t, ErrCertBothUsageUnsupported, err)
+		assert.Nil(t, resp)
 	})
 
 	t.Run("nil request", func(t *testing.T) {
@@ -842,11 +838,8 @@ func TestCertificateService_SignCSR_BothUsage(t *testing.T) {
 	}
 
 	resp, err := svc.SignCSR(ctx, req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	assert.NotEmpty(t, resp.CertificatePEM)
-	assert.NotEmpty(t, resp.SerialNumber)
+	assert.Same(t, ErrCertBothUsageUnsupported, err)
+	assert.Nil(t, resp)
 }
 
 func TestCertificateService_SignCSR_NoUsage(t *testing.T) {
