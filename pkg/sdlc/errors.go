@@ -300,6 +300,26 @@ func (e *ProfileStrategyRefusedError) Error() string {
 // Unwrap returns the sentinel for errors.Is support.
 func (e *ProfileStrategyRefusedError) Unwrap() error { return ErrInvalidInput }
 
+// PlanNotFirstError reports an epic branch whose first commit past its base
+// does not carry the epic's plan. It is the worker's to fix.
+type PlanNotFirstError struct {
+	// Epic is the epic's issue number.
+	Epic int
+	// Path is the plan the first commit must add or change.
+	Path string
+	// Commit is the branch's first commit, empty when it has none.
+	Commit string
+}
+
+// Error implements the error interface.
+func (e *PlanNotFirstError) Error() string {
+	msg := "sdlc: the branch of epic #" + strconv.Itoa(e.Epic) + " must carry " + e.Path + " in its first commit"
+	if e.Commit == "" {
+		return msg + "; it has no commit past its base"
+	}
+	return msg + "; " + e.Commit + " does not"
+}
+
 // RepoURLRefusedError reports a repository URL outside the operator's
 // allowlist of forge hosts.
 type RepoURLRefusedError struct {

@@ -2367,6 +2367,9 @@ func (s *runnerRun) validate(ctx context.Context) (orchestration.JobState, error
 	if state, done, err := s.guardPushedDiff(ctx); done {
 		return state, err
 	}
+	if state, done, err := s.guardChain(ctx); done {
+		return state, err
+	}
 	criteria := verificationCriteria(s.attempt.binding.Verification)
 	if len(criteria) == 0 {
 		s.job.Emit(orchestration.JobStateReviewing, "no verification commands configured; the forge's own checks are the gate")

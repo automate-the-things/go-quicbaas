@@ -204,6 +204,7 @@ func TestSDLCProfile_AINativeRefusesEachLinkLeftOff(t *testing.T) {
 func TestProjectBinding_ArtifactChainIsOrderedAndNamesItsSettings(t *testing.T) {
 	want := []ChainLink{
 		{Stage: StageIssue, Setting: "readiness"},
+		{Stage: StagePlan, Setting: "profile"},
 		{Stage: StageBranch, Setting: "strategy"},
 		{Stage: StageCommit, Setting: "worker"},
 		{Stage: StageVerification, Setting: "verification"},
@@ -234,5 +235,18 @@ func TestProjectBinding_ArtifactChainIsOrderedAndNamesItsSettings(t *testing.T) 
 	var nilBinding *ProjectBinding
 	if got := nilBinding.ArtifactChain(); got != nil {
 		t.Fatalf("nil binding chain = %v, want nil", got)
+	}
+}
+
+// The plan link follows the issue, and the profile alone turns it on.
+func TestArtifactChain_AINativeCarriesThePlanLink(t *testing.T) {
+	for profile, enabled := range map[SDLCProfile]bool{ProfileAINative: true, ProfileStandard: false} {
+		b := aiNativeBinding()
+		b.Profile = profile
+		chain := b.ArtifactChain()
+		want := ChainLink{Stage: StagePlan, Setting: "profile", Enabled: enabled}
+		if chain[0].Stage != StageIssue || chain[1] != want {
+			t.Errorf("profile %q: chain starts %+v, want the issue then %+v", profile, chain[:2], want)
+		}
 	}
 }
