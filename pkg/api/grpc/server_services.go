@@ -17,7 +17,7 @@ import (
 )
 
 // ServicesServer serves quicbaas.services.v1.ServicesService: the service
-// plane's seven lifecycle verbs over ServicesService.
+// plane's seven lifecycle verbs and four job verbs over ServicesService.
 type ServicesServer struct {
 	svc service.ServicesService
 }
@@ -129,6 +129,107 @@ func (s *ServicesServer) byName(ctx context.Context, req *pb.ServiceNameRequest,
 		return nil, toProtoError(err)
 	}
 	return serviceRecordToProto(rec)
+}
+
+// DeployJob verifies and stores a signed job.
+func (s *ServicesServer) DeployJob(ctx context.Context, req *pb.DeployServiceJobRequest) (*pb.ServiceJobRecord, error) {
+	svc, err := s.service()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil || req.Job == nil {
+		return nil, status.Error(codes.InvalidArgument, "job is required")
+	}
+	rec, err := svc.DeployJob(ctx, &service.DeployJobRequest{Job: &serviceplane.SignedJob{
+		Payload:   req.Job.Payload,
+		KeyID:     req.Job.KeyId,
+		Signature: req.Job.Signature,
+	}})
+	if err != nil {
+		return nil, toProtoError(err)
+	}
+	return jobRecordToProto(rec)
+}
+
+// UndeployJob removes a job and revokes its grants.
+func (s *ServicesServer) UndeployJob(ctx context.Context, req *pb.ServiceNameRequest) (*pb.UndeployServiceJobResponse, error) {
+	svc, err := s.service()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is nil")
+	}
+	if err := svc.UndeployJob(ctx, &service.ServiceNameRequest{Name: req.Name}); err != nil {
+		return nil, toProtoError(err)
+	}
+	return &pb.UndeployServiceJobResponse{}, nil
+}
+
+// GetJob answers one of the caller tenant's jobs.
+func (s *ServicesServer) GetJob(ctx context.Context, req *pb.ServiceNameRequest) (*pb.ServiceJobRecord, error) {
+	svc, err := s.service()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is nil")
+	}
+	rec, err := svc.GetJob(ctx, &service.ServiceNameRequest{Name: req.Name})
+	if err != nil {
+		return nil, toProtoError(err)
+	}
+	return jobRecordToProto(rec)
+}
+
+// ListJobs answers the caller tenant's jobs.
+func (s *ServicesServer) ListJobs(ctx context.Context, _ *pb.ListServiceJobsRequest) (*pb.ListServiceJobsResponse, error) {
+	svc, err := s.service()
+	if err != nil {
+		return nil, err
+	}
+	recs, err := svc.ListJobs(ctx)
+	if err != nil {
+		return nil, toProtoError(err)
+	}
+	out := &pb.ListServiceJobsResponse{Jobs: make([]*pb.ServiceJobRecord, 0, len(recs))}
+	for _, rec := range recs {
+		job, err := jobRecordToProto(rec)
+		if err != nil {
+			return nil, err
+		}
+		out.Jobs = append(out.Jobs, job)
+	}
+	return out, nil
+}
+
+func jobRecordToProto(rec *service.JobRecord) (*pb.ServiceJobRecord, error) {
+	if rec == nil {
+		return nil, status.Error(codes.Internal, "the service plane answered no job record")
+	}
+	out := &pb.ServiceJobRecord{
+		Tenant:       rec.Tenant,
+		Name:         rec.Name,
+		Generation:   rec.Generation,
+		Runs:         rec.Runs,
+		Grants:       rec.Grants,
+		SchedulerJob: rec.SchedulerJob,
+		KeyId:        rec.KeyID,
+	}
+	if !rec.CreatedAt.IsZero() {
+		out.CreatedAtUnixNano = rec.CreatedAt.UnixNano()
+	}
+	if !rec.UpdatedAt.IsZero() {
+		out.UpdatedAtUnixNano = rec.UpdatedAt.UnixNano()
+	}
+	if rec.Manifest != nil {
+		raw, err := json.Marshal(rec.Manifest)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "encode job manifest: %v", err)
+		}
+		out.ManifestJson = raw
+	}
+	return out, nil
 }
 
 func serviceRecordToProto(rec *service.ServiceRecord) (*pb.ServiceRecord, error) {

@@ -21,9 +21,10 @@ option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
 import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 
-// ServicesService serves the service plane's seven lifecycle verbs
-// (docs/service-plane/architecture.md). A service is a signed
-// manifest; every call acts in the authenticated caller's tenant.
+// ServicesService serves the service plane's seven lifecycle verbs and its
+// four job verbs (docs/service-plane/architecture.md). A service, like a
+// job, is a signed manifest; every call acts in the authenticated caller's
+// tenant.
 service ServicesService {
   // Deploy verifies a signed manifest, grants the service its identity,
   // certificate, name, RBAC and secrets, and launches it.
@@ -59,6 +60,29 @@ service ServicesService {
 
   // Restart halts and launches a running or halted service.
   rpc Restart(ServiceNameRequest) returns (ServiceRecord) {
+      option (qrdb.v1.permission) = "services:control";
+  }
+
+  // DeployJob verifies a signed job manifest, grants its unit its identity,
+  // certificate, RBAC and secrets, and files the scheduler job that starts
+  // its runs.
+  rpc DeployJob(DeployServiceJobRequest) returns (ServiceJobRecord) {
+      option (qrdb.v1.permission) = "services:deploy";
+  }
+
+  // UndeployJob deletes a job's scheduler job, revokes its grants and
+  // removes it; a run still going concludes failed.
+  rpc UndeployJob(ServiceNameRequest) returns (UndeployServiceJobResponse) {
+      option (qrdb.v1.permission) = "services:deploy";
+  }
+
+  // GetJob answers one of the caller tenant's jobs by name.
+  rpc GetJob(ServiceNameRequest) returns (ServiceJobRecord) {
+      option (qrdb.v1.permission) = "services:control";
+  }
+
+  // ListJobs answers the caller tenant's jobs in name order.
+  rpc ListJobs(ListServiceJobsRequest) returns (ListServiceJobsResponse) {
       option (qrdb.v1.permission) = "services:control";
   }
 }
@@ -141,4 +165,54 @@ message ServiceWriterRecord {
   // created; empty for every other class.
   string owner_kind = 2;
   string owner_name = 3;
+}
+
+// SignedServiceJob is a job manifest as its signer produced it: the JSON
+// payload the signature covers, the signing key's ID in the node's keyring,
+// and the signature.
+message SignedServiceJob {
+  bytes payload = 1;
+  string key_id = 2;
+  bytes signature = 3;
+}
+
+message DeployServiceJobRequest {
+  // Job is the signed job manifest to deploy.
+  SignedServiceJob job = 1;
+}
+
+message UndeployServiceJobResponse {}
+
+message ListServiceJobsRequest {}
+
+message ListServiceJobsResponse {
+  // Jobs are the caller tenant's jobs, in name order.
+  repeated ServiceJobRecord jobs = 1;
+}
+
+// ServiceJobRecord is a deployed job and the manifest its runs follow.
+message ServiceJobRecord {
+  string tenant = 1;
+  string name = 2;
+
+  // Generation names the deployment; a job deployed again gets another.
+  string generation = 3;
+
+  // Runs counts the runs started under the generation.
+  int64 runs = 4;
+
+  // Grants are the references each grant kind returned, by kind.
+  map<string, string> grants = 5;
+
+  // SchedulerJob is the ID of the scheduler job that starts the runs.
+  uint64 scheduler_job = 6;
+
+  int64 created_at_unix_nano = 7;
+  int64 updated_at_unix_nano = 8;
+
+  // KeyId names the key that signed the job manifest.
+  string key_id = 9;
+
+  // ManifestJson is the verified job manifest, JSON-encoded.
+  bytes manifest_json = 10;
 }
