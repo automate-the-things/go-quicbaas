@@ -336,10 +336,13 @@ SIEM events include signature IDs for correlation:
 
 An admin role assignment (`admin.assignment.create`) and an impersonation
 session (`admin.impersonation.start`) are audited before they are stored,
-so neither is usable before its record exists. A failed audit write stores
-nothing. A store that fails after the record is written stores nothing and
-writes a second record for the same action and resource with outcome
-`failure` and `corrects_event_id` set to the first record's ID (#3060).
+so neither is usable before its record exists. The first record has outcome
+`pending`. If it cannot be written, or no audit logger is configured,
+nothing is stored. After the store, a second record for the same action and
+resource states the confirmed outcome, `success` or `failure`, and carries
+the first record's ID in its `resolves_event_id` detail. A `pending` record
+that no later record resolves is an indeterminate outcome, not a success
+(#3060).
 
 ### Tenant Operations
 
@@ -361,6 +364,7 @@ writes a second record for the same action and resource with outcome
 | success | Operation completed successfully |
 | failure | Operation failed due to error |
 | denied | Operation denied due to authorization |
+| pending | Operation attempted; a later record states its result |
 
 ## Programmatic Access
 

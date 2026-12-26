@@ -33,7 +33,6 @@ var retypedCredentials = []struct {
 }{
 	{&BarrierInitializeRequest{}, "secret"},
 	{&BarrierUnsealRequest{}, "secret"},
-	{&BarrierShamirInitializeRequest{}, "secret"},
 	{&BarrierEnableEncryptionRequest{}, "passphrase"},
 	{&TenantBarrierInitRequest{}, "passphrase"},
 	{&TenantBarrierEnableEncryptionRequest{}, "passphrase"},

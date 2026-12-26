@@ -25,8 +25,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // =============================================================================
@@ -51,19 +52,19 @@ import (
 //     counter reports the package with its power unread.
 //
 // A signal that cannot be read is reported UNREAD, never as zero (see
-// orchestration.Reading): the first sample of every counter-derived signal is
+// measure.Reading): the first sample of every counter-derived signal is
 // unread because there is no earlier reading to difference against.
 
 // DeviceSampler reads this host's devices once per heartbeat.
 type DeviceSampler interface {
 	// Sample returns one sample per readable device. Nil when the host has
 	// no device any source recognises.
-	Sample(ctx context.Context) []orchestration.DeviceSample
+	Sample(ctx context.Context) []fleetregistry.DeviceSample
 }
 
 // deviceSource is one family of devices.
 type deviceSource interface {
-	sample(ctx context.Context, now time.Time) []orchestration.DeviceSample
+	sample(ctx context.Context, now time.Time) []fleetregistry.DeviceSample
 }
 
 // commandRunner runs a command and returns its standard output. It is the
@@ -107,9 +108,9 @@ func NewHostDeviceSampler(logger interfaces.Logger) (DeviceSampler, error) {
 }
 
 // Sample implements DeviceSampler.
-func (h *hostDeviceSampler) Sample(ctx context.Context) []orchestration.DeviceSample {
+func (h *hostDeviceSampler) Sample(ctx context.Context) []fleetregistry.DeviceSample {
 	now := h.now()
-	var out []orchestration.DeviceSample
+	var out []fleetregistry.DeviceSample
 	for _, source := range h.sources {
 		out = append(out, source.sample(ctx, now)...)
 	}
@@ -151,7 +152,7 @@ func newNVIDIASource(runner commandRunner, path string, logger interfaces.Logger
 
 // sample runs one query. A failed run reports no GPUs this heartbeat: the
 // devices exist, but nothing about them was read.
-func (n *nvidiaSource) sample(ctx context.Context, _ time.Time) []orchestration.DeviceSample {
+func (n *nvidiaSource) sample(ctx context.Context, _ time.Time) []fleetregistry.DeviceSample {
 	ctx, cancel := context.WithTimeout(ctx, nvidiaQueryTimeout)
 	defer cancel()
 	out, err := n.runner.Output(ctx, n.path,
@@ -171,8 +172,8 @@ func (n *nvidiaSource) sample(ctx context.Context, _ time.Time) []orchestration.
 // parseNVIDIAQuery parses nvidia-smi's CSV, one GPU per line. A line with the
 // wrong number of columns is skipped; a column nvidia-smi could not read
 // ("[N/A]", "[Not Supported]") is unread.
-func parseNVIDIAQuery(out string) []orchestration.DeviceSample {
-	var samples []orchestration.DeviceSample
+func parseNVIDIAQuery(out string) []fleetregistry.DeviceSample {
+	var samples []fleetregistry.DeviceSample
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		cols := strings.Split(line, ",")
 		if len(cols) != 6 {
@@ -185,8 +186,8 @@ func parseNVIDIAQuery(out string) []orchestration.DeviceSample {
 			continue
 		}
 		utilization := measuredColumn(cols[3], 0.01)
-		samples = append(samples, orchestration.DeviceSample{
-			Kind:             orchestration.DeviceGPU,
+		samples = append(samples, fleetregistry.DeviceSample{
+			Kind:             fleetregistry.DeviceGPU,
 			ID:               cols[0],
 			Name:             cols[1],
 			PowerWatts:       measuredColumn(cols[2], 1),
@@ -200,12 +201,12 @@ func parseNVIDIAQuery(out string) []orchestration.DeviceSample {
 
 // measuredColumn parses one numeric column scaled by scale, or returns an
 // unread reading when the column is not a number.
-func measuredColumn(col string, scale float64) orchestration.Reading {
+func measuredColumn(col string, scale float64) measure.Reading {
 	v, err := strconv.ParseFloat(col, 64)
 	if err != nil {
-		return orchestration.Unread()
+		return measure.Unread()
 	}
-	return orchestration.Measured(v * scale)
+	return measure.Measured(v * scale)
 }
 
 // =============================================================================
@@ -235,14 +236,14 @@ func newNPUSource(sysfs fs.FS) *npuSource {
 }
 
 // sample reads every accel device that exposes npu_busy_time_us.
-func (n *npuSource) sample(_ context.Context, now time.Time) []orchestration.DeviceSample {
+func (n *npuSource) sample(_ context.Context, now time.Time) []fleetregistry.DeviceSample {
 	entries, err := fs.ReadDir(n.sysfs, accelClassDir)
 	if err != nil {
 		return nil
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	var samples []orchestration.DeviceSample
+	var samples []fleetregistry.DeviceSample
 	for _, entry := range entries {
 		device := accelClassDir + "/" + entry.Name() + "/device/"
 		busy, err := readUint(n.sysfs, device+"npu_busy_time_us")
@@ -250,14 +251,14 @@ func (n *npuSource) sample(_ context.Context, now time.Time) []orchestration.Dev
 			// Not an NPU this source knows how to read.
 			continue
 		}
-		sample := orchestration.DeviceSample{
-			Kind:        orchestration.DeviceNPU,
+		sample := fleetregistry.DeviceSample{
+			Kind:        fleetregistry.DeviceNPU,
 			ID:          entry.Name(),
 			Name:        "Intel NPU",
 			Utilization: n.busyFraction(entry.Name(), counterReading{value: busy, at: now}),
 		}
 		if used, err := readUint(n.sysfs, device+"npu_memory_utilization"); err == nil {
-			sample.MemoryUsedBytes = orchestration.Measured(float64(used))
+			sample.MemoryUsedBytes = measure.Measured(float64(used))
 		}
 		samples = append(samples, sample)
 	}
@@ -267,11 +268,11 @@ func (n *npuSource) sample(_ context.Context, now time.Time) []orchestration.Dev
 // busyFraction derives the busy fraction since the previous reading of id's
 // counter and remembers this one. The first reading, a counter that went
 // backwards (a driver reload), and a clock that did not advance are unread.
-func (n *npuSource) busyFraction(id string, current counterReading) orchestration.Reading {
+func (n *npuSource) busyFraction(id string, current counterReading) measure.Reading {
 	previous, seen := n.last[id]
 	n.last[id] = current
 	if !seen || current.value < previous.value || !current.at.After(previous.at) {
-		return orchestration.Unread()
+		return measure.Unread()
 	}
 	busy := time.Duration(current.value-previous.value) * time.Microsecond
 	fraction := busy.Seconds() / current.at.Sub(previous.at).Seconds()
@@ -280,7 +281,7 @@ func (n *npuSource) busyFraction(id string, current counterReading) orchestratio
 		// can disagree by a scheduling delay. The device was busy throughout.
 		fraction = 1
 	}
-	return orchestration.Derived(fraction)
+	return measure.Derived(fraction)
 }
 
 // =============================================================================
@@ -314,14 +315,14 @@ func newRAPLSource(sysfs fs.FS, logger interfaces.Logger) *raplSource {
 }
 
 // sample reads every top-level package zone.
-func (r *raplSource) sample(_ context.Context, now time.Time) []orchestration.DeviceSample {
+func (r *raplSource) sample(_ context.Context, now time.Time) []fleetregistry.DeviceSample {
 	entries, err := fs.ReadDir(r.sysfs, powercapClassDir)
 	if err != nil {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var samples []orchestration.DeviceSample
+	var samples []fleetregistry.DeviceSample
 	for _, entry := range entries {
 		zone := entry.Name()
 		if !strings.HasPrefix(zone, raplZonePrefix) || strings.Count(zone, ":") != 1 {
@@ -333,7 +334,7 @@ func (r *raplSource) sample(_ context.Context, now time.Time) []orchestration.De
 			continue
 		}
 		id := strings.TrimSpace(string(name))
-		sample := orchestration.DeviceSample{Kind: orchestration.DeviceCPU, ID: id, Name: "CPU " + id}
+		sample := fleetregistry.DeviceSample{Kind: fleetregistry.DeviceCPU, ID: id, Name: "CPU " + id}
 		energy, err := readUint(r.sysfs, dir+"energy_uj")
 		if err != nil {
 			if !r.unreadable.Swap(true) {
@@ -358,11 +359,11 @@ func (r *raplSource) sample(_ context.Context, now time.Time) []orchestration.De
 // remembers this one. A counter that wrapped is unwrapped with maxRange; one
 // that went backwards with no known range, the first reading, and a clock
 // that did not advance are unread.
-func (r *raplSource) power(id string, current counterReading, maxRange uint64) orchestration.Reading {
+func (r *raplSource) power(id string, current counterReading, maxRange uint64) measure.Reading {
 	previous, seen := r.last[id]
 	r.last[id] = current
 	if !seen || !current.at.After(previous.at) {
-		return orchestration.Unread()
+		return measure.Unread()
 	}
 	var delta uint64
 	switch {
@@ -371,10 +372,10 @@ func (r *raplSource) power(id string, current counterReading, maxRange uint64) o
 	case maxRange > previous.value:
 		delta = maxRange - previous.value + current.value
 	default:
-		return orchestration.Unread()
+		return measure.Unread()
 	}
 	joules := float64(delta) / 1e6
-	return orchestration.Derived(joules / current.at.Sub(previous.at).Seconds())
+	return measure.Derived(joules / current.at.Sub(previous.at).Seconds())
 }
 
 // readUint reads a sysfs attribute holding one unsigned integer.

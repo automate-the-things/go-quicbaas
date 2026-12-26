@@ -15,6 +15,51 @@ func (e *UnknownUnitError) Error() string {
 	return fmt.Sprintf("unit: unknown unit %q", e.Unit)
 }
 
+// UnitTeardownError is a unit whose processes could not all be ended: a
+// process outlived SIGKILL of its group, or its cgroup leaf would not empty
+// or be removed. Part of the unit may still run.
+type UnitTeardownError struct {
+	Unit  string
+	Cause error
+}
+
+func (e *UnitTeardownError) Error() string {
+	return fmt.Sprintf("unit: teardown of %q: %v", e.Unit, e.Cause)
+}
+
+func (e *UnitTeardownError) Unwrap() error { return e.Cause }
+
+// DependencyNotReadyError is a unit that was not started because a unit in
+// its After is not running: single-unit operations never start another
+// unit, so the dependency has to be started on its own first (StartAll
+// starts a node in order). Cause is why the dependency is not ready, nil
+// when it was simply not started.
+type DependencyNotReadyError struct {
+	Unit       string
+	Dependency string
+	Cause      error
+}
+
+func (e *DependencyNotReadyError) Error() string {
+	if e.Cause == nil {
+		return fmt.Sprintf("unit: %q waits for %q, which is not started", e.Unit, e.Dependency)
+	}
+	return fmt.Sprintf("unit: %q waits for %q: %v", e.Unit, e.Dependency, e.Cause)
+}
+
+func (e *DependencyNotReadyError) Unwrap() error { return e.Cause }
+
+// InvalidUnitNameError is a unit name that cannot name the unit's own notify
+// socket and cgroup leaf, or that another unit of the node already uses.
+type InvalidUnitNameError struct {
+	Unit   string
+	Reason string
+}
+
+func (e *InvalidUnitNameError) Error() string {
+	return fmt.Sprintf("unit: invalid unit name %q: %s", e.Unit, e.Reason)
+}
+
 // UnitLaunchError is a unit whose process could not be started.
 type UnitLaunchError struct {
 	Unit  string

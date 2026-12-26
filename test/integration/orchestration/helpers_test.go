@@ -46,6 +46,34 @@ func requireOllama(t *testing.T) {
 		"Ollama service must be available at %s", env.ollamaURL)
 }
 
+// operatorTenantID returns the tenant of the operator whose bearer postJSON
+// and getJSON send. The cluster refuses a request that names any other tenant.
+func operatorTenantID(t *testing.T) string {
+	t.Helper()
+
+	// Building the client enrols the operator, which ExportTenantOperator needs.
+	helpers.NewTenantOperatorHTTPClient(t, 30*time.Second)
+	tenantID, _, _, err := helpers.ExportTenantOperator(helpers.GetRESTEndpoints()[0])
+	require.NoError(t, err, "export the tenant operator")
+	require.NotEmpty(t, tenantID, "the tenant operator must have a tenant")
+	return tenantID
+}
+
+// requireTaskCompleted reads the task back over REST and requires that its
+// completion was stored with the given output.
+func requireTaskCompleted(ctx context.Context, t *testing.T, tenantID, taskID, output string) {
+	t.Helper()
+
+	var task orchestration.Task
+	resp, err := getJSON(ctx, env.quicbaasURL+"/api/v1/orchestrator/tasks/"+taskID+"?tenant_id="+tenantID, &task)
+	require.NoError(t, err, "GET task should succeed")
+	require.Equal(t, http.StatusOK, resp.StatusCode, "GET task should return 200")
+	require.Equal(t, taskID, task.ID)
+	require.Equal(t, orchestration.TaskStatusCompleted, task.Status, "the completion must be stored")
+	require.NotNil(t, task.Result, "a completed task must hold its result")
+	require.Equal(t, output, task.Result.Output)
+}
+
 // postJSON sends an HTTP POST request with a JSON body and returns the response.
 func postJSON(ctx context.Context, url string, body interface{}) (*http.Response, error) {
 	data, err := json.Marshal(body)

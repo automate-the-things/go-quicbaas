@@ -82,7 +82,7 @@ func TestRuntime_SweepOrphanContainersClaimsByThisDaemonsWorkDir(t *testing.T) {
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: rt,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          workDir,
 	})
 	if err != nil {
@@ -114,7 +114,7 @@ func TestRuntime_SweepOrphanContainersReportsARuntimeThatWouldNotSweep(t *testin
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: rt,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          t.TempDir(),
 	})
 	if err != nil {
@@ -141,7 +141,7 @@ func TestRuntime_SweepOrphanContainersIsANoOpWithNothingToSweep(t *testing.T) {
 			runtime, err := NewRuntime(RuntimeConfig{
 				Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 				ContainerRuntime: containerRT,
-				Logger:           &testLogger{t: t},
+				Logger:           newTestLogger(t),
 				WorkDir:          t.TempDir(),
 			})
 			if err != nil {
@@ -170,7 +170,7 @@ func TestDaemon_StartSweepsTheContainersAKilledPredecessorLeft(t *testing.T) {
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: rt,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          cfg.WorkDir,
 	})
 	if err != nil {
@@ -181,7 +181,7 @@ func TestDaemon_StartSweepsTheContainersAKilledPredecessorLeft(t *testing.T) {
 		Runtime:     runtime,
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "agent-test", TenantID: cfg.TenantID}},
 		SpawnServer: spawnServer,
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -209,7 +209,7 @@ func TestDaemon_StartRefusesASweepItCouldNotComplete(t *testing.T) {
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: rt,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          cfg.WorkDir,
 	})
 	if err != nil {
@@ -221,7 +221,7 @@ func TestDaemon_StartRefusesASweepItCouldNotComplete(t *testing.T) {
 		Runtime:     runtime,
 		Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "agent-test", TenantID: cfg.TenantID}},
 		SpawnServer: spawnServer,
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewDaemon: %v", err)
@@ -264,7 +264,7 @@ func TestRuntime_CloseReapsThePersistedRecordEvenWhenTheBackendRefuses(t *testin
 	backend := &refusingCloseBackend{}
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"mock": backend},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -288,7 +288,7 @@ func TestRuntime_CloseLeavesAnotherSessionsRecord(t *testing.T) {
 	workDir := t.TempDir()
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {

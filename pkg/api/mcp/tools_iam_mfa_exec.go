@@ -485,6 +485,12 @@ func (r *ToolRegistry) executePEPCheck(ctx context.Context, args map[string]inte
 		return nil, &PEPInvalidInputError{Field: "resource", Message: "resource is required"}
 	}
 
+	// A check is answered only for the caller's own tenant, as over gRPC.
+	tenantID, err = tenantctx.Target(ctx, "mcp.pep", tenantID)
+	if err != nil {
+		return nil, err
+	}
+
 	checkReq := &iam.CheckRequest{
 		Subject: iam.Subject{
 			ID:       principal,
@@ -527,16 +533,32 @@ func (r *ToolRegistry) executePEPCheckBatch(ctx context.Context, args map[string
 		return nil, &PEPInvalidInputError{Field: "checks", Message: "checks array is required"}
 	}
 
+	// Resolve the tenant of every check before evaluating any: a check is
+	// answered only for the caller's own tenant, as over gRPC, and one
+	// foreign tenant refuses the whole call.
+	tenants := make([]string, len(checksRaw))
+	for i, checkRaw := range checksRaw {
+		check, ok := checkRaw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		tenantID, targetErr := tenantctx.Target(ctx, "mcp.pep", getString(check, "tenant_id"))
+		if targetErr != nil {
+			return nil, targetErr
+		}
+		tenants[i] = tenantID
+	}
+
 	stopOnDeny := getBool(args, "stop_on_deny")
 
 	results := make([]interface{}, 0, len(checksRaw))
-	for _, checkRaw := range checksRaw {
+	for i, checkRaw := range checksRaw {
 		check, ok := checkRaw.(map[string]interface{})
 		if !ok {
 			continue
 		}
 
-		tenantID := getString(check, "tenant_id")
+		tenantID := tenants[i]
 		principal := getString(check, "principal")
 		action := getString(check, "action")
 		resource := getString(check, "resource")

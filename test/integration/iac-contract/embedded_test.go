@@ -6,6 +6,7 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,8 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	coreiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/cli"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -42,7 +46,132 @@ func TestIaCContractReadBackEmbedded(t *testing.T) {
 			runSDK(t, k, client, tenant)
 		})
 	}
+	t.Run("conditional policy", func(t *testing.T) {
+		runConditionalPolicy(t, client, tenant)
+	})
 }
+
+// conditionalPolicySpec is a policy whose rule holds when and unless
+// conditions, which the table's fields have no form for.
+const conditionalPolicySpec = `rules:
+  - name: allow-team-read
+    effect: allow
+    actions: ["read"]
+    resources: ["keys/**"]
+    when:
+      - expression: "subject.attributes.team == 'a'"
+    unless:
+      - expression: "resource.attributes.locked == true"
+`
+
+// runConditionalPolicy writes a conditional policy as SpecYAML and requires
+// the create and the read to return it whole: a conditional policy must
+// never read back as an unconditional one.
+func runConditionalPolicy(t *testing.T, c quicbaas.Client, tenant string) {
+	ctx := context.Background()
+	policies := c.Identity().IAM().Policy()
+	name := cli.UniqueKey("iac-policy-conditional")
+
+	requireConditions := func(step string, p *iam.Policy) {
+		t.Helper()
+		require.NotEmpty(t, p.SpecYAML, "%s: SpecYAML is empty", step)
+		parsed, err := coreiam.ParsePolicyYAML(p.SpecYAML, coreiam.PolicyMetadata{Tenant: tenant})
+		require.NoError(t, err, "%s: SpecYAML does not parse", step)
+		assert.Equal(t, name, parsed.Metadata.Name, step)
+		require.Len(t, parsed.Spec.Rules, 1, step)
+		rule := parsed.Spec.Rules[0]
+		require.Len(t, rule.When, 1, "%s: when lost", step)
+		assert.Equal(t, "subject.attributes.team == 'a'", rule.When[0].Expression, step)
+		require.Len(t, rule.Unless, 1, "%s: unless lost", step)
+		assert.Equal(t, "resource.attributes.locked == true", rule.Unless[0].Expression, step)
+	}
+
+	created, err := policies.Create(ctx, tenant, &iam.CreatePolicyRequest{Name: name, SpecYAML: []byte(conditionalPolicySpec)})
+	require.NoError(t, err)
+	requireConditions("create", created)
+
+	read, err := policies.Get(ctx, tenant, name)
+	require.NoError(t, err)
+	requireConditions("get", read)
+
+	require.NoError(t, policies.Delete(ctx, tenant, name))
+	_, err = policies.Get(ctx, tenant, name)
+	require.True(t, sdkerrors.IsNotFound(err), "a deleted policy is not found: %v", err)
+}
+
+// TestIaCContractCoverageSeesElementFields: Coverage reports a field of a
+// slice's element type that no element of the table's values sets and that
+// ElementSkip does not name, and accepts it once a value sets it or a skip
+// gives a reason; and the policy kind's read leaves reach the fields of a
+// rule and of its matchers.
+func TestIaCContractCoverageSeesElementFields(t *testing.T) {
+	kind := func(items []coverageItem, skip map[string]string) Kind {
+		return Kind{
+			Name:          "coverage",
+			Request:       reflect.TypeOf(coverageRequest{}),
+			UpdateRequest: reflect.TypeOf(coverageUpdate{}),
+			Read:          reflect.TypeOf(coverageRead{}),
+			Scope:         "TenantID",
+			IDPath:        "Name",
+			Fields: []Field{
+				{Name: "Name", Value: Name},
+				{Name: "Items", Value: items, Update: items},
+			},
+			ReplaceOnly: []string{"Name"},
+			ElementSkip: skip,
+		}
+	}
+
+	gaps := kind([]coverageItem{{Name: "a"}}, nil).Coverage()
+	require.Len(t, gaps, 2, "%v", gaps)
+	assert.Contains(t, gaps[0], "Items[].Undeclared")
+	assert.Contains(t, gaps[1], "Items[].Tags[].Key")
+
+	assert.Empty(t, kind([]coverageItem{{Name: "a", Undeclared: "x", Tags: []coverageTag{{Key: "k"}}}}, nil).Coverage())
+	assert.Empty(t, kind([]coverageItem{{Name: "a"}}, map[string]string{
+		"Items[].Undeclared": "why", "Items[].Tags": "why",
+	}).Coverage())
+
+	gaps = kind([]coverageItem{{Name: "a"}}, map[string]string{
+		"Items[].Undeclared": "", "Items[].Tags": "why", "Items[].Missing": "why",
+	}).Coverage()
+	assert.Contains(t, strings.Join(gaps, "\n"), "ElementSkip Items[].Undeclared has no reason")
+	assert.Contains(t, strings.Join(gaps, "\n"), "ElementSkip Items[].Missing is not an element field")
+	assert.Contains(t, strings.Join(gaps, "\n"), "Items[].Undeclared is set by no element")
+
+	policyLeaves := leaves(policyKind.Read, policyKind.Read, "")
+	for _, want := range []string{
+		"Rules[].Description", "Rules[].Subjects", "Rules[].Conditions",
+		"Rules[].Actions[].Negate", "Rules[].Resources[].Type",
+		"Rules[].Resources[].Attributes", "Rules[].Resources[].Negate",
+	} {
+		found := false
+		for _, leaf := range policyLeaves {
+			found = found || covers(want, leaf)
+		}
+		assert.True(t, found, "policy read leaves reach %s: %v", want, policyLeaves)
+	}
+}
+
+// coverageRequest, coverageUpdate, coverageRead, coverageItem and
+// coverageTag are the types of TestIaCContractCoverageSeesElementFields.
+type (
+	coverageRequest struct {
+		Name  string
+		Items []coverageItem
+	}
+	coverageUpdate struct{ Items []coverageItem }
+	coverageRead   struct {
+		Name, TenantID string
+		Items          []coverageItem
+	}
+	coverageItem struct {
+		Name       string
+		Undeclared string
+		Tags       []coverageTag
+	}
+	coverageTag struct{ Key string }
+)
 
 // runSDK drives k through c in tenant.
 func runSDK(t *testing.T, k Kind, c quicbaas.Client, tenant string) {
@@ -58,8 +187,11 @@ func runSDK(t *testing.T, k Kind, c quicbaas.Client, tenant string) {
 			require.NoError(t, setField(reflect.ValueOf(req).Elem(), f.Name, v))
 			_, err = k.SDK.Create(ctx, c, tenant, req)
 			require.Error(t, err, "%s: create with %s value %d must be refused", k.Name, f.Name, i)
+			require.NotNil(t, k.SDK.RefusedField, "%s: a kind with a Refuse value sets SDKOps.RefusedField", k.Name)
+			require.Equal(t, strings.ToLower(f.Name), k.SDK.RefusedField(err),
+				"%s: create with %s value %d must be refused as a field the server cannot store: %v", k.Name, f.Name, i, err)
 			_, err = k.SDK.GetByName(ctx, c, tenant, refused)
-			require.Error(t, err, "%s: a refused create must store nothing", k.Name)
+			require.True(t, sdkerrors.IsNotFound(err), "%s: a refused create must store nothing: %v", k.Name, err)
 		}
 	}
 
@@ -103,7 +235,7 @@ func runSDK(t *testing.T, k Kind, c quicbaas.Client, tenant string) {
 
 	require.NoError(t, k.SDK.Delete(ctx, c, tenant, id))
 	_, err = k.SDK.Get(ctx, c, tenant, id)
-	require.Error(t, err, "%s: a deleted object is not found", k.Name)
+	require.True(t, sdkerrors.IsNotFound(err), "%s: a deleted object is not found: %v", k.Name, err)
 }
 
 // newEmbeddedClient starts a production server in process and returns an

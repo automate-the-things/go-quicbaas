@@ -57,7 +57,7 @@ func TestEnroll_SendsTheAdvertisedAddress(t *testing.T) {
 		cfg := newEnrollerConfig(t, srv.URL)
 		cfg.AdvertiseAddr = advertise
 		require.NoError(t, os.MkdirAll(cfg.WorkDir, 0o700))
-		enroller := NewProductionEnroller(ProductionEnrollerDeps{HTTPClient: srv.Client(), Logger: &testLogger{t: t}})
+		enroller := NewProductionEnroller(ProductionEnrollerDeps{HTTPClient: srv.Client(), Logger: newTestLogger(t)})
 
 		_, err := enroller.Enroll(context.Background(), cfg)
 		require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestDaemon_BindsTheSpawnServerBeforeEnrolling(t *testing.T) {
 	server, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         newTestRuntime(t),
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	require.NoError(t, err)
@@ -105,7 +105,7 @@ func TestDaemon_BindsTheSpawnServerBeforeEnrolling(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    enroller,
 		SpawnServer: server,
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	require.NoError(t, err)
 
@@ -134,7 +134,7 @@ func TestDaemon_BindFailureFailsStartBeforeEnrolling(t *testing.T) {
 		Runtime:     newTestRuntime(t),
 		Enroller:    enroller,
 		SpawnServer: &failingBinder{err: bindErr},
-		Logger:      &testLogger{t: t},
+		Logger:      newTestLogger(t),
 	})
 	require.NoError(t, err)
 
@@ -152,7 +152,7 @@ func TestGRPCSpawnServer_StopClosesABoundListener(t *testing.T) {
 	server, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
 		Runtime:         newTestRuntime(t),
 		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
+		Logger:          newTestLogger(t),
 		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	require.NoError(t, err)
@@ -198,7 +198,7 @@ func TestDaemon_HeartbeatCarriesTheDialAddress(t *testing.T) {
 			Enroller:    &fakeEnroller{},
 			Heartbeat:   hb,
 			SpawnServer: &fakeSpawnServer{addr: "198.51.100.7:9091"},
-			Logger:      &testLogger{t: t},
+			Logger:      newTestLogger(t),
 		})
 		require.NoError(t, err)
 		d.identity.Store(&orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID})

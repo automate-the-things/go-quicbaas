@@ -99,6 +99,9 @@ type Result struct {
 	ClientSecret string
 	// Groups maps the requested RoleGroup name to its created/resolved Okta ID.
 	Groups map[string]string
+	// ExistingGroups holds the RoleGroup names that were already in the org:
+	// ProvisionApp reused them and did not create them.
+	ExistingGroups map[string]bool
 }
 
 // Provisioner provisions Okta OAuth apps and role groups for tenants via the
@@ -157,6 +160,7 @@ func (p *Provisioner) ProvisionApp(ctx context.Context, req ProvisionRequest) (*
 
 	// 2. Find or create the role groups, then assign them to the app.
 	groups := make(map[string]string, len(req.RoleGroups))
+	existing := make(map[string]bool)
 	for _, rg := range req.RoleGroups {
 		g, err := p.findGroupByName(ctx, baseURL, req.APIToken, rg.Name)
 		if err != nil {
@@ -167,6 +171,8 @@ func (p *Provisioner) ProvisionApp(ctx context.Context, req ProvisionRequest) (*
 			if err != nil {
 				return nil, err
 			}
+		} else {
+			existing[rg.Name] = true
 		}
 		groups[rg.Name] = g.ID
 		if err := p.assignGroupToApp(ctx, baseURL, req.APIToken, app.ID, g.ID); err != nil {
@@ -200,10 +206,11 @@ func (p *Provisioner) ProvisionApp(ctx context.Context, req ProvisionRequest) (*
 	p.logger.InfoContext(ctx, "okta provisioning complete", "org", req.OrgName, "app_id", app.ID)
 
 	return &Result{
-		Issuer:       baseURL,
-		ClientID:     clientID,
-		ClientSecret: app.Credentials.OAuthClient.ClientSecret,
-		Groups:       groups,
+		Issuer:         baseURL,
+		ClientID:       clientID,
+		ClientSecret:   app.Credentials.OAuthClient.ClientSecret,
+		Groups:         groups,
+		ExistingGroups: existing,
 	}, nil
 }
 
@@ -538,9 +545,13 @@ func (p *Provisioner) configureGroupsClaim(ctx context.Context, baseURL, token s
 	return nil
 }
 
+// accessPolicyName is the name of the access policy onboarding creates for the
+// app labelled appLabel.
+func accessPolicyName(appLabel string) string { return appLabel + " Access Policy" }
+
 func (p *Provisioner) configureAccessPolicy(ctx context.Context, baseURL, token, appLabel string) error {
 	policiesURL := baseURL + "/api/v1/authorizationServers/default/policies"
-	policyName := appLabel + " Access Policy"
+	policyName := accessPolicyName(appLabel)
 	ruleName := appLabel + " Default Rule"
 
 	resp, err := p.doRequest(ctx, http.MethodGet, policiesURL, token, nil)

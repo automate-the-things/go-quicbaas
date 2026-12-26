@@ -429,6 +429,7 @@ func domainErrorCode(err error) (errors.ErrorCode, bool) {
 		notFound      *service.ProjectNotFoundError
 		unresolved    *service.ProjectUnresolvedError
 		alreadyExists *service.ProjectAlreadyExistsError
+		deleting      *service.ProjectDeleteInProgressError
 		invalid       *service.ProjectInvalidError
 		roleInvalid   *service.ProjectRoleInvalidError
 		forge         *pkgsdlc.ForgeNotRegisteredError
@@ -446,6 +447,10 @@ func domainErrorCode(err error) (errors.ErrorCode, bool) {
 	case stderrors.As(err, &notFound), stderrors.As(err, &unresolved):
 		return errors.CodeNotFound, true
 	case stderrors.As(err, &alreadyExists):
+		return errors.CodeAlreadyExists, true
+	case stderrors.As(err, &deleting):
+		// Another delete of the project is in flight: a conflict, as it was
+		// while the SDLC store's own error reported it.
 		return errors.CodeAlreadyExists, true
 	case stderrors.As(err, &invalid), stderrors.As(err, &roleInvalid),
 		stderrors.As(err, &forge), stderrors.As(err, &strategy),

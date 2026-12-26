@@ -43,6 +43,13 @@ const (
 // It records the deletes and the bearers presented.
 type fakeSecurityOfficerCluster struct {
 	roles string
+	// pages, when set, replaces roles: the role list served at each offset.
+	pages map[string]string
+
+	offsets []string
+	// failDeletes is how many user deletes are answered 500 before the
+	// deletes succeed.
+	failDeletes int
 
 	mu      sync.Mutex
 	deletes []string
@@ -58,13 +65,33 @@ func (f *fakeSecurityOfficerCluster) handler() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if f.pages != nil {
+			offset := r.URL.Query().Get("offset")
+			f.mu.Lock()
+			f.offsets = append(f.offsets, offset)
+			f.mu.Unlock()
+			page, ok := f.pages[offset]
+			if !ok {
+				page = `{"roles":[]}`
+			}
+			_, _ = w.Write([]byte(page))
+			return
+		}
 		_, _ = w.Write([]byte(f.roles))
 	})
 	mux.HandleFunc("DELETE /api/v1/tenants/{tenant}/users/{user}", func(w http.ResponseWriter, r *http.Request) {
 		f.record(r)
 		f.mu.Lock()
 		f.deletes = append(f.deletes, r.PathValue("tenant")+"/"+r.PathValue("user"))
+		fail := f.failDeletes > 0
+		if fail {
+			f.failDeletes--
+		}
 		f.mu.Unlock()
+		if fail {
+			http.Error(w, "transient", http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
@@ -104,6 +131,8 @@ func soRolesJSON(t *testing.T, soID string) string {
 type fakeSOEnrollment struct {
 	calls  int
 	roleID string
+	// userID is the ID returned together with err.
+	userID string
 	err    error
 }
 
@@ -116,7 +145,7 @@ func fakeSecurityOfficerSteps(rec *fakeSOEnrollment) securityOfficerSteps {
 			rec.calls++
 			rec.roleID = roleID
 			if rec.err != nil {
-				return "", nil, nil, rec.err
+				return rec.userID, nil, nil, rec.err
 			}
 			if tenantID != qrdbsdk.SystemTenantID || principal != securityOfficerPrincipal || bearer != soTestBearer {
 				return "", nil, nil, errors.New("unexpected enrollment of " + principal + " in " + tenantID)
@@ -180,6 +209,91 @@ func TestSecurityOfficerEnroll_MissingRoleCreatesNoUser(t *testing.T) {
 	require.Empty(t, f.deletes)
 }
 
+// A user created and then not activated is deleted again, and the failure is
+// returned typed.
+func TestSecurityOfficerEnroll_FailedActivationDeletesTheUser(t *testing.T) {
+	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID)}
+	baseURL := f.start(t)
+	activation := errors.New("activation refused")
+	rec := &fakeSOEnrollment{userID: soTestUserID, err: activation}
+
+	principal, err := fakeSecurityOfficerSteps(rec).enroll(context.Background(), baseURL)
+	require.Nil(t, principal)
+	require.ErrorIs(t, err, activation)
+	var authErr *PrincipalAuthError
+	require.ErrorAs(t, err, &authErr)
+	require.True(t, strings.HasPrefix(authErr.Step, "enroll PIV user"), "step %q", authErr.Step)
+	require.Equal(t, []string{qrdbsdk.SystemTenantID + "/" + soTestUserID}, f.deletes)
+}
+
+// A failure before any user is created deletes nothing.
+func TestSecurityOfficerEnroll_FailedCreateDeletesNothing(t *testing.T) {
+	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID)}
+	baseURL := f.start(t)
+	rec := &fakeSOEnrollment{err: errors.New("user create refused")}
+
+	_, err := fakeSecurityOfficerSteps(rec).enroll(context.Background(), baseURL)
+	require.Error(t, err)
+	require.Empty(t, f.deletes)
+}
+
+// The Security Officer role stored past the first page of the system
+// tenant's roles is found on a later page, not reported missing.
+func TestSecurityOfficerEnroll_FindsTheRoleOnALaterPage(t *testing.T) {
+	old := systemRolesPageSize
+	systemRolesPageSize = 2
+	t.Cleanup(func() { systemRolesPageSize = old })
+
+	page := func(roles ...map[string]string) string {
+		body, err := json.Marshal(map[string]any{"roles": roles})
+		require.NoError(t, err)
+		return string(body)
+	}
+	other := func(n string) map[string]string { return map[string]string{"id": "role-" + n, "name": n} }
+	f := &fakeSecurityOfficerCluster{pages: map[string]string{
+		"0": page(other("a"), other("b")),
+		"2": page(other("c"), other("d")),
+		"4": page(map[string]string{"id": soTestLegacyRoleID, "name": qrdbsdk.RoleNameSO}),
+	}}
+	baseURL := f.start(t)
+	rec := &fakeSOEnrollment{}
+
+	_, err := fakeSecurityOfficerSteps(rec).enroll(context.Background(), baseURL)
+	require.NoError(t, err)
+	require.Equal(t, []string{"0", "2", "4"}, f.offsets)
+	require.Equal(t, soTestLegacyRoleID, rec.roleID)
+}
+
+// The search ends at the first short page and reports the role missing.
+func TestSecurityOfficerEnroll_StopsAtTheLastPage(t *testing.T) {
+	old := systemRolesPageSize
+	systemRolesPageSize = 2
+	t.Cleanup(func() { systemRolesPageSize = old })
+
+	f := &fakeSecurityOfficerCluster{pages: map[string]string{
+		"0": `{"roles":[{"id":"role-a","name":"a"},{"id":"role-b","name":"b"}]}`,
+		"2": `{"roles":[{"id":"role-c","name":"c"}]}`,
+	}}
+	baseURL := f.start(t)
+	rec := &fakeSOEnrollment{}
+
+	_, err := fakeSecurityOfficerSteps(rec).enroll(context.Background(), baseURL)
+	var notFound *SystemRoleNotFoundError
+	require.ErrorAs(t, err, &notFound)
+	require.Equal(t, []string{"0", "2"}, f.offsets)
+	require.Zero(t, rec.calls)
+}
+
+// A failed Security Officer release fails a passing suite and leaves a
+// failing suite's code alone.
+func TestExitCodeAfterSecurityOfficerRelease(t *testing.T) {
+	released := errors.New("delete user: 500")
+	require.Equal(t, 0, ExitCodeAfterSecurityOfficerRelease(0, nil))
+	require.Equal(t, 1, ExitCodeAfterSecurityOfficerRelease(0, released))
+	require.Equal(t, 3, ExitCodeAfterSecurityOfficerRelease(3, released))
+	require.Equal(t, 3, ExitCodeAfterSecurityOfficerRelease(3, nil))
+}
+
 // Releasing the fixture deletes the user it created, once.
 func TestSecurityOfficerRelease_DeletesTheEnrolledUser(t *testing.T) {
 	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID)}
@@ -197,6 +311,37 @@ func TestSecurityOfficerRelease_DeletesTheEnrolledUser(t *testing.T) {
 
 	require.NoError(t, registry.releaseEach(context.Background(), "delete user", steps.deleteEnrolled))
 	require.Len(t, f.deletes, 1, "a second release deletes nothing")
+}
+
+// A user whose activation failed and whose rollback delete failed too is kept
+// for release, and kept again by a release whose delete fails, until a delete
+// succeeds.
+func TestSecurityOfficerRelease_DeletesTheUserAFailedRollbackLeft(t *testing.T) {
+	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID), failDeletes: 2}
+	baseURL := f.start(t)
+	activation := errors.New("activation refused")
+	steps := fakeSecurityOfficerSteps(&fakeSOEnrollment{userID: soTestUserID, err: activation})
+	registry := newPrincipalRegistry(securityOfficerName, steps.enroll, nil)
+	user := qrdbsdk.SystemTenantID + "/" + soTestUserID
+
+	_, err := registry.bearer(context.Background(), baseURL)
+	require.ErrorIs(t, err, activation)
+	require.ErrorContains(t, err, "roll back user "+soTestUserID)
+	require.Equal(t, []string{user}, f.deletes, "the rollback delete was tried")
+	require.Empty(t, registry.principals)
+
+	err = registry.releaseEach(context.Background(), "delete user", steps.deleteEnrolled)
+	var authErr *PrincipalAuthError
+	require.ErrorAs(t, err, &authErr)
+	require.Equal(t, "delete user", authErr.Step)
+	require.Equal(t, []string{user, user}, f.deletes, "release deletes the user the rollback left")
+
+	require.NoError(t, registry.releaseEach(context.Background(), "delete user", steps.deleteEnrolled))
+	require.Equal(t, []string{user, user, user}, f.deletes, "a failed release keeps the user for the next")
+	require.Empty(t, registry.leftovers)
+
+	require.NoError(t, registry.releaseEach(context.Background(), "delete user", steps.deleteEnrolled))
+	require.Len(t, f.deletes, 3, "a released user is not deleted again")
 }
 
 // Suite processes sharing a cluster enrol Security Officers under distinct

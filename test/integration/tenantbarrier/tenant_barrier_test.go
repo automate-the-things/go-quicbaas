@@ -19,9 +19,11 @@
 // Identity model (owner decision): tenant-barrier MUTATIONS
 // (init/unseal/unseal-share/seal) run under tenant-admin identities minted
 // via helpers.AuthTenantAdmin — tenant admins self-bootstrap their own
-// barriers per the locked architecture. The system-admin bearer may READ any
-// tenant barrier's status (control-plane observability) and is DENIED every
-// mutation with the typed service denial.
+// barriers per the locked architecture. The status read runs under the
+// tenant's own admin too. With authorization on, the node refuses the
+// system-admin bearer a tenant barrier's status as well as every mutation:
+// go-qrdb registers the tenant_barrier permissions tenant-only, so the
+// permission check refuses the system tenant before the handler runs.
 //
 // Matrix cases:
 //
@@ -33,20 +35,22 @@
 //	3. Strategy shamir       — requires volume pool. Tenant admin drives the
 //	                           full 3-of-5 quorum lifecycle.
 //	4. Cross-tenant denial   — admin of tenant A is denied (403) on tenant B's
-//	                           barrier; the system admin reads both statuses (200).
+//	                           barrier; the system admin is refused both
+//	                           statuses (403, permission check).
 //	5. System/default tenant — mutations against the cluster's default tenant
 //	                           ("test-tenant") by the system admin are denied;
-//	                           the status read returns 200 (control-plane read).
+//	                           so is its status read (403, permission check).
 //	6. Volume-pool-absent    — documented behaviour: when no pool is configured,
 //	                           cryptographic strategies return an error containing
 //	                           "volume pool not configured" (runtime-detected, no t.Skip).
 //	7. System-admin write posture (REST) — every mutating verb under the
-//	                           system-admin bearer returns the typed 403 denial;
-//	                           the status read returns 200.
-//	8. System-admin write posture (gRPC) — the same mutations over the gRPC
-//	                           transport return codes.PermissionDenied, proving
-//	                           the denial lives in the shared service facade,
-//	                           not a REST-only gate.
+//	                           system-admin bearer returns 403 with the
+//	                           permission check's denial; so does the status
+//	                           read, and the barrier is left unchanged.
+//	8. System-admin write posture (gRPC) — the node's gRPC listener refuses
+//	                           the system admin every tenant-barrier mutation
+//	                           with codes.PermissionDenied, through go-qrdb's
+//	                           tenant-only permission scope.
 
 package tenantbarrier
 
@@ -64,14 +68,17 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
-// systemDenialSentinel is the typed service-layer denial message returned when
-// a system-tenant caller attempts a per-tenant barrier mutation
-// (pkg/service/tenant_barrier_service.go enforceTenantBinding).
-const systemDenialSentinel = "system-tenant callers may not perform per-tenant barrier operations"
+// systemDenialText is the denial text a system-tenant caller receives for a
+// tenant_barrier action: the permission check refuses the system tenant
+// before the handler runs, as go-qrdb registers the tenant_barrier
+// permissions tenant-only.
+func systemDenialText(action string) string {
+	return "cannot " + action + " on tenant_barrier"
+}
 
 // =============================================================================
 // Test 1: strategy none
@@ -428,8 +435,10 @@ func TestTenantBarrier_Shamir(t *testing.T) {
 // =============================================================================
 
 // TestTenantBarrier_CrossTenantDenied verifies that the admin bearer for
-// tenant A cannot reach the barrier endpoints of tenant B, while the system
-// admin retains read-only status visibility over both tenants.
+// tenant A cannot reach the barrier endpoints of tenant B, and that the
+// system admin is refused the barrier status of both tenants: the permission
+// check refuses the system tenant every tenant_barrier action, the status
+// read included.
 //
 // This test exercises only the REST transport because the tenant binding is
 // enforced in the shared service facade and is identical across transports
@@ -449,20 +458,18 @@ func TestTenantBarrier_CrossTenantDenied(t *testing.T) {
 	tenantABearer := tenantAdminBearer(t, tenantA)
 	tenantAdminBearer(t, tenantB)
 
-	// --- system-admin can read both tenants (control-plane observability) ---
-	t.Run("system_admin_can_read_both_tenant_statuses", func(t *testing.T) {
+	// --- the system admin is refused the status of both tenants ---
+	t.Run("system_admin_denied_on_both_tenant_statuses", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), restTimeout)
 		defer cancel()
 
 		for _, id := range []string{tenantA, tenantB} {
-			// After creation with no barrier init, status returns 200 with
-			// initialized=false.
-			status, resp, body, err := statusTenantBarrier(ctx, id, adminToken)
-			require.NoErrorf(t, err, "statusTenantBarrier %s: network error", id)
-			require.Equalf(t, http.StatusOK, status,
-				"system admin reading status of %s must return 200; body=%s", id, body)
-			require.NotNilf(t, resp, "statusTenantBarrier %s: nil response", id)
-			assert.Equalf(t, id, resp.TenantID, "status tenant_id for %s", id)
+			status, body, err := doREST(ctx, http.MethodGet, barrierPath(id, "status"), adminToken, nil)
+			require.NoErrorf(t, err, "GET status of %s with the system-admin bearer: network error", id)
+			require.Equalf(t, http.StatusForbidden, status,
+				"system admin reading status of %s must be refused (403); body=%s", id, body)
+			assert.Containsf(t, strings.ToLower(string(body)), systemDenialText("status"),
+				"system admin status denial of %s must carry the permission check's denial; body=%s", id, body)
 		}
 	})
 
@@ -532,8 +539,8 @@ func TestTenantBarrier_CrossTenantDenied(t *testing.T) {
 // TestTenantBarrier_SystemTenantPosture asserts the system-admin posture
 // against the integration cluster's default tenant ("test-tenant"): barrier
 // MUTATIONS are denied (system-tenant callers hold no per-tenant key —
-// ScopeTenantOnly), while the STATUS read returns 200 per the owner decision
-// (control-plane observability).
+// ScopeTenantOnly), and so is the STATUS read: the permission check refuses
+// the system tenant every tenant_barrier action.
 //
 // The "test-tenant" ID comes from iam.tenants.default in quicbaas.yaml.
 func TestTenantBarrier_SystemTenantPosture(t *testing.T) {
@@ -572,13 +579,13 @@ func TestTenantBarrier_SystemTenantPosture(t *testing.T) {
 			"seal on the default tenant by the system admin must be denied (403/401); got status=%d body=%s", status, body)
 	})
 
-	t.Run("status_default_tenant_readable_by_system_admin", func(t *testing.T) {
-		status, resp, body, err := statusTenantBarrier(ctx, defaultTenantID, bearer)
+	t.Run("status_default_tenant_denied_for_system_admin", func(t *testing.T) {
+		status, body, err := doREST(ctx, http.MethodGet, barrierPath(defaultTenantID, "status"), bearer, nil)
 		require.NoErrorf(t, err, "status default tenant: network error")
-		require.Equalf(t, http.StatusOK, status,
-			"status on the default tenant by the system admin must return 200 (control-plane read); body=%s", body)
-		require.NotNilf(t, resp, "status response must not be nil")
-		assert.Equalf(t, defaultTenantID, resp.TenantID, "status tenant_id mismatch")
+		require.Equalf(t, http.StatusForbidden, status,
+			"status on the default tenant by the system admin must be refused (403); body=%s", body)
+		assert.Containsf(t, strings.ToLower(string(body)), systemDenialText("status"),
+			"status denial on the default tenant must carry the permission check's denial; body=%s", body)
 	})
 }
 
@@ -649,9 +656,11 @@ func TestTenantBarrier_VolumePoolAbsent(t *testing.T) {
 
 // TestTenantBarrier_SystemAdminWritePosture_REST pins the owner decision on
 // the REST transport against a REGULAR tenant: every mutating tenant-barrier
-// verb under the system-admin bearer returns 403 carrying the typed
-// service-layer denial ("system-tenant callers may not perform per-tenant
-// barrier operations"), while the status read returns 200. The per-tenant
+// verb under the system-admin bearer returns 403 carrying the permission
+// check's denial ("cannot <action> on tenant_barrier"), which runs before the
+// handler, and the status read is held to the same check. The tenant admin's
+// status read then shows the barrier initialized and unsealed: the refused
+// verbs changed nothing. The per-tenant
 // barrier surface has no rekey/rotate verb; the negative matrix therefore
 // covers every registered mutation (init/unseal/unseal-share/seal).
 func TestTenantBarrier_SystemAdminWritePosture_REST(t *testing.T) {
@@ -674,13 +683,14 @@ func TestTenantBarrier_SystemAdminWritePosture_REST(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), restTimeout)
 	defer cancel()
 
-	// requireTypedDenial asserts the canonical 403 + typed denial body.
-	requireTypedDenial := func(t *testing.T, verb string, status int, body []byte) {
+	// requireTypedDenial asserts the canonical 403 and the permission check's
+	// denial of action in the body.
+	requireTypedDenial := func(t *testing.T, verb, action string, status int, body []byte) {
 		t.Helper()
 		require.Equalf(t, http.StatusForbidden, status,
 			"%s by the system admin must return 403; got %d body=%s", verb, status, body)
-		assert.Containsf(t, strings.ToLower(string(body)), systemDenialSentinel,
-			"%s denial body must carry the typed service denial; body=%s", verb, body)
+		assert.Containsf(t, strings.ToLower(string(body)), systemDenialText(action),
+			"%s denial body must carry the permission check's denial; body=%s", verb, body)
 	}
 
 	t.Run("init_denied_403_typed", func(t *testing.T) {
@@ -688,35 +698,35 @@ func TestTenantBarrier_SystemAdminWritePosture_REST(t *testing.T) {
 			Strategy: "none",
 		})
 		require.NoErrorf(t, err, "system-admin init: network error")
-		requireTypedDenial(t, "init", status, body)
+		requireTypedDenial(t, "init", "init", status, body)
 	})
 
 	t.Run("unseal_denied_403_typed", func(t *testing.T) {
 		status, body, err := unsealTenantBarrier(ctx, tenantID, adminToken, encodedKey("irrelevant"))
 		require.NoErrorf(t, err, "system-admin unseal: network error")
-		requireTypedDenial(t, "unseal", status, body)
+		requireTypedDenial(t, "unseal", "unseal", status, body)
 	})
 
 	t.Run("unseal_share_denied_403_typed", func(t *testing.T) {
 		status, _, body, err := unsealShareTenantBarrier(ctx, tenantID, adminToken, "dummy-share")
 		require.NoErrorf(t, err, "system-admin unseal-share: network error")
-		requireTypedDenial(t, "unseal-share", status, body)
+		requireTypedDenial(t, "unseal-share", "unseal", status, body)
 	})
 
 	t.Run("seal_denied_403_typed", func(t *testing.T) {
 		status, body, err := sealTenantBarrier(ctx, tenantID, adminToken)
 		require.NoErrorf(t, err, "system-admin seal: network error")
-		requireTypedDenial(t, "seal", status, body)
+		requireTypedDenial(t, "seal", "seal", status, body)
 	})
 
-	t.Run("status_read_allowed_200", func(t *testing.T) {
-		status, resp, body, err := statusTenantBarrier(ctx, tenantID, adminToken)
+	t.Run("status_read_denied_403", func(t *testing.T) {
+		status, body, err := doREST(ctx, http.MethodGet, barrierPath(tenantID, "status"), adminToken, nil)
 		require.NoErrorf(t, err, "system-admin status: network error")
-		require.Equalf(t, http.StatusOK, status,
-			"system-admin status read must return 200; body=%s", body)
-		require.NotNilf(t, resp, "status response must not be nil")
-		assert.Equalf(t, tenantID, resp.TenantID, "status tenant_id mismatch")
-		assert.Truef(t, resp.Initialized, "barrier was initialized by the tenant admin")
+		requireTypedDenial(t, "status", "status", status, body)
+
+		// The tenant admin's read: the barrier is initialized, unsealed and
+		// strategy none, so the refused seal changed nothing.
+		assertBarrierStatus(t, ctx, tenantID, tenantBearer, false, true, "none")
 	})
 }
 
@@ -724,11 +734,12 @@ func TestTenantBarrier_SystemAdminWritePosture_REST(t *testing.T) {
 // Test 8: system-admin write posture — gRPC negative matrix
 // =============================================================================
 
-// TestTenantBarrier_SystemAdminWritePosture_GRPC proves the system-admin
-// mutation denial is enforced in the SHARED service facade (not a REST-only
-// gate) by replaying the negative matrix over the gRPC TenantBarrier service:
-// every mutation under the system-admin bearer must fail with
-// codes.PermissionDenied.
+// TestTenantBarrier_SystemAdminWritePosture_GRPC proves that the node's gRPC
+// listener refuses the system admin every tenant-barrier mutation: it replays
+// the negative matrix over go-qrdb's qrdb.v1.TenantBarrierService, the
+// tenant barrier service the node serves, and every mutation under the
+// system-admin bearer must fail with codes.PermissionDenied through go-qrdb's
+// tenant-only permission scope.
 func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 	adminToken := adminBearer(t)
 	tenantID := fmt.Sprintf("tb-sysneg-grpc-%d", time.Now().UnixNano())
@@ -743,7 +754,7 @@ func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 	conn := helpers.MustSetupGRPCConnectionToEndpoint(t, dialCtx, endpoints[0])
 	defer conn.Close()
 
-	client := pb.NewTenantBarrierClient(conn)
+	client := qrdbv1.NewTenantBarrierServiceClient(conn)
 
 	// Attach the system-admin bearer to every RPC.
 	rpcCtx, rpcCancel := context.WithTimeout(context.Background(), restTimeout)
@@ -761,7 +772,7 @@ func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 	}
 
 	t.Run("init_permission_denied", func(t *testing.T) {
-		_, err := client.Init(rpcCtx, &pb.TenantBarrierInitRequest{
+		_, err := client.Init(rpcCtx, &qrdbv1.TenantBarrierInitRequest{
 			TenantId: tenantID,
 			Strategy: "none",
 		})
@@ -769,7 +780,7 @@ func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 	})
 
 	t.Run("unseal_permission_denied", func(t *testing.T) {
-		_, err := client.Unseal(rpcCtx, &pb.TenantBarrierUnsealRequest{
+		_, err := client.Unseal(rpcCtx, &qrdbv1.TenantBarrierUnsealRequest{
 			TenantId: tenantID,
 			Key:      []byte("irrelevant"),
 		})
@@ -777,7 +788,7 @@ func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 	})
 
 	t.Run("unseal_share_permission_denied", func(t *testing.T) {
-		_, err := client.UnsealShare(rpcCtx, &pb.TenantBarrierUnsealShareRequest{
+		_, err := client.UnsealShare(rpcCtx, &qrdbv1.TenantBarrierUnsealShareRequest{
 			TenantId: tenantID,
 			Share:    "dummy-share",
 		})
@@ -785,7 +796,7 @@ func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 	})
 
 	t.Run("seal_permission_denied", func(t *testing.T) {
-		_, err := client.Seal(rpcCtx, &pb.TenantBarrierSealRequest{
+		_, err := client.Seal(rpcCtx, &qrdbv1.TenantBarrierSealRequest{
 			TenantId: tenantID,
 		})
 		requirePermissionDenied(t, "Seal", err)
