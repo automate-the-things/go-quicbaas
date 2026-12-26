@@ -26,17 +26,14 @@ import (
 // credential as a ProvisionedTenant, so NewTenantAdminSession logs the
 // operator in by its certificate. A test uses it when one tenant needs both
 // the admin, who manages the tenant, and an operator, who holds the
-// data-plane grants go-qrdb keeps away from the admin role.
-func EnrollTenantOperatorIn(ctx context.Context, baseURL, tenantID string) (*ProvisionedTenant, error) {
-	systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
-	if err != nil {
-		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "system admin login", TenantID: tenantID, Cause: err}
-	}
-
+// data-plane grants go-qrdb keeps away from the admin role. adminBearer is
+// the tenant's own admin's: go-qrdb refuses users:create to anyone else, the
+// system admin included.
+func EnrollTenantOperatorIn(ctx context.Context, baseURL, tenantID, adminBearer string) (*ProvisionedTenant, error) {
 	// The tenant is fresh, so its Operator role carries the identifier go-qrdb
 	// seeds it under. The user is created holding it.
 	operatorRoleID := qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator)
-	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantOperatorPrincipal, operatorRoleID, systemBearer)
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantOperatorPrincipal, operatorRoleID, adminBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}

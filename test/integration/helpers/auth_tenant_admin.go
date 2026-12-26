@@ -190,11 +190,10 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 
 // enrollTenantPIVUser has the fixture CA issue an ephemeral tenant-scoped
 // client cert, creates a PIV user in tenantID and activates it through the
-// invite flow, binding the cert. adminBearer is the system admin's: the users
-// route requires users:create (the same permission as gRPC CreateUser), and
-// since go-quicbaas#2342 a system caller acts in the tenant the URL names,
-// re-authorized there through the tenant lift. The user is created holding
-// roleID, the role the principal is for: user create refuses a user with no role.
+// invite flow, binding the cert. adminBearer is the tenant's own
+// admin's: the users route requires users:create in the tenant, which the
+// system admin does not hold there. The user is created holding roleID, the
+// role the principal is for: user create refuses a user with no role.
 func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
 	certPEM, keyPEM, err = issueTenantClientCertAs(ctx, tenantID, principal)
 	if err != nil {
@@ -489,7 +488,9 @@ func postJSON(ctx context.Context, rawURL, bearer string, body interface{}) ([]b
 }
 
 // CreateTenantRole creates the role roleID, named name, in tenantID through
-// REST (POST /api/v1/tenants/{tenant}/roles) with the given bearer token. It
+// REST (POST /api/v1/tenants/{tenant}/roles) with the given bearer token,
+// which must be the system admin's: the route requires tenants:create, and
+// go-qrdb lets only a system-tenant identity exercise it. It
 // returns an error unless the server answers 2xx.
 func CreateTenantRole(ctx context.Context, baseURL, tenantID, roleID, name, bearer string) error {
 	role := map[string]interface{}{
