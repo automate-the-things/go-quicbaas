@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -167,7 +169,7 @@ func (a *FleetAdmission) SetProfile(profile FleetJobProfile) error {
 // health ceilings, at the current job profile: the smaller of the CPU room
 // and the memory room. A signal the room is computed from that was not read
 // leaves no room, never an assumed one.
-func (a *FleetAdmission) MeasuredRoom(sample *HostMetrics) int {
+func (a *FleetAdmission) MeasuredRoom(sample *fleetregistry.HostMetrics) int {
 	if sample == nil {
 		return 0
 	}

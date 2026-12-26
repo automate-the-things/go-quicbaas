@@ -285,6 +285,7 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 		"startup probe": func(s *serviceplane.Service) {
 			s.Manifest.Containers[0].StartupProbe = &serviceplane.Probe{TCPSocket: &serviceplane.TCPSocketProbe{Port: "http"}}
 		},
+		"restart policy Always":    func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartAlways },
 		"restart policy OnFailure": func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartOnFailure },
 		"restart policy Never":     func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartNever },
 	}
@@ -308,8 +309,8 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 var _ serviceplane.ManifestAdmitter = (*containerLauncher)(nil)
 
 // TestContainerLauncher_AdmitManifest: the launcher refuses, before the
-// plane stores anything, each probe and each restart policy this node does
-// not run, naming the field; an empty policy, Always and no probe pass.
+// plane stores anything, each probe and each restart policy a manifest names,
+// Always too, naming the field; an empty policy and no probe pass.
 func TestContainerLauncher_AdmitManifest(t *testing.T) {
 	base := func() *serviceplane.Manifest {
 		m := &serviceplane.Manifest{Tenant: "acme", Name: "web"}
@@ -339,7 +340,7 @@ func TestContainerLauncher_AdmitManifest(t *testing.T) {
 			t.Errorf("%s: AdmitManifest = %v, want a ProbeError on containers[1].%s", name, err, name)
 		}
 	}
-	for _, p := range []serviceplane.RestartPolicy{serviceplane.RestartOnFailure, serviceplane.RestartNever} {
+	for _, p := range []serviceplane.RestartPolicy{serviceplane.RestartAlways, serviceplane.RestartOnFailure, serviceplane.RestartNever} {
 		m := base()
 		m.RestartPolicy = p
 		var me *serviceplane.ManifestError
@@ -347,12 +348,8 @@ func TestContainerLauncher_AdmitManifest(t *testing.T) {
 			t.Errorf("policy %s: AdmitManifest = %v, want a ManifestError on restartPolicy", p, err)
 		}
 	}
-	for _, p := range []serviceplane.RestartPolicy{"", serviceplane.RestartAlways} {
-		m := base()
-		m.RestartPolicy = p
-		if err := l.AdmitManifest(m); err != nil {
-			t.Errorf("policy %q and no probe: AdmitManifest = %v, want nil", p, err)
-		}
+	if err := l.AdmitManifest(base()); err != nil {
+		t.Errorf("an empty policy and no probe: AdmitManifest = %v, want nil", err)
 	}
 }
 
