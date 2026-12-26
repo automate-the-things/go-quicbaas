@@ -1,4 +1,6 @@
-# toolchain-image: v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
+# toolchain-image: v2.2 (ci-template v1.87.0, #4279): a push to main that
+# changes documentation only starts no run; no image input is documentation.
+# v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
 # 12:40Z): every publish run on main calls failure-issue.yml v1 from the new
 # `failure-issue` job: a failed publish opens or updates the workflow's ONE
 # issue, labelled `main-fix` and `task:ready`, on the milestone "Dev
@@ -34,6 +36,9 @@ name: Toolchain image
 on:
   push:
     branches: [main]
+    # The rule of scripts/docs-only.sh: a push that changes documentation only
+    # starts no run. testdata/ci-docs-push-tests.py compares the two.
+    paths-ignore: ['docs/**', 'changelog.d/**', '*.md', '**/README.md']
   workflow_dispatch:
 
 concurrency:
