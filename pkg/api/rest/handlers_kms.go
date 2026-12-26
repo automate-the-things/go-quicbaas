@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -758,6 +759,21 @@ func (s *Server) HandleGetKey(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, r, http.StatusOK, resp)
 }
 
+// kmsListKeysPage returns the page of keys, which are in key ID order, that
+// starts after cursor and holds at most limit keys. When the limit cuts the
+// page, hasMore is true and nextCursor is the last key ID on it.
+func kmsListKeysPage(keys []*KeyHandleResponse, cursor string, limit int) (page []*KeyHandleResponse, nextCursor string, hasMore bool) {
+	if cursor != "" {
+		keys = slices.DeleteFunc(keys, func(k *KeyHandleResponse) bool {
+			return k.KeyID <= cursor
+		})
+	}
+	if len(keys) <= limit {
+		return keys, "", false
+	}
+	return keys[:limit], keys[limit-1].KeyID, true
+}
+
 // HandleListKeys handles GET /v1/kms/keys - List keys.
 func (s *Server) HandleListKeys(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -771,8 +787,7 @@ func (s *Server) HandleListKeys(w http.ResponseWriter, r *http.Request) {
 	}
 
 	prefix := r.URL.Query().Get("prefix")
-	// cursor is currently not used but kept for API compatibility
-	// cursor := r.URL.Query().Get("cursor")
+	cursor := r.URL.Query().Get("cursor")
 
 	// Route through the service layer for tenant-aware key listing
 	if kmsSvc := s.service.KMS(); kmsSvc != nil {
@@ -797,28 +812,53 @@ func (s *Server) HandleListKeys(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		keys := make([]*KeyHandleResponse, 0, len(svcResp.Keys))
-		for _, kh := range svcResp.Keys {
-			h, err := svcKeyHandleToResponse(kh)
+		operatorKeys := func(handles []*service.KeyHandle) ([]*KeyHandleResponse, error) {
+			keys := make([]*KeyHandleResponse, 0, len(handles))
+			for _, kh := range handles {
+				h, err := svcKeyHandleToResponse(kh)
+				if err != nil {
+					return nil, err
+				}
+				if !isSystemKey(h.KeyID, h.Algorithm) {
+					keys = append(keys, h)
+				}
+			}
+			return keys, nil
+		}
+
+		keys, err := operatorKeys(svcResp.Keys)
+		if err != nil {
+			s.handleServiceError(w, r, err)
+			return
+		}
+		totalCount := len(keys)
+
+		// The first answer ends at or before the cursor: the page is in the
+		// answer that starts there.
+		if n := len(svcResp.Keys); cursor != "" && svcResp.HasMore && n > 0 && svcResp.Keys[n-1].KeyID <= cursor {
+			svcResp, err = kmsSvc.ListKeys(ctx, &service.ListKeysRequest{
+				Limit:  kmsListServiceFetchLimit,
+				Cursor: cursor,
+				Filter: filter,
+			})
 			if err != nil {
+				s.handleKMSError(w, r, err)
+				return
+			}
+			if keys, err = operatorKeys(svcResp.Keys); err != nil {
 				s.handleServiceError(w, r, err)
 				return
 			}
-			if !isSystemKey(h.KeyID, h.Algorithm) {
-				keys = append(keys, h)
-			}
 		}
 
-		totalCount := len(keys)
-		hasMore := svcResp.HasMore
-		if limit > 0 && limit < len(keys) {
-			keys = keys[:limit]
-			hasMore = true
+		keys, nextCursor, hasMore := kmsListKeysPage(keys, cursor, limit)
+		if !hasMore {
+			nextCursor, hasMore = svcResp.NextCursor, svcResp.HasMore
 		}
 
 		resp := &ListKeysRESTResponse{
 			Keys:       keys,
-			NextCursor: svcResp.NextCursor,
+			NextCursor: nextCursor,
 			HasMore:    hasMore,
 			TotalCount: totalCount,
 			Timestamp:  svcResp.Timestamp.Unix(),
@@ -855,17 +895,16 @@ func (s *Server) HandleListKeys(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	totalCount := len(keys) // capture before limit truncation
+	totalCount := len(keys) // capture before the cursor and limit are applied
 
-	hasMore := false
-	if limit > 0 && limit < len(keys) {
-		keys = keys[:limit]
-		hasMore = true
-	}
+	slices.SortStableFunc(keys, func(a, b *KeyHandleResponse) int {
+		return strings.Compare(a.KeyID, b.KeyID)
+	})
+	keys, nextCursor, hasMore := kmsListKeysPage(keys, cursor, limit)
 
 	resp := &ListKeysRESTResponse{
 		Keys:       keys,
-		NextCursor: "",
+		NextCursor: nextCursor,
 		HasMore:    hasMore,
 		TotalCount: totalCount,
 		Timestamp:  now.Unix(),

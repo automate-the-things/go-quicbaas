@@ -10,6 +10,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1201,19 +1202,38 @@ func (k *kmsServiceImpl) ListKeys(ctx context.Context, req *ListKeysRequest) (*L
 		}
 	}
 
-	// Apply limit if specified
-	limit := req.Limit
+	// Pages are in key ID order, so a cursor names the same position in every call.
+	slices.SortStableFunc(keyHandles, func(a, b *KeyHandle) int {
+		return strings.Compare(a.KeyID, b.KeyID)
+	})
+
+	limit, cursor := 0, ""
+	if req != nil {
+		limit, cursor = req.Limit, req.Cursor
+	}
 	if limit <= 0 {
 		limit = 100 // Default limit
 	}
-	if len(keyHandles) > limit {
+
+	// The cursor is the last key ID of the previous page. The page starts at the
+	// first greater key ID, so a cursor whose key was deleted still works.
+	if cursor != "" {
+		keyHandles = slices.DeleteFunc(keyHandles, func(handle *KeyHandle) bool {
+			return handle.KeyID <= cursor
+		})
+	}
+
+	hasMore := len(keyHandles) > limit
+	nextCursor := ""
+	if hasMore {
 		keyHandles = keyHandles[:limit]
+		nextCursor = keyHandles[limit-1].KeyID
 	}
 
 	resp := &ListKeysResponse{
 		Keys:       keyHandles,
-		NextCursor: "",
-		HasMore:    len(keys) > limit,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
 		TotalCount: len(keys),
 		Timestamp:  time.Now(),
 	}
@@ -1253,7 +1273,7 @@ func (k *kmsServiceImpl) RotateKey(ctx context.Context, req *RotateKeyRequest) (
 		if k.metrics != nil {
 			k.metrics.errorsByType.With("kms_error", "rotate_key").Inc()
 		}
-		return nil, WrapError(err, errors.ErrNotFound, "kms.RotateKey", "key not found")
+		return nil, kmsLookupError(err, "kms.RotateKey")
 	}
 
 	oldMetadata, ok := oldResult.(*kms.KeyMetadata)
@@ -1594,9 +1614,9 @@ func (k *kmsServiceImpl) UpdateKeyMetadata(ctx context.Context, req *UpdateKeyMe
 	keyData, err := k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
 		if k.metrics != nil {
-			k.metrics.errorsByType.With("not_found", "update_key_metadata").Inc()
+			k.metrics.errorsByType.With(kmsLookupMetricLabel(err), "update_key_metadata").Inc()
 		}
-		return nil, WrapError(err, errors.ErrNotFound, "kms.UpdateKeyMetadata", "key not found")
+		return nil, kmsLookupError(err, "kms.UpdateKeyMetadata")
 	}
 
 	// Apply updates and persist based on the concrete type returned by the manager.
@@ -1680,9 +1700,9 @@ func (k *kmsServiceImpl) SetKeyPolicy(ctx context.Context, req *SetKeyPolicyRequ
 	_, err = k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
 		if k.metrics != nil {
-			k.metrics.errorsByType.With("not_found", "set_key_policy").Inc()
+			k.metrics.errorsByType.With(kmsLookupMetricLabel(err), "set_key_policy").Inc()
 		}
-		return nil, WrapError(err, errors.ErrNotFound, "kms.SetKeyPolicy", "key not found")
+		return nil, kmsLookupError(err, "kms.SetKeyPolicy")
 	}
 
 	// Stamp the policy with the updated timestamp and incremented version.
@@ -1744,9 +1764,9 @@ func (k *kmsServiceImpl) GetKeyPolicy(ctx context.Context, req *GetKeyPolicyRequ
 	_, err = k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
 		if k.metrics != nil {
-			k.metrics.errorsByType.With("not_found", "get_key_policy").Inc()
+			k.metrics.errorsByType.With(kmsLookupMetricLabel(err), "get_key_policy").Inc()
 		}
-		return nil, WrapError(err, errors.ErrNotFound, "kms.GetKeyPolicy", "key not found")
+		return nil, kmsLookupError(err, "kms.GetKeyPolicy")
 	}
 
 	// Load persisted policy.
@@ -1796,7 +1816,7 @@ func (k *kmsServiceImpl) DeleteKeyPolicy(ctx context.Context, req *DeleteKeyPoli
 	// Verify key exists
 	_, err = k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
-		return nil, WrapError(err, errors.ErrNotFound, "kms.DeleteKeyPolicy", "key not found")
+		return nil, kmsLookupError(err, "kms.DeleteKeyPolicy")
 	}
 
 	if err := k.deleteKeyPolicy(ctx, scopedKeyID); err != nil {
@@ -1905,7 +1925,7 @@ func (k *kmsServiceImpl) SetKeyRotationPolicy(ctx context.Context, req *SetKeyRo
 	// Verify key exists.
 	keyData, err := k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
-		return nil, WrapError(err, errors.ErrNotFound, "kms.SetKeyRotationPolicy", "key not found")
+		return nil, kmsLookupError(err, "kms.SetKeyRotationPolicy")
 	}
 
 	// Build the policy with a computed NextRotation.
@@ -1973,7 +1993,7 @@ func (k *kmsServiceImpl) GetKeyRotationPolicy(ctx context.Context, req *GetKeyRo
 	// Verify key exists.
 	keyData, err := k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
-		return nil, WrapError(err, errors.ErrNotFound, "kms.GetKeyRotationPolicy", "key not found")
+		return nil, kmsLookupError(err, "kms.GetKeyRotationPolicy")
 	}
 
 	// Prefer KVStore (replicated); fall back to embedded metadata.
@@ -2020,7 +2040,7 @@ func (k *kmsServiceImpl) DeleteKeyRotationPolicy(ctx context.Context, req *Delet
 	// Verify key exists.
 	keyData, err := k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
-		return nil, WrapError(err, errors.ErrNotFound, "kms.DeleteKeyRotationPolicy", "key not found")
+		return nil, kmsLookupError(err, "kms.DeleteKeyRotationPolicy")
 	}
 
 	// Remove from KVStore.
@@ -2896,9 +2916,9 @@ func (k *kmsServiceImpl) UpdateKeyStatus(ctx context.Context, req *UpdateKeyStat
 	keyData, err := k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
 		if k.metrics != nil {
-			k.metrics.errorsByType.With("not_found", "update_key_status").Inc()
+			k.metrics.errorsByType.With(kmsLookupMetricLabel(err), "update_key_status").Inc()
 		}
-		return nil, WrapError(err, errors.ErrNotFound, "kms.UpdateKeyStatus", "key not found")
+		return nil, kmsLookupError(err, "kms.UpdateKeyStatus")
 	}
 
 	// Determine old status - for version-specific updates, use version status
@@ -3034,9 +3054,9 @@ func (k *kmsServiceImpl) ListKeyVersions(ctx context.Context, req *ListKeyVersio
 	keyData, err := k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
 		if k.metrics != nil {
-			k.metrics.errorsByType.With("not_found", "list_key_versions").Inc()
+			k.metrics.errorsByType.With(kmsLookupMetricLabel(err), "list_key_versions").Inc()
 		}
-		return nil, WrapError(err, errors.ErrNotFound, "kms.ListKeyVersions", "key not found")
+		return nil, kmsLookupError(err, "kms.ListKeyVersions")
 	}
 
 	// Extract version information from key metadata
