@@ -22,6 +22,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -36,6 +37,16 @@ type ErrKMSUnavailableError struct{}
 // Error implements the error interface.
 func (e *ErrKMSUnavailableError) Error() string {
 	return "kms: secrets service is not yet available (startSecrets has not run)"
+}
+
+// nodeResolutionContext marks the resolution of a reference in the node's own
+// configuration, which has no caller and no tenant, as the platform's work.
+// Every other context is returned as it is.
+func nodeResolutionContext(ctx context.Context) context.Context {
+	if _, bound := tenantctx.Lookup(ctx); bound || service.CallerBound(ctx) {
+		return ctx
+	}
+	return auth.NewSystemContext(ctx)
 }
 
 // lazyKMSSecretsClient implements secrets.SecretsClient backed by the Server's
@@ -60,7 +71,7 @@ func (c *lazyKMSSecretsClient) GetSecret(ctx context.Context, secretID string) (
 	if svc == nil {
 		return nil, &ErrKMSUnavailableError{}
 	}
-	resp, err := svc.GetSecret(ctx, &service.GetSecretRequest{SecretID: secretID})
+	resp, err := svc.GetSecret(nodeResolutionContext(ctx), &service.GetSecretRequest{SecretID: secretID})
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +95,7 @@ func (c *lazyKMSSecretsClient) EnsureSecret(ctx context.Context, secretID string
 	if svc == nil {
 		return nil, &ErrKMSUnavailableError{}
 	}
-	resp, err := svc.EnsureSecret(ctx, &service.EnsureSecretRequest{
+	resp, err := svc.EnsureSecret(nodeResolutionContext(ctx), &service.EnsureSecretRequest{
 		SecretID: secretID,
 		Length:   length,
 		Encoding: encoding,

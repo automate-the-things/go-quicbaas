@@ -115,7 +115,7 @@ func (s *Server) servicePlaneGrants(ctx context.Context, rt service.ServicePlane
 		// plane is built issues and revokes the next grant.
 		CA:          s.serviceGrantsCA(),
 		ACME:        serviceGrantACME{current: s.serviceACME},
-		Secrets:     s.secretsManager,
+		Secrets:     &nodeSecrets{manager: s.secretsManager},
 		Registry:    reg,
 		Roles:       &iam.WorkloadRoleBinder{Store: store},
 		Domain:      domain,

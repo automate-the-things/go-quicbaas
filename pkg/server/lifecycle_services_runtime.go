@@ -152,7 +152,7 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 			if s.secretsManager == nil {
 				return nil
 			}
-			return s.secretsManager
+			return &nodeSecrets{manager: s.secretsManager}
 		},
 		credentialRoot: filepath.Join(dataDir, "services", "identity"),
 		parameters: func() serviceParameterReader {

@@ -1366,7 +1366,8 @@ func (s *Server) kmsReplicatedKeyOwnerStore(local xkmssdk.StorageBackend) (xkmss
 func (s *Server) startSecrets() error {
 	s.logger.Info("Initializing Secrets manager...")
 
-	// Secrets live on the one embedded qrdb node, in the platform shard.
+	// Secrets live on the one embedded qrdb node, each in the store of the
+	// tenant it belongs to and a platform secret in the system tenant's.
 	// startService calls this once the node's client exists and before the
 	// facade captures the manager (issue #138). There is no in-memory
 	// fallback: a second store beside the node would hold secrets that die
@@ -1374,9 +1375,8 @@ func (s *Server) startSecrets() error {
 	if s.qrdbClient == nil {
 		return api.NewOperationFailedError("start secrets manager", ErrSecretsNeedNode)
 	}
-	// The secrets keyspace is the platform's; the service above scopes each caller to its tenant's prefix.
-	backend := secrets.NewKVBackend(newSystemSecretsKVStore(s.GetKVStore(qbshards.PlatformShardID)))
-	s.logger.Info("Secrets backend: the embedded qrdb node's platform shard")
+	backend := secrets.NewKVBackend(s.newTenantSecretsKVStore())
+	s.logger.Info("Secrets backend: the embedded qrdb node's tenant stores")
 
 	// Create secrets manager with logger adapter.
 	//

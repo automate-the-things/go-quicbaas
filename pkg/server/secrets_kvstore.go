@@ -15,88 +15,291 @@ package server
 
 import (
 	"context"
+	"errors"
+	"strings"
 
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/grants"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// secretsGuardedStore is the guarded-write capability the secrets KV backend
-// discovers on its store (pkg/secrets guardedKVStore).
-type secretsGuardedStore interface {
-	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
-	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
-	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+const (
+	// secretsKeyRoot is the root the secrets backend keeps its keys under.
+	secretsKeyRoot = "_qb/secrets/"
+	// secretsTenantRoot starts the path of every secret that belongs to a
+	// tenant: tenant/<id>/<secret>. A path without it is a platform secret.
+	secretsTenantRoot = "tenant/"
+)
+
+// SecretTenantMismatchError refuses a secrets operation on a key of a tenant
+// the call was not authorized for.
+type SecretTenantMismatchError struct{ Operation string }
+
+// Error implements the error interface.
+func (e *SecretTenantMismatchError) Error() string {
+	return "secrets " + e.Operation + ": the secret belongs to another tenant than the call"
 }
 
-// systemSecretsKVStore runs every operation of the secrets backend's
-// platform-shard store under the system tenant.
+// SecretCallerRequiredError refuses a secrets operation on a tenant's key
+// whose context carries no caller and is not the platform's own work.
+type SecretCallerRequiredError struct{ Operation string }
+
+// Error implements the error interface.
+func (e *SecretCallerRequiredError) Error() string {
+	return "secrets " + e.Operation + ": the call carries no authenticated caller"
+}
+
+// tenantSecretsKVStore keeps each secret in the store of the tenant its key
+// names, and a platform secret in the system tenant's.
 //
-// The secrets keyspace (_qb/secrets/ on the platform shard) belongs to the
-// platform: the secrets service confines each caller to its own tenant by the
-// tenant/<id>/ prefix it derives from the authenticated tenant before the
-// backend is reached. The request context still carries the caller's tenant,
-// and go-qrdb refuses the node's service identity, which lives in the system
-// tenant, any operation that targets another tenant. The store therefore binds
-// the system tenant, the owner of the keyspace, on each call; it changes no
-// key and no tenant check of the service above it.
-type systemSecretsKVStore struct {
-	inner secrets.KVStoreWriter
+// The secrets service puts the tenant of the authorized call in the key. The
+// store checks it again: the key's tenant must be the one bound to the
+// context, and the context must carry a caller or be marked as the platform's
+// own work (auth.NewSystemContext). Both are checked before a store is opened.
+type tenantSecretsKVStore struct {
+	store *tenantRoutingKVStore
+	// separateTenants lists the tenants with a store of their own, which a
+	// listing of the shared store does not reach.
+	separateTenants func(ctx context.Context) ([]string, error)
+	// skipped is told of a tenant a sweep could not list.
+	skipped func(tenantID string, err error)
 }
 
-// systemSecretsGuardedKVStore is systemSecretsKVStore over a store with the
-// guarded verbs, which it forwards under the system tenant as well.
-type systemSecretsGuardedKVStore struct {
-	systemSecretsKVStore
-	guarded secretsGuardedStore
-}
+var _ secrets.KVStoreWriter = (*tenantSecretsKVStore)(nil)
 
-// newSystemSecretsKVStore wraps inner so each call runs as the system tenant.
-// The guarded verbs are forwarded only when inner has them, so the backend's
-// capability discovery sees the same store it would see unwrapped.
-func newSystemSecretsKVStore(inner secrets.KVStoreWriter) secrets.KVStoreWriter {
-	base := systemSecretsKVStore{inner: inner}
-	if g, ok := inner.(secretsGuardedStore); ok {
-		return &systemSecretsGuardedKVStore{systemSecretsKVStore: base, guarded: g}
+// newTenantSecretsKVStore returns the store the secrets backend runs on.
+func (s *Server) newTenantSecretsKVStore() *tenantSecretsKVStore {
+	return &tenantSecretsKVStore{
+		store:           s.ownTenantStore(),
+		separateTenants: s.separateStoreTenants,
+		skipped: func(tenantID string, err error) {
+			s.logger.Warnf("secrets: tenant %s is left out of the sweep: %v", tenantID, err)
+		},
 	}
-	return &base
 }
 
-// Put stores value at key as the system tenant.
-func (s *systemSecretsKVStore) Put(ctx context.Context, key string, value []byte) error {
-	return s.inner.Put(tenantctx.WithSystem(ctx), key, value)
+// separateStoreTenants lists the tenants whose records are not in the shared
+// store.
+func (s *Server) separateStoreTenants(ctx context.Context) ([]string, error) {
+	if s.tenantUnsealRouter == nil {
+		return nil, nil
+	}
+	infos, err := s.tenantUnsealRouter.ListTenants(ctx)
+	if errors.Is(err, errTenantServiceUnavailable) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for i := range infos {
+		if infos[i].ID != "" && infos[i].EffectiveIsolationType() != qrdbtenant.IsolationPrefix {
+			ids = append(ids, infos[i].ID)
+		}
+	}
+	return ids, nil
 }
 
-// Get reads key as the system tenant.
-func (s *systemSecretsKVStore) Get(ctx context.Context, key string) ([]byte, error) {
-	return s.inner.Get(tenantctx.WithSystem(ctx), key)
+// secretPathTenant returns the tenant a secret's path names, or false for a
+// platform secret.
+func secretPathTenant(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, secretsTenantRoot)
+	if !ok {
+		return "", false
+	}
+	tenantID, _, ok := strings.Cut(rest, "/")
+	return tenantID, ok && tenantID != ""
 }
 
-// Delete removes key as the system tenant.
-func (s *systemSecretsKVStore) Delete(ctx context.Context, key string) error {
-	return s.inner.Delete(tenantctx.WithSystem(ctx), key)
+// scope returns the context key is reached with, or refuses the call.
+func (s *tenantSecretsKVStore) scope(ctx context.Context, op, key string) (context.Context, error) {
+	owner, ok := secretPathTenant(strings.TrimPrefix(key, secretsKeyRoot))
+	if !ok {
+		return tenantctx.WithSystem(ctx), nil
+	}
+	if !service.CallerBound(ctx) {
+		return nil, &dberrors.QBError{Code: dberrors.ErrUnauthorized, Op: "secrets." + op, Err: &SecretCallerRequiredError{Operation: op}}
+	}
+	tenantID, err := tenantctx.FromContext(ctx, "secrets."+op)
+	if err != nil {
+		return nil, err
+	}
+	if tenantID != owner {
+		return nil, &dberrors.QBError{Code: dberrors.ErrCrossTenantAccess, Op: "secrets." + op, Err: &SecretTenantMismatchError{Operation: op}}
+	}
+	return tenantctx.WithTenant(ctx, owner), nil
 }
 
-// Scan iterates the pairs under prefix as the system tenant.
-func (s *systemSecretsKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
-	return s.inner.Scan(tenantctx.WithSystem(ctx), prefix, fn)
+// secretStoreError reports a sealed tenant as unavailable and returns every
+// other error as it is.
+func secretStoreError(err error) error {
+	if errors.Is(err, qrdbsdk.ErrTenantStoreSealed) {
+		return &dberrors.QBError{Code: dberrors.ErrUnavailable, Op: "secrets.store", Err: err}
+	}
+	return err
 }
 
-// List returns the keys under prefix as the system tenant.
-func (s *systemSecretsKVStore) List(ctx context.Context, prefix string) ([]string, error) {
-	return s.inner.List(tenantctx.WithSystem(ctx), prefix)
+// Put stores value at key in its tenant's store.
+func (s *tenantSecretsKVStore) Put(ctx context.Context, key string, value []byte) error {
+	ctx, err := s.scope(ctx, "put", key)
+	if err != nil {
+		return err
+	}
+	return secretStoreError(s.store.Put(ctx, key, value))
 }
 
-// PutIfAbsent forwards the guarded put as the system tenant.
-func (s *systemSecretsGuardedKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	return s.guarded.PutIfAbsent(tenantctx.WithSystem(ctx), key, value)
+// Get reads key from its tenant's store.
+func (s *tenantSecretsKVStore) Get(ctx context.Context, key string) ([]byte, error) {
+	ctx, err := s.scope(ctx, "get", key)
+	if err != nil {
+		return nil, err
+	}
+	data, err := s.store.Get(ctx, key)
+	return data, secretStoreError(err)
 }
 
-// CompareAndDelete forwards the guarded delete as the system tenant.
-func (s *systemSecretsGuardedKVStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	return s.guarded.CompareAndDelete(tenantctx.WithSystem(ctx), key, expected)
+// Delete removes key from its tenant's store.
+func (s *tenantSecretsKVStore) Delete(ctx context.Context, key string) error {
+	ctx, err := s.scope(ctx, "delete", key)
+	if err != nil {
+		return err
+	}
+	return secretStoreError(s.store.Delete(ctx, key))
 }
 
-// CompareAndSwap forwards the guarded swap as the system tenant.
-func (s *systemSecretsGuardedKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	return s.guarded.CompareAndSwap(tenantctx.WithSystem(ctx), key, expected, next)
+// Scan iterates the pairs under prefix.
+//
+// A prefix inside a tenant's keys reads that tenant's store. Any other prefix
+// reads the platform's secrets and leaves out the tenants' keys that share its
+// store, except for the platform's own sweep (auth.NewSystemContext), which
+// gets the keys of every tenant. A tenant that cannot be read, such as a
+// sealed one, is reported and does not stop the sweep.
+func (s *tenantSecretsKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	path := strings.TrimPrefix(prefix, secretsKeyRoot)
+	scoped, err := s.scope(ctx, "scan", prefix)
+	if err != nil {
+		return err
+	}
+	if _, ok := secretPathTenant(path); ok {
+		return secretStoreError(s.store.Scan(scoped, prefix, fn))
+	}
+	sweep := auth.IsSystemContext(ctx)
+	err = s.store.Scan(scoped, prefix, func(key string, value []byte) error {
+		if _, ok := secretPathTenant(strings.TrimPrefix(key, secretsKeyRoot)); ok && !sweep {
+			return nil
+		}
+		return fn(key, value)
+	})
+	if err != nil || !sweep || !strings.HasPrefix(secretsTenantRoot, path) {
+		return secretStoreError(err)
+	}
+	return s.scanSeparate(ctx, fn)
+}
+
+// scanSeparate iterates the secrets of each tenant with a store of its own.
+func (s *tenantSecretsKVStore) scanSeparate(ctx context.Context, fn func(key string, value []byte) error) error {
+	tenants, err := s.separateTenants(ctx)
+	if err != nil {
+		return err
+	}
+	for _, tenantID := range tenants {
+		var stop error
+		err := s.store.Scan(tenantctx.WithTenant(ctx, tenantID), secretsKeyRoot+secretsTenantRoot+tenantID+"/",
+			func(key string, value []byte) error {
+				stop = fn(key, value)
+				return stop
+			})
+		if stop != nil {
+			return stop
+		}
+		if err != nil {
+			s.skipped(tenantID, err)
+		}
+	}
+	return nil
+}
+
+// List returns the keys Scan iterates.
+func (s *tenantSecretsKVStore) List(ctx context.Context, prefix string) ([]string, error) {
+	var keys []string
+	err := s.Scan(ctx, prefix, func(key string, _ []byte) error {
+		keys = append(keys, key)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// PutIfAbsent forwards the guarded put to the key's tenant's store.
+func (s *tenantSecretsKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	ctx, err := s.scope(ctx, "put", key)
+	if err != nil {
+		return false, err
+	}
+	stored, err := s.store.PutIfAbsent(ctx, key, value)
+	return stored, secretStoreError(err)
+}
+
+// CompareAndDelete forwards the guarded delete to the key's tenant's store.
+func (s *tenantSecretsKVStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	ctx, err := s.scope(ctx, "delete", key)
+	if err != nil {
+		return false, err
+	}
+	deleted, err := s.store.CompareAndDelete(ctx, key, expected)
+	return deleted, secretStoreError(err)
+}
+
+// CompareAndSwap forwards the guarded swap to the key's tenant's store.
+func (s *tenantSecretsKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	ctx, err := s.scope(ctx, "put", key)
+	if err != nil {
+		return false, err
+	}
+	swapped, err := s.store.CompareAndSwap(ctx, key, expected, next)
+	return swapped, secretStoreError(err)
+}
+
+// nodeSecrets is the secrets manager as the node's own service plane uses it:
+// it issues and delivers the credentials of the node's services with no caller
+// behind it. Each operation runs in the tenant the path names, as the
+// platform's own work.
+type nodeSecrets struct{ manager *secrets.Manager }
+
+var _ grants.SecretStore = (*nodeSecrets)(nil)
+
+// nodeSecretContext binds the tenant path names.
+func nodeSecretContext(ctx context.Context, path string) context.Context {
+	if tenantID, ok := secretPathTenant(path); ok {
+		return auth.NewSystemContext(tenantctx.WithTenant(ctx, tenantID))
+	}
+	return ctx
+}
+
+// Store implements grants.SecretStore.
+func (n *nodeSecrets) Store(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) error {
+	return n.manager.Store(nodeSecretContext(ctx, path), path, data, metadata)
+}
+
+// Get implements grants.SecretStore.
+func (n *nodeSecrets) Get(ctx context.Context, path string) (map[string][]byte, map[string]string, error) {
+	return n.manager.Get(nodeSecretContext(ctx, path), path)
+}
+
+// Destroy implements grants.SecretStore.
+func (n *nodeSecrets) Destroy(ctx context.Context, path string) error {
+	return n.manager.Destroy(nodeSecretContext(ctx, path), path)
+}
+
+// List implements grants.SecretStore.
+func (n *nodeSecrets) List(ctx context.Context, prefix string) ([]string, error) {
+	return n.manager.List(nodeSecretContext(ctx, prefix), prefix)
 }

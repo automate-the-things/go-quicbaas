@@ -61,7 +61,7 @@ func (r *accountSecretResolver) ResolveAccountSecret(ctx context.Context, tenant
 	if r == nil || r.secrets == nil {
 		return nil, &AccountSecretsServiceNotConfiguredError{}
 	}
-	resp, err := r.secrets.GetSecret(tenantctx.WithTenant(ctx, tenantID), &GetSecretRequest{SecretID: ref})
+	resp, err := r.secrets.GetSecret(nodeTaskContext(tenantctx.WithTenant(ctx, tenantID)), &GetSecretRequest{SecretID: ref})
 	if err != nil {
 		return nil, err
 	}
