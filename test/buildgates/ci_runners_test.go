@@ -1400,8 +1400,9 @@ func TestRunnerSelect(t *testing.T) {
 		// v1.63: with neither main-only label set, a push to main keeps the
 		// v1.62 choice. v1.67: with CI_QUEUE_RUNNER_LABEL (QL) unset, no
 		// self-hosted list takes a queue label; runner-select-tests.py part Q
-		// holds the cases that set it.
-		"ML": "", "MLD": "", "QL": "",
+		// holds the cases that set it. v1.88.0: CI_PR_RUNNER_LABEL (PL) is
+		// unset too; part R holds the cases that set it.
+		"ML": "", "MLD": "", "QL": "", "PL": "",
 		// v1.64: only CI_RUNNER_POOL=balanced selects; the cases below run
 		// under it unless they say otherwise.
 		"POOL": "balanced",
@@ -1682,8 +1683,8 @@ func TestRunnerSelect_LimitVars(t *testing.T) {
 // v1.86.1 inputs from the event and the repository variables: the
 // repository's visibility, the 90 s overflow wait (v1.79, OW), this run's
 // bigdisk-docker jobs (RUN_D, measured), the main-only
-// runner labels (v1.63), the pool switch (v1.64) and the queue runner label
-// (v1.67). The behavioural cases
+// runner labels (v1.63), the pool switch (v1.64), the queue runner label
+// (v1.67) and the pull request runner label (v1.88.0). The behavioural cases
 // set these env names themselves, so only this test pins their sources.
 func TestRunnerSelect_RuleVars(t *testing.T) {
 	env, _ := selectorStep(t)
@@ -1695,6 +1696,7 @@ func TestRunnerSelect_RuleVars(t *testing.T) {
 		"MLD":     "${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
 		"POOL":    "${{ vars.CI_RUNNER_POOL }}",
 		"QL":      "${{ vars.CI_QUEUE_RUNNER_LABEL }}",
+		"PL":      "${{ vars.CI_PR_RUNNER_LABEL }}",
 	} {
 		if env[k] != want {
 			t.Errorf("step %q env %s = %q; want %q", selectorStepName, k, env[k], want)
