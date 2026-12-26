@@ -90,6 +90,114 @@ func (x *ContextRepo) GetRef() string {
 	return ""
 }
 
+// ProjectWriter is the writer-class record stored with a project.
+type ProjectWriter struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// class is seed, api, descriptor or controller.
+	Class string `protobuf:"bytes,1,opt,name=class,proto3" json:"class,omitempty"`
+	// owner is set only for a project a controller created.
+	Owner         *ProjectWriterOwner `protobuf:"bytes,2,opt,name=owner,proto3" json:"owner,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProjectWriter) Reset() {
+	*x = ProjectWriter{}
+	mi := &file_api_proto_project_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProjectWriter) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProjectWriter) ProtoMessage() {}
+
+func (x *ProjectWriter) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_project_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProjectWriter.ProtoReflect.Descriptor instead.
+func (*ProjectWriter) Descriptor() ([]byte, []int) {
+	return file_api_proto_project_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ProjectWriter) GetClass() string {
+	if x != nil {
+		return x.Class
+	}
+	return ""
+}
+
+func (x *ProjectWriter) GetOwner() *ProjectWriterOwner {
+	if x != nil {
+		return x.Owner
+	}
+	return nil
+}
+
+// ProjectWriterOwner names the controller's own record that owns a project.
+type ProjectWriterOwner struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProjectWriterOwner) Reset() {
+	*x = ProjectWriterOwner{}
+	mi := &file_api_proto_project_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProjectWriterOwner) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProjectWriterOwner) ProtoMessage() {}
+
+func (x *ProjectWriterOwner) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_project_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProjectWriterOwner.ProtoReflect.Descriptor instead.
+func (*ProjectWriterOwner) Descriptor() ([]byte, []int) {
+	return file_api_proto_project_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ProjectWriterOwner) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *ProjectWriterOwner) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
 // Project represents a long-running agentic work unit.
 type Project struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -164,13 +272,17 @@ type Project struct {
 	ProvisioningState         string `protobuf:"bytes,42,opt,name=provisioning_state,json=provisioningState,proto3" json:"provisioning_state,omitempty"`
 	ProvisioningError         string `protobuf:"bytes,43,opt,name=provisioning_error,json=provisioningError,proto3" json:"provisioning_error,omitempty"`
 	ProvisioningUpdatedAtUnix int64  `protobuf:"varint,44,opt,name=provisioning_updated_at_unix,json=provisioningUpdatedAtUnix,proto3" json:"provisioning_updated_at_unix,omitempty"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	// writer is the project's writer-class record: the class that manages it.
+	// The server sets it from the code path that wrote the project and ignores
+	// it in a request. Unset for a project without a record.
+	Writer        *ProjectWriter `protobuf:"bytes,45,opt,name=writer,proto3" json:"writer,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Project) Reset() {
 	*x = Project{}
-	mi := &file_api_proto_project_proto_msgTypes[1]
+	mi := &file_api_proto_project_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -182,7 +294,7 @@ func (x *Project) String() string {
 func (*Project) ProtoMessage() {}
 
 func (x *Project) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[1]
+	mi := &file_api_proto_project_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -195,7 +307,7 @@ func (x *Project) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Project.ProtoReflect.Descriptor instead.
 func (*Project) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{1}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Project) GetId() string {
@@ -499,6 +611,13 @@ func (x *Project) GetProvisioningUpdatedAtUnix() int64 {
 	return 0
 }
 
+func (x *Project) GetWriter() *ProjectWriter {
+	if x != nil {
+		return x.Writer
+	}
+	return nil
+}
+
 // RetiredSigningKey is one entry of a project's trusted signing history.
 type RetiredSigningKey struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -513,7 +632,7 @@ type RetiredSigningKey struct {
 
 func (x *RetiredSigningKey) Reset() {
 	*x = RetiredSigningKey{}
-	mi := &file_api_proto_project_proto_msgTypes[2]
+	mi := &file_api_proto_project_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -525,7 +644,7 @@ func (x *RetiredSigningKey) String() string {
 func (*RetiredSigningKey) ProtoMessage() {}
 
 func (x *RetiredSigningKey) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[2]
+	mi := &file_api_proto_project_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -538,7 +657,7 @@ func (x *RetiredSigningKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetiredSigningKey.ProtoReflect.Descriptor instead.
 func (*RetiredSigningKey) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{2}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RetiredSigningKey) GetPublicKey() string {
@@ -621,7 +740,7 @@ type CreateProjectRequest struct {
 
 func (x *CreateProjectRequest) Reset() {
 	*x = CreateProjectRequest{}
-	mi := &file_api_proto_project_proto_msgTypes[3]
+	mi := &file_api_proto_project_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -633,7 +752,7 @@ func (x *CreateProjectRequest) String() string {
 func (*CreateProjectRequest) ProtoMessage() {}
 
 func (x *CreateProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[3]
+	mi := &file_api_proto_project_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -646,7 +765,7 @@ func (x *CreateProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateProjectRequest.ProtoReflect.Descriptor instead.
 func (*CreateProjectRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{3}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *CreateProjectRequest) GetTenantId() string {
@@ -897,7 +1016,7 @@ type CreateProjectResponse struct {
 
 func (x *CreateProjectResponse) Reset() {
 	*x = CreateProjectResponse{}
-	mi := &file_api_proto_project_proto_msgTypes[4]
+	mi := &file_api_proto_project_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -909,7 +1028,7 @@ func (x *CreateProjectResponse) String() string {
 func (*CreateProjectResponse) ProtoMessage() {}
 
 func (x *CreateProjectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[4]
+	mi := &file_api_proto_project_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -922,7 +1041,7 @@ func (x *CreateProjectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateProjectResponse.ProtoReflect.Descriptor instead.
 func (*CreateProjectResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{4}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CreateProjectResponse) GetProject() *Project {
@@ -949,7 +1068,7 @@ type GetProjectRequest struct {
 
 func (x *GetProjectRequest) Reset() {
 	*x = GetProjectRequest{}
-	mi := &file_api_proto_project_proto_msgTypes[5]
+	mi := &file_api_proto_project_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -961,7 +1080,7 @@ func (x *GetProjectRequest) String() string {
 func (*GetProjectRequest) ProtoMessage() {}
 
 func (x *GetProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[5]
+	mi := &file_api_proto_project_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -974,7 +1093,7 @@ func (x *GetProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProjectRequest.ProtoReflect.Descriptor instead.
 func (*GetProjectRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{5}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *GetProjectRequest) GetTenantId() string {
@@ -1001,7 +1120,7 @@ type GetProjectByNameRequest struct {
 
 func (x *GetProjectByNameRequest) Reset() {
 	*x = GetProjectByNameRequest{}
-	mi := &file_api_proto_project_proto_msgTypes[6]
+	mi := &file_api_proto_project_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1013,7 +1132,7 @@ func (x *GetProjectByNameRequest) String() string {
 func (*GetProjectByNameRequest) ProtoMessage() {}
 
 func (x *GetProjectByNameRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[6]
+	mi := &file_api_proto_project_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1026,7 +1145,7 @@ func (x *GetProjectByNameRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProjectByNameRequest.ProtoReflect.Descriptor instead.
 func (*GetProjectByNameRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *GetProjectByNameRequest) GetTenantId() string {
@@ -1053,7 +1172,7 @@ type GetProjectResponse struct {
 
 func (x *GetProjectResponse) Reset() {
 	*x = GetProjectResponse{}
-	mi := &file_api_proto_project_proto_msgTypes[7]
+	mi := &file_api_proto_project_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1065,7 +1184,7 @@ func (x *GetProjectResponse) String() string {
 func (*GetProjectResponse) ProtoMessage() {}
 
 func (x *GetProjectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[7]
+	mi := &file_api_proto_project_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1078,7 +1197,7 @@ func (x *GetProjectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetProjectResponse.ProtoReflect.Descriptor instead.
 func (*GetProjectResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *GetProjectResponse) GetProject() *Project {
@@ -1163,7 +1282,7 @@ type UpdateProjectRequest struct {
 
 func (x *UpdateProjectRequest) Reset() {
 	*x = UpdateProjectRequest{}
-	mi := &file_api_proto_project_proto_msgTypes[8]
+	mi := &file_api_proto_project_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1175,7 +1294,7 @@ func (x *UpdateProjectRequest) String() string {
 func (*UpdateProjectRequest) ProtoMessage() {}
 
 func (x *UpdateProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[8]
+	mi := &file_api_proto_project_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1188,7 +1307,7 @@ func (x *UpdateProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateProjectRequest.ProtoReflect.Descriptor instead.
 func (*UpdateProjectRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UpdateProjectRequest) GetTenantId() string {
@@ -1488,7 +1607,7 @@ type UpdateProjectResponse struct {
 
 func (x *UpdateProjectResponse) Reset() {
 	*x = UpdateProjectResponse{}
-	mi := &file_api_proto_project_proto_msgTypes[9]
+	mi := &file_api_proto_project_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1500,7 +1619,7 @@ func (x *UpdateProjectResponse) String() string {
 func (*UpdateProjectResponse) ProtoMessage() {}
 
 func (x *UpdateProjectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[9]
+	mi := &file_api_proto_project_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1513,7 +1632,7 @@ func (x *UpdateProjectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateProjectResponse.ProtoReflect.Descriptor instead.
 func (*UpdateProjectResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *UpdateProjectResponse) GetProject() *Project {
@@ -1540,7 +1659,7 @@ type DeleteProjectRequest struct {
 
 func (x *DeleteProjectRequest) Reset() {
 	*x = DeleteProjectRequest{}
-	mi := &file_api_proto_project_proto_msgTypes[10]
+	mi := &file_api_proto_project_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1552,7 +1671,7 @@ func (x *DeleteProjectRequest) String() string {
 func (*DeleteProjectRequest) ProtoMessage() {}
 
 func (x *DeleteProjectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[10]
+	mi := &file_api_proto_project_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1565,7 +1684,7 @@ func (x *DeleteProjectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteProjectRequest.ProtoReflect.Descriptor instead.
 func (*DeleteProjectRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *DeleteProjectRequest) GetTenantId() string {
@@ -1593,7 +1712,7 @@ type DeleteProjectResponse struct {
 
 func (x *DeleteProjectResponse) Reset() {
 	*x = DeleteProjectResponse{}
-	mi := &file_api_proto_project_proto_msgTypes[11]
+	mi := &file_api_proto_project_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1605,7 +1724,7 @@ func (x *DeleteProjectResponse) String() string {
 func (*DeleteProjectResponse) ProtoMessage() {}
 
 func (x *DeleteProjectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[11]
+	mi := &file_api_proto_project_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1618,7 +1737,7 @@ func (x *DeleteProjectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteProjectResponse.ProtoReflect.Descriptor instead.
 func (*DeleteProjectResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *DeleteProjectResponse) GetProjectId() string {
@@ -1661,7 +1780,7 @@ type ListProjectsRequest struct {
 
 func (x *ListProjectsRequest) Reset() {
 	*x = ListProjectsRequest{}
-	mi := &file_api_proto_project_proto_msgTypes[12]
+	mi := &file_api_proto_project_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1673,7 +1792,7 @@ func (x *ListProjectsRequest) String() string {
 func (*ListProjectsRequest) ProtoMessage() {}
 
 func (x *ListProjectsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[12]
+	mi := &file_api_proto_project_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1686,7 +1805,7 @@ func (x *ListProjectsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListProjectsRequest.ProtoReflect.Descriptor instead.
 func (*ListProjectsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ListProjectsRequest) GetTenantId() string {
@@ -1745,7 +1864,7 @@ type ListProjectsResponse struct {
 
 func (x *ListProjectsResponse) Reset() {
 	*x = ListProjectsResponse{}
-	mi := &file_api_proto_project_proto_msgTypes[13]
+	mi := &file_api_proto_project_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1757,7 +1876,7 @@ func (x *ListProjectsResponse) String() string {
 func (*ListProjectsResponse) ProtoMessage() {}
 
 func (x *ListProjectsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[13]
+	mi := &file_api_proto_project_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1770,7 +1889,7 @@ func (x *ListProjectsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListProjectsResponse.ProtoReflect.Descriptor instead.
 func (*ListProjectsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ListProjectsResponse) GetProjects() []*Project {
@@ -1835,7 +1954,7 @@ type GrantFleetNodeRoleRequest struct {
 
 func (x *GrantFleetNodeRoleRequest) Reset() {
 	*x = GrantFleetNodeRoleRequest{}
-	mi := &file_api_proto_project_proto_msgTypes[14]
+	mi := &file_api_proto_project_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1847,7 +1966,7 @@ func (x *GrantFleetNodeRoleRequest) String() string {
 func (*GrantFleetNodeRoleRequest) ProtoMessage() {}
 
 func (x *GrantFleetNodeRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[14]
+	mi := &file_api_proto_project_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1860,7 +1979,7 @@ func (x *GrantFleetNodeRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantFleetNodeRoleRequest.ProtoReflect.Descriptor instead.
 func (*GrantFleetNodeRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *GrantFleetNodeRoleRequest) GetTenantId() string {
@@ -1903,7 +2022,7 @@ type GrantFleetNodeRoleResponse struct {
 
 func (x *GrantFleetNodeRoleResponse) Reset() {
 	*x = GrantFleetNodeRoleResponse{}
-	mi := &file_api_proto_project_proto_msgTypes[15]
+	mi := &file_api_proto_project_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1915,7 +2034,7 @@ func (x *GrantFleetNodeRoleResponse) String() string {
 func (*GrantFleetNodeRoleResponse) ProtoMessage() {}
 
 func (x *GrantFleetNodeRoleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[15]
+	mi := &file_api_proto_project_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1928,7 +2047,7 @@ func (x *GrantFleetNodeRoleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GrantFleetNodeRoleResponse.ProtoReflect.Descriptor instead.
 func (*GrantFleetNodeRoleResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GrantFleetNodeRoleResponse) GetProjectId() string {
@@ -1970,7 +2089,7 @@ type RevokeFleetNodeRoleRequest struct {
 
 func (x *RevokeFleetNodeRoleRequest) Reset() {
 	*x = RevokeFleetNodeRoleRequest{}
-	mi := &file_api_proto_project_proto_msgTypes[16]
+	mi := &file_api_proto_project_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1982,7 +2101,7 @@ func (x *RevokeFleetNodeRoleRequest) String() string {
 func (*RevokeFleetNodeRoleRequest) ProtoMessage() {}
 
 func (x *RevokeFleetNodeRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[16]
+	mi := &file_api_proto_project_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1995,7 +2114,7 @@ func (x *RevokeFleetNodeRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeFleetNodeRoleRequest.ProtoReflect.Descriptor instead.
 func (*RevokeFleetNodeRoleRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *RevokeFleetNodeRoleRequest) GetTenantId() string {
@@ -2030,7 +2149,7 @@ type RevokeFleetNodeRoleResponse struct {
 
 func (x *RevokeFleetNodeRoleResponse) Reset() {
 	*x = RevokeFleetNodeRoleResponse{}
-	mi := &file_api_proto_project_proto_msgTypes[17]
+	mi := &file_api_proto_project_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2042,7 +2161,7 @@ func (x *RevokeFleetNodeRoleResponse) String() string {
 func (*RevokeFleetNodeRoleResponse) ProtoMessage() {}
 
 func (x *RevokeFleetNodeRoleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_project_proto_msgTypes[17]
+	mi := &file_api_proto_project_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2055,7 +2174,7 @@ func (x *RevokeFleetNodeRoleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeFleetNodeRoleResponse.ProtoReflect.Descriptor instead.
 func (*RevokeFleetNodeRoleResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_project_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_project_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RevokeFleetNodeRoleResponse) GetProjectId() string {
@@ -2087,7 +2206,13 @@ const file_api_proto_project_proto_rawDesc = "" +
 	"\vContextRepo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\brepo_url\x18\x02 \x01(\tR\arepoUrl\x12\x10\n" +
-	"\x03ref\x18\x03 \x01(\tR\x03ref\"\xa0\x10\n" +
+	"\x03ref\x18\x03 \x01(\tR\x03ref\"d\n" +
+	"\rProjectWriter\x12\x14\n" +
+	"\x05class\x18\x01 \x01(\tR\x05class\x12=\n" +
+	"\x05owner\x18\x02 \x01(\v2'.quicbaas.project.v1.ProjectWriterOwnerR\x05owner\"<\n" +
+	"\x12ProjectWriterOwner\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xdc\x10\n" +
 	"\aProject\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x12\n" +
@@ -2137,7 +2262,8 @@ const file_api_proto_project_proto_rawDesc = "" +
 	"\x11workspace_managed\x18) \x01(\bR\x10workspaceManaged\x12-\n" +
 	"\x12provisioning_state\x18* \x01(\tR\x11provisioningState\x12-\n" +
 	"\x12provisioning_error\x18+ \x01(\tR\x11provisioningError\x12?\n" +
-	"\x1cprovisioning_updated_at_unix\x18, \x01(\x03R\x19provisioningUpdatedAtUnix\x1a=\n" +
+	"\x1cprovisioning_updated_at_unix\x18, \x01(\x03R\x19provisioningUpdatedAtUnix\x12:\n" +
+	"\x06writer\x18- \x01(\v2\".quicbaas.project.v1.ProjectWriterR\x06writer\x1a=\n" +
 	"\x0fAgentRolesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a;\n" +
@@ -2346,81 +2472,85 @@ func file_api_proto_project_proto_rawDescGZIP() []byte {
 	return file_api_proto_project_proto_rawDescData
 }
 
-var file_api_proto_project_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_api_proto_project_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_api_proto_project_proto_goTypes = []any{
 	(*ContextRepo)(nil),                 // 0: quicbaas.project.v1.ContextRepo
-	(*Project)(nil),                     // 1: quicbaas.project.v1.Project
-	(*RetiredSigningKey)(nil),           // 2: quicbaas.project.v1.RetiredSigningKey
-	(*CreateProjectRequest)(nil),        // 3: quicbaas.project.v1.CreateProjectRequest
-	(*CreateProjectResponse)(nil),       // 4: quicbaas.project.v1.CreateProjectResponse
-	(*GetProjectRequest)(nil),           // 5: quicbaas.project.v1.GetProjectRequest
-	(*GetProjectByNameRequest)(nil),     // 6: quicbaas.project.v1.GetProjectByNameRequest
-	(*GetProjectResponse)(nil),          // 7: quicbaas.project.v1.GetProjectResponse
-	(*UpdateProjectRequest)(nil),        // 8: quicbaas.project.v1.UpdateProjectRequest
-	(*UpdateProjectResponse)(nil),       // 9: quicbaas.project.v1.UpdateProjectResponse
-	(*DeleteProjectRequest)(nil),        // 10: quicbaas.project.v1.DeleteProjectRequest
-	(*DeleteProjectResponse)(nil),       // 11: quicbaas.project.v1.DeleteProjectResponse
-	(*ListProjectsRequest)(nil),         // 12: quicbaas.project.v1.ListProjectsRequest
-	(*ListProjectsResponse)(nil),        // 13: quicbaas.project.v1.ListProjectsResponse
-	(*GrantFleetNodeRoleRequest)(nil),   // 14: quicbaas.project.v1.GrantFleetNodeRoleRequest
-	(*GrantFleetNodeRoleResponse)(nil),  // 15: quicbaas.project.v1.GrantFleetNodeRoleResponse
-	(*RevokeFleetNodeRoleRequest)(nil),  // 16: quicbaas.project.v1.RevokeFleetNodeRoleRequest
-	(*RevokeFleetNodeRoleResponse)(nil), // 17: quicbaas.project.v1.RevokeFleetNodeRoleResponse
-	nil,                                 // 18: quicbaas.project.v1.Project.AgentRolesEntry
-	nil,                                 // 19: quicbaas.project.v1.Project.MetadataEntry
-	nil,                                 // 20: quicbaas.project.v1.CreateProjectRequest.AgentRolesEntry
-	nil,                                 // 21: quicbaas.project.v1.CreateProjectRequest.MetadataEntry
-	nil,                                 // 22: quicbaas.project.v1.UpdateProjectRequest.AgentRolesEntry
-	nil,                                 // 23: quicbaas.project.v1.UpdateProjectRequest.MetadataEntry
-	nil,                                 // 24: quicbaas.project.v1.ListProjectsResponse.FacetsEntry
-	(*AgentRef)(nil),                    // 25: quicbaas.agents.v1.AgentRef
-	(*SpendLimits)(nil),                 // 26: quicbaas.spend.v1.SpendLimits
-	(*FacetCounts)(nil),                 // 27: quicbaas.common.v1.FacetCounts
+	(*ProjectWriter)(nil),               // 1: quicbaas.project.v1.ProjectWriter
+	(*ProjectWriterOwner)(nil),          // 2: quicbaas.project.v1.ProjectWriterOwner
+	(*Project)(nil),                     // 3: quicbaas.project.v1.Project
+	(*RetiredSigningKey)(nil),           // 4: quicbaas.project.v1.RetiredSigningKey
+	(*CreateProjectRequest)(nil),        // 5: quicbaas.project.v1.CreateProjectRequest
+	(*CreateProjectResponse)(nil),       // 6: quicbaas.project.v1.CreateProjectResponse
+	(*GetProjectRequest)(nil),           // 7: quicbaas.project.v1.GetProjectRequest
+	(*GetProjectByNameRequest)(nil),     // 8: quicbaas.project.v1.GetProjectByNameRequest
+	(*GetProjectResponse)(nil),          // 9: quicbaas.project.v1.GetProjectResponse
+	(*UpdateProjectRequest)(nil),        // 10: quicbaas.project.v1.UpdateProjectRequest
+	(*UpdateProjectResponse)(nil),       // 11: quicbaas.project.v1.UpdateProjectResponse
+	(*DeleteProjectRequest)(nil),        // 12: quicbaas.project.v1.DeleteProjectRequest
+	(*DeleteProjectResponse)(nil),       // 13: quicbaas.project.v1.DeleteProjectResponse
+	(*ListProjectsRequest)(nil),         // 14: quicbaas.project.v1.ListProjectsRequest
+	(*ListProjectsResponse)(nil),        // 15: quicbaas.project.v1.ListProjectsResponse
+	(*GrantFleetNodeRoleRequest)(nil),   // 16: quicbaas.project.v1.GrantFleetNodeRoleRequest
+	(*GrantFleetNodeRoleResponse)(nil),  // 17: quicbaas.project.v1.GrantFleetNodeRoleResponse
+	(*RevokeFleetNodeRoleRequest)(nil),  // 18: quicbaas.project.v1.RevokeFleetNodeRoleRequest
+	(*RevokeFleetNodeRoleResponse)(nil), // 19: quicbaas.project.v1.RevokeFleetNodeRoleResponse
+	nil,                                 // 20: quicbaas.project.v1.Project.AgentRolesEntry
+	nil,                                 // 21: quicbaas.project.v1.Project.MetadataEntry
+	nil,                                 // 22: quicbaas.project.v1.CreateProjectRequest.AgentRolesEntry
+	nil,                                 // 23: quicbaas.project.v1.CreateProjectRequest.MetadataEntry
+	nil,                                 // 24: quicbaas.project.v1.UpdateProjectRequest.AgentRolesEntry
+	nil,                                 // 25: quicbaas.project.v1.UpdateProjectRequest.MetadataEntry
+	nil,                                 // 26: quicbaas.project.v1.ListProjectsResponse.FacetsEntry
+	(*AgentRef)(nil),                    // 27: quicbaas.agents.v1.AgentRef
+	(*SpendLimits)(nil),                 // 28: quicbaas.spend.v1.SpendLimits
+	(*FacetCounts)(nil),                 // 29: quicbaas.common.v1.FacetCounts
 }
 var file_api_proto_project_proto_depIdxs = []int32{
-	25, // 0: quicbaas.project.v1.Project.default_lead_agent:type_name -> quicbaas.agents.v1.AgentRef
-	18, // 1: quicbaas.project.v1.Project.agent_roles:type_name -> quicbaas.project.v1.Project.AgentRolesEntry
-	19, // 2: quicbaas.project.v1.Project.metadata:type_name -> quicbaas.project.v1.Project.MetadataEntry
-	0,  // 3: quicbaas.project.v1.Project.context_repos:type_name -> quicbaas.project.v1.ContextRepo
-	26, // 4: quicbaas.project.v1.Project.spend:type_name -> quicbaas.spend.v1.SpendLimits
-	2,  // 5: quicbaas.project.v1.Project.git_signing_retired:type_name -> quicbaas.project.v1.RetiredSigningKey
-	25, // 6: quicbaas.project.v1.CreateProjectRequest.default_lead_agent:type_name -> quicbaas.agents.v1.AgentRef
-	20, // 7: quicbaas.project.v1.CreateProjectRequest.agent_roles:type_name -> quicbaas.project.v1.CreateProjectRequest.AgentRolesEntry
-	21, // 8: quicbaas.project.v1.CreateProjectRequest.metadata:type_name -> quicbaas.project.v1.CreateProjectRequest.MetadataEntry
-	0,  // 9: quicbaas.project.v1.CreateProjectRequest.context_repos:type_name -> quicbaas.project.v1.ContextRepo
-	26, // 10: quicbaas.project.v1.CreateProjectRequest.spend:type_name -> quicbaas.spend.v1.SpendLimits
-	1,  // 11: quicbaas.project.v1.CreateProjectResponse.project:type_name -> quicbaas.project.v1.Project
-	1,  // 12: quicbaas.project.v1.GetProjectResponse.project:type_name -> quicbaas.project.v1.Project
-	25, // 13: quicbaas.project.v1.UpdateProjectRequest.default_lead_agent:type_name -> quicbaas.agents.v1.AgentRef
-	22, // 14: quicbaas.project.v1.UpdateProjectRequest.agent_roles:type_name -> quicbaas.project.v1.UpdateProjectRequest.AgentRolesEntry
-	23, // 15: quicbaas.project.v1.UpdateProjectRequest.metadata:type_name -> quicbaas.project.v1.UpdateProjectRequest.MetadataEntry
-	0,  // 16: quicbaas.project.v1.UpdateProjectRequest.context_repos:type_name -> quicbaas.project.v1.ContextRepo
-	26, // 17: quicbaas.project.v1.UpdateProjectRequest.spend:type_name -> quicbaas.spend.v1.SpendLimits
-	1,  // 18: quicbaas.project.v1.UpdateProjectResponse.project:type_name -> quicbaas.project.v1.Project
-	1,  // 19: quicbaas.project.v1.ListProjectsResponse.projects:type_name -> quicbaas.project.v1.Project
-	24, // 20: quicbaas.project.v1.ListProjectsResponse.facets:type_name -> quicbaas.project.v1.ListProjectsResponse.FacetsEntry
-	27, // 21: quicbaas.project.v1.ListProjectsResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
-	3,  // 22: quicbaas.project.v1.ProjectService.CreateProject:input_type -> quicbaas.project.v1.CreateProjectRequest
-	5,  // 23: quicbaas.project.v1.ProjectService.GetProject:input_type -> quicbaas.project.v1.GetProjectRequest
-	6,  // 24: quicbaas.project.v1.ProjectService.GetProjectByName:input_type -> quicbaas.project.v1.GetProjectByNameRequest
-	8,  // 25: quicbaas.project.v1.ProjectService.UpdateProject:input_type -> quicbaas.project.v1.UpdateProjectRequest
-	10, // 26: quicbaas.project.v1.ProjectService.DeleteProject:input_type -> quicbaas.project.v1.DeleteProjectRequest
-	12, // 27: quicbaas.project.v1.ProjectService.ListProjects:input_type -> quicbaas.project.v1.ListProjectsRequest
-	14, // 28: quicbaas.project.v1.ProjectService.GrantFleetNodeRole:input_type -> quicbaas.project.v1.GrantFleetNodeRoleRequest
-	16, // 29: quicbaas.project.v1.ProjectService.RevokeFleetNodeRole:input_type -> quicbaas.project.v1.RevokeFleetNodeRoleRequest
-	4,  // 30: quicbaas.project.v1.ProjectService.CreateProject:output_type -> quicbaas.project.v1.CreateProjectResponse
-	7,  // 31: quicbaas.project.v1.ProjectService.GetProject:output_type -> quicbaas.project.v1.GetProjectResponse
-	7,  // 32: quicbaas.project.v1.ProjectService.GetProjectByName:output_type -> quicbaas.project.v1.GetProjectResponse
-	9,  // 33: quicbaas.project.v1.ProjectService.UpdateProject:output_type -> quicbaas.project.v1.UpdateProjectResponse
-	11, // 34: quicbaas.project.v1.ProjectService.DeleteProject:output_type -> quicbaas.project.v1.DeleteProjectResponse
-	13, // 35: quicbaas.project.v1.ProjectService.ListProjects:output_type -> quicbaas.project.v1.ListProjectsResponse
-	15, // 36: quicbaas.project.v1.ProjectService.GrantFleetNodeRole:output_type -> quicbaas.project.v1.GrantFleetNodeRoleResponse
-	17, // 37: quicbaas.project.v1.ProjectService.RevokeFleetNodeRole:output_type -> quicbaas.project.v1.RevokeFleetNodeRoleResponse
-	30, // [30:38] is the sub-list for method output_type
-	22, // [22:30] is the sub-list for method input_type
-	22, // [22:22] is the sub-list for extension type_name
-	22, // [22:22] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	2,  // 0: quicbaas.project.v1.ProjectWriter.owner:type_name -> quicbaas.project.v1.ProjectWriterOwner
+	27, // 1: quicbaas.project.v1.Project.default_lead_agent:type_name -> quicbaas.agents.v1.AgentRef
+	20, // 2: quicbaas.project.v1.Project.agent_roles:type_name -> quicbaas.project.v1.Project.AgentRolesEntry
+	21, // 3: quicbaas.project.v1.Project.metadata:type_name -> quicbaas.project.v1.Project.MetadataEntry
+	0,  // 4: quicbaas.project.v1.Project.context_repos:type_name -> quicbaas.project.v1.ContextRepo
+	28, // 5: quicbaas.project.v1.Project.spend:type_name -> quicbaas.spend.v1.SpendLimits
+	4,  // 6: quicbaas.project.v1.Project.git_signing_retired:type_name -> quicbaas.project.v1.RetiredSigningKey
+	1,  // 7: quicbaas.project.v1.Project.writer:type_name -> quicbaas.project.v1.ProjectWriter
+	27, // 8: quicbaas.project.v1.CreateProjectRequest.default_lead_agent:type_name -> quicbaas.agents.v1.AgentRef
+	22, // 9: quicbaas.project.v1.CreateProjectRequest.agent_roles:type_name -> quicbaas.project.v1.CreateProjectRequest.AgentRolesEntry
+	23, // 10: quicbaas.project.v1.CreateProjectRequest.metadata:type_name -> quicbaas.project.v1.CreateProjectRequest.MetadataEntry
+	0,  // 11: quicbaas.project.v1.CreateProjectRequest.context_repos:type_name -> quicbaas.project.v1.ContextRepo
+	28, // 12: quicbaas.project.v1.CreateProjectRequest.spend:type_name -> quicbaas.spend.v1.SpendLimits
+	3,  // 13: quicbaas.project.v1.CreateProjectResponse.project:type_name -> quicbaas.project.v1.Project
+	3,  // 14: quicbaas.project.v1.GetProjectResponse.project:type_name -> quicbaas.project.v1.Project
+	27, // 15: quicbaas.project.v1.UpdateProjectRequest.default_lead_agent:type_name -> quicbaas.agents.v1.AgentRef
+	24, // 16: quicbaas.project.v1.UpdateProjectRequest.agent_roles:type_name -> quicbaas.project.v1.UpdateProjectRequest.AgentRolesEntry
+	25, // 17: quicbaas.project.v1.UpdateProjectRequest.metadata:type_name -> quicbaas.project.v1.UpdateProjectRequest.MetadataEntry
+	0,  // 18: quicbaas.project.v1.UpdateProjectRequest.context_repos:type_name -> quicbaas.project.v1.ContextRepo
+	28, // 19: quicbaas.project.v1.UpdateProjectRequest.spend:type_name -> quicbaas.spend.v1.SpendLimits
+	3,  // 20: quicbaas.project.v1.UpdateProjectResponse.project:type_name -> quicbaas.project.v1.Project
+	3,  // 21: quicbaas.project.v1.ListProjectsResponse.projects:type_name -> quicbaas.project.v1.Project
+	26, // 22: quicbaas.project.v1.ListProjectsResponse.facets:type_name -> quicbaas.project.v1.ListProjectsResponse.FacetsEntry
+	29, // 23: quicbaas.project.v1.ListProjectsResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
+	5,  // 24: quicbaas.project.v1.ProjectService.CreateProject:input_type -> quicbaas.project.v1.CreateProjectRequest
+	7,  // 25: quicbaas.project.v1.ProjectService.GetProject:input_type -> quicbaas.project.v1.GetProjectRequest
+	8,  // 26: quicbaas.project.v1.ProjectService.GetProjectByName:input_type -> quicbaas.project.v1.GetProjectByNameRequest
+	10, // 27: quicbaas.project.v1.ProjectService.UpdateProject:input_type -> quicbaas.project.v1.UpdateProjectRequest
+	12, // 28: quicbaas.project.v1.ProjectService.DeleteProject:input_type -> quicbaas.project.v1.DeleteProjectRequest
+	14, // 29: quicbaas.project.v1.ProjectService.ListProjects:input_type -> quicbaas.project.v1.ListProjectsRequest
+	16, // 30: quicbaas.project.v1.ProjectService.GrantFleetNodeRole:input_type -> quicbaas.project.v1.GrantFleetNodeRoleRequest
+	18, // 31: quicbaas.project.v1.ProjectService.RevokeFleetNodeRole:input_type -> quicbaas.project.v1.RevokeFleetNodeRoleRequest
+	6,  // 32: quicbaas.project.v1.ProjectService.CreateProject:output_type -> quicbaas.project.v1.CreateProjectResponse
+	9,  // 33: quicbaas.project.v1.ProjectService.GetProject:output_type -> quicbaas.project.v1.GetProjectResponse
+	9,  // 34: quicbaas.project.v1.ProjectService.GetProjectByName:output_type -> quicbaas.project.v1.GetProjectResponse
+	11, // 35: quicbaas.project.v1.ProjectService.UpdateProject:output_type -> quicbaas.project.v1.UpdateProjectResponse
+	13, // 36: quicbaas.project.v1.ProjectService.DeleteProject:output_type -> quicbaas.project.v1.DeleteProjectResponse
+	15, // 37: quicbaas.project.v1.ProjectService.ListProjects:output_type -> quicbaas.project.v1.ListProjectsResponse
+	17, // 38: quicbaas.project.v1.ProjectService.GrantFleetNodeRole:output_type -> quicbaas.project.v1.GrantFleetNodeRoleResponse
+	19, // 39: quicbaas.project.v1.ProjectService.RevokeFleetNodeRole:output_type -> quicbaas.project.v1.RevokeFleetNodeRoleResponse
+	32, // [32:40] is the sub-list for method output_type
+	24, // [24:32] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_project_proto_init() }
@@ -2431,14 +2561,14 @@ func file_api_proto_project_proto_init() {
 	file_api_proto_spend_proto_init()
 	file_api_proto_agents_proto_init()
 	file_api_proto_facets_proto_init()
-	file_api_proto_project_proto_msgTypes[8].OneofWrappers = []any{}
+	file_api_proto_project_proto_msgTypes[10].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_project_proto_rawDesc), len(file_api_proto_project_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   25,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

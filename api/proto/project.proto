@@ -65,6 +65,20 @@ message ContextRepo {
     string ref      = 3;
 }
 
+// ProjectWriter is the writer-class record stored with a project.
+message ProjectWriter {
+    // class is seed, api, descriptor or controller.
+    string class = 1;
+    // owner is set only for a project a controller created.
+    ProjectWriterOwner owner = 2;
+}
+
+// ProjectWriterOwner names the controller's own record that owns a project.
+message ProjectWriterOwner {
+    string kind = 1;
+    string name = 2;
+}
+
 // Project represents a long-running agentic work unit.
 message Project {
     string id                  = 1;
@@ -139,6 +153,10 @@ message Project {
     string provisioning_state            = 42;
     string provisioning_error            = 43;
     int64  provisioning_updated_at_unix  = 44;
+    // writer is the project's writer-class record: the class that manages it.
+    // The server sets it from the code path that wrote the project and ignores
+    // it in a request. Unset for a project without a record.
+    ProjectWriter writer = 45;
 }
 
 // RetiredSigningKey is one entry of a project's trusted signing history.

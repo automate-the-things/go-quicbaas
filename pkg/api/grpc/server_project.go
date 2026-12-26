@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // ProjectServer wraps the project service for gRPC endpoints.
@@ -445,6 +446,7 @@ func projectToProto(p *orchestration.Project) *pb.Project {
 		WorkspaceManaged:    p.Provisioning.Managed,
 		ProvisioningState:   string(p.Provisioning.State),
 		ProvisioningError:   p.Provisioning.Error,
+		Writer:              projectWriterToProto(p.Writer),
 	}
 	if !p.ParkedAt.IsZero() {
 		pb.ParkedAtUnix = p.ParkedAt.Unix()
@@ -459,6 +461,19 @@ func projectToProto(p *orchestration.Project) *pb.Project {
 		}
 	}
 	return pb
+}
+
+// projectWriterToProto converts a project's writer-class record: nil for a
+// project without one, and no owner when the record names none.
+func projectWriterToProto(rec writerclass.Record) *pb.ProjectWriter {
+	if rec == (writerclass.Record{}) {
+		return nil
+	}
+	out := &pb.ProjectWriter{Class: string(rec.Class)}
+	if rec.Owner != (writerclass.OwnerReference{}) {
+		out.Owner = &pb.ProjectWriterOwner{Kind: rec.Owner.Kind, Name: rec.Owner.Name}
+	}
+	return out
 }
 
 // contextReposToProto converts the domain context repository list to proto.
