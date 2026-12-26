@@ -31,6 +31,16 @@ import (
 // QUIC transport does not have backup service implementations.
 var backupTransportsToSkip = []Transport{TransportQUIC}
 
+// backupTransportsWithoutService lists the transports whose backup verbs refuse
+// with "not yet implemented": the gRPC API has no backup call wired to the CLI,
+// and Unix speaks gRPC over a socket. A test of a backup that works excludes
+// them; TestBackup_NoServiceOverGRPC holds their refusal.
+var backupTransportsWithoutService = []Transport{TransportGRPC, TransportUnix}
+
+// backupTransportsOtherThanGRPC lists the transports that do not speak gRPC, so
+// a test of the gRPC refusal can exclude them.
+var backupTransportsOtherThanGRPC = []Transport{TransportREST, TransportMCP, TransportQUIC}
+
 // backupIDTablePattern matches "Backup ID:" followed by spaces/tabs and the ID value
 // on the same line in CLI table output. Uses [ \t]+ instead of \s+ to prevent matching
 // across newlines when the Backup ID field is empty.
@@ -64,7 +74,7 @@ func ExtractBackupID(stdout string) string {
 }
 
 // BackupCreateCommand returns a command to create a backup with default options.
-// Backup operations are supported via gRPC, REST, Unix, and MCP transports.
+// Backup operations are supported via the REST and MCP transports.
 func BackupCreateCommand(backupName string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup create %s", backupName),
@@ -414,6 +424,7 @@ func BackupDeleteInvalidIDCommand(backupID string) CommandDef {
 		Name:           fmt.Sprintf("backup delete invalid %q", backupID),
 		Args:           []string{"backup", "delete", backupID, "--yes"},
 		ExpectSuccess:  false,
+		ExpectError:    []string{"invalid backup ID"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
