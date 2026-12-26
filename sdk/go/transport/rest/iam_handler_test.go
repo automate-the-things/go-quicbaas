@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // iamRecorder is a test server that records the last method/path/body it saw
@@ -184,7 +186,10 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 			map[string]interface{}{"tenant_id": "t1", "user_id": "u1"},
 			http.MethodDelete, "/api/v1/tenants/t1/users/u1/sessions"},
 		{"SessionRevokeOther", iamSessionServicePrefix, "RevokeOther",
-			map[string]interface{}{},
+			map[string]interface{}{"keep_session_id": "s1"},
+			http.MethodPost, "/api/v1/iam/sessions/revoke-others"},
+		{"SessionRevokeOthers", iamSessionServicePrefix, "RevokeOthers",
+			map[string]interface{}{"tenant_id": "t1", "keep_session_id": "s1"},
 			http.MethodPost, "/api/v1/iam/sessions/revoke-others"},
 
 		// Audit
@@ -681,6 +686,48 @@ func TestIAMSessionParameterizedContract(t *testing.T) {
 			t.Errorf("unexpected error: %v", err)
 		}
 	})
+}
+
+// TestIAMSessionRevokeOthers_SendsKeepSessionID verifies both method names post
+// the session to keep, and nothing else, to the revoke-others route.
+func TestIAMSessionRevokeOthers_SendsKeepSessionID(t *testing.T) {
+	for _, method := range []string{"RevokeOther", "RevokeOthers"} {
+		t.Run(method, func(t *testing.T) {
+			rec := newIAMRecorder(t)
+			tr := newTestTransport(t, rec.server)
+			_, err := tr.Request(context.Background(), iamSessionServicePrefix, method,
+				map[string]interface{}{"tenant_id": "t1", "keep_session_id": "s1"})
+			if err != nil {
+				t.Fatalf("%s() = %v, want nil", method, err)
+			}
+			var body map[string]interface{}
+			if err := json.Unmarshal(rec.gotBody, &body); err != nil {
+				t.Fatalf("decode body %q: %v", rec.gotBody, err)
+			}
+			if len(body) != 1 || body["keep_session_id"] != "s1" {
+				t.Fatalf("body = %s, want {\"keep_session_id\":\"s1\"}", rec.gotBody)
+			}
+		})
+	}
+}
+
+// TestIAMSessionRevokeOthers_RequiresKeepSessionID verifies both method names
+// refuse a request that names no session to keep, before anything is sent.
+func TestIAMSessionRevokeOthers_RequiresKeepSessionID(t *testing.T) {
+	for _, method := range []string{"RevokeOther", "RevokeOthers"} {
+		t.Run(method, func(t *testing.T) {
+			rec := newIAMRecorder(t)
+			tr := newTestTransport(t, rec.server)
+			_, err := tr.Request(context.Background(), iamSessionServicePrefix, method,
+				map[string]interface{}{"tenant_id": "t1"})
+			if !errors.IsInvalidInput(err) {
+				t.Errorf("%s() = %v, want invalid input", method, err)
+			}
+			if rec.gotMethod != "" {
+				t.Errorf("server received %s %s, want no request", rec.gotMethod, rec.gotPath)
+			}
+		})
+	}
 }
 
 // TestIAMHandlerRefusesTheGroupService pins that quicbaas keeps no groups: the
