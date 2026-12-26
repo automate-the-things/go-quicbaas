@@ -1,4 +1,16 @@
-# ci-template: v1.86.3 rules (a failed download is retried once) + v1.86.2 rules (download steps time out in ten minutes) + v1.86.1 rules (one CI_RUNNER_POOL switch: hosted, self-hosted or balanced) + v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.87.0 rules (a documentation-only push to main runs only the docs checks) + v1.86.3 rules (a failed download is retried once) + v1.86.2 rules (download steps time out in ten minutes) + v1.86.1 rules (one CI_RUNNER_POOL switch: hosted, self-hosted or balanced) + v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# v1.87.0 (#4279): a push to main that changes documentation only runs only
+# the docs checks: preflight with its tests, `lint` with no toolchain image
+# (the releasability gate) and CI Gate. Preflight's `docs_push` says so; the
+# toolchain, analyzer, vet, lint-gates, build, unit and integration jobs skip,
+# and CI Gate accepts those skips on such a push alone. Any doubt runs
+# everything: a previous tip that is missing, zero or unknown, a diff that is
+# unreadable or empty, one file that is not documentation, a code file moved
+# into docs/, any other branch or event. Where this file differs from the
+# template: scripts/docs-only.sh decides the push too, by its own narrower
+# rule; preflight has the full history, so nothing is fetched and the step
+# gets no token; lint-secure-analyzer and lint-vet, split from lint here, skip
+# by name in CI Gate. testdata/ci-docs-push-tests.py.
 # v1.86.3 (owner ruling 12-14): a download-artifact step that fails or times
 # out is retried once, ten minutes each try; only when the retry fails too
 # does the job go on to the registry pull it already has (IMAGE_TAR is set
@@ -485,8 +497,9 @@
 #     so no other job can reap its image, and the image is Debian, not
 #     Alpine. scripts/apk-index-sum.sh and `make it-image` are not carried.
 #   - The docs-only decision stays scripts/docs-only.sh (DS-3161), whose
-#     documentation set is narrower than DOCS_ONLY_PATTERN: a *.md file below
-#     the top level can be a go:embed input.
+#     documentation set is narrower than the template's DOCS_ONLY_PATTERN: a
+#     *.md file below the top level can be a go:embed input. This file's
+#     DOCS_ONLY_PATTERN is the script's expression.
 #   - No credential reaches a job: each job refuses an injected GIT_CONFIG_*
 #     (in place of the template's masking), the gomodauth file is empty, and
 #     in-toolchain-image.sh passes none to a stage. The Makefile reads
@@ -1328,6 +1341,7 @@ jobs:
       OBJSTORE_SEAMS: 'pkg/backup/|pkg/catalog/backend_manager\.go|pkg/config/storage\.go|pkg/security/storage_adapter\.go'      # CUSTOMIZE
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
+      docs_push: ${{ steps.diff.outputs.docs_push }}     # v1.87.0: true only on a push to main that changes documentation alone
       lint_gates: ${{ steps.diff.outputs.lint_gates }}   # v1.30
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.81: the PR changes a go.mod or go.sum
@@ -2002,15 +2016,18 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
-      # CUSTOMIZE (DS-3161): scripts/docs-only.sh decides docs_only. v1.30:
-      # lint_gates is false only on a PR whose changed files all miss
-      # LINT_GATES_PATTERN; any doubt runs the job.
+      # CUSTOMIZE (DS-3161): scripts/docs-only.sh decides docs_only and, on a
+      # push to main, docs_push (v1.87.0). v1.30: lint_gates is false only on
+      # a PR whose changed files all miss LINT_GATES_PATTERN, or on a
+      # docs-only push to main; any doubt runs the job.
       - name: Is every changed file docs or markdown?
         id: diff
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REF: ${{ github.ref }}   # v1.87.0
+          BEFORE: ${{ github.event.before }}   # v1.87.0: main's previous tip, on a push
           MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
         run: |
           scripts/docs-only.sh >> "$GITHUB_OUTPUT"
@@ -2025,7 +2042,10 @@ jobs:
           # grep's no-match, never its error. A docs-only PR, or one with no
           # code change, runs no Integration.
           docs_only=$(sed -n 's/^docs_only=//p' "$GITHUB_OUTPUT" | tail -n 1)
+          docs_push=$(sed -n 's/^docs_push=//p' "$GITHUB_OUTPUT" | tail -n 1)
           lint_gates=true integration_paths=true gomod=false code_paths=true web_paths=true
+          # v1.87.0: a docs-only push to main runs only the docs checks.
+          if [ "$docs_push" = true ]; then lint_gates=false; fi
           # v1.81: gomod is true on a PR whose diff changes a go.mod or go.sum,
           # ci:full or not, and on a PR whose diff cannot be read.
           if [ "$EVENT" = pull_request ]; then
@@ -2108,6 +2128,7 @@ jobs:
           if [ "$docs_only" = true ] || [ "$code_paths" = false ] || [ "$go_paths" = false ]; then
             integration_paths=false
           fi
+          echo "docs-only push to main: $docs_push"
           echo "lint-gates: $lint_gates"
           echo "integration paths: $integration_paths; code paths: $code_paths; web paths: $web_paths; components: $components; go_paths: $go_paths"
           echo "go.mod or go.sum changed: $gomod"
@@ -2406,6 +2427,11 @@ jobs:
       - name: Scoped pull request tests (v1.86.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v186-tests.py
+      # The docs-only push to main: the diff step and CI Gate, run under bash,
+      # the job conditions, and the one rule of what documentation is.
+      - name: Docs-only push tests (v1.87.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/ci-docs-push-tests.py
       # go-quicbaas (#3518): the integration shards a pull request's diff
       # selects (scripts/ci-integration-shards.py) and the shard script's
       # --select mode it calls.
@@ -2443,12 +2469,12 @@ jobs:
   # id, so no consumer pulls from the registry. It reads packages (the pull)
   # and publishes nothing (toolchain-image.yml publishes on a push to main).
   # A hit run spends this job's save and upload, about a miss run's, before
-  # the consumers start. It skips on a draft docs-only pull request, where no
-  # toolchain job runs.
+  # the consumers start. It skips on a draft docs-only pull request and on a
+  # docs-only push to main (v1.87.0), where no toolchain job runs.
   toolchain:
     name: Toolchain image [build once, hand to the jobs]
     needs: [preflight]   # v1.85.2: a list, as in every job
-    if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') && !(github.event.pull_request.draft && needs.preflight.outputs.docs_only == 'true') }}
+    if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') && !(github.event.pull_request.draft && needs.preflight.outputs.docs_only == 'true') && needs.preflight.outputs.docs_push != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95: 5.3 to 6.4 minutes, plus the save and upload); a hit's one pull, save and upload fit well inside it
     permissions:
@@ -2660,8 +2686,12 @@ jobs:
       # the background (scripts/ci-free-disk.sh); the step before the first
       # disk-heavy step waits for it. Nothing happens on a pool runner or
       # when CI_FREE_DISK_MIN_GB (repository variable, default 40) is free.
+      # v1.87.0: a docs-only push to main takes and builds no toolchain image
+      # here, so TOOLCHAIN_IMAGE stays empty, every step that needs the image
+      # skips, and the releasability gate still runs. The steps that only
+      # prepare for the image skip with it.
       - name: Free the hosted runner's disk in the background (v1.86.0)
-        if: ${{ runner.environment == 'github-hosted' }}
+        if: ${{ runner.environment == 'github-hosted' && needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0
         env:
           CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
         run: scripts/ci-free-disk.sh start
@@ -2701,7 +2731,7 @@ jobs:
       # free well over 20 GB for the image builds.
       # No prune here or anywhere in a job path (#3071): on a shared host a prune deletes other jobs' images; a job removes only what it built, by name.
       - name: Wait for the freed disk (v1.86.0)
-        if: ${{ runner.environment == 'github-hosted' }}
+        if: ${{ runner.environment == 'github-hosted' && needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0
         run: scripts/ci-free-disk.sh wait
 
       # go-quicbaas: on a self-hosted runner the image builds of this job run
@@ -2710,7 +2740,7 @@ jobs:
       # A GitHub-hosted runner skips this and keeps the default builder.
       # scripts/ci-buildx-builder.sh says why each driver opt is set.
       - name: Create the ci.slice image builder (self-hosted)
-        if: ${{ runner.environment == 'self-hosted' }}
+        if: ${{ runner.environment == 'self-hosted' && needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0
         env:
           BUILDER_INDEX: ${{ strategy.job-index }}
         run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
@@ -2752,6 +2782,7 @@ jobs:
       # registry, falls through to the local build below.
       - name: Pull the toolchain image from the registry cache
         id: tcache
+        if: ${{ needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
@@ -2772,7 +2803,7 @@ jobs:
       # v1.30: the toolchain image alone (`make docker-build-toolchain`,
       # devcontainer.md §6), which skips when the daemon holds its tag.
       - name: Build the toolchain image
-        if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
+        if: ${{ needs.preflight.outputs.docs_push != 'true' && steps.tcache.outputs.hit != 'true' }}   # v1.77, v1.87.0
         env:
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
         run: |
@@ -3023,7 +3054,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
       - name: Remove the ci.slice image builder (self-hosted)
-        if: ${{ always() && runner.environment == 'self-hosted' }}
+        if: ${{ always() && runner.environment == 'self-hosted' && needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0
         run: scripts/ci-buildx-builder.sh rm
 
   # CUSTOMIZE (#3000, #3437): the secure analyzer's unit tag sets, split out
@@ -3036,7 +3067,7 @@ jobs:
     name: Lint secure-analyzer (unit tag sets)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0: not on a docs-only push to main
     timeout-minutes: 90       # CUSTOMIZE: a cold toolchain image build, then the lint stages
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3276,7 +3307,7 @@ jobs:
     name: Lint go vet, analyzer integration and self-test
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0: not on a docs-only push to main
     timeout-minutes: 90       # CUSTOMIZE: a cold toolchain image build, then the lint stages
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -6058,6 +6089,8 @@ jobs:
           # `scoped` job skips when no file matched).
           PROOF: ${{ needs.preflight.outputs.proof }}
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only == 'true' }}
+          # v1.87.0: a push to main that changes documentation alone.
+          DOCS_PUSH: ${{ needs.preflight.outputs.docs_push == 'true' }}
           LINT_GATES_SEL: ${{ needs.preflight.outputs.lint_gates != 'false' }}
           # v1.80: on a merge_group run, the jobs a green pull_request run of
           # the same tree proved, and that run.
@@ -6119,13 +6152,24 @@ jobs:
               case "${MQ_SKIP}" in *",$j,"*) ;; *) return 1;; esac
             done
           }
+          # v1.87.0: docs_push_skip_ok <job> <class>: the jobs a docs-only push
+          # to main skips by design. preflight and lint (`pr`) are not among
+          # them. CUSTOMIZE (go-quicbaas): the two lint jobs split from lint.
+          docs_push_skip_ok() {
+            [ "${DOCS_PUSH}" = true ] || return 1
+            case "$2" in once | code | scoped | full | selected) return 0;; esac
+            case "$1" in lint-secure-analyzer | lint-vet) return 0;; esac
+            return 1
+          }
           check() { # <job> <result> <pr|code|scoped|full|selected|nightly|diff|once>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
+                if docs_push_skip_ok "$1" "$3"; then
+                  echo "SKIP $1 (docs-only push to main: only the docs checks run)"
                 # v1.85.0: a `once` job builds an image only when the run
                 # found none to pull; its consumers fail if they get none.
-                if [ "$3" = once ] && once_skip_ok; then
+                elif [ "$3" = once ] && once_skip_ok; then
                   echo "SKIP $1 (the image came from the registry, or this run's jobs build it on their pool hosts)"
                 elif [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
                   echo "SKIP $1 (tree proven by run ${PROOF})"
