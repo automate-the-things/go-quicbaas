@@ -106,6 +106,55 @@ func TestListLeftovers_SkipsABundleWithoutARecord(t *testing.T) {
 	assert.Empty(t, leftovers)
 }
 
+// A record is replaced by a new file, never rewritten in place, so a crash
+// during the write leaves the previous record whole.
+func TestWriteContainerRecord_ReplacesTheFileWhole(t *testing.T) {
+	dir := t.TempDir()
+	bundleDir := filepath.Join(dir, "c0ffee")
+	require.NoError(t, os.Mkdir(bundleDir, 0o700))
+	path := filepath.Join(bundleDir, containerRecordFile)
+
+	require.NoError(t, writeContainerRecord(bundleDir, LeftoverContainer{ID: "c0ffee", Name: "first"}))
+	first, err := os.ReadFile(path)
+	require.NoError(t, err)
+	linked := filepath.Join(dir, "linked.json")
+	require.NoError(t, os.Link(path, linked))
+
+	require.NoError(t, writeContainerRecord(bundleDir, LeftoverContainer{ID: "c0ffee", Name: "second"}))
+	record, err := readContainerRecord(bundleDir, "c0ffee")
+	require.NoError(t, err)
+	assert.Equal(t, "second", record.Name)
+	kept, err := os.ReadFile(linked)
+	require.NoError(t, err)
+	assert.Equal(t, string(first), string(kept), "the first record was rewritten in place")
+
+	entries, err := os.ReadDir(bundleDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "only the record is left in the bundle")
+	assert.Equal(t, containerRecordFile, entries[0].Name())
+	info, err := entries[0].Info()
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+// A record that could not be made durable fails its create, so the write
+// leaves nothing of it in the bundle.
+func TestWriteContainerRecord_FailedSyncLeavesNoRecord(t *testing.T) {
+	bundleDir := filepath.Join(t.TempDir(), "c0ffee")
+	require.NoError(t, os.Mkdir(bundleDir, 0o700))
+
+	syncErr := errors.New("sync failed")
+	saved := syncUnitStateDir
+	syncUnitStateDir = func(string) error { return syncErr }
+	t.Cleanup(func() { syncUnitStateDir = saved })
+
+	err := writeContainerRecord(bundleDir, LeftoverContainer{ID: "c0ffee", Name: "unsynced"})
+	require.ErrorIs(t, err, syncErr)
+	entries, err := os.ReadDir(bundleDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "nothing of the write is left in the bundle")
+}
+
 // TestSweepOwned_ReportsAnEnumerationItCouldNotMake: a sweep that cannot read
 // what is on disk cannot say it left nothing of its owner's, so it reports
 // the failure, naming no container.

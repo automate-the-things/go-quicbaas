@@ -61,7 +61,7 @@ func (r *ToolRegistry) registerSecretsTools() {
 				},
 				"expires_at": map[string]interface{}{
 					"type":        "string",
-					"description": "ISO 8601 timestamp for version expiration",
+					"description": "RFC 3339 timestamp for version expiration",
 				},
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
@@ -444,6 +444,21 @@ func (r *ToolRegistry) executeSecretsStore(ctx context.Context, args map[string]
 		return nil, api.NewInvalidBase64Error("data", err)
 	}
 
+	var expiresAt *time.Time
+	if raw, ok := args["expires_at"]; ok {
+		value, isString := raw.(string)
+		if !isString {
+			return nil, api.NewInvalidTypeError("expires_at", "string")
+		}
+		if value != "" {
+			parsed, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				return nil, api.NewInvalidFormatError("expires_at", err)
+			}
+			expiresAt = &parsed
+		}
+	}
+
 	req := &service.StoreSecretRequest{
 		SecretID:    getString(args, "secret_id"),
 		Name:        getString(args, "name"),
@@ -451,6 +466,7 @@ func (r *ToolRegistry) executeSecretsStore(ctx context.Context, args map[string]
 		Data:        data,
 		Metadata:    metadata,
 		Tags:        tags,
+		ExpiresAt:   expiresAt,
 		TenantID:    tenantID,
 		KeyID:       getString(args, "key_id"),
 		Algorithm:   getString(args, "algorithm"),
