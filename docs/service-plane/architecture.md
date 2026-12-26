@@ -190,6 +190,11 @@ than one replica is `service-scale`.
 on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
 `SDK().Compute().Services()`.
 
+**Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
+`ListJobs` for a tenant's signed jobs. They are served on REST (under
+`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
+`services:deploy`; get and list take `services:control`.
+
 **Built: the core.** `pkg/serviceplane` holds the model and the rules the
 service serves: the `Manifest` and its validation (the role is a go-qrdb
 built-in role other than `so`), `Sign` and the `Keyring` verifier (Ed25519,

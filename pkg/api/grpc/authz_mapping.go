@@ -803,6 +803,13 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.services.v1.ServicesService/Resume":   {"services", "control"},
 	"/quicbaas.services.v1.ServicesService/Restart":  {"services", "control"},
 
+	// The plane's jobs take the same two permissions: reading a job carries
+	// services:control, as the state verbs do.
+	"/quicbaas.services.v1.ServicesService/DeployJob":   {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/UndeployJob": {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/GetJob":      {"services", "control"},
+	"/quicbaas.services.v1.ServicesService/ListJobs":    {"services", "control"},
+
 	// The Verifier: reading endorsements and reference values, and appraising
 	// evidence against them, are reads (attestation:verify); storing or
 	// deleting what the Verifier trusts is attestation:provision (Admin).
