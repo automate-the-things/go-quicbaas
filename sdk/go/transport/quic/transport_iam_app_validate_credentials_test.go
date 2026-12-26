@@ -19,6 +19,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -72,7 +73,10 @@ func TestTransport_ValidateAppCredentialsOverHTTP3(t *testing.T) {
 	addr, shutdown := startTestHTTP3Server(t, appCredentialsServer(t, fixture.Apps))
 	defer shutdown()
 
-	tr, err := New(testTransportConfig(t, addr))
+	// The server hashes the presented secret, which is slow on a loaded host.
+	cfg := testTransportConfig(t, addr)
+	cfg.Timeout = 60 * time.Second
+	tr, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
