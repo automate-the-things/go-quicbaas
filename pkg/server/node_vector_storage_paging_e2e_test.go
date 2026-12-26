@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -132,10 +133,13 @@ func TestVectorService_ExportHoldsEveryVectorOnce(t *testing.T) {
 	svc, err := service.NewVectorService(storage, logger.NewAdapter(log))
 	require.NoError(t, err)
 
+	const batchSize = 125
+	require.Zero(t, pagingVectorCount%batchSize, "the namespace is an exact multiple of the batch size")
+
 	exported := 0
 	ids := make(map[string]struct{}, pagingVectorCount)
 	var finals []bool
-	err = service.ExportVectors(ctx, svc, &service.ExportVectorsRequest{Namespace: ns, BatchSize: 125},
+	err = service.ExportVectors(ctx, svc, &service.ExportVectorsRequest{Namespace: ns, BatchSize: batchSize},
 		func(c *service.ExportVectorsChunk) error {
 			var batch service.VectorExportBatch
 			if err := json.Unmarshal(c.Data, &batch); err != nil {
@@ -151,5 +155,95 @@ func TestVectorService_ExportHoldsEveryVectorOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, ids, pagingVectorCount, "every vector is exported")
 	assert.Equal(t, pagingVectorCount, exported, "no vector is exported twice")
-	assert.Equal(t, []bool{false, true}, finals, "two chunks, only the last one final")
+	require.Len(t, finals, pagingVectorCount/batchSize, "every chunk is a full batch")
+	for i, final := range finals {
+		assert.Equal(t, i == len(finals)-1, final, "only the last chunk is final, chunk %d", i+1)
+	}
+}
+
+// readRecorder is a vector client that records the reads an export makes.
+type readRecorder struct {
+	*fakeScanVectorClient
+	lists []qrdbtransport.ListVectorsRequest
+	gets  []qrdbtransport.GetVectorRequest
+}
+
+func (r *readRecorder) ListVectors(ctx context.Context, req *qrdbtransport.ListVectorsRequest) (*qrdbtransport.ListVectorsResponse, error) {
+	r.lists = append(r.lists, *req)
+	return r.fakeScanVectorClient.ListVectors(ctx, req)
+}
+
+func (r *readRecorder) GetVector(ctx context.Context, req *qrdbtransport.GetVectorRequest) (*qrdbtransport.GetVectorResponse, error) {
+	r.gets = append(r.gets, *req)
+	return r.fakeScanVectorClient.GetVector(ctx, req)
+}
+
+// TestVectorService_ExportReadsAtStrongConsistency checks that every read an
+// export sends to the node asks for the strongest consistency level.
+func TestVectorService_ExportReadsAtStrongConsistency(t *testing.T) {
+	client := &readRecorder{fakeScanVectorClient: newFakeScanVectorClient(5)}
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	svc, err := service.NewVectorService(&listlessNodeStorage{nodeVectorStorage: &nodeVectorStorage{vc: client}}, logger.NewAdapter(log))
+	require.NoError(t, err)
+
+	exported := int64(0)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
+	err = service.ExportVectors(ctx, svc, &service.ExportVectorsRequest{Namespace: "ns", BatchSize: 2},
+		func(c *service.ExportVectorsChunk) error {
+			exported += c.VectorsExported
+			return nil
+		})
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), exported)
+
+	require.NotEmpty(t, client.lists)
+	require.NotEmpty(t, client.gets)
+	for _, req := range client.lists {
+		assert.Equal(t, uint8(qrdbtransport.ConsistencyStrong), req.Consistency)
+		assert.False(t, req.IncludeVectors, "the listing loads no embedding")
+	}
+	for _, req := range client.gets {
+		assert.Equal(t, uint8(qrdbtransport.ConsistencyStrong), req.Consistency)
+	}
+}
+
+// listlessNodeStorage is a node storage that reports no namespaces, which the
+// service asks for when it starts and the recording client does not serve.
+type listlessNodeStorage struct {
+	*nodeVectorStorage
+}
+
+func (*listlessNodeStorage) ListNamespaces(context.Context) ([]interfaces.VectorNamespaceInfo, error) {
+	return nil, nil
+}
+
+// TestVectorService_ExportRefusesAnotherTenantsNamespace checks on the node
+// that a tenant's vectors are exported to that tenant only, whatever name
+// another tenant gives.
+func TestVectorService_ExportRefusesAnotherTenantsNamespace(t *testing.T) {
+	storage := newNodeVectorStorage(newEmbeddedVectorClient(t))
+	owner := tenantctx.WithTenant(context.Background(), "export-owner")
+	seedPagingNamespace(t, owner, storage, "tenant/export-owner/docs")
+
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	svc, err := service.NewVectorService(storage, logger.NewAdapter(log))
+	require.NoError(t, err)
+
+	export := func(ctx context.Context, ns string) int64 {
+		exported := int64(0)
+		require.NoError(t, service.ExportVectors(ctx, svc, &service.ExportVectorsRequest{Namespace: ns},
+			func(c *service.ExportVectorsChunk) error {
+				exported += c.VectorsExported
+				return nil
+			}))
+		return exported
+	}
+	require.Equal(t, int64(pagingVectorCount), export(owner, "docs"), "the owner exports its vectors")
+
+	other := tenantctx.WithTenant(context.Background(), "export-other")
+	for _, ns := range []string{"docs", "tenant/export-owner/docs", "../export-owner/docs"} {
+		assert.Zero(t, export(other, ns), "another tenant exports %q", ns)
+	}
 }

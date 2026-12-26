@@ -135,9 +135,9 @@ func invalidExportInput(op string, err error) error {
 }
 
 // ExportVectors reads every vector of a namespace in batches and passes each
-// encoded batch to send. An empty namespace yields one empty final chunk. A
-// storage that can read a whole namespace is read once, so each vector is
-// exported exactly once.
+// encoded batch to send. The last chunk is always final; it is empty when no
+// vector was left for it, as for an empty namespace. When the storage can list
+// a whole namespace, each vector is exported once, in the order of the IDs.
 func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequest, send func(*ExportVectorsChunk) error) error {
 	const op = "vector.Export"
 	if req == nil || req.Namespace == "" {
@@ -154,27 +154,23 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 	// full page look like the last one.
 	batchSize = min(batchSize, maxSearchByMetadataLimit)
 
-	readPage, err := exportPages(ctx, vs, req, batchSize)
+	nextBatch, err := newExportBatchReader(ctx, vs, req, batchSize)
 	if err != nil {
 		return err
 	}
 
 	var totalExported int64
 	var batchNumber int32
-	offset := 0
 	for {
-		results, isFinal, err := readPage(offset)
+		results, isFinal, err := nextBatch()
 		if err != nil {
 			return err
 		}
+		batchNumber++
 		if len(results) == 0 {
-			if batchNumber == 0 {
-				return send(&ExportVectorsChunk{Data: []byte{}, BatchNumber: 1, IsFinal: true})
-			}
-			return nil
+			return send(&ExportVectorsChunk{Data: []byte{}, BatchNumber: batchNumber, IsFinal: true})
 		}
 
-		batchNumber++
 		entries := vectorDataToExportEntries(results)
 		data, err := encodeExportBatch(&VectorExportBatch{
 			Vectors:   entries,
@@ -199,7 +195,6 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 			return nil
 		}
 		totalExported += int64(len(entries))
-		offset += len(results)
 	}
 }
 
