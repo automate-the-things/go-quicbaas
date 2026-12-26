@@ -83,7 +83,7 @@ func newKVParameterManager(store ParameterKVStore, logger interfaces.Logger) *kv
 // for. A call with no caller or no tenant is refused here, before any store is
 // opened.
 func (m *kvParameterManager) tenantScope(ctx context.Context, op string) (context.Context, string, error) {
-	if !parameterCallerBound(ctx) {
+	if !CallerBound(ctx) {
 		return nil, "", &errors.QBError{Code: errors.ErrUnauthorized, Op: op, Err: &ParameterCallerRequiredError{Operation: op}}
 	}
 	tenantID, err := tenantctx.FromContext(ctx, op)
@@ -98,14 +98,25 @@ func (m *kvParameterManager) tenantScope(ctx context.Context, op string) (contex
 	return tenantctx.WithTenant(ctx, tenantID), parameterKeyRoot + tenantID + parameterKeySeparator, nil
 }
 
-// parameterCallerBound reports whether ctx carries an authenticated caller or
-// is marked as the platform's own work.
-func parameterCallerBound(ctx context.Context) bool {
+// CallerBound reports whether ctx carries an authenticated caller or is marked
+// as the platform's own work.
+func CallerBound(ctx context.Context) bool {
 	if qrdbsdk.IdentityFromContext(ctx) != nil || auth.IsSystemContext(ctx) {
 		return true
 	}
 	subject, ok := auth.SubjectFromContext(ctx)
 	return ok && subject.Authenticated
+}
+
+// nodeTaskContext marks work the node does for a tenant with no caller behind
+// it, such as a webhook check or a background clone, as the platform's own. A
+// context that carries a caller, or that has no tenant bound, is returned as
+// it is.
+func nodeTaskContext(ctx context.Context) context.Context {
+	if _, bound := tenantctx.Lookup(ctx); !bound || CallerBound(ctx) {
+		return ctx
+	}
+	return auth.NewSystemContext(ctx)
 }
 
 // parameterStoreError reports a failed store operation. It keeps the code of

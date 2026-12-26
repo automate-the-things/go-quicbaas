@@ -337,7 +337,7 @@ func (p *GitProvisioner) tokenAuth(ctx context.Context, repoURL string, creds Gi
 			Reason: "secrets service is not configured",
 		}
 	}
-	resp, err := p.Secrets.GetSecret(ctx, &GetSecretRequest{SecretID: creds.TokenSecretRef})
+	resp, err := p.Secrets.GetSecret(nodeTaskContext(ctx), &GetSecretRequest{SecretID: creds.TokenSecretRef})
 	if err != nil {
 		return nil, nil, &GitCredentialError{
 			Ref:    creds.TokenSecretRef,

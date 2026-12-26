@@ -1455,7 +1455,7 @@ func (s *SDLCService) forgeToken(ctx context.Context, tenantID string, cfg sdlc.
 			Message: "the binding names no forge token secret; an adapter with no token cannot read the forge",
 		}
 	}
-	token, err := requireSecretRef(ctx, s.secrets, tenantID, "forge.token_secret_ref", ref)
+	token, err := requireSecretRef(nodeTaskContext(tenantctx.WithTenant(ctx, tenantID)), s.secrets, tenantID, "forge.token_secret_ref", ref)
 	if err != nil {
 		return "", err
 	}
@@ -1474,7 +1474,7 @@ func (s *SDLCService) WebhookSecret(ctx context.Context, tenantID, secretRef str
 	if secretRef == "" {
 		return nil, nil
 	}
-	resp, err := s.secrets.GetSecret(tenantctx.WithTenant(ctx, tenantID), &GetSecretRequest{SecretID: secretRef})
+	resp, err := s.secrets.GetSecret(nodeTaskContext(tenantctx.WithTenant(ctx, tenantID)), &GetSecretRequest{SecretID: secretRef})
 	if err != nil {
 		return nil, err
 	}
