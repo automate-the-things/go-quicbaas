@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -194,4 +195,31 @@ func TestIAMUserUpdateRoles_RolesUnchangedByServer(t *testing.T) {
 	assert.Contains(t, err.Error(), "[viewer]")
 	assert.Contains(t, err.Error(), "[viewer, admin]")
 	assert.NotContains(t, out, "User updated successfully")
+}
+
+func TestIAMUserUpdateRoles_UnknownOutputIsRefusedFirst(t *testing.T) {
+	fake, _ := newUserUpdateFake(t, "viewer")
+	iamOutputFormat = "xml"
+
+	out, err := runUserUpdate(t, "roles", "admin")
+
+	assert.Error(t, err)
+	assert.Empty(t, fake.calls, "the server must not be called")
+	assert.Empty(t, out)
+}
+
+func TestIAMUserUpdateRoles_JSONOutput(t *testing.T) {
+	fake, _ := newUserUpdateFake(t, "viewer")
+	iamOutputFormat = "json"
+
+	out, err := runUserUpdate(t, "roles", "admin,developer")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"assign admin", "assign developer", "revoke viewer"}, fake.changes())
+	var user iam.User
+	require.NoError(t, json.Unmarshal([]byte(out), &user), "the output must be JSON alone")
+	assert.Equal(t, "user_001", user.ID)
+	assert.Equal(t, []string{"admin", "developer"}, user.Roles)
+	assert.NotContains(t, out, "User updated successfully")
+	assert.NotContains(t, out, "Roles: ")
 }
