@@ -52,7 +52,7 @@ func TestIAMToolsRegistration(t *testing.T) {
 	}
 
 	// We should have all IAM tools registered
-	expectedCount := 49 // 6 tenant + 12 user (incl. 3 role-binding) + 6 role + 7 policy + 6 app + 10 mfa + 2 pep
+	expectedCount := 50 // 6 tenant + 12 user (incl. 3 role-binding) + 6 role + 7 policy + 7 app + 10 mfa + 2 pep
 	if iamToolCount != expectedCount {
 		t.Errorf("Expected %d IAM tools, got %d", expectedCount, iamToolCount)
 	}
