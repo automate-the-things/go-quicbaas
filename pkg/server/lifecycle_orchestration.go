@@ -437,6 +437,7 @@ func (s *Server) startOrchestration() error {
 		// replicate across raft peers and survive daemon restarts. The loader
 		// rehydrates from KV at boot.
 		wl := orchestration.NewWorkflowLoader()
+		var loadErr error
 		if s.qrdbClient != nil {
 			if kvClient, kvErr := s.qrdbClient.ForShard(1); kvErr != nil {
 				s.logger.WithFields(map[string]interface{}{
@@ -446,6 +447,7 @@ func (s *Server) startOrchestration() error {
 				persistor := newKVWorkflowPersistor(kvClient, 1, s.qrdbServiceContext)
 				wl.SetPersistor(persistor)
 				if n, rerr := wl.RehydrateAll(context.Background()); rerr != nil {
+					loadErr = rerr
 					s.logger.WithFields(map[string]interface{}{
 						"error": rerr.Error(),
 					}).Warn("Failed to rehydrate workflow definitions from KV; starting empty")
@@ -453,6 +455,9 @@ func (s *Server) startOrchestration() error {
 					s.logger.WithFields(map[string]interface{}{"count": n}).Infof("Rehydrated %d workflow definition(s) from internal KV store", n)
 				}
 			}
+		}
+		if err := s.registerProfileWorkflows(wl, loadErr); err != nil {
+			return err
 		}
 		wirer.SetWorkflowLoader(wl)
 		s.logger.Info("Workflow loader attached to orchestration service")
@@ -745,8 +750,7 @@ func (s *Server) startOrchestration() error {
 			// access-token env key an account did not set for itself. Built-ins
 			// (Anthropic, OpenAI, OpenCode) are merged with whatever
 			// orchestration.account_providers configures.
-			accountProviders, providerErr := orchestration.NewAccountProviderRegistry(
-				accountProviderDescriptors(s.config.Orchestration.AccountProviders)...)
+			accountProviders, providerErr := orchestration.NewAccountProviderRegistry(s.accountProviders()...)
 			if providerErr != nil {
 				return providerErr
 			}

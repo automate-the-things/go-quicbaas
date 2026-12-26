@@ -98,6 +98,13 @@ func (c *Controller) Slots(ctx context.Context, tenant, service string) (*Slots,
 
 // Roll verifies the signed release and moves the tenant's service to it.
 func (c *Controller) Roll(ctx context.Context, tenant string, sr *serviceplane.SignedRelease) (*Slots, error) {
+	return c.roll(ctx, tenant, sr, nil)
+}
+
+// roll is Roll with a check on the slot record it claimed: a non-nil admit
+// is given the slots before the rollout is planned, and its error refuses
+// the roll with nothing written.
+func (c *Controller) roll(ctx context.Context, tenant string, sr *serviceplane.SignedRelease, admit func(*Slots) error) (*Slots, error) {
 	if err := c.check(); err != nil {
 		return nil, err
 	}
@@ -138,6 +145,11 @@ func (c *Controller) Roll(ctx context.Context, tenant string, sr *serviceplane.S
 			slots = &Slots{Tenant: tenant, Service: target.Manifest.Name}
 		case !slots.Rollout.Phase.Terminal():
 			return nil, fmt.Errorf("%w: %s is %s under %s", ErrBusy, target.Manifest.Name, slots.Rollout.Phase, slots.Rollout.Owner)
+		}
+	}
+	if admit != nil {
+		if err := admit(slots); err != nil {
+			return nil, err
 		}
 	}
 	ro, err := c.Strategy.Plan(slots, target)
