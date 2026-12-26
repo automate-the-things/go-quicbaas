@@ -10,6 +10,8 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
@@ -85,6 +87,18 @@ func newEngine(t *testing.T, v policy.Verifier) *policy.Engine {
 	return eng
 }
 
+// The policy-signing key lives in the tenant's own KMS namespace, as the KMS
+// service scopes a non-system tenant's keys; the system tenant's is bare.
+func TestDefaultKeyForIsTenantScoped(t *testing.T) {
+	if got := DefaultKeyFor("acme"); got != "tenant/acme/policy-signing-acme" {
+		t.Errorf("DefaultKeyFor(acme) = %q, want tenant/acme/policy-signing-acme", got)
+	}
+	sys := qrdbsdk.SystemTenantID
+	if got := DefaultKeyFor(sys); got != KeyName(sys) {
+		t.Errorf("DefaultKeyFor(system) = %q, want the bare %q", got, KeyName(sys))
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	a := newAdapter(t, newFakeOps(t, DefaultKeyFor("acme")))
@@ -92,7 +106,7 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sd.KeyID != "policy-signing-acme" {
+	if sd.KeyID != "tenant/acme/policy-signing-acme" {
 		t.Fatalf("keyID = %q", sd.KeyID)
 	}
 	eng := newEngine(t, a)
@@ -102,6 +116,74 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if l.Document().Tenant != "acme" {
 		t.Fatalf("loaded tenant %q", l.Document().Tenant)
+	}
+}
+
+// A document signed before the key moved under the tenant's KMS scope names
+// the bare key ID; it still verifies, a new signature uses the scoped ID, and
+// another tenant's bare key ID is still refused.
+func TestXKMSSign_VerifiesDocumentSignedWithPreviousKeyID(t *testing.T) {
+	ctx := context.Background()
+	ops := newFakeOps(t, KeyName("acme"), DefaultKeyFor("acme"), KeyName("other"))
+	before, err := New(ops, KeyName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := policy.Sign(ctx, before, sandboxDoc("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sd.KeyID != KeyName("acme") {
+		t.Fatalf("pre-change keyID = %q, want %q", sd.KeyID, KeyName("acme"))
+	}
+	a := newAdapter(t, ops)
+	if _, err := newEngine(t, a).Load(ctx, "acme", sd); err != nil {
+		t.Fatalf("load of a document signed with the previous key ID: %v", err)
+	}
+	resigned, err := policy.Sign(ctx, a, sandboxDoc("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resigned.KeyID != DefaultKeyFor("acme") {
+		t.Fatalf("new keyID = %q, want %q", resigned.KeyID, DefaultKeyFor("acme"))
+	}
+	if err := a.Verify(ctx, "acme", KeyName("other"), []byte("p"), []byte("s")); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("another tenant's previous key ID: err = %v, want ErrWrongTenant", err)
+	}
+	custom, err := New(ops, DefaultKeyFor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := custom.Verify(ctx, "acme", KeyName("acme"), []byte("p"), []byte("s")); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("an explicit key mapping accepted the previous key ID: err = %v", err)
+	}
+}
+
+// A resolver key ID that itself contains the generation separator verifies
+// its own generation-1 envelope; the envelope ID is read relative to the
+// known key ID, not parsed on its own (#3776).
+func TestXKMSSign_CustomKeyIDWithGenerationSeparator(t *testing.T) {
+	ctx := context.Background()
+	ops := newFakeOps(t, "policy#v2", "policy")
+	a, err := New(ops, func(string) string { return "policy#v2" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := policy.Sign(ctx, a, sandboxDoc("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sd.KeyID != "policy#v2" {
+		t.Fatalf("keyID = %q, want policy#v2", sd.KeyID)
+	}
+	if _, err := newEngine(t, a).Load(ctx, "acme", sd); err != nil {
+		t.Fatalf("load of a generation-1 envelope under a key ID containing #v: %v", err)
+	}
+	if err := a.Verify(ctx, "acme", "policy", []byte("p"), []byte("s")); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("the key ID's prefix accepted: err = %v, want ErrWrongTenant", err)
+	}
+	if err := a.Verify(ctx, "acme", "policy#v2#v02", []byte("p"), []byte("s")); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("a non-canonical generation accepted: err = %v, want ErrWrongTenant", err)
 	}
 }
 
@@ -188,5 +270,44 @@ func TestNilAndEmptyArguments(t *testing.T) {
 	}
 	if err := a.Verify(ctx, "acme", "", []byte("x"), []byte("y")); !errors.Is(err, policy.ErrWrongTenant) {
 		t.Fatalf("Verify empty keyID err = %v", err)
+	}
+}
+
+func TestVersionedKeyIDRoundTrip(t *testing.T) {
+	base := DefaultKeyFor("acme")
+	if got := VersionedKeyID(base, 1); got != base {
+		t.Fatalf("generation 1 = %q, want the bare key ID", got)
+	}
+	for _, v := range []int{1, 2, 17} {
+		gotBase, gotV, err := ParseVersionedKeyID(VersionedKeyID(base, v))
+		if err != nil || gotBase != base || gotV != v {
+			t.Fatalf("parse(%d) = %q, %d, %v", v, gotBase, gotV, err)
+		}
+	}
+	for _, bad := range []string{base + "#v", base + "#v1", base + "#v02", base + "#vx", base + "#v-3"} {
+		if _, _, err := ParseVersionedKeyID(bad); err == nil {
+			t.Fatalf("%q parsed", bad)
+		}
+	}
+}
+
+// Without versioned key operations, an envelope naming a later generation is
+// refused rather than checked against the base key.
+func TestVersionedEnvelopeNeedsVersionedOps(t *testing.T) {
+	ops := newFakeOps(t, DefaultKeyFor("acme"))
+	a := newAdapter(t, ops)
+	ctx := context.Background()
+	keyID, sig, err := a.Sign(ctx, "acme", []byte("p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Verify(ctx, "acme", keyID, []byte("p"), sig); err != nil {
+		t.Fatalf("generation 1 envelope: %v", err)
+	}
+	if err := a.Verify(ctx, "acme", VersionedKeyID(keyID, 2), []byte("p"), sig); !errors.Is(err, policy.ErrBadSignature) {
+		t.Fatalf("generation 2 envelope: %v, want ErrBadSignature", err)
+	}
+	if err := a.Verify(ctx, "acme", keyID+"#vx", []byte("p"), sig); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("malformed generation: %v, want ErrWrongTenant", err)
 	}
 }
