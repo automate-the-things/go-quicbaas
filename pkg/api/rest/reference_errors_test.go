@@ -20,6 +20,7 @@ import (
 	stderrors "errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	quicbaaserrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -41,12 +42,13 @@ func TestReferenceErrorsMapOnEveryResponder(t *testing.T) {
 		{"not found", &quicbaaserrors.ReferenceNotFoundError{Field: "forge.token_secret_ref", Kind: quicbaaserrors.ReferenceKindSecret, Ref: "tok"},
 			http.StatusBadRequest, referenceNotFoundCode, `forge.token_secret_ref: secret "tok" does not exist`},
 		{"unavailable", &quicbaaserrors.ReferenceUnavailableError{Field: "forge.token_secret_ref", Kind: quicbaaserrors.ReferenceKindSecret, Ref: "tok", Err: sealed},
-			http.StatusServiceUnavailable, referenceUnavailableCode, `forge.token_secret_ref: secret "tok" cannot be verified: ` + sealed.Error()},
+			http.StatusServiceUnavailable, referenceUnavailableCode, `forge.token_secret_ref: secret "tok" cannot be verified`},
 	}
 	responders := map[string]func(http.ResponseWriter, *http.Request, error){
-		"sdlc":         respondSDLCError,
-		"project":      handleProjectError,
-		"orchestrator": handleOrchestratorError,
+		"sdlc":          respondSDLCError,
+		"project":       handleProjectError,
+		"orchestrator":  handleOrchestratorError,
+		"objectstorage": (&Server{}).handleObjectStorageError,
 	}
 	for responderName, respond := range responders {
 		for _, tc := range errs {
@@ -64,6 +66,64 @@ func TestReferenceErrorsMapOnEveryResponder(t *testing.T) {
 					t.Fatalf("body = %+v, want code %q message %q", body, tc.code, tc.message)
 				}
 			})
+		}
+	}
+}
+
+// The object storage admin service returns a backend's reference error inside
+// a QBError whose code is the transports' mapping; REST answers the
+// reference error itself.
+func TestObjectStorageError_WrappedReference(t *testing.T) {
+	sealed := stderrors.New("barrier sealed")
+	errs := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"not found", &quicbaaserrors.QBError{Code: quicbaaserrors.ErrInvalidInput, Op: "admin.resolveBackendSecrets",
+			Err: &quicbaaserrors.ReferenceNotFoundError{Field: "accessKey_secret_ref", Kind: quicbaaserrors.ReferenceKindSecret, Ref: "s3/id"}},
+			http.StatusBadRequest, referenceNotFoundCode},
+		{"unavailable", &quicbaaserrors.QBError{Code: quicbaaserrors.ErrUnavailable, Op: "admin.resolveBackendSecrets",
+			Err: &quicbaaserrors.ReferenceUnavailableError{Field: "accessKey_secret_ref", Kind: quicbaaserrors.ReferenceKindSecret, Ref: "s3/id", Err: sealed}},
+			http.StatusServiceUnavailable, referenceUnavailableCode},
+	}
+	for _, tc := range errs {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			(&Server{}).handleObjectStorageError(w, httptest.NewRequest(http.MethodPost, "/", nil), tc.err)
+			if w.Code != tc.status {
+				t.Fatalf("status = %d, want %d", w.Code, tc.status)
+			}
+			var body ErrorResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if body.Code != tc.code {
+				t.Fatalf("code = %q, want %q", body.Code, tc.code)
+			}
+			if !strings.Contains(body.Error, "accessKey_secret_ref") {
+				t.Fatalf("message %q does not name the setting", body.Error)
+			}
+			if strings.Contains(w.Body.String(), "barrier sealed") {
+				t.Fatalf("body %q holds the store's own message", w.Body.String())
+			}
+		})
+	}
+}
+
+// A denied secret read is no outage: it answers 403, which a client does not
+// retry.
+func TestObjectStorageError_DeniedSecretRead(t *testing.T) {
+	for _, code := range []quicbaaserrors.ErrorCode{quicbaaserrors.ErrForbidden, quicbaaserrors.ErrCrossTenantAccess} {
+		w := httptest.NewRecorder()
+		(&Server{}).handleObjectStorageError(w, httptest.NewRequest(http.MethodPost, "/", nil),
+			&quicbaaserrors.QBError{Code: code, Op: "admin.resolveBackendSecrets", Err: stderrors.New("reading the secret was denied")})
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%v: status = %d, want %d", code, w.Code, http.StatusForbidden)
+		}
+		if strings.Contains(w.Body.String(), referenceUnavailableCode) {
+			t.Fatalf("%v: body %q answers as an outage", code, w.Body.String())
 		}
 	}
 }
