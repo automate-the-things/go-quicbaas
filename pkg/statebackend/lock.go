@@ -352,13 +352,26 @@ func (l *locker) acquire(ctx context.Context, tenant, name string, info *LockInf
 
 // release frees the lock of a state. id must be the holder's, or release
 // returns a *LockedError naming the holder; an empty id is invalid lock
-// info, since a release without the holder's id (a force-unlock) is not
-// enabled (docs/plans/3548.md, owner question 3). It returns ErrLockNotHeld
-// when no lock is held.
+// info, never a forced release. It returns ErrLockNotHeld when no lock is
+// held.
 func (l *locker) release(ctx context.Context, tenant, name, id string) error {
 	if id == "" {
 		return fmt.Errorf("%w: no ID", errInvalidLockInfo)
 	}
+	return l.releaseHeld(ctx, tenant, name, func(held *LockInfo) bool { return held.ID == id })
+}
+
+// forceRelease frees the lock a state holds, whoever took it. It returns
+// ErrLockNotHeld when no lock is held.
+func (l *locker) forceRelease(ctx context.Context, tenant, name string) error {
+	return l.releaseHeld(ctx, tenant, name, func(*LockInfo) bool { return true })
+}
+
+// releaseHeld deletes the lock record of a state when may admits its holder,
+// comparing the record with the bytes read. It returns a *LockedError naming
+// the holder when may refuses it or another lock took the record's place,
+// and ErrLockNotHeld when no lock is held.
+func (l *locker) releaseHeld(ctx context.Context, tenant, name string, may func(held *LockInfo) bool) error {
 	held, raw, err := l.holder(ctx, tenant, name)
 	if err != nil {
 		return err
@@ -366,7 +379,7 @@ func (l *locker) release(ctx context.Context, tenant, name, id string) error {
 	if held == nil {
 		return errLockNotHeld
 	}
-	if id != held.ID {
+	if !may(held) {
 		return &lockedError{Holder: held}
 	}
 	ok, err := l.store.CompareAndDelete(ctx, lockKey(tenant, name), raw)
