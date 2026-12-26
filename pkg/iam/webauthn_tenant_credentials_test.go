@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
@@ -84,8 +83,8 @@ func TestWebAuthnTenantCredentials_UpdateKeepsTheOwner(t *testing.T) {
 	ctx := asPasskeyUser(owner)
 
 	moved := testCredential(second, credID)
-	require.ErrorIs(t, store.Update(ctx, moved), xkmswebauthn.ErrCredentialOwnerMismatch)
-	require.ErrorIs(t, store.UpdateSignCount(ctx, moved, 0), xkmswebauthn.ErrCredentialOwnerMismatch)
+	require.ErrorIs(t, store.Update(ctx, moved), errTestCredentialOwnerMismatch)
+	require.ErrorIs(t, store.UpdateSignCount(ctx, moved, 0), errTestCredentialOwnerMismatch)
 	assert.Equal(t, testUserHandle(owner), storedOwner(t, store, credID))
 
 	require.NoError(t, store.Update(ctx, testCredential(owner, credID)), "the owner's own update passes")
@@ -99,13 +98,13 @@ func TestWebAuthnTenantCredentials_SecondUserChangesNoOtherUsersPasskey(t *testi
 	for name, id := range map[string][]byte{"a stored passkey": credID, "no passkey": []byte("no such passkey")} {
 		t.Run(name, func(t *testing.T) {
 			_, err := store.GetByCredentialID(ctx, id)
-			assert.Equal(t, xkmswebauthn.ErrCredentialNotFound, err, "read")
+			assert.Equal(t, errTestCredentialNotFound, err, "read")
 			for _, named := range []uint64{owner, second} {
 				cred := testCredential(named, id)
-				assert.Equal(t, xkmswebauthn.ErrCredentialNotFound, store.Update(ctx, cred), "update")
-				assert.Equal(t, xkmswebauthn.ErrCredentialNotFound, store.UpdateSignCount(ctx, cred, 0), "sign counter")
+				assert.Equal(t, errTestCredentialNotFound, store.Update(ctx, cred), "update")
+				assert.Equal(t, errTestCredentialNotFound, store.UpdateSignCount(ctx, cred, 0), "sign counter")
 			}
-			assert.Equal(t, xkmswebauthn.ErrCredentialNotFound, store.Delete(ctx, id), "delete")
+			assert.Equal(t, errTestCredentialNotFound, store.Delete(ctx, id), "delete")
 		})
 	}
 	assert.Equal(t, testUserHandle(owner), storedOwner(t, store, credID))

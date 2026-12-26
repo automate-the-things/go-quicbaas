@@ -301,6 +301,10 @@ func newTestWriteThrough(t *testing.T, factors qrdbtransport.UserAuthFactorClien
 // for test files that reach the WebAuthn types through the SDK aliases.
 var errTestCredentialNotFound = xkmswebauthn.ErrCredentialNotFound
 
+// errTestCredentialOwnerMismatch is go-xkms's refusal of a credential write
+// that names another owner, for the same test files.
+var errTestCredentialOwnerMismatch = xkmswebauthn.ErrCredentialOwnerMismatch
+
 type tenantRoutedWebAuthnFactorClient struct {
 	qrdbtransport.UserAuthFactorClient
 	svc qrdbsdk.UserAuthFactorServicer
