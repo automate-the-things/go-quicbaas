@@ -105,7 +105,7 @@ func (s *Server) startSDLCWorkerImage(bindings *service.SDLCService, sessions or
 	}
 	bindings.SetWorkerImageRefresher(refresher)
 
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := context.WithCancel(nodeWorkContext(context.Background()))
 	loop := &sdlcWorkerImageLoop{stop: stop, done: make(chan struct{})}
 	go func() {
 		defer close(loop.done)

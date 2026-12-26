@@ -206,6 +206,11 @@ type WebhookIngestor struct {
 	// arming serializes a disarm with the re-arming of the same pull
 	// request; ArmingLocks hands it to the arm pass.
 	arming MergeArmingLocks
+
+	// nodeWork marks the context of a proven delivery as the node's own
+	// work. Set rather than constructed: without it the work a delivery
+	// starts carries the delivery's context as it is.
+	nodeWork func(ctx context.Context) context.Context
 }
 
 // NewWebhookIngestor wires the ingestor.
@@ -250,6 +255,14 @@ func (i *WebhookIngestor) SetRulingReadmitter(rulings RulingReadmitter) {
 // disarm to ReconcileMergeArming on the poll.
 func (i *WebhookIngestor) SetArmedMergeRecords(armed ArmedMergeRecords) {
 	i.armed = armed
+}
+
+// SetNodeWork gives the ingestor the mark for the work a delivery starts. A
+// delivery has no caller, so the jobs it starts are the node's own work, but
+// only once its signature was verified and its repository matched the binding:
+// nothing before that point runs with the mark. nil marks nothing.
+func (i *WebhookIngestor) SetNodeWork(mark func(ctx context.Context) context.Context) {
+	i.nodeWork = mark
 }
 
 // ArmingLocks returns the locks the webhook disarm holds per pull request.
@@ -315,6 +328,9 @@ func (i *WebhookIngestor) Ingest(ctx context.Context, delivery WebhookDelivery) 
 	}
 	if err := matchRepo(binding, event.Repo); err != nil {
 		return nil, err
+	}
+	if i.nodeWork != nil {
+		ctx = i.nodeWork(ctx)
 	}
 	result := &WebhookIngestResult{TenantID: tenantID, ProjectID: binding.ProjectID, Event: event}
 	// A PUSH DISARMS THE FACTORY'S OWN ARMING, WHATEVER THE DISCOVERY MODE.

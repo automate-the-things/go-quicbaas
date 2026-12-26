@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/grants"
@@ -265,6 +266,48 @@ func (s *tenantSecretsKVStore) CompareAndSwap(ctx context.Context, key string, e
 	}
 	swapped, err := s.store.CompareAndSwap(ctx, key, expected, next)
 	return swapped, secretStoreError(err)
+}
+
+// nodeWorkKey marks a context as work the node started by itself.
+type nodeWorkKey struct{}
+
+// nodeWorkContext marks ctx as work the node started by itself, such as a
+// sweep or a dispatch. The mark only says who started the work: it changes
+// neither the tenant nor the caller of ctx. It is set where the node starts
+// the work, never on the context of a request and never because a context
+// lacks a caller. The one delivery that gets it is a webhook's, after its
+// signature was verified.
+func nodeWorkContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, nodeWorkKey{}, true)
+}
+
+// nodeWorkSecrets is the secrets manager the pooled provider accounts are read
+// and written through. A call that nodeWorkContext marked and that has no
+// caller runs as the platform's own work; every other call goes through as it
+// is, so one without a caller is refused by the store.
+type nodeWorkSecrets struct{ interfaces.SecretsManager }
+
+// bind returns the context path is reached with.
+func (n *nodeWorkSecrets) bind(ctx context.Context, path string) context.Context {
+	if ctx.Value(nodeWorkKey{}) == nil || service.CallerBound(ctx) {
+		return ctx
+	}
+	return nodeSecretContext(ctx, path)
+}
+
+// StoreWithOptions implements interfaces.SecretsManager.
+func (n *nodeWorkSecrets) StoreWithOptions(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, opts *interfaces.StoreOptions) error {
+	return n.SecretsManager.StoreWithOptions(n.bind(ctx, path), path, data, metadata, opts)
+}
+
+// Get implements interfaces.SecretsManager.
+func (n *nodeWorkSecrets) Get(ctx context.Context, path string) (map[string][]byte, map[string]string, error) {
+	return n.SecretsManager.Get(n.bind(ctx, path), path)
+}
+
+// Destroy implements interfaces.SecretsManager.
+func (n *nodeWorkSecrets) Destroy(ctx context.Context, path string) error {
+	return n.SecretsManager.Destroy(n.bind(ctx, path), path)
 }
 
 // nodeSecrets is the secrets manager as the node's own service plane uses it:
