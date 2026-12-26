@@ -21,8 +21,8 @@ import (
 // TestBarrierService_HasNoShamirInitialize pins the removal of the system
 // init-shamir verb from the go-quicbaas Barrier service (#1830, owner ruling
 // 142 (a)): the service declares no BarrierShamirInitialize RPC and the file
-// no request message for it. BarrierShamirInitializeResponse stays, because
-// BarrierRekey still answers with it.
+// neither its request nor its response message. The rekey verb that answered
+// with that response is gone from the service too.
 func TestBarrierService_HasNoShamirInitialize(t *testing.T) {
 	for _, m := range Barrier_ServiceDesc.Methods {
 		if strings.Contains(m.MethodName, "ShamirInitialize") {
@@ -36,10 +36,13 @@ func TestBarrierService_HasNoShamirInitialize(t *testing.T) {
 	if md := svc.Methods().ByName("BarrierShamirInitialize"); md != nil {
 		t.Errorf("Barrier service declares %s", md.FullName())
 	}
+	if md := svc.Methods().ByName("BarrierRekey"); md != nil {
+		t.Errorf("Barrier service declares %s", md.FullName())
+	}
 	if msg := File_api_proto_barrier_proto.Messages().ByName("BarrierShamirInitializeRequest"); msg != nil {
 		t.Errorf("barrier.proto still declares %s", msg.FullName())
 	}
-	if File_api_proto_barrier_proto.Messages().ByName("BarrierShamirInitializeResponse") == nil {
-		t.Error("BarrierShamirInitializeResponse is gone, but BarrierRekey answers with it")
+	if msg := File_api_proto_barrier_proto.Messages().ByName("BarrierShamirInitializeResponse"); msg != nil {
+		t.Errorf("barrier.proto still declares %s", msg.FullName())
 	}
 }
