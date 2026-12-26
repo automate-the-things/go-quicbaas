@@ -21,8 +21,11 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"runtime/pprof"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -555,20 +558,102 @@ func TestReadPassphrase_DeadlineReaderUnblocksItself(t *testing.T) {
 		"a stale read deadline would have failed this second read")
 }
 
-// settledGoroutines returns the goroutine count once it has stopped
-// falling, so an unrelated goroutine winding down cannot skew a baseline.
-func settledGoroutines(within time.Duration) int {
-	deadline := time.Now().Add(within)
-	last := runtime.NumGoroutine()
-	for time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-		n := runtime.NumGoroutine()
-		if n >= last {
-			return n
+// goroutineScope keeps the label of each goroutinesStartedBy call unique,
+// also when the same test runs again in one process (-count).
+var goroutineScope atomic.Uint64
+
+// goroutinesStartedBy runs fn and returns a function that counts the
+// goroutines fn started, directly or through another goroutine, that are
+// still alive. It runs fn under a profiler label, which every goroutine
+// inherits from the one that starts it. runtime.NumGoroutine counts the
+// whole process, so what an earlier test left running moves it.
+func goroutinesStartedBy(t *testing.T, fn func()) func() int {
+	t.Helper()
+	const key = "passphrase-test"
+	id := t.Name() + "/" + strconv.FormatUint(goroutineScope.Add(1), 10)
+	pprof.Do(context.Background(), pprof.Labels(key, id), func(context.Context) { fn() })
+
+	label := strconv.Quote(key) + ":" + strconv.Quote(id)
+	return func() int {
+		var profile bytes.Buffer
+		require.NoError(t, pprof.Lookup("goroutine").WriteTo(&profile, 1))
+
+		// Each record is "<count> @ <pcs>", then "# labels: {...}" when the
+		// goroutines carry labels, then the stack.
+		total, count := 0, 0
+		for _, line := range strings.Split(profile.String(), "\n") {
+			if n, _, ok := strings.Cut(line, " @"); ok && !strings.HasPrefix(line, "#") {
+				var err error
+				count, err = strconv.Atoi(n)
+				require.NoError(t, err, "unexpected goroutine profile record %q", line)
+				continue
+			}
+			if strings.HasPrefix(line, "# labels:") && strings.Contains(line, label) {
+				total += count
+			}
 		}
-		last = n
+		return total
 	}
-	return last
+}
+
+// requireNoneLeft waits, within a bound, for the count to reach zero. A
+// goroutine that is already returning gets time to exit; one parked on a
+// read never does, so a leak still fails.
+func requireNoneLeft(t *testing.T, remaining func() int, msg string) {
+	t.Helper()
+	const bound = 2 * time.Second
+	deadline := time.Now().Add(bound)
+	n := remaining()
+	for n > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		n = remaining()
+	}
+	require.Zero(t, n, msg)
+}
+
+// TestGoroutinesStartedBy_CountsOnlyItsOwn is the control for the two
+// lifecycle tests below: a goroutine started elsewhere in the process while
+// the measured call runs is not counted, and every one the call leaves
+// behind is, including one started by a worker that has already returned.
+func TestGoroutinesStartedBy_CountsOnlyItsOwn(t *testing.T) {
+	release := make(chan struct{})
+	var parked sync.WaitGroup
+	defer parked.Wait()
+	defer close(release)
+	park := func() {
+		defer parked.Done()
+		<-release
+	}
+
+	// The unrelated goroutine is started by one that is already running
+	// outside the measured call, as another test's leftover would be.
+	parked.Add(4)
+	start, started := make(chan struct{}), make(chan struct{})
+	go func() {
+		<-start
+		go park()
+		close(started)
+	}()
+
+	unrelated := goroutinesStartedBy(t, func() {
+		close(start)
+		<-started
+	})
+	assert.Zero(t, unrelated(), "a goroutine started elsewhere must not be counted")
+
+	leaked := goroutinesStartedBy(t, func() {
+		go park()
+		go park()
+		workerDone := make(chan struct{})
+		go func() {
+			defer close(workerDone)
+			go park()
+		}()
+		<-workerDone
+	})
+	assert.Eventually(t, func() bool { return leaked() == 3 }, 2*time.Second, 10*time.Millisecond,
+		"every goroutine the call left behind must be counted")
+	assert.Zero(t, unrelated(), "a later call's goroutines belong to that call only")
 }
 
 // stalledDescriptor returns a reader over a pipe holding a partial secret
@@ -602,15 +687,17 @@ func TestReadPassphrase_TimeoutLeavesNoGoroutine(t *testing.T) {
 	if !pollSupported {
 		t.Skip("descriptor polling is not wired up on this platform")
 	}
-	before := settledGoroutines(500 * time.Millisecond)
-
 	r, cleanup := stalledDescriptor(t)
 	defer cleanup()
 	require.NotImplements(t, (*deadlineReader)(nil), r,
 		"this test is meaningless unless the reader forces the poll path")
 
+	var buf *secure.Buffer
+	var err error
 	start := time.Now()
-	buf, err := readPassphrase(r, "barrier.unseal", 150*time.Millisecond)
+	remaining := goroutinesStartedBy(t, func() {
+		buf, err = readPassphrase(r, "barrier.unseal", 150*time.Millisecond)
+	})
 	elapsed := time.Since(start)
 
 	require.Error(t, err)
@@ -618,7 +705,7 @@ func TestReadPassphrase_TimeoutLeavesNoGoroutine(t *testing.T) {
 	assert.Contains(t, err.Error(), "timed out")
 	assert.Less(t, elapsed, 5*time.Second, "poll must bound the read")
 
-	assert.LessOrEqual(t, runtime.NumGoroutine(), before,
+	requireNoneLeft(t, remaining,
 		"a timed-out read must leave no goroutine behind, and so no live protected buffer")
 }
 
@@ -630,19 +717,19 @@ func TestReadPassphrase_RepeatedTimeoutsDoNotAccumulate(t *testing.T) {
 	if !pollSupported {
 		t.Skip("descriptor polling is not wired up on this platform")
 	}
-	before := settledGoroutines(500 * time.Millisecond)
-
-	for i := 0; i < 50; i++ {
-		func() {
+	remaining := goroutinesStartedBy(t, func() {
+		for i := 0; i < 50; i++ {
 			r, cleanup := stalledDescriptor(t)
-			defer cleanup()
+			// Held open until the test ends: closing it here would release
+			// a leaked read before the count is taken.
+			t.Cleanup(cleanup)
 			buf, err := readPassphrase(r, "barrier.unseal", 5*time.Millisecond)
 			require.Error(t, err)
 			require.Nil(t, buf)
-		}()
-	}
+		}
+	})
 
-	assert.LessOrEqual(t, runtime.NumGoroutine(), before,
+	requireNoneLeft(t, remaining,
 		"repeated timeouts must not accumulate goroutines or locked buffers")
 }
 
