@@ -45,7 +45,7 @@ func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: registry base URL is not a URL", ErrInvalidConfig)
 	}
-	if base.Scheme != "https" || base.Host == "" {
+	if base.Scheme != "https" || base.Hostname() == "" {
 		return nil, fmt.Errorf("%w: registry base URL must be an absolute https URL", ErrInvalidConfig)
 	}
 	if client == nil {
@@ -83,6 +83,11 @@ var ErrInvalidConfig = errors.New("provenance: invalid registry configuration")
 // another host or with a scheme other than the registry's, so the registry
 // credentials the client's transport adds never leave the registry origin.
 var ErrLeavesRegistry = errors.New("provenance: the registry client refuses a URL on another host or with a scheme other than the registry's, so credentials never leave the registry origin")
+
+// errMalformedRedirect is the error of a redirect whose Location header does
+// not parse. The header is never quoted: it may carry a signed query string
+// or credentials.
+var errMalformedRedirect = errors.New("provenance: the registry redirected with a malformed Location header")
 
 // sameOrigin returns nil when u has the registry's scheme and host:port, and
 // an error wrapping ErrLeavesRegistry otherwise.
@@ -423,11 +428,20 @@ func pathOf(target string) string {
 	return u.EscapedPath()
 }
 
+// malformedLocation is the text net/http starts its error with when a
+// redirect's Location header does not parse; the raw header follows, quoted.
+const malformedLocation = "failed to parse Location header"
+
 // withoutURL drops the *url.Error net/http wraps around a request error,
-// whose text carries the request or redirect URL, and keeps its cause.
+// whose text carries the request or redirect URL, and keeps its cause. A
+// cause that quotes a malformed Location header is replaced with
+// errMalformedRedirect, which does not.
 func withoutURL(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
+		if ue.Err != nil && strings.HasPrefix(ue.Err.Error(), malformedLocation) {
+			return errMalformedRedirect
+		}
 		return ue.Err
 	}
 	return err
