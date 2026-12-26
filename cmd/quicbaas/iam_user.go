@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -355,6 +356,7 @@ func newIAMUserUpdateCommand() *cobra.Command {
 		Long: `Update an existing user's information.
 
 At least one flag must be specified to update the user.
+--roles replaces the user's roles; roles not listed are revoked.
 
 Examples:
   # Update user name
@@ -386,6 +388,15 @@ func runIAMUserUpdateCommand(cmd *cobra.Command, args []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "iam.user.update", "at least one of --name or --roles must be specified")
 	}
 
+	nameChanged, rolesChanged := cmd.Flags().Changed("name"), cmd.Flags().Changed("roles")
+	var wantedRoles []string
+	if rolesChanged {
+		var err error
+		if wantedRoles, err = parseUserUpdateRoles(iamUserRoles); err != nil {
+			return err
+		}
+	}
+
 	// Refuse an unknown --output before anything is written
 	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
 		return err
@@ -401,22 +412,24 @@ func runIAMUserUpdateCommand(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	// Build update request
-	updateReq := &iam.UpdateUserRequest{}
-	if cmd.Flags().Changed("name") {
-		updateReq.DisplayName = iamUserName
-	}
-
 	// Update user using SDK sub-client
 	log.Debugf("Updating user: %s in tenant: %s", userID, globalTenantID)
-	user, err := iamClient.User().Update(ctx, globalTenantID, userID, updateReq)
-	if err != nil {
-		return formatError(err)
+	var user *iam.User
+	if nameChanged {
+		user, err = iamClient.User().Update(ctx, globalTenantID, userID, &iam.UpdateUserRequest{DisplayName: iamUserName})
+		if err != nil {
+			return formatError(err)
+		}
 	}
-
-	// If roles were changed, update them separately
-	// Note: The SDK UpdateUserRequest doesn't have a Roles field, so we would need
-	// to use AssignRole/RevokeRole methods for role changes. For now, just show updated user.
+	if rolesChanged {
+		user, err = replaceUserRoles(ctx, iamClient, userID, wantedRoles)
+		if err != nil {
+			if nameChanged {
+				err = fmt.Errorf("the name was changed, but the role update failed: %w", err)
+			}
+			return formatError(err)
+		}
+	}
 
 	// Format output
 	if done, err := writeStructured(user, iamOutputFormat, os.Stdout); done {
@@ -430,6 +443,75 @@ func runIAMUserUpdateCommand(cmd *cobra.Command, args []string) error {
 	fmt.Printf("  Roles: %s\n", strings.Join(user.Roles, ", "))
 
 	return nil
+}
+
+// parseUserUpdateRoles returns the roles of a --roles value, trimmed and
+// without duplicates, in the order given. A blank entry or an empty list is
+// refused, so the flag never removes every role.
+func parseUserUpdateRoles(values []string) ([]string, error) {
+	roles := make([]string, 0, len(values))
+	for _, value := range values {
+		role := strings.TrimSpace(value)
+		if role == "" {
+			roles = nil
+			break
+		}
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
+	}
+	if len(roles) == 0 {
+		return nil, errors.Newf(errors.ErrInvalidInput, "iam.user.update",
+			"--roles needs at least one role and no blank entries; use 'quicbaas iam user role revoke' to remove roles")
+	}
+	return roles, nil
+}
+
+// replaceUserRoles makes wanted the full list of the user's roles and returns
+// the user as the server then holds it. It assigns before it revokes, so a
+// failure never leaves the user without roles.
+func replaceUserRoles(ctx context.Context, iamClient iam.Client, userID string, wanted []string) (*iam.User, error) {
+	users := iamClient.User()
+	user, err := users.Get(ctx, globalTenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, role := range wanted {
+		if slices.Contains(user.Roles, role) {
+			continue
+		}
+		if err := users.AssignRole(ctx, globalTenantID, userID, role); err != nil {
+			return nil, fmt.Errorf("failed to assign role %q (earlier role changes stay in place): %w", role, err)
+		}
+	}
+	for _, role := range user.Roles {
+		if slices.Contains(wanted, role) {
+			continue
+		}
+		if err := users.RevokeRole(ctx, globalTenantID, userID, role); err != nil {
+			return nil, fmt.Errorf("failed to revoke role %q (earlier role changes stay in place): %w", role, err)
+		}
+	}
+
+	user, err = users.Get(ctx, globalTenantID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the user back after the role update: %w", err)
+	}
+	if !sameRoleSet(user.Roles, wanted) {
+		return nil, errors.Newf(errors.ErrInternal, "iam.user.update",
+			"the user's roles are [%s] after the update, not the requested [%s]",
+			strings.Join(user.Roles, ", "), strings.Join(wanted, ", "))
+	}
+	return user, nil
+}
+
+// sameRoleSet reports whether a and b hold the same roles in any order.
+func sameRoleSet(a, b []string) bool {
+	missingFrom := func(roles []string) func(string) bool {
+		return func(role string) bool { return !slices.Contains(roles, role) }
+	}
+	return !slices.ContainsFunc(a, missingFrom(b)) && !slices.ContainsFunc(b, missingFrom(a))
 }
 
 // newIAMUserDeleteCommand creates the user delete command.
