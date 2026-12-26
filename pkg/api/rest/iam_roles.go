@@ -396,7 +396,7 @@ func (h *IAMHandler) DeleteRole(w http.ResponseWriter, r *http.Request) {
 // roles and writes nothing, so it is safe on every daemon start as well as on
 // demand.
 //
-// It is authorized as tenants:create — the role-CREATE family, the same grant
+// It is authorized as roles:create — the role-CREATE family, the same grant
 // POST /api/v1/tenants/{tenant_id}/roles/ carries — deliberately, on go-qrdb's
 // guidance (go-quicbaas#573). A dedicated roles:reconcile verb would be absent
 // from every role seeded before that verb existed, so nobody would hold the

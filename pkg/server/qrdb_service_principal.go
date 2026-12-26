@@ -153,8 +153,16 @@ func withoutAnonymousPrincipal(ctx context.Context) context.Context {
 	return qrdbsdk.WithIdentity(ctx, nil)
 }
 
-// serviceRoleClient runs every call of the wrapped RoleClient as the
-// service principal.
+// serviceRoleClient is the platform role store's client: it decides which
+// identity a role call reaches the node with.
+//
+// A role create or update that carries a caller runs as that caller, so
+// go-qrdb decides it by the caller's own roles:create or roles:update and
+// refuses a role that grants more than the caller holds. One that carries no
+// caller is the node's own work and runs as the service principal, unless the
+// node has an in-process role service (see systemRoleService). DeleteRole
+// runs as the service principal: go-qrdb gives roles:delete to the Security
+// Officer alone, and a tenant administrator does not hold it.
 //
 // System role work (see systemRoleWorkIn) does not run as the service
 // principal: when the node has an in-process role service, it runs there
@@ -167,6 +175,16 @@ type serviceRoleClient struct {
 	inner  transport.RoleClient
 	bind   serviceContextFunc
 	system systemRoleServiceFunc
+}
+
+// writeContext returns the context a role create or update reaches the node's
+// client with: ctx itself when it carries an identity, which is the caller's,
+// and ctx bound to the service principal when it carries none.
+func (c *serviceRoleClient) writeContext(ctx context.Context) (context.Context, error) {
+	if qrdbsdk.IdentityFromContext(ctx) != nil {
+		return ctx, nil
+	}
+	return c.bind(ctx)
 }
 
 func (c *serviceRoleClient) CreateRole(ctx context.Context, req *transport.CreateRoleRequest) (*transport.Role, error) {
@@ -182,7 +200,7 @@ func (c *serviceRoleClient) CreateRole(ctx context.Context, req *transport.Creat
 		}
 		return roleFromService(rl), nil
 	}
-	ctx, err := c.bind(ctx)
+	ctx, err := c.writeContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +249,7 @@ func (c *serviceRoleClient) UpdateRole(ctx context.Context, req *transport.Updat
 		}
 		return roleFromService(rl), nil
 	}
-	ctx, err := c.bind(ctx)
+	ctx, err := c.writeContext(ctx)
 	if err != nil {
 		return nil, err
 	}
