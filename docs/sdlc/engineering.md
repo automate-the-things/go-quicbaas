@@ -123,6 +123,7 @@ module owns besides the delivery.
 | `onboarding` | What provisioning writes to the forge and what conformance checks | [Onboarding a repository](architecture.md#onboarding-a-repository) |
 | `clustering` | Whether triage adopts related ready issues as one task; on by default | [triage.md](triage.md#clustering--related-ready-issues-become-one-task) |
 | `open_pr_cap` | Required, no default: the most non-draft open pull requests the repository may hold (SF-TR-01); a bind without a positive value is refused | [merge-train.md](merge-train.md#the-open-pr-cap) |
+| `hooks` | The project's format and lint commands, bug labels and test paths; enforced before review | [api.md](api.md#the-sdlc-module) |
 | `rulers` | Forge logins with owner-ruling authority for this project | below |
 
 The rest of this section documents the **forge half** of the record —

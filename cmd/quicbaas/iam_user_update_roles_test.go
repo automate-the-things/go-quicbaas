@@ -45,13 +45,13 @@ func newUserUpdateFake(t *testing.T, roles ...string) (*userUpdateFake, *testMoc
 	t.Helper()
 	cleanupLog := testInitLogger(t)
 	mock, cleanupMock := setupIAMMock(t)
-	origTenant, origName, origRoles := globalTenantID, iamUserName, iamUserRoles
+	origTenant, origName, origRoles, origFormat := globalTenantID, iamUserName, iamUserRoles, iamOutputFormat
 	t.Cleanup(func() {
-		globalTenantID, iamUserName, iamUserRoles = origTenant, origName, origRoles
+		globalTenantID, iamUserName, iamUserRoles, iamOutputFormat = origTenant, origName, origRoles, origFormat
 		cleanupMock()
 		cleanupLog()
 	})
-	globalTenantID = "tenant_test"
+	globalTenantID, iamOutputFormat = "tenant_test", "table"
 
 	fake := &userUpdateFake{name: "Alice", roles: roles}
 	users := mock.userClient
