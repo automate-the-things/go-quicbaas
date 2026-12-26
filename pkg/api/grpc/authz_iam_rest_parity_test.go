@@ -42,7 +42,7 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// DELETE .../apps/{client_id}
 	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
 	// POST .../apps/{client_id}/rotate-secret
-	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "update"},
 	// POST .../policies/
 	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
 	// GET .../policies/{policy_name}
@@ -150,7 +150,7 @@ func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 		// GET /api/v1/admin/users/{user_id}/impersonations
 		"/quicbaas.iam.v1.IAMService/GetActiveImpersonations": "users:read",
 		// GET .../users/{user_id}/gdpr/export/{export_id}
-		"/quicbaas.iam.v1.IAMService/GetExportStatus": "tenants:read",
+		"/quicbaas.iam.v1.IAMService/GetExportStatus": "users:read",
 		// DELETE .../users/{user_id}/gdpr/deletion/{deletion_id}
 		"/quicbaas.iam.v1.IAMService/CancelDeletion": "tenants:delete",
 		// GET .../users/{user_id}/gdpr/deletion/{deletion_id}

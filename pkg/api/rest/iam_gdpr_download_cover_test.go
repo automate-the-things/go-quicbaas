@@ -99,8 +99,8 @@ func TestDownloadExport_NotReady(t *testing.T) {
 
 	// Download before completion -> 409 (or other non-200).
 	w = httptest.NewRecorder()
-	handler.DownloadExport(w, withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
-		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID}))
+	handler.DownloadExport(w, asAccountOwner(withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
+		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID})))
 	assert.NotEqual(t, http.StatusOK, w.Code)
 }
 
@@ -126,8 +126,8 @@ func TestDownloadExport_Completed(t *testing.T) {
 	require.NoError(t, exportStore.UpdateExportRequest(ctx, rec))
 
 	w = httptest.NewRecorder()
-	handler.DownloadExport(w, withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
-		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID}))
+	handler.DownloadExport(w, asAccountOwner(withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
+		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID})))
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
 }
@@ -148,8 +148,8 @@ func TestDownloadExport_WrongUser(t *testing.T) {
 
 	// Download as a different user -> 404.
 	w = httptest.NewRecorder()
-	handler.DownloadExport(w, withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
-		map[string]string{"tenant_id": gdprTenant, "user_id": "40002", "export_id": exportID}))
+	handler.DownloadExport(w, asAccountOwner(withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
+		map[string]string{"tenant_id": gdprTenant, "user_id": "40002", "export_id": exportID})))
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
@@ -196,8 +196,8 @@ func TestDownloadExport_StoredCSVFormatDownloadsAsJSON(t *testing.T) {
 	require.NoError(t, exportStore.UpdateExportRequest(ctx, rec))
 
 	w = httptest.NewRecorder()
-	handler.DownloadExport(w, withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
-		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID}))
+	handler.DownloadExport(w, asAccountOwner(withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
+		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID})))
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
 	assert.Equal(t, `attachment; filename="user_data_export.json"`, w.Header().Get("Content-Disposition"))
@@ -254,7 +254,7 @@ func TestDownloadExport_Conflict(t *testing.T) {
 	require.NoError(t, exportStore.UpdateExportRequest(ctx, rec))
 
 	w = httptest.NewRecorder()
-	handler.DownloadExport(w, withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
-		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID}))
+	handler.DownloadExport(w, asAccountOwner(withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil),
+		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID})))
 	assert.Equal(t, http.StatusConflict, w.Code)
 }

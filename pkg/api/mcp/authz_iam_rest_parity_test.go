@@ -15,7 +15,15 @@
 
 package mcp
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
 
 // iamRESTParityTenantScopedTools are the federation and gdpr tools that read a
 // tenant_id argument: they must be in iamTenantScopedTools, or a tenant admin
@@ -91,15 +99,16 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 
 // TestIAMTransportParityMCPUserDeleteAndRotateSecret pins the user delete and
 // app secret rotation tools to the grant their REST route and gRPC twin take
-// (#2865): users:delete for user delete, and tenants:create for secret
-// rotation, which tenants:update no longer opens. The resolved permission and
-// the served spec carry it.
+// (#2865): users:delete for user delete, and tenants:update for secret
+// rotation, which changes an application and creates nothing. The resolved
+// permission and the served spec carry it, and go-qrdb's authorizer admits a
+// tenant identity holding it and refuses one holding any other tenants grant.
 func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
 	want := map[string]qrdbToolResource{
 		// DELETE .../users/{user_id}; gRPC IAMService/DeleteUser.
 		"quicbaas_iam_user_delete": {"users", "delete"},
 		// POST .../apps/{client_id}/rotate-secret; gRPC RotateAppSecret.
-		"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
+		"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
 	}
 	served := map[string]bool{}
 	for _, spec := range ModuleTools() {
@@ -125,6 +134,21 @@ func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
 		}
 		if !served[tool] {
 			t.Errorf("tool %q not enumerated by ModuleTools", tool)
+		}
+	}
+
+	resource, action, _ := getToolQRDBPermission("quicbaas_iam_app_rotate_secret")
+	for held, admitted := range map[permission.Permission]bool{
+		"tenants:update": true,
+		"tenants:create": false,
+		"tenants:read":   false,
+		"tenants:delete": false,
+	} {
+		authorizer := rbac.New(&secretsVaultRoleServicer{granted: held})
+		identity := &qrdbauth.Identity{Subject: "app-admin", TenantID: "tenant-a", Roles: []string{"admin"}}
+		err := authorizer.Authorize(tenant.WithTenantID(context.Background(), "tenant-a"), identity, resource, action)
+		if (err == nil) != admitted {
+			t.Errorf("rotation by a tenant identity holding %s: err = %v, want admitted = %v", held, err, admitted)
 		}
 	}
 }

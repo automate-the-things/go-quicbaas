@@ -148,9 +148,9 @@ service IAMService {
   rpc ListApps(ListAppsRequest) returns (ListAppsResponse) {
       option (qrdb.v1.permission) = "tenants:read";
   }
-  // RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
+  // RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:update grant.
   rpc RotateAppSecret(RotateAppSecretRequest) returns (Application) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "tenants:update";
   }
 
   // Policy management
@@ -320,8 +320,9 @@ service FederationService {
   rpc LinkAccount(LinkAccountRequest) returns (LinkAccountResponse) {
       option (qrdb.v1.permission) = "tenants:create";
   }
+  // UnlinkAccount takes its REST twin's users:update grant; the server also asks tenants:delete for every request.
   rpc UnlinkAccount(UnlinkAccountRequest) returns (UnlinkAccountResponse) {
-      option (qrdb.v1.permission) = "tenants:delete";
+      option (qrdb.v1.permission) = "users:update";
   }
   rpc GetUserLinks(GetUserLinksRequest) returns (GetUserLinksResponse) {
       option (qrdb.v1.permission) = "users:read";
