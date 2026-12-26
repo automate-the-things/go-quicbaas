@@ -300,36 +300,22 @@ The Parameter Store service is fully thread-safe:
 
 ## Service-Layer Tenant Isolation
 
-The parameter store service scopes all parameter paths to the requesting tenant at the service layer using `iam.TenantFromContext(ctx)`.
+The parameter manager keeps each parameter in the store of the tenant the call was authorized for (`tenantScope` in `pkg/service/kv_parameter_manager.go`).
 
-### Path Scoping
+### Key Scoping
 
-In multi-tenant mode, parameter paths are prefixed before reaching the manager:
+The tenant is part of the key as well, because tenants without a barrier of their own share one store:
 
 ```
-tenant/{tenantID}/{path}
+_qb/parameters/{tenantID}/{path}
 ```
 
-This scoping is applied by the service layer. The underlying `ParameterManager` receives already-scoped paths and operates without tenant awareness.
-
-### Operation Scoping
-
-- **Set/Get/Delete**: The parameter path is prefixed with the tenant namespace before the operation
-- **ListParameters**: The tenant prefix is combined with the caller's request prefix for storage lookup
-- **SearchByTags**: The tenant prefix is combined with any path-based filters in the tag search
-
-### Response Path Stripping
-
-All responses have the tenant prefix stripped before returning to callers. Clients see only their original paths without any tenant namespace. This keeps the tenant scoping transparent to API consumers.
+The tenant comes from the authorized call, never from the path. Every operation, listing and tag search included, reads and writes the keys of that tenant only, and responses carry the path as the caller gave it.
 
 ### ABAC Integration
 
-The ABAC audit layer receives the original unscoped path, not the tenant-prefixed path. This ensures audit logs and policy evaluations reference paths as callers specified them.
+The ABAC audit layer receives the path as the caller gave it, not the key. This ensures audit logs and policy evaluations reference paths as callers specified them.
 
-### Single-Tenant Mode
+### Calls Without a Caller or a Tenant
 
-When the tenant ID from context is empty, paths are used as-is with no prefix applied and no stripping on responses. Existing single-tenant deployments are unaffected.
-
-### Cross-Tenant Access
-
-Attempts to access parameters outside the requesting tenant's namespace return a typed `ErrTenantAccessDenied` error, enforced at the service layer.
+A call with no authenticated caller, or with no tenant, is refused before a store is opened. The platform's own work is the exception to the first rule: it marks its context and names the tenant it works in.
