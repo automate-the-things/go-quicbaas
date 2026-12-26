@@ -2273,6 +2273,16 @@ Rotates the client secret for an application.
 func RotateSecret(ctx context.Context, appID string) (*RotateSecretResponse, error)
 ```
 
+#### ValidateCredentials
+
+Checks a client ID and secret. A wrong secret, an unknown client and a client of
+another tenant all return `false` with no error; an error means the check was
+not made.
+
+```go
+func ValidateCredentials(ctx context.Context, tenantID, clientID, clientSecret string) (bool, error)
+```
+
 ---
 
 ### GDPRClient

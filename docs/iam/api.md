@@ -34,9 +34,9 @@ Every row below is derived from source, not from prose. The columns mean:
 
 ### `quicbaas.IAM.Admin` — SDK package `sdk/go/client/iam`
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 0; MCP tools registered server-side: 44.
+Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 0; MCP tools registered server-side: 50.
 
-MCP tools: `quicbaas_iam_app_delete`, `quicbaas_iam_app_get`, `quicbaas_iam_app_list`, `quicbaas_iam_app_register`, `quicbaas_iam_app_rotate_secret`, `quicbaas_iam_app_update`, `quicbaas_iam_audit_delete`, `quicbaas_iam_audit_get`, `quicbaas_iam_audit_query`, `quicbaas_iam_policy_create`, `quicbaas_iam_policy_delete`, `quicbaas_iam_policy_get`, `quicbaas_iam_policy_list`, `quicbaas_iam_policy_test`, `quicbaas_iam_policy_update`, `quicbaas_iam_role_create`, `quicbaas_iam_role_delete`, `quicbaas_iam_role_get`, `quicbaas_iam_role_list`, `quicbaas_iam_role_update`, `quicbaas_iam_tenant_create`, `quicbaas_iam_tenant_delete`, `quicbaas_iam_tenant_get`, `quicbaas_iam_tenant_list`, `quicbaas_iam_tenant_update`, `quicbaas_iam_user_assign_role`, `quicbaas_iam_user_create`, `quicbaas_iam_user_delete`, `quicbaas_iam_user_get`, `quicbaas_iam_user_list`, `quicbaas_iam_user_revoke_role`, `quicbaas_iam_user_update`, `quicbaas_mfa_backup_codes_generate`, `quicbaas_mfa_backup_codes_status`, `quicbaas_mfa_backup_codes_verify`, `quicbaas_mfa_challenge_begin`, `quicbaas_mfa_challenge_verify`, `quicbaas_mfa_disable`, `quicbaas_mfa_enroll_begin`, `quicbaas_mfa_enroll_cancel`, `quicbaas_mfa_enroll_complete`, `quicbaas_mfa_status`, `quicbaas_pep_check`, `quicbaas_pep_check_batch`
+MCP tools: `quicbaas_iam_app_delete`, `quicbaas_iam_app_get`, `quicbaas_iam_app_list`, `quicbaas_iam_app_register`, `quicbaas_iam_app_rotate_secret`, `quicbaas_iam_app_update`, `quicbaas_iam_app_validate_credentials`, `quicbaas_iam_audit_delete`, `quicbaas_iam_audit_get`, `quicbaas_iam_audit_query`, `quicbaas_iam_policy_create`, `quicbaas_iam_policy_delete`, `quicbaas_iam_policy_get`, `quicbaas_iam_policy_list`, `quicbaas_iam_policy_test`, `quicbaas_iam_policy_update`, `quicbaas_iam_policy_validate`, `quicbaas_iam_role_create`, `quicbaas_iam_role_delete`, `quicbaas_iam_role_get`, `quicbaas_iam_role_list`, `quicbaas_iam_role_reconcile`, `quicbaas_iam_role_update`, `quicbaas_iam_tenant_create`, `quicbaas_iam_tenant_delete`, `quicbaas_iam_tenant_get`, `quicbaas_iam_tenant_list`, `quicbaas_iam_tenant_provision`, `quicbaas_iam_tenant_update`, `quicbaas_iam_user_approve`, `quicbaas_iam_user_assign_role`, `quicbaas_iam_user_create`, `quicbaas_iam_user_delete`, `quicbaas_iam_user_get`, `quicbaas_iam_user_list`, `quicbaas_iam_user_reject`, `quicbaas_iam_user_revoke_role`, `quicbaas_iam_user_update`, `quicbaas_mfa_backup_codes_generate`, `quicbaas_mfa_backup_codes_status`, `quicbaas_mfa_backup_codes_verify`, `quicbaas_mfa_challenge_begin`, `quicbaas_mfa_challenge_verify`, `quicbaas_mfa_disable`, `quicbaas_mfa_enroll_begin`, `quicbaas_mfa_enroll_cancel`, `quicbaas_mfa_enroll_complete`, `quicbaas_mfa_status`, `quicbaas_pep_check`, `quicbaas_pep_check_batch`
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
@@ -73,7 +73,7 @@ every transport sees, so it is the shape to reason about:
 | IAM sub-service | SDK methods |
 |---|---|
 | `quicbaas.IAM.Admin` | `CheckPermission`, `CreateAssignment`, `DeleteAssignment`, `EndImpersonation`, `GetAssignment`, `ListActiveImpersonations`, `ListAssignments`, `StartImpersonation`, `UpdateAssignment` |
-| `quicbaas.IAM.App` | `Delete`, `Get`, `List`, `Register`, `RotateSecret`, `Update` |
+| `quicbaas.IAM.App` | `Delete`, `Get`, `List`, `Register`, `RotateSecret`, `Update`, `ValidateCredentials` |
 | `quicbaas.IAM.Audit` | `Delete`, `Get`, `Query`, `Record`, `RecordAsync` |
 | `quicbaas.IAM.Federation` | `CreateProvider`, `DeleteProvider`, `GetProvider`, `ListProviders`, `UpdateProvider` |
 | `quicbaas.IAM.GDPR` | `CancelDeletion`, `GenerateExport`, `GetConsent`, `GetDeletionStatus`, `GetExportStatus`, `GrantConsent`, `ListConsents`, `RequestDeletion`, `RequestExport`, `WithdrawConsent` |
@@ -103,7 +103,7 @@ Every transport resolves these names by table, not by derivation:
   127 permissioned routes under `/api/v1/iam`, `/api/v1/admin`,
   `/api/v1/tenants` and their siblings; each route's required
   `resource:action` is in `pkg/api/rest/routes_permissions_generated.go`.
-- **MCP** — 91 registered tools. IAM tool names are **not** derived from the
+- **MCP** — 95 registered tools. IAM tool names are **not** derived from the
   service/method pair: `ToolName` (`sdk/go/transport/mcp/transport.go:882`)
   consults an explicit lookup table first, precisely because the names are
   non-uniform. The registered set is:
@@ -120,6 +120,7 @@ Every transport resolves these names by table, not by derivation:
   - `quicbaas_iam_app_register`
   - `quicbaas_iam_app_rotate_secret`
   - `quicbaas_iam_app_update`
+  - `quicbaas_iam_app_validate_credentials`
   - `quicbaas_iam_audit_delete`
   - `quicbaas_iam_audit_get`
   - `quicbaas_iam_audit_query`
@@ -713,6 +714,41 @@ Response:
 ```
 POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
 ```
+
+**Validate Client Credentials**
+```
+POST /api/v1/iam/validate-client
+Content-Type: application/json
+
+{
+  "tenant_id": "acme",
+  "client_id": "app_ord_abc123xyz",
+  "client_secret": "<client secret>"
+}
+```
+
+Checks a client ID and secret. It needs `tenants:read` on every transport.
+`tenant_id` is optional and names the tenant that must own the client. Without
+it, a tenant's caller checks its own clients, and the system tenant checks a
+client of any tenant. A tenant's caller can check only its own clients: naming
+another tenant is refused with `403`.
+
+| Answer | Meaning |
+|--------|---------|
+| `200` `{"valid": true}` | The pair is the client's current one |
+| `401` `{"error": "unauthorized", "error_description": "invalid client credentials"}` | The pair is not valid |
+| `5xx` | The check could not be made, for example because the store is out; it says nothing about the pair |
+
+A wrong secret, a secret replaced by a rotation, an unknown client and a client
+of another tenant all get the same `401`. A `401` with any other text is about
+the caller's own login.
+
+The SDK call is `ValidateCredentials(ctx, tenantID, clientID, clientSecret)` on
+the application client. It returns `true` or `false` for a verdict, and an error
+for everything else, a refused login and an outage included. Over gRPC it is
+`IAMService` `ValidateAppCredentials`, over MCP
+`quicbaas_iam_app_validate_credentials`; both answer an invalid pair with
+`valid: false` instead of an error.
 
 ---
 

@@ -486,6 +486,8 @@ func TestBodySecretMethods_MCP(t *testing.T) {
 		{"Auth Logout", request("quicbaas.Auth", "Logout", &service.LogoutRequest{AccessToken: mcpBodySecret})},
 		{"Secrets Store", request("quicbaas.Secrets", "Store", &secrets.StoreSecretRequest{Path: "app/value", Raw: secret})},
 		{"Secrets Rotate", request("quicbaas.Secrets", "Rotate", &secrets.RotateSecretRequest{SecretID: "s1", NewData: secret})},
+		{"IAM App ValidateCredentials", request("quicbaas.IAM.App", "ValidateCredentials", map[string]interface{}{
+			"tenant_id": "t1", "client_id": "c1", "client_secret": mcpBodySecret})},
 		{"Account Create", request("quicbaas.Account", "Create", &account.CreateAccountRequest{
 			TenantID: "t1", Provider: "claude", Credential: credential})},
 		{"Account RotateCredential", request("quicbaas.Account", "RotateCredential", &account.RotateCredentialRequest{

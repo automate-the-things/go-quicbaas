@@ -108,6 +108,7 @@ type IAMService interface {
 	DeleteApp(ctx context.Context, tenantID, clientID string) error
 	ListApps(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Application, int, error)
 	RotateAppSecret(ctx context.Context, tenantID, clientID string) (*iam.Application, error)
+	ValidateAppCredentials(ctx context.Context, tenantID, clientID, clientSecret string) (bool, error)
 
 	// Policy operations
 	CreatePolicy(ctx context.Context, policy *iam.Policy) (*iam.Policy, error)
@@ -1287,6 +1288,35 @@ func (s *IAMServer) RotateAppSecret(ctx context.Context, req *iampb.RotateAppSec
 
 	// Return the new client secret (only time it's returned)
 	return convertApplicationToProto(app), nil
+}
+
+// ValidateAppCredentials reports whether a client ID and secret are valid in
+// the caller's tenant. The answer carries no reason for a refusal, and the
+// secret is never logged.
+func (s *IAMServer) ValidateAppCredentials(ctx context.Context, req *iampb.ValidateAppCredentialsRequest) (*iampb.ValidateAppCredentialsResponse, error) {
+	s.logger.WithFields(map[string]interface{}{
+		"tenant_id": req.TenantId,
+		"client_id": req.ClientId,
+	}).Debug("Processing ValidateAppCredentials request")
+
+	if req.TenantId == "" {
+		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
+	}
+	if err := requireCallerTenant(ctx, "grpc.IAM", req.TenantId); err != nil {
+		return nil, err
+	}
+	if req.ClientId == "" {
+		return nil, status.Error(codes.InvalidArgument, "client_id is required")
+	}
+	if req.ClientSecret == "" {
+		return nil, status.Error(codes.InvalidArgument, "client_secret is required")
+	}
+
+	valid, err := s.iamService.ValidateAppCredentials(ctx, req.TenantId, req.ClientId, req.ClientSecret)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	return &iampb.ValidateAppCredentialsResponse{Valid: valid}, nil
 }
 
 // =============================================================================

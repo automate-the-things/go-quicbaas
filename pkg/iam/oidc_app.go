@@ -591,6 +591,36 @@ func (m *AppManager) ValidateClientCredentials(ctx context.Context, clientID, cl
 	return true, nil
 }
 
+// ValidateClientCredentialsInTenant reports whether clientSecret is the
+// current secret of the client clientID in tenantID. An empty tenantID checks
+// the client in whichever tenant owns it.
+//
+// It answers false with no error for a wrong secret, an unknown client, a
+// client of another tenant and a client whose stored record or secret cannot
+// be used, so a caller cannot tell those apart; each costs one derivation, so
+// neither can the latency. An error means the check was not made: the store
+// failed, the context ended or no secret was given. It never names the secret.
+func (m *AppManager) ValidateClientCredentialsInTenant(ctx context.Context, tenantID, clientID, clientSecret string) (bool, error) {
+	ctx = appTenantContext(ctx, tenantID)
+	inTenant := true
+	if tenantID != "" {
+		if _, err := m.storage.GetAppByTenant(ctx, tenantID, clientID); err != nil {
+			if !isClientCredentialRefusal(err) {
+				return false, clientCheckError(clientID, err)
+			}
+			inTenant = false
+		}
+	}
+
+	// The secret is checked for a client outside the tenant too, and the
+	// verdict discarded, so that refusal costs the same as a wrong secret.
+	valid, err := m.storage.ValidateClientSecret(ctx, clientID, clientSecret)
+	if err != nil && !isClientCredentialRefusal(err) {
+		return false, clientCheckError(clientID, err)
+	}
+	return err == nil && valid && inTenant, nil
+}
+
 // Helper methods
 
 func (m *AppManager) validateRegisterOptions(opts RegisterAppOptions) error {

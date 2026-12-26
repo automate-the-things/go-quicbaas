@@ -276,6 +276,16 @@ type IAMService interface {
 	//   - error: ErrNotFound, ErrUnauthorized, ErrTimeout
 	RotateAppSecret(ctx context.Context, req *RotateAppSecretRequest) (*RotateAppSecretResponse, error)
 
+	// ValidateAppCredentials reports whether a client ID and secret are valid.
+	// Parameters:
+	//   - ctx: Request context with timeout and metadata
+	//   - req: Client ID and secret, and optionally the caller's own tenant
+	// Returns:
+	//   - ValidateAppCredentialsResponse: Valid is false for a wrong secret, an
+	//     unknown client and a client of another tenant alike
+	//   - error: ErrInvalidInput, ErrUnauthorized, ErrUnavailable
+	ValidateAppCredentials(ctx context.Context, req *ValidateAppCredentialsRequest) (*ValidateAppCredentialsResponse, error)
+
 	// =============================================================================
 	// Policy Operations
 	// =============================================================================

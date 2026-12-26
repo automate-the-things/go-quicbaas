@@ -52,7 +52,7 @@ func TestIAMToolsRegistration(t *testing.T) {
 	}
 
 	// We should have all IAM tools registered
-	expectedCount := 49 // 6 tenant + 12 user (incl. 3 role-binding) + 6 role + 7 policy + 6 app + 10 mfa + 2 pep
+	expectedCount := 50 // 6 tenant + 12 user (incl. 3 role-binding) + 6 role + 7 policy + 7 app + 10 mfa + 2 pep
 	if iamToolCount != expectedCount {
 		t.Errorf("Expected %d IAM tools, got %d", expectedCount, iamToolCount)
 	}
@@ -575,6 +575,7 @@ type mockIAMService struct {
 	deleteAppFunc    func(ctx context.Context, req *service.DeleteAppRequest) (*service.DeleteAppResponse, error)
 	listAppsFunc     func(ctx context.Context, req *service.ListAppsRequest) (*service.ListAppsResponse, error)
 	rotateSecretFunc func(ctx context.Context, req *service.RotateAppSecretRequest) (*service.RotateAppSecretResponse, error)
+	validateAppFunc  func(ctx context.Context, req *service.ValidateAppCredentialsRequest) (*service.ValidateAppCredentialsResponse, error)
 }
 
 func (m *mockIAMService) CreateTenant(ctx context.Context, req *service.CreateTenantRequest) (*service.CreateTenantResponse, error) {
@@ -808,6 +809,13 @@ func (m *mockIAMService) RotateAppSecret(ctx context.Context, req *service.Rotat
 	return &service.RotateAppSecretResponse{ClientSecret: "new-secret", Timestamp: time.Now()}, nil
 }
 
+func (m *mockIAMService) ValidateAppCredentials(ctx context.Context, req *service.ValidateAppCredentialsRequest) (*service.ValidateAppCredentialsResponse, error) {
+	if m.validateAppFunc != nil {
+		return m.validateAppFunc(ctx, req)
+	}
+	return &service.ValidateAppCredentialsResponse{Valid: true}, nil
+}
+
 // =============================================================================
 // IAM-capable mock QuicBaaS service wrapper
 // =============================================================================
@@ -934,6 +942,7 @@ func TestExecuteIAMTool_Routes(t *testing.T) {
 		{"app_delete", "quicbaas_iam_app_delete", map[string]interface{}{"client_id": "c1"}},
 		{"app_list", "quicbaas_iam_app_list", map[string]interface{}{"tenant_id": "t1"}},
 		{"app_rotate_secret", "quicbaas_iam_app_rotate_secret", map[string]interface{}{"client_id": "c1"}},
+		{"app_validate_credentials", "quicbaas_iam_app_validate_credentials", map[string]interface{}{"client_id": "c1", "client_secret": "s1"}},
 	}
 
 	for _, tt := range tests {
@@ -1498,6 +1507,9 @@ func newErrorIAMService() *mockIAMService {
 		rotateSecretFunc: func(_ context.Context, _ *service.RotateAppSecretRequest) (*service.RotateAppSecretResponse, error) {
 			return nil, errIAMTest
 		},
+		validateAppFunc: func(_ context.Context, _ *service.ValidateAppCredentialsRequest) (*service.ValidateAppCredentialsResponse, error) {
+			return nil, errIAMTest
+		},
 	}
 }
 
@@ -1554,6 +1566,7 @@ func TestIAMCoverage91_ServiceErrorPaths(t *testing.T) {
 		{"app_delete_error", "quicbaas_iam_app_delete", map[string]interface{}{"client_id": "c1"}},
 		{"app_list_error", "quicbaas_iam_app_list", map[string]interface{}{}},
 		{"app_rotate_secret_error", "quicbaas_iam_app_rotate_secret", map[string]interface{}{"client_id": "c1"}},
+		{"app_validate_credentials_error", "quicbaas_iam_app_validate_credentials", map[string]interface{}{"client_id": "c1", "client_secret": "s1"}},
 	}
 
 	for _, tt := range tests {
@@ -1617,6 +1630,7 @@ func TestIAMCoverage91_NoIAMService(t *testing.T) {
 		{"appDelete", reg.executeIAMAppDelete},
 		{"appList", reg.executeIAMAppList},
 		{"appRotateSecret", reg.executeIAMAppRotateSecret},
+		{"appValidateCredentials", reg.executeIAMAppValidateCredentials},
 	}
 
 	for _, fn := range functions {

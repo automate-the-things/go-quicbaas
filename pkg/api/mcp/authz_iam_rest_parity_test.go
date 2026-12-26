@@ -42,6 +42,7 @@ var iamRESTParityTenantScopedTools = []string{
 	"quicbaas_iam_policy_delete",
 	"quicbaas_iam_policy_test",
 	"quicbaas_iam_policy_validate",
+	"quicbaas_iam_app_validate_credentials",
 }
 
 // TestIAMRESTParityMCPPermissions pins the IAM federation, gdpr and policy
@@ -100,6 +101,8 @@ func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
 		"quicbaas_iam_user_delete": {"users", "delete"},
 		// POST .../apps/{client_id}/rotate-secret; gRPC RotateAppSecret.
 		"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
+		// POST /api/v1/iam/validate-client; gRPC ValidateAppCredentials.
+		"quicbaas_iam_app_validate_credentials": {"tenants", "read"},
 	}
 	served := map[string]bool{}
 	for _, spec := range ModuleTools() {

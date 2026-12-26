@@ -239,6 +239,60 @@ func TestIAMServiceWrapper_App_BackendErrors(t *testing.T) {
 	})
 }
 
+// TestIAMServiceWrapper_ValidateAppCredentials proves the verdict follows a
+// rotation, every refused pair gives the one answer, and a request the caller
+// may not or cannot make is an error instead of a verdict.
+func TestIAMServiceWrapper_ValidateAppCredentials(t *testing.T) {
+	provider, am := newHappyAppProvider()
+	w := &iamServiceWrapper{provider: provider}
+	clientID := registerHappyApp(t, w, "tenant-a", "mine")
+	foreignID := registerHappyApp(t, w, "tenant-b", "foreign")
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+	rotate := func(tenantID, id string) string {
+		app, err := am.RotateSecretInTenant(context.Background(), tenantID, id)
+		require.NoError(t, err)
+		return app.ClientSecret
+	}
+	replaced := rotate("tenant-a", clientID)
+	current, foreign := rotate("tenant-a", clientID), rotate("tenant-b", foreignID)
+
+	for name, tt := range map[string]struct {
+		clientID, secret string
+		want             bool
+	}{
+		"current secret":           {clientID, current, true},
+		"replaced secret":          {clientID, replaced, false},
+		"wrong secret":             {clientID, "sk_guess", false},
+		"unknown client":           {"missing", current, false},
+		"client of another tenant": {foreignID, foreign, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := w.ValidateAppCredentials(ctx, &ValidateAppCredentialsRequest{ClientID: tt.clientID, ClientSecret: tt.secret})
+			require.NoError(t, err)
+			assert.Equal(t, &ValidateAppCredentialsResponse{Valid: tt.want}, resp)
+		})
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	for name, tt := range map[string]struct {
+		ctx context.Context
+		req ValidateAppCredentialsRequest
+	}{
+		"no client ID":            {ctx, ValidateAppCredentialsRequest{ClientSecret: current}},
+		"no client secret":        {ctx, ValidateAppCredentialsRequest{ClientID: clientID}},
+		"no caller tenant":        {context.Background(), ValidateAppCredentialsRequest{TenantID: "tenant-a", ClientID: clientID, ClientSecret: current}},
+		"another tenant is named": {ctx, ValidateAppCredentialsRequest{TenantID: "tenant-b", ClientID: foreignID, ClientSecret: foreign}},
+		"canceled":                {canceled, ValidateAppCredentialsRequest{ClientID: clientID, ClientSecret: current}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := w.ValidateAppCredentials(tt.ctx, &tt.req)
+			require.Error(t, err)
+			assert.Nil(t, resp)
+		})
+	}
+}
+
 // TestIAMServiceWrapper_AppVerbsStayInCallerTenant proves the service-layer
 // app verbs (served to MCP, QUIC and the embedded transport) look the client
 // up inside the caller's tenant: another tenant's client id answers
