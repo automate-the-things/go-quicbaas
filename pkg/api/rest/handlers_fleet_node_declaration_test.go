@@ -17,13 +17,17 @@ package rest
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/require"
 
 	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -38,6 +42,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
+	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	quictransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/quic"
 )
 
 type mockQuicBaaSWithFleetNodeDeclarations struct {
@@ -155,6 +163,85 @@ func TestFleetNodeDeclarationRoutes_BuiltInRoles(t *testing.T) {
 				"%s %s as %s of another tenant", route.method, route.path, name)
 		}
 	}
+}
+
+// The SDK's QUIC transport drives the four routes of the real router over
+// HTTP/3. In front of the router go-qrdb's authorizer decides, as it does in
+// production: the caller's token names a tenant and a built-in role.
+func TestFleetNodeDeclarationRoutes_OverHTTP3(t *testing.T) {
+	quicbaaspermission.Register()
+	svc := service.NewFleetNodeDeclarationService()
+	require.NoError(t, svc.(service.FleetNodeDeclarationBinder).BindFleetNodeDeclarations(orchestration.NewMemoryTaskKV()))
+	server, _, cleanup := setupMockServer(t)
+	t.Cleanup(cleanup)
+	server.service = &mockQuicBaaSWithFleetNodeDeclarations{MockQuicBaaS: testutil.NewMockQuicBaaS(), declarations: svc}
+	authorizer := rbac.New(builtInRoleServicer{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenantID, roleName, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "/")
+		resource, action, ok := routePermissionForPath(r.URL.Path, r.Method)
+		caller := &qrdbauth.Identity{Subject: "caller", TenantID: tenantID, Roles: []string{roleName}}
+		ctx := tenantctx.WithTenant(tenant.WithTenantID(r.Context(), tenantID), tenantID)
+		if !ok || authorizer.Authorize(ctx, caller, resource, action) != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		server.router.ServeHTTP(w, r.WithContext(ctx))
+	})
+
+	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	cert, roots := newHTTP3InteropCertificate(t)
+	h3 := &http3.Server{Handler: handler, TLSConfig: http3.ConfigureTLSConfig(&tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert},
+	})}
+	served := make(chan error, 1)
+	go func() { served <- h3.Serve(packetConn) }()
+	t.Cleanup(func() {
+		require.NoError(t, h3.Close())
+		require.ErrorIs(t, <-served, http.ErrServerClosed)
+		require.NoError(t, packetConn.Close())
+	})
+	client := func(token string) orchestratorSDK.Client {
+		tr, err := quictransport.New(&sdktransport.Config{
+			Address: packetConn.LocalAddr().String(), Timeout: 10 * time.Second,
+			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots},
+		}, quictransport.WithAuthToken(token))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, tr.Close()) })
+		return orchestratorSDK.NewClient(tr)
+	}
+	ctx := t.Context()
+	admin, reader, other := client("acme/"+permission.RoleAdmin), client("acme/"+permission.RoleUser), client("other/"+permission.RoleAdmin)
+
+	node, err := admin.DeclareFleetNode(ctx, &orchestratorSDK.DeclareFleetNodeRequest{Name: "node-a", DNSNames: []string{"a.example.com"}})
+	require.NoError(t, err)
+	require.Equal(t, "acme", node.TenantID)
+	byID := &orchestratorSDK.GetFleetNodeDeclarationRequest{ID: node.ID}
+	remove := &orchestratorSDK.DeleteFleetNodeDeclarationRequest{ID: node.ID}
+
+	_, err = reader.DeclareFleetNode(ctx, &orchestratorSDK.DeclareFleetNodeRequest{Name: "node-b"})
+	require.True(t, sdkerrors.IsForbidden(err), "declare without the permission: %v", err)
+	_, err = reader.DeleteFleetNodeDeclaration(ctx, remove)
+	require.True(t, sdkerrors.IsForbidden(err), "delete without the permission: %v", err)
+
+	theirs, err := other.ListFleetNodeDeclarations(ctx, nil)
+	require.NoError(t, err)
+	require.Empty(t, theirs.Declarations, "another tenant's node is listed")
+	_, err = other.GetFleetNodeDeclaration(ctx, byID)
+	require.True(t, sdkerrors.IsNotFound(err), "get another tenant's node: %v", err)
+	_, err = other.DeleteFleetNodeDeclaration(ctx, remove)
+	require.True(t, sdkerrors.IsNotFound(err), "delete another tenant's node: %v", err)
+
+	got, err := admin.GetFleetNodeDeclaration(ctx, byID)
+	require.NoError(t, err)
+	require.Equal(t, node, got)
+	list, err := admin.ListFleetNodeDeclarations(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, []*orchestratorSDK.FleetNodeDeclaration{node}, list.Declarations)
+	_, err = admin.DeleteFleetNodeDeclaration(ctx, remove)
+	require.NoError(t, err)
+	_, err = admin.GetFleetNodeDeclaration(ctx, byID)
+	require.True(t, sdkerrors.IsNotFound(err), "get after the delete: %v", err)
 }
 
 func TestFleetNodeDeclarationRoutes_Unavailable(t *testing.T) {
