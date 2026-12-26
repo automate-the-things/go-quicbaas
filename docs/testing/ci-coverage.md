@@ -12,6 +12,44 @@ this page does not name.
 
 "Nightly" means `nightly.yml`. It runs on a schedule and gates no change.
 
+## Which run holds which suite
+
+A pull request gets a short run: format, lint, build and the unit tests of the
+packages it touches. The merge queue then runs the full suite once, on the
+merge result, and `CI Gate` is required on both runs. A failure of a job that
+only the queue runs takes the pull request out of the queue. To run those jobs
+on the pull request, set the label `ci:full` before a push: the label alone
+starts no run. A repository whose variable `CI_MERGE_QUEUE` is not `true` has no
+short run: each pull request runs every job on every package.
+
+| Suite (ci.yml job) | Short pull request run | `ci:full` pull request | `merge_group` | Push to main | Nightly |
+|---|---|---|---|---|---|
+| Architecture gate and CI script tests (`preflight`) | Yes | Yes | Yes | Yes | No |
+| Format, naming, actionlint, golangci-lint (`lint`) | Affected packages | Affected packages | Yes | Yes | No |
+| secure-analyzer, unit tag sets (`lint-secure-analyzer`) | No | Yes | Yes | Yes | No |
+| go vet, secure-analyzer integration and self-test (`lint-vet`) | No | Yes | Yes | Yes | No |
+| `make lint-gates` (`lint-gates`; the Makefile has no such target yet) | No | Yes | Yes | Yes | No |
+| `make build` (`image`) | Yes | Yes | Yes | Yes | No |
+| TypeScript and JavaScript SDK unit tests (`image`) | When touched | Yes | Yes | Yes | No |
+| Unit tests with the race detector, 4 shards (`unit`) | Affected packages | Affected packages | Yes | Yes | No |
+| Coverage threshold (`coverage`) | No | Only when `unit` ran every package | Yes | Yes | No |
+| Source checks and tag passes (`unit-pass`, `unit-passes`) | No | Yes | Yes | Yes | No |
+| Go SDK, tooling and worker image unit tests (`unit-pass`, `unit-passes`) | When touched, in `image` | Yes | Yes | Yes | No |
+| Integration, 8 shards (`integration`, with `integration-shards`, `integration-image` and `integration-test-image`) | No | Yes | Yes | Yes | No |
+| Container runtime integration (`containerruntime-integration`) | No | Yes | Yes | Yes | Yes |
+| Secrets in the diff (`gitleaks`) | Yes | Yes | Yes | No | No |
+| FIPS, tenant barrier, Go SDK integration, three-node deployment proof, scans (`nightly.yml`) | No | No | No | No | Yes |
+
+- **Paths.** On a pull request a job also skips when the diff cannot reach it: a
+  short run of a docs-only change holds `preflight`, `lint` and `gitleaks` only.
+  "Affected packages" are the changed packages and those that import them. A
+  change that the selection cannot place runs every package.
+- **Proof.** A `merge_group` run skips a job that already passed in full on the
+  same tree in the pull request's run. A job that ran on a selection is never
+  such a proof, and `lint-secure-analyzer`, `lint-vet` and
+  `containerruntime-integration` always run. A push to main skips every suite but
+  `preflight` when the `merge_group` run of the same commit passed.
+
 ## Integration-tagged tests outside `test/integration`
 
 The integration tag drops each package's `!integration` unit files, which the
