@@ -210,6 +210,7 @@ func (i *oidcSessionIssuer) Resolve(ctx context.Context, bearer string) (*qrdbsd
 	}
 	identity := &qrdbsdk.Identity{
 		Subject:  claims.Subject,
+		UserID:   claims.UserID,
 		TenantID: claims.TenantID,
 		Roles:    claims.Roles,
 	}
@@ -217,8 +218,8 @@ func (i *oidcSessionIssuer) Resolve(ctx context.Context, bearer string) (*qrdbsd
 		identity.Metadata = map[string]string{authMethodMetadataKey: claims.AuthMethod}
 	}
 	// sub is the email or username the ceremony authenticated; the account is
-	// the verified uid claim, never sub read as an ID. A token without a uid
-	// marks no account.
+	// the verified uid claim, by which go-qrdb resolves it, never sub read as
+	// an ID. A token without a uid marks no account.
 	return auth.MarkTokenSubject(identity, claims.UserID), nil
 }
 
