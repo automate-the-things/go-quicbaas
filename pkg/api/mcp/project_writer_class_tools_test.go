@@ -16,6 +16,7 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
@@ -97,8 +98,11 @@ func TestDerivedProjectTools_WriterClass(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &answer), method)
 		require.False(t, answer.Result.IsError, "%s: %s", method, raw)
 		require.Len(t, answer.Result.Content, 1, "%s: %s", method, raw)
+		// protojson varies the insignificant whitespace between builds.
+		var text bytes.Buffer
+		require.NoError(t, json.Compact(&text, []byte(answer.Result.Content[0].Text)), "%s: %s", method, raw)
 		var out writerClassToolResult
-		require.NoError(t, json.Unmarshal([]byte(answer.Result.Content[0].Text), &out), "%s: %s", method, raw)
+		require.NoError(t, json.Unmarshal(text.Bytes(), &out), "%s: %s", method, raw)
 		return out
 	}
 
