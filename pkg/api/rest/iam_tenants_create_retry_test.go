@@ -22,10 +22,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // retiringEngine retires a tenant ID for good when its tenant is deleted, as
@@ -77,6 +80,15 @@ func (s *electionSeeder) SeedBuiltInRoles(context.Context, string) error {
 
 func (s *electionSeeder) DeleteBuiltInRoles(context.Context, string) error { return nil }
 
+func getTenant(handler *IAMHandler, tenantID string) *httptest.ResponseRecorder {
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("tenant_id", tenantID)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+tenantID, nil)
+	w := httptest.NewRecorder()
+	handler.GetTenant(w, req.WithContext(context.WithValue(tenantctx.WithTenant(req.Context(), tenantID), chi.RouteCtxKey, rctx)))
+	return w
+}
+
 // TestCreateTenant_RetrySameIDAfterElection holds an election past the seed
 // retry window (about three seconds) while a tenant is created. The answer is
 // the retryable 503, and the same request succeeds once the election ends. An
@@ -97,6 +109,18 @@ func TestCreateTenant_RetrySameIDAfterElection(t *testing.T) {
 	w := post()
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	require.Greater(t, seeder.calls, 1, "the election must outlast the seed retries")
+
+	// Until then the tenant is refused, and the list shows its state only.
+	w = getTenant(handler, "burnin")
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	w = putTenant(handler, "burnin", `{"name":"Other"}`)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	w = httptest.NewRecorder()
+	handler.ListTenants(w, httptest.NewRequest(http.MethodGet, "/api/v1/tenants", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"provisioning":{"state":"unfinished"}`)
+	require.NotContains(t, w.Body.String(), `"attempt"`)
+	require.NotContains(t, w.Body.String(), `"request"`)
 
 	seeder.held = false
 	w = post()

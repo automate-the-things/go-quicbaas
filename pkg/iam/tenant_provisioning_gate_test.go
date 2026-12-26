@@ -71,24 +71,58 @@ func TestUnfinishedTenant_Refused(t *testing.T) {
 	}
 }
 
+// requireUnfinishedTenant wants the refusal of an unfinished tenant.
+func requireUnfinishedTenant(t *testing.T, err error) {
+	t.Helper()
+	requireCode(t, err, dberrors.ErrConflict)
+	var unfinished *TenantUnfinishedError
+	if !errors.As(err, &unfinished) {
+		t.Fatalf("error = %v, want *TenantUnfinishedError", err)
+	}
+}
+
+// Nothing can be made in an unfinished tenant that could later sign in to it,
+// and its sign-in settings are refused as well.
+func TestUnfinishedTenant_RefusesMembersAndSignIn(t *testing.T) {
+	mgr, _, store := interruptedTenant(t)
+	identities := NewIdentityStore(IdentityStoreOptions{UserStorage: store, RoleStorage: store, Tenants: mgr})
+	uses := map[string]func(context.Context) error{
+		"user": func(ctx context.Context) error {
+			_, err := identities.CreateUser(ctx, "keepid", CreateUserOptions{Email: "a@example.com", Username: "alice"})
+			return err
+		},
+		"role": func(ctx context.Context) error {
+			_, err := identities.CreateRole(ctx, "keepid", CreateRoleOptions{Name: "r", Permissions: []string{"kv:read"}})
+			return err
+		},
+		"application": func(ctx context.Context) error {
+			_, err := NewAppManager(store, mgr).RegisterApp(ctx, "keepid", RegisterAppOptions{
+				Name: "app", RedirectURIs: []string{"https://app.example.com/cb"},
+			})
+			return err
+		},
+		"sign-in settings": func(ctx context.Context) error {
+			_, err := NewTenantManagerOIDCSettings(mgr).OIDCSettingsFor(ctx, "keepid")
+			return err
+		},
+	}
+	for use, call := range uses {
+		t.Run(use, func(t *testing.T) {
+			requireUnfinishedTenant(t, call(context.Background()))
+		})
+	}
+}
+
 // Writes that no quota check covers refuse an unfinished tenant themselves.
 func TestUnfinishedTenant_RefusesUncountedWrites(t *testing.T) {
 	ctx := context.Background()
 	mgr, _, _ := interruptedTenant(t)
-	requireUnfinished := func(t *testing.T, err error) {
-		t.Helper()
-		requireCode(t, err, dberrors.ErrConflict)
-		var unfinished *TenantUnfinishedError
-		if !errors.As(err, &unfinished) {
-			t.Fatalf("error = %v, want *TenantUnfinishedError", err)
-		}
-	}
 	t.Run("role reconcile", func(t *testing.T) {
 		client := &fakeRoleClient{recResp: &qrdbtransport.ReconcileRolesResponse{TenantID: "keepid"}}
 		store := NewIdentityStore(IdentityStoreOptions{RoleStorage: NewQRDBRoleStorage(&fakeRoleResolver{client: client})})
 		store.tenants = mgr
 		_, err := store.ReconcileBuiltInRoles(ctx, "keepid")
-		requireUnfinished(t, err)
+		requireUnfinishedTenant(t, err)
 		if _, err := store.ReconcileBuiltInRoles(ctx, "norecord"); err != nil {
 			t.Fatalf("tenant without a record: %v", err)
 		}
@@ -102,7 +136,7 @@ func TestUnfinishedTenant_RefusesUncountedWrites(t *testing.T) {
 				ClientID: "client", ClientSecret: "secret", IssuerURL: "https://idp.example.com", Enabled: true,
 			}
 		}
-		requireUnfinished(t, federation.RegisterProvider(ctx, provider("keepid")))
+		requireUnfinishedTenant(t, federation.RegisterProvider(ctx, provider("keepid")))
 		if err := federation.RegisterProvider(ctx, provider("norecord")); err != nil {
 			t.Fatalf("tenant without a record: %v", err)
 		}
@@ -152,9 +186,10 @@ func TestCreateTenant_ResumeNeedsTheSameContent(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			mgr, engine, _ := newResumableManager()
+			mgr, engine, store := newResumableManager()
 			engine.errs["quotas"] = electionErrs()[:1]
 			opts := keepOpts()
+			opts.Settings = &TenantSettings{DisplayName: "first"}
 			opts.SelfRegistration = &TenantSelfRegistration{ID: "one"}
 			if _, err := mgr.CreateTenant(ctx, opts); !IsLeaderLoss(err) {
 				t.Fatalf("CreateTenant error = %v, want a leader loss", err)
@@ -163,8 +198,17 @@ func TestCreateTenant_ResumeNeedsTheSameContent(t *testing.T) {
 			change(&changed)
 			_, err := mgr.CreateTenant(ctx, changed)
 			requireCode(t, err, dberrors.ErrConflict)
+			kept := func(tenant *Tenant) bool {
+				return tenant.Settings.DisplayName == "first" && tenant.SelfRegistration != nil && tenant.SelfRegistration.ID == "one"
+			}
+			if stored := store.tenants["keepid"]; !kept(stored) {
+				t.Fatalf("stored = %+v, want the first request's settings and registration", stored)
+			}
 			if _, err := mgr.CreateTenant(ctx, opts); err != nil {
 				t.Fatalf("the same request error = %v, want the tenant", err)
+			}
+			if stored := store.tenants["keepid"]; !kept(stored) {
+				t.Fatalf("stored = %+v after the retry, want the first request's settings and registration", stored)
 			}
 		})
 	}
@@ -192,6 +236,9 @@ func TestDeleteTenant_RetriesEngineCleanup(t *testing.T) {
 	}
 	if err := mgr.DeleteTenant(ctx, "keepid"); !dberrors.IsNotFound(err) {
 		t.Fatalf("DeleteTenant of a removed tenant error = %v, want not found", err)
+	}
+	if err := mgr.DeleteTenant(ctx, "neverwas"); !dberrors.IsNotFound(err) || engine.retired["neverwas"] {
+		t.Fatalf("DeleteTenant of an ID that never existed error = %v, want not found", err)
 	}
 	engine.live[qrdbsdk.SystemTenantID] = true
 	if err := mgr.DeleteTenant(ctx, qrdbsdk.SystemTenantID); err == nil || !engine.live[qrdbsdk.SystemTenantID] {
