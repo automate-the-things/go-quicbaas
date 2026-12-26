@@ -100,7 +100,7 @@ func (a *timeSeriesStorageAdapter) WritePoint(ctx context.Context, point *interf
 }
 
 // WriteBatch writes multiple data points atomically.
-func (a *timeSeriesStorageAdapter) WriteBatch(points []interfaces.DataPoint) error {
+func (a *timeSeriesStorageAdapter) WriteBatch(ctx context.Context, points []interfaces.DataPoint) error {
 	qrdbPoints := make([]qrdbts.TimeSeriesDataPoint, len(points))
 	for i := range points {
 		qrdbPoints[i] = qrdbts.TimeSeriesDataPoint{
@@ -145,7 +145,7 @@ func (a *timeSeriesStorageAdapter) DeleteSeries(ctx context.Context, req *interf
 }
 
 // GetRetentionPolicy retrieves the retention policy for a metric.
-func (a *timeSeriesStorageAdapter) GetRetentionPolicy(metric string) (*interfaces.RetentionPolicy, error) {
+func (a *timeSeriesStorageAdapter) GetRetentionPolicy(ctx context.Context, metric string) (*interfaces.RetentionPolicy, error) {
 	policy, err := a.storage.GetRetentionPolicy(metric)
 	if err != nil {
 		return nil, err
@@ -158,7 +158,7 @@ func (a *timeSeriesStorageAdapter) GetRetentionPolicy(metric string) (*interface
 }
 
 // SetRetentionPolicy sets the retention policy for a metric.
-func (a *timeSeriesStorageAdapter) SetRetentionPolicy(metric string, policy *interfaces.RetentionPolicy) error {
+func (a *timeSeriesStorageAdapter) SetRetentionPolicy(ctx context.Context, metric string, policy *interfaces.RetentionPolicy) error {
 	qrdbPolicy := &qrdbts.TimeSeriesRetentionPolicy{
 		Duration:    policy.Duration,
 		Resolution:  policy.Resolution,
@@ -173,7 +173,7 @@ func (a *timeSeriesStorageAdapter) SetRetentionPolicy(metric string, policy *int
 }
 
 // ListMetrics returns metric names matching the optional prefix.
-func (a *timeSeriesStorageAdapter) ListMetrics(prefix string, limit int) ([]string, error) {
+func (a *timeSeriesStorageAdapter) ListMetrics(ctx context.Context, prefix string, limit int) ([]string, error) {
 	return a.storage.ListMetrics(prefix, limit)
 }
 

@@ -56,7 +56,7 @@ func TestTimeSeriesStorageAdapter_E2E(t *testing.T) {
 	}))
 
 	// WriteBatch.
-	require.NoError(t, a.WriteBatch([]interfaces.DataPoint{
+	require.NoError(t, a.WriteBatch(context.Background(), []interfaces.DataPoint{
 		{Metric: "disk.io", Value: 13.0, Timestamp: base.Add(time.Minute), Tags: map[string]string{"dev": "sda"}},
 		{Metric: "disk.io", Value: 14.0, Timestamp: base.Add(2 * time.Minute), Tags: map[string]string{"dev": "sda"}},
 	}))
@@ -88,17 +88,17 @@ func TestTimeSeriesStorageAdapter_E2E(t *testing.T) {
 	require.NotNil(t, agg)
 
 	// ListMetrics.
-	metrics, err := a.ListMetrics("", 100)
+	metrics, err := a.ListMetrics(context.Background(), "", 100)
 	require.NoError(t, err)
 	assert.Contains(t, metrics, "disk.io")
 
 	// SetRetentionPolicy + GetRetentionPolicy round-trip.
-	require.NoError(t, a.SetRetentionPolicy("disk.io", &interfaces.RetentionPolicy{
+	require.NoError(t, a.SetRetentionPolicy(context.Background(), "disk.io", &interfaces.RetentionPolicy{
 		Duration:    48 * time.Hour,
 		Resolution:  time.Minute,
 		Aggregation: interfaces.AggAvg,
 	}))
-	policy, err := a.GetRetentionPolicy("disk.io")
+	policy, err := a.GetRetentionPolicy(context.Background(), "disk.io")
 	require.NoError(t, err)
 	require.NotNil(t, policy)
 	assert.Equal(t, 48*time.Hour, policy.Duration)
