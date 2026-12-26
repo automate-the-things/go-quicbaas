@@ -1,6 +1,6 @@
 # State backend engineering
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-26
 > Conflicts with this document are defects. Fix them here first.
 
 ## Parts
@@ -22,7 +22,7 @@ At-rest protection is the object store's. Its algorithms are identified paramete
 
 ## The lock
 
-The lock is the record `statebackend/lock/{tenant}/{name}` in the KV of the object catalog, which is go-qrdb's. LOCK inserts it only if it is absent, and UNLOCK deletes it only if it still holds the bytes that were read. The store arbitrates, so of two concurrent applies one holds the lock, whichever nodes they call.
+The lock is the record `statebackend/lock/{tenant}/{name}` in the KV of the object catalog, which is go-qrdb's. LOCK inserts it only if it is absent, and UNLOCK deletes it only if it still holds the bytes that were read. An UNLOCK that names an id deletes only that lock; one with an empty body, which `tofu force-unlock` sends, deletes the lock that is held, whoever took it. The store arbitrates, so of two concurrent applies one holds the lock, whichever nodes they call.
 
 ## The write guard
 
@@ -47,7 +47,6 @@ The REST listeners outlive the catalog on shutdown. Before the catalog manager c
 
 ## Known limits
 
-- `tofu force-unlock` is refused, because it names no lock ([README](README.md#release-a-stuck-lock)).
 - States that an earlier build stored as `tfstate:{name}` are not served. `statebackend.MigrateLegacyStates` moves the ones an operator names; no command calls it.
 - There is no state history and no workspace listing.
 
@@ -56,4 +55,4 @@ The REST listeners outlive the catalog on shutdown. Before the catalog manager c
 - `pkg/statebackend`: the protocol, the lock and the guard, over a memory KV
 - `pkg/api/rest` (`TestStateBackendRoutes_*`): permissions, dispatch and the certificate requirement
 - `pkg/server` (`TestStateBackend*`): the wiring through `buildRESTServer`, a real catalog and the shutdown gate
-- `make integration-test-state-backend`: the stock `tofu` binary against a real cluster over mutual TLS. It covers apply, lock contention, delete, a caller without a certificate and another tenant
+- `make integration-test-state-backend`: the stock `tofu` binary against a real cluster over mutual TLS. It covers apply, lock contention, force-unlock, delete, a caller without a certificate and another tenant
