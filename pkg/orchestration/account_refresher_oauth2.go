@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // =============================================================================
@@ -41,8 +43,8 @@ import (
 
 // OAuth2RefresherConfig configures OAuth2TokenRefresher.
 type OAuth2RefresherConfig struct {
-	// HTTPClient issues the refresh request. A nil value selects
-	// http.DefaultClient.
+	// HTTPClient issues the refresh request. A nil value selects a
+	// client that accepts TLS 1.3 only.
 	HTTPClient *http.Client
 
 	// Timeout bounds one refresh HTTP round trip. Zero selects
@@ -65,7 +67,7 @@ var _ TokenRefresher = (*OAuth2TokenRefresher)(nil)
 // NewOAuth2TokenRefresher returns a refresher using cfg.
 func NewOAuth2TokenRefresher(cfg OAuth2RefresherConfig) *OAuth2TokenRefresher {
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = http.DefaultClient
+		cfg.HTTPClient = sdktransport.NewTLS13Client(0)
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultOAuth2RefreshTimeout

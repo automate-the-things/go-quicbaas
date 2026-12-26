@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/dpop"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // stubLiveness is a programmable LivenessChecker for tests. results is consumed
@@ -487,10 +488,10 @@ func TestIntrospectionLivenessChecker_BasicAuthAndBearer(t *testing.T) {
 	}
 }
 
-func TestIntrospectionLivenessChecker_NilClientUsesDefault(t *testing.T) {
+func TestIntrospectionLivenessChecker_NilClientAcceptsTLS13Only(t *testing.T) {
 	c := NewIntrospectionLivenessChecker("https://example.invalid/introspect", nil)
-	if c.httpClient != http.DefaultClient {
-		t.Fatal("nil client must default to http.DefaultClient")
+	if c.httpClient.Transport != sdktransport.TLS13Transport() {
+		t.Fatal("nil client must default to the TLS 1.3 only client")
 	}
 }
 

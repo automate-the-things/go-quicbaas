@@ -151,7 +151,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 		base = c.Transport
 	}
 	if base == nil {
-		base = http.DefaultTransport
+		base = transport.TLS13Transport()
 	} else if httpTransport, ok := base.(*http.Transport); ok {
 		t.baseTransport = httpTransport
 	}
@@ -170,7 +170,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// caller set WithInsecurePlaintextCredentials (#3200): the shared
 	// policy's plaintext refusal, with the opt-in as its option. The guard
 	// sits beneath the PIN guards, which keep their typed refusals first.
-	base = transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
+	base = transport.PlaintextCredentialGuard(transport.RefuseBelowTLS13(base), ErrPlaintextBearer,
 		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials))
 	base = &statusRoundTripper{base: base}
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
@@ -211,10 +211,9 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	}
 
 	// Configure TLS. This transport speaks HTTP/1.1 only, so it offers only
-	// http/1.1 through ALPN.
-	if t.cfg.TLSConfig != nil {
-		httpTransport.TLSClientConfig = transport.HTTP1TLSConfig(t.cfg.TLSConfig)
-	}
+	// http/1.1 through ALPN. It accepts TLS 1.3 only, whatever the configuration
+	// names.
+	httpTransport.TLSClientConfig = transport.HTTP1TLSConfig(transport.TLS13ClientConfig(t.cfg.TLSConfig))
 
 	// Configure for Unix socket if needed
 	if parsed.IsUnix() {
