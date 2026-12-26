@@ -744,6 +744,12 @@ Over gRPC, the same operations are `IAMService` `CreatePolicy`, `GetPolicy`,
 Over REST, creating a policy whose name already exists in the tenant answers
 `409` with the `conflict` error body.
 
+Over REST, the policy get, each entry of the policy list and the create and
+update responses carry `spec_yaml`: the complete stored policy as a YAML document, base64-encoded as the create and
+update bodies take it. To edit a policy, change that document and send it back
+as the `spec_yaml` of an update. gRPC returns the same document in
+`Policy.spec_yaml`.
+
 Write responses are what the store holds after the write, not the request:
 
 - **Create** (REST `POST /policies/`, gRPC `CreatePolicy`, MCP
