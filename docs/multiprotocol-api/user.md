@@ -156,11 +156,11 @@ Migration, rebalancing, and upgrade operations.
 
 | Operation | Description |
 |-----------|-------------|
-| `MigrateData` | Migrates data between shards or nodes |
-| `GetMigrationProgress` | Returns the status of an ongoing migration |
-| `ReplaceNode` | Replaces a failed node with a new node |
-| `UpgradeNode` | Performs a rolling upgrade of a node |
-| `GetUpgradeStatus` | Returns the status of an ongoing upgrade |
+| `MigrateData` | Not implemented; refuses every valid request |
+| `GetMigrationProgress` | Not implemented; refuses every valid request |
+| `ReplaceNode` | Not implemented; refuses every valid request |
+| `UpgradeNode` | Not implemented; refuses every valid request |
+| `GetUpgradeStatus` | Not implemented; refuses every valid request |
 
 ---
 

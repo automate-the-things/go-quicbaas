@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 )
 
@@ -91,8 +92,19 @@ func TestInitializeCacheWarmerDependencies_Success(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// grpcBackupAdapter tests (all 5 methods at 0% coverage)
+// grpcBackupAdapter tests: every verb refuses, none answers a result
 // --------------------------------------------------------------------------
+
+// requireGRPCBackupRefused checks the typed refusal of one backup verb and
+// that it names the verb and the transport that serves backups.
+func requireGRPCBackupRefused(t *testing.T, err error, verb string) {
+	t.Helper()
+	var qbErr *qberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, qberrors.ErrUnimplemented, qbErr.Code)
+	assert.ErrorContains(t, err, verb)
+	assert.ErrorContains(t, err, "--transport rest")
+}
 
 func TestGRPCBackupAdapter_CreateBackup(t *testing.T) {
 	adapter := &grpcBackupAdapter{client: nil}
@@ -102,10 +114,8 @@ func TestGRPCBackupAdapter_CreateBackup(t *testing.T) {
 	}
 
 	resp, err := adapter.CreateBackup(context.Background(), req)
-	assert.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.True(t, resp.Success)
-	assert.Equal(t, "full", resp.Type)
+	requireGRPCBackupRefused(t, err, "CreateBackup")
+	assert.Nil(t, resp)
 }
 
 func TestGRPCBackupAdapter_ListBackups(t *testing.T) {
@@ -115,10 +125,8 @@ func TestGRPCBackupAdapter_ListBackups(t *testing.T) {
 	}
 
 	resp, err := adapter.ListBackups(context.Background(), req)
-	assert.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, "/tmp/backups", resp.StoragePath)
-	assert.Equal(t, 0, resp.TotalCount)
+	requireGRPCBackupRefused(t, err, "ListBackups")
+	assert.Nil(t, resp)
 }
 
 func TestGRPCBackupAdapter_RestoreBackup(t *testing.T) {
@@ -128,10 +136,8 @@ func TestGRPCBackupAdapter_RestoreBackup(t *testing.T) {
 	}
 
 	resp, err := adapter.RestoreBackup(context.Background(), req)
-	assert.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.True(t, resp.Success)
-	assert.Equal(t, "backup-123", resp.BackupID)
+	requireGRPCBackupRefused(t, err, "RestoreBackup")
+	assert.Nil(t, resp)
 }
 
 func TestGRPCBackupAdapter_DeleteBackup(t *testing.T) {
@@ -141,10 +147,8 @@ func TestGRPCBackupAdapter_DeleteBackup(t *testing.T) {
 	}
 
 	resp, err := adapter.DeleteBackup(context.Background(), req)
-	assert.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.True(t, resp.Deleted)
-	assert.Equal(t, "backup-456", resp.BackupID)
+	requireGRPCBackupRefused(t, err, "DeleteBackup")
+	assert.Nil(t, resp)
 }
 
 func TestGRPCBackupAdapter_VerifyBackup(t *testing.T) {
@@ -154,11 +158,8 @@ func TestGRPCBackupAdapter_VerifyBackup(t *testing.T) {
 	}
 
 	resp, err := adapter.VerifyBackup(context.Background(), req)
-	assert.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.True(t, resp.Valid)
-	assert.True(t, resp.ChecksumValid)
-	assert.Equal(t, "backup-789", resp.BackupID)
+	requireGRPCBackupRefused(t, err, "VerifyBackup")
+	assert.Nil(t, resp)
 }
 
 // --------------------------------------------------------------------------

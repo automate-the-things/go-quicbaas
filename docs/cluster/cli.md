@@ -353,15 +353,13 @@ The rebalance plan includes:
 
 ## quicbaas upgrade
 
-Records a node upgrade job through the Operations API (`UpgradeNode`,
-`GetUpgradeStatus`) and reads it back.
+Asks the Operations API (`UpgradeNode`, `GetUpgradeStatus`) for a node
+upgrade.
 
-**The server records the job and does nothing else.** `UpgradeNode` stores an
-`upgrade-<uuid>` job with status `initiated` in the serving process's memory
-and returns. It does not drain, stop, replace or restart any node, and the job
-never moves past `initiated`. `current_version` is the fixed placeholder
-`1.0.0`. Jobs are lost when the server restarts. Upgrade a node by replacing
-its binary or image and restarting it; this verb does not do that for you.
+**Neither verb is implemented.** The server checks the request and answers
+"not implemented"; it creates no job and touches no node. Both commands print
+the refusal and exit non-zero. Upgrade a node by replacing its binary or image
+and restarting it.
 
 Both verbs use the active SDK transport (global `--transport`, `--address`).
 The Operations API is served on gRPC and embedded only: the REST routes are
@@ -374,14 +372,15 @@ transports the call fails. There is no `--local` mode.
 quicbaas upgrade start <version> [flags]
 ```
 
-Creates an upgrade job for `<version>` and prints its operation ID.
+Sends the upgrade request for `<version>`; the server refuses it as not
+implemented and the command exits non-zero.
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|
 | `--node-id` | uint64 | `0` | Node to upgrade; `0` means all nodes. Sent to the server. |
 | `--server` | string | `""` | Server address; overrides global `--address`. |
 | `--output` | string | `table` | `table` or `json`. |
-| `--follow` | bool | `false` | Poll status every 3 s until the job reaches `completed`, `failed` or `rolled_back`. |
+| `--follow` | bool | `false` | No effect: the start request is refused, so there is no job to follow. |
 | `--tls-cert`, `--tls-key`, `--tls-ca` | string | `""` | Client certificate, key and CA. Each fills the matching global flag when that flag is unset. |
 | `--max-unavailable` | int | `1` | Accepted and printed; not sent to the server. |
 | `--wait-time` | duration | `30s` | Accepted and printed; not sent to the server. |
@@ -397,10 +396,7 @@ Refusals:
 - If both `--server` and `--address` are empty, the command fails with a
   configuration error (`NotConfiguredError`) before it contacts any server.
   It never falls back to a built-in address.
-- An `--output` other than `table` or `json` is refused, but only after the
-  job has been created.
-- `--follow` stops at the global `--timeout` (default `30s`) with a deadline
-  error. Because the job stays `initiated`, `--follow` always ends this way.
+- Every other request is refused by the server as not implemented.
 
 ```bash
 quicbaas upgrade start v2.0.0 --transport grpc --address kms.example.com:50051 \
@@ -414,12 +410,12 @@ quicbaas upgrade start v2.0.0 --node-id 2 --output json
 quicbaas upgrade status --operation <operation-id> [flags]
 ```
 
-Prints the job's status, progress and versions. `Nodes Upgraded` and
-`Total Nodes` are always `0`: the server does not report them.
+Asks for the status of an upgrade; the server refuses it as not implemented
+and prints no status.
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|
-| `--operation` | string | `""` | Operation ID from `upgrade start`. Required in practice (see below). |
+| `--operation` | string | `""` | Operation ID. Required in practice (see below). |
 | `--server` | string | `""` | Server address; overrides global `--address`. |
 | `--output` | string | `table` | `table` or `json`. |
 | `--tls-cert`, `--tls-key`, `--tls-ca` | string | `""` | As for `upgrade start`. |
@@ -428,10 +424,7 @@ Refusals (all exit non-zero):
 
 - Empty `--operation`: the server requires a job ID. The flag's help text says
   an empty value means "current upgrade"; the server does not support that.
-- Unknown operation ID: not found.
-- An ID of a job that is not an upgrade (for example a migration): invalid
-  input.
-- An `--output` other than `table` or `json`.
+- Any operation ID: not implemented.
 
 ```bash
 quicbaas upgrade status --operation upgrade-<uuid>
