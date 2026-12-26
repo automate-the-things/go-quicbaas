@@ -296,6 +296,7 @@ func (r *ToolRegistry) registerTools() {
 	// Register Agent Admin tools (global disable/enable)
 	r.registerFleetAdminTools()
 	r.registerFleetPlacementTools()
+	r.registerFleetNodeDeclarationTools()
 
 	// Register Barrier lifecycle tools (mirrors REST /api/v1/barrier surface)
 	r.registerBarrierTools()
@@ -1474,6 +1475,9 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		}
 		if isFleetPlacementTool(name) {
 			return r.executeFleetPlacementTool(ctx, name, args)
+		}
+		if isFleetNodeDeclarationTool(name) {
+			return r.executeFleetNodeDeclarationTool(ctx, name, args)
 		}
 
 		// Check if it is a Barrier lifecycle tool.

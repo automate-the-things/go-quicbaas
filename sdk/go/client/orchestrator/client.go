@@ -265,6 +265,17 @@ type Client interface {
 	// ListFleetPlacementActuations lists a tenant's actuation records: one per
 	// move the actuator ordered and outcome.
 	ListFleetPlacementActuations(ctx context.Context, req *ListFleetPlacementActuationsRequest) (*ListFleetPlacementActuationsResponse, error)
+
+	// DeclareFleetNode declares a fleet node that may exist in a tenant and
+	// reserves its names. go-quicbaas#3550.
+	DeclareFleetNode(ctx context.Context, req *DeclareFleetNodeRequest) (*FleetNodeDeclaration, error)
+	// GetFleetNodeDeclaration returns one declaration by its ID.
+	GetFleetNodeDeclaration(ctx context.Context, req *GetFleetNodeDeclarationRequest) (*FleetNodeDeclaration, error)
+	// ListFleetNodeDeclarations returns a tenant's declarations, or the one
+	// of the request's name.
+	ListFleetNodeDeclarations(ctx context.Context, req *ListFleetNodeDeclarationsRequest) (*ListFleetNodeDeclarationsResponse, error)
+	// DeleteFleetNodeDeclaration deletes a declaration and frees its names.
+	DeleteFleetNodeDeclaration(ctx context.Context, req *DeleteFleetNodeDeclarationRequest) (*DeleteFleetNodeDeclarationResponse, error)
 }
 
 // GetSessionHistoryRequest pages through historical session events.

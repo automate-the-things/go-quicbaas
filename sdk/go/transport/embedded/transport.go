@@ -560,6 +560,11 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.Orchestrator/AnswerFleetPlacementConsent":  handleOrchestratorAnswerFleetPlacementConsent,
 	"quicbaas.Orchestrator/ListFleetPlacementActuations": handleOrchestratorListFleetPlacementActuations,
 
+	"quicbaas.Orchestrator/DeclareFleetNode":           handleOrchestratorDeclareFleetNode,
+	"quicbaas.Orchestrator/GetFleetNodeDeclaration":    handleOrchestratorGetFleetNodeDeclaration,
+	"quicbaas.Orchestrator/ListFleetNodeDeclarations":  handleOrchestratorListFleetNodeDeclarations,
+	"quicbaas.Orchestrator/DeleteFleetNodeDeclaration": handleOrchestratorDeleteFleetNodeDeclaration,
+
 	// Project operations
 	"quicbaas.Project/Create":              handleProjectCreate,
 	"quicbaas.Project/Get":                 handleProjectGet,

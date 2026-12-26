@@ -190,7 +190,9 @@ import (
 // row #1653 (R4, owner decision 2026-12-09).
 // MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
 // and POST /v1/barrier/shamir/initialize), removed by #1830.
-const baseRouteTableSize = 702
+// PLUS 4 for the fleet node declarations (POST and GET
+// /api/v1/fleet/declared-nodes, GET and DELETE .../{id}, go-quicbaas#3550).
+const baseRouteTableSize = 706
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

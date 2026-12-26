@@ -173,6 +173,9 @@ GET /api/v1/ollama/health
 GET /api/v1/ollama/models
 GET /api/v1/ollama/models/{model}
 GET /api/v1/fleet
+GET /api/v1/fleet/declared-nodes
+GET /api/v1/fleet/declared-nodes/{id}
+DELETE /api/v1/fleet/declared-nodes/{id}
 GET /api/v1/fleet/placement-actuations
 GET /api/v1/fleet/placement-consents
 GET /api/v1/fleet/placements
@@ -476,6 +479,7 @@ POST /api/v1/objects/batch/get
 POST /api/v1/ollama/embed
 POST /api/v1/ollama/embed/batch
 POST /api/v1/fleet
+POST /api/v1/fleet/declared-nodes
 POST /api/v1/fleet/placement-consents/{id}/answer
 POST /api/v1/fleet/{nodeID}/disable
 POST /api/v1/fleet/{nodeID}/enable
