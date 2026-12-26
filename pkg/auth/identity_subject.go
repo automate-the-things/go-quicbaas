@@ -24,21 +24,22 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// A verified qrdbsdk.Identity names its caller in Subject, and that string is
-// whatever the caller logged in with:
+// A verified qrdbsdk.Identity names its caller in one of two ways:
 //
-//   - mTLS: qrdb resolves the client certificate's SPKI binding to the user and
-//     sets Subject to that user's USERNAME (an administrator is "admin").
+//   - an identity go-qrdb resolved to an account (an mTLS certificate bound to
+//     a user): UserID is the account's immutable ID, Subject is that ID in
+//     decimal, and Username is the account's current username.
 //   - a bearer token quicbaas issued (REST and MCP bearer authenticators, the
 //     OIDC session issuer, the platform bearer): Subject is the token's sub
 //     claim, the email or username the login ceremony authenticated.
 //
-// Neither is the account's immutable key, and a username may be all digits,
-// so Subject is never read as a user ID. A token also carries the user's qrdb
-// ID in its signed uid claim; each quicbaas bearer authenticator marks the
-// identity it builds with MarkTokenSubject, recording that uid, and
-// SubjectFromIdentity surfaces it as Subject.UserID. An unmarked identity is
-// qrdb's own, whose Subject is a username.
+// A username may be all digits, so Subject is never parsed to find a user ID.
+// A token also carries the user's qrdb ID in its signed uid claim; each
+// quicbaas bearer authenticator marks the identity it builds with
+// MarkTokenSubject, recording that uid, and SubjectFromIdentity surfaces it as
+// Subject.UserID. An unmarked identity is qrdb's own: with a UserID it is that
+// account, and without one it resolved to no account and its Subject is only
+// the name the credential presented.
 
 // identityUserIDKey is the Identity.Metadata key of the mark. Its presence
 // says a quicbaas token authenticated the caller; its value is the token's
@@ -106,8 +107,11 @@ func SubjectIDKindOf(sub string) interfaces.SubjectIDKind {
 // Subject the service layer reads. The identity came from
 // qrdbsdk.IdentityFromContext, so qrdb has already verified it and the subject
 // is authenticated. For an identity marked by MarkTokenSubject, IDKind
-// classifies the sub by SubjectIDKindOf and UserID is the recorded uid; every
-// other identity is qrdb's own and its Subject is a username.
+// classifies the sub by SubjectIDKindOf and UserID is the recorded uid. Every
+// other identity is qrdb's own. When it resolved to an account, UserID is that
+// account's and ID and Username are its username, so ID is the login name for
+// every transport. When it did not, UserID stays zero and Subject is projected
+// as the name the credential presented.
 func SubjectFromIdentity(identity *qrdbsdk.Identity) interfaces.Subject {
 	subject := interfaces.Subject{
 		ID:            identity.Subject,
@@ -123,6 +127,16 @@ func SubjectFromIdentity(identity *qrdbsdk.Identity) interfaces.Subject {
 		// value that does not parse names no account and leaves UserID zero.
 		if userID, err := strconv.ParseUint(mark, 10, 64); err == nil {
 			subject.UserID = userID
+		}
+		return subject
+	}
+	if identity.UserID != 0 {
+		subject.UserID = identity.UserID
+		subject.ID = identity.Username
+		subject.Username = identity.Username
+		if identity.Username == "" {
+			subject.ID = strconv.FormatUint(identity.UserID, 10)
+			subject.IDKind = interfaces.SubjectIDUserID
 		}
 	}
 	return subject

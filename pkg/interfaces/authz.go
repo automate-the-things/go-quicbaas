@@ -52,9 +52,9 @@ type Subject struct {
 	// it from what ID looks like, because a username may be all digits.
 	IDKind SubjectIDKind
 
-	// UserID is the caller's qrdb user id, copied from the verified user-id
-	// claim (uid) of the token that authenticated it. Zero when the
-	// credential carried none. When set it names the caller's account; ID is
+	// UserID is the caller's qrdb user id: the verified user-id claim (uid)
+	// of the token that authenticated it, or the account go-qrdb resolved its
+	// certificate to. Zero when the credential names no account. When set it names the caller's account; ID is
 	// then only the name the caller logged in with.
 	UserID uint64
 }
