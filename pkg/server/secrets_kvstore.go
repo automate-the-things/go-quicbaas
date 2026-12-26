@@ -45,8 +45,9 @@ func (e *SecretTenantMismatchError) Error() string {
 	return "secrets " + e.Operation + ": the secret belongs to another tenant than the call"
 }
 
-// SecretCallerRequiredError refuses a secrets operation on a tenant's key
-// whose context carries no caller and is not the platform's own work.
+// SecretCallerRequiredError refuses a secrets operation, on a tenant's key or
+// a platform one, whose context carries no caller and is not the platform's
+// own work.
 type SecretCallerRequiredError struct{ Operation string }
 
 // Error implements the error interface.
@@ -57,10 +58,11 @@ func (e *SecretCallerRequiredError) Error() string {
 // tenantSecretsKVStore keeps each secret in the store of the tenant its key
 // names, and a platform secret in the system tenant's.
 //
-// The secrets service puts the tenant of the authorized call in the key. The
-// store checks it again: the key's tenant must be the one bound to the
-// context, and the context must carry a caller or be marked as the platform's
-// own work (auth.NewSystemContext). Both are checked before a store is opened.
+// Every call must carry a caller or be marked as the platform's own work
+// (auth.NewSystemContext), for a platform secret as for a tenant's. The secrets
+// service puts the tenant of the authorized call in the key, and the store
+// checks it again: the key's tenant must be the one bound to the context. Both
+// are checked before a store is opened.
 type tenantSecretsKVStore struct {
 	store *tenantRoutingKVStore
 	// tenants lists the node's tenants, whose stores the platform's sweep
@@ -116,12 +118,12 @@ func secretPathTenant(path string) (string, bool) {
 
 // scope returns the context key is reached with, or refuses the call.
 func (s *tenantSecretsKVStore) scope(ctx context.Context, op, key string) (context.Context, error) {
+	if !service.CallerBound(ctx) {
+		return nil, &dberrors.QBError{Code: dberrors.ErrUnauthorized, Op: "secrets." + op, Err: &SecretCallerRequiredError{Operation: op}}
+	}
 	owner, ok := secretPathTenant(strings.TrimPrefix(key, secretsKeyRoot))
 	if !ok {
 		return tenantctx.WithSystem(ctx), nil
-	}
-	if !service.CallerBound(ctx) {
-		return nil, &dberrors.QBError{Code: dberrors.ErrUnauthorized, Op: "secrets." + op, Err: &SecretCallerRequiredError{Operation: op}}
 	}
 	tenantID, err := tenantctx.FromContext(ctx, "secrets."+op)
 	if err != nil {
@@ -174,9 +176,9 @@ func (s *tenantSecretsKVStore) Delete(ctx context.Context, key string) error {
 //
 // A prefix inside a tenant's keys reads that tenant's store. Any other prefix
 // reads the platform's secrets only, except for the platform's own sweep
-// (auth.NewSystemContext), which then gets the keys of every tenant. A tenant
-// that cannot be read, such as a sealed one, is reported and does not stop the
-// sweep.
+// (auth.NewSystemContext), which then gets the keys of every tenant, unless the
+// context asks for the platform's secrets only. A tenant that cannot be read,
+// such as a sealed one, is reported and does not stop the sweep.
 func (s *tenantSecretsKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	path := strings.TrimPrefix(prefix, secretsKeyRoot)
 	scoped, err := s.scope(ctx, "scan", prefix)
@@ -192,7 +194,8 @@ func (s *tenantSecretsKVStore) Scan(ctx context.Context, prefix string, fn func(
 		}
 		return fn(key, value)
 	})
-	if err != nil || !auth.IsSystemContext(ctx) || !strings.HasPrefix(secretsTenantRoot, path) {
+	sweep := auth.IsSystemContext(ctx) && ctx.Value(platformSecretsOnlyKey{}) == nil
+	if err != nil || !sweep || !strings.HasPrefix(secretsTenantRoot, path) {
 		return secretStoreError(err)
 	}
 	return s.scanTenants(ctx, fn)
@@ -272,12 +275,17 @@ type nodeSecrets struct{ manager *secrets.Manager }
 
 var _ grants.SecretStore = (*nodeSecrets)(nil)
 
-// nodeSecretContext binds the tenant path names.
+// platformSecretsOnlyKey marks a context whose listing stays in the platform's
+// own secrets, although it is the platform's own work.
+type platformSecretsOnlyKey struct{}
+
+// nodeSecretContext marks ctx as the platform's own work, in the tenant path
+// names or in the system tenant when it names none.
 func nodeSecretContext(ctx context.Context, path string) context.Context {
 	if tenantID, ok := secretPathTenant(path); ok {
 		return auth.NewSystemContext(tenantctx.WithTenant(ctx, tenantID))
 	}
-	return ctx
+	return auth.NewSystemContext(tenantctx.WithSystem(ctx))
 }
 
 // Store implements grants.SecretStore.
@@ -295,7 +303,11 @@ func (n *nodeSecrets) Destroy(ctx context.Context, path string) error {
 	return n.manager.Destroy(nodeSecretContext(ctx, path), path)
 }
 
-// List implements grants.SecretStore.
+// List implements grants.SecretStore. A prefix that names no tenant lists the
+// platform's secrets only.
 func (n *nodeSecrets) List(ctx context.Context, prefix string) ([]string, error) {
+	if _, ok := secretPathTenant(prefix); !ok {
+		ctx = context.WithValue(ctx, platformSecretsOnlyKey{}, true)
+	}
 	return n.manager.List(nodeSecretContext(ctx, prefix), prefix)
 }

@@ -86,12 +86,9 @@ func embeddedSecretVerbs(tr transport.Transport) embeddedVerbs {
 // TestOwnStores_RefusedCallersEmbedded proves the SDK's embedded client is
 // refused by the parameter and secret stores when its caller belongs to
 // another tenant than the one the call names, when the caller has no tenant
-// and when the call has no identity: nothing is returned and the owner's
-// record is the only one kept.
-//
-// A secrets call with neither an identity nor a tenant is the platform's own
-// work, as at start-up: it is not refused, and it reaches the platform's
-// secrets and never a tenant's. A parameters call of that kind is refused.
+// and when the call has no identity, whether it names a tenant, binds the
+// system tenant or binds none: nothing is returned and the owner's record is
+// the only one kept.
 //
 // A caller without the verb's permission is not a case here. The embedded
 // transport is no authorization boundary and has no permission gate: linking
@@ -107,9 +104,6 @@ func TestOwnStores_RefusedCallersEmbedded(t *testing.T) {
 		read  func(ctx context.Context, svc service.QuicBaaS) (string, error)
 		verbs func(tr transport.Transport) embeddedVerbs
 		keys  func(t *testing.T, srv *Server) []string
-		// bareIsPlatform says a call with no identity and no tenant acts as
-		// the platform instead of being refused.
-		bareIsPlatform bool
 	}{
 		{
 			name: "parameters",
@@ -138,8 +132,6 @@ func TestOwnStores_RefusedCallersEmbedded(t *testing.T) {
 			},
 			verbs: embeddedSecretVerbs,
 			keys:  nodeSecretKeys,
-
-			bareIsPlatform: true,
 		},
 	} {
 		t.Run(store.name, func(t *testing.T) {
@@ -153,21 +145,18 @@ func TestOwnStores_RefusedCallersEmbedded(t *testing.T) {
 			verbs := store.verbs(tr)
 
 			acme := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "bob", TenantID: "acme"})
-			type refusedCaller struct {
+			for _, caller := range []struct {
 				name    string
 				ctx     context.Context
 				refused func(error) bool
-			}
-			callers := []refusedCaller{
+			}{
 				{"another tenant, bound", tenantctx.WithTenant(acme, aliceTenant), sdkerrors.IsForbidden},
 				{"another tenant, named", transport.ContextWithTenant(acme, aliceTenant), sdkerrors.IsForbidden},
 				{"no tenant", qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "bob"}), sdkerrors.IsForbidden},
 				{"no identity, naming a tenant", transport.ContextWithTenant(context.Background(), aliceTenant), sdkerrors.IsUnauthorized},
-			}
-			if !store.bareIsPlatform {
-				callers = append(callers, refusedCaller{"no identity", context.Background(), sdkerrors.IsUnauthorized})
-			}
-			for _, caller := range callers {
+				{"no identity", context.Background(), sdkerrors.IsUnauthorized},
+				{"no identity, the system tenant bound", tenantctx.WithSystem(context.Background()), sdkerrors.IsUnauthorized},
+			} {
 				t.Run(caller.name, func(t *testing.T) {
 					errs, returned := verbs(caller.ctx, path)
 					for verb, err := range errs {
@@ -180,18 +169,6 @@ func TestOwnStores_RefusedCallersEmbedded(t *testing.T) {
 					got, err := store.read(callerIn(aliceTenant), svc)
 					require.NoError(t, err)
 					assert.Equal(t, "v1", got, "the owner's value is unchanged")
-				})
-			}
-			if store.bareIsPlatform {
-				t.Run("no identity and no tenant is the platform", func(t *testing.T) {
-					errs, _ := verbs(context.Background(), path)
-					for verb, err := range errs {
-						assert.NoError(t, err, verb)
-					}
-					assert.Subset(t, store.keys(t, srv), before, "the owner's records are all kept")
-					got, err := store.read(callerIn(aliceTenant), svc)
-					require.NoError(t, err)
-					assert.Equal(t, "v1", got, "the platform's write and delete leave the owner's value")
 				})
 			}
 		})
