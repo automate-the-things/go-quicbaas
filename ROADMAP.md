@@ -168,7 +168,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **ca-issuing-hierarchy** — the root signs intermediates only; a platform intermediate issues leaves and a sibling EK issuer issues EK certificates — [#3410](../../issues/3410) — blocked: waits on row `composition`
 - **vtpm-reexport** — the go-xkms vTPM verbs on the six transports; results carry the anchor class and policy can refuse the weaker ones — [#3417](../../issues/3417) — blocked: waits on the go-xkms vTPM rows
 - **dice-root-class** — an attestation result anchored by a verified DICE chain names the DICE root class, for go-trusted-platform — [#2611](../../issues/2611) — blocked: waits on the go-xkms row that adds the DICE root type
-- **failover-fencing** — after a promotion every store and unit start refuses the previous fencing epoch — [#3373](../../issues/3373) — blocked: after dev complete; waits on go-qrdb `async-replica`
+- **failover-fencing** — after a promotion every store and unit start refuses the previous fencing epoch — [#3373](../../issues/3373) — blocked: waits on go-qrdb `async-replica`
 - **identity-provider** — the identity provider contract; Okta behind it, still in core — DC: [#3808](../../issues/3808), [docs/identity-provider/](docs/identity-provider/) — blocked: waits on go-qrdb `idp-role-mapping`
 - **reproducible-builds** — two builds of one commit are byte-identical; CI builds twice and compares — DC: [#3809](../../issues/3809) — open
 - **identity-refactor** — the identity surface layered over go-qrdb's primitives; authentication on UI routes — DC: [#1666](../../issues/1666) — open
