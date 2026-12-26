@@ -1182,7 +1182,8 @@ func TestXKMSLoginPlatformToken_PasskeyOtherTenantRefused(t *testing.T) {
 // tenant user: only the tenant-scoped finish does.
 func TestXKMSLoginPlatformToken_PasskeyPublicRouteRefusesTenantUser(t *testing.T) {
 	srv, components, _ := newPasskeyLoginNode(t)
-	tenantUser, err := components.GetIdentityStore().CreateUser(context.Background(), "tenant-test", iam.CreateUserOptions{
+	ctx := roleWriterContext(context.Background(), "tenant-test", string(qrdbsdk.PermissionUsersCreate))
+	tenantUser, err := components.GetIdentityStore().CreateUser(ctx, "tenant-test", iam.CreateUserOptions{
 		Email:    "passkey-tenant-user-test@example.com",
 		Username: "passkey-tenant-user",
 	})
