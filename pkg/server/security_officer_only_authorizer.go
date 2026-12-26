@@ -113,17 +113,21 @@ func (a *securityOfficerOnlyAuthorizer) requireSecurityOfficer(ctx context.Conte
 	if err != nil {
 		return &SecurityOfficerRoleUnresolvedError{Cause: err}
 	}
-	if holdsAny(identity.Roles, ids) {
-		return nil
-	}
-	// A platform bearer reaches the node's authorizer with the scp its
-	// account's roles granted at issuance and the account's verified uid, but
-	// no role identifiers (platformBearerAuthenticator), so the inner decision
-	// admits it on the scope alone. The scope never admits here: the roles
-	// the account holds now, read from the same store, decide.
-	stored, ok := resolver.(securityOfficerStoredRoles)
 	userID := auth.SubjectFromIdentity(identity).UserID
-	if !ok || userID == 0 {
+	if userID == 0 {
+		// The identity names no account to read, so the roles its
+		// authenticator resolved decide.
+		if holdsAny(identity.Roles, ids) {
+			return nil
+		}
+		return deny(identity.Subject, securityOfficerOnlyRoleMissing)
+	}
+	// A token names its account by the verified uid. The scope and the roles
+	// it carries date from its issuance and never admit here: the roles the
+	// account holds now, read from the same store, decide, so a revoked
+	// Security Officer is refused at once.
+	stored, ok := resolver.(securityOfficerStoredRoles)
+	if !ok {
 		return deny(identity.Subject, securityOfficerOnlyRoleMissing)
 	}
 	held, err := stored.storedRoleIDs(lookupCtx, qrdbsdk.SystemTenantID, userID)

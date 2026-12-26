@@ -367,7 +367,8 @@ const (
 // tenant, not the state every tenant shares.
 const (
 	// SharedStateManage ("shared_state:manage") authorizes operations on
-	// state every tenant shares. The cache flush is the first.
+	// state every tenant shares: the cache flush and config update, and the
+	// embedding cache flush, default provider and provider status.
 	SharedStateManage qrdbsdk.Permission = "shared_state:manage"
 )
 
