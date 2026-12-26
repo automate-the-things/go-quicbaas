@@ -1293,6 +1293,19 @@ func TestEmbeddingCacheStatsOutputFormats(t *testing.T) {
 	})
 }
 
+// TestEmbeddingChangesRefusedToSystemAdmin proves the system Admin cannot
+// change the embedding state every tenant shares: clearing the cache and
+// choosing the default provider are the Security Officer's.
+func TestEmbeddingChangesRefusedToSystemAdmin(t *testing.T) {
+	RunForAllTransports(t, "Refused", func(t *testing.T, runner *TestRunner) {
+		if !runner.RequireEmbeddingAvailable() {
+			return
+		}
+		requireSharedStateRefused(t, runner, EmbeddingCacheClearCommand())
+		requireSharedStateRefused(t, runner, EmbeddingProviderSetDefaultCommand("voyage"))
+	})
+}
+
 // TestEmbeddingCacheClear tests cache clear command.
 func TestEmbeddingCacheClear(t *testing.T) {
 	RunForAllTransports(t, "CacheClearAll", func(t *testing.T, runner *TestRunner) {
@@ -1300,7 +1313,7 @@ func TestEmbeddingCacheClear(t *testing.T) {
 			return
 		}
 		cmd := EmbeddingCacheClearCommand()
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := runner.runAsSecurityOfficer(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1313,7 +1326,7 @@ func TestEmbeddingCacheClear(t *testing.T) {
 			return
 		}
 		cmd := EmbeddingCacheClearProviderCommand("voyage")
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := runner.runAsSecurityOfficer(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1329,7 +1342,7 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 			return
 		}
 		cmd := EmbeddingCacheClearJSONCommand()
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := runner.runAsSecurityOfficer(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1345,7 +1358,7 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 			return
 		}
 		cmd := EmbeddingCacheClearYAMLCommand()
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := runner.runAsSecurityOfficer(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1358,7 +1371,7 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 			return
 		}
 		cmd := EmbeddingCacheClearTableCommand()
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := runner.runAsSecurityOfficer(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1456,7 +1469,7 @@ func TestEmbeddingLifecycle(t *testing.T) {
 
 		// 7. Clear cache
 		clearCmd := EmbeddingCacheClearCommand()
-		stdout, _, err = runner.Run(clearCmd)
+		stdout, _, err = runner.runAsSecurityOfficer(clearCmd)
 		require.NoError(t, err)
 		t.Logf("Cache cleared: %s", stdout)
 	})

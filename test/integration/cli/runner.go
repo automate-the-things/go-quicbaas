@@ -169,6 +169,11 @@ type TestRunner struct {
 	// data-plane principal every command that is not a system-admin command
 	// runs as. It takes precedence over tenantAdmin.
 	dataPlaneHome string
+
+	// securityOfficerHome, set inside AsSecurityOfficer, is the session home
+	// of the Security Officer every command runs as. It takes precedence over
+	// every other principal.
+	securityOfficerHome string
 }
 
 // NewTestRunner creates a new test runner.
@@ -335,6 +340,44 @@ func (r *TestRunner) dataPlaneSession() (args, env []string) {
 	return []string{"--tenant", tenantID}, append(os.Environ(), "HOME="+r.dataPlaneHome)
 }
 
+// AsSecurityOfficer runs fn with every command sent as the Security Officer
+// (helpers.AuthSecurityOfficer), then restores the runner's own principal.
+// State every tenant shares, such as the cache and the embedding providers,
+// is the Security Officer's alone to change (shared_state:manage, #1656), so
+// a test that expects such a change to succeed makes it here; the system
+// admin is refused it.
+func (r *TestRunner) AsSecurityOfficer(fn func()) {
+	r.t.Helper()
+	r.securityOfficerHome = r.t.TempDir()
+	defer func() { r.securityOfficerHome = "" }()
+	fn()
+}
+
+// runAsSecurityOfficer runs one command as the Security Officer.
+func (r *TestRunner) runAsSecurityOfficer(cmd CommandDef) (stdout, stderr string, err error) {
+	r.t.Helper()
+	r.AsSecurityOfficer(func() { stdout, stderr, err = r.Run(cmd) })
+	return stdout, stderr, err
+}
+
+// securityOfficerSession writes the Security Officer's current bearer to its
+// session home and returns the environment a command runs under as that
+// principal. The bearer is fetched per command, so one the registry renewed
+// is picked up.
+func (r *TestRunner) securityOfficerSession() []string {
+	r.t.Helper()
+	restEndpoints := helpers.GetRESTEndpoints()
+	if len(restEndpoints) == 0 {
+		r.t.Fatalf("[%s] security officer: no REST endpoints configured", r.transport)
+	}
+	bearer := helpers.AuthSecurityOfficer(r.t, restEndpoints[0])
+	tokenPath := filepath.Join(r.securityOfficerHome, ".quicbaas", "token")
+	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: time.Now().Add(5 * time.Minute), TokenType: "Bearer"}); err != nil {
+		r.t.Fatalf("[%s] security officer session token: %v", r.transport, err)
+	}
+	return append(os.Environ(), "HOME="+r.securityOfficerHome)
+}
+
 // IsSkipped returns true if the command should be skipped for this transport.
 // Prefer using RunForTransports to exclude unsupported transports at the test
 // level rather than checking at runtime.
@@ -367,9 +410,10 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 
 	// AsTenantAdminOnly sends every command with the tenant admin's
 	// credentials, so it also takes precedence over the data-plane principal.
-	actsAsDataPlane := r.dataPlaneHome != "" && !r.tenantAdminForAll && !isSystemAdminCommand(cmd.Args)
-	actsAsTenantAdmin := !actsAsDataPlane && r.tenantAdmin != nil && (r.tenantAdminForAll || !isSystemAdminCommand(cmd.Args))
-	if r.tenantAdmin != nil && (r.dataPlaneHome == "" || r.tenantAdminForAll) {
+	actsAsSecurityOfficer := r.securityOfficerHome != ""
+	actsAsDataPlane := !actsAsSecurityOfficer && r.dataPlaneHome != "" && !r.tenantAdminForAll && !isSystemAdminCommand(cmd.Args)
+	actsAsTenantAdmin := !actsAsSecurityOfficer && !actsAsDataPlane && r.tenantAdmin != nil && (r.tenantAdminForAll || !isSystemAdminCommand(cmd.Args))
+	if !actsAsSecurityOfficer && r.tenantAdmin != nil && (r.dataPlaneHome == "" || r.tenantAdminForAll) {
 		if err := r.tenantAdmin.prepare(r.t); err != nil {
 			r.t.Fatalf("[%s] %v", r.transport, err)
 		}
@@ -379,7 +423,7 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// admin, the suite's interim principal (see Authenticate). A login that
 	// fails is fatal: the command must not go out with no credential.
 	var systemAdminEnv []string
-	if r.systemAdmin && !actsAsTenantAdmin && !actsAsDataPlane {
+	if r.systemAdmin && !actsAsSecurityOfficer && !actsAsTenantAdmin && !actsAsDataPlane {
 		env, err := systemAdminSessionEnv()
 		if err != nil {
 			r.t.Fatalf("[%s] system admin session: %v", r.transport, err)
@@ -415,7 +459,9 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	args = append(args, cmd.Args...)
 
 	var env []string
-	if actsAsDataPlane {
+	if actsAsSecurityOfficer {
+		env = r.securityOfficerSession()
+	} else if actsAsDataPlane {
 		env = dataPlaneEnv
 	} else if actsAsTenantAdmin {
 		env = r.tenantAdmin.env()

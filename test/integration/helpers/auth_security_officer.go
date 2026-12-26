@@ -75,6 +75,13 @@ var securityOfficerAuth = newPrincipalRegistry(securityOfficerName, securityOffi
 // built-in SO role, the only role that holds the cross-tenant shared-state
 // permission (shared_state:manage, #1656). A suite that flushes the cache,
 // which every tenant shares, acts as this principal.
+// AuthSecurityOfficer returns a bearer for the Security Officer of the
+// cluster at baseURL, enrolling it on first use.
+func AuthSecurityOfficer(t *testing.T, baseURL string) string {
+	t.Helper()
+	return securityOfficerAuth.mustBearer(t, baseURL)
+}
+
 func SecurityOfficerGRPCCredentials(t *testing.T) credentials.PerRPCCredentials {
 	t.Helper()
 	return securityOfficerAuth.grpcCredentials(t)

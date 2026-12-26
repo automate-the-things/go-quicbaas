@@ -35,7 +35,7 @@ const systemAdminOnlyName = "system admin-only"
 // Security Officer, whatever the cluster's first-boot posture gave the
 // bootstrap admin.
 var systemAdminOnlyAuth = newPrincipalRegistry(systemAdminOnlyName,
-	enrollSystemRolePrincipal(systemAdminOnlyName, "sysadmin", qrdbsdk.RoleNameAdmin), loginWithPIVCA)
+	securityOfficerLive.enrollRole(systemAdminOnlyName, "sysadmin", qrdbsdk.RoleNameAdmin), loginWithPIVCA)
 
 // SystemAdminOnlyGRPCCredentials returns per-RPC credentials that send the
 // bearer of a system-tenant user bound to the Admin role alone: no Owner and
@@ -53,32 +53,38 @@ func NewSystemAdminOnlyHTTPClient(t *testing.T, timeout time.Duration) *http.Cli
 	return systemAdminOnlyAuth.httpClient(t, timeout)
 }
 
-// ReleaseSystemAdminOnly forgets the system Admin-only principal. The system
-// tenant is never deleted; the user stays in it, under a name unique to its
-// process.
+// ReleaseSystemAdminOnly deletes the system Admin-only user enrolled in each
+// cluster and forgets it. Its tenant is the system tenant, which stays.
 func ReleaseSystemAdminOnly() error {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
-	return systemAdminOnlyAuth.release(ctx, forgetTenant)
+	return systemAdminOnlyAuth.releaseEach(ctx, "delete user", securityOfficerLive.deleteEnrolled)
 }
 
-// enrollSystemRolePrincipal returns the enroller of a system-tenant PIV user,
+// enrollRole returns the enroller of a system-tenant PIV user,
 // named prefix plus a per-process suffix, created holding the system
 // tenant's built-in roleName role and no other. The bootstrap system admin enrols it.
-func enrollSystemRolePrincipal(name, prefix, roleName string) principalEnroller {
+func (st securityOfficerSteps) enrollRole(name, prefix, roleName string) principalEnroller {
 	return func(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
-		systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
+		tenantID := qrdbsdk.SystemTenantID
+		systemBearer, err := st.systemBearer(ctx, baseURL)
 		if err != nil {
-			return nil, &PrincipalAuthError{Principal: name, Step: "system admin login", TenantID: qrdbsdk.SystemTenantID, Cause: err}
+			return nil, &PrincipalAuthError{Principal: name, Step: "system admin login", TenantID: tenantID, Cause: err}
+		}
+
+		// Looked up by name, as the Security Officer's role is: an upgraded
+		// cluster keeps the role under the ID it was first stored with.
+		roleID, err := systemRoleIDByName(ctx, baseURL, systemBearer, roleName)
+		if err != nil {
+			return nil, &PrincipalAuthError{Principal: name, Step: "resolve role " + roleName, TenantID: tenantID, Cause: err}
 		}
 
 		principal := prefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-		roleID := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, roleName)
-		_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, qrdbsdk.SystemTenantID, principal, roleID, systemBearer)
+		userID, certPEM, keyPEM, err := st.enrollUser(ctx, baseURL, tenantID, principal, roleID, systemBearer)
 		if err != nil {
-			return nil, &PrincipalAuthError{Principal: name, Step: "enroll PIV user", TenantID: qrdbsdk.SystemTenantID, Cause: err}
+			return nil, &PrincipalAuthError{Principal: name, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 		}
 
-		return &enrolledPrincipal{tenantID: qrdbsdk.SystemTenantID, certPEM: certPEM, keyPEM: keyPEM}, nil
+		return &enrolledPrincipal{tenantID: tenantID, userID: userID, certPEM: certPEM, keyPEM: keyPEM}, nil
 	}
 }

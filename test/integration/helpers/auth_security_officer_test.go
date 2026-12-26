@@ -199,6 +199,33 @@ func TestSecurityOfficerRelease_DeletesTheEnrolledUser(t *testing.T) {
 	require.Len(t, f.deletes, 1, "a second release deletes nothing")
 }
 
+// The Admin-only principal holds the system tenant's stored Admin role, found
+// by name, and releasing it deletes the user it enrolled, once.
+func TestSystemAdminOnlyRelease_DeletesTheEnrolledUser(t *testing.T) {
+	const storedAdminID, userID = "role-admin-first-stored", "user-admin-9"
+	f := &fakeSecurityOfficerCluster{roles: `{"roles":[{"id":"` + storedAdminID + `","name":"` + qrdbsdk.RoleNameAdmin + `"}]}`}
+	baseURL := f.start(t)
+	var enrolledRoleID string
+	steps := securityOfficerSteps{
+		systemBearer: func(context.Context, string) (string, error) { return soTestBearer, nil },
+		enrollUser: func(_ context.Context, _, _, _, roleID, _ string) (string, []byte, []byte, error) {
+			enrolledRoleID = roleID
+			return userID, []byte("cert"), []byte("key"), nil
+		},
+	}
+
+	enroll := steps.enrollRole(systemAdminOnlyName, "sysadmin", qrdbsdk.RoleNameAdmin)
+	registry := newPrincipalRegistry(systemAdminOnlyName, enroll, nil)
+	principal, err := enroll(context.Background(), baseURL)
+	require.NoError(t, err)
+	require.Equal(t, storedAdminID, enrolledRoleID)
+	registry.principals[baseURL] = principal
+
+	require.NoError(t, registry.releaseEach(context.Background(), "delete user", steps.deleteEnrolled))
+	require.Equal(t, []string{qrdbsdk.SystemTenantID + "/" + userID}, f.deletes)
+	require.Empty(t, registry.principals)
+}
+
 // Suite processes sharing a cluster enrol Security Officers under distinct
 // names.
 func TestSecurityOfficerPrincipal_IsDistinctPerProcess(t *testing.T) {

@@ -544,12 +544,33 @@ func TestCacheConfig(t *testing.T) {
 	})
 }
 
+// requireSharedStateRefused runs cmd, a change to state every tenant shares,
+// as the runner's system admin and requires FORBIDDEN.
+func requireSharedStateRefused(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	if runner.IsSkipped(cmd) {
+		return
+	}
+	stdout, stderr, err := runner.Run(cmd)
+	require.Error(t, err, "[%s] %s: the system admin must be refused: stdout=%s", runner.transport, cmd.Name, stdout)
+	require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s should be refused with FORBIDDEN", runner.transport, cmd.Name)
+}
+
+// TestCacheChangesRefusedToSystemAdmin proves the system Admin cannot clear
+// the shared cache or change its configuration.
+func TestCacheChangesRefusedToSystemAdmin(t *testing.T) {
+	RunForAllTransports(t, "Refused", func(t *testing.T, runner *TestRunner) {
+		requireSharedStateRefused(t, runner, CacheClearCommand())
+		requireSharedStateRefused(t, runner, CacheEnableCommand("user"))
+	})
+}
+
 // TestCacheClear tests cache clear commands.
 func TestCacheClear(t *testing.T) {
 	RunForAllTransports(t, "Clear", func(t *testing.T, runner *TestRunner) {
 		// Clear all cache (with --yes to skip confirmation)
 		clearCmd := CacheClearCommand()
-		_, _, err := runner.Run(clearCmd)
+		_, _, err := runner.runAsSecurityOfficer(clearCmd)
 		if runner.IsSkipped(clearCmd) {
 			return
 		}
@@ -561,7 +582,7 @@ func TestCacheClear(t *testing.T) {
 
 		// Clear entity cache
 		clearCmd := CacheClearEntityCommand(entityType)
-		_, _, err := runner.Run(clearCmd)
+		_, _, err := runner.runAsSecurityOfficer(clearCmd)
 		if runner.IsSkipped(clearCmd) {
 			return
 		}
@@ -572,7 +593,7 @@ func TestCacheClear(t *testing.T) {
 	RunForAllTransports(t, "ClearJSON", func(t *testing.T, runner *TestRunner) {
 		// Clear with JSON output
 		clearJSONCmd := CacheClearJSONCommand()
-		stdout, _, err := runner.Run(clearJSONCmd)
+		stdout, _, err := runner.runAsSecurityOfficer(clearJSONCmd)
 		if runner.IsSkipped(clearJSONCmd) {
 			return
 		}
@@ -590,7 +611,7 @@ func TestCacheEnableDisable(t *testing.T) {
 
 		// Enable caching for entity
 		enableCmd := CacheEnableCommand(entityType)
-		_, _, err := runner.Run(enableCmd)
+		_, _, err := runner.runAsSecurityOfficer(enableCmd)
 		if runner.IsSkipped(enableCmd) {
 			return
 		}
@@ -598,7 +619,7 @@ func TestCacheEnableDisable(t *testing.T) {
 
 		// Disable caching for entity
 		disableCmd := CacheDisableCommand(entityType)
-		_, _, err = runner.Run(disableCmd)
+		_, _, err = runner.runAsSecurityOfficer(disableCmd)
 		require.NoError(t, err)
 	})
 
@@ -607,7 +628,7 @@ func TestCacheEnableDisable(t *testing.T) {
 
 		// Enable with JSON output
 		enableJSONCmd := CacheEnableJSONCommand(entityType)
-		stdout, _, err := runner.Run(enableJSONCmd)
+		stdout, _, err := runner.runAsSecurityOfficer(enableJSONCmd)
 		if runner.IsSkipped(enableJSONCmd) {
 			return
 		}
@@ -618,7 +639,7 @@ func TestCacheEnableDisable(t *testing.T) {
 
 		// Disable with JSON output
 		disableJSONCmd := CacheDisableJSONCommand(entityType)
-		stdout, _, err = runner.Run(disableJSONCmd)
+		stdout, _, err = runner.runAsSecurityOfficer(disableJSONCmd)
 		require.NoError(t, err)
 		err = json.Unmarshal([]byte(stdout), &result)
 		require.NoError(t, err)
