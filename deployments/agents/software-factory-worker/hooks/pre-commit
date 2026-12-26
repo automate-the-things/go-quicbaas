@@ -1,0 +1,20 @@
+#!/bin/bash
+# The pre-commit hook git runs in every repository of this image (the system
+# core.hooksPath). It runs the four profile hooks and refuses the commit when
+# one refuses. A system core.hooksPath hides the repository's own hook, so that
+# one runs last, with the same arguments, and its status is the answer.
+
+set -uo pipefail
+here=${BASH_SOURCE[0]%/*}
+
+status=0
+for hook in protected-paths credentials tests-locked format-lint; do
+    "$here/$hook.sh" || status=1
+done
+[ "$status" -eq 0 ] || exit 1
+
+common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+own=$common/hooks/pre-commit
+if [ -f "$own" ] && [ -x "$own" ] && [ ! "$own" -ef "${BASH_SOURCE[0]}" ]; then
+    exec "$own" "$@"
+fi
