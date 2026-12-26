@@ -56,13 +56,23 @@ func setParameter(ctx context.Context, params interfaces.ParameterStoreService, 
 	return err
 }
 
-// nodeParameterKeys returns every parameter key in the node's shared store.
+// ownStoreKeys returns every key under prefix in the stores of the test's
+// tenants and of the system tenant.
+func ownStoreKeys(t *testing.T, srv *Server, prefix string) []string {
+	t.Helper()
+	var keys []string
+	for _, tenantID := range []string{tenantctx.SystemTenantID, aliceTenant, "acme", "acme-2", "acme2"} {
+		found, err := srv.ownTenantStore().List(tenantctx.WithTenant(context.Background(), tenantID), prefix)
+		require.NoError(t, err)
+		keys = append(keys, found...)
+	}
+	return keys
+}
+
+// nodeParameterKeys returns every parameter key in those stores.
 func nodeParameterKeys(t *testing.T, srv *Server) []string {
 	t.Helper()
-	ctx := tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID)
-	keys, err := srv.ownTenantStore().List(ctx, "_qb/parameters/")
-	require.NoError(t, err)
-	return keys
+	return ownStoreKeys(t, srv, "_qb/parameters/")
 }
 
 // TestParameterStore_CallerWithoutKVPermission proves a user who holds no
