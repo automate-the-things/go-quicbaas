@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -222,6 +223,170 @@ func TestWebAuthnFactory_SignedInUserAddsAPasskey(t *testing.T) {
 	options, _, err := f.c.webauthnManager.Factory().BeginAddCredential(signedIn, provisionTenantID, owner.AdminUserID)
 	require.NoError(t, err)
 	assert.Len(t, options.Response.CredentialExcludeList, 1, "the ceremony read the user's existing passkey")
+}
+
+// createRoleless creates an active user of tenantID who holds no role.
+func (f *passkeyFixture) createRoleless(t *testing.T, tenantID, name string) *iam.User {
+	t.Helper()
+	user, err := f.c.identityStore.CreateUser(context.Background(), tenantID, iam.CreateUserOptions{
+		Username: name, Email: name + "@" + tenantID + ".example", Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	return user
+}
+
+// signedIn returns a context bound to tenantID with the identity a session of
+// user, a user of that tenant, yields.
+func (f *passkeyFixture) signedIn(t *testing.T, tenantID string, user *iam.User) context.Context {
+	t.Helper()
+	ctx := context.Background()
+	bearer, _, err := f.c.oidcProvider.IssueSessionToken(ctx, iam.SessionIdentity{
+		Subject: user.Username, UserID: user.ID, TenantID: tenantID, AuthMethod: "mtls",
+	})
+	require.NoError(t, err)
+	claims, err := f.c.oidcProvider.ValidateAccessToken(ctx, bearer)
+	require.NoError(t, err)
+	require.Equal(t, user.ID, claims.UserID)
+	return qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, claims.TenantID), auth.MarkTokenSubject(&qrdbsdk.Identity{
+		Subject: claims.Subject, TenantID: claims.TenantID, ScopePermissions: claims.SCP,
+	}, claims.UserID))
+}
+
+// inPasskeyTenant returns a context with a tenant and no caller, as the node's
+// own ceremonies run in.
+func inPasskeyTenant() context.Context {
+	return qrdbsdk.ContextWithTenant(context.Background(), provisionTenantID)
+}
+
+// addPasskey runs the whole ceremony that adds the fixture's passkey to the
+// account of userID, as the caller of ctx.
+func (f *passkeyFixture) addPasskey(ctx context.Context, t *testing.T, tenantID string, userID uint64) {
+	t.Helper()
+	creation, sessionID, err := f.c.webauthnManager.Factory().BeginAddCredential(ctx, tenantID, userID)
+	require.NoError(t, err)
+	require.NoError(t, f.finishPasskey(ctx, t, tenantID, creation, sessionID))
+}
+
+// finishPasskey answers the ceremony sessionID with the fixture's passkey.
+func (f *passkeyFixture) finishPasskey(ctx context.Context, t *testing.T, tenantID string, creation *protocol.CredentialCreation, sessionID string) error {
+	t.Helper()
+	encoded, err := json.Marshal(creation)
+	require.NoError(t, err)
+	var options map[string]interface{}
+	require.NoError(t, json.Unmarshal(encoded, &options))
+	answer, err := json.Marshal(f.key.register(options))
+	require.NoError(t, err)
+	parsed, err := protocol.ParseCredentialCreationResponseBytes(answer)
+	require.NoError(t, err)
+	verified, err := f.c.webauthnManager.Factory().VerifyAttestationChain(ctx, parsed)
+	require.NoError(t, err)
+	_, _, err = f.relyingParty(t, tenantID).FinishRegistration(verified, sessionID, parsed)
+	return err
+}
+
+// TestWebAuthnFactory_SignedInUserAddsAndListsOwnPasskeys finishes the ceremony
+// as the owner. The owner's role lets go-qrdb answer for the user record, and
+// holds no permission on the index passkeys are listed by.
+func TestWebAuthnFactory_SignedInUserAddsAndListsOwnPasskeys(t *testing.T) {
+	f := newPasskeyFixture(t)
+	resp := f.provisionPasskeyTenant(t, provisionTenantID)
+	owner, err := f.c.identityStore.CreateUser(context.Background(), provisionTenantID, iam.CreateUserOptions{
+		Username: "carol", Email: "carol@acme.example",
+		Lifecycle: iam.LifecycleActive, Roles: []string{resp.AdminRoleID},
+	})
+	require.NoError(t, err)
+	ctx := f.signedIn(t, provisionTenantID, owner)
+	svc := f.relyingParty(t, provisionTenantID)
+	handle := xkmswebauthn.HandleFromUserID(owner.ID)
+
+	f.addPasskey(ctx, t, provisionTenantID, owner.ID)
+	creds, err := svc.GetCredentials(ctx, handle)
+	require.NoError(t, err)
+	require.Len(t, creds, 1)
+	assert.Equal(t, f.key.cred.ID, creds[0].ID)
+	assert.Equal(t, handle, creds[0].UserID)
+	listed, err := f.c.webauthnManager.ListCredentials(ctx, provisionTenantID, owner.Email)
+	require.NoError(t, err)
+	assert.Len(t, listed, 1)
+}
+
+// TestWebAuthnFactory_UserWithoutARole lists the caller's own passkeys, which
+// takes no permission. Adding one reads the user record and deleting one reads
+// the login factors. Both are go-qrdb's records, so go-qrdb decides, and it
+// refuses a caller without a role; nothing is changed then.
+func TestWebAuthnFactory_UserWithoutARole(t *testing.T) {
+	f := newPasskeyFixture(t)
+	f.provisionPasskeyTenant(t, provisionTenantID)
+	alice := f.createRoleless(t, provisionTenantID, "alice")
+	f.addPasskey(inPasskeyTenant(), t, provisionTenantID, alice.ID)
+	ctx := f.signedIn(t, provisionTenantID, alice)
+	svc := f.relyingParty(t, provisionTenantID)
+
+	creds, err := svc.GetCredentials(ctx, xkmswebauthn.HandleFromUserID(alice.ID))
+	require.NoError(t, err)
+	require.Len(t, creds, 1)
+	assert.Equal(t, f.key.cred.ID, creds[0].ID)
+
+	var denied *qrdbsdk.PermissionDeniedError
+	_, _, err = f.c.webauthnManager.Factory().BeginAddCredential(ctx, provisionTenantID, alice.ID)
+	require.ErrorAs(t, err, &denied, "the user record")
+	require.ErrorAs(t, svc.DeleteCredential(ctx, f.key.cred.ID), &denied, "the login factors")
+	assert.Equal(t, [][]byte{f.key.cred.ID}, f.credentialIDs(t, provisionTenantID, alice.ID))
+}
+
+// TestWebAuthnFactory_SecondUserReachesNoOtherUsersPasskey calls as another
+// user of the same tenant, who learns nothing about which passkeys exist.
+func TestWebAuthnFactory_SecondUserReachesNoOtherUsersPasskey(t *testing.T) {
+	f := newPasskeyFixture(t)
+	f.provisionPasskeyTenant(t, provisionTenantID)
+	alice := f.createRoleless(t, provisionTenantID, "alice")
+	f.addPasskey(inPasskeyTenant(), t, provisionTenantID, alice.ID)
+	bob := f.createRoleless(t, provisionTenantID, "bob")
+	ctx := f.signedIn(t, provisionTenantID, bob)
+	svc := f.relyingParty(t, provisionTenantID)
+
+	own, err := svc.GetCredentials(ctx, xkmswebauthn.HandleFromUserID(bob.ID))
+	require.NoError(t, err)
+	assert.Empty(t, own, "the caller's own list holds no other user's passkey")
+	creds, err := svc.GetCredentials(ctx, xkmswebauthn.HandleFromUserID(alice.ID))
+	require.Error(t, err, "read by user")
+	assert.Empty(t, creds)
+	listed, err := f.c.webauthnManager.ListCredentials(ctx, provisionTenantID, alice.Email)
+	require.Error(t, err, "listed by email")
+	assert.Empty(t, listed)
+	require.Error(t, f.c.webauthnManager.DeleteCredential(ctx, provisionTenantID, alice.Email, f.key.credentialID()))
+
+	existing := svc.DeleteCredential(ctx, f.key.cred.ID)
+	require.ErrorIs(t, existing, xkmswebauthn.ErrCredentialNotFound, "deleted by credential ID")
+	missing := svc.DeleteCredential(ctx, []byte("no such passkey"))
+	require.ErrorIs(t, missing, xkmswebauthn.ErrCredentialNotFound)
+	assert.Equal(t, missing.Error(), existing.Error(), "the answer does not tell whether the passkey exists")
+	assert.Equal(t, [][]byte{f.key.cred.ID}, f.credentialIDs(t, provisionTenantID, alice.ID))
+}
+
+// TestWebAuthnFactory_OwnerIsAUserOfTheTenant refuses identities that carry
+// the owner's account number or name and are not the owner.
+func TestWebAuthnFactory_OwnerIsAUserOfTheTenant(t *testing.T) {
+	f := newPasskeyFixture(t)
+	f.provisionPasskeyTenant(t, provisionTenantID)
+	alice := f.createRoleless(t, provisionTenantID, "alice")
+	f.addPasskey(inPasskeyTenant(), t, provisionTenantID, alice.ID)
+	svc := f.relyingParty(t, provisionTenantID)
+
+	for name, identity := range map[string]*qrdbsdk.Identity{
+		"the same account number in another tenant": auth.MarkTokenSubject(
+			&qrdbsdk.Identity{Subject: alice.Username, TenantID: otherPasskeyTenant}, alice.ID),
+		"a tenant and no resolved account": {Subject: alice.Username, TenantID: provisionTenantID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := qrdbsdk.WithIdentity(context.Background(), identity)
+			creds, err := svc.GetCredentials(ctx, xkmswebauthn.HandleFromUserID(alice.ID))
+			require.Error(t, err)
+			assert.Empty(t, creds)
+			require.Error(t, svc.DeleteCredential(ctx, f.key.cred.ID))
+			assert.Equal(t, [][]byte{f.key.cred.ID}, f.credentialIDs(t, provisionTenantID, alice.ID))
+		})
+	}
 }
 
 // revocation is one passkey revocation a deletion asked for.
