@@ -296,7 +296,7 @@ quicbaas init initialize --threshold 3 --so alice:alice.csr --so bob:bob.csr \
     --so carol:carol.csr --so dave:dave.csr --so erin:erin.csr
 
 # With recovery keys (generated separately after init)
-quicbaas barrier recovery generate --total 3 --threshold 2
+quicbaas barrier recovery generate --threshold 3 --so-pin-file /run/secrets/so-pin
 ```
 
 Output stores key shares and root token securely.
