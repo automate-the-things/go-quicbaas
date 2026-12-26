@@ -101,7 +101,8 @@ func (s *Server) profileRecords() (*profile.Records, error) {
 // checkRecordedProfiles refuses the start of a server not composed with every
 // profile the platform store records, and of one that cannot read the
 // records. A server with no qrdb client has no platform store and so no
-// records.
+// records. The records are the server's own, so it reads them as its own
+// principal.
 func (s *Server) checkRecordedProfiles(ctx context.Context) error {
 	if s.qrdbClient == nil {
 		return nil
@@ -114,17 +115,26 @@ func (s *Server) checkRecordedProfiles(ctx context.Context) error {
 	for _, p := range s.opts.profiles {
 		composed = append(composed, p.Name())
 	}
-	return records.CheckComposed(ctx, composed)
+	own, err := bindCallContext(ctx, s.qrdbServiceContext)
+	if err != nil {
+		return err
+	}
+	return records.CheckComposed(own, composed)
 }
 
 // startProfile records p and starts it. The record is written first, so a
-// profile that has written anything is always recorded.
+// profile that has written anything is always recorded. The server writes it as
+// its own principal; the profile starts on the context it was given.
 func (s *Server) startProfile(ctx context.Context, p profile.Profile) error {
 	records, err := s.profileRecords()
 	if err != nil {
 		return &profile.StartError{Profile: p.Name(), Component: "records", Cause: err}
 	}
-	if err := records.Add(ctx, p.Name()); err != nil {
+	own, err := bindCallContext(ctx, s.qrdbServiceContext)
+	if err != nil {
+		return &profile.StartError{Profile: p.Name(), Component: "records", Cause: err}
+	}
+	if err := records.Add(own, p.Name()); err != nil {
 		return err
 	}
 	s.startedProfiles = append(s.startedProfiles, p)

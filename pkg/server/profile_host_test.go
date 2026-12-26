@@ -138,6 +138,18 @@ func TestCheckRecordedProfiles_AnUnreachableStoreRefuses(t *testing.T) {
 	require.Error(t, (&Server{qrdbClient: &ShardedClient{}}).checkRecordedProfiles(context.Background()))
 }
 
+// TestCheckRecordedProfiles_ReadsAsTheServerItself: the check needs no
+// identity from its caller to refuse a profile the server is not composed with.
+func TestCheckRecordedProfiles_ReadsAsTheServerItself(t *testing.T) {
+	var log []string
+	srv := serverWithPlatformStore(t)
+	require.NoError(t, srv.startProfile(context.Background(), &fakeProfile{name: "past", log: &log}))
+
+	var missing *profile.ProfileNotComposedError
+	require.ErrorAs(t, srv.checkRecordedProfiles(context.Background()), &missing)
+	require.Equal(t, []string{"past"}, missing.Profiles)
+}
+
 // TestStartProfile_RecordsFirstAndStopsInReverse: a profile whose start
 // failed is recorded and stopped too, since it may have written something.
 func TestStartProfile_RecordsFirstAndStopsInReverse(t *testing.T) {
@@ -154,7 +166,9 @@ func TestStartProfile_RecordsFirstAndStopsInReverse(t *testing.T) {
 
 	records, err := srv.profileRecords()
 	require.NoError(t, err)
-	names, err := records.Names(ctx)
+	own, err := bindCallContext(ctx, srv.qrdbServiceContext)
+	require.NoError(t, err)
+	names, err := records.Names(own)
 	require.NoError(t, err)
 	require.Equal(t, []string{"a", "b"}, names)
 
