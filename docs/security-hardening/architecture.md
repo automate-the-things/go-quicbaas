@@ -57,9 +57,9 @@ does not trigger the authorization gate.
 - The REST server's own TLS configuration (`pkg/api/rest/server.go`), the gRPC
   server and client (`pkg/api/grpc/tls.go`, `client_options.go`) and the REST
   client (`pkg/api/rest/client.go`) set TLS 1.3 as the minimum version. So
-  does the fleet spawn server (`pkg/fleet/spawn_server_auth.go`).
-- The fleet enrollment client (`pkg/fleet/enrollment.go`) and the deploy
-  preflight check (`pkg/fleet/deploy/preflight.go`) accept TLS 1.2.
+  do the fleet spawn server (`pkg/fleet/spawn_server_auth.go`), the fleet
+  enrollment client (`pkg/fleet/enrollment.go`) and the deploy preflight check
+  (`pkg/fleet/deploy/preflight.go`).
 - Client certificates: `security.tls_client_auth` turns on client
   authentication; by default a certificate is verified if given.
   `security.require_mtls` requires one that chains to the trusted CA.

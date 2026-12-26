@@ -15,7 +15,9 @@ Without the tag, `pkg/signal` contains only `stub.go` and `quicbaas` has no
 
 ## Run the bot
 
-1. Have a reachable go-signal server.
+1. Have a go-signal server. The bridge needs a reachable `https://` base URL.
+   The server must speak TLS 1.3 and present a certificate the host's system
+   roots trust; `quicbaasCA` does not apply to it.
 2. Register the account:
 
    ```bash
@@ -43,8 +45,8 @@ linkedOperators:
 | Key | Default | Meaning |
 |---|---|---|
 | `botIdentity` | required | Registered phone number or username |
-| `goSignalURL` | required | go-signal server |
-| `quicbaasAddr` | required | QuicBaaS address: `http(s)://` uses REST, any other form uses gRPC |
+| `goSignalURL` | required | `https://` base URL of the go-signal server |
+| `quicbaasAddr` | required | QuicBaaS address. `http://` is refused; with the `grpc` transport an `https://` address uses REST |
 | `deviceName` | `orchestrator-bot` | Device name |
 | `tenantID` | system tenant | Tenant of the operators |
 | `authMode` | `implicit` | `implicit`, `linked` or `group-only` |
@@ -56,11 +58,11 @@ linkedOperators:
 | `preKeyRotationThreshold` | 10 | Remaining pre-keys that trigger an upload |
 | `preKeyCheckInterval` | 10m | Time between checks |
 | `verbosityDefaults` | — | Initial `/settings` values |
-| `quicbaasCA`, `quicbaasCert`, `quicbaasKey` | empty | TLS files for the connection to the **go-signal** server |
-| `quicbaasTransport` | `grpc` | Read, not used |
+| `quicbaasCA`, `quicbaasCert`, `quicbaasKey` | empty | TLS files for the connection to **QuicBaaS**: CA, client certificate and key. Without a CA the system roots are trusted |
+| `quicbaasTransport` | `grpc` | `grpc`, `rest`, `quic`, `mcp` or `unix` |
 
-The client to QuicBaaS is created from the address alone. The configuration has
-no setting for its credentials or TLS files.
+Network connections to QuicBaaS are TLS 1.3 only. Apart from the client
+certificate, the configuration has no setting for the bridge's QuicBaaS credentials.
 
 ## Authorization modes
 
