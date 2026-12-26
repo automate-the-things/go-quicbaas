@@ -219,6 +219,12 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    changes included. It holds no ignored file, so a formatter that needs an
    installed dependency directory has to install it itself.
 
+   On an `ai-native` project the worker image's
+   [hooks](../agent-fleet/worker-image.md#the-profile-hooks) refuse the same
+   faults earlier, when the worker commits. They only add refusals: a worker can
+   go around them, so the checks above are the proof. The daemon's own commit
+   runs without them.
+
    **Only `executing` is declared session-backed**
    (`JobStateSpec.SessionBacked`). The declaration says
    which states the stall detector may CONCLUDE about: a job past its bound

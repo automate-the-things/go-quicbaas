@@ -108,6 +108,53 @@ serena under a fresh HOME. It fails when a language's server does not start or
 does not return the fixture's symbol, and also when anything lands in
 `~/.serena/language_servers`.
 
+## The profile hooks
+
+The image carries four hooks in `/etc/quicbaas/hooks`, owned by root and
+read-only. Git's system `core.hooksPath` names that directory, so they run
+before every commit. Their sources are in
+`deployments/agents/software-factory-worker/hooks/`.
+
+| hook | refuses | runs when it is handed |
+|---|---|---|
+| `protected-paths` | a change to a path the project protects | `QUICBAAS_HOOK_PROTECTED_PATHS` |
+| `credentials` | a change in which gitleaks finds a credential, under the image's own config | `QUICBAAS_HOOK_PROTECTED_PATHS` |
+| `format-lint` | a change the format commands would alter, or that a format or lint command fails on | `QUICBAAS_HOOK_FORMAT`, `QUICBAAS_HOOK_LINT` |
+| `tests-locked` | a bug fix that edits, deletes or renames a test the base branch holds | `QUICBAAS_HOOK_BUG_FIX`, `QUICBAAS_HOOK_TEST_PATHS` and `QUICBAAS_HOOK_BASE_BRANCH` |
+
+A refusal prints `<hook>: refused: <reason>`. **A hook with no setting does
+nothing.** The runner hands the settings only to a task of an `ai-native`
+project, so any other project's worker commits as before.
+
+**The daemon's check is the proof, not a hook.** The worker's uid cannot write
+the hooks, but a worker has `sudo` in its own container and can commit with
+`--no-verify`. The hooks tell a worker early what the daemon would refuse. The
+daemon still judges the pushed diff, the locked tests, format and lint itself
+([architecture](../sdlc/architecture.md)).
+
+Things to know when a project turns the settings on:
+
+- The hooks judge every repository the worker commits in. A test that commits
+  in a temporary repository is judged too, unless it sets its own
+  `core.hooksPath` or clears `QUICBAAS_HOOK_*`. The commands `format-lint` runs
+  have those variables cleared.
+- A merge commit is judged against the branch it is made on, so one that brings
+  in the base's change to a protected path is refused.
+- The repository's own `pre-commit` still runs, last. Its other hook types do
+  not, because the system directory hides them.
+
+**Edit hooks.** Claude Code also runs `protected-paths` and `tests-locked`
+before each edit, from its managed settings
+(`/etc/claude-code/managed-settings.json`). Codex, the Gemini CLI and OpenCode
+have no edit hook in this image: none was confirmed for the pinned versions as
+something a root-owned system file can set. The commit hook covers them.
+
+**The label.** `io.quicbaas.worker.hooks` names the hooks an image carries. A
+refresh builds a candidate again when the label does not name all four, and
+does not promote one without it. The image's probes make each hook refuse a
+planted fault and accept the same commit without it, and show that the worker's
+uid cannot change the hooks. Nothing reads the label when a task starts.
+
 ## Keeping the pins current
 
 ```
@@ -140,8 +187,8 @@ Otherwise its next regeneration produces a diff nobody asked for.
 | step | what happens |
 |---|---|
 | **Detect** | Read the latest `@anthropic-ai/claude-code` and `@openai/codex` from the npm registry — once per pass, and nothing else reads it — and the versions every bound image of a *managed* repository carries from its labels (`io.quicbaas.worker.claude-code.version`, `io.quicbaas.worker.codex.version`). An image is **stale** when either CLI is older than the registry's (semver; a registry that moves "latest" backwards never downgrades), or when its versions cannot be read (no labels, or not on this host). Nothing stale: the pass ends `current` — unless a tenant's bindings could not be read, in which case it ends `partial`, and `failed` when no tenant's could. A stale image that is **ahead** of the registry in the other CLI (say Claude Code newer than npm's latest while Codex trails) is never rebuilt: the build installs both CLIs at npm's latest, so it would downgrade one to bring the other forward, and the pass fails with the downgrade named instead. |
-| **Build** | The *embedded* Dockerfile, with the repository's toolchain pins (`pkg/version/toolchain.mk`) and the newer CLIs, `--pull` so the base image's updates come too. A candidate already built under the same tag with the right labels is reused. The built image's labels are then checked against what was asked for. |
-| **Gate** | (1) The image's **probes** — the same list `make test-worker-image` runs (`deployments/agents/software-factory-worker/probes.go`) — against exactly the built **image ID**, as the uid the spawn runs as, each in a named one-shot container (`quicbaas-oneshot-<id>`) that is force-removed if its run is cut short, so a hung probe does not outlive a failed pass: the toolchain and a signed commit, git refusing a remote URL that carries a credential (`transfer.credentialsInUrl=die` at system scope) while credential helpers and `http.extraHeader` still authenticate, serena, a real Go lint, workflow linting (actionlint reaching shellcheck), full control of the container **under the production sandbox policy** (the capability set and pids bound a spawn uses, rendered by the same code), a fork past a lowered pids bound refused cleanly, and bind-mounted writes owned by the spawning uid. (2) A **smoke**: one real session per distinct agent (backend + model) the promotion would put in the image, **plus** the default smoke, the configured backend and model (`sdlc.worker_image.smoke_backend`, default `claude`, and `smoke_model`) — spawned through the orchestrator's own path, sandboxed in the candidate, with the worker's own argv and the tenant's **pooled credential**, pinned to the fleet node registered from this node (this node's own embedded fleet node, `embedded-<hostname>` — never another node's, though the shared fleet registry lists them all — or the daemon whose registered host is this node's hostname; or `smoke_host` when set), and asked to answer `READY`. (3) The candidate tag must still name the gated build. |
+| **Build** | The *embedded* Dockerfile, with the repository's toolchain pins (`pkg/version/toolchain.mk`) and the newer CLIs, `--pull` so the base image's updates come too. A candidate already built under the same tag with the right labels, the [hooks label](#the-profile-hooks) among them, is reused. The built image's labels are then checked against what was asked for. |
+| **Gate** | (1) The image's **probes** — the same list `make test-worker-image` runs (`deployments/agents/software-factory-worker/probes.go`) — against exactly the built **image ID**, as the uid the spawn runs as, each in a named one-shot container (`quicbaas-oneshot-<id>`) that is force-removed if its run is cut short, so a hung probe does not outlive a failed pass: the toolchain and a signed commit, git refusing a remote URL that carries a credential (`transfer.credentialsInUrl=die` at system scope) while credential helpers and `http.extraHeader` still authenticate, serena, a real Go lint, workflow linting (actionlint reaching shellcheck), full control of the container **under the production sandbox policy** (the capability set and pids bound a spawn uses, rendered by the same code), a fork past a lowered pids bound refused cleanly, bind-mounted writes owned by the spawning uid, and each [profile hook](#the-profile-hooks) refusing its fault. (2) A **smoke**: one real session per distinct agent (backend + model) the promotion would put in the image, **plus** the default smoke, the configured backend and model (`sdlc.worker_image.smoke_backend`, default `claude`, and `smoke_model`) — spawned through the orchestrator's own path, sandboxed in the candidate, with the worker's own argv and the tenant's **pooled credential**, pinned to the fleet node registered from this node (this node's own embedded fleet node, `embedded-<hostname>` — never another node's, though the shared fleet registry lists them all — or the daemon whose registered host is this node's hostname; or `smoke_host` when set), and asked to answer `READY`. (3) The candidate tag must still name the gated build. |
 | **Publish** | With `sdlc.worker_image.registry` set: tag, push (private login with the token from a tenant secret, see below) and record the manifest **digest**. The reference Agents get is `<registry>:<tag>@sha256:<digest>`. Without a registry (**local mode**) it is the local tag, and a local-mode pass refuses to promote at all in a tenant whose fleet has another node (see [Local mode and the fleet](#local-mode-and-the-fleet)). With `Config.Provenance` set (the server built with `server.WithFactoryProvenance`), every released push (the published tag, not the staged `-candidate` the smoke runs on) signs the image's SLSA provenance with the factory key and publishes it as a DSSE referrer of the pushed digest (`sdlc.PublishImageProvenance`); a failed publish fails the push, so no Agent is repointed at an image a [measured launch](../service-plane/architecture.md) would refuse. |
 | **Promote** | Every [Agent](../software-factory/agents.md) that a binding slot (worker, reviewer or triage) references, and whose image is a stale managed image, is repointed at the reference through the agent catalog (`AgentCatalogService.ReplaceAgentImage`). Bindings name Agents and are not rewritten. Each Agent gets one audit entry. |
 
