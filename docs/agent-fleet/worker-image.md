@@ -69,9 +69,11 @@ reads symbols but cannot load a crate's dependencies. bash-language-server lints
 through the image's pinned shellcheck, which it finds on the `PATH` (its
 `SHELLCHECK_PATH` default); set `SHELLCHECK_PATH=` to turn that off.
 
-**The settings are global, not per-HOME.** When `~/.serena/serena_config.yml`
-does not exist, serena generates it from a template it ships. That is the case
-for every lane, because each lane starts with an empty HOME. The build replaces
+**The settings are global, not per-HOME.** Serena keeps its files under
+`$SERENA_HOME`, which the image sets to `/home/agent/.serena` for every session.
+It does not follow `HOME`, which the spawn sets to `/tmp`. When
+`$SERENA_HOME/serena_config.yml` does not exist, serena generates it from a
+template it ships. That is the case for every lane. The build replaces
 the template's empty `ls_specific_settings: {}` with the block in
 `/etc/serena/ls_specific_settings.yml`, which sets the `ls_path` of each server
 serena would otherwise download. gopls, rust-analyzer and ruby-lsp need no entry
@@ -83,10 +85,21 @@ cases:
 
 To override a server for one project, set `ls_specific_settings` in that
 project's `.serena/project.yml`. For each language it names, the project's entry
-replaces the global one. A HOME that
-already has a `serena_config.yml` keeps it, because serena never regenerates an
-existing file. In that case, copy the block from
+replaces the global one. A
+`$SERENA_HOME` that already has a `serena_config.yml` keeps it, because serena
+never regenerates an existing file. In that case, copy the block from
 `/etc/serena/ls_specific_settings.yml` into that file.
+
+**Serena's TypeScript installation is under `$SERENA_HOME`.** Projects are
+untrusted by default. For an untrusted project, serena pins tsserver from its
+own TypeScript installation at
+`$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp`, and
+refuses every call when that installation is missing. The build copies the
+pinned `typescript` and `typescript-language-server` there from serena's server
+prefix, and asks serena's own code for the directory name. It then has serena
+read a symbol from a TypeScript file in an untrusted project, as the agent
+user. The build fails if serena cannot start the TypeScript server from that
+path.
 
 The probe `serena reads every baked-in language by symbol, offline from an empty
 HOME` (`probes.go`) checks this end to end. It runs sandboxed with no network
@@ -128,7 +141,7 @@ Otherwise its next regeneration produces a diff nobody asked for.
 |---|---|
 | **Detect** | Read the latest `@anthropic-ai/claude-code` and `@openai/codex` from the npm registry — once per pass, and nothing else reads it — and the versions every bound image of a *managed* repository carries from its labels (`io.quicbaas.worker.claude-code.version`, `io.quicbaas.worker.codex.version`). An image is **stale** when either CLI is older than the registry's (semver; a registry that moves "latest" backwards never downgrades), or when its versions cannot be read (no labels, or not on this host). Nothing stale: the pass ends `current` — unless a tenant's bindings could not be read, in which case it ends `partial`, and `failed` when no tenant's could. A stale image that is **ahead** of the registry in the other CLI (say Claude Code newer than npm's latest while Codex trails) is never rebuilt: the build installs both CLIs at npm's latest, so it would downgrade one to bring the other forward, and the pass fails with the downgrade named instead. |
 | **Build** | The *embedded* Dockerfile, with the repository's toolchain pins (`pkg/version/toolchain.mk`) and the newer CLIs, `--pull` so the base image's updates come too. A candidate already built under the same tag with the right labels is reused. The built image's labels are then checked against what was asked for. |
-| **Gate** | (1) The image's **probes** — the same list `make test-worker-image` runs (`deployments/agents/software-factory-worker/probes.go`) — against exactly the built **image ID**, as the uid the spawn runs as, each in a named one-shot container (`quicbaas-oneshot-<id>`) that is force-removed if its run is cut short, so a hung probe does not outlive a failed pass: the toolchain and a signed commit, serena, a real Go lint, workflow linting (actionlint reaching shellcheck), full control of the container **under the production sandbox policy** (the capability set and pids bound a spawn uses, rendered by the same code), a fork past a lowered pids bound refused cleanly, and bind-mounted writes owned by the spawning uid. (2) A **smoke**: one real session per distinct agent (backend + model) the promotion would put in the image, **plus** the default Claude model (`sdlc.worker_image.smoke_model`) — spawned through the orchestrator's own path, sandboxed in the candidate, with the worker's own argv and the tenant's **pooled credential**, pinned to the fleet node registered from this node (this node's own embedded fleet node, `embedded-<hostname>` — never another node's, though the shared fleet registry lists them all — or the daemon whose registered host is this node's hostname; or `smoke_host` when set), and asked to answer `READY`. (3) The candidate tag must still name the gated build. |
+| **Gate** | (1) The image's **probes** — the same list `make test-worker-image` runs (`deployments/agents/software-factory-worker/probes.go`) — against exactly the built **image ID**, as the uid the spawn runs as, each in a named one-shot container (`quicbaas-oneshot-<id>`) that is force-removed if its run is cut short, so a hung probe does not outlive a failed pass: the toolchain and a signed commit, git refusing a remote URL that carries a credential (`transfer.credentialsInUrl=die` at system scope) while credential helpers and `http.extraHeader` still authenticate, serena, a real Go lint, workflow linting (actionlint reaching shellcheck), full control of the container **under the production sandbox policy** (the capability set and pids bound a spawn uses, rendered by the same code), a fork past a lowered pids bound refused cleanly, and bind-mounted writes owned by the spawning uid. (2) A **smoke**: one real session per distinct agent (backend + model) the promotion would put in the image, **plus** the default smoke, the configured backend and model (`sdlc.worker_image.smoke_backend`, default `claude`, and `smoke_model`) — spawned through the orchestrator's own path, sandboxed in the candidate, with the worker's own argv and the tenant's **pooled credential**, pinned to the fleet node registered from this node (this node's own embedded fleet node, `embedded-<hostname>` — never another node's, though the shared fleet registry lists them all — or the daemon whose registered host is this node's hostname; or `smoke_host` when set), and asked to answer `READY`. (3) The candidate tag must still name the gated build. |
 | **Publish** | With `sdlc.worker_image.registry` set: tag, push (private login with the token from a tenant secret, see below) and record the manifest **digest**. The reference Agents get is `<registry>:<tag>@sha256:<digest>`. Without a registry (**local mode**) it is the local tag, and a local-mode pass refuses to promote at all in a tenant whose fleet has another node (see [Local mode and the fleet](#local-mode-and-the-fleet)). With `Config.Provenance` set (the server built with `server.WithFactoryProvenance`), every released push (the published tag, not the staged `-candidate` the smoke runs on) signs the image's SLSA provenance with the factory key and publishes it as a DSSE referrer of the pushed digest (`sdlc.PublishImageProvenance`); a failed publish fails the push, so no Agent is repointed at an image a [measured launch](../service-plane/architecture.md) would refuse. |
 | **Promote** | Every [Agent](../software-factory/agents.md) that a binding slot (worker, reviewer or triage) references, and whose image is a stale managed image, is repointed at the reference through the agent catalog (`AgentCatalogService.ReplaceAgentImage`). Bindings name Agents and are not rewritten. Each Agent gets one audit entry. |
 
@@ -283,12 +296,22 @@ sdlc:
     registry_username: ""               # push credential: the registry account ...
     registry_token_secret: ""           # ... the tenant secret holding its token (e.g. sdlc/registry/worker-image/token)
     registry_token_tenant: ""           # ... and the tenant whose secrets hold it
-    npm_registry_url: https://registry.npmjs.org
+    npm_registry_url: https://registry.npmjs.org  # must be https; an http URL is refused
     refresh_interval: 24h               # the daily pass — the only time npm is read
     pass_timeout: 1h
-    smoke_model: claude-opus-5-5        # the Claude model every pass must prove
+    smoke_backend: claude               # the backend the default smoke runs on
+    smoke_model: claude-opus-5-5        # the model every pass must prove on it
     smoke_host: ""                      # default: the agent registered from this node
 ```
+
+`npm_registry_url` must be an absolute `https` URL. The versions it answers
+become image tags and build arguments, so no configuration value allows
+plaintext. Configuration validation refuses an
+`sdlc.worker_image.npm_registry_url` that is not an absolute `https` URL (an
+`http` one included), so the daemon does not start until the key is corrected;
+the refusal names the key, not the URL. The registry client refuses such a URL
+too, and it refuses a redirect to any URL that is not `https`, checking the URL
+again after the caller's own redirect check, before the redirect is sent.
 
 Every key is also `QUICBAAS_SDLC_WORKER_IMAGE_*`. The loop starts only on a node
 with the SDLC module and a container engine; the boot log says which is missing.

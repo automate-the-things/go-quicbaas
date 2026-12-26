@@ -18,9 +18,10 @@ package sdlc
 //
 // It is distinct from ReviewerNotIndependentError, which compares the reviewer
 // against the WORKER and is gated on ReviewPolicy.RequireIndependentReviewer.
-// This one is unconditional: Claude Code writes this fleet's code, and no
-// policy setting admits it as a judge of its own family's work (owner ruling
-// 2026-09-13). A binding that names one is refused before a model is spent.
+// This one is unconditional: the family is configured to refuse review
+// (sdlc.inference.families[].refuses_review) because it writes this fleet's
+// code, and no policy setting admits it as a judge of its own family's work
+// (owner ruling 2026-09-13). A binding that names one is refused before a model is spent.
 type ReviewerFamilyRefusedError struct {
 	ProjectID string
 	Agent     string
@@ -29,8 +30,8 @@ type ReviewerFamilyRefusedError struct {
 
 func (e *ReviewerFamilyRefusedError) Error() string {
 	return "sdlc: project " + e.ProjectID + " binds reviewer agent " + e.Agent +
-		" (model family " + e.Family + "), which does not review in this fleet: a review runs " +
-		"on codex or on the local qwen model. Change the seat's agent_id."
+		" (model family " + e.Family + "), which does not review in this fleet " +
+		"(sdlc.inference.families). Change the seat's agent_id."
 }
 
 // Unwrap returns ErrReview, as ReviewerNotIndependentError does: both refuse a

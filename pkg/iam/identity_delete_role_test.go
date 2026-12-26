@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
@@ -23,6 +25,10 @@ type cascadeFaultUserStorage struct {
 	// call with a non-zero offset, to interleave a concurrent change
 	// between cascade pages.
 	beforeListPastFirstPage func()
+	// refuseSystemList, when set, refuses every system-tenant list the way
+	// the qrdb adapter reports go-qrdb's cross-tenant refusal to a tenant
+	// admin: an internal error wrapping the CrossTenantAccess error.
+	refuseSystemList bool
 }
 
 func (f *cascadeFaultUserStorage) ListUsers(ctx context.Context, tenantID string, opts ListOptions) ([]*User, error) {
@@ -32,6 +38,13 @@ func (f *cascadeFaultUserStorage) ListUsers(ctx context.Context, tenantID string
 	}
 	if f.failListPastFirstPage && opts.Offset > 0 {
 		return nil, &dberrors.MessageError{Message: "simulated list failure"}
+	}
+	if f.refuseSystemList && strings.EqualFold(tenantID, SystemTenantID) {
+		return nil, &dberrors.QBError{
+			Code: dberrors.ErrInternal,
+			Op:   "iam.user.qrdb.list",
+			Err:  qrdbsdk.NewCrossTenantAccessError("list users", cascadeTenant, tenantID),
+		}
 	}
 	return f.mockUserStorage.ListUsers(ctx, tenantID, opts)
 }
@@ -121,6 +134,7 @@ func assertRoleExists(t *testing.T, store *IdentityStore, roleID string, want bo
 }
 
 func TestDeleteRole_StripsHoldersAcrossPages(t *testing.T) {
+	t.Parallel()
 	// More holders than the old single 1000-user page, and several cascade
 	// pages, plus a few users holding only another role.
 	const holders = 4*deleteRoleCascadePage + 1
@@ -148,6 +162,7 @@ func TestDeleteRole_StripsHoldersAcrossPages(t *testing.T) {
 }
 
 func TestDeleteRole_StripsHoldersStraddlingPageBoundary(t *testing.T) {
+	t.Parallel()
 	store, users, role, all := newCascadeFixture(t, 2*deleteRoleCascadePage+1)
 	boundary := all[deleteRoleCascadePage-1 : deleteRoleCascadePage+1]
 	grantRole(t, users, boundary, role.ID)
@@ -163,6 +178,7 @@ func TestDeleteRole_StripsHoldersStraddlingPageBoundary(t *testing.T) {
 }
 
 func TestDeleteRole_ExactPageMultipleTerminates(t *testing.T) {
+	t.Parallel()
 	store, users, role, all := newCascadeFixture(t, 2*deleteRoleCascadePage)
 	grantRole(t, users, all, role.ID)
 
@@ -181,6 +197,7 @@ func TestDeleteRole_ExactPageMultipleTerminates(t *testing.T) {
 // shifts down one place in the offset listing; the cascade must still strip
 // the role from every remaining holder before deleting it (#435).
 func TestDeleteRole_ConcurrentUserDeleteBetweenPages(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		deleted int // index into the sorted users of the user deleted mid-cascade
@@ -190,6 +207,7 @@ func TestDeleteRole_ConcurrentUserDeleteBetweenPages(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			store, users, role, all := newCascadeFixture(t, deleteRoleCascadePage+1)
 			grantRole(t, users, all, role.ID)
 			ctx := context.Background()
@@ -215,6 +233,7 @@ func TestDeleteRole_ConcurrentUserDeleteBetweenPages(t *testing.T) {
 }
 
 func TestDeleteRole_ListFailureMidCascadeKeepsRoleForRetry(t *testing.T) {
+	t.Parallel()
 	store, users, role, all := newCascadeFixture(t, 2*deleteRoleCascadePage+1)
 	grantRole(t, users, all, role.ID)
 	users.failListPastFirstPage = true
@@ -242,7 +261,40 @@ func TestDeleteRole_ListFailureMidCascadeKeepsRoleForRetry(t *testing.T) {
 	assertRoleExists(t, store, role.ID, false)
 }
 
+// TestDeleteRole_SystemListRefusedStripsTenantAndDeletes is the tenant
+// admin's delete: go-qrdb refuses the caller the system tenant's user list,
+// and the delete still strips the tenant's own holders and removes the role
+// instead of failing on a tenant the caller cannot write.
+func TestDeleteRole_SystemListRefusedStripsTenantAndDeletes(t *testing.T) {
+	store, users, role, all := newCascadeFixture(t, 3)
+	grantRole(t, users, all, role.ID)
+	users.refuseSystemList = true
+
+	if err := store.DeleteRole(context.Background(), cascadeTenant, role.ID); err != nil {
+		t.Fatalf("DeleteRole with the system list refused: %v", err)
+	}
+	if ids := holderIDs(t, users, role.ID); len(ids) != 0 {
+		t.Errorf("%d tenant users still hold the deleted role", len(ids))
+	}
+	assertRoleExists(t, store, role.ID, false)
+}
+
+// TestDeleteRole_TenantListRefusedKeepsRole: a refusal of the role's own
+// tenant's list is not skipped; the delete fails and the role stays.
+func TestDeleteRole_TenantListRefusedKeepsRole(t *testing.T) {
+	store, users, role, all := newCascadeFixture(t, 1)
+	grantRole(t, users, all, role.ID)
+	users.refuseSystemList = true
+
+	err := store.DeleteRole(context.Background(), SystemTenantID, role.ID)
+	if err == nil {
+		t.Fatal("DeleteRole in the system tenant succeeded, want the refused list")
+	}
+	assertRoleExists(t, store, role.ID, true)
+}
+
 func TestDeleteRole_UpdateFailureOnSecondPageKeepsRoleForRetry(t *testing.T) {
+	t.Parallel()
 	store, users, role, all := newCascadeFixture(t, 2*deleteRoleCascadePage+1)
 	grantRole(t, users, all, role.ID)
 	failing := all[deleteRoleCascadePage]
@@ -272,6 +324,7 @@ func TestDeleteRole_UpdateFailureOnSecondPageKeepsRoleForRetry(t *testing.T) {
 }
 
 func TestMemoryStorage_ListUsers_StableOffsetPages(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryStorage()
 	ctx := context.Background()
 	const n = 11
@@ -312,6 +365,7 @@ func TestMemoryStorage_ListUsers_StableOffsetPages(t *testing.T) {
 }
 
 func TestMemoryStorage_ListUsers_OffsetPastEnd(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryStorage()
 	ctx := context.Background()
 	if err := storage.CreateUser(ctx, &User{
@@ -328,5 +382,96 @@ func TestMemoryStorage_ListUsers_OffsetPastEnd(t *testing.T) {
 	}
 	if len(page) != 0 {
 		t.Errorf("offset past end listed %d users, want 0", len(page))
+	}
+}
+
+// TestDeleteRole_StripsBindingOnlyHolders: a user holding the role only
+// through a binding loses it, while a binding to a role with the same ID in
+// another tenant is kept.
+func TestDeleteRole_StripsBindingOnlyHolders(t *testing.T) {
+	ctx := context.Background()
+	store, _, role, users := newCascadeFixture(t, 1)
+	const otherTenant = "tenant2"
+	if _, err := store.CreateRole(ctx, otherTenant, CreateRoleOptions{ID: role.ID, Name: "Other Cascade Role"}); err != nil {
+		t.Fatalf("CreateRole in %s: %v", otherTenant, err)
+	}
+	holder := users[0]
+	if err := store.AddUserRoleBinding(ctx, cascadeTenant, holder.ID, qrdbsdk.RoleBinding{RoleID: role.ID}); err != nil {
+		t.Fatalf("AddUserRoleBinding: %v", err)
+	}
+	// AddUserRoleBinding refuses a binding into another tenant, so the
+	// cross-tenant binding is seeded below the IdentityStore's rule, as
+	// go-qrdb's own surface could have written it.
+	other := qrdbsdk.RoleBinding{RoleID: role.ID, TenantID: otherTenant}
+	if err := store.updateUserRoleBindings(ctx, cascadeTenant, holder.ID, func(b []qrdbsdk.RoleBinding) ([]qrdbsdk.RoleBinding, error) {
+		return append(b, other), nil
+	}); err != nil {
+		t.Fatalf("seed binding into %s: %v", otherTenant, err)
+	}
+
+	if err := store.DeleteRole(ctx, cascadeTenant, role.ID); err != nil {
+		t.Fatalf("DeleteRole: %v", err)
+	}
+	assertRoleExists(t, store, role.ID, false)
+	got, err := store.ListUserRoleBindings(ctx, cascadeTenant, holder.ID)
+	if err != nil {
+		t.Fatalf("ListUserRoleBindings: %v", err)
+	}
+	if !slices.Equal(got, []qrdbsdk.RoleBinding{other}) {
+		t.Fatalf("bindings after delete = %v, want only %v", got, other)
+	}
+}
+
+// TestDeleteRole_RecreatedRoleIDGrantsNothing: a role recreated with the
+// caller-supplied ID of a deleted one does not reactivate the old binding.
+func TestDeleteRole_RecreatedRoleIDGrantsNothing(t *testing.T) {
+	ctx := context.Background()
+	store, _, _, users := newCascadeFixture(t, 1)
+	const roleID = "reused-role"
+	if _, err := store.CreateRole(ctx, cascadeTenant, CreateRoleOptions{ID: roleID, Name: "Reused"}); err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	if err := store.AddUserRoleBinding(ctx, cascadeTenant, users[0].ID, qrdbsdk.RoleBinding{RoleID: roleID}); err != nil {
+		t.Fatalf("AddUserRoleBinding: %v", err)
+	}
+	if err := store.DeleteRole(ctx, cascadeTenant, roleID); err != nil {
+		t.Fatalf("DeleteRole: %v", err)
+	}
+	if _, err := store.CreateRole(ctx, cascadeTenant, CreateRoleOptions{ID: roleID, Name: "Reused"}); err != nil {
+		t.Fatalf("recreate role: %v", err)
+	}
+	got, err := store.ListUserRoleBindings(ctx, cascadeTenant, users[0].ID)
+	if err != nil {
+		t.Fatalf("ListUserRoleBindings: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("bindings after delete and recreate = %v, want none", got)
+	}
+}
+
+// TestDeleteRole_StripsSystemUserCrossTenantBinding: a system-tenant user
+// bound into the role's tenant loses the binding.
+func TestDeleteRole_StripsSystemUserCrossTenantBinding(t *testing.T) {
+	ctx := context.Background()
+	store, users, role, _ := newCascadeFixture(t, 0)
+	sysUser := &User{TenantID: SystemTenantID, Email: "sys@example.com", Username: "sysuser"}
+	if err := users.CreateUser(ctx, sysUser); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	keep := qrdbsdk.RoleBinding{RoleID: "other-role", TenantID: SystemTenantID}
+	sysUser.RoleBindings = []qrdbsdk.RoleBinding{{RoleID: role.ID, TenantID: cascadeTenant}, keep}
+	if err := users.UpdateUser(ctx, sysUser); err != nil {
+		t.Fatalf("UpdateUser: %v", err)
+	}
+
+	if err := store.DeleteRole(ctx, cascadeTenant, role.ID); err != nil {
+		t.Fatalf("DeleteRole: %v", err)
+	}
+	got, err := store.ListUserRoleBindings(ctx, SystemTenantID, sysUser.ID)
+	if err != nil {
+		t.Fatalf("ListUserRoleBindings: %v", err)
+	}
+	if !slices.Equal(got, []qrdbsdk.RoleBinding{keep}) {
+		t.Fatalf("system user bindings after delete = %v, want only %v", got, keep)
 	}
 }

@@ -75,6 +75,7 @@ func liveFleetPool(t *testing.T) *remoteBackendPool {
 		hostAffinityCfg: config.SchedulerHostAffinityConfig{Mode: config.HostAffinityModeSoft},
 		logger:          strictNoopLogger{},
 		entries:         map[string]*pooledDaemon{},
+		nodeLinkTLS:     constructionNodeLinkTLS,
 	}
 }
 

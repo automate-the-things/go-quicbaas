@@ -11,6 +11,7 @@ import (
 
 	qbcrypto "github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 )
 
 // versionStatusRecordStore serves fixed version-status records; a missing
@@ -88,6 +89,28 @@ func TestGetVersionStatusChecked_EmptyRecordFailsClosed(t *testing.T) {
 			requireStorageErr(t, err)
 		})
 	}
+}
+
+// The versioned-signing guard the KMS manager applies refuses a disabled
+// generation, fails closed on an unreadable record, and lets an enabled or
+// unrecorded generation sign (#3776).
+func TestSigningVersionGuard(t *testing.T) {
+	disabled, err := json.Marshal(&persistedVersionStatus{Status: string(KeyStatusDisabled), DisabledAt: time.Now().UnixNano()})
+	require.NoError(t, err)
+	enabled, err := json.Marshal(&persistedVersionStatus{Status: string(KeyStatusEnabled)})
+	require.NoError(t, err)
+	svc := &kmsServiceImpl{kvStore: &versionStatusRecordStore{data: map[string][]byte{
+		string(versionStatusKey("key-g", 2)): disabled,
+		string(versionStatusKey("key-g", 1)): enabled,
+		string(versionStatusKey("key-g", 3)): []byte("not json"),
+	}}}
+	ctx := context.Background()
+	require.NoError(t, svc.signingVersionGuard(ctx, "key-g", 1))
+	require.NoError(t, svc.signingVersionGuard(ctx, "key-g", 4))
+	require.ErrorIs(t, svc.signingVersionGuard(ctx, "key-g", 2), kms.ErrKeyVersionDisabled)
+	require.ErrorIs(t, svc.signingVersionGuard(ctx, "key-g", 0), kms.ErrKeyVersionDisabled)
+	err = svc.signingVersionGuard(ctx, "key-g", 3)
+	requireStorageErr(t, err)
 }
 
 func TestCryptoSign_PSS_EmptyVersionStatusRecordRefused(t *testing.T) {

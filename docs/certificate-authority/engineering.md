@@ -60,6 +60,13 @@ key usages and SAN rules are go-xkms's and are documented once there:
 - [Certificate types](../../../go-xkms/docs/ca/certificate-types.md)
 - [CA configuration](../../../go-xkms/docs/ca/configuration.md)
 
+The usage of an issue request names a go-xkms profile and adds none:
+`client` is the `client` profile, `server` the `server` profile, and `both`
+the `tls-peer` profile (server and client authentication). `both` never
+issues a server-only certificate. Where the pinned go-xkms release does not
+carry `tls-peer`, `both` is refused with a typed error until the pin does.
+An unknown usage is refused; it does not fall back to `server`.
+
 Who creates a private key, and where, is QuicBaaS's own rule:
 [key-custody.md](key-custody.md).
 
@@ -149,6 +156,21 @@ Client certificates must:
 2. Include `TLS Web Client Authentication` in Extended Key Usage
 3. Not be expired or revoked
 4. Match the identity expected by the server (if CN/SAN verification is enabled)
+
+### One Client Trust-Anchor Set
+
+`security.tls_ca_file` is the only client trust-anchor set. The handshake's
+`ClientCAs` hold it, next to the platform CA, whether the server cert is the
+operator's own or self-issued. That same composed set, the platform CA and
+the `tls_ca_file` certificates together, anchors the RFC 8705
+`tls_client_auth` authenticator, PIV smartcard login and PIV invite
+activation, so a client the handshake accepts is one they accept too.
+
+- A configured `tls_ca_file` that cannot be read, or holds no certificate,
+  stops the boot with a `ClientTrustAnchorsError`.
+- The self-issued CA writes its chain only to the default path
+  (`<data_dir>/certs/ca-chain.crt`). It never overwrites an operator
+  `tls_ca_file`.
 
 ### Raft Inter-Node mTLS
 
