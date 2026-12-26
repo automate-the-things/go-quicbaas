@@ -111,6 +111,7 @@ func TestCertificateGetTLSConfigNotConfigured(t *testing.T) {
 
 func TestCertificateGetTLSConfigDefaultsAndClientAuth(t *testing.T) {
 	h := newCertHandler(t)
+	// is_server + require_client_cert.
 	out, err := h.transformResponse("GetTLSConfig",
 		&certificate.GetTLSConfigRequest{
 			ServerName: "svc", IsServer: true, RequireClientCert: true},
@@ -123,10 +124,35 @@ func TestCertificateGetTLSConfigDefaultsAndClientAuth(t *testing.T) {
 		t.Errorf("server name = %q", cfg.ServerName)
 	}
 	if cfg.MinVersion != tls.VersionTLS13 {
-		t.Errorf("min version = %#x, want TLS 1.3", cfg.MinVersion)
+		t.Errorf("MinVersion = %#x, want TLS 1.3", cfg.MinVersion)
 	}
 	if cfg.ClientAuth != tls.RequireAndVerifyClientCert {
-		t.Errorf("client auth = %v", cfg.ClientAuth)
+		t.Errorf("ClientAuth = %v, want RequireAndVerifyClientCert", cfg.ClientAuth)
+	}
+}
+
+func TestCertificateGetTLSConfigServerNameOnlyIsTLS13(t *testing.T) {
+	h := newCertHandler(t)
+	req := &certificate.GetTLSConfigRequest{ServerName: "svc"}
+
+	args, err := h.transformGetTLSConfigRequest(req)
+	if err != nil {
+		t.Fatalf("transformGetTLSConfigRequest: %v", err)
+	}
+	if _, ok := args["min_version"]; ok {
+		t.Errorf("arguments must not carry min_version, got %v", args)
+	}
+
+	out, err := h.transformResponse("GetTLSConfig", req, map[string]interface{}{"configured": true})
+	if err != nil {
+		t.Fatalf("transformResponse: %v", err)
+	}
+	cfg := out.(*certificate.GetTLSConfigResponse).Config
+	if cfg.MinVersion != tls.VersionTLS13 {
+		t.Errorf("MinVersion = %#x, want TLS 1.3", cfg.MinVersion)
+	}
+	if cfg.ServerName != "svc" {
+		t.Errorf("server name = %q", cfg.ServerName)
 	}
 }
 

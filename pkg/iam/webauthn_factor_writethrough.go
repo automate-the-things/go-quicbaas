@@ -686,7 +686,9 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 
 // registrantHoldsFactor reports whether the registrant's own fido2 factors
 // hold the credential, compared in the stored form webAuthnFactorCredential
-// derives. A listing that fails, or answers with no result, reports false
+// derives. A revoked factor does not count: the factor store keeps its
+// credential index, so it answers "already enrolled" for a credential the
+// registrant no longer holds. A listing that fails, or answers with no result, reports false
 // with the cause, so the caller fails closed: absence of the registrant's
 // factor has to be read, not inferred.
 func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, userID uint64, credentialID []byte) (bool, error) {
@@ -699,7 +701,7 @@ func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, 
 	}
 	want := webAuthnFactorCredential(credentialID)
 	for _, factor := range list.Factors {
-		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && bytes.Equal(factor.Credential, want) {
+		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && factor.RevokedAt == nil && bytes.Equal(factor.Credential, want) {
 			return true, nil
 		}
 	}

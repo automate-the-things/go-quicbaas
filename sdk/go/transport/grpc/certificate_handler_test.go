@@ -14,6 +14,8 @@
 package grpc
 
 import (
+	"context"
+	"crypto/tls"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -132,6 +134,42 @@ func TestCertKeyAlgToProto(t *testing.T) {
 		if got := certKeyAlgToProto(in); got != want {
 			t.Errorf("certKeyAlgToProto(%q) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+func TestCertificateHandler_GetTLSConfig_ReturnsTLS13(t *testing.T) {
+	h := newCertificateHandlerWithServer(t, false)
+
+	cases := []struct {
+		name       string
+		req        *certificate.GetTLSConfigRequest
+		clientAuth tls.ClientAuthType
+	}{
+		{"server name only", &certificate.GetTLSConfigRequest{ServerName: "host"}, tls.NoClientCert},
+		{"server requiring a client certificate",
+			&certificate.GetTLSConfigRequest{ServerName: "host", IsServer: true, RequireClientCert: true},
+			tls.RequireAndVerifyClientCert},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := h.handleRequest(context.Background(), "quicbaas.Certificate", "GetTLSConfig", tc.req)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			resp, ok := out.(*certificate.GetTLSConfigResponse)
+			if !ok || resp.Config == nil {
+				t.Fatalf("expected a GetTLSConfigResponse with a Config, got %#v", out)
+			}
+			if resp.Config.MinVersion != tls.VersionTLS13 {
+				t.Errorf("MinVersion = %#x, want TLS 1.3 (%#x)", resp.Config.MinVersion, tls.VersionTLS13)
+			}
+			if resp.Config.ServerName != "host" {
+				t.Errorf("ServerName = %q, want %q", resp.Config.ServerName, "host")
+			}
+			if resp.Config.ClientAuth != tc.clientAuth {
+				t.Errorf("ClientAuth = %v, want %v", resp.Config.ClientAuth, tc.clientAuth)
+			}
+		})
 	}
 }
 

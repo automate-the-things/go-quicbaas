@@ -52,9 +52,12 @@ The rest of this page is about the path-addressed store.
 
 A DEK is addressed by **path**, not by id. No transport serves the store any
 more (row #1653, R4): the path-addressed CLI verbs, the gRPC `DEKManagement`
-service, the `quicbaas_dek_*` MCP tools and the `/api/v1/kms/deks` REST
-routes are retired. The SDK's `Security().DEK()` and its embedded routes are
-retired next; the store itself stays until the owner's word removes it.
+service, the `quicbaas_dek_*` MCP tools, the `/api/v1/kms/deks` REST
+routes and the embedded transport's `quicbaas.DEK/*` and `quicbaas.KMS/*DEK`
+routes are retired, and no capabilities report advertises the `dek` family.
+The SDK's `Security().DEK()` is retired next, and over the embedded
+transport it already answers unknown method; the store itself stays until
+the owner's word removes it.
 
 ## The safety interlock
 

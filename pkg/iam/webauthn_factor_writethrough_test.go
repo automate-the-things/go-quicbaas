@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -629,6 +630,39 @@ func TestWebAuthnWriteThrough_ReRegisterSameAccountStaysIdempotent(t *testing.T)
 	}
 	if _, err := creds.GetByCredentialID(context.Background(), credID); err != nil {
 		t.Errorf("credential must survive a same-account re-registration: %v", err)
+	}
+}
+
+// TestWebAuthnWriteThrough_RevokedOwnFactorDoesNotCompleteRegistration: the
+// factor store keeps a revoked factor's credential index, so enrolling the
+// credential again answers "already enrolled". The registrant's revoked
+// factor does not count as holding it: the registration is refused and the
+// credential this call wrote is rolled back.
+func TestWebAuthnWriteThrough_RevokedOwnFactorDoesNotCompleteRegistration(t *testing.T) {
+	credID := []byte{4, 5, 6, 7}
+	revokedAt := time.Now().UTC()
+	factors := &fakeUserAuthFactorClient{
+		addErr: &qrdbtransport.FactorAlreadyEnrolledError{
+			Type:     qrdbtransport.FactorTypeFIDO2,
+			FactorID: "factor-1",
+		},
+		listResp: &qrdbtransport.AuthFactorListResponse{Factors: []qrdbtransport.AuthFactorRecord{{
+			ID:         "factor-1",
+			Type:       string(qrdbtransport.FactorTypeFIDO2),
+			Credential: []byte(webAuthnCredentialLookupKey(credID)),
+			RevokedAt:  &revokedAt,
+		}}, Total: 1},
+	}
+	wt, users, creds := newTestWriteThrough(t, factors)
+	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
+
+	saveErr := wt.Save(context.Background(), testCredential(42, credID))
+	var typed *WebAuthnCredentialOwnedElsewhereError
+	if !errors.As(saveErr, &typed) || !typed.Compensated {
+		t.Fatalf("error = %T (%v), want a compensated *WebAuthnCredentialOwnedElsewhereError", saveErr, saveErr)
+	}
+	if _, err := creds.GetByCredentialID(context.Background(), credID); err == nil {
+		t.Error("a registration whose factor is revoked must not keep the credential")
 	}
 }
 

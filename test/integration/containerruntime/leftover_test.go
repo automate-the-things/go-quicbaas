@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -188,9 +189,28 @@ func reclaimAll(config *containerruntime.RuntimeConfig) {
 	}
 }
 
+// lockedBuffer is a bytes.Buffer that a test may read while the os/exec
+// copy goroutine writes to it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // waitForOwnerReport waits for the owner's owner.json, failing if the owner
 // exits first.
-func waitForOwnerReport(t *testing.T, dir string, exited <-chan error, stderr *bytes.Buffer) ownerReport {
+func waitForOwnerReport(t *testing.T, dir string, exited <-chan error, stderr *lockedBuffer) ownerReport {
 	t.Helper()
 	path := filepath.Join(dir, "owner.json")
 	deadline := time.Now().Add(testTimeout)
@@ -230,7 +250,7 @@ func TestReclaimLeftover_ContainerOfAKilledOwner(t *testing.T) {
 				leftoverOwnerImageEnv+"="+image,
 				leftoverOwnerModeEnv+"="+mode,
 			)
-			var stderr bytes.Buffer
+			var stderr lockedBuffer
 			cmd.Stderr = &stderr
 			require.NoError(t, cmd.Start())
 			exited := make(chan error, 1)
@@ -323,7 +343,7 @@ func killedOwnerContainer(t *testing.T, mode string) (*containerruntime.RuntimeC
 		leftoverOwnerImageEnv+"="+image,
 		leftoverOwnerModeEnv+"="+mode,
 	)
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	require.NoError(t, cmd.Start())
 	exited := make(chan error, 1)

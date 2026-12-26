@@ -152,8 +152,7 @@ type GetCACertificateResponse struct {
 	Identity         string `json:"identity"`
 }
 
-// GetTLSConfigRequest contains parameters for TLS configuration. The
-// configuration is always TLS 1.3, so there is no version to ask for.
+// GetTLSConfigRequest contains parameters for TLS configuration.
 type GetTLSConfigRequest struct {
 	ServerName        string `json:"server_name,omitempty"`
 	RequireClientCert bool   `json:"require_client_cert,omitempty"`

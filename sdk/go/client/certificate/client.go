@@ -161,7 +161,7 @@ type GetCABundleResponse struct {
 }
 
 // GetTLSConfigRequest contains parameters for TLS configuration. The
-// configuration is always TLS 1.3, so there is no version to ask for.
+// configuration is TLS 1.3 only, so the request names no version.
 type GetTLSConfigRequest struct {
 	ServerName        string `json:"server_name,omitempty"`
 	RequireClientCert bool   `json:"require_client_cert,omitempty"`
@@ -384,6 +384,8 @@ func (c *client) GetTLSConfig(ctx context.Context, req *GetTLSConfigRequest) (*G
 		return nil, errors.NewInvalidInput("certificate.GetTLSConfig", "context is required")
 	}
 
+	// A nil request is a request with no option set; every transport
+	// handler needs a request value to convert.
 	if req == nil {
 		req = &GetTLSConfigRequest{}
 	}

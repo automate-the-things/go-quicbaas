@@ -94,7 +94,7 @@ func (m *Module) mcpToolHandler(spec mcpapi.ToolSpec) mcpserver.ToolHandlerFunc 
 			return mcpapi.ToolErrorResult(m.log, spec.Name, &SurfaceComposingError{Surface: "mcp surface"}), nil
 		}
 
-		result, err := backend.InvokeTool(ctx, spec.Name, req.GetArguments())
+		result, err := backend.InvokeTool(ctx, spec.Name, mcpapi.ToolArguments(spec.Name, req))
 		if err != nil {
 			return mcpapi.ToolErrorResult(m.log, spec.Name, err), nil
 		}

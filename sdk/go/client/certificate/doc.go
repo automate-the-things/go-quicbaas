@@ -83,7 +83,9 @@
 //
 // # TLS Configuration
 //
-// Get a pre-configured TLS 1.3 configuration:
+// Get a pre-configured TLS configuration. The configuration is TLS 1.3 only:
+// the request takes no version, and the returned Config has a minimum of
+// TLS 1.3.
 //
 //	resp, err := client.GetTLSConfig(ctx, &certificate.GetTLSConfigRequest{
 //	    ServerName:        "api.example.com",

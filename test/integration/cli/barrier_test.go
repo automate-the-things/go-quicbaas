@@ -1283,7 +1283,8 @@ func TestBarrierInitStatusUnseal_AllStrategies(t *testing.T) {
 // of the mutation matrix.
 func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
 	runForBarrierTransports(t, "NoneRejectsPINs", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-		stdout, stderr, err := runner.Run(BarrierInitNoneRejectsPINsCommand("SO123", "USR123"))
+		stdout, stderr, err := runner.Run(BarrierInitNoneRejectsPINsCommand(
+			filepath.Join(t.TempDir(), "so.pin"), filepath.Join(t.TempDir(), "user.pin")))
 		require.Errorf(t, err, "barrier init --barrier-strategy=none with PINs must fail: stdout=%s", stdout)
 		combined := stdout + stderr
 		assert.Containsf(t, combined, "barrier-strategy=none",
@@ -1293,30 +1294,108 @@ func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
 	})
 }
 
-// TestBarrierInit_ShamirRequiresParams exercises the required-flag
-// matrix for init-shamir.
-func TestBarrierInit_ShamirRequiresParams(t *testing.T) {
-	cases := []string{"--passphrase", "--threshold", "--total"}
-	for _, omit := range cases {
-		omit := omit
-		t.Run("omit_"+strings.TrimPrefix(omit, "--"), func(t *testing.T) {
-			runForBarrierTransports(t, omit, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-				stdout, stderr, err := runner.Run(BarrierInitShamirMissingFlagCommand(omit))
-				require.Errorf(t, err,
-					"init-shamir without %s must fail: stdout=%s stderr=%s", omit, stdout, stderr)
-				assert.Containsf(t, stdout+stderr, strings.TrimPrefix(omit, "--"),
-					"error must mention omitted flag %s", omit)
-			})
+// TestBarrierInitShamirRemoved pins #1830: the CLI has no system init-shamir
+// verb on any of the six transports (grpc, rest, quic, mcp, unix, embedded).
+func TestBarrierInitShamirRemoved(t *testing.T) {
+	runForBarrierTransports(t, "init_shamir_removed", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
+		stdout, stderr, err := runner.Run(BarrierInitShamirRemovedCommand())
+		require.Errorf(t, err, "barrier init-shamir must fail: stdout=%s stderr=%s", stdout, stderr)
+		assert.Containsf(t, stdout+stderr, "unknown",
+			"the removed verb must fail as unknown: stdout=%s stderr=%s", stdout, stderr)
+	})
+
+	// The verb fails at command parsing, so the embedded cell needs no daemon.
+	t.Run("embedded/init_shamir_removed", func(t *testing.T) {
+		runner := &TestRunner{
+			t:         t,
+			binary:    getQuicBaaSBinary(),
+			transport: TransportEmbedded,
+			baseArgs:  []string{"--transport", "embedded"},
+		}
+		stdout, stderr, err := runner.Run(BarrierInitShamirRemovedCommand())
+		require.Errorf(t, err, "barrier init-shamir must fail: stdout=%s stderr=%s", stdout, stderr)
+		assert.Containsf(t, stdout+stderr, "unknown",
+			"the removed verb must fail as unknown: stdout=%s stderr=%s", stdout, stderr)
+	})
+}
+
+// barrierEmbeddedTimeout bounds one embedded CLI call: each call boots its own
+// in-process node (first boot and leader election) before the verb runs.
+const barrierEmbeddedTimeout = 90 * time.Second
+
+// newBarrierEmbeddedRunner returns a runner for the embedded transport. Each
+// CLI call on it starts a fresh in-process node whose system barrier is a
+// sealed passphrase barrier with an unknown root secret, so one call can
+// prove a verb's dispatch but no state carries from one call to the next.
+func newBarrierEmbeddedRunner(t *testing.T) *TestRunner {
+	t.Helper()
+	return &TestRunner{
+		t:         t,
+		binary:    getQuicBaaSBinary(),
+		transport: TransportEmbedded,
+		baseArgs:  []string{"--transport", "embedded"},
+	}
+}
+
+// TestBarrierEmbeddedDispatch is the embedded cell of the barrier suite: every
+// system barrier verb the CLI carries reaches go-qrdb's barrier through
+// Security().Barrier() on the embedded transport. Status and seal succeed on
+// the node's sealed barrier; unseal, unseal-shares, rekey and the recovery
+// verbs are refused by go-qrdb's seal package ("qrdb/seal: ..."), which only
+// an in-process dispatch to go-qrdb's BarrierClient can return.
+func TestBarrierEmbeddedDispatch(t *testing.T) {
+	embedded := func(cmd CommandDef) CommandDef {
+		cmd.Timeout = barrierEmbeddedTimeout
+		return cmd
+	}
+	const qrdbSeal = "qrdb/seal:"
+
+	t.Run("embedded/status", func(t *testing.T) {
+		runner := newBarrierEmbeddedRunner(t)
+		stdout, stderr, err := runner.Run(embedded(BarrierStatusJSONCommand()))
+		require.NoErrorf(t, err, "barrier status --output json: stderr=%s", stderr)
+		start := strings.Index(stdout, "{")
+		require.GreaterOrEqualf(t, start, 0, "status printed no JSON object: %s", stdout)
+		var snap barrierStatusSnapshot
+		require.NoErrorf(t, json.Unmarshal(bytes.TrimSpace([]byte(stdout[start:])), &snap),
+			"decode JSON: %s", stdout)
+		assert.True(t, snap.Sealed, "a fresh embedded node's barrier is sealed: %+v", snap)
+		assert.Equal(t, "passphrase", snap.Strategy, "embedded barrier strategy: %+v", snap)
+	})
+
+	t.Run("embedded/seal", func(t *testing.T) {
+		runner := newBarrierEmbeddedRunner(t)
+		stdout, stderr, err := runner.Run(embedded(BarrierSealAssumeYesCommand()))
+		require.NoErrorf(t, err, "barrier seal -y: stdout=%s stderr=%s", stdout, stderr)
+	})
+
+	refused := []struct {
+		name string
+		cmd  func(t *testing.T) CommandDef
+	}{
+		{"unseal", func(*testing.T) CommandDef { return BarrierUnsealCommand("not-the-root-secret") }},
+		{"unseal_shares", func(t *testing.T) CommandDef {
+			return BarrierUnsealSharesFileCommand(writeBarrierSharesFile(t, t.TempDir(),
+				[]string{"c2hhcmUx", "c2hhcmUy"}))
+		}},
+		{"rekey", func(*testing.T) CommandDef { return BarrierRekeyCommand(2, 3) }},
+		{"recovery_generate", func(*testing.T) CommandDef { return BarrierRecoveryGenerateCommand(2, 3) }},
+		{"recovery_recover", func(*testing.T) CommandDef {
+			return BarrierRecoveryRecoverCommand([]string{"a2V5MQ==", "a2V5Mg=="})
+		}},
+	}
+	for _, tc := range refused {
+		tc := tc
+		t.Run("embedded/"+tc.name, func(t *testing.T) {
+			runner := newBarrierEmbeddedRunner(t)
+			stdout, stderr, err := runner.Run(embedded(tc.cmd(t)))
+			require.Errorf(t, err, "barrier %s on a sealed embedded node must be refused: stdout=%s stderr=%s",
+				tc.name, stdout, stderr)
+			assert.Containsf(t, stdout+stderr, qrdbSeal,
+				"barrier %s must be refused by go-qrdb's barrier, not before it: stdout=%s stderr=%s",
+				tc.name, stdout, stderr)
 		})
 	}
-	t.Run("threshold_exceeds_total", func(t *testing.T) {
-		runForBarrierTransports(t, "threshold_exceeds_total", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-			stdout, stderr, err := runner.Run(BarrierInitShamirThresholdExceedsTotalCommand())
-			require.Errorf(t, err, "init-shamir threshold>total must fail")
-			assert.Containsf(t, stdout+stderr, "--threshold cannot exceed --total",
-				"missing canonical error message: stdout=%s stderr=%s", stdout, stderr)
-		})
-	})
 }
 
 // TestBarrierInit_InvalidStrategy asserts the unknown-strategy
@@ -1351,18 +1430,19 @@ func TestBarrierInit_SoftwareMissingSecret(t *testing.T) {
 // TestBarrierInit_SoloPinRejected asserts the dual-control rule.
 func TestBarrierInit_SoloPinRejected(t *testing.T) {
 	cases := []struct {
-		flag  string
-		value string
+		name string
+		so   string
+		user string
 	}{
-		{"--so-pin", "lonely-so"},
-		{"--user-pin", "lonely-user"},
+		{"so-pin", "lonely-so", ""},
+		{"user-pin", "", "lonely-user"},
 	}
 	for _, c := range cases {
 		c := c
-		t.Run(strings.TrimPrefix(c.flag, "--"), func(t *testing.T) {
-			runForBarrierTransports(t, c.flag, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-				stdout, stderr, err := runner.Run(BarrierInitSoloPinCommand(c.flag, c.value))
-				require.Errorf(t, err, "barrier init with solo %s must fail", c.flag)
+		t.Run(c.name, func(t *testing.T) {
+			runForBarrierTransports(t, "--"+c.name, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
+				stdout, stderr, err := runner.Run(BarrierInitSoloPinCommand(c.so, c.user))
+				require.Errorf(t, err, "barrier init with a solo %s must fail", c.name)
 				assert.Containsf(t, stdout+stderr, "requires",
 					"dual-control error missing: stdout=%s stderr=%s", stdout, stderr)
 			})
@@ -1631,7 +1711,7 @@ func TestBarrierRekey_Dispatch(t *testing.T) {
 			noPinOut, noPinErr)
 
 		// The canonical rekey surface is SHARE-FREE: no secret travels on
-		// the request (`barrier rekey [--so-pin] [--threshold N --total M]`).
+		// the request (`barrier rekey [--so-pin-file <path>|-] [--threshold N --total M]`).
 		// Send a well-formed 2-of-3 pair so every transport-side validator
 		// (REST/gRPC handlers require threshold/total > 0) passes and the
 		// request reaches the qrdb backend, which rejects a passphrase

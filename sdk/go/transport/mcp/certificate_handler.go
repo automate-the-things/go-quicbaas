@@ -351,6 +351,7 @@ func (h *certificateHandler) transformGetTLSConfigResponse(req, resp interface{}
 		r = &certificate.GetTLSConfigRequest{}
 	}
 
+	// The configuration is TLS 1.3 only.
 	cfg := &tls.Config{
 		ServerName: r.ServerName,
 		MinVersion: tls.VersionTLS13,

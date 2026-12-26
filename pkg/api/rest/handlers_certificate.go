@@ -16,7 +16,9 @@
 package rest
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -381,8 +383,6 @@ func (s *Server) HandleGetCACertificate(w http.ResponseWriter, r *http.Request) 
 }
 
 // HandleGetTLSConfig handles POST /v1/certificate/tls-config - Get TLS configuration.
-// The configuration is TLS 1.3. A request that names a version (min_version) is
-// refused as any other unknown field is.
 func (s *Server) HandleGetTLSConfig(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -393,16 +393,24 @@ func (s *Server) HandleGetTLSConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
+	// An empty body is a request with no option set. A non-empty body is one
+	// JSON object with only the request's own fields and nothing after it:
+	// the configuration is TLS 1.3 only, so a body that still names
+	// min_version is refused rather than ignored.
 	var req GetTLSConfigRESTRequest
 	if len(body) > 0 {
-		// The syntax check covers the whole body; the strict decode then
-		// refuses a field the request does not define.
-		if !json.Valid(body) {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+				RespondBadRequest(w, r, "unknown field "+field)
+				return
+			}
 			RespondBadRequest(w, r, "invalid JSON body")
 			return
 		}
-		if err := decodeStrictJSON(body, &req); err != nil {
-			RespondBadRequest(w, r, "invalid JSON body: "+err.Error())
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			RespondBadRequest(w, r, "invalid JSON body: trailing data after the request")
 			return
 		}
 	}

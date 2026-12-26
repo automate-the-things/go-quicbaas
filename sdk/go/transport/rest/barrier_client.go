@@ -27,7 +27,7 @@ import (
 // withSecretHop, so the transport refuses any redirect hop and any non-https
 // hop before the secret is sent: BarrierInitialize, BarrierUnseal,
 // BarrierUnsealWithShare, BarrierUnsealWithShares, BarrierSeal,
-// BarrierInitializeShamir, BarrierRekey, BarrierGenerateRecoveryKeys,
+// BarrierRekey, BarrierGenerateRecoveryKeys,
 // BarrierRecoverWithKeys, BarrierGenerateRootToken, ShareClaimComplete and
 // RecoveryShareClaimComplete (whose responses carry a Shamir share).
 type BarrierClient struct {
@@ -243,22 +243,14 @@ func (b *BarrierClient) BarrierStatus(ctx context.Context) (*qrdbtransport.Barri
 	return &resp, nil
 }
 
-// BarrierInitializeShamir maps to POST /v1/barrier/shamir/initialize.
-func (b *BarrierClient) BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-	ctx = withSecretHop(ctx, "BarrierInitializeShamir")
-	ctx, soPIN, release, err := bindRequestSOPIN(ctx, "BarrierInitializeShamir", req.SOPin)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	body := *req
-	body.SOPin = soPIN
-
-	var resp qrdbtransport.BarrierInitializeShamirResponse
-	if err := b.doJSONResult(ctx, "BarrierInitializeShamir", http.MethodPost, "/v1/barrier/shamir/initialize", &body, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+// BarrierInitializeShamir is removed (#1830):
+// go-quicbaas serves no system init-shamir route, so the call fails with
+// CodeUnimplemented before any request is built or sent. The method stays
+// only because go-qrdb's transport.BarrierClient still declares it; a
+// Shamir barrier is brought up by the M-of-N ceremony.
+func (b *BarrierClient) BarrierInitializeShamir(context.Context, *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+	return nil, errors.New(errors.CodeUnimplemented, "rest.BarrierInitializeShamir",
+		"go-quicbaas serves no system init-shamir verb (#1830); initialise a Shamir barrier through the ceremony")
 }
 
 // BarrierUnsealWithShare maps to POST /v1/barrier/shamir/unseal-share.

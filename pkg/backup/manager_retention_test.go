@@ -78,6 +78,50 @@ func TestBackupManager_ApplyRetentionPolicy_MaxBackups(t *testing.T) {
 	assert.Len(t, list.Backups, 3)
 }
 
+// TestBackupManager_ApplyRetentionPolicy_MaxBackupsDeletesTheOldest gives the
+// backups that list first by id the oldest times, so a retention pass that
+// trusts the id order keeps the wrong ones.
+func TestBackupManager_ApplyRetentionPolicy_MaxBackupsDeletesTheOldest(t *testing.T) {
+	manager, _, mockBackend := setupTestBackupManager(t)
+
+	ctx := context.Background()
+
+	manager.config.Schedule = &ScheduleConfig{
+		RetentionPolicy: &RetentionPolicy{
+			MaxBackups: 3,
+		},
+	}
+
+	for i := 0; i < 5; i++ {
+		_, err := manager.CreateBackup(ctx, BackupTypeFull)
+		require.NoError(t, err)
+	}
+
+	// ListBackups orders by id; make that order oldest first.
+	list, err := manager.ListBackups(ctx, 100)
+	require.NoError(t, err)
+	require.Len(t, list.Backups, 5)
+
+	now := time.Now()
+	ids := make([]string, len(list.Backups))
+	for i, backup := range list.Backups {
+		ids[i] = backup.ID
+		updateBackupTimestamp(t, mockBackend, backup.ID, now.Add(-time.Duration(5-i)*time.Minute))
+	}
+
+	err = manager.ApplyRetentionPolicy(ctx)
+	require.NoError(t, err)
+
+	list, err = manager.ListBackups(ctx, 100)
+	require.NoError(t, err)
+
+	kept := make([]string, 0, len(list.Backups))
+	for _, backup := range list.Backups {
+		kept = append(kept, backup.ID)
+	}
+	assert.ElementsMatch(t, ids[2:], kept, "the three newest backups are kept")
+}
+
 func TestBackupManager_ApplyRetentionPolicy_MaxAge(t *testing.T) {
 	manager, _, mockBackend := setupTestBackupManager(t)
 

@@ -243,16 +243,13 @@ func (s *Server) GetCACertificate(ctx context.Context, req *pb.GetCACertificateR
 	}, nil
 }
 
-// GetTLSConfig returns a TLS 1.3 configuration for secure communications. A
-// request with a field the message does not define, such as the removed
-// min_version, is refused rather than answered as if it had not asked.
+// GetTLSConfig returns a TLS configuration for secure communications.
 func (s *Server) GetTLSConfig(ctx context.Context, req *pb.GetTLSConfigRequest) (*pb.GetTLSConfigResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is nil")
 	}
-	if unknown := req.ProtoReflect().GetUnknown(); len(unknown) > 0 {
-		number, _, _ := protowire.ConsumeTag(unknown)
-		return nil, status.Errorf(codes.InvalidArgument, "GetTLSConfig: unknown field number %d", number)
+	if err := refuseRetiredTLSConfigFields(req); err != nil {
+		return nil, err
 	}
 
 	// Get certificate service
@@ -284,6 +281,34 @@ func (s *Server) GetTLSConfig(ctx context.Context, req *pb.GetTLSConfigRequest) 
 		IsServer:          req.IsServer,
 		Timestamp:         timestamppb.New(now),
 	}, convertTLSConfigToPEM(resp)
+}
+
+// retiredTLSConfigMinVersionField is the number GetTLSConfigRequest.min_version
+// had before it was removed. The configuration is TLS 1.3 only; a client built
+// from the old proto still sends the field, which arrives as an unknown field.
+const retiredTLSConfigMinVersionField protowire.Number = 4
+
+// refuseRetiredTLSConfigFields refuses a request that still carries the
+// removed min_version field, and a request whose unknown bytes are malformed.
+// Every other unknown field is passed over.
+func refuseRetiredTLSConfigFields(req *pb.GetTLSConfigRequest) error {
+	unknown := req.ProtoReflect().GetUnknown()
+	for len(unknown) > 0 {
+		number, kind, n := protowire.ConsumeTag(unknown)
+		if n < 0 {
+			return status.Error(codes.InvalidArgument, protowire.ParseError(n).Error())
+		}
+		if number == retiredTLSConfigMinVersionField {
+			return status.Error(codes.InvalidArgument,
+				"min_version is not a field of GetTLSConfigRequest: the configuration is TLS 1.3 only")
+		}
+		m := protowire.ConsumeFieldValue(number, kind, unknown[n:])
+		if m < 0 {
+			return status.Error(codes.InvalidArgument, protowire.ParseError(m).Error())
+		}
+		unknown = unknown[n+m:]
+	}
+	return nil
 }
 
 // =============================================================================

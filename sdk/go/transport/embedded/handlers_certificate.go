@@ -235,7 +235,16 @@ func handleCertGetTLSConfig(ctx context.Context, svc service.QuicBaaS, req inter
 		RequireClientCert: sdkReq.RequireClientCert,
 		IsServer:          sdkReq.IsServer,
 	}
-	return certSvc.GetTLSConfig(ctx, svcReq)
+	resp, err := certSvc.GetTLSConfig(ctx, svcReq)
+	if err != nil {
+		return nil, err
+	}
+	// The SDK client expects its own response type; the service's Config,
+	// which is TLS 1.3 only, reaches the caller unchanged.
+	if resp == nil {
+		return nil, nil
+	}
+	return &certclient.GetTLSConfigResponse{Config: resp.Config}, nil
 }
 
 func handleCertIsInitialized(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {

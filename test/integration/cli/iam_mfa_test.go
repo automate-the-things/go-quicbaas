@@ -39,7 +39,7 @@ func TestIAMMFAStatus(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-status")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		statusCmd := IAMMFAStatusCommand(tenantID, userID)
@@ -69,7 +69,7 @@ func TestIAMMFAStatusJSON(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-json")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		statusCmd := CommandDef{
@@ -111,7 +111,7 @@ func TestIAMMFAEnroll(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-enroll")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			// Disable MFA to clean up state
@@ -150,7 +150,7 @@ func TestIAMMFAEnrollWithMethod(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-method")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
@@ -198,7 +198,7 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-verify")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
@@ -261,7 +261,7 @@ func TestIAMMFADisableNotEnrolled(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-dis-nop")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		disableCmd := IAMMFADisableCommand(tenantID, userID)
@@ -306,7 +306,7 @@ func TestIAMMFABackupCodesStatus(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-bcs")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
@@ -358,7 +358,7 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-bcj")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		statusCmd := CommandDef{
@@ -397,7 +397,7 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-bcg")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
@@ -462,7 +462,7 @@ func TestIAMMFALifecycle(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-life")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		// Step 1: Check initial MFA status (should not be enabled)
