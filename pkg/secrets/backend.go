@@ -146,6 +146,14 @@ type ReadVersion struct {
 // conditional on the path's absence, so two writers that both observed an
 // absent path (concurrent first-time ensures on different nodes) cannot
 // both publish: the check is part of the write's guarded mutation.
+
+// RollbackVersioner is a Backend whose rollback reports the version it stored.
+type RollbackVersioner interface {
+	// RollbackVersion stores the data and metadata of a previous version as a
+	// new version and returns the version the backend assigned to it.
+	RollbackVersion(ctx context.Context, path string, version int) (int, error)
+}
+
 type AbsentConditionalBackend interface {
 	// StoreVersionIfAbsent stores a new version only while the path has no
 	// current, undeleted record. Otherwise it stores nothing and returns

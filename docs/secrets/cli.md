@@ -221,6 +221,7 @@ quicbaas secrets get-prefix <prefix> [flags]
 |------|------|----------|---------|-------------|
 | `--include-data` | bool | No | true | Include secret data in response |
 | `--limit` | int | No | 100 | Maximum secrets to return (1-1000) |
+| `--cursor` | string | No | - | Continue after the page that returned this cursor |
 
 ### Examples
 
@@ -298,7 +299,8 @@ quicbaas secrets list [flags]
 | Flag | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
 | `--prefix` | string | No | - | Filter by path prefix |
-| `--limit` | int | No | 100 | Maximum results (1-1000) |
+| `--limit` | int | No | 100 | Maximum results (1-1000); the `rest` transport returns every page |
+| `--cursor` | string | No | - | Continue after the page that returned this cursor; not taken by the `rest` transport, which needs none |
 
 ### Examples
 
@@ -914,6 +916,7 @@ quicbaas secrets list
 ##### Flags
 - `--prefix string`: Filter by path prefix
 - `--limit int`: Maximum number of secrets to return (default: 100)
+- `--cursor string`: Continue after the page that returned this cursor
 - `--output string`: Output format (json, yaml, table) (default: "table")
 
 ##### Examples
@@ -1035,7 +1038,7 @@ quicbaas secrets rollback database/prod --version 2
 
 - Secrets are automatically encrypted before storage
 - Each secret can have multiple key-value pairs
-- TTL causes automatic deletion after expiration
+- After the TTL the secret is no longer returned; its record stays until it is deleted
 - Soft-deleted secrets can be recovered by fetching previous version
 - Permanent deletion (destroy) is irreversible
 - Rollback creates a new version with the old data

@@ -42,6 +42,7 @@ var (
 	secretsVersion     uint64
 	secretsPrefix      string
 	secretsLimit       int
+	secretsCursor      string
 	secretsOutputFmt   string
 	secretsPermanent   bool
 	secretsAllVersions bool
@@ -266,6 +267,7 @@ Examples:
 
 	cmd.Flags().StringVar(&secretsPrefix, "prefix", "", "Filter by path prefix")
 	cmd.Flags().IntVar(&secretsLimit, "limit", 100, "Maximum number of secrets to return")
+	cmd.Flags().StringVar(&secretsCursor, "cursor", "", "Continue after the page that returned this cursor")
 
 	return cmd
 }
@@ -281,14 +283,10 @@ func runSecretsListCommand(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	filter := make(map[string]string)
-	if secretsPrefix != "" {
-		filter["prefix"] = secretsPrefix
-	}
-
 	req := &service.ListSecretsRequest{
+		Prefix: secretsPrefix,
 		Limit:  secretsLimit,
-		Filter: filter,
+		Cursor: secretsCursor,
 	}
 
 	resp, err := executeSecretsList(ctx, client, req)
@@ -765,6 +763,9 @@ func formatSecretsListResponse(resp *service.ListSecretsResponse, format string,
 				secret.UpdatedAt.Format(time.RFC3339))
 		}
 		fmt.Fprintf(tw, "\nTotal: %d secrets\n", len(resp.Secrets))
+		if resp.HasMore {
+			fmt.Fprintf(tw, "More results available (use --cursor %s)\n", resp.NextCursor)
+		}
 		return tw.Flush()
 
 	default:
@@ -772,6 +773,9 @@ func formatSecretsListResponse(resp *service.ListSecretsResponse, format string,
 			fmt.Fprintf(w, "%s (v%d)\n", secret.SecretID, secret.CurrentVersion)
 		}
 		fmt.Fprintf(w, "\nTotal: %d secrets\n", len(resp.Secrets))
+		if resp.HasMore {
+			fmt.Fprintf(w, "More results available (use --cursor %s)\n", resp.NextCursor)
+		}
 		return nil
 	}
 }
@@ -1031,6 +1035,7 @@ Examples:
 
 	cmd.Flags().BoolVar(&secretsIncludeData, "include-data", true, "Include secret data in response")
 	cmd.Flags().IntVar(&secretsLimit, "limit", 100, "Maximum number of secrets to return")
+	cmd.Flags().StringVar(&secretsCursor, "cursor", "", "Continue after the page that returned this cursor")
 
 	return cmd
 }
@@ -1052,6 +1057,7 @@ func runSecretsGetPrefixCommand(cmd *cobra.Command, args []string) error {
 		Prefix:      prefix,
 		IncludeData: secretsIncludeData,
 		Limit:       secretsLimit,
+		Cursor:      secretsCursor,
 	}
 
 	resp, err := executeSecretsGetByPrefix(ctx, client, req)
@@ -1203,7 +1209,7 @@ func formatSecretsGetPrefixResponse(resp *service.GetSecretsByPrefixResponse, fo
 		}
 		fmt.Fprintf(tw, "\nTotal: %d secrets\n", resp.TotalCount)
 		if resp.HasMore {
-			fmt.Fprintf(tw, "More results available (use --cursor)\n")
+			fmt.Fprintf(tw, "More results available (use --cursor %s)\n", resp.NextCursor)
 		}
 		return tw.Flush()
 
@@ -1212,6 +1218,9 @@ func formatSecretsGetPrefixResponse(resp *service.GetSecretsByPrefixResponse, fo
 			fmt.Fprintf(w, "%s\n", path)
 		}
 		fmt.Fprintf(w, "\nTotal: %d secrets\n", resp.TotalCount)
+		if resp.HasMore {
+			fmt.Fprintf(w, "More results available (use --cursor %s)\n", resp.NextCursor)
+		}
 		return nil
 	}
 }

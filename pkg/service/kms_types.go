@@ -982,7 +982,8 @@ type ListSecretsRequest struct {
 	// Cursor is the pagination cursor
 	Cursor string `json:"cursor,omitempty"`
 
-	// Filter optionally filters by tags, owner, etc.
+	// Filter carries the path prefix under ListSecretsFilterPrefix when Prefix
+	// is empty. No other key is applied.
 	Filter map[string]string `json:"filter,omitempty"`
 }
 
@@ -2462,7 +2463,8 @@ type WatchSecretsRequest struct {
 	// Prefix is the path prefix to watch (e.g., "/apps/myapp/")
 	Prefix string `json:"prefix"`
 
-	// StartVersion starts watching from this version (0 for current)
+	// StartVersion must be 0: a watch starts from the current state, and any
+	// other value is refused
 	StartVersion int64 `json:"start_version,omitempty"`
 }
 

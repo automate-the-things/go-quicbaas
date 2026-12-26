@@ -320,6 +320,9 @@ func nextSecretRotation(previous time.Time, interval time.Duration, now time.Tim
 // rotateDueSecret rotates the secret at path as the scan read it: data and
 // metadata, under lifetime, the path's lifetime read before them.
 func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, lifetime string, now time.Time) error {
+	if secretExpired(metadata, now) {
+		return nil // no reader can get the secret: a new value serves nobody
+	}
 	interval, err := time.ParseDuration(metadata[secretRotationIntervalKey])
 	if err != nil || interval <= 0 {
 		return &SecretRotationIntervalError{Path: path, Interval: metadata[secretRotationIntervalKey]}

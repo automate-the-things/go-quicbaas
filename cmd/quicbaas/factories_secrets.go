@@ -104,9 +104,17 @@ func (c *restSecretsClient) DeleteSecret(ctx context.Context, req *service.Delet
 	return &service.DeleteSecretResponse{SecretID: req.SecretID, Deleted: true}, nil
 }
 
-// ListSecrets lists secret paths under req.Prefix. The REST route does not
-// paginate through the SDK, so Limit and Cursor are not forwarded.
+// listFilterPrefix is the list filter key that carries the path prefix
+// (pkg/service.ListSecretsFilterPrefix).
+const listFilterPrefix = "prefix"
+
+// ListSecrets lists every secret path under req.Prefix. The SDK walks the pages
+// itself, so Limit is not forwarded, no cursor is ever returned, and a cursor
+// from another transport is refused rather than ignored.
 func (c *restSecretsClient) ListSecrets(ctx context.Context, req *service.ListSecretsRequest) (*service.ListSecretsResponse, error) {
+	if req.Cursor != "" {
+		return nil, &UnsupportedTransportError{Transport: "rest-list-cursor"}
+	}
 	resp, err := c.sdk.Security().Secrets().List(ctx, req.Prefix)
 	if err != nil {
 		return nil, err
@@ -302,6 +310,9 @@ func (c *mcpSecretsClient) ListSecrets(ctx context.Context, req *service.ListSec
 	}
 	if req.Cursor != "" {
 		args["cursor"] = req.Cursor
+	}
+	if req.Prefix != "" {
+		args["filter"] = map[string]interface{}{listFilterPrefix: req.Prefix}
 	}
 
 	result, err := c.callTool(ctx, "quicbaas_secrets_list", args)

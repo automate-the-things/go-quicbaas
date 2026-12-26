@@ -120,7 +120,7 @@ func (r *ToolRegistry) registerSecretsTools() {
 				},
 				"filter": map[string]interface{}{
 					"type":        "object",
-					"description": "Filter by tags, owner, etc.",
+					"description": "Path prefix under the key \"prefix\"; no other key is applied",
 				},
 			},
 		},
@@ -305,7 +305,7 @@ func (r *ToolRegistry) registerSecretsTools() {
 				},
 				"start_version": map[string]interface{}{
 					"type":        "integer",
-					"description": "Start watching from this version (0 for current)",
+					"description": "Must be 0: a watch starts from the current state, and any other value is refused",
 					"default":     0,
 				},
 				"timeout_seconds": map[string]interface{}{
