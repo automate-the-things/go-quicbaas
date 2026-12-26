@@ -1,0 +1,12 @@
+# The scheduler: scheduled jobs and their history.
+apiVersion: plugin.automatethethings.com/v1
+id: quicbaas.scheduler
+version: 1.0.0
+contract: ">=1.0 <2.0"
+runs: [in-process, sandboxed]
+permissions:
+  calls: ["kv:get", "kv:put", "kv:delete", "kv:list", "kv:exists", "kv:range"]
+scope: system
+tenancy: shared
+isolation: container
+units: [unit.json]

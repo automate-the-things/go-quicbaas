@@ -133,6 +133,15 @@ func TestEmbedBundleServesAtRoot(t *testing.T) {
 		t.Fatalf("read index.html: %v", err)
 	}
 
+	// A build with no console artifact embeds the placeholder page, which
+	// has no assets directory and must name the console repository.
+	if _, err := fs.Stat(sub, "assets"); err != nil {
+		if !strings.Contains(string(indexData), "automate-the-things/quicbaas-console") {
+			t.Fatalf("embedded bundle has no assets directory and index.html does not name automate-the-things/quicbaas-console")
+		}
+		return
+	}
+
 	// Pull every src/href from index.html and verify each is reachable
 	// by name within the embed. Relative paths (./assets/foo) are
 	// normalised to just the path component; bare absolute paths (/…)

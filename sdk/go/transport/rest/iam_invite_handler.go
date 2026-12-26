@@ -19,6 +19,7 @@ import (
 	"net/url"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // handleInviteRequest routes invite activation requests onto the public,
@@ -42,6 +43,9 @@ func (h *iamRESTHandler) handleInviteRequest(ctx context.Context, method string,
 		return nil, errors.NewInvalidInput("iamRESTHandler.handleInviteRequest", "token is required")
 	}
 	base := "/api/v1/iam/" + url.PathEscape(tenantID) + "/invites/" + url.PathEscape(token)
+
+	// Every invite call carries the one-time invite token in its URL (#3153).
+	ctx = bodysecret.With(ctx)
 
 	switch method {
 	case "GetInvite":

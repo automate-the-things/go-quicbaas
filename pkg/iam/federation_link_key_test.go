@@ -1273,6 +1273,22 @@ func newLinkCoverBackend(t *testing.T) (*linkCoverFailKV, *BackendFederationStor
 	return fail, NewBackendFederationStorage(fail), tenantctx.WithTenant(context.Background(), "acme")
 }
 
+// reclaimOnGetKV runs onGet once, before the first Get of key.
+type reclaimOnGetKV struct {
+	*linkCoverFailKV
+	key   string
+	onGet func()
+}
+
+func (k *reclaimOnGetKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == k.key && k.onGet != nil {
+		hook := k.onGet
+		k.onGet = nil
+		hook()
+	}
+	return k.linkCoverFailKV.Get(ctx, key)
+}
+
 // TestCreateLink_ConcurrentSameSubjectOneWins pins that concurrent first
 // creates of one external subject are decided by the guarded reservation of
 // its external index: exactly one wins, and the index names the winner.
@@ -1409,6 +1425,95 @@ func (k *hideOnceKV) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "test.get"}
 	}
 	return k.linkCoverFailKV.Get(ctx, key)
+}
+
+// TestDeleteOrphanLinkIndexes_KeepsAnIndexReclaimedMeanwhile pins that orphan
+// cleanup removes a record-less entry only while it still holds the value the
+// scan read: a link that claimed the key between the scan and the removal
+// keeps its index.
+func TestDeleteOrphanLinkIndexes_KeepsAnIndexReclaimedMeanwhile(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	extKey := linkExternalIdxKey("p", "s")
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 7, "l-new", "p", "s")))
+	newID := ensureTenantEncoded("acme", "l-new")
+	goneID := ensureTenantEncoded("acme", "l-gone")
+	// The entry the scan reads names a link whose record is gone.
+	require.NoError(t, fail.Put(ctx, extKey, []byte(goneID)))
+
+	hooked := &reclaimOnGetKV{linkCoverFailKV: fail, key: linkRecKey(goneID)}
+	hooked.onGet = func() {
+		// The reclaim races the scan: the new link owns the key again.
+		require.NoError(t, fail.Put(ctx, extKey, []byte(newID)))
+	}
+	racing := NewBackendFederationStorage(hooked)
+
+	require.NoError(t, racing.DeleteOrphanLinkIndexes(ctx, "acme", "p"))
+	require.Nil(t, hooked.onGet, "the scan must read the gone link's record")
+	got, err := racing.GetLinkByExternal(ctx, "p", "s")
+	require.NoError(t, err, "the reclaimed index must survive the cleanup")
+	assert.Equal(t, newID, got.ID)
+}
+
+// TestDeleteOrphanLinkIndexes_ReturnsAReleaseFailure: when releasing an
+// orphan index entry fails, the cleanup stops and returns that error.
+func TestDeleteOrphanLinkIndexes_ReturnsAReleaseFailure(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	extKey := linkExternalIdxKey("p", "s")
+	goneID := ensureTenantEncoded("acme", "l-gone")
+	// An index entry whose link record does not exist.
+	require.NoError(t, fail.Put(ctx, extKey, []byte(goneID)))
+	fail.failOn("Put", extKey)
+
+	err := store.DeleteOrphanLinkIndexes(ctx, "acme", "p")
+	require.ErrorIs(t, err, errLinkCoverKV)
+}
+
+// deleteHookKV runs onDelete once, before the first Delete of key.
+type deleteHookKV struct {
+	*linkCoverFailKV
+	key      string
+	onDelete func()
+}
+
+func (k *deleteHookKV) Delete(ctx context.Context, key string) error {
+	if key == k.key && k.onDelete != nil {
+		hook := k.onDelete
+		k.onDelete = nil
+		hook()
+	}
+	return k.linkCoverFailKV.Delete(ctx, key)
+}
+
+// TestCreateLinkRollback_NeverDeletesAClaimedIndex pins that releasing an
+// index on a store without a conditional delete never removes it by key: a
+// link that claims the subject after the release keeps its index, through a
+// second release of the first link too.
+func TestCreateLinkRollback_NeverDeletesAClaimedIndex(t *testing.T) {
+	fail, _, ctx := newLinkCoverBackend(t)
+	extKey := linkExternalIdxKey("p", "sub-1")
+	hooked := &deleteHookKV{linkCoverFailKV: fail, key: extKey}
+	store := NewBackendFederationStorage(hooked)
+	linkA := ensureTenantEncoded("acme", "l-a")
+	require.NoError(t, fail.Put(ctx, extKey, []byte(linkA)))
+
+	// Should a release still delete by key, B claims the subject between the
+	// release's swap and its delete, after the marker is cleaned up.
+	var claimErr error
+	hooked.onDelete = func() {
+		_ = fail.KVStore.Delete(ctx, extKey)
+		claimErr = store.CreateLink(ctx, testLink("acme", 8, "l-b", "p", "sub-1"))
+	}
+	store.deleteExternalIndexIfOwned(ctx, extKey, linkA)
+	if hooked.onDelete != nil {
+		hooked.onDelete = nil
+		claimErr = store.CreateLink(ctx, testLink("acme", 8, "l-b", "p", "sub-1"))
+	}
+	require.NoError(t, claimErr)
+	store.deleteExternalIndexIfOwned(ctx, extKey, linkA)
+
+	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.NoError(t, err, "the index B claimed is kept")
+	assert.Equal(t, ensureTenantEncoded("acme", "l-b"), got.ID)
 }
 
 // A link move reserves its destination before it releases its source: a

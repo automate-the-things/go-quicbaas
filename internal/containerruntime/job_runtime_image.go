@@ -233,6 +233,33 @@ func (j *JobRuntime) PushImage(ctx context.Context, image string, auth *orchestr
 	return digest, nil
 }
 
+// ReleaseImage tells the runtime the caller is done with an ID BuildImage
+// returned. The runtime's store is its own and a build keeps no extra
+// reference, so the ID's image is deleted only when no name holds it any
+// more (its tags moved to a later build), and a named image stays. Anything
+// that is not a "sha256:" ID is ignored, and a failure is only logged.
+func (j *JobRuntime) ReleaseImage(ctx context.Context, id string) {
+	if !strings.HasPrefix(id, "sha256:") {
+		return
+	}
+	if _, ok := imageIDReference(id); !ok {
+		return
+	}
+	record, err := j.runtime.backends.images.Inspect(ctx, id)
+	if err != nil {
+		if !errors.Is(err, ErrImageNotFound) {
+			j.runtime.logger.Warn("image release: inspect failed", "id", id, "error", err)
+		}
+		return
+	}
+	if len(record.Names) > 0 {
+		return
+	}
+	if err := j.runtime.backends.images.Remove(ctx, id, true); err != nil {
+		j.runtime.logger.Warn("image release: remove failed", "id", id, "error", err)
+	}
+}
+
 // repoDigests pairs each repository the image is named by with each manifest
 // digest it is stored under, as "repository@sha256:<hex>".
 func repoDigests(record imageRecord) []string {

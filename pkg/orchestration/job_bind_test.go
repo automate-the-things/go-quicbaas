@@ -109,6 +109,47 @@ func TestStartJob_APublicStartOnATaskWithAnOpenAttemptIsRefused(t *testing.T) {
 	}
 }
 
+// TestStartJob_ATaskBoundStartRunsInTheTasksProject: a task-bound job runs in
+// its task's project. A request naming another project is refused before the
+// task is claimed or any intake policy is asked; an omitted or matching
+// project is decided by the task's project's intake policy.
+func TestStartJob_ATaskBoundStartRunsInTheTasksProject(t *testing.T) {
+	svc := newHoldingService(t, newHoldingBackend())
+	store := NewInMemoryTaskStore()
+	svc.SetTaskStore(store)
+	refusal := errors.New("intake closed")
+	pol := &recordingIntakePolicy{err: refusal}
+	svc.SetIntakePolicy(pol)
+	ctx := ContextWithTenant(context.Background(), "acme")
+
+	seeded := seedUnboundTask(t, store, &Task{Status: TaskStatusPending, ProjectID: "proj-a", AttemptBudget: 3})
+	_, err := svc.StartJob(ctx, &StartJobRequest{
+		TenantID: "acme", Description: "other", routedBackend: "mock", TaskID: seeded.ID, ProjectID: "proj-b",
+	})
+	if !errors.Is(err, ErrTaskProjectMismatch) {
+		t.Fatalf("a start naming another project: %v, want ErrTaskProjectMismatch", err)
+	}
+	if pol.calls != 0 {
+		t.Fatalf("the intake policy was asked for a mismatched start: %+v", pol)
+	}
+	if after := readTask(t, store, seeded.ID); after.Attempts != 0 || after.SpawnedJobID != "" {
+		t.Fatalf("a refused start claimed the task: %+v", after)
+	}
+
+	for _, project := range []string{"", "proj-a"} {
+		pol.calls = 0
+		_, err := svc.StartJob(ctx, &StartJobRequest{
+			TenantID: "acme", Description: "same", routedBackend: "mock", TaskID: seeded.ID, ProjectID: project,
+		})
+		if !errors.Is(err, refusal) {
+			t.Fatalf("project %q: %v, want the intake policy's refusal", project, err)
+		}
+		if pol.calls != 1 || pol.projectID != "proj-a" {
+			t.Fatalf("project %q: the intake policy was asked %+v, want proj-a", project, pol)
+		}
+	}
+}
+
 // TestStartJob_APublicStartThatFailsGivesTheBindingBack: a configuration the
 // runner refuses is refused after the binding, so the binding is released and
 // the task is left as it was, not naming a job that never ran.

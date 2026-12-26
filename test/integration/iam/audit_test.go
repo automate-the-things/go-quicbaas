@@ -138,7 +138,7 @@ func cleanupAuditTests(cluster *testCluster, tenantID string) {
 // response. The response's total counts every event of the tenant, while its
 // page holds at most limit events (the endpoint defaults limit to 100), so the
 // wait requires total >= want and a page that is full up to the limit: a
-// shared tenant that already holds more events than one page still passes. Audit events are written through DefaultAuditLogger.LogAsync — a
+// shared tenant that already holds more events than one page still passes. Audit events are written through NodeAuditLogger.LogAsync — a
 // buffered channel drained by a background worker — so an event emitted by
 // the request that just returned is only EVENTUALLY queryable. Asserting on
 // the first read races the async writer; polling matches the API contract.
@@ -213,6 +213,7 @@ func TestAuditEventQueryWithFilters(t *testing.T) {
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenantID),
 		"name":     "Audit Filter Test User",
 	}
 	var user struct {
@@ -279,6 +280,7 @@ func TestAuditEventQueryPagination(t *testing.T) {
 		createUserReq := map[string]interface{}{
 			"email":    email,
 			"username": generateUniqueUsername(),
+			"roles":    fixtureRoles(tenantID),
 			"name":     fmt.Sprintf("Pagination Test User %d", i),
 		}
 		// The user create acts in the test's tenant as the system admin
@@ -330,6 +332,7 @@ func TestAuditEventQueryTimeRange(t *testing.T) {
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenantID),
 		"name":     "Time Range Test User",
 	}
 	// The user create acts in the test's tenant as the system admin
@@ -384,7 +387,7 @@ func TestAuditEventGet(t *testing.T) {
 	defer cleanupAuditTests(cluster, tenantID)
 
 	// Query events to get an event ID. Audit writes flow through
-	// DefaultAuditLogger.LogAsync (buffered channel + background worker),
+	// NodeAuditLogger.LogAsync (buffered channel + background worker),
 	// so the tenant-creation event is only EVENTUALLY queryable — poll
 	// instead of racing the async writer (same contract as
 	// TestAuditEventQuery / waitForAuditEvents).
@@ -440,6 +443,7 @@ func TestAuditEventDelete(t *testing.T) {
 		createUserReq := map[string]interface{}{
 			"email":    email,
 			"username": generateUniqueUsername(),
+			"roles":    fixtureRoles(tenantID),
 			"name":     fmt.Sprintf("Delete Test User %d", i),
 		}
 		// The user create acts in the test's tenant as the system admin
@@ -576,6 +580,7 @@ func TestAuditEventTenantIsolation(t *testing.T) {
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenant1ID),
 		"name":     "Tenant 1 User",
 	}
 	var user1 struct {
@@ -647,6 +652,7 @@ func TestAuditEventGeneration(t *testing.T) {
 				createUserReq := map[string]interface{}{
 					"email":    email,
 					"username": generateUniqueUsername(),
+					"roles":    fixtureRoles(tenantID),
 					"name":     "Event Gen Test User",
 				}
 				// The user create acts in the test's tenant as the system admin

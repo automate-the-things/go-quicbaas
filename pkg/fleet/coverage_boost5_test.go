@@ -36,9 +36,10 @@ func TestGRPCSpawnServer_Start_BindsTCPWhenNoListenerOverride(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  rt,
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          newTestLogger(t),
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -66,9 +67,10 @@ func TestGRPCSpawnServer_Start_FailsOnInvalidAddr(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  rt,
-		BindAddr: "256.256.256.256:9999",
-		Logger:   &testLogger{t: t},
+		Runtime:         rt,
+		BindAddr:        "256.256.256.256:9999",
+		Logger:          newTestLogger(t),
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -94,9 +96,10 @@ func TestGRPCSpawnServer_AddrAfterTCPStart(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  rt,
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          newTestLogger(t),
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -123,9 +126,10 @@ func TestGRPCSpawnServer_Start_CalledTwiceIsIdempotent(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  rt,
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          newTestLogger(t),
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -182,7 +186,7 @@ func TestWriteAtomic_ViaPersistSession_Success(t *testing.T) {
 	workDir := t.TempDir()
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &uniqueIDBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 		WorkDir:  workDir,
 	})
 	if err != nil {
@@ -237,53 +241,3 @@ func (u *uniqueIDBackend) Capabilities() orchestration.BackendCapabilities {
 }
 func (u *uniqueIDBackend) Type() string         { return "acp" }
 func (u *uniqueIDBackend) ToolGuidance() string { return "" }
-
-// =============================================================================
-// LoadPersistedSessions — directory contains a mix of valid and corrupt files
-// =============================================================================
-
-// TestRuntime_LoadPersistedSessions_MixedValidAndCorrupt verifies that
-// LoadPersistedSessions returns valid sessions alongside a PersistedSessionCorruptError
-// counting only the corrupt files.
-func TestRuntime_LoadPersistedSessions_MixedValidAndCorrupt(t *testing.T) {
-	t.Parallel()
-
-	workDir := t.TempDir()
-	rt, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &uniqueIDBackend{}},
-		Logger:   &testLogger{t: t},
-		WorkDir:  workDir,
-	})
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-
-	// Spawn a valid session.
-	sess, err := rt.Spawn(context.Background(), "tenant-mix", nil, "acp",
-		&orchestration.SpawnRequest{WorkDir: workDir})
-	if err != nil {
-		t.Fatalf("Spawn: %v", err)
-	}
-
-	// Also write a corrupt file.
-	sessionsDir := workDir + "/sessions"
-	corruptPath := sessionsDir + "/corrupt.json"
-	if writeErr := writeAtomic(corruptPath, []byte(`{bad json}`)); writeErr != nil {
-		t.Fatalf("write corrupt: %v", writeErr)
-	}
-
-	loaded, loadErr := rt.LoadPersistedSessions(context.Background())
-	var corruptErr *PersistedSessionCorruptError
-	if !errors.As(loadErr, &corruptErr) {
-		t.Fatalf("expected PersistedSessionCorruptError, got %T: %v", loadErr, loadErr)
-	}
-	if corruptErr.Count != 1 {
-		t.Errorf("corrupt count: got %d, want 1", corruptErr.Count)
-	}
-	if len(loaded) != 1 {
-		t.Fatalf("expected 1 valid session, got %d: %+v", len(loaded), loaded)
-	}
-	if loaded[0].SessionID != sess.ID {
-		t.Errorf("session id: got %q, want %q", loaded[0].SessionID, sess.ID)
-	}
-}

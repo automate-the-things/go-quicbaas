@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
@@ -79,6 +80,10 @@ type ToolRegistry struct {
 	caSvc xkmsca.Servicer
 	// caMu guards caSvc: SetCAService may run while tools read it.
 	caMu sync.RWMutex
+	// policyDocs serves the quicbaas_policy_documents_* tools; nil answers
+	// PolicyDocumentServiceUnavailableError. policyDocsMu guards it.
+	policyDocs   documents.Servicer
+	policyDocsMu sync.RWMutex
 
 	// tenantGovernance backs qrdb_tenant_update_quotas and
 	// qrdb_tenant_update_entitlements. Wired post-construction via
@@ -115,6 +120,10 @@ type ToolRegistry struct {
 	// grantAuthorizer decides further caller permissions a tool needs, such
 	// as roles:assign for a linked provider delete; nil decides none.
 	grantAuthorizer qrdbsdk.Authorizer
+
+	// ragIngestRoot is the directory the RAG index tools may read below;
+	// empty means they refuse every path.
+	ragIngestRoot string
 }
 
 // ToolDefinition describes an MCP tool.
@@ -215,7 +224,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerKMSExportTools()
 	r.registerSecretsTools()
 	r.registerCryptoTools()
-	r.registerDEKTools()
 
 	// Register time series tools
 	r.registerTimeSeriesTools()
@@ -246,6 +254,7 @@ func (r *ToolRegistry) registerTools() {
 	r.registerTrustTools()
 	r.registerAttestationTools()
 	r.registerRegistryTools()
+	r.registerServicesTools()
 
 	// Register Dynamic Secrets tools
 	r.registerDynamicSecretsTools()
@@ -262,6 +271,7 @@ func (r *ToolRegistry) registerTools() {
 	r.registerAccountTools()
 	r.registerCostSettingsTools()
 	r.registerAgentCatalogTools()
+	r.registerPolicyDocumentTools()
 	r.registerSSHTools()
 
 	// Register Scheduler tools
@@ -935,6 +945,7 @@ const kvEntityToolPrefix = "quicbaas_kv_"
 // addKVEntityTool registers one entity KV tool definition under both its
 // qrdb_<verb> and its quicbaas_kv_<verb> name.
 func (r *ToolRegistry) addKVEntityTool(verb string, tool ToolDefinition) {
+	declareNamedTenant(tool.InputSchema)
 	tool.Name = "qrdb_" + verb
 	r.addTool(tool)
 	tool.Name = kvEntityToolPrefix + verb
@@ -952,6 +963,11 @@ func (r *ToolRegistry) ListTools() []ToolDefinition {
 func (r *ToolRegistry) SetBarrierService(svc service.BarrierServicer) {
 	r.barrierSvc = svc
 }
+
+// SetRAGIngestRoot sets the directory the RAG index tools validate their
+// path input against. Every path must resolve inside it; an empty root
+// makes the tools refuse every path.
+func (r *ToolRegistry) SetRAGIngestRoot(root string) { r.ragIngestRoot = root }
 
 // SetCeremonyService installs the CeremonyServicer used by every
 // quicbaas_ceremony_* tool. Pass nil to take the surface offline; tools will
@@ -981,6 +997,13 @@ func (r *ToolRegistry) SetCAService(svc xkmsca.Servicer) {
 // GovernanceServiceUnavailableError.
 func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 	r.tenantGovernance = g
+}
+
+// SetCallerGrantAuthorizer wires the authorizer that decides a further grant
+// an IAM operation asks of the MCP caller. Pass nil to refuse every such
+// grant.
+func (r *ToolRegistry) SetCallerGrantAuthorizer(a qrdbsdk.Authorizer) {
+	r.grantAuthorizer = a
 }
 
 // toolArgNames returns the sorted top-level argument names of a tool call,
@@ -1068,30 +1091,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeKMSExportKey(ctx, args)
 	case "quicbaas_kms_unwrap_key":
 		return r.executeKMSUnwrapKey(ctx, args)
-
-	// DEK (Data Encryption Key) Operations
-	case "quicbaas_dek_create":
-		return r.executeDEKCreate(ctx, args)
-	case "quicbaas_dek_get":
-		return r.executeDEKGet(ctx, args)
-	case "quicbaas_dek_list":
-		return r.executeDEKList(ctx, args)
-	case "quicbaas_dek_rotate":
-		return r.executeDEKRotate(ctx, args)
-	case "quicbaas_dek_delete":
-		return r.executeDEKDelete(ctx, args)
-	case "quicbaas_dek_status":
-		return r.executeDEKStatus(ctx, args)
-	case "quicbaas_dek_set_default":
-		return r.executeDEKSetDefault(ctx, args)
-	case "quicbaas_dek_set_safety":
-		return r.executeDEKSetSafety(ctx, args)
-	case "quicbaas_dek_clear_safety":
-		return r.executeDEKClearSafety(ctx, args)
-	case "quicbaas_dek_start_reencryption":
-		return r.executeDEKStartReencryption(ctx, args)
-	case "quicbaas_dek_get_reencryption_progress":
-		return r.executeDEKGetReencryptionProgress(ctx, args)
 
 	// Secrets Operations
 	case "quicbaas_secrets_store":
@@ -1370,6 +1369,9 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		if isAgentCatalogTool(name) {
 			return r.executeAgentCatalogTool(ctx, name, args)
 		}
+		if isPolicyDocumentTool(name) {
+			return r.executePolicyDocumentTool(ctx, name, args)
+		}
 
 		// Check if it's a scheduler placement tool
 		if isPlacementTool(name) {
@@ -1420,6 +1422,10 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's a service registry tool
 		if isRegistryTool(name) {
 			return r.executeRegistryTool(ctx, name, args)
+		}
+		// Check if it's a service plane tool
+		if isServicesTool(name) {
+			return r.executeServicesTool(ctx, name, args)
 		}
 
 		// Check if it's a Dynamic Secrets tool
@@ -1866,6 +1872,10 @@ func parseJSONObject(src map[string]interface{}, dst interface{}) error {
 // Tool execution handlers (implementation stubs - see tools_impl.go for full implementations)
 
 func (r *ToolRegistry) executePut(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1915,6 +1925,10 @@ func decodePutData(encoded string) ([]byte, error) {
 }
 
 func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1954,6 +1968,10 @@ func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface
 }
 
 func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1985,6 +2003,10 @@ func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interf
 }
 
 func (r *ToolRegistry) executeList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 

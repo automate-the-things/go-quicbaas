@@ -64,14 +64,16 @@ func (e *ScopeNotGrantableError) Unwrap() error {
 
 // GrantorUnresolvedError reports that an application update carried
 // permission scopes but the caller's authority could not be resolved: no
-// identity in the context, no qrdb RBAC client, or an RBAC error. The gate
-// fails closed, so the update is refused and the application is unchanged.
+// identity in the context, no qrdb RBAC client, an RBAC error, or, for a
+// bearer-token caller, no verified user ID, no user lookup, a lookup error or
+// no stored user. The gate fails closed, so the update is refused and the
+// application is unchanged.
 type GrantorUnresolvedError struct {
 	// ClientID is the application the update targeted.
 	ClientID string
 	// Reason says which part of the resolution was missing.
 	Reason string
-	// Cause is the RBAC error, when there was one.
+	// Cause is the RBAC or user lookup error, when there was one.
 	Cause error
 }
 
@@ -96,6 +98,22 @@ func (e *GrantorUnresolvedError) Unwrap() []error {
 // AppManagerOption configures an AppManager.
 type AppManagerOption func(*AppManager)
 
+// GrantorUserLookup reads a stored user by tenant and user ID. The grantor
+// gate uses it to resolve the current roles of a bearer-token caller, whose
+// identity carries none. IdentityStore satisfies it.
+type GrantorUserLookup interface {
+	GetUser(ctx context.Context, tenantID string, userID uint64) (*User, error)
+}
+
+// WithGrantorUsers sets the user lookup the grantor gate resolves a
+// bearer-token caller's stored roles through. Without it, an application
+// update by a bearer-token caller that submits permission scopes is refused.
+func WithGrantorUsers(users GrantorUserLookup) AppManagerOption {
+	return func(m *AppManager) {
+		m.grantorUsers = users
+	}
+}
+
 // WithGrantorPermissions sets the qrdb RBAC resolver the grantor gate reads
 // the calling identity's effective permissions from. Without it, an
 // application update that submits permission scopes is refused.
@@ -110,8 +128,17 @@ func WithGrantorPermissions(resolver PermissionResolver) AppManagerOption {
 // must be covered by the calling identity's qrdb effective permissions in
 // tenantID; the first one that is not refuses the update. OIDC protocol
 // scopes confer no authority and pass, as they do in ResolveGrantedScopes.
+//
+// A bearer-token caller (auth.IsTokenSubject) carries no roles, so the gate
+// looks the user up by the token's verified user ID in the identity's tenant
+// and resolves the permissions of the user's current stored roles
+// (EffectiveRoleIDs). Each wanted scope must then also be covered by the
+// token's own ScopePermissions: the stored roles bound the token, and the
+// token bounds the stored roles. Neither set stands in for the other.
+//
 // The gate fails closed: no identity, no RBAC client or an RBAC error refuses
-// any update that carries a permission scope.
+// any update that carries a permission scope, as does, for a bearer-token
+// caller, a zero user ID, no user lookup, a lookup error or no stored user.
 func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID string, scopes []string) error {
 	wanted := PermissionScopes(scopes)
 	if len(wanted) == 0 {
@@ -130,6 +157,31 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no RBAC client"}
 	}
 
+	var tokenSet map[string]struct{}
+	bearer := qrdbsdk.IdentityFromContext(ctx)
+	isBearer := auth.IsTokenSubject(bearer)
+	if isBearer {
+		userID := auth.SubjectFromIdentity(bearer).UserID
+		if userID == 0 {
+			return &GrantorUnresolvedError{ClientID: clientID, Reason: "bearer token carries no user ID"}
+		}
+		if m.grantorUsers == nil {
+			return &GrantorUnresolvedError{ClientID: clientID, Reason: "no user lookup"}
+		}
+		user, err := m.grantorUsers.GetUser(ctx, bearer.TenantID, userID)
+		if err != nil {
+			return &GrantorUnresolvedError{ClientID: clientID, Reason: "user lookup failed", Cause: err}
+		}
+		if user == nil {
+			return &GrantorUnresolvedError{ClientID: clientID, Reason: "no stored user"}
+		}
+		identity.Roles = EffectiveRoleIDs(user)
+		tokenSet = make(map[string]struct{}, len(bearer.ScopePermissions))
+		for _, p := range bearer.ScopePermissions {
+			tokenSet[p] = struct{}{}
+		}
+	}
+
 	held, err := listEffectivePermissions(ctx, rbac, tenantID, identity)
 	if err != nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "permission resolution failed", Cause: err}
@@ -142,6 +194,9 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 		if !scopeCoveredByGrant(heldSet, want) {
 			return &ScopeNotGrantableError{ClientID: clientID, Scope: want}
 		}
+		if isBearer && !scopeCoveredByGrant(tokenSet, want) {
+			return &ScopeNotGrantableError{ClientID: clientID, Scope: want}
+		}
 	}
 	return nil
 }
@@ -150,7 +205,9 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 // verified qrdb identity when the transport bound one, otherwise the
 // authenticated quicbaas Subject the transport projected (the same
 // projection the server's PEP authorizer hands qrdb). It returns nil when the
-// context carries neither.
+// context carries neither. The result is a copy: the Roles it carries are the
+// identity's own, which are empty for a bearer-token caller, and
+// authorizeScopeGrant replaces them with that caller's stored roles.
 func grantorIdentity(ctx context.Context) *qrdbtransport.Identity {
 	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil && identity.Subject != "" {
 		return &qrdbtransport.Identity{

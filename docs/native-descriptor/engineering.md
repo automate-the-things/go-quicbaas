@@ -7,9 +7,10 @@ The schema of the service manifest and of every other native descriptor. Rows
 `services`, `native-descriptor`, `service-scale`, `unit-composition`,
 `unit-health`, `service-jobs`, `unit-config`, `unit-identity`,
 `unit-isolation`, `unit-supervision`, `static-units`, `writer-class` and
-`plugin-kinds` cite it and do not restate it. go-trusted-platform's
-`descriptor-apply`, `kubernetes-import` and `kubernetes-api` produce documents
-in this schema; the service plane stores nothing else.
+`plugin-kinds` cite it and do not restate it. The `quicbaas`
+descriptor command, the import and the API front of plugin `quicbaas.kube`,
+and plugin `quicbaas.delivery` produce documents in this schema; the service
+plane stores nothing else.
 
 Related contracts: the policy model ([service-policy/engineering.md](../service-policy/engineering.md));
 the evidence and key-release protocol (go-xkms `docs/attested-key-release/engineering.md`);
@@ -107,22 +108,24 @@ typed error. Prune removes only objects of class `descriptor`.
 
 The kind set is a registry, not a list in code. A built-in kind is in the
 platform's API group. A registered kind is in the API group of the plugin
-that registered it, with a closed schema (row `plugin-kinds`), and exists in
-a tenant only while that plugin is enabled there. Parsing, apply, diff and
+that registered it, with a closed schema (row `plugin-kinds`), and is writable
+in a tenant only while that plugin is enabled there; while the plugin is
+disabled its objects stay readable. Parsing, apply, diff and
 prune dispatch through the registry from the first kind built, so a
 registered kind takes the same path as a built-in one.
 
-The built-in kind names and the platform's API group are assigned when row
-`native-descriptor` is built. This document names each kind by what it
-describes.
+The platform's API group is `quicbaas` and its first version is `v1`: a
+document of a built-in kind says `apiVersion: quicbaas/v1`. The built-in kind
+names are `Service`, `Job`, `Policy`, `Volume` and `Exposure`. A kind whose
+row has not landed is not registered, and its documents are refused by name.
 
 | Kind | `spec` | Row that serves it |
 |---|---|---|
-| The service kind | §3, with the unit template of §4 | `services` |
-| The job kind | §5, with the unit template of §4 | `service-jobs` |
-| The policy kind | A policy document: `kind`, `version` and `spec` of the [policy model](../service-policy/engineering.md) | `service-policy` |
-| The volume kind | §6 | `orchestration-volumes` |
-| The exposure kind | §7 | `native-descriptor`; enforced by go-trusted-platform |
+| `Service` | §3, with the unit template of §4 | `services` |
+| `Job` | §5, with the unit template of §4 | `service-jobs` |
+| `Policy` | A policy document: `kind`, `version` and `spec` of the [policy model](../service-policy/engineering.md) | `service-policy` |
+| `Volume` | §6 | `orchestration-volumes` |
+| `Exposure` | §7 | `native-descriptor`; enforced by the network under the node: `unit-network`, or go-trusted-platform |
 | The package manifest | The [plugin manifest](../plugin-manifest/engineering.md) | `plugin-manifest`; a static set (§7a) is a package read from the node package, never applied through the API |
 
 ## 3. Service `spec`
@@ -140,6 +143,8 @@ describes.
 | `role` | string | required | The name of a stored role of the tenant, built-in or not; deploy grants its RBAC to the service identity. A plugin instance's role is the role of its grant ([capability grant](../plugin-capabilities/engineering.md)) | `services` |
 | `ports` | list of `{name, port, protocol}` | empty | `name` a DNS label unique in the list; `port` 1 to 65535; `protocol` `TCP` or `UDP`, default `TCP` | `services` |
 | `policies` | list of policy names | empty | Each names a stored policy document of this tenant; a name that does not resolve fails the deploy | `services` |
+| `declarations` | list of declaration digests | empty | Each is the digest of a signed declaration (go-xkms `manifest-declarations`). The list is bound into the descriptor digest; a declaration not listed is not attached to the release | `application-manifest-claims` |
+| `manifestPolicy` | `{callers, callees, nodes}` | absent | Each member is the name of a stored manifest policy of this tenant; a name that does not resolve fails the deploy. `callers` and `callees` are the call policy; `nodes` constrains placement | `manifest-call-policy`, `manifest-placement` |
 
 A service with `scale.replicas` 0 is deployed and stopped.
 
@@ -276,8 +281,9 @@ agent.
 ### 4.7 Unit runtime contract
 
 Every unit, of class `process` or `container`, native or Pod, first party or
-not, receives the same three endpoints from the node agent and nothing else
-from the host. This is the whole interface between a unit and its node; it is
+not, receives the same three endpoints from the node agent, the inspection
+bundle while its tenant has inspection switched on, and nothing else from the
+host. This is the whole interface between a unit and its node; it is
 stated here once (rows `unit-supervision`, `unit-process-class`,
 `unit-identity`).
 
@@ -285,6 +291,7 @@ stated here once (rows `unit-supervision`, `unit-process-class`,
 |---|---|---|
 | Notify socket | A Unix datagram socket named in the unit's environment | The unit writes its readiness line and its watchdog reports to it; `supervision.watchdogSeconds` reads them |
 | Identity files | The instance's key, certificate and trust bundle | At the path, under the file names and with the renewal the workload identity contract fixes (go-xkms `docs/attested-workload-identity/engineering.md`) |
+| Inspection bundle | The tenant's inspection authority certificate, as a file of its own beside the identity files, present only while the tenant has inspection switched on for the unit (`traffic-inspection`). It holds no key and is never added to the trust bundle | The unit accepts an inspected outside host's certificate because it chains to this file; a host that is not inspected (the bypass list, a destination outside the tenant's document) presents its own certificate, which the unit checks against the roots it already uses for outside hosts, as with inspection off. The node agent places the file when inspection is switched on and removes it when it is switched off, and at once, with no wait for a refresh, when a control-plane member tells it on the node link that the tenant's inspection authority is destroyed |
 | Host socket | A Unix socket, one per unit, served by the node agent | The only path from a unit to the host API. The unit connects with mutual TLS under its own identity; the SDK client reads the socket path and the identity files from the unit's environment |
 
 A unit holds no other credential for the host and no in-process handle on it:
@@ -321,8 +328,15 @@ The fields of `orchestration.VolumeClaim`, with one addition.
 
 ## 7. Exposure `spec`
 
-Stored and served here; enforced by go-trusted-platform's `service-vip` and
-`service-ingress`.
+Stored and served here; enforced by the network under the node. On a node
+with no platform that is the node agent's path (row `unit-network`): `cluster`
+and `headless` by the name lookup, `loadBalancer` ports and `routes` by the
+host's listener. On a node with go-trusted-platform it is the platform's
+`service-vip` and `service-ingress`. The document is the same on both.
+
+A route's `host` is at or under one of the tenant's trusted domains (row
+`trusted-domains`). An exposure the network under the node cannot serve is
+refused with a typed error naming the field.
 
 | Field | Type | Default | Validation |
 |---|---|---|---|
@@ -390,6 +404,7 @@ manifest lists the releases a cluster may run.
 | `identity` | The SPIFFE ID and the serial of its current certificate |
 | `launchMeasurements` | One per container start, in order |
 | `attestationResult` | The identifier of the node attestation result its identity was issued on (row `unit-identity`) |
+| `manifestHead` | The digest of the attestation manifest head in force for the instance, as go-xkms issued it (row `unit-manifest-claims`) |
 | `ready` | Whether the instance is registered; without probes, true once every `main` and `sidecar` container runs |
 | `labels` | The metadata labels of the service |
 
@@ -410,6 +425,12 @@ registered name switches, and the previous generation is kept for rollback.
   serves it.
 - An unknown field, an unregistered kind and an `apiVersion` not on the
   served list are refused.
+- Field names match in their exact letter case, and a field given twice in one
+  object is refused, in JSON and in YAML.
+- One submission is one UTF-8 document, at most 64 levels deep and 100000
+  values with its YAML aliases expanded. A YAML merge key, a field name that is
+  not a string, a tag JSON has no type for and a second document are refused;
+  a YAML date is the text that was written.
 - A namespace beginning `sys-` or `ext-` in a tenant's own descriptor is
   refused.
 - A signature failure is refused before validation, with the signing errors

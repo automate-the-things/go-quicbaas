@@ -64,7 +64,7 @@ The service layer authorizes and scopes every request, the catalog records where
 | Object policy (set, get); tenant usage and quotas | `objectStorageTenant`; quotas are kept by `config.ObjectStoreConfigResolver` | Policy lives on the entry; `GetTenantUsage` counts a tenant's objects | Not called |
 | Backend admin (create, update, delete, set status, list, health) | Platform resources, not tenant-scoped; create, update, delete and set status check `prepareTenantContext`; list and health carry no tenant check | `BackendManager` registers backends and runs health checks | One `common.Storage` per registered backend |
 | Garbage collection and compaction | GC: `prepareTenantContext`, system scope only, dry runs only (`NewGarbageCollectionDeleteUnsupportedError` otherwise); compaction is refused (`NewCompactionUnsupportedError`) | GC compares backend objects with the catalog's references | GC lists each backend's objects; compaction: `common.Storage` has no compaction verb |
-| Buckets, multipart, pre-signed URLs, rename | Not yet: waits on go-objstore #89/#90 and the go-qrdb object-storage seam | Not yet | Not yet |
+| Buckets, multipart, pre-signed URLs, rename | Not yet: buckets and multipart wait on go-qrdb `tenant-object-storage`, which serves go-objstore `provider-buckets` and `provider-multipart` | Not yet | Not yet |
 
 ## Catalog Manager
 

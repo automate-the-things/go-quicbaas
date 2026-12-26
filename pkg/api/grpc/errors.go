@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -67,6 +68,12 @@ func ToGRPCError(err error) error {
 	// Check if it's already a gRPC status error
 	if _, ok := status.FromError(err); ok {
 		return err
+	}
+
+	// A plugin compiled out answers Unimplemented with its id and tag,
+	// whatever wraps it (SPEC row distribution-plugins).
+	if pluginset.AsNotCompiled(err) != nil {
+		return status.Error(codes.Unimplemented, err.Error())
 	}
 
 	// Extract QuicBaaS error code

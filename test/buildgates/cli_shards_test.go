@@ -14,13 +14,13 @@ import (
 	"testing"
 )
 
-// cliTestScope is how TestCLIShardsCoverEveryTest treats a cli test file by
-// its build constraint.
-type cliTestScope int
+// testScope is how the file-split shard checks treat a test file of a
+// file-split package by its build constraint.
+type testScope int
 
 const (
-	cliInScope    cliTestScope = iota // exactly `integration`: one cli shard runs it
-	cliOutOfScope                     // run outside the cli shards (rag, ollama)
+	inScope    testScope = iota // one of the package's shards runs it
+	outOfScope                  // run outside the package's shards (cli: rag, ollama)
 )
 
 // cliOutOfScopeConstraints are the constraints whose cli tests no cli shard
@@ -29,8 +29,42 @@ const (
 // the on-demand command, and TestCLIShardsListEveryFile checks that it is.
 var cliOutOfScopeConstraints = []string{"integration && rag", "integration && ollama"}
 
-// cliFileScope reads the //go:build line of a parsed cli test file.
-func cliFileScope(t *testing.T, path string, f *ast.File) cliTestScope {
+// noConstraint stands for a test file without a //go:build line.
+const noConstraint = "<none>"
+
+// fileSplitPackage is a package under test/integration that several shards
+// share, each running only the Test funcs of its own test files
+// (test/integration/shard_packages.sh --files and --run).
+type fileSplitPackage struct {
+	dir        string   // directory under test/integration
+	prefix     string   // shard name prefix: the shards are prefix1, prefix2, ...
+	inScope    []string // build constraints whose files one of its shards runs
+	outOfScope []string // build constraints whose files no shard runs (named in --excluded)
+}
+
+// fileSplitPackages are the packages shard_packages.sh splits by test file.
+// Only cli has an exclusion list (cli_excluded); every iam and secrets test
+// file is in one of its shards. An iam file without a build constraint
+// compiles into the integration build too, so one iam shard runs it.
+var fileSplitPackages = []fileSplitPackage{
+	{dir: "cli", prefix: "cli-", inScope: []string{"integration"}, outOfScope: cliOutOfScopeConstraints},
+	{dir: "iam", prefix: "iam-", inScope: []string{"integration", noConstraint}},
+	{dir: "secrets", prefix: "secrets-", inScope: []string{"integration"}},
+}
+
+// fileSplitPackageOf returns the file-split package shard name splits, or nil
+// for a package shard.
+func fileSplitPackageOf(name string) *fileSplitPackage {
+	for i := range fileSplitPackages {
+		if strings.HasPrefix(name, fileSplitPackages[i].prefix) {
+			return &fileSplitPackages[i]
+		}
+	}
+	return nil
+}
+
+// fileScope reads the //go:build line of a parsed test file of package sp.
+func fileScope(t *testing.T, sp fileSplitPackage, path string, f *ast.File) testScope {
 	t.Helper()
 	var expr constraint.Expr
 	for _, cg := range f.Comments {
@@ -48,19 +82,34 @@ func cliFileScope(t *testing.T, path string, f *ast.File) cliTestScope {
 			expr = e
 		}
 	}
-	got := "<none>"
+	got := noConstraint
 	if expr != nil {
 		got = expr.String()
 	}
 	switch {
-	case got == "integration":
-		return cliInScope
-	case slices.Contains(cliOutOfScopeConstraints, got):
-		return cliOutOfScope
+	case slices.Contains(sp.inScope, got):
+		return inScope
+	case slices.Contains(sp.outOfScope, got):
+		return outOfScope
 	}
-	t.Errorf("%s: build constraint %q is neither `integration` nor one of %q; decide which cli shard runs it (test/integration/shard_packages.sh) and update this test",
-		path, got, cliOutOfScopeConstraints)
-	return cliOutOfScope
+	t.Errorf("%s: build constraint %q is neither one of %q nor one of %q; decide which %s shard runs it (test/integration/shard_packages.sh) and update this test",
+		path, got, sp.inScope, sp.outOfScope, sp.dir)
+	return outOfScope
+}
+
+// splitShards returns the shards of --list that split package sp.
+func splitShards(t *testing.T, sp fileSplitPackage) []string {
+	t.Helper()
+	var shards []string
+	for _, shard := range shardScriptLines(t, "--list") {
+		if strings.HasPrefix(shard, sp.prefix) {
+			shards = append(shards, shard)
+		}
+	}
+	if len(shards) == 0 {
+		t.Fatalf("shard_packages.sh --list names no %sN shard", sp.prefix)
+	}
+	return shards
 }
 
 // isTopLevelTest reports whether d is a top-level func TestX(*testing.T).
@@ -84,15 +133,21 @@ func isTopLevelTest(d *ast.FuncDecl) bool {
 	return ok && pkg.Name == "testing" && sel.Sel.Name == "T"
 }
 
-// TestCLIShardsCoverEveryTest checks that the cli integration shards
-// (test/integration/shard_packages.sh --run cli-N) together run every cli
-// test once: each top-level Test func of a cli test file tagged exactly
-// `integration` matches exactly one cli shard's -run pattern, each shard
-// matches at least one such test, and no rag or Ollama test matches any.
-// A file with any other build constraint fails the test, so a new tag is a
-// decision, not a silent skip.
+// TestCLIShardsCoverEveryTest checks, for each file-split package (cli, iam,
+// secrets), that its shards (test/integration/shard_packages.sh --run
+// <prefix>N) together run every one of its tests once: each top-level Test
+// func of an in-scope test file matches exactly one of the package's -run
+// patterns, each shard matches at least one such test, and no out-of-scope
+// test (cli: rag or Ollama) matches any. A file with any other build
+// constraint fails the test, so a new tag is a decision, not a silent skip.
 func TestCLIShardsCoverEveryTest(t *testing.T) {
-	dir := filepath.Join(repoRoot, "test", "integration", "cli")
+	for _, sp := range fileSplitPackages {
+		t.Run(sp.dir, func(t *testing.T) { checkShardsCoverEveryTest(t, sp) })
+	}
+}
+
+func checkShardsCoverEveryTest(t *testing.T, sp fileSplitPackage) {
+	dir := filepath.Join(repoRoot, "test", "integration", sp.dir)
 	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	if err != nil {
 		t.Fatal(err)
@@ -100,17 +155,17 @@ func TestCLIShardsCoverEveryTest(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatalf("no test files in %s", dir)
 	}
-	inScope := map[string]string{}  // Test func -> file
-	outScope := map[string]string{} // Test func -> file
+	inTests := map[string]string{}  // Test func -> file
+	outTests := map[string]string{} // Test func -> file
 	fset := token.NewFileSet()
 	for _, path := range files {
 		f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
 		}
-		into := inScope
-		if cliFileScope(t, path, f) == cliOutOfScope {
-			into = outScope
+		into := inTests
+		if fileScope(t, sp, path, f) == outOfScope {
+			into = outTests
 		}
 		for _, decl := range f.Decls {
 			if d, ok := decl.(*ast.FuncDecl); ok && isTopLevelTest(d) {
@@ -118,42 +173,24 @@ func TestCLIShardsCoverEveryTest(t *testing.T) {
 			}
 		}
 	}
-	if len(inScope) == 0 {
+	if len(inTests) == 0 {
 		t.Fatalf("no in-scope Test func in %s", dir)
 	}
 
-	list := exec.Command("sh", "test/integration/shard_packages.sh", "--list")
-	list.Dir = repoRoot
-	out, err := list.Output()
-	if err != nil {
-		t.Fatalf("shard_packages.sh --list: %v", err)
-	}
+	shards := splitShards(t, sp)
 	patterns := map[string]*regexp.Regexp{}
-	var cliShards []string
-	for _, shard := range strings.Fields(string(out)) {
-		if !strings.HasPrefix(shard, "cli-") {
-			continue
-		}
-		cmd := exec.Command("sh", "test/integration/shard_packages.sh", "--run", shard)
-		cmd.Dir = repoRoot
-		run, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("shard_packages.sh --run %s: %v", shard, err)
-		}
-		re, err := regexp.Compile(strings.TrimSpace(string(run)))
+	for _, shard := range shards {
+		run := strings.Join(shardScriptLines(t, "--run", shard), " ")
+		re, err := regexp.Compile(run)
 		if err != nil {
 			t.Fatalf("shard %s: -run pattern does not compile: %v", shard, err)
 		}
 		patterns[shard] = re
-		cliShards = append(cliShards, shard)
-	}
-	if len(cliShards) == 0 {
-		t.Fatal("shard_packages.sh --list names no cli-N shard")
 	}
 
 	matches := func(name string) []string {
 		var in []string
-		for _, shard := range cliShards {
+		for _, shard := range shards {
 			if patterns[shard].MatchString(name) {
 				in = append(in, shard)
 			}
@@ -162,7 +199,7 @@ func TestCLIShardsCoverEveryTest(t *testing.T) {
 	}
 	var none, several []string
 	perShard := map[string]int{}
-	for name, file := range inScope {
+	for name, file := range inTests {
 		in := matches(name)
 		switch len(in) {
 		case 0:
@@ -176,26 +213,26 @@ func TestCLIShardsCoverEveryTest(t *testing.T) {
 	sort.Strings(none)
 	sort.Strings(several)
 	if len(none) > 0 {
-		t.Errorf("cli tests in no cli shard (add the file to cli_files in test/integration/shard_packages.sh):\n  %s",
-			strings.Join(none, "\n  "))
+		t.Errorf("%s tests in no %s shard (add the file to %s_files in test/integration/shard_packages.sh):\n  %s",
+			sp.dir, sp.dir, sp.dir, strings.Join(none, "\n  "))
 	}
 	if len(several) > 0 {
-		t.Errorf("cli tests in more than one cli shard:\n  %s", strings.Join(several, "\n  "))
+		t.Errorf("%s tests in more than one %s shard:\n  %s", sp.dir, sp.dir, strings.Join(several, "\n  "))
 	}
-	for _, shard := range cliShards {
+	for _, shard := range shards {
 		if perShard[shard] == 0 {
-			t.Errorf("cli shard %s matches no in-scope cli test", shard)
+			t.Errorf("%s shard %s matches no in-scope %s test", sp.dir, shard, sp.dir)
 		}
 	}
 	var leaked []string
-	for name, file := range outScope {
+	for name, file := range outTests {
 		if in := matches(name); len(in) > 0 {
 			leaked = append(leaked, name+" ("+file+") in "+strings.Join(in, ", "))
 		}
 	}
 	sort.Strings(leaked)
 	if len(leaked) > 0 {
-		t.Errorf("rag or Ollama cli tests matched by a cli shard:\n  %s", strings.Join(leaked, "\n  "))
+		t.Errorf("out-of-scope %s tests matched by a %s shard:\n  %s", sp.dir, sp.dir, strings.Join(leaked, "\n  "))
 	}
 }
 
@@ -212,12 +249,20 @@ func shardScriptLines(t *testing.T, args ...string) []string {
 	return strings.Fields(string(out))
 }
 
-// TestCLIShardsListEveryFile checks the cli test FILES, not only their Test
-// funcs: a file with exactly the integration build tag is in exactly one cli
-// shard's cli_files list (so a file of helpers only is not forgotten), and
-// every other cli test file is named in cli_excluded, never in a list.
+// TestCLIShardsListEveryFile checks, for each file-split package, its test
+// FILES, not only their Test funcs: an in-scope file is in exactly one of
+// its shards' file lists (so a file of helpers only is not forgotten), and
+// every other test file is named in the package's exclusion list (cli:
+// cli_excluded, `--excluded`), never in a shard's list. Only cli has an
+// exclusion list.
 func TestCLIShardsListEveryFile(t *testing.T) {
-	dir := filepath.Join(repoRoot, "test", "integration", "cli")
+	for _, sp := range fileSplitPackages {
+		t.Run(sp.dir, func(t *testing.T) { checkShardsListEveryFile(t, sp) })
+	}
+}
+
+func checkShardsListEveryFile(t *testing.T, sp fileSplitPackage) {
+	dir := filepath.Join(repoRoot, "test", "integration", sp.dir)
 	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	if err != nil {
 		t.Fatal(err)
@@ -225,39 +270,33 @@ func TestCLIShardsListEveryFile(t *testing.T) {
 	if len(paths) == 0 {
 		t.Fatalf("no test files in %s", dir)
 	}
-	scope := map[string]cliTestScope{}
+	scope := map[string]testScope{}
 	fset := token.NewFileSet()
 	for _, path := range paths {
 		f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
 		}
-		scope[filepath.Base(path)] = cliFileScope(t, path, f)
+		scope[filepath.Base(path)] = fileScope(t, sp, path, f)
 	}
 
-	listedIn := map[string][]string{} // file -> cli shards listing it
-	var cliShards int
-	for _, shard := range shardScriptLines(t, "--list") {
-		if !strings.HasPrefix(shard, "cli-") {
-			continue
-		}
-		cliShards++
+	listedIn := map[string][]string{} // file -> shards listing it
+	for _, shard := range splitShards(t, sp) {
 		for _, name := range shardScriptLines(t, "--files", shard) {
 			listedIn[name] = append(listedIn[name], shard)
 		}
 	}
-	if cliShards == 0 {
-		t.Fatal("shard_packages.sh --list names no cli-N shard")
-	}
 	excluded := map[string]bool{}
-	for _, name := range shardScriptLines(t, "--excluded") {
-		excluded[name] = true
+	if sp.dir == "cli" {
+		for _, name := range shardScriptLines(t, "--excluded") {
+			excluded[name] = true
+		}
 	}
 
 	var none, several, notExcluded, inExcluded, missing []string
 	for name, s := range scope {
 		in := listedIn[name]
-		if s == cliInScope {
+		if s == inScope {
 			switch {
 			case len(in) == 0:
 				none = append(none, name)
@@ -273,7 +312,7 @@ func TestCLIShardsListEveryFile(t *testing.T) {
 			notExcluded = append(notExcluded, name)
 		}
 		if len(in) > 0 {
-			several = append(several, name+" (rag or Ollama) in "+strings.Join(in, ", "))
+			several = append(several, name+" (out of scope) in "+strings.Join(in, ", "))
 		}
 	}
 	for name, in := range listedIn {
@@ -291,11 +330,11 @@ func TestCLIShardsListEveryFile(t *testing.T) {
 			return
 		}
 		sort.Strings(list)
-		t.Errorf(format, strings.Join(list, "\n  "))
+		t.Errorf(format, sp.dir, strings.Join(list, "\n  "))
 	}
-	report(none, "cli test files in no cli shard list (add it to cli_files in test/integration/shard_packages.sh):\n  %s")
-	report(several, "cli test files in more than one cli shard list, or rag or Ollama files in a list:\n  %s")
-	report(notExcluded, "rag or Ollama cli test files not named in cli_excluded in test/integration/shard_packages.sh:\n  %s")
-	report(inExcluded, "cli test files with exactly the integration tag named in cli_excluded (add it to one cli_files list instead):\n  %s")
-	report(missing, "names in test/integration/shard_packages.sh that are not a test file in test/integration/cli:\n  %s")
+	report(none, "%s test files in no shard list (add it to its _files list in test/integration/shard_packages.sh):\n  %s")
+	report(several, "%s test files in more than one shard list, or out-of-scope files in a list:\n  %s")
+	report(notExcluded, "out-of-scope %s test files not named in an exclusion list in test/integration/shard_packages.sh:\n  %s")
+	report(inExcluded, "in-scope %s test files named in cli_excluded (add it to one shard list instead):\n  %s")
+	report(missing, "names in test/integration/shard_packages.sh that are not a %s test file:\n  %s")
 }

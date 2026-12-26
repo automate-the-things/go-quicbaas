@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // stopOnDenyDeniedError is the denial the counting authorizer returns.
@@ -73,7 +74,8 @@ func TestBatchCheckAccess_StopOnDeny(t *testing.T) {
 				"stop_on_deny": tc.stopOnDeny,
 			}
 			w := httptest.NewRecorder()
-			handler.BatchCheckAccess(w, policyRequest(t, http.MethodPost, "/api/v1/iam/check/batch", body, nil))
+			req := policyRequest(t, http.MethodPost, "/api/v1/iam/check/batch", body, nil)
+			handler.BatchCheckAccess(w, req.WithContext(tenantctx.WithTenant(req.Context(), policyTenant)))
 			require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 
 			var resp struct {

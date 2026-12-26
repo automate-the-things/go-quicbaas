@@ -16,6 +16,7 @@ package catalog
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"io"
 	"time"
 
@@ -182,8 +183,11 @@ func (w *VerifyWorker) executeVerify(task *VerifyTask) error {
 
 		err := w.verifyLocation(ctx, entry, loc)
 		if err != nil {
-			failedStores = append(failedStores, store)
-			w.markLocationFailed(ctx, entry.Key, store, err)
+			// Only a store whose current object failed counts as failed:
+			// a superseded object is neither failed nor repaired.
+			if w.markLocationFailed(ctx, entry.Key, store, loc.ObjectRef, err) {
+				failedStores = append(failedStores, store)
+			}
 		} else {
 			healthyCount++
 		}
@@ -261,8 +265,36 @@ func (w *VerifyWorker) verifyLocation(ctx context.Context, entry *CatalogEntry, 
 }
 
 // markLocationFailed marks a location as failed in the catalog.
-func (w *VerifyWorker) markLocationFailed(ctx context.Context, key, store string, err error) {
-	if updateErr := w.catalog.UpdateLocationStatus(ctx, key, store, LocationStatusFailed); updateErr != nil {
+func (w *VerifyWorker) markLocationFailed(ctx context.Context, key, store, objectRef string, err error) bool {
+	// The verify read objectRef from the entry it loaded earlier. An
+	// overwrite since then replaced the location's object and deleted
+	// objectRef, so a failure to read it says nothing about the
+	// replacement: only the location still holding objectRef is marked.
+	superseded := false
+	updateErr := w.catalog.Update(ctx, key, func(entry *CatalogEntry) error {
+		loc := entryLocation(entry, store)
+		if loc == nil {
+			return NewLocationNotFoundError(key, store)
+		}
+		if loc.ObjectRef != objectRef {
+			superseded = true
+			return errLocationSuperseded
+		}
+		loc.Status = LocationStatusFailed
+		return nil
+	})
+	if superseded {
+		if w.logger != nil {
+			w.logger.WithFields(map[string]interface{}{
+				"key":          key,
+				"store":        store,
+				"object_ref":   objectRef,
+				"verify_error": err.Error(),
+			}).Debug("verified object was superseded; location left unchanged")
+		}
+		return false
+	}
+	if updateErr != nil {
 		if w.logger != nil {
 			w.logger.WithFields(map[string]interface{}{
 				"key":   key,
@@ -279,6 +311,27 @@ func (w *VerifyWorker) markLocationFailed(ctx context.Context, key, store string
 			"verify_error": err.Error(),
 		}).Warn("verification failed for location")
 	}
+	return true
+}
+
+// errLocationSuperseded aborts a location update whose object was replaced.
+var errLocationSuperseded = errors.New("catalog: location object superseded")
+
+// entryLocation returns entry's location for store, to update in place, or
+// nil when entry has none.
+func entryLocation(entry *CatalogEntry, store string) *StoreLocation {
+	if entry.PrimaryStore.Store == store {
+		return &entry.PrimaryStore
+	}
+	for i := range entry.Replicas {
+		if entry.Replicas[i].Store == store {
+			return &entry.Replicas[i]
+		}
+	}
+	if entry.ArchiveStore != nil && entry.ArchiveStore.Store == store {
+		return entry.ArchiveStore
+	}
+	return nil
 }
 
 // triggerRepairReplication enqueues replication to repair missing/failed replicas.

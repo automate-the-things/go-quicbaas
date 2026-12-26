@@ -119,14 +119,6 @@ var sdlcBindingSchema = map[string]interface{}{
 				"declared_dependents": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
 			},
 		},
-		"merge_train": map[string]interface{}{
-			"type":        "object",
-			"description": "The merge train: approved pull requests land together, CI running once per train. On by default for a self-reviewed project.",
-			"properties": map[string]interface{}{
-				"disabled": map[string]interface{}{"type": "boolean", "description": "Merge approved pull requests one at a time instead"},
-				"max_size": map[string]interface{}{"type": "integer", "description": "Changes per train; zero takes the default (5)"},
-			},
-		},
 		"rulers": map[string]interface{}{
 			"type":        "array",
 			"description": "Forge logins, beyond the repository owner and the node's configured rulers, whose comment on a parked issue is an owner ruling. Each must be the owner or a collaborator of the repository (see sdlc_collaborators).",
@@ -138,6 +130,21 @@ var sdlcBindingSchema = map[string]interface{}{
 			"properties": map[string]interface{}{
 				"disabled": map[string]interface{}{"type": "boolean", "description": "Make every ready issue its own task"},
 				"max_size": map[string]interface{}{"type": "integer", "description": "Issues per task, the anchor included; zero takes the default (4)"},
+			},
+		},
+		"open_pr_cap": map[string]interface{}{
+			"type":        "integer",
+			"minimum":     1,
+			"description": "Required. The largest number of open, non-draft pull requests the repository may hold; a pull request opened or marked ready at the cap stays draft. There is no default: a missing, zero or negative cap is refused.",
+		},
+		"hooks": map[string]interface{}{
+			"type":        "object",
+			"description": "The settings of the project's worker hooks. Stored and reported by conformance, not yet enforced. A bind replaces the whole record, so a bind without hooks clears them.",
+			"properties": map[string]interface{}{
+				"format":     map[string]interface{}{"type": "array", "description": "The project's format commands, in order; a blank entry is refused", "items": map[string]interface{}{"type": "string"}},
+				"lint":       map[string]interface{}{"type": "array", "description": "The project's lint commands, in order; a blank entry is refused", "items": map[string]interface{}{"type": "string"}},
+				"bug_labels": map[string]interface{}{"type": "array", "description": "The forge labels that mark an issue as a bug", "items": map[string]interface{}{"type": "string"}},
+				"test_paths": map[string]interface{}{"type": "array", "description": "The paths of the repository that hold its tests", "items": map[string]interface{}{"type": "string"}},
 			},
 		},
 	},

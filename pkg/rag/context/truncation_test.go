@@ -107,6 +107,58 @@ func TestSmartTruncate(t *testing.T) {
 	}
 }
 
+// TestSmartTruncate_ShortFirstResultAboveOverhead: a budget above the
+// formatting overhead but below overhead plus metadata keeps a short first
+// passage whole rather than erasing it (#3526).
+func TestSmartTruncate_ShortFirstResultAboveOverhead(t *testing.T) {
+	tokenizer := NewSimpleTokenizer()
+	passage := "a short passage that fits"
+	for _, maxTokens := range []int{0, 50, 201, 225, 250} {
+		got := SmartTruncate([]Result{{Content: passage}, {Content: "second"}}, maxTokens, tokenizer)
+		if len(got) != 1 {
+			t.Fatalf("maxTokens %d: got %d results, want 1", maxTokens, len(got))
+		}
+		if got[0].Content == "" {
+			t.Fatalf("maxTokens %d: the passage was erased", maxTokens)
+		}
+		if tokenizer.Count(passage) <= maxTokens && got[0].Content != passage {
+			t.Errorf("maxTokens %d: passage = %q, want it whole", maxTokens, got[0].Content)
+		}
+	}
+}
+
+// TestTruncateContent_EllipsisWithinBudget: the ellipsis is counted when the
+// prefix is chosen, so the returned passage fits the budget (#3622).
+func TestTruncateContent_EllipsisWithinBudget(t *testing.T) {
+	tokenizer := NewSimpleTokenizer()
+	content := strings.Repeat("word ", 300)
+	for _, maxTokens := range []int{5, 50, 225, 299} {
+		got := TruncateContent(content, maxTokens, tokenizer)
+		if n := tokenizer.Count(got); n > maxTokens {
+			t.Errorf("maxTokens %d: %d tokens returned", maxTokens, n)
+		}
+		if !strings.HasSuffix(got, "...") || got == "..." {
+			t.Errorf("maxTokens %d: got %q, want a prefix with an ellipsis", maxTokens, got)
+		}
+	}
+}
+
+// TestSmartTruncate_OversizedFirstPassageWithinBudget: an oversized first
+// passage is returned within the budget, its ellipsis counted (#3622).
+func TestSmartTruncate_OversizedFirstPassageWithinBudget(t *testing.T) {
+	tokenizer := NewSimpleTokenizer()
+	content := strings.Repeat("word ", 300)
+	for _, maxTokens := range []int{100, 225, 250, 300} {
+		got := SmartTruncate([]Result{{Content: content}, {Content: "second"}}, maxTokens, tokenizer)
+		if len(got) != 1 {
+			t.Fatalf("maxTokens %d: got %d results, want 1", maxTokens, len(got))
+		}
+		if n := tokenizer.Count(got[0].Content); n > maxTokens {
+			t.Errorf("maxTokens %d: the first passage counts %d tokens", maxTokens, n)
+		}
+	}
+}
+
 func TestTruncateContent(t *testing.T) {
 	tokenizer := NewSimpleTokenizer()
 

@@ -26,6 +26,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -62,7 +64,7 @@ func TestHostMetricsSampler_ReadsEverySignalWithProvenance(t *testing.T) {
 	assert.False(t, first.CPUUtilization.Known(), "a utilisation needs two readings")
 
 	cases := map[string]struct {
-		reading orchestration.Reading
+		reading measure.Reading
 		want    float64
 	}{
 		"cpu count":      {first.CPUCount, 2},
@@ -78,7 +80,7 @@ func TestHostMetricsSampler_ReadsEverySignalWithProvenance(t *testing.T) {
 		got, ok := tc.reading.Value()
 		require.True(t, ok, name)
 		assert.Equal(t, tc.want, got, name)
-		assert.Equal(t, orchestration.ProvenanceMeasured, tc.reading.Provenance(), name)
+		assert.Equal(t, measure.ProvenanceMeasured, tc.reading.Provenance(), name)
 	}
 
 	// 300 busy of 1000 elapsed ticks.
@@ -87,7 +89,7 @@ func TestHostMetricsSampler_ReadsEverySignalWithProvenance(t *testing.T) {
 	util, ok := second.CPUUtilization.Value()
 	require.True(t, ok)
 	assert.InDelta(t, 0.3, util, 1e-9)
-	assert.Equal(t, orchestration.ProvenanceDerived, second.CPUUtilization.Provenance())
+	assert.Equal(t, measure.ProvenanceDerived, second.CPUUtilization.Provenance())
 	assert.Zero(t, logger.warns)
 }
 
@@ -100,7 +102,7 @@ func TestHostMetricsSampler_AnUnreadableSourceIsAbsentNotZero(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		sample := sampler.Sample(context.Background())
 		require.NoError(t, sample.Validate())
-		for name, reading := range map[string]orchestration.Reading{
+		for name, reading := range map[string]measure.Reading{
 			"cpu":    sample.CPUUtilization,
 			"count":  sample.CPUCount,
 			"load":   sample.Load1,
@@ -216,7 +218,7 @@ func TestHostMetricsSampler_SerialisesCollectionWithItsState(t *testing.T) {
 		sampler := newHostMetricsSampler(procfs, fixedDisk(1000, 400), "/work", &telemetryLogger{}, time.Now)
 		sampler.Sample(context.Background())
 
-		var first, second *orchestration.HostMetrics
+		var first, second *fleetregistry.HostMetrics
 		firstDone, secondDone := make(chan struct{}), make(chan struct{})
 		go func() {
 			first = sampler.Sample(context.Background())
@@ -276,13 +278,13 @@ func TestHeartbeatRequestBody_CarriesHostMetricsOnlyWhenSampled(t *testing.T) {
 
 	with := heartbeatRequestBody(HeartbeatStatus{
 		Backends: []string{"ollama"},
-		HostMetrics: &orchestration.HostMetrics{
+		HostMetrics: &fleetregistry.HostMetrics{
 			CollectedAt:   telemetryT0,
-			MemTotalBytes: orchestration.Measured(1 << 30),
+			MemTotalBytes: measure.Measured(1 << 30),
 		},
 	})
 	var decoded struct {
-		HostMetrics *orchestration.HostMetrics `json:"host_metrics"`
+		HostMetrics *fleetregistry.HostMetrics `json:"host_metrics"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(with), &decoded))
 	require.NotNil(t, decoded.HostMetrics)
@@ -294,15 +296,15 @@ func TestHeartbeatRequestBody_CarriesHostMetricsOnlyWhenSampled(t *testing.T) {
 }
 
 // stubHostMetrics is a HostMetricsSampler returning a fixed sample.
-type stubHostMetrics struct{ sample *orchestration.HostMetrics }
+type stubHostMetrics struct{ sample *fleetregistry.HostMetrics }
 
-func (s stubHostMetrics) Sample(context.Context) *orchestration.HostMetrics { return s.sample }
+func (s stubHostMetrics) Sample(context.Context) *fleetregistry.HostMetrics { return s.sample }
 
 func TestDaemon_SendHeartbeatCarriesHostMetrics(t *testing.T) {
 	t.Parallel()
 	cfg := newTestConfig(t)
 	identity := &orchestration.AgentIdentity{AgentID: "hb-host-metrics", TenantID: cfg.TenantID}
-	sampled := stubHostMetrics{&orchestration.HostMetrics{CollectedAt: telemetryT0, Load1: orchestration.Measured(3)}}
+	sampled := stubHostMetrics{&fleetregistry.HostMetrics{CollectedAt: telemetryT0, Load1: measure.Measured(3)}}
 
 	for name, sampler := range map[string]HostMetricsSampler{"sampled": sampled, "no sampler": nil} {
 		t.Run(name, func(t *testing.T) {
@@ -312,7 +314,7 @@ func TestDaemon_SendHeartbeatCarriesHostMetrics(t *testing.T) {
 				Enroller:    &fakeEnroller{identity: identity},
 				Heartbeat:   hb,
 				SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-				Logger:      &testLogger{t: t},
+				Logger:      newTestLogger(t),
 				HostMetrics: sampler,
 			})
 			require.NoError(t, err)

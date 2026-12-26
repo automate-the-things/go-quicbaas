@@ -190,21 +190,11 @@ func runStorageContract(t *testing.T, newStorage func(t *testing.T) Storage) {
 			t.Fatalf("CountByStore(store-old) = %d, %v, want 1", n, err)
 		}
 
-		// An update that moves the primary store: the store index follows.
-		old, err := s.GetEntry(ctx, entry.Key)
-		if err != nil {
-			t.Fatalf("GetEntry() error = %v", err)
-		}
+		// An update that moves the primary store: PutEntry alone moves the
+		// store index, checked with no other batch applied in between.
 		updated := testEntry(entry.Key, "store-new", "tenant-idx", StatusActive)
-		batch := &KVBatch{}
-		if err := idx.UpdateIndexes(batch, old, updated); err != nil {
-			t.Fatalf("UpdateIndexes() error = %v", err)
-		}
 		if err := s.PutEntry(ctx, updated); err != nil {
 			t.Fatalf("PutEntry(updated) error = %v", err)
-		}
-		if err := applyBatch(ctx, s, batch); err != nil {
-			t.Fatalf("apply update batch: %v", err)
 		}
 		assertListed(t, "ListByStore(store-old) after move", mustList(t)(idx.ListByStore(ctx, "store-old", nil)), entry.Key, false)
 		assertListed(t, "ListByStore(store-new)", mustList(t)(idx.ListByStore(ctx, "store-new", nil)), entry.Key, true)
@@ -265,16 +255,6 @@ func runStorageContract(t *testing.T, newStorage func(t *testing.T) Storage) {
 			t.Fatalf("PutEntry() after Close error = %v, want catalog closed", err)
 		}
 	})
-}
-
-// applyBatch commits a batch built through the index manager on the store's
-// KV, as a caller that composes its own batch would.
-func applyBatch(ctx context.Context, s Storage, batch *KVBatch) error {
-	ks, ok := s.(*kvStorage)
-	if !ok {
-		return fmt.Errorf("storage %T is not a kvStorage", s)
-	}
-	return ks.kv.Apply(ctx, batch)
 }
 
 // assertStoreRoundTrip proves a freshly opened store is usable: an entry put

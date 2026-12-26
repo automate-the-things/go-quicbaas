@@ -18,6 +18,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // FleetNodeStatus represents the lifecycle state of a registered fleet node.
@@ -137,7 +139,7 @@ type FleetNode struct {
 	// CPU, load, memory and disk — that the fleet health verdict is formed
 	// from (FleetHealthJudge). NIL MEANS NEVER MEASURED, and a node never
 	// measured is unhealthy.
-	HostMetrics *HostMetrics `json:"host_metrics,omitempty"`
+	HostMetrics *fleetregistry.HostMetrics `json:"host_metrics,omitempty"`
 
 	WorkDir      string            `json:"work_dir,omitempty"`
 	LastSeen     int64             `json:"last_seen"`
@@ -320,12 +322,13 @@ const FleetNodePrincipalMetadataKey = "cert_cn"
 // (qrdbsdk.ComputeSPKIThumbprint), the same identifier #674 binds onto the
 // enrolled user record.
 //
-// It is REFRESHED on every re-registration and never compared, because a
-// re-keyed certificate renewal legitimately changes it and
-// EnrollFleetNodeCertIdentity re-pins the binding for exactly that reason.
-// Comparing it would lock a re-keyed daemon out of its own record with no
-// operator remedy short of deleting it. It is recorded so an operator reading
-// the fleet can see which key a record is currently bound to.
+// It is REFRESHED on every re-registration, because a re-keyed certificate
+// renewal legitimately changes it and EnrollFleetNodeCertIdentity re-pins the
+// binding for exactly that reason; registration therefore does not compare
+// it. The control plane's dial does: the node link accepts a node only when
+// its verified certificate carries the key recorded here, and refuses a
+// record that names a principal but no key (RemoteBackendNodeKeyError). A
+// re-keyed daemon enrols again, which refreshes the key before it is dialed.
 const FleetNodePrincipalKeyMetadataKey = "cert_spki"
 
 // FleetNodePrincipal returns the identity a fleet record belongs to, or "" when
@@ -361,6 +364,63 @@ func (e *FleetNodePrincipalMismatchError) Error() string {
 // Unwrap returns the sentinel error for errors.Is support.
 func (e *FleetNodePrincipalMismatchError) Unwrap() error {
 	return ErrFleetNodePrincipalMismatch
+}
+
+// FleetNodeCertNamesMetadataKey is where a fleet record lists the names the
+// certificate its daemon registered with answers to besides its common name
+// (FleetNodePrincipalMetadataKey): its DNS names and IP addresses, joined by
+// commas. The mTLS register handler stamps it.
+const FleetNodeCertNamesMetadataKey = "cert_names"
+
+// FleetNodeCertNames returns the names the certificate a fleet record was
+// registered with answers to: the principal and every listed certificate
+// name, trimmed, empty ones dropped. A record no certificate registered has
+// none.
+func FleetNodeCertNames(agent *FleetNode) []string {
+	if agent == nil || agent.Metadata == nil {
+		return nil
+	}
+	var names []string
+	if principal := strings.TrimSpace(agent.Metadata[FleetNodePrincipalMetadataKey]); principal != "" {
+		names = append(names, principal)
+	}
+	for _, name := range strings.Split(agent.Metadata[FleetNodeCertNamesMetadataKey], ",") {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			names = append(names, trimmed)
+		}
+	}
+	return names
+}
+
+// ErrFleetNodeNameTaken reports a registration whose certificate names the
+// control plane or a name another registered fleet node holds.
+var ErrFleetNodeNameTaken = errors.New("agent registry: certificate name belongs to another party")
+
+// FleetNodeNameTakenError names the colliding name and who holds it: the
+// control plane, or another registered fleet node. Nothing is registered.
+type FleetNodeNameTakenError struct {
+	TenantID string
+	NodeID   string
+	// Name is the name the registering certificate carries.
+	Name string
+	// Holder is FleetNodeNameHolderControlPlane or the ID of the fleet node
+	// that holds Name.
+	Holder string
+}
+
+// FleetNodeNameHolderControlPlane is the Holder of a name on the control
+// plane's own certificate.
+const FleetNodeNameHolderControlPlane = "control plane"
+
+// Error implements the error interface.
+func (e *FleetNodeNameTakenError) Error() string {
+	return ErrFleetNodeNameTaken.Error() + ": tenant=" + e.TenantID + " agent=" + e.NodeID +
+		" name=" + strconv.Quote(e.Name) + " held by " + e.Holder
+}
+
+// Unwrap returns the sentinel error for errors.Is support.
+func (e *FleetNodeNameTakenError) Unwrap() error {
+	return ErrFleetNodeNameTaken
 }
 
 // quoteFleetNodePrincipal renders a principal for an error message, naming an
@@ -456,10 +516,10 @@ type FleetNodeObservation struct {
 
 	// Devices is the node's accelerator telemetry on this heartbeat — power,
 	// utilisation and memory per GPU, NPU and CPU package — filed as time
-	// series and used to measure local turns' energy (fleet_telemetry.go).
-	// It reconciles nothing on the registration. NIL REPORTS NOTHING; an
-	// empty list is a node with no device it can read.
-	Devices []DeviceSample
+	// series and used to measure local turns' energy (pkg/fleetregistry
+	// telemetry.go). It reconciles nothing on the registration. NIL REPORTS
+	// NOTHING; an empty list is a node with no device it can read.
+	Devices []fleetregistry.DeviceSample
 
 	// HostMetrics is the node's host-wide sample on this heartbeat (CPU,
 	// load, memory, disk), which replaces the one on the record.
@@ -469,7 +529,7 @@ type FleetNodeObservation struct {
 	// sample, which the health verdict ages from its collection time, so a
 	// node that stops sampling turns stale at the stale bound rather than
 	// staying healthy on old news.
-	HostMetrics *HostMetrics
+	HostMetrics *fleetregistry.HostMetrics
 }
 
 // Validate rejects an observation that reports no served backend, or one whose

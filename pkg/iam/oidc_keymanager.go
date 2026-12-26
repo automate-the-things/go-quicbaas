@@ -639,7 +639,10 @@ func (m *SigningKeyManager) maybeRefresh(ctx context.Context, every time.Duratio
 	if !m.versioned() {
 		return nil
 	}
-	if refreshNow().Sub(time.Unix(0, m.lastRefresh.Load())) < every {
+	// The last refresh is loaded before the clock is read: one that starts
+	// in between must not make a due refresh look not due.
+	last := time.Unix(0, m.lastRefresh.Load())
+	if refreshNow().Sub(last) < every {
 		return nil
 	}
 	bound := unknownKIDRefreshBound

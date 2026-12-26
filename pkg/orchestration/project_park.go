@@ -28,7 +28,7 @@ import (
 // or cause data loss. it should simply stop accepting new work and allow
 // everything in flight to complete." So a parked project refuses the work it
 // has not started and finishes the work it has, through every step that work
-// has left: the worker turn, the pull request, the review, the merge train.
+// has left: the worker turn, the pull request, the review.
 //
 // STARTED IS "DISPATCHED AT LEAST ONCE". A task is started once the engine
 // has claimed it for a job (ClaimTaskSpawn charges Task.Attempts), and it
@@ -39,8 +39,8 @@ import (
 // is not started. See Task.Started.
 //
 // A JOB BOUND TO NO TASK is new work unless its runner says it finishes work
-// already started (StartedWorkRunner): a review of an open pull request, a
-// merge train landing approved ones. Triage and a hand-started workflow job
+// already started (StartedWorkRunner), such as a review of an open pull
+// request. Triage and a hand-started workflow job
 // are intake, and are refused.
 //
 // ONE GATE. admitIntake is the only place the rule is applied to a dispatch;
@@ -145,7 +145,7 @@ func (t *Task) Started() bool {
 
 // StartedWorkRunner is the optional half of a runner whose jobs, bound to no
 // task, finish work that has already started — a review of an open pull
-// request, a merge train landing approved ones — rather than taking in new
+// request — rather than taking in new
 // work. A parked project still admits them. A runner that does not implement
 // it is intake, and a parked project refuses its unbound jobs.
 type StartedWorkRunner interface {
@@ -174,6 +174,28 @@ func runnerFinishesStartedWork(runner JobRunner) bool {
 // refuses.
 func AdmitIntake(project *Project, runner JobRunner, task *Task) error {
 	return admitIntake(project, runner, task)
+}
+
+// IntakePolicy decides intake through the service-policy engine: the
+// tenant's signed admission document for the project, or the Go default
+// admitIntake when the project has none. nil admits. The production one is
+// pkg/policy/admission's Gate; it is set with SetIntakePolicy.
+type IntakePolicy interface {
+	AdmitIntake(ctx context.Context, tenantID, projectID string, project *Project, runner JobRunner, task *Task) error
+}
+
+// SetIntakePolicy routes the dispatch paths' intake decision through policy.
+// Unset or nil, they decide with the Go default.
+func (s *agentServiceImpl) SetIntakePolicy(policy IntakePolicy) {
+	s.intakePolicy = policy
+}
+
+// decideIntake is the dispatch paths' intake decision.
+func (s *agentServiceImpl) decideIntake(ctx context.Context, tenantID, projectID string, project *Project, runner JobRunner, task *Task) error {
+	if s.intakePolicy == nil {
+		return admitIntake(project, runner, task)
+	}
+	return s.intakePolicy.AdmitIntake(ctx, tenantID, projectID, project, runner, task)
 }
 
 func admitIntake(project *Project, runner JobRunner, task *Task) error {
@@ -231,7 +253,7 @@ func (s *agentServiceImpl) admitTaskDispatch(ctx context.Context, task *Task) er
 	if err != nil {
 		return err
 	}
-	if err := admitIntake(project, nil, task); err != nil {
+	if err := s.decideIntake(ctx, task.TenantID, task.ProjectID, project, nil, task); err != nil {
 		s.logger.Infof("orchestration: %s", err.Error())
 		return err
 	}
@@ -252,6 +274,12 @@ func (s *agentServiceImpl) admitUnboundJob(ctx context.Context, req *StartJobReq
 	if tenantID == "" {
 		return nil
 	}
+	// The request's tenant is the caller's to name only when it is the
+	// authenticated tenant: it is checked before the project or the policy is
+	// read, so a job start never consults another tenant's record or policy.
+	if err := authorizeCallerTarget(ctx, "orchestration.StartJob", tenantID); err != nil {
+		return err
+	}
 	runner, ok := LookupJobRunner(ResolveJobRunnerName(req.Runner))
 	if !ok {
 		return nil
@@ -260,7 +288,7 @@ func (s *agentServiceImpl) admitUnboundJob(ctx context.Context, req *StartJobReq
 	if err != nil {
 		return err
 	}
-	if err := admitIntake(project, runner, nil); err != nil {
+	if err := s.decideIntake(ctx, tenantID, req.ProjectID, project, runner, nil); err != nil {
 		s.logger.Infof("orchestration: %s", err.Error())
 		return err
 	}

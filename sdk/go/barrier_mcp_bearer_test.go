@@ -39,7 +39,7 @@ func TestBarrierStatus_MCP_SendsPlatformBearer(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c, err := NewClient(srv.URL+"/mcp", WithMCP(), WithMCPAuthToken("t-mcp"))
+	c, err := NewClient(srv.URL+"/mcp", WithMCP(), WithMCPAuthToken("t-mcp"), WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestBarrierStatus_MCP_EmptyResultIsError(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c, err := NewClient(srv.URL+"/mcp", WithMCP(), WithMCPAuthToken("t-mcp"))
+	c, err := NewClient(srv.URL+"/mcp", WithMCP(), WithMCPAuthToken("t-mcp"), WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestBarrierStatus_MCP_AuthTokenFallbackSendsPlatformBearer(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c, err := NewClient(srv.URL, WithMCP(), WithAuthToken("t-1700"))
+	c, err := NewClient(srv.URL, WithMCP(), WithAuthToken("t-1700"), WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}

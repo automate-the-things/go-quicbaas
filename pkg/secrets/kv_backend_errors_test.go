@@ -37,6 +37,9 @@ type errKVStore struct {
 	putErr      error
 	deleteErrOn string
 	deleteErr   error
+	// onGet runs once, before the fault check, on the first Get of onGetKey.
+	onGetKey string
+	onGet    func()
 }
 
 func newErrKV() *errKVStore {
@@ -44,6 +47,10 @@ func newErrKV() *errKVStore {
 }
 
 func (e *errKVStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if hook := e.onGet; hook != nil && key == e.onGetKey {
+		e.onGet, e.onGetKey = nil, ""
+		hook()
+	}
 	if e.getErr != nil && strings.Contains(key, e.getErrOn) {
 		return nil, e.getErr
 	}
@@ -134,6 +141,32 @@ func TestKVBackend_LoadCurrentUnmarshalError(t *testing.T) {
 	assert.ErrorIs(t, err, ErrDeserializationFailed)
 }
 
+// TestKVBackend_GetCurrentRetryReloadError checks that a pointer reload that
+// fails during the current-version retry surfaces the store error, not
+// ErrVersionNotFound.
+func TestKVBackend_GetCurrentRetryReloadError(t *testing.T) {
+	kv := newErrKV()
+	b := NewKVBackend(kv)
+	ctx := context.Background()
+	const path = "app/secret"
+	require.NoError(t, b.Store(ctx, path, map[string][]byte{"k": []byte("v")}, nil))
+	require.NoError(t, kv.inMemKV.Delete(ctx, versionKey(path, 1)))
+
+	// Control: the version is missing under an unmoved pointer.
+	_, _, err := b.Get(ctx, path)
+	require.ErrorIs(t, err, ErrVersionNotFound)
+
+	// The version read misses, then the pointer reload fails.
+	kv.onGetKey = versionKey(path, 1)
+	kv.onGet = func() { kv.getErr, kv.getErrOn = errInjected, "/current" }
+	_, _, err = b.Get(ctx, path)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errInjected)
+	assert.NotErrorIs(t, err, ErrVersionNotFound)
+	var ce *SecretsCauseError
+	require.True(t, errors.As(err, &ce), "want *SecretsCauseError, got %T", err)
+}
+
 // TestKVBackend_WriteEntryPutError covers writeEntry's store.Put error
 // branch via Store: a version-write failure must abort the Store.
 func TestKVBackend_WriteEntryPutError(t *testing.T) {
@@ -169,9 +202,10 @@ func TestKVBackend_WriteCurrentPutError(t *testing.T) {
 // branch via the explicit GetVersion verb.
 func TestKVBackend_GetVersionStoreError(t *testing.T) {
 	kv := newErrKV()
+	b := NewKVBackend(kv)
+	require.NoError(t, b.Store(context.Background(), "app/secret", map[string][]byte{"k": []byte("v")}, nil))
 	kv.getErr = errInjected
 	kv.getErrOn = "/v/"
-	b := NewKVBackend(kv)
 
 	_, _, err := b.GetVersion(context.Background(), "app/secret", 1)
 	require.Error(t, err)
@@ -192,8 +226,9 @@ func TestKVBackend_GetVersionNotFound(t *testing.T) {
 // error branch via a corrupt version entry.
 func TestKVBackend_GetVersionUnmarshalError(t *testing.T) {
 	kv := newInMemKV()
-	require.NoError(t, kv.Put(context.Background(), versionKey("app/secret", 1), []byte("{bad")))
 	b := NewKVBackend(kv)
+	require.NoError(t, b.Store(context.Background(), "app/secret", map[string][]byte{"k": []byte("v")}, nil))
+	require.NoError(t, kv.Put(context.Background(), versionKey("app/secret", 1), []byte("{bad")))
 
 	_, _, err := b.GetVersion(context.Background(), "app/secret", 1)
 	assert.ErrorIs(t, err, ErrDeserializationFailed)
@@ -301,7 +336,7 @@ func TestKVBackend_RollbackDestroyedTarget(t *testing.T) {
 // TestKVBackend_ListVersionsSkipsUnreadable covers ListVersions' branches
 // that skip versions which cannot be read or parsed, returning only the
 // well-formed ones.
-func TestKVBackend_ListVersionsSkipsUnreadable(t *testing.T) {
+func TestKVBackend_ListVersionsReportsUnreadable(t *testing.T) {
 	kv := newInMemKV()
 	b := NewKVBackend(kv)
 	ctx := context.Background()
@@ -310,14 +345,18 @@ func TestKVBackend_ListVersionsSkipsUnreadable(t *testing.T) {
 	require.NoError(t, b.Store(ctx, "app/secret", map[string][]byte{"k": []byte("b")}, nil))
 	require.NoError(t, b.Store(ctx, "app/secret", map[string][]byte{"k": []byte("c")}, nil))
 
-	// Corrupt version 2 so it is skipped; remove version 3's raw entry.
-	require.NoError(t, kv.Put(ctx, versionKey("app/secret", 2), []byte("{bad")))
+	// A corrupt version 2 is storage damage, not a pruned version: the
+	// listing reports it rather than hiding it. A removed version 3 entry
+	// alone is a gap and is skipped.
 	require.NoError(t, kv.Delete(ctx, versionKey("app/secret", 3)))
-
 	versions, err := b.ListVersions(ctx, "app/secret")
 	require.NoError(t, err)
-	require.Len(t, versions, 1)
-	assert.Equal(t, 1, versions[0].Version)
+	require.Len(t, versions, 2)
+
+	require.NoError(t, kv.Put(ctx, versionKey("app/secret", 2), []byte("{bad")))
+	_, err = b.ListVersions(ctx, "app/secret")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "decode version record 2")
 }
 
 // TestKVBackend_ListVersionsDeletedAt covers ListVersions' branch that

@@ -144,6 +144,8 @@ func TestSelfRegistration_EnabledCreatesTenantWithAdmin(t *testing.T) {
 				"email":    "member@" + name + ".example",
 				"username": "member",
 				"name":     "Member",
+				// A user is created holding a role (#75): the member is an end user.
+				"roles": []string{builtInRoleID(t, finish.TenantID, qrdbsdk.RoleNameUser)},
 			})
 		require.Equal(t, http.StatusCreated, status, "invite member: %s", body)
 		var invited struct {

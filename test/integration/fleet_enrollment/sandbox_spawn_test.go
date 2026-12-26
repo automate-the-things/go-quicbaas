@@ -132,10 +132,10 @@ func spawnClientFor(t *testing.T, runtime *fleet.Runtime) proto.FleetRuntimeClie
 
 	listener := bufconn.Listen(sandboxSpawnBufSize)
 	server, err := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:          runtime,
-		BindAddr:         "bufnet",
-		Logger:           newTestLogger(t),
-		ListenerOverride: listener,
+		Runtime:           runtime,
+		BindAddr:          "bufnet",
+		Logger:            newTestLogger(t),
+		InProcessListener: listener,
 	})
 	require.NoError(t, err)
 

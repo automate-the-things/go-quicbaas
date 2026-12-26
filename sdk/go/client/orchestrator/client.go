@@ -262,6 +262,9 @@ type Client interface {
 	ListFleetPlacementConsents(ctx context.Context, req *ListFleetPlacementConsentsRequest) (*ListFleetPlacementConsentsResponse, error)
 	// AnswerFleetPlacementConsent grants or refuses a pending consent request.
 	AnswerFleetPlacementConsent(ctx context.Context, req *AnswerFleetPlacementConsentRequest) (*FleetPlacementConsentRequest, error)
+	// ListFleetPlacementActuations lists a tenant's actuation records: one per
+	// move the actuator ordered and outcome.
+	ListFleetPlacementActuations(ctx context.Context, req *ListFleetPlacementActuationsRequest) (*ListFleetPlacementActuationsResponse, error)
 }
 
 // GetSessionHistoryRequest pages through historical session events.

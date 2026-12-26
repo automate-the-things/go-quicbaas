@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -134,7 +136,14 @@ func cryptoKeyPolicyRPCs() []cryptoKeyPolicyRPC {
 			return err
 		}},
 		{"Decrypt", func(srv *CryptoServer, ctx context.Context, keyID string) error {
-			_, err := srv.Decrypt(ctx, &pb.CryptoDecryptRequest{KeyId: keyID, Ciphertext: []byte("ct")})
+			ct, err := json.Marshal(kctypes.EncryptedData{
+				Ciphertext: []byte("ct"),
+				Metadata:   map[string][]byte{"kv": []byte("1")},
+			})
+			if err != nil {
+				return err
+			}
+			_, err = srv.Decrypt(ctx, &pb.CryptoDecryptRequest{KeyId: keyID, Ciphertext: ct, KeyVersion: 1})
 			return err
 		}},
 		{"Sign", func(srv *CryptoServer, ctx context.Context, keyID string) error {

@@ -69,7 +69,7 @@ func newIncarnationTestManager(t *testing.T, providers ProviderStorage, links Fe
 // provider. A link made for the current provider, and a link made before
 // links recorded their provider, still resolve.
 func TestFederationManager_LinkForDeletedProviderIncarnationNeverResolves(t *testing.T) {
-	ctx := WithInProcessCaller(context.Background())
+	ctx := withEveryGrant(context.Background())
 	providers := NewMemoryProviderStorage()
 	links := &hookedLinkStore{MemoryFederationStorage: NewMemoryFederationStorage()}
 	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -150,7 +150,7 @@ func TestBackendLinkStore_StaleIncarnationLinkReplaced(t *testing.T) {
 	kv := newRoutingTestKV()
 	kv.barrierTenant("acme")
 	links := NewBackendFederationStorage(kv)
-	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	ctx := tenantctx.WithTenant(withEveryGrant(context.Background()), "acme")
 	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	nowB := nowA.Add(time.Minute)
 	providers := NewMemoryProviderStorage()
@@ -170,6 +170,43 @@ func TestBackendLinkStore_StaleIncarnationLinkReplaced(t *testing.T) {
 	link, err := mgr.linkByExternal(ctx, cur, "ext-1")
 	require.NoError(t, err)
 	assert.Equal(t, uint64(10), link.UserID)
+}
+
+// TestStaleIncarnationCleanup_LinkOfAnotherTenantSurvives checks that the
+// stale-link cleanup a login runs stays in the login's tenant: a link of
+// another tenant under the same provider and subject is left in place even
+// when its provider incarnation differs, and the login does not bind.
+func TestStaleIncarnationCleanup_LinkOfAnotherTenantSurvives(t *testing.T) {
+	ctx := withEveryGrant(context.Background())
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	providers := NewMemoryProviderStorage()
+	links := NewMemoryFederationStorage()
+	mgr := newIncarnationTestManager(t, providers, links, now)
+
+	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+	cur, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+
+	require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+		ID: "l-other", UserID: 7, TenantID: "other", ProviderID: "p", ExternalID: "ext-1",
+		ProviderCreated: cur.Created.Add(-time.Hour), Created: now, Updated: now,
+	}))
+
+	err = mgr.createLinkForCurrentProvider(ctx, "acme", cur, "test", &FederatedIdentity{
+		ID: "l-new", UserID: 10, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: now, Updated: now,
+	})
+	// Links are keyed by tenant (#2882): the login's link is acme's own and
+	// does not bind over the other tenant's link, which shares no key with it.
+	require.NoError(t, err, "the login links in its own tenant")
+
+	got, err := links.GetLink(ctx, "l-other")
+	require.NoError(t, err, "another tenant's link must survive the stale-link cleanup")
+	assert.Equal(t, "other", got.TenantID)
+	assert.Equal(t, uint64(7), got.UserID)
+	assert.True(t, got.ProviderCreated.Equal(cur.Created.Add(-time.Hour)), "another tenant's link is left as it was")
+	created, err := links.GetLink(ctx, "l-new")
+	require.NoError(t, err)
+	assert.Equal(t, "acme", created.TenantID)
 }
 
 // A user's link of a deleted incarnation of the provider does not count as a
@@ -222,7 +259,7 @@ func TestBackendLinkStore_StaleLinkCleanupRetriesAfterIndexDeleteError(t *testin
 	kv.barrierTenant("acme")
 	fail := &linkCoverFailKV{KVStore: kv}
 	links := NewBackendFederationStorage(fail)
-	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	ctx := tenantctx.WithTenant(withEveryGrant(context.Background()), "acme")
 	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	nowB := nowA.Add(time.Minute)
 	providers := NewMemoryProviderStorage()
@@ -276,7 +313,7 @@ func (s *tenantProbeLinkStore) DeleteLink(ctx context.Context, linkID string) er
 // subject each keep their own link: the stale-link cleanup of one never
 // removes the other's, and each lookup answers its own tenant's link.
 func TestFederationManager_StaleCleanupNeverCrossesTenants(t *testing.T) {
-	ctx := WithInProcessCaller(context.Background())
+	ctx := withEveryGrant(context.Background())
 	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	nowB := nowA.Add(time.Minute)
 	providers := NewMemoryProviderStorage()
@@ -319,7 +356,7 @@ func TestFederationManager_StaleCleanupNeverCrossesTenants(t *testing.T) {
 			},
 		}
 		mgr := newIncarnationTestManager(t, providers, store, nowB)
-		require.NoError(t, mgr.removeStaleIncarnationLink(ctxG, pg, "ext-1", "test"))
+		require.NoError(t, mgr.removeStaleIncarnationLink(ctxG, "globex", pg, "ext-1", "test"))
 		assert.Zero(t, store.deletes, "no link of another tenant is removed")
 		_, err := mgr.linkByExternal(ctxG, pg, "ext-1")
 		require.ErrorIs(t, err, ErrLinkNotFound)

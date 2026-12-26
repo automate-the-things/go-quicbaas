@@ -240,10 +240,10 @@ func spawnBoundary(t *testing.T, workDir string) (*orchestration.RemoteACPBacken
 
 	lis := bufconn.Listen(1024 * 1024)
 	server, err := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:          daemonRuntime,
-		BindAddr:         "bufnet",
-		Logger:           spawnLogger(t),
-		ListenerOverride: lis,
+		Runtime:           daemonRuntime,
+		BindAddr:          "bufnet",
+		Logger:            spawnLogger(t),
+		InProcessListener: lis,
 	})
 	require.NoError(t, err)
 	server.SetIdentity(&orchestration.AgentIdentity{

@@ -228,6 +228,10 @@ func (m *manager) Put(ctx context.Context, entry *CatalogEntry) error {
 		return err
 	}
 
+	// Serialize with Update so a replacement cannot land between Update's
+	// read and its write and then be overwritten by the stale entry.
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.storage.PutEntry(ctx, entry)
 }
 
@@ -252,10 +256,21 @@ func (m *manager) Delete(ctx context.Context, key string) error {
 		return NewKeyEmptyError()
 	}
 
+	// Serialize with Update so an in-flight Update cannot restore the entry.
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.storage.DeleteEntry(ctx, key)
 }
 
-// Update performs an atomic update on a catalog entry using optimistic concurrency.
+// Update performs an atomic update on a catalog entry. On a storage that
+// offers a conditional update (the KV storage does), the write is
+// conditional on the stored entry the updater saw, checked by the KV store
+// itself, so it holds against every manager sharing the store and not only
+// this process: when the entry changed in between, the updater runs again on
+// the entry now stored, and its checks are made again before anything is
+// written. Any other storage gets an optimistic update in this process: the
+// entry is read again before the write and a changed version is a
+// version-mismatch error.
 func (m *manager) Update(ctx context.Context, key string, updater func(*CatalogEntry) error) error {
 	if err := m.checkClosed(); err != nil {
 		return err
@@ -269,27 +284,27 @@ func (m *manager) Update(ctx context.Context, key string, updater func(*CatalogE
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if u, ok := m.storage.(entryUpdater); ok {
+		return u.UpdateEntry(ctx, key, updater)
+	}
+	return m.updateByReread(ctx, key, updater)
+}
 
-	// Get current entry
+// updateByReread is Update on a storage without a conditional update: it
+// applies updater, reads the entry again and writes only when its version
+// has not changed. The caller holds m.mu.
+func (m *manager) updateByReread(ctx context.Context, key string, updater func(*CatalogEntry) error) error {
 	entry, err := m.storage.GetEntry(ctx, key)
 	if err != nil {
 		return err
 	}
-
-	// Store original version for optimistic concurrency
 	originalVersion := entry.Version
-
-	// Apply updates
 	if err := updater(entry); err != nil {
 		return err
 	}
-
-	// Validate the updated entry
 	if err := entry.Validate(); err != nil {
 		return err
 	}
-
-	// Re-read to check version hasn't changed (optimistic concurrency)
 	current, err := m.storage.GetEntry(ctx, key)
 	if err != nil {
 		return err
@@ -297,11 +312,8 @@ func (m *manager) Update(ctx context.Context, key string, updater func(*CatalogE
 	if current.Version != originalVersion {
 		return NewVersionMismatchError(key, originalVersion, current.Version)
 	}
-
-	// Increment version and update timestamp
 	entry.Version = originalVersion + 1
 	entry.ModifiedAt = time.Now().UnixNano()
-
 	return m.storage.PutEntry(ctx, entry)
 }
 
@@ -557,6 +569,9 @@ func (m *manager) ListByPrefix(ctx context.Context, prefix string, opts *ListOpt
 	})
 	if err != nil {
 		return nil, err
+	}
+	if result.HasMore && len(result.Keys) > 0 {
+		result.NextCursor = result.Keys[len(result.Keys)-1]
 	}
 
 	if result.HasMore && len(result.Keys) > 0 {

@@ -38,7 +38,7 @@ func TestQRDBAudit_REST_SendsPlatformBearer(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t-1659"))
+	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t-1659"), WithInsecurePlaintextCredentials())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 
@@ -125,7 +125,7 @@ func TestQRDBAudit_MCP_SendsPlatformBearer(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 
-	c, err := NewClient(ts.URL, WithMCP(), WithAuthToken(token))
+	c, err := NewClient(ts.URL, WithMCP(), WithAuthToken(token), WithInsecurePlaintextCredentials())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 

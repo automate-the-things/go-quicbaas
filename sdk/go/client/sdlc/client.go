@@ -354,12 +354,6 @@ type ProjectBinding struct {
 	// twenty-eight decisions.
 	Onboarding OnboardingConfig `json:"onboarding,omitempty" yaml:"onboarding,omitempty"`
 
-	// MergeTrain decides whether approved pull requests land through the
-	// project's merge train. The zero value is ON with the default size.
-	// Carried for the reason Reviewers is: a bind replaces the whole record,
-	// so a client that dropped it would turn a disabled train back on.
-	MergeTrain MergeTrainPolicy `json:"merge_train,omitempty" yaml:"merge_train,omitempty"`
-
 	// Clustering decides whether triage adopts related ready issues as one
 	// task and one pull request. The zero value is ON with the default size.
 	Clustering ClusteringPolicy `json:"clustering,omitempty" yaml:"clustering,omitempty"`
@@ -376,19 +370,18 @@ type ProjectBinding struct {
 	// a bind replaces the whole record.
 	Profile string `json:"profile,omitempty" yaml:"profile,omitempty"`
 
+	// OpenPRCap is the largest number of open, non-draft pull requests the
+	// repository may hold (SF-TR-01). Required and positive: the server
+	// refuses a bind without it, because the cap has no default.
+	OpenPRCap int `json:"open_pr_cap" yaml:"open_pr_cap"`
+
+	// Hooks are the settings of the project's worker hooks. They are stored
+	// and reported, not yet enforced. Carried for the reason Reviewers is: a
+	// bind replaces the whole record, so a bind without hooks clears them.
+	Hooks HookConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+
 	CreatedAt time.Time `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
-}
-
-// MergeTrainPolicy is a project's merge train: approved pull requests are
-// queued and landed together, CI running once per train.
-type MergeTrainPolicy struct {
-	// Disabled merges approved pull requests one at a time instead.
-	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty"`
-
-	// MaxSize bounds how many changes one train carries; zero takes the
-	// module's default.
-	MaxSize int `json:"max_size,omitempty" yaml:"max_size,omitempty"`
 }
 
 // ClusteringPolicy is a project's issue clustering: related ready issues are
@@ -400,6 +393,25 @@ type ClusteringPolicy struct {
 	// MaxSize bounds how many issues one task covers, the anchor included;
 	// zero takes the module's default.
 	MaxSize int `json:"max_size,omitempty" yaml:"max_size,omitempty"`
+}
+
+// HookConfig is what a project's worker hooks need to know about it. Every
+// field is optional; the conformance report of an ai-native binding names each
+// one that is unset. Nothing runs a command or locks a test yet.
+type HookConfig struct {
+	// Format is the project's format commands, in order. The server refuses a
+	// blank entry.
+	Format []string `json:"format,omitempty" yaml:"format,omitempty"`
+
+	// Lint is the project's lint commands, in order. The server refuses a
+	// blank entry.
+	Lint []string `json:"lint,omitempty" yaml:"lint,omitempty"`
+
+	// BugLabels are the forge labels that mark an issue as a bug.
+	BugLabels []string `json:"bug_labels,omitempty" yaml:"bug_labels,omitempty"`
+
+	// TestPaths are the paths of the repository that hold its tests.
+	TestPaths []string `json:"test_paths,omitempty" yaml:"test_paths,omitempty"`
 }
 
 // OnboardingConfig declares what provisioning writes to the forge and what

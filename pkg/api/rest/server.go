@@ -31,12 +31,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/rest/internal/stdmethod"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/rest/ui"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/routing"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/clientip"
@@ -184,11 +186,6 @@ type PIVClientCertConfig struct {
 	// Default: false (cert provided in POST body as PEM).
 	Enabled bool
 
-	// TrustedRootsFile is the path to a PEM-encoded file containing trusted CA
-	// certificates for PIV cert chain verification. When empty, the server-level
-	// TLSCAFile is used as a fallback. Required when Enabled is true.
-	TrustedRootsFile string
-
 	// TrustedIssuers is an optional list of issuer Subject DN strings that the
 	// certificate's issuing CA must match (case-insensitive per RFC 4514). When
 	// empty, any cert that validates against the CA pool is accepted.
@@ -291,7 +288,9 @@ type Server struct {
 
 	// clusterSecretHandler serves the cluster CA secret-delivery endpoint
 	// (tpm-kek). Nil unless a cluster CA key strategy delivers enrollment
-	// material; set via SetClusterSecretHandler before setupRouter.
+	// material; set via SetClusterSecretHandler, under mu. The mounted route
+	// is HandleClusterSecret, which loads it on each request, so a handler
+	// replaced after the route is bound (UpdateCA) serves the next request.
 	clusterSecretHandler http.HandlerFunc
 
 	// sdlcWebhookHandler serves the forge webhook ingress. Nil until the SDLC
@@ -299,6 +298,17 @@ type Server struct {
 	// node with the module disabled answers 503 rather than 404. See
 	// HandleSDLCWebhook for why that distinction matters to a forge.
 	sdlcWebhookHandler http.HandlerFunc
+
+	// ociRegistryHandler serves the OCI distribution surface at /v2. Nil
+	// until the node injects the registry; the routes are registered either
+	// way, so a node without the registry answers 503 rather than 404.
+	ociRegistryHandler http.Handler
+
+	// stateBackendHandler serves the OpenTofu http state backend at
+	// /api/v1/state/{name}. Nil until the node injects it; the routes are
+	// registered either way, so a node without it answers 503 rather than
+	// 404.
+	stateBackendHandler http.Handler
 
 	// tenantWebAuthnWarned is the one-per-episode flag behind the tenant
 	// WebAuthn ceremony's unavailability warning. It lives on the server
@@ -388,6 +398,9 @@ type Server struct {
 	// agent then skips event forwarding rather than dialing a wrong
 	// port. Wired by pkg/server lifecycle via SetEventIngestURL.
 	eventIngestURL string
+	// policyDocs serves a tenant's signed policy documents
+	// (handlers_policy_documents.go); nil answers 503.
+	policyDocs documents.Servicer
 
 	// fleetHeartbeatRecoverer, when set via SetFleetHeartbeatRecoverer,
 	// performs idempotent registry recovery when a heartbeat arrives for
@@ -409,11 +422,21 @@ type Server struct {
 	// server.go does not import the go-xkms rest package directly.
 	xkmsCAHandlers caHandlerSet
 
+	// nodeLinkTrust, when set via SetNodeLinkTrustSource, reads the CA
+	// certificates (PEM) of every control-plane member that may dial a
+	// fleet node's link. GET /api/v1/xkms/ca/node-link-trust serves it.
+	nodeLinkTrust func(context.Context) ([]byte, error)
+
 	// iamHandler holds the *IAMHandler created during route registration under
 	// the rest build tag. Typed as interface{} so server.go does not need to
 	// import pkg/iam — lifecycle_iam_mtls.go performs the type assertion.
 	// Nil until route registration wires it.
 	iamHandler interface{}
+
+	// registrationSweeper discards the self-registrations a restart left
+	// unfinished, and holds the timers armed for those not yet expired.
+	// Shutdown stops it. Nil until route registration wires it.
+	registrationSweeper *registrationSweeper
 
 	// barrierSvc serves /api/v1/barrier endpoints. Wired by lifecycle via
 	// SetBarrierService once the qrdb SDK BarrierClient is available. Nil
@@ -496,6 +519,10 @@ func NewServer(svc service.QuicBaaS, config *Config, log *logger.Logger) (*Serve
 	// Setup router and routes
 	s.setupRouter()
 
+	// One registration sweeper per server, built here and not in setupRouter,
+	// so a router rebuild starts no second sweeper; Shutdown stops it.
+	s.startRegistrationSweeper()
+
 	s.logger.Info("REST API server created")
 	return s, nil
 }
@@ -563,6 +590,10 @@ func (s *Server) setupRouter() {
 	// These delegate to the composed go-xkms RestServicer; they respond 503
 	// when ACME is not configured.
 	registerACMEDirectoryRoutes(s, r)
+
+	// OCI distribution (/v2) at the root, as the OCI spec places it. Outside
+	// the /api/v1 authorization chain: the registry's own gates authenticate.
+	registerOCIRegistryRoutes(s, r)
 
 	// IAM routes
 	// Note: This is at root level because OIDC endpoints must be at /.well-known/*
@@ -654,7 +685,7 @@ func (s *Server) registerRoutes(r chi.Router) {
 			// http.HandlerFunc-shaped (GET /metrics/performance rides the
 			// table like every other route).
 			g.Route("/metrics", func(m chi.Router) {
-				m.Handle("/", promhttp.HandlerFor(
+				stdmethod.Handle(m, "/", promhttp.HandlerFor(
 					metrics.Registry(),
 					promhttp.HandlerOpts{
 						EnableOpenMetrics: true,
@@ -695,84 +726,6 @@ func (s *Server) registerRoutes(r chi.Router) {
 			}
 		})
 	}
-}
-
-// handleDEKGetAction routes GET requests for DEKs based on path suffix.
-// Routes to status handler if path ends with /status, otherwise to get DEK.
-func (s *Server) handleDEKGetAction(w http.ResponseWriter, r *http.Request) {
-	path := chi.URLParam(r, "*")
-
-	// Check for /status suffix
-	if len(path) > 7 && path[len(path)-7:] == "/status" {
-		s.HandleGetDEKStatus(w, r)
-		return
-	}
-
-	// Check for /reencrypt suffix (get re-encryption progress)
-	if len(path) > 10 && path[len(path)-10:] == "/reencrypt" {
-		s.HandleGetReencryptionProgress(w, r)
-		return
-	}
-
-	// Default to get DEK
-	s.HandleGetDEK(w, r)
-}
-
-// handleDEKPostAction routes POST requests for DEKs based on path suffix.
-// Routes to rotate, set-default, or reencrypt handlers based on path suffix.
-func (s *Server) handleDEKPostAction(w http.ResponseWriter, r *http.Request) {
-	path := chi.URLParam(r, "*")
-
-	// Check for /rotate suffix
-	if len(path) > 7 && path[len(path)-7:] == "/rotate" {
-		s.HandleRotateDEK(w, r)
-		return
-	}
-
-	// Check for /set-default suffix
-	if len(path) > 12 && path[len(path)-12:] == "/set-default" {
-		s.HandleSetDefaultDEK(w, r)
-		return
-	}
-
-	// Check for /reencrypt suffix
-	if len(path) > 10 && path[len(path)-10:] == "/reencrypt" {
-		s.HandleStartReencryption(w, r)
-		return
-	}
-
-	// Unknown action
-	RespondBadRequest(w, r, "unknown DEK action: expected /rotate, /set-default, or /reencrypt suffix")
-}
-
-// handleDEKPutAction routes PUT requests for DEKs based on path suffix.
-// Routes to set safety handler if path ends with /safety.
-func (s *Server) handleDEKPutAction(w http.ResponseWriter, r *http.Request) {
-	path := chi.URLParam(r, "*")
-
-	// Check for /safety suffix
-	if len(path) > 7 && path[len(path)-7:] == "/safety" {
-		s.HandleSetDEKSafety(w, r)
-		return
-	}
-
-	// Unknown action
-	RespondBadRequest(w, r, "unknown DEK action: expected /safety suffix")
-}
-
-// handleDEKDeleteAction routes DELETE requests for DEKs based on path suffix.
-// Routes to clear safety handler if path ends with /safety, otherwise to delete DEK.
-func (s *Server) handleDEKDeleteAction(w http.ResponseWriter, r *http.Request) {
-	path := chi.URLParam(r, "*")
-
-	// Check for /safety suffix
-	if len(path) > 7 && path[len(path)-7:] == "/safety" {
-		s.HandleClearDEKSafety(w, r)
-		return
-	}
-
-	// Default to delete DEK
-	s.HandleDeleteDEK(w, r)
 }
 
 // handleSecretsPostAction dispatches wildcard POST requests under /api/v1/secrets/*
@@ -829,12 +782,37 @@ func (s *Server) SetShardRouter(r interface{ Route(string, uint64) uint64 }) {
 }
 
 // SetClusterSecretHandler registers the cluster CA secret-delivery handler
-// (tpm-kek). It must be called before setupRouter mounts routes. Nil leaves the
-// endpoint unmounted (barrier/hsm).
+// (tpm-kek). A handler set before setupRouter mounts the route; a later call
+// replaces the handler the mounted route serves. Nil before setupRouter leaves
+// the endpoint unmounted (barrier/hsm).
 func (s *Server) SetClusterSecretHandler(h http.HandlerFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.clusterSecretHandler = h
+}
+
+// hasClusterSecretHandler reports whether a cluster CA secret-delivery
+// handler is set; the route is mounted only then.
+func (s *Server) hasClusterSecretHandler() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.clusterSecretHandler != nil
+}
+
+// HandleClusterSecret serves the cluster CA secret-delivery route (tpm-kek)
+// with the handler set now. It is the stable handler the route binds: the
+// unified module memoizes and chi captures a bound handler, so binding the
+// field's value would keep serving the handler of the CA current at the
+// first bind after SetClusterSecretHandler replaced it.
+func (s *Server) HandleClusterSecret(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	h := s.clusterSecretHandler
+	s.mu.RUnlock()
+	if h == nil {
+		http.Error(w, "cluster secret delivery is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	h(w, r)
 }
 
 // SetSDLCWebhookHandler registers the forge webhook ingress handler.
@@ -866,6 +844,53 @@ func (s *Server) HandleSDLCWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handler(w, r)
+}
+
+// SetOCIRegistryHandler registers the OCI distribution handler served at
+// /v2. A nil handler takes the registry off again (503).
+//
+// The handler is built by the registry package
+// (pkg/ociregistry/distribution.NewRegistryHandler) and injected by the
+// node, so the REST layer does not import the registry. The handler
+// authenticates its own requests (verified client certificate and
+// attestation); the /api/v1 authorization chain does not run in front of it.
+func (s *Server) SetOCIRegistryHandler(h http.Handler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ociRegistryHandler = h
+}
+
+// ociRegistryUnavailable is the OCI error envelope a node without the
+// registry answers with; OCI clients parse this shape.
+const ociRegistryUnavailable = `{"errors":[{"code":"UNAVAILABLE","message":"the OCI registry is not running on this node"}]}`
+
+// HandleOCIRegistry serves the /v2 routes. It answers 503 with an OCI error
+// body when no registry handler is set, NOT 404: the route exists in every
+// build, and a client retries a 503. Otherwise it forwards the request,
+// with its full /v2 path, to the injected handler.
+func (s *Server) HandleOCIRegistry(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	handler := s.ociRegistryHandler
+	s.mu.RUnlock()
+
+	if handler == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(ociRegistryUnavailable))
+		return
+	}
+	handler.ServeHTTP(w, r)
+}
+
+// registerOCIRegistryRoutes mounts the GroupOCIRegistry specs
+// (ociRegistryRouteSpecs) at the router root, once. The node's unified HTTP
+// surface registers the same specs through ModuleRoutes, so both serve one
+// table. The specs list the OCI distribution methods explicitly rather than
+// using Handle, which would admit every method (CONNECT and TRACE included).
+func registerOCIRegistryRoutes(s *Server, root chi.Router) {
+	for _, spec := range ociRegistryRouteSpecs() {
+		root.MethodFunc(spec.Method, spec.Pattern, spec.Handler(s))
+	}
 }
 
 // SetHookTaskStore sets the task store used by Claude Code hook handlers.
@@ -1128,6 +1153,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.logger.Info("Shutting down REST API server")
 
 	s.closed = true
+
+	// Cancel the timers armed for unfinished self-registrations, so none fires
+	// against a store this server no longer serves.
+	if s.registrationSweeper != nil {
+		s.registrationSweeper.stop()
+	}
 
 	// Commit any deferred operator departures before the listener goes away,
 	// so an operator who was attached at shutdown is recorded as having left

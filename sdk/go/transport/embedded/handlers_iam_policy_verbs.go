@@ -22,7 +22,6 @@ package embedded
 
 import (
 	"context"
-	"strconv"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -57,15 +56,7 @@ func handleIAMPolicyUpdate(ctx context.Context, svc service.QuicBaaS, req interf
 		return nil, err
 	}
 	meta := existing.Metadata
-	if sdkReq.Description != nil {
-		meta.Description = *sdkReq.Description
-	}
-	if sdkReq.Priority != nil {
-		meta.Priority = *sdkReq.Priority
-	}
-	if sdkReq.Labels != nil {
-		meta.Labels = sdkReq.Labels
-	}
+	applyPolicyUpdateMetadata(&meta, sdkReq)
 
 	policy := &iam.Policy{
 		APIVersion: existing.APIVersion,
@@ -77,10 +68,16 @@ func handleIAMPolicyUpdate(ctx context.Context, svc service.QuicBaaS, req interf
 	// Create.
 	switch {
 	case len(sdkReq.SpecYAML) > 0:
+		// The stored name is passed in, so the document cannot redirect
+		// the update to another policy.
 		policy, err = iam.ParsePolicyYAML(sdkReq.SpecYAML, meta)
 		if err != nil {
 			return nil, err
 		}
+		// The parse ignores empty metadata values, so the fields the
+		// request carries are applied again: an emptied description,
+		// a zero priority or emptied labels still replace the stored ones.
+		applyPolicyUpdateMetadata(&policy.Metadata, sdkReq)
 	case sdkReq.Rules != nil:
 		policy.Spec.Rules = iamRulesFromSDK(sdkReq.Rules)
 	}
@@ -88,8 +85,27 @@ func handleIAMPolicyUpdate(ctx context.Context, svc service.QuicBaaS, req interf
 	if err := pe.UpdatePolicy(ctx, tenantID, policy); err != nil {
 		return nil, err
 	}
-	out := sdkPolicyFromInternal(policy)
+	out, err := sdkPolicyFromInternal(policy)
+	if err != nil {
+		return nil, err
+	}
 	return &out, nil
+}
+
+// applyPolicyUpdateMetadata overlays the metadata fields the request
+// carries. A present description or priority replaces the stored one, also
+// when empty or zero; a non-nil Labels map replaces the stored labels, and
+// an empty one clears them.
+func applyPolicyUpdateMetadata(meta *iam.PolicyMetadata, sdkReq *iamsdk.UpdatePolicyRequest) {
+	if sdkReq.Description != nil {
+		meta.Description = *sdkReq.Description
+	}
+	if sdkReq.Priority != nil {
+		meta.Priority = *sdkReq.Priority
+	}
+	if sdkReq.Labels != nil {
+		meta.Labels = sdkReq.Labels
+	}
 }
 
 // checkNoUntranslatableUpdateFields is the Update counterpart of
@@ -118,13 +134,8 @@ func checkNoUntranslatableUpdateFields(req *iamsdk.UpdatePolicyRequest) error {
 	if len(req.Targets) > 0 {
 		return refuse("targets")
 	}
-	for i, r := range req.Rules {
-		if len(r.Conditions) > 0 {
-			return refuse("rules[" + strconv.Itoa(i) + "].conditions")
-		}
-		if len(r.Subjects) > 0 {
-			return refuse("rules[" + strconv.Itoa(i) + "].subjects")
-		}
+	if field := untranslatableRuleField(req.Rules); field != "" {
+		return refuse(field)
 	}
 	return nil
 }

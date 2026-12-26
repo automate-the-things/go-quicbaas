@@ -183,11 +183,16 @@ func (s *agentServiceImpl) execOnAgent(ctx context.Context, req *ExecSessionRequ
 	if err != nil {
 		return nil, err
 	}
-	executor, ok := backend.(SessionContainerExecutor)
-	if !ok {
-		return nil, &SessionExecUnsupportedError{SessionID: req.SessionID}
-	}
-	return executor.ExecInSession(ctx, req.SessionID, req.Spec)
+	result, _, err := callResolvingRetired(backend,
+		func() (AgentBackend, error) { return s.lookupBackendCtx(routed, backendName, "") },
+		func(b AgentBackend) (*ExecResult, error) {
+			executor, ok := b.(SessionContainerExecutor)
+			if !ok {
+				return nil, &SessionExecUnsupportedError{SessionID: req.SessionID}
+			}
+			return executor.ExecInSession(ctx, req.SessionID, req.Spec)
+		})
+	return result, err
 }
 
 // sessionContainerID answers which container a session's agent runs in.

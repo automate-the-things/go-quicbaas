@@ -24,9 +24,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 )
 
-// TestSDLCREST_ARebindKeepsTheTrainAndClustering drives bind, read, rebind
-// through the SDK's REST transport and proves both policies survive.
-func TestSDLCREST_ARebindKeepsTheTrainAndClustering(t *testing.T) {
+// TestSDLCREST_ARebindKeepsClustering drives bind, read, rebind through the
+// SDK's REST transport and proves the clustering policy survives.
+func TestSDLCREST_ARebindKeepsClustering(t *testing.T) {
 	var mu sync.Mutex
 	var held []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,8 +48,8 @@ func TestSDLCREST_ARebindKeepsTheTrainAndClustering(t *testing.T) {
 	ctx := context.Background()
 	want := sdlc.ProjectBinding{
 		ProjectID:  "p1",
-		MergeTrain: sdlc.MergeTrainPolicy{Disabled: true, MaxSize: 7},
 		Clustering: sdlc.ClusteringPolicy{MaxSize: 3},
+		OpenPRCap:  3,
 	}
 	if _, err := tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlc.BindRequest{ProjectID: "p1", Binding: want}); err != nil {
 		t.Fatalf("Bind: %v", err)
@@ -63,7 +63,10 @@ func TestSDLCREST_ARebindKeepsTheTrainAndClustering(t *testing.T) {
 		t.Fatalf("rebind: %v", err)
 	}
 	got := rebound.(*sdlc.ProjectBinding)
-	if got.MergeTrain != want.MergeTrain || got.Clustering != want.Clustering {
-		t.Fatalf("after a rebind: %+v %+v, want %+v %+v", got.MergeTrain, got.Clustering, want.MergeTrain, want.Clustering)
+	if got.Clustering != want.Clustering {
+		t.Fatalf("after a rebind: %+v, want %+v", got.Clustering, want.Clustering)
+	}
+	if got.OpenPRCap != 3 {
+		t.Fatalf("open_pr_cap after a rebind: %d, want 3", got.OpenPRCap)
 	}
 }

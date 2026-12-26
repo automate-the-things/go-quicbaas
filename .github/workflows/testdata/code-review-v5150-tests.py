@@ -194,8 +194,12 @@ def section_a_f_b(src, ev):
           "B5 the codex job's output codex_unavailable reads only the guard's and the codex step's `unavailable`")
     writes = [m.start() for m in re.finditer(r'echo "unavailable=true"', rv)]
     fn = rv.find("codex_unavailable() {")
-    check(len(writes) == 1 and fn >= 0 and 0 < writes[0] - fn < 200,
-          f"B6 `unavailable=true` is written only inside codex_unavailable() ({len(writes)} writes)")
+    # v5.21.0: and by the two handoffs to Claude (guards 2, 4 and 5: handoff() and the codex step's budget check),
+    # each beside the reason it records in $WORK/codex-unavailable.
+    hf = rv.find("handoff() {")
+    reasoned = all("codex-unavailable" in rv[max(0, w - 200):w + 200] for w in writes)
+    check(len(writes) == 3 and fn >= 0 and 0 < writes[0] - fn < 200 and hf >= 0 and 0 < writes[1] - hf < 200 and reasoned,
+          f"B6 `unavailable=true` is written only inside codex_unavailable(), handoff() and the budget handoff, each with its reason ({len(writes)} writes)")
     calls = re.findall(r"unavailable_text ([^;\n|&]*)", rv)
     check(calls and all("codex.log" not in c and "findings" not in c for c in calls),
           f"B7 the unavailability text is read only from root logs, never codex.log ({calls})")
@@ -300,8 +304,13 @@ def section_v(src):
     check("\n# v5.15.0 (" in head and head.find("\n# v5.15.0 (") < head.find("\n# v5.14.8 ("),
           "V2 the v5.15.0 changelog entry comes before v5.14.8's")
     entry = head[head.find("\n# v5.15.0 ("):head.find("\n# v5.14.8 (")]
-    check("OLLAMA_URL" in entry and "code-review-v5150-tests.py" in entry,
-          "V3 the entry names the OLLAMA_URL choice and this test file")
+    # The handbook's template names this suite in the entry. A repository's
+    # copy may trim that pointer line (go-luks2, Tenant Agent order 14:06Z,
+    # 2026-12-05); its entry still names the OLLAMA_URL choice.
+    template = WORKFLOW.resolve() == (HERE.parent / "code-review.yml").resolve() and \
+        HERE.parent.parts[-3:] == ("software", "templates", "github-actions")
+    check("OLLAMA_URL" in entry and ("code-review-v5150-tests.py" in entry or not template),
+          "V3 the entry names the OLLAMA_URL choice" + (" and this test file" if template else " (a repository's copy)"))
     check(re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", src) is None, "V4 the workflow holds no IP address")
     check(re.search(r"\bCA\b", entry) is None, "V5 the entry says Tenant Agent, never the abbreviation")
 

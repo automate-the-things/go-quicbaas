@@ -52,10 +52,11 @@ type Pins struct {
 	Gopls       string
 	Serena      string
 
-	// ToolDependencyFloors are the space-separated module@version pairs gopls
-	// and gosec are built with in place of the vulnerable versions their own
-	// releases require (toolchain.mk's GO_TOOL_DEPENDENCY_FLOORS). A build
-	// INPUT rather than a tool version, so it carries no label.
+	// ToolDependencyFloors are the space-separated module@version pairs
+	// gopls, gosec and gitleaks are built with in place of the vulnerable
+	// versions their own releases require (toolchain.mk's
+	// GO_TOOL_DEPENDENCY_FLOORS). A build INPUT rather than a tool version,
+	// so it carries no label.
 	ToolDependencyFloors string
 
 	// SerenaDependencyFloors raises a dependency in Serena's own `uv tool
@@ -90,6 +91,13 @@ type Pins struct {
 	GH              string
 	GHSHA256X86_64  string
 	GHSHA256Aarch64 string
+
+	// Gitleaks is the credential scanner the ai-native diff guard runs on
+	// every pushed diff in the worker's container (pkg/sdlc/diff_guard.go).
+	// It is built from source at this pin (toolchain.mk's GITLEAKS_VERSION)
+	// with ToolDependencyFloors, like gosec and gopls: its release binaries
+	// link vulnerable modules.
+	Gitleaks string
 
 	// Protoc is the protobuf compiler a Go project's .proto files regenerate
 	// code with inside this image, rather than a host-mounted protoc (the
@@ -173,6 +181,8 @@ func ToolchainPins() (Pins, error) {
 		GHSHA256X86_64:  toolchain["GH_SHA256_X86_64"],
 		GHSHA256Aarch64: toolchain["GH_SHA256_AARCH64"],
 
+		Gitleaks: toolchain["GITLEAKS_VERSION"],
+
 		Protoc:              toolchain["PROTOC_VERSION"],
 		ProtocSHA256X86_64:  toolchain["PROTOC_SHA256_X86_64"],
 		ProtocSHA256Aarch64: toolchain["PROTOC_SHA256_AARCH64"],
@@ -252,6 +262,7 @@ func (p Pins) named() []namedPin {
 		{buildArg: "GH_VERSION", label: LabelGHVersion, value: p.GH},
 		{buildArg: "GH_SHA256_X86_64", value: p.GHSHA256X86_64},
 		{buildArg: "GH_SHA256_AARCH64", value: p.GHSHA256Aarch64},
+		{buildArg: "GITLEAKS_VERSION", label: LabelGitleaksVersion, value: p.Gitleaks},
 		{buildArg: "PROTOC_VERSION", label: LabelProtocVersion, value: p.Protoc},
 		{buildArg: "PROTOC_SHA256_X86_64", value: p.ProtocSHA256X86_64},
 		{buildArg: "PROTOC_SHA256_AARCH64", value: p.ProtocSHA256Aarch64},
@@ -303,6 +314,7 @@ const (
 	LabelShellcheckVersion      = "io.quicbaas.worker.shellcheck.version"
 	LabelOpencodeVersion        = "io.quicbaas.worker.opencode.version"
 	LabelGHVersion              = "io.quicbaas.worker.gh.version"
+	LabelGitleaksVersion        = "io.quicbaas.worker.gitleaks.version"
 	LabelProtocVersion          = "io.quicbaas.worker.protoc.version"
 	LabelProtocGenGoVersion     = "io.quicbaas.worker.protoc-gen-go.version"
 	LabelProtocGenGoGRPCVersion = "io.quicbaas.worker.protoc-gen-go-grpc.version"
@@ -336,6 +348,14 @@ const (
 // independently of the build.
 const DevcacheEnvSHA256 = "54ebcd1955daa328f31ebe8c93b50b71fcb9489a4a45a0a2986c530d4517cd29"
 
+// GitleaksGuardDir is the root-owned directory the image carries for the
+// ai-native pushed-diff guard (pkg/sdlc/diff_guard.go): gitleaks.toml (the
+// scanner's built-in rules, nothing allowlisted) and an empty .gitleaksignore.
+// The guard passes both to gitleaks and scans with this directory as its
+// source, so a repository's own .gitleaks.toml or .gitleaksignore is never
+// read. The Dockerfile writes both files; it builds from an empty context.
+const GitleaksGuardDir = "/etc/quicbaas/gitleaks"
+
 // Agents are the npm-installed agent-CLI versions an image carries. Gemini is
 // installed for operators to use by hand; it is not in the content tag (Tag).
 type Agents struct {
@@ -352,6 +372,39 @@ func AgentsFromLabels(labels map[string]string) Agents {
 		ClaudeCode: labels[LabelClaudeCodeVersion],
 		Codex:      labels[LabelCodexVersion],
 		Gemini:     labels[LabelGeminiVersion],
+	}
+}
+
+// AgentCLI is one agent CLI an image carries, as the refresh sees it: the npm
+// package it installs from, the version, the label that declares it and the
+// key it is reported under. Tagged is true for a CLI in the content tag (Tag),
+// the only ones whose newer release alone makes an image stale.
+type AgentCLI struct {
+	Package string
+	Version string
+	Label   string
+	Key     string
+	Tagged  bool
+}
+
+// CLIs lists the agent CLIs a carries, always in the same order: the image's
+// own description of them, so a consumer (pkg/sdlc/workerimage) walks the list
+// and names none of them.
+func (a Agents) CLIs() []AgentCLI {
+	return []AgentCLI{
+		{Package: ClaudeCodePackage, Version: a.ClaudeCode, Label: LabelClaudeCodeVersion, Key: "claude_code", Tagged: true},
+		{Package: CodexPackage, Version: a.Codex, Label: LabelCodexVersion, Key: "codex", Tagged: true},
+		{Package: GeminiPackage, Version: a.Gemini, Label: LabelGeminiVersion, Key: "gemini"},
+	}
+}
+
+// AgentsFromVersions builds the Agents whose CLIs carry the versions keyed by
+// npm package. A package the map does not name is unknown and stays empty.
+func AgentsFromVersions(versions map[string]string) Agents {
+	return Agents{
+		ClaudeCode: versions[ClaudeCodePackage],
+		Codex:      versions[CodexPackage],
+		Gemini:     versions[GeminiPackage],
 	}
 }
 

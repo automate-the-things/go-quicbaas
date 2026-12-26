@@ -244,3 +244,20 @@ var accountPageSpec = PageSpec[*Account]{
 
 // AccountPageSpec returns how the accounts listing is ordered and searched.
 func AccountPageSpec() PageSpec[*Account] { return accountPageSpec }
+
+// actuationPageSpec orders and searches a tenant's placement actuation
+// records. The natural order is the ledger's: by id, oldest first.
+var actuationPageSpec = PageSpec[*ActuationRecord]{
+	Sorts: map[string]func(a, b *ActuationRecord) int{
+		"id":         func(a, b *ActuationRecord) int { return compareStrings(a.ID, b.ID) },
+		"ordered_at": func(a, b *ActuationRecord) int { return a.OrderedAt.Compare(b.OrderedAt) },
+	},
+	DefaultSort: "id",
+	Text: func(r *ActuationRecord) []string {
+		return []string{r.ID, r.SpecName, r.Role, r.WorkID, r.FromHost, r.ToHost, string(r.Outcome), string(r.FindingKind)}
+	},
+}
+
+// ActuationPageSpec returns how the placement actuations listing is ordered
+// and searched.
+func ActuationPageSpec() PageSpec[*ActuationRecord] { return actuationPageSpec }
