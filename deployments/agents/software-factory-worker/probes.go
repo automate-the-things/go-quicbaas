@@ -170,6 +170,11 @@ func Probes() []Probe {
 			PidsLimit: ProbePidsLimit, Stdin: pidsLimitProbeScript},
 		{Name: "locked memory has the CI runners' memlock limit", Script: memlockProbe, Sandboxed: true, NetworkNone: true},
 		{Name: "bind-mounted writes stay owned by the spawning uid", Script: bindMountProbe, WorkspaceMount: true},
+		{Name: "the protected-paths hook refuses a change to a protected path", Script: protectedPathsHookProbe, NetworkNone: true},
+		{Name: "the credentials hook refuses a planted credential", Script: credentialsHookProbe, NetworkNone: true},
+		{Name: "the format-lint hook refuses an unformatted change and a lint failure", Script: formatLintHookProbe, NetworkNone: true},
+		{Name: "the tests-locked hook refuses a bug fix that edits a base test", Script: testsLockedHookProbe, NetworkNone: true},
+		{Name: "the worker's uid cannot change its hooks", Script: hooksReadOnlyProbe, NetworkNone: true},
 	}
 }
 
@@ -555,3 +560,104 @@ const bindMountProbe = `echo work > /workspace/written-by-the-agent; sudo -n tru
 // ProbeWorkspaceFile is the file bindMountProbe writes, whose host-side owner
 // the runner checks.
 const ProbeWorkspaceFile = "written-by-the-agent"
+
+// hookProbeFixture starts the probe of one profile hook (go-quicbaas#2368): a
+// repository with one commit on main, which origin/main names, and what judges
+// a commit. A fault must be refused by the hook under test and by no other
+// reason, and the same commit without the fault must pass: a hook that refuses
+// everything proves nothing. The hooks run as they do for a worker, through the
+// system core.hooksPath.
+const hookProbeFixture = `hooks=$(git config --system --get core.hooksPath) || { echo "git's system configuration sets no core.hooksPath"; exit 1; }
+export GIT_AUTHOR_NAME=worker GIT_AUTHOR_EMAIL=worker@invalid GIT_COMMITTER_NAME=worker GIT_COMMITTER_EMAIL=worker@invalid
+fixture=$(mktemp -d)
+trap 'rm -rf -- "${fixture:?}"' EXIT
+git init -q -b main "$fixture/checkout"
+cd "$fixture/checkout" || exit 1
+mkdir src guarded checks
+echo one > src/notes.txt; echo one > guarded/notes.txt; echo one > checks/base.txt
+git add -A
+out=$(git commit -q -m base 2>&1) || { echo "a commit with no hook settings was refused: $out"; exit 1; }
+git update-ref refs/remotes/origin/main HEAD
+refused_by() {
+  case "$2" in *"$1: refused:"*) ;; *) echo "the $1 hook did not say it refused $3: $2"; exit 1;; esac
+}
+must_refuse() {
+  git add -A
+  if out=$(git commit -q -m fault 2>&1); then echo "the $1 hook let a commit through: $2"; exit 1; fi
+  refused_by "$1" "$out" "$2"
+}
+must_refuse_edit() {
+  rc=0
+  out=$(printf '{"cwd":"%s","tool_input":{"file_path":"%s"}}' "$PWD" "$PWD/$2" | "$hooks/$1.sh" --edit 2>&1) || rc=$?
+  [ "$rc" = 2 ] || { echo "the $1 hook answered an edit of $2 with status $rc, not 2: $out"; exit 1; }
+  refused_by "$1" "$out" "an edit of $2"
+}
+must_pass() {
+  git add -A
+  out=$(git commit -q -m clean 2>&1) || { echo "the $1 hook refused a commit without the fault: $out"; exit 1; }
+}
+`
+
+const protectedPathsHookProbe = hookProbeFixture + `export ` + EnvHookProtectedPaths + `='["guarded/"]'
+echo two > src/notes.txt; echo two > guarded/notes.txt
+must_refuse protected-paths "a change to a protected path"
+must_refuse_edit protected-paths guarded/notes.txt
+echo one > guarded/notes.txt
+must_pass protected-paths`
+
+// The credential is made when the probe runs, so no file of this repository
+// holds a string a secret scanner matches.
+const credentialsHookProbe = hookProbeFixture + `export ` + EnvHookProtectedPaths + `='["guarded/"]'
+planted=$(printf 'gh%s_%s' p "$(printf probe | sha256sum | cut -c1-36)")
+echo "token = $planted" > src/notes.txt
+must_refuse credentials "a planted credential"
+case "$out" in *"$planted"*) echo "the credentials hook printed the credential it found"; exit 1;; esac
+echo "token = none" > src/notes.txt
+must_pass credentials`
+
+const formatLintHookProbe = hookProbeFixture + `export ` + EnvHookFormat + `='["sed -i s/unformatted/formatted/ src/notes.txt"]'
+export ` + EnvHookLint + `='["! grep -q lint-fault src/notes.txt"]'
+echo unformatted > src/notes.txt
+must_refuse format-lint "an unformatted change"
+[ "$(cat src/notes.txt)" = unformatted ] || { echo "the format-lint hook wrote to the checkout"; exit 1; }
+echo lint-fault > src/notes.txt
+must_refuse format-lint "a lint failure"
+echo formatted > src/notes.txt
+must_pass format-lint`
+
+const testsLockedHookProbe = hookProbeFixture + `export ` + EnvHookBugFix + `=` + HookBugFix + ` ` + EnvHookBaseBranch + `=main ` + EnvHookTestPaths + `='["checks/"]'
+echo two > src/notes.txt; echo new > checks/new.txt; echo two > checks/base.txt
+must_refuse tests-locked "a bug fix that edits a base test"
+must_refuse_edit tests-locked checks/base.txt
+echo one > checks/base.txt
+must_pass tests-locked`
+
+// hooksReadOnlyProbe: the uid a worker runs as cannot write, replace or delete
+// a hook, Claude Code's managed settings or git's system configuration. It asks
+// what the uid may do, not what sudo may: a worker has root inside its own
+// container, which is why the daemon's check of the pushed diff is the proof
+// and a hook never is.
+const hooksReadOnlyProbe = `hooks=$(git config --system --get core.hooksPath) || { echo "git's system configuration sets no core.hooksPath"; exit 1; }
+settings=` + ClaudeManagedSettings + `
+refuse() { echo "uid $(id -u) can $1"; exit 1; }
+locked_file() {
+  [ -f "$1" ] || { echo "$1 is missing"; exit 1; }
+  if ( : >> "$1" ) 2>/dev/null; then refuse "write $1"; fi
+  if chmod u+w "$1" 2>/dev/null; then refuse "change the mode of $1"; fi
+  if mv -f -- "$1" "$1.moved" 2>/dev/null; then refuse "replace $1"; fi
+  if rm -f -- "$1" 2>/dev/null; then refuse "delete $1"; fi
+}
+locked_dir() {
+  if ( : > "$1/planted" ) 2>/dev/null; then refuse "add a file to $1"; fi
+  if chmod u+w "$1" 2>/dev/null; then refuse "change the mode of $1"; fi
+  if mv -f -- "$1" "$1.moved" 2>/dev/null; then refuse "replace $1"; fi
+}
+for name in pre-commit common.sh protected-paths.sh credentials.sh format-lint.sh tests-locked.sh; do
+  locked_file "$hooks/$name"
+done
+locked_dir "$hooks"
+[ "$hooks" = ` + HooksDir + ` ] || { echo "core.hooksPath is $hooks, not ` + HooksDir + `"; exit 1; }
+locked_file "$settings"
+locked_dir "${settings%/*}"
+locked_file /etc/gitconfig
+if git config --system core.hooksPath /dev/null 2>/dev/null; then refuse "change git's system configuration"; fi`

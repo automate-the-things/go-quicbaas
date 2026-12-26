@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -80,6 +81,7 @@ func labelsFor(claude, codex string) map[string]string {
 	labels := softwarefactoryworker.Build{Base: "0.11.0-alpha",
 		Agents: softwarefactoryworker.Agents{ClaudeCode: claude, Codex: codex, Gemini: testGemini}, Pins: testPins()}.Labels()
 	labels[softwarefactoryworker.LabelLanguages] = "go typescript yaml bash markdown"
+	labels[softwarefactoryworker.LabelHooks] = strings.Join(softwarefactoryworker.Hooks, " ")
 	return labels
 }
 
