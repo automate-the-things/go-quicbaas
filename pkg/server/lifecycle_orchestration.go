@@ -761,7 +761,7 @@ func (s *Server) startOrchestration() error {
 			// Server.orchAccountStore.
 			s.orchAccountStore = accountStore
 			s.seedDefaultProviderAccounts(context.Background(), accountStore, accountProviders)
-			accountSecrets := orchestration.NewAccountSecretStore(&nodeWorkSecrets{SecretsManager: s.secretsManager})
+			accountSecrets := newPooledAccountSecrets(s.secretsManager)
 			accountTokenOpts := []orchestration.AccountTokenManagerOption{
 				orchestration.WithAccountProviders(accountProviders),
 				orchestration.WithAccountTokenLogger(logAdapter),

@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/grants"
@@ -286,6 +287,12 @@ func nodeWorkContext(ctx context.Context) context.Context {
 // caller runs as the platform's own work; every other call goes through as it
 // is, so one without a caller is refused by the store.
 type nodeWorkSecrets struct{ interfaces.SecretsManager }
+
+// newPooledAccountSecrets returns the credential store of the node's pooled
+// provider accounts over manager.
+func newPooledAccountSecrets(manager interfaces.SecretsManager) *orchestration.AccountSecretStore {
+	return orchestration.NewAccountSecretStore(&nodeWorkSecrets{SecretsManager: manager})
+}
 
 // bind returns the context path is reached with.
 func (n *nodeWorkSecrets) bind(ctx context.Context, path string) context.Context {
