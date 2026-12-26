@@ -93,8 +93,11 @@ jobs:
           **Available Binaries**:
           - \`quicbaasd-${{ steps.get_version.outputs.version }}-{linux,darwin}-{amd64,arm64}\` - Standard Daemon
           - \`quicbaas-${{ steps.get_version.outputs.version }}-{linux,darwin}-{amd64,arm64}\` - Standard CLI
-          - \`quicbaasd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant Daemon
-          - \`quicbaas-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant CLI
+          - \`quicbaasd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - Daemon, FIPS 140-3 mode
+          - \`quicbaas-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - CLI, FIPS 140-3 mode
+
+          **FIPS artifacts**: Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+          The certificate's security policy lists the tested configurations. A host system outside that list is not included in them.
 
           ### TypeScript SDK
           \`go-quicbaas-sdk-${{ steps.get_version.outputs.version }}.tgz\` is the npm package \`@quicbaas/sdk\`
@@ -127,9 +130,11 @@ jobs:
           # QuicBaaS CLI tool (multi-arch: amd64, arm64)
           docker pull ${{ env.REGISTRY }}/${{ steps.image_namespace.outputs.namespace }}/quicbaas:${{ steps.get_version.outputs.version }}
 
-          # FIPS 140-3 compliant daemon (Linux only)
+          # QuicBaaS daemon, FIPS 140-3 mode (Linux only)
           docker pull ${{ env.REGISTRY }}/${{ steps.image_namespace.outputs.namespace }}/quicbaasd:${{ steps.get_version.outputs.version }}-fips
           \`\`\`
+
+          FIPS image: The certificate's tested configurations do not include Alpine Linux 3.25, the base of this image.
           EOF
           else
             cat >> CHANGELOG.md << 'EOF'
@@ -179,7 +184,7 @@ jobs:
             arch: arm64
             variant: standard
             fips: false
-          # FIPS 140-3 compliant builds (Linux only, uses GOFIPS140)
+          # FIPS 140-3 mode builds (Linux only)
           - platform: linux/amd64
             arch: amd64
             variant: fips
@@ -225,10 +230,13 @@ jobs:
 
           # Handle FIPS builds (uses Go's built-in FIPS 140-3 mode)
           if [ "$WITH_FIPS" = "true" ]; then
-            export GOFIPS140=v1.0.0
-            echo "Building FIPS 140-3 compliant binaries with GOFIPS140=v1.0.0"
+            # Assigned first: `export` would hide a failure of the script.
+            FIPS_PIN="$(sh scripts/check-fips-module.sh --pin)"
+            export GOFIPS140="${FIPS_PIN}"
+            echo "Building binaries in FIPS 140-3 mode with GOFIPS140=${FIPS_PIN}"
             echo "Note: Using static linking with CGO_ENABLED=0"
           else
+            unset GOFIPS140
             echo "Building standard binaries"
           fi
 
@@ -264,6 +272,14 @@ jobs:
             ldd "$binary" 2>&1 || echo "  ✓ Static binary (no dynamic dependencies)"
             echo ""
           done
+
+          # Refuse a FIPS binary that does not record the pinned module, and
+          # a standard binary that records any.
+          if [ "$WITH_FIPS" = "true" ]; then
+            sh scripts/check-fips-module.sh fips /src/dist/quicbaasd /src/dist/quicbaas
+          else
+            sh scripts/check-fips-module.sh standard /src/dist/quicbaasd /src/dist/quicbaas
+          fi
 
           # Set permissions
           chmod +x /src/dist/*
@@ -382,6 +398,9 @@ jobs:
           echo "Build artifacts:"
           ls -lh dist/
           file dist/*
+
+          # A standard binary records no FIPS module.
+          sh scripts/check-fips-module.sh standard dist/quicbaasd dist/quicbaas
 
       - name: Prepare release assets
         run: |
@@ -832,7 +851,7 @@ jobs:
             });
 
             const currentBody = release.data.body || '';
-            const dockerInfo = `\n\n## Docker Images\n\nQuicBaaS Daemon (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/quicbaasd:${{ needs.create-release.outputs.version }}\`\n\nQuicBaaS CLI (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/quicbaas:${{ needs.create-release.outputs.version }}\`\n\nQuicBaaS FIPS 140-3 Daemon (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/quicbaasd:${{ needs.create-release.outputs.version }}-fips\`\n\nAll images support both \`linux/amd64\` and \`linux/arm64\` platforms.\n`;
+            const dockerInfo = `\n\n## Docker Images\n\nQuicBaaS Daemon (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/quicbaasd:${{ needs.create-release.outputs.version }}\`\n\nQuicBaaS CLI (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/quicbaas:${{ needs.create-release.outputs.version }}\`\n\nQuicBaaS FIPS 140-3 Daemon (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/quicbaasd:${{ needs.create-release.outputs.version }}-fips\`\n\nBuilt on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.\n\nThe certificate's tested configurations do not include Alpine Linux 3.25, the base of this image.\n\nAll images support both \`linux/amd64\` and \`linux/arm64\` platforms.\n`;
 
             await github.rest.repos.updateRelease({
               owner: context.repo.owner,
@@ -856,7 +875,7 @@ jobs:
             echo ""
             echo "#### Linux Binaries"
             echo "- **Standard** (amd64, arm64) - quicbaasd, quicbaas"
-            echo "- **FIPS 140-3** (amd64, arm64) - quicbaasd-fips, quicbaas-fips (GOFIPS140=v1.0.0)"
+            echo "- **FIPS 140-3** (amd64, arm64) - quicbaasd-fips, quicbaas-fips. Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode."
             echo ""
             echo "#### macOS/Darwin Binaries"
             echo "- **Standard** (amd64, arm64) - quicbaasd, quicbaas"
@@ -867,7 +886,7 @@ jobs:
             if [ "${PUBLISHES_IMAGES}" = "true" ]; then
               echo "#### Docker Images"
               echo "- Multi-arch (amd64, arm64) daemon and CLI images"
-              echo "- FIPS 140-3 compliant daemon image (GOFIPS140=v1.0.0)"
+              echo "- FIPS 140-3 mode daemon image. Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode."
             else
               echo "#### Container Images"
               echo "- None. Images are built and scanned on every server but pushed"
@@ -885,7 +904,7 @@ jobs:
               echo "# QuicBaaS CLI tool"
               echo "docker pull ${IMAGES}/quicbaas:${VERSION}"
               echo ""
-              echo "# FIPS 140-3 compliant daemon"
+              echo "# QuicBaaS daemon, FIPS 140-3 mode"
               echo "docker pull ${IMAGES}/quicbaasd:${VERSION}-fips"
               echo '```'
             fi

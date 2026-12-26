@@ -1054,19 +1054,21 @@ build-fips: build-fips-daemon build-fips-cli ## Build with FIPS 140-3 mode using
 .PHONY: build-fips-daemon
 build-fips-daemon: ## Build FIPS daemon
 	@echo "$(BLUE)Building $(APP_NAME)d with FIPS 140-3 mode...$(NC)"
-	@echo "$(YELLOW)Using GOFIPS140=latest (Go 1.24+)$(NC)"
+	@echo "$(YELLOW)Using GOFIPS140=$(FIPS_MODULE)$(NC)"
 	@echo "$(YELLOW)Build tags: $(FIPS_BUILD_TAGS)$(NC)"
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 GOFIPS140=latest $(GOBUILD) $(FIPS_BUILD_TAGS_ARG) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)d-fips ./$(DAEMON_CMD_DIR)
+	CGO_ENABLED=0 GOFIPS140=$(FIPS_MODULE) $(GOBUILD) $(FIPS_BUILD_TAGS_ARG) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)d-fips ./$(DAEMON_CMD_DIR)
+	@sh scripts/check-fips-module.sh fips $(BIN_DIR)/$(APP_NAME)d-fips
 	@echo "$(GREEN)FIPS build successful: $(BIN_DIR)/$(APP_NAME)d-fips$(NC)"
 
 .PHONY: build-fips-cli
 build-fips-cli: ## Build FIPS CLI
 	@echo "$(BLUE)Building $(APP_NAME) CLI with FIPS 140-3 mode...$(NC)"
-	@echo "$(YELLOW)Using GOFIPS140=latest (Go 1.24+)$(NC)"
+	@echo "$(YELLOW)Using GOFIPS140=$(FIPS_MODULE)$(NC)"
 	@echo "$(YELLOW)Build tags: $(FIPS_BUILD_TAGS)$(NC)"
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 GOFIPS140=latest $(GOBUILD) $(FIPS_BUILD_TAGS_ARG) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)-fips ./$(CMD_DIR)
+	CGO_ENABLED=0 GOFIPS140=$(FIPS_MODULE) $(GOBUILD) $(FIPS_BUILD_TAGS_ARG) -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)-fips ./$(CMD_DIR)
+	@sh scripts/check-fips-module.sh fips $(BIN_DIR)/$(APP_NAME)-fips
 	@echo "$(GREEN)FIPS build successful: $(BIN_DIR)/$(APP_NAME)-fips$(NC)"
 
 .PHONY: build-static-fips
@@ -1075,19 +1077,21 @@ build-static-fips: build-static-fips-daemon build-static-fips-cli ## Build stati
 .PHONY: build-static-fips-daemon
 build-static-fips-daemon: ## Build static FIPS daemon
 	@echo "$(BLUE)Building static $(APP_NAME)d with FIPS 140-3 mode...$(NC)"
-	@echo "$(YELLOW)Using GOFIPS140=latest (Go 1.24+)$(NC)"
+	@echo "$(YELLOW)Using GOFIPS140=$(FIPS_MODULE)$(NC)"
 	@echo "$(YELLOW)Build tags: $(FIPS_BUILD_TAGS)$(NC)"
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 GOFIPS140=latest $(GOBUILD) $(FIPS_BUILD_TAGS_ARG) -ldflags "$(STATIC_LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)d-fips-static ./$(DAEMON_CMD_DIR)
+	CGO_ENABLED=0 GOFIPS140=$(FIPS_MODULE) $(GOBUILD) $(FIPS_BUILD_TAGS_ARG) -ldflags "$(STATIC_LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)d-fips-static ./$(DAEMON_CMD_DIR)
+	@sh scripts/check-fips-module.sh fips $(BIN_DIR)/$(APP_NAME)d-fips-static
 	@echo "$(GREEN)Static FIPS build successful: $(BIN_DIR)/$(APP_NAME)d-fips-static$(NC)"
 
 .PHONY: build-static-fips-cli
 build-static-fips-cli: ## Build static FIPS CLI
 	@echo "$(BLUE)Building static $(APP_NAME) CLI with FIPS 140-3 mode...$(NC)"
-	@echo "$(YELLOW)Using GOFIPS140=latest (Go 1.24+)$(NC)"
+	@echo "$(YELLOW)Using GOFIPS140=$(FIPS_MODULE)$(NC)"
 	@echo "$(YELLOW)Build tags: $(FIPS_BUILD_TAGS)$(NC)"
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 GOFIPS140=latest $(GOBUILD) $(FIPS_BUILD_TAGS_ARG) -ldflags "$(STATIC_LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)-fips-static ./$(CMD_DIR)
+	CGO_ENABLED=0 GOFIPS140=$(FIPS_MODULE) $(GOBUILD) $(FIPS_BUILD_TAGS_ARG) -ldflags "$(STATIC_LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)-fips-static ./$(CMD_DIR)
+	@sh scripts/check-fips-module.sh fips $(BIN_DIR)/$(APP_NAME)-fips-static
 	@echo "$(GREEN)Static FIPS build successful: $(BIN_DIR)/$(APP_NAME)-fips-static$(NC)"
 
 # The fleet node agent (quicbaas fleet serve) is the only cgo build: runc
@@ -1114,26 +1118,27 @@ build-agent: ## Build the linux fleet node agent (quicbaas, cgo, static)
 
 .PHONY: build-agent-fips
 build-agent-fips: ## Build the linux fleet node agent with FIPS 140-3 mode (cgo, static)
-	@echo "$(BLUE)Building $(APP_NAME)-agent-fips (CGO_ENABLED=1, static, GOFIPS140=latest)...$(NC)"
+	@echo "$(BLUE)Building $(APP_NAME)-agent-fips (CGO_ENABLED=1, static, GOFIPS140=$(FIPS_MODULE))...$(NC)"
 	@mkdir -p $(BIN_DIR)
-	GOOS=linux CGO_ENABLED=1 GOFIPS140=latest $(GOBUILD) -tags '$(FIPS_BUILD_TAGS) $(CONTAINER_LIB_TAGS) netgo osusergo' -ldflags "$(AGENT_LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)-agent-fips ./$(CMD_DIR)
+	GOOS=linux CGO_ENABLED=1 GOFIPS140=$(FIPS_MODULE) $(GOBUILD) -tags '$(FIPS_BUILD_TAGS) $(CONTAINER_LIB_TAGS) netgo osusergo' -ldflags "$(AGENT_LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME)-agent-fips ./$(CMD_DIR)
+	@sh scripts/check-fips-module.sh fips $(BIN_DIR)/$(APP_NAME)-agent-fips
 	@echo "$(GREEN)FIPS agent build successful: $(BIN_DIR)/$(APP_NAME)-agent-fips$(NC)"
 
 .PHONY: check-agent-build
-check-agent-build: build-agent build-agent-fips build-daemon ## Fail unless the agent builds are cgo, the FIPS twin is FIPS, and quicbaasd is not cgo
+check-agent-build: build-agent build-agent-fips build-daemon ## Fail unless the agent builds are cgo, the FIPS twin holds the pinned module, and quicbaasd is not cgo
 	@$(GOCMD) version -m $(BIN_DIR)/$(APP_NAME)-agent | grep -qE '^[[:space:]]+build[[:space:]]+CGO_ENABLED=1$$' \
 		|| { echo "$(RED)$(BIN_DIR)/$(APP_NAME)-agent is not CGO_ENABLED=1$(NC)"; exit 1; }
 	@echo "$(GREEN)$(BIN_DIR)/$(APP_NAME)-agent: CGO_ENABLED=1$(NC)"
 	@$(GOCMD) version -m $(BIN_DIR)/$(APP_NAME)-agent-fips | grep -qE '^[[:space:]]+build[[:space:]]+CGO_ENABLED=1$$' \
 		|| { echo "$(RED)$(BIN_DIR)/$(APP_NAME)-agent-fips is not CGO_ENABLED=1$(NC)"; exit 1; }
-	@$(GOCMD) version -m $(BIN_DIR)/$(APP_NAME)-agent-fips | grep -qE '^[[:space:]]+build[[:space:]]+GOFIPS140=' \
-		|| { echo "$(RED)$(BIN_DIR)/$(APP_NAME)-agent-fips was not built with GOFIPS140$(NC)"; exit 1; }
+	@sh scripts/check-fips-module.sh fips $(BIN_DIR)/$(APP_NAME)-agent-fips
 	@$(GOCMD) version -m $(BIN_DIR)/$(APP_NAME)-agent-fips | grep -qE '^[[:space:]]+build[[:space:]]+DefaultGODEBUG=(.*,)?fips140=on(,|$$)' \
 		|| { echo "$(RED)$(BIN_DIR)/$(APP_NAME)-agent-fips does not default to fips140=on$(NC)"; exit 1; }
-	@echo "$(GREEN)$(BIN_DIR)/$(APP_NAME)-agent-fips: CGO_ENABLED=1, GOFIPS140 set, fips140=on by default$(NC)"
+	@echo "$(GREEN)$(BIN_DIR)/$(APP_NAME)-agent-fips: CGO_ENABLED=1, GOFIPS140=$(FIPS_MODULE_RECORD), fips140=on by default$(NC)"
 	@$(GOCMD) version -m $(BIN_DIR)/$(APP_NAME)d | grep -qE '^[[:space:]]+build[[:space:]]+CGO_ENABLED=0$$' \
 		|| { echo "$(RED)$(BIN_DIR)/$(APP_NAME)d is not CGO_ENABLED=0$(NC)"; exit 1; }
 	@echo "$(GREEN)$(BIN_DIR)/$(APP_NAME)d: CGO_ENABLED=0$(NC)"
+	@sh scripts/check-fips-module.sh standard $(BIN_DIR)/$(APP_NAME)-agent $(BIN_DIR)/$(APP_NAME)d
 
 .PHONY: build-all
 build-all: build build-static build-fips build-static-fips ## Build all variants (standard, static, FIPS, static-FIPS)
@@ -1923,11 +1928,16 @@ test-desktop: check-insecure-tls check-build-tags check-local-keygen ## Run the 
 test-all-tags: test test-minimal test-standard test-lean test-desktop ## Run every test pass in the tag matrix
 	@echo "$(GREEN)All tag passes completed successfully$(NC)"
 
+# FIPS_TEST_MODULE is the Go Cryptographic Module the FIPS tests are built with:
+# the pin of the FIPS artifacts. FIPS_TEST_MODULE=latest selects the toolchain's
+# own copy, the second run of nightly.yml.
+FIPS_TEST_MODULE ?= $(FIPS_MODULE)
+
 .PHONY: test-fips
 test-fips: ## Run tests in FIPS mode
 	@echo "$(BLUE)Running tests in FIPS 140-3 mode...$(NC)"
-	@echo "$(YELLOW)Using GOFIPS140=latest (Go 1.24+)$(NC)"
-	GOFIPS140=latest $(GOTEST) -v ./pkg/fips/...
+	@echo "$(YELLOW)Using GOFIPS140=$(FIPS_TEST_MODULE)$(NC)"
+	GOFIPS140=$(FIPS_TEST_MODULE) $(GOTEST) -v ./pkg/fips/...
 
 # FIPS_ONLY_ENV activates the Go Cryptographic Module and puts it in the mode
 # that REFUSES every unapproved algorithm instead of merely preferring approved
@@ -1935,7 +1945,7 @@ test-fips: ## Run tests in FIPS mode
 # of the Go Cryptographic Module's operations it reaches is refused. An
 # algorithm outside that module (BLAKE2b in pkg/util/hash) is not checked, so a
 # pass is no proof that every primitive the tests exercise is approved.
-FIPS_ONLY_ENV = GOFIPS140=latest GODEBUG=fips140=only
+FIPS_ONLY_ENV = GOFIPS140=$(FIPS_TEST_MODULE) GODEBUG=fips140=only
 
 # FIPS_LOGIN_TESTS are the client-secret login paths (PBKDF2-HMAC-SHA256
 # derivation and verification). The rest of ./pkg/iam is deliberately not in
@@ -3727,8 +3737,8 @@ benchmark-full: ## Run full-length benchmarks (default Go benchtime)
 .PHONY: benchmark-fips
 benchmark-fips: ## Run benchmarks in FIPS mode
 	@echo "$(BLUE)Running benchmarks in FIPS 140-3 mode...$(NC)"
-	@echo "$(YELLOW)Using GOFIPS140=latest (Go 1.24+)$(NC)"
-	GOFIPS140=latest $(GOTEST) -bench=. -benchmem -tags fips ./pkg/fips/...
+	@echo "$(YELLOW)Using GOFIPS140=$(FIPS_TEST_MODULE)$(NC)"
+	GOFIPS140=$(FIPS_TEST_MODULE) $(GOTEST) -bench=. -benchmem -tags fips ./pkg/fips/...
 
 ##@ Code Quality
 
@@ -4096,9 +4106,9 @@ check-coverage: coverage ## Fail the build when total coverage is below COVER_MI
 .PHONY: coverage-fips
 coverage-fips: ## Generate coverage report for FIPS mode
 	@echo "$(BLUE)Generating FIPS coverage report...$(NC)"
-	@echo "$(YELLOW)Using GOFIPS140=latest (Go 1.24+)$(NC)"
+	@echo "$(YELLOW)Using GOFIPS140=$(FIPS_TEST_MODULE)$(NC)"
 	@mkdir -p $(COVERAGE_DIR)
-	GOTOOLCHAIN=go$(GO_VERSION) GOFIPS140=latest $(GOTEST) -coverprofile=$(COVERAGE_DIR)/coverage-fips.out -tags fips ./pkg/fips/...
+	GOTOOLCHAIN=go$(GO_VERSION) GOFIPS140=$(FIPS_TEST_MODULE) $(GOTEST) -coverprofile=$(COVERAGE_DIR)/coverage-fips.out -tags fips ./pkg/fips/...
 	$(GOCMD) tool cover -html=$(COVERAGE_DIR)/coverage-fips.out -o $(COVERAGE_DIR)/coverage-fips.html
 	@echo "$(GREEN)FIPS coverage report: $(COVERAGE_DIR)/coverage-fips.html$(NC)"
 	@echo "$(BLUE)Total FIPS coverage:$(NC)"
@@ -4376,11 +4386,11 @@ endif
 .PHONY: image-build-fips
 image-build-fips: ## Build FIPS 140-3 Docker image
 	@echo "$(BLUE)Building FIPS 140-3 Docker image...$(NC)"
-	@echo "$(YELLOW)Using GOFIPS140=latest (Go 1.24+)$(NC)"
+	@echo "$(YELLOW)Go Cryptographic Module $(FIPS_MODULE), read by Dockerfile.fips$(NC)"
 ifneq ($(strip $(BUILD_TAGS)),)
 	@echo "$(YELLOW)Build tags: $(INTEGRATION_BUILD_TAGS)$(NC)"
 endif
-	$(DOCKER) buildx build --build-arg GOFIPS140=latest --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" --label $(DOCKER_RUN_LABEL) $(if $(DEVCACHE_APT_PROXY),--secret id=devcache_apt_proxy$(WORKER_COMMA)env=DEVCACHE_APT_PROXY) -f Dockerfile.fips -t $(DOCKER_IMAGE):$(DOCKER_FIPS_TAG) .
+	$(DOCKER) buildx build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" --label $(DOCKER_RUN_LABEL) $(if $(DEVCACHE_APT_PROXY),--secret id=devcache_apt_proxy$(WORKER_COMMA)env=DEVCACHE_APT_PROXY) -f Dockerfile.fips -t $(DOCKER_IMAGE):$(DOCKER_FIPS_TAG) .
 	@echo "$(GREEN)FIPS Docker image built: $(DOCKER_IMAGE):$(DOCKER_FIPS_TAG)$(NC)"
 
 .PHONY: docker-build-devcontainer
@@ -4881,8 +4891,7 @@ fips-status: ## Check FIPS mode status
 	@echo ""
 	@if [ -f "$(BIN_DIR)/$(APP_NAME)-fips" ]; then \
 		echo "FIPS binary exists: $(BIN_DIR)/$(APP_NAME)-fips"; \
-		echo "Checking for FIPS symbols..."; \
-		strings $(BIN_DIR)/$(APP_NAME)-fips | grep -i fips | head -5 || echo "  No FIPS symbols found"; \
+		sh scripts/check-fips-module.sh fips $(BIN_DIR)/$(APP_NAME)-fips || echo "  Not built with the pinned module. Rebuild with: make build-fips"; \
 	else \
 		echo "FIPS binary not found. Build with: make build-fips"; \
 	fi
@@ -4890,19 +4899,16 @@ fips-status: ## Check FIPS mode status
 	@echo "Note: Go 1.24+ uses crypto/fips140.Enabled() instead of BoringCrypto"
 
 .PHONY: fips-verify
-fips-verify: ## Verify FIPS build
+fips-verify: ## Fail unless the FIPS CLI binary records the pinned module
 	@echo "$(BLUE)Verifying FIPS build...$(NC)"
-	@if [ -f "$(BIN_DIR)/$(APP_NAME)-fips" ]; then \
-		echo "Checking for FIPS symbols..."; \
-		strings $(BIN_DIR)/$(APP_NAME)-fips | grep -i fips | head -10 || echo "$(YELLOW)Warning: No FIPS symbols found$(NC)"; \
-		echo ""; \
-		echo "File info:"; \
-		file $(BIN_DIR)/$(APP_NAME)-fips; \
-		echo ""; \
-		echo "$(GREEN)FIPS binary verified$(NC)"; \
-	else \
+	@if [ ! -f "$(BIN_DIR)/$(APP_NAME)-fips" ]; then \
 		echo "$(RED)FIPS binary not found. Build with: make build-fips$(NC)"; \
+		exit 1; \
 	fi
+	@sh scripts/check-fips-module.sh fips $(BIN_DIR)/$(APP_NAME)-fips
+	@echo "File info:"
+	@file $(BIN_DIR)/$(APP_NAME)-fips
+	@echo "$(GREEN)FIPS binary verified$(NC)"
 
 ##@ Cleanup
 

@@ -42,7 +42,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=f
     -o quicbaas ./cmd/quicbaas
 
 # Verify static binary
-RUN file quicbaas
+RUN file quicbaas && \
+    sh scripts/check-fips-module.sh standard quicbaas
 
 # Stage 2: minimal runtime.
 FROM alpine:3.25.0
