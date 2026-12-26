@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -245,7 +246,7 @@ func TestEmbeddedModeCRUDOperations(t *testing.T) {
 		var putResp *service.PutResponse
 		var putErr error
 		err = testutil.WaitForCondition(30*time.Second, 100*time.Millisecond, func() bool {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(tenantctx.WithSystem(context.Background()), 5*time.Second)
 			defer cancel()
 			putResp, putErr = svc.Put(ctx, &service.PutRequest{
 				EntityType:  "test_entity",
@@ -259,7 +260,7 @@ func TestEmbeddedModeCRUDOperations(t *testing.T) {
 		require.NotNil(t, putResp)
 		assert.Equal(t, uint64(1), putResp.ID)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(tenantctx.WithSystem(context.Background()), 10*time.Second)
 		defer cancel()
 		getResp, err := svc.Get(ctx, &service.GetRequest{
 			EntityType:  "test_entity",

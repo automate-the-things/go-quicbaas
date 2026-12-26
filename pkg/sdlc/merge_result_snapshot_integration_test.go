@@ -54,10 +54,9 @@ import (
 // working tree is outside the host however fast it is. Everything it touches
 // is under t.TempDir(), and it needs no server, no credential and no network.
 //
-// CI runs that same target in the `Merge-Result Snapshot` job of ci.yml, on
-// every push and every pull request. It has to: `make test` never compiles
-// this file, and `make vet-integration` only typechecks it — a suite nothing
-// executes measures nothing (integration-testing.md §8).
+// CI runs these tests in ci.yml's unit-pass job, in the leg
+// unit-pass-integration-tagged, inside the toolchain image. `make test` never
+// compiles this file, and `make vet-integration` only typechecks it.
 
 // snapshotRepo is a checkout that holds the shapes a real working tree holds
 // when a turn ends, and answers the plan the publisher runs against it.

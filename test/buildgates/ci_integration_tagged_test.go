@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -36,18 +37,15 @@ const ciCoverageDoc = "docs/testing/ci-coverage.md"
 var integrationTaggedOutsideLeg = map[string]string{
 	// The compose command's CMD_E2E_PKGS: the rest1-2 integration shard.
 	"cmd/quicbaasd": "github.com/jeremyhahn/go-quicbaas/cmd/quicbaasd",
-	// A privileged container with a local registry and cgo: make
-	// integration-test-containerruntime, run by no CI job.
+	// A privileged container with a local registry and cgo: the
+	// containerruntime-integration jobs of ci.yml and nightly.yml.
 	"internal/containerruntime": "",
-	// Their integration-only tests are not confirmed to pass under the full
-	// tag set yet, so no CI job runs them (#3438).
-	"pkg/sdlc":           "",
-	"pkg/server":         "",
-	"pkg/storage/file":   "",
-	"pkg/storage/memory": "",
-	"pkg/watch":          "",
-	"test/benchmark":     "",
+	// Benchmarks only: it has no test for a CI job to run.
+	"test/benchmark": "",
 }
+
+// testFuncDecl captures the name of a top-level test function.
+var testFuncDecl = regexp.MustCompile(`(?m)^func (Test\w+)\(`)
 
 // needsIntegrationTag reports whether a //go:build expression holds with the
 // integration tag set (and every other tag set, or every other tag unset) but
@@ -131,6 +129,50 @@ func integrationTaggedPackages(t *testing.T) []string {
 	}
 	sort.Strings(pkgs)
 	return pkgs
+}
+
+// TestIntegrationTaggedLegSkipsOnlyLiveForgeTests proves the leg's -skip
+// pattern leaves out pkg/sdlc's live forge suites and no other test of
+// INTEGRATION_TAGGED_PKGS (#3438).
+func TestIntegrationTaggedLegSkipsOnlyLiveForgeTests(t *testing.T) {
+	skip, err := regexp.Compile(makeVar(t, "INTEGRATION_TAGGED_SKIP"))
+	if err != nil {
+		t.Fatalf("INTEGRATION_TAGGED_SKIP: %v", err)
+	}
+	live := map[string]int{
+		"pkg/sdlc/forge_gitea_live_test.go":  0,
+		"pkg/sdlc/forge_github_live_test.go": 0,
+	}
+	for _, p := range strings.Fields(makeVar(t, "INTEGRATION_TAGGED_PKGS")) {
+		files, err := filepath.Glob(filepath.Join(repoRoot, filepath.FromSlash(p), "*_test.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("list the test files of %s: %d found, error %v", p, len(files), err)
+		}
+		for _, file := range files {
+			rel, err := filepath.Rel(repoRoot, file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel = filepath.ToSlash(rel)
+			_, isLive := live[rel]
+			for _, m := range testFuncDecl.FindAllStringSubmatch(readFile(t, file), -1) {
+				if m[1] == "TestMain" {
+					continue
+				}
+				if isLive {
+					live[rel]++
+				}
+				if skip.MatchString(m[1]) && !isLive {
+					t.Errorf("INTEGRATION_TAGGED_SKIP leaves out %s of %s; it is for the live forge suites only", m[1], rel)
+				}
+			}
+		}
+	}
+	for file, tests := range live {
+		if tests == 0 {
+			t.Errorf("%s holds no test: remove it here and from INTEGRATION_TAGGED_SKIP", file)
+		}
+	}
 }
 
 // makeVar prints a Makefile variable.
