@@ -47,6 +47,10 @@ type ToolRegistry struct {
 	logger  *logger.Logger
 	tools   []ToolDefinition
 
+	// moduleHandlers answers the tools a module serves, by tool name. Injected
+	// with SetModuleTools; a tool with no handler answers unavailable.
+	moduleHandlers map[string]ModuleToolHandler
+
 	// barrierSvc backs every quicbaas_barrier_* tool. Wired
 	// post-construction via SetBarrierService once the qrdb SDK BarrierClient
 	// is online; nil during early boot and unit tests, in which case the
@@ -1348,9 +1352,9 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 			return r.executeProjectTool(ctx, name, args)
 		}
 
-		// SDLC module: forge bindings and deliveries
-		if isSDLCTool(name) {
-			return r.executeSDLCTool(ctx, name, args)
+		// A tool a module serves, such as the software factory's
+		if isModuleTool(name) {
+			return r.executeModuleTool(ctx, name, args)
 		}
 		if isPromptTool(name) {
 			return r.executePromptTool(ctx, name, args)

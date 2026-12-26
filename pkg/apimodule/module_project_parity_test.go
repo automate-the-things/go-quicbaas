@@ -44,6 +44,7 @@ import (
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	sdlcapi "github.com/jeremyhahn/go-quicbaas/pkg/sdlc/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -195,6 +196,7 @@ func parityTransports(t *testing.T, facade service.QuicBaaS, registerGRPC func(g
 	// REST (and the QUIC wire, which is the same router over HTTP/3).
 	restSrv, err := restapi.NewServer(facade, restapi.DefaultConfig(), log)
 	require.NoError(t, err)
+	restSrv.SetModuleHandlers(sdlcapi.NewRESTHandlers(facade).Routes())
 	restHTTP := httptest.NewServer(parityTenantHandler(restSrv.GetRouter()))
 	t.Cleanup(restHTTP.Close)
 	restTr, err := sdkrest.New(&transport.Config{Address: restHTTP.URL, Timeout: 5 * time.Second})
@@ -227,6 +229,7 @@ func parityTransports(t *testing.T, facade service.QuicBaaS, registerGRPC func(g
 	// MCP: the production module registration over a real streamable-HTTP
 	// MCP server, binding the tenant the way the REST row does.
 	mcpBackend := mcpapi.NewServer(facade, nil, log)
+	mcpBackend.SetModuleTools(sdlcapi.NewMCPHandlers(facade).Tools())
 	module, err := NewModule(func() service.QuicBaaS { return facade }, log,
 		WithMCPServer(func() *mcpapi.Server { return mcpBackend }))
 	require.NoError(t, err)

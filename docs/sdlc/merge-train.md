@@ -159,7 +159,7 @@ same end:
 
 | Requirement | Test |
 |---|---|
-| SF-TR-01 | `pkg/sdlc/epic_pr_test.go` and `epic_pr_open_test.go`: one pull request per epic branch; the branch is never a train branch. `pkg/sdlc/profile_test.go`: a binding stored with the retired `merge_train` setting decodes, validates and drops it. `pkg/api/grpc/server_sdlc_policies_test.go`: field 17 is reserved. |
+| SF-TR-01 | `pkg/sdlc/epic_pr_test.go` and `epic_pr_open_test.go`: one pull request per epic branch; the branch is never a train branch. `pkg/sdlc/profile_test.go`: a binding stored with the retired `merge_train` setting decodes, validates and drops it. `pkg/sdlc/api/grpc_sdlc_policies_test.go`: field 17 is reserved. |
 | SF-TR-01 (the open-PR cap) | `pkg/sdlc/pr_cap_test.go`: at, below and above the cap; drafts never count; a cap of zero or less holds. |
 | SF-TR-03 | `pkg/sdlc/branch_merge_test.go`: signed `--no-ff` merges; a moved head, an unsigned commit, an attribution trailer and a conflict each refuse; the push is a plain push of the target and never names a train branch. |
 | SF-TR-03, SF-TR-04 | `pkg/sdlc/epic_fold_test.go`: a member is merged at its head, signed and `--no-ff`, pushed plainly, commented on with a pointer and closed in one call; a second call and an already-merged member are no-ops; a refused merge writes nothing, and only a conflict asks for a fix lane. |

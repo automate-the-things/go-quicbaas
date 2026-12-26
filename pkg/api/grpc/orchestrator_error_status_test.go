@@ -53,13 +53,6 @@ func TestConvertOrchestratorError_OversizedPromptAppendIsInvalidArgument(t *test
 	}
 }
 
-func TestConvertSDLCError_OversizedSlotAppendIsInvalidArgument(t *testing.T) {
-	err := convertSDLCError(&orchestration.PromptAppendTooLargeError{Field: "worker_prompt_append", Size: 70000, Limit: orchestration.MaxPromptAppendBytes})
-	if got := status.Code(err); got != codes.InvalidArgument {
-		t.Fatalf("code = %s (%v), want InvalidArgument", got, err)
-	}
-}
-
 func TestConvertOrchestratorError_AnAgentOverBudgetIsResourceExhausted(t *testing.T) {
 	err := convertOrchestratorError(&orchestration.AgentSpendExhaustedError{AgentID: "a", Window: "daily", Axis: "tokens", Used: 2, Limit: 1})
 	if got := status.Code(err); got != codes.ResourceExhausted {

@@ -59,6 +59,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/routing"
+	sdlcapi "github.com/jeremyhahn/go-quicbaas/pkg/sdlc/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 
@@ -2754,7 +2755,7 @@ func (s *Server) startGRPCServer() error {
 	// resolves the binding service per call through the facade, so a node
 	// with the module disabled answers Unavailable rather than Unimplemented,
 	// and the Unix transport, which delegates to gRPC verbatim, carries it.
-	pb.RegisterSDLCServiceServer(grpcServer, grpcapi.NewSDLCServer(s.quicBaaSService, s.logger))
+	pb.RegisterSDLCServiceServer(grpcServer, sdlcapi.NewSDLCServer(s.quicBaaSService, s.logger))
 	s.logger.Info("Registered SDLC gRPC service")
 
 	// Register the prompt service. Always registered: the server resolves
