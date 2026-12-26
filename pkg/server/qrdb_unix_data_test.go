@@ -413,7 +413,7 @@ func qrdbUnixAuthedDataSocket(t *testing.T, tokens grpcapi.GRPCValidatorAuthoriz
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 	srv.dataPlaneBarrierPending.Store(false)
 	for _, id := range tenants {
-		_, err := srv.getQRDBNode().Services().Tenant.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix)
+		_, err := srv.getQRDBNode().Services().Tenant.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, fixtureFirstAdmin())
 		require.NoError(t, err, "create tenant %s", id)
 	}
 
@@ -448,6 +448,16 @@ func qrdbUnixAuthedDataSocket(t *testing.T, tokens grpcapi.GRPCValidatorAuthoriz
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cl.Close() })
 	return ctx, cl, sock
+}
+
+// fixtureFirstAdmin is the first-admin binder of a tenant a data-plane
+// fixture creates on the engine directly: go-qrdb creates a tenant only with
+// a binder, and these fixtures test data scoping, not the tenant's
+// identities, so it binds no account.
+func fixtureFirstAdmin() tenant.CreateTenantOption {
+	return tenant.WithFirstAdmin(tenant.FirstAdminBinderFunc(func(context.Context, *tenant.TenantInfo) error {
+		return nil
+	}))
 }
 
 // TestServer_QRDBServiceOnUnixSocket_IsolatesAuthenticatedTenants proves two

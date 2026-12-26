@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/database"
@@ -49,8 +50,10 @@ type QRDBTenantProvisioner interface {
 	// isolation strategy: tenant.IsolationBarrier gives the tenant its own
 	// DEK and dedicated "{tenantID}/" namespace; an empty string defers to
 	// the engine default (prefix). The reserved system tenant must use
-	// prefix isolation.
-	CreateTenant(ctx context.Context, id, name, isolationType string) error
+	// prefix isolation. opts are the engine's own create options, forwarded
+	// as given: the engine refuses a tenant whose first admin no
+	// tenant.WithFirstAdmin binder names.
+	CreateTenant(ctx context.Context, id, name, isolationType string, opts ...qrdbsdk.CreateTenantOption) error
 
 	// DeleteTenant removes the tenant from the qrdb engine, destroying the
 	// per-tenant barrier and purging its DEK.
@@ -858,11 +861,17 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		SelfRegistration: opts.SelfRegistration,
 	}
 
+	// qrdb binds a tenant's first admin inside its own create, before this
+	// manager has stored the tenant and seeded its roles, which the admin's
+	// account needs. The engine gets a binder that records the tenant it
+	// committed; the caller's binder runs once the tenant is fully seeded.
+	engineOpts, firstAdmin := deferFirstAdmin(opts.EngineOptions)
+
 	// Engine-side provisioning: create the tenant in the qrdb engine FIRST
 	// so the per-tenant barrier, DEK, and quota are initialised before any
 	// BaaS-layer state is written. On failure the entire creation is aborted.
 	if m.qrdbProvisioner != nil {
-		if err := m.qrdbProvisioner.CreateTenant(ctx, tenantID, opts.Name, string(opts.IsolationType)); err != nil {
+		if err := m.qrdbProvisioner.CreateTenant(ctx, tenantID, opts.Name, string(opts.IsolationType), engineOpts...); err != nil {
 			return nil, mapQRDBTenantError("iam.CreateTenant.provision", err)
 		}
 
@@ -956,7 +965,9 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// when the seed finally fails: a later attempt accepts the canonical
 		// roles it finds.
 		var leftover []error
-		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		// The roles are written inside the tenant: go-qrdb refuses a
+		// system-tenant caller writing into another tenant.
+		if err := m.seedWithLeaderRetry(qrdbsdk.ContextWithTenant(ctx, tenantID), func(ctx context.Context) error {
 			err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID)
 			var cleanupErr *RoleSeedCleanupError
 			if errors.As(err, &cleanupErr) {
@@ -987,6 +998,24 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 				unseed = m.roleSeeder.DeleteBuiltInRoles(rbCtx, tenantID)
 			}
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(unseed, m.rollbackCreate(rbCtx, tenantID)))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
+		}
+	}
+
+	// The tenant is fully seeded: bind its first admin, as the engine would
+	// have, and undo the whole creation when that fails.
+	if firstAdmin != nil {
+		if err := firstAdmin.bind(ctx, tenantID, opts.Name); err != nil {
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
+			var unseed []error
+			if purger, ok := m.promptSeeder.(TenantPromptPurger); ok {
+				unseed = append(unseed, purger.PurgeTenant(rbCtx, tenantID))
+			}
+			if m.roleSeeder != nil {
+				unseed = append(unseed, m.roleSeeder.DeleteBuiltInRoles(rbCtx, tenantID))
+			}
+			undo := errors.Join(errors.Join(unseed...), m.rollbackCreate(rbCtx, tenantID))
+			return nil, &qrdbtenant.FirstAdminBindError{TenantID: tenantID, Cause: err, UndoErr: undo}
 		}
 	}
 
@@ -1038,6 +1067,47 @@ func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID stri
 		errs = append(errs, m.deleteEngineTenantWithLeaderRetry(ctx, tenantID))
 	}
 	return errors.Join(errs...)
+}
+
+// deferredFirstAdmin holds the first-admin binder of a create and the tenant
+// the engine committed, so the binder runs after this manager's own steps.
+type deferredFirstAdmin struct {
+	binder qrdbsdk.FirstAdminBinder
+	info   *qrdbsdk.ServiceTenantInfo
+	ctx    context.Context
+}
+
+// deferFirstAdmin returns opts with their first-admin binder, if any,
+// replaced by one that only records what the engine passes it, and the
+// deferral that runs the original later. Without a binder it returns opts
+// unchanged and nil.
+func deferFirstAdmin(opts []qrdbsdk.CreateTenantOption) ([]qrdbsdk.CreateTenantOption, *deferredFirstAdmin) {
+	binder := qrdbtenant.FirstAdminOf(opts...)
+	if binder == nil {
+		return opts, nil
+	}
+	d := &deferredFirstAdmin{binder: binder}
+	record := qrdbsdk.FirstAdminBinderFunc(func(ctx context.Context, info *qrdbsdk.ServiceTenantInfo) error {
+		d.ctx, d.info = ctx, info
+		return nil
+	})
+	deferred := make([]qrdbsdk.CreateTenantOption, 0, len(opts)+1)
+	deferred = append(deferred, opts...)
+	return append(deferred, qrdbsdk.WithFirstAdmin(record)), d
+}
+
+// bind runs the deferred binder on the context and tenant the engine handed
+// it, or, when no engine create ran, on ctx bound to tenantID, as the engine
+// would have.
+func (d *deferredFirstAdmin) bind(ctx context.Context, tenantID, name string) error {
+	bindCtx, info := d.ctx, d.info
+	if bindCtx == nil {
+		bindCtx = qrdbtenant.WithTenantID(ctx, tenantID)
+	}
+	if info == nil {
+		info = &qrdbsdk.ServiceTenantInfo{ID: tenantID, Name: name}
+	}
+	return d.binder.BindFirstAdmin(bindCtx, info)
 }
 
 // TenantRollbackError reports that undoing a failed tenant creation itself
@@ -1281,16 +1351,20 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 	// tenant delete on any per-user deprovision error (fail-closed, consistent
 	// with the DEK / database / engine steps below).
 	if opts.sweepUsers && m.userStorage != nil {
+		// The users are read and removed inside the tenant: go-qrdb refuses a
+		// system-tenant caller acting on another tenant's users. The audit
+		// records the actor as this tenant-bound context gives it.
+		tctx := qrdbsdk.ContextWithTenant(ctx, id)
 		const userPage = 1000
 		for {
-			users, listErr := m.userStorage.ListUsers(ctx, id, ListOptions{Limit: userPage})
+			users, listErr := m.userStorage.ListUsers(tctx, id, ListOptions{Limit: userPage})
 			if listErr != nil {
 				return dberrors.Wrapf(listErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to list tenant users for deprovision")
 			}
 			if len(users) == 0 {
 				break
 			}
-			if err := m.deprovisionTenantUsers(ctx, id, users); err != nil {
+			if err := m.deprovisionTenantUsers(tctx, id, users); err != nil {
 				return err
 			}
 			// DeleteUser removes the listed records, so the next page reads

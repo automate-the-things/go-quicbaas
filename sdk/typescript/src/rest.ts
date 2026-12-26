@@ -532,7 +532,6 @@ import type {
   ListSecretVersionsResponse,
   SetDefaultKeyResponse,
   BarrierStatusResponse,
-  BarrierInitRequest,
   BarrierUnsealRequest,
   BarrierSealRequest,
   BarrierUnsealShareRequest,
@@ -6781,13 +6780,6 @@ export class RestBarrierClient implements BarrierClient {
 
   async status(): Promise<BarrierStatusResponse> {
     return this.http.fetchJSON<BarrierStatusResponse>('/api/v1/barrier/status');
-  }
-
-  async initialize(req: BarrierInitRequest): Promise<void> {
-    await this.http.fetchVoid('/api/v1/barrier/initialize', {
-      method: 'POST',
-      body: JSON.stringify({ secret: bytesToBase64(req.secret) }),
-    });
   }
 
   async unseal(req: BarrierUnsealRequest): Promise<void> {

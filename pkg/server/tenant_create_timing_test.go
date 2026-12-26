@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -37,9 +38,9 @@ type timedQRDBProvisioner struct {
 	clock *phaseClock
 }
 
-func (p *timedQRDBProvisioner) CreateTenant(ctx context.Context, id, name, isolationType string) error {
+func (p *timedQRDBProvisioner) CreateTenant(ctx context.Context, id, name, isolationType string, opts ...qrdbsdk.CreateTenantOption) error {
 	return p.clock.time("qrdb engine tenant create", func() error {
-		return p.QRDBTenantProvisioner.CreateTenant(ctx, id, name, isolationType)
+		return p.QRDBTenantProvisioner.CreateTenant(ctx, id, name, isolationType, opts...)
 	})
 }
 
@@ -108,7 +109,10 @@ func TestTenantCreateTiming_Standalone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	start := time.Now()
-	_, err := tm.CreateTenant(ctx, iam.CreateTenantOptions{ID: "timing-tenant", Name: "timing tenant"})
+	_, err := tm.CreateTenant(ctx, iam.CreateTenantOptions{
+		ID: "timing-tenant", Name: "timing tenant",
+		EngineOptions: []qrdbsdk.CreateTenantOption{fixtureFirstAdmin()},
+	})
 	total := time.Since(start)
 	require.NoError(t, err)
 

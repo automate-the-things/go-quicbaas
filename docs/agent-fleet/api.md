@@ -173,7 +173,7 @@ see [worker-image.md](worker-image.md).
 | `quicbaas_fleet_heartbeat` | `orchestrator:agent_heartbeat` |
 | `quicbaas_fleet_disable` | `orchestrator:agent_remove` |
 | `quicbaas_fleet_enable` | `orchestrator:agent_register` |
-| `project_grant_fleet_node`, `project_revoke_fleet_node` | project grants |
+| `quicbaas_project_v1_ProjectService_GrantFleetNodeRole`, `quicbaas_project_v1_ProjectService_RevokeFleetNodeRole` | project grants |
 | `quicbaas_fleet_placement_declare` | `placement:manage` |
 | `quicbaas_fleet_placement_get`, `quicbaas_fleet_placement_list` | `placement:read` |
 | `quicbaas_fleet_placement_withdraw` | `placement:manage` |

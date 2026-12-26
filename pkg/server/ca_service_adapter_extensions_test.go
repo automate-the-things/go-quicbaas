@@ -27,6 +27,7 @@ package server
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -42,8 +43,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 
+	xkmspkgca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
@@ -167,7 +170,7 @@ func TestCrossSignRoot_RealCA(t *testing.T) {
 	require.NoError(t, crossSigned.CheckSignatureFrom(localCACert))
 
 	// It is a CA certificate: that is what makes it a cross-certificate and
-	// what justifies the ca:create authorization rather than certs:generate.
+	// what justifies the ca:create authorization rather than certs:issue.
 	assert.True(t, crossSigned.IsCA, "a cross-signed root must carry CA:TRUE")
 
 	// It never outlives its issuer.
@@ -319,76 +322,80 @@ func newForeignSignedLeafPEM(t *testing.T) []byte {
 // IssueDeviceIdentityCert
 // =============================================================================
 
+// go-xkms issues an EK certificate only from a TPM endorsement intermediate,
+// never the TLS issuer, and only for a request naming the TPM (manufacturer,
+// model, firmware version, specification), which it reads from a device's
+// endorse-01 request. The direct route this adapter takes carries neither:
+// the real CA refuses it, and no certificate is returned.
 func TestIssueDeviceIdentityCert_EK_RealCA(t *testing.T) {
 	adapter := newRealAdapter(t)
 
 	issued, err := adapter.IssueDeviceIdentityCert(context.Background(), &service.DeviceIdentityIssuance{
 		Type:     service.DeviceIdentityTypeEK,
 		DeviceID: "device-ek-0001",
+		TenantID: tenantctx.SystemTenantID,
 		EKPub:    newPKIXPublicKeyPEM(t),
 	})
-	require.NoError(t, err)
-	require.NotNil(t, issued)
-	require.NotEmpty(t, issued.CertificatePEM)
-	assert.NotEmpty(t, issued.SerialNumber)
+	assert.Nil(t, issued, "a refused EK issuance returns no certificate")
+	require.ErrorIs(t, err, xkmspkgca.ErrEndorsementIssuerNotConfigured)
+}
 
-	block, _ := pem.Decode(issued.CertificatePEM)
-	require.NotNil(t, block)
-	cert, err := x509.ParseCertificate(block.Bytes)
-	require.NoError(t, err)
+// issuingTCG is a TCG issuer whose EK route returns cert. No direct device
+// identity route of the real CA issues any more (see the _RealCA tests), and
+// the bundle test is about what the adapter does after issuance.
+type issuingTCG struct {
+	tcgIssuer
+	cert *x509.Certificate
+}
 
-	caCert, err := adapter.getCA().CACertificate()
-	require.NoError(t, err)
-	require.NoError(t, cert.CheckSignatureFrom(caCert),
-		"the EK certificate must be signed by the real CA")
-	assert.False(t, issued.NotAfter.IsZero())
+func (i issuingTCG) IssueEKCertificate(context.Context, *xkmssdk.TrustedCACertificateRequest, crypto.PublicKey) (*x509.Certificate, error) {
+	return i.cert, nil
 }
 
 // bundleFailingTCGCA pairs the fakeTrustedCA double, whose CABundle read
-// fails, with a real TCG issuer so device identity issuance reaches the
-// bundle read.
+// fails, with a TCG issuer that issues, so device identity issuance reaches
+// the bundle read.
 type bundleFailingTCGCA struct {
 	*fakeTrustedCA
 	tcgIssuer
 }
 
 func TestIssueDeviceIdentityCert_BundleError(t *testing.T) {
-	tcg, ok := newRealSoftwareCA(t).(tcgIssuer)
-	require.True(t, ok, "the real CA must implement the TCG surface")
+	block, _ := pem.Decode(newForeignSignedLeafPEM(t))
+	require.NotNil(t, block)
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
 	fake := newFakeTrustedCA(t)
 	cause := errors.New("bundle unreadable")
 	fake.bundleErr = cause
-	adapter, err := newCAServiceAdapter(&bundleFailingTCGCA{fakeTrustedCA: fake, tcgIssuer: tcg})
+	adapter, err := newCAServiceAdapter(&bundleFailingTCGCA{fakeTrustedCA: fake, tcgIssuer: issuingTCG{cert: leaf}})
 	require.NoError(t, err)
 
 	issued, err := adapter.IssueDeviceIdentityCert(context.Background(), &service.DeviceIdentityIssuance{
 		Type:     service.DeviceIdentityTypeEK,
 		DeviceID: "device-ek-bundle-error",
+		TenantID: tenantctx.SystemTenantID,
 		EKPub:    newPKIXPublicKeyPEM(t),
 	})
 	assert.Nil(t, issued, "no certificate may be returned when the CA bundle cannot be read")
 	requireBundleError(t, err, cause)
 }
 
+// An AK certificate carries the TCG residency policy OIDs, which go-xkms
+// signs only after credential activation against a verified EK. The direct
+// route this adapter takes is a bare public key with no such proof: the real
+// CA refuses it, and no certificate is returned.
 func TestIssueDeviceIdentityCert_AK_RealCA(t *testing.T) {
 	adapter := newRealAdapter(t)
 
 	issued, err := adapter.IssueDeviceIdentityCert(context.Background(), &service.DeviceIdentityIssuance{
 		Type:     service.DeviceIdentityTypeAK,
 		DeviceID: "device-ak-0001",
+		TenantID: tenantctx.SystemTenantID,
 		AKPub:    newPKIXPublicKeyPEM(t),
 	})
-	require.NoError(t, err)
-	require.NotEmpty(t, issued.CertificatePEM)
-
-	block, _ := pem.Decode(issued.CertificatePEM)
-	require.NotNil(t, block)
-	cert, err := x509.ParseCertificate(block.Bytes)
-	require.NoError(t, err)
-
-	caCert, err := adapter.getCA().CACertificate()
-	require.NoError(t, err)
-	require.NoError(t, cert.CheckSignatureFrom(caCert))
+	assert.Nil(t, issued, "a refused AK issuance returns no certificate")
+	require.ErrorIs(t, err, xkmspkgca.ErrTCGAKResidencyRequired)
 }
 
 func TestIssueDeviceIdentityCert_IDevIDRejectsUnverifiableCSR(t *testing.T) {
@@ -484,5 +491,6 @@ func newLeafIssueRequest(commonName string) *xkmstransport.IssueCertificateReque
 		Organization: "Automate The Things",
 		ValidityDays: 30,
 		Algorithm:    "ecdsa-p256",
+		TenantID:     "acme",
 	}
 }

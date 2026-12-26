@@ -19,7 +19,6 @@ import (
 	"context"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -66,57 +65,6 @@ func (r *ToolRegistry) registerFleetAdminTools() {
 			"required": []string{"tenant_id", "node_id"},
 		},
 	})
-
-	r.addTool(ToolDefinition{
-		Name:        "project_grant_fleet_node",
-		Description: "Grant or update a project role for a fleet node. Roles: lead (full orchestration), worker (task execution), observer (read-only), denied (blocked).",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"tenant_id": map[string]interface{}{
-					"type":        "string",
-					"description": "Tenant ID that owns the project",
-				},
-				"project_id": map[string]interface{}{
-					"type":        "string",
-					"description": "Project UUID",
-				},
-				"node_id": map[string]interface{}{
-					"type":        "string",
-					"description": "Fleet node ID to grant the role to",
-				},
-				"role": map[string]interface{}{
-					"type":        "string",
-					"description": "Role to assign: lead, worker, observer, or denied",
-					"enum":        []string{"lead", "worker", "observer", "denied"},
-				},
-			},
-			"required": []string{"tenant_id", "project_id", "node_id", "role"},
-		},
-	})
-
-	r.addTool(ToolDefinition{
-		Name:        "project_revoke_fleet_node",
-		Description: "Revoke a fleet node's project access by setting its role to denied. The node stays online and can still work on other projects.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"tenant_id": map[string]interface{}{
-					"type":        "string",
-					"description": "Tenant ID that owns the project",
-				},
-				"project_id": map[string]interface{}{
-					"type":        "string",
-					"description": "Project UUID",
-				},
-				"node_id": map[string]interface{}{
-					"type":        "string",
-					"description": "Fleet node ID to revoke access from",
-				},
-			},
-			"required": []string{"tenant_id", "project_id", "node_id"},
-		},
-	})
 }
 
 // =============================================================================
@@ -157,44 +105,6 @@ func (r *ToolRegistry) executeFleetEnable(ctx context.Context, args map[string]i
 	return resp, nil
 }
 
-// executeProjectGrantFleetNode handles the project_grant_fleet_node MCP tool call.
-func (r *ToolRegistry) executeProjectGrantFleetNode(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	projectSvc, err := r.getProjectService()
-	if err != nil {
-		return nil, err
-	}
-
-	roleStr := getString(args, "role")
-	resp, err := projectSvc.GrantFleetNodeRole(ctx, &service.GrantFleetNodeRoleRequest{
-		TenantID:    getString(args, "tenant_id"),
-		ProjectID:   getString(args, "project_id"),
-		FleetNodeID: getString(args, "node_id"),
-		Role:        orchestration.ProjectRole(roleStr),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
-}
-
-// executeProjectRevokeFleetNode handles the project_revoke_fleet_node MCP tool call.
-func (r *ToolRegistry) executeProjectRevokeFleetNode(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	projectSvc, err := r.getProjectService()
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := projectSvc.RevokeFleetNodeRole(ctx, &service.RevokeFleetNodeRoleRequest{
-		TenantID:    getString(args, "tenant_id"),
-		ProjectID:   getString(args, "project_id"),
-		FleetNodeID: getString(args, "node_id"),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
-}
-
 // =============================================================================
 // Dispatch
 // =============================================================================
@@ -202,7 +112,7 @@ func (r *ToolRegistry) executeProjectRevokeFleetNode(ctx context.Context, args m
 // isFleetAdminTool returns true when the tool name belongs to the fleet admin group.
 func isFleetAdminTool(name string) bool {
 	switch name {
-	case "quicbaas_fleet_disable", "quicbaas_fleet_enable", "project_grant_fleet_node", "project_revoke_fleet_node":
+	case "quicbaas_fleet_disable", "quicbaas_fleet_enable":
 		return true
 	default:
 		return false
@@ -212,10 +122,8 @@ func isFleetAdminTool(name string) bool {
 // executeFleetAdminTool dispatches fleet admin tool execution to the appropriate handler.
 func (r *ToolRegistry) executeFleetAdminTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	handlers := map[string]func(context.Context, map[string]interface{}) (interface{}, error){
-		"quicbaas_fleet_disable":    r.executeFleetDisable,
-		"quicbaas_fleet_enable":     r.executeFleetEnable,
-		"project_grant_fleet_node":  r.executeProjectGrantFleetNode,
-		"project_revoke_fleet_node": r.executeProjectRevokeFleetNode,
+		"quicbaas_fleet_disable": r.executeFleetDisable,
+		"quicbaas_fleet_enable":  r.executeFleetEnable,
 	}
 	if h, ok := handlers[name]; ok {
 		return h(ctx, args)

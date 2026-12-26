@@ -72,6 +72,7 @@ func (f *enrollmentFixture) registerAdvertising(t *testing.T, cert *x509.Certifi
 	t.Helper()
 
 	w := f.registerRaw(t, cert, backends)
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, "register body: %s", w.Body.String())
 
 	var resp registerResponse

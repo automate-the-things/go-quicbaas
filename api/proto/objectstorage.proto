@@ -11,7 +11,7 @@ package quicbaas.objectstorage.v1;
 option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
 import "google/protobuf/timestamp.proto";
-import "pkg/api/grpc/proto/qrdbv1/authz.proto";
+import "qrdb/v1/permission.proto";
 
 // =============================================================================
 // Object Storage Service
@@ -1697,7 +1697,11 @@ message CreateBackendRequest {
   // REQUIRED.
   StorageTier tier = 3;
 
-  // config contains backend-specific configuration.
+  // config contains backend-specific configuration (for example bucket,
+  // region, endpoint). Every value is a string. A credential is given as
+  // <name>_secret_ref (accessKey_secret_ref, secretKey_secret_ref,
+  // accountKey_secret_ref), the name of a secret in the caller's tenant; a
+  // plaintext credential is refused.
   // REQUIRED.
   map<string, string> config = 4;
 
@@ -1725,7 +1729,11 @@ message UpdateBackendRequest {
   // REQUIRED.
   string name = 1;
 
-  // config contains updated configuration.
+  // config contains updated configuration. Every value is a string. A
+  // credential is given as <name>_secret_ref (accessKey_secret_ref,
+  // secretKey_secret_ref, accountKey_secret_ref), the name of a secret in the
+  // caller's tenant, which needs secrets:read; a plaintext credential is
+  // refused. An empty _secret_ref removes that reference.
   // OPTIONAL. Only specified keys are updated.
   map<string, string> config = 2;
 

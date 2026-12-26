@@ -62,6 +62,7 @@ func spendReportHandler(t *testing.T) http.Handler {
 	require.Equal(t, quicbaaspermission.SpendReportRead, route.perm)
 
 	am := middleware.New(rbac.New(&fakeRoleServicer{}),
+		middleware.WithRoleResolver(&fakeRoleServicer{}),
 		middleware.WithAuthenticator(neverAuthenticates{}),
 		middleware.WithUserService(&fakeUserServicer{users: map[string]*user.User{}}),
 	)

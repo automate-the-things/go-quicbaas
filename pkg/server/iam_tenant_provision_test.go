@@ -24,6 +24,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"math/big"
 	"os"
 	"testing"
@@ -33,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -388,8 +390,37 @@ func (failingCertSigner) SignAdminCSR(context.Context, string, string, []byte) (
 	return nil, errSign
 }
 
+// withRetiringEngine puts go-qrdb's tenant service under the fixture's
+// tenant manager, as the node wires it, so an undone or deleted tenant's id is
+// retired by the lower layer itself.
+func withRetiringEngine(t *testing.T, f *provisionFixture) {
+	t.Helper()
+	engine, err := qrdbtenant.NewKVTenantService(qrdbsdk.NewMemoryKVStore(), slog.Default())
+	require.NoError(t, err)
+	manager, ok := f.c.tenantManager.(*iam.DefaultTenantManager)
+	require.True(t, ok, "the fixture's tenant manager is the default implementation")
+	manager.SetQRDBTenantProvisioner(newQRDBTenantProvisionerAdapter(engine))
+}
+
+// requireRetired asserts that a provisioning of tenantID is refused because
+// go-qrdb retired the id, and that the refusal wrote no tenant.
+func requireRetired(t *testing.T, f *provisionFixture, tenantID string) {
+	t.Helper()
+	resp, err := f.p.Provision(context.Background(), &service.IAMProvisionTenantRequest{IsolationType: qrdbsdk.TenantIsolationPrefix, TenantID: tenantID, AdminCSRPEM: string(makeCSRPEM(t, "admin"))})
+	assert.Nil(t, resp)
+	var retired *qrdbsdk.TenantDeletedError
+	require.ErrorAs(t, err, &retired, "the undone tenant's id is retired")
+	_, err = f.c.tenantManager.GetTenant(context.Background(), tenantID)
+	require.Error(t, err, "the refused provisioning writes no tenant")
+}
+
+// The signer fails inside go-qrdb's provisioning of a tenant this call
+// created, so go-qrdb undoes the tenant: the admin it created, then the
+// record, and it retires the id. Nothing here keeps or reuses the failed
+// tenant; a retry provisions a new one.
 func TestTenantProvisioner_CertModeSignerFailureRollsBackAndARetryRecovers(t *testing.T) {
 	f := newProvisionFixture(t)
+	withRetiringEngine(t, f)
 	ctx := context.Background()
 	signer := f.p.signer
 	f.p.signer = func() qrdbsdk.CertSigner { return failingCertSigner{} }
@@ -399,17 +430,18 @@ func TestTenantProvisioner_CertModeSignerFailureRollsBackAndARetryRecovers(t *te
 	var provisionErr *TenantProvisionError
 	require.ErrorAs(t, err, &provisionErr)
 	assert.ErrorIs(t, err, errSign)
+	var rollbackErr *TenantProvisionRollbackError
+	assert.False(t, errors.As(err, &rollbackErr), "every undo step succeeded: %v", err)
 
-	// qrdb created the admin before the CA refused it; the compensation
-	// removes that admin, so the retry provisions a fresh one into the
-	// tenant the failed call left in place.
-	_, err = f.c.identityStore.GetUserByUsername(ctx, provisionTenantID, "admin")
-	assert.Error(t, err, "the admin qrdb created is rolled back")
+	_, err = f.storage.GetUserByUsername(ctx, provisionTenantID, "admin")
+	assert.Error(t, err, "the admin qrdb created is deleted, not left behind the undone tenant")
 	_, err = f.c.tenantManager.GetTenant(ctx, provisionTenantID)
-	assert.NoError(t, err, "the tenant is kept for the retry")
+	assert.Error(t, err, "the tenant the failed call created is undone")
 
 	f.p.signer = signer
-	retried, cert := provisionCertTenant(t, f, provisionTenantID)
+	requireRetired(t, f, provisionTenantID)
+	retried, cert := provisionCertTenant(t, f, "acme-retry")
+	assert.Equal(t, "acme-retry", retried.TenantID, "the retry provisions a new tenant")
 	assert.NotEmpty(t, retried.AdminCertPEM, "the retry issues the admin certificate")
 	factor := lookupMTLSFactor(t, f, iam.MTLSCredentialKey(cert))
 	assert.Equal(t, retried.AdminUserID, factor.UserID)
@@ -431,9 +463,14 @@ func TestTenantProvisioner_CertModeSignerFailureKeepsAPreexistingTenant(t *testi
 	assert.NoError(t, err, "a tenant the call did not create is not deleted")
 }
 
+// go-qrdb's undo of the tenant could not delete the admin it created: the
+// failure says so, naming that admin, and the tenant record is undone and its
+// id retired all the same.
 func TestTenantProvisioner_CertModeSignerFailureWithAFailedRollbackSaysSo(t *testing.T) {
 	storage := iam.NewMemoryStorage()
 	f := newProvisionFixtureOver(t, storage, undeletableUserStorage{storage})
+	withRetiringEngine(t, f)
+	signer := f.p.signer
 	f.p.signer = func() qrdbsdk.CertSigner { return failingCertSigner{} }
 
 	_, err := f.p.Provision(context.Background(), &service.IAMProvisionTenantRequest{IsolationType: qrdbsdk.TenantIsolationPrefix, TenantID: provisionTenantID, AdminCSRPEM: string(makeCSRPEM(t, "admin"))})
@@ -441,18 +478,28 @@ func TestTenantProvisioner_CertModeSignerFailureWithAFailedRollbackSaysSo(t *tes
 	require.ErrorAs(t, err, &rollbackErr)
 	assert.ErrorIs(t, err, errSign)
 	assert.ErrorIs(t, err, errUserDelete)
-	assert.NotEmpty(t, rollbackErr.AdminUserID)
+	assert.NotEmpty(t, rollbackErr.AdminUserID, "the error names the admin the undo could not delete")
+
+	_, err = f.c.tenantManager.GetTenant(context.Background(), provisionTenantID)
+	assert.Error(t, err, "the tenant is undone although its admin was not")
+	f.p.signer = signer
+	requireRetired(t, f, provisionTenantID)
 }
 
 // provisionFailurePoints are the two places a cert-mode call fails after qrdb
 // created its admin: the CA refusing the CSR and the login-factor write. Each
-// runs during at that point, then fails the call.
+// runs during at that point, then fails the call. The signer fails inside
+// go-qrdb's provisioning, which undoes a tenant the call created and retires
+// its id (undoesTenant); the login factor fails after go-qrdb has provisioned,
+// and only the call's admin is rolled back.
 var provisionFailurePoints = []struct {
-	name       string
-	failDuring func(t *testing.T, f *provisionFixture, during func())
+	name         string
+	undoesTenant bool
+	failDuring   func(t *testing.T, f *provisionFixture, during func())
 }{
 	{
-		name: "signer",
+		name:         "signer",
+		undoesTenant: true,
 		failDuring: func(_ *testing.T, f *provisionFixture, during func()) {
 			f.p.signer = func() qrdbsdk.CertSigner { return interleavingCertSigner{during: during} }
 		},
@@ -468,12 +515,17 @@ var provisionFailurePoints = []struct {
 }
 
 // A concurrent provision of the same absent tenant can land between a call's
-// admin creation and its failure. The failed call's rollback removes only the
-// admin it created, never the tenant or the admin the other call created.
+// admin creation and its failure. After go-qrdb has provisioned (the login
+// factor), the failed call's rollback removes only the admin it created, never
+// the tenant or the admin the other call created. Inside go-qrdb's
+// provisioning (the signer), the tenant is still the failed call's own
+// creation: go-qrdb undoes it and retires its id, and what the concurrent call
+// provisioned into it goes with it; a retry takes a new id.
 func TestTenantProvisioner_CertModeRollbackKeepsAConcurrentProvision(t *testing.T) {
 	for _, point := range provisionFailurePoints {
 		t.Run(point.name, func(t *testing.T) {
 			f := newProvisionFixture(t)
+			withRetiringEngine(t, f)
 			ctx := context.Background()
 			concurrent := *f.p
 			var winner *service.IAMProvisionTenantResponse
@@ -491,8 +543,16 @@ func TestTenantProvisioner_CertModeRollbackKeepsAConcurrentProvision(t *testing.
 			_, err := f.p.Provision(ctx, &service.IAMProvisionTenantRequest{IsolationType: qrdbsdk.TenantIsolationPrefix, TenantID: provisionTenantID, AdminCSRPEM: string(makeCSRPEM(t, "admin"))})
 			require.Error(t, err)
 
-			_, err = f.c.identityStore.GetUserByUsername(ctx, provisionTenantID, "admin")
+			_, err = f.storage.GetUserByUsername(ctx, provisionTenantID, "admin")
 			assert.Error(t, err, "the failed call's own admin is rolled back")
+			if point.undoesTenant {
+				_, err = f.c.tenantManager.GetTenant(ctx, provisionTenantID)
+				assert.Error(t, err, "the tenant the failed call created is undone")
+				_, err = f.c.identityStore.GetUserByUsername(ctx, provisionTenantID, "operator")
+				assert.Error(t, err, "the concurrent call's admin does not resolve in the undone tenant")
+				requireRetired(t, f, provisionTenantID)
+				return
+			}
 			_, err = f.c.tenantManager.GetTenant(ctx, provisionTenantID)
 			require.NoError(t, err, "the tenant the concurrent call provisioned into is kept")
 			operator, err := f.c.identityStore.GetUserByUsername(ctx, provisionTenantID, "operator")
@@ -503,14 +563,17 @@ func TestTenantProvisioner_CertModeRollbackKeepsAConcurrentProvision(t *testing.
 }
 
 // A request canceled after qrdb created the admin is still cleaned up: the
-// rollback runs detached from the request, so the retry finds no
-// half-provisioned admin and succeeds.
+// rollback (go-qrdb's undo for the signer, this provisioner's for the login
+// factor) runs detached from the request, so no half-provisioned admin is
+// left and the retry succeeds: under a new id where go-qrdb undid the tenant
+// and retired its id, under the same id otherwise.
 func TestTenantProvisioner_CertModeRollbackOutlivesACanceledRequest(t *testing.T) {
 	for _, point := range provisionFailurePoints {
 		t.Run(point.name, func(t *testing.T) {
 			storage := iam.NewMemoryStorage()
 			users := &contextBoundUserStorage{MemoryStorage: storage}
 			f := newProvisionFixtureOver(t, storage, users)
+			withRetiringEngine(t, f)
 			enroller, signer := f.p.certLoginFactors, f.p.signer
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -521,8 +584,15 @@ func TestTenantProvisioner_CertModeRollbackOutlivesACanceledRequest(t *testing.T
 			var rollbackErr *TenantProvisionRollbackError
 			assert.False(t, errors.As(err, &rollbackErr), "the rollback completes although the request was canceled: %v", err)
 			assert.True(t, users.deleteBounded, "the detached rollback is still bounded by a deadline")
+			_, err = storage.GetUserByUsername(context.Background(), provisionTenantID, "admin")
+			assert.Error(t, err, "the canceled call's admin is deleted")
 
 			f.p.certLoginFactors, f.p.signer = enroller, signer
+			if point.undoesTenant {
+				requireRetired(t, f, provisionTenantID)
+				provisionCertTenant(t, f, "acme-retry")
+				return
+			}
 			provisionCertTenant(t, f, provisionTenantID)
 		})
 	}

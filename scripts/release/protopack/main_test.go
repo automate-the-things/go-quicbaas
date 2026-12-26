@@ -42,10 +42,11 @@ func requireProtoc(t *testing.T) string {
 	return p
 }
 
-// qrdbDir returns the go-qrdb source tree go.mod pins.
+// qrdbDir returns the proto directory of the go-qrdb SDK module go.mod pins,
+// the include root the API protos' qrdb imports resolve against.
 func qrdbDir(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/jeremyhahn/go-qrdb")
+	cmd := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/jeremyhahn/go-qrdb/sdk/go")
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	cmd.Dir = "../../.."
 	out, err := cmd.Output()
@@ -56,7 +57,7 @@ func qrdbDir(t *testing.T) string {
 	if d == "" {
 		t.Fatal("go-qrdb is not in the module cache")
 	}
-	return d
+	return filepath.Join(d, "proto")
 }
 
 func unpack(t *testing.T, data []byte, dir string) {
@@ -92,7 +93,7 @@ package fixture.plugin.v1;
 
 import "api/proto/kms.proto";
 import "api/proto/iam/iam.proto";
-import "pkg/api/grpc/proto/qrdbv1/authz.proto";
+import "qrdb/v1/permission.proto";
 
 service FixturePlugin {
   rpc Describe(quicbaas.kms.v1.KeySpec) returns (quicbaas.kms.v1.KeySpec) {
@@ -123,7 +124,7 @@ func TestPackedArtifactCompilesFixtureAlone(t *testing.T) {
 
 	art := t.TempDir()
 	unpack(t, data, art)
-	if _, err := os.Stat(filepath.Join(art, "pkg/api/grpc/proto/qrdbv1/authz.proto")); err != nil {
+	if _, err := os.Stat(filepath.Join(art, "qrdb/v1/permission.proto")); err != nil {
 		t.Fatalf("artifact lacks the go-qrdb import: %v", err)
 	}
 	fix := t.TempDir()

@@ -57,13 +57,14 @@ func newCredentialServer(t *testing.T, reply map[string]string) (*CredentialClie
 // the 204 verbs succeed on an empty body.
 func TestCredentialClient_VerbsHitGoQRDBRoutes(t *testing.T) {
 	c, rec := newCredentialServer(t, map[string]string{
-		"GET /v1/credentials/strategy":         `{"strategy":"manual"}`,
-		"GET /v1/credentials":                  `{"names":["a"]}`,
-		"POST /v1/credentials/a%2Fb/rotate":    `{"previous_version":1,"new_version":2}`,
-		"GET /v1/credentials/a%2Fb/versions/3": `{"version":3}`,
-		"GET /v1/credentials/a%2Fb/versions":   `{}`,
-		"POST /v1/credentials/a%2Fb/gc":        `{}`,
-		"GET /v1/credentials/a%2Fb/value":      `{"value":"AP+A/g=="}`,
+		"GET /v1/credentials/strategy":              `{"strategy":"manual"}`,
+		"GET /v1/credentials":                       `{"names":["a"]}`,
+		"POST /v1/credentials/a%2Fb/rotate":         `{"previous_version":1,"new_version":2}`,
+		"GET /v1/credentials/a%2Fb/versions/3":      `{"version":3,"value":"dg=="}`,
+		"GET /v1/credentials/a%2Fb/rotation-policy": `{"name":"a/b","enabled":true,"interval":"720h"}`,
+		"GET /v1/credentials/a%2Fb/versions":        `{}`,
+		"POST /v1/credentials/a%2Fb/gc":             `{}`,
+		"GET /v1/credentials/a%2Fb/value":           `{"value":"AP+A/g=="}`,
 	})
 	ctx := context.Background()
 	const name = "a/b"
@@ -88,7 +89,15 @@ func TestCredentialClient_VerbsHitGoQRDBRoutes(t *testing.T) {
 			return err
 		}},
 		{"GET /v1/credentials/a%2Fb/versions/3", func() error {
-			_, err := c.CredentialRetrieveVersion(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{Name: name, Version: 3})
+			buf, err := c.CredentialRetrieveVersionBuffer(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{Name: name, Version: 3})
+			buf.Destroy()
+			return err
+		}},
+		{"PUT /v1/credentials/a%2Fb/rotation-policy", func() error {
+			return c.CredentialSetRotationPolicy(ctx, &qrdbtransport.CredentialSetRotationPolicyRequest{Name: name, Enabled: true, Interval: "720h"})
+		}},
+		{"GET /v1/credentials/a%2Fb/rotation-policy", func() error {
+			_, err := c.CredentialRotationPolicy(ctx, name)
 			return err
 		}},
 		{"GET /v1/credentials/a%2Fb/versions", func() error {
@@ -100,7 +109,11 @@ func TestCredentialClient_VerbsHitGoQRDBRoutes(t *testing.T) {
 			return err
 		}},
 		{"POST /v1/credentials/store", func() error { return c.CredentialStore(ctx, name, []byte("v")) }},
-		{"GET /v1/credentials/a%2Fb/value", func() error { _, err := c.CredentialRetrieve(ctx, name); return err }},
+		{"GET /v1/credentials/a%2Fb/value", func() error {
+			buf, err := c.CredentialRetrieveBuffer(ctx, name)
+			buf.Destroy()
+			return err
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.want, func(t *testing.T) {
@@ -143,12 +156,14 @@ func TestCredentialClient_StoreRetrieveBinaryRoundTrip(t *testing.T) {
 	if sent.Name != "bin" || !bytes.Equal(sent.Value, value) {
 		t.Fatalf("store body: got name %q value %x, want %q %x", sent.Name, sent.Value, "bin", value)
 	}
-	got, err := c.CredentialRetrieve(ctx, "bin")
+	got, err := c.CredentialRetrieveBuffer(ctx, "bin")
 	if err != nil {
-		t.Fatalf("CredentialRetrieve: %v", err)
+		t.Fatalf("CredentialRetrieveBuffer: %v", err)
 	}
-	if !bytes.Equal(got, value) {
-		t.Fatalf("CredentialRetrieve: got %x, want %x", got, value)
+	defer got.Destroy()
+	same, err := got.EqualBytes(value)
+	if err != nil || !same {
+		t.Fatalf("CredentialRetrieveBuffer: value differs from %x (%v)", value, err)
 	}
 }
 
@@ -160,12 +175,22 @@ func TestCredentialClient_RefusesNilAndEmptyName(t *testing.T) {
 	calls := map[string]func() error{
 		"rotate nil":   func() error { _, err := c.CredentialRotate(ctx, nil); return err },
 		"rotate empty": func() error { _, err := c.CredentialRotate(ctx, &qrdbtransport.CredentialRotateRequest{}); return err },
-		"version nil":  func() error { _, err := c.CredentialRetrieveVersion(ctx, nil); return err },
-		"version empty": func() error {
-			_, err := c.CredentialRetrieveVersion(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{})
+		"version nil": func() error {
+			buf, err := c.CredentialRetrieveVersionBuffer(ctx, nil)
+			buf.Destroy()
 			return err
 		},
-		"versions nil": func() error { _, err := c.CredentialListVersions(ctx, nil); return err },
+		"version empty": func() error {
+			buf, err := c.CredentialRetrieveVersionBuffer(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{})
+			buf.Destroy()
+			return err
+		},
+		"set rotation policy nil": func() error { return c.CredentialSetRotationPolicy(ctx, nil) },
+		"set rotation policy empty": func() error {
+			return c.CredentialSetRotationPolicy(ctx, &qrdbtransport.CredentialSetRotationPolicyRequest{})
+		},
+		"rotation policy empty": func() error { _, err := c.CredentialRotationPolicy(ctx, ""); return err },
+		"versions nil":          func() error { _, err := c.CredentialListVersions(ctx, nil); return err },
 		"versions empty": func() error {
 			_, err := c.CredentialListVersions(ctx, &qrdbtransport.CredentialListVersionsRequest{})
 			return err
@@ -203,11 +228,13 @@ func TestCredentialClient_SecretVerbsRefuseHTTPTarget(t *testing.T) {
 	requireRefusal(t, c.CredentialSubmit(ctx, &qrdbtransport.CredentialSubmitRequest{Name: "n", Value: []byte("v")}), "CredentialSubmit over http")
 	_, err = c.CredentialRotate(ctx, &qrdbtransport.CredentialRotateRequest{Name: "n", NewValue: []byte("v")})
 	requireRefusal(t, err, "CredentialRotate over http")
-	_, err = c.CredentialRetrieveVersion(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{Name: "n"})
-	requireRefusal(t, err, "CredentialRetrieveVersion over http")
+	buf, err := c.CredentialRetrieveVersionBuffer(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{Name: "n"})
+	buf.Destroy()
+	requireRefusal(t, err, "CredentialRetrieveVersionBuffer over http")
 	requireRefusal(t, c.CredentialStore(ctx, "n", []byte("v")), "CredentialStore over http")
-	_, err = c.CredentialRetrieve(ctx, "n")
-	requireRefusal(t, err, "CredentialRetrieve over http")
+	buf, err = c.CredentialRetrieveBuffer(ctx, "n")
+	buf.Destroy()
+	requireRefusal(t, err, "CredentialRetrieveBuffer over http")
 
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("requests reaching the plaintext server: got %d, want 0", n)

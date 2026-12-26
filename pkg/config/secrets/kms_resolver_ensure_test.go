@@ -69,7 +69,17 @@ func TestKMSResolverEnsureGeneratesOnFirstUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve with ensure=true against empty store: %v", err)
 	}
-	if got == nil || len(got.Bytes()) == 0 {
+	if got == nil {
+		t.Fatalf("Resolve returned no secret value")
+	}
+	var size int
+	if err := got.WithBytes(context.Background(), func(b []byte) error {
+		size = len(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("WithBytes on the resolved value: %v", err)
+	}
+	if size == 0 {
 		t.Fatalf("Resolve returned no secret value")
 	}
 
@@ -86,9 +96,23 @@ func TestKMSResolverEnsureGeneratesOnFirstUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Resolve: %v", err)
 	}
-	if string(again.Bytes()) != string(got.Bytes()) {
-		t.Errorf("ensure is not idempotent: %q != %q", again.Bytes(), got.Bytes())
+	if a, g := secretText(t, again), secretText(t, got); a != g {
+		t.Errorf("ensure is not idempotent: %q != %q", a, g)
 	}
+}
+
+// secretText returns a copy of the plaintext v holds, read through its
+// borrow.
+func secretText(t *testing.T, v *SecretValue) string {
+	t.Helper()
+	var text string
+	if err := v.WithBytes(context.Background(), func(b []byte) error {
+		text = string(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("WithBytes on the resolved value: %v", err)
+	}
+	return text
 }
 
 // TestKMSResolverEnsureDefaultsAndVariants covers len/enc defaults and encodings.
@@ -130,8 +154,8 @@ func TestKMSResolverWithoutEnsureStillReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if string(got.Bytes()) != "stored" {
-		t.Errorf("got %q, want %q", got.Bytes(), "stored")
+	if text := secretText(t, got); text != "stored" {
+		t.Errorf("got %q, want %q", text, "stored")
 	}
 	if stub.ensureCall != 0 {
 		t.Errorf("EnsureSecret must not be called without ensure=true (called %d times)", stub.ensureCall)

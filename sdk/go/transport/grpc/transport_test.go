@@ -6,6 +6,7 @@ package grpc
 import (
 	"context"
 	"crypto/tls"
+	stderrors "errors"
 	"net"
 	"strings"
 	"sync"
@@ -284,7 +285,7 @@ func TestConvertGRPCError_NilError(t *testing.T) {
 }
 
 func TestConvertGRPCError_NonStatusError(t *testing.T) {
-	err := errors.NewInternal("test", "test error")
+	err := stderrors.New("test error")
 	result := convertGRPCError(err, "op")
 
 	if result == nil {
@@ -292,6 +293,16 @@ func TestConvertGRPCError_NonStatusError(t *testing.T) {
 	}
 	if errors.Code(result) != errors.CodeUnknown {
 		t.Errorf("expected Unknown error code, got %v", errors.Code(result))
+	}
+}
+
+// TestConvertGRPCError_SDKErrorKeepsItsCode pins that an error which already
+// is an SDK error (a connection served by another transport answers with
+// one) passes through with its code.
+func TestConvertGRPCError_SDKErrorKeepsItsCode(t *testing.T) {
+	err := errors.NewForbidden("mcp.tool", "permission denied")
+	if result := convertGRPCError(err, "op"); result != err {
+		t.Errorf("convertGRPCError = %v, want the SDK error unchanged", result)
 	}
 }
 

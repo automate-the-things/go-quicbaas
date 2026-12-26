@@ -872,6 +872,7 @@ func TestFT2_StartService_WithTimeSeries(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	srv.xkmsCA = firstBootTestCA(t) // first boot needs a CA (withTempServerCA)
 
 	err = srv.startStorage()
 	require.NoError(t, err)
@@ -903,6 +904,7 @@ func TestFT2_StartService_WithEmbedding(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	srv.xkmsCA = firstBootTestCA(t) // first boot needs a CA (withTempServerCA)
 
 	err = srv.startStorage()
 	require.NoError(t, err)
@@ -939,6 +941,7 @@ func TestFT2_StartService_WithMessaging(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	srv.xkmsCA = firstBootTestCA(t) // first boot needs a CA (withTempServerCA)
 
 	err = srv.startStorage()
 	require.NoError(t, err)
@@ -1152,6 +1155,7 @@ func TestFT2_InitializeIAMComponents_Full(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	srv.xkmsCA = firstBootTestCA(t) // first boot needs a CA (withTempServerCA)
 
 	// Initialize storage and indexes so qrdbClient is available
 	require.NoError(t, srv.startStorage())
@@ -1206,6 +1210,7 @@ func TestFT2_InitializeIAMComponents_NoPasswordAuth(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	srv.xkmsCA = firstBootTestCA(t) // first boot needs a CA (withTempServerCA)
 
 	// Initialize storage and indexes so qrdbClient is available
 	require.NoError(t, srv.startStorage())

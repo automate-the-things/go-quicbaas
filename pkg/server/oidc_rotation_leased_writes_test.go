@@ -45,7 +45,7 @@ func newOIDCLeasedWriteRig(t *testing.T) *oidcLeasedWriteRig {
 		router:   router,
 		keys:     keys,
 		lock:     newOIDCRotationLock(guarded, guardedVersions),
-		record:   "system" + oidcSigningVersionSegment + iam.OIDCSigningKeyCN,
+		record:   oidcVersionRecordKey("system", iam.OIDCSigningKeyCN),
 	}
 }
 

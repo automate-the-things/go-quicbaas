@@ -68,17 +68,17 @@ func (m *pivFullMockService) GetAuditLogger(_ context.Context) (iam.AuditLogger,
 	return m.auditLogger, nil
 }
 
-// pivSpiffeLeaf creates a client leaf cert carrying a tenant-scoped SPIFFE SAN
-// signed by the supplied CA.
+// pivSpiffeLeaf creates a client leaf cert signed by the supplied CA that names
+// its tenant as the first subject OU and as the trust domain of its SPIFFE SAN.
 func pivSpiffeLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, tenant string) *x509.Certificate {
 	t.Helper()
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
 	require.NoError(t, err)
-	spiffeURI, err := url.Parse("spiffe://" + pivTrustDomain + "/tenant/" + tenant + "/user/78")
+	spiffeURI, err := url.Parse("spiffe://" + tenant + "/user/78")
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(99),
-		Subject:      pkix.Name{CommonName: "PIV User"},
+		Subject:      pkix.Name{CommonName: "PIV User", OrganizationalUnit: []string{tenant}},
 		URIs:         []*url.URL{spiffeURI},
 		NotBefore:    time.Now().Add(-time.Minute),
 		NotAfter:     time.Now().Add(time.Hour),

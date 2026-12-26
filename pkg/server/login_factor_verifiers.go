@@ -15,7 +15,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"sync/atomic"
 	"time"
 
@@ -95,6 +94,9 @@ func (v *tenantWebAuthnVerifier) tenantVerifier(ctx context.Context, tenantID st
 // metadata the client needs to drive navigator.credentials.get(). It fails
 // closed when the tenant is empty or the factory is unbound.
 func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID string, factorType qrdbtransport.FactorType, hint string) ([]byte, map[string]string, time.Time, error) {
+	// The ceremony runs in the login tenant: with no caller behind it, its
+	// reads are the node's own and are placed by the context's tenant.
+	ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
 	verifier, err := v.tenantVerifier(ctx, tenantID, "BeginChallenge")
 	if err != nil {
 		return nil, nil, time.Time{}, err
@@ -109,13 +111,10 @@ func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID st
 // tenant is empty or the factory is unbound, and delegates the actual
 // verification crypto (including revoked-factor rejection) to the xkms verifier.
 //
-// The stored fido2 factor's Credential is the base64url text of the credential
-// ID (the form qrdb indexes and every client looks up by). A Credential that
-// does not decode to a non-empty credential ID is refused with
-// FIDO2CredentialEncodingError before any tenant verifier is resolved. The
-// pinned xkms verifier compares the challenge's credential_id metadata (the
-// base64url text the client sends) with the factor's Credential as stored, so
-// the factor is handed to it unchanged.
+// The stored fido2 factor's Credential is the raw credential ID, the form the
+// pinned xkms verifier compares with the credential go-webauthn verified. An
+// empty Credential is refused with FIDO2CredentialEncodingError before any
+// tenant verifier is resolved; any other is handed to the verifier unchanged.
 func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID string, factor *qrdbsdk.AuthFactor, challenge qrdbtransport.VerifyChallenge) error {
 	if tenantID == "" {
 		return &EmptyLoginTenantError{Op: "VerifyTenant"}
@@ -123,17 +122,12 @@ func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID stri
 	if v.factory.Load() == nil {
 		return &UnboundWebAuthnFactoryError{}
 	}
-	if factor == nil {
-		return &FIDO2CredentialEncodingError{}
-	}
-	rawID, decErr := base64.RawURLEncoding.DecodeString(string(factor.Credential))
-	if decErr != nil {
-		return &FIDO2CredentialEncodingError{Cause: decErr}
-	}
-	if len(rawID) == 0 {
+	if factor == nil || len(factor.Credential) == 0 {
 		return &FIDO2CredentialEncodingError{}
 	}
 
+	// As BeginChallenge: the ceremony runs in the login tenant.
+	ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
 	verifier, err := v.tenantVerifier(ctx, tenantID, "VerifyTenant")
 	if err != nil {
 		return err

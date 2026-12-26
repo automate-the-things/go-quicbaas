@@ -1,5 +1,5 @@
-// Copyright (c) 2026 Jeremy Hahn
-// Copyright (c) 2026 Automate The Things, LLC
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
 //
 // This file is part of go-quicbaas.
 //
@@ -14,11 +14,15 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"sort"
 	"testing"
 
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 )
 
@@ -34,27 +38,21 @@ func sdlcClientVerbs() []string {
 	return verbs
 }
 
-// TestSDLCMCPHandler_CarriesEveryVerb covers BOTH halves of the MCP mapping:
-// the tool a verb calls and the transform that decodes its result. A verb
-// with a tool and no transform reaches the server and then fails on the way
-// back, which is a harder failure to read than not being wired at all.
+// TestSDLCMCPHandler_CarriesEveryVerb asserts every verb of the SDLC client
+// is served on a derived tool of the node, and that the transport serves no
+// verb the client does not declare.
 func TestSDLCMCPHandler_CarriesEveryVerb(t *testing.T) {
 	for _, verb := range sdlcClientVerbs() {
-		tool, ok := sdlcToolName(verb)
-		if !ok {
-			t.Errorf("the MCP transport maps no tool for sdlc.%s", verb)
-			continue
-		}
-		if tool == "" {
-			t.Errorf("sdlc.%s maps to an empty tool name", verb)
-		}
-		if _, ok := sdlcMCPTransforms[verb]; !ok {
-			t.Errorf("sdlc.%s calls tool %q and has no response transform", verb, tool)
+		if _, ok := derivedToolFor("quicbaas.SDLC", verb); !ok {
+			t.Errorf("the MCP transport serves no derived tool for sdlc.%s", verb)
 		}
 	}
-	if len(sdlcMethodTools) != len(sdlcClientVerbs()) {
-		t.Errorf("the MCP transport maps %d tools, the SDK declares %d verbs",
-			len(sdlcMethodTools), len(sdlcClientVerbs()))
+	d, ok := derivedServiceFor("quicbaas.SDLC")
+	if !ok {
+		t.Fatal("the SDLC service is not served on derived tools")
+	}
+	if len(d.methods) != len(sdlcClientVerbs()) {
+		t.Errorf("the MCP transport serves %d verbs, the SDK declares %d", len(d.methods), len(sdlcClientVerbs()))
 	}
 }
 
@@ -68,37 +66,58 @@ func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
 		BugLabels: []string{"type:defect", "bug"},
 		TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
 	}
-	// answer is the tool result a server holding binding returns for verb,
-	// decoded as the transport decodes it.
-	answer := func(verb string, binding *sdlc.ProjectBinding) *sdlc.ProjectBinding {
+	// The server holds the last binding it was sent and answers both tools
+	// with it, as the node does.
+	var (
+		ds   *derivedToolServer
+		held json.RawMessage
+	)
+	tr, ds := newDerivedToolServer(t, func(tool string) *mcpgo.CallToolResult {
+		if tool == derivedToolName(pb.SDLCService_BindProject_FullMethodName) {
+			calls := ds.takeCalls()
+			encoded, err := json.Marshal(calls[len(calls)-1].args["binding"])
+			if err != nil {
+				return mcpgo.NewToolResultError(err.Error())
+			}
+			held = encoded
+		}
+		return mcpgo.NewToolResultText(`{"binding":` + string(held) + `}`)
+	}, &pb.SDLCService_ServiceDesc)
+	call := func(verb string, req interface{}) *sdlc.ProjectBinding {
 		t.Helper()
-		encoded, err := json.Marshal(binding)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var raw map[string]any
-		if err := json.Unmarshal(encoded, &raw); err != nil {
-			t.Fatal(err)
-		}
-		decoded, err := transformSDLCResponse(verb, raw)
+		resp, err := tr.Request(context.Background(), "quicbaas.SDLC", verb, req)
 		if err != nil {
 			t.Fatalf("%s: %v", verb, err)
 		}
-		return decoded.(*sdlc.ProjectBinding)
+		binding, ok := resp.(*sdlc.ProjectBinding)
+		if !ok {
+			t.Fatalf("%s answered %T, want *sdlc.ProjectBinding", verb, resp)
+		}
+		return binding
+	}
+	bind := func(binding sdlc.ProjectBinding) *sdlc.ProjectBinding {
+		t.Helper()
+		return call("Bind", &sdlc.BindRequest{TenantID: "t", ProjectID: "p1", Binding: binding})
+	}
+	read := func() *sdlc.ProjectBinding {
+		t.Helper()
+		return call("Binding", &sdlc.GetBindingRequest{TenantID: "t", ProjectID: "p1"})
 	}
 
-	bound := answer("Bind", &sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Hooks: want})
-	read := answer("Binding", bound)
-	if !reflect.DeepEqual(read.Hooks, want) {
-		t.Fatalf("read back: %+v, want %+v", read.Hooks, want)
+	bind(sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Hooks: want})
+	first := read()
+	if !reflect.DeepEqual(first.Hooks, want) {
+		t.Fatalf("read back: %+v, want %+v", first.Hooks, want)
 	}
-	rebound := answer("Bind", read)
-	if got := answer("Binding", rebound); !reflect.DeepEqual(got.Hooks, want) {
+	if got := bind(*first); !reflect.DeepEqual(got.Hooks, want) {
+		t.Fatalf("the rebind answered %+v, want %+v", got.Hooks, want)
+	}
+	if got := read(); !reflect.DeepEqual(got.Hooks, want) {
 		t.Fatalf("after a rebind: %+v, want %+v", got.Hooks, want)
 	}
 
-	cleared := answer("Bind", &sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3})
-	if got := answer("Binding", cleared); !reflect.DeepEqual(got.Hooks, sdlc.HookConfig{}) {
+	bind(sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3})
+	if got := read(); !reflect.DeepEqual(got.Hooks, sdlc.HookConfig{}) {
 		t.Fatalf("after a bind without hooks: %+v, want none", got.Hooks)
 	}
 }

@@ -11,27 +11,26 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// parameterstore_handler.go adapts the ParameterStore client to the eight
-// quicbaas_parameter_* MCP tools.
-//
-// The tools are registered under quicbaas_parameter_* and
-// quicbaas_parameter_batch_*, not the quicbaas_parameterstore_* names the
-// generic derivation produces. Their schema is entirely string-typed:
-// booleans and integers travel as their string forms, and tags, path lists
-// and batch parameter lists travel as JSON-encoded strings. Values travel as
-// text, so a value that is not valid UTF-8 is refused rather than corrupted.
-// The results are maps that are decoded back into the client/parameterstore
-// types the SDK client type-asserts on.
+// parameterstore_handler.go serves the ParameterStore client over the MCP
+// tools the node derives from quicbaas.parameterstore.v1.ParameterStore's
+// gRPC methods (derived_tools.go): each verb sends the generated request
+// message and decodes the generated response into the client/parameterstore
+// types the SDK client type-asserts on. Values travel as bytes, so a binary
+// value round-trips.
+
+// toolVerb, requestToolVerb and the result-field checks below serve the
+// other handlers' hand-named tools.
 
 package mcp
 
 import (
 	"context"
 	"encoding/json"
-	"strconv"
+	"math"
 	"strings"
-	"unicode/utf8"
+	"time"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	psclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
@@ -118,17 +117,37 @@ func isMCPParameterStoreService(service string) bool {
 	return strings.HasPrefix(service, parameterStoreServiceName) || service == "ParameterStore"
 }
 
-// parameterStoreVerbs is the closed set of ParameterStore methods served
-// over MCP. Keep in sync with pkg/api/mcp/parameters_tools.go.
-var parameterStoreVerbs = map[string]toolVerb{
-	"GetParameter":     {tool: "quicbaas_parameter_get", args: getParameterArgs, decode: decodeGetParameter},
-	"SetParameter":     {tool: "quicbaas_parameter_set", args: setParameterArgs, decode: decodeSetParameter},
-	"DeleteParameter":  {tool: "quicbaas_parameter_delete", args: deleteParameterArgs, decode: decodeDeleteParameter},
-	"ListParameters":   {tool: "quicbaas_parameter_list", args: listParametersArgs, decode: decodeListParameters},
-	"SearchByTags":     {tool: "quicbaas_parameter_search", args: searchByTagsArgs, decode: decodeSearchByTags},
-	"GetParameters":    {tool: "quicbaas_parameter_batch_get", args: getParametersArgs, decode: decodeGetParameters},
-	"SetParameters":    {tool: "quicbaas_parameter_batch_set", args: setParametersArgs, decode: decodeSetParameters},
-	"DeleteParameters": {tool: "quicbaas_parameter_batch_delete", args: deleteParametersArgs, decode: decodeDeleteParameters},
+// parameterStoreRPC serves one ParameterStore method through client, a
+// generated client over the method's derived MCP tool.
+type parameterStoreRPC func(ctx context.Context, client pb.ParameterStoreClient, req interface{}) (interface{}, error)
+
+// parameterStoreMethod is one ParameterStore method served over MCP: the
+// full gRPC method its tool is derived from, and the call.
+type parameterStoreMethod struct {
+	fullMethod string
+	call       parameterStoreRPC
+}
+
+// parameterStoreMethods is the closed set of ParameterStore methods served
+// over MCP, each on the tool the node derives from its gRPC method.
+var parameterStoreMethods = map[string]parameterStoreMethod{
+	"GetParameter":     {pb.ParameterStore_GetParameter_FullMethodName, getParameterRPC},
+	"SetParameter":     {pb.ParameterStore_SetParameter_FullMethodName, setParameterRPC},
+	"DeleteParameter":  {pb.ParameterStore_DeleteParameter_FullMethodName, deleteParameterRPC},
+	"ListParameters":   {pb.ParameterStore_ListParameters_FullMethodName, listParametersRPC},
+	"SearchByTags":     {pb.ParameterStore_SearchByTags_FullMethodName, searchByTagsRPC},
+	"GetParameters":    {pb.ParameterStore_GetParameters_FullMethodName, getParametersRPC},
+	"SetParameters":    {pb.ParameterStore_SetParameters_FullMethodName, setParametersRPC},
+	"DeleteParameters": {pb.ParameterStore_DeleteParameters_FullMethodName, deleteParametersRPC},
+}
+
+// requestParameterStore serves method over its derived tool.
+func (t *Transport) requestParameterStore(ctx context.Context, method string, req interface{}) (interface{}, error) {
+	m, ok := parameterStoreMethods[method]
+	if !ok {
+		return nil, newParameterStoreUnsupportedError(method)
+	}
+	return m.call(ctx, pb.NewParameterStoreClient(t.derivedConn()), req)
 }
 
 // newParameterStoreUnsupportedError reports a ParameterStore method the MCP
@@ -148,15 +167,6 @@ func parameterStoreRequest[T any](method string, req interface{}) (*T, error) {
 	return r, nil
 }
 
-// parameterText converts a parameter value to the text the tools carry.
-func parameterText(method string, value []byte) (string, error) {
-	if !utf8.Valid(value) {
-		return "", errors.NewInvalidInput("mcp.parameterstore."+method,
-			"value is not valid UTF-8; the MCP parameter tools carry values as text")
-	}
-	return string(value), nil
-}
-
 // putJSONStringArg sets key to the JSON encoding of v, as the string-typed
 // tool schema requires.
 func putJSONStringArg(args map[string]interface{}, op, key string, v interface{}) error {
@@ -169,288 +179,215 @@ func putJSONStringArg(args map[string]interface{}, op, key string, v interface{}
 	return nil
 }
 
-// putLimitArg sets the page limit, leaving it unset at zero so the server
-// applies its default.
-func putLimitArg(args map[string]interface{}, limit int) {
-	if limit > 0 {
-		args["limit"] = strconv.Itoa(limit)
-	}
+// parameterWireTypes maps the SDK value type to the wire enum; an empty or
+// unknown type is sent as STRING, the server's default.
+var parameterWireTypes = map[string]pb.ParameterType{
+	"string": pb.ParameterType_PARAMETER_TYPE_STRING,
+	"number": pb.ParameterType_PARAMETER_TYPE_NUMBER,
+	"json":   pb.ParameterType_PARAMETER_TYPE_JSON,
+	"binary": pb.ParameterType_PARAMETER_TYPE_BINARY,
 }
 
-func getParameterArgs(req interface{}) (map[string]interface{}, error) {
+// parameterWireType returns the wire enum of the SDK value type t.
+func parameterWireType(t string) pb.ParameterType {
+	if wire, ok := parameterWireTypes[t]; ok {
+		return wire
+	}
+	return pb.ParameterType_PARAMETER_TYPE_STRING
+}
+
+// parameterSDKType returns the SDK value type of a wire enum; an unspecified
+// type reads as "string", as it does on the server.
+func parameterSDKType(wire pb.ParameterType) string {
+	for name, w := range parameterWireTypes {
+		if w == wire {
+			return name
+		}
+	}
+	return "string"
+}
+
+// parameterNanos reads Unix nanoseconds as a time, 0 as the zero time.
+func parameterNanos(nanos int64) time.Time {
+	if nanos == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, nanos)
+}
+
+// parameterValue converts a wire parameter to the SDK's.
+func parameterValue(p *pb.Parameter) *psclient.ParameterValue {
+	if p == nil {
+		return nil
+	}
+	out := &psclient.ParameterValue{
+		Path: p.GetPath(), Value: p.GetValue(), Type: parameterSDKType(p.GetType()), Description: p.GetDescription(),
+		Tags: p.GetTags(), IsEncrypted: p.GetEncrypted(), KMSKeyID: p.GetKmsKeyId(), AuditEnabled: p.GetAuditEnabled(),
+		CreatedAt: parameterNanos(p.GetCreatedAt()), UpdatedAt: parameterNanos(p.GetUpdatedAt()),
+		CreatedBy: p.GetCreatedBy(), UpdatedBy: p.GetUpdatedBy(),
+	}
+	if p.GetExpiresAt() != 0 {
+		expires := time.Unix(0, p.GetExpiresAt())
+		out.ExpiresAt = &expires
+	}
+	return out
+}
+
+// parameterValues converts wire parameters to the SDK's.
+func parameterValues(params []*pb.Parameter) []*psclient.ParameterValue {
+	out := make([]*psclient.ParameterValue, 0, len(params))
+	for _, p := range params {
+		out = append(out, parameterValue(p))
+	}
+	return out
+}
+
+// parameterPageLimit narrows the SDK page limit to the wire's int32,
+// refusing one the wire cannot carry rather than truncating it.
+func parameterPageLimit(op string, limit int) (int32, error) {
+	if limit < 0 || limit > math.MaxInt32 {
+		return 0, errors.NewInvalidInput(op, "limit is out of range")
+	}
+	return int32(limit), nil
+}
+
+func getParameterRPC(ctx context.Context, client pb.ParameterStoreClient, req interface{}) (interface{}, error) {
 	r, err := parameterStoreRequest[psclient.GetParameterRequest]("GetParameter", req)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]interface{}{
-		"path":            r.Path,
-		"with_decryption": strconv.FormatBool(r.WithDecryption),
-	}, nil
+	resp, err := client.GetParameter(ctx, &pb.GetParameterRequest{Path: r.Path, WithDecryption: r.WithDecryption})
+	if err != nil {
+		return nil, err
+	}
+	return &psclient.GetParameterResponse{Parameter: parameterValue(resp.GetParameter()), Timestamp: parameterNanos(resp.GetTimestamp())}, nil
 }
 
-func setParameterArgs(req interface{}) (map[string]interface{}, error) {
+func setParameterRPC(ctx context.Context, client pb.ParameterStoreClient, req interface{}) (interface{}, error) {
 	r, err := parameterStoreRequest[psclient.SetParameterRequest]("SetParameter", req)
 	if err != nil {
 		return nil, err
 	}
-	value, err := parameterText("SetParameter", r.Value)
+	resp, err := client.SetParameter(ctx, &pb.SetParameterRequest{
+		Path: r.Path, Value: r.Value, Type: parameterWireType(r.Type), Description: r.Description, KmsKeyId: r.KMSKeyID,
+		Tags: r.Tags, TtlSeconds: r.TTLSeconds, AuditEnabled: r.AuditEnabled, Overwrite: r.Overwrite,
+	})
 	if err != nil {
 		return nil, err
 	}
-	args := map[string]interface{}{
-		"path":          r.Path,
-		"value":         value,
-		"audit_enabled": strconv.FormatBool(r.AuditEnabled),
-		"overwrite":     strconv.FormatBool(r.Overwrite),
-	}
-	putStringArg(args, "type", r.Type)
-	putStringArg(args, "description", r.Description)
-	putStringArg(args, "kms_key_id", r.KMSKeyID)
-	if r.TTLSeconds != 0 {
-		args["ttl_seconds"] = strconv.FormatInt(r.TTLSeconds, 10)
-	}
-	if len(r.Tags) > 0 {
-		if err := putJSONStringArg(args, "mcp.parameterstore.SetParameter", "tags", r.Tags); err != nil {
-			return nil, err
-		}
-	}
-	return args, nil
+	return &psclient.SetParameterResponse{Path: resp.GetPath(), Created: resp.GetCreated(), Timestamp: parameterNanos(resp.GetTimestamp())}, nil
 }
 
-func deleteParameterArgs(req interface{}) (map[string]interface{}, error) {
+func deleteParameterRPC(ctx context.Context, client pb.ParameterStoreClient, req interface{}) (interface{}, error) {
 	r, err := parameterStoreRequest[psclient.DeleteParameterRequest]("DeleteParameter", req)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]interface{}{"path": r.Path}, nil
+	resp, err := client.DeleteParameter(ctx, &pb.DeleteParameterRequest{Path: r.Path})
+	if err != nil {
+		return nil, err
+	}
+	return &psclient.DeleteParameterResponse{Path: resp.GetPath(), Deleted: resp.GetDeleted(), Timestamp: parameterNanos(resp.GetTimestamp())}, nil
 }
 
-func listParametersArgs(req interface{}) (map[string]interface{}, error) {
+func listParametersRPC(ctx context.Context, client pb.ParameterStoreClient, req interface{}) (interface{}, error) {
 	r, err := parameterStoreRequest[psclient.ListParametersRequest]("ListParameters", req)
 	if err != nil {
 		return nil, err
 	}
-	args := map[string]interface{}{
-		"prefix":          r.Prefix,
-		"recursive":       strconv.FormatBool(r.Recursive),
-		"with_decryption": strconv.FormatBool(r.WithDecryption),
-		"with_values":     strconv.FormatBool(r.WithValues),
+	limit, err := parameterPageLimit("mcp.parameterstore.ListParameters", r.Limit)
+	if err != nil {
+		return nil, err
 	}
-	putLimitArg(args, r.Limit)
-	putStringArg(args, "cursor", r.Cursor)
-	return args, nil
+	resp, err := client.ListParameters(ctx, &pb.ListParametersRequest{
+		Prefix: r.Prefix, Recursive: r.Recursive, WithDecryption: r.WithDecryption, WithValues: r.WithValues,
+		Limit: limit, Cursor: r.Cursor,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &psclient.ListParametersResponse{
+		Parameters: parameterValues(resp.GetParameters()), NextCursor: resp.GetNextCursor(), HasMore: resp.GetHasMore(),
+		TotalCount: resp.GetTotalCount(), Timestamp: parameterNanos(resp.GetTimestamp()),
+	}, nil
 }
 
-func searchByTagsArgs(req interface{}) (map[string]interface{}, error) {
+func searchByTagsRPC(ctx context.Context, client pb.ParameterStoreClient, req interface{}) (interface{}, error) {
 	r, err := parameterStoreRequest[psclient.SearchByTagsRequest]("SearchByTags", req)
 	if err != nil {
 		return nil, err
 	}
-	args := map[string]interface{}{
-		"with_values":     strconv.FormatBool(r.WithValues),
-		"with_decryption": strconv.FormatBool(r.WithDecryption),
-	}
-	if err := putJSONStringArg(args, "mcp.parameterstore.SearchByTags", "tags", r.Tags); err != nil {
+	limit, err := parameterPageLimit("mcp.parameterstore.SearchByTags", r.Limit)
+	if err != nil {
 		return nil, err
 	}
-	putStringArg(args, "prefix", r.Prefix)
-	putLimitArg(args, r.Limit)
-	putStringArg(args, "cursor", r.Cursor)
-	return args, nil
+	resp, err := client.SearchByTags(ctx, &pb.SearchByTagsRequest{
+		Tags: r.Tags, Prefix: r.Prefix, WithValues: r.WithValues, WithDecryption: r.WithDecryption,
+		Limit: limit, Cursor: r.Cursor,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &psclient.SearchByTagsResponse{
+		Parameters: parameterValues(resp.GetParameters()), NextCursor: resp.GetNextCursor(), HasMore: resp.GetHasMore(),
+		Timestamp: parameterNanos(resp.GetTimestamp()),
+	}, nil
 }
 
-func getParametersArgs(req interface{}) (map[string]interface{}, error) {
+func getParametersRPC(ctx context.Context, client pb.ParameterStoreClient, req interface{}) (interface{}, error) {
 	r, err := parameterStoreRequest[psclient.GetParametersRequest]("GetParameters", req)
 	if err != nil {
 		return nil, err
 	}
-	args := map[string]interface{}{
-		"with_decryption": strconv.FormatBool(r.WithDecryption),
-	}
-	if err := putJSONArrayArg(args, "paths", r.Paths); err != nil {
+	resp, err := client.GetParameters(ctx, &pb.GetParametersRequest{Paths: r.Paths, WithDecryption: r.WithDecryption})
+	if err != nil {
 		return nil, err
 	}
-	return args, nil
+	return &psclient.GetParametersResponse{
+		Parameters: parameterValues(resp.GetParameters()), Errors: resp.GetErrors(), Timestamp: parameterNanos(resp.GetTimestamp()),
+	}, nil
 }
 
-// parameterSetArg is one element of the batch-set tool's JSON parameter
-// list; its tags match the server's parameterSetInput.
-type parameterSetArg struct {
-	Path         string            `json:"path"`
-	Value        string            `json:"value"`
-	Type         string            `json:"type,omitempty"`
-	Description  string            `json:"description,omitempty"`
-	KMSKeyID     string            `json:"kms_key_id,omitempty"`
-	Tags         map[string]string `json:"tags,omitempty"`
-	TTLSeconds   int64             `json:"ttl_seconds,omitempty"`
-	AuditEnabled bool              `json:"audit_enabled,omitempty"`
-	Overwrite    bool              `json:"overwrite,omitempty"`
-}
-
-func setParametersArgs(req interface{}) (map[string]interface{}, error) {
+func setParametersRPC(ctx context.Context, client pb.ParameterStoreClient, req interface{}) (interface{}, error) {
 	r, err := parameterStoreRequest[psclient.SetParametersRequest]("SetParameters", req)
 	if err != nil {
 		return nil, err
 	}
-	params := make([]parameterSetArg, 0, len(r.Parameters))
+	items := make([]*pb.SetParameterItem, 0, len(r.Parameters))
 	for _, p := range r.Parameters {
 		if p == nil {
-			return nil, errors.NewInvalidInput("mcp.parameterstore.SetParameters",
-				"parameters must not contain a nil entry")
+			return nil, errors.NewInvalidInput("mcp.parameterstore.SetParameters", "parameter is required")
 		}
-		value, err := parameterText("SetParameters", p.Value)
-		if err != nil {
-			return nil, err
-		}
-		params = append(params, parameterSetArg{
-			Path:         p.Path,
-			Value:        value,
-			Type:         p.Type,
-			Description:  p.Description,
-			KMSKeyID:     p.KMSKeyID,
-			Tags:         p.Tags,
-			TTLSeconds:   p.TTLSeconds,
-			AuditEnabled: p.AuditEnabled,
-			Overwrite:    p.Overwrite,
+		items = append(items, &pb.SetParameterItem{
+			Path: p.Path, Value: p.Value, Type: parameterWireType(p.Type), Description: p.Description, KmsKeyId: p.KMSKeyID,
+			Tags: p.Tags, TtlSeconds: p.TTLSeconds, AuditEnabled: p.AuditEnabled, Overwrite: p.Overwrite,
 		})
 	}
-	args := map[string]interface{}{}
-	if err := putJSONStringArg(args, "mcp.parameterstore.SetParameters", "parameters", params); err != nil {
+	resp, err := client.SetParameters(ctx, &pb.SetParametersRequest{Parameters: items})
+	if err != nil {
 		return nil, err
 	}
-	return args, nil
+	results := make([]*psclient.SetParameterResult, 0, len(resp.GetResults()))
+	for _, res := range resp.GetResults() {
+		results = append(results, &psclient.SetParameterResult{Path: res.GetPath(), Created: res.GetCreated(), Success: res.GetSuccess(), Error: res.GetError()})
+	}
+	return &psclient.SetParametersResponse{Results: results, Timestamp: parameterNanos(resp.GetTimestamp())}, nil
 }
 
-func deleteParametersArgs(req interface{}) (map[string]interface{}, error) {
+func deleteParametersRPC(ctx context.Context, client pb.ParameterStoreClient, req interface{}) (interface{}, error) {
 	r, err := parameterStoreRequest[psclient.DeleteParametersRequest]("DeleteParameters", req)
 	if err != nil {
 		return nil, err
 	}
-	args := map[string]interface{}{}
-	if err := putJSONArrayArg(args, "paths", r.Paths); err != nil {
+	resp, err := client.DeleteParameters(ctx, &pb.DeleteParametersRequest{Paths: r.Paths})
+	if err != nil {
 		return nil, err
 	}
-	return args, nil
-}
-
-// parameterValueFromResult decodes one formatted parameter.
-func parameterValueFromResult(m map[string]interface{}) *psclient.ParameterValue {
-	if m == nil {
-		return nil
-	}
-	p := &psclient.ParameterValue{
-		Path:         getResultString(m, "path"),
-		Type:         getResultString(m, "type"),
-		Description:  getResultString(m, "description"),
-		Tags:         getResultStringMap(m, "tags"),
-		IsEncrypted:  getResultBool(m, "is_encrypted"),
-		KMSKeyID:     getResultString(m, "kms_key_id"),
-		AuditEnabled: getResultBool(m, "audit_enabled"),
-		CreatedAt:    getResultTime(m, "created_at"),
-		UpdatedAt:    getResultTime(m, "updated_at"),
-		CreatedBy:    getResultString(m, "created_by"),
-		UpdatedBy:    getResultString(m, "updated_by"),
-	}
-	if value, ok := m["value"].(string); ok {
-		p.Value = []byte(value)
-	}
-	if _, ok := m["expires_at"]; ok {
-		expiresAt := getResultTime(m, "expires_at")
-		p.ExpiresAt = &expiresAt
-	}
-	return p
-}
-
-// parameterValuesFromResult decodes the parameter list under key.
-func parameterValuesFromResult(m map[string]interface{}, key string) []*psclient.ParameterValue {
-	entries := resultMapSlice(m, key)
-	params := make([]*psclient.ParameterValue, 0, len(entries))
-	for _, entry := range entries {
-		params = append(params, parameterValueFromResult(entry))
-	}
-	return params
-}
-
-func decodeGetParameter(m map[string]interface{}) interface{} {
-	return &psclient.GetParameterResponse{
-		Parameter: parameterValueFromResult(nestedResultMap(m, "parameter")),
-		Timestamp: getResultTime(m, "response_timestamp"),
-	}
-}
-
-func decodeSetParameter(m map[string]interface{}) interface{} {
-	return &psclient.SetParameterResponse{
-		Path:      getResultString(m, "path"),
-		Created:   getResultBool(m, "created"),
-		Timestamp: getResultTime(m, "timestamp"),
-	}
-}
-
-func decodeDeleteParameter(m map[string]interface{}) interface{} {
-	return &psclient.DeleteParameterResponse{
-		Path:      getResultString(m, "path"),
-		Deleted:   getResultBool(m, "deleted"),
-		Timestamp: getResultTime(m, "timestamp"),
-	}
-}
-
-func decodeListParameters(m map[string]interface{}) interface{} {
-	return &psclient.ListParametersResponse{
-		Parameters: parameterValuesFromResult(m, "parameters"),
-		NextCursor: getResultString(m, "next_cursor"),
-		HasMore:    getResultBool(m, "has_more"),
-		TotalCount: getResultInt64(m, "total_count"),
-		Timestamp:  getResultTime(m, "timestamp"),
-	}
-}
-
-func decodeSearchByTags(m map[string]interface{}) interface{} {
-	return &psclient.SearchByTagsResponse{
-		Parameters: parameterValuesFromResult(m, "parameters"),
-		NextCursor: getResultString(m, "next_cursor"),
-		HasMore:    getResultBool(m, "has_more"),
-		Timestamp:  getResultTime(m, "timestamp"),
-	}
-}
-
-func decodeGetParameters(m map[string]interface{}) interface{} {
-	return &psclient.GetParametersResponse{
-		Parameters: parameterValuesFromResult(m, "parameters"),
-		Errors:     getResultStringMap(m, "errors"),
-		Timestamp:  getResultTime(m, "timestamp"),
-	}
-}
-
-func decodeSetParameters(m map[string]interface{}) interface{} {
-	entries := resultMapSlice(m, "results")
-	results := make([]*psclient.SetParameterResult, 0, len(entries))
-	for _, entry := range entries {
-		results = append(results, &psclient.SetParameterResult{
-			Path:    getResultString(entry, "path"),
-			Created: getResultBool(entry, "created"),
-			Success: getResultBool(entry, "success"),
-			Error:   getResultString(entry, "error"),
-		})
-	}
-	return &psclient.SetParametersResponse{
-		Results:   results,
-		Timestamp: getResultTime(m, "timestamp"),
-	}
-}
-
-func decodeDeleteParameters(m map[string]interface{}) interface{} {
-	entries := resultMapSlice(m, "results")
-	results := make([]*psclient.DeleteParameterResult, 0, len(entries))
-	for _, entry := range entries {
-		results = append(results, &psclient.DeleteParameterResult{
-			Path:    getResultString(entry, "path"),
-			Deleted: getResultBool(entry, "deleted"),
-			Error:   getResultString(entry, "error"),
-		})
+	results := make([]*psclient.DeleteParameterResult, 0, len(resp.GetResults()))
+	for _, res := range resp.GetResults() {
+		results = append(results, &psclient.DeleteParameterResult{Path: res.GetPath(), Deleted: res.GetDeleted(), Error: res.GetError()})
 	}
 	return &psclient.DeleteParametersResponse{
-		Results:      results,
-		DeletedCount: int(getResultInt64(m, "deleted_count")),
-		Timestamp:    getResultTime(m, "timestamp"),
-	}
+		Results: results, DeletedCount: int(resp.GetDeletedCount()), Timestamp: parameterNanos(resp.GetTimestamp()),
+	}, nil
 }

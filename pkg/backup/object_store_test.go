@@ -130,11 +130,6 @@ func TestQRDBObjectStore_PutCanceledDuringReadWritesNothing(t *testing.T) {
 	assert.True(t, dberrors.IsNotFound(err), "a canceled put wrote its object: %v", err)
 }
 
-// Backups written by the earlier go-objstore backend stay readable: the
-// go-qrdb object store uses the same provider, settings and object keys.
-// testdata/legacy-local is the layout go-objstore's local backend wrote: the
-// object at <path>/<key> and its metadata sidecar at
-// <path>/<key>.metadata.json, which List must skip.
 // qrdbWritesFormatMarker reports whether the pinned go-qrdb object-storage
 // engine writes the v2 layout: it opens a fresh local store, puts one object
 // and looks for the format marker on disk.
@@ -157,12 +152,14 @@ func qrdbWritesFormatMarker(t *testing.T) bool {
 
 // TestQRDBObjectStore_RefusesStoreWrittenByGoObjstore opens a store in the
 // layout the earlier go-objstore local backend wrote (<path>/<key> plus a
-// .metadata.json sidecar). go-qrdb's v2 engine refuses it, naming the missing
-// format marker and saying there is no migration, and returns no store;
-// go-quicbaas keeps no compatibility reader of its own (SPEC row
-// backup-store-format).
-
+// .metadata.json sidecar, testdata/legacy-local). go-qrdb's v2 engine refuses
+// it, naming the missing format marker and saying there is no migration, and
+// returns no store; go-quicbaas keeps no compatibility reader of its own (SPEC
+// row backup-store-format). The refusal writes nothing: the legacy backup is
+// left exactly as it was.
 func TestQRDBObjectStore_RefusesStoreWrittenByGoObjstore(t *testing.T) {
+	require.True(t, qrdbWritesFormatMarker(t), "the pinned go-qrdb writes the v2 layout")
+
 	dir := t.TempDir()
 	require.NoError(t, os.CopyFS(dir, os.DirFS("testdata/legacy-local")))
 
@@ -170,22 +167,16 @@ func TestQRDBObjectStore_RefusesStoreWrittenByGoObjstore(t *testing.T) {
 		StorageBackend: "local",
 		StorageConfig:  map[string]string{"path": dir},
 	})
-
-	if !qrdbWritesFormatMarker(t) {
-		// The pinned go-qrdb still writes the legacy layout (the v0.58.7 bump
-		// is held under #1389): the store it opens is the one it wrote.
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = store.(io.Closer).Close() })
-		rc, getErr := store.GetWithContext(context.Background(), "backups/x/data")
-		require.NoError(t, getErr)
-		assert.Equal(t, []byte("written by go-objstore"), readAllAndClose(t, rc))
-		return
-	}
-
 	require.Error(t, err, "a go-objstore layout store must be refused")
 	assert.Nil(t, store, "no store is returned when the open is refused")
 	assert.Contains(t, err.Error(), qrdbObjstoreFormatMarker)
 	assert.Contains(t, err.Error(), "no migration")
+
+	got, err := os.ReadFile(filepath.Join(dir, "backups", "x", "data"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("written by go-objstore"), got, "the refused open must leave the legacy object as it was")
+	_, err = os.Stat(filepath.Join(dir, qrdbObjstoreFormatMarker))
+	assert.True(t, os.IsNotExist(err), "the refused open must write no format marker")
 }
 
 func TestBackupManager_LocalBackendThroughQRDB(t *testing.T) {

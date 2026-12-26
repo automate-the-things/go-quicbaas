@@ -50,8 +50,11 @@ import (
 )
 
 type iamComponents struct {
-	tenantManager     iam.TenantManager
-	identityStore     *iam.IdentityStore
+	tenantManager iam.TenantManager
+	identityStore *iam.IdentityStore
+	// provisionIdentity is the identity store tenant provisioning creates a
+	// tenant's admin through (nodeRoleCheckStorage).
+	provisionIdentity *iam.IdentityStore
 	policyEngine      *iam.PolicyEngine
 	appManager        *iam.AppManager
 	appStorage        iam.AppStorage
@@ -223,7 +226,7 @@ func (r *serverPermissionResolver) RBACClient() qrdbtransport.RBACClient {
 	if node == nil {
 		return nil
 	}
-	return node.RBAC()
+	return &issuerRBACClient{RBACClient: node.RBAC(), bind: r.server.qrdbServiceContext, nodeRoles: r.server.nodeRoleService}
 }
 
 // newIAMBackendStorage builds the persistent IAM storage the server runs on.
@@ -312,7 +315,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// the BackendStorage. This mirrors the KVStore-seam tenant routing: the
 	// IdentityStore needs no interface change, it just sees a different
 	// RoleStorage.
-	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient))
+	roleResolver := newPlatformRoleClientResolver(s.qrdbClient, s.qrdbServiceContext)
+	roleResolver.nodeRoles = s.nodeRoleService
+	roleStorage := iam.NewQRDBRoleStorage(roleResolver)
 
 	// Route user persistence to qrdb's canonical UserServicer (via the embedded
 	// node) so the broker and the qrdb policy decision point share ONE user
@@ -350,12 +355,26 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		Logger:      slog.Default(),
 	})
 
+	// Tenant provisioning creates a new tenant's admin through this store: the
+	// same users, tenants and role storage, except that CreateUser's check of
+	// the admin's roles reads them on the node's Role service, where they were
+	// seeded (nodeRoleCheckStorage).
+	provisionIdentity := iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: userStorage,
+		RoleStorage: &nodeRoleCheckStorage{RoleStorage: roleStorage, roles: s.nodeRoleService},
+		Tenants:     tenantManager,
+		Logger:      slog.Default(),
+	})
+
 	// Seed every new tenant's built-in roles through the SAME adapter
 	// qrdbfirstboot.Initialize seeds the system tenant's roles through, so a
 	// tenant created at runtime carries the identical role set — same names,
 	// same deterministic IDs, same live permission projection. Without this a
-	// fresh tenant has zero roles and cannot hold a user at all (#269).
-	tenantManager.SetRoleSeeder(qrdbadapter.WrapRole(identityStore))
+	// fresh tenant has zero roles and cannot hold a user at all (#269). The
+	// roles are written on the node's own Role service, as first boot writes
+	// the system tenant's (nodeTenantRoleSeeder); the adapter serves only
+	// while the node has no Role service.
+	tenantManager.SetRoleSeeder(&nodeTenantRoleSeeder{roles: s.nodeRoleService, fallback: qrdbadapter.WrapRole(identityStore)})
 
 	// Copy the system prompt set into every new tenant after its roles, so a
 	// tenant's prompts are its own versioned records from the start
@@ -599,8 +618,11 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 			}
 
 			factoryParams := iam.WebAuthnFactoryParams{
-				Config:              resolvedWebAuthn,
-				QRDB:                platformQRDB,
+				Config: resolvedWebAuthn,
+				QRDB:   platformQRDB,
+				// A ceremony no caller is behind runs on the node's own
+				// stores (webauthnCeremonyClient).
+				ServiceQRDB:         s.webauthnCeremonyClient,
 				AttestationRecorder: s.qrdbAttestationRecorder,
 				Settings:            iam.NewTenantManagerWebAuthnSettings(tenantManager),
 				Assurance:           assurance,
@@ -829,6 +851,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	components := &iamComponents{
 		tenantManager:     tenantManager,
 		identityStore:     identityStore,
+		provisionIdentity: provisionIdentity,
 		policyEngine:      policyEngine,
 		appManager:        appManager,
 		appStorage:        backendStorage,
@@ -912,7 +935,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// Non-fatal, like the admin-role reconciliation above: a tenant left on a
 	// stale grant is a degraded authorization surface an operator can repair
 	// with the reconcile verb, not a reason to refuse the boot.
-	if err := s.reconcileTenantBuiltInRoles(context.Background(), identityStore, tenantManager); err != nil {
+	if err := s.reconcileTenantBuiltInRoles(context.Background(), s.bootRoleReconciler(identityStore), tenantManager); err != nil {
 		s.logger.WithError(err).Warn("Built-in tenant roles not reconciled; tenants seeded before a permission change keep their stale grants until POST /api/v1/tenants/{tenant_id}/roles/reconcile is run")
 	}
 
@@ -1363,6 +1386,41 @@ func reportUnusableAdministrators(ctx context.Context, c *iamComponents, assignm
 // external CA supplied) the cert seams stay nil and qrdb's first-boot creates
 // the tenant/roles/admin without issuing a certificate — the admin then
 // enrolls through the PIV path or a later ceremony.
+// firstBootNodeServices returns the embedded node's service graph when it
+// carries the Tenant, User and Role services first boot runs on, else nil.
+func (s *Server) firstBootNodeServices() *qrdbFirstBootServices {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil || svcs.Tenant == nil || svcs.User == nil || svcs.Role == nil {
+		return nil
+	}
+	return &qrdbFirstBootServices{Tenant: svcs.Tenant, User: svcs.User, Role: svcs.Role}
+}
+
+// qrdbFirstBootServices are the node services first boot runs on.
+type qrdbFirstBootServices struct {
+	Tenant qrdbsdk.ServiceTenantServicer
+	User   qrdbsdk.UserServicer
+	Role   qrdbsdk.RoleServicer
+}
+
+// nodeAdminCertBinder pins the bootstrap admin certificate's SPKI thumbprint
+// to the admin through the node's user service, the service first boot
+// created the admin with. The binding does not expire: the bootstrap
+// certificate rotates like any other admin certificate.
+type nodeAdminCertBinder struct {
+	users qrdbsdk.UserServicer
+}
+
+// BindAdminCert implements qrdbsdk.CertBinder.
+func (b nodeAdminCertBinder) BindAdminCert(ctx context.Context, _ string, userID uint64, thumbprint string) error {
+	_, err := b.users.AddCertBinding(ctx, userID, thumbprint, 0)
+	return err
+}
+
 func (s *Server) firstBootDependencies(c *iamComponents) (*qrdbsdk.FirstBootDependencies, *qrdbadapter.UserAdapter, error) {
 	users := qrdbadapter.WrapUser(c.identityStore)
 	roles := qrdbadapter.WrapRole(c.identityStore)
@@ -1393,6 +1451,29 @@ func (s *Server) firstBootDependencies(c *iamComponents) (*qrdbsdk.FirstBootDepe
 		// keeps only the canonical Admin@system grant and the all-permission
 		// Owner role is never seeded.
 		SeparationOfDuties: fips.Enabled(),
+		// The trust domain the node's mTLS authenticator pins: a presented
+		// admin certificate is read under it exactly as a login reads it.
+		TrustDomain: s.config.IAM.SPIFFETrustDomain,
+	}
+
+	// First boot runs on the node's own Tenant, User and Role services, as
+	// go-xkms runs it. They sit below the embedded client's per-call
+	// authorization, so the authority for this one step is the embedding
+	// host's hold on the node, and go-qrdb's grantor rule (a role's creator
+	// must hold every permission it grants) has no grantor to apply to: the
+	// built-in roles could not be registered through the client by any
+	// narrowly granted principal. Everything after first boot (the admin's
+	// assignments and login factors, every later tenant) stays on the
+	// embedded client. A server composed without a node keeps the IAM
+	// adapters.
+	if svcs := s.firstBootNodeServices(); svcs != nil {
+		deps.Tenants = svcs.Tenant
+		deps.Users = svcs.User
+		deps.Roles = svcs.Role
+		// qrdb's role servicer resolves role names itself.
+		deps.RoleResolver = nil
+		deps.Binder = nodeAdminCertBinder{users: svcs.User}
+		users = nil
 	}
 
 	ca := s.ceremonyCAAdapter()
@@ -1602,7 +1683,8 @@ func (s *Server) enrollFirstBootAdminCert(
 	if err := c.certLoginFactors.RevokeSupersededCertFactors(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, cert, adminCertBindingSourceFirstBoot); err != nil {
 		return &FirstBootBootstrapError{Op: "revoke superseded admin login factors", Cause: err}
 	}
-	// go-quicbaas#2132: the issued cert logs in only if mtls is a permitted method.
+	// go-quicbaas#2132: the issued cert logs in only if mtls (and, through
+	// go-xkms, piv) is a permitted method.
 	if _, err := c.identityStore.PermitCertificateLogin(ctx, tenantID, userID); err != nil {
 		return &FirstBootBootstrapError{Op: "permit admin certificate login", Cause: err}
 	}
@@ -1821,8 +1903,9 @@ func bindAdminPIVCert(ctx context.Context, c *iamComponents, tenantID string, us
 	}
 
 	// The certificate is how this admin logs in, so the account's
-	// permitted-method policy must say so: the certificate login checks it for
-	// mtls, and CreateUser left the webauthn default (go-quicbaas#1727).
+	// permitted-method policy must say so: certificate login checks it for
+	// mtls (go-qrdb) or piv (go-xkms), and CreateUser left the webauthn
+	// default (go-quicbaas#1727).
 	if _, err := c.identityStore.PermitCertificateLogin(ctx, tenantID, userID); err != nil {
 		return &PIVBootstrapError{Op: "permit bootstrap admin certificate login", Path: path, Cause: err}
 	}

@@ -195,7 +195,7 @@ func TestGoXKMSPkgImportsOf(t *testing.T) {
 		{"plain pkg import", `import "github.com/jeremyhahn/go-xkms/pkg/tpm2"`, []string{goXKMSPkg + "tpm2"}},
 		{"named pkg import", `import x "github.com/jeremyhahn/go-xkms/pkg/ssh/scope"`, []string{goXKMSPkg + "ssh/scope"}},
 		{"sdk root", `import xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"`, nil},
-		{"xkey module", `import "github.com/jeremyhahn/go-xkms/xkey"`, nil},
+		{"xkey module", `import "github.com/jeremyhahn/go-xkey"`, nil},
 		{"path in a comment", "// import \"github.com/jeremyhahn/go-xkms/pkg/types\"", nil},
 	}
 	for _, tt := range tests {

@@ -208,6 +208,19 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only a certificate this control plane's CA signed as a fleet node, and
+	// recorded in the tenant's fleet node registry when it signed it, enrols.
+	// The CA keeps no role mark on the certificate itself.
+	if err := checkFleetNodeCertRecorded(ctx, s.fleetRegistrar, req.TenantID, peer); err != nil {
+		if errors.Is(err, errInvalidPeerOU) {
+			respondFleetEnrollError(w, r, http.StatusUnauthorized, "invalid_client", err.Error())
+			return
+		}
+		s.logger.Warnf("agent register: fleet node certificate lookup failed for tenant=%s: %v", req.TenantID, err)
+		respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "server_error", "the fleet node certificate could not be checked")
+		return
+	}
+
 	// The address is checked before anything is issued: a node the control
 	// plane cannot dial would be placed work it can never be sent, and every
 	// call routed to it would fail far from here (go-quicbaas#795).
@@ -493,8 +506,11 @@ func (s *Server) fleetNodeDialAddress(ctx context.Context, req *fleetEnrollReque
 }
 
 // extractFleetNodePeerCertificate pulls the mTLS peer certificate from the
-// request's TLS state and asserts the cert carries the required OU stamp
-// and is a fleet node certificate (fleetnodecert.Check). Any missing/invalid value is surfaced as a typed error.
+// request's TLS state and asserts it names a service principal (SPIFFE kind
+// svc, which the fleet node issuer requests) and is a fleet node certificate
+// (fleetnodecert.Check). Any missing/invalid value is surfaced as a typed
+// error. Whether the CA recorded it as a fleet node is checked once the
+// tenant is known (checkFleetNodeCertRecorded).
 func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error) {
 	if r.TLS == nil {
 		return nil, errMissingPeerCertificate
@@ -507,8 +523,10 @@ func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error)
 		return nil, errMissingPeerCertificate
 	}
 
-	// The subject OU carries the tenant (#1388), not a role stamp: the agent
-	// role is the SPIFFE SAN's kind, checked by assertCertAuthenticatesInto.
+	// A user certificate the same CA minted cannot enrol a node.
+	if !namesServicePrincipal(peer) {
+		return nil, errInvalidPeerOU
+	}
 
 	// The certificate a deploy issued the node: its own common name as a
 	// name it verifies for, clientAuth and serverAuth.
@@ -741,14 +759,18 @@ func registerMTLSApp(ctx context.Context, log interface {
 // trustDomain is the operator's configured SPIFFE trust domain: a service SAN
 // from any other domain is refused, as normal authentication refuses it.
 func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID, trustDomain string) error {
-	id, err := qrdbsdk.TenantFromCert(peer, trustDomain)
+	certTenant, err := qrdbsdk.TenantFromCert(peer, trustDomain)
 	switch {
 	case err == nil:
-		if id.TenantID != tenantID {
-			return &FleetNodeCertTenantMismatchError{Certificate: id.TenantID, Registering: tenantID}
+		if certTenant != tenantID {
+			return &FleetNodeCertTenantMismatchError{Certificate: certTenant, Registering: tenantID}
 		}
 		// The SAN's kind marks the certificate as an agent's (ruling 62(a)):
 		// a fleet node is a machine identity, never a human user's.
+		id, idErr := qrdbsdk.WorkloadFromCert(peer)
+		if idErr != nil {
+			return &FleetNodeCertSPIFFEInvalidError{Cause: idErr}
+		}
 		if id.Kind != qrdbsdk.SpiffeKindService {
 			return &FleetNodeCertKindError{Kind: id.Kind}
 		}
@@ -884,6 +906,11 @@ var (
 	// errMissingPeerCertificate indicates the TLS handshake did not
 	// present a peer certificate. Surfaced to operators as 401.
 	errMissingPeerCertificate = errors.New("agent register: missing mTLS peer certificate")
+
+	// errInvalidPeerOU indicates the peer certificate is not a fleet node
+	// certificate: it names no service principal, or the control plane's CA
+	// did not record it as a fleet node when it signed it.
+	errInvalidPeerOU = errors.New("agent register: peer certificate is not a fleet node certificate this control plane's CA recorded")
 )
 
 // dialableFleetNodeHost returns a "host:port" string the orchestrator can

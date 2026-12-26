@@ -54,7 +54,7 @@ func TestServer_InitializeIAMComponents_NilQRDBClientShortCircuits(t *testing.T)
 }
 
 func TestServer_InitializeIAMComponents_WithEmbeddedQRDB(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 	// Wire the node-backed ShardedClient exactly as startService does, so
@@ -85,7 +85,7 @@ func TestServer_InitializeIAMComponents_WithEmbeddedQRDB(t *testing.T) {
 //   - NEVER create (or even probe-then-create) the retired "default" tenant.
 //   - Provision the orchestrator daemon client under qrdbsdk.SystemTenantID.
 func TestServer_InitializeIAMComponents_DoesNotCreateRetiredDefaultTenant(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)

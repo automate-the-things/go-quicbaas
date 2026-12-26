@@ -119,10 +119,11 @@ func TestPIVService_TenantCallerCannotTouchPlatformSlots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMemoryBackend: %v", err)
 	}
-	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{
-		Backend:    memory,
-		DEREnabled: true,
-	})
+	daos, err := xkmssdk.NewBackendDAOFactory(memory)
+	if err != nil {
+		t.Fatalf("NewBackendDAOFactory: %v", err)
+	}
+	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: daos})
 	if err != nil {
 		t.Fatalf("NewPIVFileBackend: %v", err)
 	}

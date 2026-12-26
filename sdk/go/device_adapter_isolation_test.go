@@ -26,10 +26,6 @@ import (
 // SDK, go-trusted-platform, reaches device-backed keys through the SDK's KMS
 // client and never links them (SPEC row hardware-backend-composition), even
 // though the SDK links pkg/server as its embedded server.
-//
-// go-xkms's own SDK re-exports its AVR backend and the trusted-firmware
-// protocol package, so those reach this graph through go-xkms, not QuicBaaS;
-// only the transports that open a device are QuicBaaS's to keep out.
 var deviceAdapterPackages = []string{
 	"github.com/jeremyhahn/trusted-firmware/sdk/go/serialport",
 	"go.bug.st/serial",

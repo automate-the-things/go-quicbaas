@@ -113,27 +113,3 @@ type nonTimeoutNetErr struct{}
 func (nonTimeoutNetErr) Error() string   { return "connection refused" }
 func (nonTimeoutNetErr) Timeout() bool   { return false }
 func (nonTimeoutNetErr) Temporary() bool { return false }
-
-func TestEmbeddingToMap(t *testing.T) {
-	h := newEmbeddingHandler()
-
-	// Already a map: returned unchanged.
-	m, err := h.toMap(map[string]interface{}{"k": "v"})
-	if err != nil || m["k"] != "v" {
-		t.Errorf("map passthrough = %v, %v", m, err)
-	}
-
-	// A struct is JSON round-tripped into a map.
-	type sample struct {
-		Name string `json:"name"`
-	}
-	m2, err := h.toMap(sample{Name: "x"})
-	if err != nil || m2["name"] != "x" {
-		t.Errorf("struct round-trip = %v, %v", m2, err)
-	}
-
-	// A value that cannot be marshaled into a JSON object errors.
-	if _, err := h.toMap(make(chan int)); err == nil {
-		t.Error("unmarshalable value must error")
-	}
-}

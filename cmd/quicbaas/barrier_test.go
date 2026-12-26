@@ -19,8 +19,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -39,40 +37,18 @@ import (
 // the last call and returns canned responses. Each Func field is
 // optional; nil fields return zero-valued responses.
 type fakeBarrierClient struct {
-	statusFunc          func(ctx context.Context) (*qrdbtransport.BarrierStatusResponse, error)
-	initFunc            func(ctx context.Context, req *qrdbtransport.BarrierInitializeRequest) error
-	initShamirFunc      func(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error)
-	unsealFunc          func(ctx context.Context, req *qrdbtransport.BarrierUnsealRequest) error
-	unsealSharesFunc    func(ctx context.Context, req *qrdbtransport.BarrierUnsealSharesRequest) error
-	sealFunc            func(ctx context.Context) error
-	rekeyFunc           func(ctx context.Context, req *qrdbtransport.BarrierRekeyRequest) (*qrdbtransport.BarrierRekeyResponse, error)
-	genRecoveryFunc     func(ctx context.Context, req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) (*qrdbtransport.BarrierRecoveryKeysResponse, error)
-	recoverFunc         func(ctx context.Context, req *qrdbtransport.BarrierRecoverWithKeysRequest) error
-	lastInitReq         *qrdbtransport.BarrierInitializeRequest
-	lastInitShamirReq   *qrdbtransport.BarrierInitializeShamirRequest
-	lastUnsealReq       *qrdbtransport.BarrierUnsealRequest
-	lastUnsealSharesReq *qrdbtransport.BarrierUnsealSharesRequest
-	lastRekeyReq        *qrdbtransport.BarrierRekeyRequest
-	lastGenRecoveryReq  *qrdbtransport.BarrierGenerateRecoveryKeysRequest
-	lastRecoverReq      *qrdbtransport.BarrierRecoverWithKeysRequest
+	statusFunc         func(ctx context.Context) (*qrdbtransport.BarrierStatusResponse, error)
+	unsealFunc         func(ctx context.Context, req *qrdbtransport.BarrierUnsealRequest) error
+	sealFunc           func(ctx context.Context) error
+	genRecoveryFunc    func(ctx context.Context, req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) (*qrdbtransport.BarrierRecoveryKeysResponse, error)
+	lastUnsealReq      *qrdbtransport.BarrierUnsealRequest
+	lastGenRecoveryReq *qrdbtransport.BarrierGenerateRecoveryKeysRequest
 
-	rootTokenFunc          func(ctx context.Context, req *qrdbtransport.BarrierGenerateRootTokenRequest) (*qrdbtransport.BarrierRootTokenResponse, error)
 	enableEncryptionFunc   func(ctx context.Context, req *qrdbtransport.BarrierEnableEncryptionRequest) (*qrdbtransport.BarrierEnableEncryptionResponse, error)
-	lastRootTokenReq       *qrdbtransport.BarrierGenerateRootTokenRequest
 	lastEnableEncReq       *qrdbtransport.BarrierEnableEncryptionRequest
 	officerRegisterFunc    func(ctx context.Context, req *qrdbtransport.OfficerRegisterRequest) (*qrdbtransport.OfficerRegisterResponse, error)
 	officerListFunc        func(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error)
-	officerClaimStatusFunc func(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error)
 	lastOfficerRegisterReq *qrdbtransport.OfficerRegisterRequest
-}
-
-// BarrierGenerateRootToken records the request and delegates to the injected func.
-func (f *fakeBarrierClient) BarrierGenerateRootToken(ctx context.Context, req *qrdbtransport.BarrierGenerateRootTokenRequest) (*qrdbtransport.BarrierRootTokenResponse, error) {
-	f.lastRootTokenReq = req
-	if f.rootTokenFunc != nil {
-		return f.rootTokenFunc(ctx, req)
-	}
-	return &qrdbtransport.BarrierRootTokenResponse{}, nil
 }
 
 // BarrierEnableEncryption records the request and delegates to the injected func.
@@ -101,12 +77,56 @@ func (f *fakeBarrierClient) OfficerList(ctx context.Context) ([]*qrdbtransport.O
 	return nil, nil
 }
 
-// OfficerClaimStatus delegates to the injected func.
-func (f *fakeBarrierClient) OfficerClaimStatus(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error) {
-	if f.officerClaimStatusFunc != nil {
-		return f.officerClaimStatusFunc(ctx)
-	}
-	return nil, nil
+func (f *fakeBarrierClient) BarrierChangePassphrase(context.Context, *qrdbtransport.BarrierChangePassphraseRequest) error {
+	return errors.New("BarrierChangePassphrase not expected")
+}
+
+func (f *fakeBarrierClient) BarrierClusterUnseal(context.Context) (*qrdbtransport.ClusterSeal, error) {
+	return nil, errors.New("BarrierClusterUnseal not expected")
+}
+
+func (f *fakeBarrierClient) BarrierDeleteRecoveryKeys(context.Context) error {
+	return errors.New("BarrierDeleteRecoveryKeys not expected")
+}
+
+func (f *fakeBarrierClient) BarrierHasRecoveryKeys(context.Context) (*qrdbtransport.BarrierHasRecoveryKeysResponse, error) {
+	return nil, errors.New("BarrierHasRecoveryKeys not expected")
+}
+
+func (f *fakeBarrierClient) ShareClaimBegin(context.Context, *qrdbtransport.ShareClaimBeginRequest) (*qrdbtransport.ShareClaimBeginResponse, error) {
+	return nil, errors.New("ShareClaimBegin not expected")
+}
+
+func (f *fakeBarrierClient) ShareClaimComplete(context.Context, *qrdbtransport.ShareClaimCompleteRequest) (*qrdbtransport.ShareClaimCompleteResponse, error) {
+	return nil, errors.New("ShareClaimComplete not expected")
+}
+
+func (f *fakeBarrierClient) RecoveryOfficerRegister(context.Context, *qrdbtransport.OfficerRegisterRequest) (*qrdbtransport.OfficerRegisterResponse, error) {
+	return nil, errors.New("RecoveryOfficerRegister not expected")
+}
+
+func (f *fakeBarrierClient) RecoveryShareClaimBegin(context.Context, *qrdbtransport.ShareClaimBeginRequest) (*qrdbtransport.ShareClaimBeginResponse, error) {
+	return nil, errors.New("RecoveryShareClaimBegin not expected")
+}
+
+func (f *fakeBarrierClient) RecoveryShareClaimComplete(context.Context, *qrdbtransport.ShareClaimCompleteRequest) (*qrdbtransport.ShareClaimCompleteResponse, error) {
+	return nil, errors.New("RecoveryShareClaimComplete not expected")
+}
+
+func (f *fakeBarrierClient) BarrierQuorumBegin(context.Context, *qrdbtransport.QuorumBeginRequest) (*qrdbtransport.QuorumChallenge, error) {
+	return nil, errors.New("BarrierQuorumBegin not expected")
+}
+
+func (f *fakeBarrierClient) BarrierQuorumSubmit(context.Context, *qrdbtransport.QuorumSubmitRequest) (*qrdbtransport.QuorumOutcome, error) {
+	return nil, errors.New("BarrierQuorumSubmit not expected")
+}
+
+func (f *fakeBarrierClient) BarrierRekeyStart(context.Context, *qrdbtransport.RekeyStartRequest) (*qrdbtransport.QuorumRound, error) {
+	return nil, errors.New("BarrierRekeyStart not expected")
+}
+
+func (f *fakeBarrierClient) BarrierOfficerRevoke(context.Context, *qrdbtransport.OfficerRevokeRequest) (*qrdbtransport.QuorumRound, error) {
+	return nil, errors.New("BarrierOfficerRevoke not expected")
 }
 
 func (f *fakeBarrierClient) BarrierStatus(ctx context.Context) (*qrdbtransport.BarrierStatusResponse, error) {
@@ -116,38 +136,10 @@ func (f *fakeBarrierClient) BarrierStatus(ctx context.Context) (*qrdbtransport.B
 	return &qrdbtransport.BarrierStatusResponse{Sealed: true, Strategy: "shamir"}, nil
 }
 
-func (f *fakeBarrierClient) BarrierInitialize(ctx context.Context, req *qrdbtransport.BarrierInitializeRequest) error {
-	f.lastInitReq = cloneBarrierInitReq(req)
-	if f.initFunc != nil {
-		return f.initFunc(ctx, req)
-	}
-	return nil
-}
-
-func (f *fakeBarrierClient) BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-	f.lastInitShamirReq = cloneBarrierInitShamirReq(req)
-	if f.initShamirFunc != nil {
-		return f.initShamirFunc(ctx, req)
-	}
-	return &qrdbtransport.BarrierInitializeShamirResponse{
-		Threshold:   req.Threshold,
-		TotalShares: req.TotalShares,
-		ShareCount:  req.TotalShares,
-	}, nil
-}
-
 func (f *fakeBarrierClient) BarrierUnseal(ctx context.Context, req *qrdbtransport.BarrierUnsealRequest) error {
 	f.lastUnsealReq = cloneBarrierUnsealReq(req)
 	if f.unsealFunc != nil {
 		return f.unsealFunc(ctx, req)
-	}
-	return nil
-}
-
-func (f *fakeBarrierClient) BarrierUnsealWithShares(ctx context.Context, req *qrdbtransport.BarrierUnsealSharesRequest) error {
-	f.lastUnsealSharesReq = req
-	if f.unsealSharesFunc != nil {
-		return f.unsealSharesFunc(ctx, req)
 	}
 	return nil
 }
@@ -159,36 +151,16 @@ func (f *fakeBarrierClient) BarrierSeal(ctx context.Context) error {
 	return nil
 }
 
-func (f *fakeBarrierClient) BarrierRekey(ctx context.Context, req *qrdbtransport.BarrierRekeyRequest) (*qrdbtransport.BarrierRekeyResponse, error) {
-	f.lastRekeyReq = req
-	if f.rekeyFunc != nil {
-		return f.rekeyFunc(ctx, req)
-	}
-	return &qrdbtransport.BarrierRekeyResponse{
-		Threshold:   req.Threshold,
-		TotalShares: req.Total,
-		ShareCount:  req.Total,
-	}, nil
-}
-
 func (f *fakeBarrierClient) BarrierGenerateRecoveryKeys(ctx context.Context, req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
-	f.lastGenRecoveryReq = req
+	f.lastGenRecoveryReq = cloneGenRecoveryReq(req)
 	if f.genRecoveryFunc != nil {
 		return f.genRecoveryFunc(ctx, req)
 	}
 	return &qrdbtransport.BarrierRecoveryKeysResponse{
 		Threshold:  req.Threshold,
-		Total:      req.Total,
-		ShareCount: req.Total,
+		Total:      req.Threshold,
+		ShareCount: req.Threshold,
 	}, nil
-}
-
-func (f *fakeBarrierClient) BarrierRecoverWithKeys(ctx context.Context, req *qrdbtransport.BarrierRecoverWithKeysRequest) error {
-	f.lastRecoverReq = req
-	if f.recoverFunc != nil {
-		return f.recoverFunc(ctx, req)
-	}
-	return nil
 }
 
 // withFakeBarrier installs fc as the active barrier factory and returns
@@ -203,16 +175,12 @@ func withFakeBarrier(fc *fakeBarrierClient) func() {
 // value from a prior test does not leak into the next.
 func resetBarrierFlags() {
 	barrierSecret = ""
-	barrierShares = nil
-	barrierSharesFile = ""
-	barrierRecoverySharesFile = ""
 	barrierThreshold = 0
 	barrierTotalShares = 0
 	barrierOutputFmt = "table"
 	barrierAssumeYes = false
 	barrierStrategy = ""
 	barrierTenantID = ""
-	barrierRecoveryShares = nil
 }
 
 // =============================================================================
@@ -226,13 +194,10 @@ func TestNewBarrierCommand_Shape(t *testing.T) {
 	assert.Equal(t, "barrier", cmd.Use)
 
 	expected := map[string]bool{
-		"status":        false,
-		"init":          false,
-		"unseal":        false,
-		"unseal-shares": false,
-		"seal":          false,
-		"rekey":         false,
-		"recovery":      false,
+		"status":   false,
+		"unseal":   false,
+		"seal":     false,
+		"recovery": false,
 	}
 	for _, sub := range cmd.Commands() {
 		if _, ok := expected[sub.Name()]; ok {
@@ -248,7 +213,7 @@ func TestNewBarrierCommand_Shape(t *testing.T) {
 func TestNewBarrierRecoveryCommand_Shape(t *testing.T) {
 	cmd := newBarrierRecoveryCommand()
 	require.NotNil(t, cmd)
-	expected := map[string]bool{"generate": false, "recover": false}
+	expected := map[string]bool{"generate": false}
 	for _, sub := range cmd.Commands() {
 		if _, ok := expected[sub.Name()]; ok {
 			expected[sub.Name()] = true
@@ -305,147 +270,6 @@ func TestBarrierStatus_FactoryError(t *testing.T) {
 }
 
 // =============================================================================
-// init
-// =============================================================================
-
-// TestBarrierInit_StrategyValidation covers --barrier-strategy validation.
-func TestBarrierInit_StrategyValidation(t *testing.T) {
-	cases := []struct {
-		name    string
-		args    []string
-		wantErr string
-	}{
-		{
-			name:    "invalid-strategy",
-			args:    []string{"--barrier-strategy", "bogus", "--passphrase", "x"},
-			wantErr: "must be one of none, passphrase, shamir",
-		},
-		{
-			name:    "missing-secret",
-			args:    []string{"--barrier-strategy", "passphrase"},
-			wantErr: "--passphrase is required",
-		},
-		{
-			name:    "none-with-secret",
-			args:    []string{"--barrier-strategy", "none", "--passphrase", "x"},
-			wantErr: "--passphrase is not allowed when --barrier-strategy=none",
-		},
-		{
-			name:    "user-pin-without-so-pin",
-			args:    []string{"--barrier-strategy", "passphrase", "--passphrase", "x", "--user-pin-file", writePINFile(t, "user.pin", "u\n")},
-			wantErr: "a User PIN requires an SO PIN",
-		},
-		{
-			name:    "so-pin-without-user-pin",
-			args:    []string{"--barrier-strategy", "passphrase", "--passphrase", "x", "--so-pin-file", writePINFile(t, "so.pin", "s\n")},
-			wantErr: "an SO PIN requires a User PIN",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			defer resetBarrierFlags()
-			cmd := newBarrierInitCommand()
-			cmd.SetArgs(tc.args)
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetErr(&out)
-			err := cmd.Execute()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantErr)
-		})
-	}
-}
-
-// TestBarrierInit_NoneRejectsPINs verifies that --barrier-strategy=none
-// rejects PINs with the typed PINsNotAllowedError.
-func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
-	defer resetBarrierFlags()
-	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{"--barrier-strategy", "none", "--so-pin-file", writePINFile(t, "so.pin", "s\n"), "--user-pin-file", writePINFile(t, "user.pin", "u\n")})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	err := cmd.Execute()
-	require.Error(t, err)
-	var typed *PINsNotAllowedError
-	require.ErrorAs(t, err, &typed, "want typed PINsNotAllowedError, got %T", err)
-	assert.Equal(t, "none", typed.Strategy)
-	assert.Equal(t, "init", typed.Op)
-}
-
-// TestBarrierInit_Success forwards every field to the SDK.
-func TestBarrierInit_Success(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{
-		"--barrier-strategy", "passphrase",
-		"--passphrase", "topsecret",
-		"--so-pin-file", writePINFile(t, "so.pin", "SO123\n"),
-		"--user-pin-file", writePINFile(t, "user.pin", "USR123\n"),
-	})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "topsecret", string(fc.lastInitReq.Secret))
-	assert.Equal(t, "passphrase", fc.lastInitReq.BarrierStrategy)
-	assert.Equal(t, "SO123", fc.lastInitReq.SOPin)
-	assert.Equal(t, "USR123", fc.lastInitReq.UserPin)
-}
-
-// TestBarrierInit_NoneStrategy succeeds without --secret or PINs.
-func TestBarrierInit_NoneStrategy(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{"--barrier-strategy", "none"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "none", fc.lastInitReq.BarrierStrategy)
-	assert.Empty(t, fc.lastInitReq.Secret)
-	assert.Empty(t, fc.lastInitReq.SOPin)
-	assert.Empty(t, fc.lastInitReq.UserPin)
-}
-
-// =============================================================================
-// init-shamir: removed (#1830)
-// =============================================================================
-
-// TestBarrierInitShamir_Removed pins that the CLI has no system init-shamir
-// verb: the barrier tree does not list it, and invoking it fails as an
-// unknown command without reaching the SDK.
-func TestBarrierInitShamir_Removed(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierCommand()
-	for _, sub := range cmd.Commands() {
-		assert.NotEqual(t, "init-shamir", sub.Name())
-	}
-	cmd.SetArgs([]string{"init-shamir", "--passphrase", "x", "--threshold", "2", "--total", "3"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	err := cmd.Execute()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unknown")
-	assert.Nil(t, fc.lastInitShamirReq)
-}
-
-// =============================================================================
 // unseal (passphrase only)
 // =============================================================================
 
@@ -492,117 +316,6 @@ func TestBarrierUnseal_DoesNotAcceptShareFlag(t *testing.T) {
 // unseal-shares
 // =============================================================================
 
-// TestBarrierUnsealShares_RequiresInput rejects empty input.
-func TestBarrierUnsealShares_RequiresInput(t *testing.T) {
-	defer resetBarrierFlags()
-	cmd := newBarrierUnsealSharesCommand()
-	cmd.SetArgs([]string{})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	err := cmd.Execute()
-	require.Error(t, err)
-	var typed *BarrierShareInputError
-	require.ErrorAs(t, err, &typed)
-	assert.Contains(t, typed.Error(), "one of --share")
-}
-
-// TestBarrierUnsealShares_MutuallyExclusive rejects --share + --shares-file.
-func TestBarrierUnsealShares_MutuallyExclusive(t *testing.T) {
-	defer resetBarrierFlags()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "shares.txt")
-	require.NoError(t, os.WriteFile(path, []byte("a\n"), 0o600))
-
-	cmd := newBarrierUnsealSharesCommand()
-	cmd.SetArgs([]string{"--share", "a", "--shares-file", path})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	err := cmd.Execute()
-	require.Error(t, err)
-	var typed *BarrierShareInputError
-	require.ErrorAs(t, err, &typed)
-	assert.Contains(t, typed.Error(), "exactly one")
-}
-
-// TestBarrierUnsealShares_RepeatableShareFlag passes a repeatable
-// --share through to the SDK.
-func TestBarrierUnsealShares_RepeatableShareFlag(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierUnsealSharesCommand()
-	cmd.SetArgs([]string{"--share", "a", "--share", "b", "--share", "c"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastUnsealSharesReq)
-	assert.Equal(t, []string{"a", "b", "c"}, fc.lastUnsealSharesReq.Shares)
-}
-
-// TestBarrierUnsealShares_ReadsLines reads one share per line, ignoring
-// blanks/comments.
-func TestBarrierUnsealShares_ReadsLines(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	dir := t.TempDir()
-	path := filepath.Join(dir, "shares.txt")
-	body := "share-a\n\n# a comment\nshare-b\n   share-c   \n"
-	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-
-	cmd := newBarrierUnsealSharesCommand()
-	cmd.SetArgs([]string{"--shares-file", path})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastUnsealSharesReq)
-	assert.Equal(t, []string{"share-a", "share-b", "share-c"}, fc.lastUnsealSharesReq.Shares)
-}
-
-// TestBarrierUnsealShares_EmptyFile rejects files with no shares.
-func TestBarrierUnsealShares_EmptyFile(t *testing.T) {
-	defer resetBarrierFlags()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "empty.txt")
-	require.NoError(t, os.WriteFile(path, []byte("# only comments\n\n"), 0o600))
-
-	cmd := newBarrierUnsealSharesCommand()
-	cmd.SetArgs([]string{"--shares-file", path})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	err := cmd.Execute()
-	require.Error(t, err)
-	var typed *BarrierSharesFileEmptyError
-	require.ErrorAs(t, err, &typed)
-}
-
-// TestBarrierUnsealShares_FileMissing rejects non-existent paths.
-func TestBarrierUnsealShares_FileMissing(t *testing.T) {
-	defer resetBarrierFlags()
-	cmd := newBarrierUnsealSharesCommand()
-	cmd.SetArgs([]string{"--shares-file", "/nonexistent/shares.txt"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	err := cmd.Execute()
-	require.Error(t, err)
-	var typed *BarrierSharesFileError
-	require.ErrorAs(t, err, &typed)
-}
-
 // =============================================================================
 // seal
 // =============================================================================
@@ -626,8 +339,8 @@ func TestBarrierSeal_AssumeYes(t *testing.T) {
 // TestBarrierPINVerbs_NoArgvPIN verifies that no barrier verb takes a PIN
 // on argv (#226): --so-pin and --user-pin are not registered, a call that
 // passes one is refused by flag parsing before any client is built, and
-// each verb keeps its non-argv source (--so-pin-file / --user-pin-file, or
-// --so-pin-stdin on seal).
+// each verb keeps its non-argv source (--so-pin-file, or --so-pin-stdin on
+// seal).
 func TestBarrierPINVerbs_NoArgvPIN(t *testing.T) {
 	verbs := []struct {
 		name     string
@@ -636,13 +349,9 @@ func TestBarrierPINVerbs_NoArgvPIN(t *testing.T) {
 		nonArgv  []string
 		argvPINs []string
 	}{
-		{"init", newBarrierInitCommand, []string{"--barrier-strategy", "passphrase"},
-			[]string{soPINFileFlag, userPINFileFlag}, []string{soPINFlag, userPINFlag}},
 		{"seal", newBarrierSealCommand, []string{"--assume-yes"},
 			[]string{soPINStdinFlag}, []string{soPINFlag}},
-		{"rekey", newBarrierRekeyCommand, []string{"--threshold", "2", "--total", "3"},
-			[]string{soPINFileFlag}, []string{soPINFlag}},
-		{"recovery generate", newBarrierRecoveryGenerateCommand, []string{"--threshold", "2", "--total", "3"},
+		{"recovery generate", newBarrierRecoveryGenerateCommand, []string{"--threshold", "2"},
 			[]string{soPINFileFlag}, []string{soPINFlag}},
 	}
 	for _, v := range verbs {
@@ -666,106 +375,10 @@ func TestBarrierPINVerbs_NoArgvPIN(t *testing.T) {
 				restore()
 				require.Error(t, err, "--%s on argv must be refused", pin)
 				assert.Contains(t, err.Error(), "unknown flag: --"+pin)
-				assert.Nil(t, fc.lastInitReq, "no request may be sent")
-				assert.Nil(t, fc.lastRekeyReq, "no request may be sent")
 				assert.Nil(t, fc.lastGenRecoveryReq, "no request may be sent")
 			}
 		})
 	}
-}
-
-// =============================================================================
-// rekey
-// =============================================================================
-
-// TestBarrierRekey_FlagValidation covers all input-validation branches.
-func TestBarrierRekey_FlagValidation(t *testing.T) {
-	cases := []struct {
-		name    string
-		args    []string
-		wantErr string
-	}{
-		{
-			name:    "passphrase-flag-removed",
-			args:    []string{"--passphrase", "x", "--threshold", "3", "--total", "5"},
-			wantErr: "unknown flag: --passphrase",
-		},
-		{
-			name:    "unpaired-threshold",
-			args:    []string{"--threshold", "3"},
-			wantErr: "must be supplied together",
-		},
-		{
-			name:    "unpaired-total",
-			args:    []string{"--total", "5"},
-			wantErr: "must be supplied together",
-		},
-		{
-			name:    "threshold-too-low",
-			args:    []string{"--threshold", "1", "--total", "3"},
-			wantErr: "--threshold must be >= 2",
-		},
-		{
-			name:    "total-below-threshold",
-			args:    []string{"--threshold", "5", "--total", "3"},
-			wantErr: "--total must be >= --threshold",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			defer resetBarrierFlags()
-			cmd := newBarrierRekeyCommand()
-			cmd.SetArgs(tc.args)
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetErr(&out)
-			err := cmd.Execute()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantErr)
-		})
-	}
-}
-
-// TestBarrierRekey_SuccessWithShamir forwards Shamir params and renders.
-func TestBarrierRekey_SuccessWithShamir(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierRekeyCommand()
-	cmd.SetArgs([]string{
-		"--so-pin-file", writePINFile(t, "so.pin", "SO\n"),
-		"--threshold", "3",
-		"--total", "5",
-	})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastRekeyReq)
-	assert.Equal(t, "SO", fc.lastRekeyReq.SOPin)
-	assert.Equal(t, 3, fc.lastRekeyReq.Threshold)
-	assert.Equal(t, 5, fc.lastRekeyReq.Total)
-	assert.Contains(t, out.String(), "BARRIER REKEY COMPLETE")
-}
-
-// TestBarrierRekey_SuccessWithoutShamir omits threshold/total cleanly.
-func TestBarrierRekey_SuccessWithoutShamir(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierRekeyCommand()
-	cmd.SetArgs([]string{})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastRekeyReq)
-	assert.Equal(t, 0, fc.lastRekeyReq.Threshold)
-	assert.Equal(t, 0, fc.lastRekeyReq.Total)
 }
 
 // =============================================================================
@@ -781,13 +394,8 @@ func TestBarrierRecoveryGenerate_FlagValidation(t *testing.T) {
 	}{
 		{
 			name:    "threshold-too-low",
-			args:    []string{"--threshold", "1", "--total", "3"},
+			args:    []string{"--threshold", "1"},
 			wantErr: "--threshold must be >= 2",
-		},
-		{
-			name:    "total-below-threshold",
-			args:    []string{"--threshold", "5", "--total", "3"},
-			wantErr: "--total must be >= --threshold",
 		},
 	}
 	for _, tc := range cases {
@@ -814,7 +422,6 @@ func TestBarrierRecoveryGenerate_Success(t *testing.T) {
 	cmd := newBarrierRecoveryGenerateCommand()
 	cmd.SetArgs([]string{
 		"--threshold", "3",
-		"--total", "5",
 		"--so-pin-file", writePINFile(t, "so.pin", "SO123\n"),
 	})
 	var out bytes.Buffer
@@ -824,235 +431,46 @@ func TestBarrierRecoveryGenerate_Success(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	require.NotNil(t, fc.lastGenRecoveryReq)
 	assert.Equal(t, 3, fc.lastGenRecoveryReq.Threshold)
-	assert.Equal(t, 5, fc.lastGenRecoveryReq.Total)
-	assert.Equal(t, "SO123", fc.lastGenRecoveryReq.SOPin)
+	assert.Equal(t, "SO123", string(fc.lastGenRecoveryReq.SOPin))
 	assert.Contains(t, out.String(), "RECOVERY KEYS GENERATED")
+}
+
+// TestBarrierRecoveryGenerate_SuiteFlags runs the verb with the flags the CLI
+// integration suite sends: --threshold, with the SO PIN in the environment.
+// One key goes to each enrolled recovery officer, so a total is not a flag.
+func TestBarrierRecoveryGenerate_SuiteFlags(t *testing.T) {
+	t.Setenv(soPINEnv, "")
+	t.Setenv(barrierSOPINEnv, "SO123")
+
+	run := func(fc *fakeBarrierClient, args ...string) error {
+		defer resetBarrierFlags()
+		defer withFakeBarrier(fc)()
+		cmd := newBarrierRecoveryGenerateCommand()
+		cmd.SetArgs(args)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		return cmd.Execute()
+	}
+
+	accepted := &fakeBarrierClient{}
+	require.NoError(t, run(accepted, "--threshold", "2"))
+	require.NotNil(t, accepted.lastGenRecoveryReq)
+	assert.Equal(t, 2, accepted.lastGenRecoveryReq.Threshold)
+	assert.Equal(t, "SO123", string(accepted.lastGenRecoveryReq.SOPin))
+
+	refused := &fakeBarrierClient{}
+	require.ErrorContains(t, run(refused, "--threshold", "2", "--total", "3"), "unknown flag: --total")
+	assert.Nil(t, refused.lastGenRecoveryReq, "no request may be sent")
 }
 
 // =============================================================================
 // recovery recover
 // =============================================================================
 
-// TestBarrierRecoveryRecover_RequiresShare rejects empty input. The verb
-// shares resolveUnsealShares with its siblings now, so it reports the same
-// typed error and names both input modes rather than only --share (#227).
-func TestBarrierRecoveryRecover_RequiresShare(t *testing.T) {
-	defer resetBarrierFlags()
-	cmd := newBarrierRecoveryRecoverCommand()
-	cmd.SetArgs([]string{})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	err := cmd.Execute()
-	require.Error(t, err)
-	var typed *BarrierShareInputError
-	require.ErrorAs(t, err, &typed)
-	assert.Contains(t, typed.Error(), "one of --share")
-	assert.Contains(t, typed.Error(), "--shares-file")
-	assert.Contains(t, typed.Error(), "barrier recovery recover")
-}
-
-// TestBarrierRecoveryRecover_Success forwards repeatable shares.
-func TestBarrierRecoveryRecover_Success(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierRecoveryRecoverCommand()
-	cmd.SetArgs([]string{"--share", "k1", "--share", "k2"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastRecoverReq)
-	assert.Equal(t, []string{"k1", "k2"}, fc.lastRecoverReq.Keys)
-}
-
-// TestBarrierRecoveryRecover_ReadsSharesFile is the fix for #227: a recovery
-// quorum can be supplied off argv.
-//
-// The assertion is the KEYS THAT REACHED THE SDK, not that the command ran.
-// A test that only checked for a nil error would pass against a build where
-// --shares-file parses and is then ignored, which is the failure mode worth
-// guarding: the flag existing is not the same as the flag being read.
-func TestBarrierRecoveryRecover_ReadsSharesFile(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	dir := t.TempDir()
-	path := filepath.Join(dir, "recovery.txt")
-	body := "key-a\n\n# an officer's note\nkey-b\n   key-c   \n"
-	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-
-	cmd := newBarrierRecoveryRecoverCommand()
-	cmd.SetArgs([]string{"--shares-file", path})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastRecoverReq)
-	assert.Equal(t, []string{"key-a", "key-b", "key-c"}, fc.lastRecoverReq.Keys,
-		"--shares-file was accepted but its keys did not reach the SDK")
-}
-
-// TestBarrierRecoveryRecover_MutuallyExclusive rejects --share + --shares-file,
-// matching unseal-shares and root-token.
-func TestBarrierRecoveryRecover_MutuallyExclusive(t *testing.T) {
-	defer resetBarrierFlags()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "recovery.txt")
-	require.NoError(t, os.WriteFile(path, []byte("key-a\n"), 0o600))
-
-	cmd := newBarrierRecoveryRecoverCommand()
-	cmd.SetArgs([]string{"--share", "key-a", "--shares-file", path})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	err := cmd.Execute()
-	require.Error(t, err)
-	var typed *BarrierShareInputError
-	require.ErrorAs(t, err, &typed)
-	assert.Contains(t, typed.Error(), "exactly one")
-}
-
-// TestBarrierRecoveryRecover_UsesItsOwnSharesFileVariable proves the two
-// quorum verbs do not share flag state. barrierSharesFile belongs to
-// unseal-shares and root-token; a recovery recover that read it would take a
-// path the operator supplied to a different verb.
-func TestBarrierRecoveryRecover_UsesItsOwnSharesFileVariable(t *testing.T) {
-	defer resetBarrierFlags()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "recovery.txt")
-	require.NoError(t, os.WriteFile(path, []byte("key-a\n"), 0o600))
-
-	cmd := newBarrierRecoveryRecoverCommand()
-	require.NoError(t, cmd.Flags().Parse([]string{"--shares-file", path}))
-
-	assert.Equal(t, path, barrierRecoverySharesFile)
-	assert.Empty(t, barrierSharesFile,
-		"recovery recover wrote the unseal-shares/root-token variable")
-}
-
-// TestSharesFileErrorsNameTheInvokingVerb covers the attribution defect the
-// #227 work surfaced. readSharesFile is reached by three verbs, and both of
-// its error types hard-coded "barrier unseal-shares" — so an operator whose
-// `barrier root-token --shares-file` pointed at a bad path was sent off to
-// debug a verb they had not run. BarrierShareInputError already carried an Op
-// field for exactly this reason; these two did not.
-func TestSharesFileErrorsNameTheInvokingVerb(t *testing.T) {
-	dir := t.TempDir()
-	empty := filepath.Join(dir, "empty.txt")
-	require.NoError(t, os.WriteFile(empty, []byte("# only comments\n"), 0o600))
-
-	for _, op := range []string{
-		"barrier unseal-shares",
-		"barrier root-token",
-		"barrier recovery recover",
-	} {
-		t.Run(op, func(t *testing.T) {
-			_, _, err := readSharesFile("/nonexistent/shares.txt", op)
-			require.Error(t, err)
-			var missing *BarrierSharesFileError
-			require.ErrorAs(t, err, &missing)
-			assert.True(t, strings.HasPrefix(missing.Error(), op+": "),
-				"unreadable-file error names the wrong verb: %q", missing.Error())
-
-			_, _, err = readSharesFile(empty, op)
-			require.Error(t, err)
-			var blank *BarrierSharesFileEmptyError
-			require.ErrorAs(t, err, &blank)
-			assert.True(t, strings.HasPrefix(blank.Error(), op+": "),
-				"empty-file error names the wrong verb: %q", blank.Error())
-		})
-	}
-}
-
-// =============================================================================
-// Errors
-// =============================================================================
-
-// TestBarrierSharesFileError_UnwrapAndMessage verifies wrap semantics.
-func TestBarrierSharesFileError_UnwrapAndMessage(t *testing.T) {
-	inner := errors.New("permission denied")
-	err := &BarrierSharesFileError{Path: "/x", Err: inner}
-	assert.Contains(t, err.Error(), "/x")
-	assert.Contains(t, err.Error(), "permission denied")
-	assert.ErrorIs(t, err, inner)
-}
-
-// TestBarrierSharesFileEmptyError_Message verifies the error string.
-func TestBarrierSharesFileEmptyError_Message(t *testing.T) {
-	err := &BarrierSharesFileEmptyError{Path: "/empty"}
-	assert.True(t, strings.Contains(err.Error(), "/empty"))
-}
-
-// TestPINsNotAllowedError_Message verifies the error string.
-func TestPINsNotAllowedError_Message(t *testing.T) {
-	err := &PINsNotAllowedError{Strategy: "none", Op: "init"}
-	assert.Contains(t, err.Error(), "none")
-	assert.Contains(t, err.Error(), "init")
-	assert.Contains(t, err.Error(), "--so-pin")
-}
-
-// TestBarrierShareInputError_Message verifies the error string.
-func TestBarrierShareInputError_Message(t *testing.T) {
-	err := &BarrierShareInputError{Reason: "test reason"}
-	assert.Contains(t, err.Error(), "test reason")
-	assert.Contains(t, err.Error(), "barrier unseal-shares")
-}
-
 // =============================================================================
 // root-token
 // =============================================================================
-
-// TestRunBarrierRootToken_SendsTheQuorum verifies the shares reach the server
-// and the minted token is surfaced with its one-time warning.
-func TestRunBarrierRootToken_SendsTheQuorum(t *testing.T) {
-	resetBarrierFlags()
-	fb := &fakeBarrierClient{
-		rootTokenFunc: func(_ context.Context, _ *qrdbtransport.BarrierGenerateRootTokenRequest) (*qrdbtransport.BarrierRootTokenResponse, error) {
-			return &qrdbtransport.BarrierRootTokenResponse{
-				Token:     "root-tok-abc",
-				CreatedAt: "2026-08-11T00:00:00Z",
-			}, nil
-		},
-	}
-	restore := withFakeBarrier(fb)
-	defer restore()
-
-	barrierShares = []string{"share-a", "share-b"}
-
-	cmd := &cobra.Command{Use: "root-token"}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	require.NoError(t, runBarrierRootTokenCommand(cmd, nil))
-
-	require.NotNil(t, fb.lastRootTokenReq)
-	assert.Equal(t, []string{"share-a", "share-b"}, fb.lastRootTokenReq.Shares)
-
-	got := out.String()
-	assert.Contains(t, got, "root-tok-abc")
-	assert.Contains(t, got, "ONCE",
-		"the operator must be told the token cannot be retrieved again")
-}
-
-// TestRunBarrierRootToken_RequiresAQuorum verifies no request is sent without
-// shares — the server would reject it, and failing locally is clearer.
-func TestRunBarrierRootToken_RequiresAQuorum(t *testing.T) {
-	resetBarrierFlags()
-	fb := &fakeBarrierClient{}
-	restore := withFakeBarrier(fb)
-	defer restore()
-
-	err := runBarrierRootTokenCommand(&cobra.Command{Use: "root-token"}, nil)
-	require.Error(t, err)
-	assert.Nil(t, fb.lastRootTokenReq)
-}
 
 // =============================================================================
 // enable-encryption
@@ -1186,30 +604,21 @@ func TestRunBarrierEnableEncryption_ValidatesLocally(t *testing.T) {
 // command returns. A double that kept the slice header would not read zeros,
 // it would fault reading an unmapped page, so everything asserted on after the
 // call has to be copied out here. go-qrdb#184 calls for exactly this.
-func cloneBarrierInitReq(req *qrdbtransport.BarrierInitializeRequest) *qrdbtransport.BarrierInitializeRequest {
-	if req == nil {
-		return nil
-	}
-	out := *req
-	out.Secret = bytes.Clone(req.Secret)
-	return &out
-}
-
-func cloneBarrierInitShamirReq(req *qrdbtransport.BarrierInitializeShamirRequest) *qrdbtransport.BarrierInitializeShamirRequest {
-	if req == nil {
-		return nil
-	}
-	out := *req
-	out.Secret = bytes.Clone(req.Secret)
-	return &out
-}
-
 func cloneBarrierUnsealReq(req *qrdbtransport.BarrierUnsealRequest) *qrdbtransport.BarrierUnsealRequest {
 	if req == nil {
 		return nil
 	}
 	out := *req
 	out.Secret = bytes.Clone(req.Secret)
+	return &out
+}
+
+func cloneGenRecoveryReq(req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) *qrdbtransport.BarrierGenerateRecoveryKeysRequest {
+	if req == nil {
+		return nil
+	}
+	out := *req
+	out.SOPin = bytes.Clone(req.SOPin)
 	return &out
 }
 

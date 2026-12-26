@@ -182,7 +182,7 @@ func (kb *XKMSBackend) SupportedAlgorithms(ctx context.Context) []string {
 	// This handles cases where go-xkms doesn't recognize the backend type
 	if !supportsSymmetric && !supportsSign {
 		// A backend that reports attestation has stated what it does, and it is
-		// neither signing nor encryption (AVR): it offers no algorithm to route
+		// neither signing nor encryption: it offers no algorithm to route
 		// on. The defaults are only for a backend whose capabilities say nothing.
 		if caps.Attestation {
 			return []string{}

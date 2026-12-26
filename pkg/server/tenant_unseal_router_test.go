@@ -21,7 +21,6 @@ import (
 
 	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
 	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -39,7 +38,6 @@ type fakeNodeTenantServicer struct {
 	probe  qrdbtenant.TenantDataProbe
 	status *qrdbtenant.TenantBarrierStatus
 	info   *qrdbtenant.TenantInfo
-	vote   *qrdbtenant.TenantBarrierUnsealProgress
 }
 
 func (f *fakeNodeTenantServicer) record(call string) {
@@ -69,19 +67,9 @@ func (f *fakeNodeTenantServicer) TenantBarrierSeal(_ context.Context, tenantID s
 	return errors.New("seal result")
 }
 
-func (f *fakeNodeTenantServicer) TenantBarrierShamirSealVote(_ context.Context, tenantID, share string) (*qrdbtenant.TenantBarrierUnsealProgress, error) {
-	f.record("TenantBarrierShamirSealVote " + tenantID + " " + share)
-	return f.vote, nil
-}
-
 func (f *fakeNodeTenantServicer) TenantBarrierUnseal(context.Context, string, []byte) error {
 	f.t.Error("an unseal reached the node's servicer around the facade")
 	return nil
-}
-
-func (f *fakeNodeTenantServicer) TenantBarrierUnsealShare(context.Context, string, string) (*qrdbtenant.TenantBarrierUnsealProgress, error) {
-	f.t.Error("an unseal-share reached the node's servicer around the facade")
-	return nil, nil
 }
 
 func (f *fakeNodeTenantServicer) SetTenantDataProbe(p qrdbtenant.TenantDataProbe) {
@@ -94,17 +82,6 @@ func (f *fakeNodeTenantServicer) currentProbe() qrdbtenant.TenantDataProbe {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.probe
-}
-
-// fakeShareBarrier is a per-tenant barrier facade that answers unseal-share.
-type fakeShareBarrier struct {
-	service.TenantBarrierServicer
-	progress *qrdbtransport.TenantBarrierUnsealProgress
-	err      error
-}
-
-func (f fakeShareBarrier) TenantBarrierUnsealShare(context.Context, string, string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-	return f.progress, f.err
 }
 
 // stubDataProbe is a distinguishable tenant data probe.
@@ -160,36 +137,6 @@ func TestTenantUnsealRouter_NativeUnsealKeepsTheTenantBinding(t *testing.T) {
 	require.Empty(t, seen())
 }
 
-func TestTenantUnsealRouter_UnsealShareCopiesProgress(t *testing.T) {
-	inner := &fakeNodeTenantServicer{t: t}
-	var barrier fakeShareBarrier
-	router := newTenantUnsealRouter(
-		func() qrdbsdk.ServiceTenantServicer { return inner },
-		func() service.TenantBarrierServicer { return barrier },
-	)
-	ctx := context.Background()
-
-	barrier = fakeShareBarrier{progress: &qrdbtransport.TenantBarrierUnsealProgress{
-		TenantID: "acme", Required: 3, Submitted: 2, Complete: false, Sealed: true,
-	}}
-	progress, err := router.TenantBarrierUnsealShare(ctx, "acme", "share")
-	require.NoError(t, err)
-	require.Equal(t, &qrdbtenant.TenantBarrierUnsealProgress{
-		TenantID: "acme", Required: 3, Submitted: 2, Complete: false, Sealed: true,
-	}, progress)
-
-	barrier = fakeShareBarrier{}
-	progress, err = router.TenantBarrierUnsealShare(ctx, "acme", "share")
-	require.NoError(t, err)
-	require.Nil(t, progress)
-
-	shareErr := errors.New("share refused")
-	barrier = fakeShareBarrier{err: shareErr}
-	progress, err = router.TenantBarrierUnsealShare(ctx, "acme", "share")
-	require.ErrorIs(t, err, shareErr)
-	require.Nil(t, progress)
-}
-
 func TestTenantUnsealRouter_FailsClosedWithoutFacadeOrNode(t *testing.T) {
 	ctx := context.Background()
 
@@ -199,9 +146,6 @@ func TestTenantUnsealRouter_FailsClosedWithoutFacadeOrNode(t *testing.T) {
 		func() service.TenantBarrierServicer { return nil },
 	)
 	require.ErrorIs(t, noFacade.TenantBarrierUnseal(ctx, "acme", []byte("key")), errTenantServiceUnavailable)
-	progress, err := noFacade.TenantBarrierUnsealShare(ctx, "acme", "share")
-	require.ErrorIs(t, err, errTenantServiceUnavailable)
-	require.Nil(t, progress)
 	require.Empty(t, inner.recorded())
 
 	noNode := newTenantUnsealRouter(
@@ -223,7 +167,6 @@ func TestTenantUnsealRouter_ForwardsOtherCalls(t *testing.T) {
 		t:      t,
 		info:   &qrdbtenant.TenantInfo{},
 		status: &qrdbtenant.TenantBarrierStatus{},
-		vote:   &qrdbtenant.TenantBarrierUnsealProgress{TenantID: "acme", Required: 2, Submitted: 1, Sealed: false},
 	}
 	router := newTenantUnsealRouter(
 		func() qrdbsdk.ServiceTenantServicer { return inner },
@@ -241,15 +184,10 @@ func TestTenantUnsealRouter_ForwardsOtherCalls(t *testing.T) {
 
 	require.EqualError(t, router.TenantBarrierSeal(ctx, "acme"), "seal result")
 
-	vote, err := router.TenantBarrierShamirSealVote(ctx, "acme", "share-1")
-	require.NoError(t, err)
-	require.Same(t, inner.vote, vote)
-
 	require.Equal(t, []string{
 		"GetTenant acme",
 		"TenantBarrierStatus acme",
 		"TenantBarrierSeal acme",
-		"TenantBarrierShamirSealVote acme share-1",
 	}, inner.recorded())
 }
 

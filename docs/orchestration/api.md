@@ -224,9 +224,9 @@ MCP tools `quicbaas_orchestrator_list_jobs`,
 `quicbaas_orchestrator_list_sessions` and `quicbaas_fleet_list` declare
 the same argument names REST reads — `agent_id`, `runner`, `project_id`,
 `job_id`, `backend`, `statuses` — and return the same envelope fields,
-`facets` included. `project_list` and `quicbaas_agent_account_list` take the
-same `limit`/`offset`/`sort`/`q` arguments (go-quicbaas#975) and answer with
-the envelope under their existing `projects`/`accounts` key: a call without
+`facets` included. `quicbaas_agent_account_list` takes the
+same `limit`/`offset`/`sort`/`q` arguments (go-quicbaas#975) and answers with
+the envelope under its existing `accounts` key: a call without
 arguments returns the newest 25, not the tenant's whole registry.
 
 **gRPC** carries the PAGING half of the contract (go-quicbaas#973). The
@@ -1354,7 +1354,7 @@ The orchestration surface uses six tool prefixes:
 | `quicbaas_orchestrator_*` | Session / project / job management | Agent lifecycle, project discovery, ACP session management, jobs, agent cache |
 | `quicbaas_agent_account_*` | Pooled provider accounts | Credential envelopes, rotation, usage — see [../accounts/api.md](../accounts/api.md) |
 | `quicbaas_fleet_*` | Fleet registry | Register / list / heartbeat the QuicBaaS fleet node daemons themselves; `quicbaas_fleet_status` (`tenant_id`, `node_id`, returns `node`) serves the SDK's `GetFleetNode` |
-| `project_*` | Project CRUD and agent grants | `project_create`/`get`/`list`/`update`/`delete`, `project_grant_fleet_node`, `project_revoke_fleet_node` |
+| `quicbaas_project_v1_ProjectService_*` | Project CRUD and agent grants | the tools derived from `ProjectService`'s methods |
 | `quicbaas_task_*` | Task artifacts | `quicbaas_task_get_artifact`, `quicbaas_task_list_artifacts`, `quicbaas_task_submit_artifacts` (`orchestrator:artifact_submit`; inline `content` is base64, as on REST) |
 | `quicbaas_fleet_*` | Global fleet admin | `quicbaas_fleet_disable`, `quicbaas_fleet_enable` |
 

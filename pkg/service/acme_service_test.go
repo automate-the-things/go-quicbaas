@@ -67,7 +67,10 @@ func newTestACMEService(issueCA ACMECA) *acmeService {
 		directoryURL: "https://acme.test.example/acme/directory",
 		issueCA:      issueCA,
 		challenge:    map[string]xkmsacme.ACMEChallengeVerifierFunc{},
+		attesting:    map[string]xkmsacme.ACMEAttestingVerifier{},
 		canonical:    testCanonicalVerifiers(),
+
+		canonicalAttesting: canonicalAttestingVerifiers(xkmsacme.NewACMEChallengeClient(xkmsacme.ACMEChallengeClientConfig{})),
 	}
 }
 
@@ -135,6 +138,18 @@ func TestACMEService_RegisterChallenge(t *testing.T) {
 		resp, err := svc.RegisterChallenge(ctx, &ACMERegisterChallengeRequest{Name: xkmsacme.ACMEChallengeTypeDNS01})
 		require.NoError(t, err)
 		assert.True(t, resp.Registered)
+	})
+
+	t.Run("enroll-01 registers as an attesting verifier", func(t *testing.T) {
+		resp, err := svc.RegisterChallenge(ctx, &ACMERegisterChallengeRequest{Name: xkmsacme.ACMEChallengeTypeEnroll01})
+		require.NoError(t, err)
+		assert.True(t, resp.Registered)
+		svc.mu.Lock()
+		_, attesting := svc.attesting[xkmsacme.ACMEChallengeTypeEnroll01]
+		_, plain := svc.challenge[xkmsacme.ACMEChallengeTypeEnroll01]
+		svc.mu.Unlock()
+		assert.True(t, attesting, "attestation verifier installed into the attesting verifiers")
+		assert.False(t, plain, "go-xkms refuses an attestation challenge served from the plain challenge map")
 	})
 
 	t.Run("nil request rejected", func(t *testing.T) {
@@ -260,7 +275,10 @@ func newTestACMEServiceFull(issueCA ACMECA, resolver ACMECertResolver) *acmeServ
 		issueCA:      issueCA,
 		certResolver: resolver,
 		challenge:    map[string]xkmsacme.ACMEChallengeVerifierFunc{},
+		attesting:    map[string]xkmsacme.ACMEAttestingVerifier{},
 		canonical:    testCanonicalVerifiers(),
+
+		canonicalAttesting: canonicalAttestingVerifiers(xkmsacme.NewACMEChallengeClient(xkmsacme.ACMEChallengeClientConfig{})),
 	}
 }
 

@@ -18,7 +18,6 @@ package mcp
 import (
 	"context"
 	stderrors "errors"
-	"strconv"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -41,11 +40,7 @@ type registryToolExecutor func(r *ToolRegistry, ctx context.Context, svc service
 
 // registryExecutors dispatches on the tool name in constant time.
 var registryExecutors = map[string]registryToolExecutor{
-	"quicbaas_registry_register":   (*ToolRegistry).handleRegistryRegister,
-	"quicbaas_registry_renew":      (*ToolRegistry).handleRegistryRenew,
-	"quicbaas_registry_deregister": (*ToolRegistry).handleRegistryDeregister,
-	"quicbaas_registry_resolve":    (*ToolRegistry).handleRegistryResolve,
-	"quicbaas_registry_watch":      (*ToolRegistry).handleRegistryWatch,
+	"quicbaas_registry_watch": (*ToolRegistry).handleRegistryWatch,
 }
 
 // registerRegistryTools registers the service registry tools.
@@ -76,82 +71,6 @@ func (r *ToolRegistry) executeRegistryTool(ctx context.Context, name string, arg
 		return nil, api.NewUnknownToolError(name)
 	}
 	return executor(r, ctx, svc, args)
-}
-
-// handleRegistryRegister handles quicbaas_registry_register.
-func (r *ToolRegistry) handleRegistryRegister(ctx context.Context, svc service.RegistryService, args map[string]interface{}) (interface{}, error) {
-	for _, field := range []string{"service", "id", "address"} {
-		if getString(args, field) == "" {
-			return nil, api.NewRequiredFieldError(field)
-		}
-	}
-	resp, err := svc.Register(ctx, &service.RegisterServiceInstanceRequest{
-		Instance: service.RegistryServiceInstance{
-			ID:       getString(args, "id"),
-			Service:  getString(args, "service"),
-			Address:  getString(args, "address"),
-			Metadata: getStringMap(args, "metadata"),
-		},
-		TTLSeconds: getInt64(args, "ttl_seconds"),
-	})
-	if err != nil {
-		return nil, api.NewOperationFailedError("registry register", err)
-	}
-	return map[string]interface{}{
-		"lease_id":    strconv.FormatInt(resp.LeaseID, 10),
-		"ttl_seconds": resp.TTLSeconds,
-	}, nil
-}
-
-// handleRegistryRenew handles quicbaas_registry_renew.
-func (r *ToolRegistry) handleRegistryRenew(ctx context.Context, svc service.RegistryService, args map[string]interface{}) (interface{}, error) {
-	leaseID, err := registryLeaseArg(args)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := svc.Renew(ctx, &service.RenewServiceLeaseRequest{LeaseID: leaseID})
-	if err != nil {
-		return nil, api.NewOperationFailedError("registry renew", err)
-	}
-	return map[string]interface{}{
-		"lease_id":    strconv.FormatInt(resp.LeaseID, 10),
-		"ttl_seconds": resp.TTLSeconds,
-	}, nil
-}
-
-// handleRegistryDeregister handles quicbaas_registry_deregister.
-func (r *ToolRegistry) handleRegistryDeregister(ctx context.Context, svc service.RegistryService, args map[string]interface{}) (interface{}, error) {
-	leaseID, err := registryLeaseArg(args)
-	if err != nil {
-		return nil, err
-	}
-	if err := svc.Deregister(ctx, &service.DeregisterServiceInstanceRequest{LeaseID: leaseID}); err != nil {
-		return nil, api.NewOperationFailedError("registry deregister", err)
-	}
-	return map[string]interface{}{
-		"lease_id":     strconv.FormatInt(leaseID, 10),
-		"deregistered": true,
-	}, nil
-}
-
-// handleRegistryResolve handles quicbaas_registry_resolve.
-func (r *ToolRegistry) handleRegistryResolve(ctx context.Context, svc service.RegistryService, args map[string]interface{}) (interface{}, error) {
-	serviceName := getString(args, "service")
-	if serviceName == "" {
-		return nil, api.NewRequiredFieldError("service")
-	}
-	resp, err := svc.Resolve(ctx, &service.ResolveServiceRequest{Service: serviceName})
-	if err != nil {
-		return nil, api.NewOperationFailedError("registry resolve", err)
-	}
-	instances := make([]map[string]interface{}, 0, len(resp.Instances))
-	for _, inst := range resp.Instances {
-		instances = append(instances, registryInstanceResult(inst))
-	}
-	return map[string]interface{}{
-		"instances": instances,
-		"revision":  resp.Revision,
-	}, nil
 }
 
 // handleRegistryWatch handles quicbaas_registry_watch: a bounded long poll.
@@ -266,30 +185,6 @@ func collectRegistryEvents(ctx context.Context, events <-chan service.RegistryEv
 			return poll
 		}
 	}
-}
-
-// registryLeaseArg parses the lease_id argument, a positive decimal string
-// (an integer is accepted from callers that send one).
-func registryLeaseArg(args map[string]interface{}) (int64, error) {
-	raw, present := args["lease_id"]
-	if !present || raw == nil || raw == "" {
-		return 0, api.NewRequiredFieldError("lease_id")
-	}
-	var leaseID int64
-	switch v := raw.(type) {
-	case string:
-		parsed, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			return 0, api.NewInvalidFormatError("lease_id", err)
-		}
-		leaseID = parsed
-	default:
-		leaseID = getInt64(args, "lease_id")
-	}
-	if leaseID <= 0 {
-		return 0, api.NewInvalidInputError("lease_id must be a positive integer")
-	}
-	return leaseID, nil
 }
 
 // registryInstanceResult renders an instance as a tool result object.

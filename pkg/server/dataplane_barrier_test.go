@@ -219,8 +219,11 @@ func TestBuildDataPlaneBarrierService_NoneStrategy(t *testing.T) {
 
 // TestBuildDataPlaneBarrierService_PersistenceAcrossOpen verifies that state
 // written to the seal sub-store in one call survives across a Close + reopen.
-// After Initialize (with none strategy), a second call to
+// After the barrier is brought up (with none strategy), a second call to
 // buildDataPlaneBarrierService should see the barrier as already initialized.
+//
+// The barrier is brought up the way the init ceremony does, on the barrier
+// itself: the system barrier's service refuses a standalone initialize.
 func TestBuildDataPlaneBarrierService_PersistenceAcrossOpen(t *testing.T) {
 	dir := t.TempDir()
 
@@ -232,13 +235,13 @@ func TestBuildDataPlaneBarrierService_PersistenceAcrossOpen(t *testing.T) {
 	ctx := t.Context()
 
 	// --- First open: initialize the barrier. ---
-	svc1, _, _, closer1, err := buildDataPlaneBarrierService(cfg, nil)
+	svc1, barrier1, _, closer1, err := buildDataPlaneBarrierService(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, svc1)
+	require.NotNil(t, barrier1)
 
-	// Initialize with empty secret (None strategy ignores credentials).
-	initErr := svc1.BarrierInitialize(ctx, nil)
-	require.NoError(t, initErr)
+	// Initialize with no secret (None strategy ignores credentials).
+	require.NoError(t, barrier1.Initialize(ctx, qrdbsdk.Credentials{}))
 
 	// Barrier is now unsealed after initialization.
 	info1, statusErr1 := svc1.BarrierStatus(ctx)
@@ -249,15 +252,18 @@ func TestBuildDataPlaneBarrierService_PersistenceAcrossOpen(t *testing.T) {
 	require.NoError(t, closer1.Close())
 
 	// --- Second open: verify persistence. ---
-	svc2, _, _, closer2, err2 := buildDataPlaneBarrierService(cfg, nil)
+	svc2, barrier2, _, closer2, err2 := buildDataPlaneBarrierService(cfg, nil)
 	require.NoError(t, err2)
 	require.NotNil(t, svc2)
+	require.NotNil(t, barrier2)
 
-	// After reopening, the barrier is sealed (root key must be loaded via Unseal).
-	// But BarrierInitialize must now return ErrAlreadyInitialized, proving the
-	// root-key blob survived the PebbleDB round-trip.
-	initErr2 := svc2.BarrierInitialize(ctx, nil)
-	assert.Error(t, initErr2, "expected ErrAlreadyInitialized on second init")
+	// After reopening, the barrier reports itself initialized and refuses a
+	// second initialize, proving the root-key blob survived the PebbleDB
+	// round-trip.
+	initialized, err := barrier2.Initialized(ctx)
+	require.NoError(t, err)
+	assert.True(t, initialized, "the reopened barrier must read its persisted initialization")
+	assert.Error(t, barrier2.Initialize(ctx, qrdbsdk.Credentials{}), "expected ErrAlreadyInitialized on second init")
 
 	require.NoError(t, closer2.Close())
 }

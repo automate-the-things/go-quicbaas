@@ -31,6 +31,20 @@ import (
 // owner ruling gRPC takes exactly that grant, nothing wider. Paths under
 // .../ are /api/v1/tenants/{tenant_id}/.
 var iamRESTParityGrants = map[string]methodPermission{
+	// POST .../roles/
+	"/quicbaas.iam.v1.IAMService/CreateRole": {"tenants", "create"},
+	// GET .../roles/{role_id}
+	"/quicbaas.iam.v1.IAMService/GetRole": {"tenants", "read"},
+	// PUT .../roles/{role_id}
+	"/quicbaas.iam.v1.IAMService/UpdateRole": {"tenants", "create"},
+	// DELETE .../roles/{role_id}
+	"/quicbaas.iam.v1.IAMService/DeleteRole": {"tenants", "delete"},
+	// GET .../roles/
+	"/quicbaas.iam.v1.IAMService/ListRoles": {"tenants", "read"},
+	// POST .../users/{user_id}/roles
+	"/quicbaas.iam.v1.IAMService/AssignRole": {"roles", "assign"},
+	// DELETE .../users/{user_id}/roles/{role}
+	"/quicbaas.iam.v1.IAMService/RevokeRole": {"roles", "unassign"},
 	// POST .../apps/
 	"/quicbaas.iam.v1.IAMService/RegisterApp": {"tenants", "create"},
 	// GET .../apps/{client_id}
@@ -179,46 +193,59 @@ func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 	}
 }
 
-// TestIAMGRPCRoleAssignmentStaysUnmapped pins IAMService AssignRole and
-// RevokeRole default-denied on gRPC pending the owner's ruling on their
-// grant: a caller in the target tenant holding both the tenant-scoped grants
-// (roles:assign, roles:unassign) and the REST twins' grants (tenants:create,
-// tenants:delete) is still refused before the handler or the authorizer runs.
-func TestIAMGRPCRoleAssignmentStaysUnmapped(t *testing.T) {
+// TestIAMGRPCRoleMethodsTakeTheirRESTTwinsGrant pins IAMService role
+// administration and role assignment on gRPC to exactly the grant each REST
+// twin requires: a caller in the target tenant holding it is served, and one
+// holding every other role and tenant grant but not it is refused before the
+// handler runs.
+func TestIAMGRPCRoleMethodsTakeTheirRESTTwinsGrant(t *testing.T) {
 	const tenant = "tenant-a"
-	requests := map[string]interface{}{
-		"/quicbaas.iam.v1.IAMService/AssignRole": &iampb.AssignRoleRequest{TenantId: tenant, UserId: "user-1", Role: "tenant_admin"},
-		"/quicbaas.iam.v1.IAMService/RevokeRole": &iampb.RevokeRoleRequest{TenantId: tenant, UserId: "user-1", Role: "tenant_admin"},
+	all := []string{"roles:assign", "roles:unassign", "tenants:create", "tenants:read", "tenants:delete"}
+	methods := map[string]struct {
+		grant string
+		req   interface{}
+	}{
+		"/quicbaas.iam.v1.IAMService/CreateRole": {"tenants:create", &iampb.CreateRoleRequest{TenantId: tenant, Id: "r1", Name: "r1"}},
+		"/quicbaas.iam.v1.IAMService/GetRole":    {"tenants:read", &iampb.GetRoleRequest{TenantId: tenant, RoleId: "r1"}},
+		"/quicbaas.iam.v1.IAMService/UpdateRole": {"tenants:create", &iampb.UpdateRoleRequest{TenantId: tenant, RoleId: "r1"}},
+		"/quicbaas.iam.v1.IAMService/DeleteRole": {"tenants:delete", &iampb.DeleteRoleRequest{TenantId: tenant, RoleId: "r1"}},
+		"/quicbaas.iam.v1.IAMService/ListRoles":  {"tenants:read", &iampb.ListRolesRequest{TenantId: tenant}},
+		"/quicbaas.iam.v1.IAMService/AssignRole": {"roles:assign", &iampb.AssignRoleRequest{TenantId: tenant, UserId: "user-1", Role: "tenant_admin"}},
+		"/quicbaas.iam.v1.IAMService/RevokeRole": {"roles:unassign", &iampb.RevokeRoleRequest{TenantId: tenant, UserId: "user-1", Role: "tenant_admin"}},
 	}
-	for method, req := range requests {
+	for method, tc := range methods {
 		t.Run(method, func(t *testing.T) {
-			_, mapped := grpcMethodPermissions[method]
-			assert.False(t, mapped, "%s must carry no grant", method)
+			perm, mapped := grpcMethodPermissions[method]
+			require.True(t, mapped, "%s carries its REST twin's grant", method)
+			assert.Equal(t, tc.grant, perm.resource+":"+perm.action)
 			assert.False(t, publicGRPCMethods[method], "%s must not be public", method)
+			_, refused := iamServiceRefusedMethods[method]
+			assert.False(t, refused, "%s is no longer refused", method)
 
-			authz := &grantSetAuthorizer{
-				token:    "tok",
-				subject:  "caller-1",
-				tenantID: tenant,
-				granted: map[string]bool{
-					"roles:assign":   true,
-					"roles:unassign": true,
-					"tenants:create": true,
-					"tenants:delete": true,
-				},
+			call := func(granted map[string]bool) (bool, error) {
+				authz := &grantSetAuthorizer{token: "tok", subject: "caller-1", tenantID: tenant, granted: granted}
+				called := false
+				handler := func(context.Context, interface{}) (interface{}, error) {
+					called = true
+					return "ok", nil
+				}
+				_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), tc.req,
+					&grpc.UnaryServerInfo{FullMethod: method}, handler)
+				return called, err
 			}
-			called := false
-			handler := func(context.Context, interface{}) (interface{}, error) {
-				called = true
-				return "ok", nil
+
+			called, err := call(map[string]bool{tc.grant: true})
+			require.NoError(t, err, "a caller holding %s is served", tc.grant)
+			assert.True(t, called, "the handler runs")
+
+			others := map[string]bool{}
+			for _, g := range all {
+				others[g] = g != tc.grant
 			}
-			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), req,
-				&grpc.UnaryServerInfo{FullMethod: method}, handler)
+			called, err = call(others)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
-			assert.Equal(t, (&UnmappedMethodError{Method: method}).Error(), status.Convert(err).Message())
-			assert.False(t, called, "handler must not run")
-			assert.Empty(t, authz.asked, "the authorizer must not be asked")
+			assert.False(t, called, "a caller without %s is refused before the handler", tc.grant)
 		})
 	}
 }

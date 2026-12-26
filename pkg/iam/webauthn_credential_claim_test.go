@@ -95,6 +95,10 @@ func (s *racingCredentialStore) DeleteByUserID(context.Context, []byte) error {
 	return errors.New("DeleteByUserID not expected")
 }
 
+func (s *racingCredentialStore) UpdateSignCount(context.Context, *xkmssdk.WebAuthnCredential, uint32) error {
+	return errors.New("UpdateSignCount not expected")
+}
+
 // TestPasskeyRegistration_ConcurrentSameCredentialID: two accounts register
 // the same credential ID at once. Exactly one registration may succeed, the
 // other is refused as held by another account, and the stored record is the

@@ -26,6 +26,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // secretsVaultMCPGrants is the ONE canonical answer to "what does a caller need
@@ -81,9 +83,7 @@ var secretsVaultMCPGrants = map[string]qrdbToolResource{
 	"quicbaas_secrets_delete":              {"secrets", "delete"},
 }
 
-// secretsVaultToolPrefix is the tool-name prefix of the vault surface. The
-// dynamic-secrets tools (quicbaas_dynamic_secrets_*) do NOT share it and keep
-// their own dynamic_secrets:* family, which is a different, correct store.
+// secretsVaultToolPrefix is the tool-name prefix of the vault surface.
 const secretsVaultToolPrefix = "quicbaas_secrets_"
 
 // TestSecretsVaultMCPPermissions pins the MCP gate to the canonical grants, in
@@ -212,7 +212,7 @@ func TestSecretsVaultMCPPermissions_TenantScopeOutcomes(t *testing.T) {
 		})
 
 		t.Run(name+"/system_tenant_not_lifted", func(t *testing.T) {
-			err := authorizeVaultPermission(t, perm, tenant.SystemTenantID, ownTenant)
+			err := authorizeVaultPermission(t, perm, tenantctx.SystemTenantID, ownTenant)
 			require.Error(t, err,
 				"%s requires %s, which qrdb registers self-strict; the system tenant must not reach a tenant's vault", tool, perm)
 			assert.Contains(t, err.Error(), "system tenant is not lifted",
@@ -220,7 +220,7 @@ func TestSecretsVaultMCPPermissions_TenantScopeOutcomes(t *testing.T) {
 		})
 
 		t.Run(name+"/system_tenant_own_vault_admitted", func(t *testing.T) {
-			assert.NoError(t, authorizeVaultPermission(t, perm, tenant.SystemTenantID, tenant.SystemTenantID),
+			assert.NoError(t, authorizeVaultPermission(t, perm, tenantctx.SystemTenantID, tenantctx.SystemTenantID),
 				"%s requires %s, which must admit the system tenant acting in its own vault", tool, perm)
 		})
 	}

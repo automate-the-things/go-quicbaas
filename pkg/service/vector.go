@@ -44,12 +44,15 @@ import (
 // Write operations are delegated through the qrdb SDK client which handles
 // Raft consensus internally. Read operations use the local storage backend.
 type vectorService struct {
-	storage        interfaces.VectorStorage
-	sdkProvider    QRDBClientProvider
-	raftNode       interfaces.RaftNode
-	shardID        uint64
-	indexes        map[string]interfaces.VectorIndex // Map namespace -> vector index
-	indexFactory   interfaces.VectorIndexFactory     // Factory for creating vector indexes
+	storage      interfaces.VectorStorage
+	sdkProvider  QRDBClientProvider
+	raftNode     interfaces.RaftNode
+	shardID      uint64
+	indexes      map[string]interfaces.VectorIndex // Map namespace -> vector index
+	indexFactory interfaces.VectorIndexFactory     // Factory for creating vector indexes
+	// serviceContext binds the identity the boot load of the namespaces runs
+	// under; nil leaves the load on its own context.
+	serviceContext func(context.Context) (context.Context, error)
 	logger         interfaces.Logger
 	metrics        *vectorServiceMetrics
 	mu             sync.RWMutex
@@ -366,6 +369,14 @@ func WithVectorSDKProvider(provider QRDBClientProvider) VectorServiceOption {
 	}
 }
 
+// WithVectorServiceContext sets the binder of the identity the boot load of
+// the namespaces runs under. The load is platform work no caller is behind,
+// so its owner binds the server's own principal here. Calls made for a
+// request keep the request's own context and never pass through the binder.
+func WithVectorServiceContext(bind func(context.Context) (context.Context, error)) VectorServiceOption {
+	return func(v *vectorService) { v.serviceContext = bind }
+}
+
 // SetRaftNode sets the Raft node after construction. This supports
 // initialization sequences where the Raft node is created after the
 // vector service (e.g., standalone mode backends).
@@ -511,7 +522,17 @@ func (v *vectorService) loadNamespaces() error {
 	// Startup loads the system tenant's namespaces (the index key below is
 	// the system scope), so the reads run as the system tenant: tenant-scoped
 	// storage refuses a context that binds none.
+	//
+	// The load runs before any request, as the principal its owner bound
+	// with WithVectorServiceContext.
 	ctx := tenantctx.WithSystem(context.Background())
+	if v.serviceContext != nil {
+		bound, err := v.serviceContext(ctx)
+		if err != nil {
+			return err
+		}
+		ctx = bound
+	}
 
 	namespaces, err := v.storage.ListNamespaces(ctx)
 	if err != nil {

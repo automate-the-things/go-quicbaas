@@ -119,7 +119,7 @@ type countingQRDBProvisioner struct {
 	deletes int
 }
 
-func (p *countingQRDBProvisioner) CreateTenant(_ context.Context, _, _, _ string) error {
+func (p *countingQRDBProvisioner) CreateTenant(_ context.Context, _, _, _ string, _ ...qrdbsdk.CreateTenantOption) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.creates++

@@ -33,15 +33,10 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Ceremony_CeremonyInitialize_FullMethodName            = "/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize"
-	Ceremony_CeremonyStatus_FullMethodName                = "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus"
-	Ceremony_CeremonyClaimCertBegin_FullMethodName        = "/quicbaas.ceremony.v1.Ceremony/CeremonyClaimCertBegin"
-	Ceremony_CeremonyClaimCertComplete_FullMethodName     = "/quicbaas.ceremony.v1.Ceremony/CeremonyClaimCertComplete"
-	Ceremony_CeremonyBeginClaimShare_FullMethodName       = "/quicbaas.ceremony.v1.Ceremony/CeremonyBeginClaimShare"
-	Ceremony_CeremonyCompleteClaimShare_FullMethodName    = "/quicbaas.ceremony.v1.Ceremony/CeremonyCompleteClaimShare"
-	Ceremony_CeremonySignCSR_FullMethodName               = "/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR"
-	Ceremony_CeremonyListOfficers_FullMethodName          = "/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers"
-	Ceremony_CeremonyEnrollExternalOfficer_FullMethodName = "/quicbaas.ceremony.v1.Ceremony/CeremonyEnrollExternalOfficer"
+	Ceremony_CeremonyInitialize_FullMethodName   = "/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize"
+	Ceremony_CeremonyStatus_FullMethodName       = "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus"
+	Ceremony_CeremonySignCSR_FullMethodName      = "/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR"
+	Ceremony_CeremonyListOfficers_FullMethodName = "/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers"
 )
 
 // CeremonyClient is the client API for Ceremony service.
@@ -58,32 +53,11 @@ type CeremonyClient interface {
 	CeremonyInitialize(ctx context.Context, in *CeremonyInitializeRequest, opts ...grpc.CallOption) (*CeremonyInitializeResponse, error)
 	// CeremonyStatus reports the current ceremony state and SPKI pin.
 	CeremonyStatus(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CeremonyStatusResponse, error)
-	// CeremonyClaimCertBegin starts a certificate-claim challenge for an
-	// officer and returns the challenge nonce.
-	CeremonyClaimCertBegin(ctx context.Context, in *CeremonyClaimCertBeginRequest, opts ...grpc.CallOption) (*CeremonyClaimCertBeginResponse, error)
-	// CeremonyClaimCertComplete completes a certificate claim by submitting
-	// the signed nonce. Returns the issued officer certificate and the CA
-	// chain. The signature is base64-encoded to match the REST contract.
-	CeremonyClaimCertComplete(ctx context.Context, in *CeremonyClaimCertCompleteRequest, opts ...grpc.CallOption) (*CeremonyClaimCertCompleteResponse, error)
-	// CeremonyBeginClaimShare starts the Shamir share claim handshake for an
-	// officer who has already claimed their certificate. No thumbprint travels
-	// on the wire: the server derives the caller's certificate thumbprint from
-	// the mTLS peer chain, so a client cannot assert an identity.
-	CeremonyBeginClaimShare(ctx context.Context, in *CeremonyBeginClaimShareRequest, opts ...grpc.CallOption) (*CeremonyBeginClaimShareResponse, error)
-	// CeremonyCompleteClaimShare completes the Shamir share claim handshake by
-	// submitting the signed challenge nonce. The share is released exactly
-	// once, only to the officer whose certificate thumbprint matches the
-	// enrolment record.
-	CeremonyCompleteClaimShare(ctx context.Context, in *CeremonyCompleteClaimShareRequest, opts ...grpc.CallOption) (*CeremonyCompleteClaimShareResponse, error)
 	// CeremonySignCSR submits a CSR for signing during the ceremony.
 	CeremonySignCSR(ctx context.Context, in *CeremonySignCSRRequest, opts ...grpc.CallOption) (*CeremonySignCSRResponse, error)
 	// CeremonyListOfficers returns the registry of officers currently
 	// enrolled in the ceremony.
 	CeremonyListOfficers(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*CeremonyListOfficersResponse, error)
-	// CeremonyEnrollExternalOfficer enrols an officer whose key material
-	// lives outside the daemon. Exactly one of cert_pem or pubkey_pem MUST
-	// be supplied.
-	CeremonyEnrollExternalOfficer(ctx context.Context, in *CeremonyEnrollExternalOfficerRequest, opts ...grpc.CallOption) (*CeremonyEnrollExternalOfficerResponse, error)
 }
 
 type ceremonyClient struct {
@@ -114,46 +88,6 @@ func (c *ceremonyClient) CeremonyStatus(ctx context.Context, in *emptypb.Empty, 
 	return out, nil
 }
 
-func (c *ceremonyClient) CeremonyClaimCertBegin(ctx context.Context, in *CeremonyClaimCertBeginRequest, opts ...grpc.CallOption) (*CeremonyClaimCertBeginResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CeremonyClaimCertBeginResponse)
-	err := c.cc.Invoke(ctx, Ceremony_CeremonyClaimCertBegin_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *ceremonyClient) CeremonyClaimCertComplete(ctx context.Context, in *CeremonyClaimCertCompleteRequest, opts ...grpc.CallOption) (*CeremonyClaimCertCompleteResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CeremonyClaimCertCompleteResponse)
-	err := c.cc.Invoke(ctx, Ceremony_CeremonyClaimCertComplete_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *ceremonyClient) CeremonyBeginClaimShare(ctx context.Context, in *CeremonyBeginClaimShareRequest, opts ...grpc.CallOption) (*CeremonyBeginClaimShareResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CeremonyBeginClaimShareResponse)
-	err := c.cc.Invoke(ctx, Ceremony_CeremonyBeginClaimShare_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *ceremonyClient) CeremonyCompleteClaimShare(ctx context.Context, in *CeremonyCompleteClaimShareRequest, opts ...grpc.CallOption) (*CeremonyCompleteClaimShareResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CeremonyCompleteClaimShareResponse)
-	err := c.cc.Invoke(ctx, Ceremony_CeremonyCompleteClaimShare_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *ceremonyClient) CeremonySignCSR(ctx context.Context, in *CeremonySignCSRRequest, opts ...grpc.CallOption) (*CeremonySignCSRResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CeremonySignCSRResponse)
@@ -174,16 +108,6 @@ func (c *ceremonyClient) CeremonyListOfficers(ctx context.Context, in *emptypb.E
 	return out, nil
 }
 
-func (c *ceremonyClient) CeremonyEnrollExternalOfficer(ctx context.Context, in *CeremonyEnrollExternalOfficerRequest, opts ...grpc.CallOption) (*CeremonyEnrollExternalOfficerResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CeremonyEnrollExternalOfficerResponse)
-	err := c.cc.Invoke(ctx, Ceremony_CeremonyEnrollExternalOfficer_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // CeremonyServer is the server API for Ceremony service.
 // All implementations should embed UnimplementedCeremonyServer
 // for forward compatibility.
@@ -198,32 +122,11 @@ type CeremonyServer interface {
 	CeremonyInitialize(context.Context, *CeremonyInitializeRequest) (*CeremonyInitializeResponse, error)
 	// CeremonyStatus reports the current ceremony state and SPKI pin.
 	CeremonyStatus(context.Context, *emptypb.Empty) (*CeremonyStatusResponse, error)
-	// CeremonyClaimCertBegin starts a certificate-claim challenge for an
-	// officer and returns the challenge nonce.
-	CeremonyClaimCertBegin(context.Context, *CeremonyClaimCertBeginRequest) (*CeremonyClaimCertBeginResponse, error)
-	// CeremonyClaimCertComplete completes a certificate claim by submitting
-	// the signed nonce. Returns the issued officer certificate and the CA
-	// chain. The signature is base64-encoded to match the REST contract.
-	CeremonyClaimCertComplete(context.Context, *CeremonyClaimCertCompleteRequest) (*CeremonyClaimCertCompleteResponse, error)
-	// CeremonyBeginClaimShare starts the Shamir share claim handshake for an
-	// officer who has already claimed their certificate. No thumbprint travels
-	// on the wire: the server derives the caller's certificate thumbprint from
-	// the mTLS peer chain, so a client cannot assert an identity.
-	CeremonyBeginClaimShare(context.Context, *CeremonyBeginClaimShareRequest) (*CeremonyBeginClaimShareResponse, error)
-	// CeremonyCompleteClaimShare completes the Shamir share claim handshake by
-	// submitting the signed challenge nonce. The share is released exactly
-	// once, only to the officer whose certificate thumbprint matches the
-	// enrolment record.
-	CeremonyCompleteClaimShare(context.Context, *CeremonyCompleteClaimShareRequest) (*CeremonyCompleteClaimShareResponse, error)
 	// CeremonySignCSR submits a CSR for signing during the ceremony.
 	CeremonySignCSR(context.Context, *CeremonySignCSRRequest) (*CeremonySignCSRResponse, error)
 	// CeremonyListOfficers returns the registry of officers currently
 	// enrolled in the ceremony.
 	CeremonyListOfficers(context.Context, *emptypb.Empty) (*CeremonyListOfficersResponse, error)
-	// CeremonyEnrollExternalOfficer enrols an officer whose key material
-	// lives outside the daemon. Exactly one of cert_pem or pubkey_pem MUST
-	// be supplied.
-	CeremonyEnrollExternalOfficer(context.Context, *CeremonyEnrollExternalOfficerRequest) (*CeremonyEnrollExternalOfficerResponse, error)
 }
 
 // UnimplementedCeremonyServer should be embedded to have
@@ -239,26 +142,11 @@ func (UnimplementedCeremonyServer) CeremonyInitialize(context.Context, *Ceremony
 func (UnimplementedCeremonyServer) CeremonyStatus(context.Context, *emptypb.Empty) (*CeremonyStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CeremonyStatus not implemented")
 }
-func (UnimplementedCeremonyServer) CeremonyClaimCertBegin(context.Context, *CeremonyClaimCertBeginRequest) (*CeremonyClaimCertBeginResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method CeremonyClaimCertBegin not implemented")
-}
-func (UnimplementedCeremonyServer) CeremonyClaimCertComplete(context.Context, *CeremonyClaimCertCompleteRequest) (*CeremonyClaimCertCompleteResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method CeremonyClaimCertComplete not implemented")
-}
-func (UnimplementedCeremonyServer) CeremonyBeginClaimShare(context.Context, *CeremonyBeginClaimShareRequest) (*CeremonyBeginClaimShareResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method CeremonyBeginClaimShare not implemented")
-}
-func (UnimplementedCeremonyServer) CeremonyCompleteClaimShare(context.Context, *CeremonyCompleteClaimShareRequest) (*CeremonyCompleteClaimShareResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method CeremonyCompleteClaimShare not implemented")
-}
 func (UnimplementedCeremonyServer) CeremonySignCSR(context.Context, *CeremonySignCSRRequest) (*CeremonySignCSRResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CeremonySignCSR not implemented")
 }
 func (UnimplementedCeremonyServer) CeremonyListOfficers(context.Context, *emptypb.Empty) (*CeremonyListOfficersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CeremonyListOfficers not implemented")
-}
-func (UnimplementedCeremonyServer) CeremonyEnrollExternalOfficer(context.Context, *CeremonyEnrollExternalOfficerRequest) (*CeremonyEnrollExternalOfficerResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method CeremonyEnrollExternalOfficer not implemented")
 }
 func (UnimplementedCeremonyServer) testEmbeddedByValue() {}
 
@@ -316,78 +204,6 @@ func _Ceremony_CeremonyStatus_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Ceremony_CeremonyClaimCertBegin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CeremonyClaimCertBeginRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CeremonyServer).CeremonyClaimCertBegin(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Ceremony_CeremonyClaimCertBegin_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CeremonyServer).CeremonyClaimCertBegin(ctx, req.(*CeremonyClaimCertBeginRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Ceremony_CeremonyClaimCertComplete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CeremonyClaimCertCompleteRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CeremonyServer).CeremonyClaimCertComplete(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Ceremony_CeremonyClaimCertComplete_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CeremonyServer).CeremonyClaimCertComplete(ctx, req.(*CeremonyClaimCertCompleteRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Ceremony_CeremonyBeginClaimShare_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CeremonyBeginClaimShareRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CeremonyServer).CeremonyBeginClaimShare(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Ceremony_CeremonyBeginClaimShare_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CeremonyServer).CeremonyBeginClaimShare(ctx, req.(*CeremonyBeginClaimShareRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _Ceremony_CeremonyCompleteClaimShare_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CeremonyCompleteClaimShareRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CeremonyServer).CeremonyCompleteClaimShare(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Ceremony_CeremonyCompleteClaimShare_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CeremonyServer).CeremonyCompleteClaimShare(ctx, req.(*CeremonyCompleteClaimShareRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _Ceremony_CeremonySignCSR_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CeremonySignCSRRequest)
 	if err := dec(in); err != nil {
@@ -424,24 +240,6 @@ func _Ceremony_CeremonyListOfficers_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Ceremony_CeremonyEnrollExternalOfficer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CeremonyEnrollExternalOfficerRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CeremonyServer).CeremonyEnrollExternalOfficer(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Ceremony_CeremonyEnrollExternalOfficer_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CeremonyServer).CeremonyEnrollExternalOfficer(ctx, req.(*CeremonyEnrollExternalOfficerRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 // Ceremony_ServiceDesc is the grpc.ServiceDesc for Ceremony service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -458,32 +256,12 @@ var Ceremony_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Ceremony_CeremonyStatus_Handler,
 		},
 		{
-			MethodName: "CeremonyClaimCertBegin",
-			Handler:    _Ceremony_CeremonyClaimCertBegin_Handler,
-		},
-		{
-			MethodName: "CeremonyClaimCertComplete",
-			Handler:    _Ceremony_CeremonyClaimCertComplete_Handler,
-		},
-		{
-			MethodName: "CeremonyBeginClaimShare",
-			Handler:    _Ceremony_CeremonyBeginClaimShare_Handler,
-		},
-		{
-			MethodName: "CeremonyCompleteClaimShare",
-			Handler:    _Ceremony_CeremonyCompleteClaimShare_Handler,
-		},
-		{
 			MethodName: "CeremonySignCSR",
 			Handler:    _Ceremony_CeremonySignCSR_Handler,
 		},
 		{
 			MethodName: "CeremonyListOfficers",
 			Handler:    _Ceremony_CeremonyListOfficers_Handler,
-		},
-		{
-			MethodName: "CeremonyEnrollExternalOfficer",
-			Handler:    _Ceremony_CeremonyEnrollExternalOfficer_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

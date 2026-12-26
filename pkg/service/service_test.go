@@ -2777,6 +2777,12 @@ func (v *vecTransport) DeleteNamespace(ctx context.Context, req *qrdbtransport.D
 	return &qrdbtransport.DeleteNamespaceResponse{Success: true, Timestamp: time.Now().UnixNano()}, nil
 }
 
+// UpdateNamespace completes go-qrdb's VectorClient; no vector service path
+// calls it.
+func (v *vecTransport) UpdateNamespace(context.Context, *qrdbtransport.UpdateNamespaceRequest) (*qrdbtransport.UpdateNamespaceResponse, error) {
+	return nil, stderrors.New("vecTransport: UpdateNamespace not expected")
+}
+
 func (v *vecTransport) ListNamespaces(_ context.Context, _ *qrdbtransport.ListNamespacesRequest) (*qrdbtransport.ListNamespacesResponse, error) {
 	return &qrdbtransport.ListNamespacesResponse{}, nil
 }

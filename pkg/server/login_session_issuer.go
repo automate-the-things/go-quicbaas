@@ -153,8 +153,20 @@ func (i *oidcSessionIssuer) Issue(ctx context.Context, identity *qrdbsdk.Identit
 	if provider == nil {
 		return "", time.Time{}, &LoginCeremonyUnavailableError{}
 	}
+	// The session is the verified identity's, in its tenant. go-qrdb hands the
+	// login request's context here, and on the public login route that names
+	// no tenant, while the user, role and permission reads below are placed
+	// by the context's tenant: bind the identity's so they read the tenant the
+	// login resolved the factor in.
+	if identity.TenantID != "" {
+		ctx = qrdbsdk.ContextWithTenant(ctx, identity.TenantID)
+	}
+	// qrdb names a resolved account by its immutable id; the IAM join resolves
+	// a session subject by the account's tenant-unique username (its email
+	// when it has one), which AccountName returns for a resolved account and
+	// which is the presented name otherwise.
 	session := iam.SessionIdentity{
-		Subject:     identity.Subject,
+		Subject:     identity.AccountName(),
 		TenantID:    identity.TenantID,
 		Roles:       identity.Roles,
 		MFAVerified: true,
@@ -198,6 +210,7 @@ func (i *oidcSessionIssuer) Resolve(ctx context.Context, bearer string) (*qrdbsd
 	}
 	identity := &qrdbsdk.Identity{
 		Subject:  claims.Subject,
+		UserID:   claims.UserID,
 		TenantID: claims.TenantID,
 		Roles:    claims.Roles,
 	}
@@ -205,8 +218,8 @@ func (i *oidcSessionIssuer) Resolve(ctx context.Context, bearer string) (*qrdbsd
 		identity.Metadata = map[string]string{authMethodMetadataKey: claims.AuthMethod}
 	}
 	// sub is the email or username the ceremony authenticated; the account is
-	// the verified uid claim, never sub read as an ID. A token without a uid
-	// marks no account.
+	// the verified uid claim, by which go-qrdb resolves it, never sub read as
+	// an ID. A token without a uid marks no account.
 	return auth.MarkTokenSubject(identity, claims.UserID), nil
 }
 

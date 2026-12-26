@@ -147,7 +147,7 @@ func (s *QRDBRoleStorage) GetRoleByName(ctx context.Context, tenantID, name stri
 	if tr == nil {
 		// Neither a role nor an error breaks the RoleServicer contract.
 		// Refusing it beats dereferencing nil, and beats reading it as an
-		// absence: qrdb's ResolveSystemRoleID falls back to a DERIVED
+		// absence: qrdb's first-boot role resolver falls back to a DERIVED
 		// identifier on not-found, so a silent nil here would bind a grant to
 		// an identifier that may name no role at all.
 		return nil, &dberrors.QBError{

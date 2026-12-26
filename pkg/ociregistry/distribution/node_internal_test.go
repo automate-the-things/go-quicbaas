@@ -18,7 +18,7 @@ func TestUnavailableAttestor_RefusesQuotesAndIssuesNonces(t *testing.T) {
 }
 
 func TestVerifiedWorkloadPolicy(t *testing.T) {
-	const t1 = "spiffe://example.org/tenant/t1/svc/pusher"
+	const t1 = "spiffe://t1/svc/pusher"
 	cases := []struct {
 		name  string
 		input map[string]any
@@ -33,10 +33,11 @@ func TestVerifiedWorkloadPolicy(t *testing.T) {
 		{"a tenant sharing the prefix", map[string]any{"client_id": t1, "repository": "t1x/web", "action": "pull"}, false},
 		{"catalog", map[string]any{"client_id": t1, "requested": "/v2/_catalog"}, false},
 		{"no identity", map[string]any{"repository": "t1/web"}, false},
-		{"identity with no tenant", map[string]any{"client_id": "spiffe://example.org/svc/pusher", "repository": "t1/web"}, false},
-		{"identity that is not SPIFFE", map[string]any{"client_id": "https://example.org/tenant/t1/svc/p", "repository": "t1/web"}, false},
-		{"identity with an empty tenant", map[string]any{"client_id": "spiffe://example.org/tenant//svc/p", "repository": "t1/web"}, false},
-		{"identity with extra segments", map[string]any{"client_id": "spiffe://example.org/tenant/t1/svc/p/q", "repository": "t1/web"}, false},
+		{"identity with no tenant", map[string]any{"client_id": "spiffe:///svc/pusher", "repository": "t1/web"}, false},
+		{"identity that is not SPIFFE", map[string]any{"client_id": "https://t1/svc/p", "repository": "t1/web"}, false},
+		{"identity with an empty name", map[string]any{"client_id": "spiffe://t1/svc/", "repository": "t1/web"}, false},
+		{"identity with extra segments", map[string]any{"client_id": "spiffe://t1/svc/p/q", "repository": "t1/web"}, false},
+		{"identity with a port", map[string]any{"client_id": "spiffe://t1:8443/svc/p", "repository": "t1/web"}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

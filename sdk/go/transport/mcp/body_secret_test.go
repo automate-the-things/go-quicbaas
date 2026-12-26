@@ -31,8 +31,7 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
@@ -325,11 +324,15 @@ func TestBodySecretTools_MCP(t *testing.T) {
 			"qrdb_barrier_shamir_seal_vote", "qrdb_barrier_shamir_initialize",
 			"qrdb_ceremony_enroll_external_officer",
 			"quicbaas_logout", "quicbaas_secrets_store", "quicbaas_secrets_rotate",
-			"quicbaas_agent_account_create", "quicbaas_agent_account_rotate",
-			"quicbaas_ssh_key_import", "quicbaas_kms_import_key",
-			"quicbaas_dynamic_secrets_create_role",
-			"quicbaas_object_admin_create_backend", "quicbaas_object_admin_update_backend",
-			"quicbaas_parameter_set", "quicbaas_parameter_batch_set",
+			"quicbaas_kms_import_key",
+			derivedToolName(pb.AccountService_CreateAccount_FullMethodName),
+			derivedToolName(pb.AccountService_RotateAccountCredential_FullMethodName),
+			derivedToolName(pb.SSHService_ImportSSHKey_FullMethodName),
+			derivedToolName(pb.DynamicSecretsService_CreateRole_FullMethodName),
+			derivedToolName(pb.ObjectStorageAdmin_CreateBackend_FullMethodName),
+			derivedToolName(pb.ObjectStorageAdmin_UpdateBackend_FullMethodName),
+			derivedToolName(pb.ParameterStore_SetParameter_FullMethodName),
+			derivedToolName(pb.ParameterStore_SetParameters_FullMethodName),
 		} {
 			if name == "" || !bodySecretTools[name] {
 				t.Errorf("%q is not in bodySecretTools", name)
@@ -399,6 +402,10 @@ func TestBodySecretTools_CallRPC(t *testing.T) {
 
 	for name, params := range map[string]string{
 		"user PIN argument":           `{"name":"qrdb_barrier_rekey","arguments":{"user_pin":"` + mcpBodySecret + `"}}`,
+		"protojson SO PIN argument":   `{"name":"qrdb_barrier_rekey","arguments":{"soPin":"` + mcpBodySecret + `"}}`,
+		"upper case SO PIN argument":  `{"name":"qrdb_barrier_rekey","arguments":{"SO_PIN":"` + mcpBodySecret + `"}}`,
+		"mixed case password":         `{"name":"qrdb_barrier_rekey","arguments":{"PassWord":"` + mcpBodySecret + `"}}`,
+		"derived refresh token":       `{"name":"qrdb_barrier_rekey","arguments":{"refreshToken":"` + mcpBodySecret + `"}}`,
 		"params are an array":         `["` + mcpBodySecret + `"]`,
 		"arguments are not an object": `{"name":"quicbaas_kv_get","arguments":"` + mcpBodySecret + `"}`,
 	} {
@@ -474,15 +481,6 @@ func TestBodySecretMethods_MCP(t *testing.T) {
 		name string
 		call func(*Transport) error
 	}{
-		{"ShamirSealVote", func(tr *Transport) error {
-			_, err := tr.ShamirSealVote(context.Background(), &qrdbtransport.ShamirSealVoteRequest{Share: mcpBodySecret})
-			return err
-		}},
-		{"CeremonyEnrollExternalOfficer", func(tr *Transport) error {
-			_, err := tr.CeremonyEnrollExternalOfficer(context.Background(), &qrdbtransport.EnrollExternalOfficerRequest{
-				Username: "officer", ShareIndex: 1, AuthFactor: "piv", PubKeyPEM: "public", ShareBytes: secret})
-			return err
-		}},
 		{"Auth Logout", request("quicbaas.Auth", "Logout", &service.LogoutRequest{AccessToken: mcpBodySecret})},
 		{"Secrets Store", request("quicbaas.Secrets", "Store", &secrets.StoreSecretRequest{Path: "app/value", Raw: secret})},
 		{"Secrets Rotate", request("quicbaas.Secrets", "Rotate", &secrets.RotateSecretRequest{SecretID: "s1", NewData: secret})},

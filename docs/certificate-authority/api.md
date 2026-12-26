@@ -54,14 +54,14 @@ MCP tools: `quicbaas_certificate_get_ca`, `quicbaas_certificate_get_tls_config`,
 | `GenerateCRL` | `POST /api/v1/certificate/generatecrl` *(default branch)* | **no** | yes | yes | yes | — |
 | `GetCABundle` | `GET /api/v1/certificate/ca/bundle` | yes | yes | yes | yes | `certs:read` |
 | `GetCACertificate` | `GET /api/v1/certificate/ca` | yes | yes | yes | yes | `certs:read` |
-| `GetTLSConfig` | `POST /api/v1/certificate/tls-config` | yes | yes | yes | yes | `certs:generate` |
+| `GetTLSConfig` | `POST /api/v1/certificate/tls-config` | yes | yes | yes | yes | `certs:issue` |
 | `IsInitialized` | `POST /api/v1/certificate/isinitialized` *(default branch)* | **no** | yes | yes | yes | — |
 | `IsRevoked` | `POST /api/v1/certificate/isrevoked` *(default branch)* | **no** | yes | yes | yes | — |
-| `IssueCertificate` | `POST /api/v1/certificate/issue` | yes | yes | yes | yes | `certs:generate` |
+| `IssueCertificate` | `POST /api/v1/certificate/issue` | yes | yes | yes | yes | `certs:issue` |
 | `ListCertificates` | `GET /api/v1/certificate/ca/list` | yes | yes | yes | yes | `certs:read` |
-| `RevokeCertificate` | `POST /api/v1/certificate/revoke` | yes | yes | yes | yes | `certs:generate` |
-| `SignCSR` | `POST /api/v1/certificate/sign-csr` | yes | yes | yes | yes | `certs:generate` |
-| `VerifyCertificate` | `POST /api/v1/certificate/verify` | yes | yes | yes | yes | `certs:generate` |
+| `RevokeCertificate` | `POST /api/v1/certificate/revoke` | yes | yes | yes | yes | `certs:issue` |
+| `SignCSR` | `POST /api/v1/certificate/sign-csr` | yes | yes | yes | yes | `certs:issue` |
+| `VerifyCertificate` | `POST /api/v1/certificate/verify` | yes | yes | yes | yes | `certs:issue` |
 
 ### `quicbaas.ACME` — SDK package `sdk/go/client/acme`
 
@@ -146,7 +146,7 @@ and [Certificate types](../../../go-xkms/docs/ca/certificate-types.md).
 
 The REST `POST /api/v1/xkms/ca/issue` and `POST /api/v1/xkms/ca/sign` routes
 and the MCP `xkms.ca.issueCert` and `xkms.ca.signCSR` tools need only
-`certs:generate`, which is no grant to mint a workload identity. When a SPIFFE
+`certs:issue`, which is no grant to mint a workload identity. When a SPIFFE
 trust domain is configured, a request whose profile would stamp a service-kind
 (`svc`) SPIFFE ID, such as `server`, is refused with 403 (MCP: forbidden)
 before the CA is called. User-kind (`client`) leaves still issue. Service

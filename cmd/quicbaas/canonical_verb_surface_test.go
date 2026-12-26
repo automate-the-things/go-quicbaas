@@ -41,29 +41,27 @@ import (
 // of go-qrdb's Security Officer distribution model plus the ceremony
 // lifecycle, in the order an operator performs them.
 var canonicalInitVerbs = []string{
-	"initialize",              // run the ceremony (split, seal one share per officer)
-	"status",                  // ceremony state
-	"officer",                 // register / list / status
-	"claim-cert",              // officer claims their issued certificate
-	"claim-share",             // officer claims their share (release-once)
-	"sign-csr",                // SO-authorised CSR signing
-	"enroll-external-officer", // officer whose key material is external
+	"initialize", // run the ceremony (split, seal one share per officer)
+	"status",     // ceremony state
+	"officer",    // register / list
+	"sign-csr",   // SO-authorised CSR signing
 }
 
-// canonicalInitOfficerVerbs is the locked `init officer` sub-surface.
-var canonicalInitOfficerVerbs = []string{"register", "list", "status"}
+// canonicalInitOfficerVerbs is the locked `init officer` sub-surface. It
+// follows go-qrdb's officer group, which has no `status` verb: `list` reads
+// each holder's claim state.
+var canonicalInitOfficerVerbs = []string{"register", "list"}
 
 // canonicalBarrierVerbs is the locked `barrier` surface: the full lifecycle
-// plus the two administrative verbs quicbaas previously lacked.
+// plus enable-encryption. unseal-shares, rekey and root-token served
+// share-based operations go-qrdb removed, and left the CLI with them; init
+// and init-shamir left because go-qrdb brings the system barrier up only
+// through the init ceremony.
 var canonicalBarrierVerbs = []string{
 	"status",
-	"init",
 	"unseal",
-	"unseal-shares",
 	"seal",
-	"rekey",
 	"recovery",
-	"root-token",
 	"enable-encryption",
 }
 
@@ -165,16 +163,11 @@ func TestCanonicalSurface_LoginFactors(t *testing.T) {
 // shareQuorumVerbs are the barrier verbs that collect a QUORUM of share-class
 // secrets. Every one of them must offer both input modes.
 //
-// The list is a path from the `barrier` group, because two of the three are
-// nested. `tenant barrier unseal-share` is deliberately absent: it submits
-// exactly ONE share toward a quorum accumulated server-side, so a
-// newline-delimited file is the wrong shape for it — it takes the share
-// on stdin with --share-stdin instead (TestTenantBarrierUnsealShare_HasAStdinFlag).
-var shareQuorumVerbs = [][]string{
-	{"unseal-shares"},
-	{"root-token"},
-	{"recovery", "recover"},
-}
+// The list is a path from the `barrier` group. It is empty: unseal-shares,
+// root-token and recovery recover served share-based operations go-qrdb
+// removed, and left the CLI with them. A share-quorum verb added later goes
+// here and must carry both flags.
+var shareQuorumVerbs = [][]string{}
 
 // TestCanonicalSurface_BarrierVerbsCarryTheirFlags pins the flags an operator
 // needs. A verb whose required input has no flag cannot be driven, so its

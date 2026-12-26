@@ -448,95 +448,13 @@ message Parameter {
 
 ## MCP Tools
 
-Model Context Protocol tools for AI agent integration.
-
-### quicbaas_parameter_get
-
-Get a single parameter.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "path": {"type": "string", "description": "Parameter path"},
-    "with_decryption": {"type": "boolean", "default": true}
-  },
-  "required": ["path"]
-}
-```
-
-### quicbaas_parameter_set
-
-Create or update a parameter.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "path": {"type": "string"},
-    "value": {"type": "string"},
-    "type": {"type": "string", "enum": ["string", "number", "json", "binary"]},
-    "description": {"type": "string"},
-    "kms_key_id": {"type": "string"},
-    "tags": {"type": "object"},
-    "ttl_seconds": {"type": "integer"},
-    "audit_enabled": {"type": "boolean"}
-  },
-  "required": ["path", "value"]
-}
-```
-
-### quicbaas_parameter_delete
-
-Delete a parameter.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "path": {"type": "string"}
-  },
-  "required": ["path"]
-}
-```
-
-### quicbaas_parameter_list
-
-List parameters by prefix.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "prefix": {"type": "string"},
-    "recursive": {"type": "boolean", "default": true},
-    "limit": {"type": "integer", "default": 100}
-  }
-}
-```
-
-### quicbaas_parameter_search
-
-Search parameters by tags.
-
-**Input Schema:**
-```json
-{
-  "type": "object",
-  "properties": {
-    "tags": {"type": "object"},
-    "prefix": {"type": "string"},
-    "limit": {"type": "integer", "default": 100}
-  },
-  "required": ["tags"]
-}
-```
-
----
+The node derives one MCP tool from each `quicbaas.parameterstore.v1.ParameterStore`
+method above, named `quicbaas_parameterstore_v1_ParameterStore_<Method>`
+(for example `quicbaas_parameterstore_v1_ParameterStore_GetParameter`). A
+tool's arguments are the method's request message in protobuf JSON form
+(`path`, `withDecryption`, ...; a value is base64, as `bytes` is in protobuf
+JSON), its result is the response message in the same form, and it takes the
+method's permission, as the method does on gRPC.
 
 ## Error Codes
 

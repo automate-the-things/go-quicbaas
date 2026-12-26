@@ -77,10 +77,11 @@ func WrapTenant(m iam.TenantManager) *TenantAdapter { return &TenantAdapter{mana
 // ErrSystemTenantMustBePrefix. Returns qrdb.tenant.ErrTenantAlreadyExists
 // when the underlying store reports a duplicate so qrdbfirstboot's
 // idempotent re-run path triggers.
-// The variadic opts match qrdb's firstboot.TenantCreator seam; this
-// adapter translates to quicbaas's own iam.CreateTenantOptions and does
-// not forward them (first-boot does not pass any).
-func (a *TenantAdapter) CreateTenant(ctx context.Context, id, displayName string, isolation qrdbsdk.TenantIsolationType, _ ...qrdbsdk.CreateTenantOption) (*qrdbsdk.ServiceTenantInfo, error) {
+// The variadic opts match qrdb's firstboot.TenantCreator seam and reach the
+// engine's CreateTenant as given (iam.CreateTenantOptions.EngineOptions):
+// qrdb's tenant provisioning names the first-admin binder there, and the
+// engine refuses a tenant created without one.
+func (a *TenantAdapter) CreateTenant(ctx context.Context, id, displayName string, isolation qrdbsdk.TenantIsolationType, engineOpts ...qrdbsdk.CreateTenantOption) (*qrdbsdk.ServiceTenantInfo, error) {
 	if a == nil || a.manager == nil {
 		return nil, &NilDependencyError{Name: "TenantManager"}
 	}
@@ -93,6 +94,7 @@ func (a *TenantAdapter) CreateTenant(ctx context.Context, id, displayName string
 		ID:            id,
 		Name:          displayName,
 		IsolationType: isolation,
+		EngineOptions: engineOpts,
 	}
 	_, err := a.manager.CreateTenant(ctx, opts)
 	if err != nil {
@@ -136,7 +138,7 @@ var (
 // a listing.
 //
 // The absence of a role is reported as qrdb's own *RoleNotFoundError, and that
-// exact type is load-bearing: ResolveSystemRoleID matches it with errors.As to
+// exact type is load-bearing: first-boot's resolver matches it with errors.As to
 // decide "the cluster holds no role of this name yet, use the derived
 // identifier", and treats every OTHER error as a failure to resolve. A
 // broker-shaped not-found would therefore be read as an outage, and any error
@@ -500,6 +502,12 @@ func (a *UserAdapter) GetUserByUsername(ctx context.Context, tenantID, username 
 	}
 	u, err := a.store.GetUserByUsername(ctx, tenantID, username)
 	if err != nil {
+		// qrdb tells "no such user" apart from "could not ask" by its own
+		// not-found type: first boot's binding pre-flight proceeds to create
+		// an admin that is absent and refuses on any other lookup failure.
+		if iam.IsUserNotFound(err) {
+			return nil, &qrdbsdk.UserNotFoundError{Lookup: "username " + username}
+		}
 		return nil, err
 	}
 	return storedUser(u)
@@ -542,6 +550,12 @@ func (a *UserAdapter) CreatedUser() *iam.User {
 // comment) — the authoritative handle on this side is the string UUID of the
 // record this adapter just created, which is what the binding is written
 // against.
+//
+// The bound certificate is how the admin logs in, so the binding also permits
+// certificate login on the account's method policy (IdentityStore.
+// PermitCertificateLogin). first boot checks, before it returns, that the
+// admin could log in by certificate under qrdb's binding posture, and a policy
+// left at CreateUser's webauthn default would refuse.
 func (a *UserAdapter) BindAdminCert(ctx context.Context, tenantID string, qrdbUserID uint64, thumbprint string) error {
 	if a == nil || a.store == nil {
 		return &NilDependencyError{Name: "IdentityStore"}
@@ -562,6 +576,11 @@ func (a *UserAdapter) BindAdminCert(ctx context.Context, tenantID string, qrdbUs
 		return err
 	}
 	a.created = updated
+	permitted, err := a.store.PermitCertificateLogin(ctx, tenantID, a.created.ID)
+	if err != nil {
+		return err
+	}
+	a.created = permitted
 	return nil
 }
 

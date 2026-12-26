@@ -23,13 +23,13 @@ func TestAuthorizeIdentity_PolicyInputCarriesScope(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodDelete, "/v2/t1/web/manifests/latest", nil)
 	req = req.WithContext(WithPolicyScope(req.Context(), PolicyScope{Repository: "t1/web", Action: PolicyActionDelete}))
-	require.NoError(t, h.AuthorizeIdentity(context.Background(), "spiffe://example.org/tenant/t1/svc/a", req))
+	require.NoError(t, h.AuthorizeIdentity(context.Background(), "spiffe://t1/svc/a", req))
 	require.Equal(t, "t1/web", got["repository"])
 	require.Equal(t, PolicyActionDelete, got["action"])
 	require.Equal(t, "/v2/t1/web/manifests/latest", got["requested"])
 	require.Equal(t, http.MethodDelete, got["method"])
 
-	require.NoError(t, h.AuthorizeIdentity(context.Background(), "spiffe://example.org/tenant/t1/svc/a", httptest.NewRequest(http.MethodGet, "/v2/", nil)))
+	require.NoError(t, h.AuthorizeIdentity(context.Background(), "spiffe://t1/svc/a", httptest.NewRequest(http.MethodGet, "/v2/", nil)))
 	require.Equal(t, "", got["repository"])
 	require.Equal(t, "", got["action"])
 }

@@ -16,7 +16,7 @@ package mcp
 import (
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
 
 // =============================================================================
@@ -40,42 +40,9 @@ func TestRunnersForgesToolsExist(t *testing.T) {
 		t.Error("ListRunners has no result decoder: the tool result would not reach the SDK type")
 	}
 
-	// The SDLC tools are named after the noun, not the RPC, so ListForges
-	// needs an explicit entry or the closed-set check refuses it outright.
-	got, ok := sdlcToolName("ListForges")
-	if !ok {
-		t.Fatal("ListForges has no SDLC tool name: the transport refuses the verb before dialling")
-	}
-	if got != "sdlc_forges" {
-		t.Errorf("ListForges maps to the tool %q, but the server registers sdlc_forges", got)
-	}
-	if _, ok := sdlcMCPTransforms["ListForges"]; !ok {
-		t.Error("ListForges has no result decoder: the tool result would not reach the SDK type")
-	}
-}
-
-// TestDecodeMCPSDLCForges decodes the server's tool result into the SDK
-// envelope, preserving the order the server sorted the adapters into.
-func TestDecodeMCPSDLCForges(t *testing.T) {
-	decoded, err := decodeMCPSDLCForges([]byte(`{"forges":["gitea","github"],"count":2}`))
-	if err != nil {
-		t.Fatalf("decodeMCPSDLCForges: %v", err)
-	}
-	forges, ok := decoded.(*sdlc.ListForgesResponse)
-	if !ok {
-		t.Fatalf("got %T, want *sdlc.ListForgesResponse", decoded)
-	}
-	if len(forges.Forges) != 2 || forges.Count != 2 ||
-		forges.Forges[0] != "gitea" || forges.Forges[1] != "github" {
-		t.Fatalf("decoded %+v; the server's sort order must survive", forges)
-	}
-}
-
-// TestDecodeMCPSDLCForgesRejectsGarbage refuses a result that is not the
-// envelope rather than handing the caller a zero value that reads as "this
-// build carries no forge adapters".
-func TestDecodeMCPSDLCForgesRejectsGarbage(t *testing.T) {
-	if _, err := decodeMCPSDLCForges([]byte(`["gitea"]`)); err == nil {
-		t.Fatal("a JSON array decoded as the forges envelope")
+	// ListForges is served on the tool the node derives from
+	// SDLCService.ListForges.
+	if got := ToolName("quicbaas.SDLC", "ListForges"); got != derivedToolName(pb.SDLCService_ListForges_FullMethodName) {
+		t.Errorf("ListForges maps to the tool %q, want the derived ListForges tool", got)
 	}
 }

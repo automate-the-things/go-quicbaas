@@ -166,8 +166,6 @@ type Client interface {
 	// the single canonical SDK entry point for crypto/auth surfaces.
 	SealStore() (QRDBSealStoreClient, error)
 	TenantMgmt() (QRDBTenantClient, error)
-	CustodianGroup() (QRDBCustodianGroupClient, error)
-	Share() (QRDBShareClient, error)
 
 	// go-qrdb's membership constructors and rebalance service (SPEC row
 	// `cluster`, #1649), over the lazily built qrdb sub-client. Membership

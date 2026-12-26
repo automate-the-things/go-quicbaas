@@ -160,11 +160,11 @@ func newFilePIVSession(cfg *localPIVConfig) (localPIVSession, error) {
 	if err != nil {
 		return nil, &PIVLocalSessionError{Op: "init cert storage", Cause: err}
 	}
-	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{
-		Backend:    storageBackend,
-		DEREnabled: true,
-		PEMEnabled: true,
-	})
+	storageDAOs, err := xkmssdk.NewBackendDAOFactory(storageBackend)
+	if err != nil {
+		return nil, &PIVLocalSessionError{Op: "init cert storage", Cause: err}
+	}
+	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: storageDAOs})
 	if err != nil {
 		return nil, &PIVLocalSessionError{Op: "init cert storage", Cause: err}
 	}

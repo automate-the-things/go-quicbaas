@@ -21,13 +21,9 @@
 package server
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
-	"net/http"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -36,7 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -235,31 +231,25 @@ func TestSealedBoot_EmbeddedRefusalHasNoSideEffects(t *testing.T) {
 	assert.Nil(t, srv.sealedWindowFacade)
 }
 
-// driveBarrierInitialize drives the sealed daemon's barrier unsealed through
-// its sealed-window REST listener, as an operator's first-boot initialize
-// does: BarrierInitialize seeds the root key and unseals in one step.
+// driveBarrierInitialize brings the sealed daemon's system barrier up the way
+// the init ceremony does, on the node's system barrier itself: initialize
+// with the passphrase, which unseals it in the same step. The barrier verbs
+// no longer initialize the system barrier (the init ceremony is the only
+// system bootstrap), and the ceremony itself needs a CA or a server
+// certificate these TLS-off tests do not have.
 func driveBarrierInitialize(t *testing.T, srv *Server) {
 	t.Helper()
-	addr := srv.RESTAddr()
-	require.NotNil(t, addr, "sealed-window REST listener must be up")
-	// The body is marshalled from go-qrdb's own request type, not hand-written
-	// JSON, because that type IS the wire format (docs/barrier/api.md, "a
-	// credential is bytes, and the shapes are aliases"). A literal here would
-	// have gone on passing while the handler and the SDK disagreed about
-	// whether `secret` is base64 — which is exactly how go-quicbaas#964 reached
-	// a burn-in node.
-	body, err := json.Marshal(&qrdbtransport.BarrierInitializeRequest{
-		Secret: []byte("sealed-window-e2e-passphrase"),
-	})
-	require.NoError(t, err, "marshal the barrier initialize request")
-	resp, err := http.Post(
-		fmt.Sprintf("http://%s/api/v1/barrier/initialize", addr.String()),
-		"application/json",
-		bytes.NewReader(body),
-	)
-	require.NoError(t, err, "barrier initialize against the sealed-window REST listener")
-	defer func() { _ = resp.Body.Close() }()
-	require.Equal(t, http.StatusNoContent, resp.StatusCode, "barrier initialize must succeed")
+	require.NotNil(t, srv.RESTAddr(), "sealed-window REST listener must be up")
+	registry := srv.qrdbNode.BarrierRegistry()
+	require.NotNil(t, registry, "the sealed node holds its barrier registry")
+	system := registry.SystemBarrier()
+	require.NotNil(t, system, "the registry holds the system barrier")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	creds, err := qrdbsdk.CredentialsFor(ctx, []byte("sealed-window-e2e-passphrase"))
+	require.NoError(t, err, "protect the barrier passphrase")
+	defer creds.Secret.Destroy()
+	require.NoError(t, system.Initialize(ctx, creds), "bring the system barrier up")
 }
 
 // TestSealedBoot_PinnedPortUnsealCompletesFullBoot is the deterministic #139

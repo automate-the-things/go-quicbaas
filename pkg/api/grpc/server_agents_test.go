@@ -128,6 +128,14 @@ func TestAgentCatalogOverGRPC_RefusalsMapToCodes(t *testing.T) {
 	_, err = srv.ListAgents(tenantctx.WithTenant(ctx, "acme"), &pb.ListCatalogAgentsRequest{})
 	assert.NoError(t, err)
 
+	// A pool update that carries no pool is refused.
+	_, err = srv.CreateAgent(ctx, &pb.CreateAgentRequest{TenantId: "acme", Agent: &pb.Agent{Id: "x", Name: "X", Roles: []string{"coding"}, Backend: "claude", Model: "m"}})
+	require.NoError(t, err)
+	_, err = srv.CreateAgentPool(ctx, &pb.CreateAgentPoolRequest{TenantId: "acme", Pool: &pb.AgentPool{Id: "p", Name: "P", Agents: []string{"x"}}})
+	require.NoError(t, err)
+	_, err = srv.UpdateAgentPool(ctx, &pb.UpdateAgentPoolRequest{TenantId: "acme", PoolId: "p"})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "a pool update with no pool: %v", err)
+
 	bare := NewAgentCatalogServer(&grpcTestAgentService{}, createOrchestratorGRPCTestLogger())
 	_, err = bare.ListAgents(ctx, &pb.ListCatalogAgentsRequest{TenantId: "acme"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))

@@ -85,7 +85,9 @@ func (h *tpmPolicyHandler) handleRequest(ctx context.Context, method string, req
 		case "TPMPolicyGet":
 			resp, err = h.svc.TPMPolicyGet(ctx, r)
 		case "TPMPolicyUpdate":
-			resp, err = h.svc.TPMPolicyUpdate(ctx, r)
+			// The SDK's update names a policy and re-captures every branch;
+			// the branch update from signed reference values is not offered.
+			resp, err = h.svc.TPMPolicyUpdate(ctx, &xkmstransport.TPMPolicyUpdateRequest{TenantID: r.TenantID, Name: r.Name})
 		default:
 			resp, err = h.svc.TPMPolicyRevoke(ctx, r)
 		}

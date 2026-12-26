@@ -122,7 +122,7 @@ func buildBootstrapCeremonyServices(logger *slog.Logger, dataDir string) (*Cerem
 	ceremonyCfg := &qrdbsdk.CeremonyConfig{
 		DataDir: dataDir,
 	}
-	ceremonyCore, err := qrdbsdk.NewCeremonyService(ceremonyCfg, barrier, credCore, logger)
+	ceremonyCore, err := qrdbsdk.NewCeremonyService(ceremonyCfg, barrier, logger)
 	if err != nil {
 		return nil, &CeremonyWiringError{Stage: "ceremony-core", Cause: err}
 	}

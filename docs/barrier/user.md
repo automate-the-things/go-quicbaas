@@ -26,7 +26,7 @@ lifecycle: [`../multi-tenancy/`](../multi-tenancy/user.md).
 reassembled.** A Shamir barrier with shares nobody can locate is data you have
 crypto-shredded by accident. Passphrase is simpler and puts the whole barrier
 behind one secret; Shamir splits custody so no single person can unseal alone.
-Neither can be swapped for the other afterwards without a rekey.
+Neither can be swapped for the other afterwards.
 
 ## First run
 
@@ -34,12 +34,11 @@ Neither can be swapped for the other afterwards without a rekey.
 # Where does the barrier stand?
 quicbaas barrier status
 
-# Passphrase strategy:
-quicbaas barrier init
+# The barrier is brought up by the init ceremony:
+quicbaasd init --barrier-strategy passphrase
 
-# Or split custody across officers (at daemon init; the
-# `barrier init-shamir` verb was removed, #1830):
-quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
+# Or split custody across officers (in the sealed window):
+quicbaas init initialize --threshold 2 --so alice:alice.csr --so bob:bob.csr
 ```
 
 `status` is the verb to reach for first, every time. It answers initialised or
@@ -61,14 +60,6 @@ printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
 `QUICBAAS_BARRIER_PASSPHRASE` works too, and `--passphrase` still works for
 local development. Precedence is stdin, then the environment, then the flag.
 
-Shamir — each officer contributes, and nothing happens until the threshold is
-met:
-
-```bash
-quicbaas barrier unseal-shares
-quicbaas barrier status        # watch the share count climb
-```
-
 A restart always leaves the barrier sealed. That is not a failure state; it is
 the property you bought.
 
@@ -82,17 +73,6 @@ Sealing makes the data unreadable immediately. Use it when you have decided the
 host is compromised and unreadable is better than available. Do not use it to
 "restart cleanly" — you will need the unseal credential to come back.
 
-### Rotate the barrier key
-
-```bash
-printf '%s\n' "$SO_PIN" | quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file -
-```
-
-`--threshold` and `--total` (the M-of-N of the new share set) are required on
-every rekey; repeat the current values to keep the layout. Rekey re-wraps the barrier under new key material. Do it on a schedule, and do
-it after any event that might have exposed the unseal credential. Redistribute
-new Shamir shares as part of the same operation, not afterwards.
-
 ### Prepare for losing the credential
 
 ```bash
@@ -103,20 +83,6 @@ quicbaas barrier recovery status
 Generate the recovery material **before** you need it and store it somewhere
 that survives the loss you are insuring against. Recovery material stored on the
 same host as the barrier insures nothing.
-
-```bash
-quicbaas barrier recovery recover
-```
-
-### Issue a root token
-
-```bash
-quicbaas barrier root-token
-```
-
-A root token is an emergency credential. Generate one for a specific incident,
-use it, and revoke it. A standing root token defeats every other access control
-in the system.
 
 ### Turn on encryption for a database
 

@@ -7239,7 +7239,7 @@ func TestNewAuditLogger_AcceptsMinimumLengthSignKey(t *testing.T) {
 		Resource:  "data",
 		Result:    ResultSuccess,
 	}
-	sig, err := al.signEvent(event)
+	sig, err := al.signEvent(context.Background(), event)
 	require.NoError(t, err)
 	require.NotEmpty(t, sig)
 
@@ -7469,7 +7469,7 @@ func TestAuditLogger_VerifySignature(t *testing.T) {
 	}
 
 	// Sign the event
-	sig, err := al.signEvent(event)
+	sig, err := al.signEvent(context.Background(), event)
 	require.NoError(t, err)
 	event.Signature = sig
 
@@ -7798,7 +7798,7 @@ func TestAuditLogger_LogSignatureGeneration(t *testing.T) {
 	}
 
 	// Manually generate signature
-	sig, err := al.signEvent(event)
+	sig, err := al.signEvent(context.Background(), event)
 	require.NoError(t, err)
 
 	// Verify it's a valid hex string

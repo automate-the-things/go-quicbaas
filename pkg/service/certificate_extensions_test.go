@@ -262,7 +262,8 @@ func TestCertificateService_IssueDeviceIdentity_IsConfinedToTheCallerTenant(t *t
 	_, err = newExtService(t, systemStub).IssueDeviceIdentity(systemTenantCtx(), systemReq)
 	require.NoError(t, err, "the system tenant still issues device identities")
 	require.NotNil(t, systemStub.issuedReq)
-	assert.Empty(t, systemStub.issuedReq.TenantID)
+	assert.Equal(t, tenantctx.SystemTenantID, systemStub.issuedReq.TenantID,
+		"the system tenant's device identity names the system tenant to the CA")
 
 	for name, ctx := range map[string]context.Context{
 		"system caller":  systemTenantCtx(),

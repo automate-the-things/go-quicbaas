@@ -112,8 +112,9 @@ func NewIAMHeartbeatRecoverer(deps IAMHeartbeatRecovererDeps) (*IAMHeartbeatReco
 
 // Recover walks the recovery decision tree:
 //
-//  1. Extract & validate the mTLS peer certificate (fleetnodecert.Check:
-//     the CN as its name, clientAuth and serverAuth). Missing/invalid →
+//  1. Extract & validate the mTLS peer certificate (SPIFFE kind svc,
+//     fleetnodecert.Check: the CN as its name, clientAuth and serverAuth,
+//     and the CA's fleet node record for the tenant). Missing/invalid →
 //     return false.
 //  2. Read the certificate tenant from the subject OU (#1388). Missing,
 //     not matching the supplied tenantID, or disagreeing with the SPIFFE
@@ -135,6 +136,16 @@ func (h *IAMHeartbeatRecoverer) Recover(ctx context.Context, r *http.Request, te
 
 	peer, err := validateRecoveryPeerCert(r.TLS.PeerCertificates[0])
 	if err != nil {
+		h.logger.Warnf("agent heartbeat recover: cert validation failed: agent=%s tenant=%s: %v",
+			nodeID, tenantID, err)
+		return false
+	}
+	// Only a certificate the control plane's CA recorded as a fleet node of
+	// this tenant recovers a node, as only such a certificate enrols one.
+	if err := checkFleetNodeCertRecorded(ctx, h.registrar, tenantID, peer); err != nil {
+		if errors.Is(err, errInvalidPeerOU) {
+			err = ErrHeartbeatRecoverInvalidPeerOU
+		}
 		h.logger.Warnf("agent heartbeat recover: cert validation failed: agent=%s tenant=%s: %v",
 			nodeID, tenantID, err)
 		return false
@@ -218,15 +229,18 @@ func recoveredNodeMetadata(payload *heartbeatBody, peer *x509.Certificate) map[s
 	return mergeRegisterMetadata(req, peer)
 }
 
-// validateRecoveryPeerCert applies the fleet node certificate check (fleetnodecert.Check) the mTLS register handler applies, so a cert that was minted for any
+// validateRecoveryPeerCert applies the service-principal kind and the fleet
+// node certificate check (fleetnodecert.Check) the mTLS register handler
+// applies, so a cert that was minted for any
 // other purpose cannot drive a recovery. Returns the cert verbatim on
 // success.
 func validateRecoveryPeerCert(peer *x509.Certificate) (*x509.Certificate, error) {
 	if peer == nil {
 		return nil, ErrHeartbeatRecoverNoPeerCert
 	}
-	// The subject OU carries the tenant (#1388), not a role stamp: Recover
-	// reads it, and checks the SPIFFE SAN's tenant and kind against it.
+	if !namesServicePrincipal(peer) {
+		return nil, ErrHeartbeatRecoverInvalidPeerOU
+	}
 	if err := fleetnodecert.Check(peer, peer.Subject.CommonName); err != nil {
 		return nil, fmt.Errorf("agent heartbeat recover: %w", err)
 	}
@@ -378,6 +392,10 @@ var ErrHeartbeatRecoverNoLogger = errors.New("agent heartbeat recover: logger re
 // ErrHeartbeatRecoverNoPeerCert indicates the request did not present
 // any mTLS peer certificate; recovery cannot authenticate the fleet node.
 var ErrHeartbeatRecoverNoPeerCert = errors.New("agent heartbeat recover: missing mTLS peer certificate")
+
+// ErrHeartbeatRecoverInvalidPeerOU indicates the peer cert names no service
+// principal, or the control plane's CA did not record it as a fleet node.
+var ErrHeartbeatRecoverInvalidPeerOU = errors.New("agent heartbeat recover: peer certificate is not a fleet node certificate this control plane's CA recorded")
 
 // ErrHeartbeatRecoverIdentityMismatch indicates the cert's
 // (tenant, CN) pair does not derive the supplied nodeID via

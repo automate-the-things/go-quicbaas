@@ -287,3 +287,66 @@ func TestPromptServer_PermissionIsEnforced(t *testing.T) {
 		}
 	}
 }
+
+// TestPromptServer_MissingMarkerNamesTheMarker pins that a body refused for
+// lacking the set's required marker names the marker in its status.
+func TestPromptServer_MissingMarkerNamesTheMarker(t *testing.T) {
+	srv, _ := promptRig(t)
+	_, err := srv.PutPrompt(promptCtx(pt.Tenant), &pb.PutPromptRequest{
+		Address: charterAt("tenant"), Content: "no marker here", Note: pt.Note,
+	})
+	require.Error(t, err)
+	require.Contains(t, status.Convert(err).Message(), pt.Marker)
+}
+
+// TestPromptServer_TenantMismatchIsRefused pins that every method refuses an
+// address naming another tenant than the caller's, and a caller with no
+// tenant, while an address naming the caller's own tenant is served.
+func TestPromptServer_TenantMismatchIsRefused(t *testing.T) {
+	srv, _ := promptRig(t)
+	calls := map[string]func(ctx context.Context, addr *pb.PromptAddress) error{
+		"ListPrompts": func(ctx context.Context, addr *pb.PromptAddress) error {
+			_, err := srv.ListPrompts(ctx, &pb.ListPromptsRequest{TenantId: addr.GetTenantId(), Scope: addr.GetScope(), Set: addr.GetSet()})
+			return err
+		},
+		"GetPrompt": func(ctx context.Context, addr *pb.PromptAddress) error {
+			_, err := srv.GetPrompt(ctx, &pb.GetPromptRequest{Address: addr})
+			return err
+		},
+		"GetEffectivePrompt": func(ctx context.Context, addr *pb.PromptAddress) error {
+			_, err := srv.GetEffectivePrompt(ctx, addr)
+			return err
+		},
+		"DiffPrompt": func(ctx context.Context, addr *pb.PromptAddress) error {
+			_, err := srv.DiffPrompt(ctx, addr)
+			return err
+		},
+		"GetPromptHistory": func(ctx context.Context, addr *pb.PromptAddress) error {
+			_, err := srv.GetPromptHistory(ctx, addr)
+			return err
+		},
+		"PutPrompt": func(ctx context.Context, addr *pb.PromptAddress) error {
+			_, err := srv.PutPrompt(ctx, &pb.PutPromptRequest{Address: addr, Content: promptGRPCEdited, Note: "n"})
+			return err
+		},
+		"RollbackPrompt": func(ctx context.Context, addr *pb.PromptAddress) error {
+			_, err := srv.RollbackPrompt(ctx, &pb.RollbackPromptRequest{Address: addr, ToVersion: 1, Note: "n"})
+			return err
+		},
+		"ResetPrompt": func(ctx context.Context, addr *pb.PromptAddress) error {
+			_, err := srv.ResetPrompt(ctx, &pb.ResetPromptRequest{Address: addr, Note: "n"})
+			return err
+		},
+	}
+	require.Len(t, calls, len(pb.PromptService_ServiceDesc.Methods), "a case for every method")
+	for name, call := range calls {
+		other := charterAt("tenant")
+		other.TenantId = "tenant-b"
+		require.Error(t, call(promptCtx(pt.Tenant), other), name)
+		require.Error(t, call(pt.Context(), charterAt("tenant")), name+" without a tenant")
+	}
+	own := charterAt("tenant")
+	own.TenantId = pt.Tenant
+	_, err := srv.GetEffectivePrompt(promptCtx(pt.Tenant), own)
+	require.NoError(t, err)
+}

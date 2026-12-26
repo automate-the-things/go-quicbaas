@@ -396,7 +396,7 @@ filtered out of `tools/list` under the default-deny authorization gate, leaving
 | **Object Storage** | 34 | Objects, admin, transfers, policies |
 | **Vector** | 24 | Upsert, search, namespaces, index rebuild |
 | **Secrets** | 21 | Versioned secrets, rotation, dynamic secrets |
-| **Barrier** | 20 | System and per-tenant barrier init, seal, unseal |
+| **Barrier** | 20 | System barrier seal and unseal; per-tenant barrier init, seal, unseal |
 | **SSH** | 14 | Key and certificate operations |
 | **Crypto** | 13 | Encrypt, decrypt, sign, verify, HMAC, hash |
 | **KV + batch** | 11 | CRUD, range, batch, transactions |
@@ -432,7 +432,7 @@ filtered out of `tools/list` under the default-deny authorization gate, leaving
 {"tool": "quicbaas_vector_search", "arguments": {"namespace": "docs", "vector": [0.1, 0.2], "k": 10}}
 
 // RAG pipeline
-{"tool": "quicbaas_rag_query", "arguments": {"query": "How does Raft work?", "namespace": "docs", "top_k": 10}}
+{"tool": "quicbaas_rag_v1_RAGService_Query", "arguments": {"query": "How does Raft work?", "namespace": "docs", "topK": 10}}
 
 // KMS operations
 {"tool": "quicbaas_kms_generate_key", "arguments": {"name": "my-key", "algorithm": "AES-256-GCM"}}
@@ -447,7 +447,7 @@ filtered out of `tools/list` under the default-deny authorization gate, leaving
 {"tool": "quicbaas_iam_admin_check_permission", "arguments": {"user_id": "usr-1", "permission": "user:create"}}
 
 // Scheduler
-{"tool": "quicbaas_scheduler_create_job", "arguments": {"name": "backup", "type": "recurring", "schedule": "0 2 * * *", "handler": "backup"}}
+{"tool": "quicbaas_scheduler_v1_SchedulerService_CreateJob", "arguments": {"name": "backup", "type": "JOB_TYPE_RECURRING", "schedule": "0 2 * * *", "handler": "backup"}}
 ```
 
 ## Performance

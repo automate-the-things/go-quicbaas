@@ -98,7 +98,12 @@ func startDialNode(t *testing.T, srv *Server, clientCAs *x509.CertPool) *dialNod
 	})
 	require.NoError(t, err)
 	t.Cleanup(issued.PrivateKey.Destroy)
-	cert, err := tls.X509KeyPair(issued.CertPEM, append([]byte(nil), issued.PrivateKey.Bytes()...))
+	var cert tls.Certificate
+	err = issued.PrivateKey.WithBytes(func(key []byte) error {
+		var pairErr error
+		cert, pairErr = tls.X509KeyPair(issued.CertPEM, append([]byte(nil), key...))
+		return pairErr
+	})
 	require.NoError(t, err)
 	if clientCAs == nil {
 		clientCAs = x509.NewCertPool()

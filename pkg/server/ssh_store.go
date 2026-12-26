@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
@@ -114,10 +115,18 @@ func (s *Server) buildSSHClient() (xkmsssh.Client, error) {
 	if err != nil {
 		return nil, &SSHStoreBuildError{Op: "backend provider", Err: err}
 	}
-	if err := s.migrateLegacySSHStore(sealed, provider); err != nil {
+	daos, err := xkmssdk.NewBackendDAOFactory(sealed)
+	if err != nil {
+		return nil, &SSHStoreBuildError{Op: "sealed storage", Err: err}
+	}
+	if err := s.migrateLegacySSHStore(daos, provider); err != nil {
 		return nil, err
 	}
-	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: sealed, BackendProvider: provider})
+	stores, err := xkmsssh.NewStores(daos)
+	if err != nil {
+		return nil, &SSHStoreBuildError{Op: "sealed stores", Err: err}
+	}
+	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Stores: stores, BackendProvider: provider})
 	if err != nil {
 		return nil, &SSHStoreBuildError{Op: "embedded client", Err: err}
 	}
@@ -149,8 +158,8 @@ func (s *Server) sshSealedBackend() (xkmssdk.StorageBackend, error) {
 }
 
 // migrateLegacySSHStore moves a legacy plaintext store under the data dir into
-// sealed and destroys it, logging what moved.
-func (s *Server) migrateLegacySSHStore(sealed xkmssdk.StorageBackend, provider xkmsssh.BackendProvider) error {
+// the sealed stores daos serves and destroys it, logging what moved.
+func (s *Server) migrateLegacySSHStore(daos *qrdbsdk.DAOFactory, provider xkmsssh.BackendProvider) error {
 	dataDir := s.config.Storage.DataDir
 	if dataDir == "" {
 		return nil
@@ -159,7 +168,7 @@ func (s *Server) migrateLegacySSHStore(sealed xkmssdk.StorageBackend, provider x
 	defer cancel()
 
 	legacyDir := sshstore.LegacyDir(dataDir)
-	report, err := sshstore.MigrateLegacy(ctx, legacyDir, sealed, provider)
+	report, err := sshstore.MigrateLegacy(ctx, legacyDir, daos, provider)
 	if err != nil {
 		return &SSHStoreMigrationError{LegacyDir: legacyDir, Err: err}
 	}

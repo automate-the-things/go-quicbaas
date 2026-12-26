@@ -42,7 +42,8 @@ func TestWrite_ProducesAUsableClientIdentity(t *testing.T) {
 	require.NoError(t, err)
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	require.NoError(t, err)
-	assert.Equal(t, []string{"agents"}, leaf.Subject.OrganizationalUnit)
+	// The CA stamps the tenant as the leaf's first OU, replacing the CSR's.
+	assert.Equal(t, []string{"tenant-test"}, leaf.Subject.OrganizationalUnit)
 	assert.Equal(t, []string{"tenant-test"}, leaf.Subject.Organization)
 	assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, leaf.ExtKeyUsage)
 

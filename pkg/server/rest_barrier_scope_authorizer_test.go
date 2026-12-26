@@ -41,9 +41,9 @@ func revokedRoleToken(t *testing.T, f attributeDenyFixture) *qrdbsdk.Identity {
 	ctx := context.Background()
 	roles := iam.NewIdentityStore(iam.IdentityStoreOptions{
 		UserStorage: iam.NewMemoryStorage(),
-		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode))),
+		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode), nil)),
 	})
-	_, err := roles.CreateRole(ctx, "acme", iam.CreateRoleOptions{
+	_, err := roles.CreateRole(roleWriterContext(ctx, "acme", "kv:put"), "acme", iam.CreateRoleOptions{
 		ID: revokedRoleWriter, Name: revokedRoleWriter, Permissions: []string{"kv:put"},
 	})
 	require.NoError(t, err)
@@ -198,6 +198,21 @@ func TestRESTBarrierScopeAuthorizer_StoredUserOutageIsUnavailable(t *testing.T) 
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("Authorize = %v, want BarrierScopeAuthorizerUnavailableError", err)
 	}
+}
+
+// A certificate caller's account was loaded, group roles included, while the
+// request was authenticated, so its decision is the node's alone: no stored
+// user is read, here with no identity store to read one from.
+func TestRESTBarrierScopeAuthorizer_CertificateCallerIsDecidedOnce(t *testing.T) {
+	inner := &recordingAuthorizer{}
+	authz := &restBarrierScopeAuthorizer{server: serverWithNodeAuthorizer(inner)}
+	identity := &qrdbsdk.Identity{TenantID: "acme", Roles: []string{"group-role"}}
+	identity.BindUser(42, "carol")
+	require.Equal(t, uint64(42), auth.SubjectFromIdentity(identity).UserID)
+
+	require.NoError(t, authz.Authorize(context.Background(), identity, "seal", "enable_encryption"))
+	assert.Equal(t, 1, inner.calls)
+	assert.Same(t, identity, inner.identity)
 }
 
 // The node is resolved per call, not at construction: an adapter built before

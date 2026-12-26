@@ -232,7 +232,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerObjectStorageTools()
 
 	// Register object storage admin tools
-	r.registerObjectStorageAdminTools()
 
 	// Register object transfer tools
 	r.registerObjectTransferTools()
@@ -243,43 +242,13 @@ func (r *ToolRegistry) registerTools() {
 	// Register Ollama tools
 	r.registerOllamaTools()
 
-	// Register RAG tools
-	r.registerRAGTools()
-
-	// Register Embedding tools
-	r.registerEmbeddingTools()
-
 	// Register Certificate tools
 	r.registerCertificateTools()
 	r.registerTrustTools()
-	r.registerAttestationTools()
 	r.registerRegistryTools()
-	r.registerServicesTools()
 
-	// Register Dynamic Secrets tools
-	r.registerDynamicSecretsTools()
-
-	// Register Parameter Store tools
-	r.registerParameterTools()
-
-	// Register Project tools
-	r.registerProjectTools()
-	r.registerSDLCTools()
-	r.registerPromptTools()
-
-	// Register pooled provider account tools
-	r.registerAccountTools()
 	r.registerCostSettingsTools()
-	r.registerAgentCatalogTools()
 	r.registerPolicyDocumentTools()
-	r.registerSSHTools()
-
-	// Register Scheduler tools
-	r.registerSchedulerTools()
-	r.registerPlacementTools()
-
-	// Register Messaging tools
-	r.registerMsgTools()
 
 	// Register Vector Database tools
 	r.registerVectorTools()
@@ -1306,26 +1275,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 	case "quicbaas_object_set_tenant_quotas":
 		return r.executeObjectSetTenantQuotas(ctx, args)
 
-	// Object Storage Admin Operations
-	case "quicbaas_object_admin_create_backend":
-		return r.executeObjectAdminCreateBackend(ctx, args)
-	case "quicbaas_object_admin_update_backend":
-		return r.executeObjectAdminUpdateBackend(ctx, args)
-	case "quicbaas_object_admin_delete_backend":
-		return r.executeObjectAdminDeleteBackend(ctx, args)
-	case "quicbaas_object_admin_set_backend_status":
-		return r.executeObjectAdminSetBackendStatus(ctx, args)
-	case "quicbaas_object_admin_get_storage_stats":
-		return r.executeObjectAdminGetStorageStats(ctx, args)
-	case "quicbaas_object_admin_run_gc":
-		return r.executeObjectAdminRunGC(ctx, args)
-	case "quicbaas_object_admin_get_gc_progress":
-		return r.executeObjectAdminGetGCProgress(ctx, args)
-	case "quicbaas_object_admin_repair_object":
-		return r.executeObjectAdminRepairObject(ctx, args)
-	case "quicbaas_object_admin_compact_backend":
-		return r.executeObjectAdminCompactBackend(ctx, args)
-
 	// Object Transfer Operations
 	case "quicbaas_object_transfer_fetch":
 		return r.executeObjectTransferFetch(ctx, args)
@@ -1343,44 +1292,11 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 			return r.executeVectorTool(ctx, name, args)
 		}
 
-		// Check if it's a Project tool
-		if isProjectTool(name) {
-			return r.executeProjectTool(ctx, name, args)
-		}
-
-		// SDLC module: forge bindings and deliveries
-		if isSDLCTool(name) {
-			return r.executeSDLCTool(ctx, name, args)
-		}
-		if isPromptTool(name) {
-			return r.executePromptTool(ctx, name, args)
-		}
-
-		// Check if it's a pooled provider account tool
-		if isSSHTool(name) {
-			return r.executeSSHTool(ctx, name, args)
-		}
-		if isAccountTool(name) {
-			return r.executeAccountTool(ctx, name, args)
-		}
 		if isCostSettingsTool(name) {
 			return r.executeCostSettingsTool(ctx, name, args)
 		}
-		if isAgentCatalogTool(name) {
-			return r.executeAgentCatalogTool(ctx, name, args)
-		}
 		if isPolicyDocumentTool(name) {
 			return r.executePolicyDocumentTool(ctx, name, args)
-		}
-
-		// Check if it's a scheduler placement tool
-		if isPlacementTool(name) {
-			return r.executePlacementTool(ctx, name, args)
-		}
-
-		// Check if it's a Scheduler tool
-		if isSchedulerTool(name) {
-			return r.executeSchedulerTool(ctx, name, args)
 		}
 
 		// Check if it's a TimeSeries tool
@@ -1393,16 +1309,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 			return r.executeOllamaTool(ctx, name, args)
 		}
 
-		// Check if it's a RAG tool
-		if isRAGTool(name) {
-			return r.executeRAGTool(ctx, name, args)
-		}
-
-		// Check if it's an Embedding tool
-		if isEmbeddingTool(name) {
-			return r.executeEmbeddingTool(ctx, name, args)
-		}
-
 		// Check if it's a Certificate tool
 		if isCertificateTool(name) {
 			return r.executeCertificateTool(ctx, name, args)
@@ -1413,39 +1319,14 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 			return r.executeTrustTool(ctx, name, args)
 		}
 
-		// Check if it's an Attestation tool (xkms statement/chain
-		// verification + the container attestation seam)
-		if isAttestationTool(name) {
-			return r.executeAttestationTool(ctx, name, args)
-		}
-
 		// Check if it's a service registry tool
 		if isRegistryTool(name) {
 			return r.executeRegistryTool(ctx, name, args)
-		}
-		// Check if it's a service plane tool
-		if isServicesTool(name) {
-			return r.executeServicesTool(ctx, name, args)
-		}
-
-		// Check if it's a Dynamic Secrets tool
-		if isDynamicSecretsTool(name) {
-			return r.executeDynamicSecretsTool(ctx, name, args)
-		}
-
-		// Check if it's a Parameter Store tool
-		if isParameterTool(name) {
-			return r.executeParameterTool(ctx, name, args)
 		}
 
 		// Check if it's an Object Transfer tool
 		if isObjectTransferTool(name) {
 			return r.executeObjectTransferTool(ctx, name, args)
-		}
-
-		// Check if it is a Messaging tool
-		if isMsgTool(name) {
-			return r.executeMsgTool(ctx, name, args)
 		}
 
 		// Check if it is an XKMS-compatible tool

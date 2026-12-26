@@ -142,14 +142,17 @@ func passkeyLogin(ctx context.Context, c quicbaas.Client, adapter *webauthnclien
 	if err != nil {
 		return nil, err
 	}
+	rawCredentialID, err := base64.RawURLEncoding.DecodeString(credentialID)
+	if err != nil {
+		return nil, err
+	}
 	return auth.FinishLogin(ctx, qrdbtransport.FinishLoginRequest{
 		SessionID: begin.SessionID,
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte(credentialID),
+		LookupKey: rawCredentialID,
 		Signature: assertion,
 		MethodMetadata: map[string]string{
-			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": credentialID,
+			"session_id": begin.ChallengeMetadata["session_id"],
 		},
 	})
 }
@@ -286,7 +289,9 @@ func TestAdminFactors_PIVEnrollsThenLogsIn(t *testing.T) {
 
 			mem, err := xkmssdk.NewMemoryBackend()
 			require.NoError(t, err, "memory backend")
-			slots, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{Backend: mem, PEMEnabled: true})
+			daos, err := xkmssdk.NewBackendDAOFactory(mem)
+			require.NoError(t, err, "PIV certificate record DAOs")
+			slots, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: daos})
 			require.NoError(t, err, "PIV certificate store")
 			card := xkmssdk.NewSoftwarePIVKeyGenerator()
 

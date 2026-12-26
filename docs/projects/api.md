@@ -10,24 +10,24 @@
 
 One permission per operation, identical on every transport. REST takes it from
 `pkg/api/rest/routes_permissions_generated.go`, gRPC from the
-`(qrdb.v1.permission)` option in `api/proto/project.proto`, MCP from
-`pkg/api/mcp/authz_qrdb.go`.
+`(qrdb.v1.permission)` option in `api/proto/project.proto`, and MCP serves the
+tools derived from those methods under the same option.
 
 | Operation | Permission | REST | gRPC (`ProjectService`) | MCP tool |
 | --- | --- | --- | --- | --- |
-| Create | `project:create` | `POST /api/v1/projects/` | `CreateProject` | `project_create` |
-| Get | `project:read` | `GET /api/v1/projects/{id}` | `GetProject` | `project_get` |
-| Get by name | `project:read` | `GET /api/v1/projects/by-name/{name}` | `GetProjectByName` | `project_get_by_name` |
-| List | `project:list` | `GET /api/v1/projects/` | `ListProjects` | `project_list` |
-| Update (incl. park, resume) | `project:update` | `PUT /api/v1/projects/{id}` | `UpdateProject` | `project_update` |
-| Delete | `project:delete` | `DELETE /api/v1/projects/{id}` | `DeleteProject` | `project_delete` |
-| Grant role | `project:grant` | `PUT /api/v1/projects/{id}/permissions/{node_id}` | `GrantFleetNodeRole` | `project_grant_fleet_node` |
-| Revoke role | `project:revoke` | `DELETE /api/v1/projects/{id}/permissions/{node_id}` | `RevokeFleetNodeRole` | `project_revoke_fleet_node` |
+| Create | `project:create` | `POST /api/v1/projects/` | `CreateProject` | `quicbaas_project_v1_ProjectService_CreateProject` |
+| Get | `project:read` | `GET /api/v1/projects/{id}` | `GetProject` | `quicbaas_project_v1_ProjectService_GetProject` |
+| Get by name | `project:read` | `GET /api/v1/projects/by-name/{name}` | `GetProjectByName` | `quicbaas_project_v1_ProjectService_GetProjectByName` |
+| List | `project:list` | `GET /api/v1/projects/` | `ListProjects` | `quicbaas_project_v1_ProjectService_ListProjects` |
+| Update (incl. park, resume) | `project:update` | `PUT /api/v1/projects/{id}` | `UpdateProject` | `quicbaas_project_v1_ProjectService_UpdateProject` |
+| Delete | `project:delete` | `DELETE /api/v1/projects/{id}` | `DeleteProject` | `quicbaas_project_v1_ProjectService_DeleteProject` |
+| Grant role | `project:grant` | `PUT /api/v1/projects/{id}/permissions/{node_id}` | `GrantFleetNodeRole` | `quicbaas_project_v1_ProjectService_GrantFleetNodeRole` |
+| Revoke role | `project:revoke` | `DELETE /api/v1/projects/{id}/permissions/{node_id}` | `RevokeFleetNodeRole` | `quicbaas_project_v1_ProjectService_RevokeFleetNodeRole` |
 
 Transports: REST is `pkg/api/rest/handlers_project.go` (routes in
 `routes.go`); QUIC serves the same REST surface over HTTP/3; gRPC is
 `pkg/api/grpc/server_project.go`; Unix is the gRPC wire over a domain socket;
-MCP is `pkg/api/mcp/project_tools.go` and `fleet_admin_tools.go`; the
+MCP is the tools the node derives from `ProjectService`; the
 embedded transport registers all eight SDK methods in-process. The SDK client
 is `sdk/go/client/project` (`quicbaas.Project`).
 
@@ -165,21 +165,11 @@ flat REST keys. `tenant_id` is required on every request; `project_id`,
 
 ## MCP
 
-| Tool | Required arguments | Notes |
-| --- | --- | --- |
-| `project_create` | `tenant_id`, `name` | the flat create keys except `agent_roles` and `metadata`; grant roles with `project_grant_fleet_node` |
-| `project_get` | `tenant_id`, `project_id` | |
-| `project_list` | `tenant_id` | `limit` (default 25, max 100), `offset`, `sort`, `q` (matches id and name); newest first |
-| `project_update` | `tenant_id`, `project_id` | the flat update keys, including `parked` and the retirement keys |
-| `project_delete` | `tenant_id`, `project_id` | |
-| `project_grant_fleet_node` | `tenant_id`, `project_id`, `node_id`, `role` | `role` ∈ `lead`, `worker`, `observer`, `denied` |
-| `project_revoke_fleet_node` | `tenant_id`, `project_id`, `node_id` | sets `denied` |
-
-The update handler reads more keys than its input schema advertises (for
-example `gpu_minutes`, `max_concurrency`, `spend`, `host_affinity`,
-`agent_roles`); a client driven by the schema alone will not offer them.
-There is no get-by-name tool, and the SDK's MCP transport answers
-`GetByName` with `Unimplemented`.
+MCP serves one tool per `ProjectService` method, derived from the method
+(`quicbaas_project_v1_ProjectService_<Method>`): its arguments are the gRPC
+request message in protobuf JSON form, its result the response message, and
+it is authorized by the method's declared permission, as on gRPC. The SDK's
+MCP transport calls these tools for every Project verb.
 
 ## Errors
 

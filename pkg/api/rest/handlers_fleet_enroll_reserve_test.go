@@ -39,6 +39,7 @@ import (
 // every registration with registerErr, and counts the reservations,
 // releases and registrations it was asked for.
 type reservingRegistrar struct {
+	fleetNodeCertRecords
 	reserveErr    error
 	registerErr   error
 	reservations  int
@@ -91,6 +92,7 @@ func TestHandleFleetEnroll_UncheckedReservationWritesNothing(t *testing.T) {
 
 	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-07")
 	w := f.postRegister(t, cert)
+	// 3433 open question 7
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, "register body: %s", w.Body.String())
 	require.Equal(t, 1, registrar.reservations)
 	require.Zero(t, registrar.registrations, "a refused enrolment must not reach the registration")
@@ -114,6 +116,7 @@ func TestHandleFleetEnroll_FailureAfterReservationReleasesNames(t *testing.T) {
 
 	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-08")
 	w := f.postRegister(t, cert)
+	// 3433 open question 7
 	require.Equal(t, http.StatusConflict, w.Code, "register body: %s", w.Body.String())
 	require.Equal(t, 1, registrar.reservations)
 	require.Equal(t, 1, registrar.registrations)
@@ -142,6 +145,7 @@ func TestHandleFleetEnroll_TakenNameWritesNothing(t *testing.T) {
 
 	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-05")
 	w := f.postRegister(t, cert)
+	// 3433 open question 7
 	require.Equal(t, http.StatusConflict, w.Code, "register body: %s", w.Body.String())
 	require.Contains(t, w.Body.String(), "agent_name_conflict")
 	require.Equal(t, 1, registrar.reservations)

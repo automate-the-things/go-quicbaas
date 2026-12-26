@@ -458,7 +458,7 @@ func TestWriteOrchestratorDaemonClient_MkdirAllFails(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestFirstBootBootstrap_PIVBootstrapPath_SkipsBanner(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	c := buildTestIAMComponents(t)
 
 	// Write a valid PEM cert to the configured PIV path so the bootstrap
@@ -500,7 +500,7 @@ func TestFirstBootBootstrap_PIVBootstrapPath_SkipsBanner(t *testing.T) {
 }
 
 func TestFirstBootBootstrap_PIVBootstrapPath_InvalidCertReturnsTypedError(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	c := buildTestIAMComponents(t)
 	srv.config.Auth.BootstrapAdminPIVCertPath = "/no/such/file.pem"
 

@@ -80,8 +80,8 @@ func toolPerm(p qrdbsdk.Permission) qrdbToolResource {
 //   audit: query, read
 //   backends: list, read
 //   batch: execute
-//   ceremony: claim_cert, claim_share_begin, claim_share_complete, status
-//   certs: generate, list, read, revoke
+//   ceremony: status
+//   certs: issue, list, read, revoke
 //   dynamic_secrets: generate, lease_list, lease_renew, lease_revoke, role_create, role_delete, role_list, role_read
 //   embedding: embed, list_models
 //   index: scan
@@ -112,25 +112,10 @@ func toolPerm(p qrdbsdk.Permission) qrdbToolResource {
 // qrdbToolExactMapping maps exact MCP tool names to the qrdb permission they
 // require. Every value is a registered qrdb permission.
 var qrdbToolExactMapping = map[string]qrdbToolResource{
-	// Service registry. Its own resource family (pkg/permission): register,
-	// renew and deregister carry the write verb, resolve and the watch long
-	// poll the read verb. Values MUST match pkg/api/grpc/authz_mapping.go and
-	// the REST frozen route table.
-	"quicbaas_registry_register":   toolPerm(quicbaaspermission.ServiceRegistryRegister),
-	"quicbaas_registry_renew":      toolPerm(quicbaaspermission.ServiceRegistryRegister),
-	"quicbaas_registry_deregister": toolPerm(quicbaaspermission.ServiceRegistryRegister),
-	"quicbaas_registry_resolve":    toolPerm(quicbaaspermission.ServiceRegistryRead),
-	"quicbaas_registry_watch":      toolPerm(quicbaaspermission.ServiceRegistryRead),
-
-	// Service plane (#1687): the same services:* permissions as gRPC and
-	// the REST frozen route table.
-	"quicbaas_services_deploy":   toolPerm(quicbaaspermission.ServicesDeploy),
-	"quicbaas_services_redeploy": toolPerm(quicbaaspermission.ServicesDeploy),
-	"quicbaas_services_undeploy": toolPerm(quicbaaspermission.ServicesDeploy),
-	"quicbaas_services_start":    toolPerm(quicbaaspermission.ServicesControl),
-	"quicbaas_services_stop":     toolPerm(quicbaaspermission.ServicesControl),
-	"quicbaas_services_resume":   toolPerm(quicbaaspermission.ServicesControl),
-	"quicbaas_services_restart":  toolPerm(quicbaaspermission.ServicesControl),
+	// Service registry: the watch long poll carries the read verb of its own
+	// resource family (pkg/permission), as on gRPC and the REST frozen route
+	// table. The unary verbs are RegistryService's derived tools.
+	"quicbaas_registry_watch": toolPerm(quicbaaspermission.ServiceRegistryRead),
 
 	// KV. The quicbaas_ names here are the ones the registry actually
 	// registers; the quicbaas_get / quicbaas_put / quicbaas_set /
@@ -218,17 +203,11 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// permission; the former "qrdb_barrier" prefix catch-all is gone so an
 	// unmapped future barrier tool is default-denied.
 	"qrdb_barrier_status":                   {"tenant_barrier", "status"},
-	"qrdb_barrier_initialize":               {"tenant_barrier", "init"},
 	"qrdb_barrier_unseal":                   {"tenant_barrier", "unseal"},
 	"qrdb_barrier_seal":                     {"tenant_barrier", "seal"},
-	"qrdb_barrier_shamir_unseal_share":      toolPerm(qrdbsdk.PermissionBarrierUnsealShare),
-	"qrdb_barrier_shamir_unseal_shares":     toolPerm(qrdbsdk.PermissionBarrierUnsealShare),
-	"qrdb_barrier_rekey":                    toolPerm(qrdbsdk.PermissionSealRekey),
 	"qrdb_barrier_recovery_generate":        toolPerm(qrdbsdk.PermissionSealGenerateRecovery),
-	"qrdb_barrier_recovery_recover":         toolPerm(qrdbsdk.PermissionSealRecoverWithKeys),
 	"qrdb_barrier_recovery_delete":          toolPerm(qrdbsdk.PermissionSealGenerateRecovery),
 	"qrdb_barrier_recovery_status":          {"seal", "status"},
-	"qrdb_barrier_root_token":               toolPerm(qrdbsdk.PermissionSealBootstrap),
 	"qrdb_barrier_enable_encryption":        toolPerm(qrdbsdk.PermissionSealEnableEncryption),
 	"qrdb_tenant_barrier_enable_encryption": {"tenant_barrier", "enable_encryption"},
 	"qrdb_tenant_update_quotas":             toolPerm(qrdbsdk.PermissionTenantsSetQuotas),
@@ -277,17 +256,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_object_transfer_fetch":        {"objstore", "get"},
 	"quicbaas_object_transfer_stream_fetch": {"objstore", "get"},
 
-	// Object storage admin -> objstore
-	"quicbaas_object_admin_create_backend":     {"objstore", "admin"},
-	"quicbaas_object_admin_update_backend":     {"objstore", "admin"},
-	"quicbaas_object_admin_delete_backend":     {"objstore", "admin"},
-	"quicbaas_object_admin_set_backend_status": {"objstore", "admin"},
-	"quicbaas_object_admin_get_storage_stats":  {"objstore", "read_stats"},
-	"quicbaas_object_admin_run_gc":             {"objstore", "admin"},
-	"quicbaas_object_admin_get_gc_progress":    {"objstore", "admin"},
-	"quicbaas_object_admin_repair_object":      {"objstore", "admin"},
-	"quicbaas_object_admin_compact_backend":    {"objstore", "admin"},
-
 	// Orchestrator -> orchestrator
 	"quicbaas_orchestrator_spawn":                {"orchestrator", "spawn"},
 	"quicbaas_orchestrator_prompt":               {"orchestrator", "prompt"},
@@ -301,23 +269,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// a QuicBaaS family: go-qrdb owns the orchestrator family outright.
 	"quicbaas_orchestrator_cost_settings_get": {"orchestrator", "status"},
 	"quicbaas_orchestrator_cost_settings_set": toolPerm(quicbaaspermission.CostSettingsWrite),
-	// The tenant AI agent catalog, mirroring /api/v1/agents and
-	// /api/v1/agent-pools: reads agents:read, every change agents:write.
 	// Signed policy documents of the caller's own tenant.
 	"quicbaas_policy_documents_get": toolPerm(quicbaaspermission.PolicyDocumentsRead),
 	"quicbaas_policy_documents_put": toolPerm(quicbaaspermission.PolicyDocumentsWrite),
-	"quicbaas_agents_list":          toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agents_get":           toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agents_used_by":       toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agents_create":        toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agents_update":        toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agents_delete":        toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agent_pools_list":     toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agent_pools_get":      toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agent_pools_used_by":  toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agent_pools_create":   toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agent_pools_update":   toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agent_pools_delete":   toolPerm(quicbaaspermission.AgentsWrite),
 	"quicbaas_orchestrator_close":   {"orchestrator", "close"},
 	// Rotation closes the session's agent process and reconstitutes it against
 	// a newly selected pooled credential — a spawn's authority, not a close's.
@@ -371,160 +325,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_task_list_artifacts":   {"orchestrator", "artifact_read"},
 	"quicbaas_task_submit_artifacts": {"orchestrator", "artifact_submit"},
 
-	// SSH -> keys. SSH assets are cryptographic keys, so they authorize with
-	// the qrdb keys:* family — byte-for-byte the same (resource, action)
-	// pairs the REST PEP (pkg/api/rest/authz_pep_mapping.go sshOps), the gRPC
-	// map (pkg/api/grpc/authz_mapping.go), and the QUIC sub-op map
-	// (pkg/api/quic/handler_authz_qrdb.go sshSubOpPermissions) assign. One
-	// grant authorizes the same SSH verb identically on every transport.
-	"quicbaas_ssh_key_generate":      {"keys", "create"},
-	"quicbaas_ssh_key_import":        {"keys", "import"},
-	"quicbaas_ssh_key_get":           {"keys", "get"},
-	"quicbaas_ssh_key_list":          {"keys", "list"},
-	"quicbaas_ssh_key_delete":        {"keys", "delete"},
-	"quicbaas_ssh_key_export":        {"keys", "get"},
-	"quicbaas_ssh_key_sign":          {"keys", "sign"},
-	"quicbaas_ssh_known_host_add":    {"keys", "create"},
-	"quicbaas_ssh_known_host_list":   {"keys", "list"},
-	"quicbaas_ssh_known_host_remove": {"keys", "delete"},
-	"quicbaas_ssh_authorized_add":    {"keys", "create"},
-	"quicbaas_ssh_authorized_list":   {"keys", "list"},
-	"quicbaas_ssh_authorized_remove": {"keys", "delete"},
-	"quicbaas_ssh_authorized_emit":   {"keys", "get"},
-
-	// Scheduler -> scheduler
-	"quicbaas_scheduler_create_job":  {"scheduler", "create"},
-	"quicbaas_scheduler_get_job":     {"scheduler", "read"},
-	"quicbaas_scheduler_list_jobs":   {"scheduler", "list"},
-	"quicbaas_scheduler_update_job":  {"scheduler", "update"},
-	"quicbaas_scheduler_delete_job":  {"scheduler", "delete"},
-	"quicbaas_scheduler_trigger_job": {"scheduler", "trigger"},
-	"quicbaas_scheduler_pause_job":   {"scheduler", "pause"},
-	"quicbaas_scheduler_resume_job":  {"scheduler", "resume"},
-	"quicbaas_scheduler_cancel_job":  {"scheduler", "cancel"},
-	"quicbaas_scheduler_job_history": {"scheduler", "history"},
-	"quicbaas_scheduler_status":      {"scheduler", "status"},
-
-	"quicbaas_scheduler_list_remote_runs":    {"scheduler", "read"},
-	"quicbaas_scheduler_complete_remote_run": {"scheduler", "trigger"},
-
-	// Workload placement carries its own "placement" family (qrdb owns
-	// "scheduler"), with the same read / place / manage split as the gRPC
-	// and REST tables.
-	"quicbaas_scheduler_get_node":        toolPerm(quicbaaspermission.PlacementRead),
-	"quicbaas_scheduler_list_nodes":      toolPerm(quicbaaspermission.PlacementRead),
-	"quicbaas_scheduler_get_placement":   toolPerm(quicbaaspermission.PlacementRead),
-	"quicbaas_scheduler_list_placements": toolPerm(quicbaaspermission.PlacementRead),
-	"quicbaas_scheduler_place":           toolPerm(quicbaaspermission.PlacementPlace),
-	"quicbaas_scheduler_release":         toolPerm(quicbaaspermission.PlacementPlace),
-	"quicbaas_scheduler_register_node":   toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_renew_node":      toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_deregister_node": toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_cordon_node":     toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_uncordon_node":   toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_drain_node":      toolPerm(quicbaaspermission.PlacementManage),
-
-	// Parameter store -> parameters
-	"quicbaas_parameter_get":          {"parameters", "read"},
-	"quicbaas_parameter_set":          {"parameters", "write"},
-	"quicbaas_parameter_delete":       {"parameters", "delete"},
-	"quicbaas_parameter_list":         {"parameters", "list"},
-	"quicbaas_parameter_batch_get":    {"parameters", "read"},
-	"quicbaas_parameter_batch_set":    {"parameters", "write"},
-	"quicbaas_parameter_batch_delete": {"parameters", "delete"},
-	"quicbaas_parameter_search":       {"parameters", "search"},
-
-	// Dynamic secrets -> dynamic_secrets
-	"quicbaas_dynamic_secrets_create_role":  {"dynamic_secrets", "role_create"},
-	"quicbaas_dynamic_secrets_get_role":     {"dynamic_secrets", "role_read"},
-	"quicbaas_dynamic_secrets_list_roles":   {"dynamic_secrets", "role_list"},
-	"quicbaas_dynamic_secrets_delete_role":  {"dynamic_secrets", "role_delete"},
-	"quicbaas_dynamic_secrets_generate":     {"dynamic_secrets", "generate"},
-	"quicbaas_dynamic_secrets_renew_lease":  {"dynamic_secrets", "lease_renew"},
-	"quicbaas_dynamic_secrets_revoke_lease": {"dynamic_secrets", "lease_revoke"},
-	"quicbaas_dynamic_secrets_list_leases":  {"dynamic_secrets", "lease_list"},
-
-	// Project -> project (tools are registered without a quicbaas_ prefix)
-	"project_create":            {"project", "create"},
-	"project_get":               {"project", "read"},
-	"project_get_by_name":       {"project", "read"},
-	"project_list":              {"project", "list"},
-	"project_update":            {"project", "update"},
-	"project_delete":            {"project", "delete"},
-	"project_grant_fleet_node":  {"project", "grant"},
-	"project_revoke_fleet_node": {"project", "revoke"},
-
-	// SDLC module -> sdlc (tools are registered without a quicbaas_ prefix).
-	// Mirrors the REST rules for /api/v1/sdlc/projects/{projectID}/binding,
-	// /api/v1/sdlc/tasks/{taskID}/delivery and /api/v1/sdlc/forges.
-	"sdlc_bind":     toolPerm(quicbaaspermission.SDLCBind),
-	"sdlc_unbind":   toolPerm(quicbaaspermission.SDLCUnbind),
-	"sdlc_binding":  toolPerm(quicbaaspermission.SDLCRead),
-	"sdlc_delivery": toolPerm(quicbaaspermission.SDLCRead),
-	"sdlc_forges":   toolPerm(quicbaaspermission.SDLCRead),
-	// sdlc_onboard WRITES to the forge, so it carries the same bind
-	// permission as PUT .../binding; sdlc_conformance only reads. The split
-	// is the point: a reader may ask what state a repository is in without
-	// being able to change it.
-	"sdlc_onboard":         toolPerm(quicbaaspermission.SDLCBind),
-	"sdlc_project_onboard": toolPerm(quicbaaspermission.SDLCBind),
-	"sdlc_conformance":     toolPerm(quicbaaspermission.SDLCRead),
-	"sdlc_open_work":       toolPerm(quicbaaspermission.SDLCRead),
-	// Choosing which reviewer judges a pull request is a decision about the
-	// project's review: writing an override carries sdlc:bind like the
-	// binding it refines, reading one sdlc:read.
-	"sdlc_reviewer":       toolPerm(quicbaaspermission.SDLCRead),
-	"sdlc_reviewer_set":   toolPerm(quicbaaspermission.SDLCBind),
-	"sdlc_reviewer_clear": toolPerm(quicbaaspermission.SDLCBind),
-	// Filing an issue on the bound forge is an audited operator write with
-	// its own action, as POST .../issues is; the collaborator listing reads.
-	"sdlc_issue_create":  toolPerm(quicbaaspermission.SDLCIssueCreate),
-	"sdlc_collaborators": toolPerm(quicbaaspermission.SDLCRead),
-	// Prompt sets carry the permissions the REST routes and the gRPC
-	// PromptService declare: reads prompts:read, the revision listing
-	// prompts:history, and every change prompts:write.
-	"prompt_list":      toolPerm(quicbaaspermission.PromptsRead),
-	"prompt_get":       toolPerm(quicbaaspermission.PromptsRead),
-	"prompt_effective": toolPerm(quicbaaspermission.PromptsRead),
-	"prompt_diff":      toolPerm(quicbaaspermission.PromptsRead),
-	"prompt_history":   toolPerm(quicbaaspermission.PromptsHistory),
-	"prompt_put":       toolPerm(quicbaaspermission.PromptsWrite),
-	"prompt_rollback":  toolPerm(quicbaaspermission.PromptsWrite),
-	"prompt_reset":     toolPerm(quicbaaspermission.PromptsWrite),
-	// Adopting an issue creates its task, and is gated as task creation is,
-	// mirroring POST /api/v1/sdlc/projects/{projectID}/adopt.
-	"sdlc_adopt_issue": {"orchestrator", "task_create"},
-	// The worker image refresh: a host verb over every tenant's bindings,
-	// gated on the cross-tenant worker_images:* family exactly as
-	// GET /api/v1/sdlc/worker-image and POST .../refresh are.
-	"quicbaas_sdlc_worker_image":         toolPerm(quicbaaspermission.WorkerImageRead),
-	"quicbaas_sdlc_worker_image_refresh": toolPerm(quicbaaspermission.WorkerImageRefresh),
-
-	// Pooled provider accounts -> agent_accounts. Every account is tenant
-	// data in the caller's own orchestration keyspace, so the surface takes
-	// QuicBaaS's tenant-scoped agent_accounts family (pkg/permission) rather
-	// than qrdb's ScopeCross credentials:*, which no tenant principal may hold
-	// (go-quicbaas#1355). This matches the REST PEP map and the gRPC method
-	// options (api/proto/account.proto) exactly.
-	"quicbaas_agent_account_create": toolPerm(quicbaaspermission.AgentAccountWrite),
-	"quicbaas_agent_account_get":    toolPerm(quicbaaspermission.AgentAccountRead),
-	"quicbaas_agent_account_list":   toolPerm(quicbaaspermission.AgentAccountList),
-	"quicbaas_agent_account_update": toolPerm(quicbaaspermission.AgentAccountWrite),
-	"quicbaas_agent_account_delete": toolPerm(quicbaaspermission.AgentAccountDelete),
-	"quicbaas_agent_account_rotate": toolPerm(quicbaaspermission.AgentAccountRotate),
-	// Materializing RELEASES the envelope, so it takes QuicBaaS's own
-	// agent_accounts:materialize rather than a credentials:* grant — which is
-	// registered ScopeCross (system tenant only) and would deny the
-	// tenant-scoped fleet node daemon this verb exists for.
-	"quicbaas_agent_account_materialize": toolPerm(quicbaaspermission.AgentAccountMaterialize),
-	// The session reservation is the release's companion; see
-	// pkg/api/grpc/authz_mapping.go.
-	"quicbaas_agent_account_reserve_session": toolPerm(quicbaaspermission.AgentAccountMaterialize),
-	"quicbaas_agent_account_release_session": toolPerm(quicbaaspermission.AgentAccountMaterialize),
-	"quicbaas_agent_account_revoke":          toolPerm(quicbaaspermission.AgentAccountWrite),
-	"quicbaas_agent_account_set_default":     toolPerm(quicbaaspermission.AgentAccountWrite),
-	"quicbaas_agent_account_usage":           toolPerm(quicbaaspermission.AgentAccountRead),
-
 	// Certificate extensions -> ca / certs. The mapping MUST match the gRPC
 	// mapping (pkg/api/grpc/authz_mapping.go), the REST PEP mapping
 	// (pkg/api/rest/authz_pep_mapping.go) and the QUIC sub-op mapping
@@ -536,10 +336,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// fetches and imports issuer certificates, the same mutation
 	// quicbaas_trust_auto_import_aia performs, so it carries the same
 	// write-strength verb. Device identity issuance mints END-ENTITY TCG
-	// EK / AK / IDevID certificates and stays on certs:generate.
+	// EK / AK / IDevID certificates and stays on certs:issue.
 	"quicbaas_certificate_cross_sign":            toolPerm(qrdbsdk.PermissionCACreate),
-	"quicbaas_certificate_chain":                 {"certs", "generate"},
-	"quicbaas_certificate_issue_device_identity": {"certs", "generate"},
+	"quicbaas_certificate_chain":                 {"certs", "issue"},
+	"quicbaas_certificate_issue_device_identity": {"certs", "issue"},
 
 	// Ollama -> ollama
 	"quicbaas_ollama_health":      {"ollama", "health"},
@@ -572,13 +372,13 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// six quicbaas.certificate.v1.CertificateService RPCs, so they carry the
 	// gRPC mapping's (resource, action) pairs verbatim
 	// (pkg/api/grpc/authz_mapping.go): issuance and CSR signing MINT a leaf
-	// certificate (certs:generate), revocation drives the CRL (certs:revoke),
+	// certificate (certs:issue), revocation drives the CRL (certs:revoke),
 	// and verification / CA-certificate / TLS-config retrieval are reads
 	// (certs:read). Without these entries the default-deny gate hid the whole
 	// base certificate surface from tools/list while the three certificate
 	// EXTENSION tools below were visible.
-	"quicbaas_certificate_issue":          {"certs", "generate"},
-	"quicbaas_certificate_sign_csr":       {"certs", "generate"},
+	"quicbaas_certificate_issue":          {"certs", "issue"},
+	"quicbaas_certificate_sign_csr":       {"certs", "issue"},
 	"quicbaas_certificate_revoke":         {"certs", "revoke"},
 	"quicbaas_certificate_verify":         {"certs", "read"},
 	"quicbaas_certificate_get_ca":         {"certs", "read"},
@@ -597,14 +397,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// exclusive. A reader could therefore mint the CA, sign arbitrary certs and
 	// subvert the Shamir quorum. A future ceremony tool must fail closed here,
 	// not inherit a read.
-	"qrdb_ceremony_initialize":              toolPerm(qrdbsdk.PermissionCeremonyInitialize),
-	"qrdb_ceremony_status":                  {"ceremony", "status"},
-	"qrdb_ceremony_claim_cert_begin":        {"ceremony", "claim_cert"},
-	"qrdb_ceremony_claim_cert_complete":     {"ceremony", "claim_cert"},
-	"qrdb_ceremony_begin_claim_share":       {"ceremony", "claim_share_begin"},
-	"qrdb_ceremony_complete_claim_share":    {"ceremony", "claim_share_complete"},
-	"qrdb_ceremony_sign_csr":                toolPerm(qrdbsdk.PermissionCeremonySignCSR),
-	"qrdb_ceremony_enroll_external_officer": toolPerm(qrdbsdk.PermissionCeremonyEnrollCustodian),
+	"qrdb_ceremony_initialize": toolPerm(qrdbsdk.PermissionCeremonyInitialize),
+	"qrdb_ceremony_status":     {"ceremony", "status"},
+	"qrdb_ceremony_sign_csr":   toolPerm(qrdbsdk.PermissionCeremonySignCSR),
 	// Officer listing is a read (quicbaas.ceremony.v1.Ceremony/
 	// CeremonyListOfficers, and the GET /officers REST rule). It keeps the
 	// quicbaas_ prefix because it has no qrdb mirror.
@@ -722,21 +517,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_secrets_update_status":       {"secrets", "write"},
 	"quicbaas_secrets_delete":              {"secrets", "delete"},
 
-	// Messaging -> messaging, taken from the
-	// quicbaas.messaging.v1.MessagingService gRPC block verbatim.
-	"quicbaas_msg_create_channel": {"messaging", "channel_create"},
-	"quicbaas_msg_get_channel":    {"messaging", "channel_read"},
-	"quicbaas_msg_list_channels":  {"messaging", "channel_list"},
-	"quicbaas_msg_delete_channel": {"messaging", "channel_delete"},
-	"quicbaas_msg_publish":        {"messaging", "publish"},
-	"quicbaas_msg_publish_delta":  {"messaging", "publish"},
-	"quicbaas_msg_subscribe":      {"messaging", "subscribe"},
-	"quicbaas_msg_watch_channel":  {"messaging", "watch"},
-	"quicbaas_msg_unsubscribe":    {"messaging", "unsubscribe"},
-	"quicbaas_msg_stats":          {"messaging", "stats"},
-	"quicbaas_msg_channel_stats":  {"messaging", "stats"},
-	"quicbaas_msg_dedup_stats":    {"messaging", "stats"},
-
 	// Vector index administration and the namespace / stats verbs that the
 	// prefix table would otherwise resolve too coarsely. Values come from the
 	// quicbaas.vector.v1.VectorAdmin and VectorDB gRPC blocks verbatim, so a
@@ -777,25 +557,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_vector_search_by_id":       {"vector", "search_by_id"},
 	"quicbaas_vector_rebuild_index":      {"vector", "rebuild_index"},
 
-	// Embedding -> embedding. qrdb registers embedding:embed (write) and
-	// embedding:list_models (read). The cache flush and default-provider tools
-	// change state every tenant shares, so they require admin:capabilities
-	// like their REST and gRPC siblings (#3104); the rest keep embed (generate,
-	// batch) or list_models (provider inspection, cache stats).
-	"quicbaas_embedding_generate":       {"embedding", "embed"},
-	"quicbaas_embedding_batch":          {"embedding", "embed"},
-	"quicbaas_embedding_cache_clear":    {"admin", "capabilities"},
-	"quicbaas_embedding_list_providers": {"embedding", "list_models"},
-	"quicbaas_embedding_get_provider":   {"embedding", "list_models"},
-	"quicbaas_embedding_set_default":    {"admin", "capabilities"},
-	"quicbaas_embedding_cache_stats":    {"embedding", "list_models"},
-
 	// RAG -> rag, matching the REST rules for /api/v1/rag
 	// (pkg/api/rest/authz_pep_mapping.go): retrieval and context assembly are
 	// rag:query, indexing is rag:ingest, and the index-status probe is a read
 	// of the same surface (rag:query, the REST GET verb for /api/v1/rag).
-	"quicbaas_rag_query":         {"rag", "query"},
-	"quicbaas_rag_build_context": {"rag", "query"},
 	"quicbaas_rag_index_status":  {"rag", "query"},
 	"quicbaas_rag_index_file":    {"rag", "ingest"},
 	"quicbaas_rag_index_project": {"rag", "ingest"},
@@ -950,15 +715,15 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"xkms.certExists":    {"certs", "read"},
 	"xkms.getCertChain":  {"certs", "read"},
 	"xkms.listCerts":     {"certs", "list"},
-	"xkms.saveCert":      {"certs", "generate"},
-	"xkms.saveCertChain": {"certs", "generate"},
+	"xkms.saveCert":      {"certs", "issue"},
+	"xkms.saveCertChain": {"certs", "issue"},
 	"xkms.deleteCert":    {"certs", "revoke"},
 
 	"xkms.ca.getBundle":   toolPerm(qrdbsdk.PermissionCARead),
 	"xkms.ca.getCert":     toolPerm(qrdbsdk.PermissionCARead),
 	"xkms.ca.isRevoked":   {"certs", "read"},
-	"xkms.ca.signCSR":     {"certs", "generate"},
-	"xkms.ca.issueCert":   {"certs", "generate"},
+	"xkms.ca.signCSR":     {"certs", "issue"},
+	"xkms.ca.issueCert":   {"certs", "issue"},
 	"xkms.ca.revokeCert":  {"certs", "revoke"},
 	"xkms.ca.generateCRL": {"certs", "revoke"},
 
@@ -999,28 +764,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 // consulted after the exact map; the most specific surfaces are listed.
 var qrdbToolPrefixMapping = map[string]qrdbToolResource{
 	// Trust -> certs
-	// Attestation gets its own resource vocabulary rather than borrowing
-	// certs:*. The verbs answer "is this host and this workload in the
-	// state we approved?", and driving a TPM quote is not a certificate
-	// operation. Values MUST match pkg/api/grpc/authz_mapping.go and
-	// pkg/api/quic/handler_authz_qrdb.go.
-	"quicbaas_attestation_verify":           toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_verify_chain":     toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_attest_container": toolPerm(quicbaaspermission.AttestationAttest),
-	// The Verifier: provision (Admin) manages what it trusts; verify reads
-	// those records and appraises evidence against them.
-	"quicbaas_attestation_put_endorsement":         toolPerm(quicbaaspermission.AttestationProvision),
-	"quicbaas_attestation_list_endorsements":       toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_delete_endorsement":      toolPerm(quicbaaspermission.AttestationProvision),
-	"quicbaas_attestation_put_reference_values":    toolPerm(quicbaaspermission.AttestationProvision),
-	"quicbaas_attestation_get_reference_values":    toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_list_reference_values":   toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_delete_reference_values": toolPerm(quicbaaspermission.AttestationProvision),
-	"quicbaas_attestation_appraise_quote":          toolPerm(quicbaaspermission.AttestationVerify),
-
 	"quicbaas_trust_cross_signed_root_pool": {"certs", "read"},
-	"quicbaas_trust_auto_import_aia":        {"certs", "generate"},
-	"quicbaas_trust_publish_dane":           {"certs", "generate"},
+	"quicbaas_trust_auto_import_aia":        {"certs", "issue"},
+	"quicbaas_trust_publish_dane":           {"certs", "issue"},
 
 	// Timeseries
 	"quicbaas_timeseries_query":  {"timeseries", "query"},
@@ -1051,11 +797,10 @@ var qrdbToolPrefixMapping = map[string]qrdbToolResource{
 	"qrdb_vector_batch_delete": {"vector", "batch_delete"},
 
 	// Per-tenant barrier -> tenant_barrier
-	"qrdb_tenant_barrier_init":         {"tenant_barrier", "init"},
-	"qrdb_tenant_barrier_unseal":       {"tenant_barrier", "unseal"},
-	"qrdb_tenant_barrier_unseal_share": {"tenant_barrier", "unseal"},
-	"qrdb_tenant_barrier_seal":         {"tenant_barrier", "seal"},
-	"qrdb_tenant_barrier_status":       {"tenant_barrier", "status"},
+	"qrdb_tenant_barrier_init":   {"tenant_barrier", "init"},
+	"qrdb_tenant_barrier_unseal": {"tenant_barrier", "unseal"},
+	"qrdb_tenant_barrier_seal":   {"tenant_barrier", "seal"},
+	"qrdb_tenant_barrier_status": {"tenant_barrier", "status"},
 }
 
 // getToolQRDBPermission returns the qrdb-canonical (resource, action) for the

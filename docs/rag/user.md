@@ -115,18 +115,20 @@ The MCP interface enables:
 
 ### Using the All-in-One RAG Tool (Recommended)
 
-The simplest way to perform RAG is using the `quicbaas_rag_query` tool:
+The simplest way to perform RAG is the `quicbaas_rag_v1_RAGService_Query`
+tool, which the node derives from `RAGService.Query`. Its arguments are the
+`RAGQueryRequest` message in protobuf JSON form:
 
 ```json
 {
-  "tool": "quicbaas_rag_query",
+  "tool": "quicbaas_rag_v1_RAGService_Query",
   "arguments": {
     "query": "How does the authentication system work?",
     "namespace": "codebase",
-    "top_k": 10,
-    "max_tokens": 4000,
-    "template": "markdown",
-    "include_citations": "true"
+    "topK": 10,
+    "maxTokens": 4000,
+    "template": "RAG_TEMPLATE_MARKDOWN",
+    "includeCitations": true
   }
 }
 ```
@@ -143,25 +145,26 @@ This performs:
   "context": "## Relevant Code\n\n[1] src/auth/handler.go:45-78\n```go\nfunc HandleLogin(w http.ResponseWriter, r *http.Request) {\n    // Authentication logic here\n}\n```\n\n[2] src/auth/middleware.go:12-35\n...",
   "tokens": 3500,
   "truncated": false,
-  "result_count": 10,
+  "resultCount": 10,
   "citations": [
-    {"index": 1, "file_path": "src/auth/handler.go", "start_line": 45, "end_line": 78, "score": 0.92},
-    {"index": 2, "file_path": "src/auth/middleware.go", "start_line": 12, "end_line": 35, "score": 0.88}
+    {"index": 1, "filePath": "src/auth/handler.go", "startLine": 45, "endLine": 78, "score": 0.92},
+    {"index": 2, "filePath": "src/auth/middleware.go", "startLine": 12, "endLine": 35, "score": 0.88}
   ]
 }
 ```
 
 ### Using Custom Search Workflow
 
-For advanced use cases, you can perform the search step separately and use `quicbaas_rag_build_context`:
+For advanced use cases, you can perform the search step separately and use
+`quicbaas_rag_v1_RAGService_BuildContext`:
 
 ```json
 {
-  "tool": "quicbaas_rag_build_context",
+  "tool": "quicbaas_rag_v1_RAGService_BuildContext",
   "arguments": {
-    "results": "[{\"content\": \"...\", \"score\": 0.95, \"metadata\": {...}}]",
-    "max_tokens": 4000,
-    "template": "json"
+    "results": [{"content": "...", "score": 0.95, "metadata": {"file_path": "a.go"}}],
+    "maxTokens": 4000,
+    "template": "RAG_TEMPLATE_JSON"
   }
 }
 ```
@@ -205,32 +208,15 @@ For advanced use cases, you can perform the search step separately and use `quic
 
 ## MCP Tools
 
-### quicbaas_rag_query
+| Tool | Request message | Description |
+|------|-----------------|-------------|
+| `quicbaas_rag_v1_RAGService_Query` | `RAGQueryRequest` | All-in-one RAG query. **Recommended for most use cases.** |
+| `quicbaas_rag_v1_RAGService_BuildContext` | `RAGBuildContextRequest` | Assemble context from caller-provided results |
 
-All-in-one RAG query tool. **Recommended for most use cases.**
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `query` | string | Yes | The search query text |
-| `namespace` | string | Yes | Vector namespace to search |
-| `top_k` | integer | No | Number of results (default: 10) |
-| `max_tokens` | integer | No | Max tokens for context (default: 4000) |
-| `min_score` | string | No | Minimum similarity score (default: "0.7") |
-| `template` | string | No | Output format: markdown, json, xml, plain |
-| `include_citations` | string | No | Include source citations (default: "true") |
-| `model` | string | No | Embedding model (uses default if not specified) |
-
-### quicbaas_rag_build_context
-
-Assemble context from user-provided search results.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `results` | string | Yes | JSON array of result objects |
-| `max_tokens` | integer | No | Max tokens for context (default: 4000) |
-| `template` | string | No | Output format: markdown, json, xml, plain |
-| `include_citations` | string | No | Include source citations (default: "true") |
-| `truncation_strategy` | string | No | Truncation method: smart, hard, none |
+The fields are those of the messages in `api/proto/rag.proto`, in protobuf
+JSON form. An omitted `minScore` takes the server's default threshold (0.7)
+and a sent `0` disables the filter; `template` is a `RAG_TEMPLATE_*` value and
+`truncationStrategy` a `RAG_TRUNCATION_*` value.
 
 ## Output Templates
 
@@ -318,7 +304,7 @@ config := ragctx.Config{
 
 ## Best Practices
 
-1. **Use quicbaas_rag_query**: The all-in-one tool handles the entire pipeline
+1. **Use quicbaas_rag_v1_RAGService_Query**: The all-in-one tool handles the entire pipeline
 2. **Set appropriate max_tokens**: Consider your LLM's context window
 3. **Use citations**: Helps LLMs cite sources in responses
 4. **Choose the right template**: Markdown works well for most LLMs
@@ -332,7 +318,7 @@ Using with Claude Code:
 User: "How does our authentication system work?"
 
 Claude Code:
-1. Calls quicbaas_rag_query(query="authentication system", namespace="codebase")
+1. Calls quicbaas_rag_v1_RAGService_Query(query="authentication system", namespace="codebase")
 2. Receives assembled context with relevant code snippets
 3. Uses context to generate accurate, sourced response
 ```

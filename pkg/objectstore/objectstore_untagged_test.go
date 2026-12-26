@@ -19,7 +19,7 @@ import (
 	"errors"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,6 +30,6 @@ func TestNew_UntaggedProviderUnsupported(t *testing.T) {
 	s, err := New("s3", map[string]string{"bucket": "b", "region": "us-east-1"})
 	require.Error(t, err)
 	assert.Nil(t, s)
-	var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError
+	var unsupported *qrdbstorage.ObjStoreUnsupportedProviderError
 	assert.True(t, errors.As(err, &unsupported), "want *ObjStoreUnsupportedProviderError, got %T: %v", err, err)
 }

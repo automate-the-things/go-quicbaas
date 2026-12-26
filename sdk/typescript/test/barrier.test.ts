@@ -108,22 +108,10 @@ describe('RestBarrierClient.status', () => {
 });
 
 // =============================================================================
-// initialize / unseal / seal — passphrase strategy
+// unseal / seal — passphrase strategy
 // =============================================================================
 
 describe('RestBarrierClient passphrase strategy', () => {
-  it('initialises the barrier with a passphrase', async () => {
-    fetchMock.mockResolvedValue(noContentResponse());
-
-    const client = new RestClient('http://localhost');
-    await client.barrier.initialize({ secret: new TextEncoder().encode('topsecret') });
-
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://localhost/api/v1/barrier/initialize');
-    expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body as string)).toEqual({ secret: 'dG9wc2VjcmV0' });
-  });
-
   it('unseals the barrier with a passphrase', async () => {
     fetchMock.mockResolvedValue(noContentResponse());
 

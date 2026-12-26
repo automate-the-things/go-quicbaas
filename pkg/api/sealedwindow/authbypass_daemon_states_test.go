@@ -38,7 +38,7 @@ import (
 const (
 	grpcBarrierInitialize = "/qrdb.v1.QRDBService/BarrierInitialize"
 	grpcBarrierUnseal     = "/qrdb.v1.QRDBService/BarrierUnseal"
-	grpcCeremonyStatus    = "/qrdb.v1.QRDBService/CeremonyStatus"
+	grpcCeremonyStatus    = "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus"
 )
 
 // TestAuthBypass_VirginNodeCanBootstrap pins state 1: a never-initialized

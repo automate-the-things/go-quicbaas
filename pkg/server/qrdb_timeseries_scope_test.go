@@ -45,14 +45,14 @@ func startScopedTimeSeriesNode(t *testing.T) *qrdbnode.Node {
 	cfg.Raft.DataDir = t.TempDir()
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		// pebble, not memory: the memory engine serves no time series.
-		{Name: "default", Engine: "mvcc", Backend: "pebble"},
+		{Name: "default", Backend: "pebble"},
 	}
 	node, err := qrdbnode.NewStandaloneNode(ctx, cfg, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = node.Close() })
 
 	for _, id := range []string{"acme", "globex"} {
-		_, err := node.Services().Tenant.CreateTenant(ctx, id, id, tenant.IsolationPrefix)
+		_, err := node.Services().Tenant.CreateTenant(ctx, id, id, tenant.IsolationPrefix, fixtureFirstAdmin())
 		require.NoError(t, err, "create tenant %s", id)
 	}
 	return node
@@ -69,7 +69,7 @@ func TestQRDBTimeSeriesGRPC_HonoursDatabaseMetadata(t *testing.T) {
 	acmeCtx := tenant.WithTenantID(context.Background(), "acme")
 	for _, name := range []string{"alpha", "beta"} {
 		_, err := node.Services().Database.CreateForTenant(acmeCtx,
-			database.DatabaseConfig{Name: name, Engine: database.EngineTimeSeries, Backend: database.BackendPebble})
+			database.DatabaseConfig{Name: name, Backend: database.BackendPebble})
 		require.NoError(t, err, "create database %s", name)
 	}
 

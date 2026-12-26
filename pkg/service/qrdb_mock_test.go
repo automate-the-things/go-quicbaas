@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -401,3 +402,39 @@ var _ transport.KVClient = (*svcBoostMockTransport)(nil)
 var _ transport.AdminClient = (*svcBoostMockTransport)(nil)
 var _ transport.BatchClient = (*svcBoostMockTransport)(nil)
 var _ QRDBClientProvider = (*svcBoostMockQRDBProvider)(nil)
+
+func (m *svcBoostMockTransport) PromoteMember(context.Context, uint64, uint64) error {
+	return errors.New("PromoteMember not expected")
+}
+
+func (m *svcBoostMockTransport) ReplicaStates(context.Context, uint64) (*transport.ReplicaStatesResponse, error) {
+	return nil, errors.New("ReplicaStates not expected")
+}
+
+func (m *svcBoostMockTransport) NodeCompaction(context.Context) (*transport.DatabaseCompactionConfig, error) {
+	return nil, errors.New("NodeCompaction not expected")
+}
+
+func (m *svcBoostMockTransport) SetNodeCompaction(context.Context, *transport.DatabaseCompactionConfig) (*transport.DatabaseCompactionConfig, error) {
+	return nil, errors.New("SetNodeCompaction not expected")
+}
+
+func (m *svcBoostMockTransport) RetireJoinIdentity(context.Context, string, string) error {
+	return errors.New("RetireJoinIdentity not expected")
+}
+
+func (m *svcBoostMockTransport) ImportBegin(context.Context, transport.ImportOptions) (string, error) {
+	return "", errors.New("ImportBegin not expected")
+}
+
+func (m *svcBoostMockTransport) ImportAppend(context.Context, string, uint64, []byte) error {
+	return errors.New("ImportAppend not expected")
+}
+
+func (m *svcBoostMockTransport) ImportCommit(context.Context, string) (*transport.ImportResult, error) {
+	return nil, errors.New("ImportCommit not expected")
+}
+
+func (m *svcBoostMockTransport) ImportAbort(context.Context, string) error {
+	return errors.New("ImportAbort not expected")
+}

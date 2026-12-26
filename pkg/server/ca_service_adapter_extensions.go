@@ -327,6 +327,8 @@ func (a *caServiceAdapter) IssueDeviceIdentityCert(ctx context.Context, req *ser
 		},
 		Valid:       req.ValidityDays,
 		PermanentID: req.DeviceID,
+		// The CA scopes every certificate to the tenant the request names.
+		TenantID: req.TenantID,
 	}
 
 	cert, err := handler(ctx, tcg, req, certReq)

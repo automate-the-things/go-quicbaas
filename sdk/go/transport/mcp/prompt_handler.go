@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 
@@ -22,7 +21,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
-// SupportsPrompts declares the Prompts service on the MCP transport.
+// SupportsPrompts declares the Prompts service on the MCP transport. Its
+// verbs are served on the node's derived tools (derived_services.go).
 func (t *Transport) SupportsPrompts() bool { return true }
 
 var _ prompt.PromptsCapableTransport = (*Transport)(nil)
@@ -36,9 +36,10 @@ func isMCPPromptsService(service string) bool {
 	return svc == "Prompts"
 }
 
-// promptVerb binds one SDK method to the prompt_* tool that serves it. The
-// SDK request's JSON names are the tool's argument names, so args encodes
-// the request as-is; decode reads the result into the SDK answer type.
+// promptVerb binds one SDK method to the hand-named tool that serves it (the
+// policy documents tool set uses it). The SDK request's JSON names are the
+// tool's argument names, so args encodes the request as-is; decode reads the
+// result into the SDK answer type.
 type promptVerb struct {
 	tool   string
 	args   func(op string, req interface{}) (map[string]interface{}, error)
@@ -48,18 +49,6 @@ type promptVerb struct {
 // newPromptVerb builds the verb for a request type Req answered by Resp.
 func newPromptVerb[Req, Resp any](tool string) promptVerb {
 	return promptVerb{tool: tool, args: promptArgs[Req], decode: decodePromptResult[Resp]}
-}
-
-// promptVerbs is the closed Prompts tool set.
-var promptVerbs = map[string]promptVerb{
-	"List":      newPromptVerb[prompt.ListRequest, prompt.ListResponse]("prompt_list"),
-	"Get":       newPromptVerb[prompt.GetRequest, prompt.Record]("prompt_get"),
-	"Effective": newPromptVerb[prompt.Address, prompt.EffectivePrompt]("prompt_effective"),
-	"Diff":      newPromptVerb[prompt.Address, prompt.Diff]("prompt_diff"),
-	"History":   newPromptVerb[prompt.Address, prompt.History]("prompt_history"),
-	"Put":       newPromptVerb[prompt.PutRequest, prompt.Record]("prompt_put"),
-	"Rollback":  newPromptVerb[prompt.RollbackRequest, prompt.Record]("prompt_rollback"),
-	"Reset":     newPromptVerb[prompt.ResetRequest, prompt.Record]("prompt_reset"),
 }
 
 // promptArgs asserts the request type and encodes it as tool arguments.
@@ -86,29 +75,4 @@ func decodePromptResult[Resp any](op string, raw []byte) (interface{}, error) {
 		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode the tool result")
 	}
 	return &out, nil
-}
-
-// requestPrompt calls the tool behind a Prompts method and decodes its answer.
-func (t *Transport) requestPrompt(ctx context.Context, method string, req interface{}) (interface{}, error) {
-	op := "mcp.prompt." + method
-	verb, ok := promptVerbs[method]
-	if !ok {
-		return nil, errors.NewUnimplemented(op, "prompt method is not exposed by the MCP tool set")
-	}
-	arguments, err := verb.args(op, req)
-	if err != nil {
-		return nil, err
-	}
-	result, err := t.callTool(ctx, verb.tool, arguments)
-	if err != nil {
-		return nil, err
-	}
-	if result == nil {
-		return nil, errors.NewInternal(op, "empty tool result")
-	}
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to re-encode the tool result")
-	}
-	return verb.decode(op, raw)
 }

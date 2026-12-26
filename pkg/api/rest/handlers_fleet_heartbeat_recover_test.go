@@ -25,7 +25,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +57,7 @@ func (l *recoverTestLogger) Warnf(format string, args ...interface{}) {
 // re-published the right row without spinning up the full orchestration
 // stack.
 type recoverTestRegistrar struct {
+	fleetNodeCertRecords
 	mu      sync.Mutex
 	calls   []*iam.FleetRegistrarRequest
 	failNth int32 // -1 = never; 0 = always; n>0 = nth call fails
@@ -108,22 +108,12 @@ type recoveryServer struct {
 
 func (m *recoveryServer) Agent() orchestration.AgentService { return m.agentService }
 
-// recoverPeerCert mints a self-signed certificate carrying the OU=tenant
-// (#1388), clientAuth and serverAuth EKUs, the CN as a name, and the
-// tenant-scoped svc SPIFFE SAN the recoverer validates.
+// recoverPeerCert issues the fleet node certificate the control plane's
+// issuer gives a node of tenantID named cn, through a real go-xkms CA
+// (issueFleetNodePeerCert).
 func recoverPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
 	t.Helper()
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(43),
-		Subject: pkix.Name{
-			CommonName:         cn,
-			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{tenantID},
-		},
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		URIs:        []*url.URL{fleetNodeSPIFFEURI(t, tenantID, cn)},
-	}
-	return asFleetNodeCert(tmpl)
+	return issueFleetNodePeerCert(t, tenantID, tenantID, cn)
 }
 
 // newRecoveryTestServer wires a Server with a heartbeat-mock agent

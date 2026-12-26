@@ -244,41 +244,16 @@ it holds through the QuicBaaS SDK.
 
 | Adapter | Backend | go-xkms package | Config | File |
 |---------|---------|-----------------|--------|------|
-| trusted-firmware device | `avr` | `pkg/backend/avr` (`xkmssdk.NewAVRBackend`) | `kms.avr.device` (serial port, required), `kms.avr.baud` (default 115200), `kms.avr.key_cn`, `kms.avr.request_timeout` | [`backend_resolver_avr.go`](../../pkg/server/backend_resolver_avr.go) |
 | SE052F secure element | — | not yet in go-xkms | — | — |
 | i.MX 95 (EdgeLock enclave) | — | not yet in go-xkms | — | — |
 
-The `avr` factory is tag-free. It opens the serial port, connects go-xkms's
-AVR backend to the trusted-firmware device on it (construction reads CAPS,
-so an absent or silent device fails startup with a `BackendConstructError`)
-and closes the port when the backend closes. The device holds one fixed
-identity key, so it signs with that key and has no CA `StoreType`.
-
-The serial transport is composed in `cmd/quicbaasd`
-([`device_transports.go`](../../cmd/quicbaasd/device_transports.go) calls
-`server.SetAVRPortOpener(serialport.Open)`), not in `pkg/server`. The QuicBaaS
-SDK links `pkg/server` as its embedded server, so its consumer,
-go-trusted-platform, would otherwise link the device transport too. It reaches
-device-backed keys through the SDK's KMS client instead. A binary that
-composes no transport fails `avr` with a `BackendConstructError`.
-`sdk/go/device_adapter_isolation_test.go` proves the SDK's dependency graph
-carries no device transport. go-xkms's own SDK re-exports its AVR backend and
-the trusted-firmware protocol package; that is go-xkms's graph, not a QuicBaaS
-composition.
-
-```yaml
-kms:
-  enabled: true
-  backend: avr
-  avr:
-    device: /dev/ttyUSB0
-```
-
-An application that embeds the server through the Go SDK names the backend
-`quicbaas.KMSBackendAVR` and sets `KMSConfig.AVR` (`quicbaas.KMSAVRConfig`).
-It supplies the serial transport with `quicbaas.SetAVRPortOpener` (the SDK
-links none) and reaches the device-backed `avr-device-id` key through the
-go-xkms service `xkms.Get` returns once the server has started.
+No device adapter is composed today. go-xkms v0.67.0-alpha removed its AVR
+backend, so the trusted-firmware device backend (`avr`), its `kms.avr`
+configuration and its serial transport in `cmd/quicbaasd` went with it.
+`sdk/go/device_adapter_isolation_test.go` keeps proving the SDK's dependency
+graph carries no device transport, so an adapter added later is composed in
+`cmd/quicbaasd`, never in `pkg/server`, which the QuicBaaS SDK links as its
+embedded server.
 
 ## Phase B: standalone mode embeds the real qrdb engine
 
@@ -707,13 +682,13 @@ same operation, on gRPC, unix and QUIC alike:
 
 | RPC | REST route | MCP tool | Permission |
 |---|---|---|---|
-| `EmbeddingGenerate` | `POST /api/v1/embedding/generate` | `quicbaas_embedding_generate` | `embedding:embed` |
-| `EmbeddingBatchGenerate` | `POST /api/v1/embedding/batch` | `quicbaas_embedding_batch` | `embedding:embed` |
-| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_cache_clear` | `embedding:embed` |
-| `EmbeddingListProviders` | `GET /api/v1/embedding/providers` | `quicbaas_embedding_list_providers` | `embedding:list_models` |
-| `EmbeddingGetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `quicbaas_embedding_get_provider` | `embedding:list_models` |
-| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_set_default` | `embedding:list_models` |
-| `EmbeddingGetCacheStats` | `GET /api/v1/embedding/cache/stats` | `quicbaas_embedding_cache_stats` | `embedding:list_models` |
+| `EmbeddingGenerate` | `POST /api/v1/embedding/generate` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingGenerate` | `embedding:embed` |
+| `EmbeddingBatchGenerate` | `POST /api/v1/embedding/batch` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingBatchGenerate` | `embedding:embed` |
+| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingClearCache` | `embedding:embed` |
+| `EmbeddingListProviders` | `GET /api/v1/embedding/providers` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingListProviders` | `embedding:list_models` |
+| `EmbeddingGetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingGetProviderInfo` | `embedding:list_models` |
+| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingSetDefaultProvider` | `embedding:list_models` |
+| `EmbeddingGetCacheStats` | `GET /api/v1/embedding/cache/stats` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingGetCacheStats` | `embedding:list_models` |
 
 Per service:
 

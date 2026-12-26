@@ -31,8 +31,6 @@ func TestNewStorageBackend_UntaggedS3NotCompiled(t *testing.T) {
 			"endpoint":       "http://127.0.0.1:1",
 			"bucket":         "backups",
 			"region":         "us-east-1",
-			"access_key":     "test",
-			"secret_key":     "test",
 			"use_path_style": "true",
 			"disable_ssl":    "true",
 		},

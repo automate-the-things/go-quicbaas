@@ -866,6 +866,7 @@ open run once with its context ending at the run's deadline, and reports the
 result: a returned error or a panic fails the run. Every transport serves the
 two calls: gRPC and Unix (`ListRemoteRuns`, `CompleteRemoteRun`), REST and QUIC
 (`GET /api/v1/scheduler/remote-runs`, `POST .../remote-runs/complete`), MCP
-(`quicbaas_scheduler_list_remote_runs`, `_complete_remote_run`) and embedded,
+(the derived `quicbaas_scheduler_v1_SchedulerService_ListRemoteRuns` and
+`_CompleteRemoteRun` tools) and embedded,
 under `scheduler:read` and `scheduler:trigger`. Run times travel with
 nanoseconds, so a reported run matches the started one exactly.

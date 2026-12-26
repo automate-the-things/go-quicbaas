@@ -35,7 +35,7 @@ func twoNodeTopology() *Topology {
 			{File: "node2", CommonName: "test-node2", DNSNames: []string{"localhost", "test-node2"}, IPAddresses: []string{"127.0.0.1"}},
 		},
 		Clients: []ClientFixture{
-			{File: "admin", CommonName: "admin@certfixture.test", Email: "admin@certfixture.test", TenantID: "system"},
+			{File: "admin", CommonName: "admin", Email: "admin@certfixture.test", TenantID: "system"},
 		},
 	}
 }
@@ -290,7 +290,7 @@ func TestTopologyValidate(t *testing.T) {
 			name: "client with no file stem",
 			topo: Topology{
 				Nodes:   []ServerFixture{{File: "node1", CommonName: "test-node1"}},
-				Clients: []ClientFixture{{CommonName: "admin@certfixture.test"}},
+				Clients: []ClientFixture{{CommonName: "admin"}},
 			},
 			want: ErrNoFileStem,
 		},
@@ -306,7 +306,7 @@ func TestTopologyValidate(t *testing.T) {
 			name: "tenant-scoped client with no trust domain",
 			topo: Topology{
 				Nodes:   []ServerFixture{{File: "node1", CommonName: "test-node1"}},
-				Clients: []ClientFixture{{File: "admin", CommonName: "admin@certfixture.test", TenantID: "system"}},
+				Clients: []ClientFixture{{File: "admin", CommonName: "admin", TenantID: "system"}},
 			},
 			want: ErrNoTrustDomain,
 		},

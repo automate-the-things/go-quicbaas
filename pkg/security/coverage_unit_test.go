@@ -772,11 +772,11 @@ func TestAL_SignEventDeterministic(t *testing.T) {
 		IPAddress: "10.0.0.1",
 	}
 
-	sig1, err := al.signEvent(event)
+	sig1, err := al.signEvent(context.Background(), event)
 	require.NoError(t, err)
 	assert.NotEmpty(t, sig1)
 
-	sig2, err := al.signEvent(event)
+	sig2, err := al.signEvent(context.Background(), event)
 	require.NoError(t, err)
 	assert.Equal(t, sig1, sig2)
 }
@@ -800,7 +800,7 @@ func TestAL_VerifySignatureCorrectSig(t *testing.T) {
 		IPAddress: "10.0.0.1",
 	}
 
-	sig, err := al.signEvent(event)
+	sig, err := al.signEvent(context.Background(), event)
 	require.NoError(t, err)
 	event.Signature = sig
 

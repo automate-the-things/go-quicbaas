@@ -27,6 +27,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -299,10 +300,11 @@ func TestFirstBootBootstrap_MissingAdminCSRFailsClosed(t *testing.T) {
 	assert.Contains(t, err.Error(), "read admin CSR")
 }
 
-// TestFirstBootBootstrap_NoCAStillCreatesAdmin covers the CA-less deployment:
-// tenant, roles, admin and the admin assignment are still created; only the
-// certificate is absent.
-func TestFirstBootBootstrap_NoCAStillCreatesAdmin(t *testing.T) {
+// TestFirstBootBootstrap_NoCAIsRefused covers the CA-less deployment. go-qrdb's
+// first boot requires, under the default mTLS binding posture, that the
+// bootstrap administrator can log in by certificate, and with no CA there is no
+// certificate to bind: the boot is refused and no administrator is granted.
+func TestFirstBootBootstrap_NoCAIsRefused(t *testing.T) {
 	srv := withTempServer(t)
 	require.Nil(t, srv.xkmsCA)
 
@@ -313,18 +315,14 @@ func TestFirstBootBootstrap_NoCAStillCreatesAdmin(t *testing.T) {
 	defer restore()
 
 	ctx := context.Background()
-	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	err := srv.firstBootBootstrap(ctx, c)
+	require.ErrorIs(t, err, ErrFirstBootBootstrap)
+	assert.Contains(t, err.Error(), "mtls_binding_policy")
 
 	assert.Empty(t, banner.CertPath, "no CA means no certificate is written")
-	_, err := c.identityStore.GetUserByEmail(ctx, qrdbsdk.SystemTenantID, bootstrapAdminEmail)
-	require.NoError(t, err, "the admin user must exist even without a CA")
-
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
-		ActiveOnly: true,
-		Limit:      10,
-	})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
-	assert.Len(t, assignments, 1)
+	assert.Empty(t, assignments, "a refused first boot grants no administrator")
 }
 
 // TestFirstBootBootstrap_NoDataDirRefusesToWriteAdminBundle covers the
@@ -390,7 +388,9 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 	cert, err := x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err)
 
-	// The certificate must carry a SPIFFE URI SAN in the configured trust domain.
+	// The certificate must carry the tenant SPIFFE URI SAN the CA names a
+	// principal by: the trust domain is the tenant, not the configured
+	// operator domain.
 	require.NotEmpty(t, cert.URIs,
 		"the init-issued admin certificate must carry a SPIFFE URI SAN; without one no tenant can be resolved at login")
 	var spiffeURI string
@@ -401,10 +401,10 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 		}
 	}
 	require.NotEmpty(t, spiffeURI, "expected a spiffe:// URI SAN, got %v", cert.URIs)
-	assert.Contains(t, spiffeURI, trustDomain,
-		"the SAN must be scoped to the configured trust domain")
-	assert.Contains(t, spiffeURI, qrdbsdk.SystemTenantID,
-		"the admin lives in the system tenant, so the SAN must name it")
+	assert.True(t, strings.HasPrefix(spiffeURI, "spiffe://"+qrdbsdk.SystemTenantID+"/"),
+		"the admin lives in the system tenant, so the SAN's trust domain must name it: %s", spiffeURI)
+	assert.NotContains(t, spiffeURI, trustDomain,
+		"a tenant certificate no longer carries the operator trust domain")
 
 	// The contract that actually matters: resolution with NO home-realm
 	// resolver — a freshly initialized node — must yield the system tenant.
@@ -412,34 +412,6 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 	require.NoError(t, err,
 		"a fresh node with no HRD entries must still resolve the login tenant from the cert SAN")
 	assert.Equal(t, qrdbsdk.SystemTenantID, tenantID)
-}
-
-// TestFirstBootBootstrap_AdminCertSANPinsTrustDomain covers the negative half of
-// the pin: a certificate issued under one trust domain must NOT resolve against
-// a different configured trust domain.
-func TestFirstBootBootstrap_AdminCertSANPinsTrustDomain(t *testing.T) {
-	srv := withTempServer(t)
-	srv.xkmsCA = newFakeTrustedCA(t)
-	srv.config.IAM.SPIFFETrustDomain = "issued.example.test"
-
-	c := buildTestIAMComponents(t)
-
-	var banner adminEnrollmentBanner
-	restore := captureFirstBootBanner(t, &banner)
-	defer restore()
-
-	ctx := context.Background()
-	require.NoError(t, srv.firstBootBootstrap(ctx, c))
-
-	certPEM, err := os.ReadFile(banner.CertPath)
-	require.NoError(t, err)
-	block, _ := pem.Decode(certPEM)
-	require.NotNil(t, block)
-	cert, err := x509.ParseCertificate(block.Bytes)
-	require.NoError(t, err)
-
-	_, err = iam.TenantFromPeerCert(ctx, cert, "someone.else.test", nil, iam.RealmHints{})
-	require.Error(t, err, "a foreign trust domain must fail closed, never resolve")
 }
 
 // ---------------------------------------------------------------------------
@@ -575,7 +547,7 @@ func TestFirstBootBootstrap_ExistingAdmin_Skipped(t *testing.T) {
 // instead, which is observable as the banner being printed and the administrator
 // actually existing afterwards.
 func TestFirstBootBootstrap_OrphanedGrantIsNotAnAdministrator(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Auth.AllowPasswordAuth = false
 	srv.config.Auth.InsecureDevMode = false
 

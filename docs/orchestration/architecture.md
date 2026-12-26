@@ -764,7 +764,7 @@ Step 1: Agent on Host A indexes codebase
         └─► Vectors replicated to all nodes via Raft
 
 Step 2: Agent on Host B queries the RAG pipeline
-        └─► Uses MCP tool: quicbaas_rag_query(query="auth implementation", namespace="codebase")
+        └─► Uses MCP tool: quicbaas_rag_v1_RAGService_Query(query="auth implementation", namespace="codebase")
         └─► QuicBaaS searches local vector store (same data via Raft)
         └─► Returns ranked results to the agent
 ```

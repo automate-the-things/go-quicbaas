@@ -32,9 +32,9 @@ Every row below is derived from source, not from prose. The columns mean:
 
 ### `quicbaas.SSH` — SDK package `sdk/go/client/ssh`
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 14; MCP tools registered server-side: 14.
+Dedicated transport handlers: rest=yes, grpc=yes, mcp=derived; embedded routes registered: 14.
 
-MCP tools: `quicbaas_ssh_authorized_add`, `quicbaas_ssh_authorized_emit`, `quicbaas_ssh_authorized_list`, `quicbaas_ssh_authorized_remove`, `quicbaas_ssh_key_delete`, `quicbaas_ssh_key_export`, `quicbaas_ssh_key_generate`, `quicbaas_ssh_key_get`, `quicbaas_ssh_key_import`, `quicbaas_ssh_key_list`, `quicbaas_ssh_key_sign`, `quicbaas_ssh_known_host_add`, `quicbaas_ssh_known_host_list`, `quicbaas_ssh_known_host_remove`
+MCP tools: the tools the node derives from `quicbaas.ssh.v1.SSHService`, one per method (`quicbaas_ssh_v1_SSHService_<Method>`); arguments and results are the gRPC messages in protobuf JSON form, bytes as base64
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|

@@ -7,6 +7,7 @@ import (
 	"crypto/sha512"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -21,7 +22,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry/distribution"
 )
 
-const nodeWorkloadID = "spiffe://example.org/tenant/t1/svc/pusher"
+// nodeWorkloadID is tenant t1's workload: the tenant is the trust domain of
+// its SPIFFE ID and the first subject OU of its leaf.
+const nodeWorkloadID = "spiffe://t1/svc/pusher"
 
 func nodeHandler(t *testing.T, allowUnattested bool) http.Handler {
 	t.Helper()
@@ -45,7 +48,10 @@ func nodeRequestAs(t *testing.T, id, method, target string, body []byte) *http.R
 	req := httptest.NewRequest(method, target, bytes.NewReader(body))
 	u, err := url.Parse(id)
 	require.NoError(t, err)
-	req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{URIs: []*url.URL{u}}}}}
+	// The leaf names its tenant, the SPIFFE ID's trust domain, as its first
+	// subject OU.
+	leaf := &x509.Certificate{Subject: pkix.Name{OrganizationalUnit: []string{u.Host}}, URIs: []*url.URL{u}}
+	req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{leaf}}}
 	return req
 }
 
@@ -92,7 +98,7 @@ func TestNodeRegistryHandler_AllowUnattestedStoresBlobsInObjectStorage(t *testin
 // repository of tenant t1, and is refused the catalog, while t1's own
 // workload is served.
 func TestNodeRegistryHandler_TenantScopesRepositories(t *testing.T) {
-	const otherID = "spiffe://example.org/tenant/t2/svc/intruder"
+	const otherID = "spiffe://t2/svc/intruder"
 	h := nodeHandler(t, true)
 	layer := []byte("tenant t1 layer")
 	sum := sha256.Sum256(layer)

@@ -23,7 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -81,7 +81,7 @@ func newSealedAuthzChain(
 ) *sealedAuthzChain {
 	bypass := sealedwindow.NewAuthBypass(probe, operational, sink)
 	return &sealedAuthzChain{
-		sealed: qrdbsdk.SealedWindowUnaryInterceptor(probe, sealedwindow.GRPCFullMethodAllowlist()),
+		sealed: qrdbsdkserver.SealedWindowUnaryInterceptor(probe, sealedwindow.GRPCFullMethodAllowlist()),
 		authz:  UnaryAuthorizationInterceptor(authorizer, WithSealedWindowAuthBypass(bypass), WithRBACAuthorizer(allowRBAC{})),
 	}
 }
@@ -134,9 +134,11 @@ func TestGRPCSealedWindowAuthBypass_Composition(t *testing.T) {
 			wantAuthz:   0,
 		},
 		{
+			// go-qrdb's qrdb.v1 allowlist no longer carries the status
+			// probes; go-quicbaas keeps them on its mirror services.
 			name:        "sealed allowlisted status admitted",
 			sealed:      true,
-			method:      "/qrdb.v1.QRDBService/BarrierStatus",
+			method:      "/quicbaas.barrier.v1.Barrier/BarrierStatus",
 			ctx:         context.Background(),
 			wantHandler: true,
 			wantCode:    codes.OK,
@@ -146,7 +148,7 @@ func TestGRPCSealedWindowAuthBypass_Composition(t *testing.T) {
 		{
 			name:        "sealed pre-operational ceremony status admitted",
 			sealed:      true,
-			method:      "/qrdb.v1.QRDBService/CeremonyStatus",
+			method:      "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus",
 			ctx:         context.Background(),
 			wantHandler: true,
 			wantCode:    codes.OK,
@@ -162,18 +164,7 @@ func TestGRPCSealedWindowAuthBypass_Composition(t *testing.T) {
 			name:        "sealed operational ceremony status Unauthenticated",
 			sealed:      true,
 			operational: true,
-			method:      "/qrdb.v1.QRDBService/CeremonyStatus",
-			ctx:         context.Background(),
-			wantHandler: false,
-			wantCode:    codes.Unauthenticated,
-			wantAudit:   0,
-			wantAuthz:   0,
-		},
-		{
-			name:        "sealed operational claim-cert begin Unauthenticated",
-			sealed:      true,
-			operational: true,
-			method:      "/qrdb.v1.QRDBService/CeremonyClaimCertBegin",
+			method:      "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus",
 			ctx:         context.Background(),
 			wantHandler: false,
 			wantCode:    codes.Unauthenticated,

@@ -36,7 +36,7 @@ quicbaas mcp tools --address quicbaas.example.com:11443
 
 # Invoke one.
 quicbaas mcp call quicbaas_readiness
-quicbaas mcp call quicbaas_scheduler_list_jobs --args '{}'
+quicbaas mcp call quicbaas_scheduler_v1_SchedulerService_ListJobs --args '{}'
 quicbaas mcp call quicbaas_iam_user_get --args '{"id":"user-4f2a"}'
 ```
 

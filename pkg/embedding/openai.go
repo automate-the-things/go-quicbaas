@@ -30,6 +30,8 @@ var _ Provider = (*OpenAIProvider)(nil)
 // OpenAIProvider wraps qrdbsdk.OpenAIEmbeddingProvider with the single-text Embed API.
 type OpenAIProvider struct {
 	inner *qrdbsdk.OpenAIEmbeddingProvider
+	// model is the configured model, the one Embed uses when it names none.
+	model string
 }
 
 // NewOpenAIProvider creates a new OpenAI-compatible embedding provider.
@@ -38,7 +40,7 @@ func NewOpenAIProvider(config Config) (*OpenAIProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &OpenAIProvider{inner: inner}, nil
+	return &OpenAIProvider{inner: inner, model: config.Model}, nil
 }
 
 // Embed generates an embedding for a single text.

@@ -48,7 +48,7 @@ func TestServerPermissionResolver_NodeReturnsRBACClient(t *testing.T) {
 // A role-client resolver built with a nil ShardedClient fails closed with a
 // typed QRDBClientNotInitializedError instead of returning a nil RoleClient.
 func TestPlatformRoleClientResolver_NoShardsFailsClosed(t *testing.T) {
-	r := newPlatformRoleClientResolver(nil)
+	r := newPlatformRoleClientResolver(nil, nil)
 	rc, err := r.RoleClient(context.Background())
 	if err == nil {
 		t.Fatal("expected a typed error when no ShardedClient is present")
@@ -82,7 +82,7 @@ func TestPlatformRoleClientResolver_ForShardErrorWrapped(t *testing.T) {
 		t.Fatalf("closing sharded client: %v", err)
 	}
 
-	r := newPlatformRoleClientResolver(shards)
+	r := newPlatformRoleClientResolver(shards, nil)
 	rc, err := r.RoleClient(context.Background())
 	if err == nil {
 		t.Fatal("expected an error after the ShardedClient was closed")
@@ -104,7 +104,7 @@ func TestPlatformRoleClientResolver_Success(t *testing.T) {
 	t.Cleanup(func() { _ = node.Close() })
 
 	shards := newNodeBackedShardedClient(node)
-	r := newPlatformRoleClientResolver(shards)
+	r := newPlatformRoleClientResolver(shards, nil)
 
 	rc, err := r.RoleClient(context.Background())
 	if err != nil {

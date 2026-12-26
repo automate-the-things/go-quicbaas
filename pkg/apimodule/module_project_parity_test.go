@@ -32,6 +32,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbmcp "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	qrdbapimodule "github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/stretchr/testify/assert"
@@ -224,15 +226,17 @@ func parityTransports(t *testing.T, facade service.QuicBaaS, registerGRPC func(g
 	})
 	add("unix", unixTr, err)
 
-	// MCP: the production module registration over a real streamable-HTTP
-	// MCP server, binding the tenant the way the REST row does.
+	// MCP: the production module registered on go-qrdb's MCP server, as a
+	// node registers it: the module's own tools plus the tools go-qrdb
+	// derives from the unary methods of the services the module registers.
+	// The server is served over a real streamable-HTTP transport, binding
+	// the tenant the way the REST row does.
 	mcpBackend := mcpapi.NewServer(facade, nil, log)
 	module, err := NewModule(func() service.QuicBaaS { return facade }, log,
 		WithMCPServer(func() *mcpapi.Server { return mcpBackend }))
 	require.NoError(t, err)
-	mcpSrv := mcpserver.NewMCPServer("quicbaas-parity", "1.0.0")
-	module.RegisterMCP(mcpSrv)
-	mcpHTTP := servertest.NewTestStreamableHTTPServer(mcpSrv,
+	nodeMCP := qrdbmcp.NewServer(nil, nil, "", qrdbmcp.WithServiceModules([]qrdbapimodule.ServiceModule{module}))
+	mcpHTTP := servertest.NewTestStreamableHTTPServer(nodeMCP.MCPServer(),
 		mcpserver.WithHTTPContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
 			return tenantctx.WithTenant(ctx, parityProjectTenant)
 		}))

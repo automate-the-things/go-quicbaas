@@ -38,7 +38,7 @@ import (
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -54,21 +54,21 @@ const qrdbRAGMaxDocSize = 0
 // caller ingests or queries is in the caller's own database. The service is
 // created once. It returns nil when no go-qrdb embedding service is composed,
 // so it must run after qrdbEmbeddingServerOptions.
-func (s *Server) qrdbRAGServerOptions() []qrdbsdk.ServerOption {
+func (s *Server) qrdbRAGServerOptions() []qrdbsdkserver.ServerOption {
 	if s.qrdbEmbeddingSvc == nil {
 		return nil
 	}
 	if s.qrdbRAGSvc == nil {
 		s.qrdbRAGSvc = newQRDBRAGService(qrdbservice.NewEmbedProviderAdapter(s.qrdbEmbeddingSvc), qrdbservice.NewRAGBinding(), s.isClusterMode())
 	}
-	return []qrdbsdk.ServerOption{qrdbserver.WithRAG(s.qrdbRAGSvc)}
+	return []qrdbsdkserver.ServerOption{qrdbserver.WithRAG(s.qrdbRAGSvc)}
 }
 
 // qrdbRAGRegisterOptions registers go-qrdb's RAG service on the broker's
 // gRPC servers (the Unix socket among them). Those servers register before
 // the node builds its RAG servicer, so the proxy resolves it per call.
-func (s *Server) qrdbRAGRegisterOptions() []qrdbsdk.GRPCRegisterOption {
-	return []qrdbsdk.GRPCRegisterOption{qrdbgrpc.WithRegisterRAGService(&qrdbRAGServicerProxy{resolve: s.GetQRDBRAGServicer})}
+func (s *Server) qrdbRAGRegisterOptions() []qrdbsdkserver.GRPCRegisterOption {
+	return []qrdbsdkserver.GRPCRegisterOption{qrdbgrpc.WithRegisterRAGService(&qrdbRAGServicerProxy{resolve: s.GetQRDBRAGServicer})}
 }
 
 // qrdbRAGServicerProxy forwards each RAG call to the node's servicer as it
@@ -1194,6 +1194,46 @@ type qrdbRAGIngestor struct {
 
 var _ qrdbservice.RAGIngestor = (*qrdbRAGIngestor)(nil)
 
+// RemoveChunks removes every chunk vector and KV key the document's write
+// journal records (or, for a document go-qrdb's own ingestor wrote, what is
+// stored under its key prefix), under the same lock and cluster-wide lease
+// as the wrapper's DeleteDocument. A document with nothing stored is a
+// no-op, so a retry after a failed removal finishes it.
+func (a *qrdbRAGIngestor) RemoveChunks(ctx context.Context, namespace, documentID string) error {
+	if err := qrdbRAGCheckIDs(namespace, documentID); err != nil {
+		return err
+	}
+	unlock, err := a.locks.lock(ctx, namespace, documentID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	opCtx, release, err := a.leases.acquire(ctx, namespace, documentID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	entries, err := qrdbRAGLoadJournal(opCtx, a.kv, namespace, documentID)
+	if err != nil {
+		return err
+	}
+	stored, err := qrdbRAGStoredEntries(opCtx, a.kv, namespace, documentID)
+	if err != nil {
+		return err
+	}
+	for e, seq := range stored {
+		if _, ok := entries[e]; !ok {
+			entries[e] = seq
+		}
+	}
+	if len(entries) > 0 {
+		if _, err := qrdbRAGRemoveJournaled(opCtx, a.kv, a.vectors, namespace, documentID, entries); err != nil {
+			return err
+		}
+	}
+	return qrdbRAGLeaseErr(opCtx, nil)
+}
+
 // Ingest maps the service request onto the pipeline's, chunk configuration
 // included, and the pipeline's response back, and removes what a shrinking
 // re-ingest leaves behind.
@@ -1212,12 +1252,23 @@ func (a *qrdbRAGIngestor) Ingest(ctx context.Context, req *qrdbservice.IngestDoc
 		Provider:  req.Provider,
 	}
 	if req.ChunkConfig != nil {
-		ragReq.ChunkConfig = &chunker.Config{
-			Strategy:  req.ChunkConfig.Strategy,
-			ChunkSize: req.ChunkConfig.ChunkSize,
-			Overlap:   req.ChunkConfig.Overlap,
-			MinSize:   req.ChunkConfig.MinSize,
+		// Every transport leaves a chunk field the caller omitted at zero
+		// and the node fills it from the chunker's defaults, as go-qrdb's
+		// own ingest adapter does.
+		cfg := chunker.DefaultConfig()
+		if req.ChunkConfig.Strategy != "" {
+			cfg.Strategy = req.ChunkConfig.Strategy
 		}
+		if req.ChunkConfig.ChunkSize != 0 {
+			cfg.ChunkSize = req.ChunkConfig.ChunkSize
+		}
+		if req.ChunkConfig.Overlap != 0 {
+			cfg.Overlap = req.ChunkConfig.Overlap
+		}
+		if req.ChunkConfig.MinSize != 0 {
+			cfg.MinSize = req.ChunkConfig.MinSize
+		}
+		ragReq.ChunkConfig = cfg
 	}
 	// Missing metadata is a new document: nothing to replace. Unreadable
 	// metadata stops the ingest before anything is written. The document's

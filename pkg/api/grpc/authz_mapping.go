@@ -31,7 +31,7 @@ import (
 //
 // The qrdb.v1 composition services (qrdb.v1.QRDBService and
 // qrdb.v1.UserAuthFactorService) that quicbaasd registers through
-// qrdbsdk.RegisterGRPCService (pkg/server/grpc_qrdb_service.go) do NOT appear
+// qrdbsdkserver.RegisterGRPCService (pkg/server/grpc_qrdb_service.go) do NOT appear
 // here: their grpc.ServiceDesc values live in qrdb's generated pb package,
 // which quicbaas must not import directly (SDK boundary). Their exhaustive
 // guard is TestQRDBGRPCPermissions_EveryRegisteredMethodMapped, which
@@ -156,20 +156,12 @@ var publicGRPCMethods = map[string]bool{
 // stays refused. A method is moved out of this list only by mapping it in
 // grpcMethodPermissions or making it public in publicGRPCMethods; the
 // classification test fails on an iam.proto method that is in none, or more
-// than one, of the three lists. Nothing outside the
-// tests reads this map: refusal comes from the method being unmapped.
+// than one, of the three lists. The legacy gate refuses these methods because
+// they are unmapped. On the unified server a method the module registers
+// declares a permission in iam.proto (the server derives a REST route and an
+// MCP tool from it and refuses one with none), so the module refuses it
+// through RequestFieldPermissions, on gRPC, REST and MCP alike.
 var iamServiceRefusedMethods = map[string]string{
-	// Role administration on IAMService.
-	"/quicbaas.iam.v1.IAMService/CreateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/GetRole":    "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/UpdateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/DeleteRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/ListRoles":  "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-
-	// Role assignment.
-	"/quicbaas.iam.v1.IAMService/AssignRole": "role assignment awaits an owner decision on its grant",
-	"/quicbaas.iam.v1.IAMService/RevokeRole": "role assignment awaits an owner decision on its grant",
-
 	// CheckAdminPermission, the parallel admin-assignment engine's check.
 	"/quicbaas.iam.v1.IAMService/CheckAdminPermission": "the parallel admin-assignment engine, which the authorization row removes",
 
@@ -228,15 +220,6 @@ type methodPermission struct {
 // authenticated-identity requirement). While the daemon is sealed the
 // sealed-window allowlist governs them separately (share claims are
 // operationally a sealed-window activity).
-//
-// The ceremony share-claim verbs (the officer CeremonyBeginClaimShare /
-// CeremonyCompleteClaimShare handshake and the custodian
-// CeremonyClaimShareBegin / CeremonyClaimShareComplete pair) are NOT in this set
-// even though qrdb's transport maps also gate them with IdentityGated: qrdb
-// registers dedicated ceremony:claim_share_begin / ceremony:claim_share_complete
-// permissions, and quicbaas already maps the identical verbs on its own
-// quicbaas.ceremony.v1.Ceremony surface to those permissions, so the qrdb.v1
-// mirror carries the same (strictly narrower than qrdb) scope requirement.
 // systemTenantOnlyGRPCMethods are the gRPC methods only a system-tenant
 // identity may call, whatever permissions a token carries. go-qrdb registers
 // the backup permissions as cross-tenant scope: a qrdb backup holds every
@@ -281,6 +264,10 @@ var qrdbIdentityGatedMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/BarrierShareClaimComplete":         true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimBegin":    true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete": true,
+	// The quorum round's begin and submit authenticate each holder by
+	// the share they present; qrdb.proto declares them identity:gated.
+	"/qrdb.v1.QRDBService/BarrierQuorumBegin":  true,
+	"/qrdb.v1.QRDBService/BarrierQuorumSubmit": true,
 }
 
 // providerSettingsPermissions is the further grant a federation provider
@@ -313,10 +300,14 @@ var federationLinkingPermission = methodPermission{"federation_linking", "manage
 // RequestFieldPermissions returns the further "resource:action" permissions
 // req's own fields demand for fullMethod (grpcArgumentPermissions), on top of
 // the method's own grant. ok is false when fullMethod has no entry. A non-nil
-// error means req is not the type the entry reads; the caller refuses the call.
+// error means req is not the type the entry reads, or fullMethod is refused on
+// every transport (iamServiceRefusedMethods); the caller refuses the call.
 // The unified server's module (pkg/apimodule) applies the same table the
 // legacy interceptor does (authorizeGRPCArguments).
 func RequestFieldPermissions(fullMethod string, req interface{}) (perms []string, ok bool, err error) {
+	if _, refused := iamServiceRefusedMethods[fullMethod]; refused {
+		return nil, true, &UnmappedMethodError{Method: fullMethod}
+	}
 	if _, ok := grpcArgumentPermissions[fullMethod]; !ok {
 		return nil, false, nil
 	}
@@ -412,22 +403,40 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// each taking the grant its REST twin requires (go-quicbaas#1624).
 	//
 	// A method is mapped only by REST parity, taking exactly its REST twin's
-	// grant; every other IAMService method stays unmapped and default-denied.
-	// GenerateExport and ProcessDeletion stay unmapped by owner ruling: export
+	// grant; every other IAMService method stays unmapped, and is refused
+	// (iamServiceRefusedMethods). Those methods still declare a permission
+	// in iam.proto, because the unified server derives a REST route and an
+	// MCP tool from every module method and refuses to build one that
+	// declares none; the module refuses each of them on every transport
+	// (RequestFieldPermissions).
+	// GenerateExport and ProcessDeletion stay refused by owner ruling: export
 	// generation and erasure processing are refused on every transport.
-	// RequestExport stays unmapped with them: the request starts export
+	// RequestExport stays refused with them: the request starts export
 	// generation in the background with no further check.
 	// CheckAdminPermission, EndImpersonation, GetActiveImpersonations,
-	// GetExportStatus, CancelDeletion and GetDeletionStatus stay unmapped as
-	// well: each handler
-	// looks its object up by ID with no tenant check, so a grant would let a
-	// caller reach another tenant's record.
-	// AssignRole and RevokeRole stay unmapped pending the owner's ruling on
-	// their grant. UpdateUser is mapped below; requireUserUpdateArguments
+	// GetExportStatus, CancelDeletion and GetDeletionStatus stay refused as
+	// well: each handler looks its object up by ID with no tenant check, so a
+	// grant would let a caller reach another tenant's record.
+	// Role administration (CreateRole, GetRole, UpdateRole, DeleteRole,
+	// ListRoles), AssignRole and RevokeRole take their REST twins' grants
+	// below; each handler refuses a tenant other than the caller's
+	// (requireCallerTenant). UpdateUser is mapped below; requireUserUpdateArguments
 	// adds roles:assign/unassign for a role list, users:enable/disable for a
 	// lifecycle and tenants:create for an email or auth-method change.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
+	// Role administration mirrors REST /api/v1/tenants/{tenant_id}/roles:
+	// POST and PUT tenants:create, GET tenants:read, DELETE tenants:delete.
+	"/quicbaas.iam.v1.IAMService/CreateRole": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/GetRole":    {"tenants", "read"},
+	"/quicbaas.iam.v1.IAMService/UpdateRole": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/DeleteRole": {"tenants", "delete"},
+	"/quicbaas.iam.v1.IAMService/ListRoles":  {"tenants", "read"},
+	// Role assignment mirrors REST POST and DELETE
+	// /api/v1/tenants/{tenant_id}/users/{user_id}/roles (roles:assign,
+	// roles:unassign).
+	"/quicbaas.iam.v1.IAMService/AssignRole": {"roles", "assign"},
+	"/quicbaas.iam.v1.IAMService/RevokeRole": {"roles", "unassign"},
 	// User create and update take the grants their REST twins require
 	// (POST and PUT /api/v1/iam/users), so the roles:assign argument check
 	// in authz_interceptor.go is reached on a write that carries roles
@@ -727,8 +736,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.kms.v1.SecretsManagement/EnsureSecret":         {"secrets", "write"},
 
 	// ---- quicbaas.certificate.v1.CertificateService ----
-	"/quicbaas.certificate.v1.CertificateService/IssueCertificate":  {"certs", "generate"},
-	"/quicbaas.certificate.v1.CertificateService/SignCSR":           {"certs", "generate"},
+	"/quicbaas.certificate.v1.CertificateService/IssueCertificate":  {"certs", "issue"},
+	"/quicbaas.certificate.v1.CertificateService/SignCSR":           {"certs", "issue"},
 	"/quicbaas.certificate.v1.CertificateService/RevokeCertificate": {"certs", "revoke"},
 	"/quicbaas.certificate.v1.CertificateService/VerifyCertificate": {"certs", "read"},
 	"/quicbaas.certificate.v1.CertificateService/GetCACertificate":  {"certs", "read"},
@@ -738,7 +747,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	//
 	// CrossSign mints a CA certificate: it re-certifies a foreign ROOT's
 	// subject and public key with basicConstraints CA:TRUE. qrdb states the
-	// boundary explicitly — "Holding certs:generate must not imply the
+	// boundary explicitly — "Holding certs:issue must not imply the
 	// authority to mint a new signing CA" (go-qrdb/pkg/permission/
 	// acme_admin_scope.go) — so it authorizes with ca:create.
 	//
@@ -750,10 +759,10 @@ var grpcMethodPermissions = map[string]methodPermission{
 	//
 	// IssueDeviceIdentity mints TCG EK / AK / IEEE 802.1AR IDevID
 	// certificates. Those are END-ENTITY certificates, so they stay in the
-	// leaf-issuance family: certs:generate.
+	// leaf-issuance family: certs:issue.
 	"/quicbaas.certificate.v1.CertificateService/CrossSign":           {"ca", "create"},
-	"/quicbaas.certificate.v1.CertificateService/Chain":               {"certs", "generate"},
-	"/quicbaas.certificate.v1.CertificateService/IssueDeviceIdentity": {"certs", "generate"},
+	"/quicbaas.certificate.v1.CertificateService/Chain":               {"certs", "issue"},
+	"/quicbaas.certificate.v1.CertificateService/IssueDeviceIdentity": {"certs", "issue"},
 
 	// ---- quicbaas.attestation.v1.AttestationService ----
 	//
@@ -847,24 +856,17 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.piv.v1.PIVService/GeneratePIVCSR":       {"piv", "use"},
 
 	// ---- quicbaas.barrier.v1.Barrier (system barrier lifecycle) ----
-	"/quicbaas.barrier.v1.Barrier/BarrierStatus":             {"tenant_barrier", "status"},
-	"/quicbaas.barrier.v1.Barrier/BarrierInitialize":         {"tenant_barrier", "init"},
-	"/quicbaas.barrier.v1.Barrier/BarrierUnseal":             {"tenant_barrier", "unseal"},
-	"/quicbaas.barrier.v1.Barrier/BarrierSeal":               {"tenant_barrier", "seal"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRekey":              {"seal", "rekey"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRootToken":          {"seal", "bootstrap"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryStatus":     {"seal", "status"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryGenerate":   {"seal", "generate_recovery"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryRecover":    {"seal", "recover_with_keys"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryDelete":     {"seal", "generate_recovery"},
-	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShare":  {"barrier", "unseal-share"},
-	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShares": {"barrier", "unseal-share"},
-	"/quicbaas.barrier.v1.Barrier/BarrierEnableEncryption":   {"seal", "enable_encryption"},
+	"/quicbaas.barrier.v1.Barrier/BarrierStatus":           {"tenant_barrier", "status"},
+	"/quicbaas.barrier.v1.Barrier/BarrierUnseal":           {"tenant_barrier", "unseal"},
+	"/quicbaas.barrier.v1.Barrier/BarrierSeal":             {"tenant_barrier", "seal"},
+	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryStatus":   {"seal", "status"},
+	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryGenerate": {"seal", "generate_recovery"},
+	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryDelete":   {"seal", "generate_recovery"},
+	"/quicbaas.barrier.v1.Barrier/BarrierEnableEncryption": {"seal", "enable_encryption"},
 
 	// ---- quicbaas.tenant.v1.TenantBarrier (per-tenant barrier lifecycle) ----
 	"/quicbaas.tenant.v1.TenantBarrier/Init":               {"tenant_barrier", "init"},
 	"/quicbaas.tenant.v1.TenantBarrier/Unseal":             {"tenant_barrier", "unseal"},
-	"/quicbaas.tenant.v1.TenantBarrier/UnsealShare":        {"tenant_barrier", "unseal"},
 	"/quicbaas.tenant.v1.TenantBarrier/Seal":               {"tenant_barrier", "seal"},
 	"/quicbaas.tenant.v1.TenantBarrier/Status":             {"tenant_barrier", "status"},
 	"/quicbaas.tenant.v1.TenantBarrier/EnableEncryption":   {"tenant_barrier", "enable_encryption"},
@@ -872,15 +874,10 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.tenant.v1.TenantBarrier/UpdateEntitlements": {"tenants", "set_entitlements"},
 
 	// ---- quicbaas.ceremony.v1.Ceremony ----
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize":            {"ceremony", "initialize"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyStatus":                {"ceremony", "status"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyEnrollExternalOfficer": {"ceremony", "enroll_custodian"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers":          {"ceremony", "status"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyClaimCertBegin":        {"ceremony", "claim_cert"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyClaimCertComplete":     {"ceremony", "claim_cert"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyBeginClaimShare":       {"ceremony", "claim_share_begin"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyCompleteClaimShare":    {"ceremony", "claim_share_complete"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR":               {"ceremony", "sign_csr"},
+	"/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize":   {"ceremony", "initialize"},
+	"/quicbaas.ceremony.v1.Ceremony/CeremonyStatus":       {"ceremony", "status"},
+	"/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers": {"ceremony", "status"},
+	"/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR":      {"ceremony", "sign_csr"},
 
 	// ---- quicbaas.vector.v1.VectorDB ----
 	"/quicbaas.vector.v1.VectorDB/CreateNamespace":    {"vector", "namespace_create"},
@@ -1093,8 +1090,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 
 	// ---- quicbaas.agents.v1.AgentCatalogService ----
 	// A tenant's AI agent definitions and pools, mirroring GET/POST/PUT/DELETE
-	// /api/v1/agents and /api/v1/agent-pools and the MCP quicbaas_agents_* /
-	// quicbaas_agent_pools_* tools. Reads are agents:read; every change —
+	// /api/v1/agents and /api/v1/agent-pools; MCP serves it on its derived
+	// tools. Reads are agents:read; every change —
 	// including a delete, which the catalog refuses while anything uses the
 	// Agent — is agents:write.
 	"/quicbaas.agents.v1.AgentCatalogService/ListAgents":      {"agents", "read"},
@@ -1326,6 +1323,9 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// caller's tenant (bound by this interceptor), so the grant reads only
 	// that tenant's events.
 	"/qrdb.v1.AuditService/Query": {"audit", "query"},
+	// Chain verification, under the permissions qrdb.proto declares.
+	"/qrdb.v1.AuditService/VerifyChain":           {"audit", "verify"},
+	"/qrdb.v1.AuditService/VerifyReplicatedChain": {"audit", "verify_replicated"},
 
 	// ---- qrdb.v1.QRDBService: time-series ----
 	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
@@ -1356,50 +1356,34 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// system init-shamir verb is removed from every transport (#1830).
 	// Shamir initialisation runs in-process during
 	// `quicbaasd init --barrier-strategy shamir`.
-	"/qrdb.v1.QRDBService/BarrierInitialize":        {"seal", "bootstrap"},
-	"/qrdb.v1.QRDBService/BarrierUnseal":            {"seal", "unseal"},
-	"/qrdb.v1.QRDBService/BarrierSeal":              {"seal", "seal"},
-	"/qrdb.v1.QRDBService/BarrierStatus":            {"seal", "status"},
-	"/qrdb.v1.QRDBService/BarrierShamirUnsealShare": {"barrier", "unseal-share"},
-	// UnsealShares (plural) submits a batch of shares toward the same quorum.
-	"/qrdb.v1.QRDBService/BarrierShamirUnsealShares": {"barrier", "unseal-share"},
-	"/qrdb.v1.QRDBService/BarrierRekey":              {"seal", "rekey"},
-	"/qrdb.v1.QRDBService/BarrierEnableEncryption":   {"seal", "enable_encryption"},
-	"/qrdb.v1.QRDBService/BarrierRootToken":          {"seal", "bootstrap"},
+	"/qrdb.v1.QRDBService/BarrierInitialize":       {"seal", "bootstrap"},
+	"/qrdb.v1.QRDBService/BarrierUnseal":           {"seal", "unseal"},
+	"/qrdb.v1.QRDBService/BarrierSeal":             {"seal", "seal"},
+	"/qrdb.v1.QRDBService/BarrierStatus":           {"seal", "status"},
+	"/qrdb.v1.QRDBService/BarrierEnableEncryption": {"seal", "enable_encryption"},
 	// Security Officer registration / listing. The four share-claim methods
 	// (BarrierShareClaimBegin/Complete, BarrierRecoveryShareClaimBegin/
 	// Complete) are IdentityGated in qrdb and deliberately NOT mapped here —
 	// see qrdbIdentityGatedMethods.
 	"/qrdb.v1.QRDBService/BarrierOfficerRegister":         {"seal", "officer_register"},
 	"/qrdb.v1.QRDBService/BarrierOfficerList":             {"seal", "officer_list"},
-	"/qrdb.v1.QRDBService/BarrierOfficerClaimStatus":      {"seal", "officer_list"},
-	"/qrdb.v1.QRDBService/BarrierShamirSealVote":          {"seal", "submit_seal_vote"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryOfficerRegister": {"seal", "officer_register"},
+	// Quorum-domain lifecycle. go-quicbaas offers no route of its own for
+	// these; the qrdb.v1 service it registers serves them, under the
+	// permission qrdb.proto declares in each method's option.
+	"/qrdb.v1.QRDBService/BarrierChangePassphrase": {"seal", "rekey"},
+	"/qrdb.v1.QRDBService/BarrierClusterUnseal":    {"seal", "unseal"},
+	"/qrdb.v1.QRDBService/BarrierRekeyStart":       {"seal", "rekey"},
+	"/qrdb.v1.QRDBService/BarrierOfficerRevoke":    {"seal", "officer_revoke"},
 	// Recovery key lifecycle.
 	"/qrdb.v1.QRDBService/BarrierRecoveryGenerate": {"seal", "generate_recovery"},
-	"/qrdb.v1.QRDBService/BarrierRecoveryRecover":  {"seal", "recover_with_keys"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryDelete":   {"seal", "generate_recovery"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryStatus":   {"seal", "status"},
 
 	// ---- qrdb.v1.QRDBService: Shamir initialization ceremony ----
-	// The custodian claim-share verbs are IdentityGated in qrdb's own maps,
-	// but qrdb registers dedicated ceremony:claim_share_begin/_complete
-	// permissions and quicbaas already maps the identical verb on
-	// quicbaas.ceremony.v1.Ceremony to them, so the qrdb.v1 mirror carries
-	// the same (strictly narrower than qrdb) scope requirement: the token
-	// must carry the claim_share scope AND the handler still verifies the
-	// enrolled custodian's factor challenge.
-	"/qrdb.v1.QRDBService/CeremonyInitialize":            {"ceremony", "initialize"},
-	"/qrdb.v1.QRDBService/CeremonyStatus":                {"ceremony", "status"},
-	"/qrdb.v1.QRDBService/CeremonyClaimCertBegin":        {"ceremony", "claim_cert"},
-	"/qrdb.v1.QRDBService/CeremonyClaimCertComplete":     {"ceremony", "claim_cert"},
-	"/qrdb.v1.QRDBService/CeremonyBeginClaimShare":       {"ceremony", "claim_share_begin"},
-	"/qrdb.v1.QRDBService/CeremonyCompleteClaimShare":    {"ceremony", "claim_share_complete"},
-	"/qrdb.v1.QRDBService/CeremonyClaimShareBegin":       {"ceremony", "claim_share_begin"},
-	"/qrdb.v1.QRDBService/CeremonyClaimShareComplete":    {"ceremony", "claim_share_complete"},
-	"/qrdb.v1.QRDBService/CeremonySignCSR":               {"ceremony", "sign_csr"},
-	"/qrdb.v1.QRDBService/CeremonyEnrollExternalOfficer": {"ceremony", "enroll_custodian"},
-	"/qrdb.v1.QRDBService/CeremonySubmitUnsealShare":     {"barrier", "unseal-share"},
+	"/qrdb.v1.QRDBService/CeremonyInitialize": {"ceremony", "initialize"},
+	"/qrdb.v1.QRDBService/CeremonyStatus":     {"ceremony", "status"},
+	"/qrdb.v1.QRDBService/CeremonySignCSR":    {"ceremony", "sign_csr"},
 
 	// ---- qrdb.v1.QRDBService: versioned named-credential rotation ----
 	"/qrdb.v1.QRDBService/CredentialSubmit":          {"credentials", "submit"},
@@ -1412,6 +1396,19 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/CredentialListVersions":    {"credentials", "list_versions"},
 	"/qrdb.v1.QRDBService/CredentialStore":           {"credentials", "store"},
 	"/qrdb.v1.QRDBService/CredentialRetrieve":        {"credentials", "retrieve"},
+	// Rotation policy and the migration-conflict surface, under the
+	// permission qrdb.proto declares in each method's option.
+	"/qrdb.v1.QRDBService/CredentialSetRotationPolicy":        {"credentials", "rotate"},
+	"/qrdb.v1.QRDBService/CredentialRotationPolicy":           {"credentials", "rotate"},
+	"/qrdb.v1.QRDBService/CredentialMigrationConflicts":       {"credentials", "list"},
+	"/qrdb.v1.QRDBService/CredentialResolveMigrationConflict": {"credentials", "rotate"},
+	// Soft delete, undelete, version destruction, metadata and describe,
+	// under the permission qrdb.proto declares in each method's option.
+	"/qrdb.v1.QRDBService/CredentialSoftDelete":      {"credentials", "delete"},
+	"/qrdb.v1.QRDBService/CredentialUndelete":        {"credentials", "delete"},
+	"/qrdb.v1.QRDBService/CredentialDestroyVersions": {"credentials", "delete"},
+	"/qrdb.v1.QRDBService/CredentialSetMetadata":     {"credentials", "store"},
+	"/qrdb.v1.QRDBService/CredentialDescribe":        {"credentials", "list_versions"},
 
 	// ---- qrdb.v1.QRDBService: user management ----
 	// Backs the qrdb SDK's Security().Auth().Factors() subject resolution
@@ -1460,7 +1457,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/RestoreToRevision": {"mvcc", "restore"},
 	"/qrdb.v1.QRDBService/Transaction":       {"transaction", "execute"},
 	"/qrdb.v1.QRDBService/Batch":             {"batch", "execute"},
-	"/qrdb.v1.QRDBService/BatchImport":       {"batch", "execute"},
 	"/qrdb.v1.QRDBService/IndexCreate":       {"index", "create"},
 	"/qrdb.v1.QRDBService/IndexDrop":         {"index", "drop"},
 	"/qrdb.v1.QRDBService/IndexQuery":        {"index", "query"},
@@ -1487,13 +1483,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/RAGListDocuments":  {"rag", "list_documents"},
 
 	// ---- qrdb.v1.UserAuthFactorService (user-login factor surface) ----
-	// Registered as a separate proto service by qrdbsdk.RegisterGRPCService
+	// Registered as a separate proto service by qrdbsdkserver.RegisterGRPCService
 	// alongside QRDBService. 1:1 with qrdb's UserAuthFactorService entries
 	// and the MCP qrdb_user_authfactor_* tool mappings.
 	"/qrdb.v1.UserAuthFactorService/Add":     {"user_authfactors", "add"},
 	"/qrdb.v1.UserAuthFactorService/List":    {"user_authfactors", "list"},
 	"/qrdb.v1.UserAuthFactorService/Get":     {"user_authfactors", "get"},
 	"/qrdb.v1.UserAuthFactorService/Remove":  {"user_authfactors", "remove"},
+	"/qrdb.v1.UserAuthFactorService/Delete":  {"user_authfactors", "add"},
 	"/qrdb.v1.UserAuthFactorService/Rotate":  {"user_authfactors", "rotate"},
 	"/qrdb.v1.UserAuthFactorService/Relabel": {"user_authfactors", "relabel"},
 	"/qrdb.v1.UserAuthFactorService/Login":   {"user_authfactors", "login"},

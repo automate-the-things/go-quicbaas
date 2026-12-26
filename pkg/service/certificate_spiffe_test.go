@@ -60,10 +60,10 @@ func TestSignCSR_PropagatesTenantToTransport(t *testing.T) {
 	}
 }
 
-// TestSignCSR_NoTenantSingleDomain confirms that in single-domain mode (no
-// tenant on the context) the request carries an empty TenantID, so the CA
-// omits the SPIFFE SAN and behaviour is unchanged.
-func TestSignCSR_NoTenantSingleDomain(t *testing.T) {
+// TestSignCSR_SystemTenantNamedToCA confirms that a system-tenant caller's
+// request names the system tenant to the CA: the CA refuses a request that
+// names no tenant, and the system tenant's certificates name it.
+func TestSignCSR_SystemTenantNamedToCA(t *testing.T) {
 	var captured *xkmstransport.SignCSRRequest
 	mock := &mockCAService{
 		signCSRFunc: func(_ context.Context, req *xkmstransport.SignCSRRequest) (*xkmstransport.SignCSRResponse, error) {
@@ -80,8 +80,32 @@ func TestSignCSR_NoTenantSingleDomain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignCSR: %v", err)
 	}
-	if captured.TenantID != "" {
-		t.Fatalf("TenantID = %q, want empty in single-domain mode", captured.TenantID)
+	if captured.TenantID != tenantctx.SystemTenantID {
+		t.Fatalf("TenantID = %q, want %q", captured.TenantID, tenantctx.SystemTenantID)
+	}
+}
+
+// TestIssueCertificate_SystemTenantNamedToCA is the generate-keypair path's
+// counterpart of TestSignCSR_SystemTenantNamedToCA.
+func TestIssueCertificate_SystemTenantNamedToCA(t *testing.T) {
+	var captured *xkmstransport.IssueCertificateRequest
+	mock := &mockCAService{
+		issueCertificateFunc: func(_ context.Context, req *xkmstransport.IssueCertificateRequest) (*xkmstransport.IssueCertificateResponse, error) {
+			captured = req
+			return &xkmstransport.IssueCertificateResponse{SerialNumber: "04"}, nil
+		},
+	}
+	svc := NewCertificateService(mock)
+
+	_, err := svc.IssueCertificate(tenantctx.WithSystem(context.Background()), &IssueCertificateRequest{
+		CommonName: "node-1.internal",
+		Usage:      "server",
+	})
+	if err != nil {
+		t.Fatalf("IssueCertificate: %v", err)
+	}
+	if captured.TenantID != tenantctx.SystemTenantID {
+		t.Fatalf("TenantID = %q, want %q", captured.TenantID, tenantctx.SystemTenantID)
 	}
 }
 

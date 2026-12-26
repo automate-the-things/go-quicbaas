@@ -37,7 +37,7 @@ func (s *Server) buildHomeRealmDirectory() *iam.HomeRealmDirectory {
 		s.logger.WithError(err).Warn("iam: platform shard unavailable; HRD disabled")
 		return nil
 	}
-	shared := newSDKKVStore(client, qbshards.PlatformShardID)
+	shared := newSDKKVStore(client, qbshards.PlatformShardID, s.qrdbServiceContext)
 	dir, err := iam.NewHomeRealmDirectory(shared)
 	if err != nil {
 		s.logger.WithError(err).Warn("iam: failed to build home-realm directory; HRD disabled")

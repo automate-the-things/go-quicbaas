@@ -63,7 +63,6 @@ import type {
   BarrierEnableEncryptionRequest,
   BarrierEnableEncryptionResponse,
   BarrierHasRecoveryKeysResponse,
-  BarrierInitRequest,
   BarrierRecoverWithKeysRequest,
   BarrierRecoveryKeysResponse,
   BarrierRekeyRequest,
@@ -907,10 +906,6 @@ export class McpBarrierClient implements BarrierClient {
     return this.session.callTool<BarrierStatusResponse>('qrdb_barrier_status', {});
   }
 
-  async initialize(req: BarrierInitRequest): Promise<void> {
-    await this.session.callTool<Record<string, unknown>>('qrdb_barrier_initialize', { secret: secretArg(req.secret) });
-  }
-
   async unseal(req: BarrierUnsealRequest): Promise<void> {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_unseal', { secret: secretArg(req.secret) });
   }
@@ -928,8 +923,7 @@ export class McpBarrierClient implements BarrierClient {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_shamir_unseal_shares', { shares: req.shares });
   }
 
-  // The rekey tool reports the new quorum but never returns share material:
-  // officers claim shares through the qrdb share-claim flow.
+  // The rekey tool reports the new quorum but no shares.
   async rekey(req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> {
     requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
     const reply = await this.session.callTool<Partial<BarrierRekeyResponse>>('qrdb_barrier_rekey', {

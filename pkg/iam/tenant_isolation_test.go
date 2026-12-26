@@ -28,7 +28,7 @@ type recordingQRDBProvisioner struct {
 	createCalled    bool
 }
 
-func (p *recordingQRDBProvisioner) CreateTenant(_ context.Context, _, _, isolationType string) error {
+func (p *recordingQRDBProvisioner) CreateTenant(_ context.Context, _, _, isolationType string, _ ...qrdbsdk.CreateTenantOption) error {
 	p.createCalled = true
 	p.createIsolation = isolationType
 	return nil

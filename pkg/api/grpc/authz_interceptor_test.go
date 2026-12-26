@@ -125,7 +125,6 @@ func TestGRPCResourceAndAction_Mapped(t *testing.T) {
 		// Per-tenant barrier (quicbaas.tenant.v1.TenantBarrier).
 		{"/quicbaas.tenant.v1.TenantBarrier/Init", "tenant_barrier", "init"},
 		{"/quicbaas.tenant.v1.TenantBarrier/Unseal", "tenant_barrier", "unseal"},
-		{"/quicbaas.tenant.v1.TenantBarrier/UnsealShare", "tenant_barrier", "unseal"},
 		{"/quicbaas.tenant.v1.TenantBarrier/Seal", "tenant_barrier", "seal"},
 		{"/quicbaas.tenant.v1.TenantBarrier/Status", "tenant_barrier", "status"},
 	}

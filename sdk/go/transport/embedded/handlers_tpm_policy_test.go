@@ -260,8 +260,8 @@ func (f *fakeTPMPolicyService) TPMPolicyList(_ context.Context, _ *xkmstransport
 	return &xkmstransport.TPMPolicyListResponse{}, nil
 }
 
-func (f *fakeTPMPolicyService) TPMPolicyUpdate(_ context.Context, r *xkmstransport.TPMPolicyRequest) (*xkmstransport.TPMPolicy, error) {
-	f.lastReq = r
+func (f *fakeTPMPolicyService) TPMPolicyUpdate(_ context.Context, r *xkmstransport.TPMPolicyUpdateRequest) (*xkmstransport.TPMPolicy, error) {
+	f.lastReq = &xkmstransport.TPMPolicyRequest{TenantID: r.TenantID, Name: r.Name}
 	return f.pol("TPMPolicyUpdate")
 }
 

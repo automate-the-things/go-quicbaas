@@ -396,61 +396,16 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		}
 	}
 
-	// The Agents catalog is a closed set of tools with typed answers.
-	if isMCPAgentsService(service) {
-		return t.requestAgents(ctx, method, reqBody)
+	// A module service served on the tools the node derives from its gRPC
+	// methods, with the gRPC transport's conversions.
+	if d, ok := derivedServiceFor(service); ok {
+		return t.requestDerived(ctx, d, service, method, reqBody)
 	}
 
-	// The service registry: string-encoded lease IDs and typed results.
-	if isMCPRegistryService(service) {
-		arguments, err := registryArguments(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-		result, err := t.callTool(ctx, toolName, arguments)
-		if err != nil {
-			return nil, err
-		}
-		return registryResult(method, result)
-	}
-
-	// The service plane: signed manifests in, typed records out.
-	if isMCPServicesService(service) {
-		arguments, err := servicesArguments(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-		// Exact: the record carries the manifest, whose integers may exceed 2^53.
-		result, err := t.callToolExact(ctx, toolName, arguments)
-		if err != nil {
-			return nil, err
-		}
-		return servicesResult(method, result)
-	}
-
-	// The parameter store is a closed set of string-typed tools with typed
-	// answers; a method with no tool fails fast.
+	// The parameter store is served on the tools the node derives from its
+	// gRPC methods; a method with no tool fails fast.
 	if isMCPParameterStoreService(service) {
-		verb, ok := parameterStoreVerbs[method]
-		if !ok {
-			return nil, newParameterStoreUnsupportedError(method)
-		}
-		return t.requestToolVerb(ctx, "mcp.parameterstore."+method, verb, reqBody)
-	}
-
-	// RAG is the closed quicbaas_rag_* tool set: string-typed arguments and
-	// typed answers.
-	if isMCPRAGService(service) {
-		verb, ok := ragVerbs[method]
-		if !ok {
-			return nil, newRAGUnsupportedError(method)
-		}
-		return t.requestToolVerb(ctx, "mcp.rag."+method, verb, reqBody)
-	}
-
-	// The Prompts surface is the closed prompt_* tool set with typed answers.
-	if isMCPPromptsService(service) {
-		return t.requestPrompt(ctx, method, reqBody)
+		return t.requestParameterStore(ctx, method, reqBody)
 	}
 
 	// Policy documents are the closed quicbaas_policy_documents_* tool set.
@@ -498,23 +453,13 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 
 	// Check if this is a service that needs special handling
 	isVector := isMCPVectorService(service)
-	isScheduler := isMCPSchedulerService(service)
 	isAuth := isMCPAuthService(service)
 	isTimeseries := isMCPTimeseriesService(service)
 	isCluster := isMCPClusterService(service)
-	isEmbedding := isMCPEmbeddingService(service)
 	isIAM := isMCPIAMService(service)
 	isOrchestrator := isMCPOrchestratorService(service)
-	isAccount := isMCPAccountService(service)
-	isSSH := isMCPSSHService(service)
-	isProject := isMCPProjectService(service)
-	isSDLC := isMCPSDLCService(service)
 	isCertificate := isMCPCertificateService(service)
-	isMessaging := isMCPMessagingService(service)
 	isObjectStorage := isMCPObjectStorageService(service)
-	isObjectStorageAdmin := isMCPObjectStorageAdminService(service)
-	isAttestation := isMCPAttestationService(service)
-	isDynamicSecrets := isMCPDynamicSecretsService(service)
 	isPIV := isMCPPIVService(service)
 	isFIDO2 := isMCPFIDO2Service(service)
 
@@ -535,37 +480,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		}
 	}
 
-	// The Project surface is a closed set of tools. A method with no tool
-	// fails fast with a typed Unimplemented naming the transport
-	// rather than asking the server for a tool it does not register.
-	if isProject {
-		if _, ok := projectToolName(method); !ok {
-			return nil, newProjectUnsupportedError(method)
-		}
-	}
-	if isSDLC {
-		if _, ok := sdlcToolName(method); !ok {
-			return nil, newSDLCUnsupportedError(method)
-		}
-	}
-
-	// The DynamicSecrets surface is a closed set of eight tools; fail fast on
-	// a method the server does not register rather than calling a tool that
-	// does not exist.
-	if isDynamicSecrets {
-		if _, ok := dynamicSecretsToolName(method); !ok {
-			return nil, newDynamicSecretsUnsupportedError(method)
-		}
-	}
-
-	// The SSH surface is likewise a closed set of tools; fail fast on a
-	// method the server does not register.
-	if isSSH {
-		if _, ok := sshToolName(method); !ok {
-			return nil, newSSHUnsupportedError(method)
-		}
-	}
-
 	var arguments map[string]interface{}
 	var err error
 
@@ -576,17 +490,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if err != nil {
 			return nil, err
 		}
-	} else if isScheduler {
-		// Use scheduler handler to transform SDK request to MCP arguments
-		sh := newSchedulerHandler()
-		arguments, err = sh.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-		// Inject tenant_id from context if not already present in arguments.
-		// The SDK scheduler client methods don't accept tenant as a parameter,
-		// so the caller enriches context via transport.ContextWithTenant.
-		arguments = applyTenantFromContext(ctx, arguments)
 	} else if isTimeseries {
 		// Use timeseries handler to transform SDK request to MCP arguments
 		th := newTimeseriesHandler(t)
@@ -597,27 +500,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if method == "Query" || method == "TSQuery" {
 			toolName = timeseriesQueryTool(arguments)
 		}
-	} else if isEmbedding {
-		// Use embedding handler to transform SDK request to MCP arguments
-		eh := newEmbeddingHandler()
-		arguments, err = eh.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
 	} else if isIAM {
 		// Use IAM handler to flatten nested SDK request structs and
 		// apply field name transformations for MCP tool handlers
 		ih := newIAMHandler(t)
 		arguments, err = ih.transformRequest(service, method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-	} else if isSSH {
-		// SSH ships two binary-bearing verbs (import PEM, sign digest) whose
-		// tool arguments are base64 under _b64 names; the rest pass through
-		// their JSON tags unchanged.
-		sh := newSSHMCPHandler()
-		arguments, err = sh.transformRequest(method, reqBody)
 		if err != nil {
 			return nil, err
 		}
@@ -627,38 +514,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if err != nil {
 			return nil, err
 		}
-	} else if isMessaging {
-		mh := newMessagingHandler(t)
-		arguments, err = mh.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-	} else if isObjectStorageAdmin {
-		arguments, err = objectStorageAdminArguments(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
 	} else if isObjectStorage {
 		oh := newObjectStorageHandler(t)
 		arguments, err = oh.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-	} else if isDynamicSecrets {
-		// The dynamic secrets tool schema is string-typed: durations travel as
-		// Go duration strings and the generator config as a JSON string, so
-		// the generic argument conversion would send the wrong shapes.
-		dh := newDynamicSecretsHandler()
-		arguments, err = dh.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-	} else if isAttestation {
-		// Attestation carries binary evidence and a certificate chain; the
-		// MCP tool schema is string-typed, so the handler base64-encodes
-		// the former and concatenates the latter into one PEM bundle.
-		ah := newAttestationHandler()
-		arguments, err = ah.transformRequest(method, reqBody)
 		if err != nil {
 			return nil, err
 		}
@@ -729,13 +587,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return vh.transformResponse(method, result)
 	}
 
-	// Transform response for the Attestation service so callers receive the
-	// leaf typed response every other transport returns instead of a map.
-	if isAttestation {
-		ah := newAttestationHandler()
-		return ah.transformResponse(method, result)
-	}
-
 	// Transform PIV and FIDO2 results into the go-xkms transport response
 	// types every other transport returns.
 	if isPIV {
@@ -745,43 +596,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if isFIDO2 {
 		fh := newFIDO2MCPHandler()
 		return fh.transformResponse(method, result)
-	}
-
-	// Transform response for the pooled provider Account service. The
-	// generic convertToArguments path already produced the tool arguments:
-	// the SDK account request types carry the same snake_case JSON tags the
-	// tools expect, so no request transform is needed.
-	if isSSH {
-		sh := newSSHMCPHandler()
-		return sh.transformResponse(method, result)
-	}
-
-	if isAccount {
-		ah := newAccountMCPHandler()
-		return ah.transformResponse(method, result)
-	}
-
-	// Transform the DynamicSecrets result so callers receive the leaf typed
-	// response every other transport returns instead of a raw map.
-	if isDynamicSecrets {
-		dh := newDynamicSecretsHandler()
-		return dh.transformResponse(method, result)
-	}
-
-	// Transform response for the Project service. The project tools return the
-	// pkg/service response envelopes, which do not match the flat SDK types.
-	if isProject {
-		ph := newProjectMCPHandler()
-		return ph.transformResponse(method, result)
-	}
-	if isSDLC {
-		return transformSDLCResponse(method, result)
-	}
-
-	// Transform response for Scheduler service
-	if isScheduler {
-		sh := newSchedulerHandler()
-		return sh.transformResponse(method, reqBody, result)
 	}
 
 	// Transform response for TimeSeries service
@@ -799,12 +613,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Transform response for Cluster service
 	if isCluster {
 		return transformClusterResponse(method, result)
-	}
-
-	// Transform response for Embedding service
-	if isEmbedding {
-		eh := newEmbeddingHandler()
-		return eh.transformResponse(method, result)
 	}
 
 	// Transform response for IAM service
@@ -831,19 +639,10 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return ch.transformResponse(method, reqBody, result)
 	}
 
-	// Transform response for Messaging service.
-	if isMessaging {
-		mh := newMessagingHandler(t)
-		return mh.transformResponse(method, result)
-	}
-
 	// Transform response for ObjectStorage service.
 	if isObjectStorage {
 		oh := newObjectStorageHandler(t)
 		return oh.transformResponse(method, result)
-	}
-	if isObjectStorageAdmin {
-		return objectStorageAdminResponse(method, result)
 	}
 
 	// Decode the DEK progress verbs into the service responses the DEK
@@ -935,14 +734,21 @@ func (t *Transport) ensureAuthenticated(ctx context.Context) error {
 func (t *Transport) authenticate(ctx context.Context) error {
 	password := ""
 	if t.password != nil {
-		opened, err := t.password.Open()
+		opened, err := t.password.Open(ctx)
 		if err != nil {
 			return errors.Wrap(err, errors.CodeUnauthorized, "mcp.authenticate",
 				"failed to open protected password")
 		}
 		defer opened.Destroy()
-		//secure:unwiped injected-interface MCP login arguments are JSON strings at the wire boundary.
-		password = string(opened.Bytes()) //secure:unborrowed injected-interface the protected password is opened only for the login call.
+		err = opened.WithBytes(func(b []byte) error {
+			//secure:unwiped injected-interface MCP login arguments are JSON strings at the wire boundary.
+			password = string(b)
+			return nil
+		})
+		if err != nil {
+			return errors.Wrap(err, errors.CodeUnauthorized, "mcp.authenticate",
+				"failed to read protected password")
+		}
 	}
 	result, err := t.callTool(ctx, "quicbaas_login", map[string]interface{}{
 		"username": t.username,
@@ -1248,6 +1054,11 @@ func ToolName(service, method string) string {
 		return method
 	}
 
+	// A module service served on its derived tools.
+	if toolName, ok := derivedToolFor(service, method); ok {
+		return toolName
+	}
+
 	// Check for IAM services first (format: quicbaas.IAM.<Subsystem>)
 	// IAM tools have non-uniform naming, so use an explicit lookup table
 	if isMCPIAMService(service) {
@@ -1271,32 +1082,6 @@ func ToolName(service, method string) string {
 		}
 	}
 
-	// Pooled provider account tools are likewise named after the operation
-	// (agent_account_rotate, not _rotate_credential).
-	if isMCPAccountService(service) {
-		if toolName, ok := accountMethodTools[method]; ok {
-			return toolName
-		}
-	}
-
-	// SSH tools are named after the resource and operation (ssh_key_generate,
-	// not _generate_key), so the generic derivation below would never reach
-	// them.
-	if isMCPSSHService(service) {
-		if toolName, ok := sshToolName(method); ok {
-			return toolName
-		}
-	}
-
-	// Dynamic secrets tools are registered under quicbaas_dynamic_secrets_*;
-	// the generic derivation collapses the service name to "dynamicsecrets"
-	// and would never reach them.
-	if isMCPDynamicSecretsService(service) {
-		if toolName, ok := dynamicSecretsToolName(method); ok {
-			return toolName
-		}
-	}
-
 	// PIV tools are the xkms compatibility set (xkms.piv.*) — dotted names
 	// the generic quicbaas_* derivation would never produce.
 	if isMCPPIVService(service) {
@@ -1313,30 +1098,12 @@ func ToolName(service, method string) string {
 		}
 	}
 
-	// Project tools are named after the resource and operation (project_create,
-	// project_grant_fleet_node), not the RPC, and carry no quicbaas_ prefix, so the
-	// generic derivation below would never reach them.
-	if isMCPProjectService(service) {
-		if toolName, ok := projectToolName(method); ok {
-			return toolName
-		}
-	}
-	if isMCPSDLCService(service) {
-		if toolName, ok := sdlcToolName(method); ok {
-			return toolName
-		}
-	}
-	if isMCPAgentsService(service) {
-		if toolName, ok := agentsToolName(method); ok {
-			return toolName
-		}
-	}
-
-	// Parameter store tools are quicbaas_parameter_* and Ollama's model tools
-	// are resource-first (model_list); the generic derivation reaches neither.
+	// Parameter store tools are the node's derived tools of its gRPC
+	// methods, and Ollama's model tools are resource-first (model_list); the
+	// generic derivation reaches neither.
 	if isMCPParameterStoreService(service) {
-		if verb, ok := parameterStoreVerbs[method]; ok {
-			return verb.tool
+		if m, ok := parameterStoreMethods[method]; ok {
+			return derivedToolName(m.fullMethod)
 		}
 	}
 	if isMCPOllamaService(service) {
@@ -1351,11 +1118,6 @@ func ToolName(service, method string) string {
 	}
 	if isMCPCacheService(service) {
 		if verb, ok := cacheVerbs[method]; ok {
-			return verb.tool
-		}
-	}
-	if isMCPPromptsService(service) {
-		if verb, ok := promptVerbs[method]; ok {
 			return verb.tool
 		}
 	}
@@ -1524,49 +1286,17 @@ func ToolName(service, method string) string {
 			return toolName
 		}
 		return "quicbaas_certificate_" + camelToSnake(method)
-	case "Messaging":
-		if toolName, ok := mapMessagingMethodToTool(method); ok {
-			return toolName
-		}
-		return "quicbaas_msg_" + camelToSnake(method)
 	case "ObjectStorage":
 		if toolName, ok := mapObjectStorageMethodToTool(method); ok {
 			return toolName
 		}
 		return "quicbaas_object_" + camelToSnake(method)
-	case "ObjectStorageAdmin":
-		return objectStorageAdminToolName(method)
 	case "Scheduler":
 		return "quicbaas_scheduler_" + camelToSnake(method)
-	case "Embedding":
-		// Embedding tools: quicbaas_embedding_<operation>
-		// Maps SDK method names to MCP tool names
-		return mapEmbeddingMethodToTool(method)
 	default:
 		// Default: quicbaas_<service>_<method>
 		return "quicbaas_" + strings.ToLower(serviceName) + "_" + camelToSnake(method)
 	}
-}
-
-// mapEmbeddingMethodToTool maps Embedding SDK method names to MCP tool names.
-// SDK methods use CamelCase while MCP tools use snake_case with simplified names.
-func mapEmbeddingMethodToTool(method string) string {
-	embeddingToolMap := map[string]string{
-		"GenerateEmbedding":       "quicbaas_embedding_generate",
-		"BatchGenerateEmbeddings": "quicbaas_embedding_batch",
-		"ListProviders":           "quicbaas_embedding_list_providers",
-		"GetProviderInfo":         "quicbaas_embedding_get_provider",
-		"SetDefaultProvider":      "quicbaas_embedding_set_default",
-		"GetCacheStats":           "quicbaas_embedding_cache_stats",
-		"ClearCache":              "quicbaas_embedding_cache_clear",
-	}
-
-	if toolName, ok := embeddingToolMap[method]; ok {
-		return toolName
-	}
-
-	// Fallback for unknown methods
-	return "quicbaas_embedding_" + camelToSnake(method)
 }
 
 // mapVectorMethodToTool maps Vector SDK method names to MCP tool names. Methods

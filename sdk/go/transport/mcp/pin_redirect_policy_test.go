@@ -36,18 +36,17 @@ func pinErrorsOf(err error) pinErrors {
 // by the shared credential policy still carries the typed error of the PIN
 // guards when the call carries a PIN, and none when it does not.
 func TestPINRedirectPolicy_RefusalKeepsTypedError(t *testing.T) {
-	boundRekey := func(tr *Transport) error {
+	boundRecovery := func(tr *Transport) error {
 		ctx, release, err := qrdbtransport.WithSOPIN(context.Background(), []byte(testSOPIN))
 		if err != nil {
 			return err
 		}
 		defer release()
-		return boundPINRekey(ctx, tr)
+		return recoveryGenerate(ctx, tr)
 	}
 	noPIN := func(tr *Transport) error {
-		return tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-			Secret: []byte("pw"),
-		})
+		_, err := tr.CeremonyInitialize(context.Background(), &qrdbtransport.CeremonyInitializeRequest{Threshold: 2})
+		return err
 	}
 	calls := []struct {
 		name         string
@@ -55,11 +54,11 @@ func TestPINRedirectPolicy_RefusalKeepsTypedError(t *testing.T) {
 		call         func(*Transport) error
 		plain, other pinErrors
 	}{
-		{name: "user PIN, no bearer", call: userPINInitialize,
+		{name: "user PIN, no bearer", call: userPINCeremonyInit,
 			plain: pinErrors{userTLS: true}, other: pinErrors{userHost: true}},
-		{name: "user PIN, bearer", bearer: "test-bearer", call: userPINInitialize,
+		{name: "user PIN, bearer", bearer: "test-bearer", call: userPINCeremonyInit,
 			plain: pinErrors{userTLS: true}, other: pinErrors{userHost: true}},
-		{name: "bound SO PIN, bearer", bearer: "test-bearer", call: boundRekey,
+		{name: "bound SO PIN, bearer", bearer: "test-bearer", call: boundRecovery,
 			plain: pinErrors{soTLS: true}, other: pinErrors{soHost: true}},
 		{name: "no PIN, bearer", bearer: "test-bearer", call: noPIN},
 	}

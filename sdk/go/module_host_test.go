@@ -63,17 +63,10 @@ func (m *deviceModule) RegisterHTTP(r *quicbaas.ModuleHTTPRegistrar) {
 		})
 }
 
-// MCPToolPermissions declares the module's MCP tool authorization. Without it
-// a module tool stays fail-closed on an authenticated node.
-func (m *deviceModule) MCPToolPermissions() map[string]quicbaas.Permission {
-	return map[string]quicbaas.Permission{"device_list": devicePermission}
-}
-
 // Compile-time proof the host's module satisfies the seam's contracts using
 // only re-exported SDK types.
 var (
-	_ quicbaas.HostModule               = (*deviceModule)(nil)
-	_ quicbaas.ModuleMCPToolPermissions = (*deviceModule)(nil)
+	_ quicbaas.HostModule = (*deviceModule)(nil)
 )
 
 // capturedRoute is one (method, pattern) registration observed on the shared
@@ -94,6 +87,10 @@ func mountModule(m quicbaas.HostModule) (*chi.Mux, map[string]capturedRoute) {
 	reg := quicbaas.NewModuleHTTPRegistrar(router,
 		func(method, pattern string, perm quicbaas.Permission, h http.HandlerFunc) {
 			seen[method+" "+pattern] = capturedRoute{permission: perm}
+			router.Method(method, pattern, h)
+		},
+		func(method, pattern string, h http.HandlerFunc) {
+			seen[method+" "+pattern] = capturedRoute{public: true}
 			router.Method(method, pattern, h)
 		},
 		func(method, pattern string, h http.HandlerFunc) {
@@ -128,8 +125,6 @@ func TestHostModule_MountsAndServes(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/devices/health", nil))
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 
-	assert.Equal(t, map[string]quicbaas.Permission{"device_list": devicePermission},
-		mod.MCPToolPermissions())
 }
 
 // The canonical mounting call: a host builds the node through
@@ -213,7 +208,7 @@ func TestBaseHostModule_SuppliesEveryOtherHook(t *testing.T) {
 	// The no-op hooks must be callable without a live node.
 	m.RegisterHTTP(quicbaas.NewModuleHTTPRegistrar(chi.NewRouter(),
 		func(string, string, quicbaas.Permission, http.HandlerFunc) {},
-		func(string, string, http.HandlerFunc) {}))
+		func(string, string, http.HandlerFunc) {}, func(string, string, http.HandlerFunc) {}))
 	require.NoError(t, m.Start(context.Background()))
 	require.NoError(t, m.Stop(context.Background()))
 }

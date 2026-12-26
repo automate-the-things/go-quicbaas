@@ -19,7 +19,8 @@ import (
 	"testing"
 	"time"
 
-	mcpserver "github.com/mark3labs/mcp-go/server"
+	qrdbmcp "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	qrdbapimodule "github.com/jeremyhahn/go-qrdb/pkg/apimodule"
 	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,7 +37,9 @@ import (
 )
 
 // withMCPMessaging points the msg commands at a real push service served
-// over the production MCP module and the SDK MCP transport.
+// over the production MCP module, registered on go-qrdb's MCP server as a
+// node registers it (the module's tools plus the tools derived from the
+// services it registers), and the SDK MCP transport.
 func withMCPMessaging(t *testing.T) {
 	t.Helper()
 
@@ -47,13 +50,20 @@ func withMCPMessaging(t *testing.T) {
 
 	svc := &testutil.MockQuicBaaS{}
 	svc.On("Messaging").Return(ps).Maybe()
+	// Binding the module's gRPC servers, which the derived tools call, reads
+	// every service accessor; the others are not configured here.
+	for _, accessor := range []string{"Agent", "Attestation", "Certificate", "Crypto", "DynamicSecrets",
+		"Embedding", "KMS", "KMSManager", "LoginCeremony", "ObjectStorageAdminService", "ObjectStorageService",
+		"Ollama", "ParameterStoreService", "Placement", "Project", "Registry", "Scheduler", "Secrets",
+		"Services", "Trust", "Vector"} {
+		svc.On(accessor).Return(nil).Maybe()
+	}
 	backend := mcpapi.NewServer(svc, mcpapi.DefaultConfig(), log)
 	module, err := apimodule.NewModule(func() service.QuicBaaS { return svc }, log,
 		apimodule.WithMCPServer(func() *mcpapi.Server { return backend }))
 	require.NoError(t, err)
-	srv := mcpserver.NewMCPServer("quicbaas-msg-test", "1.0.0")
-	module.RegisterMCP(srv)
-	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
+	nodeMCP := qrdbmcp.NewServer(nil, nil, "", qrdbmcp.WithServiceModules([]qrdbapimodule.ServiceModule{module}))
+	httpSrv := servertest.NewTestStreamableHTTPServer(nodeMCP.MCPServer())
 
 	tr, err := mcptransport.New(&sdktransport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	require.NoError(t, err)

@@ -20,7 +20,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
@@ -314,438 +314,6 @@ func (x *CeremonyStatusResponse) GetSpkiPin() string {
 	return ""
 }
 
-// CeremonyClaimCertBeginRequest starts a certificate claim challenge.
-type CeremonyClaimCertBeginRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyClaimCertBeginRequest) Reset() {
-	*x = CeremonyClaimCertBeginRequest{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyClaimCertBeginRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyClaimCertBeginRequest) ProtoMessage() {}
-
-func (x *CeremonyClaimCertBeginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyClaimCertBeginRequest.ProtoReflect.Descriptor instead.
-func (*CeremonyClaimCertBeginRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *CeremonyClaimCertBeginRequest) GetUsername() string {
-	if x != nil {
-		return x.Username
-	}
-	return ""
-}
-
-// CeremonyClaimCertBeginResponse returns the challenge nonce.
-type CeremonyClaimCertBeginResponse struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	NonceHex string                 `protobuf:"bytes,1,opt,name=nonce_hex,json=nonceHex,proto3" json:"nonce_hex,omitempty"`
-	// expires_at is RFC3339 (UTC) or empty when not supplied.
-	ExpiresAt     string `protobuf:"bytes,2,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyClaimCertBeginResponse) Reset() {
-	*x = CeremonyClaimCertBeginResponse{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyClaimCertBeginResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyClaimCertBeginResponse) ProtoMessage() {}
-
-func (x *CeremonyClaimCertBeginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyClaimCertBeginResponse.ProtoReflect.Descriptor instead.
-func (*CeremonyClaimCertBeginResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *CeremonyClaimCertBeginResponse) GetNonceHex() string {
-	if x != nil {
-		return x.NonceHex
-	}
-	return ""
-}
-
-func (x *CeremonyClaimCertBeginResponse) GetExpiresAt() string {
-	if x != nil {
-		return x.ExpiresAt
-	}
-	return ""
-}
-
-// CeremonyClaimCertCompleteRequest completes a certificate claim.
-type CeremonyClaimCertCompleteRequest struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Username string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
-	NonceHex string                 `protobuf:"bytes,2,opt,name=nonce_hex,json=nonceHex,proto3" json:"nonce_hex,omitempty"`
-	// signature is base64-encoded to match the REST contract.
-	Signature     string `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyClaimCertCompleteRequest) Reset() {
-	*x = CeremonyClaimCertCompleteRequest{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyClaimCertCompleteRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyClaimCertCompleteRequest) ProtoMessage() {}
-
-func (x *CeremonyClaimCertCompleteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyClaimCertCompleteRequest.ProtoReflect.Descriptor instead.
-func (*CeremonyClaimCertCompleteRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *CeremonyClaimCertCompleteRequest) GetUsername() string {
-	if x != nil {
-		return x.Username
-	}
-	return ""
-}
-
-func (x *CeremonyClaimCertCompleteRequest) GetNonceHex() string {
-	if x != nil {
-		return x.NonceHex
-	}
-	return ""
-}
-
-func (x *CeremonyClaimCertCompleteRequest) GetSignature() string {
-	if x != nil {
-		return x.Signature
-	}
-	return ""
-}
-
-// CeremonyClaimCertCompleteResponse returns the issued certificate and the
-// CA chain.
-type CeremonyClaimCertCompleteResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	CertPem       string                 `protobuf:"bytes,1,opt,name=cert_pem,json=certPem,proto3" json:"cert_pem,omitempty"`
-	CaCertPem     string                 `protobuf:"bytes,2,opt,name=ca_cert_pem,json=caCertPem,proto3" json:"ca_cert_pem,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyClaimCertCompleteResponse) Reset() {
-	*x = CeremonyClaimCertCompleteResponse{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyClaimCertCompleteResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyClaimCertCompleteResponse) ProtoMessage() {}
-
-func (x *CeremonyClaimCertCompleteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyClaimCertCompleteResponse.ProtoReflect.Descriptor instead.
-func (*CeremonyClaimCertCompleteResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *CeremonyClaimCertCompleteResponse) GetCertPem() string {
-	if x != nil {
-		return x.CertPem
-	}
-	return ""
-}
-
-func (x *CeremonyClaimCertCompleteResponse) GetCaCertPem() string {
-	if x != nil {
-		return x.CaCertPem
-	}
-	return ""
-}
-
-// CeremonyBeginClaimShareRequest starts the Shamir share claim handshake
-// for the named officer. Mirrors qrdb.v1.CeremonyBeginClaimShareRequest.
-type CeremonyBeginClaimShareRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyBeginClaimShareRequest) Reset() {
-	*x = CeremonyBeginClaimShareRequest{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyBeginClaimShareRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyBeginClaimShareRequest) ProtoMessage() {}
-
-func (x *CeremonyBeginClaimShareRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyBeginClaimShareRequest.ProtoReflect.Descriptor instead.
-func (*CeremonyBeginClaimShareRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *CeremonyBeginClaimShareRequest) GetUsername() string {
-	if x != nil {
-		return x.Username
-	}
-	return ""
-}
-
-// CeremonyBeginClaimShareResponse carries the challenge nonce the officer
-// must sign with the private key matching their enrolled certificate.
-type CeremonyBeginClaimShareResponse struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	NonceHex string                 `protobuf:"bytes,1,opt,name=nonce_hex,json=nonceHex,proto3" json:"nonce_hex,omitempty"`
-	// expires_at is RFC3339 (UTC) or empty when not supplied.
-	ExpiresAt     string `protobuf:"bytes,2,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyBeginClaimShareResponse) Reset() {
-	*x = CeremonyBeginClaimShareResponse{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[9]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyBeginClaimShareResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyBeginClaimShareResponse) ProtoMessage() {}
-
-func (x *CeremonyBeginClaimShareResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[9]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyBeginClaimShareResponse.ProtoReflect.Descriptor instead.
-func (*CeremonyBeginClaimShareResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{9}
-}
-
-func (x *CeremonyBeginClaimShareResponse) GetNonceHex() string {
-	if x != nil {
-		return x.NonceHex
-	}
-	return ""
-}
-
-func (x *CeremonyBeginClaimShareResponse) GetExpiresAt() string {
-	if x != nil {
-		return x.ExpiresAt
-	}
-	return ""
-}
-
-// CeremonyCompleteClaimShareRequest carries the signed challenge nonce
-// completing the Shamir share claim handshake.
-type CeremonyCompleteClaimShareRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
-	NonceHex      string                 `protobuf:"bytes,2,opt,name=nonce_hex,json=nonceHex,proto3" json:"nonce_hex,omitempty"`
-	Signature     []byte                 `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyCompleteClaimShareRequest) Reset() {
-	*x = CeremonyCompleteClaimShareRequest{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[10]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyCompleteClaimShareRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyCompleteClaimShareRequest) ProtoMessage() {}
-
-func (x *CeremonyCompleteClaimShareRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[10]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyCompleteClaimShareRequest.ProtoReflect.Descriptor instead.
-func (*CeremonyCompleteClaimShareRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{10}
-}
-
-func (x *CeremonyCompleteClaimShareRequest) GetUsername() string {
-	if x != nil {
-		return x.Username
-	}
-	return ""
-}
-
-func (x *CeremonyCompleteClaimShareRequest) GetNonceHex() string {
-	if x != nil {
-		return x.NonceHex
-	}
-	return ""
-}
-
-func (x *CeremonyCompleteClaimShareRequest) GetSignature() []byte {
-	if x != nil {
-		return x.Signature
-	}
-	return nil
-}
-
-// CeremonyCompleteClaimShareResponse returns the officer's Shamir share.
-// The share JSON is released exactly once per ceremony.
-type CeremonyCompleteClaimShareResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ShareIndex    int32                  `protobuf:"varint,1,opt,name=share_index,json=shareIndex,proto3" json:"share_index,omitempty"`
-	Share         string                 `protobuf:"bytes,2,opt,name=share,proto3" json:"share,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyCompleteClaimShareResponse) Reset() {
-	*x = CeremonyCompleteClaimShareResponse{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[11]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyCompleteClaimShareResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyCompleteClaimShareResponse) ProtoMessage() {}
-
-func (x *CeremonyCompleteClaimShareResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[11]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyCompleteClaimShareResponse.ProtoReflect.Descriptor instead.
-func (*CeremonyCompleteClaimShareResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{11}
-}
-
-func (x *CeremonyCompleteClaimShareResponse) GetShareIndex() int32 {
-	if x != nil {
-		return x.ShareIndex
-	}
-	return 0
-}
-
-func (x *CeremonyCompleteClaimShareResponse) GetShare() string {
-	if x != nil {
-		return x.Share
-	}
-	return ""
-}
-
 // CeremonySignCSRRequest submits a CSR for signing during the ceremony.
 type CeremonySignCSRRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -759,7 +327,7 @@ type CeremonySignCSRRequest struct {
 
 func (x *CeremonySignCSRRequest) Reset() {
 	*x = CeremonySignCSRRequest{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[12]
+	mi := &file_api_proto_ceremony_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -771,7 +339,7 @@ func (x *CeremonySignCSRRequest) String() string {
 func (*CeremonySignCSRRequest) ProtoMessage() {}
 
 func (x *CeremonySignCSRRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[12]
+	mi := &file_api_proto_ceremony_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -784,7 +352,7 @@ func (x *CeremonySignCSRRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CeremonySignCSRRequest.ProtoReflect.Descriptor instead.
 func (*CeremonySignCSRRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *CeremonySignCSRRequest) GetUsername() string {
@@ -825,7 +393,7 @@ type CeremonySignCSRResponse struct {
 
 func (x *CeremonySignCSRResponse) Reset() {
 	*x = CeremonySignCSRResponse{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[13]
+	mi := &file_api_proto_ceremony_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -837,7 +405,7 @@ func (x *CeremonySignCSRResponse) String() string {
 func (*CeremonySignCSRResponse) ProtoMessage() {}
 
 func (x *CeremonySignCSRResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[13]
+	mi := &file_api_proto_ceremony_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -850,7 +418,7 @@ func (x *CeremonySignCSRResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CeremonySignCSRResponse.ProtoReflect.Descriptor instead.
 func (*CeremonySignCSRResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *CeremonySignCSRResponse) GetCertPem() string {
@@ -871,7 +439,7 @@ type CeremonyListOfficersResponse struct {
 
 func (x *CeremonyListOfficersResponse) Reset() {
 	*x = CeremonyListOfficersResponse{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[14]
+	mi := &file_api_proto_ceremony_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -883,7 +451,7 @@ func (x *CeremonyListOfficersResponse) String() string {
 func (*CeremonyListOfficersResponse) ProtoMessage() {}
 
 func (x *CeremonyListOfficersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[14]
+	mi := &file_api_proto_ceremony_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -896,7 +464,7 @@ func (x *CeremonyListOfficersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CeremonyListOfficersResponse.ProtoReflect.Descriptor instead.
 func (*CeremonyListOfficersResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CeremonyListOfficersResponse) GetOfficers() []*CeremonyOfficerInfo {
@@ -920,7 +488,7 @@ type CeremonyOfficerInfo struct {
 
 func (x *CeremonyOfficerInfo) Reset() {
 	*x = CeremonyOfficerInfo{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[15]
+	mi := &file_api_proto_ceremony_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -932,7 +500,7 @@ func (x *CeremonyOfficerInfo) String() string {
 func (*CeremonyOfficerInfo) ProtoMessage() {}
 
 func (x *CeremonyOfficerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[15]
+	mi := &file_api_proto_ceremony_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -945,7 +513,7 @@ func (x *CeremonyOfficerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CeremonyOfficerInfo.ProtoReflect.Descriptor instead.
 func (*CeremonyOfficerInfo) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CeremonyOfficerInfo) GetUsername() string {
@@ -969,143 +537,11 @@ func (x *CeremonyOfficerInfo) GetShareIndex() int32 {
 	return 0
 }
 
-// CeremonyEnrollExternalOfficerRequest requests enrolment of an officer
-// whose key material lives outside the daemon.
-type CeremonyEnrollExternalOfficerRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
-	CertPem       string                 `protobuf:"bytes,2,opt,name=cert_pem,json=certPem,proto3" json:"cert_pem,omitempty"`
-	PubkeyPem     string                 `protobuf:"bytes,3,opt,name=pubkey_pem,json=pubkeyPem,proto3" json:"pubkey_pem,omitempty"`
-	ShareIndex    int32                  `protobuf:"varint,4,opt,name=share_index,json=shareIndex,proto3" json:"share_index,omitempty"`
-	AuthFactor    string                 `protobuf:"bytes,5,opt,name=auth_factor,json=authFactor,proto3" json:"auth_factor,omitempty"`
-	ShareBytes    []byte                 `protobuf:"bytes,6,opt,name=share_bytes,json=shareBytes,proto3" json:"share_bytes,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyEnrollExternalOfficerRequest) Reset() {
-	*x = CeremonyEnrollExternalOfficerRequest{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[16]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyEnrollExternalOfficerRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyEnrollExternalOfficerRequest) ProtoMessage() {}
-
-func (x *CeremonyEnrollExternalOfficerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[16]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyEnrollExternalOfficerRequest.ProtoReflect.Descriptor instead.
-func (*CeremonyEnrollExternalOfficerRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{16}
-}
-
-func (x *CeremonyEnrollExternalOfficerRequest) GetUsername() string {
-	if x != nil {
-		return x.Username
-	}
-	return ""
-}
-
-func (x *CeremonyEnrollExternalOfficerRequest) GetCertPem() string {
-	if x != nil {
-		return x.CertPem
-	}
-	return ""
-}
-
-func (x *CeremonyEnrollExternalOfficerRequest) GetPubkeyPem() string {
-	if x != nil {
-		return x.PubkeyPem
-	}
-	return ""
-}
-
-func (x *CeremonyEnrollExternalOfficerRequest) GetShareIndex() int32 {
-	if x != nil {
-		return x.ShareIndex
-	}
-	return 0
-}
-
-func (x *CeremonyEnrollExternalOfficerRequest) GetAuthFactor() string {
-	if x != nil {
-		return x.AuthFactor
-	}
-	return ""
-}
-
-func (x *CeremonyEnrollExternalOfficerRequest) GetShareBytes() []byte {
-	if x != nil {
-		return x.ShareBytes
-	}
-	return nil
-}
-
-// CeremonyEnrollExternalOfficerResponse returns the sealed share envelope.
-// Empty when no share material was supplied (trust-record-only enrolment).
-type CeremonyEnrollExternalOfficerResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SealedShare   string                 `protobuf:"bytes,1,opt,name=sealed_share,json=sealedShare,proto3" json:"sealed_share,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CeremonyEnrollExternalOfficerResponse) Reset() {
-	*x = CeremonyEnrollExternalOfficerResponse{}
-	mi := &file_api_proto_ceremony_proto_msgTypes[17]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CeremonyEnrollExternalOfficerResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CeremonyEnrollExternalOfficerResponse) ProtoMessage() {}
-
-func (x *CeremonyEnrollExternalOfficerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_ceremony_proto_msgTypes[17]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CeremonyEnrollExternalOfficerResponse.ProtoReflect.Descriptor instead.
-func (*CeremonyEnrollExternalOfficerResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_ceremony_proto_rawDescGZIP(), []int{17}
-}
-
-func (x *CeremonyEnrollExternalOfficerResponse) GetSealedShare() string {
-	if x != nil {
-		return x.SealedShare
-	}
-	return ""
-}
-
 var File_api_proto_ceremony_proto protoreflect.FileDescriptor
 
 const file_api_proto_ceremony_proto_rawDesc = "" +
 	"\n" +
-	"\x18api/proto/ceremony.proto\x12\x14quicbaas.ceremony.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"F\n" +
+	"\x18api/proto/ceremony.proto\x12\x14quicbaas.ceremony.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x18qrdb/v1/permission.proto\"F\n" +
 	"\x0fCeremonyOfficer\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x17\n" +
 	"\acsr_pem\x18\x02 \x01(\tR\x06csrPem\"\x98\x02\n" +
@@ -1128,34 +564,7 @@ const file_api_proto_ceremony_proto_rawDesc = "" +
 	"so_key_pem\"I\n" +
 	"\x16CeremonyStatusResponse\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x19\n" +
-	"\bspki_pin\x18\x02 \x01(\tR\aspkiPin\";\n" +
-	"\x1dCeremonyClaimCertBeginRequest\x12\x1a\n" +
-	"\busername\x18\x01 \x01(\tR\busername\"\\\n" +
-	"\x1eCeremonyClaimCertBeginResponse\x12\x1b\n" +
-	"\tnonce_hex\x18\x01 \x01(\tR\bnonceHex\x12\x1d\n" +
-	"\n" +
-	"expires_at\x18\x02 \x01(\tR\texpiresAt\"y\n" +
-	" CeremonyClaimCertCompleteRequest\x12\x1a\n" +
-	"\busername\x18\x01 \x01(\tR\busername\x12\x1b\n" +
-	"\tnonce_hex\x18\x02 \x01(\tR\bnonceHex\x12\x1c\n" +
-	"\tsignature\x18\x03 \x01(\tR\tsignature\"^\n" +
-	"!CeremonyClaimCertCompleteResponse\x12\x19\n" +
-	"\bcert_pem\x18\x01 \x01(\tR\acertPem\x12\x1e\n" +
-	"\vca_cert_pem\x18\x02 \x01(\tR\tcaCertPem\"<\n" +
-	"\x1eCeremonyBeginClaimShareRequest\x12\x1a\n" +
-	"\busername\x18\x01 \x01(\tR\busername\"]\n" +
-	"\x1fCeremonyBeginClaimShareResponse\x12\x1b\n" +
-	"\tnonce_hex\x18\x01 \x01(\tR\bnonceHex\x12\x1d\n" +
-	"\n" +
-	"expires_at\x18\x02 \x01(\tR\texpiresAt\"z\n" +
-	"!CeremonyCompleteClaimShareRequest\x12\x1a\n" +
-	"\busername\x18\x01 \x01(\tR\busername\x12\x1b\n" +
-	"\tnonce_hex\x18\x02 \x01(\tR\bnonceHex\x12\x1c\n" +
-	"\tsignature\x18\x03 \x01(\fR\tsignature\"[\n" +
-	"\"CeremonyCompleteClaimShareResponse\x12\x1f\n" +
-	"\vshare_index\x18\x01 \x01(\x05R\n" +
-	"shareIndex\x12\x14\n" +
-	"\x05share\x18\x02 \x01(\tR\x05share\"x\n" +
+	"\bspki_pin\x18\x02 \x01(\tR\aspkiPin\"x\n" +
 	"\x16CeremonySignCSRRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x15\n" +
 	"\x06so_pin\x18\x02 \x01(\tR\x05soPin\x12\x17\n" +
@@ -1170,31 +579,12 @@ const file_api_proto_ceremony_proto_rawDesc = "" +
 	"\vauth_factor\x18\x02 \x01(\tR\n" +
 	"authFactor\x12\x1f\n" +
 	"\vshare_index\x18\x03 \x01(\x05R\n" +
-	"shareIndex\"\xdf\x01\n" +
-	"$CeremonyEnrollExternalOfficerRequest\x12\x1a\n" +
-	"\busername\x18\x01 \x01(\tR\busername\x12\x19\n" +
-	"\bcert_pem\x18\x02 \x01(\tR\acertPem\x12\x1d\n" +
-	"\n" +
-	"pubkey_pem\x18\x03 \x01(\tR\tpubkeyPem\x12\x1f\n" +
-	"\vshare_index\x18\x04 \x01(\x05R\n" +
-	"shareIndex\x12\x1f\n" +
-	"\vauth_factor\x18\x05 \x01(\tR\n" +
-	"authFactor\x12\x1f\n" +
-	"\vshare_bytes\x18\x06 \x01(\fR\n" +
-	"shareBytes\"J\n" +
-	"%CeremonyEnrollExternalOfficerResponse\x12!\n" +
-	"\fsealed_share\x18\x01 \x01(\tR\vsealedShare2\xea\n" +
-	"\n" +
+	"shareIndex2\x8b\x04\n" +
 	"\bCeremony\x12\x90\x01\n" +
 	"\x12CeremonyInitialize\x12/.quicbaas.ceremony.v1.CeremonyInitializeRequest\x1a0.quicbaas.ceremony.v1.CeremonyInitializeResponse\"\x17\xc2\xf3\x18\x13ceremony:initialize\x12k\n" +
-	"\x0eCeremonyStatus\x12\x16.google.protobuf.Empty\x1a,.quicbaas.ceremony.v1.CeremonyStatusResponse\"\x13\xc2\xf3\x18\x0fceremony:status\x12\x9c\x01\n" +
-	"\x16CeremonyClaimCertBegin\x123.quicbaas.ceremony.v1.CeremonyClaimCertBeginRequest\x1a4.quicbaas.ceremony.v1.CeremonyClaimCertBeginResponse\"\x17\xc2\xf3\x18\x13ceremony:claim_cert\x12\xa5\x01\n" +
-	"\x19CeremonyClaimCertComplete\x126.quicbaas.ceremony.v1.CeremonyClaimCertCompleteRequest\x1a7.quicbaas.ceremony.v1.CeremonyClaimCertCompleteResponse\"\x17\xc2\xf3\x18\x13ceremony:claim_cert\x12\xa6\x01\n" +
-	"\x17CeremonyBeginClaimShare\x124.quicbaas.ceremony.v1.CeremonyBeginClaimShareRequest\x1a5.quicbaas.ceremony.v1.CeremonyBeginClaimShareResponse\"\x1e\xc2\xf3\x18\x1aceremony:claim_share_begin\x12\xb2\x01\n" +
-	"\x1aCeremonyCompleteClaimShare\x127.quicbaas.ceremony.v1.CeremonyCompleteClaimShareRequest\x1a8.quicbaas.ceremony.v1.CeremonyCompleteClaimShareResponse\"!\xc2\xf3\x18\x1dceremony:claim_share_complete\x12\x85\x01\n" +
+	"\x0eCeremonyStatus\x12\x16.google.protobuf.Empty\x1a,.quicbaas.ceremony.v1.CeremonyStatusResponse\"\x13\xc2\xf3\x18\x0fceremony:status\x12\x85\x01\n" +
 	"\x0fCeremonySignCSR\x12,.quicbaas.ceremony.v1.CeremonySignCSRRequest\x1a-.quicbaas.ceremony.v1.CeremonySignCSRResponse\"\x15\xc2\xf3\x18\x11ceremony:sign_csr\x12w\n" +
-	"\x14CeremonyListOfficers\x12\x16.google.protobuf.Empty\x1a2.quicbaas.ceremony.v1.CeremonyListOfficersResponse\"\x13\xc2\xf3\x18\x0fceremony:status\x12\xb7\x01\n" +
-	"\x1dCeremonyEnrollExternalOfficer\x12:.quicbaas.ceremony.v1.CeremonyEnrollExternalOfficerRequest\x1a;.quicbaas.ceremony.v1.CeremonyEnrollExternalOfficerResponse\"\x1d\xc2\xf3\x18\x19ceremony:enroll_custodianB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\x14CeremonyListOfficers\x12\x16.google.protobuf.Empty\x1a2.quicbaas.ceremony.v1.CeremonyListOfficersResponse\"\x13\xc2\xf3\x18\x0fceremony:statusB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_ceremony_proto_rawDescOnce sync.Once
@@ -1208,54 +598,34 @@ func file_api_proto_ceremony_proto_rawDescGZIP() []byte {
 	return file_api_proto_ceremony_proto_rawDescData
 }
 
-var file_api_proto_ceremony_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_api_proto_ceremony_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_api_proto_ceremony_proto_goTypes = []any{
-	(*CeremonyOfficer)(nil),                       // 0: quicbaas.ceremony.v1.CeremonyOfficer
-	(*CeremonyInitializeRequest)(nil),             // 1: quicbaas.ceremony.v1.CeremonyInitializeRequest
-	(*CeremonyInitializeResponse)(nil),            // 2: quicbaas.ceremony.v1.CeremonyInitializeResponse
-	(*CeremonyStatusResponse)(nil),                // 3: quicbaas.ceremony.v1.CeremonyStatusResponse
-	(*CeremonyClaimCertBeginRequest)(nil),         // 4: quicbaas.ceremony.v1.CeremonyClaimCertBeginRequest
-	(*CeremonyClaimCertBeginResponse)(nil),        // 5: quicbaas.ceremony.v1.CeremonyClaimCertBeginResponse
-	(*CeremonyClaimCertCompleteRequest)(nil),      // 6: quicbaas.ceremony.v1.CeremonyClaimCertCompleteRequest
-	(*CeremonyClaimCertCompleteResponse)(nil),     // 7: quicbaas.ceremony.v1.CeremonyClaimCertCompleteResponse
-	(*CeremonyBeginClaimShareRequest)(nil),        // 8: quicbaas.ceremony.v1.CeremonyBeginClaimShareRequest
-	(*CeremonyBeginClaimShareResponse)(nil),       // 9: quicbaas.ceremony.v1.CeremonyBeginClaimShareResponse
-	(*CeremonyCompleteClaimShareRequest)(nil),     // 10: quicbaas.ceremony.v1.CeremonyCompleteClaimShareRequest
-	(*CeremonyCompleteClaimShareResponse)(nil),    // 11: quicbaas.ceremony.v1.CeremonyCompleteClaimShareResponse
-	(*CeremonySignCSRRequest)(nil),                // 12: quicbaas.ceremony.v1.CeremonySignCSRRequest
-	(*CeremonySignCSRResponse)(nil),               // 13: quicbaas.ceremony.v1.CeremonySignCSRResponse
-	(*CeremonyListOfficersResponse)(nil),          // 14: quicbaas.ceremony.v1.CeremonyListOfficersResponse
-	(*CeremonyOfficerInfo)(nil),                   // 15: quicbaas.ceremony.v1.CeremonyOfficerInfo
-	(*CeremonyEnrollExternalOfficerRequest)(nil),  // 16: quicbaas.ceremony.v1.CeremonyEnrollExternalOfficerRequest
-	(*CeremonyEnrollExternalOfficerResponse)(nil), // 17: quicbaas.ceremony.v1.CeremonyEnrollExternalOfficerResponse
-	(*emptypb.Empty)(nil),                         // 18: google.protobuf.Empty
+	(*CeremonyOfficer)(nil),              // 0: quicbaas.ceremony.v1.CeremonyOfficer
+	(*CeremonyInitializeRequest)(nil),    // 1: quicbaas.ceremony.v1.CeremonyInitializeRequest
+	(*CeremonyInitializeResponse)(nil),   // 2: quicbaas.ceremony.v1.CeremonyInitializeResponse
+	(*CeremonyStatusResponse)(nil),       // 3: quicbaas.ceremony.v1.CeremonyStatusResponse
+	(*CeremonySignCSRRequest)(nil),       // 4: quicbaas.ceremony.v1.CeremonySignCSRRequest
+	(*CeremonySignCSRResponse)(nil),      // 5: quicbaas.ceremony.v1.CeremonySignCSRResponse
+	(*CeremonyListOfficersResponse)(nil), // 6: quicbaas.ceremony.v1.CeremonyListOfficersResponse
+	(*CeremonyOfficerInfo)(nil),          // 7: quicbaas.ceremony.v1.CeremonyOfficerInfo
+	(*emptypb.Empty)(nil),                // 8: google.protobuf.Empty
 }
 var file_api_proto_ceremony_proto_depIdxs = []int32{
-	0,  // 0: quicbaas.ceremony.v1.CeremonyInitializeRequest.officers:type_name -> quicbaas.ceremony.v1.CeremonyOfficer
-	15, // 1: quicbaas.ceremony.v1.CeremonyListOfficersResponse.officers:type_name -> quicbaas.ceremony.v1.CeremonyOfficerInfo
-	1,  // 2: quicbaas.ceremony.v1.Ceremony.CeremonyInitialize:input_type -> quicbaas.ceremony.v1.CeremonyInitializeRequest
-	18, // 3: quicbaas.ceremony.v1.Ceremony.CeremonyStatus:input_type -> google.protobuf.Empty
-	4,  // 4: quicbaas.ceremony.v1.Ceremony.CeremonyClaimCertBegin:input_type -> quicbaas.ceremony.v1.CeremonyClaimCertBeginRequest
-	6,  // 5: quicbaas.ceremony.v1.Ceremony.CeremonyClaimCertComplete:input_type -> quicbaas.ceremony.v1.CeremonyClaimCertCompleteRequest
-	8,  // 6: quicbaas.ceremony.v1.Ceremony.CeremonyBeginClaimShare:input_type -> quicbaas.ceremony.v1.CeremonyBeginClaimShareRequest
-	10, // 7: quicbaas.ceremony.v1.Ceremony.CeremonyCompleteClaimShare:input_type -> quicbaas.ceremony.v1.CeremonyCompleteClaimShareRequest
-	12, // 8: quicbaas.ceremony.v1.Ceremony.CeremonySignCSR:input_type -> quicbaas.ceremony.v1.CeremonySignCSRRequest
-	18, // 9: quicbaas.ceremony.v1.Ceremony.CeremonyListOfficers:input_type -> google.protobuf.Empty
-	16, // 10: quicbaas.ceremony.v1.Ceremony.CeremonyEnrollExternalOfficer:input_type -> quicbaas.ceremony.v1.CeremonyEnrollExternalOfficerRequest
-	2,  // 11: quicbaas.ceremony.v1.Ceremony.CeremonyInitialize:output_type -> quicbaas.ceremony.v1.CeremonyInitializeResponse
-	3,  // 12: quicbaas.ceremony.v1.Ceremony.CeremonyStatus:output_type -> quicbaas.ceremony.v1.CeremonyStatusResponse
-	5,  // 13: quicbaas.ceremony.v1.Ceremony.CeremonyClaimCertBegin:output_type -> quicbaas.ceremony.v1.CeremonyClaimCertBeginResponse
-	7,  // 14: quicbaas.ceremony.v1.Ceremony.CeremonyClaimCertComplete:output_type -> quicbaas.ceremony.v1.CeremonyClaimCertCompleteResponse
-	9,  // 15: quicbaas.ceremony.v1.Ceremony.CeremonyBeginClaimShare:output_type -> quicbaas.ceremony.v1.CeremonyBeginClaimShareResponse
-	11, // 16: quicbaas.ceremony.v1.Ceremony.CeremonyCompleteClaimShare:output_type -> quicbaas.ceremony.v1.CeremonyCompleteClaimShareResponse
-	13, // 17: quicbaas.ceremony.v1.Ceremony.CeremonySignCSR:output_type -> quicbaas.ceremony.v1.CeremonySignCSRResponse
-	14, // 18: quicbaas.ceremony.v1.Ceremony.CeremonyListOfficers:output_type -> quicbaas.ceremony.v1.CeremonyListOfficersResponse
-	17, // 19: quicbaas.ceremony.v1.Ceremony.CeremonyEnrollExternalOfficer:output_type -> quicbaas.ceremony.v1.CeremonyEnrollExternalOfficerResponse
-	11, // [11:20] is the sub-list for method output_type
-	2,  // [2:11] is the sub-list for method input_type
-	2,  // [2:2] is the sub-list for extension type_name
-	2,  // [2:2] is the sub-list for extension extendee
-	0,  // [0:2] is the sub-list for field type_name
+	0, // 0: quicbaas.ceremony.v1.CeremonyInitializeRequest.officers:type_name -> quicbaas.ceremony.v1.CeremonyOfficer
+	7, // 1: quicbaas.ceremony.v1.CeremonyListOfficersResponse.officers:type_name -> quicbaas.ceremony.v1.CeremonyOfficerInfo
+	1, // 2: quicbaas.ceremony.v1.Ceremony.CeremonyInitialize:input_type -> quicbaas.ceremony.v1.CeremonyInitializeRequest
+	8, // 3: quicbaas.ceremony.v1.Ceremony.CeremonyStatus:input_type -> google.protobuf.Empty
+	4, // 4: quicbaas.ceremony.v1.Ceremony.CeremonySignCSR:input_type -> quicbaas.ceremony.v1.CeremonySignCSRRequest
+	8, // 5: quicbaas.ceremony.v1.Ceremony.CeremonyListOfficers:input_type -> google.protobuf.Empty
+	2, // 6: quicbaas.ceremony.v1.Ceremony.CeremonyInitialize:output_type -> quicbaas.ceremony.v1.CeremonyInitializeResponse
+	3, // 7: quicbaas.ceremony.v1.Ceremony.CeremonyStatus:output_type -> quicbaas.ceremony.v1.CeremonyStatusResponse
+	5, // 8: quicbaas.ceremony.v1.Ceremony.CeremonySignCSR:output_type -> quicbaas.ceremony.v1.CeremonySignCSRResponse
+	6, // 9: quicbaas.ceremony.v1.Ceremony.CeremonyListOfficers:output_type -> quicbaas.ceremony.v1.CeremonyListOfficersResponse
+	6, // [6:10] is the sub-list for method output_type
+	2, // [2:6] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_ceremony_proto_init() }
@@ -1269,7 +639,7 @@ func file_api_proto_ceremony_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_ceremony_proto_rawDesc), len(file_api_proto_ceremony_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   18,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -53,7 +53,7 @@ and `acme`). The replacement re-exports the go-xkms `CAService`,
 
 ## Trust boundaries
 
-- **`certs:read` and `certs:generate` are separate.** A service that needs the
+- **`certs:read` and `certs:issue` are separate.** A service that needs the
   CA bundle to verify peers does not need the ability to mint identities.
 - **Issuance fails closed when the barrier is sealed.** It does not fall back
   to a software key and does not queue.

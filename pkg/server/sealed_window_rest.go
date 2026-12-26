@@ -18,7 +18,7 @@ package server
 import (
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
@@ -82,10 +82,14 @@ func (s *Server) startSealedRESTServer() error {
 	// discovery must work in every daemon state.
 	restServer.SetBootstrapService(service.NewBootstrapService(nil))
 
-	// Constant-sealed gate: this listener only ever serves the sealed
-	// window; it is torn down when the barrier unseals and the full boot
-	// replaces it.
-	restServer.SetSealedWindowGate(constantSealedProbe{}, s.OperationalProbe(),
+	// One listener probe gates this listener and its sealed-window handler:
+	// the listener gate serves the allowlist while the barrier is sealed
+	// (barrier status and, while enrollment is open, the first-boot verbs
+	// included) and refuses every request once it unseals, until the full
+	// boot replaces this listener.
+	listenerProbe := qrdbsdkserver.NewSealedWindowListenerProbe(
+		liveSealedWindowProbe{sealed: s.sealedWindowNodeSealed}, s.qrdbCeremonyServicer())
+	restServer.SetSealedWindowGate(listenerProbe, s.OperationalProbe(),
 		sealedwindow.RESTAllowlist())
 
 	// Allowlisted routes quicbaas does not serve natively (officer
@@ -97,10 +101,9 @@ func (s *Server) startSealedRESTServer() error {
 	// The /health, /v1/health and /status aliases, which qrdb's sealed
 	// handler cannot answer without an admin service, are served by the
 	// REST server's own health and barrier-status handlers.
-	restServer.SetSealedWindowHandler(qrdbsdk.NewSealedWindowHandler(
+	restServer.SetSealedWindowHandler(qrdbsdkserver.NewSealedWindowHandler(
 		s.qrdbBarrierServicer(), s.qrdbCeremonyServicer(), s.qrdbCredentialServicer(),
-		qrdbsdk.NewSealedWindowListenerProbe(liveSealedWindowProbe{sealed: s.sealedWindowNodeSealed},
-			s.qrdbCeremonyServicer())))
+		listenerProbe))
 
 	if err := restServer.Start(address); err != nil {
 		return &SealedWindowBootError{Stage: "sealed rest listener", Cause: err}

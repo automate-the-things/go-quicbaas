@@ -1222,16 +1222,18 @@ func (r *Runtime) imageFor(backendName string) (string, bool) {
 	return qualifyImage(img, r.imageRegistry), true
 }
 
-// sessionRecords returns the node's session store, opening it under
-// <workDir>/sessions on first use. A failed open is not cached, so a later
-// call retries it.
+// sessionRecords returns the node's session store, opening it in
+// <workDir>/sessions/fleet_sessions on first use. The storage engine refuses
+// a non-empty directory it did not write, so the records have a directory of
+// their own and other files in <workDir>/sessions are ignored. A failed open
+// is not cached, so a later call retries it.
 func (r *Runtime) sessionRecords() (*sessionStore, error) {
 	r.sessionStoreMu.Lock()
 	defer r.sessionStoreMu.Unlock()
 	if r.sessionStore != nil {
 		return r.sessionStore, nil
 	}
-	store, err := openSessionStore(filepath.Join(r.workDir, "sessions"))
+	store, err := openSessionStore(filepath.Join(r.workDir, "sessions", sessionEntityType))
 	if err != nil {
 		return nil, err
 	}

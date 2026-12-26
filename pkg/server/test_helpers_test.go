@@ -27,12 +27,14 @@ import (
 	"testing"
 	"time"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -124,8 +126,13 @@ func createTestConfig(t *testing.T) *config.Config {
 	cfg.Raft.ListenAddress = "127.0.0.1:" + strconv.Itoa(raftPort)
 	cfg.Logging.Level = "error" // Reduce noise in tests
 
-	// Disable security features for unit tests
-	cfg.Security.TLSEnabled = false
+	// The server boots with its internal CA, as a deployment does. go-qrdb's
+	// first boot refuses to finish unless the bootstrap administrator can log
+	// in by certificate under the default mTLS binding posture, and only a
+	// first boot with a CA issues and binds that certificate: a CA-less first
+	// boot is refused (TestFirstBootBootstrap_NoCAIsRefused). Every test that
+	// starts a server from this config therefore gets the CA through TLS.
+	cfg.Security.TLSEnabled = true
 	cfg.Raft.MutualTLS = false
 	// Unit tests exercise handlers via the in-process/anonymous path. The
 	// default-deny scope -> RBAC gate (now the secure default in config.Default)
@@ -255,6 +262,26 @@ func withTempServer(t *testing.T) *Server {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	return srv
+}
+
+// withTempServerCA is withTempServer with a CA adopted, for the tests that
+// drive first boot directly. go-qrdb's first boot refuses to finish unless the
+// bootstrap administrator can log in by certificate under the default mTLS
+// binding posture, and only a first boot with a CA issues and binds that
+// certificate (TestFirstBootBootstrap_NoCAIsRefused).
+func withTempServerCA(t *testing.T) *Server {
+	t.Helper()
+	srv := withTempServer(t)
+	srv.xkmsCA = firstBootTestCA(t)
+	return srv
+}
+
+// firstBootTestCA is the CA the tests that drive first boot without
+// initializeCA adopt (withTempServerCA): a real go-xkms CA, so every path the
+// server's start takes over its CA works.
+func firstBootTestCA(t *testing.T) xkmssdk.TrustedCA {
+	t.Helper()
+	return xkmsca.New(t, "first boot test CA "+t.Name())
 }
 
 // dummyListener implements net.Listener for testing.

@@ -75,9 +75,9 @@ const (
 )
 
 // agentSessionPeerCert mints a client certificate shaped exactly like the one
-// AgentMCPPresetResolver issues per spawn: O=<tenant>, OU=agents,
-// CN=agent-<sessionID>, one-day validity, and the tenant-scoped SPIFFE SAN
-// go-qrdb derives the identity's tenant from.
+// AgentMCPPresetResolver issues per spawn: O=<tenant>, the tenant as the OU
+// the CA stamps, CN=agent-<sessionID>, one-day validity, and the SPIFFE SAN
+// spiffe://<tenant>/svc/<cn> whose trust domain must agree with that OU.
 func agentSessionPeerCert(t *testing.T, tenantID, commonName string) *x509.Certificate {
 	t.Helper()
 
@@ -85,8 +85,7 @@ func agentSessionPeerCert(t *testing.T, tenantID, commonName string) *x509.Certi
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	spiffeID, err := url.Parse("spiffe://burnin.example.internal/tenant/" +
-		tenantID + "/svc/" + commonName)
+	spiffeID, err := url.Parse("spiffe://" + tenantID + "/svc/" + commonName)
 	if err != nil {
 		t.Fatalf("parse spiffe id: %v", err)
 	}
@@ -177,6 +176,7 @@ func agentSessionMiddleware(users map[string]*user.User, extra ...permission.Per
 		iam.AgentSessionRoleID(agentSessionTenant): grant,
 	}}
 	return middleware.New(rbac.New(roles),
+		middleware.WithRoleResolver(roles),
 		middleware.WithAuthenticator(qrdbauth.NewMTLSAuthenticator()),
 		middleware.WithUserService(&fakeUserServicer{users: users}),
 	)
@@ -210,17 +210,20 @@ func agentSessionCallContext(
 // on every other permissioned tool in the real table.
 func TestAgentSession_EnrolledCertificateHoldsExactlyItsFloor(t *testing.T) {
 	cert := agentSessionPeerCert(t, agentSessionTenant, agentSessionCN)
+	enrolled := enrolledAgentSessionUser(t, cert)
 	am := agentSessionMiddleware(map[string]*user.User{
-		agentSessionTenant + "/" + agentSessionCN: enrolledAgentSessionUser(t, cert),
+		agentSessionTenant + "/" + agentSessionCN: enrolled,
 	})
 	registry := agentSessionToolRegistry(t)
 	ctx, identity := agentSessionCallContext(t, am, cert)
 
 	// The principal every authorization decision and every audit record names is
-	// the SESSION's, resolved from the certificate subject, in the tenant the
-	// SPIFFE SAN binds.
-	if identity.Subject != agentSessionCN {
-		t.Fatalf("identity subject = %q, want the session CN %q", identity.Subject, agentSessionCN)
+	// the SESSION's account, resolved from the certificate subject, in the
+	// tenant the SPIFFE SAN binds. go-qrdb names a resolved account by its
+	// immutable id.
+	if identity.UserID != enrolled.ID || identity.Subject != qrdbauth.UserSubject(enrolled.ID) {
+		t.Fatalf("identity subject = %q (account %d), want the session account %d (CN %q)",
+			identity.Subject, identity.UserID, enrolled.ID, agentSessionCN)
 	}
 	if identity.TenantID != agentSessionTenant {
 		t.Fatalf("identity tenant = %q, want %q", identity.TenantID, agentSessionTenant)
@@ -246,14 +249,14 @@ func TestAgentSession_EnrolledCertificateHoldsExactlyItsFloor(t *testing.T) {
 	if _, covered := registry.Lookup("quicbaas_kv_list"); !covered {
 		t.Fatal("quicbaas_kv_list is not in the tool registry")
 	}
-	if err := am.AuthorizeMCP(ctx, registry, "quicbaas_kv_list", nil); err == nil {
+	if err := am.AuthorizeMCP(ctx, registry, "quicbaas_kv_list"); err == nil {
 		t.Error("quicbaas_kv_list returns values and must be refused to a kv:list-only session")
 	}
 	for tool := range allowed {
 		if _, covered := registry.Lookup(tool); !covered {
 			t.Fatalf("%s is not in the tool registry; the floor names a tool nothing enforces", tool)
 		}
-		if err := am.AuthorizeMCP(ctx, registry, tool, nil); err != nil {
+		if err := am.AuthorizeMCP(ctx, registry, tool); err != nil {
 			t.Errorf("%s must be admitted for an enrolled session: %v", tool, err)
 		}
 	}
@@ -266,7 +269,7 @@ func TestAgentSession_EnrolledCertificateHoldsExactlyItsFloor(t *testing.T) {
 		if allowed[tool] {
 			continue
 		}
-		if err := am.AuthorizeMCP(ctx, registry, tool, nil); err == nil {
+		if err := am.AuthorizeMCP(ctx, registry, tool); err == nil {
 			admitted++
 			t.Errorf("%s is OUTSIDE the session floor and must be refused", tool)
 		} else {
@@ -282,36 +285,37 @@ func TestAgentSession_EnrolledCertificateHoldsExactlyItsFloor(t *testing.T) {
 	t.Logf("session admitted on %d tools, refused on %d", len(allowed), refused)
 }
 
+// agentSessionAuthenticateErr authenticates the session's certificate as
+// agentSessionCallContext does and returns go-qrdb's answer.
+func agentSessionAuthenticateErr(t *testing.T, am *middleware.AuthMiddleware, peer *x509.Certificate) error {
+	t.Helper()
+	ctx := qrdbauth.WithTLSState(t.Context(), &tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{peer},
+		VerifiedChains:   [][]*x509.Certificate{{peer}},
+	})
+	_, _, err := am.Authenticate(ctx)
+	return err
+}
+
 // TestAgentSession_UnenrolledCertificateIsRefused reproduces the live defect and
 // is the neutralization guard for the enrollment: with no record for the
-// certificate's subject the principal holds no roles, and the default-deny MCP
-// gate refuses everything — including the tools the floor names. Remove the
-// enrollment and this is what every spawned agent gets.
+// certificate's subject the session cannot act at all. go-qrdb's default mTLS
+// binding policy refuses a certificate that names no account when it
+// authenticates, before any tool is reached. Remove the enrollment and this is
+// what every spawned agent gets.
 func TestAgentSession_UnenrolledCertificateIsRefused(t *testing.T) {
 	cert := agentSessionPeerCert(t, agentSessionTenant, agentSessionCN)
 	am := agentSessionMiddleware(map[string]*user.User{})
-	registry := agentSessionToolRegistry(t)
-	ctx, identity := agentSessionCallContext(t, am, cert)
 
-	// It authenticates. That was never the problem.
-	if identity.Subject != agentSessionCN {
-		t.Fatalf("identity subject = %q, want %q", identity.Subject, agentSessionCN)
-	}
-	if len(identity.Roles) != 0 {
-		t.Fatalf("an unenrolled certificate must hold no roles, got %v", identity.Roles)
-	}
-
-	for _, tool := range []string{"quicbaas_orchestrator_inference", qrdbGetTool, qrdbPutTool, qrdbListTool} {
-		if err := am.AuthorizeMCP(ctx, registry, tool, nil); err == nil {
-			t.Errorf("%s was admitted for an unenrolled certificate", tool)
-		}
+	if err := agentSessionAuthenticateErr(t, am, cert); err == nil {
+		t.Fatal("an unenrolled session certificate authenticated")
 	}
 }
 
 // TestAgentSession_RevokedCertificateCannotAct proves the principal cannot act
 // after the session closes. Revocation deletes the record, so the very same
-// certificate — still valid, still trusted, still presented — resolves to no
-// roles and is refused everything.
+// certificate — still valid, still trusted, still presented — names no
+// account and is refused when it authenticates.
 func TestAgentSession_RevokedCertificateCannotAct(t *testing.T) {
 	cert := agentSessionPeerCert(t, agentSessionTenant, agentSessionCN)
 
@@ -336,7 +340,7 @@ func TestAgentSession_RevokedCertificateCannotAct(t *testing.T) {
 	registry := agentSessionToolRegistry(t)
 
 	ctx, _ := agentSessionCallContext(t, am, cert)
-	if err := am.AuthorizeMCP(ctx, registry, qrdbGetTool, nil); err != nil {
+	if err := am.AuthorizeMCP(ctx, registry, qrdbGetTool); err != nil {
 		t.Fatalf("precondition: an open session must be admitted on %s: %v", qrdbGetTool, err)
 	}
 
@@ -348,14 +352,8 @@ func TestAgentSession_RevokedCertificateCannotAct(t *testing.T) {
 	}
 	delete(users, agentSessionTenant+"/"+agentSessionCN)
 
-	closedCtx, closedIdentity := agentSessionCallContext(t, am, cert)
-	if len(closedIdentity.Roles) != 0 {
-		t.Fatalf("a closed session must hold no roles, got %v", closedIdentity.Roles)
-	}
-	for _, tool := range []string{"quicbaas_orchestrator_inference", qrdbGetTool, qrdbPutTool, qrdbListTool} {
-		if err := am.AuthorizeMCP(closedCtx, registry, tool, nil); err == nil {
-			t.Errorf("%s was admitted after the session closed", tool)
-		}
+	if err := agentSessionAuthenticateErr(t, am, cert); err == nil {
+		t.Fatal("the session certificate authenticated after the session closed")
 	}
 }
 
@@ -385,7 +383,7 @@ func TestAgentSession_IsNotADaemon(t *testing.T) {
 
 	ctx, _ := agentSessionCallContext(t, am, cert)
 	for tool := range daemonOnly {
-		if err := am.AuthorizeMCP(ctx, registry, tool, nil); err == nil {
+		if err := am.AuthorizeMCP(ctx, registry, tool); err == nil {
 			t.Errorf("a session was admitted on the daemon-only verb behind %s", tool)
 		}
 	}

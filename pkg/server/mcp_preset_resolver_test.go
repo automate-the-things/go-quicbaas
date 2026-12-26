@@ -96,10 +96,10 @@ func (f *fakeFleetNodeCertIssuer) IssueFleetNodeCertificate(_ context.Context, r
 		trustDomain = ""
 	}
 	if malformed {
-		// An empty tenant segment: a well-formed URI carrying an
-		// unusable identity, which the verifier must reject rather
-		// than read as "no SAN".
-		spiffeTenant = " "
+		// A path of three segments: a well-formed URI carrying an
+		// unusable identity (the workload path is <kind>/<name>), which
+		// the verifier must reject rather than read as "no SAN".
+		spiffeTenant = req.TenantID + "/tenant"
 	}
 
 	certPEM, keyPEM, parsed, err := mintTestAgentCert(req, trustDomain, spiffeTenant)
@@ -181,12 +181,14 @@ func mintTestAgentCert(
 		DNSNames:    append([]string{req.Hostname}, req.ExtraDNSNames...),
 	}
 	if trustDomain != "" && spiffeTenant != "" {
-		uri, parseErr := url.Parse("spiffe://" + trustDomain + "/tenant/" + spiffeTenant +
-			"/" + qrdbsdk.SpiffeKindService + "/" + req.Subject.CommonName)
+		// The pinned CA's form: the tenant is the SPIFFE trust domain and the
+		// subject's only OU, and the path is <kind>/<name>.
+		uri, parseErr := url.Parse("spiffe://" + spiffeTenant + "/" + qrdbsdk.SpiffeKindService + "/" + req.Subject.CommonName)
 		if parseErr != nil {
 			return nil, nil, nil, parseErr
 		}
 		template.URIs = []*url.URL{uri}
+		template.Subject.OrganizationalUnit = []string{spiffeTenant}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -275,9 +277,9 @@ func TestAgentMCPPresetResolver_Resolve_EnrollsTheSessionPrincipal(t *testing.T)
 		t.Errorf("url = %q, want the configured endpoint", endpoint)
 	}
 
-	// The certificate request carries the tenant in O=, the agent OU sentinel,
-	// the per-session CN, the short validity, and the trust domain without which
-	// none of the rest could be authorized.
+	// The certificate request carries the tenant in O=, no OU (the CA stamps
+	// the tenant as the only one), the per-session CN, the short validity, and
+	// the trust domain without which none of the rest could be authorized.
 	req := issuer.request()
 	if req.Subject.Organization != "tenant-7" {
 		t.Errorf("cert O= = %q, want tenant-7", req.Subject.Organization)

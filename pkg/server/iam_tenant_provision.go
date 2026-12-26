@@ -15,10 +15,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
 
+	qrdbbootstrap "github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -44,11 +46,19 @@ type tenantProvisioner struct {
 	identity *iam.IdentityStore
 	invites  iam.InviteStore
 
+	// adminIdentity is the identity store the admin is created through; nil
+	// means identity (see nodeRoleCheckStorage).
+	adminIdentity *iam.IdentityStore
+
 	// signer returns the CA that signs admin CSRs, or nil when none is up.
 	signer func() qrdbsdk.CertSigner
 
 	// factors returns qrdb's user auth-factor servicer, or nil without a node.
 	factors func() qrdbsdk.UserAuthFactorServicer
+
+	// nodeRoles returns the node's own Role service, or nil while there is
+	// none; the tenant's roles are written there.
+	nodeRoles func() qrdbsdk.RoleServicer
 
 	// certLoginFactors enrolls the issued admin certificate as an mtls login
 	// factor; without it the certificate binds but cannot log in.
@@ -58,14 +68,19 @@ type tenantProvisioner struct {
 	logger      *slog.Logger
 }
 
+// defaultTenantAdminUsername is the first admin's username a provisioning
+// request that names none gets.
+const defaultTenantAdminUsername = "admin"
+
 // newTenantProvisioner wires a provisioner over the server's IAM components.
 // The CA and the auth-factor servicer are read per call because both come up
 // independently of IAM initialization.
 func (s *Server) newTenantProvisioner(c *iamComponents) *tenantProvisioner {
 	return &tenantProvisioner{
-		tenants:  c.tenantManager,
-		identity: c.identityStore,
-		invites:  c.inviteStore,
+		tenants:       c.tenantManager,
+		identity:      c.identityStore,
+		adminIdentity: c.provisionIdentity,
+		invites:       c.inviteStore,
 		signer: func() qrdbsdk.CertSigner {
 			// Return a true nil, not a nil *CAAdapter inside the interface.
 			if ca := s.ceremonyCAAdapter(); ca != nil {
@@ -74,6 +89,7 @@ func (s *Server) newTenantProvisioner(c *iamComponents) *tenantProvisioner {
 			return nil
 		},
 		factors:          s.GetQRDBUserAuthFactorServicer,
+		nodeRoles:        s.nodeRoleService,
 		certLoginFactors: c.certLoginFactors,
 		trustDomain:      s.config.IAM.SPIFFETrustDomain,
 		logger:           slog.Default(),
@@ -84,8 +100,11 @@ func (s *Server) newTenantProvisioner(c *iamComponents) *tenantProvisioner {
 // cert mode the admin's CSR is signed and its SPKI thumbprint bound; in invite
 // mode the admin is created pending and a one-time invite is minted for it.
 //
-// A failure after qrdb has provisioned is not rolled back: provisioning is
-// idempotent, so the caller re-runs it and gets the same admin back.
+// A failure inside qrdb's provisioning of a tenant this call created undoes
+// that tenant: qrdb deletes the admin and the record and retires the id, so a
+// retry needs a new tenant id. A failure after qrdb has provisioned is not
+// rolled back: provisioning is idempotent, so the caller re-runs it and gets
+// the same admin back.
 func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvisionTenantRequest) (*service.IAMProvisionTenantResponse, error) {
 	if req == nil {
 		return nil, dberrors.New(dberrors.ErrInvalidInput, tenantProvisionOp, "request is required")
@@ -97,17 +116,27 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	mode := req.Enrollment()
 	// users records the admin this call's create committed, the one account
 	// a failed call may roll back.
-	users := qrdbadapter.WrapUser(p.identity)
+	adminIdentity := p.adminIdentity
+	if adminIdentity == nil {
+		adminIdentity = p.identity
+	}
+	users := qrdbadapter.WrapUser(adminIdentity)
 	deps, err := p.dependencies(mode, users)
 	if err != nil {
 		return nil, err
 	}
 
+	adminUsername := req.AdminUsername
+	if adminUsername == "" {
+		// go-qrdb no longer defaults the name; the provisioner keeps the
+		// default it had.
+		adminUsername = defaultTenantAdminUsername
+	}
 	cfg := qrdbsdk.BootstrapTenantProvisionConfig{
 		TenantID:      req.TenantID,
 		DisplayName:   req.Name,
 		Isolation:     req.IsolationType,
-		AdminUsername: req.AdminUsername,
+		AdminUsername: adminUsername,
 	}
 	if mode == service.IAMTenantAdminEnrollInvite {
 		cfg.AdminEnrollment = qrdbsdk.BootstrapAdminEnrollDeferred
@@ -196,17 +225,24 @@ func (p *tenantProvisioner) finishCertEnrollment(ctx context.Context, certPEM []
 
 // rollback deletes the admin a failed cert-mode call created, keyed by the id
 // the call's own create returned; its certificate binding and any factor go
-// with it. The tenant is never deleted. qrdb retires a deleted tenant id for
-// good, so deleting it would refuse every retry, and the tenant may already
-// hold what a concurrent provision of the same id put there.
+// with it. The tenant is not deleted here: a tenant this call created is
+// undone by qrdb when its provisioning fails, and after qrdb has provisioned,
+// the tenant may already hold what a concurrent provision of the same id put
+// there.
 //
 // It runs detached from the request's cancellation, bounded by
 // provisionRollbackTimeout: a request canceled mid-provision would otherwise
 // fail its own cleanup and strand an admin no re-run can log in as.
+//
+// An admin already gone is rolled back.
 func (p *tenantProvisioner) rollback(ctx context.Context, tenantID string, adminUserID uint64) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provisionRollbackTimeout)
 	defer cancel()
-	return p.identity.DeleteUser(cleanupCtx, tenantID, adminUserID)
+	err := p.identity.DeleteUser(cleanupCtx, tenantID, adminUserID)
+	if dberrors.IsNotFound(err) || iam.IsUserNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // confirmExistingAdmin fills in the admin a re-run found in place, which qrdb
@@ -252,7 +288,22 @@ func (p *tenantProvisioner) confirmExistingAdmin(ctx context.Context, resp *serv
 // admin this call's create committed, nil when qrdb failed before creating
 // one or found one in place; only that admin is deleted, never one a
 // concurrent call created under the same username.
+//
+// When this call created the tenant, qrdb has already undone it (the admin,
+// then the record, the id retired): nothing is left here to delete, and an
+// undo step that failed is reported as a failed rollback.
 func (p *tenantProvisioner) compensateFailedProvision(ctx context.Context, tenantID string, created *iam.User, cause error) error {
+	var undone *qrdbbootstrap.ProvisioningUndoneError
+	if errors.As(cause, &undone) {
+		if len(undone.UndoFailures) == 0 {
+			return &TenantProvisionError{TenantID: tenantID, Cause: cause}
+		}
+		rollbackErr := &TenantProvisionRollbackError{TenantID: tenantID, Cause: cause, RollbackErr: errors.Join(undone.UndoFailures...)}
+		if created != nil {
+			rollbackErr.AdminUserID = created.ID
+		}
+		return rollbackErr
+	}
 	if created == nil {
 		return &TenantProvisionError{TenantID: tenantID, Cause: cause}
 	}
@@ -269,16 +320,32 @@ func (p *tenantProvisioner) dependencies(mode service.IAMTenantAdminEnrollment, 
 		return qrdbsdk.BootstrapDependencies{}, provisionSeamUnavailable("identity store")
 	}
 
-	roles := qrdbadapter.WrapRole(p.identity)
+	// The tenant's roles are written and resolved on the node's own Role
+	// service, as first boot writes the system tenant's: no caller can write
+	// them through the embedded client (nodeTenantRoleSeeder). Without a node
+	// Role service the IAM role adapter serves, as before.
+	var roles interface {
+		qrdbsdk.FirstBootRoleCreator
+		qrdbsdk.RoleNameResolver
+	} = qrdbadapter.WrapRole(p.identity)
+	if p.nodeRoles != nil {
+		if nodeRoles := p.nodeRoles(); nodeRoles != nil {
+			roles = nodeRoles
+		}
+	}
+	// go-qrdb undoes a fresh tenant whose first admin failed to bind: the
+	// admin it created first, then the tenant record. provisionUsers lets it
+	// delete that admin.
+	seam := provisionUsers{UserAdapter: users, identity: p.identity}
 	deps := qrdbsdk.BootstrapDependencies{
 		Tenants: qrdbadapter.WrapTenant(p.tenants),
 		Roles:   roles,
 		// Wired explicitly, as in first-boot: a re-run must bind the admin to
 		// the identifiers its roles and user are actually persisted under.
 		RoleResolver: roles,
-		Users:        users,
-		UserResolver: users,
-		Binder:       users,
+		Users:        seam,
+		UserResolver: seam,
+		Binder:       seam,
 		Logger:       p.logger,
 	}
 
@@ -314,7 +381,33 @@ func (p *tenantProvisioner) dependencies(mode service.IAMTenantAdminEnrollment, 
 		return deps, provisionSeamUnavailable("certificate login factor enroller")
 	}
 	deps.Signer = signer
+	// qrdb names the signed admin certificate's SPIFFE ID under the trust
+	// domain the node's mTLS authenticator pins.
+	deps.TrustDomain = p.trustDomain
 	return deps, nil
+}
+
+// provisionUsers is the user seam of one provisioning run. Beyond the
+// adapter's create, lookup and binding it deletes the admin this run created,
+// which go-qrdb's undo of a fresh tenant needs before it undoes the record.
+type provisionUsers struct {
+	*qrdbadapter.UserAdapter
+	identity *iam.IdentityStore
+}
+
+// DeleteUser deletes the admin this run created, and only that admin: go-qrdb
+// calls it from its undo with the id the run's create returned. An admin
+// already gone is deleted.
+func (u provisionUsers) DeleteUser(ctx context.Context, id uint64) error {
+	created := u.CreatedUser()
+	if created == nil || created.ID != id {
+		return dberrors.New(dberrors.ErrInternal, tenantProvisionOp, "undo names an admin this run did not create")
+	}
+	err := u.identity.DeleteUser(ctx, created.TenantID, id)
+	if dberrors.IsNotFound(err) || iam.IsUserNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // unavailable classifies a missing seam as ErrUnavailable.

@@ -476,14 +476,14 @@ PROTOC := protoc
 PROTOC_PREFIX ?= $(HOME)/.local
 BUF := buf
 
-# PROTO_QRDB_DIR points at a go-qrdb source tree so the quicbaas protos can
-# import pkg/api/grpc/proto/qrdbv1/authz.proto (the qrdb.v1.permission method
-# option the unified server's reflection interceptor enforces). It defaults to
-# the go-qrdb release go.mod pins, read from the module cache, so generated code
+# PROTO_QRDB_DIR points at the go-qrdb Go SDK source tree so the quicbaas
+# protos can import qrdb/v1/permission.proto from its proto/ directory (the
+# qrdb.v1.permission method option the unified server's reflection interceptor
+# enforces). It defaults to the go-qrdb SDK release go.mod pins, read from the module cache, so generated code
 # always matches the qrdb QuicBaaS builds and deploys with -- never a sibling
 # checkout's unreleased main. Override it only to test against a qrdb change
 # before that change is tagged.
-PROTO_QRDB_DIR ?= $(shell GOWORK=off $(GOCMD) list -m -f '{{.Dir}}' github.com/jeremyhahn/go-qrdb 2>/dev/null)
+PROTO_QRDB_DIR ?= $(shell GOWORK=off $(GOCMD) list -m -f '{{.Dir}}' github.com/jeremyhahn/go-qrdb/sdk/go 2>/dev/null)
 
 # Colors for output (using tput for portability)
 RED := $(shell tput setaf 1 2>/dev/null || echo "")
@@ -669,12 +669,12 @@ check-proto-tools: ## Fail unless protoc, protoc-gen-go and protoc-gen-go-grpc a
 .PHONY: proto-gen
 proto-gen: check-proto-tools ## Generate protobuf code from .proto files
 	@echo "$(BLUE)Generating protobuf code...$(NC)"
-	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
-		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
-		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+	@if [ ! -f "$(PROTO_QRDB_DIR)/proto/qrdb/v1/permission.proto" ]; then \
+		echo "$(RED)qrdb permission.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb/sdk/go$(NC)"; \
 		exit 1; \
 	fi
-	@$(PROTOC) -I. -I$(PROTO_QRDB_DIR) \
+	@$(PROTOC) -I. -I$(PROTO_QRDB_DIR)/proto \
 		--go_out=. --go_opt=paths=source_relative \
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		--go-grpc_opt=require_unimplemented_servers=false \
@@ -719,12 +719,12 @@ proto-format: ## Format proto files
 PROTO_PUBLISH_VERSION ?= $(VERSION)
 PROTO_PUBLISH_OUT ?= go-quicbaas-protos-$(PROTO_PUBLISH_VERSION).tgz
 proto-publish: check-proto-tools ## Pack the API protos and their imports as the release proto artifact
-	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
-		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
-		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+	@if [ ! -f "$(PROTO_QRDB_DIR)/proto/qrdb/v1/permission.proto" ]; then \
+		echo "$(RED)qrdb permission.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb/sdk/go$(NC)"; \
 		exit 1; \
 	fi
-	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)" -protoc $(PROTOC) \
+	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)/proto" -protoc $(PROTOC) \
 		-version "$(PROTO_PUBLISH_VERSION)" -out "$(PROTO_PUBLISH_OUT)"
 
 .PHONY: proto-clean
@@ -1453,7 +1453,7 @@ DESKTOP_TEST_TAGS := !integration $(strip $(BUILD_TAGS)) $(TEST_EXTRA_TAGS) desk
 # It exists because three constraints in the tree are satisfied by no other
 # pass, and `make check-build-tags` can now prove it:
 #
-#	mcp && !rag		pkg/api/mcp/rag_mcp_stub.go, rag_index_tools_stub.go
+#	mcp && !rag		pkg/api/mcp/rag_index_tools_stub.go
 #	rest && !otel		pkg/api/rest/tracing_noop.go
 #	rest && !timeseries	pkg/api/rest/timeseries_handlers_noop.go + its test
 #
@@ -5239,8 +5239,8 @@ test-rag: ## Run RAG unit tests (pkg/rag + REST, MCP, gRPC and embedded transpor
 	# The embedded RAG routes build only under the rag tag (#1611).
 	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags rag -run "TestEmbeddedRAG" ./transport/embedded/
 	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags rag -run "TestRAGHandler_RoundTrip" ./transport/grpc/
-	# The SDK MCP RAG adapter against the server's real quicbaas_rag_* tools.
-	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags 'mcp rag' -run "TestRAGClient_MCP" ./transport/mcp/
+	# The SDK MCP transport's RAG verbs on the node's derived RAGService tools.
+	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags 'mcp rag' -run "TestDerivedServices_" ./transport/mcp/
 	@echo "$(GREEN)✓ RAG unit tests passed$(NC)"
 
 .PHONY: test-rag-coverage

@@ -334,17 +334,6 @@ func TestBuildKeyAttributes(t *testing.T) {
 		assert.Equal(t, xkmssdk.StoreType("tpm2"), attrs.StoreType)
 	})
 
-	t.Run("with tenant ID", func(t *testing.T) {
-		req := &transportTypes.GenerateKeyRequest{
-			KeyID:    "tenant-key",
-			KeyType:  "rsa",
-			TenantID: "org-123",
-		}
-		attrs := buildKeyAttributes(req)
-
-		assert.Equal(t, "org-123", attrs.TenantID)
-	})
-
 	t.Run("with hash function", func(t *testing.T) {
 		req := &transportTypes.GenerateKeyRequest{
 			KeyID:   "hash-key",
@@ -1419,7 +1408,9 @@ func initXKMSForTest(t *testing.T) func() {
 	require.True(t, xkmssdk.ServiceIsInitialized())
 
 	// Key-version records, as the server wires them, so RotateKey works.
-	keyVersions, err := xkmssdk.NewKeyVersionStore(xkmssdk.NewStorageMemory())
+	keyVersionDAOs, err := xkmssdk.NewBackendDAOFactory(xkmssdk.NewStorageMemory())
+	require.NoError(t, err)
+	keyVersions, err := xkmssdk.NewKeyVersionStore(keyVersionDAOs)
 	require.NoError(t, err)
 	svc, err := xkmssdk.Get()
 	require.NoError(t, err)
@@ -3564,16 +3555,6 @@ func TestXKMS91_BuildKeyAttributes_AllBranches(t *testing.T) {
 		}
 		attrs := buildKeyAttributes(req)
 		assert.True(t, attrs.Exportable)
-	})
-
-	t.Run("with tenant ID", func(t *testing.T) {
-		req := &transportTypes.GenerateKeyRequest{
-			KeyID:    "tenant-test",
-			KeyType:  "ecdsa",
-			TenantID: "tenant-123",
-		}
-		attrs := buildKeyAttributes(req)
-		assert.Equal(t, "tenant-123", attrs.TenantID)
 	})
 }
 

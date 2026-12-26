@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
@@ -164,6 +165,16 @@ func (f *fakeBearerAuditClient) QueryAudit(ctx context.Context, _ QRDBAuditFilte
 	return &QRDBAuditPage{}, nil
 }
 
+func (f *fakeBearerAuditClient) VerifyChain(ctx context.Context) (*qrdbtransport.AuditVerifyResult, error) {
+	f.record(ctx)
+	return &qrdbtransport.AuditVerifyResult{}, nil
+}
+
+func (f *fakeBearerAuditClient) VerifyReplicatedChain(ctx context.Context, _ string) (*qrdbtransport.ChainContinuityResult, error) {
+	f.record(ctx)
+	return &qrdbtransport.ChainContinuityResult{}, nil
+}
+
 // TestQRDBAudit_BearerClientForwardsQueryAndEmit proves the gRPC/Unix
 // wrapper attaches the bearer as authorization metadata on both verbs.
 func TestQRDBAudit_BearerClientForwardsQueryAndEmit(t *testing.T) {
@@ -174,8 +185,12 @@ func TestQRDBAudit_BearerClientForwardsQueryAndEmit(t *testing.T) {
 	require.NoError(t, ac.EmitAudit(ctx, QRDBAuditEvent{Actor: "a"}))
 	_, err := ac.QueryAudit(ctx, QRDBAuditFilter{})
 	require.NoError(t, err)
+	_, err = ac.VerifyChain(ctx)
+	require.NoError(t, err)
+	_, err = ac.VerifyReplicatedChain(ctx, "acme")
+	require.NoError(t, err)
 
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	assert.Equal(t, []string{"Bearer x", "Bearer x"}, fake.auth)
+	assert.Equal(t, []string{"Bearer x", "Bearer x", "Bearer x", "Bearer x"}, fake.auth)
 }

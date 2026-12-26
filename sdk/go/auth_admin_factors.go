@@ -202,13 +202,26 @@ func (e *adminFactorEnroller) config(
 		Plan:             plan,
 		Username:         req.Subject,
 		DisplayName:      req.DisplayName,
-		TenantID:         req.TenantID,
+		TenantID:         enrollmentTenant(req.TenantID),
 		RelyingPartyID:   req.RelyingPartyID,
 		RelyingPartyName: req.RelyingPartyName,
 		PIVGenerator:     req.PIVGenerator,
 		AdminCertPEM:     req.AdminCertPEM,
 		Persister:        persister,
 	}
+}
+
+// enrollmentTenant returns the tenant the go-xkms enrollment names: the
+// request's tenant, or the system tenant when the request names none. go-xkms
+// refuses a certificate request that names no tenant and has callers pass the
+// system tenant for the root administrator. The value goes only on the card's
+// temporary self-signed certificate, which the server CA's certificate then
+// replaces; the CA call itself keeps the caller's tenant.
+func enrollmentTenant(tenantID string) string {
+	if tenantID == "" {
+		return qrdbsdk.SystemTenantID
+	}
+	return tenantID
 }
 
 // preflight is the shared refusal gate for Preflight and Enroll.
@@ -367,6 +380,13 @@ func (e *adminFactorEnroller) Enroll(ctx context.Context, req *AdminFactorEnroll
 			subject:  req.Subject,
 			tenantID: req.TenantID,
 		}))
+		// Results report the tenant the caller named, not the one the
+		// enrollment put on the card's temporary certificate.
+		for i := range enrolled {
+			if enrolled[i].Enrollment != nil {
+				enrolled[i].Enrollment.TenantID = req.TenantID
+			}
+		}
 		if err != nil {
 			return enrolled, sdkerrors.Wrap(err, sdkerrors.CodeInternal, op, "admin factor enrollment failed")
 		}

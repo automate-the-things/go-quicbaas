@@ -433,6 +433,6 @@ pushed over. Without `--pull-request` the strategy plans the branch as usual.
 
 The same verb is `POST /api/v1/sdlc/projects/{projectID}/adopt`
 (`orchestrator:task_create`), `SDLCService/AdoptIssue` on gRPC and Unix, the
-MCP tool `sdlc_adopt_issue`, `sdlc.Client.AdoptIssue` in the Go SDK and
+MCP tool `quicbaas_sdlc_v1_SDLCService_AdoptIssue`, `sdlc.Client.AdoptIssue` in the Go SDK and
 `sdlc.adoptIssue` in the TypeScript SDK. A forge write that fails after the
 task exists answers 502 naming the task, which runs regardless.

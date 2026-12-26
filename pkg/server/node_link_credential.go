@@ -28,6 +28,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -153,6 +154,10 @@ func (s *Server) issueNodeLinkClientCredential(ctx context.Context, ca xkmssdk.T
 		KeyUsage:        x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		ExtraExtensions: []pkix.Extension{fleet.NodeLinkControlPlaneExtension()},
+		// The node link credential is the platform's own; the CA takes no
+		// request without a tenant, and the system tenant's certificates
+		// name it.
+		TenantID: tenantctx.SystemTenantID,
 	})
 	if err != nil {
 		return nil, &NodeLinkCredentialError{Op: "sign", Cause: err}

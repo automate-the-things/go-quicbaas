@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -120,26 +121,6 @@ const barrierTimeFormat = time.RFC3339Nano
 
 // formatTime renders a time as RFC3339Nano (UTC) or returns the empty string
 // when the value is zero. The REST handler uses the same encoding.
-// wipeShares zeroes every Shamir share or recovery key a barrier request
-// carried, once the handler is done with them.
-func wipeShares(in [][]byte) {
-	for _, b := range in {
-		secure.Wipe(b)
-	}
-}
-
-// shareStrings is the one bytes-to-string conversion of the Shamir shares
-// and recovery keys a barrier request carries, for the facade that takes
-// them as strings. The request bytes stay wipeable (wipeShares).
-func shareStrings(in [][]byte) []string {
-	out := make([]string, len(in))
-	for i, b := range in {
-		//secure:unwiped injected-interface the BarrierServicer facade and the go-qrdb sdk/go transport take shares and recovery keys as strings, so the copy passed on is unwipeable.
-		out[i] = string(b)
-	}
-	return out
-}
-
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -150,33 +131,6 @@ func formatTime(t time.Time) string {
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
-
-// BarrierInitialize initialises the storage barrier with a single
-// passphrase. Returns FailedPrecondition when the barrier is already
-// initialised, propagated from the facade.
-func (s *BarrierServer) BarrierInitialize(ctx context.Context, req *pb.BarrierInitializeRequest) (*emptypb.Empty, error) {
-	secret := req.GetSecret()
-	defer secure.Wipe(secret)
-	soPIN := req.GetSoPin()
-	defer secure.Wipe(soPIN)
-	userPIN := req.GetUserPin()
-	defer secure.Wipe(userPIN)
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if err := s.barrierSvc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
-		Secret: secret,
-		//secure:unwiped injected-interface the go-qrdb sdk/go transport request PIN fields (SOPin, UserPin) are strings, so the copy the request carries is unwipeable.
-		SOPin:   string(soPIN),
-		UserPin: string(userPIN),
-	}); err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &emptypb.Empty{}, nil
-}
 
 // BarrierUnseal unseals the barrier with a passphrase.
 func (s *BarrierServer) BarrierUnseal(ctx context.Context, req *pb.BarrierUnsealRequest) (*emptypb.Empty, error) {
@@ -226,90 +180,6 @@ func (s *BarrierServer) BarrierStatus(ctx context.Context, _ *emptypb.Empty) (*p
 	}, nil
 }
 
-// BarrierShamirUnsealShare submits a single Shamir share toward the
-// unseal quorum.
-func (s *BarrierServer) BarrierShamirUnsealShare(ctx context.Context, req *pb.BarrierShamirUnsealShareRequest) (*pb.BarrierShamirUnsealShareResponse, error) {
-	share := req.GetShare()
-	defer secure.Wipe(share)
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if len(share) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "share is required")
-	}
-	progress, err := s.barrierSvc.BarrierUnsealWithShare(ctx,
-		//secure:unwiped injected-interface the BarrierServicer facade and the go-qrdb sdk/go transport take shares and recovery keys as strings, so the copy passed on is unwipeable.
-		string(share))
-	if err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &pb.BarrierShamirUnsealShareResponse{
-		Required:  int32(progress.Required),
-		Submitted: int32(progress.Submitted),
-		Complete:  progress.Complete,
-	}, nil
-}
-
-// BarrierShamirUnsealShares unseals the barrier with a complete set of
-// shares supplied in one call.
-func (s *BarrierServer) BarrierShamirUnsealShares(ctx context.Context, req *pb.BarrierShamirUnsealSharesRequest) (*emptypb.Empty, error) {
-	shares := req.GetShares()
-	defer wipeShares(shares)
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if len(shares) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "shares is required")
-	}
-	if err := s.barrierSvc.BarrierUnsealWithShares(ctx, shareStrings(shares)); err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &emptypb.Empty{}, nil
-}
-
-// BarrierRekey regenerates Shamir shares for the existing root key.
-func (s *BarrierServer) BarrierRekey(ctx context.Context, req *pb.BarrierRekeyRequest) (*pb.BarrierShamirInitializeResponse, error) {
-	soPIN := req.GetSoPin()
-	defer secure.Wipe(soPIN)
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if req.GetThreshold() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "threshold must be greater than 0")
-	}
-	if req.GetTotal() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "total must be greater than 0")
-	}
-	if req.GetThreshold() > req.GetTotal() {
-		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
-	}
-	info, err := s.barrierSvc.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{
-		Threshold: int(req.GetThreshold()),
-		Total:     int(req.GetTotal()),
-		//secure:unwiped injected-interface the go-qrdb sdk/go transport request SOPin field is a string, so the copy the request carries is unwipeable.
-		SOPin: string(soPIN),
-	})
-	if err != nil {
-		return nil, mapBarrierError(err)
-	}
-	// New shares are sealed to enrolled Security Officers and never
-	// returned; only the threshold/total metadata is reported.
-	return &pb.BarrierShamirInitializeResponse{
-		Threshold:   int32(info.Threshold),
-		TotalShares: int32(info.TotalShares),
-		ShareCount:  int32(info.ShareCount),
-	}, nil
-}
-
 // BarrierRecoveryGenerate generates a fresh set of recovery shares.
 func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.BarrierRecoveryGenerateRequest) (*pb.BarrierRecoveryKeysResponse, error) {
 	soPIN := req.GetSoPin()
@@ -323,17 +193,9 @@ func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.Bar
 	if req.GetThreshold() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "threshold must be greater than 0")
 	}
-	if req.GetTotal() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "total must be greater than 0")
-	}
-	if req.GetThreshold() > req.GetTotal() {
-		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
-	}
 	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
 		Threshold: int(req.GetThreshold()),
-		Total:     int(req.GetTotal()),
-		//secure:unwiped injected-interface the go-qrdb sdk/go transport request SOPin field is a string, so the copy the request carries is unwipeable.
-		SOPin: string(soPIN),
+		SOPin:     qrdbtransport.Secret(soPIN),
 	})
 	if err != nil {
 		return nil, mapBarrierError(err)
@@ -345,25 +207,6 @@ func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.Bar
 		Total:      int32(info.Total),
 		ShareCount: int32(info.ShareCount),
 	}, nil
-}
-
-// BarrierRecoveryRecover unseals the barrier using recovery shares.
-func (s *BarrierServer) BarrierRecoveryRecover(ctx context.Context, req *pb.BarrierRecoveryRecoverRequest) (*emptypb.Empty, error) {
-	keys := req.GetKeys()
-	defer wipeShares(keys)
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if len(keys) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "keys is required")
-	}
-	if err := s.barrierSvc.BarrierRecoverWithKeys(ctx, shareStrings(keys)); err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &emptypb.Empty{}, nil
 }
 
 // BarrierRecoveryDelete removes all persisted recovery key metadata.
@@ -387,30 +230,6 @@ func (s *BarrierServer) BarrierRecoveryStatus(ctx context.Context, _ *emptypb.Em
 		return nil, mapBarrierError(err)
 	}
 	return &pb.BarrierRecoveryStatusResponse{HasRecoveryKeys: has}, nil
-}
-
-// BarrierRootToken generates a fresh root token by proving knowledge of
-// the master key through Shamir shares.
-func (s *BarrierServer) BarrierRootToken(ctx context.Context, req *pb.BarrierRootTokenRequest) (*pb.BarrierRootTokenResponse, error) {
-	shares := req.GetShares()
-	defer wipeShares(shares)
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if len(shares) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "shares is required")
-	}
-	info, err := s.barrierSvc.BarrierGenerateRootToken(ctx, shareStrings(shares))
-	if err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &pb.BarrierRootTokenResponse{
-		Token:     info.Token,
-		CreatedAt: info.CreatedAt,
-	}, nil
 }
 
 // BarrierEnableEncryption migrates the system barrier from the none (unencrypted)
@@ -446,11 +265,11 @@ func (s *BarrierServer) BarrierEnableEncryption(ctx context.Context, req *pb.Bar
 	}
 	if passphrase := req.GetPassphrase(); len(passphrase) > 0 {
 		defer secure.Wipe(passphrase)
-		creds, credErr := qrdbsdk.CredentialsFor(passphrase)
+		creds, credErr := qrdbsdk.CredentialsFor(ctx, passphrase)
 		if credErr != nil {
 			return nil, status.Error(codes.Internal, credErr.Error())
 		}
-		defer creds.Secret.Destroy()
+		defer qrdbseal.DestroyCredentials(creds)
 		opts.Credentials = creds
 	}
 

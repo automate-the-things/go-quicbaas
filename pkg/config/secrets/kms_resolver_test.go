@@ -110,7 +110,7 @@ func TestLocalKMSResolver_WipesPlaintextBuffer(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Resolve: %v", err)
 				}
-				if err := sv.WithBytes(func(b []byte) error {
+				if err := sv.WithBytes(context.Background(), func(b []byte) error {
 					if string(b) != plaintext {
 						t.Errorf("sealed value = %q, want the secret", b)
 					}
@@ -215,8 +215,8 @@ func TestLocalKMSResolver_Resolve_Success(t *testing.T) {
 	}
 
 	// Verify value matches secret
-	if result.String() != string(secretValue) {
-		t.Errorf("Value = %q, want %q", result.String(), string(secretValue))
+	if secretText(t, result) != string(secretValue) {
+		t.Errorf("Value = %q, want %q", secretText(t, result), string(secretValue))
 	}
 
 	// Verify strategy is LocalKMS
@@ -252,8 +252,8 @@ func TestLocalKMSResolver_Resolve_SuccessVariousPaths(t *testing.T) {
 				t.Fatalf("Resolve() error = %v, want nil", err)
 			}
 
-			if result.String() != string(tt.secretData) {
-				t.Errorf("Value = %q, want %q", result.String(), string(tt.secretData))
+			if secretText(t, result) != string(tt.secretData) {
+				t.Errorf("Value = %q, want %q", secretText(t, result), string(tt.secretData))
 			}
 
 			if result.Strategy != StrategyLocalKMS {
@@ -503,7 +503,7 @@ func TestLocalKMSResolver_Resolve_BinarySecret(t *testing.T) {
 		t.Fatalf("Resolve() error = %v, want nil", err)
 	}
 
-	if result.String() != string(binaryData) {
+	if secretText(t, result) != string(binaryData) {
 		t.Errorf("Value bytes mismatch")
 	}
 }
@@ -521,8 +521,8 @@ func TestLocalKMSResolver_Resolve_EmptySecret(t *testing.T) {
 		t.Fatalf("Resolve() error = %v, want nil", err)
 	}
 
-	if result.String() != "" {
-		t.Errorf("Value = %q, want empty string", result.String())
+	if secretText(t, result) != "" {
+		t.Errorf("Value = %q, want empty string", secretText(t, result))
 	}
 
 	if result.Strategy != StrategyLocalKMS {
@@ -547,8 +547,8 @@ func TestLocalKMSResolver_Resolve_LargeSecret(t *testing.T) {
 		t.Fatalf("Resolve() error = %v, want nil", err)
 	}
 
-	if len(result.String()) != len(largeData) {
-		t.Errorf("Value length = %d, want %d", len(result.String()), len(largeData))
+	if len(secretText(t, result)) != len(largeData) {
+		t.Errorf("Value length = %d, want %d", len(secretText(t, result)), len(largeData))
 	}
 }
 

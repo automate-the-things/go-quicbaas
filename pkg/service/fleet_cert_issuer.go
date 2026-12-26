@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -64,10 +65,10 @@ type FleetNodeCertificateSubject struct {
 	// identifier, which the server consumes as the daemon's tenant claim.
 	Organization string
 
-	// OrganizationalUnit sets the X.509 OU= value. Empty falls back to the
-	// tenant identifier: the subject OU carries the tenant on every layer
-	// (#1388), and the register handler reads the tenant from it and refuses
-	// an OU that disagrees with the request or the SPIFFE SAN.
+	// OrganizationalUnit sets the X.509 OU= value of the request. Empty falls
+	// back to the tenant identifier: the subject OU carries the tenant on
+	// every layer (#1388). The CA replaces the request's OUs with the tenant
+	// in any case, so the certificate's only OU is the tenant.
 	OrganizationalUnit string
 }
 
@@ -98,7 +99,8 @@ type FleetNodeCertificateRequest struct {
 	// SPIFFETrustDomain is the operator-configured SPIFFE trust domain
 	// (config iam.spiffe_trust_domain). When set, the issued certificate
 	// carries the tenant-scoped SPIFFE URI SAN
-	// spiffe://<trust-domain>/tenant/<TenantID>/svc/<CommonName>.
+	// spiffe://<TenantID>/svc/<CommonName> (each tenant is its own trust
+	// domain).
 	//
 	// That SAN is not decoration: go-qrdb derives an mTLS identity's TENANT
 	// from it, and the OU (the tenant too) must agree with it (go-qrdb#777).
@@ -281,9 +283,7 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 			Organization:       org,
 			OrganizationalUnit: ou,
 		},
-		SANS: &xkmssdk.TrustedCASubjectAlternativeNames{
-			DNS: dns,
-		},
+		SANS: fleetNodeSANs(dns),
 	}, signer)
 	if err != nil {
 		return nil, &FleetNodeCertIssueError{Op: "build agent csr", Cause: err}
@@ -304,13 +304,16 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 	// exactly what go-qrdb's spiffe.KindService names. Nothing in the stack keys
 	// off the kind -- TenantFromCert accepts either -- so the choice is about
 	// what the SAN SAYS to whoever reads it.
+	//
+	// The tenant is named on every request: the CA stamps it as the leaf's
+	// first subject OU and refuses a leaf request that names none.
 	signOpts := &xkmssdk.TrustedCASignOptions{
 		ValidityDays: validity,
 		ExtKeyUsage:  req.extKeyUsages(),
+		TenantID:     req.TenantID,
 	}
 	if trustDomain := strings.TrimSpace(req.SPIFFETrustDomain); trustDomain != "" {
 		signOpts.SPIFFETrustDomain = trustDomain
-		signOpts.TenantID = req.TenantID
 		signOpts.SPIFFEKind = qrdbsdk.SpiffeKindService
 		signOpts.SPIFFEName = cn
 	}
@@ -460,12 +463,10 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 		org = req.TenantID
 	}
 
-	// The OU is load-bearing, not decorative: the control plane's fleet node
-	// register handler reads the tenant from it. The IssueCertificate path
-	// this issuer used to take could not carry it at all --
-	// xkmstransport.IssueCertificateRequest has no OU field.
-	// The subject OU carries the tenant on every layer (#1388, owner
-	// ruling f518455), and must agree with the SPIFFE SAN (go-qrdb#777).
+	// The subject OU carries the tenant on every layer (#1388, owner ruling
+	// f518455), and must agree with the SPIFFE SAN (go-qrdb#777); the CA
+	// stamps the tenant as the certificate's only OU whatever the request
+	// asks for.
 	ou := strings.TrimSpace(req.Subject.OrganizationalUnit)
 	if ou == "" {
 		ou = req.TenantID
@@ -494,9 +495,7 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 			Organization:       org,
 			OrganizationalUnit: ou,
 		},
-		SANS: &xkmssdk.TrustedCASubjectAlternativeNames{
-			DNS: dns,
-		},
+		SANS: fleetNodeSANs(dns),
 	}, signer)
 	if err != nil {
 		return nil, &FleetNodeCertIssueError{Op: "build agent csr", Cause: err}
@@ -674,6 +673,22 @@ func FleetNodeDNSNames(req *FleetNodeCertificateRequest, cn string) ([]string, e
 	return dns, nil
 }
 
+// fleetNodeSANs places each of a fleet node's names in the SAN it is: an
+// address as an IP SAN, anything else as a DNS name. The node link verifies a
+// node whose name is an address against the certificate's IP SANs, and the CA
+// carries the CSR's SANs as they are requested.
+func fleetNodeSANs(names []string) *xkmssdk.TrustedCASubjectAlternativeNames {
+	sans := &xkmssdk.TrustedCASubjectAlternativeNames{}
+	for _, name := range names {
+		if ip := net.ParseIP(name); ip != nil {
+			sans.IPs = append(sans.IPs, ip.String())
+			continue
+		}
+		sans.DNS = append(sans.DNS, name)
+	}
+	return sans
+}
+
 // RegisteredFleetNodeName is what a registered fleet node answers to on the
 // node link: the host it registered and the identity its registration
 // records (empty for a registration an operator created).
@@ -844,15 +859,18 @@ func (e *FleetNodeCertKindUnavailableError) Unwrap() error {
 // CheckFleetNodeCertIdentity applies the fleet enrollment endpoint's identity
 // rule to an issued leaf: a tenant SPIFFE SAN for tenantID, kind svc.
 func CheckFleetNodeCertIdentity(leaf *x509.Certificate, tenantID string) error {
-	id, err := qrdbsdk.TenantFromCert(leaf, "")
+	// The workload SAN first: go-qrdb's TenantFromCert applies the subject OU
+	// rule itself, so reading the tenant through it would hide which carrier
+	// is wrong.
+	id, err := qrdbsdk.WorkloadFromCert(leaf)
 	if err != nil {
 		if errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID) {
 			err = nil
 		}
 		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, Cause: err}
 	}
-	if id.TenantID != tenantID || id.Kind != qrdbsdk.SpiffeKindService {
-		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: id.TenantID, Kind: id.Kind}
+	if id.TrustDomain != tenantID || id.Kind != qrdbsdk.SpiffeKindService {
+		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: id.TrustDomain, Kind: id.Kind}
 	}
 	// Enrollment reads the tenant from the subject OU too, so a leaf whose
 	// issuer dropped or rewrote it would install and then fail to enroll.
@@ -862,6 +880,10 @@ func CheckFleetNodeCertIdentity(leaf *x509.Certificate, tenantID string) error {
 	}
 	if ou != tenantID {
 		return &FleetNodeCertOUError{TenantID: tenantID, OU: ou}
+	}
+	// Then go-qrdb's full certificate-to-tenant rule, which enrollment applies.
+	if _, err := qrdbsdk.TenantFromCert(leaf, ""); err != nil {
+		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: id.TrustDomain, Kind: id.Kind, Cause: err}
 	}
 	return nil
 }

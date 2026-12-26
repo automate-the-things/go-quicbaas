@@ -107,11 +107,6 @@ func TestTenantUnsealRouter_NativeTransportsAnswerTheErrorClass(t *testing.T) {
 	)
 	hooked, _ := hookedUnsealRouter(t)
 
-	unsealShare := func(callCtx context.Context, r *tenantUnsealRouter) error {
-		progress, err := r.TenantBarrierUnsealShare(callCtx, "acme", "share")
-		require.Nil(t, progress)
-		return err
-	}
 	getTenant := func(r *tenantUnsealRouter) error {
 		info, err := r.GetTenant(ctx, "acme")
 		require.Nil(t, info)
@@ -128,12 +123,10 @@ func TestTenantUnsealRouter_NativeTransportsAnswerTheErrorClass(t *testing.T) {
 		{name: "the sentinel", err: errTenantServiceUnavailable, want: nativeUnavailable, is: errTenantServiceUnavailable},
 		{name: "the sentinel, wrapped", err: &ServerCauseError{Message: "unseal", Cause: errTenantServiceUnavailable}, want: nativeUnavailable, is: errTenantServiceUnavailable},
 		{name: "unseal, no facade", err: noFacade.TenantBarrierUnseal(acme, "acme", key), want: nativeUnavailable, is: errTenantServiceUnavailable},
-		{name: "unseal-share, no facade", err: unsealShare(acme, noFacade), want: nativeUnavailable, is: errTenantServiceUnavailable},
 		{name: "forwarded call, no node", err: getTenant(noNode), want: nativeUnavailable, is: errTenantServiceUnavailable},
 		{name: "unseal, node stopped under the facade", err: nodeStopped.TenantBarrierUnseal(acme, "acme", key), want: nativeUnavailable, code: pkgerrors.ErrUnavailable},
-		{name: "unseal-share, node stopped under the facade", err: unsealShare(acme, nodeStopped), want: nativeUnavailable, code: pkgerrors.ErrUnavailable},
 		{name: "unseal, no principal", err: hooked.TenantBarrierUnseal(ctx, "acme", key), want: nativePermissionDenied, code: pkgerrors.ErrForbidden},
-		{name: "unseal-share, another tenant's principal", err: unsealShare(other, hooked), want: nativePermissionDenied, code: pkgerrors.ErrForbidden},
+		{name: "unseal, another tenant's principal", err: hooked.TenantBarrierUnseal(other, "acme", key), want: nativePermissionDenied, code: pkgerrors.ErrForbidden},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -153,32 +146,42 @@ func TestTenantUnsealRouter_NativeTransportsAnswerTheErrorClass(t *testing.T) {
 	require.Empty(t, node.recorded())
 }
 
+// failingUnsealBarrier is a per-tenant barrier facade whose unseal fails with
+// err.
+type failingUnsealBarrier struct {
+	service.TenantBarrierServicer
+	err error
+}
+
+func (f failingUnsealBarrier) TenantBarrierUnseal(context.Context, string, []byte) error {
+	return f.err
+}
+
 // The router adds a class only where go-qrdb has none: an error go-qrdb
 // already classifies (the node's own errors pass through the facade) keeps
 // its class and is returned as it came, and so is a facade code the router
 // has no class for.
 func TestTenantUnsealRouter_LeavesOtherFacadeErrorsAsTheyCame(t *testing.T) {
 	ctx := context.Background()
-	unmapped := service.NewError(pkgerrors.ErrInvalidInput, "tenant_barrier.unseal_share", "bad share")
+	unmapped := service.NewError(pkgerrors.ErrInvalidInput, "tenant_barrier.unseal", "bad key")
 
 	tests := []struct {
 		name string
 		err  error
 		want errclass.Class
 	}{
-		{name: "an error go-qrdb classifies", err: qrdbtenant.ErrEmptyShare, want: errclass.InvalidArgument},
+		{name: "an error go-qrdb classifies", err: qrdbtenant.ErrTenantNotFound, want: errclass.NotFound},
 		{name: "a facade code with no class", err: unmapped, want: errclass.Unclassified},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			barrier := fakeShareBarrier{err: tt.err}
+			barrier := failingUnsealBarrier{err: tt.err}
 			router := newTenantUnsealRouter(
 				func() qrdbsdk.ServiceTenantServicer { return &fakeNodeTenantServicer{t: t} },
 				func() service.TenantBarrierServicer { return barrier },
 			)
 
-			progress, err := router.TenantBarrierUnsealShare(ctx, "acme", "share")
-			require.Nil(t, progress)
+			err := router.TenantBarrierUnseal(ctx, "acme", []byte("key"))
 			require.ErrorIs(t, err, tt.err)
 			require.Equal(t, tt.want, errclass.Classify(err))
 			var classed *classedTenantBarrierError

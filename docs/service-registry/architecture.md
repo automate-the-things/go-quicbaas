@@ -25,7 +25,7 @@ realise the network side — addresses, load balancing, DNS — themselves.
 | Service | `pkg/service/registry_service.go` | Validation, TTL bounds, status codes, platform shard |
 | gRPC / Unix | `api/proto/registry.proto`, `pkg/api/grpc/server_registry.go` | `quicbaas.registry.v1.RegistryService` |
 | REST / QUIC | `pkg/api/rest/handlers_registry.go` | `/api/v1/registry/*`, SSE watch |
-| MCP | `pkg/api/mcp/registry_tools.go`, `registry_mcp.go` | `quicbaas_registry_*` tools, watch long poll |
+| MCP | `pkg/api/mcp/registry_tools.go`, `registry_mcp.go` | `quicbaas_registry_watch` long poll; the unary verbs are `RegistryService`'s derived tools |
 | SDK | `sdk/go/client/registry` + one handler per transport | `Client.Registry()` |
 | CLI | `cmd/quicbaas/registry.go` | `quicbaas registry …` |
 

@@ -190,11 +190,17 @@ func assertWithSoftwareAuthenticator(
 	if cerr != nil {
 		return nil, nil, nil, cerr
 	}
-	meta = map[string]string{
-		"session_id":    begin.ChallengeMetadata["session_id"],
-		"credential_id": credentialID,
+	rawCredentialID, derr := base64.RawURLEncoding.DecodeString(credentialID)
+	if derr != nil {
+		return nil, nil, nil, fmt.Errorf("assertion credential id is not base64url: %w", derr)
 	}
-	return []byte(credentialID), assertion, meta, nil
+	// The lookup key is the raw credential id the factor is stored under; the
+	// verifier binds the factor by the credential it verifies, so no
+	// credential id travels in the metadata.
+	meta = map[string]string{
+		"session_id": begin.ChallengeMetadata["session_id"],
+	}
+	return rawCredentialID, assertion, meta, nil
 }
 
 // TestFIDO2_RegisterThenUnifiedLogin is the headline round trip. The
@@ -242,7 +248,7 @@ func TestFIDO2_RegisterThenUnifiedLogin(t *testing.T) {
 
 	lookupKey, assertion, meta, aerr := assertWithSoftwareAuthenticator(ctx, adapter, begin)
 	require.NoError(t, aerr, "the registered authenticator must produce an assertion")
-	require.Equal(t, credentialID, string(lookupKey),
+	require.Equal(t, credentialID, base64.RawURLEncoding.EncodeToString(lookupKey),
 		"the assertion must be produced by the credential the registration minted")
 
 	finish, ferr := auth.FinishLogin(ctx, qrdbtransport.FinishLoginRequest{
@@ -297,16 +303,13 @@ func TestFIDO2_UnknownCredentialFailsClosed(t *testing.T) {
 	bogus := make([]byte, 32)
 	_, rerr := rand.Read(bogus)
 	require.NoError(t, rerr)
-	bogusCredentialID := base64.RawURLEncoding.EncodeToString(bogus)
-
 	_, ferr := auth.FinishLogin(ctx, qrdbtransport.FinishLoginRequest{
 		SessionID: begin.SessionID,
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte(bogusCredentialID),
+		LookupKey: bogus,
 		Signature: []byte(`{"id":"x","rawId":"x","type":"public-key","response":{}}`),
 		MethodMetadata: map[string]string{
-			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": bogusCredentialID,
+			"session_id": begin.ChallengeMetadata["session_id"],
 		},
 	})
 	require.Error(t, ferr, "an unregistered credential id must never mint a bearer")
@@ -345,7 +348,7 @@ func TestFIDO2_ReRegistrationIsIdempotent(t *testing.T) {
 
 	lookupKey, assertion, meta, aerr := assertWithSoftwareAuthenticator(ctx, adapter, begin)
 	require.NoError(t, aerr)
-	require.Contains(t, []string{first, second}, string(lookupKey),
+	require.Contains(t, []string{first, second}, base64.RawURLEncoding.EncodeToString(lookupKey),
 		"the assertion must come from one of the registered credentials")
 
 	finish, ferr := auth.FinishLogin(ctx, qrdbtransport.FinishLoginRequest{

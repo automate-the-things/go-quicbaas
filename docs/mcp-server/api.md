@@ -191,8 +191,6 @@ arguments are in its `inputSchema` from `tools/list`.
 - `quicbaas_vector_*` — vector search, statistics, health and administration
 - `quicbaas_object_*` — object storage, backends, policies, quotas and
   administration
-- `quicbaas_parameter_*` — parameter store
-- `quicbaas_msg_*` — messaging channels, publish and subscribe
 
 The KV tools (`quicbaas_kv_put`, `quicbaas_kv_get`, `quicbaas_kv_delete`)
 call the same KV service as REST and gRPC, so the service builds the
@@ -228,10 +226,7 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
   its progress
 - `quicbaas_backup_*` — create, list, restore, verify and delete backups
 - `quicbaas_fleet_*` — fleet nodes and placement declarations
-- `quicbaas_scheduler_*` — scheduler nodes, jobs and placements
-- `quicbaas_registry_*` — service registry: register, renew, resolve, watch
-- `quicbaas_services_*` — the service plane: deploy, redeploy, undeploy,
-  start, stop, resume and restart a tenant's signed services
+- `quicbaas_registry_watch` — service registry watch (long poll)
 
 ### Identity, sessions and access
 
@@ -263,12 +258,9 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 - `quicbaas_crypto_*` — encrypt, decrypt, sign, verify, hash, HMAC, random and
   data keys
 - `quicbaas_secrets_*` — secrets store, versions, rotation and watch
-- `quicbaas_dynamic_secrets_*` — dynamic secret roles and leases
-- `quicbaas_ssh_*` — SSH keys, authorized keys and known hosts
 - `quicbaas_certificate_*` — certificate issuance, signing, revocation and
   verification
 - `quicbaas_trust_*` — trust store: AIA import, cross-signed roots, DANE
-- `quicbaas_attestation_*` — attestation, endorsements and reference values
 - `xkms_ca_*` — the embedded CA: bundle, certificate, sign CSR, issue,
   revoke, CRL and revocation check
 
@@ -279,32 +271,42 @@ served by go-xkms's module and documented there:
 ### AI and orchestration
 
 - `quicbaas_ollama_*` — Ollama health, models and embeddings
-- `quicbaas_embedding_*` — embedding providers, generation and cache
-- `quicbaas_rag_*` — RAG query, context building and indexing (see
+- `quicbaas_rag_*` — RAG indexing (see
   [RAG](../rag/api.md))
 - `quicbaas_orchestrator_*` — orchestrator jobs, workflows, sessions, tasks,
   runners, backends and cost
 - `quicbaas_task_*` — task artifacts
-- `quicbaas_agents_*` — agent definitions
-- `quicbaas_agent_account_*` — agent accounts and their sessions
-- `quicbaas_agent_pools_*` — agent pools
 - `quicbaas_policy_documents_*` — a tenant's signed policy documents (put, get)
-- `prompt_get`, `prompt_put`, `prompt_list`, `prompt_history`, `prompt_diff`,
-  `prompt_effective`, `prompt_reset`, `prompt_rollback` — the prompt store
 
-### Projects and SDLC
+## Derived Tools
 
-- `project_create`, `project_get`, `project_get_by_name`, `project_list`,
-  `project_update`, `project_delete`, `project_grant_fleet_node`,
-  `project_revoke_fleet_node` — projects and their fleet nodes
-- `sdlc_forges`, `sdlc_bind`, `sdlc_unbind`, `sdlc_binding`,
-  `sdlc_onboard`, `sdlc_project_onboard` — forge bindings and onboarding
-- `sdlc_issue_create`, `sdlc_adopt_issue`, `sdlc_open_work`,
-  `sdlc_delivery`, `sdlc_conformance`, `sdlc_collaborators` — issues,
-  work and delivery
-- `sdlc_reviewer`, `sdlc_reviewer_set`, `sdlc_reviewer_clear` — the
-  reviewer setting
-- `quicbaas_sdlc_*` — the SDLC worker image
+The node also serves one tool for every unary gRPC method of the services its
+module registers, derived by go-qrdb from the method. The tool's name is the
+full method name with its leading `/` dropped and every `.` and `/` written
+as `_` (`/quicbaas.account.v1.AccountService/GetAccount` is
+`quicbaas_account_v1_AccountService_GetAccount`). Its arguments are the
+request message in protobuf JSON form, its result is the response message in
+the same form, and it is authorized by the method's declared permission, as
+the method is on gRPC.
+
+These services are reached over MCP only through their derived tools:
+
+- `quicbaas.account.v1.AccountService` — agent accounts and their sessions
+- `quicbaas.agents.v1.AgentCatalogService` — agent definitions and pools
+- `quicbaas.attestation.v1.AttestationService` — attestation, endorsements and reference values
+- `quicbaas.dynamicsecrets.v1.DynamicSecretsService` — dynamic secret roles and leases
+- `quicbaas.embedding.v1.EmbeddingService` — embedding providers, generation and cache
+- `quicbaas.messaging.v1.MessagingService` — messaging channels, publish and subscribe
+- `quicbaas.objectstorage.v1.ObjectStorageAdmin` — object storage backends, garbage collection, repair and statistics
+- `quicbaas.project.v1.ProjectService` — projects and their fleet node roles
+- `quicbaas.rag.v1.RAGService` — RAG query and context building
+- `quicbaas.sdlc.v1.SDLCService` — forge bindings, onboarding, issues, delivery, the reviewer setting and the SDLC worker image
+- `quicbaas.scheduler.v1.SchedulerService` — scheduler jobs, remote runs, nodes and placements
+- `quicbaas.ssh.v1.SSHService` — SSH keys, authorized keys and known hosts
+- `quicbaas.registry.v1.RegistryService` — service registry: register, renew, deregister and resolve
+- `quicbaas.services.v1.ServicesService` — the service plane: deploy, redeploy, undeploy, start, stop, resume and restart a tenant's signed services
+- `quicbaas.parameterstore.v1.ParameterStore` — the parameter store
+- `quicbaas.prompt.v1.PromptService` — the prompt store
 
 ## Examples
 

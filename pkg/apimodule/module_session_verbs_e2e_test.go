@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -80,12 +81,14 @@ func (noPeerCertificate) Name() string { return "no-peer-cert" }
 // AuthenticateHTTP attached as its authentication fallback.
 func registryFromModule(m *Module) *middleware.RESTRouteRegistry {
 	routes := middleware.NewRESTRouteRegistry()
-	reg := qrdbsdk.NewModuleHTTPRegistrar(chi.NewRouter(),
+	reg := qrdbsdkserver.NewModuleHTTPRegistrar(chi.NewRouter(),
 		func(method, pattern string, perm qrdbsdk.Permission, _ http.HandlerFunc) {
 			routes.Register(method, pattern, permission.Permission(perm))
 			routes.SetFallback(method, pattern, m)
 		},
 		func(method, pattern string, _ http.HandlerFunc) {
+			routes.RegisterPublic(method, pattern)
+		}, func(method, pattern string, _ http.HandlerFunc) {
 			routes.RegisterPublic(method, pattern)
 		})
 	m.RegisterHTTP(reg)
@@ -128,6 +131,7 @@ func TestModuleSessionVerbs_MintedBearerAccepted(t *testing.T) {
 
 	routes := registryFromModule(m)
 	am := middleware.New(rbac.New(roles),
+		middleware.WithRoleResolver(roles),
 		middleware.WithAuthenticator(noPeerCertificate{}),
 		middleware.WithUserService(users),
 	)

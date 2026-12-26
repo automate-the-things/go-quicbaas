@@ -17,6 +17,8 @@ package rest
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -59,18 +61,23 @@ type enableEncryptionCapture struct {
 func (c *enableEncryptionCapture) service(t *testing.T) *fakeBarrierService {
 	t.Helper()
 	return &fakeBarrierService{
-		enableEncryptionFn: func(_ context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
+		enableEncryptionFn: func(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
 			c.called = true
 			c.tenantID = tenantID
 			c.opts = opts
 			if opts.Credentials.Secret != nil {
-				plain, err := opts.Credentials.Secret.Open()
+				plain, err := opts.Credentials.Secret.Open(ctx)
 				if err != nil {
 					t.Errorf("open the forwarded credential: %v", err)
 					return nil
 				}
 				defer plain.Destroy()
-				c.passphraseIsWire = plain.EqualTo(wirePassphrase)
+				matched, eqErr := plain.EqualTo(wirePassphrase)
+				if eqErr != nil {
+					t.Errorf("compare the forwarded credential: %v", eqErr)
+					return nil
+				}
+				c.passphraseIsWire = matched
 			}
 			return nil
 		},
@@ -147,10 +154,15 @@ func doWireReq(t *testing.T, h http.Handler, body string) *httptest.ResponseReco
 func newQRDBRESTClientOver(t *testing.T, h http.Handler) *qrdbrest.Transport {
 	t.Helper()
 
-	srv := httptest.NewServer(h)
+	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
 
-	tr, err := qrdbrest.New(qrdbtransport.WithAddress(srv.URL))
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	tr, err := qrdbrest.New(
+		qrdbtransport.WithAddress(srv.URL),
+		qrdbtransport.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}),
+	)
 	if err != nil {
 		t.Fatalf("qrdbrest.New: %v", err)
 	}

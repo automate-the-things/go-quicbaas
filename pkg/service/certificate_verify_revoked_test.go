@@ -1,10 +1,12 @@
 package service
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
@@ -13,7 +15,9 @@ import (
 // spells serials in hex; a certificate whose decimal and hex spellings differ
 // must still be found revoked once it is revoked.
 func TestCertificateService_VerifyCertificateRefusesARevokedCertificate(t *testing.T) {
-	ctx := systemTenantCtx()
+	// The CA names a certificate's tenant as its OU and refuses a request that
+	// names none, so the caller is a tenant.
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
 	ca := xkmsca.NewCAService(t, "QuicBaaS #2016 Revocation Root CA")
 	// The real CA answers every certificate verb VerifyCertificate and the
 	// issue/revoke steps reach; it spells serials in hex, as the served CA does.

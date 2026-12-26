@@ -98,18 +98,18 @@ The tenant agent catalog: Agents and pools. See [agents.md](agents.md).
 
 | SDK method | REST route | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|
-| `ListAgents` | `GET /api/v1/agents` | `ListAgents` | `quicbaas_agents_list` | yes | `agents:read` |
-| `GetAgent` | `GET /api/v1/agents/{id}` | `GetAgent` | `quicbaas_agents_get` | yes | `agents:read` |
-| `CreateAgent` | `POST /api/v1/agents` | `CreateAgent` | `quicbaas_agents_create` | yes | `agents:write` |
-| `UpdateAgent` | `PUT /api/v1/agents/{id}` | `UpdateAgent` | `quicbaas_agents_update` | yes | `agents:write` |
-| `DeleteAgent` | `DELETE /api/v1/agents/{id}` | `DeleteAgent` | `quicbaas_agents_delete` | yes | `agents:write` |
-| `AgentUsedBy` | `GET /api/v1/agents/{id}/used-by` | `AgentUsedBy` | `quicbaas_agents_used_by` | yes | `agents:read` |
-| `ListPools` | `GET /api/v1/agent-pools` | `ListAgentPools` | `quicbaas_agent_pools_list` | yes | `agents:read` |
-| `GetPool` | `GET /api/v1/agent-pools/{id}` | `GetAgentPool` | `quicbaas_agent_pools_get` | yes | `agents:read` |
-| `CreatePool` | `POST /api/v1/agent-pools` | `CreateAgentPool` | `quicbaas_agent_pools_create` | yes | `agents:write` |
-| `UpdatePool` | `PUT /api/v1/agent-pools/{id}` | `UpdateAgentPool` | `quicbaas_agent_pools_update` | yes | `agents:write` |
-| `DeletePool` | `DELETE /api/v1/agent-pools/{id}` | `DeleteAgentPool` | `quicbaas_agent_pools_delete` | yes | `agents:write` |
-| `PoolUsedBy` | `GET /api/v1/agent-pools/{id}/used-by` | `AgentPoolUsedBy` | `quicbaas_agent_pools_used_by` | yes | `agents:read` |
+| `ListAgents` | `GET /api/v1/agents` | `ListAgents` | `quicbaas_agents_v1_AgentCatalogService_ListAgents` | yes | `agents:read` |
+| `GetAgent` | `GET /api/v1/agents/{id}` | `GetAgent` | `quicbaas_agents_v1_AgentCatalogService_GetAgent` | yes | `agents:read` |
+| `CreateAgent` | `POST /api/v1/agents` | `CreateAgent` | `quicbaas_agents_v1_AgentCatalogService_CreateAgent` | yes | `agents:write` |
+| `UpdateAgent` | `PUT /api/v1/agents/{id}` | `UpdateAgent` | `quicbaas_agents_v1_AgentCatalogService_UpdateAgent` | yes | `agents:write` |
+| `DeleteAgent` | `DELETE /api/v1/agents/{id}` | `DeleteAgent` | `quicbaas_agents_v1_AgentCatalogService_DeleteAgent` | yes | `agents:write` |
+| `AgentUsedBy` | `GET /api/v1/agents/{id}/used-by` | `AgentUsedBy` | `quicbaas_agents_v1_AgentCatalogService_AgentUsedBy` | yes | `agents:read` |
+| `ListPools` | `GET /api/v1/agent-pools` | `ListAgentPools` | `quicbaas_agents_v1_AgentCatalogService_ListAgentPools` | yes | `agents:read` |
+| `GetPool` | `GET /api/v1/agent-pools/{id}` | `GetAgentPool` | `quicbaas_agents_v1_AgentCatalogService_GetAgentPool` | yes | `agents:read` |
+| `CreatePool` | `POST /api/v1/agent-pools` | `CreateAgentPool` | `quicbaas_agents_v1_AgentCatalogService_CreateAgentPool` | yes | `agents:write` |
+| `UpdatePool` | `PUT /api/v1/agent-pools/{id}` | `UpdateAgentPool` | `quicbaas_agents_v1_AgentCatalogService_UpdateAgentPool` | yes | `agents:write` |
+| `DeletePool` | `DELETE /api/v1/agent-pools/{id}` | `DeleteAgentPool` | `quicbaas_agents_v1_AgentCatalogService_DeleteAgentPool` | yes | `agents:write` |
+| `PoolUsedBy` | `GET /api/v1/agent-pools/{id}/used-by` | `AgentPoolUsedBy` | `quicbaas_agents_v1_AgentCatalogService_AgentPoolUsedBy` | yes | `agents:read` |
 
 Refusals map the same way on every transport:
 
@@ -136,14 +136,14 @@ transport calls `service.PromptService` in process. The CLI is
 
 | Verb | REST route | gRPC | MCP | SDK | CLI | Permission |
 |---|---|---|---|---|---|---|
-| List | `GET /api/v1/prompts/{set}` | `ListPrompts` | `prompt_list` | `List` | `list <set>` | `prompts:read` |
-| Get (`?version=N`) | `GET /api/v1/prompts/{set}/{name}` | `GetPrompt` | `prompt_get` | `Get` | `get <set> <name>` | `prompts:read` |
-| Effective | `GET /api/v1/prompts/{set}/{name}/effective` | `GetEffectivePrompt` | `prompt_effective` | `Effective` | `effective <set> <name>` | `prompts:read` |
-| Diff | `GET /api/v1/prompts/{set}/{name}/diff` | `DiffPrompt` | `prompt_diff` | `Diff` | `diff <set> <name>` | `prompts:read` |
-| History | `GET /api/v1/prompts/{set}/{name}/history` | `GetPromptHistory` | `prompt_history` | `History` | `history <set> <name>` | `prompts:history` |
-| Put | `PUT /api/v1/prompts/{set}/{name}` | `PutPrompt` | `prompt_put` | `Put` | `put <set> <name> -f FILE` | `prompts:write` |
-| Rollback | `POST /api/v1/prompts/{set}/{name}/rollback` | `RollbackPrompt` | `prompt_rollback` | `Rollback` | `rollback <set> <name> --version N` | `prompts:write` |
-| Reset | `DELETE /api/v1/prompts/{set}/{name}` | `ResetPrompt` | `prompt_reset` | `Reset` | `reset <set> <name>` | `prompts:write` |
+| List | `GET /api/v1/prompts/{set}` | `ListPrompts` | `quicbaas_prompt_v1_PromptService_ListPrompts` | `List` | `list <set>` | `prompts:read` |
+| Get (`?version=N`) | `GET /api/v1/prompts/{set}/{name}` | `GetPrompt` | `quicbaas_prompt_v1_PromptService_GetPrompt` | `Get` | `get <set> <name>` | `prompts:read` |
+| Effective | `GET /api/v1/prompts/{set}/{name}/effective` | `GetEffectivePrompt` | `quicbaas_prompt_v1_PromptService_GetEffectivePrompt` | `Effective` | `effective <set> <name>` | `prompts:read` |
+| Diff | `GET /api/v1/prompts/{set}/{name}/diff` | `DiffPrompt` | `quicbaas_prompt_v1_PromptService_DiffPrompt` | `Diff` | `diff <set> <name>` | `prompts:read` |
+| History | `GET /api/v1/prompts/{set}/{name}/history` | `GetPromptHistory` | `quicbaas_prompt_v1_PromptService_GetPromptHistory` | `History` | `history <set> <name>` | `prompts:history` |
+| Put | `PUT /api/v1/prompts/{set}/{name}` | `PutPrompt` | `quicbaas_prompt_v1_PromptService_PutPrompt` | `Put` | `put <set> <name> -f FILE` | `prompts:write` |
+| Rollback | `POST /api/v1/prompts/{set}/{name}/rollback` | `RollbackPrompt` | `quicbaas_prompt_v1_PromptService_RollbackPrompt` | `Rollback` | `rollback <set> <name> --version N` | `prompts:write` |
+| Reset | `DELETE /api/v1/prompts/{set}/{name}` | `ResetPrompt` | `quicbaas_prompt_v1_PromptService_ResetPrompt` | `Reset` | `reset <set> <name>` | `prompts:write` |
 
 Put takes `content`, `note` (required) and `expected_version` (0 when
 nothing is overridden at that scope). Rollback takes `to_version`, `note` and

@@ -113,6 +113,27 @@ func TestResultFloat32Matrix_BadInput(t *testing.T) {
 	}
 }
 
+func TestResultFloat32Slice(t *testing.T) {
+	cases := []struct {
+		name string
+		m    map[string]interface{}
+		want []float32
+	}{
+		{"extracts from interface slice", map[string]interface{}{"vec": []interface{}{float64(1.0), float64(2.0), float64(3.0)}}, []float32{1.0, 2.0, 3.0}},
+		{"returns nil for missing key", map[string]interface{}{}, nil},
+		{"returns nil for non-slice value", map[string]interface{}{"vec": "not a slice"}, nil},
+		{"handles float64 slice", map[string]interface{}{"vec": []float64{1.5, 2.5}}, []float32{1.5, 2.5}},
+		{"handles float32 slice", map[string]interface{}{"vec": []float32{0.1, 0.2}}, []float32{0.1, 0.2}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := resultFloat32Slice(c.m, "vec"); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("resultFloat32Slice = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestTrimServiceNameAndParseDuration(t *testing.T) {
 	if trimServiceName("quicbaas.Messaging") != "Messaging" {
 		t.Error("dotted name trim failed")
