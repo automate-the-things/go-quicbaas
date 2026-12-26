@@ -528,7 +528,8 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 			return false, nil
 		}
 		_, err := identityStore.GetTenant(ctx, id)
-		return err == nil, nil
+		var unfinished *iam.TenantUnfinishedError
+		return err == nil || errors.As(err, &unfinished), nil
 	}
 
 	tenantID, err := deriveTenantID(ctx, req.TenantName, tenantExists)
@@ -1420,7 +1421,7 @@ func (h *IAMHandler) discardRegistrationTenant(ctx context.Context, tenants iam.
 		return removeRegistration(ctx, nil, store, sess, iam.SelfRegistrationFence{})
 	}
 	ctx = context.WithoutCancel(ctx)
-	tenant, err := tenants.GetTenant(ctx, sess.tenantID)
+	tenant, err := iam.TenantRecord(ctx, tenants, sess.tenantID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil

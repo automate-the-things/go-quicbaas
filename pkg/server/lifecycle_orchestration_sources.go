@@ -392,7 +392,7 @@ func (l *iamTenantLister) ListTenantIDs(ctx context.Context) ([]string, error) {
 	}
 	ids := make([]string, 0, len(tenants))
 	for _, t := range tenants {
-		if t == nil || t.ID == "" {
+		if t == nil || t.ID == "" || t.Provisioning != nil {
 			continue
 		}
 		ids = append(ids, t.ID)

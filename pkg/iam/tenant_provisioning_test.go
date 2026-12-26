@@ -400,7 +400,7 @@ func TestCreateTenant_ResumeRefusals(t *testing.T) {
 		mgr, _, _ := interruptedTenant(t)
 		mgr.creating.Store("keepid", struct{}{})
 		_, err := mgr.CreateTenant(ctx, keepOpts())
-		requireCode(t, err, dberrors.ErrAlreadyExists)
+		requireCode(t, err, dberrors.ErrConflict)
 	})
 	t.Run("engine_refusal_keeps_state", func(t *testing.T) {
 		mgr, engine, _ := interruptedTenant(t)
@@ -437,8 +437,8 @@ func TestCreateTenant_OvertakenAttemptLoses(t *testing.T) {
 			mgr, engine, store := newResumableManager()
 			mgr.SetRoleSeeder(&overtakingSeeder{store: store, err: seedErr})
 			_, err := mgr.CreateTenant(context.Background(), keepOpts())
-			requireCode(t, err, dberrors.ErrAlreadyExists)
-			stored, err := mgr.GetTenant(context.Background(), "keepid")
+			requireCode(t, err, dberrors.ErrConflict)
+			stored, err := store.GetTenant(context.Background(), "keepid")
 			if err != nil || stored.Provisioning == nil || engine.deletes != 0 {
 				t.Fatalf("stored = %+v (%v), deletes = %d, want the other attempt untouched", stored, err, engine.deletes)
 			}

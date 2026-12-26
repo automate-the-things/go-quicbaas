@@ -101,8 +101,9 @@ type Tenant struct {
 	SelfRegistration *TenantSelfRegistration `json:"self_registration,omitempty" yaml:"-"`
 
 	// Provisioning, when set, records that the tenant's creation has not
-	// finished. Only CreateTenant writes it. The tenant is not ready for use:
-	// the same create request finishes it, and DeleteTenant removes it.
+	// finished. Only CreateTenant writes it. The tenant is not ready for use
+	// and GetTenant refuses it; the same create request finishes it, and
+	// DeleteTenant removes it. ListTenants shows only its State.
 	Provisioning *TenantProvisioning `json:"provisioning,omitempty" yaml:"-"`
 }
 

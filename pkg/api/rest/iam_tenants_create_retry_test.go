@@ -108,5 +108,5 @@ func TestCreateTenant_RetrySameIDAfterElection(t *testing.T) {
 
 	require.NoError(t, tenants.DeleteTenant(context.Background(), "burnin"))
 	w = post()
-	require.GreaterOrEqual(t, w.Code, http.StatusBadRequest, "a deleted ID stays retired")
+	require.Equal(t, http.StatusConflict, w.Code, "a deleted ID stays retired: %s", w.Body.String())
 }

@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/database"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -76,8 +77,9 @@ type QRDBTenantProvisioner interface {
 // tenant; CreateTenant seeds them for every tenant after it, through this seam.
 //
 // Implementations must be idempotent — a role that already exists is success,
-// not a conflict — so a re-run over a partly seeded tenant converges. They
-// must also leave the SYSTEM tenant alone: first-boot creates it through this
+// not a conflict — so a re-run over a partly seeded tenant converges, and safe
+// to run on two nodes at once, because a retry can overtake a creation that is
+// still running elsewhere. They must also leave the SYSTEM tenant alone: first-boot creates it through this
 // same manager and then seeds its roles itself, and it decides how to resolve
 // the platform admin's role grant from whether it found those roles already
 // present. Seeding them here would break the admin's creation on a fresh
@@ -85,7 +87,8 @@ type QRDBTenantProvisioner interface {
 type TenantRoleSeeder interface {
 	// SeedBuiltInRoles creates the built-in roles in tenantID. A seed that
 	// fails removes the roles it created, and returns a *RoleSeedCleanupError
-	// when it could not remove them all.
+	// when it could not remove them all; under tenantctx.CallerCleansUp it
+	// leaves them to CreateTenant.
 	SeedBuiltInRoles(ctx context.Context, tenantID string) error
 
 	// DeleteBuiltInRoles removes the built-in roles from tenantID. CreateTenant
@@ -120,9 +123,11 @@ func (e *RoleSeedCleanupError) Unwrap() error { return e.Seed }
 // so a tenant's prompts are its own records from the start: editable,
 // versioned, and following the system set until somebody edits them.
 //
-// Implementations must be idempotent, must leave the system tenant alone (the
-// boot reconcile owns its set), and on failure must delete every record they
-// wrote before returning, because CreateTenant rolls back only its own steps.
+// Implementations must be idempotent and safe to run on two nodes at once,
+// must leave the system tenant alone (the boot reconcile owns its set), and on
+// failure must delete every record they wrote before returning. Under
+// tenantctx.CallerCleansUp they leave those records instead, and CreateTenant
+// removes them through TenantPromptPurger.
 type TenantPromptSeeder interface {
 	// SeedTenant copies the system prompt set into tenantID.
 	SeedTenant(ctx context.Context, tenantID string) error
@@ -375,6 +380,9 @@ func decideSelfRegistrationClaim(t *Tenant, claim SelfRegistrationClaim) (*Tenan
 	if claim.RegistrationID != "" && t.SelfRegistration.ID != claim.RegistrationID {
 		// The registration the caller means is gone; this record is another's.
 		return nil, &SelfRegistrationClaimError{TenantID: t.ID, Reason: SelfRegistrationClaimFinished}
+	}
+	if t.Provisioning != nil && claim.State == SelfRegistrationFinishing {
+		return nil, refuseUnfinished(context.Background(), "iam.ClaimSelfRegistration", t)
 	}
 	now := claim.Now
 	if now.IsZero() {
@@ -967,7 +975,7 @@ type undoStep func(context.Context) error
 
 // undoContents returns the undo step of each content of a tenant that its
 // deletion would not remove, in the order provisionTenantContents makes them:
-// its database, its DEK and its built-in roles. A content with no provisioner
+// its database, its DEK, its built-in roles and its prompt set. A content with no provisioner
 // configured has a step that does nothing.
 func (m *DefaultTenantManager) undoContents(tenantID string) []undoStep {
 	return []undoStep{
@@ -989,6 +997,13 @@ func (m *DefaultTenantManager) undoContents(tenantID string) []undoStep {
 			}
 			return m.roleSeeder.DeleteBuiltInRoles(ctx, tenantID)
 		},
+		func(ctx context.Context) error {
+			purger, ok := m.promptSeeder.(TenantPromptPurger)
+			if !ok {
+				return nil
+			}
+			return purger.PurgeTenant(ctx, tenantID)
+		},
 	}
 }
 
@@ -1005,6 +1020,12 @@ func (m *DefaultTenantManager) provisionTenantContents(ctx context.Context, tena
 	made := func(n int) {
 		if !resumed {
 			undo = steps[:n:n]
+		}
+	}
+	// A seeder of a resumable creation leaves what a failed seed wrote.
+	partial := func(n int) {
+		if tenantctx.CallerCleansUp(ctx) {
+			made(n)
 		}
 	}
 	if m.provisioner != nil {
@@ -1039,20 +1060,22 @@ func (m *DefaultTenantManager) provisionTenantContents(ctx context.Context, tena
 			}
 			return err
 		}); err != nil {
+			partial(3)
 			undo = append(undo, func(context.Context) error { return errors.Join(leftover...) })
 			return undo, "failed to seed tenant built-in roles", err
 		}
 	}
 	made(3)
 
-	// Seed the tenant's prompt set. The seeder deletes its own writes when it
-	// fails, so undoing the steps above leaves nothing behind. A tenant whose
+	// Seed the tenant's prompt set. Outside a resumable creation the seeder
+	// deletes its own writes when it fails, so undoing the steps above leaves nothing behind. A tenant whose
 	// prompts could not be copied is refused rather than created half
 	// configured, the same reasoning as the roles above.
 	if m.promptSeeder != nil {
 		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
 			return m.promptSeeder.SeedTenant(ctx, tenantID)
 		}); err != nil {
+			partial(4)
 			return undo, "failed to seed tenant prompt set", err
 		}
 	}
@@ -1081,15 +1104,16 @@ func rollbackContext(ctx context.Context) (context.Context, context.CancelFunc) 
 // undoCreate undoes a failed creation, innermost step first: the undo steps,
 // the tenant record, then the engine tenant. Every step is attempted; the
 // failures are returned joined so the caller reports a tenant left partly
-// provisioned instead of hiding it.
+// provisioned instead of hiding it. A step that finds nothing to remove is
+// done: a resumed creation undoes contents that may never have been made.
 func (m *DefaultTenantManager) undoCreate(ctx context.Context, tenantID string, undo []undoStep) error {
 	var errs []error
 	for _, step := range slices.Backward(undo) {
-		errs = append(errs, step(ctx))
+		errs = append(errs, unlessGone(step(ctx)))
 	}
-	errs = append(errs, m.deleteTenantRecord(ctx, tenantID))
+	errs = append(errs, unlessGone(m.deleteTenantRecord(ctx, tenantID)))
 	if m.qrdbProvisioner != nil {
-		errs = append(errs, m.deleteEngineTenantWithLeaderRetry(ctx, tenantID))
+		errs = append(errs, unlessGone(m.deleteEngineTenantWithLeaderRetry(ctx, tenantID)))
 	}
 	return errors.Join(errs...)
 }
@@ -1154,8 +1178,8 @@ func (e *TenantIDRetiredError) ReplayUnsafe() bool { return true }
 
 // TenantEngineCleanupError reports that DeleteTenant removed the tenant's
 // catalog record but could not delete its qrdb engine tenant. The deletion is
-// terminal: a replay finds no catalog record and answers not found, so the
-// failure is never advertised as retryable, whatever Err is. Err is carried
+// never advertised as retryable, whatever Err is: an operator repeats the
+// DELETE, which then deletes the engine tenant only. Err is carried
 // for the operator; it is kept out of Error so engine internals stay
 // unnamed.
 type TenantEngineCleanupError struct {
@@ -1180,8 +1204,8 @@ func (e *TenantEngineCleanupError) OperatorDetail() string {
 	return "engine cleanup of tenant " + e.TenantID + " failed: " + cause
 }
 
-// ReplayUnsafe reports that the catalog record is already gone, so a replay
-// of the DELETE cannot finish the cleanup.
+// ReplayUnsafe reports true: the catalog record is already gone, so repeating
+// the DELETE is an operator's decision and not an automatic retry.
 func (e *TenantEngineCleanupError) ReplayUnsafe() bool { return true }
 
 var _ ReplayUnsafe = (*TenantEngineCleanupError)(nil)
@@ -1239,18 +1263,15 @@ func (e *markedError) Error() string {
 // Unwrap returns both err and the marker.
 func (e *markedError) Unwrap() []error { return []error{e.err, e.marker} }
 
-// GetTenant retrieves a tenant by ID.
+// GetTenant retrieves a tenant by ID. A tenant whose creation has not finished
+// is refused with *TenantUnfinishedError.
 func (m *DefaultTenantManager) GetTenant(ctx context.Context, id string) (*Tenant, error) {
-	if err := validateTenantIDPattern(id); err != nil {
+	tenant, err := m.loadTenant(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-
-	tenant, err := m.storage.GetTenant(ctx, id)
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return nil, NewTenantNotFoundError(id)
-		}
-		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.GetTenant", "failed to get tenant")
+	if err := refuseUnfinished(ctx, "iam.GetTenant", tenant); err != nil {
+		return nil, err
 	}
 
 	return tenant, nil
@@ -1303,16 +1324,14 @@ func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts
 	return tenant, nil
 }
 
-// DeleteTenant marks a tenant as deleted (soft delete).
+// DeleteTenant removes a tenant, finished or not. A DELETE whose engine
+// cleanup failed (*TenantEngineCleanupError) can be repeated: with the catalog
+// record already gone it deletes the engine tenant only.
 func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) error {
 	if err := validateTenantIDPattern(id); err != nil {
 		return err
 	}
 
-	// Verify tenant exists
-	if _, err := m.GetTenant(ctx, id); err != nil {
-		return err
-	}
 	return m.deprovisionTenant(ctx, id)
 }
 
@@ -1335,7 +1354,10 @@ type deprovisionOptions struct {
 }
 
 func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id string, opts deprovisionOptions) error {
-	record, err := m.GetTenant(ctx, id)
+	record, err := m.loadTenant(ctx, id)
+	if dberrors.IsNotFound(err) && opts.beforeDestroy == nil {
+		return m.deleteLeftoverEngineTenant(ctx, id)
+	}
 	if err != nil {
 		return err
 	}
@@ -1386,14 +1408,22 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 
 	// Deprovision tenant DEK if a DEK provisioner is configured.
 	if m.dekProvisioner != nil {
-		if err := m.dekProvisioner.DeprovisionDEK(ctx, id); err != nil {
+		err := m.dekProvisioner.DeprovisionDEK(ctx, id)
+		if unfinished {
+			err = unlessGone(err) // the creation may have stopped before it
+		}
+		if err != nil {
 			return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "failed to deprovision tenant DEK")
 		}
 	}
 
 	// Deprovision tenant database infrastructure if a provisioner is configured.
 	if m.provisioner != nil {
-		if err := m.provisioner.DeprovisionTenant(ctx, id); err != nil {
+		err := m.provisioner.DeprovisionTenant(ctx, id)
+		if unfinished {
+			err = unlessGone(err)
+		}
+		if err != nil {
 			return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "failed to deprovision tenant database")
 		}
 	}
@@ -1410,8 +1440,8 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 	// per-tenant barrier and DEK are destroyed after BaaS-layer state is gone.
 	if m.qrdbProvisioner != nil {
 		err := m.qrdbProvisioner.DeleteTenant(ctx, id)
-		if unfinished && errors.Is(err, qrdbsdk.ErrTenantMissing) {
-			err = nil // the creation stopped before its engine tenant was made
+		if unfinished {
+			err = unlessGone(err) // the creation stopped before its engine tenant was made
 		}
 		if err != nil {
 			return dberrors.Wrapf(&TenantEngineCleanupError{TenantID: id, Err: err},
@@ -1420,6 +1450,41 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 	}
 
 	return nil
+}
+
+// deleteLeftoverEngineTenant deletes the engine tenant of an id that has no
+// catalog record: what an earlier removal left when its last step failed. An
+// id the engine does not hold either is not found. The system tenant has no
+// catalog record and is never deleted.
+func (m *DefaultTenantManager) deleteLeftoverEngineTenant(ctx context.Context, id string) error {
+	if m.qrdbProvisioner == nil || id == qrdbsdk.SystemTenantID {
+		return NewTenantNotFoundError(id)
+	}
+	err := m.qrdbProvisioner.DeleteTenant(ctx, id)
+	if err == nil {
+		return nil
+	}
+	if unlessGone(err) == nil {
+		return NewTenantNotFoundError(id)
+	}
+	return dberrors.Wrapf(&TenantEngineCleanupError{TenantID: id, Err: err},
+		dberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
+}
+
+// unlessGone returns err, or nil when err says only that what was to be
+// removed is not there. A joined error may hide another failure behind its
+// not-found, so it is always returned.
+func unlessGone(err error) error {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if _, joined := e.(interface{ Unwrap() []error }); joined {
+			return err
+		}
+	}
+	var deleted *qrdbsdk.TenantDeletedError
+	if dberrors.IsNotFound(err) || errors.Is(err, qrdbsdk.ErrTenantMissing) || errors.As(err, &deleted) {
+		return nil
+	}
+	return err
 }
 
 // tenantUserDeprovisionWorkers bounds how many users of one listing page are
@@ -1485,18 +1550,24 @@ func (m *DefaultTenantManager) deprovisionTenantUser(ctx context.Context, id str
 	return nil
 }
 
-// ListTenants retrieves tenants with pagination and filtering.
+// ListTenants retrieves tenants with pagination and filtering. A tenant whose
+// creation has not finished is listed with Provisioning set; a caller that
+// goes on to use the listed tenants skips it.
 func (m *DefaultTenantManager) ListTenants(ctx context.Context, opts ListOptions) ([]*Tenant, error) {
 	tenants, err := m.storage.ListTenants(ctx, opts)
 	if err != nil {
 		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.ListTenants", "failed to list tenants")
 	}
-
-	return tenants, nil
+	out := make([]*Tenant, len(tenants))
+	for i, t := range tenants {
+		out[i] = redactProvisioning(t)
+	}
+	return out, nil
 }
 
-// checkTenantNotDiscarding refuses a write into a tenant whose unfinished
-// self-registration cleanup has claimed or committed its discard. Every
+// checkTenantNotDiscarding refuses a write into a tenant whose creation has
+// not finished, unless the write is part of that creation, and into one whose
+// unfinished self-registration cleanup has claimed or committed its discard. Every
 // user, role and application create passes CheckQuota, so nothing new lands
 // in a tenant that cleanup is about to remove.
 //
@@ -1511,6 +1582,9 @@ func (m *DefaultTenantManager) checkTenantNotDiscarding(ctx context.Context, ten
 			return nil
 		}
 		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CheckQuota", "failed to get tenant")
+	}
+	if err := refuseUnfinished(ctx, "iam.CheckQuota", tenant); err != nil {
+		return err
 	}
 	if reg := tenant.SelfRegistration; reg != nil {
 		switch reg.State {
@@ -1601,12 +1675,29 @@ func (m *DefaultTenantManager) CheckPolicyQuota(ctx context.Context, tenantID st
 	return nil
 }
 
+// checkEngineUpdate refuses op on a tenant whose creation has not finished: a
+// retry of the creation would overwrite the change. A tenant with no catalog
+// record, such as the system tenant, has no creation to wait for.
+func (m *DefaultTenantManager) checkEngineUpdate(ctx context.Context, op, id string) error {
+	tenant, err := m.storage.GetTenant(ctx, id)
+	if dberrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to get tenant")
+	}
+	return refuseUnfinished(ctx, op, tenant)
+}
+
 // UpdateEngineQuotas updates the engine-side numeric resource limits for the
 // tenant by delegating to the QRDBTenantProvisioner. Returns nil when no
 // engine provisioner is wired (backwards-compatible no-op).
 func (m *DefaultTenantManager) UpdateEngineQuotas(ctx context.Context, id string, quotas qrdbsdk.Quotas) error {
 	if m.qrdbProvisioner == nil {
 		return nil
+	}
+	if err := m.checkEngineUpdate(ctx, "iam.UpdateEngineQuotas", id); err != nil {
+		return err
 	}
 	return mapQRDBTenantError("iam.UpdateEngineQuotas", m.qrdbProvisioner.UpdateQuotas(ctx, id, quotas))
 }
@@ -1617,6 +1708,9 @@ func (m *DefaultTenantManager) UpdateEngineQuotas(ctx context.Context, id string
 func (m *DefaultTenantManager) UpdateEngineEntitlements(ctx context.Context, id string, entitlements qrdbsdk.Entitlements) error {
 	if m.qrdbProvisioner == nil {
 		return nil
+	}
+	if err := m.checkEngineUpdate(ctx, "iam.UpdateEngineEntitlements", id); err != nil {
+		return err
 	}
 	return mapQRDBTenantError("iam.UpdateEngineEntitlements", m.qrdbProvisioner.UpdateEntitlements(ctx, id, entitlements))
 }
