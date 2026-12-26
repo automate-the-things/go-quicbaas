@@ -129,7 +129,7 @@ func TestAppLifecycle(t *testing.T) {
 		w = httptest.NewRecorder()
 		handler.ValidateClient(w, appRequest(t, http.MethodPost, map[string]string{
 			"client_id": clientID, "client_secret": clientSecret,
-		}, nil))
+		}, tenantParams))
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	}
 

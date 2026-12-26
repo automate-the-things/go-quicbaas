@@ -255,6 +255,17 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			},
 			want: codes.NotFound,
 		},
+		{
+			name: "ValidateAppCredentials",
+			setup: func(svc *mockIAMService) {
+				svc.On("ValidateAppCredentials", mock.Anything, "t-1", "c-1", "s-1").Return(false, internal)
+			},
+			call: func(srv *IAMServer) error {
+				_, err := srv.ValidateAppCredentials(ctx, &iampb.ValidateAppCredentialsRequest{TenantId: "t-1", ClientId: "c-1", ClientSecret: "s-1"})
+				return err
+			},
+			want: codes.Internal,
+		},
 
 		// Policy operations.
 		{

@@ -152,6 +152,10 @@ service IAMService {
   rpc RotateAppSecret(RotateAppSecretRequest) returns (Application) {
       option (qrdb.v1.permission) = "tenants:create";
   }
+  // ValidateAppCredentials mirrors REST POST /api/v1/iam/validate-client and takes its tenants:read grant.
+  rpc ValidateAppCredentials(ValidateAppCredentialsRequest) returns (ValidateAppCredentialsResponse) {
+      option (qrdb.v1.permission) = "tenants:read";
+  }
 
   // Policy management
   // CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:create grant.
@@ -973,6 +977,19 @@ message ListAppsResponse {
 message RotateAppSecretRequest {
   string tenant_id = 1;
   string client_id = 2;
+}
+
+message ValidateAppCredentialsRequest {
+  string tenant_id = 1;
+  string client_id = 2;
+  string client_secret = 3;
+}
+
+// ValidateAppCredentialsResponse is the verdict on a client ID and secret. A
+// wrong secret, an unknown client and a client of another tenant all answer
+// false, with nothing that tells them apart.
+message ValidateAppCredentialsResponse {
+  bool valid = 1;
 }
 
 // Policy CRUD messages

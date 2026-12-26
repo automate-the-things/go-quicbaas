@@ -506,6 +506,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
 	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:create).
 	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+	// Mirrors REST POST /api/v1/iam/validate-client (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ValidateAppCredentials": {"tenants", "read"},
 
 	// Mirrors REST POST .../policies/ (tenants:create).
 	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},

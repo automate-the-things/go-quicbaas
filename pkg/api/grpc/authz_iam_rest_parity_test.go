@@ -43,6 +43,8 @@ var iamRESTParityGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
 	// POST .../apps/{client_id}/rotate-secret
 	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+	// POST /api/v1/iam/validate-client
+	"/quicbaas.iam.v1.IAMService/ValidateAppCredentials": {"tenants", "read"},
 	// POST .../policies/
 	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
 	// GET .../policies/{policy_name}
