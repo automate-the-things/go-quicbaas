@@ -125,7 +125,7 @@ func (s *Server) runSDLCBackstops(triage, review, unblock sdlcBackstop, tenants 
 	review.interval = backstopInterval(review.interval, sdlc.DefaultReviewSweepInterval)
 	unblock.interval = backstopInterval(unblock.interval, sdlc.DefaultUnblockSweepInterval)
 
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := context.WithCancel(nodeWorkContext(context.Background()))
 	backstops := &sdlcBackstops{stop: stop, done: make(chan struct{})}
 	s.sdlcBackstops = backstops
 	go func() {

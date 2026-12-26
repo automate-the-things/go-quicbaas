@@ -761,7 +761,7 @@ func (s *Server) startOrchestration() error {
 			// Server.orchAccountStore.
 			s.orchAccountStore = accountStore
 			s.seedDefaultProviderAccounts(context.Background(), accountStore, accountProviders)
-			accountSecrets := orchestration.NewAccountSecretStore(s.secretsManager)
+			accountSecrets := orchestration.NewAccountSecretStore(&nodeWorkSecrets{SecretsManager: s.secretsManager})
 			accountTokenOpts := []orchestration.AccountTokenManagerOption{
 				orchestration.WithAccountProviders(accountProviders),
 				orchestration.WithAccountTokenLogger(logAdapter),
@@ -1115,7 +1115,7 @@ func (s *Server) recoverOrchestrationJobs() {
 	if !ok {
 		return
 	}
-	recoverCtx, recoverCancel := context.WithTimeout(context.Background(), s.config.Server.ShutdownTimeout)
+	recoverCtx, recoverCancel := context.WithTimeout(nodeWorkContext(context.Background()), s.config.Server.ShutdownTimeout)
 	defer recoverCancel()
 	if err := recoverer.RecoverJobs(recoverCtx); err != nil {
 		s.logger.Warnf("Job recovery from KV store failed: %v", err)
@@ -1166,7 +1166,7 @@ func (s *Server) startOrchestrationSweeps(sweeper jobSweeper, interval time.Dura
 	if interval <= 0 {
 		interval = orchestration.DefaultJobLeaseTTL / 3
 	}
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := context.WithCancel(nodeWorkContext(context.Background()))
 	sweeps := &orchestrationSweeps{stop: stop, done: make(chan struct{})}
 	s.orchSweeps = sweeps
 	if s.orchSweepStarting != nil {

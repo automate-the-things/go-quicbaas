@@ -236,7 +236,7 @@ func (s *Server) startTaskSourcePoller(tasks orchestration.TaskCreator) {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(nodeWorkContext(context.Background()))
 	done := make(chan struct{})
 	s.taskSourcePoller = poller
 	s.taskSourcePollerStop = cancel
@@ -292,7 +292,7 @@ func (s *Server) startTaskDispatcher(spawner orchestration.TaskSpawner) {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(nodeWorkContext(context.Background()))
 	done := make(chan struct{})
 	s.taskDispatcher = dispatcher
 	s.taskDispatcherStop = cancel

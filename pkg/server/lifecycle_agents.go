@@ -280,7 +280,7 @@ func (s *Server) startLeadAgent(agentSvc orchestration.AgentService, wirer leadA
 		s.logger.Errorf("Lead agent not started: %v", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.config.Server.ShutdownTimeout)
+	ctx, cancel := context.WithTimeout(nodeWorkContext(context.Background()), s.config.Server.ShutdownTimeout)
 	defer cancel()
 	resp, err := agentSvc.SpawnSession(ctx, &orchestration.SpawnSessionRequest{
 		AgentID: ref.AgentID, PoolID: ref.PoolID, Role: orchestration.AgentRoleLead,

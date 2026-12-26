@@ -721,6 +721,8 @@ func (s *Server) startSDLC() error {
 	if err != nil {
 		return &SDLCInitError{Component: "webhook ingestor", Cause: err}
 	}
+	// A proven delivery has no caller: the jobs it starts are the node's own.
+	ingestor.SetNodeWork(nodeWorkContext)
 	// The floor under the dispatcher, driven by the same trigger the delivery
 	// path uses: a project whose hook is missing or broken is reviewed from
 	// the pass alone, and a backlog that accumulated while it was broken is
