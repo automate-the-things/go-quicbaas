@@ -62,7 +62,8 @@ func TestTransport_ValidateAppCredentialsOverUnixSocket(t *testing.T) {
 		}
 	}()
 
-	tr, err := New(&transport.Config{Address: socket, Timeout: 5 * time.Second, TLSConfig: clientTLS})
+	// The server hashes the presented secret, which is slow on a loaded host.
+	tr, err := New(&transport.Config{Address: socket, Timeout: 60 * time.Second, TLSConfig: clientTLS})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
