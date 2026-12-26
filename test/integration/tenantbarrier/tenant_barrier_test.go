@@ -50,7 +50,8 @@
 //	8. System-admin write posture (gRPC) — the node's gRPC listener refuses
 //	                           the system admin every tenant-barrier mutation
 //	                           with codes.PermissionDenied, through go-qrdb's
-//	                           tenant-only permission scope.
+//	                           tenant-only permission scope; the one-call Init
+//	                           does not exist and answers codes.Unimplemented.
 
 package tenantbarrier
 
@@ -771,12 +772,60 @@ func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 			"%s by the system admin must be PermissionDenied; got %s (%s)", verb, st.Code(), st.Message())
 	}
 
+	// The service has no one-call Init: the raw method name is unknown to the
+	// node, so nothing can initialize a barrier through it.
+	t.Run("init_unimplemented", func(t *testing.T) {
+		err := conn.Invoke(rpcCtx, "/"+qrdbv1.TenantBarrierService_ServiceDesc.ServiceName+"/Init",
+			&qrdbv1.TenantBarrierInitRequest{TenantId: tenantID, Strategy: "none"},
+			&qrdbv1.TenantBarrierInitResponse{})
+		require.Error(t, err, "Init by the system admin over gRPC must fail")
+		st, ok := status.FromError(err)
+		require.Truef(t, ok, "Init error must be a gRPC status error; got %v", err)
+		assert.Equalf(t, codes.Unimplemented, st.Code(),
+			"Init must be Unimplemented; got %s (%s)", st.Code(), st.Message())
+	})
+
+	// Every init method the client has, each half of both two-step flows.
+	initCalls := map[string]func() error{
+		"InitBegin": func() error {
+			_, err := client.InitBegin(rpcCtx, &qrdbv1.TenantBarrierInitBeginRequest{TenantId: tenantID})
+			return err
+		},
+		"InitComplete": func() error {
+			_, err := client.InitComplete(rpcCtx, &qrdbv1.TenantBarrierInitRequest{
+				TenantId: tenantID,
+				Strategy: "none",
+			})
+			return err
+		},
+		"SignedInitBegin": func() error {
+			_, err := client.SignedInitBegin(rpcCtx, &qrdbv1.TenantBarrierSignedInitBeginRequest{
+				TenantId: tenantID,
+				Strategy: "none",
+			})
+			return err
+		},
+		"SignedInitComplete": func() error {
+			_, err := client.SignedInitComplete(rpcCtx, &qrdbv1.TenantBarrierSignedInitCompleteRequest{
+				TenantId:  tenantID,
+				Reference: []byte("irrelevant"),
+				Signature: []byte("irrelevant"),
+			})
+			return err
+		},
+	}
+
 	t.Run("init_permission_denied", func(t *testing.T) {
-		_, err := client.Init(rpcCtx, &qrdbv1.TenantBarrierInitRequest{
-			TenantId: tenantID,
-			Strategy: "none",
-		})
-		requirePermissionDenied(t, "Init", err)
+		for _, m := range qrdbv1.TenantBarrierService_ServiceDesc.Methods {
+			if strings.Contains(m.MethodName, "Init") {
+				assert.Containsf(t, initCalls, m.MethodName, "init method %s has no denial case", m.MethodName)
+			}
+		}
+		for verb, call := range initCalls {
+			t.Run(verb, func(t *testing.T) {
+				requirePermissionDenied(t, verb, call())
+			})
+		}
 	})
 
 	t.Run("unseal_permission_denied", func(t *testing.T) {
