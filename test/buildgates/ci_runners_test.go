@@ -964,8 +964,10 @@ func TestCIPreflightRunsOn(t *testing.T) {
 
 // TestCodeReviewJobsRunHosted keeps code-review.yml's scope and gate jobs on
 // ubuntu-latest. The workflow's triggers are pull_request_target and
-// merge_group (code-review v5.14), neither of which the Dells' job hook
-// accepts (#2427), so no bigdisk route can run there.
+// merge_group (code-review v5.14). Both run for pull requests that may come
+// from a fork, and no step of the workflow picks a runner by where the head
+// comes from, so its jobs must not move to a self-hosted runner, the
+// merge-queue runners (#3979) included.
 func TestCodeReviewJobsRunHosted(t *testing.T) {
 	b, err := os.ReadFile(codeReviewWorkflowPath)
 	if err != nil {
@@ -1379,6 +1381,7 @@ func TestRunnerSelect(t *testing.T) {
 	)
 	hostedOut := "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\n"
 	overflowOut := "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+	queueOut := "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"merge-queue\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
 	bigdisk := []string{"self-hosted", "linux", "x64", "bigdisk"}
 	bigdiskDocker := []string{"self-hosted", "linux", "x64", "bigdisk-docker"}
 	// h, s1, s2: n jobs with status st on hosted (run 1), bigdisk (run 2)
@@ -1398,9 +1401,9 @@ func TestRunnerSelect(t *testing.T) {
 		// RUN_D=1: this run's one bigdisk-docker job counts against C2.
 		"PRIVATE": "true", "OW": "90", "RUN_D": "1",
 		// v1.63: with neither main-only label set, a push to main keeps the
-		// v1.62 choice. v1.67: with CI_QUEUE_RUNNER_LABEL (QL) unset, no
-		// self-hosted list takes a queue label; runner-select-tests.py part Q
-		// holds the cases that set it.
+		// v1.62 choice. #3979: with CI_QUEUE_RUNNER_LABEL (QL) unset, a
+		// merge_group run stays hosted; only a merge_group run reads it. The
+		// cases that set it are below and in runner-select-tests.py part Q.
 		"ML": "", "MLD": "", "QL": "",
 		// v1.64: only CI_RUNNER_POOL=balanced selects; the cases below run
 		// under it unless they say otherwise.
@@ -1416,6 +1419,11 @@ func TestRunnerSelect(t *testing.T) {
 	)
 	// #2427: the notice of an event the Dells' runner image refuses.
 	const refused = "which the Dells' runner image refuses"
+	// #3979: the notices of a merge_group run without and with a queue label.
+	const (
+		noQueue = "a merge_group run with no valid CI_QUEUE_RUNNER_LABEL"
+		toQueue = "a merge_group run; every self-hosted job"
+	)
 	const (
 		toDells  = "this run's jobs run on the Dells"
 		toHosted = "this run's jobs take the GitHub-hosted default"
@@ -1469,6 +1477,20 @@ func TestRunnerSelect(t *testing.T) {
 	shortJobsHostedFull.list(t, jobsURL(1, 1), "jobs", hs+5, hsJobs)
 	shortJobsHostedFull.list(t, jobsURL(1, 2), "jobs", hs+5, nil)
 
+	// #3979: the merge group of pull request 7 on main's tip, and what the
+	// API says of that pull request's head repository.
+	const (
+		repoAPI  = "https://api.github.com/repos/o/r"
+		queueSHA = "0123456789abcdef0123456789abcdef01234567"
+		queueRef = "refs/heads/gh-readonly-queue/main/pr-7-" + queueSHA
+	)
+	queued := func(headRepo string) apiFixture {
+		f := load()
+		f[repoAPI+"/pulls/7"] = apiReply{200, `{"head":{"repo":{"full_name":"` + headRepo + `"}}}`}
+		f[repoAPI+"/compare/main..."+queueSHA+"?per_page=1"] = apiReply{200, `{"status":"identical"}`}
+		return f
+	}
+
 	hostedFull := load(h(hs, "in_progress"))
 	notOK := load(h(hs, "in_progress"))
 	notOK[runsURL("queued", 1)] = apiReply{502, ""}
@@ -1480,6 +1502,7 @@ func TestRunnerSelect(t *testing.T) {
 		env      map[string]string
 		fix      apiFixture
 		overflow bool   // the Dells' labels; false for the hosted default
+		queue    bool   // the Dells' labels with the queue label merge-queue added
 		warning  string // a ::warning:: line contains it; "" for no warning
 		warning2 string // a ::warning:: line contains it too
 		notice   string // a ::notice:: line contains it
@@ -1540,15 +1563,16 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "a same-repository pull request with the hosted pool full", env: map[string]string{"EVENT": "pull_request", "HEAD_REPO": "o/r"}, fix: hostedFull, overflow: true},
 		{name: "a fork's pull_request_target with the hosted pool full", env: map[string]string{"EVENT": "pull_request_target", "HEAD_REPO": "someone/r"}, fix: hostedFull, notice: "head repository is not this repository (a fork)", noCall: true},
 		{name: "a deleted fork's pull_request_target with the hosted pool full", env: map[string]string{"EVENT": "pull_request_target", "HEAD_REPO": ""}, fix: hostedFull, notice: "head repository is not this repository (a fork)", noCall: true},
-		// #2427: only a push to main and a same-repository pull_request reach
-		// the Dells; every other event goes hosted, with a notice and no call.
+		// #2427: only a push to main, a same-repository pull_request and a
+		// merge_group run with a queue label (#3979) reach the Dells; every
+		// other event goes hosted, with a notice and no call.
 		{name: "a same-repository pull_request_target with the hosted pool full", env: map[string]string{"EVENT": "pull_request_target", "HEAD_REPO": "o/r"}, fix: hostedFull, notice: "a pull_request_target event, " + refused, noCall: true},
 		{name: "a workflow_dispatch with the hosted pool full", env: map[string]string{"EVENT": "workflow_dispatch"}, fix: hostedFull, notice: "a workflow_dispatch event, " + refused, noCall: true},
 		{name: "a schedule run with the hosted pool full", env: map[string]string{"EVENT": "schedule"}, fix: hostedFull, notice: "a schedule event, " + refused, noCall: true},
 		{name: "a push to another branch with the hosted pool full", env: map[string]string{"REF": "refs/heads/feature"}, fix: hostedFull, notice: "a push to refs/heads/feature, not to refs/heads/main, " + refused, noCall: true},
 		{name: "a push of a tag with the hosted pool full", env: map[string]string{"REF": "refs/tags/v1.0.0"}, fix: hostedFull, notice: "a push to refs/tags/v1.0.0, not to refs/heads/main", noCall: true},
 		{name: "a push to main with the hosted pool full", fix: hostedFull, overflow: true, notice: toDells},
-		{name: "a merge_group with the hosted pool full", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: hostedFull, notice: "a merge_group event, " + refused, noCall: true},
+		{name: "a merge_group with the hosted pool full", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: hostedFull, notice: noQueue, noCall: true},
 		// v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is hosted,
 		// self-hosted or balanced; any other value, unset or empty included,
 		// fails preflight with an ::error:: and no call (v1.64 made it hosted).
@@ -1564,12 +1588,21 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "CI_RUNNER_POOL self-hosted, a push to main where hosted first would win: the Dells, no call", env: map[string]string{"POOL": "self-hosted"}, fix: load(), overflow: true, notice: poolSelf, noCall: true},
 		{name: "CI_RUNNER_POOL self-hosted, a same-repository pull request, caps unset: the Dells, no call", env: map[string]string{"POOL": "self-hosted", "EVENT": "pull_request", "HEAD_REPO": "o/r", "C1": "", "C2": "", "HS": ""}, fix: load(), overflow: true, notice: poolSelf, noCall: true},
 		{name: "CI_RUNNER_POOL self-hosted, a fork's pull request: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "pull_request", "HEAD_REPO": "someone/r"}, fix: load(), notice: "head repository is not this repository (a fork)", noCall: true},
-		{name: "CI_RUNNER_POOL self-hosted, a merge_group: hosted by #2427", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: load(), notice: "a merge_group event, " + refused, noCall: true},
-		// v1.68: CI_QUEUE_RUNNER_LABEL replaces the pool label on a
-		// merge_group run only, and #2427 keeps merge_group hosted here: a
-		// pull request, a merge_group run and a push to main never take it.
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group without the queue label: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: load(), notice: noQueue, noCall: true},
+		// v1.82 and #3979: a merge_group run, and no other, takes a valid
+		// CI_QUEUE_RUNNER_LABEL beside the pool label, with no count (load()
+		// is where a count would pick hosted); an invalid one leaves it hosted.
 		{name: "a same-repository pull request with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "pull_request", "HEAD_REPO": "o/r", "QL": "merge-queue"}, fix: hostedFull, overflow: true, notice: toDells},
-		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: hostedFull, notice: "a merge_group event, " + refused, noCall: true},
+		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue"}, fix: queued("o/r"), queue: true, notice: toQueue, notice2: "no cap or share is read", notCall: "/actions/"},
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue", "POOL": "self-hosted"}, fix: queued("o/r"), queue: true, notice: toQueue, notCall: "/actions/"},
+		// #3979: a fork's code stays off the merge-queue runners, and so does
+		// a group whose pull request cannot be read. Stacked groups are in
+		// runner-select-tests.py Q17 to Q29.
+		{name: "a merge_group of a fork's pull request with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue"}, fix: queued("someone/r"), notice: "builds a fork's code (pull request #7's", call: "/pulls/7"},
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group of a fork's pull request: hosted", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue", "POOL": "self-hosted"}, fix: queued("someone/r"), notice: "builds a fork's code (pull request #7's", call: "/pulls/7"},
+		{name: "a merge_group whose pull request cannot be read: hosted", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue"}, fix: load(), warning: "could not all be shown to come from this repository (pull request #7: 404)", call: "/pulls/7"},
+		{name: "CI_RUNNER_POOL hosted, a merge_group with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue", "POOL": "hosted"}, fix: load(), notice: poolHosted, noCall: true},
+		{name: "a merge_group with an invalid CI_QUEUE_RUNNER_LABEL: hosted", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "bad\"x"}, fix: load(), warning: "CI_QUEUE_RUNNER_LABEL=", notice: noQueue, noCall: true},
 		{name: "a push to main hosted by the balance with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"QL": "merge-queue"}, fix: load(h(1, "in_progress"), s1(1, "in_progress")), notice: toHosted},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1579,6 +1612,9 @@ func TestRunnerSelect(t *testing.T) {
 			want := hostedOut
 			if c.overflow {
 				want = overflowOut
+			}
+			if c.queue {
+				want = queueOut
 			}
 			if c.fail != "" {
 				want = ""
@@ -1632,7 +1668,16 @@ func TestRunnerSelect(t *testing.T) {
 
 // TestRunnerSelect_ForkEnv: the selector reads where the pull request comes
 // from out of the event, not out of anything the pull request controls.
+//
+// #3979: a merge_group run asks the API where its pull requests come from, so
+// the job's token must be able to read them; without that every run is hosted.
 func TestRunnerSelect_ForkEnv(t *testing.T) {
+	perms := mapValue(ciJobNode(readCI(t), "preflight"), "permissions")
+	for _, k := range []string{"contents", "pull-requests"} {
+		if p := mapValue(perms, k); p == nil || p.Value != "read" {
+			t.Errorf("ci.yml's preflight job does not have permission %s: read", k)
+		}
+	}
 	env, _ := selectorStep(t)
 	for k, want := range map[string]string{
 		"EVENT":     "${{ github.event_name }}",
