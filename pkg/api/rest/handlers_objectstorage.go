@@ -1359,6 +1359,11 @@ func (s *Server) handleObjectStorageError(w http.ResponseWriter, r *http.Request
 	if err == nil {
 		return
 	}
+	// A backend credential's secret reference: a missing secret is a bad
+	// reference, a secrets store that cannot answer is unavailable.
+	if respondReferenceError(w, r, err) {
+		return
+	}
 
 	var qbErr *errors.QBError
 	if !errors.As(err, &qbErr) {
