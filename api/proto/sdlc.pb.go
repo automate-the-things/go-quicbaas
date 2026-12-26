@@ -563,8 +563,8 @@ func (x *ClusteringPolicy) GetMaxSize() int32 {
 }
 
 // HookConfig is what a project's worker hooks need to know about it. Every
-// field is optional. The settings are stored, returned and reported by
-// conformance; nothing runs a command or locks a test yet.
+// field is optional. The settings are enforced on every attempt, before
+// review; an unset field runs nothing.
 type HookConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// format are the project's format commands, in order; a blank entry is
