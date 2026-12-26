@@ -80,8 +80,8 @@ func toolPerm(p qrdbsdk.Permission) qrdbToolResource {
 //   audit: query, read
 //   backends: list, read
 //   batch: execute
-//   ceremony: claim_cert, claim_share_begin, claim_share_complete, status
-//   certs: generate, list, read, revoke
+//   ceremony: status
+//   certs: issue, list, read, revoke
 //   dynamic_secrets: generate, lease_list, lease_renew, lease_revoke, role_create, role_delete, role_list, role_read
 //   embedding: embed, list_models
 //   index: scan
