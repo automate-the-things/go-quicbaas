@@ -147,6 +147,11 @@ type agentServiceImpl struct {
 	// loop writes to do not go away underneath it; see shutdown.go.
 	jobsInFlight sync.WaitGroup
 
+	// jobGoroutines names those goroutines: key *runningJob, value the string
+	// "tenant/job", present from before the goroutine starts until its run is
+	// concluded.
+	jobGoroutines sync.Map
+
 	// draining is set by Shutdown and never cleared: the service refuses to
 	// start work it has no time left to do.
 	draining atomic.Bool
@@ -349,8 +354,45 @@ type runningJob struct {
 
 // eventSubscriber holds a subscriber channel and its done signal.
 type eventSubscriber struct {
-	ch   chan *JobEvent
-	done chan struct{}
+	ch      chan *JobEvent
+	done    chan struct{}
+	endOnce sync.Once
+
+	// mu guards closed and every send on and close of ch, so an event never
+	// meets a closed channel.
+	mu     sync.Mutex
+	closed bool
+}
+
+// send delivers evt without blocking. The event is dropped when the
+// subscriber is slow or its channel is closed.
+func (e *eventSubscriber) send(evt *JobEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	select {
+	case e.ch <- evt:
+	default:
+	}
+}
+
+// closeChannel closes the subscriber's channel; events sent after it are
+// dropped.
+func (e *eventSubscriber) closeChannel() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.closed = true
+	close(e.ch)
+}
+
+// end closes the done signal, once however many callers end the subscriber.
+func (e *eventSubscriber) end() {
+	e.endOnce.Do(func() { close(e.done) })
 }
 
 // subscriberList wraps a slice of event subscribers. Using a pointer to this
@@ -4832,11 +4874,7 @@ func (s *agentServiceImpl) publishEvent(ctx context.Context, tenantID, eventType
 				Timestamp: time.Now().UnixNano(),
 			}
 			for _, sub := range sl.subs {
-				select {
-				case sub.ch <- evt:
-				default:
-					// Drop if subscriber is slow; non-blocking.
-				}
+				sub.send(evt)
 			}
 		}
 	}
@@ -6460,7 +6498,8 @@ func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string
 // =============================================================================
 
 // SubscribeJobEvents returns a channel of real-time events for a running job.
-// The channel is closed when the context is cancelled or the job completes.
+// The channel is closed when the context is cancelled or the job completes. The
+// channel of a job that is already over is closed at once.
 func (s *agentServiceImpl) SubscribeJobEvents(ctx context.Context, tenantID, jobID string) (<-chan *JobEvent, error) {
 	if err := s.validateTenant(ctx); err != nil {
 		return nil, err
@@ -6480,9 +6519,12 @@ func (s *agentServiceImpl) SubscribeJobEvents(ctx context.Context, tenantID, job
 
 	// Verify the job exists in memory or in the KV store.
 	jobKey := tenantID + "/" + jobID
-	if _, ok := s.jobs.Load(jobKey); !ok {
+	record, inMemory := s.jobs.Load(jobKey)
+	var stored *JobStatus
+	if !inMemory {
 		if s.kvStore != nil {
-			if _, kvErr := s.loadJobStatus(tenantID, jobID); kvErr != nil {
+			var kvErr error
+			if stored, kvErr = s.loadJobStatus(tenantID, jobID); kvErr != nil {
 				return nil, &JobNotFoundError{JobID: jobID}
 			}
 		} else {
@@ -6529,10 +6571,34 @@ func (s *agentServiceImpl) SubscribeJobEvents(ctx context.Context, tenantID, job
 		case <-sub.done:
 		}
 		s.removeSubscriber(jobKey, sub)
-		close(sub.ch)
+		sub.closeChannel()
 	}()
 
+	// The job may have ended its subscribers before this one was added.
+	if s.jobIsOver(record, stored) {
+		sub.end()
+	}
+
 	return sub.ch, nil
+}
+
+// jobIsOver reports whether a job will publish nothing more, from its
+// in-memory record or, when it has none, its stored status.
+//
+// A finished run is not enough: the job's goroutine still publishes the task's
+// last events after it. The run is read first and the goroutine's entry
+// second, so an entry that is still there is one whose removal, and the
+// subscriber cleanup after it, are yet to come.
+func (s *agentServiceImpl) jobIsOver(record any, stored *JobStatus) bool {
+	if stored != nil {
+		return IsTerminalJobState(stored.State)
+	}
+	job, ok := record.(*runningJob)
+	if !ok || job.run == nil || !job.run.Finished() {
+		return false
+	}
+	_, running := s.jobGoroutines.Load(job)
+	return !running
 }
 
 // removeSubscriber removes a subscriber from the per-job subscriber list.
@@ -6578,10 +6644,6 @@ func (s *agentServiceImpl) cleanupJobSubscribers(tenantID, jobID string) {
 		return
 	}
 	for _, sub := range sl.subs {
-		select {
-		case <-sub.done:
-		default:
-			close(sub.done)
-		}
+		sub.end()
 	}
 }
