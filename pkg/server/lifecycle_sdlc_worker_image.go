@@ -71,7 +71,9 @@ func (s *Server) startSDLCWorkerImage(bindings *service.SDLCService, sessions or
 		s.logger.Info("sdlc: worker image refresh disabled (sdlc.worker_image.enabled=false)")
 		return nil
 	}
-	if s.orchContainerRuntime == nil {
+	host := profileHost{s}
+	engine := host.ContainerRuntime()
+	if engine == nil {
 		s.logger.Warn("sdlc: worker image refresh not started: this node has no container engine (docker or podman) to build on")
 		return nil
 	}
@@ -88,13 +90,13 @@ func (s *Server) startSDLCWorkerImage(bindings *service.SDLCService, sessions or
 	if err != nil {
 		return &SDLCInitError{Component: "worker image refresh", Cause: err}
 	}
-	hosts := newLocalFleetNodeHosts(s.fleetRegistry)
+	hosts := newLocalFleetNodeHosts(host.FleetRegistry())
 	refresher, err := newSDLCWorkerImageRefresher(cfg, pins, workerimage.Deps{
-		Engine:   s.orchContainerRuntime,
+		Engine:   engine,
 		Tenants:  tenants,
 		Bindings: bindings,
 		Agents:   catalog,
-		Auditor:  &workerImageAuditor{resolve: s.auditLoggerForStores},
+		Auditor:  &workerImageAuditor{resolve: host.AuditLogger},
 		Hosts:    hosts,
 		Fleet:    hosts,
 		Observer: workerimage.NewPrometheusObserver(),
@@ -128,10 +130,11 @@ func (s *Server) startSDLCWorkerImage(bindings *service.SDLCService, sessions or
 // through, or nil on a node with no secrets service — which refuses a
 // configured credential at startup rather than at the first push.
 func (s *Server) workerImageSecrets() orchestration.AccountSecretResolver {
-	if s.quicBaaSService == nil || s.quicBaaSService.Secrets() == nil {
+	facade := (profileHost{s}).Service()
+	if facade == nil || facade.Secrets() == nil {
 		return nil
 	}
-	return service.NewAccountSecretResolver(s.quicBaaSService.Secrets())
+	return service.NewAccountSecretResolver(facade.Secrets())
 }
 
 // newSDLCWorkerImageRefresher assembles the refresher from configuration: the
