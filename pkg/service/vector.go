@@ -825,7 +825,8 @@ func (v *vectorService) vectorClient() (qrdbtransport.VectorClient, error) {
 
 // vectorFullScanner is implemented by a VectorStorage that can read a whole
 // namespace, every vector once and ordered by ID, more cheaply than by offset
-// pages of ScanNamespace. Index rebuilds use it when the storage offers it.
+// pages of ScanNamespace. Index rebuilds and exports use it when the storage
+// offers it.
 type vectorFullScanner interface {
 	// ScanAllVectors returns every vector of the namespace once each, ordered
 	// by ID. opts selects whether embeddings and metadata are included; its
@@ -1775,6 +1776,27 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	}, nil
 }
 
+// maxSearchByMetadataLimit is the most results one SearchByMetadata call
+// returns; a larger limit is reduced to it.
+const maxSearchByMetadataLimit = 1000
+
+// scopeMetadataRead validates req and returns its namespace within the calling
+// tenant's scope. A metadata search and an export both start with it, so they
+// refuse the same requests; operation labels the error metric.
+func (v *vectorService) scopeMetadataRead(ctx context.Context, operation string, req *SearchByMetadataRequest) (string, error) {
+	if err := v.validateSearchByMetadataRequest(req); err != nil {
+		if v.metrics != nil {
+			v.metrics.operationErrors.With(operation, "invalid_input").Inc()
+		}
+		return "", err
+	}
+	tenantID, err := prepareTenantContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	return vectorTenantScopedNamespace(tenantID, req.Namespace), nil
+}
+
 // SearchByMetadata performs metadata-based vector search.
 func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetadataRequest) (*SearchByMetadataResponse, error) {
 	start := time.Now()
@@ -1784,20 +1806,10 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 		}
 	}()
 
-	// Validate request
-	if err := v.validateSearchByMetadataRequest(req); err != nil {
-		if v.metrics != nil {
-			v.metrics.operationErrors.With("search_by_metadata", "invalid_input").Inc()
-		}
-		return nil, err
-	}
-
-	// Prepare tenant context and scope namespace
-	tenantID, err := prepareTenantContext(ctx)
+	scopedNamespace, err := v.scopeMetadataRead(ctx, "search_by_metadata", req)
 	if err != nil {
 		return nil, err
 	}
-	scopedNamespace := vectorTenantScopedNamespace(tenantID, req.Namespace)
 
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -1825,8 +1837,8 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > 1000 {
-		limit = 1000
+	if limit > maxSearchByMetadataLimit {
+		limit = maxSearchByMetadataLimit
 	}
 
 	opts := &interfaces.VectorScanOptions{
