@@ -1437,9 +1437,9 @@ func TestOIDCAuthorizeWithResourceIndicator(t *testing.T) {
 	}
 
 	// Verify the resource is stored with the auth code
-	authCode, err := tokenStorage.GetAuthCode(ctx, resp.Code)
+	authCode, err := tokenStorage.TakeAuthCode(ctx, resp.Code)
 	if err != nil {
-		t.Fatalf("GetAuthCode() error = %v", err)
+		t.Fatalf("TakeAuthCode() error = %v", err)
 	}
 	if authCode.Resource != "https://api.example.com/mcp" {
 		t.Errorf("AuthCode.Resource = %s, want https://api.example.com/mcp", authCode.Resource)
