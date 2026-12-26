@@ -17,9 +17,13 @@ package cli
 
 import (
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // =============================================================================
@@ -281,13 +285,20 @@ func RebalanceStatusMissingOperationCommand() CommandDef {
 // Upgrade Commands
 // =============================================================================
 
+// upgradeRefusal is what stderr says when the server refuses an upgrade verb:
+// no rolling upgrade is implemented, so the refusal names the verb.
+func upgradeRefusal(verb string) []string {
+	return []string{verb + " not yet implemented"}
+}
+
 // UpgradeStartCommand returns a command to start rolling upgrade.
 func UpgradeStartCommand(version string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("upgrade start %s", version),
 		Args:           []string{"upgrade", "start", version},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
 		ExpectOutput:   []string{version},
+		ExpectError:    upgradeRefusal("UpgradeNode"),
 		Timeout:        300 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
 	}
@@ -303,8 +314,9 @@ func UpgradeStartWithOptionsCommand(version string, maxUnavailable int, waitTime
 			"--wait-time", waitTime.String(),
 			"--health-timeout", healthTimeout.String(),
 		},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
 		ExpectOutput:   []string{version},
+		ExpectError:    upgradeRefusal("UpgradeNode"),
 		Timeout:        600 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
 	}
@@ -315,8 +327,9 @@ func UpgradeStartWithRollbackCommand(version string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("upgrade start %s with rollback", version),
 		Args:           []string{"upgrade", "start", version, "--rollback-on-failure"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
 		ExpectOutput:   []string{version},
+		ExpectError:    upgradeRefusal("UpgradeNode"),
 		Timeout:        600 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
 	}
@@ -327,8 +340,9 @@ func UpgradeStartSkipBackupCommand(version string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("upgrade start %s skip-backup", version),
 		Args:           []string{"upgrade", "start", version, "--skip-backup"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
 		ExpectOutput:   []string{version},
+		ExpectError:    upgradeRefusal("UpgradeNode"),
 		Timeout:        300 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
 	}
@@ -339,30 +353,33 @@ func UpgradeStartFollowCommand(version string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("upgrade start %s follow", version),
 		Args:           []string{"upgrade", "start", version, "--follow"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
 		ExpectOutput:   []string{version},
-		Timeout:        600 * time.Second,
+		ExpectError:    upgradeRefusal("UpgradeNode"),
+		Timeout:        30 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
 	}
 }
 
 // UpgradeStatusCommand returns a command to check upgrade progress.
-func UpgradeStatusCommand() CommandDef {
+func UpgradeStatusCommand(operationID string) CommandDef {
 	return CommandDef{
 		Name:           "upgrade status",
-		Args:           []string{"upgrade", "status"},
-		ExpectSuccess:  true,
+		Args:           []string{"upgrade", "status", "--operation", operationID},
+		ExpectSuccess:  false,
+		ExpectError:    upgradeRefusal("GetUpgradeStatus"),
 		Timeout:        15 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
 	}
 }
 
 // UpgradeStatusJSONCommand returns a command to check upgrade progress with JSON output.
-func UpgradeStatusJSONCommand() CommandDef {
+func UpgradeStatusJSONCommand(operationID string) CommandDef {
 	return CommandDef{
 		Name:           "upgrade status json",
-		Args:           []string{"upgrade", "status", "--output", "json"},
-		ExpectSuccess:  true,
+		Args:           []string{"upgrade", "status", "--operation", operationID, "--output", "json"},
+		ExpectSuccess:  false,
+		ExpectError:    upgradeRefusal("GetUpgradeStatus"),
 		Timeout:        15 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
 	}
@@ -824,7 +841,34 @@ func TestRebalanceErrors(t *testing.T) {
 // Upgrade Tests
 // =============================================================================
 
-// TestUpgradeStart tests starting rolling upgrade.
+// requireUpgradeRefused runs an upgrade command and requires exit code 1, the
+// refusal the command names in ExpectError, and no line of an upgrade that
+// started. A transport the command skips has nothing to assert.
+func requireUpgradeRefused(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+
+	stdout, stderr, err := runner.Run(cmd)
+	if runner.IsSkipped(cmd) {
+		return
+	}
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, "[%s] %s must be refused: stdout=%s stderr=%s",
+		runner.transport, cmd.Name, stdout, stderr)
+	assert.Equal(t, 1, exit.ExitCode(), "[%s] %s exit code", runner.transport, cmd.Name)
+	require.NotEmpty(t, cmd.ExpectError, "[%s] %s names no refusal", runner.transport, cmd.Name)
+	for _, want := range cmd.ExpectError {
+		assert.Contains(t, stderr, want, "[%s] %s", runner.transport, cmd.Name)
+	}
+	for _, want := range cmd.ExpectOutput {
+		assert.Contains(t, stdout, want, "[%s] %s", runner.transport, cmd.Name)
+	}
+	for _, line := range []string{"Upgrade operation started", "Upgrade Started", "Upgrade Status", "Operation ID:", "operation_id"} {
+		assert.NotContains(t, stdout, line, "[%s] %s", runner.transport, cmd.Name)
+	}
+}
+
+// TestUpgradeStart tests that starting a rolling upgrade is refused.
 func TestUpgradeStart(t *testing.T) {
 	RunForTransports(t, "UpgradeStart", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
@@ -832,11 +876,11 @@ func TestUpgradeStart(t *testing.T) {
 		version := "v2.0.0"
 
 		cmd := UpgradeStartCommand(version)
-		runner.RunAndAssert(cmd)
+		requireUpgradeRefused(t, runner, cmd)
 	})
 }
 
-// TestUpgradeStartWithOptions tests starting upgrade with custom options.
+// TestUpgradeStartWithOptions tests that an upgrade with custom options is refused.
 func TestUpgradeStartWithOptions(t *testing.T) {
 	RunForTransports(t, "UpgradeStartWithOptions", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
@@ -844,11 +888,11 @@ func TestUpgradeStartWithOptions(t *testing.T) {
 		version := "v2.1.0"
 
 		cmd := UpgradeStartWithOptionsCommand(version, 2, 45*time.Second, 3*time.Minute)
-		runner.RunAndAssert(cmd)
+		requireUpgradeRefused(t, runner, cmd)
 	})
 }
 
-// TestUpgradeStartWithRollback tests starting upgrade with automatic rollback.
+// TestUpgradeStartWithRollback tests that an upgrade with automatic rollback is refused.
 func TestUpgradeStartWithRollback(t *testing.T) {
 	RunForTransports(t, "UpgradeStartWithRollback", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
@@ -856,11 +900,11 @@ func TestUpgradeStartWithRollback(t *testing.T) {
 		version := "v2.2.0"
 
 		cmd := UpgradeStartWithRollbackCommand(version)
-		runner.RunAndAssert(cmd)
+		requireUpgradeRefused(t, runner, cmd)
 	})
 }
 
-// TestUpgradeStartSkipBackup tests starting upgrade without backup.
+// TestUpgradeStartSkipBackup tests that an upgrade without backup is refused.
 func TestUpgradeStartSkipBackup(t *testing.T) {
 	RunForTransports(t, "UpgradeStartSkipBackup", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
@@ -868,29 +912,40 @@ func TestUpgradeStartSkipBackup(t *testing.T) {
 		version := "v2.3.0"
 
 		cmd := UpgradeStartSkipBackupCommand(version)
-		runner.RunAndAssert(cmd)
+		requireUpgradeRefused(t, runner, cmd)
 	})
 }
 
-// TestUpgradeStatus tests checking upgrade progress.
+// TestUpgradeStartFollow tests that an upgrade with --follow is refused at once,
+// with no operation to follow.
+func TestUpgradeStartFollow(t *testing.T) {
+	RunForTransports(t, "UpgradeStartFollow", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		runner.RequireClusterOpsAvailable()
+
+		version := "v2.4.0"
+
+		cmd := UpgradeStartFollowCommand(version)
+		requireUpgradeRefused(t, runner, cmd)
+	})
+}
+
+// TestUpgradeStatus tests that the status of an upgrade is refused.
 func TestUpgradeStatus(t *testing.T) {
 	RunForAllTransports(t, "UpgradeStatus", func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		cmd := UpgradeStatusCommand()
-		// This may fail if no upgrade is active, which is expected
-		runner.Run(cmd)
+		cmd := UpgradeStatusCommand("upgrade-1")
+		requireUpgradeRefused(t, runner, cmd)
 	})
 }
 
-// TestUpgradeStatusJSON tests checking upgrade progress with JSON output.
+// TestUpgradeStatusJSON tests that the JSON status of an upgrade is refused.
 func TestUpgradeStatusJSON(t *testing.T) {
 	RunForAllTransports(t, "UpgradeStatusJSON", func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		cmd := UpgradeStatusJSONCommand()
-		// This may fail if no upgrade is active, which is expected
-		runner.Run(cmd)
+		cmd := UpgradeStatusJSONCommand("upgrade-1")
+		requireUpgradeRefused(t, runner, cmd)
 	})
 }
 
@@ -1029,20 +1084,21 @@ func TestNodeManagementLifecycle(t *testing.T) {
 	})
 }
 
-// TestUpgradeLifecycle tests a complete upgrade lifecycle.
+// TestUpgradeLifecycle tests that an upgrade is refused at its start and at its
+// status, one after the other.
 func TestUpgradeLifecycle(t *testing.T) {
 	RunForTransports(t, "UpgradeLifecycle", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
 		version := "v3.0.0"
 
-		// Start upgrade
+		// The start is refused and leaves no operation behind
 		startCmd := UpgradeStartCommand(version)
-		runner.RunAndAssert(startCmd)
+		requireUpgradeRefused(t, runner, startCmd)
 
-		// Check status
-		statusCmd := UpgradeStatusCommand()
-		runner.Run(statusCmd)
+		// So is the status of any operation
+		statusCmd := UpgradeStatusCommand("upgrade-1")
+		requireUpgradeRefused(t, runner, statusCmd)
 	})
 }
 
