@@ -29,7 +29,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
@@ -102,9 +101,9 @@ func WaitForLeaderElection(t *testing.T, cluster *TestCluster, timeout time.Dura
 func VerifyClusterSize(t *testing.T, cluster *TestCluster, expectedSize int) {
 	t.Helper()
 
-	for i, client := range cluster.Clients {
+	for i, client := range cluster.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		status, err := shardView(ctx, client, 1)
 		cancel()
 
 		require.NoError(t, err, "Failed to get cluster status from node %d", i+1)
@@ -122,9 +121,9 @@ func VerifyClusterSize(t *testing.T, cluster *TestCluster, expectedSize int) {
 func VerifyClusterSizeAtLeast(t *testing.T, cluster *TestCluster, minSize int) {
 	t.Helper()
 
-	for i, client := range cluster.Clients {
+	for i, client := range cluster.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		status, err := shardView(ctx, client, 1)
 		cancel()
 
 		require.NoError(t, err, "Failed to get cluster status from node %d", i+1)
@@ -146,9 +145,9 @@ func VerifyLeaderConsistency(t *testing.T, cluster *TestCluster) uint64 {
 	err := Poll(context.Background(), time.Second, 10*time.Second, func(ctx context.Context) (bool, error) {
 		leaders := make(map[string]int) // leaderID -> count
 
-		for i, client := range cluster.Clients {
+		for i, client := range cluster.MembershipClients {
 			statusCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			status, err := client.Cluster().Status(statusCtx)
+			status, err := shardView(statusCtx, client, 1)
 			cancel()
 
 			if err != nil {
@@ -554,9 +553,9 @@ func VerifyShardDistribution(t *testing.T, tc *TestCluster, expectedShards []uin
 	// when different nodes hold stale election data.
 	var queryNodeIndex int
 	var queried bool
-	for i, client := range tc.Clients {
+	for i, client := range tc.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		views, err := shardViews(ctx, client, expectedShards)
 		cancel()
 
 		if err != nil {
@@ -566,23 +565,9 @@ func VerifyShardDistribution(t *testing.T, tc *TestCluster, expectedShards []uin
 
 		queryNodeIndex = i + 1
 
-		// Process cluster members: add each member as a replica for all shards.
-		// Leader assignment is handled separately using per-shard data below.
-		for _, member := range status.Members {
-			memberID, parseErr := strconv.ParseUint(member.ID, 10, 64)
-			if parseErr != nil {
-				continue
-			}
-
-			for shardID := range shardMap {
-				if !contains(shardMap[shardID].Replicas, memberID) {
-					shardMap[shardID].Replicas = append(shardMap[shardID].Replicas, memberID)
-				}
-			}
-		}
-
-		// Use per-shard leader data from the cluster status response.
-		populateShardLeaders(shardMap, status)
+		// Each shard's members are its replicas; its leader comes from the
+		// same membership read.
+		populateShardLeaders(shardMap, views)
 
 		queried = true
 		break
@@ -601,23 +586,30 @@ func VerifyShardDistribution(t *testing.T, tc *TestCluster, expectedShards []uin
 	return shardMap
 }
 
-// populateShardLeaders uses per-shard data from the SDK ClusterStatus to assign
-// leaders and additional replicas to the shard map.
-func populateShardLeaders(shardMap map[uint64]*ShardInfo, status *cluster.ClusterStatus) {
-	for _, shard := range status.Shards {
-		info, ok := shardMap[shard.ShardID]
-		if !ok {
+// populateShardLeaders assigns each shard's leader and replicas from its
+// membership view to the shard map. Views of shards outside the map are
+// ignored.
+func populateShardLeaders(shardMap map[uint64]*ShardInfo, views map[uint64]*ClusterView) {
+	for shardID, view := range views {
+		info, ok := shardMap[shardID]
+		if !ok || view == nil {
 			continue
 		}
 
-		if shard.LeaderID > 0 && !contains(info.LeaderNodes, shard.LeaderID) {
-			info.LeaderNodes = append(info.LeaderNodes, shard.LeaderID)
+		if view.LeaderID != "" {
+			leaderID, err := strconv.ParseUint(view.LeaderID, 10, 64)
+			if err == nil && leaderID > 0 && !contains(info.LeaderNodes, leaderID) {
+				info.LeaderNodes = append(info.LeaderNodes, leaderID)
+			}
 		}
 
-		// Also add per-shard replicas if available.
-		for _, r := range shard.Replicas {
-			if !contains(info.Replicas, r) {
-				info.Replicas = append(info.Replicas, r)
+		for _, member := range view.Members {
+			replicaID, err := strconv.ParseUint(member.ID, 10, 64)
+			if err != nil {
+				continue
+			}
+			if !contains(info.Replicas, replicaID) {
+				info.Replicas = append(info.Replicas, replicaID)
 			}
 		}
 	}
@@ -697,9 +689,13 @@ func findMultiLeaderShards(shardMap map[uint64]*ShardInfo) []uint64 {
 func querySingleNodeShardLeaders(t *testing.T, tc *TestCluster, current map[uint64]*ShardInfo) map[uint64]*ShardInfo {
 	t.Helper()
 
-	for i, client := range tc.Clients {
+	for i, client := range tc.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		shardIDs := make([]uint64, 0, len(current))
+		for shardID := range current {
+			shardIDs = append(shardIDs, shardID)
+		}
+		views, err := shardViews(ctx, client, shardIDs)
 		cancel()
 
 		if err != nil {
@@ -716,8 +712,8 @@ func querySingleNodeShardLeaders(t *testing.T, tc *TestCluster, current map[uint
 			}
 		}
 
-		// Use per-shard leader data from the cluster status response.
-		populateShardLeaders(refreshed, status)
+		// Use per-shard leader data from the membership views.
+		populateShardLeaders(refreshed, views)
 
 		t.Logf("Refreshed shard leaders from node %d", i+1)
 		return refreshed
@@ -767,17 +763,17 @@ func WaitForAllShardLeaders(t *testing.T, tc *TestCluster, expectedShards []uint
 		// produced false "shard has no leader" timeouts even though writes
 		// to those shards succeeded. A shard counts as having a leader when
 		// ANY node reports one.
-		for _, client := range tc.Clients {
+		for _, client := range tc.MembershipClients {
 			statusCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			status, err := client.Cluster().Status(statusCtx)
+			views, err := shardViews(statusCtx, client, expectedShards)
 			cancel()
 
 			if err != nil {
 				continue // Try next node
 			}
 
-			// Use per-shard leader data from the cluster status response.
-			populateShardLeaders(shardMap, status)
+			// Use per-shard leader data from the membership views.
+			populateShardLeaders(shardMap, views)
 		}
 
 		lastShardMap = shardMap
@@ -953,8 +949,8 @@ func contains(slice []uint64, val uint64) bool {
 // found across all nodes or the cluster status API returns errors, the cluster
 // is considered to be in standalone mode.
 //
-// The probe acts as the tenant operator, whose Operator role holds
-// admin:status, the permission ClusterStatus requires. A node that refuses
+// The probe acts as the tenant admin, whose Admin role holds admin:peers,
+// the permission go-qrdb's membership read requires. A node that refuses
 // the call as unauthenticated or forbidden says nothing about the cluster's
 // mode, so a refusal fails the test instead of answering standalone: a caller
 // that returns early on standalone must never pass because it was refused.
@@ -962,7 +958,7 @@ func contains(slice []uint64, val uint64) bool {
 func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 	t.Helper()
 
-	bearer := tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0])
+	bearer := tenantPrincipalAuth.mustBearer(t, GetRESTEndpoints()[0])
 
 	for _, endpoint := range endpoints {
 		client, err := connectToNode(context.Background(), endpoint, 10*time.Second, 1, 500*time.Millisecond,
@@ -973,12 +969,12 @@ func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		status, err := shardView(ctx, client, 1)
 		cancel()
 		_ = client.Close()
 
 		if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) {
-			t.Fatalf("IsStandaloneMode: %s refused the tenant operator's cluster status call: %v", endpoint, err)
+			t.Fatalf("IsStandaloneMode: %s refused the tenant admin's membership read: %v", endpoint, err)
 		}
 		if err != nil {
 			t.Logf("IsStandaloneMode: cluster status error from %s: %v", endpoint, err)
@@ -1003,15 +999,20 @@ func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 
 // IsStandaloneModeFromCluster probes an already-connected TestCluster to
 // determine if it is running in standalone/embedded mode. Returns true if no
-// leader is found across all nodes.
+// leader is found across all nodes. It reads through the membership clients,
+// and a refusal fails the test, as in IsStandaloneMode: a refused read says
+// nothing about the mode. It must be called from the test goroutine.
 func IsStandaloneModeFromCluster(t *testing.T, tc *TestCluster) bool {
 	t.Helper()
 
-	for i, client := range tc.Clients {
+	for i, client := range tc.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		status, err := shardView(ctx, client, 1)
 		cancel()
 
+		if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) {
+			t.Fatalf("IsStandaloneModeFromCluster: node %d refused the tenant admin's membership read: %v", i+1, err)
+		}
 		if err != nil {
 			t.Logf("IsStandaloneModeFromCluster: cluster status error from node %d: %v", i+1, err)
 			continue

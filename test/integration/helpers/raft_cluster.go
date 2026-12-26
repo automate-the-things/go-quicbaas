@@ -30,8 +30,8 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -72,7 +72,7 @@ func (m ClusterMode) String() string {
 // or a reporting node whose replica ID is unknown (zero), establishes
 // nothing, and neither does a status with several members and no leader, or
 // with none.
-func ClusterModeOf(selfID uint64, status *cluster.ClusterStatus) ClusterMode {
+func ClusterModeOf(selfID uint64, status *ClusterView) ClusterMode {
 	if status == nil {
 		return ClusterModeUnknown
 	}
@@ -90,7 +90,7 @@ func ClusterModeOf(selfID uint64, status *cluster.ClusterStatus) ClusterMode {
 }
 
 // clusterStatusHasLeader reports whether status names an elected leader.
-func clusterStatusHasLeader(status *cluster.ClusterStatus) bool {
+func clusterStatusHasLeader(status *ClusterView) bool {
 	for _, member := range status.Members {
 		if member.IsLeader {
 			return true
@@ -146,7 +146,7 @@ func CheckEndpointsAreDistinctMembers(endpoints []string, replicaIDs, members []
 // Health reports for itself, and that node's cluster status.
 type nodeClusterView struct {
 	SelfID uint64
-	Status *cluster.ClusterStatus
+	Status *ClusterView
 }
 
 // clusterModeProbe asks one endpoint for its node's replica ID and cluster
@@ -165,7 +165,9 @@ type clusterModeProbe func(ctx context.Context, endpoint string) (nodeClusterVie
 func RequireRaftCluster(t *testing.T, endpoints []string, timeout time.Duration) {
 	t.Helper()
 
-	bearer := tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0])
+	// The membership read needs admin:peers, which the tenant admin holds
+	// and the tenant operator does not.
+	bearer := tenantPrincipalAuth.mustBearer(t, GetRESTEndpoints()[0])
 	tlsCfg, err := IntegrationTLSConfig()
 	if err != nil {
 		t.Fatalf("RequireRaftCluster: TLS config: %v", err)
@@ -191,7 +193,7 @@ func RequireRaftCluster(t *testing.T, endpoints []string, timeout time.Duration)
 		defer func() { _ = client.Close() }()
 		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		status, err := client.Cluster().Status(sctx)
+		status, err := shardView(sctx, client, shards.PlatformShardID)
 		if err != nil {
 			return nodeClusterView{}, err
 		}
@@ -238,7 +240,7 @@ func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterMode
 			view, err := probe(ctx, endpoint)
 			if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) ||
 				grpcstatus.Code(err) == codes.Unauthenticated || grpcstatus.Code(err) == codes.PermissionDenied {
-				return ClusterModeUnknown, fmt.Errorf("%s refused the tenant operator's cluster status call: %w", endpoint, err)
+				return ClusterModeUnknown, fmt.Errorf("%s refused the tenant admin's membership read: %w", endpoint, err)
 			}
 			if err != nil {
 				lastErr[endpoint] = err

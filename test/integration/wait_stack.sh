@@ -186,8 +186,9 @@ nodes_ready() {
     [ "$ready" -eq $# ]
 }
 
-# node4_added URL... succeeds when one URL accepts AddNode for node4; only the
-# Raft leader does, so every node is tried.
+# node4_added URL... succeeds when one URL accepts AddNode for node4 through
+# go-qrdb's membership add (a node that is not the shard's leader forwards it);
+# every node is tried until one answers.
 node4_added() {
     local url code token
 
@@ -199,10 +200,10 @@ node4_added() {
             PROGRESS="${PROGRESS} ${url}=login:${token}"
             continue
         fi
-        code=$(http_status POST "${url}/api/v1/cluster/nodes" \
+        code=$(http_status POST "${url}/membership/add" \
             -H 'Content-Type: application/json' \
             -H "Authorization: Bearer ${token}" \
-            -d "{\"shard_id\":1,\"node_id\":4,\"address\":\"quicbaas-node4:63004\",\"identity\":\"${NODE4_IDENTITY}\"}")
+            -d "{\"shard_id\":1,\"replica_id\":4,\"address\":\"quicbaas-node4:63004\",\"identity\":\"${NODE4_IDENTITY}\"}")
         PROGRESS="${PROGRESS} ${url}=${code}"
         if [ "$code" = 200 ]; then
             echo "  AddNode accepted by ${url}"

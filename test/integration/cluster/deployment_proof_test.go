@@ -49,6 +49,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -65,6 +66,8 @@ const (
 	deploymentProofKeyTenantID     = "DEPLOYMENT_PROOF_TENANT_ID"
 	deploymentProofKeyOperatorCert = "DEPLOYMENT_PROOF_OPERATOR_CERT"
 	deploymentProofKeyOperatorKey  = "DEPLOYMENT_PROOF_OPERATOR_KEY"
+	deploymentProofKeyAdminCert    = "DEPLOYMENT_PROOF_ADMIN_CERT"
+	deploymentProofKeyAdminKey     = "DEPLOYMENT_PROOF_ADMIN_KEY"
 
 	deploymentProofRequestTimeout = 30 * time.Second
 )
@@ -72,8 +75,10 @@ const (
 // dpState is what the formation run hands to the leader-stop run. It is
 // written as KEY=value lines so the Makefile can source it. Besides the
 // leader and the smoke key, it names the tenant the formation run kept and
-// the files holding its tenant operator's PIV certificate and key, so the
-// leader-stop run reads the key in the tenant it was written to.
+// the files holding its tenant operator's and tenant admin's PIV
+// certificates and keys, so the leader-stop run reads the key in the tenant
+// it was written to and reads membership as the admin without provisioning
+// a tenant while the old leader is down.
 type dpState struct {
 	leaderNodeID     uint64
 	leaderURL        string
@@ -81,15 +86,15 @@ type dpState struct {
 	tenantID         string
 	operatorCertPath string
 	operatorKeyPath  string
+	adminCertPath    string
+	adminKeyPath     string
 }
 
-// dpStatusView is the part of GET /api/v1/cluster/status these tests read.
-type dpStatusView struct {
-	Members []uint64 `json:"members"`
-	Shards  []struct {
-		ShardID  uint64 `json:"shard_id"`
-		LeaderID uint64 `json:"leader_id"`
-	} `json:"shards"`
+// dpShard is the platform shard's members and leader (0 for none) as one
+// node reports them through go-qrdb's membership service.
+type dpShard struct {
+	members []uint64
+	leader  uint64
 }
 
 // dpVersionView is the part of GET /api/v1/version these tests read, with the
@@ -131,13 +136,13 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 
 	// Formation: three distinct members and one agreed leader among them.
 	// Every node lists members 1, 2 and 3 (the compose QUICBAAS_RAFT_NODE_ID
-	// values); the status's own node_id is not the responding node's.
+	// values).
 	ids := []uint64{1, 2, 3}
-	statusClient := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
+	members := dpOperatorClients(t, urls)
 	for _, url := range urls {
-		status, err := dpStatus(t.Context(), statusClient, url)
-		require.NoError(t, err, "cluster status of %s", url)
-		require.ElementsMatch(t, ids, status.Members, "node %s does not list the three members", url)
+		shard, err := dpPlatformShard(t.Context(), members[url])
+		require.NoError(t, err, "platform shard membership of %s", url)
+		require.ElementsMatch(t, ids, shard.members, "node %s does not list the three members", url)
 	}
 	formed, _ := dpWaitForLeader(t, urls, 0)
 	require.Contains(t, ids, formed, "the leader must be one of the three nodes")
@@ -166,6 +171,14 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 	keyPath := filepath.Join(filepath.Dir(statePath), "deployment-proof-operator.key")
 	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600), "write %s", certPath)
 	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600), "write %s", keyPath)
+	// Hand over the tenant admin too, who reads the membership: otherwise the
+	// leader-stop run would provision a tenant while the old leader is down.
+	_, adminCertPEM, adminKeyPEM, err := helpers.ExportTenantAdmin(helpers.GetRESTEndpoints()[0])
+	require.NoError(t, err, "export the tenant admin")
+	adminCertPath := filepath.Join(filepath.Dir(statePath), "deployment-proof-admin.crt")
+	adminKeyPath := filepath.Join(filepath.Dir(statePath), "deployment-proof-admin.key")
+	require.NoError(t, os.WriteFile(adminCertPath, adminCertPEM, 0o600), "write %s", adminCertPath)
+	require.NoError(t, os.WriteFile(adminKeyPath, adminKeyPEM, 0o600), "write %s", adminKeyPath)
 	dpWriteState(t, statePath, dpState{
 		leaderNodeID:     leaderID,
 		leaderURL:        leaderURL,
@@ -173,6 +186,8 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 		tenantID:         tenantID,
 		operatorCertPath: certPath,
 		operatorKeyPath:  keyPath,
+		adminCertPath:    adminCertPath,
+		adminKeyPath:     adminKeyPath,
 	})
 	// The next phase reads this process's tenant, so TestMain keeps it.
 	keepDataPlaneTenants = true
@@ -202,6 +217,11 @@ func TestDeploymentProof_AfterLeaderStop(t *testing.T) {
 	keyPEM, err := os.ReadFile(state.operatorKeyPath)
 	require.NoError(t, err, "read %s", state.operatorKeyPath)
 	helpers.AdoptTenantOperator(survivors[0], state.tenantID, certPEM, keyPEM)
+	adminCertPEM, err := os.ReadFile(state.adminCertPath)
+	require.NoError(t, err, "read %s", state.adminCertPath)
+	adminKeyPEM, err := os.ReadFile(state.adminKeyPath)
+	require.NoError(t, err, "read %s", state.adminKeyPath)
+	helpers.AdoptTenantAdmin(survivors[0], state.tenantID, adminCertPEM, adminKeyPEM)
 
 	newLeader, newLeaderURL := dpWaitForLeader(t, survivors, state.leaderNodeID)
 	t.Logf("node %d (%s) leads the platform shard after node %d was stopped",
@@ -271,13 +291,47 @@ func dpGetJSON(ctx context.Context, client *http.Client, url string, out any) er
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// dpStatus reads GET /api/v1/cluster/status from one node.
-func dpStatus(ctx context.Context, client *http.Client, url string) (*dpStatusView, error) {
-	var status dpStatusView
-	if err := dpGetJSON(ctx, client, url+"/api/v1/cluster/status", &status); err != nil {
+// dpPlatformShard reads the platform shard's members and leader through
+// go-qrdb's membership service, on the node the client is connected to.
+func dpPlatformShard(ctx context.Context, client quicbaas.Client) (*dpShard, error) {
+	view, err := helpers.ShardView(ctx, client, shards.PlatformShardID)
+	if err != nil {
 		return nil, err
 	}
-	return &status, nil
+	shard := &dpShard{members: make([]uint64, 0, len(view.Members))}
+	for _, member := range view.Members {
+		id, err := strconv.ParseUint(member.ID, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("member ID %q: %w", member.ID, err)
+		}
+		shard.members = append(shard.members, id)
+	}
+	if view.LeaderID != "" {
+		if shard.leader, err = strconv.ParseUint(view.LeaderID, 10, 64); err != nil {
+			return nil, fmt.Errorf("leader ID %q: %w", view.LeaderID, err)
+		}
+	}
+	return shard, nil
+}
+
+// dpOperatorClients opens one SDK client per node URL as the tenant
+// admin, whose Admin role holds admin:peers, the permission membership
+// reads need. Node N's URL is QUICBAAS_NODE<N>_URL and its SDK
+// endpoint is the Nth of helpers.GetClusterEndpoints. Each client logs in at
+// its own node, so a stopped node 1 does not stop the others' logins.
+func dpOperatorClients(t *testing.T, urls []string) map[string]quicbaas.Client {
+	t.Helper()
+	endpoints := helpers.GetClusterEndpoints()
+	clients := make(map[string]quicbaas.Client, len(urls))
+	for i, url := range dpNodeURLs(t) {
+		for _, want := range urls {
+			if want == url {
+				require.Less(t, i, len(endpoints), "no SDK endpoint for node %s", url)
+				clients[url] = helpers.MembershipClientAt(t, endpoints[i], url)
+			}
+		}
+	}
+	return clients
 }
 
 // dpVersion reads GET /api/v1/version from one node.
@@ -294,24 +348,17 @@ func dpVersion(ctx context.Context, url string) (*dpVersionView, error) {
 // returns the leader's ID and the URL of the node reporting that ID as its own.
 func dpWaitForLeader(t *testing.T, urls []string, former uint64) (leaderID uint64, leaderURL string) {
 	t.Helper()
-	// The node ID in /api/v1/cluster/status is not the responding node's, so
-	// the leader's URL comes from the compose mapping, never from that field.
+	// The leader's URL comes from the compose mapping of node IDs to URLs.
 	ids := dpNodeIDs(t)
-	// /api/v1/cluster/status needs admin:status, which the tenant operator holds.
-	client := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
+	members := dpOperatorClients(t, urls)
 	pollUntil(t, 90*time.Second, "agreed platform-shard leader", func(ctx context.Context) (bool, error) {
 		var agreed uint64
 		for _, url := range urls {
-			status, err := dpStatus(ctx, client, url)
+			shard, err := dpPlatformShard(ctx, members[url])
 			if err != nil {
 				return false, err
 			}
-			var id uint64
-			for _, shard := range status.Shards {
-				if shard.ShardID == shards.PlatformShardID {
-					id = shard.LeaderID
-				}
-			}
+			id := shard.leader
 			if id == 0 || id == former || (agreed != 0 && id != agreed) {
 				return false, nil
 			}
@@ -344,13 +391,15 @@ func dpNodeIDs(t *testing.T) map[string]uint64 {
 // dpWriteState records the leader and the key for the leader-stop run.
 func dpWriteState(t *testing.T, path string, state dpState) {
 	t.Helper()
-	content := fmt.Sprintf("%s=%d\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n",
+	content := fmt.Sprintf("%s=%d\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n",
 		deploymentProofKeyLeaderNodeID, state.leaderNodeID,
 		deploymentProofKeyLeaderURL, state.leaderURL,
 		deploymentProofKeyKey, state.key,
 		deploymentProofKeyTenantID, state.tenantID,
 		deploymentProofKeyOperatorCert, state.operatorCertPath,
-		deploymentProofKeyOperatorKey, state.operatorKeyPath)
+		deploymentProofKeyOperatorKey, state.operatorKeyPath,
+		deploymentProofKeyAdminCert, state.adminCertPath,
+		deploymentProofKeyAdminKey, state.adminKeyPath)
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600), "write %s", path)
 }
 
@@ -380,6 +429,7 @@ func dpReadState(t *testing.T) dpState {
 	for _, key := range []string{
 		deploymentProofKeyLeaderURL, deploymentProofKeyKey,
 		deploymentProofKeyTenantID, deploymentProofKeyOperatorCert, deploymentProofKeyOperatorKey,
+		deploymentProofKeyAdminCert, deploymentProofKeyAdminKey,
 	} {
 		require.NotEmpty(t, values[key], "%s in %s", key, path)
 	}
@@ -392,5 +442,7 @@ func dpReadState(t *testing.T) dpState {
 		tenantID:         values[deploymentProofKeyTenantID],
 		operatorCertPath: values[deploymentProofKeyOperatorCert],
 		operatorKeyPath:  values[deploymentProofKeyOperatorKey],
+		adminCertPath:    values[deploymentProofKeyAdminCert],
+		adminKeyPath:     values[deploymentProofKeyAdminKey],
 	}
 }

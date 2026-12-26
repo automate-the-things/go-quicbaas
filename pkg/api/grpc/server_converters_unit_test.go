@@ -331,56 +331,6 @@ func TestServerAggregateExtended(t *testing.T) {
 	})
 }
 
-func TestServerGetLeaderExtended(t *testing.T) {
-	srv, mockSvc := createConvertersTestServer(t)
-	ctx := context.Background()
-
-	t.Run("success with multiple shards", func(t *testing.T) {
-		mockSvc.On("GetLeader", mock.Anything, mock.Anything).
-			Return(&service.GetLeaderResponse{
-				LeaderID: 1,
-			}, nil).Once()
-
-		resp, err := srv.GetLeader(ctx, &pb.GetLeaderRequest{
-			ShardId: 2,
-		})
-
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-		assert.Equal(t, uint64(1), resp.LeaderId)
-		mockSvc.AssertExpectations(t)
-	})
-
-	t.Run("no leader available", func(t *testing.T) {
-		mockSvc.On("GetLeader", mock.Anything, mock.Anything).
-			Return(&service.GetLeaderResponse{
-				LeaderID: 0,
-			}, nil).Once()
-
-		resp, err := srv.GetLeader(ctx, &pb.GetLeaderRequest{
-			ShardId: 1,
-		})
-
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-		assert.Equal(t, uint64(0), resp.LeaderId)
-		mockSvc.AssertExpectations(t)
-	})
-
-	t.Run("get leader error", func(t *testing.T) {
-		mockSvc.On("GetLeader", mock.Anything, mock.Anything).
-			Return(nil, assert.AnError).Once()
-
-		resp, err := srv.GetLeader(ctx, &pb.GetLeaderRequest{
-			ShardId: 1,
-		})
-
-		require.Error(t, err)
-		assert.Nil(t, resp)
-		mockSvc.AssertExpectations(t)
-	})
-}
-
 func TestServerListEntityTypesExtended(t *testing.T) {
 	srv, mockSvc := createConvertersTestServer(t)
 	ctx := context.Background()
@@ -419,41 +369,6 @@ func TestServerListEntityTypesExtended(t *testing.T) {
 			Return(nil, assert.AnError).Once()
 
 		resp, err := srv.ListEntityTypes(ctx, &pb.ListEntityTypesRequest{})
-
-		require.Error(t, err)
-		assert.Nil(t, resp)
-		mockSvc.AssertExpectations(t)
-	})
-}
-
-func TestServerClusterStatusExtended(t *testing.T) {
-	srv, mockSvc := createConvertersTestServer(t)
-	ctx := context.Background()
-
-	t.Run("multi-node cluster", func(t *testing.T) {
-		mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-			Return(&service.ClusterStatusResponse{
-				ClusterID: "prod-cluster",
-				Nodes: []*service.NodeInfo{
-					{NodeID: 1, Address: "node1:50051", IsLeader: true},
-					{NodeID: 2, Address: "node2:50051", IsLeader: false},
-					{NodeID: 3, Address: "node3:50051", IsLeader: false},
-				},
-			}, nil).Once()
-
-		resp, err := srv.ClusterStatus(ctx, &pb.ClusterStatusRequest{})
-
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-		assert.Len(t, resp.Nodes, 3)
-		mockSvc.AssertExpectations(t)
-	})
-
-	t.Run("cluster status error", func(t *testing.T) {
-		mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-			Return(nil, assert.AnError).Once()
-
-		resp, err := srv.ClusterStatus(ctx, &pb.ClusterStatusRequest{})
 
 		require.Error(t, err)
 		assert.Nil(t, resp)

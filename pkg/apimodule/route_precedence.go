@@ -56,13 +56,13 @@ import (
 // co-hosted claimant left. TestRouteExcludingModule_XKMSBarrierCollisionIsReal
 // pins that, so the exclusion comes back if go-xkms ever registers them again.
 //
-// /api/v1/cluster/status is the composed node's cluster view. QuicBaaS's
-// handler (pkg/api/rest HandleClusterStatus) answers from the service
-// layer's ClusterStatus across every shard the node hosts — node ID, Raft
-// address, leader, members, per-shard state, health — in the flat shape the
-// quicbaas SDK clients and UI decode. go-xkms v0.30's same-path handler
-// reports a single shard wrapped as {"status":{...}}, a different wire shape
-// no quicbaas consumer reads. go-xkms's /api/v1/cluster/members has no
+// /api/v1/cluster/status stays unmounted. QuicBaaS's own cluster service,
+// which answered on that path, is removed: a composed node's membership and
+// leaders are go-qrdb's membership service, which the quicbaas SDK
+// re-exports (Client.QRDBMembership, ClusterMgmt().QRDBCluster()). go-xkms
+// v0.30's same-path handler reports a single shard wrapped as
+// {"status":{...}}, a second cluster view no quicbaas consumer reads, so the
+// composer does not mount it. go-xkms's /api/v1/cluster/members has no
 // quicbaas counterpart and stays mounted.
 //
 // /api/v1/tenants/ is the tenant control plane, which is quicbaas's over the

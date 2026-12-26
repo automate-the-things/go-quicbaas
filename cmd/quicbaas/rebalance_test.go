@@ -14,177 +14,311 @@
 package main
 
 import (
-	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 )
+
+// fakeQRDBRebalance records the plan requests and executed plans and answers
+// with fixed values.
+type fakeQRDBRebalance struct {
+	qrdbcluster.RebalanceClient
+	plan       *qrdbcluster.RebalancePlan
+	result     *qrdbcluster.RebalanceResult
+	report     *qrdbcluster.ImbalanceReport
+	planErr    error
+	executeErr error
+	requests   []*qrdbcluster.RebalancePlanRequest
+	executed   []*qrdbcluster.RebalancePlan
+}
+
+func (f *fakeQRDBRebalance) CreateRebalancePlan(_ context.Context, req *qrdbcluster.RebalancePlanRequest) (*qrdbcluster.RebalancePlan, error) {
+	f.requests = append(f.requests, req)
+	return f.plan, f.planErr
+}
+
+func (f *fakeQRDBRebalance) ExecuteRebalance(_ context.Context, plan *qrdbcluster.RebalancePlan) (*qrdbcluster.RebalanceResult, error) {
+	f.executed = append(f.executed, plan)
+	return f.result, f.executeErr
+}
+
+func (f *fakeQRDBRebalance) GetImbalanceReport(context.Context) (*qrdbcluster.ImbalanceReport, error) {
+	return f.report, nil
+}
+
+func newFakeQRDBRebalance() *fakeQRDBRebalance {
+	return &fakeQRDBRebalance{
+		plan: &qrdbcluster.RebalancePlan{
+			Moves: []qrdbcluster.RebalanceMove{
+				{ShardID: 4, FromNode: "node-1:7000", ToNode: "node-3:7000", EstimatedBytes: 2048},
+			},
+			EstimatedDuration: 3 * time.Second,
+			CurrentImbalance:  0.42,
+		},
+		result: &qrdbcluster.RebalanceResult{
+			MovesCompleted: 1,
+			MovesFailed:    0,
+			Duration:       2 * time.Second,
+			FinalImbalance: 0.05,
+		},
+		report: &qrdbcluster.ImbalanceReport{
+			Nodes: []qrdbcluster.NodeLoad{
+				{NodeID: "n1", Address: "node-1:7000", ShardCount: 5, TotalKeys: 900, TotalBytes: 4096, LeaderCount: 3},
+				{NodeID: "n2", Address: "node-2:7000", ShardCount: 1, TotalKeys: 100, TotalBytes: 1024, LeaderCount: 0},
+			},
+			ImbalanceScore: 0.66,
+			Hotspots:       []string{"n1"},
+		},
+	}
+}
+
+func useFakeQRDBRebalance(t *testing.T) *fakeQRDBRebalance {
+	t.Helper()
+	log = createTestLoggerForCluster(t)
+	f := newFakeQRDBRebalance()
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: threeReplicaMembership(), Rebalance: f}, nil)
+	return f
+}
+
+func runRebalance(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	cmd := newRebalanceCommands()
+	cmd.SetArgs(args)
+	return captureRoleStdout(t, cmd.Execute)
+}
 
 func TestNewRebalanceCommands(t *testing.T) {
 	cmd := newRebalanceCommands()
-
 	require.NotNil(t, cmd)
 	assert.Equal(t, "rebalance", cmd.Use)
 	assert.Contains(t, cmd.Short, "Cluster rebalancing")
 
-	// Verify subcommands are registered
-	subcommands := cmd.Commands()
-	commandNames := make([]string, len(subcommands))
-	for i, subcmd := range subcommands {
-		commandNames[i] = subcmd.Name()
+	var names []string
+	for _, sub := range cmd.Commands() {
+		names = append(names, sub.Name())
+	}
+	assert.ElementsMatch(t, []string{"start", "status", "plan"}, names)
+}
+
+// TestRebalanceFlags checks each command's flags: the go-qrdb surface has
+// no operation id, progress stream, concurrency, key floor or rate limit.
+func TestRebalanceFlags(t *testing.T) {
+	start := newRebalanceStartCommand()
+	plan := newRebalancePlanCommand()
+	status := newRebalanceStatusCommand()
+
+	for name, def := range map[string]string{"target-imbalance": "0.1", "max-moves": "0", "dry-run": "false", "output": "table"} {
+		f := start.Flags().Lookup(name)
+		require.NotNil(t, f, "start --%s", name)
+		assert.Equal(t, def, f.DefValue, "start --%s", name)
+	}
+	for name, def := range map[string]string{"target-imbalance": "0.1", "max-moves": "0", "output": "table"} {
+		f := plan.Flags().Lookup(name)
+		require.NotNil(t, f, "plan --%s", name)
+		assert.Equal(t, def, f.DefValue, "plan --%s", name)
+	}
+	require.NotNil(t, status.Flags().Lookup("output"))
+
+	for _, gone := range []string{"max-concurrent", "min-keys", "rate-limit", "follow", "operation"} {
+		assert.Nil(t, start.Flags().Lookup(gone), "start --%s", gone)
+		assert.Nil(t, plan.Flags().Lookup(gone), "plan --%s", gone)
+		assert.Nil(t, status.Flags().Lookup(gone), "status --%s", gone)
 	}
 
-	assert.Contains(t, commandNames, "start", "start command should be registered")
-	assert.Contains(t, commandNames, "status", "status command should be registered")
+	assert.Contains(t, start.Long, "CreateRebalancePlan")
+	assert.Contains(t, start.Long, "ExecuteRebalance")
+	assert.Contains(t, plan.Long, "CreateRebalancePlan")
+	assert.Contains(t, status.Long, "GetImbalanceReport")
 }
 
-func TestRebalanceStartCommand(t *testing.T) {
-	cmd := newRebalanceStartCommand()
+// TestRebalanceStartTable plans, executes the plan and prints both.
+func TestRebalanceStartTable(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
 
-	require.NotNil(t, cmd)
-	assert.Equal(t, "start", cmd.Use)
-	assert.Contains(t, cmd.Short, "Start")
-
-	// Verify command-specific flags exist (--address and --timeout are global in main.go)
-	targetImbalanceFlag := cmd.Flags().Lookup("target-imbalance")
-	require.NotNil(t, targetImbalanceFlag)
-	assert.Equal(t, "0.1", targetImbalanceFlag.DefValue)
-
-	maxConcurrentFlag := cmd.Flags().Lookup("max-concurrent")
-	require.NotNil(t, maxConcurrentFlag)
-	assert.Equal(t, "2", maxConcurrentFlag.DefValue)
-
-	minKeysFlag := cmd.Flags().Lookup("min-keys")
-	require.NotNil(t, minKeysFlag)
-	assert.Equal(t, "1000", minKeysFlag.DefValue)
-
-	dryRunFlag := cmd.Flags().Lookup("dry-run")
-	require.NotNil(t, dryRunFlag)
-	assert.Equal(t, "false", dryRunFlag.DefValue)
-
-	rateLimitFlag := cmd.Flags().Lookup("rate-limit")
-	require.NotNil(t, rateLimitFlag)
-	assert.Equal(t, "10240", rateLimitFlag.DefValue)
-
-	outputFlag := cmd.Flags().Lookup("output")
-	require.NotNil(t, outputFlag)
-	assert.Equal(t, "table", outputFlag.DefValue)
-
-	followFlag := cmd.Flags().Lookup("follow")
-	require.NotNil(t, followFlag)
-	assert.Equal(t, "false", followFlag.DefValue)
-}
-
-func TestRebalanceStartCommandHelp(t *testing.T) {
-	cmd := newRebalanceStartCommand()
-	var buf bytes.Buffer
-	cmd.SetOut(&buf)
-	cmd.SetArgs([]string{"--help"})
-
-	err := cmd.Execute()
+	out, err := runRebalance(t, "start", "--target-imbalance", "0.05", "--max-moves", "4")
 	require.NoError(t, err)
 
-	output := buf.String()
-	assert.Contains(t, output, "start")
-	assert.Contains(t, output, "Start")
-	assert.Contains(t, output, "--target-imbalance")
-	assert.Contains(t, output, "--max-concurrent")
-	assert.Contains(t, output, "--dry-run")
-	assert.Contains(t, output, "--rate-limit")
-	assert.Contains(t, output, "--follow")
-	// Note: --address is a global flag defined in main.go
-	assert.Contains(t, output, "global --address flag")
+	require.Len(t, f.requests, 1)
+	assert.Equal(t, 4, f.requests[0].MaxMoves)
+	assert.False(t, f.requests[0].DryRun)
+	assert.InDelta(t, 5.0, f.requests[0].TargetBalance, 1e-9, "the fraction is passed as a percent")
+	require.Len(t, f.executed, 1)
+	assert.Same(t, f.plan, f.executed[0], "the returned plan is executed")
+
+	assert.Regexp(t, `4\s+node-1:7000\s+node-3:7000`, out)
+	assert.Regexp(t, `Moves completed:\s+1`, out)
+	assert.Regexp(t, `Moves failed:\s+0`, out)
+	assert.Regexp(t, `Duration:\s+2s`, out)
+	assert.Regexp(t, `Final imbalance:\s+0\.0500`, out)
 }
 
-func TestRebalanceStartCommandWithExtraArgs(t *testing.T) {
-	cmd := newRebalanceStartCommand()
-	cmd.SetArgs([]string{"extra-arg"})
+// TestRebalanceStartDryRun plans and does not execute.
+func TestRebalanceStartDryRun(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
 
-	var buf bytes.Buffer
-	cmd.SetOut(&buf)
-	cmd.SetErr(&buf)
-
-	// Command execution - behavior depends on implementation
-	// The command may or may not accept extra args
-	_ = cmd.Execute()
+	out, err := runRebalance(t, "start", "--dry-run")
+	require.NoError(t, err)
+	require.Len(t, f.requests, 1)
+	assert.True(t, f.requests[0].DryRun)
+	assert.InDelta(t, 10.0, f.requests[0].TargetBalance, 1e-9)
+	assert.Empty(t, f.executed)
+	assert.Contains(t, out, "not executed")
 }
 
-func TestRebalanceStatusCommand(t *testing.T) {
-	cmd := newRebalanceStatusCommand()
+// TestRebalanceStartJSON prints the plan and the result as JSON.
+func TestRebalanceStartJSON(t *testing.T) {
+	useFakeQRDBRebalance(t)
 
-	require.NotNil(t, cmd)
-	assert.Equal(t, "status", cmd.Use)
-	assert.Contains(t, cmd.Short, "Check")
-
-	// Verify command-specific flags exist (--address and --timeout are global in main.go)
-	outputFlag := cmd.Flags().Lookup("output")
-	require.NotNil(t, outputFlag)
-	assert.Equal(t, "table", outputFlag.DefValue)
-
-	operationFlag := cmd.Flags().Lookup("operation")
-	require.NotNil(t, operationFlag)
-}
-
-func TestRebalanceStatusCommandHelp(t *testing.T) {
-	cmd := newRebalanceStatusCommand()
-	var buf bytes.Buffer
-	cmd.SetOut(&buf)
-	cmd.SetArgs([]string{"--help"})
-
-	err := cmd.Execute()
+	out, err := runRebalance(t, "start", "--output", "json")
 	require.NoError(t, err)
 
-	output := buf.String()
-	assert.Contains(t, output, "status")
-	assert.Contains(t, output, "Check")
-	// Note: --address is a global flag defined in main.go
-	assert.Contains(t, output, "global --address flag")
+	var got struct {
+		Plan   qrdbcluster.RebalancePlan    `json:"plan"`
+		Result *qrdbcluster.RebalanceResult `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	require.Len(t, got.Plan.Moves, 1)
+	assert.Equal(t, uint64(4), got.Plan.Moves[0].ShardID)
+	require.NotNil(t, got.Result)
+	assert.Equal(t, 1, got.Result.MovesCompleted)
 }
 
-func TestRebalanceStatusCommandWithExtraArgs(t *testing.T) {
-	cmd := newRebalanceStatusCommand()
-	cmd.SetArgs([]string{"extra-arg"})
+// TestRebalanceStartExecuteError returns the ExecuteRebalance error.
+func TestRebalanceStartExecuteError(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+	f.executeErr = errors.New("move failed")
 
-	var buf bytes.Buffer
-	cmd.SetOut(&buf)
-	cmd.SetErr(&buf)
-
-	// Command execution - behavior depends on implementation
-	// The command may or may not accept extra args
-	_ = cmd.Execute()
+	_, err := runRebalance(t, "start")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "move failed")
 }
 
-func TestRebalancePlanCommand(t *testing.T) {
-	cmd := newRebalancePlanCommand()
+// TestRebalanceStartNilPlan fails, without executing, when the rebalance
+// service answers CreateRebalancePlan with neither a plan nor an error.
+func TestRebalanceStartNilPlan(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+	f.plan = nil
 
-	require.NotNil(t, cmd)
-	assert.Equal(t, "plan", cmd.Use)
-	assert.Contains(t, cmd.Short, "plan")
-
-	// Verify command-specific flags exist (--address and --timeout are global in main.go)
-	targetImbalanceFlag := cmd.Flags().Lookup("target-imbalance")
-	require.NotNil(t, targetImbalanceFlag)
-	assert.Equal(t, "0.1", targetImbalanceFlag.DefValue)
-
-	outputFlag := cmd.Flags().Lookup("output")
-	require.NotNil(t, outputFlag)
-	assert.Equal(t, "table", outputFlag.DefValue)
+	_, err := runRebalance(t, "start")
+	require.ErrorIs(t, err, errNoRebalancePlan)
+	assert.Empty(t, f.executed)
 }
 
-func TestRebalancePlanCommandHelp(t *testing.T) {
-	cmd := newRebalancePlanCommand()
-	var buf bytes.Buffer
-	cmd.SetOut(&buf)
-	cmd.SetArgs([]string{"--help"})
+// TestRebalanceStartNilResult fails when the rebalance service answers
+// ExecuteRebalance with neither a result nor an error.
+func TestRebalanceStartNilResult(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+	f.result = nil
 
-	err := cmd.Execute()
+	_, err := runRebalance(t, "start")
+	require.ErrorIs(t, err, errNoRebalanceResult)
+	assert.Len(t, f.executed, 1)
+}
+
+// TestDisplayRebalanceResultNil prints zero values for a nil result.
+func TestDisplayRebalanceResultNil(t *testing.T) {
+	var out strings.Builder
+	require.NoError(t, displayRebalanceResult(&out, nil))
+	assert.Contains(t, out.String(), "Moves completed:")
+}
+
+// TestRebalanceStartRefusesTargetOutOfRange refuses a fraction above 1.
+func TestRebalanceStartRefusesTargetOutOfRange(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+
+	_, err := runRebalance(t, "start", "--target-imbalance", "5")
+	require.Error(t, err)
+	assert.Empty(t, f.requests)
+}
+
+// TestRebalancePlanTable asks for a dry-run plan and prints its moves.
+func TestRebalancePlanTable(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+
+	out, err := runRebalance(t, "plan", "--max-moves", "2")
 	require.NoError(t, err)
+	require.Len(t, f.requests, 1)
+	assert.True(t, f.requests[0].DryRun)
+	assert.Equal(t, 2, f.requests[0].MaxMoves)
+	assert.Empty(t, f.executed)
+	assert.Contains(t, out, "SHARD")
+	assert.Regexp(t, `4\s+node-1:7000\s+node-3:7000\s+2\.0 KB`, out)
+	assert.Regexp(t, `Current imbalance:\s+0\.4200`, out)
+}
 
-	output := buf.String()
-	assert.Contains(t, output, "plan")
-	assert.Contains(t, output, "--target-imbalance")
-	assert.Contains(t, output, "--output")
-	// Note: --address is a global flag defined in main.go
-	assert.Contains(t, output, "global --address flag")
+// TestRebalancePlanJSON prints the plan as JSON.
+func TestRebalancePlanJSON(t *testing.T) {
+	useFakeQRDBRebalance(t)
+
+	out, err := runRebalance(t, "plan", "--output", "json")
+	require.NoError(t, err)
+	var plan qrdbcluster.RebalancePlan
+	require.NoError(t, json.Unmarshal([]byte(out), &plan))
+	require.Len(t, plan.Moves, 1)
+	assert.Equal(t, "node-3:7000", plan.Moves[0].ToNode)
+	assert.InDelta(t, 0.42, plan.CurrentImbalance, 1e-9)
+}
+
+// TestRebalancePlanError returns the CreateRebalancePlan error.
+func TestRebalancePlanError(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+	f.planErr = errors.New("no shard stats")
+
+	_, err := runRebalance(t, "plan")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no shard stats")
+}
+
+// TestRebalanceStatusTable prints the per-node load, score and hotspots.
+func TestRebalanceStatusTable(t *testing.T) {
+	useFakeQRDBRebalance(t)
+
+	out, err := runRebalance(t, "status")
+	require.NoError(t, err)
+	assert.Contains(t, out, "SHARDS")
+	assert.Contains(t, out, "LEADERS")
+	assert.Regexp(t, `n1\s+node-1:7000\s+5\s+3\s+900\s+4\.0 KB`, out)
+	assert.Regexp(t, `Imbalance score:\s+0\.6600`, out)
+	assert.Regexp(t, `Hotspots:\s+n1`, out)
+}
+
+// TestRebalanceStatusJSON prints the imbalance report as JSON.
+func TestRebalanceStatusJSON(t *testing.T) {
+	useFakeQRDBRebalance(t)
+
+	out, err := runRebalance(t, "status", "--output", "json")
+	require.NoError(t, err)
+	var report qrdbcluster.ImbalanceReport
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	require.Len(t, report.Nodes, 2)
+	assert.Equal(t, []string{"n1"}, report.Hotspots)
+}
+
+// TestRebalanceWithoutRebalanceService returns the typed refusal when the
+// transport has no rebalance service.
+func TestRebalanceWithoutRebalanceService(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: threeReplicaMembership()}, nil)
+
+	_, err := runRebalance(t, "status")
+	var unsupported *sdkerrors.QRDBRebalanceUnsupportedError
+	require.ErrorAs(t, err, &unsupported)
+}
+
+// TestRebalanceInvalidOutput refuses an unknown output format.
+func TestRebalanceInvalidOutput(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+
+	_, err := runRebalance(t, "plan", "--output", "xml")
+	require.Error(t, err)
+	assert.Empty(t, f.requests)
 }

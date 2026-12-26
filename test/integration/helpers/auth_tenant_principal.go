@@ -87,6 +87,21 @@ func TenantHTTPClient(ctx context.Context, timeout time.Duration) (*http.Client,
 	return tenantPrincipalAuth.newHTTPClient(ctx, timeout)
 }
 
+// ExportTenantAdmin returns the tenant and the PIV certificate and key of the
+// tenant admin (the tenant principal) enrolled for the cluster at baseURL, or
+// an error when none is enrolled. It is ExportTenantOperator's counterpart.
+func ExportTenantAdmin(baseURL string) (tenantID string, certPEM, keyPEM []byte, err error) {
+	return tenantPrincipalAuth.export(baseURL)
+}
+
+// AdoptTenantAdmin is for a later process of a multi-process proof, which
+// reuses an earlier process's tenant admin instead of provisioning a new
+// tenant. It adopts the admin under every REST endpoint, logging in at
+// loginURL. It is AdoptTenantOperator's counterpart.
+func AdoptTenantAdmin(loginURL, tenantID string, certPEM, keyPEM []byte) {
+	tenantPrincipalAuth.adopt(GetRESTEndpoints(), loginURL, tenantID, certPEM, keyPEM)
+}
+
 // NamedTenantPrincipalID returns the tenant ID of the tenant principal called
 // name, enrolling it on baseURL first if needed. Each name is its own tenant,
 // apart from the shared principal and from every other name, so a test that

@@ -154,8 +154,8 @@ refuses to start on an invalid one, so check the unit's log after the restart.
 
 ```bash
 quicbaas rebalance plan
-quicbaas rebalance start --follow
-quicbaas rebalance status --operation <operation-id>
+quicbaas rebalance start
+quicbaas rebalance status
 ```
 
 Custom settings:
@@ -163,8 +163,7 @@ Custom settings:
 ```bash
 quicbaas rebalance start \
   --target-imbalance 0.05 \
-  --max-concurrent 2 \
-  --rate-limit 10240
+  --max-moves 4
 ```
 
 When to rebalance:
@@ -217,8 +216,8 @@ Critical: Multiple nodes failed, no quorum.
 
 ```bash
 # 1. Identify node with most recent data
-curl http://node1:18080/v1/cluster/status | jq .last_applied
-curl http://node2:18080/v1/cluster/status | jq .last_applied
+curl http://node1:18080/status | jq '.shards[].last_applied'
+curl http://node2:18080/status | jq '.shards[].last_applied'
 
 # 2. Start node with highest last_applied FIRST
 systemctl start quicbaas
@@ -504,7 +503,7 @@ Check health:
 
 ```bash
 curl http://localhost:18080/v1/health/live
-curl http://localhost:18080/v1/cluster/status
+curl http://localhost:18080/status
 ```
 
 Report issues with:

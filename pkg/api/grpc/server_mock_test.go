@@ -176,30 +176,6 @@ func TestServerMock_ServiceError(t *testing.T) {
 			want: codes.Internal,
 		},
 		{
-			name: "ClusterStatus",
-			setup: func(m *mocks.MockQuicBaaS) {
-				m.ClusterStatusFunc = func(context.Context, *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-					return nil, serviceErr(errors.ErrRaft, "ClusterStatus")
-				}
-			},
-			call: func(ctx context.Context, s *Server) (any, error) {
-				return s.ClusterStatus(ctx, &pb.ClusterStatusRequest{})
-			},
-			want: codes.Internal,
-		},
-		{
-			name: "GetLeader",
-			setup: func(m *mocks.MockQuicBaaS) {
-				m.GetLeaderFunc = func(context.Context, *service.GetLeaderRequest) (*service.GetLeaderResponse, error) {
-					return nil, serviceErr(errors.ErrLeaderNotAvailable, "GetLeader")
-				}
-			},
-			call: func(ctx context.Context, s *Server) (any, error) {
-				return s.GetLeader(ctx, &pb.GetLeaderRequest{ShardId: 1})
-			},
-			want: codes.Unavailable,
-		},
-		{
 			name: "Aggregate",
 			setup: func(m *mocks.MockQuicBaaS) {
 				m.AggregateFunc = func(context.Context, *service.AggregateRequest) (*service.AggregateResponse, error) {
@@ -640,70 +616,9 @@ func TestServerMockHealth_Success(t *testing.T) {
 // ClusterStatus Handler Tests
 // =============================================================================
 
-func TestServerMockClusterStatus_Success(t *testing.T) {
-	h := newMockTestHelper(t)
-
-	h.mock.ClusterStatusFunc = func(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-		return &service.ClusterStatusResponse{
-			ClusterID: "test-cluster-id",
-			Nodes: []*service.NodeInfo{
-				{
-					NodeID:        1,
-					IsLeader:      true,
-					HealthStatus:  service.HealthStatusHealthy,
-					Version:       "v1.0.0",
-					UptimeSeconds: 3600,
-				},
-			},
-			Shards: []*service.ShardInfo{
-				{
-					ShardID:  1,
-					LeaderID: 1,
-					Replicas: []uint64{1, 2, 3},
-					Status:   service.HealthStatusHealthy,
-				},
-			},
-			Timestamp: time.Now().UnixNano(),
-		}, nil
-	}
-
-	ctx := context.Background()
-	req := &pb.ClusterStatusRequest{IncludeMetrics: true}
-
-	resp, err := h.server.ClusterStatus(ctx, req)
-
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Equal(t, "test-cluster-id", resp.ClusterId)
-	assert.Len(t, resp.Nodes, 1)
-	assert.Len(t, resp.Shards, 1)
-}
-
 // =============================================================================
 // GetLeader Handler Tests
 // =============================================================================
-
-func TestServerMockGetLeader_Success(t *testing.T) {
-	h := newMockTestHelper(t)
-
-	h.mock.GetLeaderFunc = func(ctx context.Context, req *service.GetLeaderRequest) (*service.GetLeaderResponse, error) {
-		return &service.GetLeaderResponse{
-			ShardID:  req.ShardID,
-			LeaderID: 1,
-			Address:  "localhost:9090",
-		}, nil
-	}
-
-	ctx := context.Background()
-	req := &pb.GetLeaderRequest{ShardId: 1}
-
-	resp, err := h.server.GetLeader(ctx, req)
-
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Equal(t, uint64(1), resp.ShardId)
-	assert.Equal(t, uint64(1), resp.LeaderId)
-}
 
 // =============================================================================
 // Aggregate Handler Tests

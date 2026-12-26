@@ -25,31 +25,40 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // systemAdminRPCs is the set of cluster RPCs whose permission go-qrdb
-// registers for the system tenant only (add_member, remove_member,
-// start_shard and the rebalance verbs). The system admin calls these; every
-// other RPC of a cluster connection is called as the tenant operator, whose
-// Operator role holds the entity verbs and admin:status.
+// registers for the system tenant only, keyed by full method name: the
+// qrdb.v1 membership writes, the shard state read and the rebalance verbs.
+// The system admin performs membership writes and rebalancing. qrdb.v1
+// Peers, which the membership reads use, needs admin:peers and is called as
+// the tenant admin (tenantAdminRPCs). Every other RPC is called as the
+// tenant operator.
 var systemAdminRPCs = map[string]struct{}{
-	pb.QuicBaaS_AddNode_FullMethodName:              {},
-	pb.QuicBaaS_RemoveNode_FullMethodName:           {},
-	pb.QuicBaaS_CreateShard_FullMethodName:          {},
-	pb.QuicBaaS_RebalanceCluster_FullMethodName:     {},
-	pb.QuicBaaS_GetRebalanceProgress_FullMethodName: {},
+	"/qrdb.v1.QRDBService/AddMember":                   {},
+	"/qrdb.v1.QRDBService/RemoveMember":                {},
+	"/qrdb.v1.QRDBService/GetShardState":               {},
+	"/qrdb.v1.QRDBService/RebalanceGetShardStats":      {},
+	"/qrdb.v1.QRDBService/RebalanceCreatePlan":         {},
+	"/qrdb.v1.QRDBService/RebalanceExecute":            {},
+	"/qrdb.v1.QRDBService/RebalanceGetImbalanceReport": {},
+}
+
+// tenantAdminRPCs is the set of cluster RPCs called as the tenant admin,
+// keyed by full method name: qrdb.v1 Peers needs admin:peers, which the
+// tenant admin's Admin role holds and the tenant operator's Operator role
+// does not.
+var tenantAdminRPCs = map[string]struct{}{
+	"/qrdb.v1.QRDBService/Peers": {},
 }
 
 // systemAdminRoutes is systemAdminRPCs for REST: the method and the first
-// four path segments of each route the system admin calls.
-var systemAdminRoutes = map[string]struct{}{
-	http.MethodPost + " /api/v1/cluster/nodes":     {},
-	http.MethodDelete + " /api/v1/cluster/nodes":   {},
-	http.MethodPost + " /api/v1/cluster/shards":    {},
-	http.MethodPost + " /api/v1/cluster/rebalance": {},
-}
+// four path segments of each route the system admin calls. No test of this
+// package calls a REST membership write: node 4 joins through go-qrdb's
+// /membership/add, called as the fixture system admin by the stack's start
+// script, so the set is empty.
+var systemAdminRoutes = map[string]struct{}{}
 
 // routeDepth is the number of path segments that name a cluster route.
 const routeDepth = 4
@@ -63,10 +72,12 @@ func (*missingRPCInfoError) Error() string {
 }
 
 // clusterPrincipalCredentials sends the system admin's bearer on the RPCs of
-// systemAdminRPCs and the tenant operator's bearer on every other RPC. An RPC
-// this file does not list is therefore called with the lesser principal.
+// systemAdminRPCs, the tenant admin's on the RPCs of tenantAdminRPCs and the
+// tenant operator's bearer on every other RPC. An RPC this file does not list
+// is therefore called with the lesser principal.
 type clusterPrincipalCredentials struct {
 	systemAdmin    credentials.PerRPCCredentials
+	tenantAdmin    credentials.PerRPCCredentials
 	tenantOperator credentials.PerRPCCredentials
 }
 
@@ -79,6 +90,9 @@ func (c *clusterPrincipalCredentials) GetRequestMetadata(ctx context.Context, ur
 	}
 	if _, admin := systemAdminRPCs[info.Method]; admin {
 		return c.systemAdmin.GetRequestMetadata(ctx, uri...)
+	}
+	if _, admin := tenantAdminRPCs[info.Method]; admin {
+		return c.tenantAdmin.GetRequestMetadata(ctx, uri...)
 	}
 	return c.tenantOperator.GetRequestMetadata(ctx, uri...)
 }
@@ -97,12 +111,14 @@ func withTenantOperator(t *testing.T) grpc.DialOption {
 }
 
 // withClusterPrincipals is the dial option of a connection that also changes
-// the cluster: the RPCs of systemAdminRPCs carry the system admin's bearer and
-// every other RPC the tenant operator's.
+// the cluster: the RPCs of systemAdminRPCs carry the system admin's bearer,
+// those of tenantAdminRPCs the tenant admin's, and every other RPC the tenant
+// operator's.
 func withClusterPrincipals(t *testing.T) grpc.DialOption {
 	t.Helper()
 	return grpc.WithPerRPCCredentials(&clusterPrincipalCredentials{
 		systemAdmin:    helpers.SystemAdminGRPCCredentials(t),
+		tenantAdmin:    helpers.TenantGRPCCredentials(t),
 		tenantOperator: helpers.TenantOperatorGRPCCredentials(t),
 	})
 }

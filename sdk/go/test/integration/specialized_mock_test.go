@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/backup"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/health"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/timeseries"
@@ -1002,228 +1001,6 @@ func TestBackupClient_RestoreValidationErrors(t *testing.T) {
 }
 
 // ============================================================================
-// Cluster Client Tests
-// ============================================================================
-
-func TestClusterClient_Status(t *testing.T) {
-	mt := mock.NewTransport()
-	client := cluster.NewClient(mt)
-	if client == nil {
-		t.Fatal("expected non-nil client")
-	}
-
-	expectedStatus := &cluster.ClusterStatus{
-		ClusterID: "cluster-001",
-		LeaderID:  "node-1",
-		Healthy:   true,
-		Members: []cluster.ClusterMember{
-			{ID: "node-1", Name: "quicbaas-1", Address: "10.0.0.1:5001", IsLeader: true, Healthy: true},
-			{ID: "node-2", Name: "quicbaas-2", Address: "10.0.0.2:5001", IsLeader: false, Healthy: true},
-			{ID: "node-3", Name: "quicbaas-3", Address: "10.0.0.3:5001", IsLeader: false, Healthy: true},
-		},
-	}
-	mt.SetResponse("quicbaas.Cluster", "Status", expectedStatus, nil)
-
-	ctx := context.Background()
-	status, err := client.Status(ctx)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if status == nil {
-		t.Fatal("expected non-nil status")
-	}
-	if status.ClusterID != expectedStatus.ClusterID {
-		t.Errorf("expected cluster ID %q, got %q", expectedStatus.ClusterID, status.ClusterID)
-	}
-	if status.LeaderID != expectedStatus.LeaderID {
-		t.Errorf("expected leader ID %q, got %q", expectedStatus.LeaderID, status.LeaderID)
-	}
-	if !status.Healthy {
-		t.Error("expected cluster to be healthy")
-	}
-	if len(status.Members) != 3 {
-		t.Errorf("expected 3 members, got %d", len(status.Members))
-	}
-}
-
-func TestClusterClient_Nodes(t *testing.T) {
-	mt := mock.NewTransport()
-	client := cluster.NewClient(mt)
-
-	expectedResp := &cluster.NodesResponse{
-		Nodes: []cluster.NodeInfo{
-			{ID: "node-1", Name: "quicbaas-1", Address: "10.0.0.1:5001", State: cluster.NodeStateHealthy},
-			{ID: "node-2", Name: "quicbaas-2", Address: "10.0.0.2:5001", State: cluster.NodeStateHealthy},
-			{ID: "node-3", Name: "quicbaas-3", Address: "10.0.0.3:5001", State: cluster.NodeStateUnhealthy},
-		},
-	}
-	mt.SetResponse("quicbaas.Cluster", "Nodes", expectedResp, nil)
-
-	ctx := context.Background()
-	resp, err := client.Nodes(ctx)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp == nil {
-		t.Fatal("expected non-nil response")
-	}
-	if len(resp.Nodes) != 3 {
-		t.Errorf("expected 3 nodes, got %d", len(resp.Nodes))
-	}
-
-	// Verify node states
-	if resp.Nodes[0].State != cluster.NodeStateHealthy {
-		t.Errorf("expected node-1 state HEALTHY, got %s", resp.Nodes[0].State.String())
-	}
-	if resp.Nodes[2].State != cluster.NodeStateUnhealthy {
-		t.Errorf("expected node-3 state UNHEALTHY, got %s", resp.Nodes[2].State.String())
-	}
-}
-
-func TestClusterClient_AddNode(t *testing.T) {
-	mt := mock.NewTransport()
-	client := cluster.NewClient(mt)
-
-	mt.SetResponse("quicbaas.Cluster", "AddNode", nil, nil)
-
-	ctx := context.Background()
-	req := &cluster.AddNodeRequest{
-		ShardID: 1,
-		NodeID:  4,
-		Address: "10.0.0.4:5001",
-	}
-
-	err := client.AddNode(ctx, req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	// Verify request was captured
-	requests := mt.Requests()
-	if len(requests) != 1 {
-		t.Fatalf("expected 1 request, got %d", len(requests))
-	}
-	payload, ok := requests[0].Payload.(*cluster.AddNodeRequest)
-	if !ok {
-		t.Fatal("expected AddNodeRequest payload")
-	}
-	if payload.Address != req.Address {
-		t.Errorf("expected address %q, got %q", req.Address, payload.Address)
-	}
-	if payload.ShardID != req.ShardID || payload.NodeID != req.NodeID {
-		t.Errorf("expected shard %d node %d, got shard %d node %d", req.ShardID, req.NodeID, payload.ShardID, payload.NodeID)
-	}
-}
-
-func TestClusterClient_RemoveNode(t *testing.T) {
-	mt := mock.NewTransport()
-	client := cluster.NewClient(mt)
-
-	mt.SetResponse("quicbaas.Cluster", "RemoveNode", nil, nil)
-
-	ctx := context.Background()
-	req := &cluster.RemoveNodeRequest{
-		NodeID: "node-3",
-	}
-
-	err := client.RemoveNode(ctx, req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	// Verify request was captured
-	requests := mt.Requests()
-	if len(requests) != 1 {
-		t.Fatalf("expected 1 request, got %d", len(requests))
-	}
-	payload, ok := requests[0].Payload.(*cluster.RemoveNodeRequest)
-	if !ok {
-		t.Fatal("expected RemoveNodeRequest payload")
-	}
-	if payload.NodeID != req.NodeID {
-		t.Errorf("expected node ID %q, got %q", req.NodeID, payload.NodeID)
-	}
-}
-
-func TestClusterClient_AddNodeValidationErrors(t *testing.T) {
-	mt := mock.NewTransport()
-	client := cluster.NewClient(mt)
-	ctx := context.Background()
-
-	testCases := []struct {
-		name    string
-		req     *cluster.AddNodeRequest
-		wantErr string
-	}{
-		{
-			name:    "nil request",
-			req:     nil,
-			wantErr: "request is required",
-		},
-		{
-			name:    "empty address",
-			req:     &cluster.AddNodeRequest{ShardID: 1, NodeID: 4},
-			wantErr: "address is required",
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := client.AddNode(ctx, tc.req)
-			if err == nil {
-				t.Fatal("expected error")
-			}
-			sdkErr, ok := err.(*errors.QBError)
-			if !ok {
-				t.Fatalf("expected *errors.QBError, got %T", err)
-			}
-			if sdkErr.Message != tc.wantErr {
-				t.Errorf("expected message %q, got %q", tc.wantErr, sdkErr.Message)
-			}
-		})
-	}
-}
-
-func TestClusterClient_RemoveNodeValidationErrors(t *testing.T) {
-	mt := mock.NewTransport()
-	client := cluster.NewClient(mt)
-	ctx := context.Background()
-
-	testCases := []struct {
-		name    string
-		req     *cluster.RemoveNodeRequest
-		wantErr string
-	}{
-		{
-			name:    "nil request",
-			req:     nil,
-			wantErr: "request is required",
-		},
-		{
-			name:    "empty node ID",
-			req:     &cluster.RemoveNodeRequest{},
-			wantErr: "node ID is required",
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := client.RemoveNode(ctx, tc.req)
-			if err == nil {
-				t.Fatal("expected error")
-			}
-			sdkErr, ok := err.(*errors.QBError)
-			if !ok {
-				t.Fatalf("expected *errors.QBError, got %T", err)
-			}
-			if sdkErr.Message != tc.wantErr {
-				t.Errorf("expected message %q, got %q", tc.wantErr, sdkErr.Message)
-			}
-		})
-	}
-}
-
-// ============================================================================
 // Health Client Tests
 // ============================================================================
 
@@ -1836,17 +1613,6 @@ func TestSpecializedClients_TransportErrors(t *testing.T) {
 		}
 	})
 
-	// Test Cluster client transport error
-	t.Run("Cluster/Status", func(t *testing.T) {
-		mt.Reset()
-		mt.SetResponse("quicbaas.Cluster", "Status", nil, transportErr)
-		client := cluster.NewClient(mt)
-		_, err := client.Status(ctx)
-		if err == nil {
-			t.Fatal("expected error")
-		}
-	})
-
 	// Test Health client transport error
 	t.Run("Health/Ping", func(t *testing.T) {
 		mt.Reset()
@@ -1895,13 +1661,6 @@ func TestSpecializedClients_NilTransport(t *testing.T) {
 
 	t.Run("Backup", func(t *testing.T) {
 		client := backup.NewClient(nil)
-		if client != nil {
-			t.Error("expected nil client for nil transport")
-		}
-	})
-
-	t.Run("Cluster", func(t *testing.T) {
-		client := cluster.NewClient(nil)
 		if client != nil {
 			t.Error("expected nil client for nil transport")
 		}

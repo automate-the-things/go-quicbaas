@@ -31,7 +31,10 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // isRetryableRaftError checks if an error is a transient Raft error that should be retried.
@@ -145,6 +148,48 @@ func waitForRaftReady(ctx context.Context, t *testing.T, client pb.QuicBaaSClien
 	return fmt.Errorf("Raft cluster not ready within %v", timeout)
 }
 
+// runRebalance plans and executes one rebalance through go-qrdb's rebalance
+// service, with the values `quicbaas rebalance start` sends by default: a
+// target balance of 10 percent and no limit on the moves. RebalanceExecute
+// returns when the plan has been executed, so there is nothing to poll.
+//
+// It requires every planned move to be counted as completed or failed, but
+// not that none failed: go-qrdb counts a refused move as failed, and it
+// refuses by design to move the system shard or to move a shard to a node
+// that already holds a replica of it. On a fully replicated stack those
+// refusals are the correct answer.
+func runRebalance(ctx context.Context, t *testing.T, client qrdbv1.QRDBServiceClient) {
+	t.Helper()
+	plan, err := client.RebalanceCreatePlan(ctx, &qrdbv1.RebalancePlanRequest{
+		TargetBalance: 10,
+		MaxMoves:      0,
+	})
+	require.NoError(t, err, "Failed to create the rebalance plan")
+	require.NotNil(t, plan, "The rebalance plan should not be nil")
+	for _, move := range plan.GetMoves() {
+		t.Logf("  Planned move: shard %d from %s to %s (%d bytes)",
+			move.GetShardId(), move.GetFromNode(), move.GetToNode(), move.GetEstimatedBytes())
+	}
+
+	result, err := client.RebalanceExecute(ctx, plan)
+	require.NoError(t, err, "Failed to execute the rebalance plan")
+	require.NotNil(t, result, "The rebalance result should not be nil")
+
+	t.Logf("Rebalance: %d moves completed, %d failed; imbalance %.4f before, %.4f after",
+		result.GetMovesCompleted(), result.GetMovesFailed(), plan.GetCurrentImbalance(), result.GetFinalImbalance())
+	require.Equal(t, len(plan.GetMoves()), int(result.GetMovesCompleted()+result.GetMovesFailed()),
+		"Every planned move should be counted as completed or failed")
+}
+
+// logShardOneView logs shard 1's leader and members.
+func logShardOneView(t *testing.T, view *helpers.ClusterView) {
+	t.Helper()
+	t.Logf("  Shard %d: Leader=%s", view.ShardID, view.LeaderID)
+	for _, member := range view.Members {
+		t.Logf("  Member: %+v", member)
+	}
+}
+
 // TestDataDistributionRebalancing tests basic rebalancing with data across multiple shards.
 // This test validates that data is properly redistributed to achieve cluster balance.
 func TestDataDistributionRebalancing(t *testing.T) {
@@ -159,12 +204,17 @@ func TestDataDistributionRebalancing(t *testing.T) {
 	require.NoError(t, err, "Failed to connect to node1")
 	defer conn.Close()
 
-	client := pb.NewQuicBaaSClientExt(conn)
+	client := pb.NewQuicBaaSClient(conn)
+	rebalanceClient := qrdbv1.NewQRDBServiceClient(conn)
 
 	// Wait for cluster to be fully ready including Raft consensus
 	t.Log("Waiting for Raft cluster to be ready...")
 	err = waitForRaftReady(ctx, t, client, 60*time.Second)
 	require.NoError(t, err, "Cluster not ready for Raft operations")
+
+	// Shard 1's members and leader are read through go-qrdb's membership
+	// service; the client is opened here, on the test goroutine.
+	membershipClient := helpers.MembershipClient(t, helpers.GetClusterEndpoints()[0])
 
 	// Phase 1: Populate data
 	t.Run("Phase1_PopulateData", func(t *testing.T) {
@@ -181,49 +231,18 @@ func TestDataDistributionRebalancing(t *testing.T) {
 
 	// Phase 2: Check cluster status before rebalancing
 	t.Run("Phase2_CheckStatusBefore", func(t *testing.T) {
-		statusResp, err := client.ClusterStatus(ctx, &pb.ClusterStatusRequest{
-			IncludeMetrics: true,
-		})
-		require.NoError(t, err, "Failed to get cluster status")
+		view, err := shardOneView(ctx, membershipClient)
+		require.NoError(t, err, "Failed to read shard 1's membership")
+		require.NotEmpty(t, view.Members, "Shard 1 should have at least one member")
+		require.NotEmpty(t, view.LeaderID, "Shard 1 should have a leader")
 
 		t.Log("Cluster status before rebalancing:")
-		for _, node := range statusResp.Nodes {
-			t.Logf("  Node %d: Leader=%v, Health=%v", node.NodeId, node.IsLeader, node.HealthStatus)
-		}
-		for _, shard := range statusResp.Shards {
-			t.Logf("  Shard %d: Leader=%d, Replicas=%v", shard.ShardId, shard.LeaderId, shard.Replicas)
-		}
+		logShardOneView(t, view)
 	})
 
 	// Phase 3: Execute rebalancing via gRPC API
 	t.Run("Phase3_ExecuteRebalancing", func(t *testing.T) {
-		rebalanceResp, err := client.RebalanceCluster(ctx, &pb.RebalanceClusterRequest{
-			Strategy: "round_robin",
-		})
-		require.NoError(t, err, "Failed to trigger rebalancing")
-		require.NotEmpty(t, rebalanceResp.OperationId, "Operation ID should not be empty")
-
-		t.Logf("Rebalancing initiated with operation ID: %s", rebalanceResp.OperationId)
-
-		// Monitor rebalancing progress
-		for i := 0; i < 30; i++ {
-			progressResp, err := client.GetRebalanceProgress(ctx, &pb.GetRebalanceProgressRequest{
-				OperationId: rebalanceResp.OperationId,
-			})
-			if err != nil {
-				t.Logf("Warning: Failed to get rebalance progress: %v", err)
-				break
-			}
-
-			t.Logf("Rebalance progress: %.1f%% (%s)", progressResp.PercentComplete, progressResp.Status)
-
-			if progressResp.Status == "completed" {
-				t.Logf("Rebalancing completed successfully")
-				break
-			}
-
-			pace(t, 2*time.Second)
-		}
+		runRebalance(ctx, t, rebalanceClient)
 	})
 
 	// Phase 4: Verify data integrity after rebalancing
@@ -247,18 +266,24 @@ func TestDataDistributionRebalancing(t *testing.T) {
 
 	// Phase 5: Check cluster status after rebalancing
 	t.Run("Phase5_CheckStatusAfter", func(t *testing.T) {
-		statusResp, err := client.ClusterStatus(ctx, &pb.ClusterStatusRequest{
-			IncludeMetrics: true,
-		})
-		require.NoError(t, err, "Failed to get cluster status")
+		// A leader may change during the rebalance, so wait for shard 1 to
+		// report members and a leader again.
+		var view *helpers.ClusterView
+		pollUntil(t, clusterSettleTimeout, "shard 1 reports members and a leader after rebalancing",
+			func(ctx context.Context) (bool, error) {
+				v, err := shardOneView(ctx, membershipClient)
+				if err != nil {
+					return false, err
+				}
+				if len(v.Members) == 0 || v.LeaderID == "" {
+					return false, fmt.Errorf("shard 1 has %d members and leader %q", len(v.Members), v.LeaderID)
+				}
+				view = v
+				return true, nil
+			})
 
 		t.Log("Cluster status after rebalancing:")
-		for _, node := range statusResp.Nodes {
-			t.Logf("  Node %d: Leader=%v, Health=%v", node.NodeId, node.IsLeader, node.HealthStatus)
-		}
-		for _, shard := range statusResp.Shards {
-			t.Logf("  Shard %d: Leader=%d, Replicas=%v", shard.ShardId, shard.LeaderId, shard.Replicas)
-		}
+		logShardOneView(t, view)
 	})
 }
 
@@ -281,7 +306,8 @@ func TestRebalancingWithConcurrentWrites(t *testing.T) {
 	require.NoError(t, err, "Failed to connect to node1")
 	defer conn.Close()
 
-	client := pb.NewQuicBaaSClientExt(conn)
+	client := pb.NewQuicBaaSClient(conn)
+	rebalanceClient := qrdbv1.NewQRDBServiceClient(conn)
 
 	// Wait for cluster to be fully ready including Raft consensus
 	t.Log("Waiting for Raft cluster to be ready...")
@@ -354,33 +380,11 @@ func TestRebalancingWithConcurrentWrites(t *testing.T) {
 
 	// Phase 2: Execute rebalancing during writes
 	t.Run("Phase2_RebalanceDuringWrites", func(t *testing.T) {
-		rebalanceResp, err := client.RebalanceCluster(ctx, &pb.RebalanceClusterRequest{
-			Strategy: "round_robin",
-		})
-		require.NoError(t, err, "Failed to trigger rebalancing")
-
-		t.Logf("Rebalancing initiated during concurrent writes: %s", rebalanceResp.OperationId)
-
-		// Monitor rebalancing progress
-		for i := 0; i < 30; i++ {
-			progressResp, err := client.GetRebalanceProgress(ctx, &pb.GetRebalanceProgressRequest{
-				OperationId: rebalanceResp.OperationId,
-			})
-			if err != nil {
-				t.Logf("Warning: Failed to get rebalance progress: %v", err)
-				break
-			}
-
-			t.Logf("Rebalance progress: %.1f%% (%s) - writes: %d, errors: %d",
-				progressResp.PercentComplete, progressResp.Status, writeCount.Load(), writeErrors.Load())
-
-			if progressResp.Status == "completed" {
-				t.Logf("Rebalancing completed during concurrent writes")
-				break
-			}
-
-			pace(t, 2*time.Second)
-		}
+		t.Logf("Rebalancing during concurrent writes - writes: %d, errors: %d",
+			writeCount.Load(), writeErrors.Load())
+		runRebalance(ctx, t, rebalanceClient)
+		t.Logf("Rebalancing completed during concurrent writes - writes: %d, errors: %d",
+			writeCount.Load(), writeErrors.Load())
 	})
 
 	// Phase 3: Stop writers and verify consistency
@@ -425,7 +429,8 @@ func TestRebalancingMultipleShards(t *testing.T) {
 	require.NoError(t, err, "Failed to connect to node1")
 	defer conn.Close()
 
-	client := pb.NewQuicBaaSClientExt(conn)
+	client := pb.NewQuicBaaSClient(conn)
+	rebalanceClient := qrdbv1.NewQRDBServiceClient(conn)
 
 	// Wait for cluster to be fully ready including Raft consensus
 	t.Log("Waiting for Raft cluster to be ready...")
@@ -451,30 +456,8 @@ func TestRebalancingMultipleShards(t *testing.T) {
 
 	// Phase 2: Execute rebalancing
 	t.Run("Phase2_RebalanceMultipleShards", func(t *testing.T) {
-		rebalanceResp, err := client.RebalanceCluster(ctx, &pb.RebalanceClusterRequest{
-			Strategy: "round_robin",
-		})
-		require.NoError(t, err, "Failed to trigger rebalancing")
-
-		t.Logf("Multi-shard rebalancing initiated: %s", rebalanceResp.OperationId)
-
-		// Monitor progress
-		for i := 0; i < 30; i++ {
-			progressResp, err := client.GetRebalanceProgress(ctx, &pb.GetRebalanceProgressRequest{
-				OperationId: rebalanceResp.OperationId,
-			})
-			if err != nil {
-				break
-			}
-
-			t.Logf("Progress: %.1f%% (%s)", progressResp.PercentComplete, progressResp.Status)
-
-			if progressResp.Status == "completed" {
-				break
-			}
-
-			pace(t, 2*time.Second)
-		}
+		t.Log("Multi-shard rebalancing")
+		runRebalance(ctx, t, rebalanceClient)
 	})
 
 	// Phase 3: Verify all entity types are accessible
@@ -520,7 +503,8 @@ func TestRebalancingIdempotency(t *testing.T) {
 	require.NoError(t, err, "Failed to connect to node1")
 	defer conn.Close()
 
-	client := pb.NewQuicBaaSClientExt(conn)
+	client := pb.NewQuicBaaSClient(conn)
+	rebalanceClient := qrdbv1.NewQRDBServiceClient(conn)
 
 	// Wait for cluster to be fully ready including Raft consensus
 	t.Log("Waiting for Raft cluster to be ready...")
@@ -545,21 +529,7 @@ func TestRebalancingIdempotency(t *testing.T) {
 		for run := 1; run <= 3; run++ {
 			t.Logf("Rebalance run %d/3", run)
 
-			rebalanceResp, err := client.RebalanceCluster(ctx, &pb.RebalanceClusterRequest{
-				Strategy: "round_robin",
-			})
-			require.NoError(t, err, "Failed to trigger rebalancing run %d", run)
-
-			// Wait for completion
-			for i := 0; i < 20; i++ {
-				progressResp, err := client.GetRebalanceProgress(ctx, &pb.GetRebalanceProgressRequest{
-					OperationId: rebalanceResp.OperationId,
-				})
-				if err != nil || progressResp.Status == "completed" {
-					break
-				}
-				pace(t, 2*time.Second)
-			}
+			runRebalance(ctx, t, rebalanceClient)
 
 			// Verify data after each run
 			missing := 0

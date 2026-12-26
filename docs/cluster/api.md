@@ -1,6 +1,6 @@
 # Cluster — API
 
-> **Status: NORMATIVE** · Last verified: 2026-11-24
+> **Status: NORMATIVE** · Last verified: 2026-12-13
 > The capability on every transport, with permissions. Feature folder: `docs/cluster/`.
 
 
@@ -31,27 +31,30 @@ Every row below is derived from source, not from prose. The columns mean:
 - **Permission** — `resource:action` from
   `pkg/api/rest/routes_permissions_generated.go`.
 
-### `quicbaas.Cluster` — SDK package `sdk/go/client/cluster`
+### Cluster membership — served by go-qrdb
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 7; MCP tools registered server-side: 0.
+QuicBaaS has no cluster service of its own: `sdk/go/client/cluster`, its
+transport handlers and its `/api/v1/cluster/{status,nodes,leader,shards,rebalance}`
+routes are gone. Cluster status, membership and rebalancing are go-qrdb's, and
+`sdk/go` re-exports go-qrdb's clients (see "go-qrdb re-exports" below). The
+TypeScript and JavaScript SDKs call go-qrdb's node routes directly:
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `AddNode` | `POST /api/v1/cluster/nodes` | yes | yes | yes | yes | `admin:add_member` |
-| `GetRebalanceStatus` | `GET /api/v1/cluster/rebalance/status` | yes | yes | yes | yes | `rebalance:report` |
-| `Nodes` | `POST /api/v1/cluster/nodes` *(default branch)* | **no** | yes | yes | MISSING | — |
-| `Rebalance` | `POST /api/v1/cluster/rebalance` | **no** | yes | yes | yes | — |
-| `RemoveNode` | `DELETE /api/v1/cluster/nodes/{nodeId}` | yes | yes | yes | yes | `admin:remove_member` |
-| `Status` | `GET /api/v1/cluster/status` | yes | yes | yes | yes | `admin:status` |
+| SDK call (TypeScript / JavaScript) | go-qrdb route | Permission |
+|---|---|---|
+| `cluster.status()` / `clusterStatus()` | `GET /status` | `admin:status` |
+| `cluster.peers()` / `getPeers()`, `getLeader(shardId)` | `GET /peers` | `admin:peers` |
+| `cluster.topology()` / `getTopology()` | `GET /admin/topology` | `admin:topology` |
+| `cluster.addMember(req)` / `addNode(...)` | `POST /membership/add` | `admin:add_member` |
+| `cluster.removeMember(req)` / `removeNode(...)` | `POST /membership/remove` | `admin:remove_member` |
+| — / `createShard(...)` | `POST /admin/shards` | `admin:start_shard` |
 
-`AddNode` takes the shard, the new replica's node ID and Raft address, and its
-Raft member `identity` (`spki:<sha256-hex>`, as `qrdbd node-identity --cert`
-prints it). The identity is optional when the cluster has already committed one
-for the replica or its host, and required for a node no committed membership
-names (go-qrdb v0.25 / go-quicraft v0.15 admit a member only with its
-identity). The same field is `identity` on REST and gRPC (`AddNodeRequest`
-field 4) and on the `quicbaas_add_node` MCP tool; node replace takes
-`replacement_identity`.
+`/membership/add` takes the shard, the new replica's ID and Raft address, and
+its Raft member `identity` (`spki:<sha256-hex>`, as `qrdbd node-identity
+--cert` prints it). The identity is optional when the cluster has already
+committed one for the replica or its host, and required for a node no
+committed membership names. Node replace (`PUT /api/v1/cluster/nodes/{nodeId}/replace`)
+keeps `replacement_identity`, refuses one that is not `spki:<sha256-hex>`, and
+replaces the node on the platform shard only, as gRPC `ReplaceNode` does.
 
 ### `quicbaas.Operations` — SDK package `sdk/go/client/operations`
 
@@ -74,13 +77,15 @@ between the caller and go-qrdb. The types are aliases declared in
 
 | Accessor | go-qrdb type | REST / QUIC / MCP | gRPC / Unix | Embedded (`WithEmbeddedQRDB`) |
 |---|---|---|---|---|
-| `ClusterMgmt().QRDBCluster()` | `*qrdbcluster.Clients` (package `sdk/go/qrdbcluster`): `Membership` (go-qrdb's ClusterClient surface) and `Rebalance` | yes without credentials; with `WithAuthToken`, or over MCP `WithMCPAuthToken` / `WithMCPCredentials`, refused with `Unimplemented` | yes against a network-serving node; the `WithAuthToken` bearer rides each call as `authorization` metadata. A Unix-only server answers `Unimplemented` (no Admin servicer, see below) | yes; `Membership` goes to the Admin servicer; `Rebalance` is nil unless `QRDBEmbeddedServicers.Rebalance` is set |
+| `ClusterMgmt().QRDBCluster()` | `*qrdbcluster.Clients` (package `sdk/go/qrdbcluster`): `Membership` (go-qrdb's ClusterClient surface) and `Rebalance` | yes, with or without credentials: the transport's own `QRDBClusterClient` (`sdk/go/transport/rest`, `sdk/go/transport/mcp`) serves both on the transport's session, so REST and QUIC requests carry the `WithAuthToken` bearer and MCP tool calls carry the `WithMCPAuthToken` token or log in with `WithMCPCredentials` first. Members carry no API endpoints, so `LeaderEndpoint` answers `LeaderEndpointUnknownError` (see below). A client with credentials that holds no REST or MCP transport is refused with `Unimplemented` | yes against a network-serving node; the `WithAuthToken` bearer rides each call as `authorization` metadata. A Unix-only server answers `Unimplemented` (no Admin servicer, see below) | yes; `Membership` goes to the Admin servicer; `Rebalance` is nil unless `QRDBEmbeddedServicers.Rebalance` is set |
 | `QRDBMembership()` | a membership-only `QRDBMembershipClient` view of the qrdb client (no KV or MVCC methods) | yes without credentials; with `WithAuthToken`, or over MCP `WithMCPAuthToken` / `WithMCPCredentials`, refused with InvalidInput (the transport cannot carry them to go-qrdb) | yes; the `WithAuthToken` bearer rides each call as `authorization` metadata, including the calls of the built manager, store, reconfigurer and advertiser | yes, with the `Lease`, `Watch` and `MVCC` servicers in `QRDBEmbeddedServicers` (the CLI wires the node's own); without any of them, refused with `CodeUnimplemented` |
 | `QRDBRebalance()` | `transport.RebalanceClient` (`QRDBRebalanceClient`) | yes without credentials; with `WithAuthToken`, or over MCP `WithMCPAuthToken` / `WithMCPCredentials`, refused with InvalidInput (the transport cannot carry them to go-qrdb) | yes against a network-serving node; the `WithAuthToken` bearer rides each call as `authorization` metadata. A Unix-only server answers `Unimplemented` (no Rebalance servicer, see below) | yes, over the `Rebalance` servicer in `QRDBEmbeddedServicers` (the CLI wires the node's own); without it, refused with `errors.QRDBRebalanceUnsupportedError` (`CodeUnimplemented`) |
 
 - Refused with a token: go-qrdb v0.30.1-alpha's REST, QUIC and MCP transports
-  take no auth option, so a `WithAuthToken` token there is refused with
-  InvalidInput rather than silently dropped. This follows the
+  take no auth option, so `QRDBMembership()` and `QRDBRebalance()` refuse a
+  `WithAuthToken` token there with InvalidInput rather than silently drop it.
+  `QRDBCluster()` is not refused: it does not use go-qrdb's sub-client on
+  these transports. This follows the
   `Search().QRDBTimeSeries` convention. Carrying the bearer there waits on a
   go-qrdb transport option, which needs a pin bump.
 - Unix-only server: a node with network serving off serves the qrdb gRPC
@@ -92,6 +97,11 @@ between the caller and go-qrdb. The types are aliases declared in
   reconfigurer. Under network serving the embedded qrdb node owns both the
   gRPC port and the Unix socket (`quicbaasServesUnixSocket`,
   `pkg/server/lifecycle.go`), and this limit does not apply.
+- No endpoint registry over REST, QUIC or MCP: go-qrdb serves `GET /peers`
+  and the `qrdb_peers` tool without the API endpoints of each member, so the
+  members `QRDBCluster().Membership` returns there carry none, and
+  `LeaderEndpoint` answers `LeaderEndpointUnknownError` even with an elected
+  leader. Use gRPC to resolve a leader's endpoint.
 - Embedded: no token is forwarded. With `WithEmbeddedQRDB` the calls stay in
   process, so `WithAuthToken` neither rides them nor causes a refusal.
 - `TransportEmbedded` without `WithEmbeddedQRDB` fails all three accessors with
@@ -105,9 +115,9 @@ between the caller and go-qrdb. The types are aliases declared in
 ## Route ownership on a composed node
 
 go-xkms v0.30's ServiceModule also registers `GET /api/v1/cluster/status` (and
-`GET /api/v1/cluster/members`) on the same unified server. QuicBaaS owns
-`/api/v1/cluster/status`: its handler reports every shard the node hosts in the
-flat `ClusterStatusResponse` shape the quicbaas SDK and UI decode, whereas the
-xkms handler reports a single shard wrapped as `{"status":{...}}`. The composer
-states this in `pkg/apimodule/route_precedence.go` (`XKMSRouteExclusions`);
+`GET /api/v1/cluster/members`) on the same unified server. QuicBaaS serves no
+`/api/v1/cluster/status` of its own any more, and the composer keeps the xkms
+handler unmounted there (`XKMSRouteExclusions` in
+`pkg/apimodule/route_precedence.go`) so the path does not answer in a shape no
+quicbaas client decodes; cluster status is go-qrdb's `GET /status`.
 `/api/v1/cluster/members` has no quicbaas counterpart and is served by go-xkms.

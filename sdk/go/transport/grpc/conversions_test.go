@@ -21,7 +21,6 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/vector"
@@ -162,21 +161,7 @@ func TestConvertNilVectorConversions(t *testing.T) {
 	}
 }
 
-// --- Cluster / embedding / iam helper conversions ---
-
-func TestConvertHealthStatusToNodeState_AllBranches(t *testing.T) {
-	cases := map[pb.HealthStatus]cluster.NodeState{
-		pb.HealthStatus_HEALTH_STATUS_HEALTHY:     cluster.NodeStateHealthy,
-		pb.HealthStatus_HEALTH_STATUS_DEGRADED:    cluster.NodeStateUnhealthy,
-		pb.HealthStatus_HEALTH_STATUS_UNHEALTHY:   cluster.NodeStateUnhealthy,
-		pb.HealthStatus_HEALTH_STATUS_UNSPECIFIED: cluster.NodeStateUnknown,
-	}
-	for in, want := range cases {
-		if got := convertHealthStatusToNodeState(in); got != want {
-			t.Errorf("convertHealthStatusToNodeState(%v) = %v, want %v", in, got, want)
-		}
-	}
-}
+// --- Embedding / iam helper conversions ---
 
 func TestProtoStatusToSDK_AllBranches(t *testing.T) {
 	cases := map[pb.EmbeddingStatus]embedding.Status{

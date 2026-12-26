@@ -8,7 +8,6 @@ syntax = "proto3";
 
 package quicbaas.v1;
 
-import "api/proto/cluster.proto";
 import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 
 option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
@@ -68,35 +67,6 @@ service QuicBaaS {
   // Returns results via streaming for memory efficiency.
   rpc ScanIndex(ScanRequest) returns (stream ScanResponse) {
       option (qrdb.v1.permission) = "index:scan";
-  }
-
-  // Cluster Management
-
-  // ClusterStatus returns the current state of all cluster nodes.
-  // Includes information about leaders, followers, and health status.
-  rpc ClusterStatus(ClusterStatusRequest) returns (ClusterStatusResponse) {
-      option (qrdb.v1.permission) = "admin:status";
-  }
-
-  // GetLeader returns the current leader for a specific shard.
-  // Useful for directing write operations to the appropriate node.
-  rpc GetLeader(GetLeaderRequest) returns (GetLeaderResponse) {
-      option (qrdb.v1.permission) = "admin:status";
-  }
-
-  // AddNode adds a new node to a Raft shard.
-  rpc AddNode(AddNodeRequest) returns (AddNodeResponse) {
-      option (qrdb.v1.permission) = "admin:add_member";
-  }
-
-  // RemoveNode removes a node from a Raft shard.
-  rpc RemoveNode(RemoveNodeRequest) returns (RemoveNodeResponse) {
-      option (qrdb.v1.permission) = "admin:remove_member";
-  }
-
-  // CreateShard creates a new Raft shard group.
-  rpc CreateShard(CreateShardRequest) returns (CreateShardResponse) {
-      option (qrdb.v1.permission) = "admin:start_shard";
   }
 
   // Time-Series Operations
@@ -284,16 +254,6 @@ service QuicBaaS {
   // GetMigrationProgress returns the current migration progress.
   rpc GetMigrationProgress(GetMigrationProgressRequest) returns (GetMigrationProgressResponse) {
       option (qrdb.v1.permission) = "admin:status";
-  }
-
-  // RebalanceCluster initiates cluster rebalancing.
-  rpc RebalanceCluster(RebalanceClusterRequest) returns (RebalanceClusterResponse) {
-      option (qrdb.v1.permission) = "rebalance:execute";
-  }
-
-  // GetRebalanceProgress returns the current rebalance progress.
-  rpc GetRebalanceProgress(GetRebalanceProgressRequest) returns (GetRebalanceProgressResponse) {
-      option (qrdb.v1.permission) = "rebalance:report";
   }
 
   // ReplaceNode replaces a failed node in the cluster.
@@ -746,98 +706,6 @@ message ScanResponse {
 
   // total_count is the total number of entities scanned (if available).
   uint64 total_count = 3;
-}
-
-// Cluster Management Messages
-
-// ClusterStatusRequest requests cluster state information.
-message ClusterStatusRequest {
-  // include_metrics requests detailed metrics.
-  bool include_metrics = 1;
-}
-
-// ClusterStatusResponse returns cluster state.
-message ClusterStatusResponse {
-  // cluster_id uniquely identifies the cluster.
-  string cluster_id = 1;
-
-  // nodes contains information about all cluster nodes.
-  repeated NodeInfo nodes = 2;
-
-  // shards contains information about all shards.
-  repeated ShardInfo shards = 3;
-
-  // timestamp when the status was collected (Unix nanoseconds).
-  int64 timestamp = 4;
-}
-
-// NodeInfo describes a cluster node.
-message NodeInfo {
-  // node_id uniquely identifies the node.
-  uint64 node_id = 1;
-
-  // address is the network address (host:port).
-  string address = 2;
-
-  // raft_address is the Raft protocol address.
-  string raft_address = 3;
-
-  // is_leader indicates if this node is the cluster leader.
-  bool is_leader = 4;
-
-  // health_status indicates node health.
-  HealthStatus health_status = 5;
-
-  // version is the QuicBaaS version running on this node.
-  string version = 6;
-
-  // uptime_seconds is how long the node has been running.
-  uint64 uptime_seconds = 7;
-
-  // metrics contains optional performance metrics.
-  map<string, double> metrics = 8;
-}
-
-// ShardInfo describes a Raft shard.
-message ShardInfo {
-  // shard_id uniquely identifies the shard.
-  uint64 shard_id = 1;
-
-  // leader_id is the current leader node for this shard.
-  uint64 leader_id = 2;
-
-  // replicas lists all nodes participating in this shard.
-  repeated uint64 replicas = 3;
-
-  // entity_types lists the data types stored in this shard.
-  repeated string entity_types = 4;
-
-  // status indicates shard health.
-  HealthStatus status = 5;
-
-  // metrics contains optional shard metrics.
-  map<string, double> metrics = 6;
-}
-
-// GetLeaderRequest requests the leader for a shard.
-message GetLeaderRequest {
-  // shard_id identifies the shard.
-  uint64 shard_id = 1;
-}
-
-// GetLeaderResponse returns the leader information.
-message GetLeaderResponse {
-  // shard_id identifies the shard.
-  uint64 shard_id = 1;
-
-  // leader_id is the current leader node.
-  uint64 leader_id = 2;
-
-  // leader_address is the leader's network address.
-  string leader_address = 3;
-
-  // term is the current Raft term.
-  uint64 term = 4;
 }
 
 // Time-Series Messages
@@ -1814,51 +1682,6 @@ message GetMigrationProgressResponse {
 
   // status is the migration status.
   string status = 9;
-}
-
-// RebalanceClusterRequest initiates cluster rebalancing.
-message RebalanceClusterRequest {
-  // strategy is the rebalancing strategy ("round_robin", "consistent_hash").
-  string strategy = 1;
-
-  // target_distribution specifies desired shard distribution (optional).
-  map<uint64, int32> target_distribution = 2;
-}
-
-// RebalanceClusterResponse returns rebalance operation ID.
-message RebalanceClusterResponse {
-  // operation_id uniquely identifies this rebalance.
-  string operation_id = 1;
-
-  // started is when the rebalance started (Unix nanoseconds).
-  int64 started = 2;
-}
-
-// GetRebalanceProgressRequest gets rebalance progress.
-message GetRebalanceProgressRequest {
-  // operation_id identifies the rebalance operation.
-  string operation_id = 1;
-}
-
-// GetRebalanceProgressResponse returns rebalance progress.
-message GetRebalanceProgressResponse {
-  // operation_id is the rebalance operation ID.
-  string operation_id = 1;
-
-  // shards_moved is the number of shards moved.
-  int32 shards_moved = 2;
-
-  // total_shards is the total number of shards to move.
-  int32 total_shards = 3;
-
-  // percent_complete is the completion percentage.
-  double percent_complete = 4;
-
-  // elapsed_time is the elapsed time in nanoseconds.
-  int64 elapsed_time = 5;
-
-  // status is the rebalance status.
-  string status = 6;
 }
 
 // ReplaceNodeRequest replaces a failed node.

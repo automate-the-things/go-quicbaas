@@ -31,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 )
 
 func setupCacheTest(t *testing.T) (*cache.CacheRegistry, func()) {
@@ -2495,58 +2494,11 @@ func TestRunCacheConfigCommand_InvalidOutputFormatCovPlus(t *testing.T) {
 }
 
 // =============================================================================
-// Cluster Status Command Coverage Tests - Mock Implementation
+// SDK Client Mock
 // =============================================================================
 
-type mockClusterClientForCovPlusTest struct {
-	statusFunc func(ctx context.Context) (*cluster.ClusterStatus, error)
-}
-
-func (m *mockClusterClientForCovPlusTest) Status(ctx context.Context) (*cluster.ClusterStatus, error) {
-	if m.statusFunc != nil {
-		return m.statusFunc(ctx)
-	}
-	return &cluster.ClusterStatus{
-		ClusterID: "test-cluster",
-		Healthy:   true,
-		Members: []cluster.ClusterMember{
-			{ID: "1", Address: "localhost:50051", IsLeader: true, Healthy: true},
-			{ID: "2", Address: "localhost:50052", IsLeader: false, Healthy: true},
-		},
-		LeaderID: "1",
-	}, nil
-}
-
-func (m *mockClusterClientForCovPlusTest) Nodes(ctx context.Context) (*cluster.NodesResponse, error) {
-	return &cluster.NodesResponse{}, nil
-}
-
-func (m *mockClusterClientForCovPlusTest) AddNode(ctx context.Context, req *cluster.AddNodeRequest) error {
-	return nil
-}
-
-func (m *mockClusterClientForCovPlusTest) RemoveNode(ctx context.Context, req *cluster.RemoveNodeRequest) error {
-	return nil
-}
-
-func (m *mockClusterClientForCovPlusTest) RebalanceCluster(ctx context.Context, req *cluster.RebalanceClusterRequest) (*cluster.RebalanceClusterResponse, error) {
-	return nil, nil
-}
-
-func (m *mockClusterClientForCovPlusTest) GetRebalanceProgress(ctx context.Context, req *cluster.GetRebalanceProgressRequest) (*cluster.GetRebalanceProgressResponse, error) {
-	return nil, nil
-}
-
 type mockSDKClientForClusterCovPlusTest struct {
-	clusterClient *mockClusterClientForCovPlusTest
-	closeFunc     func() error
-}
-
-func (m *mockSDKClientForClusterCovPlusTest) Cluster() quicbaas.ClusterClient {
-	if m.clusterClient != nil {
-		return m.clusterClient
-	}
-	return &mockClusterClientForCovPlusTest{}
+	closeFunc func() error
 }
 
 func (m *mockSDKClientForClusterCovPlusTest) KV() quicbaas.KVClient { return nil }

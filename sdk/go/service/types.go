@@ -63,9 +63,6 @@ type (
 	// QueryService defines query and index operations.
 	QueryService = pkgservice.QueryService
 
-	// ClusterService defines cluster management operations.
-	ClusterService = pkgservice.ClusterService
-
 	// BackupService defines backup and restore operations.
 	BackupService = pkgservice.BackupService
 
@@ -411,29 +408,6 @@ type (
 	QueryResponse = pkgservice.QueryResponse
 	ScanRequest   = pkgservice.ScanRequest
 	ScanResponse  = pkgservice.ScanResponse
-)
-
-// =============================================================================
-// Cluster Operations Types
-// =============================================================================
-
-type (
-	ClusterStatusRequest         = pkgservice.ClusterStatusRequest
-	ClusterStatusResponse        = pkgservice.ClusterStatusResponse
-	NodeInfo                     = pkgservice.NodeInfo
-	ShardInfo                    = pkgservice.ShardInfo
-	GetLeaderRequest             = pkgservice.GetLeaderRequest
-	GetLeaderResponse            = pkgservice.GetLeaderResponse
-	AddNodeRequest               = pkgservice.AddNodeRequest
-	AddNodeResponse              = pkgservice.AddNodeResponse
-	RemoveNodeRequest            = pkgservice.RemoveNodeRequest
-	RemoveNodeResponse           = pkgservice.RemoveNodeResponse
-	CreateShardRequest           = pkgservice.CreateShardRequest
-	CreateShardResponse          = pkgservice.CreateShardResponse
-	RebalanceClusterRequest      = pkgservice.RebalanceClusterRequest
-	RebalanceClusterResponse     = pkgservice.RebalanceClusterResponse
-	GetRebalanceProgressRequest  = pkgservice.GetRebalanceProgressRequest
-	GetRebalanceProgressResponse = pkgservice.GetRebalanceProgressResponse
 )
 
 // =============================================================================

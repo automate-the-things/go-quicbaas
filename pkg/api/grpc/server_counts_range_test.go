@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/mock"
 	"google.golang.org/grpc/codes"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -27,39 +26,18 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// TestCountHandlers_ResponseOutOfRange proves that a rebalance shard count,
-// job total, deleted-parameter count or ceremony share index too large for
-// its int32 wire field becomes codes.Internal instead of a wrapped integer.
+// TestCountHandlers_ResponseOutOfRange proves that a job total,
+// deleted-parameter count or ceremony share index too large for its int32
+// wire field becomes codes.Internal instead of a wrapped integer.
 func TestCountHandlers_ResponseOutOfRange(t *testing.T) {
 	const tooBig = math.MaxInt32 + 1
 	ctx := context.Background()
-
-	rebalanceProgress := func(t *testing.T, resp *service.GetRebalanceProgressResponse) error {
-		srv, mockSvc := createTestServerForOperations(t)
-		mockSvc.On("GetRebalanceProgress", mock.Anything, mock.Anything).Return(resp, nil).Once()
-		_, err := srv.GetRebalanceProgress(ctx, &pb.GetRebalanceProgressRequest{OperationId: "op1"})
-		return err
-	}
 
 	tests := []struct {
 		name  string
 		field string
 		call  func(t *testing.T) error
 	}{
-		{
-			name:  "GetRebalanceProgress shards moved",
-			field: "shards_moved",
-			call: func(t *testing.T) error {
-				return rebalanceProgress(t, &service.GetRebalanceProgressResponse{ShardsMoved: tooBig, TotalShards: 3})
-			},
-		},
-		{
-			name:  "GetRebalanceProgress total shards",
-			field: "total_shards",
-			call: func(t *testing.T) error {
-				return rebalanceProgress(t, &service.GetRebalanceProgressResponse{ShardsMoved: 1, TotalShards: tooBig})
-			},
-		},
 		{
 			name:  "Scheduler ListJobs total count",
 			field: "total_count",

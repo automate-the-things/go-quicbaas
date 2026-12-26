@@ -88,14 +88,6 @@ func (m *MockQuicBaaS) Readiness(ctx context.Context, req *service.ReadinessRequ
 	return args.Get(0).(*service.ReadinessResponse), args.Error(1)
 }
 
-func (m *MockQuicBaaS) ClusterStatus(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-	args := m.Called(ctx, req)
-	if args.Get(0) == nil {
-		return nil, args.Error(1)
-	}
-	return args.Get(0).(*service.ClusterStatusResponse), args.Error(1)
-}
-
 func (m *MockQuicBaaS) Login(ctx context.Context, req *service.LoginRequest) (*service.LoginResponse, error) {
 	args := m.Called(ctx, req)
 	if args.Get(0) == nil {

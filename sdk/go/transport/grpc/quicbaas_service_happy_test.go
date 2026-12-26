@@ -106,42 +106,6 @@ func (f *fakeQuicBaaSServer) Transaction(context.Context, *pb.TransactionRequest
 	}, nil
 }
 
-// Cluster operations.
-func (f *fakeQuicBaaSServer) ClusterStatus(context.Context, *pb.ClusterStatusRequest) (*pb.ClusterStatusResponse, error) {
-	if err := f.e(); err != nil {
-		return nil, err
-	}
-	return &pb.ClusterStatusResponse{
-		ClusterId: "c1",
-		Nodes:     []*pb.NodeInfo{{NodeId: 1, Address: "addr", IsLeader: true, HealthStatus: pb.HealthStatus_HEALTH_STATUS_HEALTHY}},
-		Shards:    []*pb.ShardInfo{{ShardId: 0, LeaderId: 1, Replicas: []uint64{1, 2}}},
-	}, nil
-}
-func (f *fakeQuicBaaSServer) AddNode(context.Context, *pb.AddNodeRequest) (*pb.AddNodeResponse, error) {
-	if err := f.e(); err != nil {
-		return nil, err
-	}
-	return &pb.AddNodeResponse{Success: true}, nil
-}
-func (f *fakeQuicBaaSServer) RemoveNode(context.Context, *pb.RemoveNodeRequest) (*pb.RemoveNodeResponse, error) {
-	if err := f.e(); err != nil {
-		return nil, err
-	}
-	return &pb.RemoveNodeResponse{Success: true}, nil
-}
-func (f *fakeQuicBaaSServer) RebalanceCluster(context.Context, *pb.RebalanceClusterRequest) (*pb.RebalanceClusterResponse, error) {
-	if err := f.e(); err != nil {
-		return nil, err
-	}
-	return &pb.RebalanceClusterResponse{OperationId: "op1", Started: 1}, nil
-}
-func (f *fakeQuicBaaSServer) GetRebalanceProgress(context.Context, *pb.GetRebalanceProgressRequest) (*pb.GetRebalanceProgressResponse, error) {
-	if err := f.e(); err != nil {
-		return nil, err
-	}
-	return &pb.GetRebalanceProgressResponse{OperationId: "op1", Status: "running", PercentComplete: 50, ShardsMoved: 1, TotalShards: 2, ElapsedTime: 5}, nil
-}
-
 // Health.
 func (f *fakeQuicBaaSServer) Health(context.Context, *pb.HealthRequest) (*pb.HealthResponse, error) {
 	if err := f.e(); err != nil {

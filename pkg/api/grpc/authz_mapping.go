@@ -347,14 +347,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.v1.QuicBaaS/Watch":          {"watch", "watch"},
 
 	// ---- quicbaas.v1.QuicBaaS: cluster admin ----
-	"/quicbaas.v1.QuicBaaS/ClusterStatus":        {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/GetLeader":            {"admin", "status"},
 	"/quicbaas.v1.QuicBaaS/ListEntityTypes":      {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/AddNode":              {"admin", "add_member"},
-	"/quicbaas.v1.QuicBaaS/RemoveNode":           {"admin", "remove_member"},
-	"/quicbaas.v1.QuicBaaS/CreateShard":          {"admin", "start_shard"},
-	"/quicbaas.v1.QuicBaaS/RebalanceCluster":     {"rebalance", "execute"},
-	"/quicbaas.v1.QuicBaaS/GetRebalanceProgress": {"rebalance", "report"},
 	"/quicbaas.v1.QuicBaaS/MigrateData":          {"admin", "drain"},
 	"/quicbaas.v1.QuicBaaS/GetMigrationProgress": {"admin", "status"},
 	"/quicbaas.v1.QuicBaaS/ReplaceNode":          {"admin", "add_member"},

@@ -25,20 +25,6 @@ import (
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
 
-// RebalanceReport contains the result of a rebalance operation.
-type RebalanceReport struct {
-	StartTime       time.Time     `json:"start_time"`
-	EndTime         time.Time     `json:"end_time"`
-	Duration        time.Duration `json:"duration"`
-	MovesCompleted  int           `json:"moves_completed"`
-	MovesFailed     int           `json:"moves_failed"`
-	KeysRebalanced  int64         `json:"keys_rebalanced"`
-	BytesRebalanced int64         `json:"bytes_rebalanced"`
-	ImbalanceBefore float64       `json:"imbalance_before"`
-	ImbalanceAfter  float64       `json:"imbalance_after"`
-	Errors          []string      `json:"errors,omitempty"`
-}
-
 // NodeStatus represents the health status of a cluster node.
 type NodeStatus int
 

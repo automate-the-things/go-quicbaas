@@ -115,21 +115,6 @@ func TestQueryOperator_Constants(t *testing.T) {
 	}
 }
 
-func TestNodeState_Constants(t *testing.T) {
-	if NodeStateUnknown != 0 {
-		t.Errorf("expected NodeStateUnknown=0, got %d", NodeStateUnknown)
-	}
-	if NodeStateHealthy != 1 {
-		t.Errorf("expected NodeStateHealthy=1, got %d", NodeStateHealthy)
-	}
-	if NodeStateUnhealthy != 2 {
-		t.Errorf("expected NodeStateUnhealthy=2, got %d", NodeStateUnhealthy)
-	}
-	if NodeStateLeaving != 3 {
-		t.Errorf("expected NodeStateLeaving=3, got %d", NodeStateLeaving)
-	}
-}
-
 func TestKeyAlgorithm_Constants(t *testing.T) {
 	if AlgorithmAES256GCM != 0 {
 		t.Errorf("expected AlgorithmAES256GCM=0, got %d", AlgorithmAES256GCM)
@@ -205,27 +190,6 @@ func TestAggregateFunction_Constants(t *testing.T) {
 	}
 	if AggregateCount != 5 {
 		t.Errorf("expected AggregateCount=5, got %d", AggregateCount)
-	}
-}
-
-func TestClusterStatus_Fields(t *testing.T) {
-	status := &ClusterStatus{
-		ClusterID: "cluster-1",
-		LeaderID:  "node-1",
-		Members: []ClusterMember{
-			{ID: "node-1", Name: "primary", Address: "localhost:50051", IsLeader: true, Healthy: true},
-		},
-		Healthy: true,
-	}
-
-	if status.ClusterID != "cluster-1" {
-		t.Error("ClusterID not set correctly")
-	}
-	if len(status.Members) != 1 {
-		t.Error("Members not set correctly")
-	}
-	if !status.Healthy {
-		t.Error("Healthy not set correctly")
 	}
 }
 

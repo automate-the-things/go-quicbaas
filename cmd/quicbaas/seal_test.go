@@ -28,7 +28,6 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
-	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -792,47 +791,6 @@ func TestClusterStatusCommand_WithMock(t *testing.T) {
 	})
 }
 
-func TestPrintClusterStatusTableCLI_AllBranches(t *testing.T) {
-	cleanup := setupCoverageTestLogger(t)
-	defer cleanup()
-
-	t.Run("LeaderAndFollower", func(t *testing.T) {
-		now := time.Now()
-		status := &cli.ClusterStatusResponse{
-			Healthy:    true,
-			LeaderID:   1,
-			NodeCount:  2,
-			ReadyNodes: 2,
-			Nodes: []cli.NodeInfo{
-				{
-					NodeID:    1,
-					Address:   "localhost:50051",
-					IsLeader:  true,
-					IsHealthy: true,
-					LastSeen:  now,
-				},
-				{
-					NodeID:    2,
-					Address:   "localhost:50052",
-					IsLeader:  false,
-					IsHealthy: false,
-					LastSeen:  time.Time{},
-				},
-			},
-			RaftGroupInfo: []cli.RaftGroupInfo{
-				{
-					GroupID:     1,
-					LeaderID:    1,
-					MemberCount: 2,
-				},
-			},
-		}
-
-		err := printClusterStatusTableCLI(status)
-		assert.NoError(t, err)
-	})
-}
-
 // =============================================================================
 // Upgrade Command Coverage Tests
 // =============================================================================
@@ -1006,13 +964,7 @@ func TestCommandOutputWriters(t *testing.T) {
 		os.Stdout = w
 
 		// Write something
-		status := &cli.ClusterStatusResponse{
-			Healthy:    true,
-			LeaderID:   1,
-			NodeCount:  1,
-			ReadyNodes: 1,
-		}
-		printErr := printClusterStatusJSON(status)
+		printErr := printClusterStatusJSON(os.Stdout, &clusterStatusView{ShardID: 1, LeaderID: 1, HasLeader: true})
 		assert.NoError(t, printErr)
 
 		// Restore stdout and read output
@@ -1021,7 +973,7 @@ func TestCommandOutputWriters(t *testing.T) {
 
 		var buf bytes.Buffer
 		io.Copy(&buf, r)
-		assert.Contains(t, buf.String(), "healthy")
+		assert.Contains(t, buf.String(), "has_leader")
 	})
 }
 

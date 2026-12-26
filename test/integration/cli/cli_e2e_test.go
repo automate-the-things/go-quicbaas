@@ -758,8 +758,8 @@ func TestCLIClusterStatus(t *testing.T) {
 	t.Logf("Cluster status table output: %s", output)
 
 	// Verify expected content in table output
-	assert.Contains(t, output, "CLUSTER STATUS", "Should contain cluster status header")
-	assert.Contains(t, output, "Health:", "Should contain health field")
+	assert.Contains(t, output, "REPLICA", "Should contain the replica table header")
+	assert.Contains(t, output, "Leader:", "Should contain the leader field")
 
 	// Test JSON output
 	outputJSON, err := runCommand(ctx, binary, "cluster", "status",
@@ -777,8 +777,9 @@ func TestCLIClusterStatus(t *testing.T) {
 	require.NoError(t, err, "Cluster status output should be valid JSON: %s", jsonContent)
 
 	// Verify expected fields exist in the response (snake_case per API convention)
-	assert.Contains(t, clusterStatus, "healthy", "JSON should contain healthy field")
-	assert.Contains(t, clusterStatus, "node_count", "JSON should contain node_count field")
+	assert.Contains(t, clusterStatus, "shard_id", "JSON should contain shard_id field")
+	assert.Contains(t, clusterStatus, "has_leader", "JSON should contain has_leader field")
+	assert.Contains(t, clusterStatus, "members", "JSON should contain members field")
 }
 
 // =============================================================================

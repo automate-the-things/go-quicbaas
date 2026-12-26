@@ -475,8 +475,6 @@ func (m *mockSDKClientForMCP) Transaction() quicbaas.TransactionClient { return 
 
 func (m *mockSDKClientForMCP) Query() quicbaas.QueryClient { return nil }
 
-func (m *mockSDKClientForMCP) Cluster() quicbaas.ClusterClient { return nil }
-
 func (m *mockSDKClientForMCP) Health() quicbaas.HealthClient { return nil }
 
 func (m *mockSDKClientForMCP) Operations() quicbaas.OperationsClient { return nil }

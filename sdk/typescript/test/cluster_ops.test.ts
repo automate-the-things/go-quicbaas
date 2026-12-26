@@ -3,8 +3,9 @@
 //
 // This file is part of go-quicbaas.
 //
-// Tests for the cluster leader, rebalance and migration methods of
-// RestClusterClient: each asserts the URL, HTTP method and body sent.
+// Tests for RestClusterClient: the membership methods over go-qrdb's own
+// routes and the migration methods; each asserts the URL, HTTP method and
+// body sent.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest';
@@ -43,83 +44,118 @@ function lastCall(): { url: string; method: string; body: unknown } {
 const base = 'http://localhost';
 const now = '2026-11-12T00:00:00Z';
 
-describe('RestClusterClient cluster operations', () => {
-  it('leader GETs /api/v1/cluster/leader', async () => {
+describe('RestClusterClient membership through go-qrdb routes', () => {
+  it('status GETs /status and returns the node status', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(200, {
-        leader: {
-          node_id: 1,
-          address: 'a:1',
-          raft_address: 'a:2',
-          is_leader: true,
-          health_status: 'healthy',
-          version: 'v1',
-          uptime_seconds: 5,
-        },
-        timestamp: now,
+        node_id: 'node-1',
+        raft_address: 'n1:7000',
+        is_leader: true,
+        leader_id: 1,
+        shard_count: 1,
+        is_draining: false,
+        shards: [
+          {
+            shard_id: 1,
+            replica_id: 1,
+            leader_id: 1,
+            term: 3,
+            is_leader: true,
+            is_observer: false,
+            is_witness: false,
+            nodes: { '1': 'n1:7000', '2': 'n2:7000' },
+            health: 'healthy',
+          },
+        ],
       }),
     );
-    const res = await new RestClient(base).cluster.leader();
-    expect(lastCall()).toEqual({ url: `${base}/api/v1/cluster/leader`, method: 'GET', body: undefined });
-    expect(res.leader.node_id).toBe(1);
+    const res = await new RestClient(base).cluster.status();
+    expect(lastCall()).toEqual({ url: `${base}/status`, method: 'GET', body: undefined });
+    expect(res.node_id).toBe('node-1');
+    expect(res.shards[0].health).toBe('healthy');
+    expect(Object.keys(res.shards[0].nodes)).toHaveLength(2);
   });
 
-  it('shardLeader GETs /api/v1/cluster/leader/{shardID}', async () => {
-    fetchMock.mockResolvedValue(jsonResponse(200, { shard_id: 7, leader_id: 2, valid: true }));
-    const res = await new RestClient(base).cluster.shardLeader(7);
-    expect(lastCall()).toEqual({ url: `${base}/api/v1/cluster/leader/7`, method: 'GET', body: undefined });
-    expect(res.leader_id).toBe(2);
-  });
-
-  it('startRebalance POSTs the request to /api/v1/cluster/rebalance/', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse(202, { operation_id: 'op1', started: true, status: 'running', timestamp: now }),
-    );
-    const res = await new RestClient(base).cluster.startRebalance({ strategy: 'even', target_shard_count: 4 });
-    const call = lastCall();
-    expect(call.url).toBe(`${base}/api/v1/cluster/rebalance/`);
-    expect(call.method).toBe('POST');
-    expect(JSON.parse(call.body as string)).toEqual({ strategy: 'even', target_shard_count: 4 });
-    expect(res.operation_id).toBe('op1');
-  });
-
-  it('startRebalance with no request sends {}', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse(202, { operation_id: 'op1', started: true, status: 'running', timestamp: now }),
-    );
-    await new RestClient(base).cluster.startRebalance();
-    const call = lastCall();
-    expect(call.url).toBe(`${base}/api/v1/cluster/rebalance/`);
-    expect(call.method).toBe('POST');
-    expect(call.body).toBe('{}');
-  });
-
-  it('rebalanceStatus GETs the status, with and without an encoded operation_id', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse(200, { status: 'idle', percent_complete: 0, elapsed_time: 0, timestamp: now }),
-    );
-    const client = new RestClient(base);
-    await client.cluster.rebalanceStatus();
-    expect(lastCall()).toEqual({ url: `${base}/api/v1/cluster/rebalance/status`, method: 'GET', body: undefined });
-    await client.cluster.rebalanceStatus('op 1/&x');
-    expect(lastCall().url).toBe(`${base}/api/v1/cluster/rebalance/status?operation_id=op%201%2F%26x`);
-  });
-
-  it('rebalancePlan GETs /api/v1/cluster/rebalance/plan', async () => {
+  it('status turns a null shards list into []', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(200, {
-        current_shards: 2,
-        target_shards: 4,
-        strategy: 'even',
-        estimated_time: 1000,
-        timestamp: now,
+        node_id: 'node-1',
+        raft_address: 'n1:7000',
+        is_leader: false,
+        leader_id: 0,
+        shard_count: 0,
+        is_draining: false,
+        shards: null,
       }),
     );
-    const res = await new RestClient(base).cluster.rebalancePlan();
-    expect(lastCall()).toEqual({ url: `${base}/api/v1/cluster/rebalance/plan`, method: 'GET', body: undefined });
-    expect(res.target_shards).toBe(4);
+    const res = await new RestClient(base).cluster.status();
+    expect(res.shards).toEqual([]);
   });
 
+  it('peers GETs /peers and turns null lists into []', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, {
+        shards: [
+          {
+            shard_id: 1,
+            leader_id: 2,
+            peers: [
+              { replica_id: 1, address: 'n1:7000', is_leader: false },
+              { replica_id: 2, address: 'n2:7000', is_leader: true },
+            ],
+          },
+          { shard_id: 2, leader_id: 0, peers: null },
+        ],
+      }),
+    );
+    const res = await new RestClient(base).cluster.peers();
+    expect(lastCall()).toEqual({ url: `${base}/peers`, method: 'GET', body: undefined });
+    expect(res.shards[0].peers.find((p) => p.is_leader)?.replica_id).toBe(2);
+    expect(res.shards[1].peers).toEqual([]);
+  });
+
+  it('topology GETs /admin/topology', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, {
+        node_id: 'node-1',
+        raft_address: 'n1:7000',
+        shard_count: 1,
+        shards: [{ shard_id: 1, replica_id: 1, is_leader: true, leader_id: 1, nodes: { '1': 'n1:7000' } }],
+      }),
+    );
+    const res = await new RestClient(base).cluster.topology();
+    expect(lastCall()).toEqual({ url: `${base}/admin/topology`, method: 'GET', body: undefined });
+    expect(res.shards[0].nodes['1']).toBe('n1:7000');
+  });
+
+  it('addMember POSTs the request to /membership/add', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { status: 'ok' }));
+    const req = { shard_id: 1, replica_id: 4, address: 'n4:7000', identity: 'spiffe://x/n4' };
+    const res = await new RestClient(base).cluster.addMember(req);
+    const call = lastCall();
+    expect(call.url).toBe(`${base}/membership/add`);
+    expect(call.method).toBe('POST');
+    expect(JSON.parse(call.body as string)).toEqual(req);
+    expect(res.status).toBe('ok');
+  });
+
+  it('removeMember POSTs the request to /membership/remove', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { status: 'ok' }));
+    const req = { shard_id: 1, replica_id: 4 };
+    await new RestClient(base).cluster.removeMember(req);
+    const call = lastCall();
+    expect(call.url).toBe(`${base}/membership/remove`);
+    expect(call.method).toBe('POST');
+    expect(JSON.parse(call.body as string)).toEqual(req);
+  });
+
+  it('status rejects with the status on a 403', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(403, { error: 'permission denied' }));
+    await expect(new RestClient(base).cluster.status()).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('RestClusterClient migrations', () => {
   it('startMigration POSTs the request to /api/v1/cluster/migrate/', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(202, {

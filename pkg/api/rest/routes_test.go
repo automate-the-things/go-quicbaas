@@ -186,11 +186,13 @@ import (
 // PLUS 5 for the OpenTofu http state backend (GET, POST, DELETE, LOCK and
 // UNLOCK /api/v1/state/{name}, stateBackendRouteSpecs, go-quicbaas#3548)
 // under objstore:get, objstore:put and objstore:delete.
+// MINUS 11 for the removed cluster status, shards, leader, nodes and
+// rebalance routes; go-qrdb's cluster services replace them.
 // MINUS 7 for the path-addressed DEK routes (/api/v1/kms/deks…), retired by
 // row #1653 (R4, owner decision 2026-12-09).
 // MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
 // and POST /v1/barrier/shamir/initialize), removed by #1830.
-const baseRouteTableSize = 702
+const baseRouteTableSize = 691
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

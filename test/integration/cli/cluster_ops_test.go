@@ -182,16 +182,15 @@ func RebalanceStartCommand() CommandDef {
 	}
 }
 
-// RebalanceStartWithOptionsCommand returns a command to start rebalancing with custom options.
-func RebalanceStartWithOptionsCommand(targetImbalance float64, maxConcurrent int, minKeys int64, rateLimit int) CommandDef {
+// RebalanceStartWithOptionsCommand returns a command to rebalance with a
+// target imbalance (a fraction 0..1) and a cap on the plan's moves.
+func RebalanceStartWithOptionsCommand(targetImbalance float64, maxMoves int) CommandDef {
 	return CommandDef{
 		Name: "rebalance start with options",
 		Args: []string{
 			"rebalance", "start",
 			"--target-imbalance", fmt.Sprintf("%.2f", targetImbalance),
-			"--max-concurrent", fmt.Sprintf("%d", maxConcurrent),
-			"--min-keys", fmt.Sprintf("%d", minKeys),
-			"--rate-limit", fmt.Sprintf("%d", rateLimit),
+			"--max-moves", fmt.Sprintf("%d", maxMoves),
 		},
 		ExpectSuccess:  true,
 		Timeout:        60 * time.Second,
@@ -205,40 +204,33 @@ func RebalanceStartDryRunCommand() CommandDef {
 		Name:           "rebalance start dry-run",
 		Args:           []string{"rebalance", "start", "--dry-run"},
 		ExpectSuccess:  true,
+		ExpectOutput:   []string{"Rebalance Plan"},
 		Timeout:        30 * time.Second,
 		SkipTransports: rebalanceTransportsToSkip,
 	}
 }
 
-// RebalanceStartFollowCommand returns a command to start rebalancing and follow progress.
-func RebalanceStartFollowCommand() CommandDef {
+// RebalanceStatusCommand returns a command to show the cluster's imbalance
+// report.
+func RebalanceStatusCommand() CommandDef {
 	return CommandDef{
-		Name:           "rebalance start follow",
-		Args:           []string{"rebalance", "start", "--follow"},
+		Name:           "rebalance status",
+		Args:           []string{"rebalance", "status"},
 		ExpectSuccess:  true,
-		Timeout:        300 * time.Second,
-		SkipTransports: rebalanceTransportsToSkip,
-	}
-}
-
-// RebalanceStatusCommand returns a command to check rebalance progress.
-func RebalanceStatusCommand(operationID string) CommandDef {
-	return CommandDef{
-		Name:           fmt.Sprintf("rebalance status %s", operationID),
-		Args:           []string{"rebalance", "status", "--operation", operationID},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{operationID},
+		ExpectOutput:   []string{"Imbalance score"},
 		Timeout:        15 * time.Second,
 		SkipTransports: rebalanceTransportsToSkip,
 	}
 }
 
-// RebalanceStatusJSONCommand returns a command to check rebalance progress with JSON output.
-func RebalanceStatusJSONCommand(operationID string) CommandDef {
+// RebalanceStatusJSONCommand returns a command to show the cluster's
+// imbalance report as JSON.
+func RebalanceStatusJSONCommand() CommandDef {
 	return CommandDef{
-		Name:           fmt.Sprintf("rebalance status %s json", operationID),
-		Args:           []string{"rebalance", "status", "--operation", operationID, "--output", "json"},
+		Name:           "rebalance status json",
+		Args:           []string{"rebalance", "status", "--output", "json"},
 		ExpectSuccess:  true,
+		ExpectOutput:   []string{"imbalance_score"},
 		Timeout:        15 * time.Second,
 		SkipTransports: rebalanceTransportsToSkip,
 	}
@@ -256,21 +248,26 @@ func RebalancePlanCommand() CommandDef {
 }
 
 // RebalancePlanWithOptionsCommand returns a command to show rebalance plan with custom options.
-func RebalancePlanWithOptionsCommand(targetImbalance float64) CommandDef {
+func RebalancePlanWithOptionsCommand(targetImbalance float64, maxMoves int) CommandDef {
 	return CommandDef{
-		Name:           "rebalance plan with options",
-		Args:           []string{"rebalance", "plan", "--target-imbalance", fmt.Sprintf("%.2f", targetImbalance)},
+		Name: "rebalance plan with options",
+		Args: []string{
+			"rebalance", "plan",
+			"--target-imbalance", fmt.Sprintf("%.2f", targetImbalance),
+			"--max-moves", fmt.Sprintf("%d", maxMoves),
+		},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		SkipTransports: rebalanceTransportsToSkip,
 	}
 }
 
-// RebalanceStatusMissingOperationCommand returns a command that should fail due to missing operation ID.
-func RebalanceStatusMissingOperationCommand() CommandDef {
+// RebalanceTargetOutOfRangeCommand returns a command that must fail: the
+// target imbalance is a fraction 0..1.
+func RebalanceTargetOutOfRangeCommand() CommandDef {
 	return CommandDef{
-		Name:           "rebalance status missing operation",
-		Args:           []string{"rebalance", "status"},
+		Name:           "rebalance plan target out of range",
+		Args:           []string{"rebalance", "plan", "--target-imbalance", "5"},
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
 		SkipTransports: rebalanceTransportsToSkip,
@@ -466,7 +463,7 @@ func NodeErrorSuite() []CommandDef {
 // RebalanceErrorSuite returns error case commands for rebalance operations.
 func RebalanceErrorSuite() []CommandDef {
 	return []CommandDef{
-		RebalanceStatusMissingOperationCommand(),
+		RebalanceTargetOutOfRangeCommand(),
 	}
 }
 
@@ -686,7 +683,7 @@ func TestRebalanceStartWithOptions(t *testing.T) {
 	RunForAllTransports(t, "RebalanceStartWithOptions", func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		cmd := RebalanceStartWithOptionsCommand(0.05, 4, 500, 5120)
+		cmd := RebalanceStartWithOptionsCommand(0.05, 4)
 		runner.RunAndAssert(cmd)
 	})
 }
@@ -716,91 +713,26 @@ func TestRebalancePlanWithOptions(t *testing.T) {
 	RunForAllTransports(t, "RebalancePlanWithOptions", func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		cmd := RebalancePlanWithOptionsCommand(0.08)
+		cmd := RebalancePlanWithOptionsCommand(0.08, 2)
 		runner.RunAndAssert(cmd)
 	})
 }
 
-// TestRebalanceStatus tests checking rebalance progress.
+// TestRebalanceStatus tests showing the cluster's imbalance report.
 func TestRebalanceStatus(t *testing.T) {
 	RunForAllTransports(t, "RebalanceStatus", func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		// First start a rebalance to get an operation ID
-		startCmd := RebalanceStartCommand()
-		stdout, stderr, err := runner.Run(startCmd)
-
-		if err != nil {
-			t.Logf("Rebalance start failed: stdout=%s stderr=%s err=%v", stdout, stderr, err)
-			// Even if start failed, verify that the status command with a placeholder
-			// returns an error (not a crash), proving the SDK transport path works.
-			statusCmd := RebalanceStatusCommand("test-operation")
-			statusStdout, statusStderr, statusErr := runner.Run(statusCmd)
-			// The status command should execute without crashing; we accept any result
-			// since the operation ID may not exist.
-			t.Logf("Status command result: stdout=%s stderr=%s err=%v",
-				statusStdout, statusStderr, statusErr)
-			return
-		}
-
-		// Parse operation ID from start output.
-		// The CLI prints: "Rebalance operation started: <operation_id>"
-		operationID := ""
-		for _, line := range strings.Split(stdout, "\n") {
-			if strings.Contains(line, "Rebalance operation started:") {
-				parts := strings.SplitN(line, ":", 2)
-				if len(parts) == 2 {
-					operationID = strings.TrimSpace(parts[1])
-				}
-			}
-		}
-
-		if operationID == "" {
-			t.Logf("Could not parse operation ID from start output, using placeholder")
-			operationID = "test-operation"
-		}
-
-		// Check rebalance status with the extracted operation ID
-		statusCmd := RebalanceStatusCommand(operationID)
-		statusStdout, statusStderr, statusErr := runner.Run(statusCmd)
-		t.Logf("Rebalance status: stdout=%s stderr=%s err=%v",
-			statusStdout, statusStderr, statusErr)
-
-		// The status output should contain the operation ID
-		if operationID != "test-operation" && statusErr == nil {
-			if !strings.Contains(statusStdout, operationID) {
-				t.Errorf("[%s] rebalance status output should contain operation ID %q, got: %s",
-					runner.transport, operationID, statusStdout)
-			}
-		}
+		runner.RunAndAssert(RebalanceStatusCommand())
 	})
 }
 
-// TestRebalanceStatusJSON tests checking rebalance progress with JSON output.
+// TestRebalanceStatusJSON tests showing the cluster's imbalance report as JSON.
 func TestRebalanceStatusJSON(t *testing.T) {
 	RunForAllTransports(t, "RebalanceStatusJSON", func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		// Start a rebalance first to get a valid operation ID
-		startCmd := RebalanceStartCommand()
-		stdout, _, err := runner.Run(startCmd)
-
-		operationID := "test-operation"
-		if err == nil {
-			for _, line := range strings.Split(stdout, "\n") {
-				if strings.Contains(line, "Rebalance operation started:") {
-					parts := strings.SplitN(line, ":", 2)
-					if len(parts) == 2 {
-						operationID = strings.TrimSpace(parts[1])
-					}
-				}
-			}
-		}
-
-		cmd := RebalanceStatusJSONCommand(operationID)
-		statusStdout, statusStderr, statusErr := runner.Run(cmd)
-		t.Logf("Rebalance status JSON: stdout=%s stderr=%s err=%v",
-			statusStdout, statusStderr, statusErr)
+		runner.RunAndAssert(RebalanceStatusJSONCommand())
 	})
 }
 
@@ -1072,7 +1004,7 @@ func TestAllClusterOpsErrors(t *testing.T) {
 		errorCommands := []CommandDef{
 			NodeAddMissingArgsCommand(),
 			NodeRemoveNonexistentCommand(),
-			RebalanceStatusMissingOperationCommand(),
+			RebalanceTargetOutOfRangeCommand(),
 			UpgradeStartMissingVersionCommand(),
 		}
 		runner.RunSuite(errorCommands)

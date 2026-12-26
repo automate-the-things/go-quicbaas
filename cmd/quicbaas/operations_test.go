@@ -78,18 +78,14 @@ func TestRebalanceCommands(t *testing.T) {
 		// Verify command-specific flags exist (--address and --timeout are global flags from main.go)
 		assert.NotNil(t, cmd.Flags().Lookup("dry-run"))
 		assert.NotNil(t, cmd.Flags().Lookup("target-imbalance"))
-		assert.NotNil(t, cmd.Flags().Lookup("max-concurrent"))
-		assert.NotNil(t, cmd.Flags().Lookup("min-keys"))
-		assert.NotNil(t, cmd.Flags().Lookup("rate-limit"))
+		assert.NotNil(t, cmd.Flags().Lookup("max-moves"))
 		assert.NotNil(t, cmd.Flags().Lookup("output"))
-		assert.NotNil(t, cmd.Flags().Lookup("follow"))
 	})
 
 	t.Run("RebalanceStatusFlagsExist", func(t *testing.T) {
 		cmd := newRebalanceStatusCommand()
 
 		// Verify command-specific flags exist (--address and --timeout are global flags from main.go)
-		assert.NotNil(t, cmd.Flags().Lookup("operation"))
 		assert.NotNil(t, cmd.Flags().Lookup("output"))
 	})
 
@@ -505,48 +501,6 @@ func TestDisplayFunctions(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	t.Run("DisplayRebalanceReport", func(t *testing.T) {
-		report := &RebalanceReport{
-			StartTime:       time.Now().Add(-10 * time.Minute),
-			EndTime:         time.Now(),
-			Duration:        10 * time.Minute,
-			MovesCompleted:  5,
-			MovesFailed:     0,
-			KeysRebalanced:  5000,
-			BytesRebalanced: 5242880,
-			ImbalanceBefore: 0.25,
-			ImbalanceAfter:  0.05,
-			Errors:          []string{},
-		}
-
-		// Test table format
-		oldStdout := os.Stdout
-		r, w, _ := os.Pipe()
-		os.Stdout = w
-
-		err := displayRebalanceReport(report, "table")
-
-		w.Close()
-		os.Stdout = oldStdout
-		var buf bytes.Buffer
-		buf.ReadFrom(r)
-
-		assert.NoError(t, err)
-
-		// Test JSON format
-		r, w, _ = os.Pipe()
-		os.Stdout = w
-
-		err = displayRebalanceReport(report, "json")
-
-		w.Close()
-		os.Stdout = oldStdout
-		buf.Reset()
-		buf.ReadFrom(r)
-
-		assert.NoError(t, err)
-	})
-
 	t.Run("UpgradeCommandFlagsExist", func(t *testing.T) {
 		// Test upgrade start command flags
 		startCmd := newUpgradeStartCommand()
@@ -570,13 +524,6 @@ func TestDisplayFunctions(t *testing.T) {
 func TestOutputFormatErrors(t *testing.T) {
 	testLog := createTestLogger(t)
 	log = testLog
-
-	t.Run("InvalidRebalanceOutputFormat", func(t *testing.T) {
-		report := &RebalanceReport{}
-		err := displayRebalanceReport(report, "invalid")
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "unsupported output format")
-	})
 
 	t.Run("InvalidUpgradeOutputFormat", func(t *testing.T) {
 		resp := &pb.GetUpgradeStatusResponse{
