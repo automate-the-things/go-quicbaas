@@ -2472,6 +2472,37 @@ jobs:
       - name: Code review workflow tests (v5.19.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
+      # go-quicbaas (#4316): in a merge group preflight runs on a merge queue
+      # runner, which has no shellcheck; the next step needs it. The pins are
+      # the Makefile's own (pkg/version/toolchain.mk, which it includes).
+      # python3 unpacks the tarball, as the runner may have no xz.
+      - name: Install shellcheck when the runner has none (#4316)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: |
+          set -euo pipefail
+          if command -v shellcheck; then exit 0; fi
+          pin() {
+            local v
+            v=$(sed -n "s/^$1 := //p" pkg/version/toolchain.mk)
+            [ -n "$v" ] || { echo "::error::$1 is missing from pkg/version/toolchain.mk" >&2; exit 1; }
+            printf '%s' "$v"
+          }
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) digest=$(pin SHELLCHECK_SHA256_X86_64) ;;
+            aarch64) digest=$(pin SHELLCHECK_SHA256_AARCH64) ;;
+            *) echo "::error::no shellcheck pin for $arch"; exit 1 ;;
+          esac
+          version=$(pin SHELLCHECK_VERSION)
+          dir="${RUNNER_TEMP:?}/shellcheck-install"
+          mkdir -p "$dir"
+          tarball="shellcheck-$version.linux.$arch.tar.xz"
+          curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-delay 5 --retry-all-errors \
+            -o "$dir/$tarball" "https://github.com/koalaman/shellcheck/releases/download/$version/$tarball"
+          echo "$digest  $dir/$tarball" | sha256sum -c -
+          python3 -I -m tarfile -e "$dir/$tarball" "$dir"
+          "$dir/shellcheck-$version/shellcheck" --version
+          echo "$dir/shellcheck-$version" >> "$GITHUB_PATH"
       - name: Claude review workflow tests (code-review-claude v1.3.2)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml

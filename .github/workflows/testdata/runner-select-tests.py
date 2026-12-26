@@ -73,16 +73,21 @@ also fails a case whose curl command line carries the token.
      the hosted share, the caps and the other events' self-hosted jobs say.
      Hosted is the overflow, only when a job that asks for the queue label has
      waited past OW and longer than the oldest queued hosted job. No label, or
-     another event: unchanged.
+     another event: unchanged. #4316: such a runner has no shellcheck, so
+     preflight installs the pinned release before the step that needs it,
+     and fails on a wrong digest or a failed download.
 
 Run: python3 -I software/templates/github-actions/testdata/runner-select-tests.py
 """
+import hashlib
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -685,6 +690,95 @@ case("S7 merge_group, an old queue job in progress is no wait: the queue lists",
      pool(extra=[jobj(101, "in_progress", QB2, 9000)]), Q_SELF, Q_SELF_D, [MF], [MO], **MQ)
 case("S8 pull request, the queue label set, hosted below its share: hosted first, as before",
      pool(h=2), HOSTED, HOSTED, [HF], [MF, MO], event="pull_request", head="o/r", ref="refs/pull/7/merge", ql="merge-queue")
+
+# The preflight step that gives a merge queue runner shellcheck (#4316). Its
+# run block is read out of ci.yml and runs against a fake curl, a fake
+# release tarball and pins that exist in no other file, on a PATH that has no
+# shellcheck unless the case adds one.
+SC_STEP = "      - name: Install shellcheck when the runner has none (#4316)\n"
+SC_USER = "testdata/code-review-claude-v111-tests.py"
+SC_CURL = r"""#!/usr/bin/env python3
+import os, shutil, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(" ".join(args) + "\n")
+if os.environ["FAKE_CURL_RC"] != "0":
+    sys.exit(int(os.environ["FAKE_CURL_RC"]))
+shutil.copyfile(os.environ["FAKE_TARBALL"], args[args.index("-o") + 1])
+"""
+
+
+def check(label, ok, detail=""):
+    global FAILS
+    print(f"{'PASS' if ok else 'FAIL'}  {label}")
+    if not ok:
+        FAILS += 1
+        if detail:
+            print("      " + detail.replace("\n", "\n      "))
+
+
+def sc_install(body, arch="x86_64", bad_digest=False, curl_rc=0, present=False):
+    """(rc, output, curl's command lines, what the step put on PATH prints)."""
+    with tempfile.TemporaryDirectory() as t:
+        d = pathlib.Path(t)
+        for sub in ("bin", "tmp", "repo/pkg/version", "src/shellcheck-v9.8.7"):
+            (d / sub).mkdir(parents=True)
+        tool = d / "src/shellcheck-v9.8.7/shellcheck"
+        tool.write_text("#!/bin/sh\necho fake-shellcheck-9.8.7\n")
+        tool.chmod(0o755)
+        tarball = d / "release.tar.xz"
+        with tarfile.open(tarball, "w:xz") as tf:
+            tf.add(tool.parent, tool.parent.name)
+        good = hashlib.sha256(tarball.read_bytes()).hexdigest()
+        # Only this machine's digest is the tarball's: the other one is wrong.
+        pins = {a: good if a == arch and not bad_digest else "0" * 64 for a in ("x86_64", "aarch64")}
+        (d / "repo/pkg/version/toolchain.mk").write_text(
+            "SHELLCHECK_VERSION := v9.8.7\n"
+            f"SHELLCHECK_SHA256_X86_64 := {pins['x86_64']}\nSHELLCHECK_SHA256_AARCH64 := {pins['aarch64']}\n")
+        for name in ("bash", "sh", "env", "sed", "mkdir", "sha256sum", "python3"):
+            (d / "bin" / name).symlink_to(shutil.which(name) or fatal(f"no {name} on PATH"))
+        fakes = {"curl": SC_CURL, "uname": f"#!/bin/sh\necho {arch}\n"}
+        if present:
+            fakes["shellcheck"] = "#!/bin/sh\n"
+        for name, text in fakes.items():
+            (d / "bin" / name).write_text(text)
+            (d / "bin" / name).chmod(0o755)
+        for name in ("log", "path"):
+            (d / name).write_text("")
+        env = dict(PATH=str(d / "bin"), RUNNER_TEMP=str(d / "tmp"), GITHUB_PATH=str(d / "path"),
+                   FAKE_LOG=str(d / "log"), FAKE_TARBALL=str(tarball), FAKE_CURL_RC=str(curl_rc))
+        p = subprocess.run(["bash", "-e", "-c", body], cwd=d / "repo", env=env, capture_output=True, text=True, timeout=60)
+        added = (d / "path").read_text().split("\n")[:-1]
+        got = [subprocess.run([a + "/shellcheck"], capture_output=True, text=True).stdout.strip() for a in added]
+        return p.returncode, p.stdout + p.stderr, (d / "log").read_text(), got
+
+
+PREFLIGHT = re.search(r"(?ms)^  preflight:\n.*?(?=^  [\w-]+:\n)", WORKFLOW.read_text()).group(0)
+sc_found = PREFLIGHT.count(SC_STEP) == 1
+check("S9 preflight installs shellcheck, in one step before the step that runs code-review-claude-v111-tests.py",
+      sc_found and SC_USER in PREFLIGHT and PREFLIGHT.index(SC_STEP) < PREFLIGHT.index(SC_USER))
+if sc_found:
+    sc_text = re.split(r"(?m)^      (?:- |#)", PREFLIGHT.split(SC_STEP, 1)[1], maxsplit=1)[0]
+    sc_if, sc_body = sc_text.split("        run: |\n", 1)
+    sc_body = re.sub(r"(?m)^ {10}", "", sc_body)
+    check("S10 the install step runs whenever its neighbours do, and may not fail softly",
+          "if: ${{ steps.guard.outputs.verdict != 'held' }}" in sc_if and "continue-on-error" not in sc_text, sc_if)
+    check("S11 the install step holds no copy of a pin",
+          not re.search(r"[0-9a-f]{64}|v\d+\.\d+\.\d+", sc_body), sc_body)
+    for sc_arch in ("x86_64", "aarch64"):
+        rc, out, log, got = sc_install(sc_body, arch=sc_arch)
+        check(f"S12 {sc_arch}, no shellcheck: the pinned release, checked against its digest, goes on PATH",
+              rc == 0 and got == ["fake-shellcheck-9.8.7"]
+              and f"/v9.8.7/shellcheck-v9.8.7.linux.{sc_arch}.tar.xz" in log
+              and all(o in log for o in ("--retry ", "--connect-timeout ", "--max-time ")), out + log)
+    rc, out, log, got = sc_install(sc_body, bad_digest=True)
+    check("S13 a wrong digest fails the step and puts nothing on PATH", rc != 0 and log and not got, out)
+    rc, out, log, got = sc_install(sc_body, curl_rc=22)
+    check("S14 a failed download fails the step and puts nothing on PATH", rc != 0 and log and not got, out)
+    rc, out, log, got = sc_install(sc_body, arch="riscv64")
+    check("S15 a machine without a pin fails the step with no download", rc != 0 and not log and not got, out)
+    rc, out, log, got = sc_install(sc_body, present=True)
+    check("S16 shellcheck is on PATH: no download, PATH unchanged", rc == 0 and not log and not got, out)
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)
