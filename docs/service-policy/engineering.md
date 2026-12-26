@@ -48,6 +48,7 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | Kind | Decides | Subject | Enforced at |
 |---|---|---|---|
 | `admission` | Whether an image may launch: signed, with provenance, listed in the reference values; the audited allow-unsigned exception | a launch | the node agent, before the container starts |
+| `intake` | Whether a project's queue admits new work: `open` leaves the project's park state in charge, `closed` refuses new tasks and jobs. Named by the project ID. Documents put under `admission` before this kind existed are read for the same project when no `intake` document is stored, and decide the same way | a project | the agent service's task dispatch and job start |
 | `sandbox` | The sandbox mode of a spawn | a spawn request | the orchestrator |
 | `sandbox-network` | The container network mode of an agent sandbox | a spawn request | the orchestrator |
 | `mount` | Which mounts a container may carry | a launch | the node agent |
