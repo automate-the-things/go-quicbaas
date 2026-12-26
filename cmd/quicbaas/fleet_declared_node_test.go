@@ -65,6 +65,30 @@ func (f *fakeDeclaredNodeClient) DeleteFleetNodeDeclaration(_ context.Context, r
 // The CLI's own client carries the verbs.
 var _ fleetDeclaredNodeClient = (*sdkOrchestratorClient)(nil)
 
+// The desktop build hands the shared mock to code that takes the whole SDK
+// client; this check fails every build when the mock misses a verb.
+var _ orchestratorSDK.Client = (*mockOrchestratorClient)(nil)
+
+// errMockNoDeclaredNodes is the shared mock's answer to each declaration
+// verb: the tests of the verbs use fakeDeclaredNodeClient.
+var errMockNoDeclaredNodes = stderrors.New("mockOrchestratorClient serves no fleet node declarations")
+
+func (m *mockOrchestratorClient) DeclareFleetNode(context.Context, *orchestratorSDK.DeclareFleetNodeRequest) (*orchestratorSDK.FleetNodeDeclaration, error) {
+	return nil, errMockNoDeclaredNodes
+}
+
+func (m *mockOrchestratorClient) GetFleetNodeDeclaration(context.Context, *orchestratorSDK.GetFleetNodeDeclarationRequest) (*orchestratorSDK.FleetNodeDeclaration, error) {
+	return nil, errMockNoDeclaredNodes
+}
+
+func (m *mockOrchestratorClient) ListFleetNodeDeclarations(context.Context, *orchestratorSDK.ListFleetNodeDeclarationsRequest) (*orchestratorSDK.ListFleetNodeDeclarationsResponse, error) {
+	return nil, errMockNoDeclaredNodes
+}
+
+func (m *mockOrchestratorClient) DeleteFleetNodeDeclaration(context.Context, *orchestratorSDK.DeleteFleetNodeDeclarationRequest) (*orchestratorSDK.DeleteFleetNodeDeclarationResponse, error) {
+	return nil, errMockNoDeclaredNodes
+}
+
 // runDeclaredNode runs `fleet declared-node <args>` on a fresh command tree,
 // so no flag value leaks between cases.
 func runDeclaredNode(t *testing.T, args ...string) error {
