@@ -22,8 +22,9 @@ import (
 	"time"
 )
 
-// All tests in this file use time.Sleep for goroutine synchronization,
-// making them integration tests rather than pure unit tests.
+// The tests in this file cross the manager's delivery goroutines, which makes
+// them integration tests rather than pure unit tests. A test waits for the
+// deliveries it expects, and sleeps only to see that none arrives.
 // The mockWatchStream helper is defined in testing.go for use by both
 // integration tests and benchmarks.
 
@@ -41,11 +42,8 @@ func TestWatchManagerExactMatch(t *testing.T) {
 	// Notify PUT event
 	mgr.NotifyPut([]byte("test-key"), nil, []byte("test-value"), 1, 1)
 
-	// Give event delivery time to complete
-	time.Sleep(50 * time.Millisecond)
-
 	// Verify event was delivered
-	responses := stream.getResponses()
+	responses := stream.waitForResponses(1, mockDeliveryTimeout)
 	if len(responses) != 1 {
 		t.Fatalf("Expected 1 response, got %d", len(responses))
 	}
@@ -117,13 +115,14 @@ func TestWatchManagerPrefixMatch(t *testing.T) {
 	// Notify event for key without matching prefix (should not match)
 	mgr.NotifyPut([]byte("/other/key"), nil, []byte("v3"), 3, 3)
 
-	// Give event delivery time to complete
-	time.Sleep(100 * time.Millisecond)
+	// A watch delivers in order, so once this event arrives, one for
+	// "/other/key" would have arrived before it.
+	mgr.NotifyPut([]byte("/config/last"), nil, []byte("v4"), 4, 4)
 
-	// Verify 2 events were delivered (matching prefix)
-	responses := stream.getResponses()
-	if len(responses) != 2 {
-		t.Fatalf("Expected 2 responses for prefix match, got %d", len(responses))
+	// Verify 3 events were delivered (matching prefix)
+	responses := stream.waitForResponses(3, mockDeliveryTimeout)
+	if len(responses) != 3 {
+		t.Fatalf("Expected 3 responses for prefix match, got %d", len(responses))
 	}
 
 	// Verify watch ID
@@ -133,20 +132,24 @@ func TestWatchManagerPrefixMatch(t *testing.T) {
 		}
 	}
 
-	// Verify first event
-	if len(responses[0].Events) != 1 {
-		t.Fatalf("Expected 1 event in first response, got %d", len(responses[0].Events))
+	// Verify each event, in the order of the notifications
+	want := []struct {
+		key, value string
+		revision   int64
+	}{
+		{"/config/app", "v1", 1},
+		{"/config/db", "v2", 2},
+		{"/config/last", "v4", 4},
 	}
-	if string(responses[0].Events[0].Kv.Key) != "/config/app" {
-		t.Errorf("Expected key '/config/app', got '%s'", string(responses[0].Events[0].Kv.Key))
-	}
-
-	// Verify second event
-	if len(responses[1].Events) != 1 {
-		t.Fatalf("Expected 1 event in second response, got %d", len(responses[1].Events))
-	}
-	if string(responses[1].Events[0].Kv.Key) != "/config/db" {
-		t.Errorf("Expected key '/config/db', got '%s'", string(responses[1].Events[0].Kv.Key))
+	for i, w := range want {
+		if len(responses[i].Events) != 1 {
+			t.Fatalf("Expected 1 event in response %d, got %d", i, len(responses[i].Events))
+		}
+		event := responses[i].Events[0]
+		if string(event.Kv.Key) != w.key || string(event.Kv.Value) != w.value || event.Revision != w.revision {
+			t.Errorf("Response %d is %s=%s at revision %d; want %s=%s at %d",
+				i, event.Kv.Key, event.Kv.Value, event.Revision, w.key, w.value, w.revision)
+		}
 	}
 }
 
@@ -164,11 +167,8 @@ func TestWatchManagerDeleteEvent(t *testing.T) {
 	// Notify DELETE event
 	mgr.NotifyDelete([]byte("test-key"), []byte("old-value"), 1, 1)
 
-	// Give event delivery time to complete
-	time.Sleep(50 * time.Millisecond)
-
 	// Verify event was delivered
-	responses := stream.getResponses()
+	responses := stream.waitForResponses(1, mockDeliveryTimeout)
 	if len(responses) != 1 {
 		t.Fatalf("Expected 1 response, got %d", len(responses))
 	}
@@ -216,9 +216,8 @@ func TestWatchManagerFilters(t *testing.T) {
 
 		// Send DELETE event (should not be filtered)
 		mgr.NotifyDelete([]byte("test-key"), []byte("value"), 2, 2)
-		time.Sleep(50 * time.Millisecond)
 
-		responses = stream.getResponses()
+		responses = stream.waitForResponses(1, mockDeliveryTimeout)
 		if len(responses) != 1 {
 			t.Errorf("Expected DELETE event to pass through, got %d responses", len(responses))
 		}
@@ -243,9 +242,8 @@ func TestWatchManagerFilters(t *testing.T) {
 
 		// Send PUT event (should not be filtered)
 		mgr.NotifyPut([]byte("test-key-2"), nil, []byte("value"), 2, 2)
-		time.Sleep(50 * time.Millisecond)
 
-		responses = stream.getResponses()
+		responses = stream.waitForResponses(1, mockDeliveryTimeout)
 		if len(responses) != 1 {
 			t.Errorf("Expected PUT event to pass through, got %d responses", len(responses))
 		}
@@ -297,18 +295,15 @@ func TestWatchManagerMultipleWatches(t *testing.T) {
 	// Notify event
 	mgr.NotifyPut([]byte("shared-key"), nil, []byte("value"), 1, 1)
 
-	// Give event delivery time to complete
-	time.Sleep(50 * time.Millisecond)
-
 	// Verify both watches received the event
-	responses1 := stream1.getResponses()
+	responses1 := stream1.waitForResponses(1, mockDeliveryTimeout)
 	if len(responses1) != 1 {
 		t.Errorf("Expected 1 response for watch1, got %d", len(responses1))
 	} else if responses1[0].WatchID != int64(watch1.ID) {
 		t.Errorf("Expected watch ID %d for watch1, got %d", watch1.ID, responses1[0].WatchID)
 	}
 
-	responses2 := stream2.getResponses()
+	responses2 := stream2.waitForResponses(1, mockDeliveryTimeout)
 	if len(responses2) != 1 {
 		t.Errorf("Expected 1 response for watch2, got %d", len(responses2))
 	} else if responses2[0].WatchID != int64(watch2.ID) {
@@ -372,11 +367,8 @@ func TestWatchManagerConcurrentNotifications(t *testing.T) {
 
 	wg.Wait()
 
-	// Give event delivery time to complete
-	time.Sleep(200 * time.Millisecond)
-
 	// Verify all events were delivered
-	responses := stream.getResponses()
+	responses := stream.waitForResponses(numEvents, mockDeliveryTimeout)
 	if len(responses) != numEvents {
 		t.Errorf("Expected %d responses, got %d", numEvents, len(responses))
 	}

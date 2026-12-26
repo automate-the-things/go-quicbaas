@@ -15,6 +15,7 @@ package buildgates
 
 import (
 	"bufio"
+	"fmt"
 	"go/build/constraint"
 	"io/fs"
 	"os"
@@ -131,18 +132,62 @@ func integrationTaggedPackages(t *testing.T) []string {
 	return pkgs
 }
 
+// liveForgeFiles hold pkg/sdlc's live forge suites, which need a forge and its
+// credentials.
+var liveForgeFiles = []string{
+	"pkg/sdlc/forge_gitea_live_test.go",
+	"pkg/sdlc/forge_github_live_test.go",
+}
+
+// offlineForgeTests are the tests of liveForgeFiles that need no forge, so the
+// leg runs them.
+var offlineForgeTests = []string{"TestGitHubLabelName_FitsGitHubsLimit"}
+
+// liveForgeSkipFindings compares the tests a -skip pattern leaves out with the
+// live forge tests, in both directions. testsByFile maps a test file to its
+// tests.
+func liveForgeSkipFindings(skip *regexp.Regexp, testsByFile map[string][]string) []string {
+	var findings []string
+	for _, file := range liveForgeFiles {
+		live := slices.DeleteFunc(slices.Clone(testsByFile[file]), func(test string) bool {
+			return slices.Contains(offlineForgeTests, test)
+		})
+		if len(live) == 0 {
+			findings = append(findings, file+" holds no live test: remove it from liveForgeFiles and INTEGRATION_TAGGED_SKIP")
+		}
+	}
+	found := map[string]bool{}
+	for file, tests := range testsByFile {
+		for _, test := range tests {
+			offline := slices.Contains(offlineForgeTests, test)
+			live := slices.Contains(liveForgeFiles, file) && !offline
+			found[test] = true
+			switch skipped := skip.MatchString(test); {
+			case skipped && !live:
+				findings = append(findings, fmt.Sprintf("INTEGRATION_TAGGED_SKIP leaves out %s of %s, which needs no forge", test, file))
+			case !skipped && live:
+				findings = append(findings, fmt.Sprintf("INTEGRATION_TAGGED_SKIP does not leave out %s of %s: skip it, or add it to offlineForgeTests if it needs no forge", test, file))
+			}
+		}
+	}
+	for _, test := range offlineForgeTests {
+		if !found[test] {
+			findings = append(findings, fmt.Sprintf("offlineForgeTests names %s, which the leg's packages do not hold", test))
+		}
+	}
+	slices.Sort(findings)
+	return findings
+}
+
 // TestIntegrationTaggedLegSkipsOnlyLiveForgeTests proves the leg's -skip
-// pattern leaves out pkg/sdlc's live forge suites and no other test of
+// pattern leaves out every live forge test of pkg/sdlc and no other test of
 // INTEGRATION_TAGGED_PKGS (#3438).
 func TestIntegrationTaggedLegSkipsOnlyLiveForgeTests(t *testing.T) {
 	skip, err := regexp.Compile(makeVar(t, "INTEGRATION_TAGGED_SKIP"))
 	if err != nil {
 		t.Fatalf("INTEGRATION_TAGGED_SKIP: %v", err)
 	}
-	live := map[string]int{
-		"pkg/sdlc/forge_gitea_live_test.go":  0,
-		"pkg/sdlc/forge_github_live_test.go": 0,
-	}
+	testsByFile := map[string][]string{}
 	for _, p := range strings.Fields(makeVar(t, "INTEGRATION_TAGGED_PKGS")) {
 		files, err := filepath.Glob(filepath.Join(repoRoot, filepath.FromSlash(p), "*_test.go"))
 		if err != nil || len(files) == 0 {
@@ -154,24 +199,50 @@ func TestIntegrationTaggedLegSkipsOnlyLiveForgeTests(t *testing.T) {
 				t.Fatal(err)
 			}
 			rel = filepath.ToSlash(rel)
-			_, isLive := live[rel]
 			for _, m := range testFuncDecl.FindAllStringSubmatch(readFile(t, file), -1) {
-				if m[1] == "TestMain" {
-					continue
-				}
-				if isLive {
-					live[rel]++
-				}
-				if skip.MatchString(m[1]) && !isLive {
-					t.Errorf("INTEGRATION_TAGGED_SKIP leaves out %s of %s; it is for the live forge suites only", m[1], rel)
+				if m[1] != "TestMain" {
+					testsByFile[rel] = append(testsByFile[rel], m[1])
 				}
 			}
 		}
 	}
-	for file, tests := range live {
-		if tests == 0 {
-			t.Errorf("%s holds no test: remove it here and from INTEGRATION_TAGGED_SKIP", file)
-		}
+	for _, finding := range liveForgeSkipFindings(skip, testsByFile) {
+		t.Error(finding)
+	}
+}
+
+func TestLiveForgeSkipFindings(t *testing.T) {
+	const skip = `^TestLive(GitHub)?_`
+	tree := func(gitea, github, other []string) map[string][]string {
+		return map[string][]string{liveForgeFiles[0]: gitea, liveForgeFiles[1]: github, "pkg/sdlc/other_test.go": other}
+	}
+	gitea, github := []string{"TestLive_A"}, []string{"TestGitHubLabelName_FitsGitHubsLimit", "TestLiveGitHub_B"}
+	cases := map[string]struct {
+		skip  string
+		tests map[string][]string
+		want  string
+	}{
+		"the live tests only":      {skip, tree(gitea, github, []string{"TestOther"}), ""},
+		"the offline test too":     {`^Test(Live(GitHub)?|GitHubLabelName)_`, tree(gitea, github, nil), "leaves out TestGitHubLabelName_FitsGitHubsLimit"},
+		"a test of another file":   {skip, tree(gitea, github, []string{"TestLive_Other"}), "leaves out TestLive_Other"},
+		"one live suite runs":      {`^TestLive_`, tree(gitea, github, nil), "does not leave out TestLiveGitHub_B"},
+		"a new unlisted test":      {skip, tree(gitea, append([]string{"TestNew"}, github...), nil), "does not leave out TestNew"},
+		"a file with no live test": {skip, tree(gitea, github[:1], nil), "holds no live test"},
+		"the offline test is gone": {skip, tree(gitea, github[1:], nil), "offlineForgeTests names"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := liveForgeSkipFindings(regexp.MustCompile(tc.skip), tc.tests)
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Errorf("findings = %v; want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || !strings.Contains(got[0], tc.want) {
+				t.Errorf("findings = %v; want one with %q", got, tc.want)
+			}
+		})
 	}
 }
 

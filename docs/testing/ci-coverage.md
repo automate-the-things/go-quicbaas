@@ -35,7 +35,7 @@ short run: each pull request runs every job on every package.
 | Coverage threshold (`coverage`) | No | Only when `unit` ran every package | Yes | Yes | No |
 | Source checks and tag passes (`unit-pass`, `unit-passes`) | No | Yes | Yes | Yes | No |
 | Go SDK, tooling and worker image unit tests (`unit-pass`, `unit-passes`) | When touched, in `image` | Yes | Yes | Yes | No |
-| Integration, 8 shards (`integration`, with `integration-shards`, `integration-image` and `integration-test-image`) | No | Yes | Yes | Yes | No |
+| Integration, 18 shards (`integration`, with `integration-shards`, `integration-image` and `integration-test-image`) | No | Yes | Yes | Yes | No |
 | Container runtime integration (`containerruntime-integration`) | No | Yes | Yes | Yes | Yes |
 | Secrets in the diff (`gitleaks`) | Yes | Yes | Yes | No | No |
 | FIPS, tenant barrier, Go SDK integration, three-node deployment proof, the state backend and node package make targets, scans (`nightly.yml`) | No | No | No | No | Yes |
@@ -106,6 +106,7 @@ tag does not compile in a shard, so no shard runs it.
 |---|---|
 | `sdk/go/test/integration` | Nightly `sdk-go-integration` (`make integration-test-sdk-go`). It needs a running server. |
 | `sdk/go/test/mock` | ci.yml `unit-pass`, leg `test-sdk-go`. The suite needs no tag and no server. |
+| `rag` tests of `sdk/go/transport/embedded` and `sdk/go/transport/grpc`, `mcp rag` tests of `sdk/go/transport/mcp` | ci.yml `unit-pass`, leg `test-sdk-go`, in tagged passes of their own: the leg's general pass sets no tag and does not build them. |
 
 ## Make targets that no workflow calls
 
