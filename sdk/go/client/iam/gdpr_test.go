@@ -1130,6 +1130,8 @@ func TestConsentStatus_String(t *testing.T) {
 		{ConsentStatusGranted, "granted"},
 		{ConsentStatusWithdrawn, "withdrawn"},
 		{ConsentStatusExpired, "expired"},
+		{ConsentStatusDenied, "denied"},
+		{ConsentStatusPending, "pending"},
 		{ConsentStatus(99), "unknown"},
 	}
 

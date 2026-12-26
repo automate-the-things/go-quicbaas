@@ -535,12 +535,7 @@ func (h *iamHandler) handleGenerateBackupCodes(ctx context.Context, client iampb
 		return nil, convertGRPCError(err, "handleGenerateBackupCodes")
 	}
 
-	now := time.Now()
-	return &cli.BackupCodeStatus{
-		RemainingCodes: len(resp.Codes),
-		TotalCodes:     len(resp.Codes),
-		GeneratedAt:    &now,
-	}, nil
+	return resp.Codes, nil
 }
 
 // handleVerifyBackupCode handles VerifyBackupCode requests.
