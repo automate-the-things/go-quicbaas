@@ -1,12 +1,14 @@
-# ci-template: v1.89.0 rules (a merge queue run takes the merge queue runners first) + v1.87.0 rules (a documentation-only push to main runs only the docs checks) + v1.86.3 rules (a failed download is retried once) + v1.86.2 rules (download steps time out in ten minutes) + v1.86.1 rules (one CI_RUNNER_POOL switch: hosted, self-hosted or balanced) + v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.89.1 rules (preflight, gitleaks and queue-sweep are hosted in a merge queue run) + v1.89.0 rules (a merge queue run takes the merge queue runners first) + v1.87.0 rules (a documentation-only push to main runs only the docs checks) + v1.86.3 rules (a failed download is retried once) + v1.86.2 rules (download steps time out in ten minutes) + v1.86.1 rules (one CI_RUNNER_POOL switch: hosted, self-hosted or balanced) + v1.86.0 rules (scoped pull requests under the merge queue, queue sweep, one port of data) + v1.85.3 rules (proxies only as BuildKit secrets, image checks on every runner kind) + v1.85.2 rules (hosted-first runner pool, status functions on every need) + v1.85.1 rules (image built once per run, hosted Go cache, cache trust classes) + v1.84.0 rules (code-path scope on pull requests under the merge queue) + v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# v1.89.1 (#4318, delta port): preflight, gitleaks and queue-sweep run on
+# ubuntu-latest in a merge_group run too, as before v1.89.0: the merge queue
+# runners lack a tool preflight's tests need. The rest of v1.89.0 stays.
 # v1.89.0 (#4279, delta port): with CI_QUEUE_RUNNER_LABEL set and valid under
 # `balanced`, a merge_group run goes to the self-hosted merge queue runners
 # first. Hosted is the overflow: only when a job of this repository that asks
 # for the queue label has waited past CI_OVERFLOW_WAIT_SECONDS and longer than
 # its oldest queued hosted job. The jobs of pull requests and pushes no longer
 # count against such a run. Preflight, Gitleaks and Queue sweep, which name
-# their runner themselves, take a merge queue runner in a merge_group run when
-# the label is `merge-queue`; they have no hosted overflow. Label unset, or
+# their runner themselves, are hosted (v1.89.1). Label unset, or
 # another event: unchanged. testdata/runner-select-tests.py part S.
 # CI_PR_RUNNER_LABEL (#4279, ci-template v1.88.0), taken ahead of the full
 # catch-up: with the repository variable set, a self-hosted job of a pull
@@ -343,7 +345,7 @@
 # the main-only runners from that step. The template's other v1.66 delta,
 # a merge_group run placed like a same-repository pull request, is taken
 # with #4279 for a run with a valid CI_QUEUE_RUNNER_LABEL, on the merge queue
-# runners alone; since v1.89.0 preflight takes them too. The
+# runners alone; preflight itself stays on ubuntu-latest (v1.89.1). The
 # template's runner-labels lint hunk is not taken (see v1.49 below).
 # v1.60 to v1.64 (handbook 129788e, delta port; the CUSTOMIZE blocks and
 # the #2427 event rule are kept): v1.60, a selection tie goes self-hosted
@@ -374,8 +376,8 @@
 # and integration: they build the toolchain image and run their target in it
 # on either pool (IN_IMAGE_MEMORY caps it on the Dells: 16g for unit and
 # unit-passes, 8g for coverage), and their native setup-go steps for the
-# bigdisk pool are removed. The selection step and preflight's runs-on take
-# the Dells only for a push to main, a same-repository pull_request or a
+# bigdisk pool are removed. The selection step (and, until v1.76,
+# preflight's runs-on) takes the Dells only for a push to main, a same-repository pull_request or a
 # merge queue run with a valid CI_QUEUE_RUNNER_LABEL (#4279), since the
 # runner image's job hook refuses every other event: workflow_dispatch,
 # schedule, pull_request_target and a push to another ref go hosted, with a
@@ -1348,9 +1350,9 @@ jobs:
     # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
     # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
-    # v1.89.0: a merge_group run with CI_QUEUE_RUNNER_LABEL `merge-queue` starts
-    # on a merge queue runner; every job of the group waits for this one.
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0
+    # v1.89.1 (#4318): in a merge_group run too; the merge queue runners
+    # v1.89.0 gave it there lack a tool its tests need.
+    runs-on: ubuntu-latest   # v1.76; v1.89.1: in merge_group too
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
@@ -2552,8 +2554,8 @@ jobs:
           fi
 
   # CUSTOMIZE (go-quicbaas, #4279): the two template tests that import PyYAML.
-  # In a merge group preflight runs on a merge queue runner, which has no
-  # PyYAML; ubuntu-latest has it, so runs-on is that literal in every event,
+  # The merge queue runners have no PyYAML; ubuntu-latest has it, so runs-on
+  # is that literal in every event,
   # never the preflight runner output. The job runs wherever these steps ran
   # as preflight steps: in every run that is not held, a docs-only one and
   # one whose tree is already proven included, so CI Gate checks it as `pr`.
@@ -6046,7 +6048,7 @@ jobs:
   gitleaks:
     name: Gitleaks [pull request diff]
     needs: [preflight]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a merge queue runner in merge_group; v1.80: else hosted
+    runs-on: ubuntu-latest   # v1.80: hosted; v1.89.1: in merge_group too
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
     timeout-minutes: 10
     permissions:
@@ -6422,7 +6424,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit; API calls only
+    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only; v1.89.1
     if: ${{ github.event_name == 'merge_group' && github.server_url == 'https://github.com' }}
     timeout-minutes: 5
     permissions:
