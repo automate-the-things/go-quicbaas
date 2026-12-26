@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -1119,10 +1120,14 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) (retE
 	// incomplete and the next boot retries the whole (idempotent) sequence
 	// rather than leaving a privileged admin who cannot log in. Every remaining
 	// step now shares that ordering — see grantFirstBootSuperAdmin.
-	if err := s.reissueAdminCredentialOnReEntry(ctx, c, deps, adminTenantID, user.ID, user.SPKIThumbprint(), result); err != nil {
+	enumerated, err := s.reissueAdminCredentialOnReEntry(ctx, c, deps, adminTenantID, user.ID, user.SPKIThumbprint(), result)
+	if err != nil {
 		return err
 	}
-	if err := s.enrollFirstBootAdminCert(ctx, c, adminTenantID, user.ID, result); err != nil {
+	if err := s.enrollFirstBootAdminCert(ctx, c, adminTenantID, user.ID, result, enumerated); err != nil {
+		return err
+	}
+	if err := refuseCALessReEntryWhileRecoveryPending(ctx, c, deps, adminTenantID, user.ID, user.SPKIThumbprint(), result); err != nil {
 		return err
 	}
 
@@ -1530,24 +1535,35 @@ func (s *Server) reissueAdminCredentialOnReEntry(
 	userID uint64,
 	boundThumbprint string,
 	result *qrdbsdk.FirstBootResult,
-) error {
+) (*adminFactorEnumeration, error) {
 	if deps == nil || deps.CA == nil || result == nil || result.AdminCreated || len(result.AdminCertPEM) > 0 {
-		return nil
+		return nil, nil
+	}
+	// go-quicbaas#2992: the superseded-factor sweep in enrollFirstBootAdminCert
+	// needs a complete enumeration of the admin's factors. Take it now, under
+	// the first-boot claim and before any credential changes: an enumeration
+	// that fails after the bound factor was revoked and the thumbprint
+	// rebound would leave the delivered bundle dead and the new one never
+	// delivered. On an error the prior binding and factor stay as they are.
+	// The sweep then uses this enumeration rather than taking a second one
+	// after the change.
+	factors, err := c.certLoginFactors.ListStrict(qrdbsdk.ContextWithTenant(ctx, tenantID), userID)
+	if err != nil {
+		return nil, &FirstBootBootstrapError{Op: "enumerate admin login factors", Cause: err}
 	}
 	const subject = "admin"
 	var certPEM, keyPEM []byte
-	var err error
 	if len(deps.AdminCSRPEM) > 0 && deps.Signer != nil {
 		certPEM, err = deps.Signer.SignAdminCSR(ctx, tenantID, subject, deps.AdminCSRPEM)
 	} else {
 		certPEM, keyPEM, err = deps.CA.GenerateAdminCert(ctx, tenantID, subject)
 	}
 	if err != nil {
-		return &FirstBootBootstrapError{Op: "reissue admin certificate", Cause: err}
+		return nil, &FirstBootBootstrapError{Op: "reissue admin certificate", Cause: err}
 	}
 	cert, err := parseCertLoginPEM(certPEM)
 	if err != nil {
-		return &FirstBootBootstrapError{Op: "parse reissued admin certificate", Cause: err}
+		return nil, &FirstBootBootstrapError{Op: "parse reissued admin certificate", Cause: err}
 	}
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 	// A reissue over the same key keeps its factor, as the superseded-factor
@@ -1557,23 +1573,30 @@ func (s *Server) reissueAdminCredentialOnReEntry(
 	// enrollFirstBootAdminCert's later Enroll of the same cert is idempotent.
 	if boundThumbprint != "" && boundThumbprint != thumbprint {
 		if err := enrollAdminCertLoginFactor(ctx, c, tenantID, userID, cert, adminCertBindingSourceFirstBoot); err != nil {
-			return &FirstBootBootstrapError{Op: "enroll reissued admin mtls login factor", Cause: err}
+			return nil, &FirstBootBootstrapError{Op: "enroll reissued admin mtls login factor", Cause: err}
 		}
 		if err := c.certLoginFactors.RevokeBoundCertFactor(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, boundThumbprint); err != nil {
-			return &FirstBootBootstrapError{Op: "revoke the bound admin login factor", Cause: err}
+			return nil, &FirstBootBootstrapError{Op: "revoke the bound admin login factor", Cause: err}
 		}
 	}
 	if _, err := c.identityStore.UpdateUser(ctx, tenantID, userID, iam.UpdateUserOptions{
 		SPKICertThumbprint: &thumbprint,
 	}); err != nil {
-		return &FirstBootBootstrapError{Op: "bind reissued admin certificate", Cause: err}
+		return nil, &FirstBootBootstrapError{Op: "bind reissued admin certificate", Cause: err}
 	}
 	result.AdminCertPEM = certPEM
 	result.AdminKeyPEM = keyPEM
 	result.AdminCertThumbprint = thumbprint
 	s.logger.Warnf("First-boot re-entry: admin %d existed without a delivered credential; reissued its certificate (SPKI thumbprint %s)",
 		userID, thumbprint)
-	return nil
+	return &adminFactorEnumeration{factors: factors}, nil
+}
+
+// adminFactorEnumeration is a complete enumeration of the admin's auth
+// factors that reissueAdminCredentialOnReEntry took before it changed any
+// credential. enrollFirstBootAdminCert sweeps superseded factors from it.
+type adminFactorEnumeration struct {
+	factors []*qrdbsdk.AuthFactor
 }
 
 // enrollFirstBootAdminCert enrolls the certificate first-boot issued as an mtls
@@ -1586,6 +1609,7 @@ func (s *Server) enrollFirstBootAdminCert(
 	tenantID string,
 	userID uint64,
 	result *qrdbsdk.FirstBootResult,
+	enumerated *adminFactorEnumeration,
 ) error {
 	if result == nil || len(result.AdminCertPEM) == 0 {
 		return nil
@@ -1599,8 +1623,21 @@ func (s *Server) enrollFirstBootAdminCert(
 	}
 	// A re-entered bootstrap reissued the credential: the factor an earlier
 	// boot enrolled for the previous certificate must not keep logging in.
-	if err := c.certLoginFactors.RevokeSupersededCertFactors(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, cert, adminCertBindingSourceFirstBoot); err != nil {
-		return &FirstBootBootstrapError{Op: "revoke superseded admin login factors", Cause: err}
+	// The sweep enumerates the admin's factors strictly and fails closed when
+	// it cannot (go-quicbaas#2992), stopping the boot before the grant. A boot
+	// that created the admin skips it: a user this run created has no factor
+	// an earlier boot enrolled.
+	if !result.AdminCreated {
+		tctx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+		var err error
+		if enumerated != nil {
+			err = c.certLoginFactors.RevokeSupersededCertFactorsIn(tctx, userID, cert, adminCertBindingSourceFirstBoot, enumerated.factors)
+		} else {
+			err = c.certLoginFactors.RevokeSupersededCertFactors(tctx, userID, cert, adminCertBindingSourceFirstBoot)
+		}
+		if err != nil {
+			return &FirstBootBootstrapError{Op: "revoke superseded admin login factors", Cause: err}
+		}
 	}
 	// go-quicbaas#2132: the issued cert logs in only if mtls is a permitted method.
 	if _, err := c.identityStore.PermitCertificateLogin(ctx, tenantID, userID); err != nil {
@@ -1608,6 +1645,65 @@ func (s *Server) enrollFirstBootAdminCert(
 	}
 	s.logger.Infof("Bootstrap admin %d enrolled with mTLS certificate (SPKI thumbprint %s)",
 		userID, result.AdminCertThumbprint)
+	return nil
+}
+
+// adminCertRecoveryPendingError reports that a first boot without a
+// certificate authority re-entered while a first-boot certificate login
+// factor of the admin, other than the one bound to the admin, is still
+// active: an earlier boot reissued the certificate and its superseded-factor
+// sweep did not complete. Only a boot with the CA can finish that recovery.
+type adminCertRecoveryPendingError struct {
+	userID   uint64
+	factorID string
+}
+
+// Error implements error.
+func (e *adminCertRecoveryPendingError) Error() string {
+	return "first boot: admin " + strconv.FormatUint(e.userID, 10) +
+		" still has superseded certificate login factor " + e.factorID +
+		" from an incomplete credential reissue; restart with the certificate authority to finish it"
+}
+
+// refuseCALessReEntryWhileRecoveryPending stops a re-entered first boot that
+// has no certificate authority while an earlier boot's certificate recovery
+// is pending (go-quicbaas#2992). Without a CA nothing is issued, so
+// enrollFirstBootAdminCert sweeps nothing and the grant would otherwise
+// proceed while a superseded factor may still log in.
+//
+// Recovery is pending when the admin is bound to a certificate (an earlier
+// boot issued one) and a strict enumeration of its factors either fails or
+// finds an active first-boot mtls factor that is not the bound one. A boot
+// that never issued a certificate has no binding and is not affected.
+func refuseCALessReEntryWhileRecoveryPending(
+	ctx context.Context,
+	c *iamComponents,
+	deps *qrdbsdk.FirstBootDependencies,
+	tenantID string,
+	userID uint64,
+	boundThumbprint string,
+	result *qrdbsdk.FirstBootResult,
+) error {
+	if deps == nil || deps.CA != nil || boundThumbprint == "" {
+		return nil
+	}
+	if result != nil && (result.AdminCreated || len(result.AdminCertPEM) > 0) {
+		return nil
+	}
+	const op = "verify superseded admin login factors"
+	factors, err := c.certLoginFactors.ListStrict(qrdbsdk.ContextWithTenant(ctx, tenantID), userID)
+	if err != nil {
+		return &FirstBootBootstrapError{Op: op, Cause: err}
+	}
+	for _, f := range factors {
+		if f == nil || !f.IsActive() || f.Type != qrdbsdk.AuthFactorMTLS || f.UserID != userID || f.Metadata["binding_source"] != adminCertBindingSourceFirstBoot {
+			continue
+		}
+		if len(f.SPKICredential) > 0 && base64.RawURLEncoding.EncodeToString(f.SPKICredential) == boundThumbprint {
+			continue
+		}
+		return &FirstBootBootstrapError{Op: op, Cause: &adminCertRecoveryPendingError{userID: userID, factorID: f.ID}}
+	}
 	return nil
 }
 

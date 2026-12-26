@@ -109,6 +109,33 @@ where wiping and re-bootstrapping is the remedy. A CA-less deployment is
 unaffected — there was never a certificate to deliver, and that is its
 completed state.
 
+Before the grant, the re-entry revokes every login factor an earlier first boot
+enrolled for a superseded admin certificate. It must see all of the admin's
+factors to do so: an old factor it could not read would stay active and log in
+again once the read recovered. The sweep therefore enumerates strictly
+(`iam.StrictUserAuthFactorLister`), and when the enumeration fails or the
+factor store has none, the boot stops before the grant with
+`CertLoginFactorEnumerationError`. The enumeration runs first, under the
+first-boot claim and before the re-entry changes any credential (op
+`enumerate admin login factors`): only when it succeeds does the re-entry
+enroll the reissued certificate, revoke the bound factor and rebind the
+thumbprint, so a failed enumeration leaves the credential the operator already
+holds bound and able to log in. go-qrdb's UserAuthFactor service has no strict
+enumeration yet (its `List` skips a factor it cannot read, and nothing else it
+offers lists a user's factors completely), so until it ships one a CA-backed
+re-entry on the embedded node stops there (go-quicbaas#2992). The boot that
+creates the admin skips the sweep: a user it just created has no earlier
+factor.
+
+A re-entry without a certificate authority issues nothing and so sweeps
+nothing. When the admin is bound to a certificate, an earlier boot issued one
+and its recovery may be pending, so the CA-less re-entry enumerates strictly
+and refuses the grant (op `verify superseded admin login factors`) when the
+enumeration fails or a first-boot certificate login factor other than the bound
+one is still active. A boot with the CA finishes the recovery. A CA-less
+deployment that never issued a certificate has no binding and completes as
+before.
+
 ### How the refusal is tested
 
 Each guarantee above has a unit test that fails when the guarantee is
@@ -128,6 +155,10 @@ reverted. They run against the fresh-install fixture in
 | A failure inside qrdb's first-boot resumes through the role-name resolver (`RoleAdapter.GetRoleByName`) | `TestFirstBootBootstrap_ResumesAfterAFailureInsideQRDBFirstBoot` |
 | A CA-backed re-entry reissues, binds and delivers the admin credential before the grant | `TestFirstBootBootstrap_ReEntryReissuesTheAdminCredential` |
 | A CA-less re-entry completes without a bundle | `TestFirstBootBootstrap_CALessReEntryStillCompletes` |
+| A re-entry that cannot enumerate every admin factor stops before the grant | `TestFirstBootBootstrap_ReEntryStopsWhenFactorEnumerationIsIncomplete` |
+| A failed enumeration leaves the bound certificate and its factor unchanged | `TestFirstBoot_EnumerationErrorKeepsPriorCredential` |
+| A CA-less retry after an incomplete sweep refuses the grant | `TestFirstBoot_CALessRetryAfterFailedSweepRefusesGrant` |
+| A CA-less retry that never issued a certificate completes | `TestFirstBoot_CALessRetryWithoutIssuedCertificateCompletes` |
 
 The `startService` tests stub the IAM seam. They prove the caller refuses a
 `*NoAdministratorError`, not that one is produced; producing one is the first
