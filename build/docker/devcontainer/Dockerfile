@@ -157,9 +157,37 @@ RUN set -eu; \
     curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${tarball}" "https://nodejs.org/dist/${node_version}/${tarball}"; \
     echo "$(pin NODE_SHA256_${arch})  /tmp/${tarball}" | sha256sum -c -; \
     tar -xJf "/tmp/${tarball}" -C /usr/local --strip-components=1 --no-same-owner; \
-    rm -f "/tmp/${tarball}" /tmp/toolchain.mk /usr/local/CHANGELOG.md /usr/local/README.md /usr/local/LICENSE; \
+    rm -f "/tmp/${tarball}" /usr/local/CHANGELOG.md /usr/local/README.md /usr/local/LICENSE; \
     test "$(node --version)" = "${node_version}"; \
     npm --version
+
+# npm bundles node-tar 7, which has known vulnerabilities, and no npm release has the
+# fix. This step puts tar 8 in its place, and npm-tar-stream.js gives npm's packages the
+# stream interface of tar 7 on top of it. It goes when an npm release bundles tar 8.
+COPY build/docker/devcontainer/npm-tar-stream.js build/docker/devcontainer/npm-tar-stream_test.js /tmp/
+RUN set -eu; \
+    pin() { v="$(sed -n "s/^$1 := //p" /tmp/toolchain.mk)"; \
+        [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
+        printf '%s' "$v"; }; \
+    version="$(pin NPM_TAR_VERSION)"; \
+    sha256="$(pin NPM_TAR_SHA256)"; \
+    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o /tmp/npm-tar.tgz "https://registry.npmjs.org/tar/-/tar-${version}.tgz"; \
+    echo "${sha256}  /tmp/npm-tar.tgz" | sha256sum -c -; \
+    rm -rf /usr/local/lib/node_modules/npm/node_modules/tar; \
+    mkdir /usr/local/lib/node_modules/npm/node_modules/tar /usr/local/lib/node_modules/npm/node_modules/npm-tar-stream; \
+    tar -xzf /tmp/npm-tar.tgz -C /usr/local/lib/node_modules/npm/node_modules/tar --strip-components=1 --no-same-owner; \
+    install -m 0644 /tmp/npm-tar-stream.js /usr/local/lib/node_modules/npm/node_modules/npm-tar-stream/index.js; \
+    callers="$(find /usr/local/lib/node_modules/npm/lib /usr/local/lib/node_modules/npm/node_modules \
+        \( -path /usr/local/lib/node_modules/npm/node_modules/tar -o -path /usr/local/lib/node_modules/npm/node_modules/npm-tar-stream \) -prune \
+        -o -type f -name '*.js' -exec grep -qF "require('tar')" {} \; -print)"; \
+    [ -n "${callers}" ] || { echo "no file of npm has require('tar'): look at how this npm uses node-tar" >&2; exit 1; }; \
+    for caller in ${callers}; do sed -i "s/require('tar')/require('npm-tar-stream')/g" "${caller:?}"; done; \
+    node /tmp/npm-tar-stream_test.js /usr/local/lib/node_modules/npm; \
+    copies="$(find /usr/local/lib/node_modules/npm -path '*/node_modules/tar/package.json')"; \
+    [ "${copies}" = /usr/local/lib/node_modules/npm/node_modules/tar/package.json ] || { echo "npm has another copy of node-tar: ${copies}" >&2; exit 1; }; \
+    test "$(node -p 'require(process.argv[1]).version' "${copies}")" = "${version}"; \
+    npm --version; \
+    rm -f /tmp/npm-tar.tgz /tmp/npm-tar-stream.js /tmp/npm-tar-stream_test.js /tmp/toolchain.mk
 
 # Node 26's global localStorage shadows jsdom's window.localStorage in the web tests.
 ENV NODE_OPTIONS=--no-experimental-webstorage
