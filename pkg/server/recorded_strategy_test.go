@@ -22,6 +22,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,6 +32,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 )
 
 const recordedTestPassphrase = "recorded-strategy-test-passphrase"
@@ -171,13 +173,43 @@ func TestRecordedStrategyUnavailableError_NamesTheStrategy(t *testing.T) {
 type nodeMode struct {
 	name  string
 	start func(t *testing.T, dataDir string, passphrase string) *Server
+	// errors holds the error lines of every server start made.
+	errors *errorLines
+}
+
+// errorLines is a log sink the node's goroutines may write to while a test
+// reads it.
+type errorLines struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *errorLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *errorLines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *errorLines) capture(t *testing.T, s *Server) {
+	t.Helper()
+	h := slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelError})
+	log, err := qrdbsdk.NewLoggerWithHandler(h, logger.LogConfig{Level: "error"})
+	require.NoError(t, err)
+	s.logger = log
 }
 
 // nodeModes starts a node under seal.strategy auto over a data dir, standalone
 // and clustered. The Server is stopped when the test ends.
 func nodeModes() []nodeMode {
-	prepare := func(t *testing.T, s *Server, dataDir, passphrase string) {
+	prepare := func(t *testing.T, s *Server, log *errorLines, dataDir, passphrase string) {
 		t.Helper()
+		log.capture(t, s)
 		s.config.Storage.DataDir = dataDir
 		s.config.Server.Embedded = true
 		setAutoSeal(s.config)
@@ -186,18 +218,19 @@ func nodeModes() []nodeMode {
 		}
 		t.Cleanup(func() { _ = s.stopQRDBNode() })
 	}
+	standalone, clustered := &errorLines{}, &errorLines{}
 	return []nodeMode{
-		{name: "standalone", start: func(t *testing.T, dataDir, passphrase string) *Server {
+		{name: "standalone", errors: standalone, start: func(t *testing.T, dataDir, passphrase string) *Server {
 			t.Helper()
 			s := withTempServer(t)
-			prepare(t, s, dataDir, passphrase)
+			prepare(t, s, standalone, dataDir, passphrase)
 			require.NoError(t, s.initStandaloneQRDBNode())
 			return s
 		}},
-		{name: "clustered", start: func(t *testing.T, dataDir, passphrase string) *Server {
+		{name: "clustered", errors: clustered, start: func(t *testing.T, dataDir, passphrase string) *Server {
 			t.Helper()
 			s := newSlotClusterServer(t)
-			prepare(t, s, dataDir, passphrase)
+			prepare(t, s, clustered, dataDir, passphrase)
 			require.NoError(t, s.initClusteredQRDBNode())
 			return s
 		}},
@@ -232,10 +265,13 @@ func TestAutoSealNode_RecordedTPMAbsentStaysSealed(t *testing.T) {
 			require.Equal(t, 1, tpm.seals)
 			recorded := sealedBlob(t, nodeBarrier(t, first))
 			require.NoError(t, first.stopQRDBNode())
+			typed := (&RecordedStrategyUnavailableError{Strategy: xkmssdk.StrategyTPM2}).Error()
+			require.NotContains(t, mode.errors.String(), typed)
 
 			useAutoTPM(t, nil)
 			second := mode.start(t, dataDir, recordedTestPassphrase)
 			require.True(t, second.getQRDBNode().IsSealed())
+			require.Contains(t, mode.errors.String(), typed, "a daemon has only the log to say why it is sealed")
 
 			err := second.runSealedWindow()
 			var refused *EmbeddedSealedBootError
