@@ -134,6 +134,7 @@ Reference checks are shared with other services; their two failure modes
 | `service.ProjectDeleteUnsettledError` | — | service | the project was deleted but its delete tombstone could not be written; a late bind still withdraws on its project re-read |
 | `sdlc.ProjectDeletingError` | `sdlc.ErrVersionConflict` | SDLC bind | a fresh bind found a delete's fence after writing its binding; the binding was withdrawn, retry |
 | `service.ProjectDeleteInProgressError` (`orchestration.ProjectDeleteInProgressError`) | `sdlc.ErrVersionConflict` when the SDLC fence raises it | project delete, update | another delete of the project holds its fence, or the updated project is being deleted; retry once it settles |
+| `writerclass.RefusedError` | `writerclass.ErrRefused` | store; the service returns it as an `ErrConflict` | the project is managed by another writer class; the write changed no field a caller set (a refused delete stamps a new update time), and the class that manages it must make the change |
 | `sdlc.BindInProgressError` | `sdlc.ErrVersionConflict` | SDLC bind, unbind, onboard | another bind, unbind or onboard holds the project's bind lease; retry once it settles |
 | `sdlc.BindWithdrawError` | wraps its cause | SDLC bind | a bind that had to withdraw its binding could not finish the withdrawal |
 | `service.ProjectInvalidError` | `orchestration.ErrProjectInvalid` | service | a field failed validation |
@@ -198,6 +199,7 @@ packages named, for example `./pkg/orchestration/...`, `./pkg/service/...` or
 | Service validation | `pkg/service/project_service_test.go`, `…_workflow_test.go`, `…_references_test.go`, `…_storage_test.go`, `…_session_rotation_test.go`, `…_autonomy_test.go`, `…_quota_test.go`, `…_tenant_store_test.go` |
 | Managed workspace | `pkg/service/project_provisioner_test.go` |
 | Delete fence, bind lease, write settlement | `pkg/sdlc/store_delete_fence_test.go`, `store_delete_test.go`, `store_bind_lease_test.go`, `store_settle_test.go`, `store_withdraw_test.go`, `pkg/orchestration/project_store_settle_delete_test.go`, `pkg/service/project_delete_fence_test.go`, `project_delete_bound_test.go`, `sdlc_bind_lease_test.go`, `sdlc_bind_settle_test.go`; transport mapping in `pkg/api/rest/handlers_project_errors_cover_test.go`, `handlers_sdlc_adopt_test.go`, `pkg/api/grpc/server_project_unit_test.go`, `pkg/api/mcp/tool_error_test.go` |
-| MCP | `pkg/api/mcp/project_fleet_admin_tools_test.go`, `project_storage_tools_test.go`, `project_session_rotation_tools_test.go`, `project_account_page_test.go` |
+| MCP | `pkg/api/mcp/project_fleet_admin_tools_test.go`, `project_storage_tools_test.go`, `project_session_rotation_tools_test.go`, `project_writer_class_tools_test.go`, `project_account_page_test.go` |
+| Writer class | `pkg/service/project_writer_class_test.go`, `pkg/api/rest/handlers_project_writer_class_test.go` |
 | SDK transports | `sdk/go/transport/{rest,grpc,mcp}/project_handler_test.go` and the `project_storage_test.go` / `project_session_rotation_test.go` siblings |
 | Cross-transport parity | `pkg/apimodule/module_project_parity_test.go` (create, get, get by name, update, list, delete), `module_sdlc_parity_test.go` (the SDLC binding, reviewer and conformance verbs) |

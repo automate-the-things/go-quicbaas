@@ -42,7 +42,8 @@ Base URL in examples: `https://quicbaas.example.com:8443`. Every route except
 Every git, workspace, quota, storage and permission field is a top-level key —
 `git_repo_url`, `workspace_path`, `gpu_minutes`, `agent_roles` — on reads and
 writes alike. There is no nested `git`, `workspace`, `quotas` or `permissions`
-member. `ProjectRESTResponse` is the read shape on every transport.
+member. `ProjectRESTResponse` is the read shape on every transport, except
+`writer`, which not every transport carries (see below the table).
 
 | Group | Keys |
 | --- | --- |
@@ -56,6 +57,14 @@ member. `ProjectRESTResponse` is the read shape on every transport.
 | Limits | `agent_roles` (`{node_id: role}`), `spend` (`{"windows": [{name, size, max_tokens, max_equivalent_micros}]}`; `size` is nanoseconds), `gpu_minutes`, `max_concurrency` |
 | Storage | `workspace_tier`, `workspace_tmpfs_mb`, `container_memory_mb` |
 | Sessions | `session_rotation` |
+| Writer class | `writer` (read): `{"class": …, "owner": {"kind": …, "name": …}}`, without `owner` when there is none |
+
+`writer` names the class that manages the project. The server sets it from the
+code path that wrote the project: `seed`, `api`, `descriptor` or `controller`.
+A create over the API records `api`. `owner` names the controller's own record.
+A `writer` in a request is ignored, and the key is absent for a project without
+a record. REST and the MCP tools return it; the gRPC message, and so the unix
+socket, the Go SDK and the CLI, does not carry it yet.
 
 ### Create
 
@@ -161,9 +170,10 @@ with `{project_id, node_id, timestamp}`; it stores `denied`.
 `api/proto/project.proto`, service `ProjectService`: `CreateProject`,
 `GetProject`, `GetProjectByName`, `UpdateProject`, `DeleteProject`,
 `ListProjects`, `GrantFleetNodeRole`, `RevokeFleetNodeRole`. Fields mirror the
-flat REST keys. `tenant_id` is required on every request; `project_id`,
-`name`, `node_id` and `role` where the operation needs them
-(`InvalidArgument` otherwise). The authorization map is
+flat REST keys, except `writer`, which the message does not carry yet.
+`tenant_id` is required on every request; `project_id`, `name`, `node_id` and
+`role` where the operation needs them (`InvalidArgument` otherwise). The
+authorization map is
 `pkg/api/grpc/authz_mapping.go`.
 
 ## MCP
@@ -189,6 +199,7 @@ flat REST keys. `tenant_id` is required on every request; `project_id`,
 | `ProjectAlreadyExistsError` (name taken) | `409` | `AlreadyExists` |
 | `ProjectBoundError` (delete of a bound project) | `409` | `FailedPrecondition` |
 | `service.ProjectDeleteInProgressError` (another delete of the project is in flight, or an update of a project being deleted) | `409` | `FailedPrecondition` |
+| `writerclass.RefusedError` (another writer class manages the project: update, delete, grant, revoke) | `409` | `AlreadyExists` |
 | `ProjectDeleteUnsettledError` (the project is deleted, but its tombstone could not be written) | `500` | `Internal` |
 | `ProjectInvalidError` | `400` | `InvalidArgument` |
 | `ProjectAccessDeniedError` | `403` | `PermissionDenied` |
