@@ -166,6 +166,9 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 		{"AppRotateSecret", iamAppServicePrefix, "RotateSecret",
 			map[string]interface{}{"tenant_id": "t1", "client_id": "c1"},
 			http.MethodPost, "/api/v1/tenants/t1/apps/c1/rotate-secret"},
+		{"AppValidateCredentials", iamAppServicePrefix, "ValidateCredentials",
+			map[string]interface{}{"tenant_id": "t1", "client_id": "c1", "client_secret": "s1"},
+			http.MethodPost, "/api/v1/iam/validate-client"},
 
 		// Session. List and RevokeAll are parameterized admin verbs and map to
 		// the path-scoped /api/v1/tenants/{t}/users/{u}/sessions surface (gRPC

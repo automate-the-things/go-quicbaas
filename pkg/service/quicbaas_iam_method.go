@@ -765,6 +765,34 @@ func (w *iamServiceWrapper) RotateAppSecret(ctx context.Context, req *RotateAppS
 	}, nil
 }
 
+func (w *iamServiceWrapper) ValidateAppCredentials(ctx context.Context, req *ValidateAppCredentialsRequest) (*ValidateAppCredentialsResponse, error) {
+	const op = "iam.ValidateAppCredentials"
+	am, err := w.provider.GetAppManager(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if am == nil {
+		return nil, errors.New(errors.ErrUnavailable, op, "app manager not available")
+	}
+
+	tenantID, err := tenantctx.Target(ctx, op, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if req.ClientID == "" {
+		return nil, errors.New(errors.ErrInvalidInput, op, "client_id is required")
+	}
+	if req.ClientSecret == "" {
+		return nil, errors.New(errors.ErrInvalidInput, op, "client_secret is required")
+	}
+
+	valid, err := am.ValidateClientCredentialsInTenant(ctx, tenantID, req.ClientID, req.ClientSecret)
+	if err != nil {
+		return nil, err
+	}
+	return &ValidateAppCredentialsResponse{Valid: valid}, nil
+}
+
 // =============================================================================
 // Policy Operations
 // =============================================================================
