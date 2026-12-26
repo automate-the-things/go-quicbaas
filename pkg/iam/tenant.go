@@ -975,8 +975,8 @@ type undoStep func(context.Context) error
 
 // undoContents returns the undo step of each content of a tenant that its
 // deletion would not remove, in the order provisionTenantContents makes them:
-// its database, its DEK, its built-in roles and its prompt set. A content with no provisioner
-// configured has a step that does nothing.
+// its database, its DEK, its built-in roles and its prompt set. A content with
+// no provisioner configured has a step that does nothing.
 func (m *DefaultTenantManager) undoContents(tenantID string) []undoStep {
 	return []undoStep{
 		func(ctx context.Context) error {
@@ -1068,9 +1068,10 @@ func (m *DefaultTenantManager) provisionTenantContents(ctx context.Context, tena
 	made(3)
 
 	// Seed the tenant's prompt set. Outside a resumable creation the seeder
-	// deletes its own writes when it fails, so undoing the steps above leaves nothing behind. A tenant whose
-	// prompts could not be copied is refused rather than created half
-	// configured, the same reasoning as the roles above.
+	// deletes its own writes when it fails, so undoing the steps above leaves
+	// nothing behind. A tenant whose prompts could not be copied is refused
+	// rather than created half configured, the same reasoning as the roles
+	// above.
 	if m.promptSeeder != nil {
 		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
 			return m.promptSeeder.SeedTenant(ctx, tenantID)

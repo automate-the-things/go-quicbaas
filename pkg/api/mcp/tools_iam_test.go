@@ -4,6 +4,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -828,6 +829,35 @@ func newIAMTestRegistry(iamSvc service.IAMService) *ToolRegistry {
 		iamSvc:       iamSvc,
 	}
 	return NewToolRegistry(wrapper, log)
+}
+
+// managerTenantList lists the tenants of a real tenant manager.
+type managerTenantList struct {
+	service.IAMService
+	tenants iam.TenantManager
+}
+
+func (s managerTenantList) ListTenants(ctx context.Context, req *service.ListTenantsRequest) (*service.ListTenantsResponse, error) {
+	tenants, err := s.tenants.ListTenants(ctx, iam.ListOptions{Limit: req.Limit, Offset: req.Offset})
+	return &service.ListTenantsResponse{Tenants: tenants}, err
+}
+
+// The tenant list tool shows the state of an unfinished tenant only.
+func TestIAMTenantList_UnfinishedTenantShowsStateOnly(t *testing.T) {
+	ctx := context.Background()
+	storage := iam.NewMemoryStorage()
+	require.NoError(t, storage.CreateTenant(ctx, &iam.Tenant{ID: "t-1", Name: "T", Provisioning: &iam.TenantProvisioning{
+		Attempt: "secret-attempt", Request: "secret-request", State: iam.TenantProvisioningUnfinished,
+	}}))
+	reg := newIAMTestRegistry(managerTenantList{tenants: iam.NewDefaultTenantManager(storage)})
+
+	result, err := reg.executeIAMTenantList(ctx, map[string]interface{}{})
+	require.NoError(t, err)
+	raw, err := json.Marshal(result)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "unfinished")
+	assert.NotContains(t, string(raw), "secret-attempt")
+	assert.NotContains(t, string(raw), "secret-request")
 }
 
 // =============================================================================

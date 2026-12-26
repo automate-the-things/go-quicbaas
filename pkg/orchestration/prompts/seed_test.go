@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 const testBuild = "abc123"
@@ -132,6 +134,19 @@ func TestSeeder_AFailedSeedDeletesItsOwnWrites(t *testing.T) {
 	}
 	if _, err := f.store.Get(ctx, charterRef(testTenant, "")); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("the charter the failed seed wrote survived: %v", err)
+	}
+}
+
+// A caller that cleans up itself keeps what a failed seed wrote.
+func TestSeeder_AFailedSeedKeepsItsWritesForCallerCleanup(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := tenantctx.WithCallerCleanup(context.Background())
+	f.plant(t, noteRef(testTenant), &Record{TenantID: testTenant, Set: testSet, Name: "other", Version: 1})
+	if err := newTestSeeder(t, f.store).SeedTenant(ctx, testTenant); !errors.Is(err, ErrCollision) {
+		t.Fatalf("SeedTenant: %v", err)
+	}
+	if _, err := f.store.Get(ctx, charterRef(testTenant, "")); err != nil {
+		t.Fatalf("the charter the failed seed wrote is gone: %v", err)
 	}
 }
 

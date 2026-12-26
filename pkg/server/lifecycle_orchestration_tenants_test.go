@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -59,6 +60,30 @@ func TestIAMTenantLister_TenantExists(t *testing.T) {
 				t.Fatalf("TenantExists(%q) = %v, %v; want %v", tt.tenantID, got, err, tt.want)
 			}
 		})
+	}
+}
+
+// An unfinished tenant is in no sweep and answers a refusal, not "absent".
+func TestIAMTenantLister_UnfinishedTenant(t *testing.T) {
+	ctx := context.Background()
+	storage := iam.NewMemoryStorage()
+	for _, tenant := range []*iam.Tenant{
+		{ID: "acme", Name: "Acme"},
+		{ID: "globex", Name: "Globex", Provisioning: &iam.TenantProvisioning{Attempt: "one", State: iam.TenantProvisioningUnfinished}},
+	} {
+		if err := storage.CreateTenant(ctx, tenant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tenants := &iamTenantLister{tenants: iam.NewDefaultTenantManager(storage)}
+	ids, err := tenants.ListTenantIDs(ctx)
+	if err != nil || !slices.Contains(ids, "acme") || slices.Contains(ids, "globex") {
+		t.Fatalf("ListTenantIDs = %v, %v; want acme without globex", ids, err)
+	}
+	exists, err := tenants.TenantExists(ctx, "globex")
+	var unfinished *iam.TenantUnfinishedError
+	if !errors.As(err, &unfinished) || exists {
+		t.Fatalf("TenantExists = %v, %v; want *iam.TenantUnfinishedError", exists, err)
 	}
 }
 

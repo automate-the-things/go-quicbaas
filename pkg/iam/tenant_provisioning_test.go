@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,6 +143,9 @@ func keepOpts() CreateTenantOptions {
 // engine tenant, and the same request then creates the tenant.
 func TestCreateTenant_ElectionOutlastsSeedRetries_KeepsID(t *testing.T) {
 	cases := map[string]func(*DefaultTenantManager, *tombstoneEngine, *scriptedMemoryStorage){
+		"probe": func(_ *DefaultTenantManager, e *tombstoneEngine, _ *scriptedMemoryStorage) {
+			e.errs["probe"] = electionErrs()
+		},
 		"record": func(_ *DefaultTenantManager, _ *tombstoneEngine, s *scriptedMemoryStorage) {
 			s.createErrs = electionErrs()
 		},
@@ -188,6 +192,18 @@ func TestCreateTenant_ElectionOutlastsSeedRetries_KeepsID(t *testing.T) {
 			_, err = mgr.CreateTenant(ctx, keepOpts())
 			requireCode(t, err, dberrors.ErrAlreadyExists)
 		})
+	}
+}
+
+// A leader loss at the engine probe is retried like one at any other step.
+func TestCreateTenant_ProbeLeaderLossIsRetried(t *testing.T) {
+	mgr, engine, _ := newResumableManager()
+	engine.errs["probe"] = electionErrs()[:1]
+	if _, err := mgr.CreateTenant(context.Background(), keepOpts()); err != nil {
+		t.Fatalf("CreateTenant error = %v, want the probe retried", err)
+	}
+	if len(engine.errs["probe"]) != 0 {
+		t.Fatal("the engine was not probed")
 	}
 }
 
@@ -381,6 +397,16 @@ func interruptedTenant(t *testing.T) (*DefaultTenantManager, *tombstoneEngine, *
 	return mgr, engine, store
 }
 
+// requireUnfinishedCreation wants a conflict that names the unfinished
+// creation and does not claim that the tenant already exists.
+func requireUnfinishedCreation(t *testing.T, err error) {
+	t.Helper()
+	requireCode(t, err, dberrors.ErrConflict)
+	if !strings.Contains(err.Error(), "unfinished creation") || strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("error = %v, want it to name an unfinished creation", err)
+	}
+}
+
 func TestCreateTenant_ResumeRefusals(t *testing.T) {
 	ctx := context.Background()
 	t.Run("other_options", func(t *testing.T) {
@@ -400,7 +426,7 @@ func TestCreateTenant_ResumeRefusals(t *testing.T) {
 		mgr, _, _ := interruptedTenant(t)
 		mgr.creating.Store("keepid", struct{}{})
 		_, err := mgr.CreateTenant(ctx, keepOpts())
-		requireCode(t, err, dberrors.ErrConflict)
+		requireUnfinishedCreation(t, err)
 	})
 	t.Run("engine_refusal_keeps_state", func(t *testing.T) {
 		mgr, engine, _ := interruptedTenant(t)
@@ -437,7 +463,7 @@ func TestCreateTenant_OvertakenAttemptLoses(t *testing.T) {
 			mgr, engine, store := newResumableManager()
 			mgr.SetRoleSeeder(&overtakingSeeder{store: store, err: seedErr})
 			_, err := mgr.CreateTenant(context.Background(), keepOpts())
-			requireCode(t, err, dberrors.ErrConflict)
+			requireUnfinishedCreation(t, err)
 			stored, err := store.GetTenant(context.Background(), "keepid")
 			if err != nil || stored.Provisioning == nil || engine.deletes != 0 {
 				t.Fatalf("stored = %+v (%v), deletes = %d, want the other attempt untouched", stored, err, engine.deletes)
