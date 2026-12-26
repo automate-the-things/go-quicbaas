@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1033,6 +1034,16 @@ func (s *runnerRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 		for k, v := range moduleEnv {
 			req.Env[k] = v
 		}
+	}
+	// THE IMAGE'S PROFILE HOOKS READ THE TASK'S SETTINGS FROM THE ENVIRONMENT.
+	hooksEnv, err := s.workerHooksEnv(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.Env == nil {
+		req.Env = hooksEnv
+	} else {
+		maps.Copy(req.Env, hooksEnv)
 	}
 	// SigningScopeDelivery, which is the whole of what makes this container
 	// different from the reviewer's and triage's: its agent serves the commit
