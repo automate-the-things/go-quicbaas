@@ -504,8 +504,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/UpdateApp": {"tenants", "create"},
 	// Mirrors REST DELETE .../apps/{client_id} (tenants:delete).
 	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
-	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:create).
-	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:update).
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "update"},
 
 	// Mirrors REST POST .../policies/ (tenants:create).
 	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
@@ -592,8 +592,9 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// asks main's tenant-admin delete grant (tenants:delete) for another
 	// user's link, so a user-profile editor (users:update) is still refused.
 	// gRPC has no verified-self exemption (as for UpdateUser's credential
-	// fields), so the method asks tenants:delete outright.
-	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
+	// fields), so every request also takes tenants:delete
+	// (grpcArgumentPermissions).
+	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"users", "update"},
 
 	// ---- quicbaas.iam.v1.SessionService ----
 	//

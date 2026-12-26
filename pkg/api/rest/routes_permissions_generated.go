@@ -87,7 +87,7 @@ import (
 //   seal: status
 //   secrets: delete, list, read, write
 //   tenant_barrier: enable_encryption, init, seal, status, unseal
-//   tenants: delete, list, read
+//   tenants: delete, list, read, update
 //   timeseries: delete_series, query, write
 //   transaction: execute
 //   trust: read, write
@@ -370,8 +370,8 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}":           {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents":                    {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}":      {auth: RouteAuthPermission, resource: "users", action: "read"},
-	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}":          {auth: RouteAuthPermission, resource: "tenants", action: "read"},
-	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download": {auth: RouteAuthPermission, resource: "tenants", action: "read"},
+	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}":          {auth: RouteAuthPermission, resource: "users", action: "read"},
+	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download": {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/":                           {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/":                             {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":                 {auth: RouteAuthPermission, resource: "users", action: "read"},
@@ -645,7 +645,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/ssh/known-hosts/{host}/verify":                      {auth: RouteAuthPermission, resource: "keys", action: "verify"},
 	"POST /api/v1/tenants/":                                           permEntry(qrdbsdk.PermissionTenantsCreate),
 	"POST /api/v1/tenants/{tenant_id}/apps/":                          permEntry(qrdbsdk.PermissionTenantsCreate),
-	"POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret": permEntry(qrdbsdk.PermissionTenantsCreate),
+	"POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret": {auth: RouteAuthPermission, resource: "tenants", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/barrier/enable-encryption":      {auth: RouteAuthPermission, resource: "tenant_barrier", action: "enable_encryption"},
 	"POST /api/v1/tenants/{tenant_id}/barrier/init":                   {auth: RouteAuthPermission, resource: "tenant_barrier", action: "init"},
 	"POST /api/v1/tenants/{tenant_id}/barrier/seal":                   {auth: RouteAuthPermission, resource: "tenant_barrier", action: "seal"},

@@ -51,11 +51,10 @@ var federationSessionGrants = map[string]methodPermission{
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
-	// Stricter than REST's route grant (users:update): REST's handler asks
-	// main's tenant-admin delete grant (tenants:delete) for another user's
-	// link and admits the verified owner; gRPC has no verified-self
-	// exemption, so it asks tenants:delete always.
-	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
+	// Every request also takes tenants:delete (grpcArgumentPermissions):
+	// REST's handler asks it for another user's link and admits the verified
+	// owner; gRPC has no verified-self exemption.
+	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"users", "update"},
 	// GET /api/v1/iam/sessions
 	"/quicbaas.iam.v1.SessionService/ListSessions": {"users", "read"},
 	// GET /api/v1/iam/sessions/{id}
@@ -85,6 +84,14 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 		info := &grpc.UnaryServerInfo{FullMethod: method}
 
 		t.Run(method+"/granted", func(t *testing.T) {
+			if method == unlinkAccountMethod {
+				// The one method whose own grant never suffices.
+				asked, called, err := runUnlinkAccount(grant, "tenants:delete")
+				require.NoError(t, err)
+				assert.True(t, called, "a caller holding both grants must reach the handler")
+				assert.Equal(t, []string{grant, "tenants:delete"}, asked)
+				return
+			}
 			authorizer := &fakeValidatorAuthorizer{
 				token:       "good",
 				grantedPerm: grant,
@@ -139,10 +146,50 @@ func TestLinkAccountGRPC_UserEditorRefused(t *testing.T) {
 	assert.False(t, called, "a users:update caller must not reach LinkAccount")
 }
 
+const unlinkAccountMethod = "/quicbaas.iam.v1.FederationService/UnlinkAccount"
+
+// runUnlinkAccount sends an UnlinkAccount through the interceptor for a caller
+// holding exactly granted. It returns the permissions asked, in order, and
+// whether the handler ran.
+func runUnlinkAccount(granted ...string) (asked []string, called bool, err error) {
+	authz := &grantSetAuthorizer{token: "tok", subject: "u1", tenantID: "t1", granted: map[string]bool{}}
+	for _, p := range granted {
+		authz.granted[p] = true
+	}
+	handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+	_, err = UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"),
+		&iampb.UnlinkAccountRequest{TenantId: "t1", UserId: "42", ProviderId: "p1"},
+		&grpc.UnaryServerInfo{FullMethod: unlinkAccountMethod}, handler)
+	return authz.asked, called, err
+}
+
+// TestUnlinkAccountGRPC_BothGrantsAdmitted pins that UnlinkAccount takes
+// users:update, its REST route's grant, and tenants:delete on every request:
+// a caller holding both reaches the handler, and tenants:delete alone, the
+// method's grant before go-quicbaas#341 was answered, does not.
+func TestUnlinkAccountGRPC_BothGrantsAdmitted(t *testing.T) {
+	asked, called, err := runUnlinkAccount("users:update", "tenants:delete")
+	require.NoError(t, err)
+	assert.True(t, called)
+	assert.Equal(t, []string{"users:update", "tenants:delete"}, asked)
+
+	asked, called, err = runUnlinkAccount("tenants:delete")
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.False(t, called, "tenants:delete alone must not reach UnlinkAccount")
+	assert.Equal(t, []string{"users:update"}, asked)
+
+	// Whatever the request, a nil one included, tenants:delete is demanded.
+	perms, ok, err := RequestFieldPermissions(unlinkAccountMethod, nil)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, []string{"tenants:delete"}, perms)
+}
+
 // TestUnlinkAccountGRPC_UserEditorRefused pins that a user-profile editor
 // cannot remove a federated sign-in over gRPC: UnlinkAccount names the user
 // by a caller-supplied ID and gRPC has no verified-self exemption, so it asks
-// the tenant-admin grant.
+// the tenant-admin grant on top of users:update.
 func TestUnlinkAccountGRPC_UserEditorRefused(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{
 		token:       "good",
@@ -158,6 +205,12 @@ func TestUnlinkAccountGRPC_UserEditorRefused(t *testing.T) {
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	assert.Equal(t, "tenants:delete", authorizer.lastPerm)
 	assert.False(t, called, "a users:update caller must not reach UnlinkAccount")
+
+	asked, called, err := runUnlinkAccount("users:update")
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.False(t, called)
+	assert.Equal(t, []string{"users:update", "tenants:delete"}, asked, "users:update is granted, tenants:delete is not")
 }
 
 // federationSessionRequest is a request for method that asks for nothing

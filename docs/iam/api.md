@@ -714,6 +714,9 @@ Response:
 POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
 ```
 
+Takes `tenants:update`, as gRPC `RotateAppSecret` and MCP
+`quicbaas_iam_app_rotate_secret` do (#2865).
+
 ---
 
 ## Policy API
@@ -1042,13 +1045,10 @@ no TOTP factor. The routes are per user under
 | `GET …/mfa/backup-codes` | `GetBackupCodeStatus` | → `BackupCodeStatus` (`total`, `remaining`, `used`, `generated_at`) | `users:read` |
 | `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update`, plus `tenants:delete` for another user's account; a system caller naming another tenant is refused (#2945) |
 
-A route under `…/users/` takes a `users:*` grant, with the exceptions of
-owner ruling 361c: the routes that administer a credential or bulk personal
-data keep the tenant-admin grant, so a `users:*` profile editor or reader
-cannot reach them. They are account-link creation (`POST …/links/`,
-`tenants:create`) and reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
-`tenants:read`). `TestTenantUserRoutesNeverTakeATenantPermission` holds every
-other route there to the `users:*` rule (#341). Backup-code generation
+A route under `…/users/` takes a `users:*` grant, except account-link
+creation (`POST …/links/`), which keeps `tenants:create`.
+`TestTenantUserRoutesNeverTakeATenantPermission` holds every other route there
+to the `users:*` rule (#341). Backup-code generation
 (`POST …/mfa/backup-codes`, `users:update`), GDPR export requests
 (`POST …/gdpr/export`, `users:read`) and admin session creation
 (`POST …/sessions/`, `users:update`) belong to the tenant: a system caller
@@ -1056,7 +1056,7 @@ naming another tenant is refused 403 (#2945). The route grant covers only a
 user acting on their own account; the handlers keep the tenant-admin grant
 for the rest (#3864).
 
-Five handlers also check a tenant grant beyond the route's. Enrolling
+Thirteen handlers also check a tenant grant beyond the route's. Enrolling
 (`POST …/mfa/enroll`) or verifying (`POST …/mfa/verify`) a second factor for
 another user's account also needs `tenants:create` in the URL tenant, because
 enrollment hands out that account's TOTP secret; a user acting on their own
@@ -1067,6 +1067,16 @@ requesting a GDPR export for another user's account also needs
 `tenants:delete` in the URL tenant, because the codes replace that account's
 recovery codes and the export starts collecting its data; the export's
 requester is always the authenticated caller, whatever `requested_by` says.
+Reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
+`users:read`) of another user's account also needs `tenants:read` in the URL
+tenant; a user reading their own needs only `users:read`. Unlinking another
+user's federated account (`DELETE …/links/{provider_id}`, `users:update`) also
+needs `tenants:delete`; gRPC `UnlinkAccount` and MCP
+`quicbaas_iam_federation_unlinkaccount` take `users:update` and always ask
+`tenants:delete` too, because they have no exemption for the account's owner.
+For another user's account, cancelling an enrollment also needs
+`tenants:delete`, and starting or verifying an MFA challenge, or changing the
+email, username or sign-in methods, also needs `tenants:create`.
 Admin session creation (`POST …/sessions/`, `CreateSession`) needs
 `tenants:delete` in the URL tenant for every caller, because the body sets
 `mfa_verified`, device trust and expiry. That is the tenant-admin grant the

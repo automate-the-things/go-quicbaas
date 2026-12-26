@@ -7281,7 +7281,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: tenants:update
   /api/v1/tenants/{tenant_id}/barrier/enable-encryption:
     post:
       operationId: post_api_v1_tenants_tenant_id_barrier_enable_encryption
@@ -8199,7 +8199,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: users:read
   /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download:
     get:
       operationId: get_api_v1_tenants_tenant_id_users_user_id_gdpr_export_export_id_download
@@ -8227,7 +8227,7 @@ paths:
         default:
           description: Response of GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:read
+      x-quicbaas-permission: users:read
   /api/v1/tenants/{tenant_id}/users/{user_id}/links/:
     get:
       operationId: get_api_v1_tenants_tenant_id_users_user_id_links_slash

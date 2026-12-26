@@ -173,7 +173,7 @@ type IAMServiceClient interface {
 	DeleteApp(ctx context.Context, in *DeleteAppRequest, opts ...grpc.CallOption) (*DeleteAppResponse, error)
 	// ListApps mirrors REST GET /api/v1/tenants/{tenant_id}/apps/ and takes its tenants:read grant.
 	ListApps(ctx context.Context, in *ListAppsRequest, opts ...grpc.CallOption) (*ListAppsResponse, error)
-	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
+	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:update grant.
 	RotateAppSecret(ctx context.Context, in *RotateAppSecretRequest, opts ...grpc.CallOption) (*Application, error)
 	// Policy management
 	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:create grant.
@@ -970,7 +970,7 @@ type IAMServiceServer interface {
 	DeleteApp(context.Context, *DeleteAppRequest) (*DeleteAppResponse, error)
 	// ListApps mirrors REST GET /api/v1/tenants/{tenant_id}/apps/ and takes its tenants:read grant.
 	ListApps(context.Context, *ListAppsRequest) (*ListAppsResponse, error)
-	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
+	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:update grant.
 	RotateAppSecret(context.Context, *RotateAppSecretRequest) (*Application, error)
 	// Policy management
 	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:create grant.
@@ -3388,6 +3388,7 @@ type FederationServiceClient interface {
 	HandleFederatedCallback(ctx context.Context, in *HandleFederatedCallbackRequest, opts ...grpc.CallOption) (*HandleFederatedCallbackResponse, error)
 	// Account linking
 	LinkAccount(ctx context.Context, in *LinkAccountRequest, opts ...grpc.CallOption) (*LinkAccountResponse, error)
+	// UnlinkAccount takes its REST twin's users:update grant; the server also asks tenants:delete for every request.
 	UnlinkAccount(ctx context.Context, in *UnlinkAccountRequest, opts ...grpc.CallOption) (*UnlinkAccountResponse, error)
 	GetUserLinks(ctx context.Context, in *GetUserLinksRequest, opts ...grpc.CallOption) (*GetUserLinksResponse, error)
 }
@@ -3517,6 +3518,7 @@ type FederationServiceServer interface {
 	HandleFederatedCallback(context.Context, *HandleFederatedCallbackRequest) (*HandleFederatedCallbackResponse, error)
 	// Account linking
 	LinkAccount(context.Context, *LinkAccountRequest) (*LinkAccountResponse, error)
+	// UnlinkAccount takes its REST twin's users:update grant; the server also asks tenants:delete for every request.
 	UnlinkAccount(context.Context, *UnlinkAccountRequest) (*UnlinkAccountResponse, error)
 	GetUserLinks(context.Context, *GetUserLinksRequest) (*GetUserLinksResponse, error)
 }

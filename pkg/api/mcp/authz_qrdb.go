@@ -871,9 +871,8 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_app_list":     {"tenants", "list"},
 	"quicbaas_iam_app_update":   {"tenants", "update"},
 	// REST POST .../apps/{client_id}/rotate-secret and gRPC RotateAppSecret
-	// take tenants:create, the stricter grant (#2865): in the built-in roles
-	// it takes effect only for the system tenant's Admin.
-	"quicbaas_iam_app_rotate_secret": toolPerm(qrdbsdk.PermissionTenantsCreate),
+	// take tenants:update, the grant app update takes (#2865).
+	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
 
 	// Federation provider and account-link, gdpr and policy tools. By owner
