@@ -1243,3 +1243,21 @@ func TestBarrierEnableEncryptionHelp_NamesTheStatusCommandPerScope(t *testing.T)
 	assert.Contains(t, help, "quicbaas iam tenant barrier status --tenant",
 		"a tenant migration's status command must name the tenant")
 }
+
+// unseal-shares refuses a batch below the threshold; the REST unseal-share
+// route collects shares one at a time, and the help must send people there.
+func TestBarrierUnsealSharesHelp_SaysFewerSharesAreRefused(t *testing.T) {
+	help := newBarrierUnsealSharesCommand().Long
+	assert.Contains(t, help, "fewer shares is refused")
+	assert.Contains(t, help, "POST /api/v1/barrier/shamir/unseal-share")
+	assert.NotContains(t, help, "accumulate")
+}
+
+// Sealing a tenant barrier is undone by unsealing it, so its help must not
+// call it a crypto-shred, which destroys the keys for good.
+func TestTenantBarrierHelp_SealIsNotACryptoShred(t *testing.T) {
+	for _, cmd := range []*cobra.Command{newTenantBarrierCommand(), newTenantBarrierSealCommand()} {
+		assert.NotContains(t, cmd.Long, "shred", cmd.Name())
+		assert.Contains(t, cmd.Long, "unreadable until the barrier is", cmd.Name())
+	}
+}

@@ -14,8 +14,8 @@ mistake available in this feature.
   Different feature, different keys, different blast radius. See
   [`../barrier/cli.md`](../barrier/cli.md).
 
-Sealing a tenant barrier crypto-shreds that tenant's data. Sealing the system
-barrier stops the control plane. They are one word apart on the command line.
+Sealing a tenant barrier makes that tenant's data unreadable until the barrier
+is unsealed again; it destroys nothing. Sealing the system barrier stops the control plane. They are one word apart on the command line.
 
 ## `quicbaas iam tenant`
 
@@ -119,7 +119,7 @@ transport.
 | `init` | Create the tenant's barrier under its chosen seal strategy |
 | `unseal` | Unseal with the tenant's credential |
 | `unseal-share` | Contribute one Shamir share toward a quorum unseal |
-| `seal` | Seal the barrier — **crypto-shreds the tenant's data** |
+| `seal` | Seal the barrier — **the tenant's data is unreadable until it is unsealed** |
 | `officer list` | List the tenant's Shamir officers |
 | `officer status` | Report share/quorum status |
 

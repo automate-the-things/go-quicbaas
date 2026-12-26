@@ -307,7 +307,7 @@ No application-level envelope DEK is applied on top of qrdb's barrier:
   (superseded by qrdb's barrier) and ineffective for the online-insider threat
   (the same process that served the data also unwrapped it).
 
-- **Tenant-level crypto-shred and operator key isolation** — the controls that
+- **Tenant-level sealing and operator key isolation** — the controls that
   actually matter for multi-tenant confidentiality — are provided by configuring
   a **dedicated per-tenant qrdb barrier** sealed by any `go-xkms` hardware or
   cloud KMS strategy. This is an operator configuration choice, not hardcoded.

@@ -547,7 +547,9 @@ Two input modes are supported. Exactly one must be supplied:
   --shares-file <path>      Newline-delimited file of shares. Use '-' for stdin.
 
 Submitting a number of shares >= the M threshold unseals the barrier in
-one call. Submitting fewer shares accumulates them toward the threshold.
+one call. Submitting fewer shares is refused and none are kept: supply the
+whole quorum in one call. Custodians who submit one share each use the REST
+route POST /api/v1/barrier/shamir/unseal-share.
 
 Examples:
   quicbaas barrier unseal-shares --share aaa --share bbb --share ccc

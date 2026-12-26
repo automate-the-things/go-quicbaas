@@ -17,8 +17,8 @@
 // This is a different barrier from `quicbaas barrier`, and deliberately so.
 // The system barrier protects the control plane and is the system admin's;
 // a tenant barrier protects one tenant's data with that tenant's OWN seal
-// strategy and credentials, so sealing it crypto-shreds that tenant's data
-// and the infrastructure operator — holding neither the passphrase nor a
+// strategy and credentials, so sealing it makes that tenant's data unreadable
+// until it is unsealed again, and the infrastructure operator — holding neither the passphrase nor a
 // Shamir quorum — cannot unseal it.
 //
 // quicbaas implements none of this. Per-tenant barriers are delegated
@@ -114,9 +114,10 @@ func newTenantBarrierCommand() *cobra.Command {
 		Long: `Manage a tenant's dedicated encryption barrier.
 
 A tenant barrier is the tenant's own, not the operator's: it is protected
-by that tenant's chosen seal strategy and credentials. Sealing it
-crypto-shreds the tenant's data, and an infrastructure operator holding
-neither the passphrase nor a Shamir quorum cannot unseal it.
+by that tenant's chosen seal strategy and credentials. Sealing it makes
+the tenant's data unreadable until the barrier is unsealed again, and an
+infrastructure operator holding neither the passphrase nor a Shamir quorum
+cannot unseal it. Sealing destroys no keys and no data.
 
 This is separate from ` + "`quicbaas barrier`" + `, which manages the SYSTEM
 barrier protecting the control plane.
@@ -129,7 +130,7 @@ Verbs:
   init           Initialize the tenant barrier with a seal strategy
   unseal         Unseal with a passphrase or key
   unseal-share   Submit one Shamir share toward the quorum
-  seal           Seal the barrier (crypto-shreds until unsealed again)
+  seal           Seal the barrier (data is unreadable until unsealed again)
   officer        List tenant Security Officers / claim status`,
 	}
 

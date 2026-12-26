@@ -26,7 +26,8 @@ violations, because there is no per-tenant barrier object.
 **Dedicated barrier.** The tenant has its own barrier, under its own seal
 strategy and credentials. An infrastructure operator holding neither the
 passphrase nor a Shamir quorum cannot read the tenant's data, and sealing it
-crypto-shreds that tenant without touching any other.
+makes that tenant's data unreadable until it is unsealed, without touching any
+other tenant.
 
 Choose deliberately. The second posture is what makes a compliance claim about
 operator access defensible; the first is simpler and is the right answer when
@@ -139,7 +140,7 @@ feature working, and it is the operational cost of the isolation posture.
 ### Offboard a tenant
 
 ```bash
-quicbaas iam tenant barrier seal --tenant acme-corp   # crypto-shred
+quicbaas iam tenant barrier seal --tenant acme-corp   # unreadable until unsealed
 quicbaas iam tenant delete acme-corp --yes
 ```
 
