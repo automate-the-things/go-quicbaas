@@ -10,8 +10,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestBarrierClient, RestClient } from '../src/rest';
 import { QuicBarrierClient } from '../src/quic';
-import { GrpcWebBarrierClient } from '../src/grpc_web';
-import { APIError, McpError, SOPINRequiresTLSError } from '../src/errors';
+import { GrpcWebBarrierClient, GrpcWebNotImplementedError } from '../src/grpc_web';
+import { APIError, BarrierShareRequiresTLSError, McpError, SOPINRequiresTLSError, TransportNotSupportedError } from '../src/errors';
 import { createBarrierClient } from '../src/factory';
 import { McpBarrierClient, McpClient } from '../src/mcp';
 import { jsonReply, scriptServer, toolCalls, toolText } from './mcp_server';
@@ -309,63 +309,161 @@ describe('RestBarrierClient Shamir strategy', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('submits one share toward the unseal quorum', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({
-        required: 3,
-        submitted: 1,
-        complete: false,
-      }),
-    );
-
+  it('offers none of the removed share, rekey, recover and root-token verbs (#2833)', () => {
     const client = new RestClient('http://localhost');
-    const progress = await client.barrier.unsealWithShare({ share: 'share-A' });
-
-    expect(progress.complete).toBe(false);
-    expect(progress.submitted).toBe(1);
-    expect(progress.required).toBe(3);
-
-    const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://localhost/api/v1/barrier/shamir/unseal-share');
-  });
-
-  it('submits multiple shares in a single request', async () => {
-    fetchMock.mockResolvedValue(noContentResponse());
-
-    const client = new RestClient('http://localhost');
-    await client.barrier.unsealWithShares({ shares: ['a', 'b', 'c'] });
-
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://localhost/api/v1/barrier/shamir/unseal-shares');
-    expect(JSON.parse(init.body as string)).toEqual({ shares: ['a', 'b', 'c'] });
+    const barrier = client.barrier as unknown as Record<string, unknown>;
+    for (const verb of ['unsealWithShare', 'unsealWithShares', 'rekey', 'recoverWithKeys', 'generateRootToken']) {
+      expect(barrier[verb], verb).toBeUndefined();
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
 // =============================================================================
-// Rekey, recovery, root token
+// Holder quorum
 // =============================================================================
 
-describe('RestBarrierClient operator flows', () => {
-  it('rekeys the barrier', async () => {
+describe('RestBarrierClient holder quorum', () => {
+  const base = 'https://node.example';
+  const submission = {
+    domain: 'unseal',
+    op: 'unseal',
+    username: 'officer-1',
+    challenge_id: 'challenge-1',
+    factor: 'piv',
+    response: new Uint8Array([0x01, 0xff, 0x80]),
+    share: new Uint8Array([0x00, 0xfe, 0xff]),
+  } as const;
+  const wireSubmission = { ...submission, response: 'Af+A', share: 'AP7/' };
+  const progress = { domain: 'unseal', op: 'unseal', required: 3, submitted: 1, complete: false };
+
+  it('begin posts the given fields and returns the challenge', async () => {
+    const challenge = {
+      challenge_id: 'challenge-1',
+      domain: 'unseal',
+      op: 'unseal',
+      username: 'officer-1',
+      factor: 'piv',
+      nonce: 'AP7/',
+      method_data: { slot: '9a' },
+      expires_at: '2026-04-30T12:00:00Z',
+    };
+    fetchMock.mockResolvedValue(jsonResponse(challenge));
+
+    const client = new RestClient(base);
+    const got = await client.barrier.quorumBegin({ domain: 'unseal', op: 'unseal', username: 'officer-1' });
+
+    expect(got).toEqual(challenge);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://node.example/v1/barrier/quorum/begin');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({ domain: 'unseal', op: 'unseal', username: 'officer-1' });
+  });
+
+  it('begin sends the factor when one is named', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({}));
+    const req = { domain: 'recovery', op: 'recover', username: 'officer-1', factor: 'piv' } as const;
+
+    await new RestClient(base).barrier.quorumBegin(req);
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(JSON.parse(init.body as string)).toEqual(req);
+  });
+
+  it('submit posts the response and the share as base64', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(progress));
+
+    const outcome = await new RestClient(base).barrier.quorumSubmit(submission);
+
+    expect(outcome).toEqual(progress);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://node.example/v1/barrier/quorum/submit');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual(wireSubmission);
+  });
+
+  it('submit sends the response metadata when given', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(progress));
+
+    await new RestClient(base).barrier.quorumSubmit({ ...submission, response_metadata: { alg: 'ES256' } });
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(JSON.parse(init.body as string)).toEqual({ ...wireSubmission, response_metadata: { alg: 'ES256' } });
+  });
+
+  it('a completed root-token round returns the token and its time', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
-        threshold: 1,
-        total_shares: 2,
-        share_count: 2,
+        domain: 'unseal',
+        op: 'root-token',
+        required: 2,
+        submitted: 2,
+        complete: true,
+        root_token: 'root-deadbeef',
+        root_token_created_at: '2026-04-30T12:00:00Z',
       }),
     );
 
-    const client = new RestClient('http://localhost');
-    const result = await client.barrier.rekey({ threshold: 1, total: 2 });
+    const outcome = await new RestClient(base).barrier.quorumSubmit({ ...submission, op: 'root-token' });
 
-    expect(result.threshold).toBe(1);
-    expect(result.total_shares).toBe(2);
-    expect(result.share_count).toBe(2);
-
-    const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://localhost/api/v1/barrier/rekey');
+    expect(outcome.complete).toBe(true);
+    expect(outcome.root_token).toBe('root-deadbeef');
+    expect(outcome.root_token_created_at).toBe('2026-04-30T12:00:00Z');
   });
 
+  it('a completed rekey round returns the counts of the new split', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        domain: 'unseal',
+        op: 'rekey',
+        required: 2,
+        submitted: 2,
+        complete: true,
+        threshold: 3,
+        total_shares: 5,
+        share_count: 4,
+      }),
+    );
+
+    const outcome = await new RestClient(base).barrier.quorumSubmit({ ...submission, op: 'rekey' });
+
+    expect(outcome.threshold).toBe(3);
+    expect(outcome.total_shares).toBe(5);
+    expect(outcome.share_count).toBe(4);
+  });
+
+  it('submit refuses to send a share over plaintext http, before any request', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(progress));
+    const share = new TextEncoder().encode('share-secret-1');
+
+    for (const plain of ['http://node.example', 'http://localhost', 'http://127.0.0.1:8080']) {
+      const err = await new RestClient(plain).barrier.quorumSubmit({ ...submission, share }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BarrierShareRequiresTLSError);
+      expect((err as BarrierShareRequiresTLSError).transport).toBe('rest');
+      expect((err as Error).message).not.toContain('share-secret-1');
+      expect((err as Error).message).not.toContain(btoa('share-secret-1'));
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('the QUIC and gRPC-Web clients refuse both calls', async () => {
+    const begin = { domain: 'unseal', op: 'unseal', username: 'officer-1' } as const;
+
+    await expect(new QuicBarrierClient().quorumBegin(begin)).rejects.toBeInstanceOf(TransportNotSupportedError);
+    await expect(new QuicBarrierClient().quorumSubmit(submission)).rejects.toBeInstanceOf(TransportNotSupportedError);
+    await expect(new GrpcWebBarrierClient().quorumBegin(begin)).rejects.toBeInstanceOf(GrpcWebNotImplementedError);
+    await expect(new GrpcWebBarrierClient().quorumSubmit(submission)).rejects.toBeInstanceOf(GrpcWebNotImplementedError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// =============================================================================
+// Recovery keys
+// =============================================================================
+
+describe('RestBarrierClient operator flows', () => {
   it('generates recovery keys', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -386,17 +484,6 @@ describe('RestBarrierClient operator flows', () => {
     expect(url).toBe('http://localhost/api/v1/barrier/recovery/generate');
   });
 
-  it('rekey sends the SO PIN in the body', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ threshold: 2, total_shares: 3, share_count: 3 }));
-
-    const client = new RestClient('https://node.example');
-    await client.barrier.rekey({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
-
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('https://node.example/api/v1/barrier/rekey');
-    expect(JSON.parse(init.body as string)).toEqual({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
-  });
-
   it('generateRecoveryKeys sends the SO PIN in the body', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ threshold: 2, total: 3, share_count: 3 }));
 
@@ -406,16 +493,6 @@ describe('RestBarrierClient operator flows', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://node.example/api/v1/barrier/recovery/generate');
     expect(JSON.parse(init.body as string)).toEqual({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
-  });
-
-  it('recovers the barrier with recovery keys', async () => {
-    fetchMock.mockResolvedValue(noContentResponse());
-
-    const client = new RestClient('http://localhost');
-    await client.barrier.recoverWithKeys({ keys: ['k1', 'k2'] });
-
-    const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://localhost/api/v1/barrier/recovery/recover');
   });
 
   it('deletes recovery keys', async () => {
@@ -439,24 +516,6 @@ describe('RestBarrierClient operator flows', () => {
 
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe('http://localhost/api/v1/barrier/recovery/status');
-  });
-
-  it('generates a root token from Shamir shares', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({
-        token: 'root-deadbeef',
-        created_at: '2026-04-30T12:00:00Z',
-      }),
-    );
-
-    const client = new RestClient('http://localhost');
-    const token = await client.barrier.generateRootToken({ shares: ['s1', 's2'] });
-
-    expect(token.token).toBe('root-deadbeef');
-    expect(token.created_at).toBe('2026-04-30T12:00:00Z');
-
-    const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://localhost/api/v1/barrier/root-token');
   });
 });
 

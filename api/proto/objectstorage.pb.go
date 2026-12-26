@@ -13,7 +13,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -6703,7 +6703,7 @@ var File_api_proto_objectstorage_proto protoreflect.FileDescriptor
 
 const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\n" +
-	"\x1dapi/proto/objectstorage.proto\x12\x19quicbaas.objectstorage.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"\xb1\x05\n" +
+	"\x1dapi/proto/objectstorage.proto\x12\x19quicbaas.objectstorage.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18qrdb/v1/permission.proto\"\xb1\x05\n" +
 	"\x0eObjectMetadata\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x19\n" +
 	"\bshard_id\x18\x02 \x01(\x04R\ashardId\x12\x14\n" +

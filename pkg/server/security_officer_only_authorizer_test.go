@@ -38,7 +38,7 @@ import (
 // first boot seeds them: qrdb's built-in roles and the Owner role, which
 // holds every registered permission. It resolves role identifiers to
 // permissions for the real RBAC authorizer and names to roles for
-// qrdbsdk.SystemRoleIDs.
+// qrdbsdk.HoldsSystemRole.
 type firstBootRoleStore struct {
 	role.RoleServicer
 	byID   map[string]*role.Role

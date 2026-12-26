@@ -326,6 +326,7 @@ func TestIssueDeviceIdentityCert_EK_RealCA(t *testing.T) {
 		Type:     service.DeviceIdentityTypeEK,
 		DeviceID: "device-ek-0001",
 		EKPub:    newPKIXPublicKeyPEM(t),
+		TenantID: "system",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, issued)
@@ -365,6 +366,7 @@ func TestIssueDeviceIdentityCert_BundleError(t *testing.T) {
 		Type:     service.DeviceIdentityTypeEK,
 		DeviceID: "device-ek-bundle-error",
 		EKPub:    newPKIXPublicKeyPEM(t),
+		TenantID: "system",
 	})
 	assert.Nil(t, issued, "no certificate may be returned when the CA bundle cannot be read")
 	requireBundleError(t, err, cause)
@@ -377,6 +379,7 @@ func TestIssueDeviceIdentityCert_AK_RealCA(t *testing.T) {
 		Type:     service.DeviceIdentityTypeAK,
 		DeviceID: "device-ak-0001",
 		AKPub:    newPKIXPublicKeyPEM(t),
+		TenantID: "system",
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, issued.CertificatePEM)
@@ -484,5 +487,6 @@ func newLeafIssueRequest(commonName string) *xkmstransport.IssueCertificateReque
 		Organization: "Automate The Things",
 		ValidityDays: 30,
 		Algorithm:    "ecdsa-p256",
+		TenantID:     "system",
 	}
 }

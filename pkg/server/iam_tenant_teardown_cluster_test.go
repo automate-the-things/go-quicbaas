@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -37,6 +38,17 @@ type nodeRoleClient struct {
 
 func (r nodeRoleClient) RoleClient(context.Context) (qrdbtransport.RoleClient, error) {
 	return r.rc, nil
+}
+
+// newNodeRoleClient wraps node's role client as platformRoleClientResolver
+// wraps it in production: calls run as the service principal, and system
+// role work runs on the node's in-process role service.
+func newNodeRoleClient(node *qrdbnode.Node) nodeRoleClient {
+	return nodeRoleClient{rc: &serviceRoleClient{
+		inner:  node.Client().Roles(),
+		bind:   nodeServiceContext(node),
+		system: nodeSystemRoleService(node),
+	}}
 }
 
 // teardownClusterFixture is a clustered pebble node with the raft timing and
@@ -84,7 +96,7 @@ func newTeardownClusterFixture(t *testing.T) *teardownClusterFixture {
 
 	storage := iam.NewMemoryStorage()
 	users := qrdbadapter.NewQRDBUserStorage(nodeUserServicer{svc: node.UserService()})
-	roles := iam.NewQRDBRoleStorage(nodeRoleClient{rc: node.Client().Roles()})
+	roles := iam.NewQRDBRoleStorage(newNodeRoleClient(node))
 	c, _ := buildTestIAMComponentsOver(t, storage, users, roles)
 	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c.auditLogger = auditLogger
@@ -113,6 +125,9 @@ func (f *teardownClusterFixture) provision(ctx context.Context, t *testing.T, id
 // username and email index entries) through the qrdb user store.
 func (f *teardownClusterFixture) seedUsers(ctx context.Context, t *testing.T, id string, n int) {
 	t.Helper()
+	// Seeding is the tenant's own work: go-qrdb confines a caller with no
+	// identity to the tenant bound to its context, the system one when none is.
+	ctx = qrdbsdk.ContextWithTenant(ctx, id)
 	for i := 0; i < n; i++ {
 		u := &iam.User{
 			TenantID: id,

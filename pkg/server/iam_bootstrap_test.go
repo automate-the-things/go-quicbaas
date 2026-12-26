@@ -390,7 +390,8 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 	cert, err := x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err)
 
-	// The certificate must carry a SPIFFE URI SAN in the configured trust domain.
+	// The certificate must carry the system tenant's SPIFFE URI SAN for the
+	// admin user, and its OU[0] names that tenant.
 	require.NotEmpty(t, cert.URIs,
 		"the init-issued admin certificate must carry a SPIFFE URI SAN; without one no tenant can be resolved at login")
 	var spiffeURI string
@@ -401,10 +402,11 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 		}
 	}
 	require.NotEmpty(t, spiffeURI, "expected a spiffe:// URI SAN, got %v", cert.URIs)
-	assert.Contains(t, spiffeURI, trustDomain,
-		"the SAN must be scoped to the configured trust domain")
-	assert.Contains(t, spiffeURI, qrdbsdk.SystemTenantID,
+	assert.Equal(t, "spiffe://"+qrdbsdk.SystemTenantID+"/user/admin", spiffeURI,
 		"the admin lives in the system tenant, so the SAN must name it")
+	require.NotEmpty(t, cert.Subject.OrganizationalUnit, "the admin certificate must carry an OU")
+	assert.Equal(t, qrdbsdk.SystemTenantID, cert.Subject.OrganizationalUnit[0],
+		"OU[0] must name the admin's tenant")
 
 	// The contract that actually matters: resolution with NO home-realm
 	// resolver — a freshly initialized node — must yield the system tenant.
@@ -415,8 +417,10 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 }
 
 // TestFirstBootBootstrap_AdminCertSANPinsTrustDomain covers the negative half of
-// the pin: a certificate issued under one trust domain must NOT resolve against
-// a different configured trust domain.
+// the pin. Under go-qrdb's rule a tenant is a SPIFFE trust domain (the admin
+// certificate names spiffe://system/...), and the cluster trust domain is
+// never a tenant: resolving the admin certificate against a cluster trust
+// domain equal to its tenant must fail closed, never resolve.
 func TestFirstBootBootstrap_AdminCertSANPinsTrustDomain(t *testing.T) {
 	srv := withTempServer(t)
 	srv.xkmsCA = newFakeTrustedCA(t)
@@ -438,8 +442,12 @@ func TestFirstBootBootstrap_AdminCertSANPinsTrustDomain(t *testing.T) {
 	cert, err := x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err)
 
-	_, err = iam.TenantFromPeerCert(ctx, cert, "someone.else.test", nil, iam.RealmHints{})
-	require.Error(t, err, "a foreign trust domain must fail closed, never resolve")
+	tenantID, err := iam.TenantFromPeerCert(ctx, cert, "issued.example.test", nil, iam.RealmHints{})
+	require.NoError(t, err, "the admin certificate resolves under the configured cluster trust domain")
+	require.Equal(t, qrdbsdk.SystemTenantID, tenantID)
+
+	_, err = iam.TenantFromPeerCert(ctx, cert, qrdbsdk.SystemTenantID, nil, iam.RealmHints{})
+	require.Error(t, err, "a tenant naming the cluster trust domain must fail closed, never resolve")
 }
 
 // ---------------------------------------------------------------------------

@@ -15,16 +15,44 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
+
+// startEmbeddedServerWithDEKKeyDir starts the process's embedded server with
+// a DEK key directory holding a 32-byte random key file for each tenant, so
+// the node's software key-wrap provider can serve those tenants' keyrings.
+// getOrCreateEmbeddedServer then returns this server.
+func startEmbeddedServerWithDEKKeyDir(t *testing.T, tenants ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, tenant := range tenants {
+		key := make([]byte, 32)
+		_, err := rand.Read(key)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, tenant), key, 0o600))
+	}
+	require.NoError(t, shutdownEmbeddedServer())
+
+	embeddedServerInitMu.Lock()
+	defer embeddedServerInitMu.Unlock()
+	es, err := createEmbeddedServerWith(func(cfg *config.Config) {
+		cfg.Storage.DEKKeyDir = dir
+	})
+	require.NoError(t, err)
+	embeddedServerHolder.Store(es)
+}
 
 // TestEmbeddedQRDBWiringError verifies the typed error formats correctly
 // in both wrapped and unwrapped forms so callers (and users) see a
@@ -93,6 +121,7 @@ func TestEmbeddedQRDBOption_NilServer(t *testing.T) {
 // a user invokes any command with `--transport=embedded`. Without this
 // test, the wiring path is only exercised in integration tests.
 func TestBuildEmbeddedQRDBServicers_EndToEnd(t *testing.T) {
+	startEmbeddedServerWithDEKKeyDir(t, qrdbsdk.SystemTenantID)
 	es, err := getOrCreateEmbeddedServer()
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -187,6 +216,7 @@ func TestNodeDataService_DeclaresTenantResolution(t *testing.T) {
 // composition serves Security().TenantDEK() from the node's go-qrdb keyring:
 // a rotation adds a version and the next status reports it as current.
 func TestEmbeddedQRDBOption_TenantDEKServedByNodeKeyring(t *testing.T) {
+	startEmbeddedServerWithDEKKeyDir(t, qrdbsdk.SystemTenantID)
 	es, err := getOrCreateEmbeddedServer()
 	require.NoError(t, err)
 	t.Cleanup(func() {

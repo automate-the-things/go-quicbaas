@@ -39,7 +39,6 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	TenantBarrier_Init_FullMethodName               = "/quicbaas.tenant.v1.TenantBarrier/Init"
 	TenantBarrier_Unseal_FullMethodName             = "/quicbaas.tenant.v1.TenantBarrier/Unseal"
-	TenantBarrier_UnsealShare_FullMethodName        = "/quicbaas.tenant.v1.TenantBarrier/UnsealShare"
 	TenantBarrier_Seal_FullMethodName               = "/quicbaas.tenant.v1.TenantBarrier/Seal"
 	TenantBarrier_Status_FullMethodName             = "/quicbaas.tenant.v1.TenantBarrier/Status"
 	TenantBarrier_EnableEncryption_FullMethodName   = "/quicbaas.tenant.v1.TenantBarrier/EnableEncryption"
@@ -64,10 +63,6 @@ type TenantBarrierClient interface {
 	// Unseal unseals the per-tenant barrier with a single key (passphrase
 	// strategy). Empty key material is rejected by qrdb.
 	Unseal(ctx context.Context, in *TenantBarrierUnsealRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
-	// UnsealShare submits a single Shamir share toward the per-tenant barrier's
-	// quorum threshold. Unseals automatically once enough distinct shares have
-	// been submitted.
-	UnsealShare(ctx context.Context, in *TenantBarrierUnsealShareRequest, opts ...grpc.CallOption) (*TenantBarrierUnsealProgress, error)
 	// Seal seals the per-tenant barrier.
 	Seal(ctx context.Context, in *TenantBarrierSealRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// Status reports the per-tenant barrier's sealed/initialized state and
@@ -112,16 +107,6 @@ func (c *tenantBarrierClient) Unseal(ctx context.Context, in *TenantBarrierUnsea
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
 	err := c.cc.Invoke(ctx, TenantBarrier_Unseal_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *tenantBarrierClient) UnsealShare(ctx context.Context, in *TenantBarrierUnsealShareRequest, opts ...grpc.CallOption) (*TenantBarrierUnsealProgress, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(TenantBarrierUnsealProgress)
-	err := c.cc.Invoke(ctx, TenantBarrier_UnsealShare_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -195,10 +180,6 @@ type TenantBarrierServer interface {
 	// Unseal unseals the per-tenant barrier with a single key (passphrase
 	// strategy). Empty key material is rejected by qrdb.
 	Unseal(context.Context, *TenantBarrierUnsealRequest) (*emptypb.Empty, error)
-	// UnsealShare submits a single Shamir share toward the per-tenant barrier's
-	// quorum threshold. Unseals automatically once enough distinct shares have
-	// been submitted.
-	UnsealShare(context.Context, *TenantBarrierUnsealShareRequest) (*TenantBarrierUnsealProgress, error)
 	// Seal seals the per-tenant barrier.
 	Seal(context.Context, *TenantBarrierSealRequest) (*emptypb.Empty, error)
 	// Status reports the per-tenant barrier's sealed/initialized state and
@@ -233,9 +214,6 @@ func (UnimplementedTenantBarrierServer) Init(context.Context, *TenantBarrierInit
 }
 func (UnimplementedTenantBarrierServer) Unseal(context.Context, *TenantBarrierUnsealRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method Unseal not implemented")
-}
-func (UnimplementedTenantBarrierServer) UnsealShare(context.Context, *TenantBarrierUnsealShareRequest) (*TenantBarrierUnsealProgress, error) {
-	return nil, status.Error(codes.Unimplemented, "method UnsealShare not implemented")
 }
 func (UnimplementedTenantBarrierServer) Seal(context.Context, *TenantBarrierSealRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method Seal not implemented")
@@ -304,24 +282,6 @@ func _TenantBarrier_Unseal_Handler(srv interface{}, ctx context.Context, dec fun
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(TenantBarrierServer).Unseal(ctx, req.(*TenantBarrierUnsealRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _TenantBarrier_UnsealShare_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(TenantBarrierUnsealShareRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(TenantBarrierServer).UnsealShare(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: TenantBarrier_UnsealShare_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(TenantBarrierServer).UnsealShare(ctx, req.(*TenantBarrierUnsealShareRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -430,10 +390,6 @@ var TenantBarrier_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Unseal",
 			Handler:    _TenantBarrier_Unseal_Handler,
-		},
-		{
-			MethodName: "UnsealShare",
-			Handler:    _TenantBarrier_UnsealShare_Handler,
 		},
 		{
 			MethodName: "Seal",

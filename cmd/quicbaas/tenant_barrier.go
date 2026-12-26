@@ -46,7 +46,6 @@ import (
 	"github.com/spf13/cobra"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -63,7 +62,6 @@ var (
 	tenantBarrierSecret    string
 	tenantBarrierThreshold int
 	tenantBarrierShares    int
-	tenantBarrierShare     string
 	tenantBarrierOutputFmt string
 )
 
@@ -77,11 +75,9 @@ var (
 type TenantBarrierClient interface {
 	TenantBarrierInit(ctx context.Context, req *qrdbtransport.TenantBarrierInitRequest) (*qrdbtransport.TenantBarrierInitResponse, error)
 	TenantBarrierUnseal(ctx context.Context, req *qrdbtransport.TenantBarrierUnsealRequest) error
-	TenantBarrierUnsealShare(ctx context.Context, req *qrdbtransport.TenantBarrierUnsealShareRequest) (*qrdbtransport.TenantBarrierUnsealProgress, error)
 	TenantBarrierSeal(ctx context.Context, req *qrdbtransport.TenantBarrierSealRequest) error
 	TenantBarrierStatus(ctx context.Context, req *qrdbtransport.TenantBarrierStatusRequest) (*qrdbtransport.TenantBarrierStatusResponse, error)
 	TenantBarrierOfficerList(ctx context.Context, tenantID string) ([]*qrdbtransport.OfficerStatus, error)
-	TenantBarrierOfficerClaimStatus(ctx context.Context, tenantID string) ([]*qrdbtransport.OfficerStatus, error)
 }
 
 // TenantBarrierClientFactory creates TenantBarrierClient instances.
@@ -128,9 +124,8 @@ Verbs:
   status         Show the tenant barrier's state and strategy
   init           Initialize the tenant barrier with a seal strategy
   unseal         Unseal with a passphrase or key
-  unseal-share   Submit one Shamir share toward the quorum
   seal           Seal the barrier (crypto-shreds until unsealed again)
-  officer        List tenant Security Officers / claim status`,
+  officer        List tenant Security Officers`,
 	}
 
 	cmd.PersistentFlags().StringVar(&tenantBarrierTenantID, "tenant", "",
@@ -141,7 +136,6 @@ Verbs:
 	cmd.AddCommand(newTenantBarrierStatusCommand())
 	cmd.AddCommand(newTenantBarrierInitCommand())
 	cmd.AddCommand(newTenantBarrierUnsealCommand())
-	cmd.AddCommand(newTenantBarrierUnsealShareCommand())
 	cmd.AddCommand(newTenantBarrierSealCommand())
 	cmd.AddCommand(newTenantBarrierOfficerCommand())
 
@@ -277,13 +271,17 @@ func runTenantBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	resp, err := client.TenantBarrierInit(ctx, &qrdbtransport.TenantBarrierInitRequest{
-		TenantID: tenantBarrierTenantID,
-		Strategy: tenantBarrierStrategy,
-		//secure:unborrowed injected-interface tenant-barrier transport request must carry bytes; the client owns the request lifetime.
-		Passphrase: secret.Bytes(),
-		Threshold:  tenantBarrierThreshold,
-		Shares:     tenantBarrierShares,
+	var resp *qrdbtransport.TenantBarrierInitResponse
+	err = borrowPassphrase(secret, func(b []byte) error {
+		var callErr error
+		resp, callErr = client.TenantBarrierInit(ctx, &qrdbtransport.TenantBarrierInitRequest{
+			TenantID:   tenantBarrierTenantID,
+			Strategy:   tenantBarrierStrategy,
+			Passphrase: b,
+			Threshold:  tenantBarrierThreshold,
+			Shares:     tenantBarrierShares,
+		})
+		return callErr
 	})
 	if err != nil {
 		return formatError(err)
@@ -368,97 +366,16 @@ func runTenantBarrierUnsealCommand(cmd *cobra.Command, _ []string) error {
 	// is done with the memory. Note this is an invariant of a module this
 	// repo does not own — if a transport ever becomes asynchronous or gains
 	// a replay buffer, this must go back to a wiped copy.
-	if err := client.TenantBarrierUnseal(ctx, &qrdbtransport.TenantBarrierUnsealRequest{
-		TenantID: tenantBarrierTenantID,
-		//secure:unborrowed injected-interface tenant-barrier transport request must carry bytes; the client owns the request lifetime.
-		Key: secret.Bytes(),
+	if err := secret.WithBytes(func(b []byte) error {
+		return client.TenantBarrierUnseal(ctx, &qrdbtransport.TenantBarrierUnsealRequest{
+			TenantID: tenantBarrierTenantID,
+			Key:      b,
+		})
 	}); err != nil {
 		return formatError(err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Tenant barrier %s unsealed.\n", tenantBarrierTenantID)
 	return nil
-}
-
-// newTenantBarrierUnsealShareCommand builds 'quicbaas iam tenant barrier unseal-share'.
-func newTenantBarrierUnsealShareCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "unseal-share",
-		Short: "Submit one Shamir share toward the tenant quorum",
-		Long: `Submit a single Shamir share.
-
-Each officer runs this with their own share. The response reports quorum
-progress; the barrier unseals when the threshold is met. Shares are
-accumulated in memory and discarded once the quorum completes, so a later
-unseal requires fresh submissions.
-
-Example:
-  printf '%s' "$SHARE" | quicbaas iam tenant barrier unseal-share --tenant acme --share-stdin`,
-		RunE: runTenantBarrierUnsealShareCommand,
-	}
-	cmd.Flags().StringVar(&tenantBarrierShare, "share", "",
-		"One Shamir share (visible in the process list; prefer --share-stdin)")
-	cmd.Flags().Bool(shareStdinFlag, false,
-		"Read the share from standard input (preferred: keeps it out of the process list and the shell history)")
-	return cmd
-}
-
-// runTenantBarrierUnsealShareCommand executes 'quicbaas iam tenant barrier unseal-share'.
-func runTenantBarrierUnsealShareCommand(cmd *cobra.Command, _ []string) error {
-	if err := requireTenantID("tenant.barrier.unseal-share"); err != nil {
-		return err
-	}
-	share, err := resolveTenantBarrierShare(cmd, "tenant.barrier.unseal-share")
-	if err != nil {
-		return formatError(err)
-	}
-	defer share.Destroy()
-	if share.Size() == 0 {
-		return errors.Newf(errors.ErrInvalidInput, "tenant.barrier.unseal-share",
-			"a share is required (supply it on stdin with --share-stdin, or on argv with --share)")
-	}
-
-	client, err := tenantBarrierClientFactory()
-	if err != nil {
-		return formatError(err)
-	}
-
-	ctx, cancel := context.WithTimeout(tenantBarrierActingContext(), globalTimeout)
-	defer cancel()
-
-	progress, err := client.TenantBarrierUnsealShare(ctx, &qrdbtransport.TenantBarrierUnsealShareRequest{
-		TenantID: tenantBarrierTenantID,
-		//secure:unwiped injected-interface the go-qrdb TenantBarrierUnsealShareRequest.Share field is a string, so the copy is unwipeable (#237).
-		Share: string(share.Bytes()), //secure:unborrowed injected-interface the protected share is opened only for the unseal-share call.
-	})
-	if err != nil {
-		return formatError(err)
-	}
-	return formatTenantBarrierProgress(progress, tenantBarrierOutputFmt, cmd.OutOrStdout())
-}
-
-// shareStdinFlag selects the standard-input path for the one share
-// 'tenant barrier unseal-share' submits.
-const shareStdinFlag = "share-stdin"
-
-// resolveTenantBarrierShare returns the share from --share-stdin or, failing
-// that, --share. Both at once is refused. The returned Buffer belongs to the
-// caller, which must Destroy it; a nil Buffer means no share was supplied.
-func resolveTenantBarrierShare(cmd *cobra.Command, op string) (*secure.Buffer, error) {
-	fromStdin, err := cmd.Flags().GetBool(shareStdinFlag)
-	if err != nil {
-		fromStdin = false // a bare command in a unit test has no stdin path
-	}
-	if fromStdin {
-		if tenantBarrierShare != "" {
-			return nil, errors.Newf(errors.ErrInvalidInput, op,
-				"use one of --share-stdin or --share, not both")
-		}
-		return readPassphrase(cmd.InOrStdin(), op, passphraseReadTimeout())
-	}
-	if tenantBarrierShare != "" {
-		return protectExposedPassphrase(tenantBarrierShare, op)
-	}
-	return nil, nil
 }
 
 // =============================================================================
@@ -534,11 +451,6 @@ certificate thumbprint. Share bytes are never returned by any verb here.`,
 		Short: "List the tenant's enrolled Security Officers",
 		RunE:  runTenantBarrierOfficerListCommand,
 	})
-	cmd.AddCommand(&cobra.Command{
-		Use:   "status",
-		Short: "Show per-officer claim status for the tenant",
-		RunE:  runTenantBarrierOfficerStatusCommand,
-	})
 	return cmd
 }
 
@@ -556,26 +468,6 @@ func runTenantBarrierOfficerListCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	officers, err := client.TenantBarrierOfficerList(ctx, tenantBarrierTenantID)
-	if err != nil {
-		return formatError(err)
-	}
-	return formatOfficerStatusList(officers, tenantBarrierOutputFmt, cmd.OutOrStdout())
-}
-
-// runTenantBarrierOfficerStatusCommand executes 'quicbaas iam tenant barrier officer status'.
-func runTenantBarrierOfficerStatusCommand(cmd *cobra.Command, _ []string) error {
-	if err := requireTenantID("tenant.barrier.officer.status"); err != nil {
-		return err
-	}
-	client, err := tenantBarrierClientFactory()
-	if err != nil {
-		return formatError(err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
-	defer cancel()
-
-	officers, err := client.TenantBarrierOfficerClaimStatus(ctx, tenantBarrierTenantID)
 	if err != nil {
 		return formatError(err)
 	}
@@ -648,27 +540,3 @@ func formatTenantBarrierInit(
 }
 
 // formatTenantBarrierProgress renders Shamir quorum progress.
-func formatTenantBarrierProgress(
-	progress *qrdbtransport.TenantBarrierUnsealProgress,
-	format string,
-	w io.Writer,
-) error {
-	if progress == nil {
-		return errors.Newf(errors.ErrInternal, "tenant.barrier.unseal-share", "empty response")
-	}
-	outputFormat, err := cli.ParseOutputFormat(format)
-	if err != nil {
-		return err
-	}
-	if outputFormat == cli.OutputFormatJSON {
-		encoder := json.NewEncoder(w)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(progress)
-	}
-
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(tw, "Tenant:\t%s\n", progress.TenantID)
-	fmt.Fprintf(tw, "Shares:\t%d of %d submitted\n", progress.Submitted, progress.Required)
-	fmt.Fprintf(tw, "Complete:\t%t\n", progress.Complete)
-	return tw.Flush()
-}

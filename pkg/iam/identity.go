@@ -545,17 +545,17 @@ func (s *IdentityStore) GetUserByUsername(ctx context.Context, tenantID, usernam
 	return user, nil
 }
 
-// PermitCertificateLogin adds AuthMethodMTLS to a user's permitted-method
-// policy, so a login authenticated by the user's bound client certificate is
-// accepted. go-xkms's certificate login (/api/v1/auth/login/piv) and go-qrdb's
-// MTLSAuthenticator both check the policy for exactly that method.
+// PermitCertificateLogin adds AuthMethodMTLS and AuthMethodPIV to a user's
+// permitted-method policy, so a login authenticated by the user's bound client
+// certificate is accepted. go-qrdb's MTLSAuthenticator checks the policy for
+// mtls and go-xkms's certificate login (/api/v1/auth/login/piv) for piv.
 //
 // First boot calls it for the bootstrap admin whose certificate it binds:
 // CreateUser defaults a new account to webauthn, which refused the very
 // certificate first boot had just bound (go-quicbaas#1727).
 //
 // An empty policy already permits every method and is left alone, and a policy
-// that already names mtls is not written again. It is not on the human
+// that already names both is not written again. It is not on the human
 // create/update surface: mtls stays outside supportedAuthMethods.
 func (s *IdentityStore) PermitCertificateLogin(ctx context.Context, tenantID string, userID uint64) (*User, error) {
 	if err := validateTenantID(tenantID); err != nil {
@@ -578,15 +578,24 @@ func (s *IdentityStore) PermitCertificateLogin(ctx context.Context, tenantID str
 	return user, nil
 }
 
-// permitCertificateLogin adds AuthMethodMTLS to the user's permitted-method
-// policy and reports whether the policy changed. An empty policy permits
-// every method and is left alone, as is one that already permits mtls.
+// permitCertificateLogin adds the certificate-login methods to the user's
+// permitted-method policy and reports whether the policy changed: mtls, which
+// go-qrdb's MTLSAuthenticator checks, and piv, which go-xkms's certificate
+// login (/api/v1/auth/login/piv) checks since go-xkms v0.66 (qrdb keeps
+// MethodPIV distinct from MethodMTLS). An empty policy permits every method
+// and is left alone, as is one that already permits both.
 func (u *User) permitCertificateLogin() bool {
-	if len(u.AuthMethods) == 0 || slices.Contains(u.AuthMethods, AuthMethodMTLS) {
+	if len(u.AuthMethods) == 0 {
 		return false
 	}
-	u.AuthMethods = append(u.AuthMethods, AuthMethodMTLS)
-	return true
+	changed := false
+	for _, method := range []string{AuthMethodMTLS, AuthMethodPIV} {
+		if !slices.Contains(u.AuthMethods, method) {
+			u.AuthMethods = append(u.AuthMethods, method)
+			changed = true
+		}
+	}
+	return changed
 }
 
 // UpdateUser updates an existing user.
@@ -973,8 +982,13 @@ func (s *IdentityStore) DeleteUser(ctx context.Context, tenantID string, userID 
 	}
 	user.Lifecycle = LifecycleDeleting
 
+	// The revocation is a step of the deletion the caller has already been
+	// authorized for (users:delete). It runs in the tenant with no principal,
+	// as the user delete below does: passkeys are the platform's own records,
+	// and the caller holds no permission on the store that keeps them.
 	if s.webauthnCredentials != nil && user.Email != "" {
-		if _, rErr := s.webauthnCredentials.DeleteCredentials(ctx, tenantID, user.Email); rErr != nil {
+		revokeCtx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, tenantID), nil)
+		if _, rErr := s.webauthnCredentials.DeleteCredentials(revokeCtx, tenantID, user.Email); rErr != nil {
 			return api.NewOperationFailedError("delete webauthn credentials", rErr)
 		}
 	}

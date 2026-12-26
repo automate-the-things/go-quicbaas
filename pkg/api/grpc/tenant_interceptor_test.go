@@ -43,7 +43,20 @@ func (f *fakeServerStream) Context() context.Context { return f.ctx }
 
 func tenantClientCert(t *testing.T, trustDomain, tenantID string) *x509.Certificate {
 	t.Helper()
-	spiffeURI, err := url.Parse("spiffe://" + trustDomain + "/tenant/" + tenantID + "/user/alice")
+	return buildTenantClientCert(t, tenantID, nil)
+}
+
+// tenantClientCertWithOU is tenantClientCert with the tenant as first Subject
+// OU: a certificate names a tenant only when its OU and SAN trust domain agree
+// (maintainer decision 2026-12-11).
+func tenantClientCertWithOU(t *testing.T, tenantID string) *x509.Certificate {
+	t.Helper()
+	return buildTenantClientCert(t, tenantID, []string{tenantID})
+}
+
+func buildTenantClientCert(t *testing.T, tenantID string, ou []string) *x509.Certificate {
+	t.Helper()
+	spiffeURI, err := url.Parse("spiffe://" + tenantID + "/user/alice")
 	if err != nil {
 		t.Fatalf("parse spiffe uri: %v", err)
 	}
@@ -53,7 +66,7 @@ func tenantClientCert(t *testing.T, trustDomain, tenantID string) *x509.Certific
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      pkix.Name{CommonName: "alice"},
+		Subject:      pkix.Name{CommonName: "alice", OrganizationalUnit: ou},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		URIs:         []*url.URL{spiffeURI},
@@ -71,7 +84,7 @@ func tenantClientCert(t *testing.T, trustDomain, tenantID string) *x509.Certific
 
 func TestUnaryTenantInterceptor_StampsQRDBTenant(t *testing.T) {
 	interceptor := UnaryTenantInterceptor(tenantInterceptorTrustDomain)
-	ctx := mtlsPeerContext(tenantClientCert(t, tenantInterceptorTrustDomain, "tenant-a"))
+	ctx := mtlsPeerContext(tenantClientCertWithOU(t, "tenant-a"))
 	var observed string
 	handler := func(ctx context.Context, _ interface{}) (interface{}, error) {
 		if tenantID, ok := qrdbsdk.TenantFromContext(ctx); ok {
@@ -93,7 +106,7 @@ func TestUnaryTenantInterceptor_StampsQRDBTenant(t *testing.T) {
 }
 
 func TestTenantContextFromVerifiedPeer_BindsCertTenant(t *testing.T) {
-	ctx := mtlsPeerContext(tenantClientCert(t, tenantInterceptorTrustDomain, "tenant-a"))
+	ctx := mtlsPeerContext(tenantClientCertWithOU(t, "tenant-a"))
 
 	scoped, err := TenantContextFromVerifiedPeer(ctx, tenantInterceptorTrustDomain)
 	if err != nil {
@@ -198,7 +211,7 @@ func TestUnaryTenantInterceptor_TrustDomainMismatchFails(t *testing.T) {
 
 func TestStreamTenantInterceptor_StampsQRDBTenant(t *testing.T) {
 	interceptor := StreamTenantInterceptor(tenantInterceptorTrustDomain)
-	ss := &fakeServerStream{ctx: mtlsPeerContext(tenantClientCert(t, tenantInterceptorTrustDomain, "tenant-a"))}
+	ss := &fakeServerStream{ctx: mtlsPeerContext(tenantClientCertWithOU(t, "tenant-a"))}
 	var observed string
 	handler := func(_ interface{}, stream grpc.ServerStream) error {
 		if tenantID, ok := qrdbsdk.TenantFromContext(stream.Context()); ok {

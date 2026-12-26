@@ -12,6 +12,7 @@ import (
 	"errors"
 	"testing"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,7 +38,7 @@ func TestBuildTenantBarrierService_WiresNodeTenantServicer(t *testing.T) {
 	// Prove the tenant servicer is actually registered on the embedded
 	// transport: ListTenants must dispatch (any outcome except the nil
 	// servicer error is acceptable for a fresh node).
-	resp, err := s.tenantSDKClient.Tenants().ListTenants(context.Background())
+	resp, err := s.tenantSDKClient.Tenants().ListTenants(context.Background(), &qrdbtransport.ListTenantsRequest{})
 	if err != nil {
 		require.NotContains(t, err.Error(), "TenantServicer must not be nil",
 			"tenant servicer must be registered on the embedded transport")

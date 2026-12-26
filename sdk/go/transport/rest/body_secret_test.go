@@ -393,20 +393,6 @@ func TestBodySecretClients_REST(t *testing.T) {
 				Strategy: "passphrase", Passphrase: secret})
 			return err
 		},
-		"ShamirSealVote": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.Barrier().ShamirSealVote(ctx, &qrdbtransport.ShamirSealVoteRequest{Share: bodySecret})
-			return err
-		},
-		"CeremonyEnrollExternalOfficer": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.Ceremony().CeremonyEnrollExternalOfficer(ctx, &qrdbtransport.EnrollExternalOfficerRequest{
-				Username: "officer", ShareIndex: 1, AuthFactor: "piv", PubKeyPEM: "public", ShareBytes: secret})
-			return err
-		},
-		"CeremonyClaimShareComplete": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.Ceremony().CeremonyClaimShareComplete(ctx, &qrdbtransport.CeremonyClaimShareCompleteRequest{
-				CustodianID: "c1", ChallengeID: "ch1", FactorResponse: secret})
-			return err
-		},
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {

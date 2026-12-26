@@ -65,6 +65,28 @@ func routePermissionFromContext(ctx context.Context) (routePermission, bool) {
 // handleServiceError, or as authorizeTenantLift answers, returns ok=false
 // and leaves r's context unresolved.
 func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param string) (context.Context, string, bool) {
+	return s.resolveURLTenant(w, r, op, param, s.authorizeTenantLift)
+}
+
+// urlTenantAdmin is urlTenant for the administration routes of a tenant: its
+// applications, policies and identity providers. A system admin that the
+// named tenant denies the route's own permission may still act there under
+// the cross-tenant form of that permission, which authorizeTenantAdminLift
+// decides in the system tenant. No other route may resolve through it: a
+// tenant's users, roles and their records stay with urlTenant and
+// urlTenantData, and so does a route whose answer carries a client secret.
+// Its results are urlTenant's.
+func (s *Server) urlTenantAdmin(w http.ResponseWriter, r *http.Request, op, param string) (context.Context, string, bool) {
+	return s.resolveURLTenant(w, r, op, param, s.authorizeTenantAdminLift)
+}
+
+// tenantLift decides whether a system caller may act in tenantID, a tenant
+// other than its own. On refusal it writes the response and returns false.
+type tenantLift func(w http.ResponseWriter, r *http.Request, tenantID string) bool
+
+// resolveURLTenant resolves the tenant of urlTenant and urlTenantAdmin,
+// which differ only in lift.
+func (s *Server) resolveURLTenant(w http.ResponseWriter, r *http.Request, op, param string, lift tenantLift) (context.Context, string, bool) {
 	ctx, tenantID, err := tenantctx.AdminTarget(r.Context(), op, chi.URLParam(r, param))
 	if err != nil {
 		s.handleServiceError(w, r, err)
@@ -75,7 +97,7 @@ func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param str
 		s.handleServiceError(w, r, err)
 		return nil, "", false
 	}
-	if tenantID != callerTenant && !s.authorizeTenantLift(w, r, tenantID) {
+	if tenantID != callerTenant && !lift(w, r, tenantID) {
 		return nil, "", false
 	}
 	*r = *r.WithContext(ctx)
@@ -139,6 +161,50 @@ func (s *Server) authorizeTenantLift(w http.ResponseWriter, r *http.Request, ten
 		return false
 	}
 	return s.authorizePermissionInTenant(w, r, tenantID, perm.resource, perm.action)
+}
+
+// crossTenantActions maps an action on a tenant's administration to its
+// cross-tenant form, which counts only in the system tenant. An action with
+// no entry (tenants:create) has none.
+var crossTenantActions = map[string]string{
+	"read":   "read:cross",
+	"update": "update:cross",
+	"delete": "delete:cross",
+}
+
+// authorizeTenantAdminLift is authorizeTenantLift with go-qrdb's rule for a
+// tenant's record: when the named tenant denies the route's permission, the
+// same identity is allowed if the system tenant grants it the cross-tenant
+// form (tenants:read:cross, tenants:update:cross, tenants:delete:cross).
+// When that is not granted either, the first refusal is answered. The second
+// question follows a denial only: an authorizer that is not available
+// answers 503 and a missing identity 401 without it.
+func (s *Server) authorizeTenantAdminLift(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+	perm, ok := routePermissionFromContext(r.Context())
+	cross, hasCross := crossTenantActions[perm.action]
+	if !ok || perm.resource != "tenants" || !hasCross {
+		return s.authorizeTenantLift(w, r, tenantID)
+	}
+	err := s.tenantGrantDecider(tenantID)(r.Context(), perm.resource, perm.action)
+	if err == nil {
+		return true
+	}
+	var denied *ForbiddenError
+	if !errors.As(err, &denied) {
+		s.respondGrantDecisionError(w, r, err)
+		return false
+	}
+	err = s.tenantGrantDecider(tenantctx.SystemTenantID)(r.Context(), perm.resource, cross)
+	if err == nil {
+		return true
+	}
+	var unavailable *BarrierScopeAuthorizerUnavailableError
+	if errors.As(err, &unavailable) {
+		RespondError(w, r, http.StatusServiceUnavailable, unavailable)
+		return false
+	}
+	RespondError(w, r, http.StatusForbidden, denied)
+	return false
 }
 
 // authorizePermissionInTenant renders resource:action for the request's

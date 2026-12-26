@@ -38,11 +38,8 @@ import (
 func newSearchByTagsProvider(params map[string]*storedParameter) *mockParamClientProvider {
 	transport := &mockKVTransport{
 		getFn: func(_ context.Context, key string) ([]byte, error) {
-			// Strip "param:" prefix to look up in params map
-			paramKey := key
-			if strings.HasPrefix(key, "param:") {
-				paramKey = key[6:]
-			}
+			// The key below the tenant's root is the path in the params map.
+			paramKey := strings.TrimPrefix(key, "_qb/parameters/tenant-a/")
 			if param, ok := params[paramKey]; ok {
 				data, err := json.Marshal(param)
 				if err != nil {
@@ -55,7 +52,7 @@ func newSearchByTagsProvider(params map[string]*storedParameter) *mockParamClien
 		scanFn: func(_ context.Context, prefix string) (map[string][]byte, error) {
 			results := make(map[string][]byte)
 			for key, param := range params {
-				fullKey := "param:" + key
+				fullKey := "_qb/parameters/tenant-a/" + key
 				if prefix == "" || strings.HasPrefix(fullKey, prefix) {
 					data, err := json.Marshal(param)
 					if err != nil {
@@ -105,7 +102,7 @@ func TestKVParameterManager_SearchByTags_WithMatches(t *testing.T) {
 	pm := newTestKVParameterManager(t, provider)
 
 	// Search for all prod parameters
-	paths, _, err := pm.SearchByTags(context.Background(), map[string]string{"env": "prod"}, "/app/", 100, "")
+	paths, _, err := pm.SearchByTags(paramTestCtx(), map[string]string{"env": "prod"}, "/app/", 100, "")
 	require.NoError(t, err)
 	assert.Len(t, paths, 2)
 	assert.Contains(t, paths, "/app/db-host")
@@ -138,7 +135,7 @@ func TestKVParameterManager_SearchByTags_MultipleTagMatch(t *testing.T) {
 	pm := newTestKVParameterManager(t, provider)
 
 	// Search for prod + db tier -- should only match db-host
-	paths, _, err := pm.SearchByTags(context.Background(), map[string]string{"env": "prod", "tier": "db"}, "/app/", 100, "")
+	paths, _, err := pm.SearchByTags(paramTestCtx(), map[string]string{"env": "prod", "tier": "db"}, "/app/", 100, "")
 	require.NoError(t, err)
 	assert.Len(t, paths, 1)
 	assert.Equal(t, "/app/db-host", paths[0])
@@ -176,7 +173,7 @@ func TestKVParameterManager_SearchByTags_WithCursor(t *testing.T) {
 	pm := newTestKVParameterManager(t, provider)
 
 	// Use cursor to skip past "/app/b"
-	paths, _, err := pm.SearchByTags(context.Background(), map[string]string{"env": "prod"}, "/app/", 100, "/app/b")
+	paths, _, err := pm.SearchByTags(paramTestCtx(), map[string]string{"env": "prod"}, "/app/", 100, "/app/b")
 	require.NoError(t, err)
 	assert.Len(t, paths, 1)
 	assert.Equal(t, "/app/c", paths[0])
@@ -214,7 +211,7 @@ func TestKVParameterManager_SearchByTags_WithLimit(t *testing.T) {
 	pm := newTestKVParameterManager(t, provider)
 
 	// Limit to 2 results
-	paths, cursor, err := pm.SearchByTags(context.Background(), map[string]string{"env": "prod"}, "/app/", 2, "")
+	paths, cursor, err := pm.SearchByTags(paramTestCtx(), map[string]string{"env": "prod"}, "/app/", 2, "")
 	require.NoError(t, err)
 	assert.Len(t, paths, 2)
 	assert.NotEmpty(t, cursor)
@@ -236,7 +233,7 @@ func TestKVParameterManager_SearchByTags_EmptyTags(t *testing.T) {
 	pm := newTestKVParameterManager(t, provider)
 
 	// Empty tags should match everything
-	paths, _, err := pm.SearchByTags(context.Background(), map[string]string{}, "/app/", 100, "")
+	paths, _, err := pm.SearchByTags(paramTestCtx(), map[string]string{}, "/app/", 100, "")
 	require.NoError(t, err)
 	assert.Len(t, paths, 1)
 }
@@ -256,7 +253,7 @@ func TestKVParameterManager_SearchByTags_NoMatchingTags(t *testing.T) {
 	provider := newSearchByTagsProvider(params)
 	pm := newTestKVParameterManager(t, provider)
 
-	paths, _, err := pm.SearchByTags(context.Background(), map[string]string{"env": "prod"}, "/app/", 100, "")
+	paths, _, err := pm.SearchByTags(paramTestCtx(), map[string]string{"env": "prod"}, "/app/", 100, "")
 	require.NoError(t, err)
 	assert.Len(t, paths, 0)
 }
@@ -269,8 +266,8 @@ func TestKVParameterManager_SearchByTags_ListError(t *testing.T) {
 	}
 	pm := newTestKVParameterManager(t, newMockProvider(transport))
 
-	// When scanKeys fails gracefully, search returns empty
-	paths, _, err := pm.SearchByTags(context.Background(), map[string]string{"env": "prod"}, "/app/", 100, "")
-	require.NoError(t, err)
-	assert.Len(t, paths, 0)
+	// A listing that fails is reported, not answered as "no match".
+	paths, _, err := pm.SearchByTags(paramTestCtx(), map[string]string{"env": "prod"}, "/app/", 100, "")
+	require.Error(t, err)
+	assert.Empty(t, paths)
 }

@@ -37,8 +37,8 @@ func init() {
 	discoverLockedMemoryLimit = func() (qrdbsecure.LockedMemoryLimit, error) {
 		return qrdbsecure.LockedMemoryLimit{Source: qrdbsecure.LimitUnlimited}, nil
 	}
-	newSecureAllocator = func(int64) (*qrdbsecure.Allocator, error) { return nil, nil }
-	setSecureAllocator = func(*qrdbsecure.Allocator) error { return nil }
+	newSecureAllocator = func(int64) (qrdbsecure.Allocator, error) { return nil, nil }
+	setSecureAllocator = func(qrdbsecure.Allocator) error { return nil }
 }
 
 // errLimitUnreadable stands in for a getrlimit the sandbox filtered.
@@ -48,13 +48,13 @@ var errLimitUnreadable = errors.New("getrlimit filtered")
 // go-enclave lifecycle.
 type secureMemoryDoubles struct {
 	requested []int64
-	installed []*qrdbsecure.Allocator
+	installed []qrdbsecure.Allocator
 }
 
 // useSecureMemoryDoubles points the lifecycle at doubles for one test: the
 // host ceiling is limit, a new allocator is refused with newErr, installing
 // one returns setErr, and an already-installed allocator is existing.
-func useSecureMemoryDoubles(t *testing.T, limit qrdbsecure.LockedMemoryLimit, newErr, setErr error, existing *qrdbsecure.Allocator) *secureMemoryDoubles {
+func useSecureMemoryDoubles(t *testing.T, limit qrdbsecure.LockedMemoryLimit, newErr, setErr error, existing qrdbsecure.Allocator) *secureMemoryDoubles {
 	t.Helper()
 	discover, build, set, process := discoverLockedMemoryLimit, newSecureAllocator, setSecureAllocator, processSecureAllocator
 	t.Cleanup(func() {
@@ -63,25 +63,25 @@ func useSecureMemoryDoubles(t *testing.T, limit qrdbsecure.LockedMemoryLimit, ne
 
 	d := &secureMemoryDoubles{}
 	discoverLockedMemoryLimit = func() (qrdbsecure.LockedMemoryLimit, error) { return limit, nil }
-	newSecureAllocator = func(n int64) (*qrdbsecure.Allocator, error) {
+	newSecureAllocator = func(n int64) (qrdbsecure.Allocator, error) {
 		d.requested = append(d.requested, n)
 		if newErr != nil {
 			return nil, newErr
 		}
 		return smallAllocator(t, n), nil
 	}
-	setSecureAllocator = func(a *qrdbsecure.Allocator) error {
+	setSecureAllocator = func(a qrdbsecure.Allocator) error {
 		d.installed = append(d.installed, a)
 		return setErr
 	}
-	processSecureAllocator = func() (*qrdbsecure.Allocator, error) { return existing, nil }
+	processSecureAllocator = func() (qrdbsecure.Allocator, error) { return existing, nil }
 	return d
 }
 
 // smallAllocator builds a real, uninstalled allocator reporting limit. It is
 // constructed at one page, which fits any host ceiling, and then forced to
 // limit; nothing is ever allocated through it, so no memory is locked.
-func smallAllocator(t *testing.T, limit int64) *qrdbsecure.Allocator {
+func smallAllocator(t *testing.T, limit int64) qrdbsecure.Allocator {
 	t.Helper()
 	a, err := qrdbsecure.NewAllocatorWithinRLimit(int64(os.Getpagesize()))
 	require.NoError(t, err)

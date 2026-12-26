@@ -16,6 +16,7 @@ package qrdbadapter
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	qrdbfirstboot "github.com/jeremyhahn/go-qrdb/pkg/firstboot"
@@ -126,6 +127,54 @@ func TestUserAdapter_CreateUser_HappyPath(t *testing.T) {
 	}
 	if len(got.RoleIDs) != 1 || got.RoleIDs[0] != "role-admin" {
 		t.Fatalf("RoleIDs = %v, want [role-admin]", got.RoleIDs)
+	}
+}
+
+// TestUserAdapter_CreateUser_PermitsCertificateLogin pins that an active
+// bootstrap admin is stored with mtls in its permitted-method policy, because
+// qrdb's first boot checks that policy before it returns, and that a pending
+// admin, which activates by invitation, keeps the store's default.
+func TestUserAdapter_CreateUser_PermitsCertificateLogin(t *testing.T) {
+	ctx := context.Background()
+	store := newStore()
+	if _, err := store.CreateRole(ctx, "system", iam.CreateRoleOptions{
+		ID: "role-admin", Name: "admin",
+	}); err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	a := WrapUser(store)
+
+	active, err := a.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
+		Username: "admin",
+		TenantID: "system",
+		RoleIDs:  []string{"role-admin"},
+	})
+	if err != nil {
+		t.Fatalf("CreateUser(active): %v", err)
+	}
+	stored, err := store.GetUser(ctx, "system", active.ID)
+	if err != nil {
+		t.Fatalf("GetUser(active): %v", err)
+	}
+	if !slices.Contains(stored.AuthMethods, iam.AuthMethodMTLS) {
+		t.Fatalf("active admin AuthMethods = %v, want it to contain %q", stored.AuthMethods, iam.AuthMethodMTLS)
+	}
+
+	pending, err := a.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
+		Username: "pending-admin",
+		TenantID: "system",
+		RoleIDs:  []string{"role-admin"},
+		Pending:  true,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser(pending): %v", err)
+	}
+	storedPending, err := store.GetUser(ctx, "system", pending.ID)
+	if err != nil {
+		t.Fatalf("GetUser(pending): %v", err)
+	}
+	if slices.Contains(storedPending.AuthMethods, iam.AuthMethodMTLS) {
+		t.Fatalf("pending admin AuthMethods = %v, want no %q", storedPending.AuthMethods, iam.AuthMethodMTLS)
 	}
 }
 

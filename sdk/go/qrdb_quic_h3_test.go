@@ -177,8 +177,6 @@ func TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3(t *testing.T) {
 			body = qrdbtransport.BarrierStatusResponse{
 				Sealed: true, Strategy: "shamir", ShamirThreshold: 2, ShamirTotal: 3,
 			}
-		case strings.Contains(r.URL.Path, "rekey"):
-			body = qrdbtransport.BarrierRekeyResponse{Threshold: 2, TotalShares: 3, ShareCount: 3}
 		case strings.Contains(r.URL.Path, "recovery"):
 			body = qrdbtransport.BarrierRecoveryKeysResponse{Threshold: 2, Total: 4, ShareCount: 4}
 		default:
@@ -218,16 +216,8 @@ func TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3(t *testing.T) {
 		t.Errorf("BarrierStatus quorum: got %d of %d, want 2 of 3", status.ShamirThreshold, status.ShamirTotal)
 	}
 
-	rekey, err := barrier.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{Threshold: 2, Total: 3})
-	if err != nil {
-		t.Fatalf("BarrierRekey over QUIC: %v", err)
-	}
-	if rekey.Threshold != 2 || rekey.TotalShares != 3 || rekey.ShareCount != 3 {
-		t.Errorf("BarrierRekey: got %+v, want 2 of 3 with share_count 3", rekey)
-	}
-
 	rec, err := barrier.BarrierGenerateRecoveryKeys(ctx,
-		&qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 4})
+		&qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 	if err != nil {
 		t.Fatalf("BarrierGenerateRecoveryKeys over QUIC: %v", err)
 	}

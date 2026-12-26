@@ -728,24 +728,26 @@ func registerMTLSApp(ctx context.Context, log interface {
 // assertCertAuthenticatesInto verifies the certificate authenticates into
 // tenantID — the tenant whose IAM the enrolled identity is written to.
 //
-// go-qrdb derives an mTLS identity's tenant from the certificate's
-// tenant-scoped SPIFFE SAN, falling back to the first Organizational Unit when
-// there is none (pkg/auth MTLSAuthenticator.TenantFromCert). This endpoint
-// requires OU=fleet nodes, so that fallback can never name a tenant: a certificate
-// carrying no SPIFFE SAN authenticates into a tenant called "agents" and its
-// principal is unresolvable wherever this enrollment writes it. Both
-// conditions refuse the certificate.
+// go-qrdb derives an mTLS identity's tenant from the certificate
+// (pkg/auth TenantFromCert): the Subject's first Organizational Unit and the
+// SPIFFE SAN's trust domain must name the same tenant, and there is no OU
+// fallback. A certificate carrying no SPIFFE SAN, or naming another tenant,
+// is reported rather than papered over.
 //
 // A malformed SAN fails closed, exactly as qrdb's authenticator does with it.
 //
 // trustDomain is the operator's configured SPIFFE trust domain: a service SAN
 // from any other domain is refused, as normal authentication refuses it.
 func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID, trustDomain string) error {
-	id, err := qrdbsdk.TenantFromCert(peer, trustDomain)
+	tenant, err := qrdbsdk.TenantFromCert(peer, trustDomain)
 	switch {
 	case err == nil:
-		if id.TenantID != tenantID {
-			return &FleetNodeCertTenantMismatchError{Certificate: id.TenantID, Registering: tenantID}
+		if tenant != tenantID {
+			return &FleetNodeCertTenantMismatchError{Certificate: tenant, Registering: tenantID}
+		}
+		id, idErr := qrdbsdk.WorkloadFromCert(peer)
+		if idErr != nil {
+			return &FleetNodeCertSPIFFEInvalidError{Cause: idErr}
 		}
 		// The SAN's kind marks the certificate as an agent's (ruling 62(a)):
 		// a fleet node is a machine identity, never a human user's.

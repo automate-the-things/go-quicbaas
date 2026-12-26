@@ -280,7 +280,7 @@ func (s *secretsService) StoreSecret(ctx context.Context, req *StoreSecretReques
 			}).Error("Failed to store secret")
 		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: secretFailureCode(err),
 			Op:   "secrets.StoreSecret",
 			Err:  &api.OperationFailedError{Operation: "store secret", Cause: err},
 		}
@@ -575,7 +575,7 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 			s.metrics.operationErrors.With("list", "list_failed").Inc()
 		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: secretFailureCode(err),
 			Op:   "secrets.ListSecrets",
 			Err:  &api.OperationFailedError{Operation: "list secrets", Cause: err},
 		}
@@ -1068,7 +1068,7 @@ func (s *secretsService) ListSecretVersions(ctx context.Context, req *ListSecret
 			s.metrics.operationErrors.With("list_versions", "list_failed").Inc()
 		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: secretFailureCode(err),
 			Op:   "secrets.ListSecretVersions",
 			Err:  &api.OperationFailedError{Operation: "list secret versions", Cause: err},
 		}
@@ -1318,7 +1318,7 @@ func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateS
 				s.metrics.operationErrors.With("rotate", "store_failed").Inc()
 			}
 			return 0, 0, &errors.QBError{
-				Code: errors.ErrInternal,
+				Code: secretFailureCode(err),
 				Op:   op,
 				Err:  &api.OperationFailedError{Operation: "rotate secret", Cause: err},
 			}
@@ -1479,7 +1479,7 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 				s.metrics.operationErrors.With("set_rotation_policy", "update_failed").Inc()
 			}
 			return nil, &errors.QBError{
-				Code: errors.ErrInternal,
+				Code: secretFailureCode(err),
 				Op:   op,
 				Err:  &api.OperationFailedError{Operation: "set rotation policy", Cause: err},
 			}
@@ -1707,7 +1707,7 @@ func (s *secretsService) storeSecretStatus(ctx context.Context, req *UpdateSecre
 				s.metrics.operationErrors.With("update_status", "update_failed").Inc()
 			}
 			return "", &errors.QBError{
-				Code: errors.ErrInternal,
+				Code: secretFailureCode(err),
 				Op:   op,
 				Err:  &api.OperationFailedError{Operation: "update secret status", Cause: err},
 			}
@@ -2076,7 +2076,7 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 			s.metrics.operationErrors.With("get_by_prefix", "list_failed").Inc()
 		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: secretFailureCode(err),
 			Op:   "secrets.GetSecretsByPrefix",
 			Err:  &api.OperationFailedError{Operation: "list secrets", Cause: err},
 		}
@@ -2428,6 +2428,9 @@ func (s *secretsService) EnsureSecret(ctx context.Context, req *EnsureSecretRequ
 				"error": ensureErr.Error(),
 			}).Error("EnsureSecret backend error")
 		}
+		if secretCallerRefused(ensureErr) {
+			return nil, &errors.QBError{Code: errors.ErrUnauthorized, Op: "secrets.EnsureSecret", Err: ensureErr}
+		}
 		return nil, ensureErr
 	}
 
@@ -2467,6 +2470,8 @@ func (s *secretsService) EnsureSecret(ctx context.Context, req *EnsureSecretRequ
 // (ErrVersionDestroyed) is absent too, so it is not-found.
 func secretLookupCode(err error) errors.ErrorCode {
 	switch {
+	case secretCallerRefused(err):
+		return errors.ErrUnauthorized
 	case errors.IsNotFound(err),
 		stderrors.Is(err, secrets.ErrSecretNotFound),
 		stderrors.Is(err, secrets.ErrSecretDeleted),
@@ -2478,4 +2483,27 @@ func secretLookupCode(err error) errors.ErrorCode {
 	default:
 		return errors.ErrUnavailable
 	}
+}
+
+// secretFailureCode classifies a secrets-manager failure that is internal
+// unless the store refused the call for want of a caller.
+func secretFailureCode(err error) errors.ErrorCode {
+	if secretCallerRefused(err) {
+		return errors.ErrUnauthorized
+	}
+	return errors.ErrInternal
+}
+
+// secretCallerRefused reports whether the store refused the call because it
+// carries no authenticated caller. The manager reports every failure of its
+// store under a code of its own, so the codes below the outermost are read too.
+func secretCallerRefused(err error) bool {
+	var coded *errors.QBError
+	for stderrors.As(err, &coded) {
+		if coded.Code == errors.ErrUnauthorized {
+			return true
+		}
+		err = coded.Err
+	}
+	return false
 }

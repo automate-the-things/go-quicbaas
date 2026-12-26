@@ -98,7 +98,7 @@ type FleetNodeCertificateRequest struct {
 	// SPIFFETrustDomain is the operator-configured SPIFFE trust domain
 	// (config iam.spiffe_trust_domain). When set, the issued certificate
 	// carries the tenant-scoped SPIFFE URI SAN
-	// spiffe://<trust-domain>/tenant/<TenantID>/svc/<CommonName>.
+	// spiffe://<TenantID>/svc/<CommonName> under the cluster trust domain.
 	//
 	// That SAN is not decoration: go-qrdb derives an mTLS identity's TENANT
 	// from it, and the OU (the tenant too) must agree with it (go-qrdb#777).
@@ -307,10 +307,11 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 	signOpts := &xkmssdk.TrustedCASignOptions{
 		ValidityDays: validity,
 		ExtKeyUsage:  req.extKeyUsages(),
+		TenantID:     req.TenantID,
+		FleetAgent:   true,
 	}
 	if trustDomain := strings.TrimSpace(req.SPIFFETrustDomain); trustDomain != "" {
 		signOpts.SPIFFETrustDomain = trustDomain
-		signOpts.TenantID = req.TenantID
 		signOpts.SPIFFEKind = qrdbsdk.SpiffeKindService
 		signOpts.SPIFFEName = cn
 	}
@@ -844,15 +845,17 @@ func (e *FleetNodeCertKindUnavailableError) Unwrap() error {
 // CheckFleetNodeCertIdentity applies the fleet enrollment endpoint's identity
 // rule to an issued leaf: a tenant SPIFFE SAN for tenantID, kind svc.
 func CheckFleetNodeCertIdentity(leaf *x509.Certificate, tenantID string) error {
-	id, err := qrdbsdk.TenantFromCert(leaf, "")
+	// The name is read here and the subject OU is checked below, so each
+	// refusal keeps its own typed error.
+	id, err := qrdbsdk.WorkloadFromCert(leaf)
 	if err != nil {
 		if errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID) {
 			err = nil
 		}
 		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, Cause: err}
 	}
-	if id.TenantID != tenantID || id.Kind != qrdbsdk.SpiffeKindService {
-		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: id.TenantID, Kind: id.Kind}
+	if id.TrustDomain != tenantID || id.Kind != qrdbsdk.SpiffeKindService {
+		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: id.TrustDomain, Kind: id.Kind}
 	}
 	// Enrollment reads the tenant from the subject OU too, so a leaf whose
 	// issuer dropped or rewrote it would install and then fail to enroll.

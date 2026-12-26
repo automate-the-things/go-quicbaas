@@ -80,8 +80,8 @@ func toolPerm(p qrdbsdk.Permission) qrdbToolResource {
 //   audit: query, read
 //   backends: list, read
 //   batch: execute
-//   ceremony: claim_cert, claim_share_begin, claim_share_complete, status
-//   certs: generate, list, read, revoke
+//   ceremony: status
+//   certs: enroll, issue, list, read, revoke
 //   dynamic_secrets: generate, lease_list, lease_renew, lease_revoke, role_create, role_delete, role_list, role_read
 //   embedding: embed, list_models
 //   index: scan
@@ -105,6 +105,7 @@ func toolPerm(p qrdbsdk.Permission) qrdbToolResource {
 //   tenants: delete, list, read, update
 //   timeseries: aggregate, delete_series, get_retention, list_metrics, query, set_retention, write
 //   transaction: execute
+//   trust: write
 //   user_authfactors: add, get, list, login, relabel, remove, rotate
 //   users: create, delete, disable, enable, get_by_cert_thumbprint, list, read, update
 //   vector: batch_delete, batch_upsert, compact, delete, get, get_compaction_progress, get_index_stats, get_rebuild_progress, list, namespace_create, namespace_delete, namespace_info, namespace_list, rebuild_index, search_by_id, search_similar, update_metadata, upsert
@@ -221,14 +222,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"qrdb_barrier_initialize":               {"tenant_barrier", "init"},
 	"qrdb_barrier_unseal":                   {"tenant_barrier", "unseal"},
 	"qrdb_barrier_seal":                     {"tenant_barrier", "seal"},
-	"qrdb_barrier_shamir_unseal_share":      toolPerm(qrdbsdk.PermissionBarrierUnsealShare),
-	"qrdb_barrier_shamir_unseal_shares":     toolPerm(qrdbsdk.PermissionBarrierUnsealShare),
-	"qrdb_barrier_rekey":                    toolPerm(qrdbsdk.PermissionSealRekey),
 	"qrdb_barrier_recovery_generate":        toolPerm(qrdbsdk.PermissionSealGenerateRecovery),
-	"qrdb_barrier_recovery_recover":         toolPerm(qrdbsdk.PermissionSealRecoverWithKeys),
 	"qrdb_barrier_recovery_delete":          toolPerm(qrdbsdk.PermissionSealGenerateRecovery),
 	"qrdb_barrier_recovery_status":          {"seal", "status"},
-	"qrdb_barrier_root_token":               toolPerm(qrdbsdk.PermissionSealBootstrap),
 	"qrdb_barrier_enable_encryption":        toolPerm(qrdbsdk.PermissionSealEnableEncryption),
 	"qrdb_tenant_barrier_enable_encryption": {"tenant_barrier", "enable_encryption"},
 	"qrdb_tenant_update_quotas":             toolPerm(qrdbsdk.PermissionTenantsSetQuotas),
@@ -536,10 +532,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// fetches and imports issuer certificates, the same mutation
 	// quicbaas_trust_auto_import_aia performs, so it carries the same
 	// write-strength verb. Device identity issuance mints END-ENTITY TCG
-	// EK / AK / IDevID certificates and stays on certs:generate.
+	// EK / AK / IDevID certificates, so it carries certs:issue.
 	"quicbaas_certificate_cross_sign":            toolPerm(qrdbsdk.PermissionCACreate),
-	"quicbaas_certificate_chain":                 {"certs", "generate"},
-	"quicbaas_certificate_issue_device_identity": {"certs", "generate"},
+	"quicbaas_certificate_chain":                 {"trust", "write"},
+	"quicbaas_certificate_issue_device_identity": {"certs", "issue"},
 
 	// Ollama -> ollama
 	"quicbaas_ollama_health":      {"ollama", "health"},
@@ -572,13 +568,13 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// six quicbaas.certificate.v1.CertificateService RPCs, so they carry the
 	// gRPC mapping's (resource, action) pairs verbatim
 	// (pkg/api/grpc/authz_mapping.go): issuance and CSR signing MINT a leaf
-	// certificate (certs:generate), revocation drives the CRL (certs:revoke),
+	// certificate (certs:issue), revocation drives the CRL (certs:revoke),
 	// and verification / CA-certificate / TLS-config retrieval are reads
 	// (certs:read). Without these entries the default-deny gate hid the whole
 	// base certificate surface from tools/list while the three certificate
 	// EXTENSION tools below were visible.
-	"quicbaas_certificate_issue":          {"certs", "generate"},
-	"quicbaas_certificate_sign_csr":       {"certs", "generate"},
+	"quicbaas_certificate_issue":          {"certs", "issue"},
+	"quicbaas_certificate_sign_csr":       {"certs", "issue"},
 	"quicbaas_certificate_revoke":         {"certs", "revoke"},
 	"quicbaas_certificate_verify":         {"certs", "read"},
 	"quicbaas_certificate_get_ca":         {"certs", "read"},
@@ -593,18 +589,13 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// There is deliberately NO "qrdb_ceremony" prefix catch-all: it resolved the
 	// entire WRITE surface to the read-strength ceremony:status, which qrdb
 	// grants to the read-only Auditor role, while CeremonyInitialize /
-	// CeremonySignCSR / CeremonyEnrollExternalOfficer are Security-Officer
+	// CeremonySignCSR are Security-Officer
 	// exclusive. A reader could therefore mint the CA, sign arbitrary certs and
 	// subvert the Shamir quorum. A future ceremony tool must fail closed here,
 	// not inherit a read.
-	"qrdb_ceremony_initialize":              toolPerm(qrdbsdk.PermissionCeremonyInitialize),
-	"qrdb_ceremony_status":                  {"ceremony", "status"},
-	"qrdb_ceremony_claim_cert_begin":        {"ceremony", "claim_cert"},
-	"qrdb_ceremony_claim_cert_complete":     {"ceremony", "claim_cert"},
-	"qrdb_ceremony_begin_claim_share":       {"ceremony", "claim_share_begin"},
-	"qrdb_ceremony_complete_claim_share":    {"ceremony", "claim_share_complete"},
-	"qrdb_ceremony_sign_csr":                toolPerm(qrdbsdk.PermissionCeremonySignCSR),
-	"qrdb_ceremony_enroll_external_officer": toolPerm(qrdbsdk.PermissionCeremonyEnrollCustodian),
+	"qrdb_ceremony_initialize": toolPerm(qrdbsdk.PermissionCeremonyInitialize),
+	"qrdb_ceremony_status":     {"ceremony", "status"},
+	"qrdb_ceremony_sign_csr":   toolPerm(qrdbsdk.PermissionCeremonySignCSR),
 	// Officer listing is a read (quicbaas.ceremony.v1.Ceremony/
 	// CeremonyListOfficers, and the GET /officers REST rule). It keeps the
 	// quicbaas_ prefix because it has no qrdb mirror.
@@ -950,15 +941,15 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"xkms.certExists":    {"certs", "read"},
 	"xkms.getCertChain":  {"certs", "read"},
 	"xkms.listCerts":     {"certs", "list"},
-	"xkms.saveCert":      {"certs", "generate"},
-	"xkms.saveCertChain": {"certs", "generate"},
+	"xkms.saveCert":      {"certs", "enroll"},
+	"xkms.saveCertChain": {"certs", "enroll"},
 	"xkms.deleteCert":    {"certs", "revoke"},
 
 	"xkms.ca.getBundle":   toolPerm(qrdbsdk.PermissionCARead),
 	"xkms.ca.getCert":     toolPerm(qrdbsdk.PermissionCARead),
 	"xkms.ca.isRevoked":   {"certs", "read"},
-	"xkms.ca.signCSR":     {"certs", "generate"},
-	"xkms.ca.issueCert":   {"certs", "generate"},
+	"xkms.ca.signCSR":     {"certs", "issue"},
+	"xkms.ca.issueCert":   {"certs", "issue"},
 	"xkms.ca.revokeCert":  {"certs", "revoke"},
 	"xkms.ca.generateCRL": {"certs", "revoke"},
 
@@ -1019,8 +1010,8 @@ var qrdbToolPrefixMapping = map[string]qrdbToolResource{
 	"quicbaas_attestation_appraise_quote":          toolPerm(quicbaaspermission.AttestationVerify),
 
 	"quicbaas_trust_cross_signed_root_pool": {"certs", "read"},
-	"quicbaas_trust_auto_import_aia":        {"certs", "generate"},
-	"quicbaas_trust_publish_dane":           {"certs", "generate"},
+	"quicbaas_trust_auto_import_aia":        {"trust", "write"},
+	"quicbaas_trust_publish_dane":           {"trust", "write"},
 
 	// Timeseries
 	"quicbaas_timeseries_query":  {"timeseries", "query"},
@@ -1051,18 +1042,17 @@ var qrdbToolPrefixMapping = map[string]qrdbToolResource{
 	"qrdb_vector_batch_delete": {"vector", "batch_delete"},
 
 	// Per-tenant barrier -> tenant_barrier
-	"qrdb_tenant_barrier_init":         {"tenant_barrier", "init"},
-	"qrdb_tenant_barrier_unseal":       {"tenant_barrier", "unseal"},
-	"qrdb_tenant_barrier_unseal_share": {"tenant_barrier", "unseal"},
-	"qrdb_tenant_barrier_seal":         {"tenant_barrier", "seal"},
-	"qrdb_tenant_barrier_status":       {"tenant_barrier", "status"},
+	"qrdb_tenant_barrier_init":   {"tenant_barrier", "init"},
+	"qrdb_tenant_barrier_unseal": {"tenant_barrier", "unseal"},
+	"qrdb_tenant_barrier_seal":   {"tenant_barrier", "seal"},
+	"qrdb_tenant_barrier_status": {"tenant_barrier", "status"},
 }
 
 // getToolQRDBPermission returns the qrdb-canonical (resource, action) for the
 // tool and whether a mapping exists. Exact match is preferred over prefix match.
 // Among prefix matches the LONGEST matching prefix wins, so a specific tool
-// (e.g. "qrdb_tenant_barrier_unseal_share") resolves to its own entry rather
-// than a shorter surface prefix (e.g. "qrdb_tenant_barrier_unseal"). Map
+// (e.g. "qrdb_tenant_barrier_unseal") resolves to its own entry rather
+// than a shorter surface prefix (e.g. "qrdb_tenant_barrier"). Map
 // iteration order is otherwise non-deterministic, so longest-prefix selection is
 // required for a stable decision. An unmapped tool has ok=false: the
 // default-deny authz gate denies it under RequireAuthz.

@@ -458,16 +458,16 @@ func TestCachedAccountCredential_EvictionWipesTheBuffer(t *testing.T) {
 	cache.store("acct-1", entry)
 
 	// While cached, the buffer still holds the sealed envelope.
-	if got := entry.secret.Bytes(); !bytes.Equal(got, []byte(secret)) {
-		t.Fatalf("cached buffer = %q, want the sealed envelope", got)
+	if ok, err := entry.secret.EqualBytes([]byte(secret)); err != nil || !ok {
+		t.Fatalf("cached buffer is not the sealed envelope (err=%v)", err)
 	}
 
 	cache.Forget("acct-1")
 
 	// Eviction dropped the cache's only reference, so the buffer is destroyed
 	// and returns no bytes — the plaintext is not left for the GC.
-	if got := entry.secret.Bytes(); got != nil {
-		t.Errorf("buffer still readable after eviction: %q", got)
+	if entry.secret.IsAlive() {
+		t.Errorf("buffer still readable after eviction")
 	}
 	// A retired entry can never be read again.
 	if _, ok := entry.copyOut(); ok {
@@ -486,8 +486,8 @@ func TestCachedAccountCredential_StoreWipesTheReplaced(t *testing.T) {
 	replacement := mustCachedCredential(t, []byte(`{"access_token":"new"}`), time.Time{}, time.Now().UTC().Add(time.Hour))
 	cache.store("acct-1", replacement)
 
-	if got := old.secret.Bytes(); got != nil {
-		t.Errorf("replaced buffer still readable: %q", got)
+	if old.secret.IsAlive() {
+		t.Errorf("replaced buffer still readable")
 	}
 	body, ok := replacement.copyOut()
 	if !ok || !bytes.Contains(body, []byte(`"new"`)) {
@@ -510,8 +510,8 @@ func TestMaterializingSecrets_CloseWipesEveryBuffer(t *testing.T) {
 		t.Fatalf("Close() error = %v", err)
 	}
 	for i, e := range entries {
-		if got := e.secret.Bytes(); got != nil {
-			t.Errorf("entry %d buffer still readable after Close: %q", i, got)
+		if e.secret.IsAlive() {
+			t.Errorf("entry %d buffer still readable after Close", i)
 		}
 	}
 }
@@ -540,14 +540,14 @@ func TestCachedAccountCredential_ReadOutlivesEviction(t *testing.T) {
 	wg.Wait()
 
 	// The buffer must still be readable: our reference outranks the eviction.
-	if got := entry.secret.Bytes(); !bytes.Equal(got, []byte(secret)) {
-		t.Errorf("in-flight read saw %q, want the sealed envelope", got)
+	if ok, err := entry.secret.EqualBytes([]byte(secret)); err != nil || !ok {
+		t.Errorf("in-flight read is not the sealed envelope (err=%v)", err)
 	}
 	entry.release()
 
 	// Now the last reference is gone and the buffer is wiped.
-	if got := entry.secret.Bytes(); got != nil {
-		t.Errorf("buffer still readable after the last reader released: %q", got)
+	if entry.secret.IsAlive() {
+		t.Errorf("buffer still readable after the last reader released")
 	}
 }
 

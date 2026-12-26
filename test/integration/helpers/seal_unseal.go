@@ -23,7 +23,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -89,10 +88,10 @@ func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL strin
 	}
 }
 
-// barrierInitialized reports whether st's barrier was ever initialised: an
-// uninitialised barrier reports no time or the zero time.
+// barrierInitialized reports whether st's barrier was ever initialised. A
+// sealed node reports that as a flag and gives no initialisation time.
 func barrierInitialized(st qrdbtransport.BarrierStatusResponse) bool {
-	return st.InitializedAt != "" && !strings.HasPrefix(st.InitializedAt, "0001-01-01")
+	return st.Initialized
 }
 
 func barrierStatus(ctx context.Context, client *http.Client, baseURL string) (qrdbtransport.BarrierStatusResponse, error) {

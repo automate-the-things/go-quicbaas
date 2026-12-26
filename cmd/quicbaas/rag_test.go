@@ -96,17 +96,13 @@ func (m *mockRAGSDKClient) QRDBData() (quicbaas.QRDBDataService, error)         
 
 func (m *mockRAGSDKClient) DataStore() (quicbaas.QRDBKVStore, error) { return nil, nil }
 
-func (m *mockRAGSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService  { return nil }
-func (m *mockRAGSDKClient) TenantMgmtService() quicbaas.TenantService             { return nil }
-func (m *mockRAGSDKClient) Compute() quicbaas.ComputeService                      { return nil }
-func (m *mockRAGSDKClient) Barrier() (quicbaas.QRDBBarrierClient, error)          { return nil, nil }
-func (m *mockRAGSDKClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error) { return nil, nil }
-func (m *mockRAGSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error)      { return nil, nil }
-func (m *mockRAGSDKClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)        { return nil, nil }
-func (m *mockRAGSDKClient) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) {
-	return nil, nil
-}
-func (m *mockRAGSDKClient) Share() (quicbaas.QRDBShareClient, error)               { return nil, nil }
+func (m *mockRAGSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService   { return nil }
+func (m *mockRAGSDKClient) TenantMgmtService() quicbaas.TenantService              { return nil }
+func (m *mockRAGSDKClient) Compute() quicbaas.ComputeService                       { return nil }
+func (m *mockRAGSDKClient) Barrier() (quicbaas.QRDBBarrierClient, error)           { return nil, nil }
+func (m *mockRAGSDKClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error)  { return nil, nil }
+func (m *mockRAGSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error)       { return nil, nil }
+func (m *mockRAGSDKClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)         { return nil, nil }
 func (m *mockRAGSDKClient) QRDBCluster() (*quicbaas.QRDBClusterClient, error)      { return nil, nil }
 func (m *mockRAGSDKClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error) { return nil, nil }
 func (m *mockRAGSDKClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error)   { return nil, nil }

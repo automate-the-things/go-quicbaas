@@ -272,6 +272,13 @@ func getOrCreateEmbeddedServer() (*embeddedServer, error) {
 
 // createEmbeddedServer creates and starts a new embedded QuicBaaS server.
 func createEmbeddedServer() (*embeddedServer, error) {
+	return createEmbeddedServerWith(nil)
+}
+
+// createEmbeddedServerWith creates and starts a new embedded QuicBaaS server,
+// letting configure, when non-nil, adjust the embedded config before the
+// server is built.
+func createEmbeddedServerWith(configure func(*config.Config)) (*embeddedServer, error) {
 	dataDir, removeOnExit, err := embeddedDataDir()
 	if err != nil {
 		return nil, &EmbeddedServerFailedError{Reason: "failed to create data dir: " + err.Error()}
@@ -290,6 +297,9 @@ func createEmbeddedServer() (*embeddedServer, error) {
 	}
 
 	cfg := embeddedServerConfig(dataDir)
+	if configure != nil {
+		configure(cfg)
+	}
 
 	// Create server
 	srv, err := server.NewServer(cfg)

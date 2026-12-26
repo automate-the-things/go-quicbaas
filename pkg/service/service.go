@@ -1739,6 +1739,11 @@ type ServiceBuilder interface {
 	// WithSecretsManager sets the secrets manager
 	WithSecretsManager(secretsManager interface{}) ServiceBuilder
 
+	// WithParameterStore sets the store the parameters are kept in: the one
+	// that routes each call to its tenant's own store. Without it the service
+	// has no parameter store.
+	WithParameterStore(store ParameterKVStore) ServiceBuilder
+
 	// WithCryptoService sets the crypto/transit service
 	WithCryptoService(cryptoService interface{}) ServiceBuilder
 
@@ -1881,6 +1886,7 @@ type serviceBuilder struct {
 	tsStorage                 interface{}
 	kmsManager                interface{}
 	secretsManager            interface{}
+	parameterStore            ParameterKVStore
 	cryptoService             interface{}
 	cryptoManager             interfaces.CryptoManager
 	kvStoreProvider           func(shardID uint64) interface{}
@@ -1962,6 +1968,12 @@ func (b *serviceBuilder) WithKMSManager(kmsManager interface{}) ServiceBuilder {
 
 func (b *serviceBuilder) WithSecretsManager(secretsManager interface{}) ServiceBuilder {
 	b.secretsManager = secretsManager
+	return b
+}
+
+// WithParameterStore sets the store the parameters are kept in.
+func (b *serviceBuilder) WithParameterStore(store ParameterKVStore) ServiceBuilder {
+	b.parameterStore = store
 	return b
 }
 

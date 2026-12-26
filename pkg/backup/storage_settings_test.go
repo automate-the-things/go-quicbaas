@@ -21,34 +21,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestNewStorageBackend_RefusesSessionTokenWithStaticKeys proves a temporary
-// credential config is refused rather than sent without its session token:
-// the storage library builds static credentials with an empty token.
-func TestNewStorageBackend_RefusesSessionTokenWithStaticKeys(t *testing.T) {
-	for _, backend := range []string{"s3", "minio"} {
-		for _, tokenKey := range []string{"session_token", "aws_session_token", "sessionToken"} {
-			t.Run(backend+"/"+tokenKey, func(t *testing.T) {
-				storage, err := NewStorageBackend(&Config{
-					StorageBackend: backend,
-					StorageConfig: map[string]string{
-						"endpoint":   "127.0.0.1:1",
-						"bucket":     "backups",
-						"region":     "us-east-1",
-						"access_key": "AKIDEXAMPLE",
-						"secret_key": "secret",
-						tokenKey:     "token",
-					},
-				})
-				require.Error(t, err)
-				assert.Nil(t, storage)
-				assert.Contains(t, err.Error(), "session_token")
-				if backend == "minio" {
-					assert.NotContains(t, err.Error(), "environment credential chain")
-				} else {
-					assert.Contains(t, err.Error(), "environment credential chain")
-				}
+// TestNewStorageBackend_RefusesInlineCredentials proves an inline credential
+// setting is refused and named: credentials are referenced by file.
+func TestNewStorageBackend_RefusesInlineCredentials(t *testing.T) {
+	for _, key := range []string{"access_key", "secret_access_key", "account_key", "session_token", "accessKey"} {
+		t.Run(key, func(t *testing.T) {
+			storage, err := NewStorageBackend(&Config{
+				StorageBackend: "local",
+				StorageConfig: map[string]string{
+					"path": t.TempDir(),
+					key:    "x",
+				},
 			})
-		}
+			require.Error(t, err)
+			assert.Nil(t, storage)
+			assert.Contains(t, err.Error(), key)
+			assert.Contains(t, err.Error(), "by file")
+		})
 	}
 }
 
@@ -62,7 +51,6 @@ func TestNewStorageBackend_AzureRefusesConnectionStringAndSASToken(t *testing.T)
 				StorageBackend: "azure",
 				StorageConfig: map[string]string{
 					"account_name": "acct",
-					"account_key":  "a2V5",
 					"container":    "backups",
 					key:            "value",
 				},

@@ -19,6 +19,9 @@ import (
 	"strconv"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -81,6 +84,43 @@ func TestResolveCallerAccount_NumericUsernameIsNotAnID(t *testing.T) {
 	if want := accounts.numeric.ID; got != want {
 		t.Fatalf("username %q resolved to %d, want its own account %d (admin is %d)",
 			subject.ID, got, want, accounts.admin.ID)
+	}
+}
+
+// A certificate identity go-qrdb bound to an account resolves to that
+// account. The user whose username spells admin's ID and admin itself are
+// never taken for each other.
+func TestResolveCallerAccount_BoundIdentity(t *testing.T) {
+	accounts := newCallerAccounts(t)
+	for _, user := range []*iam.User{accounts.admin, accounts.numeric} {
+		identity := &qrdbsdk.Identity{TenantID: "tenant-a"}
+		identity.BindUser(user.ID, user.Username)
+
+		got, err := resolveCallerAccount(context.Background(), accounts.store, auth.SubjectFromIdentity(identity), "test")
+		if err != nil {
+			t.Fatalf("%q: resolveCallerAccount: %v", user.Username, err)
+		}
+		if got != user.ID {
+			t.Fatalf("%q resolved to %d, want its own account %d", user.Username, got, user.ID)
+		}
+	}
+}
+
+// A certificate that go-qrdb resolved to no account, and an account of
+// another tenant, are refused.
+func TestResolveCallerAccount_IdentityWithoutAccountRefused(t *testing.T) {
+	accounts := newCallerAccounts(t)
+	foreign := &qrdbsdk.Identity{TenantID: "tenant-a"}
+	foreign.BindUser(accounts.other.ID, accounts.other.Username)
+
+	for name, identity := range map[string]*qrdbsdk.Identity{
+		"no account":                {Subject: "backup-agent", TenantID: "tenant-a"},
+		"account of another tenant": foreign,
+	} {
+		_, err := resolveCallerAccount(context.Background(), accounts.store, auth.SubjectFromIdentity(identity), "test")
+		if !IsCallerAccountRefused(err) || !stderrors.Is(err, &errors.QBError{Code: errors.ErrForbidden}) {
+			t.Fatalf("%s: resolveCallerAccount = %v, want a forbidden caller refusal", name, err)
+		}
 	}
 }
 

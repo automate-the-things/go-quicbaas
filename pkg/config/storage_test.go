@@ -21,7 +21,7 @@ import (
 	"strings"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -160,12 +160,12 @@ func TestCreateStorageBackend(t *testing.T) {
 // storage tag is not compiled into this build, else a failed creation.
 func cloudBackendErr(t *testing.T, provider string) string {
 	t.Helper()
-	engine, err := qrdbsdk.NewObjStoreStorage(provider, nil)
+	engine, err := qrdbstorage.NewObjStoreStorage(provider, nil)
 	if err == nil {
 		_ = engine.Close()
 		t.Fatalf("%s with no settings opened a store", provider)
 	}
-	var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError
+	var unsupported *qrdbstorage.ObjStoreUnsupportedProviderError
 	if errors.As(err, &unsupported) {
 		return "unsupported storage backend"
 	}

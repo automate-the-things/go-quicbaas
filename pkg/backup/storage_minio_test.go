@@ -34,12 +34,11 @@ func TestNewStorageBackend_MinIO(t *testing.T) {
 	backend, err := NewStorageBackend(&Config{
 		StorageBackend: "minio",
 		StorageConfig: map[string]string{
-			"endpoint":   "127.0.0.1:1",
-			"bucket":     "backups",
-			"access_key": "minioadmin",
-			"secret_key": "minioadmin",
-			"use_ssl":    "false",
+			"endpoint": "127.0.0.1:1",
+			"bucket":   "backups",
+			"use_ssl":  "false",
 		},
+		StorageCredentials: credentialFiles(t, "minioadmin", "minioadmin"),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, backend)
@@ -64,12 +63,11 @@ func TestMinIOStorage_PutOverPlainHTTPWithUseSSLFalse(t *testing.T) {
 	backend, err := NewStorageBackend(&Config{
 		StorageBackend: "minio",
 		StorageConfig: map[string]string{
-			"endpoint":   strings.TrimPrefix(srv.URL, "http://"),
-			"bucket":     "backups",
-			"access_key": "minioadmin",
-			"secret_key": "minioadmin",
-			"use_ssl":    "false",
+			"endpoint": strings.TrimPrefix(srv.URL, "http://"),
+			"bucket":   "backups",
+			"use_ssl":  "false",
 		},
+		StorageCredentials: credentialFiles(t, "minioadmin", "minioadmin"),
 	})
 	require.NoError(t, err)
 
@@ -100,11 +98,10 @@ func TestMinIOStorage_BareEndpointWithoutUseSSLStaysHTTPS(t *testing.T) {
 	backend, err := NewStorageBackend(&Config{
 		StorageBackend: "minio",
 		StorageConfig: map[string]string{
-			"endpoint":   strings.TrimPrefix(srv.URL, "http://"),
-			"bucket":     "backups",
-			"access_key": "minioadmin",
-			"secret_key": "minioadmin",
+			"endpoint": strings.TrimPrefix(srv.URL, "http://"),
+			"bucket":   "backups",
 		},
+		StorageCredentials: credentialFiles(t, "minioadmin", "minioadmin"),
 	})
 	require.NoError(t, err)
 

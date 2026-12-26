@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"google.golang.org/grpc"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -172,7 +173,7 @@ func serveCertIdentityGRPC(t *testing.T, lis net.Listener, bound map[string]*qrd
 	t.Helper()
 	srv := grpc.NewServer()
 	dir := &certBindingDirectory{directoryUserServicer: newDirectory(), byThumbprint: bound}
-	qrdbsdk.RegisterGRPCService(srv, nil, nil, qrdbsdk.WithRegisterUserService(dir))
+	qrdbserver.RegisterGRPCService(srv, nil, nil, qrdbserver.WithRegisterUserService(dir))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	t.Cleanup(func() {

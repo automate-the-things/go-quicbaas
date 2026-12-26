@@ -36,8 +36,13 @@ import (
 )
 
 const (
-	pusherID = "spiffe://example.org/tenant/t1/svc/pusher"
-	otherID  = "spiffe://example.org/tenant/t1/svc/other"
+	pusherID = "spiffe://t1/svc/pusher"
+	otherID  = "spiffe://t1/svc/other"
+
+	// testTenant is the tenant every test leaf names in its first Subject
+	// OU: go-qrdb binds the tenant only when the OU and the trust domain of
+	// the workload SPIFFE ID agree.
+	testTenant = "t1"
 )
 
 // gateAttestor accepts any quote that carries a nonce, unless fail is set.
@@ -136,12 +141,13 @@ func peerRequest(t *testing.T, method, target, uri string) *http.Request {
 	return peerRequestURIs(t, method, target, uri)
 }
 
-// peerRequestURIs builds a request whose verified leaf carries every uri as
-// a URI SAN, in order.
+// peerRequestURIs builds a request whose verified leaf names testTenant in
+// its Subject OU and carries every uri as a URI SAN, in order.
 func peerRequestURIs(t *testing.T, method, target string, uris ...string) *http.Request {
 	t.Helper()
 	req := httptest.NewRequest(method, target, nil)
 	leaf := &x509.Certificate{}
+	leaf.Subject.OrganizationalUnit = []string{testTenant}
 	for _, uri := range uris {
 		u, err := url.Parse(uri)
 		require.NoError(t, err)
@@ -264,21 +270,22 @@ func TestVerifiedWorkloadIdentity_TenantServiceID(t *testing.T) {
 	}
 
 	id, ok = identity(peerRequestURIs(t, http.MethodGet, "/v2/",
-		"https://example.org/x", "spiffe://example.org/tenant/t1/svc/a"))
+		"https://example.org/x", "spiffe://t1/svc/a"))
 	require.True(t, ok)
-	require.Equal(t, "spiffe://example.org/tenant/t1/svc/a", id)
+	require.Equal(t, "spiffe://t1/svc/a", id)
 }
 
 // TestVerifiedWorkloadIdentity_RefusesNonServicePeers: a verified peer
-// whose SPIFFE ID is not a tenant-scoped service ID in the pinned trust
-// domain carries no workload identity.
+// whose SPIFFE ID is not a service ID under the tenant its Subject OU names
+// carries no workload identity.
 func TestVerifiedWorkloadIdentity_RefusesNonServicePeers(t *testing.T) {
 	identity := workloadIdentity(t)
 	for name, uris := range map[string][]string{
-		"user kind":           {"spiffe://example.org/tenant/t1/user/alice"},
-		"other trust domain":  {"spiffe://other.org/tenant/t1/svc/pusher"},
-		"non-tenant path":     {"spiffe://example.org/ns/build/sa/pusher"},
-		"two tenants on leaf": {"spiffe://example.org/tenant/t1/svc/pusher", "spiffe://example.org/tenant/t2/svc/pusher"},
+		"user kind":            {"spiffe://t1/user/alice"},
+		"other tenant":         {"spiffe://t2/svc/pusher"},
+		"cluster trust domain": {"spiffe://example.org/svc/pusher"},
+		"non-workload path":    {"spiffe://t1/ns/build/sa/pusher"},
+		"two tenants on leaf":  {"spiffe://t1/svc/pusher", "spiffe://t2/svc/pusher"},
 	} {
 		id, ok := identity(peerRequestURIs(t, http.MethodGet, "/v2/", uris...))
 		require.False(t, ok, name)

@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -284,9 +285,15 @@ func TestAdminFactors_PIVEnrollsThenLogsIn(t *testing.T) {
 			require.NoError(t, err, "[%s] build client", tr)
 			defer c.Close()
 
-			mem, err := xkmssdk.NewMemoryBackend()
-			require.NoError(t, err, "memory backend")
-			slots, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{Backend: mem, PEMEnabled: true})
+			// The pinned go-xkms persists PIV slots through a go-qrdb DAO
+			// factory, which opens its "pivcert" database through the
+			// partitioned provider.
+			mem := kvstore.NewMemoryKVStore()
+			daos := qrdbsdk.NewDAOFactoryWithConfig(&qrdbsdk.DAOFactoryConfig{
+				KVStoreProvider:     func(uint64) kvstore.KVStore { return mem },
+				PartitionedProvider: func(string, uint64) kvstore.KVStore { return mem },
+			})
+			slots, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: daos})
 			require.NoError(t, err, "PIV certificate store")
 			card := xkmssdk.NewSoftwarePIVKeyGenerator()
 

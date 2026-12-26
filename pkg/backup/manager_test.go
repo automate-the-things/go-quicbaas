@@ -1904,12 +1904,17 @@ func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
 // writes to mark the v2 encoded object layout.
 const qrdbObjstoreFormatMarker = "qrdb-objstore-format"
 
+// objstoreSidecarSuffix ends the name of the metadata file go-objstore's local
+// backend writes beside each object.
+const objstoreSidecarSuffix = ".metadata.json"
+
 // storedObjectKeys walks a go-qrdb object-storage directory and returns the
 // keys of the objects stored under it. In the v2 layout an object named
 // "k/" + hex(key) (cut into 128-character segments joined by "/") + "_" is
 // decoded back to its key, "h/" (SHA-256 hashed) names cannot be decoded and
-// are skipped, and the format marker must be present. In the legacy layout
-// (no "k/" or "h/" names) the path relative to the directory is the key.
+// are skipped, and the format marker must be present. A metadata sidecar is
+// skipped, and must have its object beside it. In the legacy layout (no "k/" or
+// "h/" names) the path relative to the directory is the key.
 func storedObjectKeys(t *testing.T, dir string) []string {
 	t.Helper()
 	var rels []string
@@ -1945,6 +1950,10 @@ func storedObjectKeys(t *testing.T, dir string) []string {
 		if !strings.HasPrefix(rel, "k/") {
 			continue
 		}
+		if object, ok := strings.CutSuffix(rel, objstoreSidecarSuffix); ok {
+			require.Contains(t, rels, object, "metadata sidecar %q has no object beside it", rel)
+			continue
+		}
 		require.True(t, strings.HasSuffix(rel, "_"), "v2 key name %q lacks its trailing _", rel)
 		encoded := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(rel, "k/"), "_"), "/", "")
 		key, err := hex.DecodeString(encoded)
@@ -1955,8 +1964,9 @@ func storedObjectKeys(t *testing.T, dir string) []string {
 }
 
 // TestStoredObjectKeys_DecodesV2Layout builds a go-qrdb v2 object directory
-// by hand (marker, a segmented "k/" name, an "h/" name) and checks that
-// storedObjectKeys decodes the "k/" names back to their keys.
+// by hand (marker, a segmented "k/" name, an "h/" name, and the metadata
+// sidecar of each) and checks that storedObjectKeys decodes the "k/" names back
+// to their keys and that the sidecars add none.
 func TestStoredObjectKeys_DecodesV2Layout(t *testing.T) {
 	dir := t.TempDir()
 	write := func(rel string) {
@@ -1980,6 +1990,11 @@ func TestStoredObjectKeys_DecodesV2Layout(t *testing.T) {
 	write(encode(short))
 	write(encode(long))
 	write("h/" + strings.Repeat("0", 64))
+	for _, name := range []string{
+		qrdbObjstoreFormatMarker, encode(short), encode(long), "h/" + strings.Repeat("0", 64),
+	} {
+		write(name + objstoreSidecarSuffix)
+	}
 
 	require.Contains(t, encode(long)[2:], "/", "long key must span segments")
 	assert.ElementsMatch(t, []string{short, long}, storedObjectKeys(t, dir))

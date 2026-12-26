@@ -73,7 +73,9 @@ func messagingWatchHandler(t *testing.T) http.Handler {
 	require.NotNil(t, route, "the module does not register %s", messagingWatchPattern)
 	require.Equal(t, "messaging:watch", string(route.perm))
 
-	am := middleware.New(rbac.New(&fakeRoleServicer{}),
+	roles := &fakeRoleServicer{}
+	am := middleware.New(rbac.New(roles),
+		middleware.WithRoleResolver(roles),
 		middleware.WithAuthenticator(neverAuthenticates{}),
 		middleware.WithUserService(&fakeUserServicer{users: map[string]*user.User{}}),
 	)

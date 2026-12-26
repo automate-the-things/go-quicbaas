@@ -35,7 +35,7 @@ func twoNodeTopology() *Topology {
 			{File: "node2", CommonName: "test-node2", DNSNames: []string{"localhost", "test-node2"}, IPAddresses: []string{"127.0.0.1"}},
 		},
 		Clients: []ClientFixture{
-			{File: "admin", CommonName: "admin@certfixture.test", Email: "admin@certfixture.test", TenantID: "system"},
+			{File: "admin", CommonName: "admin", Email: "admin@certfixture.test", TenantID: "system"},
 		},
 	}
 }

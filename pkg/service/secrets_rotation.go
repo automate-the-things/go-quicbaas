@@ -219,7 +219,8 @@ func (s *secretsService) RotateDueSecrets(ctx context.Context) (*schedulerhandle
 	now := time.Now().UTC()
 	result := &schedulerhandlers.SecretsRotationResult{}
 	for _, path := range paths {
-		data, metadata, lifetime, err := s.readSecretForWrite(sysCtx, path)
+		tenantCtx := secretsRotationWriteContext(sysCtx, path)
+		data, metadata, lifetime, err := s.readSecretForWrite(tenantCtx, path)
 		if err != nil {
 			// A secret deleted since the list is not due. Any other
 			// failure leaves its rotation unknown: count it and say which.
@@ -244,7 +245,7 @@ func (s *secretsService) RotateDueSecrets(ctx context.Context) (*schedulerhandle
 			continue
 		}
 		result.Due++
-		if err := s.rotateDueSecret(secretsRotationWriteContext(sysCtx, path), path, data, metadata, lifetime, now); err != nil {
+		if err := s.rotateDueSecret(tenantCtx, path, data, metadata, lifetime, now); err != nil {
 			// A concurrent update, disable or delete won the race: the
 			// secret as read is no longer current, so this is not a
 			// failure. The next scan re-reads it.
@@ -286,8 +287,8 @@ func secretRotationDue(metadata map[string]string, now time.Time) bool {
 	return !next.After(now)
 }
 
-// secretsRotationWriteContext is the context a scheduled rotation writes
-// under: the tenant that owns the scoped path, as that tenant's own
+// secretsRotationWriteContext is the context a scheduled rotation reads and
+// writes a secret under: the tenant that owns the scoped path, as that tenant's own
 // RotateSecret would, or the system tenant for an unscoped path.
 func secretsRotationWriteContext(sysCtx context.Context, scopedPath string) context.Context {
 	rest, ok := strings.CutPrefix(scopedPath, secretsTenantPrefix)

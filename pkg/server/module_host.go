@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
@@ -36,10 +37,11 @@ import (
 // (go-trusted-platform) mounts its own qrdb ServiceModule onto the same
 // unified node that already carries quicbaas's module and go-xkms's module.
 //
-// WHY the option lives on quicbaas.NewServer rather than a re-exported
-// qrdbsdk.NewServer: go-qrdb's SDK deliberately publishes only the server
-// *options* (ServerOption, WithModule, WithServerTLS, ...) and no NewServer,
-// because the node's construction is the composer's job — doc 00 L7,
+// WHY the option lives on quicbaas.NewServer rather than on go-qrdb's
+// standalone.NewServer (go-qrdb sdk/go/standalone): that constructor builds a
+// bare qrdb node from the server *options* (ServerOption, WithModule,
+// WithServerTLS, ...), but the unified node's construction is the composer's
+// job — doc 00 L7,
 // "composition happens in one place". quicbaas IS that composer: building the
 // node means assembling the ONE audit sink, the module shard router, the
 // late-binding REST/MCP resolvers, go-xkms's module with its four host
@@ -284,7 +286,7 @@ func (e *HostModuleProbeError) Error() string {
 //   - embedded: the in-process transport is each capability owner's own SDK
 //     surface, independent of this seam. A host calls its module's Go API
 //     directly in-process.
-func WithModule(m qrdbsdk.ServiceModule) ServerOption {
+func WithModule(m qrdbsdksrv.ServiceModule) ServerOption {
 	return func(o *serverOptions) { o.hostModules = append(o.hostModules, m) }
 }
 
@@ -370,7 +372,7 @@ func isReservedRoute(pattern string) bool {
 // dereferences a nil receiver and panics. WithModule promises a typed error
 // for a missing module, so the guard has to look past the interface header
 // before touching the value.
-func isNilModule(m qrdbsdk.ServiceModule) bool {
+func isNilModule(m qrdbsdksrv.ServiceModule) bool {
 	if m == nil {
 		return true
 	}
@@ -387,7 +389,7 @@ func isNilModule(m qrdbsdk.ServiceModule) bool {
 // time, before any component starts, so a naming mistake fails at
 // NewServer with a typed error naming the offender rather than panicking
 // inside go-qrdb's WithModule when the node is finally built.
-func validateHostModules(modules []qrdbsdk.ServiceModule) error {
+func validateHostModules(modules []qrdbsdksrv.ServiceModule) error {
 	seen := make(map[string]string, len(modules))
 	for i, m := range modules {
 		if isNilModule(m) {
@@ -419,7 +421,7 @@ func validateHostModules(modules []qrdbsdk.ServiceModule) error {
 // recording registrar, as the route guard dry-runs RegisterHTTP. Its routes
 // and route permissions are checked by the route guard
 // (assertNoHostModuleRouteConflicts).
-func checkHostModuleNamespaces(m qrdbsdk.ServiceModule) error {
+func checkHostModuleNamespaces(m qrdbsdksrv.ServiceModule) error {
 	name := m.Name()
 	owner := "host module " + name
 	if err := pluginns.CheckCore(pluginns.SurfaceModule, name, owner); err != nil {
@@ -459,7 +461,7 @@ func (r *grpcServiceRecorder) RegisterService(desc *grpc.ServiceDesc, _ any) {
 
 // captureModuleGRPCServices dry-runs m.RegisterGRPC and returns the full
 // service names it registers. A panic in the registration is a typed error.
-func captureModuleGRPCServices(m qrdbsdk.ServiceModule) (names []string, err error) {
+func captureModuleGRPCServices(m qrdbsdksrv.ServiceModule) (names []string, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			names, err = nil, &HostModuleProbeError{Module: m.Name(), Surface: "gRPC", Reason: fmt.Sprint(rec)}
@@ -472,7 +474,7 @@ func captureModuleGRPCServices(m qrdbsdk.ServiceModule) (names []string, err err
 
 // captureModuleMCPTools dry-runs m.RegisterMCP on a scratch MCP server and
 // returns the tool names it adds, sorted. A panic is a typed error.
-func captureModuleMCPTools(m qrdbsdk.ServiceModule) (names []string, err error) {
+func captureModuleMCPTools(m qrdbsdksrv.ServiceModule) (names []string, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			names, err = nil, &HostModuleProbeError{Module: m.Name(), Surface: "MCP", Reason: fmt.Sprint(rec)}
@@ -519,7 +521,7 @@ type moduleRoutes struct {
 // The dry run is side-effect free: both quicbaas's and go-xkms's RegisterHTTP
 // only build lazily-bound handler closures and mutate no module state, so
 // running them once here and once for real costs nothing but the closures.
-func captureModuleRoutes(m qrdbsdk.ServiceModule, routesAlreadyMounted bool) (out moduleRoutes, err error) {
+func captureModuleRoutes(m qrdbsdksrv.ServiceModule, routesAlreadyMounted bool) (out moduleRoutes, err error) {
 	name := m.Name()
 	probe := chi.NewRouter()
 
@@ -546,7 +548,7 @@ func captureModuleRoutes(m qrdbsdk.ServiceModule, routesAlreadyMounted bool) (ou
 		out.declared = append(out.declared,
 			moduleRoute{method: strings.ToUpper(method), pattern: pattern})
 	}
-	reg := qrdbsdk.NewModuleHTTPRegistrar(probe,
+	reg := qrdbsdksrv.NewModuleHTTPRegistrar(probe,
 		func(method, pattern string, perm qrdbsdk.Permission, _ http.HandlerFunc) {
 			record(method, pattern)
 			// An empty permission is go-qrdb's default-deny assertion to
@@ -554,6 +556,9 @@ func captureModuleRoutes(m qrdbsdk.ServiceModule, routesAlreadyMounted bool) (ou
 			if perm != "" {
 				out.permissions = append(out.permissions, string(perm))
 			}
+		},
+		func(method, pattern string, _ http.HandlerFunc) {
+			record(method, pattern)
 		},
 		func(method, pattern string, _ http.HandlerFunc) {
 			record(method, pattern)
@@ -807,7 +812,7 @@ func (c *routeClaims) claim(module string, r moduleRoute) error {
 //     and go-xkms's modules, and it is filed with the rest as go-qrdb#194.
 //     RegisterHTTP is expected to be a pure declaration of the module's route
 //     table; quicbaas's and go-xkms's both are.
-func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdk.ServiceModule) error {
+func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdksrv.ServiceModule) error {
 	claims := newRouteClaims()
 
 	for _, m := range inClaimPrecedence(mounted) {
@@ -871,8 +876,8 @@ func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdk.ServiceModule) er
 // the order is total. The stated precedence is: mounted modules before host
 // modules, and within each set the module whose name sorts first owns a
 // contested route.
-func inClaimPrecedence(mods []qrdbsdk.ServiceModule) []qrdbsdk.ServiceModule {
-	out := make([]qrdbsdk.ServiceModule, 0, len(mods))
+func inClaimPrecedence(mods []qrdbsdksrv.ServiceModule) []qrdbsdksrv.ServiceModule {
+	out := make([]qrdbsdksrv.ServiceModule, 0, len(mods))
 	for _, m := range mods {
 		if !isNilModule(m) {
 			out = append(out, m)

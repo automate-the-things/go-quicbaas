@@ -15,17 +15,17 @@
 
 package server
 
-import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+import qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 // qrdbRAGServerOptions returns nil when vector support or go-qrdb's RAG
 // pipeline is not compiled, so the node serves no go-qrdb RAG routes.
-func (s *Server) qrdbRAGServerOptions() []qrdbsdk.ServerOption {
+func (s *Server) qrdbRAGServerOptions() []qrdbsdksrv.ServerOption {
 	return nil
 }
 
 // qrdbRAGRegisterOptions returns nil when vector support or go-qrdb's RAG
 // pipeline is not compiled, so the broker's gRPC servers register no RAG
 // service.
-func (s *Server) qrdbRAGRegisterOptions() []qrdbsdk.GRPCRegisterOption {
+func (s *Server) qrdbRAGRegisterOptions() []qrdbsdksrv.GRPCRegisterOption {
 	return nil
 }

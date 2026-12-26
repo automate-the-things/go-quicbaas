@@ -50,8 +50,7 @@ type sharedTenant struct {
 	id      string
 	baseURL string
 
-	// admin is the tenant admin's session, set when the tenant was
-	// provisioned with its admin (provisionSharedTenant).
+	// admin is the tenant admin's session.
 	admin *helpers.TenantAdminSession
 	// auditor is the cached tenant auditor view (auditorView).
 	auditor *testCluster
@@ -62,17 +61,6 @@ var sharedTenants = struct {
 	byName map[string]*sharedTenant
 	ids    map[string]bool
 }{byName: make(map[string]*sharedTenant), ids: make(map[string]bool)}
-
-// sharedTenantFor returns the shared tenant named name, creating it on first
-// use with create, which must create the tenant and return its ID. create
-// is the calling file's own tenant-creation path, so a shared tenant is
-// created exactly as that file's fresh tenants are.
-func sharedTenantFor(t *testing.T, baseURL, name string, create func(t *testing.T) string) *sharedTenant {
-	t.Helper()
-	return sharedTenantWith(t, name, func(t *testing.T) *sharedTenant {
-		return &sharedTenant{id: create(t), baseURL: baseURL}
-	})
-}
 
 // provisionSharedTenant returns the shared tenant named name, provisioned
 // with its admin on first use the way helpers.TenantAdmin provisions a fresh
@@ -112,8 +100,7 @@ func sharedTenantWith(t *testing.T, name string, create func(t *testing.T) *shar
 }
 
 // sharedTenantAdmin returns the package-owned admin session of the shared
-// tenant with this ID, or nil when the ID is not a shared tenant's (or the
-// shared tenant was created without a session).
+// tenant with this ID, or nil when the ID is not a shared tenant's.
 func sharedTenantAdmin(tenantID string) *helpers.TenantAdminSession {
 	sharedTenants.Lock()
 	defer sharedTenants.Unlock()
@@ -144,11 +131,11 @@ func deleteTenantUnlessShared(view *testCluster, tenantID string) {
 }
 
 // auditorView returns the shared tenant's auditor view, enrolled through
-// asTenantAuditor on first use.
+// asTenantAuditor on first use. It holds no lock: the tests that share a
+// tenant run serially, and asTenantAuditor looks the tenant's admin up under
+// sharedTenants' lock.
 func (s *sharedTenant) auditorView(t *testing.T, cluster *testCluster) *testCluster {
 	t.Helper()
-	sharedTenants.Lock()
-	defer sharedTenants.Unlock()
 	if s.auditor == nil {
 		s.auditor = cluster.asTenantAuditor(t, s.id)
 	}

@@ -280,7 +280,7 @@ func TestServices_DeployGrantsAllFiveOnARealNode(t *testing.T) {
 		assert.NotEmpty(t, ref, "deploy grants the %s", kind)
 		assert.NotEqual(t, kind+":acme/web", ref, "the %s grant is the node's, not a stub", kind)
 	}
-	id := grants.SPIFFEID(helpers.SPIFFETrustDomain, &serviceplane.Manifest{Tenant: "acme", Name: "web"})
+	id := grants.SPIFFEID(&serviceplane.Manifest{Tenant: "acme", Name: "web"})
 	assert.True(t, strings.HasPrefix(rec.Grants["identity"], id+"#"),
 		"the identity grant is the workload's SVID: %q", rec.Grants["identity"])
 	assert.True(t, strings.HasSuffix(rec.Grants["rbac"], "@"+id),
@@ -345,7 +345,7 @@ func TestServices_TheDeployedWorkloadReadsItsCredentialsAndHoldsItsRole(t *testi
 	require.Equal(t, "running", rec.State)
 	t.Cleanup(func() { _ = plane.Undeploy(acme, "web") })
 
-	id := grants.SPIFFEID(helpers.SPIFFETrustDomain, &serviceplane.Manifest{Tenant: "acme", Name: "web"})
+	id := grants.SPIFFEID(&serviceplane.Manifest{Tenant: "acme", Name: "web"})
 	asWorkload := asPrincipal(id)
 
 	svid := readLeaf(t, svc, asWorkload, "services/web/svid")
@@ -404,7 +404,7 @@ func TestServices_UndeployWithdrawsEveryRealGrant(t *testing.T) {
 	rec, err := plane.Deploy(acme, signed(t, rt, "acme", "web"))
 	require.NoError(t, err)
 	require.Equal(t, "running", rec.State)
-	id := grants.SPIFFEID(helpers.SPIFFETrustDomain, &serviceplane.Manifest{Tenant: "acme", Name: "web"})
+	id := grants.SPIFFEID(&serviceplane.Manifest{Tenant: "acme", Name: "web"})
 	asWorkload := asPrincipal(id)
 	svid := readLeaf(t, svc, asWorkload, "services/web/svid")
 	leaf := readLeaf(t, svc, asWorkload, "services/web/tls")

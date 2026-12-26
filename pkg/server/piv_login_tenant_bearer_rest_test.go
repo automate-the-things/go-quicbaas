@@ -59,10 +59,27 @@ func TestPIVLogin_TenantBearerReachesIAMAsItsTenant(t *testing.T) {
 	status, body = postBearerOnlyToNodeREST(t, srv, root, "/api/v1/tenants/acme/roles",
 		tokens.AccessToken, `{"name":"itest-role"}`)
 	t.Logf("POST /api/v1/tenants/acme/roles: %d %s", status, body)
-	// Role creation by a tenant bearer is refused by the current permission mapping.
+	// The tenant's administrator holds roles:create, the permission the route
+	// asks, so the role is created, and in the bearer's own tenant.
+	require.Equal(t, http.StatusCreated, status, body)
+	var role struct {
+		TenantID string `json:"tenant_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &role))
+	assert.Equal(t, "acme", role.TenantID, "the bearer must reach IAM bound to its tenant")
+
+	// The call runs as that administrator: a role with a permission the
+	// administrator does not hold is refused by the RBAC check.
+	status, body = postBearerOnlyToNodeREST(t, srv, root, "/api/v1/tenants/acme/roles",
+		tokens.AccessToken, `{"name":"itest-data-role","permissions":["kv:get"]}`)
 	require.Equal(t, http.StatusForbidden, status, body)
 	assert.NotContains(t, body, "no tenant is bound", "the bearer must reach IAM bound to its tenant")
-	assert.Contains(t, body, "permission denied", "the refusal must come from the RBAC check")
+	assert.Contains(t, body, "cannot grant kv:get", "the refusal must come from the RBAC check")
+
+	// Another tenant's roles stay out of its reach.
+	status, body = postBearerOnlyToNodeREST(t, srv, root, "/api/v1/tenants/globex/roles",
+		tokens.AccessToken, `{"name":"itest-role"}`)
+	require.Equal(t, http.StatusForbidden, status, body)
 }
 
 // postBearerOnlyToNodeREST posts body to path on the qrdb node's own REST

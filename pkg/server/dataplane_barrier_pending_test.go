@@ -48,7 +48,7 @@ func TestNativeGRPC_RestartRefusedUntilBarrierPublished(t *testing.T) {
 	cfg.Storage.Backend = config.StorageBackendMemory
 	cfg.Storage.DataDir = t.TempDir()
 
-	creds, err := qrdbsdk.CredentialsFor([]byte("restart-pending-barrier-unit-test-passphrase"))
+	creds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("restart-pending-barrier-unit-test-passphrase"))
 	if err != nil {
 		t.Fatalf("protect the passphrase: %v", err)
 	}

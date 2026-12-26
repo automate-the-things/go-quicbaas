@@ -45,6 +45,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // Config holds REST API server configuration.
@@ -352,8 +353,14 @@ type Server struct {
 	// sealed, setupRouter installs qrdb's canonical REST sealed-window
 	// middleware ahead of every authz gate so only allowlisted paths are
 	// reachable.
-	sealedProbe     qrdbsdk.SealedWindowProbe
+	sealedProbe     qrdbserver.SealedWindowProbe
 	sealedAllowlist []string
+
+	// sealedListenerProbe is set on a listener that exists only while the
+	// node is sealed (SetSealedWindowListenerGate). setupRouter then installs
+	// qrdb's listener gate, which refuses every request once the barrier has
+	// unsealed, instead of the lifetime gate, which then passes them through.
+	sealedListenerProbe qrdbserver.SealedWindowListenerProbe
 
 	// sealedWindowHandler is qrdb's sealed REST surface
 	// (rest.NewSealedWindowHandler) over the node's own seal services. When
@@ -553,8 +560,15 @@ func (s *Server) setupRouter() {
 	// mirror qrdb's pre-auth sealed surface (handlers enforce their own
 	// credentials, e.g. officer cert + nonce checks). Pass-through when the
 	// probe reports unsealed.
-	if s.sealedProbe != nil {
-		r.Use(qrdbsdk.SealedWindowMiddleware(s.sealedProbe, s.sealedAllowlist))
+	//
+	// A listener that exists only while sealed has its own gate instead: it
+	// serves the verbs qrdb reserves for such a listener, and refuses every
+	// request once the barrier has unsealed (SetSealedWindowListenerGate).
+	switch {
+	case s.sealedListenerProbe != nil:
+		r.Use(qrdbserver.SealedWindowListenerMiddleware(s.sealedListenerProbe, s.sealedAllowlist))
+	case s.sealedProbe != nil:
+		r.Use(qrdbserver.SealedWindowMiddleware(s.sealedProbe, s.sealedAllowlist))
 	}
 
 	// CORS middleware (if origins configured)

@@ -67,22 +67,18 @@ import type {
   AgentBackendInfo,
   JobRunnerInfo,
   BarrierGenerateRecoveryKeysRequest,
-  BarrierGenerateRootTokenRequest,
   BarrierEnableEncryptionRequest,
   BarrierEnableEncryptionResponse,
   BarrierHasRecoveryKeysResponse,
   BarrierInitRequest,
-  BarrierRecoverWithKeysRequest,
+  BarrierQuorumBeginRequest,
+  BarrierQuorumChallenge,
+  BarrierQuorumOutcome,
+  BarrierQuorumSubmitRequest,
   BarrierRecoveryKeysResponse,
-  BarrierRekeyRequest,
-  BarrierRekeyResponse,
-  BarrierRootTokenResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierUnsealShareRequest,
-  BarrierUnsealShareResponse,
-  BarrierUnsealSharesRequest,
   CeremonyClaimCertBeginRequest,
   CeremonyClaimCertBeginResponse,
   CeremonyClaimCertCompleteRequest,
@@ -349,14 +345,11 @@ export class GrpcWebBarrierClient implements BarrierClient {
   async initialize(_req: BarrierInitRequest): Promise<void> { return notImpl('barrier.initialize'); }
   async unseal(_req: BarrierUnsealRequest): Promise<void> { return notImpl('barrier.unseal'); }
   async seal(_req?: BarrierSealRequest): Promise<void> { return notImpl('barrier.seal'); }
-  async unsealWithShare(_req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> { return notImpl('barrier.unsealWithShare'); }
-  async unsealWithShares(_req: BarrierUnsealSharesRequest): Promise<void> { return notImpl('barrier.unsealWithShares'); }
-  async rekey(_req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> { return notImpl('barrier.rekey'); }
+  async quorumBegin(_req: BarrierQuorumBeginRequest): Promise<BarrierQuorumChallenge> { return notImpl('barrier.quorumBegin'); }
+  async quorumSubmit(_req: BarrierQuorumSubmitRequest): Promise<BarrierQuorumOutcome> { return notImpl('barrier.quorumSubmit'); }
   async generateRecoveryKeys(_req: BarrierGenerateRecoveryKeysRequest): Promise<BarrierRecoveryKeysResponse> { return notImpl('barrier.generateRecoveryKeys'); }
-  async recoverWithKeys(_req: BarrierRecoverWithKeysRequest): Promise<void> { return notImpl('barrier.recoverWithKeys'); }
   async deleteRecoveryKeys(): Promise<void> { return notImpl('barrier.deleteRecoveryKeys'); }
   async recoveryStatus(): Promise<BarrierHasRecoveryKeysResponse> { return notImpl('barrier.recoveryStatus'); }
-  async generateRootToken(_req: BarrierGenerateRootTokenRequest): Promise<BarrierRootTokenResponse> { return notImpl('barrier.generateRootToken'); }
   async enableEncryption(_req: BarrierEnableEncryptionRequest): Promise<BarrierEnableEncryptionResponse> { return notImpl('barrier.enableEncryption'); }
 }
 

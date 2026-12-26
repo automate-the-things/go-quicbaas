@@ -215,14 +215,11 @@ func PIVMTLSClient(certPath, keyPath, caPath string) (*http.Client, error) {
 	}
 	return &http.Client{
 		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				Certificates: []tls.Certificate{cert},
-				RootCAs:      roots,
-				MinVersion:   tls.VersionTLS13,
-			},
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
+		Transport: newHelperTransport(&tls.Config{
+			Certificates: []tls.Certificate{cert},
+			RootCAs:      roots,
+			MinVersion:   tls.VersionTLS13,
+		}),
 	}, nil
 }
 
@@ -292,11 +289,8 @@ func authPIV(ctx context.Context, baseURL, certPath, keyPath, caPath string) (st
 	}
 
 	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig:     tlsCfg,
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
+		Timeout:   30 * time.Second,
+		Transport: newHelperTransport(tlsCfg),
 	}
 
 	endpoint := baseURL + "/api/v1/iam/login/piv"

@@ -24,8 +24,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// An identity qrdb built from an mTLS certificate is unmarked, so its subject
-// projects as a username, even when the username is all digits or contains
+// An unmarked identity qrdb resolved to no account has no user ID: its subject
+// projects as a name, even when the username is all digits or contains
 // "@".
 func TestSubjectFromIdentity_UnmarkedIsUsername(t *testing.T) {
 	for _, name := range []string{"admin", "12345", "operator@example"} {
@@ -43,6 +43,51 @@ func TestSubjectFromIdentity_UnmarkedIsUsername(t *testing.T) {
 		if !subject.Authenticated || len(subject.Roles) != 1 {
 			t.Fatalf("%q: projected %+v, want authenticated with roles", name, subject)
 		}
+	}
+}
+
+// An identity go-qrdb resolved to an account carries the account's ID in
+// UserID and Subject and its name in Username: the subject names the account
+// by that ID and is known by the username, even an all-digit one.
+func TestSubjectFromIdentity_AccountIsNamedByUserID(t *testing.T) {
+	for _, username := range []string{"admin", "12345", "operator@example"} {
+		identity := &qrdbsdk.Identity{TenantID: "t1", Roles: []string{"admin"}}
+		identity.BindUser(42, username)
+
+		subject := SubjectFromIdentity(identity)
+		if subject.UserID != 42 {
+			t.Fatalf("%q: UserID = %d, want the account's 42", username, subject.UserID)
+		}
+		if subject.ID != username || subject.Username != username || subject.IDKind != interfaces.SubjectIDUsername {
+			t.Fatalf("%q: projected %+v, want the username", username, subject)
+		}
+		if !subject.Authenticated || subject.TenantID != "t1" || len(subject.Roles) != 1 {
+			t.Fatalf("%q: projected %+v", username, subject)
+		}
+	}
+}
+
+// An account identity without a username is named by its ID, and says so.
+func TestSubjectFromIdentity_AccountWithoutUsername(t *testing.T) {
+	identity := &qrdbsdk.Identity{TenantID: "t1"}
+	identity.BindUser(42, "")
+
+	subject := SubjectFromIdentity(identity)
+	if subject.UserID != 42 || subject.ID != "42" || subject.Username != "" || subject.IDKind != interfaces.SubjectIDUserID {
+		t.Fatalf("projected %+v, want the account named by its user ID", subject)
+	}
+}
+
+// The mark decides how a token identity is read: its UserID is the uid the
+// token carried, and an identity UserID the mark does not record is not used.
+func TestSubjectFromIdentity_MarkWinsOverIdentityUserID(t *testing.T) {
+	identity := MarkTokenSubject(&qrdbsdk.Identity{Subject: "alice@example.com", TenantID: "t1"}, 0)
+	identity.UserID = 42
+	identity.Username = "alice"
+
+	subject := SubjectFromIdentity(identity)
+	if subject.UserID != 0 || subject.ID != "alice@example.com" || subject.IDKind != interfaces.SubjectIDEmail {
+		t.Fatalf("projected %+v, want the token's sub and no user ID", subject)
 	}
 }
 
@@ -112,6 +157,31 @@ func TestMarkTokenSubject_KeepsExistingMetadata(t *testing.T) {
 func TestMarkTokenSubject_NilIdentity(t *testing.T) {
 	if got := MarkTokenSubject(nil, 42); got != nil {
 		t.Fatalf("MarkTokenSubject(nil) = %+v, want nil", got)
+	}
+}
+
+// The verified uid becomes the identity's UserID, so go-qrdb's auth middleware
+// resolves the account by id; a sub in UserSubject's form with no UserID
+// names no username and go-qrdb refuses it as an unresolved user subject. A
+// token with no uid leaves UserID zero, and the Subject is never read as one.
+func TestMarkTokenSubject_SetsUserID(t *testing.T) {
+	cases := map[string]struct {
+		sub    string
+		userID uint64
+	}{
+		"id-form sub with uid": {sub: "126259112613777408", userID: 126259112613777408},
+		"username with uid":    {sub: "alice", userID: 42},
+		"id-form sub, no uid":  {sub: "126259112613777408"},
+		"username, no uid":     {sub: "alice"},
+	}
+	for name, tc := range cases {
+		identity := MarkTokenSubject(&qrdbsdk.Identity{Subject: tc.sub, TenantID: "t1"}, tc.userID)
+		if identity.UserID != tc.userID {
+			t.Fatalf("%s: UserID = %d, want %d", name, identity.UserID, tc.userID)
+		}
+		if identity.Subject != tc.sub || identity.TenantID != "t1" {
+			t.Fatalf("%s: Subject %q tenant %q changed", name, identity.Subject, identity.TenantID)
+		}
 	}
 }
 

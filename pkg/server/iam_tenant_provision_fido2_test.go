@@ -170,15 +170,14 @@ func (f *passkeyFixture) restLogin(t *testing.T, tenantID, email string) (*servi
 	}
 	require.NoError(t, json.Unmarshal(data, &begin), string(data))
 
-	credentialID := base64.RawURLEncoding.EncodeToString(f.key.cred.ID)
 	status, data = f.n.postJSON(t, finishPath, map[string]any{
 		"session_id": begin.SessionID,
 		"type":       string(qrdbtransport.FactorTypeFIDO2),
-		"lookup_key": []byte(credentialID),
+		"lookup_key": []byte(f.key.credentialID()),
 		"signature":  []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		"method_metadata": map[string]string{
 			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": credentialID,
+			"credential_id": f.key.credentialID(),
 		},
 	}, nil)
 	if status != http.StatusOK {
@@ -205,6 +204,7 @@ func (f *passkeyFixture) deleteUsers(ctx context.Context, target, subject, tenan
 // qrdb opens the WebAuthn challenge through the tenant's relying party, the
 // passkey asserts, and qrdb verifies it and mints the session bearer.
 func (f *passkeyFixture) login(ctx context.Context, tenantID, email string) (*service.FinishLoginResult, error) {
+	ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
 	login := service.NewLoginService(f.node.Client().Login())
 	begin, err := login.BeginLogin(ctx, &qrdbtransport.BeginLoginRequest{
 		Type:     qrdbtransport.FactorTypeFIDO2,
@@ -214,15 +214,14 @@ func (f *passkeyFixture) login(ctx context.Context, tenantID, email string) (*se
 	if err != nil {
 		return nil, err
 	}
-	credentialID := base64.RawURLEncoding.EncodeToString(f.key.cred.ID)
 	return login.FinishLogin(ctx, &qrdbtransport.FinishLoginRequest{
 		SessionID: begin.SessionID,
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte(credentialID),
+		LookupKey: []byte(f.key.credentialID()),
 		Signature: []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		MethodMetadata: map[string]string{
 			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": credentialID,
+			"credential_id": f.key.credentialID(),
 		},
 	})
 }
@@ -371,6 +370,12 @@ func (a *passkeyAuthenticator) register(options map[string]interface{}) map[stri
 	response["attestationObject"] = base64.RawURLEncoding.EncodeToString(rebuilt)
 	credential["response"] = response
 	return credential
+}
+
+// credentialID is this passkey's credential ID as a client sends it: unpadded
+// base64url text.
+func (a *passkeyAuthenticator) credentialID() string {
+	return base64.RawURLEncoding.EncodeToString(a.cred.ID)
 }
 
 // assert answers a login ceremony's request options with this passkey's

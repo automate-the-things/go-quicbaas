@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // =============================================================================
@@ -56,39 +57,21 @@ import (
 // co-hosted claimant left. TestRouteExcludingModule_XKMSBarrierCollisionIsReal
 // pins that, so the exclusion comes back if go-xkms ever registers them again.
 //
-// /api/v1/cluster/status is the composed node's cluster view. QuicBaaS's
-// handler (pkg/api/rest HandleClusterStatus) answers from the service
-// layer's ClusterStatus across every shard the node hosts — node ID, Raft
-// address, leader, members, per-shard state, health — in the flat shape the
-// quicbaas SDK clients and UI decode. go-xkms v0.30's same-path handler
-// reports a single shard wrapped as {"status":{...}}, a different wire shape
-// no quicbaas consumer reads. go-xkms's /api/v1/cluster/members has no
-// quicbaas counterpart and stays mounted.
+// go-xkms registers no /api/v1/cluster/ route since v0.51, so quicbaas's
+// cluster status (pkg/api/rest HandleClusterStatus) needs no exclusion.
 //
 // /api/v1/tenants/ is the tenant control plane, which is quicbaas's over the
 // embedded qrdb node (CLAUDE.md: "System admin provisions tenants minimally
-// (control plane)"), per-tenant barrier included. go-xkms registers nine
-// routes under it, every one enable-gated on tenant handlers that its host
-// server never builds (they need a barrier registry, and the barrier surfaces
-// are xkmsd-only), so on a composed node each one can only answer 501. Four
-// of them name the tenant wildcard {tenantID} where quicbaas's name it
+// (control plane)"), per-tenant barrier included. go-xkms registers its
+// own tenant routes under it (tenant lifecycle, quotas, entitlements, TPM),
+// which would sit beside quicbaas's on a composed node. They name the tenant wildcard {tenantID} where quicbaas's name it
 // {tenant_id}; the two spellings are different registrar keys, so neither
-// the registrar's duplicate check nor the overlap test below saw a collision,
-// and the router served xkms's 501 for GET /api/v1/tenants/{id}/barrier/status
-// on a node whose tenant barrier answers normally everywhere else.
+// the registrar's duplicate check nor the overlap test below would see a
+// collision, and the router would serve xkms's handler for quicbaas's paths.
 //
-// /api/v1/backups/ is the composed node's backup surface, quicbaas's
-// (pkg/api/rest handlers_backup.go over the service layer's BackupManager:
-// list, create, delete, restore, status, verify), which the quicbaas SDK and
-// UI decode. go-xkms v0.47 (go-xkms#728) registers its own node-backup
-// table on the same paths for xkmsd; on a composed node four of its routes
-// collide outright (GET/POST /api/v1/backups, DELETE /{id}, POST
-// /{id}/verify) and the rest (GET /{id}, POST /restore) would answer a
-// different wire shape beside quicbaas's. A live qrdb registrar panics on
-// the duplicates, so the whole subtree stays quicbaas's.
+// go-xkms no longer registers a /api/v1/backups route in a host
+// composition, so quicbaas's backup surface (pkg/api/rest handlers_backup.go) needs no exclusion.
 var XKMSRouteExclusions = []string{
-	"/api/v1/backups/",
-	"/api/v1/cluster/status",
 	"/api/v1/tenants/",
 }
 
@@ -136,23 +119,23 @@ func (e *EmptyRouteExclusionsError) Error() string {
 // verbatim, so the wrapper changes exactly one thing: which module owns the
 // excluded HTTP paths.
 type routeExcludingModule struct {
-	qrdbsdk.ServiceModule
+	qrdbserver.ServiceModule
 
 	exclusions []string
 
-	toolPermissions qrdbsdk.ModuleMCPToolPermissioner
-	authFallback    qrdbsdk.ModuleAuthFallback
-	publicGRPC      qrdbsdk.ModuleGRPCPublicMethodLister
+	toolPermissions qrdbserver.ModuleMCPToolPermissioner
+	authFallback    qrdbserver.ModuleAuthFallback
+	publicGRPC      qrdbserver.ModuleGRPCPublicMethodLister
 }
 
 // Compile-time proof the wrapper carries the full co-hosted module contract:
 // the base ServiceModule plus all three optional extensions the unified server
 // type-asserts for.
 var (
-	_ qrdbsdk.ServiceModule                = (*routeExcludingModule)(nil)
-	_ qrdbsdk.ModuleMCPToolPermissioner    = (*routeExcludingModule)(nil)
-	_ qrdbsdk.ModuleAuthFallback           = (*routeExcludingModule)(nil)
-	_ qrdbsdk.ModuleGRPCPublicMethodLister = (*routeExcludingModule)(nil)
+	_ qrdbserver.ServiceModule                = (*routeExcludingModule)(nil)
+	_ qrdbserver.ModuleMCPToolPermissioner    = (*routeExcludingModule)(nil)
+	_ qrdbserver.ModuleAuthFallback           = (*routeExcludingModule)(nil)
+	_ qrdbserver.ModuleGRPCPublicMethodLister = (*routeExcludingModule)(nil)
 )
 
 // NewRouteExcludingModule wraps mod so its RegisterHTTP registrations whose
@@ -170,7 +153,7 @@ var (
 // construction returns a ModuleExtensionMissingError otherwise, because the
 // wrapper's static method set would otherwise answer for an extension the
 // module never declared.
-func NewRouteExcludingModule(mod qrdbsdk.ServiceModule, exclusions []string) (qrdbsdk.ServiceModule, error) {
+func NewRouteExcludingModule(mod qrdbserver.ServiceModule, exclusions []string) (qrdbserver.ServiceModule, error) {
 	if mod == nil {
 		return nil, &NilModuleError{}
 	}
@@ -178,15 +161,15 @@ func NewRouteExcludingModule(mod qrdbsdk.ServiceModule, exclusions []string) (qr
 		return nil, &EmptyRouteExclusionsError{}
 	}
 
-	toolPermissions, ok := mod.(qrdbsdk.ModuleMCPToolPermissioner)
+	toolPermissions, ok := mod.(qrdbserver.ModuleMCPToolPermissioner)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleMCPToolPermissioner"}
 	}
-	authFallback, ok := mod.(qrdbsdk.ModuleAuthFallback)
+	authFallback, ok := mod.(qrdbserver.ModuleAuthFallback)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleAuthFallback"}
 	}
-	publicGRPC, ok := mod.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	publicGRPC, ok := mod.(qrdbserver.ModuleGRPCPublicMethodLister)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleGRPCPublicMethodLister"}
 	}
@@ -205,11 +188,11 @@ func NewRouteExcludingModule(mod qrdbsdk.ServiceModule, exclusions []string) (qr
 // the host's live chi.Router, so a module registering straight on the router
 // (bypassing Handle/HandlePublic) is unaffected — qrdb's own default-deny
 // startup assertion is what catches those.
-func (m *routeExcludingModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *routeExcludingModule) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	if r == nil {
 		return
 	}
-	filtered := qrdbsdk.NewModuleHTTPRegistrar(
+	filtered := qrdbserver.NewModuleHTTPRegistrar(
 		r.Router,
 		func(method, pattern string, perm qrdbsdk.Permission, h http.HandlerFunc) {
 			if m.excluded(pattern) {
@@ -222,6 +205,12 @@ func (m *routeExcludingModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 				return
 			}
 			r.HandlePublic(method, pattern, h)
+		},
+		func(method, pattern string, h http.HandlerFunc) {
+			if m.excluded(pattern) {
+				return
+			}
+			r.HandleOptional(method, pattern, h)
 		},
 	)
 	m.ServiceModule.RegisterHTTP(filtered)

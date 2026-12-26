@@ -48,11 +48,11 @@ var sopinCalls = []struct {
 	call func(t *testing.T, tr *Transport) error
 }{
 	{"CeremonyInitialize", func(_ *testing.T, tr *Transport) error {
-		_, err := tr.CeremonyInitialize(context.Background(), &qrdbtransport.CeremonyInitializeRequest{SOPin: testSOPIN})
+		_, err := tr.CeremonyInitialize(context.Background(), &qrdbtransport.CeremonyInitializeRequest{SOPin: qrdbtransport.Secret(testSOPIN)})
 		return err
 	}},
 	{"CeremonySignCSR", func(_ *testing.T, tr *Transport) error {
-		_, err := tr.CeremonySignCSR(context.Background(), &qrdbtransport.SignCSRInitRequest{SOPin: testSOPIN})
+		_, err := tr.CeremonySignCSR(context.Background(), &qrdbtransport.SignCSRInitRequest{SOPin: qrdbtransport.Secret(testSOPIN)})
 		return err
 	}},
 	{"BarrierSeal", func(t *testing.T, tr *Transport) error {
@@ -63,12 +63,8 @@ var sopinCalls = []struct {
 		defer release()
 		return tr.BarrierSeal(ctx)
 	}},
-	{"BarrierRekey", func(_ *testing.T, tr *Transport) error {
-		_, err := tr.BarrierRekey(context.Background(), &qrdbtransport.BarrierRekeyRequest{SOPin: testSOPIN})
-		return err
-	}},
 	{"BarrierGenerateRecoveryKeys", func(_ *testing.T, tr *Transport) error {
-		_, err := tr.BarrierGenerateRecoveryKeys(context.Background(), &qrdbtransport.BarrierGenerateRecoveryKeysRequest{SOPin: testSOPIN})
+		_, err := tr.BarrierGenerateRecoveryKeys(context.Background(), &qrdbtransport.BarrierGenerateRecoveryKeysRequest{SOPin: qrdbtransport.Secret(testSOPIN)})
 		return err
 	}},
 }

@@ -158,8 +158,9 @@ func TestBarrierSecretHop_RefusesHTTPTarget(t *testing.T) {
 			ctx := context.Background()
 			requireRefusal(t, tr.Barrier().BarrierUnseal(ctx,
 				&qrdbtransport.BarrierUnsealRequest{Secret: []byte(unsealSecret)}), "BarrierUnseal over http")
-			requireRefusal(t, tr.Barrier().BarrierUnsealWithShares(ctx,
-				&qrdbtransport.BarrierUnsealSharesRequest{Shares: []string{unsealSecret}}), "BarrierUnsealWithShares over http")
+			_, err := tr.Barrier().BarrierQuorumSubmit(ctx,
+				&qrdbtransport.QuorumSubmitRequest{Domain: "unseal", Op: "unseal", Share: []byte(unsealSecret)})
+			requireRefusal(t, err, "BarrierQuorumSubmit over http")
 		})
 	}
 	if n := hits.Load(); n != 0 {

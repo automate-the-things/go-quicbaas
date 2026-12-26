@@ -19,6 +19,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -117,52 +119,44 @@ func (p *qrdbBarrierServicerProxy) BarrierStatus(ctx context.Context) (*qrdbsdk.
 	return bs.BarrierStatus(ctx)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierInitializeShamir(ctx context.Context, secret []byte, threshold, totalShares int) (*qrdbsdk.ShamirInitInfo, error) {
-	bs, err := p.servicer()
-	if err != nil {
-		return nil, err
-	}
-	return bs.BarrierInitializeShamir(ctx, secret, threshold, totalShares)
-}
-
-func (p *qrdbBarrierServicerProxy) BarrierUnsealWithShare(ctx context.Context, share string) (*qrdbsdk.UnsealShareProgress, error) {
-	bs, err := p.servicer()
-	if err != nil {
-		return nil, err
-	}
-	return bs.BarrierUnsealWithShare(ctx, share)
-}
-
-func (p *qrdbBarrierServicerProxy) BarrierUnsealWithShares(ctx context.Context, shares []string) error {
+func (p *qrdbBarrierServicerProxy) BarrierChangePassphrase(ctx context.Context, current, next []byte) error {
 	bs, err := p.servicer()
 	if err != nil {
 		return err
 	}
-	return bs.BarrierUnsealWithShares(ctx, shares)
+	return bs.BarrierChangePassphrase(ctx, current, next)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierRekey(ctx context.Context, threshold, total int) (*qrdbsdk.ShamirInitInfo, error) {
+func (p *qrdbBarrierServicerProxy) BarrierClusterUnseal(ctx context.Context) (*clusterseal.Report, error) {
 	bs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return bs.BarrierRekey(ctx, threshold, total)
+	return bs.BarrierClusterUnseal(ctx)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierGenerateRecoveryKeys(ctx context.Context, threshold, total int) (*qrdbsdk.RecoveryKeysInfo, error) {
-	bs, err := p.servicer()
-	if err != nil {
-		return nil, err
-	}
-	return bs.BarrierGenerateRecoveryKeys(ctx, threshold, total)
-}
-
-func (p *qrdbBarrierServicerProxy) BarrierRecoverWithKeys(ctx context.Context, keys []string) error {
+func (p *qrdbBarrierServicerProxy) BarrierInitializePrecondition(ctx context.Context) error {
 	bs, err := p.servicer()
 	if err != nil {
 		return err
 	}
-	return bs.BarrierRecoverWithKeys(ctx, keys)
+	return bs.BarrierInitializePrecondition(ctx)
+}
+
+func (p *qrdbBarrierServicerProxy) BarrierInitializeShamir(ctx context.Context, threshold, totalShares int, policy seal.FactorPolicy) (*service.ShamirInitInfo, error) {
+	bs, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return bs.BarrierInitializeShamir(ctx, threshold, totalShares, policy)
+}
+
+func (p *qrdbBarrierServicerProxy) BarrierGenerateRecoveryKeys(ctx context.Context, threshold int, policy seal.FactorPolicy) (*service.RecoveryKeysInfo, error) {
+	bs, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return bs.BarrierGenerateRecoveryKeys(ctx, threshold, policy)
 }
 
 func (p *qrdbBarrierServicerProxy) BarrierDeleteRecoveryKeys(ctx context.Context) error {
@@ -181,82 +175,66 @@ func (p *qrdbBarrierServicerProxy) BarrierHasRecoveryKeys(ctx context.Context) (
 	return bs.BarrierHasRecoveryKeys(ctx)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierGenerateRootToken(ctx context.Context, shares []string) (*qrdbsdk.RootTokenInfo, error) {
+func (p *qrdbBarrierServicerProxy) BarrierOfficerRegister(ctx context.Context, domain seal.QuorumDomain, req *service.BarrierOfficerRegisterRequest) (*service.BarrierOfficerRegisterResult, error) {
 	bs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return bs.BarrierGenerateRootToken(ctx, shares)
+	return bs.BarrierOfficerRegister(ctx, domain, req)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierOfficerRegister(ctx context.Context, req *qrdbsdk.BarrierOfficerRegisterRequest) (*qrdbsdk.BarrierOfficerRegisterResult, error) {
+func (p *qrdbBarrierServicerProxy) BarrierOfficerList(ctx context.Context, domain seal.QuorumDomain) ([]*service.BarrierOfficerStatus, error) {
 	bs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return bs.BarrierOfficerRegister(ctx, req)
+	return bs.BarrierOfficerList(ctx, domain)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierOfficerList(ctx context.Context) ([]*qrdbsdk.BarrierOfficerStatus, error) {
+func (p *qrdbBarrierServicerProxy) BarrierShareClaimBegin(ctx context.Context, domain seal.QuorumDomain, username, callerCertThumbprint string) (*service.BarrierShareClaimChallenge, error) {
 	bs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return bs.BarrierOfficerList(ctx)
+	return bs.BarrierShareClaimBegin(ctx, domain, username, callerCertThumbprint)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierOfficerClaimStatus(ctx context.Context) ([]*qrdbsdk.BarrierOfficerStatus, error) {
+func (p *qrdbBarrierServicerProxy) BarrierShareClaimComplete(ctx context.Context, domain seal.QuorumDomain, username, nonceHex string, signature []byte, callerCertThumbprint string) (*service.BarrierShareClaimResult, error) {
 	bs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return bs.BarrierOfficerClaimStatus(ctx)
+	return bs.BarrierShareClaimComplete(ctx, domain, username, nonceHex, signature, callerCertThumbprint)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierShareClaimBegin(ctx context.Context, username, callerCertThumbprint string) (*qrdbsdk.BarrierShareClaimChallenge, error) {
+func (p *qrdbBarrierServicerProxy) BarrierQuorumBegin(ctx context.Context, req *service.QuorumBeginRequest) (*service.QuorumChallengeInfo, error) {
 	bs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return bs.BarrierShareClaimBegin(ctx, username, callerCertThumbprint)
+	return bs.BarrierQuorumBegin(ctx, req)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierShareClaimComplete(ctx context.Context, username, nonceHex string, signature []byte, callerCertThumbprint string) (*qrdbsdk.BarrierShareClaimResult, error) {
+func (p *qrdbBarrierServicerProxy) BarrierQuorumSubmit(ctx context.Context, req *service.QuorumSubmitRequest) (*service.QuorumOutcomeInfo, error) {
 	bs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return bs.BarrierShareClaimComplete(ctx, username, nonceHex, signature, callerCertThumbprint)
+	return bs.BarrierQuorumSubmit(ctx, req)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierShamirSealVote(ctx context.Context, share string) (*qrdbsdk.UnsealShareProgress, error) {
+func (p *qrdbBarrierServicerProxy) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN string) (*service.QuorumRoundInfo, error) {
 	bs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return bs.BarrierShamirSealVote(ctx, share)
+	return bs.BarrierRekeyStart(ctx, domain, threshold, policy, soPIN)
 }
 
-func (p *qrdbBarrierServicerProxy) BarrierRecoveryOfficerRegister(ctx context.Context, req *qrdbsdk.BarrierOfficerRegisterRequest) (*qrdbsdk.BarrierOfficerRegisterResult, error) {
+func (p *qrdbBarrierServicerProxy) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN string) (*service.QuorumRoundInfo, error) {
 	bs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return bs.BarrierRecoveryOfficerRegister(ctx, req)
-}
-
-func (p *qrdbBarrierServicerProxy) BarrierRecoveryShareClaimBegin(ctx context.Context, username, callerCertThumbprint string) (*qrdbsdk.BarrierShareClaimChallenge, error) {
-	bs, err := p.servicer()
-	if err != nil {
-		return nil, err
-	}
-	return bs.BarrierRecoveryShareClaimBegin(ctx, username, callerCertThumbprint)
-}
-
-func (p *qrdbBarrierServicerProxy) BarrierRecoveryShareClaimComplete(ctx context.Context, username, nonceHex string, signature []byte, callerCertThumbprint string) (*qrdbsdk.BarrierShareClaimResult, error) {
-	bs, err := p.servicer()
-	if err != nil {
-		return nil, err
-	}
-	return bs.BarrierRecoveryShareClaimComplete(ctx, username, nonceHex, signature, callerCertThumbprint)
+	return bs.BarrierOfficerRevoke(ctx, domain, username, threshold, soPIN)
 }

@@ -224,12 +224,6 @@ func (v inProcessTenantServicer) TenantBarrierUnseal(ctx context.Context, tenant
 	return v.tenantUnsealRouter.TenantBarrierUnseal(inProcessTenantContext(ctx), tenantID, key)
 }
 
-// TenantBarrierUnsealShare runs the router's unseal-share for the tenant an
-// in-process caller named.
-func (v inProcessTenantServicer) TenantBarrierUnsealShare(ctx context.Context, tenantID, share string) (*qrdbtenant.TenantBarrierUnsealProgress, error) {
-	return v.tenantUnsealRouter.TenantBarrierUnsealShare(inProcessTenantContext(ctx), tenantID, share)
-}
-
 // inProcessTenantContext binds the in-process principal of the tenant ctx
 // names. A context that already carries a Subject or a qrdb identity is
 // returned unchanged, so a verified principal is never replaced; so is a
@@ -261,29 +255,6 @@ func (r *tenantUnsealRouter) TenantBarrierUnseal(ctx context.Context, tenantID s
 		return errTenantServiceUnavailable
 	}
 	return classTenantBarrierError(b.TenantBarrierUnseal(auth.ContextWithIdentitySubject(ctx), tenantID, key))
-}
-
-// TenantBarrierUnsealShare runs the hooked per-tenant barrier facade, never
-// the node's servicer.
-func (r *tenantUnsealRouter) TenantBarrierUnsealShare(ctx context.Context, tenantID, share string) (*qrdbtenant.TenantBarrierUnsealProgress, error) {
-	b := r.barrier()
-	if b == nil {
-		return nil, errTenantServiceUnavailable
-	}
-	progress, err := b.TenantBarrierUnsealShare(auth.ContextWithIdentitySubject(ctx), tenantID, share)
-	if err != nil {
-		return nil, classTenantBarrierError(err)
-	}
-	if progress == nil {
-		return nil, nil
-	}
-	return &qrdbtenant.TenantBarrierUnsealProgress{
-		TenantID:  progress.TenantID,
-		Required:  progress.Required,
-		Submitted: progress.Submitted,
-		Complete:  progress.Complete,
-		Sealed:    progress.Sealed,
-	}, nil
 }
 
 // CreateTenant forwards to the node's servicer.
@@ -329,6 +300,15 @@ func (r *tenantUnsealRouter) DeleteTenant(ctx context.Context, tenantID string) 
 		return err
 	}
 	return svc.DeleteTenant(ctx, tenantID)
+}
+
+// UndoCreateTenant forwards the rollback of a tenant create.
+func (r *tenantUnsealRouter) UndoCreateTenant(ctx context.Context, tenantID string) error {
+	svc, err := r.servicer()
+	if err != nil {
+		return err
+	}
+	return svc.UndoCreateTenant(ctx, tenantID)
 }
 
 // ListDeletedTenants forwards to the node's servicer.
@@ -433,16 +413,43 @@ func (r *tenantUnsealRouter) TenantBarrierInit(ctx context.Context, tenantID str
 // init succeeds, tells the tenant-created hooks again: a self-managed barrier
 // tenant is created sealed, so the defaults its creation tried to write can
 // only land once its barrier is initialized. The hooks are idempotent.
-func (r *tenantUnsealRouter) TenantBarrierInitWithStrategy(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategyID seal.StrategyID) (*qrdbtenant.TenantBarrierInitResult, error) {
+func (r *tenantUnsealRouter) TenantBarrierInitWithStrategy(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategyID seal.StrategyID, roster *qrdbtenant.TenantBarrierShamirRoster, opts ...qrdbtenant.TenantBarrierInitOption) (*qrdbtenant.TenantBarrierInitResult, error) {
 	svc, err := r.servicer()
 	if err != nil {
 		return nil, err
 	}
-	result, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, passphrase, threshold, shares, strategyID)
+	result, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, passphrase, threshold, shares, strategyID, roster, opts...)
 	if err != nil {
 		return nil, err
 	}
 	r.created.TenantCreated(ctx, tenantID)
+	return result, nil
+}
+
+// TenantBarrierInitBegin forwards to the node's servicer.
+func (r *tenantUnsealRouter) TenantBarrierInitBegin(ctx context.Context, req *qrdbtenant.TenantBarrierInitBeginRequest) (*qrdbtenant.TenantBarrierInitBeginResult, error) {
+	svc, err := r.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return svc.TenantBarrierInitBegin(ctx, req)
+}
+
+// TenantBarrierInitComplete forwards to the node's servicer and, once the
+// init succeeds, tells the tenant-created hooks again, as TenantBarrierInit
+// does. The hooks are idempotent.
+func (r *tenantUnsealRouter) TenantBarrierInitComplete(ctx context.Context, req *qrdbtenant.TenantBarrierInitCompleteRequest) (*qrdbtenant.TenantBarrierInitResult, error) {
+	svc, err := r.servicer()
+	if err != nil {
+		return nil, err
+	}
+	result, err := svc.TenantBarrierInitComplete(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if req != nil {
+		r.created.TenantCreated(ctx, req.TenantID)
+	}
 	return result, nil
 }
 
@@ -500,21 +507,38 @@ func (r *tenantUnsealRouter) TenantBarrierShareClaimComplete(ctx context.Context
 	return svc.TenantBarrierShareClaimComplete(ctx, tenantID, username, nonceHex, signature, callerCertThumbprint)
 }
 
-// TenantBarrierOfficerClaimStatus forwards to the node's servicer.
-func (r *tenantUnsealRouter) TenantBarrierOfficerClaimStatus(ctx context.Context, tenantID string) ([]*ceremony.OfficerStatus, error) {
+// TenantBarrierQuorumBegin forwards to the node's servicer.
+func (r *tenantUnsealRouter) TenantBarrierQuorumBegin(ctx context.Context, tenantID string, op seal.QuorumOp, username, factor string) (*ceremony.QuorumChallenge, error) {
 	svc, err := r.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return svc.TenantBarrierOfficerClaimStatus(ctx, tenantID)
+	return svc.TenantBarrierQuorumBegin(ctx, tenantID, op, username, factor)
 }
 
-// TenantBarrierShamirSealVote forwards to the node's servicer: it is a seal
-// vote, not an unseal.
-func (r *tenantUnsealRouter) TenantBarrierShamirSealVote(ctx context.Context, tenantID, share string) (*qrdbtenant.TenantBarrierUnsealProgress, error) {
+// TenantBarrierQuorumSubmit forwards to the node's servicer.
+func (r *tenantUnsealRouter) TenantBarrierQuorumSubmit(ctx context.Context, tenantID string, sub *seal.HolderSubmission) (*seal.QuorumOutcome, error) {
 	svc, err := r.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return svc.TenantBarrierShamirSealVote(ctx, tenantID, share)
+	return svc.TenantBarrierQuorumSubmit(ctx, tenantID, sub)
+}
+
+// TenantBarrierRekeyStart forwards to the node's servicer.
+func (r *tenantUnsealRouter) TenantBarrierRekeyStart(ctx context.Context, tenantID string, threshold int, policy seal.FactorPolicy) (*seal.QuorumRoundInfo, error) {
+	svc, err := r.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return svc.TenantBarrierRekeyStart(ctx, tenantID, threshold, policy)
+}
+
+// TenantBarrierOfficerRevoke forwards to the node's servicer.
+func (r *tenantUnsealRouter) TenantBarrierOfficerRevoke(ctx context.Context, tenantID, username string, threshold int) (*seal.QuorumRoundInfo, error) {
+	svc, err := r.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return svc.TenantBarrierOfficerRevoke(ctx, tenantID, username, threshold)
 }

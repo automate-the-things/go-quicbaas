@@ -46,17 +46,17 @@ var sdkBarrierVerbs = map[string]barrierVerb{
 	"BarrierStatus":           {"init", nil, typeOf[*QRDBBarrierStatusResponse]()},
 
 	"BarrierUnseal":           {"unseal", typeOf[*QRDBBarrierUnsealRequest](), nil},
-	"BarrierUnsealWithShare":  {"unseal", typeOf[*QRDBBarrierUnsealShareRequest](), typeOf[*QRDBBarrierUnsealShareResponse]()},
-	"BarrierUnsealWithShares": {"unseal", typeOf[*QRDBBarrierUnsealSharesRequest](), nil},
+	"BarrierClusterUnseal":    {"unseal", nil, typeOf[*QRDBClusterSeal]()},
+	"BarrierChangePassphrase": {"unseal", typeOf[*QRDBBarrierChangePassphraseRequest](), nil},
+	"BarrierQuorumBegin":      {"unseal", typeOf[*QRDBQuorumBeginRequest](), typeOf[*QRDBQuorumChallenge]()},
+	"BarrierQuorumSubmit":     {"unseal", typeOf[*QRDBQuorumSubmitRequest](), typeOf[*QRDBQuorumOutcome]()},
 
-	"BarrierSeal":    {"seal", nil, nil},
-	"ShamirSealVote": {"seal", typeOf[*QRDBShamirSealVoteRequest](), typeOf[*QRDBShamirSealVoteResponse]()},
+	"BarrierSeal": {"seal", nil, nil},
 
-	"BarrierRekey":             {"rekey", typeOf[*QRDBBarrierRekeyRequest](), typeOf[*QRDBBarrierRekeyResponse]()},
-	"BarrierGenerateRootToken": {"rekey", typeOf[*QRDBBarrierGenerateRootTokenRequest](), typeOf[*QRDBBarrierRootTokenResponse]()},
+	"BarrierRekeyStart":    {"rekey", typeOf[*QRDBRekeyStartRequest](), typeOf[*QRDBQuorumRound]()},
+	"BarrierOfficerRevoke": {"rekey", typeOf[*QRDBOfficerRevokeRequest](), typeOf[*QRDBQuorumRound]()},
 
 	"BarrierGenerateRecoveryKeys": {"recovery", typeOf[*QRDBBarrierGenerateRecoveryKeysRequest](), typeOf[*QRDBBarrierRecoveryKeysResponse]()},
-	"BarrierRecoverWithKeys":      {"recovery", typeOf[*QRDBBarrierRecoverWithKeysRequest](), nil},
 	"BarrierDeleteRecoveryKeys":   {"recovery", nil, nil},
 	"BarrierHasRecoveryKeys":      {"recovery", nil, typeOf[*QRDBBarrierHasRecoveryKeysResponse]()},
 	"RecoveryOfficerRegister":     {"recovery", typeOf[*QRDBOfficerRegisterRequest](), typeOf[*QRDBOfficerRegisterResponse]()},
@@ -65,7 +65,6 @@ var sdkBarrierVerbs = map[string]barrierVerb{
 
 	"OfficerRegister":    {"custody", typeOf[*QRDBOfficerRegisterRequest](), typeOf[*QRDBOfficerRegisterResponse]()},
 	"OfficerList":        {"custody", nil, typeOf[[]*QRDBOfficerStatus]()},
-	"OfficerClaimStatus": {"custody", nil, typeOf[[]*QRDBOfficerStatus]()},
 	"ShareClaimBegin":    {"custody", typeOf[*QRDBShareClaimBeginRequest](), typeOf[*QRDBShareClaimBeginResponse]()},
 	"ShareClaimComplete": {"custody", typeOf[*QRDBShareClaimCompleteRequest](), typeOf[*QRDBShareClaimCompleteResponse]()},
 }

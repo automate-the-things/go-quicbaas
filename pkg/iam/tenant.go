@@ -1401,9 +1401,16 @@ func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id st
 // IdentityStore.DeleteUser revokes them first: the credential store is keyed
 // by (tenant, email), so once the user record is gone the address that names
 // its credentials is gone too.
+//
+// The revocation is a step of the tenant's removal, which the caller has
+// already been authorized for (tenants:delete, in the tenant or across
+// tenants). It runs in the tenant with no principal, as the user delete does:
+// left on ctx, the caller would be asked for users:read inside a tenant whose
+// removal, not whose users, it may decide.
 func (m *DefaultTenantManager) deprovisionTenantUser(ctx context.Context, id string, u *User) error {
 	if m.webauthnCredentials != nil && u.Email != "" {
-		if _, rErr := m.webauthnCredentials.DeleteCredentials(ctx, id, u.Email); rErr != nil {
+		revokeCtx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, id), nil)
+		if _, rErr := m.webauthnCredentials.DeleteCredentials(revokeCtx, id, u.Email); rErr != nil {
 			return dberrors.Wrapf(rErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to revoke tenant user webauthn credentials")
 		}
 	}

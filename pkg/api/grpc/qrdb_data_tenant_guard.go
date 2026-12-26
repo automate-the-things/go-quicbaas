@@ -48,9 +48,12 @@ var qrdbRegistryDataMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/CurrentRevision":   true,
 	"/qrdb.v1.QRDBService/RestoreToRevision": true,
 	// Transaction, batch
-	"/qrdb.v1.QRDBService/Transaction": true,
-	"/qrdb.v1.QRDBService/Batch":       true,
-	"/qrdb.v1.QRDBService/BatchImport": true,
+	"/qrdb.v1.QRDBService/Transaction":  true,
+	"/qrdb.v1.QRDBService/Batch":        true,
+	"/qrdb.v1.QRDBService/ImportBegin":  true,
+	"/qrdb.v1.QRDBService/ImportAppend": true,
+	"/qrdb.v1.QRDBService/ImportCommit": true,
+	"/qrdb.v1.QRDBService/ImportAbort":  true,
 	// Index
 	"/qrdb.v1.QRDBService/IndexCreate": true,
 	"/qrdb.v1.QRDBService/IndexDrop":   true,

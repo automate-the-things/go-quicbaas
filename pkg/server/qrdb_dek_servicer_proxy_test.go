@@ -15,7 +15,10 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -30,6 +33,21 @@ import (
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
+
+// dekKeyDir returns a directory holding a 32-byte random key file for each
+// tenant, named by the tenant ID: the key reference the node's DEK keyring
+// uses by default for the software key-wrap provider.
+func dekKeyDir(t *testing.T, tenants ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, tenant := range tenants {
+		key := make([]byte, 32)
+		_, err := rand.Read(key)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, tenant), key, 0o600))
+	}
+	return dir
+}
 
 // bindTenantInterceptor binds tenant to every call's context, standing in
 // for the authenticated tenant the listener's auth chain would bind.
@@ -52,6 +70,7 @@ func serveQRDBDEKGuarded(t *testing.T, srv *Server, bind ...ggrpc.UnaryServerInt
 // the following status.
 func TestQRDBDEKOverQuicBaaSGRPC_ServesNodeKeyring(t *testing.T) {
 	srv := withTempServer(t)
+	srv.config.Storage.DEKKeyDir = dekKeyDir(t, "acme")
 	require.NoError(t, srv.initStandaloneQRDBNode())
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 	// startService publishes the data-plane barrier; with none, the server

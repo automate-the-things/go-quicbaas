@@ -21,7 +21,7 @@ import (
 	"strings"
 	"sync"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
@@ -83,7 +83,7 @@ func CreateStorageBackendByType(backendType string, config map[string]string) (o
 	// type is as unsupported as an unknown one.
 	store, err := objectstore.New(backendType, config)
 	if err != nil {
-		var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError
+		var unsupported *qrdbstorage.ObjStoreUnsupportedProviderError
 		if errors.As(err, &unsupported) {
 			return nil, api.NewUnsupportedBackendError("config.CreateStorageBackendByType",
 				backendType, supportedBackends)

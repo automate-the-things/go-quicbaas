@@ -231,7 +231,7 @@ func assertCertNamesTenant(t *testing.T, clientCert tls.Certificate, tenantID st
 	require.NoError(t, err)
 	id, err := qrdbsdk.TenantFromCert(leaf, testTrustDomain)
 	if assert.NoError(t, err, "the admin certificate names its tenant") {
-		assert.Equal(t, tenantID, id.TenantID)
+		assert.Equal(t, tenantID, id)
 	}
 }
 

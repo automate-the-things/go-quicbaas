@@ -120,6 +120,45 @@ func (f *fakeTrustedCA) IssueCertificate(
 	return f.IssueCertificateWithProfile(ctx, req, "")
 }
 
+// IssueCertificateForKey certifies the caller's public key; go-xkms's CA
+// adapter now has the requester keep its key.
+func (f *fakeTrustedCA) IssueCertificateForKey(
+	_ context.Context, req *xkmssdk.TrustedCACertificateRequest, publicKey crypto.PublicKey,
+) (*xkmssdk.TrustedCAIssuedCertificate, error) {
+	if f.issueErr != nil {
+		return nil, f.issueErr
+	}
+	if publicKey == nil {
+		return nil, errors.New("fakeTrustedCA: IssueCertificateForKey needs a public key")
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject: pkix.Name{
+			CommonName:   req.Subject.CommonName,
+			Organization: []string{req.Subject.Organization},
+		},
+		NotBefore: time.Now().Add(-time.Minute),
+		NotAfter:  time.Now().Add(time.Hour),
+	}
+	if req.SANS != nil {
+		template.DNSNames = req.SANS.DNS
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, f.caCert, publicKey, f.caKey)
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	return &xkmssdk.TrustedCAIssuedCertificate{
+		Certificate:    leaf,
+		CertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		ChainPEM:       f.bundlePEM,
+		SerialNumber:   template.SerialNumber,
+	}, nil
+}
+
 func (f *fakeTrustedCA) SignCSR(_ context.Context, csrPEM []byte, opts *xkmssdk.TrustedCASignOptions) (*x509.Certificate, error) {
 	f.lastSignOpts = opts
 	if f.signErr != nil {
@@ -150,7 +189,7 @@ func (f *fakeTrustedCA) SignCSR(_ context.Context, csrPEM []byte, opts *xkmssdk.
 		if name == "" {
 			name = csr.Subject.CommonName
 		}
-		id := qrdbspiffe.ID{TrustDomain: opts.SPIFFETrustDomain, TenantID: opts.TenantID, Kind: kind, Name: name}
+		id := qrdbspiffe.ID{TrustDomain: opts.TenantID, Kind: kind, Name: name}
 		u, perr := url.Parse(id.String())
 		if perr != nil {
 			return nil, perr

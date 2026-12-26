@@ -25,9 +25,8 @@
 package server_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -115,11 +114,11 @@ func sdkWaitFor(t *testing.T, startErr <-chan error, what string, fn func() bool
 //
 //  1. seal-enabled boot with no auto-unseal material -> sealed window (no
 //     death, no panic);
-//  2. sealed-phase allowlist over the real REST listener: barrier status
-//     reachable, off-allowlist path receives the sealed envelope;
-//  3. the quicbaas SDK client drives BarrierStatus against the sealed daemon
+//  2. the real REST listener reports the sealed barrier's status, and an
+//     off-allowlist path receives the sealed envelope;
+//  3. the quicbaas SDK client reads the sealed status from BarrierStatus
 //     pre-auth, and refuses to send BarrierInitialize's secret over this
-//     plain-HTTP listener (#2554); a raw POST initializes the barrier;
+//     plain-HTTP listener (#2554); the first-boot ceremony initializes it;
 //  4. the unseal completes the full node boot (the node's own SDK client
 //     comes online).
 //
@@ -151,33 +150,40 @@ func TestSealedBoot_SDKDrivesBarrierAgainstSealedDaemon(t *testing.T) {
 
 	// Phase 1: the sealed-window REST listener comes up and serves the
 	// barrier status verb.
-	var baseURL string
+	var baseURL, lastProbe string
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("last sealed-window barrier status probe: %s", lastProbe)
+		}
+	})
 	sdkWaitFor(t, startErr, "the sealed-window REST listener to serve barrier status", func() bool {
 		addr := srv.RESTAddr()
 		if addr == nil {
+			lastProbe = "no REST listener yet"
 			return false
 		}
 		baseURL = "http://" + addr.String()
 		resp, getErr := http.Get(baseURL + "/v1/barrier/status")
 		if getErr != nil {
+			lastProbe = getErr.Error()
 			return false
 		}
 		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		lastProbe = fmt.Sprintf("%d %s", resp.StatusCode, body)
 		return resp.StatusCode == http.StatusOK
 	})
 	require.Nil(t, srv.GetQRDBNodeClient(), "sealed node has no SDK client yet")
 
-	// Phase 2: sealed-window admit/deny over the real listener.
+	// Phase 2: the sealed window over the real listener. go-qrdb v0.58.7
+	// reserves barrier status for the listener that exists only while the
+	// node is sealed, which is this one; an off-allowlist path stays refused.
 	resp, err := http.Get(baseURL + "/v1/barrier/status")
 	require.NoError(t, err)
 	statusBody, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var status struct {
-		Sealed bool `json:"sealed"`
-	}
-	require.NoError(t, json.Unmarshal(statusBody, &status))
-	assert.True(t, status.Sealed, "barrier status must report sealed: %s", statusBody)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, string(statusBody), `"sealed":true`, "the sealed listener must report the barrier sealed")
 
 	resp, err = http.Get(baseURL + "/api/v1/kms/keys")
 	require.NoError(t, err)
@@ -187,9 +193,9 @@ func TestSealedBoot_SDKDrivesBarrierAgainstSealedDaemon(t *testing.T) {
 	assert.Equal(t, sdkSealedEnvelope, string(deniedBody), "off-allowlist path must receive the sealed envelope")
 
 	// Phase 3 (TP M6-gate compatibility): the quicbaas SDK drives the
-	// barrier verbs against the sealed daemon. Status works over http; the
-	// secret-carrying initialize is refused by the SDK over http, so the
-	// barrier is initialized with a raw POST instead.
+	// barrier verbs against the sealed daemon. Status reports sealed; the
+	// secret-carrying initialize is refused by the SDK over http, and the
+	// barrier comes up through the first-boot ceremony instead.
 	sdkClient, err := quicbaassdk.NewClient(baseURL, quicbaassdk.WithREST())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sdkClient.Close() })
@@ -200,9 +206,9 @@ func TestSealedBoot_SDKDrivesBarrierAgainstSealedDaemon(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	st, err := barrier.BarrierStatus(ctx)
-	require.NoError(t, err, "SDK BarrierStatus must work against a sealed daemon")
-	assert.True(t, st.Sealed)
+	barrierStatus, err := barrier.BarrierStatus(ctx)
+	require.NoError(t, err, "SDK BarrierStatus must be served by the sealed daemon")
+	assert.True(t, barrierStatus.Sealed, "the sealed daemon must report the barrier sealed")
 
 	// First boot: the barrier is uninitialized; BarrierInitialize seeds the
 	// root key and unseals in one step. (BarrierUnseal is the restart-path
@@ -212,9 +218,8 @@ func TestSealedBoot_SDKDrivesBarrierAgainstSealedDaemon(t *testing.T) {
 	// The SDK refuses to send a barrier secret over plaintext http (#2554),
 	// and this daemon runs with TLS off on purpose (see the doc comment
 	// above), so the SDK leg must be refused before anything is sent and
-	// the barrier must stay sealed. The test then initializes the barrier
-	// with a raw POST of the same JSON body the SDK's REST barrier client
-	// sends, so Phase 4 can still check the post-unseal boot.
+	// the barrier must stay sealed. The test then runs the first-boot
+	// ceremony in-process, so Phase 4 can still check the post-unseal boot.
 	initReq := &qrdbtransport.BarrierInitializeRequest{
 		Secret: []byte("sealed-window-e2e-passphrase"),
 	}
@@ -222,18 +227,14 @@ func TestSealedBoot_SDKDrivesBarrierAgainstSealedDaemon(t *testing.T) {
 	require.Error(t, err, "SDK BarrierInitialize must refuse to send the secret over http")
 	assert.ErrorContains(t, err, "needs https")
 
-	st, err = barrier.BarrierStatus(ctx)
-	require.NoError(t, err, "SDK BarrierStatus must still work after the refused initialize")
-	assert.True(t, st.Sealed, "the refused initialize must leave the barrier sealed")
+	barrierStatus, err = barrier.BarrierStatus(ctx)
+	require.NoError(t, err)
+	assert.True(t, barrierStatus.Sealed, "the refused initialize must leave the barrier sealed")
 
-	initBody, err := json.Marshal(initReq)
-	require.NoError(t, err)
-	initResp, err := http.Post(baseURL+"/v1/barrier/initialize", "application/json", bytes.NewReader(initBody))
-	require.NoError(t, err)
-	initRespBody, _ := io.ReadAll(initResp.Body)
-	_ = initResp.Body.Close()
-	require.True(t, initResp.StatusCode >= 200 && initResp.StatusCode < 300,
-		"raw POST /v1/barrier/initialize must succeed: %d %s", initResp.StatusCode, initRespBody)
+	// go-qrdb v0.58.7 refuses "barrier init" on the system barrier: the
+	// ceremony's Initialize, run in-process on the sealed window's client as
+	// `quicbaasd init` does, is the only first-boot bootstrap.
+	server.DriveFirstBootCeremony(t, srv)
 
 	// Phase 4: the daemon notices the unseal and completes the node boot —
 	// verified at the node level (GetQRDBNodeClient), since the post-unseal

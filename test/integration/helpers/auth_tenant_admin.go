@@ -32,6 +32,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/test/integration/certfixture"
+
+	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // tenantSetupTimeout bounds provisioning a tenant and deleting it, so a hung
@@ -188,19 +190,64 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 	return DeleteTenant(ctx, baseURL, tenantID, systemBearer)
 }
 
-// enrollTenantPIVUser has the fixture CA issue an ephemeral tenant-scoped
-// client cert, creates a PIV user in tenantID and activates it through the
-// invite flow, binding the cert. adminBearer is the system admin's: the users
-// route requires users:create (the same permission as gRPC CreateUser), and
-// since go-quicbaas#2342 a system caller acts in the tenant the URL names,
-// re-authorized there through the tenant lift. The user is created holding
-// roleID, the role the principal is for: user create refuses a user with no role.
+// enrollTenantPIVUser has the server sign a client certificate for a new PIV
+// user of tenantID, creates the user and activates it through the invite flow,
+// binding the certificate. The server signs it because the user's data calls
+// carry the certificate to the node, which accepts only an issuer the tenant
+// trusts: the platform CA or one the tenant registered. adminBearer is the
+// tenant's own admin's: the users route requires users:create in the tenant,
+// which the system admin does not hold there. The user is created holding
+// roleID, the role the principal is for: user create refuses a user with no
+// role.
 func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
+	certPEM, keyPEM, err = signTenantClientCertAs(ctx, baseURL, tenantID, principal, adminBearer)
+	if err != nil {
+		return "", nil, nil, &TenantAdminCertError{TenantID: tenantID, Cause: err}
+	}
+	return enrollPIVUserWithCert(ctx, baseURL, tenantID, principal, roleID, adminBearer, certPEM, keyPEM)
+}
+
+// enrollFixtureCertPIVUser is enrollTenantPIVUser with a certificate of the
+// fixture CA, for a user of the system tenant.
+func enrollFixtureCertPIVUser(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
 	certPEM, keyPEM, err = issueTenantClientCertAs(ctx, tenantID, principal)
 	if err != nil {
 		return "", nil, nil, &TenantAdminCertError{TenantID: tenantID, Cause: err}
 	}
+	return enrollPIVUserWithCert(ctx, baseURL, tenantID, principal, roleID, adminBearer, certPEM, keyPEM)
+}
 
+// signTenantClientCertAs has the server sign a client certificate for the
+// named principal of the tenant, asked for by the tenant's admin. The server
+// binds the certificate to the tenant the bearer acts for.
+func signTenantClientCertAs(ctx context.Context, baseURL, tenantID, principal, adminBearer string) (certPEM, keyPEM []byte, err error) {
+	csrPEM, keyPEM, err := newClientCSR(principal + "-" + sanitizeTenantID(tenantID))
+	if err != nil {
+		return nil, nil, err
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/xkms/ca/sign"
+	body, err := postJSON(ctx, endpoint, adminBearer, &xkmstransport.SignCSRRequest{
+		CSRPEM:       csrPEM,
+		Profile:      certfixture.ProfileClient,
+		ValidityDays: 1,
+		TenantID:     tenantID,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	var resp xkmstransport.SignCSRResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, nil, &AuthError{Op: "decode sign-CSR response", URL: endpoint, Cause: err}
+	}
+	if len(resp.CertificatePEM) == 0 {
+		return nil, nil, &MissingResponseFieldError{URL: endpoint, Field: "certificate", Body: string(body)}
+	}
+	return resp.CertificatePEM, keyPEM, nil
+}
+
+// enrollPIVUserWithCert creates a PIV user in tenantID holding roleID and
+// activates it through the invite flow, binding certPEM.
+func enrollPIVUserWithCert(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string, certPEM, keyPEM []byte) (string, []byte, []byte, error) {
 	// The create-user response carries the one-time invite_token.
 	email := fmt.Sprintf("%s-%s@integration.test", principal, sanitizeTenantID(tenantID))
 	userID, inviteToken, err := createTenantAdminUser(ctx, baseURL, tenantID, principal, email, roleID, adminBearer)
@@ -266,12 +313,12 @@ func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPE
 }
 
 // tenantAdminPrincipal and tenantOperatorPrincipal are the name prefixes of
-// the PIV identities the helpers enrol: the tenant admin's certificate
-// CommonName is "tenant-admin@<tenant>"; any other principal's CommonName is
-// its username "<principal>-<tenant>", because qrdb resolves an mTLS caller's
-// account by CommonName == username. The email is
-// "<principal>-<tenant>@integration.test" and the username
-// "<principal>-<tenant>". A tenant operator enrolled in a
+// the PIV identities the helpers enrol. A principal's username is
+// "<principal>-<tenant>", and its certificate's CommonName is that username,
+// because qrdb resolves an mTLS caller's account by CommonName == username and
+// the CommonName is the last segment of the certificate's SPIFFE ID, which may
+// hold only letters, digits, '.', '-' and '_'. The email is
+// "<principal>-<tenant>@integration.test". A tenant operator enrolled in a
 // tenant that already has its tenant admin must not reuse the admin's names.
 const (
 	tenantAdminPrincipal    = "tenant-admin"
@@ -292,22 +339,24 @@ func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (c
 		return nil, nil, err
 	}
 
-	sanitized := sanitizeTenantID(tenantID)
-	commonName := principal + "@" + tenantID
-	if principal != tenantAdminPrincipal {
-		// The username createTenantAdminUser gives this principal.
-		commonName = principal + "-" + sanitized
-	}
-	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
-		CommonName:   commonName,
-		Email:        fmt.Sprintf("%s-%s@integration.test", principal, sanitized),
-		TenantID:     sanitized,
-		ValidityDays: 1,
-	})
+	issued, err := authority.IssueClient(ctx, tenantClientFixture(tenantID, principal))
 	if err != nil {
 		return nil, nil, err
 	}
 	return issued.CertificatePEM, issued.PrivateKeyPEM, nil
+}
+
+// tenantClientFixture describes the client certificate of the named principal
+// in the tenant.
+func tenantClientFixture(tenantID, principal string) certfixture.ClientFixture {
+	sanitized := sanitizeTenantID(tenantID)
+	return certfixture.ClientFixture{
+		// The username createTenantAdminUser gives this principal.
+		CommonName:   principal + "-" + sanitized,
+		Email:        fmt.Sprintf("%s-%s@integration.test", principal, sanitized),
+		TenantID:     sanitized,
+		ValidityDays: 1,
+	}
 }
 
 // createTenantAdminUser creates a pending user under tenantID using the
@@ -407,11 +456,8 @@ func postLoginWithCert(ctx context.Context, baseURL string, certPEM, keyPEM []by
 	}
 
 	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig:     tlsCfg,
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
+		Timeout:   30 * time.Second,
+		Transport: newHelperTransport(tlsCfg),
 	}
 
 	// This helper logs in at quicbaas's OIDC-session PIVLogin,
@@ -492,7 +538,9 @@ func postJSON(ctx context.Context, rawURL, bearer string, body interface{}) ([]b
 }
 
 // CreateTenantRole creates the role roleID, named name, in tenantID through
-// REST (POST /api/v1/tenants/{tenant}/roles) with the given bearer token. It
+// REST (POST /api/v1/tenants/{tenant}/roles) with the given bearer token,
+// which must be the system admin's: the route requires tenants:create, and
+// go-qrdb lets only a system-tenant identity exercise it. It
 // returns an error unless the server answers 2xx.
 func CreateTenantRole(ctx context.Context, baseURL, tenantID, roleID, name, bearer string) error {
 	role := map[string]interface{}{

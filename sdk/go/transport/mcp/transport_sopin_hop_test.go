@@ -57,12 +57,12 @@ func mcpHandler(t *testing.T) http.Handler {
 	return mcpserver.NewStreamableHTTPServer(srv)
 }
 
-// redirectTool serves MCP from next, but answers a call of the rekey or
+// redirectTool serves MCP from next, but answers a call of the recovery-generate or
 // initialize tool with a 307 to location.
 func redirectTool(next http.Handler, location string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if bytes.Contains(body, []byte(`"qrdb_barrier_rekey"`)) || bytes.Contains(body, []byte(`"qrdb_barrier_initialize"`)) {
+		if bytes.Contains(body, []byte(`"qrdb_barrier_recovery_generate"`)) || bytes.Contains(body, []byte(`"qrdb_barrier_initialize"`)) {
 			http.Redirect(w, r, location+r.URL.Path, http.StatusTemporaryRedirect)
 			return
 		}
@@ -71,17 +71,16 @@ func redirectTool(next http.Handler, location string) http.Handler {
 	})
 }
 
-func boundPINRekey(ctx context.Context, tr *Transport) error {
-	_, err := tr.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{Threshold: 2, Total: 2})
+func boundPINRecovery(ctx context.Context, tr *Transport) error {
+	_, err := tr.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 	return err
 }
 
 // A bound SO PIN never leaves the process over plaintext http.
 func TestSOPINHop_PlainEndpointRefused(t *testing.T) {
 	verbs := map[string]func(context.Context, *Transport) error{
-		"BarrierRekey": boundPINRekey,
 		"BarrierGenerateRecoveryKeys": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 2})
+			_, err := tr.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 			return err
 		},
 	}
@@ -124,7 +123,7 @@ func TestSOPINHop_RedirectToPlainRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = boundPINRekey(boundSOPIN(t), tr)
+	err = boundPINRecovery(boundSOPIN(t), tr)
 	var tlsErr *qrdbtransport.SOPINRequiresTLSError
 	if !errors.As(err, &tlsErr) {
 		t.Fatalf("redirect to http: err = %v, want *SOPINRequiresTLSError", err)
@@ -149,7 +148,7 @@ func TestSOPINHop_RedirectToForeignHostRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = boundPINRekey(boundSOPIN(t), tr)
+	err = boundPINRecovery(boundSOPIN(t), tr)
 	var hostErr *qrdbtransport.SOPINForeignHostError
 	if !errors.As(err, &hostErr) {
 		t.Fatalf("redirect to another host: err = %v, want *SOPINForeignHostError", err)
@@ -159,11 +158,11 @@ func TestSOPINHop_RedirectToForeignHostRefused(t *testing.T) {
 	}
 }
 
-// requestPINRekey runs BarrierRekey with the SO PIN in the
+// requestPINRecovery runs BarrierGenerateRecoveryKeys with the SO PIN in the
 // request's own SOPin field and nothing bound in the context.
-func requestPINRekey(tr *Transport) error {
-	_, err := tr.BarrierRekey(context.Background(), &qrdbtransport.BarrierRekeyRequest{
-		SOPin: testSOPIN, Threshold: 2, Total: 2,
+func requestPINRecovery(tr *Transport) error {
+	_, err := tr.BarrierGenerateRecoveryKeys(context.Background(), &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
+		SOPin: qrdbtransport.Secret(testSOPIN), Threshold: 2,
 	})
 	return err
 }
@@ -175,18 +174,12 @@ func TestSOPINHop_RequestPINPlainEndpointRefused(t *testing.T) {
 	verbs := map[string]func(*Transport) error{
 		"BarrierInitialize": func(tr *Transport) error {
 			return tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-				SOPin: testSOPIN, UserPin: testUserPIN, Secret: []byte("pw"),
+				SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN), Secret: []byte("pw"),
 			})
-		},
-		"BarrierRekey": func(tr *Transport) error {
-			_, err := tr.BarrierRekey(context.Background(), &qrdbtransport.BarrierRekeyRequest{
-				SOPin: testSOPIN, Threshold: 2, Total: 2,
-			})
-			return err
 		},
 		"BarrierGenerateRecoveryKeys": func(tr *Transport) error {
 			_, err := tr.BarrierGenerateRecoveryKeys(context.Background(), &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
-				SOPin: testSOPIN, Threshold: 2, Total: 2,
+				SOPin: qrdbtransport.Secret(testSOPIN), Threshold: 2,
 			})
 			return err
 		},
@@ -230,7 +223,7 @@ func TestSOPINHop_RequestPINRedirectToPlainRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = requestPINRekey(tr)
+	err = requestPINRecovery(tr)
 	var tlsErr *qrdbtransport.SOPINRequiresTLSError
 	if !errors.As(err, &tlsErr) {
 		t.Fatalf("redirect to http with a request PIN: err = %v, want *SOPINRequiresTLSError", err)
@@ -256,7 +249,7 @@ func TestSOPINHop_RequestPINRedirectToForeignHostRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = requestPINRekey(tr)
+	err = requestPINRecovery(tr)
 	var hostErr *qrdbtransport.SOPINForeignHostError
 	if !errors.As(err, &hostErr) {
 		t.Fatalf("redirect to another host with a request PIN: err = %v, want *SOPINForeignHostError", err)
@@ -281,10 +274,10 @@ func TestSOPINHop_RequestPINReachesHTTPSEndpoint(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	if err := requestPINRekey(tr); err != nil {
-		t.Fatalf("BarrierRekey over https with a request PIN: %v", err)
+	if err := requestPINRecovery(tr); err != nil {
+		t.Fatalf("BarrierGenerateRecoveryKeys over https with a request PIN: %v", err)
 	}
-	assertStringArg(t, "qrdb_barrier_rekey", got["qrdb_barrier_rekey"], "so_pin", testSOPIN)
+	assertStringArg(t, "qrdb_barrier_recovery_generate", got["qrdb_barrier_recovery_generate"], "so_pin", testSOPIN)
 }
 
 // New guards a supplied client on a copy and leaves the caller's client as
@@ -312,7 +305,7 @@ func TestSOPINHop_SuppliedClientNotMutated(t *testing.T) {
 // userPINInitialize sends a user PIN with no SO PIN, and nothing bound.
 func userPINInitialize(tr *Transport) error {
 	return tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-		UserPin: testUserPIN, Secret: []byte("pw"),
+		UserPin: qrdbtransport.Secret(testUserPIN), Secret: []byte("pw"),
 	})
 }
 
@@ -323,12 +316,12 @@ func TestUserPINHop_PlainEndpointRefused(t *testing.T) {
 	verbs := map[string]func(*Transport) error{
 		"BarrierInitialize": func(tr *Transport) error {
 			return tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-				UserPin: testUserPIN, Secret: []byte("pw"),
+				UserPin: qrdbtransport.Secret(testUserPIN), Secret: []byte("pw"),
 			})
 		},
 		"CeremonyInitialize": func(tr *Transport) error {
 			_, err := tr.CeremonyInitialize(context.Background(), &qrdbtransport.CeremonyInitializeRequest{
-				UserPin: testUserPIN, Threshold: 2,
+				UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2,
 			})
 			return err
 		},

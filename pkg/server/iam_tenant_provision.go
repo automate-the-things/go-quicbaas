@@ -269,7 +269,7 @@ func (p *tenantProvisioner) dependencies(mode service.IAMTenantAdminEnrollment, 
 		return qrdbsdk.BootstrapDependencies{}, provisionSeamUnavailable("identity store")
 	}
 
-	roles := qrdbadapter.WrapRole(p.identity)
+	roles := wrapSystemRoles(p.identity)
 	deps := qrdbsdk.BootstrapDependencies{
 		Tenants: qrdbadapter.WrapTenant(p.tenants),
 		Roles:   roles,
@@ -314,6 +314,8 @@ func (p *tenantProvisioner) dependencies(mode service.IAMTenantAdminEnrollment, 
 		return deps, provisionSeamUnavailable("certificate login factor enroller")
 	}
 	deps.Signer = signer
+	// qrdb names the admin's SPIFFE ID under it and refuses a cert-enrolled admin without it (bootstrap Dependencies.TrustDomain).
+	deps.TrustDomain = p.trustDomain
 	return deps, nil
 }
 

@@ -21,8 +21,8 @@ import (
 // TestBarrierService_HasNoShamirInitialize pins the removal of the system
 // init-shamir verb from the go-quicbaas Barrier service (#1830, owner ruling
 // 142 (a)): the service declares no BarrierShamirInitialize RPC and the file
-// no request message for it. BarrierShamirInitializeResponse stays, because
-// BarrierRekey still answers with it.
+// no request message for it. BarrierShamirInitializeResponse stays, so
+// that its reserved share field cannot be reused.
 func TestBarrierService_HasNoShamirInitialize(t *testing.T) {
 	for _, m := range Barrier_ServiceDesc.Methods {
 		if strings.Contains(m.MethodName, "ShamirInitialize") {
@@ -40,6 +40,6 @@ func TestBarrierService_HasNoShamirInitialize(t *testing.T) {
 		t.Errorf("barrier.proto still declares %s", msg.FullName())
 	}
 	if File_api_proto_barrier_proto.Messages().ByName("BarrierShamirInitializeResponse") == nil {
-		t.Error("BarrierShamirInitializeResponse is gone, but BarrierRekey answers with it")
+		t.Error("BarrierShamirInitializeResponse is gone, and its reservations with it")
 	}
 }

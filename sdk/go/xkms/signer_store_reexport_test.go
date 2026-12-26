@@ -18,14 +18,17 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssignstore "github.com/jeremyhahn/go-xkms/pkg/signing/store"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
 
-// Compile-time proof: NewSignerStore builds a SignerStorer on the
-// StorageBackend quicbaas already re-exports.
-var _ func(*slog.Logger, xkms.StorageBackend) xkms.SignerStorer = xkms.NewSignerStore
+// Compile-time proof: NewSignerStore builds a SignerStorer on a qrdb
+// DAOFactory.
+var _ func(*slog.Logger, *qrdbsdk.DAOFactory) (*xkmssignstore.SignerStore, error) = xkms.NewSignerStore
+var _ xkms.SignerStorer = (*xkmssignstore.SignerStore)(nil)
 
 // Compile-time proof: the alias is the go-xkms interface itself.
 var _ xkmssignstore.SignerStorer = xkms.SignerStorer(nil)
@@ -37,7 +40,17 @@ func TestSignerStore_IsTheGoXKMSStore(t *testing.T) {
 		t.Fatalf("xkms.NewSignerStore is not go-xkms store.NewSignerStore")
 	}
 
-	s := xkms.NewSignerStore(nil, xkms.NewStorageMemory())
+	mem := kvstore.NewMemoryKVStore()
+	// The pinned go-qrdb opens a named database (the signer store's
+	// "signing") only through the factory's partitioned provider.
+	daos := qrdbsdk.NewDAOFactoryWithConfig(&qrdbsdk.DAOFactoryConfig{
+		KVStoreProvider:     func(uint64) kvstore.KVStore { return mem },
+		PartitionedProvider: func(string, uint64) kvstore.KVStore { return mem },
+	})
+	s, err := xkms.NewSignerStore(nil, daos)
+	if err != nil {
+		t.Fatalf("NewSignerStore: %v", err)
+	}
 	if s == nil {
 		t.Fatal("NewSignerStore returned nil")
 	}

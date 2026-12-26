@@ -131,7 +131,7 @@ func TestFirstBootBootstrap_DelegatedAdminKeyMatchesItsCertificate(t *testing.T)
 	require.NotEmpty(t, cert.URIs, "the admin certificate must carry a SPIFFE URI SAN")
 	identity, err := qrdbsdk.TenantFromCert(cert, "")
 	require.NoError(t, err, "go-qrdb must be able to derive a tenant from the admin certificate")
-	require.Equal(t, qrdbsdk.SystemTenantID, identity.TenantID)
+	require.Equal(t, qrdbsdk.SystemTenantID, identity)
 }
 
 // The key material must exist nowhere but the 0600 bundle file: the operator

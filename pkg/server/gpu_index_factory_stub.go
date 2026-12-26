@@ -16,7 +16,7 @@
 package server
 
 import (
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbvector "github.com/jeremyhahn/go-qrdb/sdk/go/vector"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -31,5 +31,5 @@ func NewGPUIndexFactory() *gpuIndexFactory {
 
 // CreateIndex always returns ErrGPUNotCompiled when GPU is not compiled in.
 func (f *gpuIndexFactory) CreateIndex(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
-	return nil, qrdbsdk.ErrGPUNotCompiled
+	return nil, qrdbvector.ErrGPUNotCompiled
 }

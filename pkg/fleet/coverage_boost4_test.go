@@ -98,12 +98,18 @@ func TestRuntime_RemovePersistedSession_UnremovableFileIsLogged(t *testing.T) {
 		t.Fatalf("persistSession: %v", err)
 	}
 
-	// Make the record's directory read-only so the delete fails.
-	recordDir := filepath.Join(workDir, "sessions", sessionEntityType)
-	if err := os.Chmod(recordDir, 0o555); err != nil {
-		t.Fatalf("chmod record dir: %v", err)
+	// Make the directories that hold the records read-only so the delete fails.
+	// The storage engine keeps them two levels below its root.
+	recordDirs, err := filepath.Glob(filepath.Join(workDir, "sessions", "*", "*"))
+	if err != nil || len(recordDirs) == 0 {
+		t.Fatalf("record directories = %v, %v; want at least one", recordDirs, err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(recordDir, 0o700) })
+	for _, recordDir := range recordDirs {
+		if err := os.Chmod(recordDir, 0o555); err != nil {
+			t.Fatalf("chmod record dir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(recordDir, 0o700) })
+	}
 
 	// Must not panic: the failure is logged, and the record is still there.
 	rt.removePersistedSession(sessID)

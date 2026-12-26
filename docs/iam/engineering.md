@@ -2327,7 +2327,7 @@ SDK (`sdk/typescript/src/rest.ts` `webAuthnFinishLogin`), the Go CLI
 
 | Field | Value |
 |---|---|
-| `lookup_key` | The **base64url credential-id string**, as bytes (so standard-base64 on the JSON wire). Byte-identical to what enrollment stores as the factor's `Credential`. Not the decoded credential bytes. |
+| `lookup_key` | The **base64url credential-id string**, as bytes (so standard-base64 on the JSON wire). Unpadded; any other text is refused. The server decodes it, because enrollment stores the raw credential-id bytes as the factor's `Credential`. A client never sends the decoded bytes. |
 | `signature` | The `navigator.credentials.get()` assertion **document** — the JSON go-webauthn's `ParseCredentialRequestResponseBytes` accepts. The verifier reads the assertion here when `method_metadata["assertion"]` is absent. |
 | `method_metadata` | `session_id` = the **relying-party** session id from `begin`'s `challenge_metadata` (not the ceremony `session_id`), and `credential_id` = the same base64url string, unencoded. |
 

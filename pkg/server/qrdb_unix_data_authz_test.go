@@ -21,9 +21,9 @@ import (
 	"sync"
 	"testing"
 
-	qrdbv1 "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
@@ -89,7 +89,7 @@ func (a *qrdbScopedAuthorizer) take() []string {
 var qrdbUnixDataMethods = []string{
 	"Put", "PutIfAbsent", "CompareAndSwap", "Get", "Delete", "CompareAndDelete", "List", "Scan",
 	"PutWithLease", "GetRevision", "GetAtRevision", "Range", "Compact", "CurrentRevision", "RestoreToRevision",
-	"Transaction", "Batch", "BatchImport",
+	"Transaction", "Batch", "ImportBegin", "ImportAppend", "ImportCommit", "ImportAbort",
 	"IndexCreate", "IndexDrop", "IndexQuery", "IndexScan", "IndexList",
 	"CreateCollection", "GetCollectionInfo", "ListCollections", "DropCollection",
 	"InsertDocument", "GetDocument", "UpdateDocument", "DeleteDocument", "ListDocuments",
@@ -181,16 +181,19 @@ var qrdbEmptyRequestResults = map[string]qrdbHandlerResult{
 	"GetRevision":       {codes.OK, ""},
 	"GetAtRevision":     {codes.NotFound, "revision not found"},
 	"Range":             {codes.InvalidArgument, "start is required"},
-	"Compact":           {codes.OK, ""},
+	"Compact":           {codes.InvalidArgument, "compaction revision 0 is invalid"},
 	"CurrentRevision":   {codes.OK, ""},
 	"RestoreToRevision": {codes.InvalidArgument, "target revision must be greater than zero"},
 	"Transaction":       {codes.OK, ""},
 	"Batch":             {codes.OK, ""},
-	"BatchImport":       {codes.InvalidArgument, "import keyField is required"},
+	"ImportBegin":       {codes.InvalidArgument, "import keyField is required"},
+	"ImportAppend":      {codes.NotFound, "import session \"\" not found"},
+	"ImportCommit":      {codes.NotFound, "import session \"\" not found"},
+	"ImportAbort":       {codes.NotFound, "import session \"\" not found"},
 	"IndexCreate":       {codes.OK, ""},
 	"IndexDrop":         {codes.OK, ""},
-	"IndexQuery":        {codes.Internal, "index not found"},
-	"IndexScan":         {codes.Internal, "index not found"},
+	"IndexQuery":        {codes.NotFound, "index not found"},
+	"IndexScan":         {codes.NotFound, "index not found"},
 	"IndexList":         {codes.OK, ""},
 	"CreateCollection":  {codes.InvalidArgument, "database name must not be empty"},
 	"GetCollectionInfo": {codes.InvalidArgument, "database name must not be empty"},
@@ -310,6 +313,10 @@ func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 	dataResources := []string{"kv", "mvcc", "transaction", "batch", "index", "collections"}
 	unsupported := []string{
 		"SQLQuery", // the gate maps no SQL RPC, so it default-denies it
+		// go-qrdb v0.58.7 declares mvcc:compact for this database-settings
+		// update; it is an admin call, not a data RPC, and the gate maps no
+		// admin route for it on the socket, so it default-denies it.
+		"DatabaseUpdateCompaction",
 	}
 	var expected []string
 	authz.take()

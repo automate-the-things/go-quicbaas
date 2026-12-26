@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
@@ -33,7 +34,7 @@ import (
 // and registers a handful of REST routes through the permission-recording
 // registrar, exactly as a real host module must.
 type hostTestModule struct {
-	qrdbsdk.BaseModule
+	qrdbsdksrv.BaseModule
 
 	name   string
 	routes []hostTestRoute
@@ -49,7 +50,7 @@ type hostTestRoute struct {
 
 func (m *hostTestModule) Name() string { return m.name }
 
-func (m *hostTestModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *hostTestModule) RegisterHTTP(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 	for _, rt := range m.routes {
 		h := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 		if rt.public {
@@ -185,8 +186,8 @@ func TestNewServer_RejectsInvalidHostModules(t *testing.T) {
 // guard reports no conflict.
 func TestAssertNoHostModuleRouteConflicts_DisjointModulesCompose(t *testing.T) {
 	err := assertNoHostModuleRouteConflicts(
-		[]qrdbsdk.ServiceModule{newHostTestModule("mounted", "/api/v1/mounted")},
-		[]qrdbsdk.ServiceModule{
+		[]qrdbsdksrv.ServiceModule{newHostTestModule("mounted", "/api/v1/mounted")},
+		[]qrdbsdksrv.ServiceModule{
 			newHostTestModule("platform", "/api/v1/platform/devices"),
 			newHostTestModule("fleet", "/api/v1/fleet/nodes"),
 		})
@@ -198,17 +199,17 @@ func TestAssertNoHostModuleRouteConflicts_DisjointModulesCompose(t *testing.T) {
 // it, and reporting it here would newly fail a composition that boots today.
 // The guard stays silent about it and still catches the host's own collision.
 func TestAssertNoHostModuleRouteConflicts_IgnoresPreexistingMountedOverlap(t *testing.T) {
-	mounted := []qrdbsdk.ServiceModule{
+	mounted := []qrdbsdksrv.ServiceModule{
 		newHostTestModule("quicbaas-like", "/api/v1/tenants"),
 		newHostTestModule("xkms-like", "/api/v1/tenants"),
 	}
 
 	err := assertNoHostModuleRouteConflicts(mounted,
-		[]qrdbsdk.ServiceModule{newHostTestModule("platform", "/api/v1/platform")})
+		[]qrdbsdksrv.ServiceModule{newHostTestModule("platform", "/api/v1/platform")})
 	assert.NoError(t, err, "overlap between mounted modules must not fail a host mount")
 
 	err = assertNoHostModuleRouteConflicts(mounted,
-		[]qrdbsdk.ServiceModule{newHostTestModule("platform", "/api/v1/tenants")})
+		[]qrdbsdksrv.ServiceModule{newHostTestModule("platform", "/api/v1/tenants")})
 	var conflict *HostModuleRouteConflictError
 	require.ErrorAs(t, err, &conflict,
 		"a host claiming a mounted module's route is still a conflict")
@@ -220,7 +221,7 @@ func TestAssertNoHostModuleRouteConflicts_IgnoresPreexistingMountedOverlap(t *te
 // contract go-qrdb's route registry enforces with a panic, surfaced earlier
 // and actionably.
 func TestAssertNoHostModuleRouteConflicts_CollidingRouteFailsConstruction(t *testing.T) {
-	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{
+	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{
 		newHostTestModule("platform", "/api/v1/shared"),
 		newHostTestModule("fleet", "/api/v1/shared"),
 	})
@@ -238,7 +239,7 @@ func TestAssertNoHostModuleRouteConflicts_CollidingRouteFailsConstruction(t *tes
 // records both kinds in the same namespace, so HandlePublic cannot be used to
 // slip past the guard.
 func TestAssertNoHostModuleRouteConflicts_PublicRouteCollides(t *testing.T) {
-	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{
+	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{
 		&hostTestModule{name: "platform", routes: []hostTestRoute{
 			{method: http.MethodGet, pattern: "/api/v1/ping", public: true},
 		}},
@@ -257,8 +258,8 @@ func TestAssertNoHostModuleRouteConflicts_PublicRouteCollides(t *testing.T) {
 // not panic if it is ever handed one.
 func TestAssertNoHostModuleRouteConflicts_SkipsNilModules(t *testing.T) {
 	err := assertNoHostModuleRouteConflicts(
-		[]qrdbsdk.ServiceModule{nil},
-		[]qrdbsdk.ServiceModule{nil, newHostTestModule("platform", "/api/v1/platform")})
+		[]qrdbsdksrv.ServiceModule{nil},
+		[]qrdbsdksrv.ServiceModule{nil, newHostTestModule("platform", "/api/v1/platform")})
 	assert.NoError(t, err)
 }
 
@@ -289,7 +290,7 @@ func TestHostModuleErrors_Messages(t *testing.T) {
 // bypassModule registers its routes straight onto the registrar's embedded
 // chi.Router, skipping the permission-recording Handle/HandlePublic path.
 type bypassModule struct {
-	qrdbsdk.BaseModule
+	qrdbsdksrv.BaseModule
 
 	name   string
 	routes []hostTestRoute
@@ -297,7 +298,7 @@ type bypassModule struct {
 
 func (m *bypassModule) Name() string { return m.name }
 
-func (m *bypassModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *bypassModule) RegisterHTTP(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 	for _, rt := range m.routes {
 		r.Method(rt.method, rt.pattern,
 			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -313,7 +314,7 @@ func (m *bypassModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 // module — invisible to both the collision guard and the node's default-deny
 // startup assertion.
 func TestAssertNoHostModuleRouteConflicts_RejectsRegistrarBypass(t *testing.T) {
-	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{
+	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{
 		&bypassModule{name: "platform", routes: []hostTestRoute{
 			{method: http.MethodGet, pattern: "/api/v1/platform/devices"},
 		}},
@@ -331,18 +332,18 @@ func TestAssertNoHostModuleRouteConflicts_RejectsRegistrarBypass(t *testing.T) {
 // registrations predate this seam — but it still occupies the router, so a
 // host claiming the same route is reported against it.
 func TestAssertNoHostModuleRouteConflicts_MountedBypassStillClaimsTheRoute(t *testing.T) {
-	mounted := []qrdbsdk.ServiceModule{
+	mounted := []qrdbsdksrv.ServiceModule{
 		&bypassModule{name: "quicbaas-like", routes: []hostTestRoute{
 			{method: http.MethodGet, pattern: "/api/v1/shared"},
 		}},
 	}
 
 	err := assertNoHostModuleRouteConflicts(mounted,
-		[]qrdbsdk.ServiceModule{newHostTestModule("platform", "/api/v1/elsewhere")})
+		[]qrdbsdksrv.ServiceModule{newHostTestModule("platform", "/api/v1/elsewhere")})
 	assert.NoError(t, err, "a mounted module's bypass route must not fail a host mount")
 
 	err = assertNoHostModuleRouteConflicts(mounted,
-		[]qrdbsdk.ServiceModule{newHostTestModule("platform", "/api/v1/shared")})
+		[]qrdbsdksrv.ServiceModule{newHostTestModule("platform", "/api/v1/shared")})
 	var conflict *HostModuleRouteConflictError
 	require.ErrorAs(t, err, &conflict)
 	assert.Equal(t, "quicbaas-like", conflict.Owner)
@@ -354,12 +355,12 @@ func TestAssertNoHostModuleRouteConflicts_MountedBypassStillClaimsTheRoute(t *te
 // The guard compares route SHAPES so this collision cannot slip through, and
 // the error reports both spellings.
 func TestAssertNoHostModuleRouteConflicts_RenamedPathParamCollides(t *testing.T) {
-	mounted := []qrdbsdk.ServiceModule{&hostTestModule{
+	mounted := []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "quicbaas-like",
 		routes: []hostTestRoute{{method: http.MethodGet, pattern: "/api/v1/tenants/{tenant_id}"}},
 	}}
 
-	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdk.ServiceModule{&hostTestModule{
+	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "platform",
 		routes: []hostTestRoute{{method: http.MethodGet, pattern: "/api/v1/tenants/{tid}"}},
 	}})
@@ -375,12 +376,12 @@ func TestAssertNoHostModuleRouteConflicts_RenamedPathParamCollides(t *testing.T)
 // route independently and must NOT be reported as a collision — the guard
 // must not produce false positives that block a legitimate host module.
 func TestAssertNoHostModuleRouteConflicts_RegexConstrainedParamIsDistinct(t *testing.T) {
-	mounted := []qrdbsdk.ServiceModule{&hostTestModule{
+	mounted := []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "quicbaas-like",
 		routes: []hostTestRoute{{method: http.MethodGet, pattern: "/api/v1/x/{id:[0-9]+}"}},
 	}}
 
-	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdk.ServiceModule{&hostTestModule{
+	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "platform",
 		routes: []hostTestRoute{{method: http.MethodGet, pattern: "/api/v1/x/{name}"}},
 	}})
@@ -391,7 +392,7 @@ func TestAssertNoHostModuleRouteConflicts_RegexConstrainedParamIsDistinct(t *tes
 // must not be mistaken for a malformed one: the guard hands patterns to chi
 // itself rather than parsing them.
 func TestAssertNoHostModuleRouteConflicts_RegexQuantifierIsValid(t *testing.T) {
-	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{&hostTestModule{
+	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "platform",
 		routes: []hostTestRoute{{method: http.MethodGet, pattern: "/api/v1/x/{id:[0-9]{3}}"}},
 	}})
@@ -402,7 +403,7 @@ func TestAssertNoHostModuleRouteConflicts_RegexQuantifierIsValid(t *testing.T) {
 // mount with a named error instead of panicking the process from inside node
 // construction, which is what chi does on its own.
 func TestAssertNoHostModuleRouteConflicts_InvalidPatternIsTyped(t *testing.T) {
-	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{&hostTestModule{
+	err := assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "platform",
 		routes: []hostTestRoute{{method: http.MethodGet, pattern: "api/v1/no-leading-slash"}},
 	}})
@@ -417,12 +418,12 @@ func TestAssertNoHostModuleRouteConflicts_InvalidPatternIsTyped(t *testing.T) {
 // A wildcard route and a parameter route at the same position are distinct to
 // chi, so mounting both must not be reported as a collision.
 func TestAssertNoHostModuleRouteConflicts_WildcardAndParamAreDistinct(t *testing.T) {
-	mounted := []qrdbsdk.ServiceModule{&hostTestModule{
+	mounted := []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "quicbaas-like",
 		routes: []hostTestRoute{{method: http.MethodGet, pattern: "/api/v1/kv/*"}},
 	}}
 
-	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdk.ServiceModule{&hostTestModule{
+	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "platform",
 		routes: []hostTestRoute{{method: http.MethodGet, pattern: "/api/v1/kv/{key}"}},
 	}})
@@ -432,12 +433,12 @@ func TestAssertNoHostModuleRouteConflicts_WildcardAndParamAreDistinct(t *testing
 // The method is part of the route identity: the same path under a different
 // method is a different route.
 func TestAssertNoHostModuleRouteConflicts_DifferentMethodIsDistinct(t *testing.T) {
-	mounted := []qrdbsdk.ServiceModule{&hostTestModule{
+	mounted := []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "quicbaas-like",
 		routes: []hostTestRoute{{method: http.MethodGet, pattern: "/api/v1/shared"}},
 	}}
 
-	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdk.ServiceModule{&hostTestModule{
+	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "platform",
 		routes: []hostTestRoute{{method: http.MethodPost, pattern: "/api/v1/shared"}},
 	}})
@@ -447,29 +448,29 @@ func TestAssertNoHostModuleRouteConflicts_DifferentMethodIsDistinct(t *testing.T
 // rawRouterModule reaches past the registrar and drives the embedded
 // chi.Router directly, the way a module can misuse the seam.
 type rawRouterModule struct {
-	qrdbsdk.BaseModule
+	qrdbsdksrv.BaseModule
 
 	name string
-	run  func(r *qrdbsdk.ModuleHTTPRegistrar)
+	run  func(r *qrdbsdksrv.ModuleHTTPRegistrar)
 }
 
 func (m *rawRouterModule) Name() string { return m.name }
 
-func (m *rawRouterModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) { m.run(r) }
+func (m *rawRouterModule) RegisterHTTP(r *qrdbsdksrv.ModuleHTTPRegistrar) { m.run(r) }
 
 // chi panics on an unsupported HTTP method, and a module reaching past the
 // registrar hits that inside RegisterHTTP — outside the shadow-router insert.
 // The dry run must still convert it to a named error rather than letting the
 // panic escape node construction.
 func TestAssertNoHostModuleRouteConflicts_PanicInsideRegisterHTTPIsTyped(t *testing.T) {
-	mod := &rawRouterModule{name: "platform", run: func(r *qrdbsdk.ModuleHTTPRegistrar) {
+	mod := &rawRouterModule{name: "platform", run: func(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 		r.Method("BOGUS", "/api/v1/platform", http.HandlerFunc(
 			func(w http.ResponseWriter, _ *http.Request) {}))
 	}}
 
 	var err error
 	require.NotPanics(t, func() {
-		err = assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{mod})
+		err = assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{mod})
 	}, "a module's registration panic must not escape the guard")
 
 	var invalid *HostModuleInvalidRouteError
@@ -483,13 +484,13 @@ func TestAssertNoHostModuleRouteConflicts_PanicInsideRegisterHTTPIsTyped(t *test
 // permission registration covers), so a host calling Use fails the mount here
 // with a named error instead of panicking during real registration.
 func TestAssertNoHostModuleRouteConflicts_HostMiddlewareIsRejected(t *testing.T) {
-	mod := &rawRouterModule{name: "platform", run: func(r *qrdbsdk.ModuleHTTPRegistrar) {
+	mod := &rawRouterModule{name: "platform", run: func(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 		r.Use(func(next http.Handler) http.Handler { return next })
 	}}
 
 	var err error
 	require.NotPanics(t, func() {
-		err = assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{mod})
+		err = assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{mod})
 	})
 
 	var invalid *HostModuleInvalidRouteError
@@ -502,15 +503,15 @@ func TestAssertNoHostModuleRouteConflicts_HostMiddlewareIsRejected(t *testing.T)
 // Use from every module, so the probe reports it as the invalid registration
 // the real mount would panic on, naming the module.
 func TestAssertNoHostModuleRouteConflicts_MountedMiddlewareIsRefused(t *testing.T) {
-	mounted := []qrdbsdk.ServiceModule{&rawRouterModule{
+	mounted := []qrdbsdksrv.ServiceModule{&rawRouterModule{
 		name: "quicbaas-like",
-		run: func(r *qrdbsdk.ModuleHTTPRegistrar) {
+		run: func(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 			r.Use(func(next http.Handler) http.Handler { return next })
 		},
 	}}
 
 	err := assertNoHostModuleRouteConflicts(mounted,
-		[]qrdbsdk.ServiceModule{newHostTestModule("platform", "/api/v1/platform")})
+		[]qrdbsdksrv.ServiceModule{newHostTestModule("platform", "/api/v1/platform")})
 	var invalid *HostModuleInvalidRouteError
 	require.ErrorAs(t, err, &invalid)
 	assert.Equal(t, "quicbaas-like", invalid.Module)
@@ -530,12 +531,12 @@ func TestCaptureModuleRoutes_SeedRouteIsNotAttributedToTheModule(t *testing.T) {
 // case must still be attributed correctly, so a later collision names the
 // incumbent instead of an empty owner.
 func TestAssertNoHostModuleRouteConflicts_MethodCaseIsNormalized(t *testing.T) {
-	mounted := []qrdbsdk.ServiceModule{&hostTestModule{
+	mounted := []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "quicbaas-like",
 		routes: []hostTestRoute{{method: "get", pattern: "/api/v1/shared"}},
 	}}
 
-	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdk.ServiceModule{&hostTestModule{
+	err := assertNoHostModuleRouteConflicts(mounted, []qrdbsdksrv.ServiceModule{&hostTestModule{
 		name:   "platform",
 		routes: []hostTestRoute{{method: "GET", pattern: "/api/v1/shared"}},
 	}})
@@ -579,7 +580,7 @@ func TestCaptureModuleRoutes_SentinelPathCannotHideABypass(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mod := &rawRouterModule{name: "platform", run: func(r *qrdbsdk.ModuleHTTPRegistrar) {
+			mod := &rawRouterModule{name: "platform", run: func(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 				r.Method(tc.method, sentinelPath, http.HandlerFunc(
 					func(w http.ResponseWriter, _ *http.Request) {}))
 			}}
@@ -590,7 +591,7 @@ func TestCaptureModuleRoutes_SentinelPathCannotHideABypass(t *testing.T) {
 				"a registration on the sentinel path must still be reported")
 			assert.Equal(t, sentinelPath, routes.bypassed[0].pattern)
 
-			err = assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{mod})
+			err = assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{mod})
 			var bypass *HostModuleUnregisteredRouteError
 			require.ErrorAs(t, err, &bypass)
 			assert.Equal(t, sentinelPath, bypass.Pattern)
@@ -623,7 +624,7 @@ func TestNewServer_RejectsTypedNilHostModule(t *testing.T) {
 // both "no module", while a real value is not.
 func TestIsNilModule(t *testing.T) {
 	var typedNil *hostTestModule
-	var iface qrdbsdk.ServiceModule = typedNil
+	var iface qrdbsdksrv.ServiceModule = typedNil
 
 	assert.True(t, isNilModule(nil), "a plain nil is no module")
 	assert.True(t, isNilModule(iface), "a typed nil is no module")
@@ -639,8 +640,8 @@ func TestAssertNoHostModuleRouteConflicts_SkipsTypedNilModules(t *testing.T) {
 
 	require.NotPanics(t, func() {
 		err := assertNoHostModuleRouteConflicts(
-			[]qrdbsdk.ServiceModule{typedNil},
-			[]qrdbsdk.ServiceModule{typedNil, newHostTestModule("platform", "/api/v1/platform")})
+			[]qrdbsdksrv.ServiceModule{typedNil},
+			[]qrdbsdksrv.ServiceModule{typedNil, newHostTestModule("platform", "/api/v1/platform")})
 		assert.NoError(t, err)
 	})
 }
@@ -671,7 +672,7 @@ func TestAssertNoHostModuleRouteConflicts_ReservedNamespaceIsRefused(t *testing.
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{&hostTestModule{
+			err := assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{&hostTestModule{
 				name:   "platform",
 				routes: []hostTestRoute{{method: http.MethodGet, pattern: tc.pattern, public: tc.public}},
 			}})
@@ -697,7 +698,7 @@ func TestAssertNoHostModuleRouteConflicts_OwnNamespaceIsUnaffected(t *testing.T)
 		"/api/v1/users/{id}",
 	} {
 		t.Run(pattern, func(t *testing.T) {
-			err := assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{&hostTestModule{
+			err := assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{&hostTestModule{
 				name:   "platform",
 				routes: []hostTestRoute{{method: http.MethodGet, pattern: pattern}},
 			}})

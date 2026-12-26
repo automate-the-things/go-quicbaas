@@ -274,6 +274,21 @@ func (r *enrolledRoles) ResolvePermissions(ctx context.Context, roleIDs []string
 	return out, nil
 }
 
+// GetRoleByName answers which role is named name in tenantID, from the same
+// store. The middleware reads it to decide whether a caller owns its tenant. An
+// absent role is go-qrdb's own *RoleNotFoundError, which it reads as "does not
+// hold it"; any other error is returned and refuses the request.
+func (r *enrolledRoles) GetRoleByName(ctx context.Context, tenantID, name string) (*qrdbrole.Role, error) {
+	record, err := r.records.GetRoleByName(ctx, tenantID, name)
+	if err != nil {
+		if iam.IsRoleNotFound(err) {
+			return nil, &qrdbrole.RoleNotFoundError{ID: tenantID + "/" + name}
+		}
+		return nil, err
+	}
+	return &qrdbrole.Role{ID: record.ID, TenantID: record.TenantID, Name: record.Name}, nil
+}
+
 // -----------------------------------------------------------------------------
 // Fixture
 // -----------------------------------------------------------------------------
@@ -420,8 +435,7 @@ func agentCertificate(t *testing.T, tenantID, commonName string) *x509.Certifica
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	require.NoError(t, err)
 
-	spiffeID, err := url.Parse("spiffe://burnin.example.internal/tenant/" +
-		tenantID + "/svc/" + commonName)
+	spiffeID, err := url.Parse("spiffe://" + tenantID + "/svc/" + commonName)
 	require.NoError(t, err)
 
 	tmpl := &x509.Certificate{

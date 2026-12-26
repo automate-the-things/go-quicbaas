@@ -43,10 +43,7 @@ func TestCeremonyHelp(t *testing.T) {
 func TestCeremonySubcommandHelp(t *testing.T) {
 	verbs := []string{
 		"status",
-		"claim-cert",
-		"claim-share",
 		"sign-csr",
-		"enroll-external-officer",
 	}
 	for _, verb := range verbs {
 		verb := verb
@@ -173,69 +170,6 @@ func TestCeremonyStatusConsistency(t *testing.T) {
 }
 
 // =============================================================================
-// Ceremony Claim-Cert Tests
-// =============================================================================
-
-// TestCeremonyClaimCertRequiredFlags drives the claim-cert verb with each
-// required flag omitted in turn and asserts the CLI rejects every variant
-// before contacting the server. Required-flag validation is client-side and
-// transport-independent, so all transports exercise the same code path.
-func TestCeremonyClaimCertRequiredFlags(t *testing.T) {
-	omitted := []string{"username", "csr-key", "output"}
-	for _, flag := range omitted {
-		flag := flag
-		t.Run("missing-"+flag, func(t *testing.T) {
-			RunForTransports(t, "ClaimCertMissing/"+flag, ceremonyTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-				cmd := CeremonyClaimCertMissingFlagCommand(flag)
-				stdout, stderr, err := runner.Run(cmd)
-				require.Error(t, err,
-					"ceremony claim-cert missing --%s should fail: stdout=%s", flag, stdout)
-				combined := stdout + stderr
-				assert.True(t,
-					strings.Contains(combined, "--"+flag) ||
-						strings.Contains(combined, "required"),
-					"error output should mention the missing --%s flag: %s", flag, combined)
-				t.Logf("[%s] claim-cert missing --%s rejected: %s", runner.transport, flag, combined)
-			})
-		})
-	}
-}
-
-// =============================================================================
-// Ceremony Claim-Share Tests
-// =============================================================================
-
-// TestCeremonyClaimShareRequiredFlags exercises required-flag validation on
-// the claim-share verb across all transports.
-func TestCeremonyClaimShareRequiredFlags(t *testing.T) {
-	omitted := []string{"username", "tls-cert", "tls-key", "output"}
-	for _, flag := range omitted {
-		flag := flag
-		t.Run("missing-"+flag, func(t *testing.T) {
-			RunForTransports(t, "ClaimShareMissing/"+flag, ceremonyTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-				cmd := CeremonyClaimShareMissingFlagCommand(flag)
-				stdout, stderr, err := runner.Run(cmd)
-				require.Error(t, err,
-					"ceremony claim-share missing --%s should fail: stdout=%s", flag, stdout)
-				combined := stdout + stderr
-				// With one half of the TLS pair omitted, the CLI loads the
-				// other (nonexistent) file first and fails in buildTLSConfig
-				// before the required-flag check runs.
-				tlsLoadErr := (flag == "tls-cert" || flag == "tls-key") &&
-					strings.Contains(combined, "buildTLSConfig") &&
-					strings.Contains(combined, "no such file")
-				assert.True(t,
-					strings.Contains(combined, "--"+flag) ||
-						strings.Contains(combined, "required") ||
-						tlsLoadErr,
-					"error output should mention the missing --%s flag or the TLS load error: %s", flag, combined)
-				t.Logf("[%s] claim-share missing --%s rejected: %s", runner.transport, flag, combined)
-			})
-		})
-	}
-}
-
-// =============================================================================
 // Ceremony Sign-CSR Tests
 // =============================================================================
 
@@ -260,76 +194,6 @@ func TestCeremonySignCSRRequiredFlags(t *testing.T) {
 			})
 		})
 	}
-}
-
-// =============================================================================
-// Ceremony Enroll-External-Officer Tests
-// =============================================================================
-
-// TestCeremonyEnrollExternalOfficerRequiresUsername asserts the verb rejects
-// a missing --username before any server interaction or file I/O.
-func TestCeremonyEnrollExternalOfficerRequiresUsername(t *testing.T) {
-	RunForTransports(t, "EnrollExternalOfficerMissingUsername", ceremonyTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		cmd := CeremonyEnrollExternalOfficerMissingUsernameCommand()
-		stdout, stderr, err := runner.Run(cmd)
-		require.Error(t, err, "enroll-external-officer without --username should fail")
-		combined := stdout + stderr
-		assert.True(t,
-			strings.Contains(combined, "--username") ||
-				strings.Contains(combined, "required"),
-			"error output should mention --username: %s", combined)
-	})
-}
-
-// TestCeremonyEnrollExternalOfficerMutualExclusion asserts the verb rejects
-// callers that supply both --cert and --pubkey (mutually exclusive) before
-// any server interaction.
-func TestCeremonyEnrollExternalOfficerMutualExclusion(t *testing.T) {
-	RunForTransports(t, "EnrollExternalOfficerBothCertAndPubKey", ceremonyTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		cmd := CeremonyEnrollExternalOfficerBothCertAndPubKeyCommand()
-		stdout, stderr, err := runner.Run(cmd)
-		require.Error(t, err, "enroll-external-officer with both --cert and --pubkey should fail")
-		combined := stdout + stderr
-		// The CLI emits an InitMutualExclusiveCertPubKeyError whose Error()
-		// text mentions both flags. Accept either flag substring so a
-		// rewording does not break the test.
-		assert.True(t,
-			strings.Contains(combined, "--cert") ||
-				strings.Contains(combined, "--pubkey") ||
-				strings.Contains(combined, "exactly one"),
-			"error output should describe the cert/pubkey mutual exclusion: %s", combined)
-	})
-}
-
-// TestCeremonyEnrollExternalOfficerRequiresOneOfCertOrPubKey asserts the verb
-// rejects callers who supply neither --cert nor --pubkey.
-func TestCeremonyEnrollExternalOfficerRequiresOneOfCertOrPubKey(t *testing.T) {
-	RunForTransports(t, "EnrollExternalOfficerNoCertOrPubKey", ceremonyTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		cmd := CeremonyEnrollExternalOfficerNeitherCertNorPubKeyCommand()
-		stdout, stderr, err := runner.Run(cmd)
-		require.Error(t, err, "enroll-external-officer without --cert or --pubkey should fail")
-		combined := stdout + stderr
-		assert.True(t,
-			strings.Contains(combined, "--cert") ||
-				strings.Contains(combined, "--pubkey") ||
-				strings.Contains(combined, "exactly one"),
-			"error output should describe the cert/pubkey requirement: %s", combined)
-	})
-}
-
-// TestCeremonyEnrollExternalOfficerInvalidAuthFactor asserts the verb rejects
-// unknown --auth-factor values (only mtls / webauthn / piv are allowed).
-func TestCeremonyEnrollExternalOfficerInvalidAuthFactor(t *testing.T) {
-	RunForTransports(t, "EnrollExternalOfficerInvalidAuthFactor", ceremonyTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		cmd := CeremonyEnrollExternalOfficerInvalidAuthFactorCommand()
-		stdout, stderr, err := runner.Run(cmd)
-		require.Error(t, err, "enroll-external-officer with invalid --auth-factor should fail")
-		combined := stdout + stderr
-		assert.True(t,
-			strings.Contains(combined, "auth-factor") ||
-				strings.Contains(combined, "invalid"),
-			"error output should describe the invalid auth factor: %s", combined)
-	})
 }
 
 // =============================================================================

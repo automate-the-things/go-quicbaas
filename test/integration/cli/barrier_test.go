@@ -13,7 +13,7 @@
 
 //go:build integration
 
-// barrier_test.go covers the canonical 9-verb barrier surface that ships
+// barrier_test.go covers the canonical barrier surface that ships
 // in quicbaas / qrdbctl / xkmsctl / platformctl (cmd/quicbaas/barrier.go).
 //
 // Two execution patterns coexist in this file:
@@ -23,8 +23,7 @@
 //     pre-warmed docker-compose cluster is the cheapest oracle for
 //     "every transport's BarrierStatus envelope decodes correctly".
 //
-//  2. RUNTIME MUTATION verbs (unseal, unseal-shares, seal, rekey,
-//     recovery) against a per-test fresh daemon. The CONFIRMED model is
+//  2. RUNTIME MUTATION verbs (unseal, seal, recovery generate) against a per-test fresh daemon. The CONFIRMED model is
 //     server-init-first: the SERVER is initialised with the barrier
 //     strategy + secret via `quicbaasd init` (spawnFreshBarrierDaemon).
 //     For the passphrase strategy init leaves an encfs-ENCRYPTED data
@@ -43,7 +42,7 @@
 //     init is fixed at the server and is meaningful only for the
 //     embedded transport.
 //     The runtime client only unseals (with the already-known secret),
-//     seals, rekeys, and recovers. Barrier state is daemon-global —
+//     seals, and generates recovery keys. Barrier state is daemon-global —
 //     sealing blocks every sibling subtest — so each cell spins up a
 //     fresh quicbaasd process per test, bound to a per-test data dir +
 //     port bundle + Unix socket, drives the verb under test through the
@@ -61,8 +60,8 @@
 // --barrier-strategy shamir` writes only pending_ceremony.json and defers
 // first-boot to the ceremony, so a Shamir daemon cannot reach readiness
 // for this suite. The Shamir end-to-end unseal therefore lives in the
-// dedicated ceremony suite; here TestBarrierUnsealShares only verifies the
-// per-transport unseal-shares request/response wiring (see its doc).
+// dedicated ceremony suite; here TestBarrierQuorumVerbsRemoved proves that no
+// barrier verb takes a key share.
 
 package cli
 
@@ -364,7 +363,7 @@ const defaultBarrierUserPin = "USER-PIN-TEST-0001"
 // barrierDaemonOptions parameterises the per-test daemon's `quicbaasd
 // init` ceremony. The CONFIRMED model is server-init-first: the daemon is
 // initialised with the barrier strategy + secret here, comes up SEALED,
-// and the runtime CLI client only ever unseals/seals/rekeys/recovers with
+// and the runtime CLI client only ever unseals and seals with
 // the already-known secret. The client NEVER performs `barrier init` over
 // a network transport — that verb is meaningful only for the embedded
 // transport.
@@ -425,7 +424,7 @@ type barrierDaemonOptions struct {
 // software --secret <X> --so-pin <SO> --user-pin <USR>` fully initialises
 // the data-plane barrier (persists the root key under <dataDir>/seal), so
 // the daemon comes up with a usable barrier reporting the chosen strategy.
-// The runtime CLI client then exercises unseal/seal/rekey/recovery against
+// The runtime CLI client then exercises unseal/seal/recovery generate against
 // that daemon with the already-known secret — it never runs `barrier init`
 // over the network. For "shamir", init writes a pending_ceremony.json and
 // the LOCKED M-of-N ceremony owns first-boot; we do not bypass it.
@@ -1144,7 +1143,7 @@ var barrierValidationDaemonOpts = barrierDaemonOptions{Strategy: "none"}
 
 // runBarrierCommandWithStdin executes a CommandDef but pipes the supplied
 // stdin into the binary. Used for the seal interactive path (yes\n vs
-// no\n) and the unseal-shares stdin path.
+// no\n).
 func runBarrierCommandWithStdin(t *testing.T, runner *TestRunner, cmd CommandDef, stdin string) (string, string, error) {
 	t.Helper()
 	args := append(runner.baseArgs, cmd.Args...)
@@ -1195,18 +1194,6 @@ func assertBarrierStatus(t *testing.T, runner *TestRunner, expectedSealed *bool,
 			"barrier status strategy=%q (got %q): %+v", expectedStrategy, snap.Strategy, snap)
 	}
 	return snap
-}
-
-// writeBarrierSharesFile writes shares to a tempfile (one per line) for
-// the --shares-file path.
-func writeBarrierSharesFile(t *testing.T, dir string, shares []string) string {
-	t.Helper()
-	path := filepath.Join(dir, "shares.txt")
-	body := strings.Join(shares, "\n") + "\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write shares file: %v", err)
-	}
-	return path
 }
 
 // =============================================================================
@@ -1367,9 +1354,9 @@ func newBarrierEmbeddedRunner(t *testing.T) *TestRunner {
 // TestBarrierEmbeddedDispatch is the embedded cell of the barrier suite: every
 // system barrier verb the CLI carries reaches go-qrdb's barrier through
 // Security().Barrier() on the embedded transport. Status and seal succeed on
-// the node's sealed barrier; unseal, unseal-shares, rekey and the recovery
-// verbs are refused by go-qrdb's seal package ("qrdb/seal: ..."), which only
-// an in-process dispatch to go-qrdb's BarrierClient can return.
+// the node's sealed barrier; unseal and recovery generate are refused by
+// go-qrdb's seal package ("qrdb/seal: ..."), which only an in-process dispatch
+// to go-qrdb's BarrierClient can return.
 func TestBarrierEmbeddedDispatch(t *testing.T) {
 	embedded := func(cmd CommandDef) CommandDef {
 		cmd.Timeout = barrierEmbeddedTimeout
@@ -1401,15 +1388,7 @@ func TestBarrierEmbeddedDispatch(t *testing.T) {
 		cmd  func(t *testing.T) CommandDef
 	}{
 		{"unseal", func(*testing.T) CommandDef { return BarrierUnsealCommand("not-the-root-secret") }},
-		{"unseal_shares", func(t *testing.T) CommandDef {
-			return BarrierUnsealSharesFileCommand(writeBarrierSharesFile(t, t.TempDir(),
-				[]string{"c2hhcmUx", "c2hhcmUy"}))
-		}},
-		{"rekey", func(*testing.T) CommandDef { return BarrierRekeyCommand(2, 3) }},
-		{"recovery_generate", func(*testing.T) CommandDef { return BarrierRecoveryGenerateCommand(2, 3) }},
-		{"recovery_recover", func(*testing.T) CommandDef {
-			return BarrierRecoveryRecoverCommand([]string{"a2V5MQ==", "a2V5Mg=="})
-		}},
+		{"recovery_generate", func(*testing.T) CommandDef { return BarrierRecoveryGenerateCommand(2) }},
 	}
 	for _, tc := range refused {
 		tc := tc
@@ -1510,106 +1489,30 @@ func TestBarrierUnseal_RoundTrip(t *testing.T) {
 	})
 }
 
-// TestBarrierUnsealShares exercises the runtime `barrier unseal-shares`
-// share-submission wiring (repeatable --share, --shares-file, --shares-file
-// -) across every transport and every input mode.
-//
-// CONFIRMED-MODEL NOTE — the Shamir HAPPY PATH is intentionally not driven
-// here. Per the locked architecture, a Shamir barrier is brought up by the
-// M-of-N CEREMONY, not by a network `barrier init-shamir` verb. A
-// `quicbaasd init --barrier-strategy shamir` only writes
-// pending_ceremony.json and defers first-boot to the ceremony; it does NOT
-// provision a usable barrier or bring the listeners up, so a Shamir daemon
-// cannot reach readiness for this suite without completing the ceremony.
-// Bypassing the ceremony to force a green here is explicitly forbidden.
-//
-// What this test DOES guarantee is that every transport correctly forwards
-// the share inputs and decodes the daemon's BarrierUnsealWithShares
-// response envelope: we submit shares to a SERVER-INITIALISED software
-// daemon (where Shamir is not configured) and assert each transport
-// surfaces the canonical "shamir not configured" error rather than a CLI
-// crash or a malformed-envelope decode failure. A regression in any
-// transport's unseal-shares wiring (flags vs file vs stdin, request
-// marshalling, or response decoding) therefore still fails in exactly one
-// matrix cell. The end-to-end Shamir unseal is covered once the ceremony
-// path is exercised by the dedicated ceremony suite.
-func TestBarrierUnsealShares(t *testing.T) {
-	const shamirNotConfigured = "shamir not configured"
-	// Representative non-secret share blobs; the daemon rejects them before
-	// any cryptographic check because Shamir is not configured, so their
-	// exact contents are irrelevant — only the transport plumbing matters.
-	shares := []string{"share-alpha", "share-bravo"}
-	scenarios := []struct {
-		name string
-		mode string // "flags" | "file" | "stdin"
-	}{
-		{"flags", "flags"},
-		{"file", "file"},
-		{"stdin", "stdin"},
+// TestBarrierQuorumVerbsRemoved proves that no barrier verb takes a key share
+// or a share count on any of the six transports (grpc, rest, quic, mcp, unix,
+// embedded): each holder submits its own share, so a command that would carry
+// a set of shares fails at command parsing, before anything is sent.
+func TestBarrierQuorumVerbsRemoved(t *testing.T) {
+	assertRemoved := func(t *testing.T, runner *TestRunner, name string, args []string) {
+		t.Helper()
+		stdout, stderr, err := runner.Run(BarrierRemovedQuorumCommand(name, args))
+		require.Errorf(t, err, "%s must fail: stdout=%s stderr=%s", name, stdout, stderr)
+		assert.Containsf(t, stdout+stderr, "unknown flag",
+			"%s must fail at command parsing: stdout=%s stderr=%s", name, stdout, stderr)
 	}
-	opts := barrierDaemonOptions{Strategy: "passphrase", Secret: "unseal-shares-secret"}
-	for _, sc := range scenarios {
-		sc := sc
-		t.Run(sc.name, func(t *testing.T) {
-			runForBarrierTransports(t, sc.name, opts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-				var stdout, stderr string
-				var err error
-				switch sc.mode {
-				case "flags":
-					stdout, stderr, err = runner.Run(BarrierUnsealSharesFlagsCommand(shares))
-				case "file":
-					path := writeBarrierSharesFile(t, t.TempDir(), shares)
-					stdout, stderr, err = runner.Run(BarrierUnsealSharesFileCommand(path))
-				case "stdin":
-					stdout, stderr, err = runBarrierCommandWithStdin(
-						t, runner, BarrierUnsealSharesStdinCommand(),
-						strings.Join(shares, "\n")+"\n",
-					)
-				}
-				// The verb must reach the daemon and be REJECTED — proving the
-				// per-transport request marshalling + response decoding is
-				// wired. A software barrier has no Shamir config, so the
-				// daemon rejects the share submission. Most transports
-				// surface the canonical "shamir not configured" string; the
-				// MCP transport wraps daemon errors in a generic envelope
-				// that names the invoked tool (qrdb_barrier_shamir_unseal
-				// _shares) rather than the inner message, so we accept
-				// either marker. Both prove the share inputs reached the
-				// BarrierUnsealWithShares handler — a CLI crash or a missing
-				// dispatch would fail one marker AND the error check.
-				combined := stdout + stderr
-				require.Errorf(t, err,
-					"unseal-shares against a software daemon must be rejected: stdout=%s stderr=%s",
-					stdout, stderr)
-				rejected := strings.Contains(combined, shamirNotConfigured) ||
-					strings.Contains(combined, "qrdb_barrier_shamir_unseal_shares")
-				assert.Truef(t, rejected,
-					"unseal-shares must surface a daemon-side rejection that proves the verb dispatched: stdout=%s stderr=%s",
-					stdout, stderr)
-			})
-		})
-	}
-}
+	runForBarrierTransports(t, "quorum_verbs_removed", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
+		for _, verb := range removedQuorumVerbs {
+			assertRemoved(t, runner, verb.name, verb.args)
+		}
+	})
 
-// TestBarrierUnsealShares_MutualExclusion asserts the validation rules
-// for the --share / --shares-file pair.
-func TestBarrierUnsealShares_MutualExclusion(t *testing.T) {
-	t.Run("both_inputs", func(t *testing.T) {
-		runForBarrierTransports(t, "both_inputs", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-			stdout, stderr, err := runner.Run(BarrierUnsealSharesBothInputsCommand())
-			require.Errorf(t, err, "unseal-shares with both inputs must fail")
-			assert.Containsf(t, stdout+stderr, "exactly one of",
-				"canonical mutual-exclusion error missing: %s", stdout+stderr)
+	// The verbs fail at command parsing, so the embedded cell needs no daemon.
+	for _, verb := range removedQuorumVerbs {
+		t.Run("embedded/"+verb.name, func(t *testing.T) {
+			assertRemoved(t, newBarrierEmbeddedRunner(t), verb.name, verb.args)
 		})
-	})
-	t.Run("no_inputs", func(t *testing.T) {
-		runForBarrierTransports(t, "no_inputs", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-			stdout, stderr, err := runner.Run(BarrierUnsealSharesNoInputsCommand())
-			require.Errorf(t, err, "unseal-shares with no inputs must fail")
-			assert.Containsf(t, stdout+stderr, "is required",
-				"canonical required-input error missing: %s", stdout+stderr)
-		})
-	})
+	}
 }
 
 // TestBarrierUnseal_MissingSecret asserts the unseal verb rejects an
@@ -1690,137 +1593,25 @@ func TestBarrierSeal_SORequired(t *testing.T) {
 }
 
 // =============================================================================
-// Tests: rekey full lifecycle (per-test daemon)
+// Tests: recovery generate (per-test daemon)
 // =============================================================================
 
-// TestBarrierRekey_Dispatch verifies the runtime `barrier rekey` request/
-// response wiring across every transport against a SERVER-INITIALISED,
-// UNSEALED software daemon.
+// TestBarrierRecovery_Dispatch verifies the recovery generate request wiring
+// across every transport against a SERVER-INITIALISED software daemon.
 //
-// BLOCKED happy-path note: the qrdb seal backend's BarrierRekey path
-// requires a configured Shamir sharing scheme — a software (passphrase)
-// barrier rekey returns the canonical "shamir not configured" rejection
-// (status 13). This is a qrdb-layer constraint, not a quicbaas test
-// artifact (the upstream go-qrdb CLI suite skips the same path), so the
-// "rekey then unseal-with-new-secret" lifecycle cannot be exercised here
-// without a Shamir barrier, and a Shamir barrier requires the locked M-of-N
-// ceremony that `quicbaasd init --barrier-strategy shamir` defers. Forcing
-// this green would require either bypassing the ceremony or weakening the
-// assertion to ignore the failure — both forbidden.
+// GenerateRecoveryKeys seals the generated shares to the ENROLLED holders and
+// returns metadata only; no key material travels back to the caller. The
+// per-test daemon provisions defaultBarrierSOPin at init and the server
+// verifies the SO PIN on recovery generate as on seal, so the test first
+// proves a generate without the PIN is refused at the PIN check, before the
+// holder roster, then sends the provisioned PIN. The per-test daemon has no
+// enrolled holders (enrollment requires the holder ceremony), so generation
+// is rejected with the canonical "insufficient officers enrolled" error. The
+// recovery itself is a quorum of holders and belongs to the ceremony suite.
 //
-// What this test DOES guarantee is that the rekey verb dispatches over each
-// transport and the daemon's rejection is surfaced (not a CLI crash or a
-// malformed-envelope decode failure), so a regression in any transport's
-// BarrierRekey marshalling/decoding still fails in exactly one matrix cell.
-//
-// SO PIN: the per-test daemon provisions defaultBarrierSOPin at init and
-// the server verifies the SO PIN on rekey as it does on seal. The test first
-// proves that a rekey without the PIN is refused before the backend (the
-// refusal carries no "shamir not configured"), then sends the provisioned
-// PIN so every transport reaches the backend's rekey path.
-func TestBarrierRekey_Dispatch(t *testing.T) {
-	const oldSecret = "rekey-old-secret"
-	const shamirNotConfigured = "shamir not configured"
-	opts := barrierDaemonOptions{Strategy: "passphrase", Secret: oldSecret}
-	runForBarrierTransports(t, "Dispatch", opts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-		// Daemon came up SEALED after server-init; unseal so rekey operates
-		// on an unsealed barrier and reaches the backend's rekey path.
-		runner.RunAndAssert(BarrierUnsealCommand(oldSecret))
-
-		// Without the SO PIN the server refuses the rekey at the PIN check,
-		// before the backend, so its Shamir answer never surfaces.
-		noPinOut, noPinErr, err := runner.Run(BarrierRekeyWithoutSOPinCommand(2, 3))
-		require.Errorf(t, err,
-			"rekey without the SO PIN must be refused: stdout=%s stderr=%s",
-			noPinOut, noPinErr)
-		assert.NotContainsf(t, noPinOut+noPinErr, shamirNotConfigured,
-			"rekey without the SO PIN must be refused before the backend: stdout=%s stderr=%s",
-			noPinOut, noPinErr)
-
-		// The canonical rekey surface is SHARE-FREE: no secret travels on
-		// the request (`barrier rekey [--so-pin-file <path>|-] [--threshold N --total M]`).
-		// Send a well-formed 2-of-3 pair so every transport-side validator
-		// (REST/gRPC handlers require threshold/total > 0) passes and the
-		// request reaches the qrdb backend, which rejects a passphrase
-		// barrier with the canonical "shamir not configured". Most
-		// transports surface the message; MCP wraps it in a tool-name
-		// envelope. Either proves the verb reached BarrierRekey.
-		stdout, stderr, err := runner.Run(BarrierRekeyCommand(2, 3))
-		combined := stdout + stderr
-		require.Errorf(t, err,
-			"rekey of a software barrier must be rejected (shamir not configured): stdout=%s stderr=%s",
-			stdout, stderr)
-		rejected := strings.Contains(combined, shamirNotConfigured) ||
-			strings.Contains(combined, "qrdb_barrier_rekey")
-		assert.Truef(t, rejected,
-			"rekey must surface a daemon-side rejection that proves the verb dispatched: stdout=%s stderr=%s",
-			stdout, stderr)
-	})
-}
-
-// TestBarrierRekey_ValidationErrors covers the CLI-side validation rules of
-// the share-free rekey surface: the Shamir --threshold/--total pair must be
-// supplied together, the threshold must be >= 2, and the total must be >=
-// the threshold (cmd/quicbaas/barrier.go runBarrierRekeyCommand). All rules
-// reject BEFORE any request reaches the daemon.
-func TestBarrierRekey_ValidationErrors(t *testing.T) {
-	for _, flag := range []string{"--threshold", "--total"} {
-		flag := flag
-		t.Run("unpaired_"+strings.TrimPrefix(flag, "--"), func(t *testing.T) {
-			runForBarrierTransports(t, flag, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-				stdout, stderr, err := runner.Run(BarrierRekeyUnpairedShamirCommand(flag))
-				require.Errorf(t, err, "rekey with solo %s must fail", flag)
-				assert.Containsf(t, stdout+stderr, "must be supplied together",
-					"canonical pairing error missing: %s", stdout+stderr)
-			})
-		})
-	}
-	t.Run("threshold_below_minimum", func(t *testing.T) {
-		runForBarrierTransports(t, "threshold_below_minimum", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-			stdout, stderr, err := runner.Run(BarrierRekeyBadThresholdCommand())
-			require.Errorf(t, err, "rekey with --threshold 1 must fail")
-			assert.Containsf(t, stdout+stderr, "--threshold must be >= 2",
-				"canonical threshold-bound error missing: %s", stdout+stderr)
-		})
-	})
-	t.Run("total_below_threshold", func(t *testing.T) {
-		runForBarrierTransports(t, "total_below_threshold", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-			stdout, stderr, err := runner.Run(BarrierRekeyTotalBelowThresholdCommand())
-			require.Errorf(t, err, "rekey with --total < --threshold must fail")
-			assert.Containsf(t, stdout+stderr, "--total must be >= --threshold",
-				"canonical total-bound error missing: %s", stdout+stderr)
-		})
-	})
-}
-
-// =============================================================================
-// Tests: recovery generate + recover (per-test daemon)
-// =============================================================================
-
-// TestBarrierRecovery_Dispatch verifies the recovery generate/recover
-// request wiring across every transport against a SERVER-INITIALISED
-// software daemon.
-//
-// BLOCKED happy-path note: the qrdb recovery surface is SHARE-FREE —
-// GenerateRecoveryKeys seals the generated shares to ENROLLED recovery
-// officers via the recovery distributor and returns metadata only; no key
-// material ever travels back to the caller (qrdb pkg/seal/recovery.go).
-// The per-test daemon provisions defaultBarrierSOPin at init and the server
-// verifies the SO PIN on recovery generate (as on seal and rekey), so the
-// test first proves a generate without `--so-pin` is refused at the PIN
-// check, before the distributor, then sends the provisioned PIN.
-// The per-test daemon has no enrolled officers (enrollment requires the
-// locked officer-ceremony flow), so generation is rejected with the
-// canonical "insufficient officers enrolled" error and there are no keys
-// with which to drive RecoverWithKeys' happy path. Forcing this green would
-// require bypassing the officer-enrollment ceremony — forbidden. The
-// end-to-end recovery lifecycle belongs to the ceremony suite.
-//
-// What this test DOES guarantee is that both verbs dispatch over every
-// transport and the daemon's canonical rejection is surfaced (not a CLI
-// crash or a malformed-envelope decode failure), so a regression in any
-// transport's recovery marshalling/decoding still fails in exactly one
-// matrix cell.
+// The rejection must be the daemon's, not a CLI crash or a malformed-envelope
+// decode failure, so a regression in any transport's recovery marshalling or
+// decoding fails in exactly one matrix cell.
 func TestBarrierRecovery_Dispatch(t *testing.T) {
 	const secret = "recovery-secret"
 	opts := barrierDaemonOptions{Strategy: "passphrase", Secret: secret}
@@ -1832,7 +1623,7 @@ func TestBarrierRecovery_Dispatch(t *testing.T) {
 		// 2. Without the SO PIN the server refuses recovery generate at the
 		//    PIN check, before the distributor, so its officers answer
 		//    never surfaces.
-		noPinOut, noPinErr, err := runner.Run(BarrierRecoveryGenerateWithoutSOPinCommand(2, 3))
+		noPinOut, noPinErr, err := runner.Run(BarrierRecoveryGenerateWithoutSOPinCommand(2))
 		require.Errorf(t, err,
 			"recovery generate without the SO PIN must be refused: stdout=%s stderr=%s",
 			noPinOut, noPinErr)
@@ -1842,7 +1633,7 @@ func TestBarrierRecovery_Dispatch(t *testing.T) {
 
 		// 3. recovery generate with the provisioned SO PIN → rejected: no
 		//    recovery officers enrolled.
-		stdout, stderr, err := runner.Run(BarrierRecoveryGenerateCommand(2, 3))
+		stdout, stderr, err := runner.Run(BarrierRecoveryGenerateCommand(2))
 		combined := stdout + stderr
 		require.Errorf(t, err,
 			"recovery generate without enrolled officers must be rejected: stdout=%s stderr=%s",
@@ -1851,27 +1642,6 @@ func TestBarrierRecovery_Dispatch(t *testing.T) {
 			strings.Contains(combined, "qrdb_barrier_recovery_generate")
 		assert.Truef(t, generateRejected,
 			"recovery generate must surface the canonical officers rejection: stdout=%s stderr=%s",
-			stdout, stderr)
-
-		// 4. Seal, then recovery recover with placeholder keys → rejected.
-		//    GenerateRecoveryKeys persists the recovery METADATA before the
-		//    distributor runs, so after the officers rejection above the
-		//    daemon carries a 2-of-3 recovery meta with NO distributed
-		//    shares: bogus share values fail the Shamir combine ("failed to
-		//    combine shares"). A daemon whose generate never persisted meta
-		//    would reject with "recovery keys not found" instead — both are
-		//    canonical daemon-side rejections proving the verb dispatched.
-		runner.RunAndAssert(BarrierSealAssumeYesCommand())
-		stdout, stderr, err = runner.Run(BarrierRecoveryRecoverCommand([]string{"key-a", "key-b"}))
-		combined = stdout + stderr
-		require.Errorf(t, err,
-			"recovery recover without distributed recovery keys must be rejected: stdout=%s stderr=%s",
-			stdout, stderr)
-		recoverRejected := strings.Contains(combined, "failed to combine shares") ||
-			strings.Contains(combined, "recovery keys not found") ||
-			strings.Contains(combined, "qrdb_barrier_recovery_recover")
-		assert.Truef(t, recoverRejected,
-			"recovery recover must surface a canonical daemon-side rejection: stdout=%s stderr=%s",
 			stdout, stderr)
 	})
 }
@@ -1883,17 +1653,6 @@ func TestBarrierRecovery_GenerateValidation(t *testing.T) {
 		require.Errorf(t, err, "recovery generate with threshold=1 must fail")
 		assert.Containsf(t, stdout+stderr, "--threshold must be >= 2",
 			"canonical threshold-validation error missing: %s", stdout+stderr)
-	})
-}
-
-// TestBarrierRecovery_RecoverValidation asserts the "at least one share"
-// rule.
-func TestBarrierRecovery_RecoverValidation(t *testing.T) {
-	runForBarrierTransports(t, "RecoverValidation", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-		stdout, stderr, err := runner.Run(BarrierRecoveryRecoverNoSharesCommand())
-		require.Errorf(t, err, "recovery recover with no shares must fail")
-		assert.Containsf(t, stdout+stderr, "one of --share (repeatable) or --shares-file is required",
-			"canonical missing-share error missing: %s", stdout+stderr)
 	})
 }
 

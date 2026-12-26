@@ -1170,6 +1170,12 @@ func TestConcurrent_GetNeverObservesZeroedMaterial(t *testing.T) {
 				// Left in place for the cleanup goroutine to expire, or for
 				// the next iteration's Put to replace.
 			}
+
+			// Yield so the readers run between publishes. Under
+			// GOMAXPROCS=1 (the Makefile's TEST_CPU_ENV) a writer that never
+			// yields runs until preempted, and the readers then land too few
+			// hits to meet minHits before maxIterations ends the loop.
+			runtime.Gosched()
 		}
 	}()
 

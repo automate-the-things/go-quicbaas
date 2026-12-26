@@ -20,6 +20,8 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -40,6 +42,7 @@ func TestNewCAService_IssuesThroughTheProductPath(t *testing.T) {
 	}
 
 	resp, err := svc.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
+		TenantID:     qrdbsdk.SystemTenantID,
 		CommonName:   "node.example",
 		Organization: "Fixtures",
 		SANs:         []string{"DNS:node.example", "IP:127.0.0.1"},
@@ -85,7 +88,7 @@ func TestNewCAService_StampsTheTenantSPIFFESAN(t *testing.T) {
 
 	resp, err := svc.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
 		Profile:      "client",
-		CommonName:   "admin@fixtures.test",
+		CommonName:   "admin",
 		ValidityDays: 30,
 		TenantID:     "system",
 	})
@@ -101,7 +104,9 @@ func TestNewCAService_StampsTheTenantSPIFFESAN(t *testing.T) {
 		t.Fatalf("parse issued certificate: %v", err)
 	}
 
-	want := "spiffe://fixtures.test/tenant/system/user/admin@fixtures.test"
+	// The SAN names the tenant, the principal kind and the CN: a CN must be a
+	// valid SPIFFE path segment.
+	want := "spiffe://system/user/admin"
 	var got []string
 	for _, u := range cert.URIs {
 		got = append(got, u.String())

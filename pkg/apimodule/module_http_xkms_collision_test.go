@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -48,7 +49,7 @@ var declaredModuleRouteOverlaps []string
 // TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision is the
 // P3.3/host-wiring acceptance test: it proves quicbaas's own ServiceModule
 // and go-xkms's ServiceModule register their REST surfaces onto ONE shared
-// qrdbsdk.ModuleHTTPRegistrar without either module claiming the same
+// qrdbserver.ModuleHTTPRegistrar without either module claiming the same
 // (method, pattern) pair the other already owns, AND that the xkms module
 // actually registers its own routes now that go-xkms v0.7.1-alpha's Host
 // self-build options are wired (xkmssdk.WithServiceModuleQRDBClient /
@@ -133,10 +134,13 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 	// through record with the given module name attributed, mirroring
 	// go-qrdb's own HTTPRegistrar wiring (pkg/apimodule/module.go
 	// NewHTTPRegistrar) without needing a live server's permission registry.
-	registerFor := func(mod string, register func(*qrdbsdk.ModuleHTTPRegistrar)) {
+	registerFor := func(mod string, register func(*qrdbserver.ModuleHTTPRegistrar)) {
 		router := chi.NewRouter()
-		reg := qrdbsdk.NewModuleHTTPRegistrar(router,
+		reg := qrdbserver.NewModuleHTTPRegistrar(router,
 			func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
+				record(mod, method, pattern)
+			},
+			func(method, pattern string, _ http.HandlerFunc) {
 				record(mod, method, pattern)
 			},
 			func(method, pattern string, _ http.HandlerFunc) {
@@ -192,9 +196,7 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 		{"GET", "/api/v1/barrier/status"},
 		{"POST", "/api/v1/barrier/unseal"},
 		{"POST", "/api/v1/barrier/seal"},
-		{"POST", "/api/v1/barrier/rekey"},
 		{"POST", "/api/v1/barrier/recovery/generate"},
-		{"POST", "/api/v1/barrier/root-token"},
 	} {
 		key := want.method + " " + want.pattern
 		got, ok := registered[key]
@@ -202,20 +204,25 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 		require.Equal(t, "quicbaas", got.module,
 			"%s must be owned by the quicbaas module (go-qrdb barrier), not %q", key, got.module)
 	}
+	// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+	// v0.58.7, which no longer serves the barrier rekey and root-token
+	// verbs; quicbaas mounts neither, so neither module may claim them (an
+	// xkms registration would answer them with its unconfigured barrier).
+	for _, key := range []string{"POST /api/v1/barrier/rekey", "POST /api/v1/barrier/root-token"} {
+		got, ok := registered[key]
+		require.False(t, ok, "%s is no longer a barrier verb, yet module %q serves it", key, got.module)
+	}
 
-	// go-xkms v0.30 registers GET /api/v1/cluster/status too. The composed
-	// node's cluster view is quicbaas's: its handler reports every hosted
-	// shard in the shape the quicbaas SDK and UI decode, so the composer
-	// hands it to quicbaas explicitly. /api/v1/cluster/members has no
-	// quicbaas counterpart and must stay with xkms — the exclusion is exact,
-	// not a subtree.
+	// The composed node's cluster view is quicbaas's: its handler reports
+	// every hosted shard in the shape the quicbaas SDK and UI decode. go-xkms
+	// registers no /api/v1/cluster/ route since v0.51, so nothing else claims
+	// it.
 	clusterStatus, ok := registered["GET /api/v1/cluster/status"]
 	require.True(t, ok, "the composed unified surface must serve GET /api/v1/cluster/status")
 	require.Equal(t, "quicbaas", clusterStatus.module,
 		"GET /api/v1/cluster/status must be owned by the quicbaas module, not %q", clusterStatus.module)
 	clusterMembers, ok := registered["GET /api/v1/cluster/members"]
-	require.True(t, ok, "the xkms cluster members route must stay mounted")
-	require.Equal(t, "xkms", clusterMembers.module)
+	require.False(t, ok, "no module may register GET /api/v1/cluster/members, yet module %q does", clusterMembers.module)
 
 	// The tenant control plane, per-tenant barrier included, is quicbaas's.
 	// xkms's copies are always 501 on a host and must not be mounted.
@@ -223,10 +230,9 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 	require.True(t, ok, "the composed unified surface must serve the tenant barrier status")
 	require.Equal(t, "quicbaas", tenantBarrier.module)
 
-	// The backup surface is quicbaas's (go-xkms v0.47 registers its own
-	// node-backup table on the same paths for xkmsd). Every backup route the
-	// composed node serves must be quicbaas's, including the two xkms-only
-	// shapes that would otherwise sit beside it with a different wire shape.
+	// The backup surface is quicbaas's. go-xkms no longer registers a backup
+	// route in a host composition; every backup route the composed node serves must still be
+	// quicbaas's.
 	for key, o := range registered {
 		if strings.HasPrefix(strings.SplitN(key, " ", 2)[1], "/api/v1/backups") {
 			require.Equal(t, "quicbaas", o.module, "%s must be owned by the quicbaas module", key)
@@ -265,10 +271,11 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 
 // TestRouteExcludingModule_XKMSBarrierCollisionIsReal is the non-vacuousness
 // proof for the wrapper above: registered WITHOUT the composer's route
-// precedence, the go-xkms module claims GET /api/v1/cluster/status and the
-// /api/v1/tenants/ and /api/v1/backups/ subtrees, which the quicbaas module
-// also serves, and
-// co-hosting both unwrapped resolves those paths to xkms's handlers.
+// precedence, the go-xkms module claims the /api/v1/tenants/ subtree, which
+// the quicbaas module also serves, and co-hosting both unwrapped resolves
+// those paths to xkms's handlers.
+// It also pins that go-xkms claims no /api/v1/cluster/ or /api/v1/backups
+// route, so neither exclusion is needed.
 //
 // It also pins that go-xkms no longer claims the canonical /api/v1/barrier/*
 // surface (the server-side half of go-quicbaas#405): that exclusion was
@@ -288,15 +295,19 @@ func TestRouteExcludingModule_XKMSBarrierCollisionIsReal(t *testing.T) {
 		require.False(t, strings.HasPrefix(pattern, "/api/v1/barrier/"),
 			"the unwrapped xkms module claims %s; the /api/v1/barrier/ exclusion must come back", key)
 	}
-	require.Contains(t, raw, "GET /api/v1/cluster/status",
-		"sanity: the unwrapped xkms module must still claim the cluster status route; "+
-			"if go-xkms has since dropped it, its exclusion is redundant and should go")
-	require.Contains(t, raw, "GET /api/v1/tenants/{tenantID}/barrier/status",
-		"sanity: the unwrapped xkms module must still claim the tenant barrier status route; "+
+	for key := range raw {
+		pattern := strings.SplitN(key, " ", 2)[1]
+		require.False(t, strings.HasPrefix(pattern, "/api/v1/cluster/"),
+			"the unwrapped xkms module claims %s; if it claims a cluster route again, its exclusion must come back", key)
+	}
+	require.Contains(t, raw, "GET /api/v1/tenants/{tenantID}",
+		"sanity: the unwrapped xkms module must still claim the tenant routes; "+
 			"if go-xkms has since dropped its tenant routes, the tenant exclusion is redundant and should go")
-	require.Contains(t, raw, "POST /api/v1/backups",
-		"sanity: the unwrapped xkms module must still claim the backup routes; "+
-			"if go-xkms has since dropped them, the backup exclusion is redundant and should go")
+	for key := range raw {
+		pattern := strings.SplitN(key, " ", 2)[1]
+		require.False(t, pattern == "/api/v1/backups" || strings.HasPrefix(pattern, "/api/v1/backups/"),
+			"the unwrapped xkms module claims %s; if it claims a backup route again, its exclusion must come back", key)
+	}
 
 	hosted, err := NewRouteExcludingModule(xkmsModule, XKMSRouteExclusions)
 	require.NoError(t, err)
@@ -304,8 +315,7 @@ func TestRouteExcludingModule_XKMSBarrierCollisionIsReal(t *testing.T) {
 
 	for key := range raw {
 		pattern := strings.SplitN(key, " ", 2)[1]
-		if pattern == "/api/v1/cluster/status" || strings.HasPrefix(pattern, "/api/v1/tenants/") ||
-			pattern == "/api/v1/backups" || strings.HasPrefix(pattern, "/api/v1/backups/") {
+		if strings.HasPrefix(pattern, "/api/v1/tenants/") {
 			require.NotContains(t, filtered, key,
 				"the route-precedence wrapper must drop the xkms module's %s registration", key)
 			continue
@@ -399,15 +409,15 @@ func TestRouteExcludingModule_ForwardsEveryOtherHook(t *testing.T) {
 	require.NoError(t, hosted.Stop(context.Background()))
 	require.True(t, inner.stopped)
 
-	permissioner, ok := hosted.(qrdbsdk.ModuleMCPToolPermissioner)
+	permissioner, ok := hosted.(qrdbserver.ModuleMCPToolPermissioner)
 	require.True(t, ok)
 	require.Equal(t, inner.permissions, permissioner.MCPToolPermissions())
 
-	lister, ok := hosted.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	lister, ok := hosted.(qrdbserver.ModuleGRPCPublicMethodLister)
 	require.True(t, ok)
 	require.Equal(t, inner.publicGRPC, lister.PublicGRPCMethods())
 
-	fallback, ok := hosted.(qrdbsdk.ModuleAuthFallback)
+	fallback, ok := hosted.(qrdbserver.ModuleAuthFallback)
 	require.True(t, ok)
 	identity, err := fallback.AuthenticateHTTP(nil)
 	require.Nil(t, identity)
@@ -422,11 +432,14 @@ func TestRouteExcludingModule_ForwardsEveryOtherHook(t *testing.T) {
 
 // collectModuleRoutes registers a module's HTTP surface into a recording
 // registrar and returns the "METHOD /pattern" keys it claimed.
-func collectModuleRoutes(t *testing.T, register func(*qrdbsdk.ModuleHTTPRegistrar)) map[string]struct{} {
+func collectModuleRoutes(t *testing.T, register func(*qrdbserver.ModuleHTTPRegistrar)) map[string]struct{} {
 	t.Helper()
 	claimed := map[string]struct{}{}
-	reg := qrdbsdk.NewModuleHTTPRegistrar(chi.NewRouter(),
+	reg := qrdbserver.NewModuleHTTPRegistrar(chi.NewRouter(),
 		func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
+			claimed[method+" "+pattern] = struct{}{}
+		},
+		func(method, pattern string, _ http.HandlerFunc) {
 			claimed[method+" "+pattern] = struct{}{}
 		},
 		func(method, pattern string, _ http.HandlerFunc) {
@@ -440,7 +453,7 @@ func collectModuleRoutes(t *testing.T, register func(*qrdbsdk.ModuleHTTPRegistra
 // bareModule is a ServiceModule with none of the optional qrdb SDK
 // extensions, used to prove the wrapper refuses to answer for declarations a
 // module never made.
-type bareModule struct{ qrdbsdk.BaseModule }
+type bareModule struct{ qrdbserver.BaseModule }
 
 // Name identifies the bare module.
 func (bareModule) Name() string { return "bare" }
@@ -454,7 +467,7 @@ type routeTableModule struct {
 }
 
 // RegisterHTTP registers every pattern, alternating Handle and HandlePublic.
-func (m *routeTableModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *routeTableModule) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	noop := func(http.ResponseWriter, *http.Request) {}
 	for i, pattern := range m.patterns {
 		if i%2 == 0 {
@@ -493,7 +506,7 @@ func (m *recordingModule) RegisterGRPC(grpc.ServiceRegistrar) { m.grpcRegistered
 func (m *recordingModule) RegisterQUIC(grpc.ServiceRegistrar) { m.quicRegistered = true }
 
 // RegisterHTTP records the forwarded HTTP hook.
-func (m *recordingModule) RegisterHTTP(*qrdbsdk.ModuleHTTPRegistrar) { m.httpRegistered = true }
+func (m *recordingModule) RegisterHTTP(*qrdbserver.ModuleHTTPRegistrar) { m.httpRegistered = true }
 
 // RegisterMCP records the forwarded MCP hook.
 func (m *recordingModule) RegisterMCP(*mcpserver.MCPServer) { m.mcpRegistered = true }

@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -53,10 +54,11 @@ import (
 //     and enclave-held shares made during the window survive into the full
 //     boot, exactly matching qrdb's node.ServeSealedWindow semantics).
 //  2. All five quicbaas transports come up serving ONLY the canonical
-//     sealed-window surface: each sealed-phase listener carries a
-//     constant-sealed probe plus the allowlist derived from the single
-//     table in pkg/api/sealedwindow, so nothing off-allowlist is reachable
-//     for the listener's whole lifetime. Authorization gates are NOT
+//     sealed-window surface: each sealed-phase listener carries go-qrdb's
+//     sealed-window listener gate over the barrier's live state, plus the
+//     allowlist derived from the single table in pkg/api/sealedwindow, so
+//     nothing off-allowlist is reachable while the barrier is sealed and
+//     nothing at all between the unseal and the listener's teardown. Authorization gates are NOT
 //     constructed in this phase — there is no OIDC provider yet — the
 //     sealed-window deny-everything-off-allowlist gate IS the control, and
 //     the allowlisted handlers enforce their own credentials (officer cert
@@ -118,22 +120,10 @@ func (e *SealedWindowShutdownError) Error() string {
 	return "sealed window: shutdown requested before the barrier was unsealed"
 }
 
-// constantSealedProbe always reports sealed. The sealed-PHASE listeners are
-// gated with this probe (rather than the live server probe) because they are
-// composed over the minimal sealed facade: the instant the barrier unseals
-// there is a window before the full service graph exists, and the sealed
-// listeners must keep everything off-allowlist unreachable until they are
-// torn down and replaced by the fully-wired transports.
-type constantSealedProbe struct{}
-
-// IsSealed implements the sealed-window probe contract.
-func (constantSealedProbe) IsSealed() bool { return true }
-
-// liveSealedWindowProbe reports the barrier's live state to a sealed-window
-// listener that has no authentication behind it (qrdb's sealed REST
-// handler). Unlike constantSealedProbe it turns unsealed the moment the
-// barrier unseals, so that listener refuses every request (503) between the
-// unseal and its teardown.
+// liveSealedWindowProbe reports the barrier's live state to the listeners of
+// the sealed window, which have no authentication behind them. It turns
+// unsealed the moment the barrier unseals, so those listeners refuse every
+// request between the unseal and their teardown.
 type liveSealedWindowProbe struct {
 	sealed func() bool
 }
@@ -147,6 +137,19 @@ func (p liveSealedWindowProbe) IsSealed() bool { return p.sealed() }
 func (s *Server) sealedWindowNodeSealed() bool {
 	node := s.getQRDBNode()
 	return node != nil && node.IsSealed()
+}
+
+// sealedListenerProbe returns the probe that gates every listener of the
+// current sealed window. The listeners share one probe because it also carries
+// the window's admission: a verb that unseals the barrier runs alone, so no
+// transport serves an anonymous request against a barrier another transport
+// has just unsealed. stopSealedTransports drops it with the window.
+func (s *Server) sealedListenerProbe() qrdbsdksrv.SealedWindowListenerProbe {
+	if s.sealedWindowGateProbe == nil {
+		s.sealedWindowGateProbe = qrdbsdksrv.NewSealedWindowListenerProbe(
+			liveSealedWindowProbe{sealed: s.sealedWindowNodeSealed}, s.qrdbCeremonyServicer())
+	}
+	return s.sealedWindowGateProbe
 }
 
 // newSealedWindowClient composes the in-process qrdb SDK client for the
@@ -172,6 +175,16 @@ func newSealedWindowClient(s *Server, cs *CeremonyServices) (*qrdbsdk.Client, er
 	// the SAME backend the node verifies post-unseal.
 	if s.pinBackend != nil {
 		opts = append(opts, qrdbembedded.WithPINBackend(s.pinBackend))
+	}
+	// The first-boot ceremony runs on this client (in-process, as `quicbaasd
+	// init` does): hand it the node's late-bound ceremony CA, the same one the
+	// node itself holds, so Initialize self-issues the TLS identity and SPKI
+	// pin from the CA once one is bound. Without it the embedded transport
+	// passes a nil CA and a node with no server certificate of its own fails
+	// with ceremony.NoServerCertificateError. Checked as the concrete pointer
+	// so a nil wrapper never reaches the transport as a non-nil interface.
+	if s.ceremonyCA != nil {
+		opts = append(opts, qrdbembedded.WithCeremonyCA(s.ceremonyCA))
 	}
 	tp, err := qrdbembedded.New(
 		newSealedKVServicerProxy(s),
@@ -236,41 +249,8 @@ func (s *Server) runSealedWindow() error {
 	s.logger.Warn("Embedded qrdb node booted SEALED: entering sealed-window mode. " +
 		"Only barrier/ceremony/health verbs are reachable until the barrier is unsealed.")
 
-	// 1. Wire the node's own seal-layer services. These are the instances
-	// the node reuses when Unseal completes the boot, so ceremony enclave
-	// state made during the window survives into the full boot.
-	svcs := s.getQRDBNode().Services()
-	if svcs == nil || svcs.Barrier == nil || svcs.Ceremony == nil || svcs.Credential == nil {
-		return &SealedWindowBootError{Stage: "node seal services"}
-	}
-	s.ceremonyServices = &CeremonyServices{
-		Barrier:    svcs.Barrier,
-		Credential: s.guardCredentialServicer(svcs.Credential),
-		Ceremony:   svcs.Ceremony,
-	}
-	s.publishBarrierServicer(svcs.Barrier)
-	s.publishCredentialServicer(svcs.Credential)
-
-	client, err := newSealedWindowClient(s, s.ceremonyServices)
-	if err != nil {
-		return err
-	}
-	s.sealedWindowClient = client
-
-	// 2. Compose the minimal facade and bring up all five transports with
-	// the constant-sealed gates.
-	facade, _, err := s.buildSealedWindowFacade()
-	if err != nil {
-		_ = s.stopSealedTransports() // abort path: the causal error wins; failures are Warn-logged inside
-		return err
-	}
-	s.sealedWindowFacade = facade
-
-	if err := s.startSealedGRPCServer(); err != nil {
-		_ = s.stopSealedTransports() // abort path: the causal error wins; failures are Warn-logged inside
-		return err
-	}
-	if err := s.startSealedRESTServer(); err != nil {
+	// 1-2. Bring the sealed-phase listeners up.
+	if err := s.serveSealedWindow(); err != nil {
 		_ = s.stopSealedTransports() // abort path: the causal error wins; failures are Warn-logged inside
 		return err
 	}
@@ -328,6 +308,45 @@ func (s *Server) runSealedWindow() error {
 	return nil
 }
 
+// serveSealedWindow wires the sealed node's own services and brings up the
+// sealed-phase listeners over them. On an error the caller releases what was
+// started with stopSealedTransports.
+func (s *Server) serveSealedWindow() error {
+	// 1. Wire the node's own seal-layer services. These are the instances
+	// the node reuses when Unseal completes the boot, so ceremony enclave
+	// state made during the window survives into the full boot.
+	svcs := s.getQRDBNode().Services()
+	if svcs == nil || svcs.Barrier == nil || svcs.Ceremony == nil || svcs.Credential == nil {
+		return &SealedWindowBootError{Stage: "node seal services"}
+	}
+	s.ceremonyServices = &CeremonyServices{
+		Barrier:    svcs.Barrier,
+		Credential: s.guardCredentialServicer(svcs.Credential),
+		Ceremony:   svcs.Ceremony,
+	}
+	s.publishBarrierServicer(svcs.Barrier)
+	s.publishCredentialServicer(svcs.Credential)
+
+	client, err := newSealedWindowClient(s, s.ceremonyServices)
+	if err != nil {
+		return err
+	}
+	s.sealedWindowClient = client
+
+	// 2. Compose the minimal facade and bring up all five transports with
+	// the sealed-window listener gates.
+	facade, _, err := s.buildSealedWindowFacade()
+	if err != nil {
+		return err
+	}
+	s.sealedWindowFacade = facade
+
+	if err := s.startSealedGRPCServer(); err != nil {
+		return err
+	}
+	return s.startSealedRESTServer()
+}
+
 // awaitUnseal polls the node's sealed state until it reports unsealed or
 // shutdown is requested. Channel-based (ticker + shutdownChan select), no
 // sleeps.
@@ -350,14 +369,14 @@ func (s *Server) awaitUnseal() error {
 // startSealedGRPCServer brings up the sealed-phase gRPC server on the same
 // TCP + Unix listeners the full boot will use, serving ONLY the qrdb.v1
 // composition surface and the quicbaas Barrier / Ceremony mirrors behind the
-// canonical sealed-window interceptors (qrdb's own interceptors, consumed
-// via the SDK re-export). The Unix-over-gRPC transport shares the server,
+// sealed-window listener interceptors (qrdb's own interceptors, consumed via
+// the SDK re-export), which refuse every method once the barrier unseals. The Unix-over-gRPC transport shares the server,
 // so this single bring-up covers both.
 func (s *Server) startSealedGRPCServer() error {
 	creds := grpcapi.ServerTLSCredentialsFromConfig(s.tlsConfig)
 
 	allow := sealedwindow.GRPCFullMethodAllowlist()
-	probe := constantSealedProbe{}
+	probe := s.sealedListenerProbe()
 
 	grpcOpts := []ggrpc.ServerOption{
 		ggrpc.Creds(creds),
@@ -375,13 +394,13 @@ func (s *Server) startSealedGRPCServer() error {
 			grpcapi.UnaryTimeoutInterceptor(30*time.Second),
 			grpcapi.UnaryLoggingInterceptor(s.logger),
 			grpcapi.UnaryRecoveryInterceptor(s.logger),
-			qrdbsdk.SealedWindowUnaryInterceptor(probe, allow),
+			qrdbsdksrv.SealedWindowListenerUnaryInterceptor(probe, allow),
 			s.qrdbSealSOPINInterceptor(),
 		),
 		ggrpc.ChainStreamInterceptor(
 			grpcapi.StreamLoggingInterceptor(s.logger),
 			grpcapi.StreamRecoveryInterceptor(s.logger),
-			qrdbsdk.SealedWindowStreamInterceptor(probe, allow),
+			qrdbsdksrv.SealedWindowListenerStreamInterceptor(probe, allow),
 		),
 	}
 
@@ -475,6 +494,7 @@ func (s *Server) stopSealedTransports() error {
 		}
 		s.sealedWindowClient = nil
 	}
+	s.sealedWindowGateProbe = nil
 	// The full boot's startService rewires ceremonyServices from the node.
 	s.ceremonyServices = nil
 	s.publishBarrierServicer(nil)

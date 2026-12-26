@@ -218,12 +218,12 @@ type reachedBatchService struct {
 	reached bool
 }
 
-func (s *reachedBatchService) Execute(_ context.Context, ops []qrdbservice.Op) ([]qrdbservice.OpResponse, error) {
+func (s *reachedBatchService) Execute(_ context.Context, ops []qrdbservice.Op) (*qrdbservice.BatchResponse, error) {
 	s.reached = true
-	return make([]qrdbservice.OpResponse, len(ops)), nil
+	return &qrdbservice.BatchResponse{Responses: make([]qrdbservice.OpResponse, len(ops))}, nil
 }
 
-func (s *reachedBatchService) ExecuteWithMode(ctx context.Context, ops []qrdbservice.Op, _ qrdbsdk.WriteMode) ([]qrdbservice.OpResponse, error) {
+func (s *reachedBatchService) ExecuteWithMode(ctx context.Context, ops []qrdbservice.Op, _ qrdbsdk.WriteMode) (*qrdbservice.BatchResponse, error) {
 	return s.Execute(ctx, ops)
 }
 

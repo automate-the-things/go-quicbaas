@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"io"
 	"net"
@@ -24,7 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry/distribution"
 )
 
-const ociTestSPIFFE = "spiffe://example.test/tenant/t1/svc/oci"
+const ociTestSPIFFE = "spiffe://t1/svc/oci"
 
 // ociWorkloadIdentity is the registry's IdentityFunc pinned to the test
 // trust domain.
@@ -43,7 +44,10 @@ func ociPeerContext(t *testing.T, verified bool) context.Context {
 	if verified {
 		u, err := url.Parse(ociTestSPIFFE)
 		require.NoError(t, err)
-		leaf := &x509.Certificate{URIs: []*url.URL{u}}
+		leaf := &x509.Certificate{
+			Subject: pkix.Name{OrganizationalUnit: []string{"t1"}},
+			URIs:    []*url.URL{u},
+		}
 		p.AuthInfo = credentials.TLSInfo{State: tls.ConnectionState{
 			HandshakeComplete: true,
 			PeerCertificates:  []*x509.Certificate{leaf},

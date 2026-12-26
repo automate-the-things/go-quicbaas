@@ -197,11 +197,13 @@ func acmeVerifyDNS01(resolver *net.Resolver, _ quicbaas.ACMECertificateAuthority
 	return quicbaas.ACMEVerifyDNS01(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
 }
 
-// acmeVerifyEndorse01 adapts the SDK endorse-01 verifier, which takes no CA
-// handle (issuance is gated by External Account Binding, not by this check).
-func acmeVerifyEndorse01(resolver *net.Resolver, _ quicbaas.ACMECertificateAuthority,
-	authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
-	return quicbaas.ACMEVerifyEndorse01(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
+// acmeVerifyEndorse01 is the endorse-01 entry of the challenge map. It checks
+// nothing and returns nil: endorse-01 is authorized server-side by the
+// account's External Account Binding, and this entry exists only because the
+// challenge map needs a non-nil verifier for every type it serves.
+func acmeVerifyEndorse01(_ *net.Resolver, _ quicbaas.ACMECertificateAuthority,
+	_, _, _, _ string) error {
+	return nil
 }
 
 // acmeVerifyEnroll01 adapts the SDK enroll-01 verifier, which needs the CA to

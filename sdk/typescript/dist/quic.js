@@ -170,14 +170,11 @@ export class QuicBarrierClient {
     async initialize(_req) { return frameOnly('barrier', 'initialize'); }
     async unseal(_req) { return frameOnly('barrier', 'unseal'); }
     async seal(_req) { return frameOnly('barrier', 'seal'); }
-    async unsealWithShare(_req) { return frameOnly('barrier', 'unsealWithShare'); }
-    async unsealWithShares(_req) { return frameOnly('barrier', 'unsealWithShares'); }
-    async rekey(_req) { return frameOnly('barrier', 'rekey'); }
+    async quorumBegin(_req) { return frameOnly('barrier', 'quorumBegin'); }
+    async quorumSubmit(_req) { return frameOnly('barrier', 'quorumSubmit'); }
     async generateRecoveryKeys(_req) { return frameOnly('barrier', 'generateRecoveryKeys'); }
-    async recoverWithKeys(_req) { return frameOnly('barrier', 'recoverWithKeys'); }
     async deleteRecoveryKeys() { return frameOnly('barrier', 'deleteRecoveryKeys'); }
     async recoveryStatus() { return frameOnly('barrier', 'recoveryStatus'); }
-    async generateRootToken(_req) { return frameOnly('barrier', 'generateRootToken'); }
     async enableEncryption(_req) { return frameOnly('barrier', 'enableEncryption'); }
 }
 // QuicCeremonyClient refuses every verb: go-qrdb serves ceremony.* on the QUIC

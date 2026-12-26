@@ -14,7 +14,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 )
 
 // phaseClock records how long each tenant-create phase took.
@@ -99,7 +98,7 @@ func TestTenantCreateTiming_Standalone(t *testing.T) {
 		QRDBTenantProvisioner: newQRDBTenantProvisionerAdapter(svcs.Tenant), clock: clock,
 	})
 	tm.SetRoleSeeder(&timedRoleSeeder{
-		TenantRoleSeeder: qrdbadapter.WrapRole(srv.iamComponents.GetIdentityStore()), clock: clock,
+		TenantRoleSeeder: wrapSystemRoles(srv.iamComponents.GetIdentityStore()), clock: clock,
 	})
 	if srv.promptSeeder != nil {
 		tm.SetPromptSeeder(&timedPromptSeeder{TenantPromptSeeder: srv.promptSeeder, clock: clock})

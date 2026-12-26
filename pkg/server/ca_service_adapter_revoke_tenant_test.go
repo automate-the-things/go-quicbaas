@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/certsubject"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -176,10 +178,12 @@ func TestCAServiceAdapter_SignCSRRecordsTenantWithoutTrustDomain(t *testing.T) {
 		name     string
 		tenantID string
 		profile  string
+		refused  bool
 	}{
 		{name: "tenant with a profile", tenantID: "acme", profile: "client"},
 		{name: "tenant without a profile", tenantID: "acme"},
-		{name: "no tenant", tenantID: ""},
+		// maintainer decision 2026-12-11: a CA request with no tenant is refused.
+		{name: "no tenant", tenantID: "", refused: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -188,6 +192,13 @@ func TestCAServiceAdapter_SignCSRRecordsTenantWithoutTrustDomain(t *testing.T) {
 				Profile:  tt.profile,
 				TenantID: tt.tenantID,
 			})
+			if tt.refused {
+				assertCARefusesNoTenant(t, err)
+				if resp != nil && len(resp.CertificatePEM) != 0 {
+					t.Fatalf("SignCSR without a tenant returned a certificate")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("SignCSR: %v", err)
 			}
@@ -221,9 +232,16 @@ func TestCAServiceAdapter_SignCSRPEMRecordsCallerTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignCSRPEM(tenant): %v", err)
 	}
-	defaultPEM, _, err := adapter.SignCSRPEM(context.Background(), newCSR(t, "default-host"))
+	// maintainer decision 2026-12-11: a CA request with no tenant is refused,
+	// and the system names its own tenant.
+	refusedPEM, _, err := adapter.SignCSRPEM(context.Background(), newCSR(t, "untenanted-host"))
+	assertCARefusesNoTenant(t, err)
+	if len(refusedPEM) != 0 {
+		t.Fatalf("SignCSRPEM(no tenant) returned a certificate")
+	}
+	defaultPEM, _, err := adapter.SignCSRPEM(tenantctx.WithSystem(context.Background()), newCSR(t, "default-host"))
 	if err != nil {
-		t.Fatalf("SignCSRPEM(no tenant): %v", err)
+		t.Fatalf("SignCSRPEM(system): %v", err)
 	}
 	leaf := parseLeaf(t, tenantPEM)
 	defaultLeaf := parseLeaf(t, defaultPEM)
@@ -249,5 +267,17 @@ func TestCAServiceAdapter_SignCSRPEMRecordsCallerTenant(t *testing.T) {
 	}
 	if !resp.Success {
 		t.Fatalf("RevokeCertificate success = false")
+	}
+}
+
+// assertCARefusesNoTenant requires the CA's refusal of a request that names
+// no tenant (maintainer decision 2026-12-11).
+func assertCARefusesNoTenant(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("CA issued a certificate for a request with no tenant, want %q", certsubject.ErrTenantRequired)
+	}
+	if !errors.Is(err, certsubject.ErrTenantRequired) && !strings.Contains(err.Error(), certsubject.ErrTenantRequired.Error()) {
+		t.Fatalf("CA error = %v, want %q", err, certsubject.ErrTenantRequired)
 	}
 }
