@@ -19,6 +19,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -59,7 +60,7 @@ type Profile interface {
 
 	// Modules are the capability modules the profile serves. They are mounted
 	// on the node whether or not the profile is enabled.
-	Modules() []qrdbsdk.ServiceModule
+	Modules() []qrdbsdksrv.ServiceModule
 
 	// Start runs the profile over the started engine, before interrupted jobs
 	// are recovered. An error stops the server's start.
