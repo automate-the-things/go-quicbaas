@@ -23,6 +23,7 @@ short run: each pull request runs every job on every package.
 | Suite (ci.yml job) | Short pull request run | `ci:full` pull request | `merge_group` | Push to main | Nightly |
 |---|---|---|---|---|---|
 | Architecture gate and CI script tests (`preflight`) | Yes | Yes | Yes | Yes | No |
+| CI template tests that need PyYAML (`template-tests`) | Yes | Yes | Yes | Yes | No |
 | Format, naming, actionlint, golangci-lint (`lint`) | Affected packages | Affected packages | Yes | Yes | No |
 | secure-analyzer, unit tag sets (`lint-secure-analyzer`) | No | Yes | Yes | Yes | No |
 | go vet, secure-analyzer integration and self-test (`lint-vet`) | No | Yes | Yes | Yes | No |
@@ -39,14 +40,18 @@ short run: each pull request runs every job on every package.
 | FIPS, tenant barrier, Go SDK integration, three-node deployment proof, scans (`nightly.yml`) | No | No | No | No | Yes |
 
 - **Paths.** On a pull request a job also skips when the diff cannot reach it: a
-  short run of a docs-only change holds `preflight`, `lint` and `gitleaks` only.
+  short run of a docs-only change holds `preflight`, `template-tests`, `lint` and
+  `gitleaks` only.
   "Affected packages" are the changed packages and those that import them. A
   change that the selection cannot place runs every package.
+- **Docs-only push.** A push to main that changes documentation only runs only
+  the docs checks: `preflight`, `template-tests` and `lint`, which there runs no
+  toolchain stage. Every other suite skips.
 - **Proof.** A `merge_group` run skips a job that already passed in full on the
   same tree in the pull request's run. A job that ran on a selection is never
-  such a proof, and `lint-secure-analyzer`, `lint-vet` and
+  such a proof, and `template-tests`, `lint-secure-analyzer`, `lint-vet` and
   `containerruntime-integration` always run. A push to main skips every suite but
-  `preflight` when the `merge_group` run of the same commit passed.
+  `preflight` and `template-tests` when the `merge_group` run of the same commit passed.
 
 ## Integration-tagged tests outside `test/integration`
 
