@@ -5,5 +5,6 @@
 
 ### Fixed
 
-- A parameters call without an authenticated caller, and a secrets call that names a tenant and has none, are refused as unauthorized before a store is opened (#2833).
+- A parameters or secrets call without an authenticated caller is refused as unauthorized before a store is opened. This includes a secrets call made through the embedded client, which must carry an identity also for a platform secret (#2833).
+- The node's own background work reads and writes the credentials of the pooled provider accounts (#2833).
 - A sealed tenant's parameters and secrets are refused while it is sealed, and never read from or written to the shared store (#2833).
