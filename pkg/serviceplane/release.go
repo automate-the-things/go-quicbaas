@@ -166,6 +166,15 @@ func (k Keyring) VerifyRelease(sr *SignedRelease) (*Release, error) {
 	if err := probe.Manifest.refuse(); err != nil {
 		return nil, err
 	}
+	var health struct {
+		Manifest healthNulls `json:"manifest"`
+	}
+	if err := json.Unmarshal(sr.Payload, &health); err != nil {
+		return nil, &ReleaseError{Field: "release", Reason: "does not decode: " + err.Error()}
+	}
+	if err := health.Manifest.refuse(); err != nil {
+		return nil, err
+	}
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}

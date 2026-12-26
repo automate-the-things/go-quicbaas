@@ -111,3 +111,42 @@ func TestNewObjectStoreResolver_UnresolvedPrimaryRefused(t *testing.T) {
 	var unresolvedErr *config.PrimaryBackendUnresolvedError
 	require.True(t, errors.As(err, &unresolvedErr), "got %v", err)
 }
+
+// TestStartCatalogManager_EnabledWithoutBackendsStartsDefault pins the start of
+// a node that only turns object storage on (as a node configured by
+// environment does): the catalog manager creates the "default" memory backend,
+// registers it, and resolves it as the primary backend.
+func TestStartCatalogManager_EnabledWithoutBackendsStartsDefault(t *testing.T) {
+	useMemoryCatalogKV(t)
+
+	cfg := createTestConfig(t)
+	t.Cleanup(func() { cleanupTestData(t, cfg) })
+	cfg.ObjectStorage.Enabled = true
+	cfg.ObjectStorage.Backends = nil
+	cfg.ObjectStorage.PrimaryBackend = ""
+
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+
+	require.NoError(t, srv.startCatalogManager())
+	t.Cleanup(func() { stopCatalogComponents(t, srv) })
+
+	require.Contains(t, srv.config.ObjectStorage.Backends, "default")
+	assert.Equal(t, "memory", srv.config.ObjectStorage.Backends["default"].Type)
+
+	primary, err := srv.config.ObjectStorage.ResolvePrimaryBackend()
+	require.NoError(t, err)
+	assert.Equal(t, "default", primary)
+
+	require.NotNil(t, srv.catalogManager)
+	require.NotNil(t, srv.backendManager)
+	assert.Equal(t, []string{"default"}, srv.backendManager.ListBackends())
+	_, err = srv.backendManager.GetBackend("default")
+	require.NoError(t, err)
+
+	resolver, err := srv.newObjectStoreResolver()
+	require.NoError(t, err)
+	backend, err := resolver.ResolveBackend("tenant-a", 0)
+	require.NoError(t, err)
+	assert.Equal(t, "default", backend)
+}

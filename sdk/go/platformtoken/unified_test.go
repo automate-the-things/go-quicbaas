@@ -403,7 +403,7 @@ func TestCachedLiveness_KeyFallsBackToSubject(t *testing.T) {
 
 func TestIntrospectionLivenessChecker_ActiveAndInactive(t *testing.T) {
 	active := true
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			t.Errorf("expected POST, got %s", r.Method)
 		}
@@ -434,7 +434,7 @@ func TestIntrospectionLivenessChecker_ActiveAndInactive(t *testing.T) {
 
 func TestIntrospectionLivenessChecker_TransportFailures(t *testing.T) {
 	// 500 status.
-	srv500 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv500 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv500.Close()
@@ -446,7 +446,7 @@ func TestIntrospectionLivenessChecker_TransportFailures(t *testing.T) {
 	}
 
 	// Malformed body.
-	srvBad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srvBad := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("not-json"))
 	}))
@@ -460,7 +460,7 @@ func TestIntrospectionLivenessChecker_TransportFailures(t *testing.T) {
 
 func TestIntrospectionLivenessChecker_BasicAuthAndBearer(t *testing.T) {
 	var gotAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"active": true})

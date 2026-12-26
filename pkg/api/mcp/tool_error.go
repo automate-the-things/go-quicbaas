@@ -131,7 +131,9 @@ func toolErrorCode(err error) int {
 	if stderrors.As(err, &classified) {
 		return toolErrorCodeOf(classified.ErrorCode())
 	}
-	if fault, ok := orchestration.ClassifyAgentCatalogError(err); ok {
+	// The verb classifier, as REST and gRPC use: an Agent naming an account
+	// its tenant does not hold is not found, one of another tenant forbidden.
+	if fault, ok := orchestration.ClassifyAgentCatalogVerbError(err); ok {
 		return toolErrorCodeOf(agentCatalogClasses[fault])
 	}
 	if fault, ok := service.ClassifyPromptError(err); ok {

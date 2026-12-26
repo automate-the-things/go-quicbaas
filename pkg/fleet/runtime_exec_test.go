@@ -102,7 +102,7 @@ func TestExecSession_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 		SandboxPolicy:    orchestration.SandboxPolicyOptIn,
 		ContainerRuntime: agentRuntime,
 		MountPolicy:      &orchestration.MountPolicy{},
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestExecSession_RefusesWhatTheCallerDoesNotOwn(t *testing.T) {
 	hostProcess := &spawnBackend{}
 	bare, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": hostProcess}, SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		MountPolicy: &orchestration.MountPolicy{}, Logger: &testLogger{t: t},
+		MountPolicy: &orchestration.MountPolicy{}, Logger: newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatal(err)

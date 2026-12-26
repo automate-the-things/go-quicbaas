@@ -51,13 +51,13 @@ func newTestMaterializingSecrets(t *testing.T, central *fakeCentral) (*materiali
 		TenantID:   central.tenantID,
 		HTTPClient: central.server.Client(),
 		Tokens:     &staticTokenSource{},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewAccountAPIClient() error = %v", err)
 	}
 	cache := &accountCredentialCache{}
-	return newMaterializingSecrets(client, cache, &testLogger{t: t}), cache
+	return newMaterializingSecrets(client, cache, newTestLogger(t)), cache
 }
 
 // accountPath is the SecretsManager path for one account, built through the
@@ -596,7 +596,7 @@ func TestMaterializingSecrets_NeverLogsTheEnvelope(t *testing.T) {
 		TenantID:   central.tenantID,
 		HTTPClient: central.server.Client(),
 		Tokens:     &staticTokenSource{},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewAccountAPIClient() error = %v", err)

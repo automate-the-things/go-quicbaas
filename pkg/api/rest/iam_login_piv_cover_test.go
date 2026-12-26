@@ -107,8 +107,9 @@ func setupPIVFullHandler(t *testing.T, leaf *x509.Certificate, tenant string, re
 	if registerUser {
 		thumb := sha256.Sum256(leaf.Raw)
 		pivUser := &iam.User{
-			ID:       78,
-			TenantID: tenant,
+			ID:        78,
+			Lifecycle: iam.LifecycleActive,
+			TenantID:  tenant,
 			// A decoy PIV binding precedes the matching one so the lookup
 			// exercises multi-binding resolution (C1-D): the user is bound to
 			// more than one PIV cert and the presented cert matches the second.
@@ -196,6 +197,32 @@ func TestPIVLogin_Success(t *testing.T) {
 	assert.Equal(t, "auth.login.piv.success", audit.events[len(audit.events)-1].Action)
 }
 
+// TestPIVLogin_AccountThatCannotAuthenticateRefused proves a PIV login for a
+// bound account that cannot authenticate answers 401 and issues no token.
+func TestPIVLogin_AccountThatCannotAuthenticateRefused(t *testing.T) {
+	ca, caKey := pivLoginTestCA(t, "PIV Root CA")
+	leaf := pivSpiffeLeaf(t, ca, caKey, "tenant-piv")
+	vendorCA, vendorKey := pivLoginTestCA(t, "Yubico PIV Attestation Root")
+	attestation := pivSlotAttestationFor(t, leaf, vendorCA, vendorKey)
+	handler, audit, cleanup := setupPIVFullHandler(t, leaf, "tenant-piv", true)
+	defer cleanup()
+	trustPIVAttestationCA(t, handler, vendorCA)
+
+	svc, ok := handler.server.service.(*pivFullMockService)
+	require.True(t, ok, "service is %T", handler.server.service)
+	disabled := iam.LifecycleDisabled
+	_, err := svc.store.UpdateUser(context.Background(), "tenant-piv", 78, iam.UpdateUserOptions{Lifecycle: &disabled})
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	handler.PIVLogin(w, pivRequestWithChain(leaf, attestation))
+
+	require.Equal(t, http.StatusUnauthorized, w.Code, "body: %s", w.Body.String())
+	assert.NotContains(t, w.Body.String(), "access_token")
+	require.NotEmpty(t, audit.events)
+	assert.NotEqual(t, "auth.login.piv.success", audit.events[len(audit.events)-1].Action)
+}
+
 // TestPIVLogin_MultiBinding_ResolvesSecondBinding is the C1-D transport-level
 // regression: a user bound to more than one PIV certificate authenticates when
 // the presented cert matches a non-first binding. Before the CertBindings
@@ -260,8 +287,9 @@ func setupPIVFullHandlerSPKI(t *testing.T, leaf *x509.Certificate, tenant string
 	})
 
 	pivUser := &iam.User{
-		ID:       78,
-		TenantID: tenant,
+		ID:        78,
+		Lifecycle: iam.LifecycleActive,
+		TenantID:  tenant,
 		CertBindings: []qrdbsdk.CertBinding{
 			{Thumbprint: qrdbsdk.ComputeSPKIThumbprint(leaf), Kind: qrdbsdk.CertBindingPIVAttested},
 		},

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -273,6 +274,10 @@ func (h *IAMHandler) RegisterProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "client_id is required"))
 		return
 	}
+	if !validProviderJWKSURL(req.JWKSURL) {
+		RespondIAMError(w, r, http.StatusBadRequest, NewIAMAPIError(ErrBadRequest, "jwks_url must be an absolute https URL without user information or a fragment"))
+		return
+	}
 
 	// Get federation manager using iam.FederationManager interface
 	mgr, err := h.getIAMFederationManager(ctx)
@@ -294,6 +299,7 @@ func (h *IAMHandler) RegisterProvider(w http.ResponseWriter, r *http.Request) {
 		AuthURL:      req.AuthURL,
 		TokenURL:     req.TokenURL,
 		UserInfoURL:  req.UserInfoURL,
+		JWKSURL:      req.JWKSURL,
 		Scopes:       req.Scopes,
 		Created:      time.Now(),
 		Updated:      time.Now(),
@@ -454,6 +460,10 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "invalid JSON body"))
 		return
 	}
+	if req.JWKSURL != nil && !validProviderJWKSURL(*req.JWKSURL) {
+		RespondIAMError(w, r, http.StatusBadRequest, NewIAMAPIError(ErrBadRequest, "jwks_url must be an absolute https URL without user information or a fragment"))
+		return
+	}
 
 	// Get federation manager using iam.FederationManager interface
 	mgr, err := h.getIAMFederationManager(ctx)
@@ -508,6 +518,9 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.UserInfoURL != nil {
 		updated.UserInfoURL = *req.UserInfoURL
+	}
+	if req.JWKSURL != nil {
+		updated.JWKSURL = *req.JWKSURL
 	}
 	if req.Scopes != nil {
 		updated.Scopes = *req.Scopes
@@ -1009,4 +1022,20 @@ func isValidProviderType(t ProviderType) bool {
 	default:
 		return false
 	}
+}
+
+// validProviderJWKSURL reports whether raw may be stored as a provider's
+// pinned JWKS URL. The server fetches signing keys from that URL, so a
+// non-empty value must be an absolute https URL with a host, no user
+// information and no fragment. The empty string is valid: it leaves the key
+// set to issuer discovery.
+func validProviderJWKSURL(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
