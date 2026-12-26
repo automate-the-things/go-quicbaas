@@ -75,22 +75,23 @@ func newPooledAccounts(t *testing.T) *pooledAccounts {
 	})
 	require.NoError(t, err)
 	recorder := &contextRecorder{SecretsManager: manager}
-	secretStore := orchestration.NewAccountSecretStore(&nodeWorkSecrets{SecretsManager: recorder})
+	secretStore := newPooledAccountSecrets(recorder)
 	accounts := orchestration.NewInMemoryAccountStore()
 	p := &pooledAccounts{
 		store: secretStore, recorder: recorder,
 		tokens: orchestration.NewAccountTokenManager(secretStore, accounts, time.Minute),
 		static: &orchestration.Account{
-			ID: "static", TenantID: aliceTenant, Name: "static", Provider: orchestration.AccountProviderAnthropic,
-			Status: orchestration.AccountStatusActive,
+			ID: "static", TenantID: aliceTenant, DisplayName: "static", Provider: orchestration.AccountProviderClaude,
+			Status:        orchestration.AccountStatusActive,
+			RefreshPolicy: orchestration.AccountCredentialModeStaticToken,
 		},
 		expired: &orchestration.Account{
-			ID: "expired", TenantID: aliceTenant, Name: "expired", Provider: orchestration.AccountProviderAnthropic,
+			ID: "expired", TenantID: aliceTenant, DisplayName: "expired", Provider: orchestration.AccountProviderClaude,
 			Status:        orchestration.AccountStatusActive,
-			RefreshPolicy: orchestration.AccountRefreshPolicy{Mode: orchestration.AccountCredentialModeOAuthRefresh},
+			RefreshPolicy: orchestration.AccountCredentialModeOAuthRefresh,
 		},
 	}
-	p.tokens.RegisterRefresher(orchestration.AccountProviderAnthropic, renewedTokenRefresher{})
+	p.tokens.RegisterRefresher(orchestration.AccountProviderClaude, renewedTokenRefresher{})
 	owner := callerIn(aliceTenant)
 	require.NoError(t, accounts.Create(owner, p.static))
 	require.NoError(t, accounts.Create(owner, p.expired))
