@@ -20,11 +20,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ListPolicies handles GET /api/v1/tenants/{tenant_id}/policies - List policies in a tenant.
@@ -184,6 +187,154 @@ func checkBodyPolicyName(body []byte, policy *iam.Policy, requested string) erro
 		return err
 	}
 	return iam.CheckPolicyName(policy, requested)
+}
+
+// sdkPolicyUpdateKeys are the keys of the SDK's UpdatePolicyRequest, and the
+// body's name.
+var sdkPolicyUpdateKeys = map[string]bool{
+	"name": true, "description": true, "enabled": true, "priority": true,
+	"rules": true, "targets": true, "conditions": true, "effect": true,
+	"labels": true, "version": true, "spec_yaml": true,
+}
+
+// sdkPolicyUpdate is an SDK-format update body: the fields of the SDK's
+// UpdatePolicyRequest. A metadata field the body carries is applied after
+// the spec_yaml is parsed, so a present empty value clears the stored one;
+// an absent key keeps it.
+type sdkPolicyUpdate struct {
+	name        string
+	specYAML    []byte
+	description *string
+	priority    *int
+	labels      map[string]string
+	hasLabels   bool
+	raw         map[string]json.RawMessage
+}
+
+// decodeSDKPolicyUpdate decodes an update body and refuses a version in any
+// form. It returns nil for a full policy document (apiVersion at the top),
+// which replaces the stored policy whole, and for a body with a key the SDK
+// request does not have, which parsePolicyFromBody judges as before.
+func decodeSDKPolicyUpdate(body []byte) (*sdkPolicyUpdate, error) {
+	var doc map[string]interface{}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, &PolicyParseError{Reason: "invalid JSON body", Cause: err}
+	}
+	if err := iam.RefusePolicyVersionIn(doc); err != nil {
+		return nil, err
+	}
+	if apiVersion, _ := doc["apiVersion"].(string); apiVersion != "" {
+		return nil, nil
+	}
+	for key := range doc {
+		if !sdkPolicyUpdateKeys[key] {
+			return nil, nil
+		}
+	}
+	var fields struct {
+		Name        string            `json:"name"`
+		Description *string           `json:"description"`
+		Priority    *int              `json:"priority"`
+		Labels      map[string]string `json:"labels"`
+		SpecYAML    []byte            `json:"spec_yaml"`
+	}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, &PolicyParseError{Reason: "invalid JSON body", Cause: err}
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, &PolicyParseError{Reason: "invalid JSON body", Cause: err}
+	}
+	_, hasLabels := raw["labels"]
+	return &sdkPolicyUpdate{
+		name:        fields.Name,
+		specYAML:    fields.SpecYAML,
+		description: fields.Description,
+		priority:    fields.Priority,
+		labels:      fields.Labels,
+		hasLabels:   hasLabels,
+		raw:         raw,
+	}, nil
+}
+
+// apply builds the policy the update stores on top of stored. A spec_yaml
+// replaces the spec; description, labels and priority come from the body
+// when it carries them, else from the document's own metadata, else from
+// stored. Without a spec_yaml only the metadata changes, and a record that
+// failed to load is refused: only a spec_yaml can repair it. The created
+// time is always the stored one.
+func (u *sdkPolicyUpdate) apply(stored *iam.Policy, tenantID string) (*iam.Policy, error) {
+	var policy *iam.Policy
+	if len(u.specYAML) > 0 {
+		// Parse without a name so a full document keeps its own
+		// metadata.name for the name check.
+		parsed, err := iam.ParsePolicyYAML(u.specYAML, iam.PolicyMetadata{Tenant: tenantID})
+		if err != nil {
+			return nil, &PolicyParseError{Reason: "invalid spec_yaml", Cause: err}
+		}
+		policy = parsed
+		if policy.Metadata.Description == "" {
+			policy.Metadata.Description = stored.Metadata.Description
+		}
+		if len(policy.Metadata.Labels) == 0 {
+			policy.Metadata.Labels = stored.Metadata.Labels
+		}
+		if policy.Metadata.Priority == 0 {
+			policy.Metadata.Priority = stored.Metadata.Priority
+		}
+	} else {
+		if stored.LoadError != nil {
+			return nil, &PolicyParseError{Reason: "policy " + stored.Metadata.Name +
+				" failed to load; only a spec_yaml can repair it"}
+		}
+		if err := u.refuseContentWithoutSpec(); err != nil {
+			return nil, err
+		}
+		copied := *stored
+		policy = &copied
+	}
+	if u.description != nil {
+		policy.Metadata.Description = *u.description
+	}
+	if u.priority != nil {
+		policy.Metadata.Priority = *u.priority
+	}
+	if u.hasLabels {
+		policy.Metadata.Labels = u.labels
+	}
+	policy.Metadata.Created = stored.Metadata.Created
+	policy.Metadata.Tenant = tenantID
+	return policy, nil
+}
+
+// refuseContentWithoutSpec refuses a metadata-only update that carries a key
+// it could not apply: rules, targets and conditions have no form here but
+// spec_yaml, and stored policies deny by default and are always enabled.
+// Dropping one would store a policy other than the caller asked for.
+func (u *sdkPolicyUpdate) refuseContentWithoutSpec() error {
+	keys := make([]string, 0, len(u.raw))
+	for key := range u.raw {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := strings.TrimSpace(string(u.raw[key]))
+		switch key {
+		case "rules", "targets", "conditions":
+			if value != "null" && value != "[]" {
+				return &PolicyParseError{Reason: key + " can only be sent in spec_yaml"}
+			}
+		case "effect":
+			if value != "null" && value != "0" {
+				return &PolicyParseError{Reason: "stored policies deny by default; effect cannot change"}
+			}
+		case "enabled":
+			if value != "null" && value != "true" {
+				return &PolicyParseError{Reason: "stored policies are always enabled"}
+			}
+		}
+	}
+	return nil
 }
 
 // CreatePolicy handles POST /api/v1/tenants/{tenant_id}/policies - Create a new policy.
@@ -348,12 +499,45 @@ func (h *IAMHandler) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
-	// Parse policy from body (supports both formats)
-	policy, err := parsePolicyFromBody(body, tenantID)
+	update, err := decodeSDKPolicyUpdate(body)
 	if err != nil {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, err.Error()))
 		return
+	}
+
+	var engine *iam.PolicyEngine
+	var policy *iam.Policy
+	if update == nil {
+		// A full policy document replaces the stored policy whole.
+		policy, err = parsePolicyFromBody(body, tenantID)
+		if err != nil {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, err.Error()))
+			return
+		}
+	} else {
+		// An SDK-format update changes only what it sends: read the
+		// stored policy under the caller's tenant and build on it.
+		if engine, ok = h.policyEngine(w, r, ctx); !ok {
+			return
+		}
+		stored, err := engine.GetPolicy(ctx, tenantID, policyName)
+		if err != nil {
+			h.server.handleServiceError(w, r, err)
+			return
+		}
+		policy, err = update.apply(stored, tenantID)
+		if err != nil {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, err.Error()))
+			return
+		}
+		// The body's own name may not redirect the update either.
+		if err := iam.CheckPolicyName(&iam.Policy{Metadata: iam.PolicyMetadata{Name: update.name}}, policyName); err != nil {
+			h.server.handleServiceError(w, r, err)
+			return
+		}
 	}
 
 	// The URL selects the target; the document may not redirect it.
@@ -370,25 +554,10 @@ func (h *IAMHandler) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get policy engine
-	policyEngine, ok := h.server.service.(interface {
-		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
-	})
-	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "policy engine not available"))
-		return
-	}
-
-	engine, err := policyEngine.GetPolicyEngine(ctx)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
 	if engine == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
-		return
+		if engine, ok = h.policyEngine(w, r, ctx); !ok {
+			return
+		}
 	}
 
 	// Update policy
@@ -405,6 +574,30 @@ func (h *IAMHandler) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, updated)
+}
+
+// policyEngine returns the service's policy engine, or answers the request
+// with the reason there is none and returns false.
+func (h *IAMHandler) policyEngine(w http.ResponseWriter, r *http.Request, ctx context.Context) (*iam.PolicyEngine, bool) {
+	policyEngine, ok := h.server.service.(interface {
+		GetPolicyEngine(ctx context.Context) (*iam.PolicyEngine, error)
+	})
+	if !ok {
+		RespondIAMError(w, r, http.StatusInternalServerError,
+			NewIAMAPIError(ErrInternalError, "policy engine not available"))
+		return nil, false
+	}
+	engine, err := policyEngine.GetPolicyEngine(ctx)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return nil, false
+	}
+	if engine == nil {
+		RespondIAMError(w, r, http.StatusInternalServerError,
+			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
+		return nil, false
+	}
+	return engine, true
 }
 
 // DeletePolicy handles DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} - Delete a policy.
@@ -640,6 +833,12 @@ func (h *IAMHandler) CheckAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A check is answered only for the caller's own tenant, as over gRPC.
+	if err := pepSubjectTenant(ctx, "rest.PEPCheck", &checkReq.Subject); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
 	// Perform authorization check
 	checkResp, err := engine.Evaluate(ctx, &checkReq)
 	if err != nil {
@@ -648,6 +847,23 @@ func (h *IAMHandler) CheckAccess(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, checkResp)
+}
+
+// pepSubjectTenant confines a PEP check to the caller's own tenant, as gRPC
+// does: it resolves subject.TenantID and the legacy alias subject.Tenant with
+// tenantctx.Target, returns the first refusal, and sets subject.TenantID to
+// the resolved tenant. Checking both refuses a foreign alias beside the
+// caller's own tenant_id. An empty tenant means the caller's own.
+func pepSubjectTenant(ctx context.Context, op string, subject *iam.Subject) error {
+	tenantID, err := tenantctx.Target(ctx, op, subject.TenantID)
+	if err != nil {
+		return err
+	}
+	if _, err := tenantctx.Target(ctx, op, subject.Tenant); err != nil {
+		return err
+	}
+	subject.TenantID = tenantID
+	return nil
 }
 
 // BatchCheckAccess handles POST /api/v1/pep/batch-check - PEP batch authorization check.
@@ -693,6 +909,16 @@ func (h *IAMHandler) BatchCheckAccess(w http.ResponseWriter, r *http.Request) {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
+	}
+
+	// Resolve the tenant of every check before evaluating any: a check is
+	// answered only for the caller's own tenant, and one foreign tenant
+	// refuses the whole call.
+	for i := range batchReq.Checks {
+		if err := pepSubjectTenant(ctx, "rest.PEPCheckBatch", &batchReq.Checks[i].Subject); err != nil {
+			h.server.handleServiceError(w, r, err)
+			return
+		}
 	}
 
 	// Perform batch authorization checks

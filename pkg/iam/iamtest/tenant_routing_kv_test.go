@@ -144,3 +144,69 @@ func TestTenantRoutingKV_MissingKeyIsNotFound(t *testing.T) {
 		t.Fatalf("Get of an absent key returned %v, want not-found", err)
 	}
 }
+
+// The guarded verbs act on the context tenant's store alone: a barrier
+// tenant's guarded writes are invisible to every other context, and a key of
+// the same name elsewhere is neither seen nor changed.
+func TestTenantRoutingKV_GuardedVerbsIsolateBarrierTenants(t *testing.T) {
+	kv := NewTenantRoutingKV()
+	kv.BarrierTenant("burnin")
+	burnin := tenantctx.WithTenant(context.Background(), "burnin")
+	shared := tenantctx.WithTenant(context.Background(), "acme")
+
+	if stored, err := kv.PutIfAbsent(shared, "k", []byte("shared")); err != nil || !stored {
+		t.Fatalf("PutIfAbsent in the shared store = (%v, %v), want stored", stored, err)
+	}
+	if stored, err := kv.PutIfAbsent(burnin, "k", []byte("v1")); err != nil || !stored {
+		t.Fatalf("PutIfAbsent in the barrier tenant = (%v, %v), want stored beside the shared key", stored, err)
+	}
+	if stored, err := kv.PutIfAbsent(burnin, "k", []byte("v0")); err != nil || stored {
+		t.Fatalf("PutIfAbsent over a present key = (%v, %v), want refused", stored, err)
+	}
+	if swapped, err := kv.CompareAndSwap(shared, "k", []byte("v1"), []byte("x")); err != nil || swapped {
+		t.Fatalf("CompareAndSwap from another tenant = (%v, %v), want refused", swapped, err)
+	}
+	if swapped, err := kv.CompareAndSwap(burnin, "k", []byte("v1"), []byte("v2")); err != nil || !swapped {
+		t.Fatalf("CompareAndSwap in the barrier tenant = (%v, %v), want swapped", swapped, err)
+	}
+	if deleted, err := kv.CompareAndDelete(shared, "k", []byte("v2")); err != nil || deleted {
+		t.Fatalf("CompareAndDelete from another tenant = (%v, %v), want refused", deleted, err)
+	}
+	if got, err := kv.Get(shared, "k"); err != nil || string(got) != "shared" {
+		t.Fatalf("the shared key = (%q, %v), want it untouched", got, err)
+	}
+	if deleted, err := kv.CompareAndDelete(burnin, "k", []byte("v1")); err != nil || deleted {
+		t.Fatalf("CompareAndDelete of a stale value = (%v, %v), want refused", deleted, err)
+	}
+	if deleted, err := kv.CompareAndDelete(burnin, "k", []byte("v2")); err != nil || !deleted {
+		t.Fatalf("CompareAndDelete in the barrier tenant = (%v, %v), want deleted", deleted, err)
+	}
+	if exists, _ := kv.Exists(burnin, "k"); exists {
+		t.Fatal("the barrier tenant's key survived its guarded delete")
+	}
+}
+
+// The guarded verbs fail closed for a sealed tenant, as every other verb does.
+func TestTenantRoutingKV_GuardedVerbsFailClosedForASealedTenant(t *testing.T) {
+	kv := NewTenantRoutingKV()
+	kv.BarrierTenant("burnin")
+	kv.SealTenant("burnin")
+	ctx := tenantctx.WithTenant(context.Background(), "burnin")
+
+	sealed := &TenantSealedError{}
+	_, err := kv.PutIfAbsent(ctx, "k", []byte("v"))
+	if !errors.As(err, &sealed) {
+		t.Fatalf("PutIfAbsent returned %v, want the sealed-tenant refusal", err)
+	}
+	_, err = kv.CompareAndSwap(ctx, "k", nil, []byte("v"))
+	if !errors.As(err, &sealed) {
+		t.Fatalf("CompareAndSwap returned %v, want the sealed-tenant refusal", err)
+	}
+	_, err = kv.CompareAndDelete(ctx, "k", []byte("v"))
+	if !errors.As(err, &sealed) {
+		t.Fatalf("CompareAndDelete returned %v, want the sealed-tenant refusal", err)
+	}
+	if kv.SharedKeyCount() != 0 {
+		t.Fatalf("a sealed tenant's guarded write fell back to the shared store (%d keys)", kv.SharedKeyCount())
+	}
+}

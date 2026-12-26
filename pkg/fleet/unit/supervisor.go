@@ -131,7 +131,8 @@ type State int
 const (
 	// Stopped is a unit that is not running and is not to be restarted.
 	Stopped State = iota
-	// Starting is a unit whose process runs but has not sent READY=1.
+	// Starting is a unit that has not sent READY=1: its process is starting,
+	// or its last one is being ended before the next launch.
 	Starting
 	// Running is a unit that has sent READY=1.
 	Running
@@ -140,6 +141,10 @@ const (
 	// Exhausted is a unit that crashed more often than its restart budget
 	// allows and is left down.
 	Exhausted
+	// Failed is a unit whose teardown failed: part of it may still run, so
+	// it is left down and not reported stopped. Its next Start clears the
+	// leaf first.
+	Failed
 )
 
 func (s State) String() string {
@@ -154,9 +159,15 @@ func (s State) String() string {
 		return "backoff"
 	case Exhausted:
 		return "exhausted"
+	case Failed:
+		return "failed"
 	}
 	return "unknown"
 }
+
+// leftDown reports a state the supervisor leaves a unit in after a failure,
+// with the failure recorded.
+func (s State) leftDown() bool { return s == Exhausted || s == Failed }
 
 // supervised is one unit's supervision state, guarded by Supervisor.mu.
 type supervised struct {
@@ -168,11 +179,16 @@ type supervised struct {
 	backoff  time.Duration
 	// upSince is when the current process reported ready; zero when down.
 	upSince time.Time
-	// ready is closed when the current run reports ready or ends; a run is
-	// one Start until the next Stop or exhaustion.
-	ready  chan struct{}
-	cancel context.CancelFunc
-	done   chan struct{}
+	// changed is closed and replaced on every state change, so a Start can
+	// wait for the current launch to report ready across the run's
+	// automatic restarts; a run is one Start until the next Stop or
+	// exhaustion.
+	changed chan struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
+	// stopping is set by Stop on the current run: a Start waits for that run
+	// to end and launches a new one instead of joining it.
+	stopping bool
 	// socket is the notify socket of the running process, nil when none.
 	socket *NotifySocket
 }
@@ -186,44 +202,75 @@ type Supervisor struct {
 	orderErr error
 	order    []string
 
-	mu      sync.Mutex
-	units   map[string]*supervised
-	stopped bool
-	dirErr  error
+	mu       sync.Mutex
+	units    map[string]*supervised
+	stopped  bool
+	dirReady bool
+	dirErr   error
 }
 
-// New returns a supervisor for cfg.Units. A dependency cycle or an unknown
-// dependency is reported by every Start.
+// New returns a supervisor for cfg.Units. An invalid or repeated unit name
+// (ValidateName), a dependency cycle or an unknown dependency is reported by
+// every Start.
 func New(cfg Config) *Supervisor {
 	cfg = cfg.withDefaults()
 	s := &Supervisor{cfg: cfg, units: make(map[string]*supervised, len(cfg.Units))}
-	s.order, s.orderErr = Order(cfg.Units)
+	if s.orderErr = validateUnits(cfg.Units); s.orderErr == nil {
+		s.order, s.orderErr = Order(cfg.Units)
+	}
 	for _, def := range cfg.Units {
 		if _, dup := s.units[def.Name]; !dup {
-			s.units[def.Name] = &supervised{def: cfg.resolve(def)}
+			s.units[def.Name] = &supervised{def: cfg.resolve(def), changed: make(chan struct{})}
 		}
 	}
 	return s
 }
 
-// runtimeDir returns the notify socket directory, creating it once.
+// runtimeDirMode lets a unit running under its own identity reach its
+// socket in the runtime directory without being able to list the directory.
+const runtimeDirMode = 0o711
+
+// runtimeDir returns the notify socket directory, creating it once: a fresh
+// one with runtimeDirMode, or the configured one, created with that mode
+// when it does not exist (an existing one keeps the operator's mode).
 func (s *Supervisor) runtimeDir() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cfg.RuntimeDir != "" || s.dirErr != nil {
+	if s.dirReady || s.dirErr != nil {
 		return s.cfg.RuntimeDir, s.dirErr
 	}
-	dir, err := os.MkdirTemp("", "units")
-	if err != nil {
-		s.dirErr = &SocketDirError{Path: os.TempDir(), Op: "create", Cause: err}
-		return "", s.dirErr
+	dir := s.cfg.RuntimeDir
+	if dir == "" {
+		created, err := os.MkdirTemp("", "units")
+		if err != nil {
+			s.dirErr = &SocketDirError{Path: os.TempDir(), Op: "create", Cause: err}
+			return "", s.dirErr
+		}
+		// Traversable by every unit identity, listable by none: a unit
+		// reaches its own socket by path and is checked by its pid.
+		if err := os.Chmod(created, runtimeDirMode); err != nil { // #nosec G302 -- search-only for others, see above
+			s.dirErr = &SocketDirError{Path: created, Op: "chmod", Cause: err}
+			return "", s.dirErr
+		}
+		dir = created
+	} else if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if err := os.MkdirAll(dir, runtimeDirMode); err != nil {
+			s.dirErr = &SocketDirError{Path: dir, Op: "create", Cause: err}
+			return "", s.dirErr
+		}
+		// MkdirAll's mode is masked by the umask.
+		if err := os.Chmod(dir, runtimeDirMode); err != nil { // #nosec G302 -- search-only for others, see above
+			s.dirErr = &SocketDirError{Path: dir, Op: "chmod", Cause: err}
+			return "", s.dirErr
+		}
 	}
-	s.cfg.RuntimeDir = dir
+	s.cfg.RuntimeDir, s.dirReady = dir, true
 	return dir, nil
 }
 
 // Status returns a unit's state. An exhausted unit's state comes with the
-// RestartBudgetExhaustedError that left it down.
+// RestartBudgetExhaustedError that left it down, a failed one's with the
+// UnitTeardownError.
 func (s *Supervisor) Status(name string) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -231,7 +278,7 @@ func (s *Supervisor) Status(name string) (State, error) {
 	if !ok {
 		return Stopped, &UnknownUnitError{Unit: name}
 	}
-	if u.state == Exhausted {
+	if u.state.leftDown() {
 		return u.state, u.failure
 	}
 	return u.state, nil
@@ -248,10 +295,13 @@ func (s *Supervisor) PID(name string) (int, error) {
 	return u.pid, nil
 }
 
-// Start starts a unit after every unit in its After is ready, starting those
-// first, and returns once the unit has sent READY=1. A unit that is already
-// started is waited for, not started again. Start never stops or restarts
-// another unit.
+// Start starts one unit once every unit in its After is ready, and returns
+// once the unit has sent READY=1. A dependency that is starting or
+// restarting is waited for; one that is not started (never started, or
+// stopped by an operator) fails the Start with a DependencyNotReadyError:
+// Start never starts, stops or restarts another unit. StartAll starts a
+// whole node in dependency order. A unit that is already started is waited
+// for, not started again.
 func (s *Supervisor) Start(ctx context.Context, name string) error {
 	if s.orderErr != nil {
 		return s.orderErr
@@ -267,7 +317,7 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 		return &SupervisorStoppedError{}
 	}
 	for _, dep := range u.def.After {
-		if err := s.Start(ctx, dep); err != nil {
+		if err := s.awaitDependency(ctx, name, dep); err != nil {
 			return err
 		}
 	}
@@ -276,36 +326,122 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 	}
 
 	s.mu.Lock()
+	for u.cancel != nil && u.stopping {
+		// A Stop is tearing the last run down; that run, not the Stop
+		// caller, publishes the end, so a Stop that gave up waiting never
+		// leaves this Start joined to a dying run.
+		done := u.done
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		s.mu.Lock()
+	}
 	if s.stopped {
 		s.mu.Unlock()
 		return &SupervisorStoppedError{}
 	}
 	if u.cancel == nil {
 		runCtx, cancel := context.WithCancel(context.Background())
-		u.cancel, u.done, u.ready = cancel, make(chan struct{}), make(chan struct{})
-		u.state, u.failure, u.restarts, u.backoff = Starting, nil, nil, 0
-		go s.run(runCtx, u, u.ready, u.done)
+		u.cancel, u.done = cancel, make(chan struct{})
+		u.failure, u.restarts, u.backoff = nil, nil, 0
+		s.setState(u, Starting)
+		go s.run(runCtx, u, u.done)
 	}
-	ready := u.ready
+	done := u.done
 	s.mu.Unlock()
+	return s.awaitRunning(ctx, u, done)
+}
 
-	select {
-	case <-ready:
-	case <-ctx.Done():
-		return ctx.Err()
+// StartAll starts every unit of the node in dependency order: the node's
+// orchestration, and the only call that starts more than one unit.
+func (s *Supervisor) StartAll(ctx context.Context) error {
+	if s.orderErr != nil {
+		return s.orderErr
 	}
-	state, err := s.Status(name)
-	if err != nil {
-		return err
-	}
-	if state != Running {
-		return &UnitLaunchError{Unit: name, Cause: errors.New("unit is " + state.String())}
+	for _, name := range s.order {
+		if err := s.Start(ctx, name); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// Stop stops one unit: SIGTERM, then SIGKILL after StopTimeout; its cgroup
-// leaf is removed and its notify socket closed. Stop never acts on another
+// activeRun returns the done channel of a unit's current run, nil when the
+// unit has none or its run is being stopped.
+func (s *Supervisor) activeRun(name string) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.units[name]
+	if d == nil || d.cancel == nil || d.stopping {
+		return nil
+	}
+	return d.done
+}
+
+// awaitDependency waits for the dependency dep of unit to be running,
+// without starting it.
+func (s *Supervisor) awaitDependency(ctx context.Context, unit, dep string) error {
+	done := s.activeRun(dep)
+	if done == nil {
+		return &DependencyNotReadyError{Unit: unit, Dependency: dep}
+	}
+	s.mu.Lock()
+	d := s.units[dep]
+	s.mu.Unlock()
+	if err := s.awaitRunning(ctx, d, done); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return &DependencyNotReadyError{Unit: unit, Dependency: dep, Cause: err}
+	}
+	return nil
+}
+
+// awaitRunning waits until the current launch of the run done belongs to
+// reports ready. A launch that crashes or misses its readiness is not the
+// end: the wait goes on through the run's backoff and its next launch, and
+// fails only when the run ends (Stop or an exhausted budget) or ctx does.
+func (s *Supervisor) awaitRunning(ctx context.Context, u *supervised, done chan struct{}) error {
+	for {
+		s.mu.Lock()
+		if u.done != done {
+			state, failure := u.state, u.failure
+			s.mu.Unlock()
+			if state.leftDown() && failure != nil {
+				return failure
+			}
+			return &UnitLaunchError{Unit: u.def.Name, Cause: errors.New("unit is " + state.String())}
+		}
+		if u.state == Running {
+			s.mu.Unlock()
+			return nil
+		}
+		changed := u.changed
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// setState records a unit's new state and wakes every awaitRunning; the
+// caller holds s.mu.
+func (s *Supervisor) setState(u *supervised, state State) {
+	u.state = state
+	close(u.changed)
+	u.changed = make(chan struct{})
+}
+
+// Stop stops one unit: SIGTERM to its process group, then SIGKILL after
+// StopTimeout; every process left in the group and the cgroup leaf is
+// killed, the leaf removed and the notify socket closed. Stop reports
+// success only once all of it is gone; a teardown that fails is returned as
+// a UnitTeardownError and leaves the unit Failed. Stop never acts on another
 // unit, including the units that depend on this one.
 func (s *Supervisor) Stop(ctx context.Context, name string) error {
 	s.mu.Lock()
@@ -315,29 +451,45 @@ func (s *Supervisor) Stop(ctx context.Context, name string) error {
 		return &UnknownUnitError{Unit: name}
 	}
 	cancel, done := u.cancel, u.done
+	if cancel != nil {
+		u.stopping = true
+	}
 	s.mu.Unlock()
 	if cancel == nil {
 		return nil
 	}
 	cancel()
+	// The run publishes its own end (ended), so a caller whose ctx expires
+	// here leaves nothing stale behind.
 	select {
 	case <-done:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	s.mu.Lock()
-	if u.done == done {
-		u.cancel, u.done = nil, nil
-		if u.state != Exhausted {
-			u.state = Stopped
-		}
+	defer s.mu.Unlock()
+	if u.state == Failed && u.done == nil {
+		return u.failure
 	}
-	s.mu.Unlock()
 	return nil
 }
 
-// Restart stops one unit and starts it again.
+// Restart stops one unit and starts it again. It acts on that unit alone: a
+// unit in its After that is not started fails the Restart with a
+// DependencyNotReadyError before the unit is stopped, and is never started
+// by it.
 func (s *Supervisor) Restart(ctx context.Context, name string) error {
+	s.mu.Lock()
+	u, ok := s.units[name]
+	s.mu.Unlock()
+	if !ok {
+		return &UnknownUnitError{Unit: name}
+	}
+	for _, dep := range u.def.After {
+		if s.activeRun(dep) == nil {
+			return &DependencyNotReadyError{Unit: name, Dependency: dep}
+		}
+	}
 	if err := s.Stop(ctx, name); err != nil {
 		return err
 	}
@@ -369,13 +521,21 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 // is spent. It owns the unit's process: every launch, signal and wait of it
 // happens here, so a Stop that races a launch or a crash never leaves a
 // process behind.
-func (s *Supervisor) run(ctx context.Context, u *supervised, ready, done chan struct{}) {
+func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{}) {
 	defer close(done)
-	var readyOnce sync.Once
-	markReady := func() { readyOnce.Do(func() { close(ready) }) }
-	defer markReady()
+	defer s.ended(u, done)
 	for {
-		cause := s.runOnce(ctx, u, markReady)
+		cause, teardownErr := s.runOnce(ctx, u)
+		if teardownErr != nil {
+			// Part of the unit may still run: it is neither relaunched nor
+			// reported stopped.
+			s.mu.Lock()
+			u.failure = &UnitTeardownError{Unit: u.def.Name, Cause: teardownErr}
+			s.setState(u, Failed)
+			s.mu.Unlock()
+			s.cfg.Logger.Error("unit supervisor: unit teardown failed, unit left down", slog.Any("error", u.failure))
+			return
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -391,18 +551,42 @@ func (s *Supervisor) run(ctx context.Context, u *supervised, ready, done chan st
 	}
 }
 
+// ended publishes the end of a unit's run: the launch slot is released and a
+// unit that was not left down by its budget is Stopped. The run calls it
+// itself, so the state is right whether or not any Stop caller is still
+// waiting.
+func (s *Supervisor) ended(u *supervised, done chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u.done != done {
+		return
+	}
+	u.cancel, u.done, u.stopping = nil, nil, false
+	u.pid, u.upSince = 0, time.Time{}
+	if u.state.leftDown() {
+		s.setState(u, u.state)
+	} else {
+		s.setState(u, Stopped)
+	}
+}
+
 // runOnce launches the unit once and watches it until it exits, misses its
 // readiness or watchdog, or ctx ends; it returns why the run ended.
-func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func()) error {
+func (s *Supervisor) runOnce(ctx context.Context, u *supervised) (cause, teardownErr error) {
 	def := u.def
-	sock, err := s.listen(def.Name)
+	// Whatever a previous launch left in the leaf is gone before the next
+	// launch: a unit never runs twice side by side.
+	if err := s.clearLeaf(def.Name); err != nil {
+		return err, err
+	}
+	sock, err := s.listen(def)
 	if err != nil {
-		return err
+		return err, nil
 	}
 	defer s.closeSocket(u, sock)
 	leaf, err := s.cfg.Cgroups.Prepare(def.Name, def.Limits)
 	if err != nil {
-		return err
+		return err, nil
 	}
 	cgroupFD := -1
 	if leaf != nil {
@@ -413,16 +597,25 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func(
 		_ = leaf.Close()
 	}
 	if err != nil {
-		s.removeCgroup(def.Name)
-		return err
+		return err, s.clearLeaf(def.Name)
 	}
-	defer s.removeCgroup(def.Name)
+	cause = s.watch(ctx, u, sock, child)
+	s.clearPid(u)
+	return cause, s.teardown(def.Name, child)
+}
+
+// watch publishes a launched process and watches it until it exits, misses
+// its readiness or watchdog, or ctx ends; it returns why the launch ended,
+// once the process is reaped.
+func (s *Supervisor) watch(ctx context.Context, u *supervised, sock *NotifySocket, child Child) error {
+	def := u.def
 	sock.SetPid(child.PID())
 	exited := make(chan error, 1)
 	go func() { exited <- child.Wait() }()
 
 	s.mu.Lock()
-	u.pid, u.state, u.socket = child.PID(), Starting, sock
+	u.pid, u.socket = child.PID(), sock
+	s.setState(u, Starting)
 	s.mu.Unlock()
 	if ctx.Err() != nil {
 		// A Stop arrived while the launch was in flight: the process is
@@ -431,10 +624,11 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func(
 		return ctx.Err()
 	}
 
-	msgs := make(chan NotifyMessage, 16)
-	go readNotify(sock, msgs)
+	notified := newNotifySignals()
+	go readNotify(sock, notified)
 
 	readyTimer := s.cfg.Clock.After(s.cfg.ReadyTimeout)
+	readySignal := notified.ready
 	var watchdog <-chan time.Time
 	for {
 		select {
@@ -442,21 +636,18 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func(
 			s.terminate(child, exited)
 			return ctx.Err()
 		case err := <-exited:
-			s.clearPid(u)
 			return &UnitExitedError{Unit: def.Name, Cause: err}
-		case m := <-msgs:
-			if m.Ready && readyTimer != nil {
-				readyTimer = nil
-				s.mu.Lock()
-				u.state = Running
-				u.upSince = s.cfg.Clock.Now()
-				s.mu.Unlock()
-				markReady()
-				if def.Watchdog > 0 {
-					watchdog = s.cfg.Clock.After(def.Watchdog)
-				}
+		case <-readySignal:
+			readySignal, readyTimer = nil, nil
+			s.mu.Lock()
+			u.upSince = s.cfg.Clock.Now()
+			s.setState(u, Running)
+			s.mu.Unlock()
+			if def.Watchdog > 0 {
+				watchdog = s.cfg.Clock.After(def.Watchdog)
 			}
-			if m.Watchdog && watchdog != nil {
+		case <-notified.keepAlive:
+			if watchdog != nil {
 				watchdog = s.cfg.Clock.After(def.Watchdog)
 			}
 		case <-readyTimer:
@@ -465,14 +656,33 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func(
 		case <-watchdog:
 			missed := &WatchdogMissedError{Unit: def.Name, Interval: def.Watchdog}
 			s.cfg.Logger.Warn("unit supervisor: watchdog missed, restarting the unit", slog.Any("error", missed))
+			s.mu.Lock()
+			s.notReady(u)
+			s.mu.Unlock()
 			s.terminate(child, exited)
 			return missed
 		}
 	}
 }
 
-// readNotify forwards the socket's messages until the socket is closed.
-func readNotify(sock *NotifySocket, msgs chan<- NotifyMessage) {
+// notifySignals is what one launch's notify socket tells its run. No
+// message is queued: READY=1 closes ready, which no later datagram can
+// displace, and WATCHDOG=1 coalesces into one pending keep-alive. Status and
+// other assignments carry nothing the supervisor acts on and are read and
+// discarded, so a burst of them never delays or drops readiness.
+type notifySignals struct {
+	ready     chan struct{}
+	keepAlive chan struct{}
+}
+
+func newNotifySignals() notifySignals {
+	return notifySignals{ready: make(chan struct{}), keepAlive: make(chan struct{}, 1)}
+}
+
+// readNotify turns the socket's messages into signals until the socket is
+// closed.
+func readNotify(sock *NotifySocket, signals notifySignals) {
+	readyOnce := false
 	for {
 		m, err := sock.Receive(time.Time{})
 		if err != nil {
@@ -482,24 +692,36 @@ func readNotify(sock *NotifySocket, msgs chan<- NotifyMessage) {
 			}
 			continue // a malformed datagram is dropped
 		}
-		select {
-		case msgs <- m:
-		default: // the loop is gone or behind; a keep-alive is not queued for ever
+		if m.Ready && !readyOnce {
+			readyOnce = true
+			close(signals.ready)
+		}
+		if m.Watchdog {
+			select {
+			case signals.keepAlive <- struct{}{}:
+			default: // one is already pending; keep-alives coalesce
+			}
 		}
 	}
 }
 
-// listen binds a fresh notify socket for one launch of a unit.
-func (s *Supervisor) listen(name string) (*NotifySocket, error) {
+// listen binds a fresh notify socket for one launch of a unit. A unit with
+// its own identity gets the socket in its group (mode 0660), so it can send
+// to it; the sender is still checked by pid.
+func (s *Supervisor) listen(def Definition) (*NotifySocket, error) {
 	dir, err := s.runtimeDir()
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, filepath.Base(name)+".sock")
+	path := filepath.Join(dir, def.Name+".sock")
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return nil, &NotifySocketError{Path: path, Op: "remove stale", Cause: err}
 	}
-	return ListenNotify(path, 0, -1)
+	gid := -1
+	if def.User != nil {
+		gid = int(def.User.GID)
+	}
+	return ListenNotify(path, 0, gid)
 }
 
 func (s *Supervisor) closeSocket(u *supervised, sock *NotifySocket) {
@@ -517,7 +739,17 @@ func (s *Supervisor) closeSocket(u *supervised, sock *NotifySocket) {
 func (s *Supervisor) clearPid(u *supervised) {
 	s.mu.Lock()
 	u.pid = 0
+	s.notReady(u)
 	s.mu.Unlock()
+}
+
+// notReady marks a Running unit Starting while its launch is being ended,
+// so no Start reports a unit that is gone as running; the caller holds
+// s.mu. u.upSince is kept: noteRestart reads it.
+func (s *Supervisor) notReady(u *supervised) {
+	if u.state == Running {
+		s.setState(u, Starting)
+	}
 }
 
 // terminate asks the process to stop with SIGTERM and kills it once
@@ -535,13 +767,41 @@ func (s *Supervisor) terminate(child Child, exited <-chan error) {
 	<-exited
 }
 
-// removeCgroup removes the unit's leaf, bounded by StopTimeout.
-func (s *Supervisor) removeCgroup(name string) {
+// teardown ends what is left of a launch once its leader is reaped: it
+// kills the leader's process group and waits for it to be gone, then clears
+// the cgroup leaf. An error means part of the unit may still run.
+func (s *Supervisor) teardown(name string, child Child) error {
+	// The leader is reaped; whatever it left in its process group goes too.
+	if err := child.Signal(syscall.SIGKILL); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	deadline := time.Now().Add(s.cfg.StopTimeout)
+	for {
+		err := child.Signal(syscall.Signal(0))
+		if errors.Is(err, os.ErrProcessDone) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return errors.New("processes of the unit outlived SIGKILL for " + s.cfg.StopTimeout.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return s.clearLeaf(name)
+}
+
+// clearLeaf kills every process left in the unit's cgroup leaf, including
+// one that left the process group, and removes the leaf once the kernel
+// reports it empty, bounded by StopTimeout.
+func (s *Supervisor) clearLeaf(name string) error {
+	if err := s.cfg.Cgroups.Kill(name); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.StopTimeout)
 	defer cancel()
-	if err := s.cfg.Cgroups.Remove(ctx, name); err != nil {
-		s.cfg.Logger.Warn("unit supervisor: removing a cgroup leaf", slog.String("unit", name), slog.Any("error", err))
-	}
+	return s.cfg.Cgroups.Remove(ctx, name)
 }
 
 // noteRestart records a crash and returns the delay before the next launch,
@@ -563,7 +823,7 @@ func (s *Supervisor) noteRestart(u *supervised, cause error) (time.Duration, boo
 	u.upSince = time.Time{}
 	u.restarts = append(withinWindow(u.restarts, now, def.RestartWindow), now)
 	if len(u.restarts) > def.RestartBudget {
-		u.state = Exhausted
+		s.setState(u, Exhausted)
 		u.failure = &RestartBudgetExhaustedError{
 			Unit:     def.Name,
 			Restarts: len(u.restarts),
@@ -578,8 +838,8 @@ func (s *Supervisor) noteRestart(u *supervised, cause error) (time.Duration, boo
 	} else if u.backoff < def.RestartBackoffMax {
 		u.backoff = min(u.backoff*2, def.RestartBackoffMax)
 	}
-	u.state = Backoff
 	u.failure = cause
+	s.setState(u, Backoff)
 	s.cfg.Logger.Warn("unit supervisor: unit crashed, restarting", slog.String("unit", def.Name),
 		slog.Duration("backoff", u.backoff), slog.Any("error", cause))
 	return u.backoff, false

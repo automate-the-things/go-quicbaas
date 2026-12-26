@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -60,6 +59,8 @@ All user commands require the --tenant flag to specify the tenant context.`,
 	cmd.AddCommand(newIAMUserRoleBindingCommand())
 	cmd.AddCommand(newIAMUserApproveCommand())
 	cmd.AddCommand(newIAMUserRejectCommand())
+	cmd.AddCommand(newIAMUserSuspendCommand())
+	cmd.AddCommand(newIAMUserUnsuspendCommand())
 
 	return cmd
 }
@@ -217,6 +218,11 @@ func runIAMUserCreateCommand(cmd *cobra.Command, args []string) error {
 		roles = append(roles, iamUserRole)
 	}
 
+	// Refuse an unknown --output before anything is written
+	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
+		return err
+	}
+
 	// Create IAM client
 	iamClient, err := createIAMClient()
 	if err != nil {
@@ -244,20 +250,11 @@ func runIAMUserCreateCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(user, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(user)
-
-	default:
-		writeCreatedUser(os.Stdout, user)
-	}
+	writeCreatedUser(os.Stdout, user)
 
 	return nil
 }
@@ -334,27 +331,18 @@ func runIAMUserGetCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(user, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(user)
-
-	default:
-		fmt.Println("User Details:")
-		fmt.Printf("  ID: %s\n", user.ID)
-		fmt.Printf("  Email: %s\n", user.Email)
-		fmt.Printf("  Name: %s\n", user.DisplayName)
-		fmt.Printf("  Tenant: %s\n", user.TenantID)
-		fmt.Printf("  Roles: %s\n", strings.Join(user.Roles, ", "))
-		fmt.Printf("  Created: %s\n", user.CreatedAt.Format("2006-01-02 15:04:05"))
-		fmt.Printf("  Updated: %s\n", user.UpdatedAt.Format("2006-01-02 15:04:05"))
-	}
+	fmt.Println("User Details:")
+	fmt.Printf("  ID: %s\n", user.ID)
+	fmt.Printf("  Email: %s\n", user.Email)
+	fmt.Printf("  Name: %s\n", user.DisplayName)
+	fmt.Printf("  Tenant: %s\n", user.TenantID)
+	fmt.Printf("  Roles: %s\n", strings.Join(user.Roles, ", "))
+	fmt.Printf("  Created: %s\n", user.CreatedAt.Format("2006-01-02 15:04:05"))
+	fmt.Printf("  Updated: %s\n", user.UpdatedAt.Format("2006-01-02 15:04:05"))
 
 	return nil
 }
@@ -398,6 +386,11 @@ func runIAMUserUpdateCommand(cmd *cobra.Command, args []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "iam.user.update", "at least one of --name or --roles must be specified")
 	}
 
+	// Refuse an unknown --output before anything is written
+	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
+		return err
+	}
+
 	// Create IAM client
 	iamClient, err := createIAMClient()
 	if err != nil {
@@ -424,6 +417,11 @@ func runIAMUserUpdateCommand(cmd *cobra.Command, args []string) error {
 	// If roles were changed, update them separately
 	// Note: The SDK UpdateUserRequest doesn't have a Roles field, so we would need
 	// to use AssignRole/RevokeRole methods for role changes. For now, just show updated user.
+
+	// Format output
+	if done, err := writeStructured(user, iamOutputFormat, os.Stdout); done {
+		return err
+	}
 
 	fmt.Println("User updated successfully:")
 	fmt.Printf("  ID: %s\n", user.ID)
@@ -552,39 +550,30 @@ func runIAMUserListCommand(cmd *cobra.Command, args []string) error {
 	users := resp.Users
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(users, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(users)
-
-	default:
-		if len(users) == 0 {
-			fmt.Println("No users found")
-			return nil
-		}
-
-		fmt.Printf("%-25s %-35s %-30s %-20s %s\n", "ID", "EMAIL", "NAME", "ROLES", "CREATED")
-		fmt.Println(strings.Repeat("-", 140))
-		for _, user := range users {
-			roles := strings.Join(user.Roles, ",")
-			if len(roles) > 20 {
-				roles = roles[:17] + "..."
-			}
-			fmt.Printf("%-25s %-35s %-30s %-20s %s\n",
-				user.ID,
-				user.Email,
-				user.DisplayName,
-				roles,
-				user.CreatedAt.Format("2006-01-02 15:04"))
-		}
-		fmt.Printf("\nTotal: %d users\n", len(users))
+	if len(users) == 0 {
+		fmt.Println("No users found")
+		return nil
 	}
+
+	fmt.Printf("%-25s %-35s %-30s %-20s %s\n", "ID", "EMAIL", "NAME", "ROLES", "CREATED")
+	fmt.Println(strings.Repeat("-", 140))
+	for _, user := range users {
+		roles := strings.Join(user.Roles, ",")
+		if len(roles) > 20 {
+			roles = roles[:17] + "..."
+		}
+		fmt.Printf("%-25s %-35s %-30s %-20s %s\n",
+			user.ID,
+			user.Email,
+			user.DisplayName,
+			roles,
+			user.CreatedAt.Format("2006-01-02 15:04"))
+	}
+	fmt.Printf("\nTotal: %d users\n", len(users))
 
 	return nil
 }
@@ -628,6 +617,94 @@ func runIAMUserApproveCommand(_ *cobra.Command, args []string) error {
 	}
 
 	fmt.Printf("User '%s' approved successfully\n", userID)
+	return nil
+}
+
+// newIAMUserSuspendCommand creates the iam user suspend command.
+func newIAMUserSuspendCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "suspend <user-id>",
+		Short: "Suspend a user (not yet supported)",
+		Long: `Suspend a user within a tenant.
+
+User suspension is go-qrdb IAM state that no transport serves yet
+(go-qrdb#801). Until it lands, the client refuses the request before any
+transport call: this command reports that refusal
+(UserSuspensionUnsupportedError), exits non-zero and changes nothing.
+
+Examples:
+  quicbaas iam user suspend user_abc123 --tenant acme-corp`,
+		Args: cobra.ExactArgs(1),
+		RunE: runIAMUserSuspendCommand,
+	}
+}
+
+// runIAMUserSuspendCommand executes the iam user suspend command.
+func runIAMUserSuspendCommand(_ *cobra.Command, args []string) error {
+	userID := args[0]
+
+	if globalTenantID == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.user.suspend", "--tenant flag is required")
+	}
+
+	iamClient, err := createIAMClient()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	log.Infof("Suspending user %s in tenant %s", userID, globalTenantID)
+	if err := iamClient.User().Suspend(ctx, globalTenantID, userID); err != nil {
+		return formatError(err)
+	}
+
+	fmt.Printf("User '%s' suspended successfully\n", userID)
+	return nil
+}
+
+// newIAMUserUnsuspendCommand creates the iam user unsuspend command.
+func newIAMUserUnsuspendCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "unsuspend <user-id>",
+		Short: "Unsuspend a user (not yet supported)",
+		Long: `Lift a user's suspension within a tenant.
+
+User suspension is go-qrdb IAM state that no transport serves yet
+(go-qrdb#801). Until it lands, the client refuses the request before any
+transport call: this command reports that refusal
+(UserSuspensionUnsupportedError), exits non-zero and changes nothing.
+
+Examples:
+  quicbaas iam user unsuspend user_abc123 --tenant acme-corp`,
+		Args: cobra.ExactArgs(1),
+		RunE: runIAMUserUnsuspendCommand,
+	}
+}
+
+// runIAMUserUnsuspendCommand executes the iam user unsuspend command.
+func runIAMUserUnsuspendCommand(_ *cobra.Command, args []string) error {
+	userID := args[0]
+
+	if globalTenantID == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.user.unsuspend", "--tenant flag is required")
+	}
+
+	iamClient, err := createIAMClient()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	log.Infof("Unsuspending user %s in tenant %s", userID, globalTenantID)
+	if err := iamClient.User().Unsuspend(ctx, globalTenantID, userID); err != nil {
+		return formatError(err)
+	}
+
+	fmt.Printf("User '%s' unsuspended successfully\n", userID)
 	return nil
 }
 

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -61,6 +62,7 @@ func newTestAdminManager(t *testing.T) *iam.AdminManager {
 	mgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         adminStorage,
 		ImpersonationStorage: impersonationStorage,
+		AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 		TargetResolver:       restAllowAllTargetResolver{},
 	})
 	require.NoError(t, err)

@@ -132,7 +132,44 @@ func (t *Transport) buildDialOptions() ([]grpc.DialOption, error) {
 		)
 	}
 
+	// Named tenant: a tenant bound on the call's context
+	// (transport.ContextWithTenant) travels as "x-tenant-id" metadata. The
+	// server accepts only the caller's own tenant there and refuses any other.
+	opts = append(opts,
+		grpc.WithChainUnaryInterceptor(tenantUnaryInterceptor),
+		grpc.WithChainStreamInterceptor(tenantStreamInterceptor),
+	)
+
 	return opts, nil
+}
+
+// tenantMetadataKey is the gRPC metadata key naming the tenant a call acts for.
+const tenantMetadataKey = "x-tenant-id"
+
+// withTenantMetadata names the context's tenant, if any, as the single
+// x-tenant-id value of the outgoing metadata, replacing any value already
+// there, so the server never sees two targets.
+func withTenantMetadata(ctx context.Context) context.Context {
+	tenantID := transport.TenantFromContext(ctx)
+	if tenantID == "" {
+		return ctx
+	}
+	md, _ := metadata.FromOutgoingContext(ctx)
+	md = md.Copy()
+	md.Set(tenantMetadataKey, tenantID)
+	return metadata.NewOutgoingContext(ctx, md)
+}
+
+// tenantUnaryInterceptor names the context's tenant on every unary RPC.
+func tenantUnaryInterceptor(ctx context.Context, method string, req, reply interface{},
+	cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	return invoker(withTenantMetadata(ctx), method, req, reply, cc, opts...)
+}
+
+// tenantStreamInterceptor names the context's tenant on every streaming RPC.
+func tenantStreamInterceptor(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn,
+	method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	return streamer(withTenantMetadata(ctx), desc, cc, method, opts...)
 }
 
 // bearerUnaryInterceptor returns a unary client interceptor that appends the

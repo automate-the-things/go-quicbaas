@@ -38,7 +38,7 @@ func TestServiceLauncher_OwningAgentPersists(t *testing.T) {
 	ol := &owningLauncher{launcher: &launcher{}, node: "node-a"}
 	f := newFixture(t, func(c *Config) { c.Launcher = ol })
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	got, err := f.plane.Get(ctx, "acme", "web")
 	if err != nil || got.Node != "node-a" {
 		t.Fatalf("stored owner = %v, %v; want node-a", got, err)

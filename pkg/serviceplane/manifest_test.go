@@ -25,11 +25,11 @@ func TestManifest_Validate(t *testing.T) {
 	}{
 		{"tenant", func(m *Manifest) { m.Tenant = " " }},
 		{"name", func(m *Manifest) { m.Name = "Web_1" }},
-		{"image.reference", func(m *Manifest) { m.Image.Reference = "" }},
-		{"image.provenance", func(m *Manifest) { m.Image.Provenance = "" }},
-		{"image.digest", func(m *Manifest) { m.Image.Digest = "sha256:abc" }},
-		{"image.digest", func(m *Manifest) { m.Image.Digest = "md5:" + strings.Repeat("a", 32) }},
-		{"image.digest", func(m *Manifest) { m.Image.Digest = "sha256:" + strings.Repeat("AB", 32) }},
+		{"containers[0].image.reference", func(m *Manifest) { m.Containers[0].Image.Reference = "" }},
+		{"containers[0].image.provenance", func(m *Manifest) { m.Containers[0].Image.Provenance = "" }},
+		{"containers[0].image.digest", func(m *Manifest) { m.Containers[0].Image.Digest = "sha256:abc" }},
+		{"containers[0].image.digest", func(m *Manifest) { m.Containers[0].Image.Digest = "md5:" + strings.Repeat("a", 32) }},
+		{"containers[0].image.digest", func(m *Manifest) { m.Containers[0].Image.Digest = "sha256:" + strings.Repeat("AB", 32) }},
 		{"policy", func(m *Manifest) { m.Policy.Network = "" }},
 		{"resources.milli_cpu", func(m *Manifest) { m.Resources.MilliCPU = 0 }},
 		{"resources.memory_bytes", func(m *Manifest) { m.Resources.MemoryBytes = -1 }},
@@ -47,6 +47,11 @@ func TestManifest_Validate(t *testing.T) {
 		{"ports.protocol", func(m *Manifest) { m.Ports[0].Protocol = "sctp" }},
 		{"ports.port", func(m *Manifest) { m.Ports[0].Port = 0 }},
 		{"ports.port", func(m *Manifest) { m.Ports = append(m.Ports, Port{Name: "alt", Port: 8443, Protocol: "tcp"}) }},
+		{"ports.name", func(m *Manifest) { m.Ports = append(m.Ports, Port{Name: "https", Port: 9443, Protocol: "tcp"}) }},
+		{"ports.name", func(m *Manifest) { m.Ports = append(m.Ports, Port{Name: "https", Port: 8443, Protocol: "udp"}) }},
+		{"ports.name", func(m *Manifest) {
+			m.Ports = []Port{{Name: "https", Port: 8443, Protocol: "udp"}, {Name: "https", Port: 8443, Protocol: "tcp"}}
+		}},
 	}
 	if err := validManifest().Validate(); err != nil {
 		t.Fatalf("valid manifest refused: %v", err)

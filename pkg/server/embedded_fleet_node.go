@@ -207,12 +207,12 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// issuer path is unavailable; the embedded fleet node still starts but without
 	// a hardware-bound identity (acceptable for non-TLS dev deployments).
 	var issuedCertPEM []byte
-	if s.xkmsCA != nil {
-		issuer, issueErr := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
+	if ca := s.clientCASnapshot().ca; ca != nil {
+		issuer, issueErr := service.NewXKMSFleetNodeCertIssuer(ca)
 		if issueErr == nil {
 			// The embedded node is reached in-process, never at an address,
 			// so its certificate names only its identity: this host's names
-			// are the control plane's.
+			// are the control plane's. Its OU is the tenant (#1388).
 			cn := "agent-" + nodeID
 			reserved, reservedErr := s.nodeCertReservedNames(context.Background(), embeddedFleetNodeTenantID, cn)
 			var issued *service.IssuedFleetNodeCertificate
@@ -222,8 +222,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 					TenantID: embeddedFleetNodeTenantID,
 					Hostname: cn,
 					Subject: service.FleetNodeCertificateSubject{
-						CommonName:         cn,
-						OrganizationalUnit: service.DefaultFleetNodeCertOU,
+						CommonName: cn,
 					},
 					ValidityDays:  service.DefaultFleetNodeCertValidityDays,
 					ReservedNames: reserved,
@@ -462,7 +461,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		Kind:         orchestration.FleetNodeKindEmbedded,
 		Status:       orchestration.FleetNodeStatusIdle,
 		Capabilities: caps,
-		Metadata:     buildEmbeddedFleetNodeMetadata(hostname, issuedCertPEM),
+		Metadata:     buildEmbeddedFleetNodeMetadata(hostname, issuedCertPEM, sandboxNetwork),
 	}
 
 	// Register in the fleet registry using the same path remote fleet nodes use.
@@ -694,14 +693,15 @@ func (s *Server) buildEmbeddedFleetNodeMCPResolver(hostname string, log interfac
 		log.Debug("Embedded agent: MCP disabled; quicbaas MCP preset will not be resolved")
 		return nil
 	}
-	if s.xkmsCA == nil {
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
 		log.Warn("Embedded agent: CA unavailable; quicbaas MCP preset will not be resolved (no agent cert)")
 		return nil
 	}
 
 	endpoint := embeddedFleetNodeMCPEndpoint(&s.config.Server)
 
-	issuer, err := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
+	issuer, err := service.NewXKMSFleetNodeCertIssuer(ca)
 	if err != nil {
 		log.Warnf("Embedded agent: MCP preset resolver disabled (cert issuer init failed): %v", err)
 		return nil
@@ -913,10 +913,13 @@ func buildEmbeddedFleetNodeCapabilities(kinds []string, gpuAvailable bool) []str
 // buildEmbeddedFleetNodeMetadata assembles the registration metadata map. We
 // include the cert PEM fingerprint for auditability and mark the fleet node as
 // embedded so operators can identify it in fleet listings.
-func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte) map[string]string {
+func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte, network orchestration.SandboxNetwork) map[string]string {
 	m := map[string]string{
 		"embedded": "true",
 		"hostname": hostname,
+		// The network this node's sandboxed containers join, which the control
+		// plane decides a spawn's network against.
+		orchestration.FleetNodeSandboxNetworkMetadataKey: string(network),
 	}
 	if len(certPEM) > 0 {
 		// Store a truncated fingerprint, not the full PEM — metadata values

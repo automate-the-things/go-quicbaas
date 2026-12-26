@@ -401,6 +401,11 @@ type githubActionsJob struct {
 	HeadSHA     string `json:"head_sha"`
 	Status      string `json:"status"`
 	CheckRunURL string `json:"check_run_url"`
+
+	// run is the workflow run the job was resolved through, as GitHub listed
+	// it by check suite. It is never decoded from the job: CancelCheckRun
+	// reads its event and branch to refuse a merge queue run.
+	run *githubActionsRun
 }
 
 // githubActionsRun is the part of one workflow run this adapter reads.
@@ -409,6 +414,36 @@ type githubActionsRun struct {
 	RunAttempt   int    `json:"run_attempt"`
 	Status       string `json:"status"`
 	CheckSuiteID int64  `json:"check_suite_id"`
+	Event        string `json:"event"`
+	HeadBranch   string `json:"head_branch"`
+}
+
+// githubMergeQueueEvent is the event of a workflow run GitHub's merge queue
+// starts, and githubMergeQueueBranchPrefix the prefix of the temporary
+// branch such a run sits on (gh-readonly-queue/<base>/pr-<n>-<sha>).
+const (
+	githubMergeQueueEvent        = "merge_group"
+	githubMergeQueueBranchPrefix = "gh-readonly-queue/"
+)
+
+// mergeQueueRun reports why a workflow run must never be cancelled as
+// superseded, or "" when it may be. A merge queue run's head is a queue
+// commit, never a pull request's head or a branch tip, so it always looks
+// displaced; cancelling it drops its entry from the queue (issue #2982). A
+// run whose event GitHub did not name is refused too: what it is cannot be
+// told, and the refusal leaves a run in flight rather than a queue entry
+// lost.
+func (r *githubActionsRun) mergeQueueRun() string {
+	event := strings.TrimSpace(r.Event)
+	switch {
+	case strings.EqualFold(event, githubMergeQueueEvent):
+		return "it is a merge queue run (event " + githubMergeQueueEvent + ")"
+	case strings.HasPrefix(strings.TrimSpace(r.HeadBranch), githubMergeQueueBranchPrefix):
+		return "it is a merge queue run (branch " + r.HeadBranch + ")"
+	case event == "":
+		return "GitHub names no event for workflow run " + strconv.FormatInt(r.ID, 10) + ", so it may be a merge queue run"
+	}
+	return ""
 }
 
 // githubCheckSuiteOf is the part of one check run that names its suite.
@@ -451,21 +486,22 @@ func (g *GitHubBackend) actionsJob(ctx context.Context, repo RepoRef, id, what, 
 		return nil, unsupported("GitHub names no check suite for check run " + id)
 	}
 
-	runID, err := g.workflowRunOf(ctx, repo, suite)
+	run, err := g.workflowRunOf(ctx, repo, suite)
 	if err != nil {
 		return nil, err
 	}
-	if runID == 0 {
+	if run == nil {
 		return nil, unsupported("no GitHub Actions workflow run published check run " + id)
 	}
 
-	job, err := g.jobOf(ctx, repo, runID, g.baseURL+repoPath(repo)+"/check-runs/"+id)
+	job, err := g.jobOf(ctx, repo, run.ID, g.baseURL+repoPath(repo)+"/check-runs/"+id)
 	if err != nil {
 		return nil, err
 	}
 	if job == nil {
-		return nil, unsupported("no job of workflow run " + strconv.FormatInt(runID, 10) + " is check run " + id)
+		return nil, unsupported("no job of workflow run " + strconv.FormatInt(run.ID, 10) + " is check run " + id)
 	}
+	job.run = run
 	if headSHA != "" && !strings.EqualFold(job.HeadSHA, headSHA) {
 		return nil, unsupported("the job ran against " + shortSHA(job.HeadSHA) + ", not " + shortSHA(headSHA))
 	}
@@ -490,11 +526,11 @@ func (g *GitHubBackend) checkSuiteOf(ctx context.Context, repo RepoRef, id strin
 	return run.CheckSuite.ID, nil
 }
 
-// workflowRunOf returns the id of the workflow run that owns one check suite,
-// or zero when none does: the suite then belongs to another GitHub App. The
+// workflowRunOf returns the workflow run that owns one check suite, or nil
+// when none does: the suite then belongs to another GitHub App. The
 // filter is re-checked on each run, so a run GitHub returned for another
 // suite is never taken for this one.
-func (g *GitHubBackend) workflowRunOf(ctx context.Context, repo RepoRef, suite int64) (int64, error) {
+func (g *GitHubBackend) workflowRunOf(ctx context.Context, repo RepoRef, suite int64) (*githubActionsRun, error) {
 	var page struct {
 		WorkflowRuns []githubActionsRun `json:"workflow_runs"`
 	}
@@ -505,14 +541,15 @@ func (g *GitHubBackend) workflowRunOf(ctx context.Context, repo RepoRef, suite i
 		out:       &page,
 		operation: "actionsJob",
 	}); err != nil {
-		return 0, err
+		return nil, err
 	}
-	for _, run := range page.WorkflowRuns {
+	for i := range page.WorkflowRuns {
+		run := page.WorkflowRuns[i]
 		if run.CheckSuiteID == suite && run.ID != 0 {
-			return run.ID, nil
+			return &run, nil
 		}
 	}
-	return 0, nil
+	return nil, nil
 }
 
 // jobOf returns the job of one workflow run, across all its attempts, whose
@@ -569,10 +606,24 @@ func (g *GitHubBackend) actionsRun(ctx context.Context, repo RepoRef, job *githu
 // nil, because a caller told a run had stopped stops tracking its capacity.
 // A 409 is GitHub refusing to cancel a run that has already finished, which
 // the same read-back confirms.
+//
+// A merge queue run (event merge_group, or a head branch under
+// gh-readonly-queue/) is refused with ForgeUnsupportedError before any cancel
+// is sent, and so is a run whose event GitHub does not name: its head is a
+// queue commit that always looks superseded, and cancelling it drops the
+// pull request from the queue.
 func (g *GitHubBackend) CancelCheckRun(ctx context.Context, repo RepoRef, id string) error {
 	job, err := g.actionsJob(ctx, repo, id, "cancelling check run "+id, "")
 	if err != nil {
 		return err
+	}
+	// NEVER A MERGE QUEUE RUN. Cancelling one removes its pull request from
+	// the queue, which is what happened on 12-01 (issue #2982).
+	if job.run == nil {
+		return &ForgeUnsupportedError{Type: ForgeGitHub, Capability: "cancelling check run " + id + " (its workflow run was not read)"}
+	}
+	if why := job.run.mergeQueueRun(); why != "" {
+		return &ForgeUnsupportedError{Type: ForgeGitHub, Capability: "cancelling check run " + id + " (" + why + ")"}
 	}
 	err = g.do(ctx, forgeRequest{
 		method:    http.MethodPost,

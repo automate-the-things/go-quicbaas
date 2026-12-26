@@ -119,8 +119,8 @@ func (s *Server) startSDLCWorkerImage(bindings *service.SDLCService, sessions or
 	if cfg.Registry != "" {
 		mode = "registry " + cfg.Registry
 	}
-	s.logger.Infof("sdlc: worker image refresh started (repository=%s mode=%s refresh=%s smoke_model=%s)",
-		cfg.Repository, mode, cfg.RefreshInterval, cfg.SmokeModel)
+	s.logger.Infof("sdlc: worker image refresh started (repository=%s mode=%s refresh=%s smoke_backend=%s smoke_model=%s)",
+		cfg.Repository, mode, cfg.RefreshInterval, cfg.SmokeBackend, cfg.SmokeModel)
 	return nil
 }
 
@@ -164,14 +164,15 @@ func newSDLCWorkerImageRefresher(cfg config.SDLCWorkerImage, pins softwarefactor
 		credential = secretCredential
 	}
 	return workerimage.NewRefresher(workerimage.Config{
-		Repository: cfg.Repository,
-		Registry:   cfg.Registry,
-		Credential: credential,
-		Provenance: provenance,
-		SmokeModel: cfg.SmokeModel,
-		SmokeHost:  cfg.SmokeHost,
-		Base:       version.Version,
-		Pins:       pins,
+		Repository:   cfg.Repository,
+		Registry:     cfg.Registry,
+		Credential:   credential,
+		Provenance:   provenance,
+		SmokeBackend: cfg.SmokeBackend,
+		SmokeModel:   cfg.SmokeModel,
+		SmokeHost:    cfg.SmokeHost,
+		Base:         version.Version,
+		Pins:         pins,
 		// The ids the sandboxed spawn runs as, which is this process's own.
 		UID: os.Getuid(),
 		GID: os.Getgid(),

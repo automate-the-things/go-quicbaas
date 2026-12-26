@@ -50,7 +50,7 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 | File | Standard | Revision | Implementing package |
 |---|---|---|---|
 | [rfc5424.txt](rfc5424.txt) | The Syslog Protocol | RFC 5424, March 2009 | `pkg/security` (`audit.go`) |
-| [rfc1035.txt](rfc1035.txt) | Domain Names: Implementation and Specification (label length) | RFC 1035, November 1987 | `pkg/iam/oktaprovision` |
+| [rfc1035.txt](rfc1035.txt) | Domain Names: Implementation and Specification (label length) | RFC 1035, November 1987 | `pkg/idp/okta` |
 | [rfc6761.txt](rfc6761.txt) | Special-Use Domain Names (`.invalid`) | RFC 6761, February 2013 | `pkg/orchestration` (`fleet_reachability.go`) |
 | [amqp0-9-1.xml](amqp0-9-1.xml) | AMQP 0-9-1, machine-readable specification | 0-9-1 | `pkg/api/websocket/subprotocol` (`amqp.go`, build tag `quicbaas_amqp`) |
 | [stomp-1.2.txt](stomp-1.2.txt) | STOMP Protocol Specification | 1.2 | `pkg/api/websocket/subprotocol` (`stomp.go`, build tag `quicbaas_stomp`) |

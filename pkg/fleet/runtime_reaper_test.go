@@ -75,7 +75,7 @@ func TestRuntime_ContainerReaperSparesEverySessionAnyBackendHolds(t *testing.T) 
 			"b": &holdingBackend{held: map[string]bool{"ses-b": true}},
 		},
 		ContainerRuntime: rt,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          workDir,
 	})
 	if err != nil {
@@ -105,7 +105,7 @@ func TestRuntime_ContainerReaperIsNilWithoutAnEnumerableRuntime(t *testing.T) {
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: plain,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          t.TempDir(),
 	})
 	if err != nil {
@@ -127,7 +127,7 @@ func TestNewRuntime_RefusesAGoCacheTheMountPolicyReaches(t *testing.T) {
 	_, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: &fakeContainerRuntime{available: true},
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          t.TempDir(),
 		MountPolicy:      &orchestration.MountPolicy{ProjectsRoot: projects},
 		GoBuildCache:     orchestration.GoBuildCache{Root: filepath.Join(projects, "cache")},
@@ -197,7 +197,7 @@ func TestRuntime_VolumeRuntimeKeepsOptionalCapabilities(t *testing.T) {
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: vr,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          workDir,
 	})
 	if err != nil {
@@ -318,7 +318,7 @@ func TestRuntime_ReaperReleasesVolumesOfAnInteractiveContainer(t *testing.T) {
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: vr,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          t.TempDir(),
 	})
 	if err != nil {
@@ -370,7 +370,7 @@ func TestRuntime_ReaperReleasesVolumesOfAContainerGoneBeforeTheFirstListing(t *t
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: vr,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          workDir,
 	})
 	if err != nil {
@@ -424,7 +424,7 @@ func TestRuntime_ReaperRetriesPendingVolumeReleases(t *testing.T) {
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: vr,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          t.TempDir(),
 	})
 	if err != nil {
@@ -498,7 +498,7 @@ func TestRuntime_SweepReleasesRecoveredVolumes(t *testing.T) {
 	runtime, err := NewRuntime(RuntimeConfig{
 		Backends:         map[string]orchestration.AgentBackend{"mock": &mockBackend{}},
 		ContainerRuntime: vr,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		WorkDir:          workDir,
 	})
 	if err != nil {

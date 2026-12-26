@@ -562,8 +562,11 @@ if IT_FAMILY:   # v1.86.0: data it_family
 for event, kw in (("merge_group", {}), ("pull_request", {}), ("push", {"PULL": "false", "DIFF_EVENT": "false"})):
     rc, log = run_gate(dict(base, integration="skipped"), event, **kw)
     check(rc != 0 and "FAIL integration (skipped)" in log, f"T8 a skipped integration job fails a full-tier {event} run")
-rc, log = run_gate(dict(base, integration="skipped"), "pull_request", FULL_TIER="false")
-check(rc == 0 and "SKIP integration (full tier not selected)" in log, "T8 integration may skip where the full tier is not selected")
+# go-quicbaas (#3518): integration is `selected`: a pull request skips it only when integration-shards selected no shard, whatever the full tier.
+rc, log = run_gate(dict(base, integration="skipped"), "pull_request", FULL_TIER="false", SHARDS_NONE="true")
+check(rc == 0 and "SKIP integration (integration-shards selected no shard for this diff" in log, "T8 integration may skip on a pull request that needs no integration shard")
+rc, log = run_gate(dict(base, integration="skipped"), "pull_request", FULL_TIER="false", SHARDS_NONE="false")
+check(rc != 0 and "FAIL integration (skipped)" in log, "T8 a skipped integration job fails a pull request whose diff selected a shard, below the full tier too")
 if _D["soak"]:   # v1.86.0: data soak
     rc, log = run_gate({"soak": "skipped"}, "schedule", NIGHTLY="true", SCHEDULE="true", PULL="false", DIFF_EVENT="false")
     check(rc != 0 and "FAIL soak (skipped)" in log, "T8 a skipped soak job fails a schedule run")

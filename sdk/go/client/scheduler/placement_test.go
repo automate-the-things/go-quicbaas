@@ -207,14 +207,15 @@ func TestJobHistoryResponseFromService_KeepsMessageAndResult(t *testing.T) {
 		t.Fatalf("got Message %q Result %v, want \"done\" [0 1]", got.Message, got.Result)
 	}
 
-	// An older server sends only the message: Result falls back to it.
+	// A run with a message and no output bytes keeps Result empty: the
+	// message is never copied into Result (#3163).
 	r = JobHistoryResponseFromService(2, &service.GetSchedulerJobHistoryResponse{
-		Executions: []*service.SchedulerJobExecution{{ID: 2, Output: "legacy"}},
+		Executions: []*service.SchedulerJobExecution{{ID: 2, Output: "only a message"}},
 	})
 	if len(r.Executions) != 1 {
 		t.Fatalf("executions = %d, want 1", len(r.Executions))
 	}
-	if got := r.Executions[0]; got.Message != "legacy" || !bytes.Equal(got.Result, []byte("legacy")) {
-		t.Fatalf("got Message %q Result %q, want \"legacy\" \"legacy\"", got.Message, got.Result)
+	if got := r.Executions[0]; got.Message != "only a message" || len(got.Result) != 0 {
+		t.Fatalf("got Message %q Result %q, want \"only a message\" and no result", got.Message, got.Result)
 	}
 }

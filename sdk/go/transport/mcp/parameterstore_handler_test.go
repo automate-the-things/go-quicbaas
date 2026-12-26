@@ -106,6 +106,7 @@ func TestParameterStoreMCP_RoundTrip(t *testing.T) {
 			name: "SetParameter",
 			exp: mcpToolExpectation{
 				wantTool: "quicbaas_parameter_set",
+				opts:     []Option{WithInsecurePlaintextCredentials()},
 				assertArgs: assertPSArgs(map[string]interface{}{
 					"path": "/app/db/host", "value": "db-primary", "type": "string",
 					"description": "database host", "kms_key_id": "key-1", "tags": `{"env":"prod"}`,
@@ -234,6 +235,7 @@ func TestParameterStoreMCP_RoundTrip(t *testing.T) {
 			name: "SetParameters",
 			exp: mcpToolExpectation{
 				wantTool: "quicbaas_parameter_batch_set",
+				opts:     []Option{WithInsecurePlaintextCredentials()},
 				assertArgs: assertPSArgs(map[string]interface{}{
 					"parameters": `[{"path":"/a","value":"1","type":"number","description":"d","kms_key_id":"k",` +
 						`"tags":{"t":"v"},"ttl_seconds":60,"audit_enabled":true,"overwrite":true},{"path":"/b","value":"2"}]`,

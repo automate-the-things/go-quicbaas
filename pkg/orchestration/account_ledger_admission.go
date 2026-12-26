@@ -56,6 +56,10 @@ type turnAdmission struct {
 	TurnID     string            `json:"turn_id,omitempty"`
 	AdmittedAt time.Time         `json:"admitted_at,omitempty"`
 	Entry      *ConsumptionEntry `json:"entry,omitempty"`
+	// ClearingBy names the operator clearing the record as orphaned
+	// (ClaimTurnAdmission): the claim fences its holder out before the
+	// clear decides again and deletes it.
+	ClearingBy string `json:"clearing_by,omitempty"`
 }
 
 // turnIDOfHolder is the holder's text after its last "/", or "" when it

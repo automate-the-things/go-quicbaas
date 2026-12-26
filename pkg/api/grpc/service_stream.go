@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // errMsgServerFailure is the status message for any error that describes the
@@ -30,18 +31,22 @@ import (
 // the server log, where an operator can act on it.
 const errMsgServerFailure = "the request could not be completed"
 
-// requestErrorCodes are the error classes that describe the caller's request,
-// so their text is safe and useful to echo. It is the set REST echoes; every
-// other class, including any added later, gets errMsgServerFailure.
-var requestErrorCodes = map[errors.ErrorCode]bool{
-	errors.ErrNotFound:          true,
-	errors.ErrInvalidInput:      true,
-	errors.ErrValidation:        true,
-	errors.ErrUnauthorized:      true,
-	errors.ErrForbidden:         true,
-	errors.ErrCrossTenantAccess: true,
-	errors.ErrConflict:          true,
-	errors.ErrAlreadyExists:     true,
+// serverStatusCodes are the gRPC codes that describe the server rather than
+// the caller's request. A status error carrying one of them, whoever built it
+// (a sink, a store, a peer), keeps its code but not its text: the text is
+// that component's, and may name a path, a peer or a shard. Every other code
+// describes the request, as errors.DescribesRequest's classes do, and keeps
+// its text. Canceled, DeadlineExceeded and Unimplemented are listed too: when
+// an upstream status carries one of them, its text is also that component's.
+var serverStatusCodes = map[codes.Code]bool{
+	codes.Unknown:           true,
+	codes.Internal:          true,
+	codes.Unavailable:       true,
+	codes.DataLoss:          true,
+	codes.ResourceExhausted: true,
+	codes.Canceled:          true,
+	codes.DeadlineExceeded:  true,
+	codes.Unimplemented:     true,
 }
 
 // startServiceStream runs a streaming service call in its own goroutine and
@@ -68,26 +73,65 @@ func (s *Server) streamServiceFailure(method string, err error) error {
 	return toSanitizedServiceError(err)
 }
 
+// echoesErrorText reports whether an error of class code may carry its own
+// text to the caller. It is errors.DescribesRequest without the two timeout
+// classes, for which REST answers a fixed text and never the cause.
+func echoesErrorText(code errors.ErrorCode) bool {
+	return errors.DescribesRequest(code) && code != errors.ErrTimeout && code != errors.ErrDeadlineExceeded
+}
+
 // toSanitizedServiceError maps a service error to a gRPC status under the
-// REST disclosure rule: request-class errors keep their text, server-class
-// errors keep their code but carry errMsgServerFailure.
+// REST disclosure rule and precedence. A replay-unsafe failure is Internal and
+// a leader loss inside a server-class error is Unavailable. A wrapped context
+// error carries only the sentinel's text. A status whose code describes the
+// server keeps its code but carries errMsgServerFailure. A typed error keeps
+// its text only when echoesErrorText allows it; any other keeps its code and
+// carries errMsgServerFailure. A request-class status is rebuilt from its own
+// code and message, and anything else is Internal.
 func toSanitizedServiceError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if _, ok := status.FromError(err); ok {
-		return err
-	}
-	if stderrors.Is(err, context.Canceled) || stderrors.Is(err, context.DeadlineExceeded) {
-		return status.FromContextError(err).Err()
+	var qbErr *errors.QBError
+	typed := stderrors.As(err, &qbErr)
+	requestClass := typed && errors.DescribesRequest(qbErr.Code)
+
+	// REST's precedence (rest.handleServiceError): a replay-unsafe failure
+	// is final, then a leader loss is transient whatever server class wraps it.
+	if iam.IsReplayUnsafe(err) {
+		if !requestClass || qbErr.Code.HTTPStatus() >= 500 || qbErr.IsRetryable() {
+			return status.Error(codes.Internal, errMsgServerFailure)
+		}
+	} else if iam.IsLeaderLoss(err) && !requestClass {
+		return status.Error(codes.Unavailable, errMsgServerFailure)
 	}
 
-	var qbErr *errors.QBError
-	if !stderrors.As(err, &qbErr) {
-		return status.Error(codes.Internal, errMsgServerFailure)
+	// Only the sentinel's own text: a wrapper may name a path or a peer.
+	if stderrors.Is(err, context.Canceled) {
+		return status.Error(codes.Canceled, context.Canceled.Error())
 	}
-	if requestErrorCodes[qbErr.Code] {
-		return toProtoError(qbErr)
+	if stderrors.Is(err, context.DeadlineExceeded) {
+		return status.Error(codes.DeadlineExceeded, context.DeadlineExceeded.Error())
 	}
-	return status.Error(errorCodeToGRPCCode(qbErr.Code), errMsgServerFailure)
+
+	var carrier interface{ GRPCStatus() *status.Status }
+	var st *status.Status
+	if stderrors.As(err, &carrier) {
+		st = carrier.GRPCStatus()
+	}
+	if st != nil && serverStatusCodes[st.Code()] {
+		return status.Error(st.Code(), errMsgServerFailure)
+	}
+	if typed {
+		if echoesErrorText(qbErr.Code) {
+			return status.Error(errorCodeToGRPCCode(qbErr.Code), qbErr.Error())
+		}
+		return status.Error(errorCodeToGRPCCode(qbErr.Code), errMsgServerFailure)
+	}
+	// A request-class status is rebuilt from its own code and message, so
+	// neither a wrapper's text nor its details reach the caller.
+	if st != nil && st.Code() != codes.OK {
+		return status.Error(st.Code(), st.Message())
+	}
+	return status.Error(codes.Internal, errMsgServerFailure)
 }

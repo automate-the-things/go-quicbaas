@@ -192,19 +192,16 @@ func escapePackage(pkg string) string {
 	return url.PathEscape(pkg)
 }
 
-// LatestAgents reads every agent CLI's latest version.
+// LatestAgents reads every agent CLI's latest version, in the order the
+// worker image lists its CLIs (softwarefactoryworker.Agents.CLIs).
 func LatestAgents(ctx context.Context, source VersionSource) (softwarefactoryworker.Agents, error) {
-	claude, err := source.Latest(ctx, softwarefactoryworker.ClaudeCodePackage)
-	if err != nil {
-		return softwarefactoryworker.Agents{}, err
+	versions := map[string]string{}
+	for _, cli := range (softwarefactoryworker.Agents{}).CLIs() {
+		latest, err := source.Latest(ctx, cli.Package)
+		if err != nil {
+			return softwarefactoryworker.Agents{}, err
+		}
+		versions[cli.Package] = latest
 	}
-	codex, err := source.Latest(ctx, softwarefactoryworker.CodexPackage)
-	if err != nil {
-		return softwarefactoryworker.Agents{}, err
-	}
-	gemini, err := source.Latest(ctx, softwarefactoryworker.GeminiPackage)
-	if err != nil {
-		return softwarefactoryworker.Agents{}, err
-	}
-	return softwarefactoryworker.Agents{ClaudeCode: claude, Codex: codex, Gemini: gemini}, nil
+	return softwarefactoryworker.AgentsFromVersions(versions), nil
 }

@@ -214,23 +214,6 @@ func (e *ProjectDeletingError) Error() string {
 // Unwrap returns the sentinel for errors.Is support.
 func (e *ProjectDeletingError) Unwrap() error { return ErrVersionConflict }
 
-// DeleteInProgressError refuses a project delete while another delete of the
-// same project holds a live fence (go-quicbaas#1303). It is a version
-// conflict: the caller retries once the other delete settles, and then finds
-// the project gone or deletes it.
-type DeleteInProgressError struct {
-	TenantID  string
-	ProjectID string
-}
-
-// Error implements the error interface.
-func (e *DeleteInProgressError) Error() string {
-	return "sdlc: project " + e.ProjectID + " is already being deleted; retry once that delete settles"
-}
-
-// Unwrap returns the sentinel for errors.Is support.
-func (e *DeleteInProgressError) Unwrap() error { return ErrVersionConflict }
-
 // BindInProgressError refuses a bind, unbind or onboard while another bind,
 // unbind or onboard of the same project holds a live bind lease
 // (go-quicbaas#1679, #3146). It is a

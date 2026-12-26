@@ -508,6 +508,7 @@ the historical behavior. Existing deployments are unaffected.
 | `auto` / `""` | Hardware-prefer auto-detection (see below) | none |
 
 `auto` and the empty string are synonymous.
+`symmetric` and `phone` are go-xkms backend names that no factory in this server builds. Config validation refuses them.
 
 ### Keys
 

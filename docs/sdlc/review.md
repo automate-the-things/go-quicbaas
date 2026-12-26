@@ -350,6 +350,43 @@ An advisory profile is exempt: the gate ignores its verdict anyway, so a
 second opinion from the author's own family is a legitimate choice. The
 refusal of Claude as a reviewer is unconditional, as before.
 
+**Providers and families are the node's configuration.** The factory names no
+inference provider and no model family of its own: they are `sdlc.inference`.
+Start-up checks them before anything else and installs them only as the
+module goes live, so a start that fails later leaves a running factory's
+policy as it was. A node that enables the module with no provider refuses to
+start it (`sdlc.ErrNoInferenceProvider`); the module is the one place that
+refusal is made. The shipped default is the fleet's:
+
+```yaml
+sdlc:
+  inference:
+    providers:
+      - id: ollama               # the provider prefix of a model reference
+        local: true              # a seat on its models is handed its endpoint
+        reviewer_backend: opencode
+        display_name: Ollama
+    families:
+      - {name: anthropic, backends: [claude, claude-code], prefixes: ["anthropic/", "claude-"], refuses_review: true}
+      - {name: openai, backends: [codex], prefixes: ["openai/", "gpt-"]}
+      - {name: qwen, backends: [qwen], prefixes: ["qwen/", "qwen", "review-"]}
+```
+
+A family is decided by the backend first, then the model reference's prefix,
+then its bare name's. `refuses_review` is the unconditional refusal above. A
+list set in the configuration file replaces the default one whole: an entry
+inherits nothing from the shipped one at its index, and `providers: []` is no
+provider. A local provider's `reviewer_backend` must be one that routes a turn
+by its model's provider (`opencode`), the only kind a seat's endpoint can be
+handed to; any other is refused at start-up. The local providers are also the
+ones whose spawns draw no pooled account.
+
+**A seat's endpoint is honored or the spawn is refused.** A seat that pins an
+endpoint whose Agent no longer reviews on a local provider (the provider was
+dropped or made hosted, or the Agent moved backend), or a seat with no endpoint
+whose Agent now does, is refused at spawn with `sdlc.SeatEndpointMismatchError`
+(an `ErrReview`) rather than run off its endpoint. Rebind the seat.
+
 ### A reviewer on a local model — opencode on ollama
 
 A seat whose Agent runs `backend: opencode` on a model on the ollama provider

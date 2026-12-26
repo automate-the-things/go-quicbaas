@@ -491,7 +491,7 @@ func (h *IAMHandler) GenerateBackupCodes(w http.ResponseWriter, r *http.Request)
 			NewIAMAPIError(ErrBadRequest, "tenant ID and user ID are required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantDataOut(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -507,6 +507,15 @@ func (h *IAMHandler) GenerateBackupCodes(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Generating another account's backup codes replaces its recovery codes
+	// and hands the new set to the caller: that keeps the tenant-admin grant
+	// (owner ruling 361c), so a users:update profile editor cannot reach it.
+	// The grant is tenants:delete, the one the tenant's own admin holds in its
+	// tenant: tenants:create is cross-scope, held by no tenant identity. A
+	// user acting on their own account needs only the route's users:update.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
+		return
+	}
 	codes, err := mfaMgr.GenerateBackupCodes(ctx, userID, tenantID)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)

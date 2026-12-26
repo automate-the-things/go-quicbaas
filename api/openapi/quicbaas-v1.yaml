@@ -1438,18 +1438,6 @@ paths:
           description: Response of POST /api/v1/barrier/seal
       x-quicbaas-auth: permission
       x-quicbaas-permission: tenant_barrier:seal
-  /api/v1/barrier/shamir/initialize:
-    post:
-      operationId: post_api_v1_barrier_shamir_initialize
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/barrier/shamir/initialize
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:initialize_shamir
   /api/v1/barrier/shamir/unseal-share:
     post:
       operationId: post_api_v1_barrier_shamir_unseal_share
@@ -1605,7 +1593,7 @@ paths:
         default:
           description: Response of POST /api/v1/cache/clear
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:manage
   /api/v1/cache/config:
     get:
       operationId: get_api_v1_cache_config
@@ -3343,114 +3331,6 @@ paths:
       responses:
         default:
           description: Response of POST /api/v1/kms/decrypt/{name}
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:create
-  /api/v1/kms/deks/:
-    get:
-      operationId: get_api_v1_kms_deks_slash
-      tags:
-        - kms
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of GET /api/v1/kms/deks/
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:get
-    post:
-      operationId: post_api_v1_kms_deks_slash
-      tags:
-        - kms
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/kms/deks/
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:create
-  /api/v1/kms/deks/{rest}:
-    delete:
-      operationId: delete_api_v1_kms_deks_rest
-      tags:
-        - kms
-      parameters:
-        - name: rest
-          in: path
-          required: true
-          schema:
-            type: string
-          x-quicbaas-wildcard: true
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of DELETE /api/v1/kms/deks/*
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:delete
-    get:
-      operationId: get_api_v1_kms_deks_rest
-      tags:
-        - kms
-      parameters:
-        - name: rest
-          in: path
-          required: true
-          schema:
-            type: string
-          x-quicbaas-wildcard: true
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of GET /api/v1/kms/deks/*
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:get
-    post:
-      operationId: post_api_v1_kms_deks_rest
-      tags:
-        - kms
-      parameters:
-        - name: rest
-          in: path
-          required: true
-          schema:
-            type: string
-          x-quicbaas-wildcard: true
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/kms/deks/*
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:create
-    put:
-      operationId: put_api_v1_kms_deks_rest
-      tags:
-        - kms
-      parameters:
-        - name: rest
-          in: path
-          required: true
-          schema:
-            type: string
-          x-quicbaas-wildcard: true
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of PUT /api/v1/kms/deks/*
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:create
-  /api/v1/kms/deks/default:
-    put:
-      operationId: put_api_v1_kms_deks_default
-      tags:
-        - kms
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of PUT /api/v1/kms/deks/default
       x-quicbaas-auth: permission
       x-quicbaas-permission: keys:create
   /api/v1/kms/encrypt/{name}:
@@ -7116,6 +6996,92 @@ paths:
           description: Response of POST /api/v1/ssh/known-hosts/{host}/verify
       x-quicbaas-auth: permission
       x-quicbaas-permission: keys:verify
+  /api/v1/state/{name}:
+    delete:
+      operationId: delete_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of DELETE /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:delete
+    get:
+      operationId: get_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:get
+    post:
+      operationId: post_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of POST /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:put
+    x-quicbaas-lock:
+      operationId: lock_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of LOCK /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:put
+    x-quicbaas-unlock:
+      operationId: unlock_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of UNLOCK /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:put
   /api/v1/tenants/:
     get:
       operationId: get_api_v1_tenants_slash
@@ -8205,7 +8171,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: users:read
   /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}:
     get:
       operationId: get_api_v1_tenants_tenant_id_users_user_id_gdpr_export_export_id
@@ -8424,7 +8390,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: users:update
   /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge:
     post:
       operationId: post_api_v1_tenants_tenant_id_users_user_id_mfa_challenge
@@ -9555,6 +9521,18 @@ paths:
           description: Response of POST /api/v1/xkms/ca/issue
       x-quicbaas-auth: permission
       x-quicbaas-permission: certs:generate
+  /api/v1/xkms/ca/node-link-trust:
+    get:
+      operationId: get_api_v1_xkms_ca_node_link_trust
+      tags:
+        - xkms
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/xkms/ca/node-link-trust
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: ca:read
   /api/v1/xkms/ca/revoke:
     post:
       operationId: post_api_v1_xkms_ca_revoke
@@ -10813,18 +10791,6 @@ paths:
           description: Response of POST /v1/barrier/seal
       x-quicbaas-auth: permission
       x-quicbaas-permission: tenant_barrier:seal
-  /v1/barrier/shamir/initialize:
-    post:
-      operationId: post_v1_barrier_shamir_initialize
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/barrier/shamir/initialize
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:initialize_shamir
   /v1/barrier/shamir/unseal-share:
     post:
       operationId: post_v1_barrier_shamir_unseal_share

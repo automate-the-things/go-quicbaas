@@ -67,7 +67,7 @@ func newFleetLeaseRig(t *testing.T, slots int) *fleetLeaseRig {
 // project registers an autonomous project with its own concurrency quota.
 func (r *fleetLeaseRig) project(t *testing.T, projectID string, maxConcurrency int) {
 	t.Helper()
-	require.NoError(t, r.projects.Create(context.Background(), &Project{
+	require.NoError(t, r.projects.Create(asAPIWriter(context.Background()), &Project{
 		ID: projectID, TenantID: "acme", Name: projectID,
 		Quotas: ProjectQuotas{MaxConcurrency: maxConcurrency},
 	}))

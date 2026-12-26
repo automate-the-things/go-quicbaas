@@ -38,7 +38,7 @@ import (
 // service of a server whose CA is adopted verifies both as a client (it
 // enrols) and as a server (it serves the node link).
 func TestFleetNodeProfile_SignsForBothUsages(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	adapter, err := newCAServiceAdapter(s.xkmsCA)
 	if err != nil {
 		t.Fatalf("newCAServiceAdapter: %v", err)
@@ -70,7 +70,7 @@ func TestFleetNodeProfile_SignsForBothUsages(t *testing.T) {
 
 // Registering the profile is idempotent: the CA is adopted again on restart.
 func TestFleetNodeProfile_RegisterTwice(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	if err := s.registerFleetNodeProfile(); err != nil {
 		t.Fatalf("second registration: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestFleetNodeProfile_RegisterTwice(t *testing.T) {
 // names the control plane, whether the name is the common name or a DNS name.
 // The reserved names come from the server's own TLS certificate.
 func TestFleetNodeProfile_RefusesControlPlaneNames(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	reserved, err := s.controlPlaneCertNames()
 	if err != nil {
 		t.Fatalf("controlPlaneCertNames: %v", err)
