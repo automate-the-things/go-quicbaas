@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"context"
 	"errors"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -51,6 +52,29 @@ func (e *clientStoreUnavailableError) Error() string {
 
 // Unwrap returns the store failure.
 func (e *clientStoreUnavailableError) Unwrap() error { return e.Cause }
+
+// isClientCredentialRefusal reports whether err says the presented client
+// credentials cannot be valid: no such client, a record that does not decode,
+// or a stored secret that must be rotated. Any other error says nothing about
+// the credentials.
+func isClientCredentialRefusal(err error) bool {
+	return dberrors.IsNotFound(err) ||
+		errors.As(err, new(*appRecordCorruptError)) ||
+		errors.Is(err, ErrSecretRotationRequired)
+}
+
+// clientCheckError is the error of a credential check that could not be made.
+// A finished context and an empty secret are returned as they are; everything
+// else is a store that could not be read.
+func clientCheckError(clientID string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSecretEmpty) {
+		return err
+	}
+	if !errors.As(err, new(*clientStoreUnavailableError)) {
+		err = &clientStoreUnavailableError{ClientID: clientID, Cause: err}
+	}
+	return dberrors.Wrap(err, dberrors.ErrUnavailable, "iam.app.validate_credentials")
+}
 
 func errString(err error) string {
 	if err == nil {

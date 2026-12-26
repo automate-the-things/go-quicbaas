@@ -30,7 +30,7 @@ const (
 //
 // The client supports the full OAuth2 application lifecycle:
 //   - Application registration with configurable grant types
-//   - Client credential management and rotation
+//   - Client credential validation and rotation
 //   - Application metadata updates
 //   - Application deregistration
 type AppClient interface {
@@ -51,6 +51,12 @@ type AppClient interface {
 
 	// RotateSecret generates a new client secret for an application.
 	RotateSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error)
+
+	// ValidateCredentials reports whether a client ID and secret are valid in
+	// a tenant. It answers false, with nothing that tells the cases apart, for
+	// a wrong secret, an unknown client and a client of another tenant. An
+	// error means the check was not made, and says nothing about the secret.
+	ValidateCredentials(ctx context.Context, tenantID, clientID, clientSecret string) (bool, error)
 }
 
 // GrantType represents an OAuth2 grant type.
@@ -563,6 +569,13 @@ type RotateSecretResponse struct {
 	PreviousSecretValidUntil time.Time `json:"previous_secret_valid_until,omitempty"`
 }
 
+// ValidateCredentialsResponse is a transport's verdict on a client ID and
+// secret. It carries no reason for a refusal.
+type ValidateCredentialsResponse struct {
+	// Valid is true only for the current secret of a client in the tenant.
+	Valid bool `json:"valid"`
+}
+
 // Internal request/response types for transport.
 
 type registerAppRequest struct {
@@ -595,6 +608,18 @@ type listAppsRequest struct {
 type rotateSecretRequest struct {
 	TenantID string `json:"tenant_id"`
 	ClientID string `json:"client_id"`
+}
+
+type validateCredentialsRequest struct {
+	TenantID     string `json:"tenant_id"`
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
+// validateCredentialsWire decodes the answer of the map transports. Valid is a
+// pointer so an answer without a verdict is told apart from a false one.
+type validateCredentialsWire struct {
+	Valid *bool `json:"valid"`
 }
 
 // appClient implements the AppClient interface.
@@ -818,6 +843,47 @@ func (c *appClient) RotateSecret(ctx context.Context, tenantID, clientID string)
 
 	// Handle map[string]interface{} response from REST/MCP transports.
 	return convertMapResponse[RotateSecretResponse](resp, "iam.app.RotateSecret")
+}
+
+// ValidateCredentials reports whether a client ID and secret are valid.
+func (c *appClient) ValidateCredentials(ctx context.Context, tenantID, clientID, clientSecret string) (bool, error) {
+	const op = "iam.app.ValidateCredentials"
+	if tenantID == "" {
+		return false, errors.NewInvalidInput(op, "tenant ID is required")
+	}
+	if clientID == "" {
+		return false, errors.NewInvalidInput(op, "client ID is required")
+	}
+	if clientSecret == "" {
+		return false, errors.NewInvalidInput(op, "client secret is required")
+	}
+	if ctx == nil {
+		return false, errors.NewInvalidInput(op, "context is required")
+	}
+
+	resp, err := c.transport.Request(ctx, appServiceName, "ValidateCredentials", &validateCredentialsRequest{
+		TenantID:     tenantID,
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+	})
+	if err != nil {
+		return false, err
+	}
+
+	if typed, ok := resp.(*ValidateCredentialsResponse); ok && typed != nil {
+		return typed.Valid, nil
+	}
+
+	// Handle map[string]interface{} response from REST/MCP transports. An
+	// answer without a verdict is a failure, not "not valid".
+	wire, err := convertMapResponse[validateCredentialsWire](resp, op)
+	if err != nil {
+		return false, err
+	}
+	if wire.Valid == nil {
+		return false, errors.NewInternal(op, "the server answered without a verdict")
+	}
+	return *wire.Valid, nil
 }
 
 // Validation functions.

@@ -1011,6 +1011,29 @@ func (r *ToolRegistry) registerAppTools() {
 			"required": []string{"client_id"},
 		},
 	})
+
+	r.addTool(ToolDefinition{
+		Name:        "quicbaas_iam_app_validate_credentials",
+		Description: "Check an application's client ID and secret. Answers valid true or false, with no reason for a refusal",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"tenant_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Tenant that must own the client (default: the caller's tenant)",
+				},
+				"client_id": map[string]interface{}{
+					"type":        "string",
+					"description": "OAuth client identifier",
+				},
+				"client_secret": map[string]interface{}{
+					"type":        "string",
+					"description": "Client secret to check",
+				},
+			},
+			"required": []string{"client_id", "client_secret"},
+		},
+	})
 }
 
 // =============================================================================
@@ -2768,6 +2791,23 @@ func (r *ToolRegistry) executeIAMAppRotateSecret(ctx context.Context, args map[s
 		"client_secret": resp.ClientSecret,
 		"timestamp":     resp.Timestamp,
 	})
+}
+
+func (r *ToolRegistry) executeIAMAppValidateCredentials(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	iamSvc, err := r.getIAMService()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := iamSvc.ValidateAppCredentials(ctx, &service.ValidateAppCredentialsRequest{
+		TenantID:     getString(args, "tenant_id"),
+		ClientID:     getString(args, "client_id"),
+		ClientSecret: getString(args, "client_secret"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return marshalResult(resp)
 }
 
 // =============================================================================

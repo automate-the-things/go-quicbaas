@@ -975,6 +975,26 @@ type RotateAppSecretResponse struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
+// ValidateAppCredentialsRequest asks whether a client ID and secret are valid.
+type ValidateAppCredentialsRequest struct {
+	// TenantID is the tenant that must own the client; empty means the
+	// caller's own tenant
+	TenantID string `json:"tenant_id,omitempty"`
+
+	// ClientID is the OAuth client identifier
+	ClientID string `json:"client_id"`
+
+	// ClientSecret is the client secret to check
+	ClientSecret string `json:"client_secret"`
+}
+
+// ValidateAppCredentialsResponse is the verdict on a client ID and secret. It
+// carries no reason for a refusal.
+type ValidateAppCredentialsResponse struct {
+	// Valid is true only for the current secret of a client in the tenant
+	Valid bool `json:"valid"`
+}
+
 // =============================================================================
 // Policy Request/Response Types
 // =============================================================================

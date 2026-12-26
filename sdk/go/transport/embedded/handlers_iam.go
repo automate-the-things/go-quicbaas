@@ -1441,6 +1441,32 @@ func handleIAMAppRotateSecret(ctx context.Context, svc service.QuicBaaS, req int
 	}, nil
 }
 
+func handleIAMAppValidateCredentials(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	clientID, hasID := iamRequestField(req, "ClientID")
+	clientSecret, hasSecret := iamRequestField(req, "ClientSecret")
+	if !hasID || !hasSecret {
+		return nil, NewInvalidRequestTypeError("quicbaas.IAM.App", "ValidateCredentials",
+			"*iam.validateCredentialsRequest", typeNameOf(req))
+	}
+	mgr, err := appManagerFor(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	tenantID, err := appTenant(ctx, "ValidateCredentials", req)
+	if err != nil {
+		return nil, err
+	}
+	// The permission of the REST route POST /api/v1/iam/validate-client.
+	if err := requireSubjectPermission(ctx, svc, "quicbaas.IAM.App", "ValidateCredentials", "tenants", "read"); err != nil {
+		return nil, err
+	}
+	valid, err := mgr.ValidateClientCredentialsInTenant(ctx, tenantID, clientID, clientSecret)
+	if err != nil {
+		return nil, err
+	}
+	return &iamsdk.ValidateCredentialsResponse{Valid: valid}, nil
+}
+
 // =============================================================================
 // WebAuthn credential administration
 // =============================================================================

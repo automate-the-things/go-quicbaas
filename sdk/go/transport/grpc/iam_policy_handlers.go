@@ -714,6 +714,28 @@ func (h *iamHandler) handleRotateAppSecret(ctx context.Context, client iampb.IAM
 	}, nil
 }
 
+// handleValidateAppCredentials handles ValidateCredentials requests.
+func (h *iamHandler) handleValidateAppCredentials(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
+	reqMap, ok := toMap(req)
+	if !ok {
+		return nil, errors.NewInvalidInput("handleValidateAppCredentials", "invalid request type")
+	}
+
+	tenantID, _ := getString(reqMap, "tenant_id")
+	clientID, _ := getString(reqMap, "client_id")
+	clientSecret, _ := getString(reqMap, "client_secret")
+
+	resp, err := client.ValidateAppCredentials(ctx, &iampb.ValidateAppCredentialsRequest{
+		TenantId:     tenantID,
+		ClientId:     clientID,
+		ClientSecret: clientSecret,
+	})
+	if err != nil {
+		return nil, convertGRPCError(err, "handleValidateAppCredentials")
+	}
+	return &iam.ValidateCredentialsResponse{Valid: resp.GetValid()}, nil
+}
+
 // policySpecYAML represents the top-level YAML policy spec structure
 // used to extract rules from the SpecYaml field in the proto response.
 type policySpecYAML struct {

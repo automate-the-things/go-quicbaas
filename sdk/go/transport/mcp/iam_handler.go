@@ -124,6 +124,8 @@ var iamToolMap = map[string]string{
 	"App.List":         "quicbaas_iam_app_list",
 	"App.RotateSecret": "quicbaas_iam_app_rotate_secret",
 
+	"App.ValidateCredentials": "quicbaas_iam_app_validate_credentials",
+
 	// MFA Operations
 	"MFA.GetMFAStatus":          "quicbaas_mfa_status",
 	"MFA.BeginMFAEnrollment":    "quicbaas_mfa_enroll_begin",
