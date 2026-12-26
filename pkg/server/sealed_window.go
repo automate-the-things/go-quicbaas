@@ -83,13 +83,24 @@ const sealedWindowPollInterval = 250 * time.Millisecond
 // embedder, so the boot is refused with a typed error instead of the former
 // nil-client panic. Embedders supply WithSealPassphrase (or a hardware
 // auto-unseal strategy) to boot a seal-enabled node in embedded mode.
-type EmbeddedSealedBootError struct{}
+type EmbeddedSealedBootError struct {
+	// Cause says why the node is sealed when it is more than a missing
+	// credential, such as a RecordedStrategyUnavailableError. May be nil.
+	Cause error
+}
 
 // Error implements the error interface.
 func (e *EmbeddedSealedBootError) Error() string {
-	return "sealed window: embedded mode cannot serve a sealed-window boot; " +
+	msg := "sealed window: embedded mode cannot serve a sealed-window boot; " +
 		"supply server.WithSealPassphrase or an auto-unseal seal strategy"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
 }
+
+// Unwrap returns the underlying cause for errors.Is/As traversal.
+func (e *EmbeddedSealedBootError) Unwrap() error { return e.Cause }
 
 // SealedWindowBootError describes a failure while entering, serving, or
 // completing the sealed-window boot phase.
@@ -230,7 +241,7 @@ func (s *Server) buildSealedWindowFacade() (service.QuicBaaS, *ShardedClient, er
 // torn down; initialize() then proceeds with the normal full boot.
 func (s *Server) runSealedWindow() error {
 	if s.config.Server.Embedded {
-		return &EmbeddedSealedBootError{}
+		return &EmbeddedSealedBootError{Cause: s.recordedStrategyUnavailable(context.Background())}
 	}
 
 	s.logger.Warn("Embedded qrdb node booted SEALED: entering sealed-window mode. " +

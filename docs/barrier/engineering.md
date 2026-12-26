@@ -392,6 +392,10 @@ unchanged — only the explicit `auto` sentinel triggers detection, so the defau
 posture and `make test` never touch hardware. Operators who want boot-time TPM
 provisioning must name `tpm2` explicitly.
 
+`auto` chooses once, at the first start: afterwards the strategy the barrier was
+initialized with decides, whatever hardware is present. A node whose recorded
+strategy is missing stays sealed, logs an error that names it, and uses no other.
+
 > **Envelope boundary.** Even when the root key is hardware-sealed, the data-plane
 > barrier's per-epoch bulk AEAD stays **software AES-256-GCM** for throughput
 > (the `crypto.subsystems.barrier_aead` resolver returns nil — qrdb's software

@@ -446,7 +446,7 @@ func (s *Server) buildSealStrategyOnce(sealEnabled bool) error {
 // stop when no node was ever built. It is a no-op when no strategy is held.
 func (s *Server) closeUnownedSealStrategy() error {
 	if s.sealStrategy == nil {
-		return nil
+		return s.closeHeldSealStrategy()
 	}
 	strategy := s.sealStrategy
 	s.sealStrategy = nil
@@ -1033,6 +1033,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 		return &QRDBNodeError{Stage: "resolve auto seal strategy", Cause: err}
 	}
 	qcfg.Seal.Strategy = nodeStrategy
+	s.holdUnusedSealStrategy(nodeStrategy)
 
 	// First-boot TPM PIN enrollment: when the PIN backend is tpm2 and a TPM2
 	// seal is active, bind the operator passphrase as the PlatformSRK auth over
@@ -1142,6 +1143,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 
 	nodeBuilt = true
 	s.setQRDBNode(node)
+	s.logRecordedStrategyUnavailable(ctx)
 	if s.tenantUnsealRouter != nil {
 		s.tenantUnsealRouter.bind()
 	}
@@ -1193,6 +1195,10 @@ func (s *Server) stopQRDBNode() error {
 		if err := s.closeUnownedSealStrategy(); err != nil && closeErr == nil {
 			closeErr = err
 		}
+	}
+	// A strategy the node was not given is never the node's to close.
+	if err := s.closeHeldSealStrategy(); err != nil && closeErr == nil {
+		closeErr = err
 	}
 
 	// The process's embedded-node slot stays held here: Shutdown releases
@@ -1275,6 +1281,7 @@ func (s *Server) initClusteredQRDBNode() error {
 		return &QRDBNodeError{Stage: "resolve auto seal strategy", Cause: err}
 	}
 	qcfg.Seal.Strategy = nodeStrategy
+	s.holdUnusedSealStrategy(nodeStrategy)
 
 	// First-boot TPM PIN enrollment: when the PIN backend is tpm2 and a TPM2
 	// seal is active, bind the operator passphrase as the PlatformSRK auth over
@@ -1393,6 +1400,7 @@ func (s *Server) initClusteredQRDBNode() error {
 
 	nodeBuilt = true
 	s.setQRDBNode(node)
+	s.logRecordedStrategyUnavailable(ctx)
 	if s.tenantUnsealRouter != nil {
 		s.tenantUnsealRouter.bind()
 	}
