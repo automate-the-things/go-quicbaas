@@ -280,6 +280,38 @@ func TestRefresh_ReusesACorrectlyLabelledCandidate(t *testing.T) {
 	}
 }
 
+// A held candidate of the wanted agent versions whose label does not declare
+// every profile hook was built before the hooks, so it is built again.
+func TestRefresh_BuildsAHeldCandidateWithoutTheHooksAgain(t *testing.T) {
+	for name, label := range map[string]string{"no label": "", "a hook is missing": "protected-paths credentials format-lint"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, testConfig())
+			labels := labelsFor("2.1.280", "0.156.0")
+			labels[softwarefactoryworker.LabelHooks] = label
+			h.engine.hold(candidateTag, "sha256:earlier-build", labels)
+
+			report := h.r.Refresh(t.Context(), TriggerManual)
+
+			if len(h.engine.builds) != 1 || report.ImageID != builtCandidateID {
+				t.Fatalf("builds=%d id=%q, want the candidate built again", len(h.engine.builds), report.ImageID)
+			}
+			if report.Outcome != OutcomePromoted {
+				t.Fatalf("outcome = %s (%s)", report.Outcome, report.Error)
+			}
+		})
+	}
+}
+
+func TestMissingHooks_NamesEachHookTheLabelLacks(t *testing.T) {
+	missing := missingHooks(map[string]string{softwarefactoryworker.LabelHooks: "tests-locked protected-paths other"})
+	if len(missing) != 2 || !strings.HasSuffix(missing[0], " credentials") || !strings.HasSuffix(missing[1], " format-lint") {
+		t.Fatalf("missing = %q, want credentials and format-lint", missing)
+	}
+	if missing := missingHooks(labelsFor("2.1.280", "0.156.0")); len(missing) != 0 {
+		t.Fatalf("missing = %q, want none for a full label", missing)
+	}
+}
+
 // builtCandidateID is the ID the fake engine gives the candidate a pass builds.
 const builtCandidateID = "sha256:built-" + candidateTag
 
@@ -352,6 +384,10 @@ func TestRefresh_FailuresLeaveBindingsAlone(t *testing.T) {
 		"no languages label": {setup: func(h *harness) {
 			h.engine.builtLabels = labelsFor("2.1.280", "0.156.0")
 			delete(h.engine.builtLabels, softwarefactoryworker.LabelLanguages)
+		}, want: ErrGate, released: []string{builtCandidateID}},
+		"no hooks label": {setup: func(h *harness) {
+			h.engine.builtLabels = labelsFor("2.1.280", "0.156.0")
+			delete(h.engine.builtLabels, softwarefactoryworker.LabelHooks)
 		}, want: ErrGate, released: []string{builtCandidateID}},
 		"inspect is broken":     {setup: func(h *harness) { h.engine.inspectFn = brokenInspect }, want: errFake},
 		"push fails":            {cfg: withRegistry, setup: func(h *harness) { h.engine.pushErr = errFake }, want: errFake},

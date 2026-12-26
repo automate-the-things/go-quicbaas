@@ -697,7 +697,7 @@ func versionBehind(have, latest string) bool {
 func (r *Refresher) candidate(ctx context.Context, build softwarefactoryworker.Build, localRef string) (imageID string, built bool, err error) {
 	held, err := r.deps.Engine.InspectImage(ctx, localRef)
 	switch {
-	case err == nil && softwarefactoryworker.AgentsFromLabels(held.Labels) == build.Agents:
+	case err == nil && softwarefactoryworker.AgentsFromLabels(held.Labels) == build.Agents && len(missingHooks(held.Labels)) == 0:
 		imageID = held.ID
 		r.deps.Logger.Info("worker image: reusing the candidate already built", "tag", localRef, "image_id", imageID)
 	case err != nil && !errors.Is(err, orchestration.ErrImageNotFound):
@@ -740,6 +740,9 @@ func (r *Refresher) candidate(ctx context.Context, build softwarefactoryworker.B
 	if err := checkLanguages(localRef, info.Labels); err != nil {
 		return "", false, err
 	}
+	if missing := missingHooks(info.Labels); len(missing) > 0 {
+		return "", false, &GateError{Image: localRef, Failed: missing}
+	}
 	return imageID, built, nil
 }
 
@@ -761,6 +764,18 @@ func checkLanguages(image string, labels map[string]string) error {
 		return &GateError{Image: image, Failed: unknown}
 	}
 	return nil
+}
+
+// missingHooks names each profile hook the image's hooks label does not declare.
+func missingHooks(labels map[string]string) []string {
+	declared := softwarefactoryworker.HooksFromLabels(labels)
+	var missing []string
+	for _, hook := range softwarefactoryworker.Hooks {
+		if !slices.Contains(declared, hook) {
+			missing = append(missing, "label "+softwarefactoryworker.LabelHooks+" does not name the hook "+hook)
+		}
+	}
+	return missing
 }
 
 // smokeTarget is one smoke the gate runs and the binding it runs on behalf of.
