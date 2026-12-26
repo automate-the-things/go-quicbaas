@@ -49,9 +49,10 @@ func (e *sessionRefreshStoreError) Error() string {
 func (e *sessionRefreshStoreError) Unwrap() error { return e.Cause }
 
 // SessionRefreshRotationUnsupportedError reports that the token storage has
-// no conditional revocation (ConditionalTokenRevoker), so a refresh
-// credential cannot be spent without risking two redemptions. The refresh is
-// refused as unavailable; the credential is left as it was.
+// no conditional revocation, neither RevokeTokenIfLive
+// (ConditionalTokenRevoker) nor its earlier name ConsumeRefreshToken, so a
+// refresh credential cannot be spent without risking two redemptions. The
+// refresh is refused as unavailable; the credential is left as it was.
 type SessionRefreshRotationUnsupportedError struct{}
 
 func (e *SessionRefreshRotationUnsupportedError) Error() string {

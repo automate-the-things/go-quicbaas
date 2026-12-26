@@ -14,6 +14,7 @@
 package server
 
 import (
+	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -26,20 +27,35 @@ import (
 // tenant keyspace, and a node with the module off still serves deletes of
 // projects another node, or an earlier boot, bound. A node with no qrdb node,
 // or one with no tenant store resolver, has no binding store, so no binding
-// can exist and the reader is left unwired.
+// can exist. A composed engine profile's checker is wired here too; the
+// project service takes one checker, so a second is refused.
 func (s *Server) wireProjectBindings(svc service.QuicBaaS) error {
-	node := s.getQRDBNode()
-	if node == nil || svc == nil {
+	if svc == nil {
 		return nil
 	}
-	svcs := node.Services()
-	if svcs == nil || svcs.StoreResolver == nil {
-		return nil
+	var checker service.ProjectInUseChecker
+	var owners []string
+	if s.currentStoreResolver() != nil {
+		store, err := sdlc.NewStore(s.liveTenantStoreResolver())
+		if err != nil {
+			return &SDLCInitError{Component: "project binding reader", Cause: err}
+		}
+		checker, owners = store, append(owners, "sdlc")
 	}
-	store, err := sdlc.NewStore(s.liveTenantStoreResolver())
-	if err != nil {
-		return &SDLCInitError{Component: "project binding reader", Cause: err}
+	for _, p := range s.opts.profiles {
+		c, err := p.InUseChecker(profileHost{s})
+		if err != nil {
+			return &profile.StartError{Profile: p.Name(), Component: "project-in-use checker", Cause: err}
+		}
+		if c != nil {
+			checker, owners = c, append(owners, p.Name())
+		}
 	}
-	svc.SetProjectBindingReader(store)
+	if len(owners) > 1 {
+		return &profile.InUseCheckerConflictError{Owners: owners}
+	}
+	if checker != nil {
+		svc.SetProjectBindingReader(checker)
+	}
 	return nil
 }

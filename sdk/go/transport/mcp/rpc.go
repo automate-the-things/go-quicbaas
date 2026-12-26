@@ -144,8 +144,9 @@ func (t *Transport) NotifyRPC(ctx context.Context, method string, params json.Ra
 	if err != nil {
 		return err
 	}
+	ctx, rec := withStatusRecorder(ctx)
 	if err := raw.SendNotification(ctx, notification); err != nil {
-		return t.convertHTTPError(markMissingSession(raw, err), "mcp.NotifyRPC")
+		return t.convertCallError(rec, markMissingSession(raw, err), "mcp.NotifyRPC")
 	}
 
 	t.lastHealth.Store(time.Now().UnixNano())
