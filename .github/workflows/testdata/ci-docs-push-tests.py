@@ -151,8 +151,8 @@ D_CASES = [
 LINES = re.findall(r'^check ([\w-]+)\s+"\$\{\{ needs\.([\w-]+)\.result \}\}"\s+(\w+)$', GATE, re.M)
 CLASS = {name: cls for name, _, cls in LINES}
 NEEDS = re.search(r"\n    needs: \[([^\]]*)\]", GATE_JOB).group(1).split(", ")
-# What a docs-only push to main leaves: preflight and lint ran, the rest skipped.
-RAN = ("preflight", "lint")
+# What a docs-only push to main leaves: preflight, template-tests and lint ran, the rest skipped.
+RAN = ("preflight", "template-tests", "lint")
 
 
 def run_gate(results, docs_push, **kw):
@@ -177,7 +177,7 @@ def docs_push_results(**changed):
 
 
 # G cases: message, results, docs_push, whether the gate passes, a line of its log.
-G_CASES = [("G1 docs-only push: preflight and lint alone pass", docs_push_results(), True, True,
+G_CASES = [("G1 docs-only push: preflight, template-tests and lint alone pass", docs_push_results(), True, True,
             "SKIP lint-vet (docs-only push to main: only the docs checks run)")]
 for job in NEEDS:
     for result in ("skipped", "failure", "cancelled"):
