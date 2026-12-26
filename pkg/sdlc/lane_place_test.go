@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -86,7 +87,7 @@ func lpNode(host string, memAvailGiB, diskAvailGiB int64) *orchestration.FleetNo
 		TenantID: lpTenant,
 		Host:     host + ":7443",
 		LastSeen: lpNow.UnixNano(),
-		HostMetrics: &orchestration.HostMetrics{
+		HostMetrics: &fleetregistry.HostMetrics{
 			CollectedAt:        lpNow,
 			CPUUtilization:     measure.Measured(0.1),
 			CPUCount:           measure.Measured(16),
