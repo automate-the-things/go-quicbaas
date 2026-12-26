@@ -17,8 +17,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -28,9 +30,139 @@ import (
 )
 
 // embeddedServer manages the lifecycle of an embedded QuicBaaS server for CLI use.
+// embeddedDataDirEnv names a directory the CLI's embedded node keeps its
+// store in across invocations (an explicit --data-dir takes precedence and is
+// kept alike; storage.data_dir from a config file or the environment is not
+// read). Unset, each invocation boots a throwaway node in
+// a temporary directory removed at exit, so nothing one command writes is
+// there for the next. Set, the directory is created if missing and never
+// removed, so a put in one invocation is read by a get in the next.
+const embeddedDataDirEnv = "QUICBAAS_EMBEDDED_DATA_DIR"
+
+// embeddedDataDir returns the directory the embedded node stores its data in
+// and whether shutdown removes it. Only a directory the invocation names
+// explicitly is kept: the --data-dir flag on the command line, then
+// embeddedDataDirEnv. storage.data_dir from a config file or the environment
+// is a server's store, never the CLI's, so it is not read here. Without either
+// the store is temporary.
+func embeddedDataDir() (dir string, removeOnExit bool, err error) {
+	flagDir := ""
+	if f := rootCmd.PersistentFlags().Lookup("data-dir"); f != nil && f.Changed {
+		flagDir = f.Value.String()
+	}
+	return embeddedDataDirFrom(flagDir)
+}
+
+// embeddedDataDirFrom is embeddedDataDir with the --data-dir the command
+// line set (empty when it set none).
+func embeddedDataDirFrom(flagDir string) (dir string, removeOnExit bool, err error) {
+	for _, named := range []string{flagDir, os.Getenv(embeddedDataDirEnv)} {
+		if named == "" {
+			continue
+		}
+		if err := claimEmbeddedDataDir(named); err != nil {
+			return "", false, err
+		}
+		return named, false, nil
+	}
+	dir, err = os.MkdirTemp("", "quicbaas-cli-embedded-*")
+	if err != nil {
+		return "", false, err
+	}
+	return dir, true, nil
+}
+
+// embeddedDataDirMarker names the file that marks a directory as the embedded
+// CLI's store, holds the trust domain its node was issued under, and carries
+// the lock one invocation holds while it uses the store.
+const embeddedDataDirMarker = ".quicbaas-embedded-cli"
+
+// embeddedDataDirLock is the marker file whose exclusive lock the running
+// invocation holds; guarded by embeddedServerInitMu, released at shutdown.
+var embeddedDataDirLock *os.File
+
+// EmbeddedDataDirRefusedError reports a directory the embedded CLI will not
+// keep its store in.
+type EmbeddedDataDirRefusedError struct {
+	Dir    string
+	Reason string
+	Cause  error
+}
+
+// Error implements the error interface.
+func (e *EmbeddedDataDirRefusedError) Error() string {
+	msg := "embedded CLI data directory " + e.Dir + " refused: " + e.Reason
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the cause.
+func (e *EmbeddedDataDirRefusedError) Unwrap() error { return e.Cause }
+
+// claimEmbeddedDataDir makes dir the embedded CLI's store, or refuses it. The
+// directory is created if missing and narrowed to 0700 either way, since it
+// holds the node's CA, admin credential and KMS keys. A non-empty directory
+// without the marker holds some other store (a server's, say) and is refused;
+// one whose marker names another trust domain is refused; and one another
+// invocation is using (its marker locked) is refused.
+func claimEmbeddedDataDir(dir string) error {
+	refuse := func(reason string, cause error) error {
+		return &EmbeddedDataDirRefusedError{Dir: dir, Reason: reason, Cause: cause}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return refuse("create", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return refuse("restrict permissions", err)
+	}
+	marker := filepath.Join(dir, embeddedDataDirMarker)
+	content, err := os.ReadFile(marker)
+	switch {
+	case err == nil:
+		if string(content) != embeddedCLITrustDomain {
+			return refuse("its store was issued under trust domain "+strconv.Quote(string(content)), nil)
+		}
+	case os.IsNotExist(err):
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			return refuse("read", readErr)
+		}
+		if len(entries) > 0 {
+			return refuse("it holds data that is not an embedded CLI store", nil)
+		}
+		if err := os.WriteFile(marker, []byte(embeddedCLITrustDomain), 0o600); err != nil {
+			return refuse("mark", err)
+		}
+	default:
+		return refuse("read marker", err)
+	}
+	f, err := os.OpenFile(marker, os.O_RDWR, 0o600)
+	if err != nil {
+		return refuse("open marker", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return refuse("another invocation is using it", err)
+	}
+	releaseEmbeddedDataDir()
+	embeddedDataDirLock = f
+	return nil
+}
+
+// releaseEmbeddedDataDir drops the running invocation's store lock.
+func releaseEmbeddedDataDir() {
+	if embeddedDataDirLock != nil {
+		_ = embeddedDataDirLock.Close()
+		embeddedDataDirLock = nil
+	}
+}
+
 type embeddedServer struct {
 	server  *server.Server
 	service service.QuicBaaS
+	// tempDir is removed at shutdown; empty for a persistent store.
 	tempDir string
 	started atomic.Bool
 	mu      sync.Mutex
@@ -53,9 +185,13 @@ var embeddedServerInitMu sync.Mutex
 // TLS on precisely so that certificate is issued. Declaring one here does not
 // synthesize a deployment identifier, which is forbidden because configuring a
 // real trust domain later would silently invalidate every certificate issued
-// under the guessed one. Nothing can be invalidated here: this node lives in a
-// throwaway os.MkdirTemp directory that is removed on shutdown, binds no
-// listener, and its admin credential is never presented to anything.
+// under the guessed one. Nothing can be invalidated here: the value is fixed, so
+// a persistent store (--data-dir or embeddedDataDirEnv) reboots under the
+// domain it was issued under, which its marker records; a directory holding
+// any other store, or one issued under another domain, is refused
+// (claimEmbeddedDataDir), so a real deployment's store is never booted under
+// this domain; the node binds no listener, and its admin credential is never
+// presented to anything.
 //
 // `.invalid` is reserved by RFC 2606, so the value cannot collide with a real
 // deployment's trust domain or resolve anywhere.
@@ -98,6 +234,10 @@ func embeddedServerConfig(tempDir string) *config.Config {
 	// issue a usable admin certificate and refuses the boot — see
 	// embeddedCLITrustDomain.
 	cfg.IAM.SPIFFETrustDomain = embeddedCLITrustDomain
+	// KMS on: the services that sign with a tenant key (policy documents)
+	// answer Unavailable on a node without one. Its keys live under the data
+	// directory, so a persistent store (embeddedDataDirEnv) keeps them.
+	cfg.KMS.Enabled = true
 	return cfg
 }
 
@@ -132,18 +272,29 @@ func getOrCreateEmbeddedServer() (*embeddedServer, error) {
 
 // createEmbeddedServer creates and starts a new embedded QuicBaaS server.
 func createEmbeddedServer() (*embeddedServer, error) {
-	// Create temporary directory for embedded data
-	tempDir, err := os.MkdirTemp("", "quicbaas-cli-embedded-*")
+	dataDir, removeOnExit, err := embeddedDataDir()
 	if err != nil {
-		return nil, &EmbeddedServerFailedError{Reason: "failed to create temp dir: " + err.Error()}
+		return nil, &EmbeddedServerFailedError{Reason: "failed to create data dir: " + err.Error()}
+	}
+	// tempDir is what a failed start and shutdown remove: never a persistent
+	// store.
+	tempDir := ""
+	if removeOnExit {
+		tempDir = dataDir
+	}
+	cleanup := func() {
+		releaseEmbeddedDataDir()
+		if tempDir != "" {
+			os.RemoveAll(tempDir)
+		}
 	}
 
-	cfg := embeddedServerConfig(tempDir)
+	cfg := embeddedServerConfig(dataDir)
 
 	// Create server
 	srv, err := server.NewServer(cfg)
 	if err != nil {
-		os.RemoveAll(tempDir)
+		cleanup()
 		return nil, &EmbeddedServerFailedError{Reason: "failed to create server: " + err.Error()}
 	}
 
@@ -153,7 +304,7 @@ func createEmbeddedServer() (*embeddedServer, error) {
 	// dir is removed, so no store is still open over the files being deleted.
 	if err := srv.Start(); err != nil {
 		srv.Shutdown(context.Background())
-		os.RemoveAll(tempDir)
+		cleanup()
 		return nil, &EmbeddedServerFailedError{Reason: "failed to start server: " + err.Error()}
 	}
 
@@ -181,7 +332,7 @@ func createEmbeddedServer() (*embeddedServer, error) {
 		// Server is ready
 	case <-ctx.Done():
 		srv.Shutdown(context.Background())
-		os.RemoveAll(tempDir)
+		cleanup()
 		return nil, &EmbeddedServerFailedError{Reason: "server startup timed out"}
 	}
 
@@ -190,7 +341,7 @@ func createEmbeddedServer() (*embeddedServer, error) {
 	case <-time.After(2 * time.Second):
 	case <-ctx.Done():
 		srv.Shutdown(context.Background())
-		os.RemoveAll(tempDir)
+		cleanup()
 		return nil, &EmbeddedServerFailedError{Reason: "server startup timed out waiting for leader election"}
 	}
 
@@ -198,7 +349,7 @@ func createEmbeddedServer() (*embeddedServer, error) {
 	svc := srv.Service()
 	if svc == nil {
 		srv.Shutdown(context.Background())
-		os.RemoveAll(tempDir)
+		cleanup()
 		return nil, &EmbeddedServerFailedError{Reason: "service is nil after server start"}
 	}
 
@@ -241,6 +392,7 @@ func (es *embeddedServer) shutdown() error {
 		}
 	}
 
+	releaseEmbeddedDataDir()
 	if es.tempDir != "" {
 		if err := os.RemoveAll(es.tempDir); err != nil && firstErr == nil {
 			firstErr = errors.Wrapf(err, errors.ErrInternal, "shutdown", "failed to remove temp dir")

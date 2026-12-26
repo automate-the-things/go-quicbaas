@@ -44,6 +44,34 @@ How each is audited:
 | Request a data export | 403; no export request is stored | `data_export.requested` and then `data_export.completed`, both naming the authenticated caller as actor; a `requested_by` in the body is validated and never used (`TestRequestDataExport_RequestedByIsTheCaller`) |
 | Create a session | 403; no session is stored | The session manager writes no audit event |
 
+## How go-quicbaas's own code reaches the node
+
+go-qrdb checks every call on the embedded client against the identity in its
+context. The node's service handles and a tenant's store check nobody: the
+embedding program is their admission control
+([go-qrdb embedding](../../../go-qrdb/docs/embedding.md#trust-model)). Which of
+them a piece of go-quicbaas uses follows from whose data it touches:
+
+| Data | Path | Who decides |
+|---|---|---|
+| A go-qrdb service go-quicbaas re-exports: users, roles, tenants, key-value, time series, vectors, indexes | The embedded client, with the caller's own identity in the context | go-qrdb, by its own permission for the operation. The go-quicbaas verb asks for the same permission, so one grant opens both |
+| A record of go-quicbaas's own in a tenant: an entity store, and a secret until row `secrets` hands it to go-qrdb's credential store | The tenant's own store, from go-qrdb's `TenantStoreResolver` (go-qrdb `tenant-dao-opener` once it is pinned) | go-qrdb's authorizer, by the verb's go-quicbaas permission, at the transport's gate and before the store is opened |
+| The node's own work with no caller behind it: start-up loads, sweeps, readiness | The embedded client as the service principal, which the task itself binds | The service principal's grant |
+
+- The service principal never stands in for a caller. A call that has a caller
+  runs as that caller or, for an own record, after that caller's check.
+- An own store takes its tenant from the call as it was authorized, never from
+  a request field. A call with no identity or no tenant is refused before a
+  store is opened.
+- No user or role is given a go-qrdb data permission so that a go-quicbaas verb
+  works: `kv:get` would read every record of the tenant past the service that
+  guards it.
+- A tenant delegation is not used for a caller's request. It is the way a
+  service acts in a tenant by itself.
+- Each own store has a test on all six transports with three callers: one
+  without the verb's permission, one of another tenant, and one with no
+  identity. Each is refused, and nothing is read or written.
+
 ## The ABAC policy store
 
 go-qrdb evaluates ABAC policies but does not store them per tenant. go-quicbaas
@@ -75,6 +103,35 @@ and there must be at least one rule.
 and the string-valued subject attributes. No request context (IP, time,
 protocol, resource attributes) is passed, so policy conditions on request
 context have nothing to match.
+
+## What the service principal holds
+
+The service principal (`quicbaas`, in the system tenant) holds exactly the
+permissions its named platform tasks use. Each is listed with its task where
+the grant is declared (`pkg/server/qrdb_service_principal.go`), and
+`TestPrincipalGrantsPinned` holds the list. A permission no platform task uses
+is removed; one that only a caller's request uses is never added, because that
+request runs as its caller. Among them:
+
+| Permission, in the system tenant | Task |
+|---|---|
+| `admin:peers` | Reading the members, to trust a certificate another member signed (`pkg/server/cluster_client_cas.go`) |
+| `admin:capabilities` | The service registry's check that the node serves leases, versions and watch (`pkg/registry/backend.go`) |
+| `timeseries:list_metrics`, `timeseries:set_retention` | The retention of the fleet telemetry series, at start and at a tenant's first write (`pkg/server/fleet_telemetry_series.go`) |
+
+Row `service-principals` moves this list out of the code and into the release's
+signed declaration.
+
+## A system administrator and another tenant's record
+
+A system administrator reads, updates or deletes another tenant's record
+through go-quicbaas exactly when go-qrdb allows it (`tenants:read:cross`,
+`tenants:update:cross`, `tenants:delete:cross`). go-quicbaas adds no rule and
+gives no role a new permission. go-qrdb `lifecycle-principal` reserves deleting
+a tenant and changing its status to its own service principal; from the pin that
+carries it go-qrdb refuses both to a person, and a request goes through its
+lifecycle verb. Nothing here opens a tenant's data (row
+`system-administrator-tenant-writes`).
 
 ## Agent access control
 
