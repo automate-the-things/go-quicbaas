@@ -332,6 +332,7 @@ func (p *ArchivePolicy) Clone() *ArchivePolicy {
 
 // ShouldArchive checks if an object should be archived based on last access time.
 // Returns true if the object has not been accessed within ArchiveAfterDays.
+// lastAccessAt is in Unix nanoseconds.
 func (p *ArchivePolicy) ShouldArchive(lastAccessAt int64) bool {
 	if p == nil || !p.Enabled {
 		return false
@@ -345,9 +346,7 @@ func (p *ArchivePolicy) ShouldArchive(lastAccessAt int64) bool {
 		return true
 	}
 
-	lastAccess := time.Unix(lastAccessAt, 0)
-	threshold := time.Duration(p.ArchiveAfterDays) * 24 * time.Hour
-	return time.Since(lastAccess) >= threshold
+	return daysElapsed(lastAccessAt) >= int64(p.ArchiveAfterDays)
 }
 
 // RetentionPolicy defines how long objects are kept.
@@ -428,6 +427,7 @@ func (p *RetentionPolicy) Clone() *RetentionPolicy {
 
 // ShouldDelete checks if an object should be deleted based on creation time.
 // Returns true if the object has exceeded its retention period.
+// createdAt is in Unix nanoseconds; DeleteAfter is in Unix seconds.
 func (p *RetentionPolicy) ShouldDelete(createdAt int64) bool {
 	if p == nil || !p.Enabled {
 		return false
@@ -445,13 +445,19 @@ func (p *RetentionPolicy) ShouldDelete(createdAt int64) bool {
 		return false
 	}
 
-	created := time.Unix(createdAt, 0)
-	threshold := time.Duration(p.RetentionDays) * 24 * time.Hour
-	return time.Since(created) >= threshold
+	return daysElapsed(createdAt) >= int64(p.RetentionDays)
 }
 
 // IsExpired checks if an object has exceeded its retention period.
 // This is an alias for ShouldDelete for semantic clarity.
+// createdAt is in Unix nanoseconds.
 func (p *RetentionPolicy) IsExpired(createdAt int64) bool {
 	return p.ShouldDelete(createdAt)
+}
+
+// daysElapsed returns the number of whole days since a time in Unix
+// nanoseconds. A period is compared in days because a large one overflows
+// time.Duration.
+func daysElapsed(unixNano int64) int64 {
+	return int64(time.Since(time.Unix(0, unixNano)) / (24 * time.Hour))
 }

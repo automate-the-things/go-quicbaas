@@ -1836,7 +1836,7 @@ func TestArchiveWorker_ProcessTask(t *testing.T) {
 		Key:          "test-key",
 		Checksum:     checksum[:],
 		Status:       StatusActive,
-		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).Unix(), // 30 days ago
+		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).UnixNano(), // 30 days ago
 		PrimaryStore: StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj-ref-1",
@@ -1962,7 +1962,7 @@ func TestRetentionWorker_ProcessRetentionTask(t *testing.T) {
 	entry := &CatalogEntry{
 		Key:       "test-key",
 		Status:    StatusActive,
-		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).Unix(), // Created 100 days ago
+		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).UnixNano(), // Created 100 days ago
 		PrimaryStore: StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj-ref-1",
@@ -2747,7 +2747,7 @@ func TestArchiveWorker_ArchiveAttachesOnlyToTheObjectItRead(t *testing.T) {
 	read := &CatalogEntry{
 		Key:          "test-key",
 		Status:       StatusActive,
-		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).Unix(),
+		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).UnixNano(),
 		PrimaryStore: StoreLocation{Store: "primary", ObjectRef: "obj-ref-a", Status: LocationStatusActive},
 		ArchivePolicy: &ArchivePolicy{
 			Enabled:           true,
@@ -3250,7 +3250,7 @@ func TestArchiveWorker_AlreadyArchived(t *testing.T) {
 		Key:          "test-key",
 		Checksum:     checksum[:],
 		Status:       StatusArchived,
-		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).Unix(),
+		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).UnixNano(),
 		PrimaryStore: StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj-ref-1",
@@ -3348,7 +3348,7 @@ func TestRetentionWorker_ShouldNotDelete(t *testing.T) {
 	entry := &CatalogEntry{
 		Key:       "test-key",
 		Status:    StatusActive,
-		CreatedAt: time.Now().Unix(), // Just created
+		CreatedAt: time.Now().UnixNano(), // Just created
 		PrimaryStore: StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj-ref-1",
@@ -3522,7 +3522,7 @@ func TestArchiveWorker_WithCompression(t *testing.T) {
 		Key:          "test-key",
 		Checksum:     checksum[:],
 		Status:       StatusActive,
-		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).Unix(),
+		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).UnixNano(),
 		PrimaryStore: StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj-ref-1",
@@ -4213,7 +4213,7 @@ func TestScanForExpiredEntries(t *testing.T) {
 	expiredEntry := &CatalogEntry{
 		Key:       "expired-key",
 		Status:    StatusActive,
-		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).Unix(),
+		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).UnixNano(),
 		PrimaryStore: StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj1",
@@ -4227,7 +4227,7 @@ func TestScanForExpiredEntries(t *testing.T) {
 	activeEntry := &CatalogEntry{
 		Key:       "active-key",
 		Status:    StatusActive,
-		CreatedAt: time.Now().Unix(),
+		CreatedAt: time.Now().UnixNano(),
 		PrimaryStore: StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj2",
@@ -4338,7 +4338,7 @@ func TestRetentionProcessTask_RetrySuccess(t *testing.T) {
 	entry := &CatalogEntry{
 		Key:       "test-key",
 		Status:    StatusActive,
-		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).Unix(),
+		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).UnixNano(),
 		PrimaryStore: StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj1",
@@ -4799,7 +4799,7 @@ func TestRetention_DeleteFromLocation_BackendNotFound(t *testing.T) {
 	entry := &CatalogEntry{
 		Key:       "test-key",
 		Status:    StatusActive,
-		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).Unix(),
+		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).UnixNano(),
 		PrimaryStore: StoreLocation{
 			Store:     "nonexistent", // Backend not registered
 			ObjectRef: "obj1",
@@ -4860,7 +4860,7 @@ func TestRetention_DeleteFromLocation_DeleteError(t *testing.T) {
 	entry := &CatalogEntry{
 		Key:       "test-key",
 		Status:    StatusActive,
-		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).Unix(),
+		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).UnixNano(),
 		PrimaryStore: StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj1",
