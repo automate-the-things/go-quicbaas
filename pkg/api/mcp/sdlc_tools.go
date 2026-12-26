@@ -139,7 +139,7 @@ var sdlcBindingSchema = map[string]interface{}{
 		},
 		"hooks": map[string]interface{}{
 			"type":        "object",
-			"description": "The settings of the project's worker hooks. Stored and reported by conformance, not yet enforced. A bind replaces the whole record, so a bind without hooks clears them.",
+			"description": "The settings of the project's worker hooks. Enforced before review: work that is not formatted, fails lint, or changes a locked test on a bug issue is sent back. Format and lint commands must be in the operator's allowlist (orchestration.verification_commands). A bind replaces the whole record, so a bind without hooks clears them.",
 			"properties": map[string]interface{}{
 				"format":     map[string]interface{}{"type": "array", "description": "The project's format commands, in order; a blank entry is refused", "items": map[string]interface{}{"type": "string"}},
 				"lint":       map[string]interface{}{"type": "array", "description": "The project's lint commands, in order; a blank entry is refused", "items": map[string]interface{}{"type": "string"}},

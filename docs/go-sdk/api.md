@@ -1415,6 +1415,32 @@ MCP**. Two transports need more:
 Both are upstream go-qrdb gaps. File them against go-qrdb rather than working
 around them downstream.
 
+## Engine profiles
+
+An engine profile gives the orchestration engine one kind of work: its task
+sources, validators, job runners, hooks, prompts, workflow definitions and
+account providers. It is not the "SDLC profile" of `docs/sdlc`, which is one
+project's artifact-chain setting. Implement `quicbaas.Profile` and compose it:
+
+```go
+srv, err := quicbaas.NewServer(cfg, quicbaas.WithProfile(opsProfile))
+```
+
+`WithProfile` is repeatable. Profiles register before the engine starts, start
+after it and before interrupted jobs are recovered, and stop in reverse order.
+What `Registrations` returns is added to process-wide registries once, so it
+must read the profile's live state and hold none.
+
+The server records a profile's name in the platform store before it starts it.
+A server that finds a recorded profile it was not composed with refuses to
+start with `*ProfileNotComposedError`: without that profile, a project it uses
+would look free to delete. Turn a profile off with its `Enabled` method, and
+keep it composed. A profile that is off registers and starts nothing, and its
+`InUseChecker` and `Modules` are still served.
+
+A server serves one project-in-use checker. The SDLC module brings one today,
+so a server with a node refuses another profile's checker at start.
+
 ## Embedded server lifecycle
 
 `Start()` does **not** unwind on failure. It returns at the first component
