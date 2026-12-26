@@ -185,7 +185,7 @@ func TestOpenAPIDocument_EveryRouteOnce(t *testing.T) {
 	for _, spec := range routes {
 		path, _, err := openAPIPath(spec.Pattern)
 		require.NoError(t, err)
-		assert.True(t, ops[strings.ToLower(spec.Method)+" "+path], "route %s %s missing", spec.Method, spec.Pattern)
+		assert.True(t, ops[openAPIMethods[spec.Method]+" "+path], "route %s %s missing", spec.Method, spec.Pattern)
 	}
 
 	var parsed struct {
@@ -194,7 +194,7 @@ func TestOpenAPIDocument_EveryRouteOnce(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(doc, &parsed))
 	for _, spec := range routes {
 		path, _, _ := openAPIPath(spec.Pattern)
-		op := parsed.Paths[path][strings.ToLower(spec.Method)]
+		op := parsed.Paths[path][openAPIMethods[spec.Method]]
 		switch spec.Auth {
 		case RouteAuthPublic:
 			assert.Equal(t, "public", op.Auth, path)

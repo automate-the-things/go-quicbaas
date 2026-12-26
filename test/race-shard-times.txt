@@ -74,14 +74,14 @@
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/api
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/lease
-1.1 github.com/jeremyhahn/go-quicbaas/pkg/iam/oktaprovision
+1.1 github.com/jeremyhahn/go-quicbaas/pkg/idp/okta
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/storage/memory
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/kvstore
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/api/unix/scheduler
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/signal
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/api/unix/messaging
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/rag/indexing
-1.1 github.com/jeremyhahn/go-quicbaas/pkg/cifault
+1.1 github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/testutil/prompttest
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/uicontract
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/interfaces

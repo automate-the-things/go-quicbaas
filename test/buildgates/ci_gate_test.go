@@ -369,7 +369,8 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 	// The ci-template's check(): only success passes, a skip passes only for
 	// its class's reason (a proven tree, a docs-only PR for `code`, no
 	// lint-gates path for `scoped`, below the full tier for `full`, off the
-	// nightly for `nightly`), and every other result fails. A draft fails.
+	// nightly for `nightly`, a pull request that needs no integration shard
+	// for `selected`), and every other result fails. A draft fails.
 	for _, line := range []string{
 		"            case \"$2\" in\n              success) echo \"OK   $1\";;\n              skipped)\n",
 		"                elif [ \"$3\" = code ] && [ \"${DOCS_ONLY}\" = true ]; then\n",
@@ -377,6 +378,11 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		// v1.76: a ci:full pull request whose diff misses INTEGRATION_PATTERN.
 		"                elif [ \"$3\" = full ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n",
 		"                elif [ \"$3\" = full ] && [ \"${FULL_TIER}\" != true ]; then\n",
+		// #3518: Integration skips only on a pull request whose diff misses
+		// INTEGRATION_PATTERN or needs no integration shard.
+		"                elif [ \"$3\" = selected ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n",
+		"                elif [ \"$3\" = selected ] && [ \"${PULL}\" = true ] && [ \"${SHARDS_NONE}\" = true ]; then\n",
+		"          SHARDS_NONE: ${{ needs.integration-shards.outputs.count == '0' }}\n",
 		"                  echo \"FAIL $1 (skipped)\"; BAD=1\n",
 		"          if [ \"${DRAFT}\" = true ]; then\n",
 		"          if [ \"${SCHEDULE_GUARD}\" = refused ]; then\n",
@@ -414,6 +420,10 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 	}
 }
 
+// integrationSelectedIf is the term of a `selected` job's `if:` (#3518): a
+// pull request runs it only when integration-shards selected a shard.
+const integrationSelectedIf = "(github.event_name != 'pull_request' || needs.integration-shards.outputs.count != '0')"
+
 // TestCIGateTiersMatchTheJobs pins the ci-template's job classes to the gate.
 //
 // ci-gate passes a skipped job only for its class's reason. A job whose
@@ -424,6 +434,10 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 //   - code: skips on a docs-only pull request, and only on the guard's `run`.
 //   - scoped: lint-gates, skipped when no changed file matches its pattern.
 //   - full: the ci-template's full-tier `if:` (fullTierIf).
+//   - selected: Integration (#3518): every event the full tier runs, and a
+//     pull request only when integration-shards selected a shard
+//     (integrationSelectedIf), never on a docs-only pull request or one whose
+//     diff misses INTEGRATION_PATTERN.
 //   - nightly: schedule and workflow_dispatch only.
 //   - diff: pull_request and merge_group only (ci-template v1.80 gitleaks).
 func TestCIGateTiersMatchTheJobs(t *testing.T) {
@@ -469,6 +483,15 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 			if !strings.Contains(cond, fullTierIf) {
 				t.Errorf("job %q is tagged full in %s but its `if:` lacks %s", j, gateJobName, fullTierIf)
 			}
+		case "selected":
+			for _, term := range []string{integrationSelectedIf, "needs.integration-shards.result == 'success'", "needs.preflight.outputs.docs_only != 'true'", "needs.preflight.outputs.integration_paths != 'false'", verdictRun} {
+				if !strings.Contains(cond, term) {
+					t.Errorf("job %q is tagged selected but its `if:` (%s) lacks %s", j, cond, term)
+				}
+			}
+			if strings.Contains(cond, "ci:full") {
+				t.Errorf("job %q is tagged selected but its `if:` (%s) tests the ci:full label; integration-shards reads it", j, cond)
+			}
 		case "nightly":
 			if !strings.Contains(cond, "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')") {
 				t.Errorf("job %q is tagged nightly but its `if:` (%s) is not schedule and dispatch only", j, cond)
@@ -496,7 +519,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 				t.Errorf("job %q is tagged once but its `if:` (%s) depends on toolchain_hit; it runs on a hit and a miss", j, cond)
 			}
 		default:
-			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full, nightly, diff or once",
+			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full, selected, nightly, diff or once",
 				j, gateJobName, tiers[j])
 		}
 	}

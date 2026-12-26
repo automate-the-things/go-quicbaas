@@ -360,6 +360,38 @@ func TestStoreEqualVersionIgnoresMemberOrder(t *testing.T) {
 	}
 }
 
+// TestStoreEqualVersionRefusesAmbiguousNames pins that a same-revision retry
+// cannot change the decision by reordering members whose names collide under
+// the case-insensitive matching an evaluator's struct decoding applies: the
+// retry is refused and the stored document still decides as before.
+func TestStoreEqualVersionRefusesAmbiguousNames(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newStore(t)
+	v1 := doc(KindSpend, `{"max":5,"Max":500}`)
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	before, err := s.Evaluate(ctx, "acme", KindSpend, "cap", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []string{`{"Max":500,"max":5}`, `{"MAX":5,"max":500}`, `{"max":5,"max":500}`} {
+		retry := doc(KindSpend, spec)
+		if err := s.Put(ctx, "acme", mustSign(t, retry)); !errors.Is(err, ErrInvalidSpec) {
+			t.Fatalf("same-revision retry %s = %v, want ErrInvalidSpec", spec, err)
+		}
+		after, err := s.Evaluate(ctx, "acme", KindSpend, "cap", 100)
+		if err != nil || after.Allow != before.Allow {
+			t.Fatalf("decision after refused retry %s = %+v, %v; before %+v", spec, after, err, before)
+		}
+	}
+	nested := doc(KindSpend, `{"max":5,"after":[{"k":1,"\u212a":2}]}`)
+	nested.Name = "nested"
+	if _, err := canonicalSpec(nested.Spec); !errors.Is(err, ErrInvalidSpec) {
+		t.Fatalf("nested Kelvin-sign collision = %v, want ErrInvalidSpec", err)
+	}
+}
+
 // TestStoreReadRefusesStoredNonObjectSpec pins that the JSON-object rule
 // holds on the shared load path: a correctly signed document already in
 // storage whose spec is null (or any non-object) is refused on read, list
@@ -423,18 +455,26 @@ func TestStoreChangeCarriesTheRevisionItRead(t *testing.T) {
 	}
 }
 
+// rotatingKey is the 32-byte HMAC key of a tenant's key generation gen. A
+// key under 14 bytes (112 bits) panics under GODEBUG=fips140=only, and the
+// scoped FIPS gate runs this package.
+func rotatingKey(tenant, gen string) []byte {
+	k := sha256.Sum256([]byte(tenant + "/" + gen))
+	return k[:]
+}
+
 // rotatingKeys signs with the key generation gen and verifies any
 // generation, as a tenant key does across a rotation.
 type rotatingKeys struct{ gen string }
 
 func (k rotatingKeys) Sign(_ context.Context, tenant string, payload []byte) (string, []byte, error) {
-	m := hmac.New(sha256.New, []byte(tenant+"/"+k.gen))
+	m := hmac.New(sha256.New, rotatingKey(tenant, k.gen))
 	m.Write(payload)
 	return k.gen, m.Sum(nil), nil
 }
 
 func (rotatingKeys) Verify(_ context.Context, tenant, keyID string, payload, sig []byte) error {
-	m := hmac.New(sha256.New, []byte(tenant+"/"+keyID))
+	m := hmac.New(sha256.New, rotatingKey(tenant, keyID))
 	m.Write(payload)
 	if !hmac.Equal(m.Sum(nil), sig) {
 		return errors.New("mismatch")

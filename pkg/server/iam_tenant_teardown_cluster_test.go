@@ -11,11 +11,33 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	qrdbadapter "github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 )
+
+// nodeUserServicer resolves the embedded node's user service, so invited
+// admins are qrdb users exactly as in production and the WebAuthn relying
+// party (which reads qrdb's user store) sees them.
+type nodeUserServicer struct {
+	svc qrdbsdk.UserServicer
+}
+
+func (r nodeUserServicer) UserServicer(context.Context) (qrdbsdk.UserServicer, error) {
+	return r.svc, nil
+}
+
+// nodeRoleClient resolves the embedded node's role client, so tenant roles
+// live where the node's RBAC reads their grants, as in production.
+type nodeRoleClient struct {
+	rc qrdbtransport.RoleClient
+}
+
+func (r nodeRoleClient) RoleClient(context.Context) (qrdbtransport.RoleClient, error) {
+	return r.rc, nil
+}
 
 // teardownClusterFixture is a clustered pebble node with the raft timing and
 // the no-sync writes the integration cluster runs (3 s election timeout),

@@ -62,7 +62,12 @@ type strictMockRegistry struct {
 func (m *strictMockRegistry) RegisterFleetNode(context.Context, *orchestration.FleetNode) error {
 	return nil
 }
-func (m *strictMockRegistry) GetFleetNode(context.Context, string, string) (*orchestration.FleetNode, error) {
+func (m *strictMockRegistry) GetFleetNode(_ context.Context, _ string, nodeID string) (*orchestration.FleetNode, error) {
+	for _, a := range m.agents {
+		if a.ID == nodeID {
+			return a, nil
+		}
+	}
 	return nil, nil
 }
 func (m *strictMockRegistry) ListFleetNodes(_ context.Context, _ string, filter *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {

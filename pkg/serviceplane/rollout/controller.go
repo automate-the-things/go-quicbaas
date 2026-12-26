@@ -26,6 +26,7 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // keyPrefix is where slot records live in the platform shard: go-qrdb's
@@ -435,8 +436,23 @@ func (c *Controller) generation(ctx context.Context, tenant, service string) (ge
 }
 
 // write stores slots in place of held (nil: the record must be absent) and
-// answers the bytes written.
+// answers the bytes written. It writes as the record's manager, class
+// controller owned by the service (ownerOf), and refuses with a
+// *writerclass.RefusedError a held record another writer holds, or one
+// that holds none.
 func (c *Controller) write(ctx context.Context, slots *Slots, held []byte) ([]byte, error) {
+	writer, op, heldBy := ownerOf(slots.Service), writerclass.OpCreate, writerclass.Record{}
+	if held != nil {
+		var err error
+		if heldBy, err = writerOf(held); err != nil {
+			return nil, fmt.Errorf("%w: slot record %s/%s: %w", ErrStore, slots.Tenant, slots.Service, err)
+		}
+		op = writerclass.OpUpdate
+	}
+	if err := checkOwner(heldBy, writer, op, slots.Tenant, slots.Service); err != nil {
+		return nil, err
+	}
+	slots.Writer = writer
 	next, err := json.Marshal(slots)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrStore, err)
@@ -455,4 +471,72 @@ func (c *Controller) write(ctx context.Context, slots *Slots, held []byte) ([]by
 		return nil, fmt.Errorf("%w: %s/%s changed under this controller", ErrBusy, slots.Tenant, slots.Service)
 	}
 	return next, nil
+}
+
+// slotsKind is the kind a refused write to a slot record names.
+const slotsKind = "rollout-slots"
+
+// writerOf decodes the writer record a stored slot record holds.
+func writerOf(raw []byte) (writerclass.Record, error) {
+	var rec struct {
+		Writer writerclass.Record `json:"writer"`
+	}
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return writerclass.Record{}, err
+	}
+	return rec.Writer, nil
+}
+
+// checkOwner runs the one-manager check of op on the slot record of
+// tenant's service, held by heldBy, for writer; a refusal names the record.
+func checkOwner(heldBy, writer writerclass.Record, op writerclass.Op, tenant, service string) error {
+	err := writerclass.Check(heldBy, writer, op)
+	var refused *writerclass.RefusedError
+	if errors.As(err, &refused) {
+		refused.Kind, refused.Name = slotsKind, tenant+"/"+service
+	}
+	return err
+}
+
+// deleteTries bounds DeleteOwned's compare-and-delete against a record a
+// controller keeps rewriting.
+const deleteTries = 5
+
+// DeleteOwned deletes the slot record tenant's service owns, as deleting
+// the service does (Plane.Undeploy, through PlaneRoller); a service never
+// rolled out has none. It deletes as the record's manager, class
+// controller owned by the service, so a record another writer holds, or one
+// that holds none, is refused with a *writerclass.RefusedError and kept.
+// The delete is compare-and-delete against the record read: a rollout
+// still writing makes it read again, and its next write then fails
+// (ErrBusy). It runs on any node, leader or not: the owner's deletion, not
+// a rollout step, deletes it.
+func (c *Controller) DeleteOwned(ctx context.Context, tenant, service string) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	for range deleteTries {
+		_, raw, err := c.load(ctx, tenant, service)
+		if err != nil {
+			return err
+		}
+		if raw == nil {
+			return nil
+		}
+		heldBy, err := writerOf(raw)
+		if err != nil {
+			return fmt.Errorf("%w: slot record %s/%s: %w", ErrStore, tenant, service, err)
+		}
+		if err := checkOwner(heldBy, ownerOf(service), writerclass.OpDelete, tenant, service); err != nil {
+			return err
+		}
+		ok, err := c.Guard.Delete(ctx, slotsKey(tenant, service), raw)
+		if err != nil {
+			return fmt.Errorf("%w: delete slot record %s/%s: %w", ErrStore, tenant, service, err)
+		}
+		if ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s/%s kept changing under its delete", ErrBusy, tenant, service)
 }

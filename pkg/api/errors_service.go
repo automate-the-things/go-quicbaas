@@ -20,6 +20,7 @@ import (
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -59,6 +60,23 @@ func NewCrossTenantAccessError(op string) *dberrors.QBError {
 		Code: dberrors.ErrForbidden,
 		Op:   op,
 		Err:  &CrossTenantAccessError{},
+	}
+}
+
+// NewWriterClassRefusedError creates a QBError for a write refused because
+// its writer class does not manage the object: an ErrConflict whose message
+// names the op, the object and both writer records, and that matches
+// writerclass.ErrRefused and unwraps to refused under errors.As, so a
+// client tells it from another conflict. A nil refused is still the
+// refusal, naming no object.
+func NewWriterClassRefusedError(op string, refused *writerclass.RefusedError) *dberrors.QBError {
+	if refused == nil {
+		refused = &writerclass.RefusedError{}
+	}
+	return &dberrors.QBError{
+		Code: dberrors.ErrConflict,
+		Op:   op,
+		Err:  refused,
 	}
 }
 

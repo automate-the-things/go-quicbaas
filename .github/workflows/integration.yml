@@ -352,7 +352,7 @@ jobs:
           df -h
 
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
 
       # A pool runner's environment names LAN addresses and host names; mask them before any step can print one.
       - name: Mask the LAN addresses

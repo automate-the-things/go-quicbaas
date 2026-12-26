@@ -139,7 +139,7 @@ func TestCredentialRedirect_Refused(t *testing.T) {
 
 			before := other.hits.Load()
 			err := sendWithHeaders(t, tr, srv.URL+"/start")
-			if !stderrors.Is(err, ErrInsecureRedirect) {
+			if !stderrors.Is(err, transport.ErrInsecureRedirect) {
 				t.Fatalf("err = %v, want ErrInsecureRedirect", err)
 			}
 			if n := rr.hits.Load(); n != 0 {
@@ -219,7 +219,7 @@ func TestCredentialRedirect_CallerCheckRedirectRunsAndClientNotMutated(t *testin
 	if err := client.CheckRedirect(next, []*http.Request{first}); err != nil {
 		t.Fatalf("caller's CheckRedirect was replaced: %v", err)
 	}
-	if err := tr.client.CheckRedirect(next, []*http.Request{first}); !stderrors.Is(err, ErrInsecureRedirect) {
+	if err := tr.client.CheckRedirect(next, []*http.Request{first}); !stderrors.Is(err, transport.ErrInsecureRedirect) {
 		t.Fatalf("transport's CheckRedirect err = %v, want ErrInsecureRedirect", err)
 	}
 }
@@ -236,15 +236,35 @@ func TestCredentialRedirect_BuiltClientGuarded(t *testing.T) {
 	first, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1:1/", nil)
 	first.Header.Set("Cookie", "s=1")
 	next, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1:2/", nil)
-	if err := tr.client.CheckRedirect(next, []*http.Request{first}); !stderrors.Is(err, ErrInsecureRedirect) {
+	if err := tr.client.CheckRedirect(next, []*http.Request{first}); !stderrors.Is(err, transport.ErrInsecureRedirect) {
 		t.Fatalf("err = %v, want ErrInsecureRedirect", err)
 	}
 }
 
+// TestErrInsecureRedirect_AliasOfShared pins the exported name this package
+// had before the policy moved: mcp.ErrInsecureRedirect is the shared error,
+// so errors.Is matches a refusal under either name.
+func TestErrInsecureRedirect_AliasOfShared(t *testing.T) {
+	if ErrInsecureRedirect != transport.ErrInsecureRedirect {
+		t.Fatal("mcp.ErrInsecureRedirect is not transport.ErrInsecureRedirect")
+	}
+	tr, err := New(&transport.Config{Address: "https://127.0.0.1:1", Timeout: time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	first, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1:1/", nil)
+	first.Header.Set("Authorization", "Bearer tok")
+	next, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/", nil)
+	if err := tr.client.CheckRedirect(next, []*http.Request{first}); !stderrors.Is(err, ErrInsecureRedirect) {
+		t.Fatalf("err = %v, want mcp.ErrInsecureRedirect", err)
+	}
+}
+
 func TestCredentialRedirect_StopsAfterTenWithoutCaller(t *testing.T) {
-	policy := credentialRedirectPolicy(nil)
+	policy := transport.CredentialRedirectPolicy(nil)
 	req, _ := http.NewRequest(http.MethodGet, "https://h/", nil)
-	via := make([]*http.Request, maxRedirects)
+	via := make([]*http.Request, 10)
 	for i := range via {
 		via[i] = req
 	}

@@ -147,14 +147,14 @@ func TestStoreBackend_RefusesABackendBuiltForAnOldBinding(t *testing.T) {
 	generation.Store("trust-1")
 	pool.trustGeneration = func() string { return generation.Load().(string) }
 
-	if _, _, ok := pool.cachedBackend(reg, "codex"); ok {
+	_, binding, observed, ok := pool.cachedBackend(reg, "codex")
+	if ok {
 		t.Fatal("an empty pool reported a cached backend")
 	}
-	_, binding, _ := pool.cachedBackend(reg, "codex")
 	built := newPooledRemoteBackend(t, reg, "codex")
 
 	generation.Store("trust-2")
-	if got, ok := pool.storeBackend(reg, "codex", binding, built); ok || got != nil {
+	if got, ok := pool.storeBackend(reg, "codex", binding, observed, built); ok || got != nil {
 		t.Fatalf("storeBackend = (%p, %v), want the old binding's backend refused", got, ok)
 	}
 	if len(pool.entries) != 0 {
@@ -191,5 +191,87 @@ func TestBackendFor_RebindingDuringBuildReturnsTheCurrentBinding(t *testing.T) {
 	}
 	if again := remoteBackendOrFail(t, pool, reg, "codex"); again != first {
 		t.Fatal("a second lookup under the same binding built a new backend")
+	}
+}
+
+// TestBackendFor_OlderSnapshotFindingTheNewerBindingCachedIsSuperseded pins
+// the ordering where B (the node's current key) is already cached when the
+// lookup for an older snapshot A runs: A is checked against the registry,
+// refused as superseded, and B is neither evicted nor retired.
+func TestBackendFor_OlderSnapshotFindingTheNewerBindingCachedIsSuperseded(t *testing.T) {
+	t.Parallel()
+
+	const host = "10.0.0.18:9090"
+	regA := remoteDaemonReg("daemon-rekeyed-2", host, "claude")
+	regA.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	regB := remoteDaemonReg("daemon-rekeyed-2", host, "claude")
+	regB.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-b"}
+	pool := cachePool(regB)
+	current := remoteBackendOrFail(t, pool, regB, "claude")
+
+	holder := orchestration.NewResolveErrorHolder()
+	ctx := orchestration.WithResolveErrorHolder(cacheCtx(), holder)
+	if got, ok := pool.backendFor(ctx, regA, "claude"); ok || got != nil {
+		t.Fatalf("backendFor(older snapshot) = (%v, %v), want it refused", got, ok)
+	}
+	var unusable *orchestration.RemoteNodeUnusableError
+	if !errors.As(holder.Err(), &unusable) || !errors.Is(holder.Err(), errRemoteBindingChanged) {
+		t.Fatalf("resolve error = %v, want the binding-changed refusal", holder.Err())
+	}
+
+	pool.mu.Lock()
+	entry := pool.entries[host]
+	pool.mu.Unlock()
+	if entry == nil || entry.binding != pool.backendBinding(regB) || entry.backends["claude"] != current {
+		t.Fatalf("the current binding's entry must stay, got %+v", entry)
+	}
+	if current.PoolClosed() {
+		t.Fatal("the current binding's backend must keep its pool open")
+	}
+}
+
+// disablingRegistry answers the first GetFleetNode with the node rekeyed and
+// disabled, as if both happened between selection and binding.
+type disablingRegistry struct {
+	*strictMockRegistry
+	once sync.Once
+	next *orchestration.FleetNode
+}
+
+func (r *disablingRegistry) GetFleetNode(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error) {
+	r.once.Do(func() {
+		for i, a := range r.agents {
+			if a.ID == r.next.ID {
+				r.agents[i] = r.next
+			}
+		}
+	})
+	return r.strictMockRegistry.GetFleetNode(ctx, tenantID, nodeID)
+}
+
+// TestResolve_NodeDisabledWhileBindingIsNotDispatchedTo pins that a
+// superseded binding never dispatches to the record read in its place:
+// selection runs again with the original constraints, which a disabled node
+// no longer meets, so the spawn is refused and nothing is bound.
+func TestResolve_NodeDisabledWhileBindingIsNotDispatchedTo(t *testing.T) {
+	t.Parallel()
+
+	agent := seenAgo("agent-rekey", "vs07:9091", time.Second)
+	pool := balancingPool(map[string]int{}, agent)
+	disabled := *agent
+	disabled.Status = orchestration.FleetNodeStatusDisabled
+	disabled.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "rekeyed"}
+	reg := &disablingRegistry{strictMockRegistry: pool.registry.(*strictMockRegistry), next: &disabled}
+	pool.registry = reg
+
+	ctx := orchestration.WithSpawnPlacement(orchestration.ContextWithTenant(context.Background(), "tenant-a"))
+	if backend, ok := pool.resolve(ctx, "codex", ""); ok || backend != nil {
+		t.Fatalf("resolve = (%v, %v), want the disabled node refused", backend, ok)
+	}
+	pool.mu.Lock()
+	n := len(pool.entries)
+	pool.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("pool holds %d entries, want none", n)
 	}
 }

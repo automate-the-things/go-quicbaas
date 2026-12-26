@@ -44,6 +44,7 @@ type fakeDaemonServer struct {
 	promptCalls     atomic.Int32
 	statusCalls     atomic.Int32
 	closeCalls      atomic.Int32
+	execCalls       atomic.Int32
 	listModelsCalls atomic.Int32
 
 	// lastSpawnReq captures the most recent SpawnSessionRequest the daemon
@@ -135,6 +136,12 @@ func (f *fakeDaemonServer) Status(ctx context.Context, req *proto.SessionStatusR
 		UptimeSeconds: 30,
 		Timestamp:     timestamppb.Now(),
 	}, nil
+}
+
+// ExecSession counts the command and answers it as run, exit 0.
+func (f *fakeDaemonServer) ExecSession(_ context.Context, _ *proto.ExecSessionRequest) (*proto.ExecSessionResponse, error) {
+	f.execCalls.Add(1)
+	return &proto.ExecSessionResponse{}, nil
 }
 
 func (f *fakeDaemonServer) Close(ctx context.Context, req *proto.CloseSessionRequest) (*proto.CloseSessionResponse, error) {

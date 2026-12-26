@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -29,6 +30,7 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
@@ -104,6 +106,7 @@ func newAuditAdminManager(t *testing.T) *iam.AdminManager {
 	mgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         iam.NewMemoryAdminStorage(),
 		ImpersonationStorage: iam.NewMemoryImpersonationStorage(),
+		AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 		TargetResolver:       mcpAllowAllTargetResolver{},
 	})
 	require.NoError(t, err)
@@ -598,7 +601,7 @@ func TestExecutePEPCheck_SuccessWithContext(t *testing.T) {
 	reg := &ToolRegistry{service: svc, logger: log}
 
 	// Policy engine with no policies defaults to deny
-	result, err := reg.executePEPCheck(context.Background(), map[string]interface{}{
+	result, err := reg.executePEPCheck(tenantctx.WithTenant(context.Background(), "t1"), map[string]interface{}{
 		"tenant_id": "t1",
 		"principal": "user-1",
 		"action":    "read",
@@ -615,7 +618,7 @@ func TestExecutePEPCheckBatch_SuccessWithMultipleChecks(t *testing.T) {
 	svc := &pepMockService{engine: engine}
 	reg := &ToolRegistry{service: svc, logger: log}
 
-	result, err := reg.executePEPCheckBatch(context.Background(), map[string]interface{}{
+	result, err := reg.executePEPCheckBatch(tenantctx.WithTenant(context.Background(), "t1"), map[string]interface{}{
 		"checks": []interface{}{
 			map[string]interface{}{
 				"tenant_id": "t1", "principal": "user-1",

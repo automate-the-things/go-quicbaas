@@ -16,10 +16,13 @@ package sdlc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -58,29 +61,25 @@ type AttentionAccountReader interface {
 	ListByTenant(ctx context.Context, tenantID string, provider orchestration.AccountProvider, projectID string) ([]*orchestration.Account, error)
 }
 
-// AttentionBarrierStatus is what AttentionBarrierReader answers: whether the
-// tenant has a barrier of its own at all, whether it is sealed, and its scope
-// name (the tenant id, for the item's id).
+// AttentionBarrierReader reports the CALLING TENANT's own barrier state, for
+// the barrier_sealed alert — never the system barrier: a sealed system
+// barrier takes the whole API down, so the inbox could not render an item
+// for it even if it tried (owner ruling, go-quicbaas#1020). Left unwired,
+// the alert simply never fires.
+//
+// It is go-qrdb's public tenant barrier status read, the one method of
+// qrdbtransport.TenantClient the inbox needs: sdk/go re-exports that client
+// as QRDBTenantClient and serves it on every transport (Client.TenantMgmt),
+// so the factory reads the barrier through the public API and core offers
+// it no reader of its own. Whoever serves it applies the tenant read
+// binding: a tenant may read only its own barrier.
 //
 // INITIALIZED IS PART OF THE ANSWER because qrdb reports a tenant with no
 // per-tenant barrier as Sealed=true, Initialized=false: absence is not an
 // error there. Such a tenant's data runs under the system barrier, so its
 // "sealed" says nothing about whether anything can run.
-type AttentionBarrierStatus struct {
-	Scope       string
-	Initialized bool
-	Sealed      bool
-}
-
-// AttentionBarrierReader reports the CALLING TENANT's own barrier state, for
-// the barrier_sealed alert — never the system barrier: a sealed system
-// barrier takes the whole API down, so the inbox could not render an item
-// for it even if it tried (owner ruling, go-quicbaas#1020). Left unwired,
-// the alert simply never fires — an honest degrade, not a missing feature,
-// until a caller has a concrete tenant barrier status source to hand it (see
-// docs/software-factory).
 type AttentionBarrierReader interface {
-	BarrierStatus(ctx context.Context, tenantID string) (AttentionBarrierStatus, error)
+	TenantBarrierStatus(ctx context.Context, req *qrdbtransport.TenantBarrierStatusRequest) (*qrdbtransport.TenantBarrierStatusResponse, error)
 }
 
 // AttentionServiceConfig wires the attention inbox.
@@ -494,9 +493,14 @@ func (s *AttentionService) projectIdleAlerts(ctx context.Context, tenantID strin
 // Barrier is unwired. It never reports the system barrier — a sealed system
 // barrier takes the whole API down before this inbox could render anything.
 func (s *AttentionService) barrierSealedAlert(ctx context.Context, tenantID string) (*AttentionItem, error) {
-	status, err := s.barrier.BarrierStatus(ctx, tenantID)
+	status, err := s.barrier.TenantBarrierStatus(ctx, &qrdbtransport.TenantBarrierStatusRequest{TenantID: tenantID})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("attention: read tenant %q barrier status: %w", tenantID, err)
+	}
+	// An answer with no status is no answer: the read failed, and the inbox
+	// says so rather than guessing the barrier open.
+	if status == nil {
+		return nil, fmt.Errorf("attention: read tenant %q barrier status: %w: no status returned", tenantID, ErrUnavailable)
 	}
 	// NO BARRIER IS NOT A SEALED BARRIER. Only an initialized barrier that is
 	// sealed stops the tenant's data operations; alerting on the other would
@@ -505,7 +509,7 @@ func (s *AttentionService) barrierSealedAlert(ctx context.Context, tenantID stri
 	if !status.Initialized || !status.Sealed {
 		return nil, nil
 	}
-	scope := status.Scope
+	scope := status.TenantID
 	if scope == "" {
 		scope = tenantID
 	}

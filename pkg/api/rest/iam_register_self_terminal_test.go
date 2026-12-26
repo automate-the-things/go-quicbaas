@@ -33,14 +33,23 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
-// leaderLossEmailLookupStorage answers GetUserByEmail with a qrdb leader
-// loss once armed, and otherwise delegates to the wrapped storage.
-type leaderLossEmailLookupStorage struct {
+// leaderLossUpdateStorage answers UpdateUser with a qrdb leader loss once
+// armed, and otherwise delegates to the wrapped storage. Begin provisions the
+// account, so finish's first store write after it takes the session is the
+// update that binds the credential and activates the account.
+type leaderLossUpdateStorage struct {
 	iam.UserStorage
 	armed *atomic.Bool
 }
 
-func (s *leaderLossEmailLookupStorage) GetUserByEmail(ctx context.Context, tenantID, email string) (*iam.User, error) {
+func (s *leaderLossUpdateStorage) UpdateUser(ctx context.Context, user *iam.User) error {
+	if s.armed.Load() {
+		return &qrdbservice.NotLeaderError{ShardID: 1}
+	}
+	return s.UserStorage.UpdateUser(ctx, user)
+}
+
+func (s *leaderLossUpdateStorage) GetUserByEmail(ctx context.Context, tenantID, email string) (*iam.User, error) {
 	if s.armed.Load() {
 		return nil, &qrdbservice.NotLeaderError{ShardID: 1}
 	}
@@ -57,10 +66,10 @@ func TestRegisterSelfFinish_LeaderLossAfterSessionConsumedIsTerminal(t *testing.
 		AllowedIsolationModes: []string{config.TenantIsolationKeyspace},
 		DefaultIsolationMode:  config.TenantIsolationKeyspace,
 	}, func(inner iam.UserStorage) iam.UserStorage {
-		return &leaderLossEmailLookupStorage{UserStorage: inner, armed: armed}
+		return &leaderLossUpdateStorage{UserStorage: inner, armed: armed}
 	})
 
-	// Begin looks the email up too: arm the fault only once it has returned.
+	// Begin writes the account too: arm the fault only once it has returned.
 	sessionID := selfRegBegin(t, handler, "Acme Inc", "alice@acme.example")
 	armed.Store(true)
 

@@ -17,7 +17,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
-// RestartPolicy says what becomes of a job instance that exits non-zero.
+// RestartPolicy says what becomes of a failed instance. For a job, an
+// instance fails when it exits non-zero; the job takes OnFailure or Never,
+// and empty is OnFailure (JobManifest.RestartPolicy). For a service, an
+// instance fails when a container exits or its liveness or startup probe
+// fails; the service takes Always, OnFailure or Never, and empty is Always
+// (Manifest.RestartPolicy).
 type RestartPolicy string
 
 const (
@@ -116,9 +121,24 @@ func (j *JobManifest) PlacementRequest(instance string) (*placement.PlacementReq
 	return j.Manifest.PlacementRequest(instance)
 }
 
-// Validate checks the unit as a service manifest is checked, then the
-// job's own fields.
+// Validate refuses the service-only scale and rollout, checks the unit as
+// a service manifest is checked, then the job's own fields. SignJob
+// validates first, so it never signs a job VerifyJob would refuse.
 func (j *JobManifest) Validate() error {
+	// The embedded manifest carries the service-only fields: a job's
+	// instance count is its completions and parallelism, and a job is not
+	// rolled out.
+	switch {
+	case j.Scale != nil:
+		return &ManifestError{Field: "scale", Reason: jobServiceOnly["scale"]}
+	case j.Rollout != nil:
+		return &ManifestError{Field: "rollout", Reason: jobServiceOnly["rollout"]}
+	case j.Manifest.RestartPolicy != "":
+		// The embedded manifest's policy is signed as restartPolicy and the
+		// job's own as restart_policy: a job has one restart policy, its
+		// own, so the embedded one is refused.
+		return &ManifestError{Field: "restartPolicy", Reason: "a job sets its own restart policy, JobManifest.RestartPolicy, not the embedded manifest's"}
+	}
 	if err := j.Manifest.Validate(); err != nil {
 		return err
 	}
@@ -222,7 +242,8 @@ func (k Keyring) VerifyJob(sj *SignedJob) (*JobManifest, error) {
 }
 
 // decodeJobManifest decodes a job manifest's payload strictly: an unknown
-// field or trailing data refuses it.
+// field, trailing data, or the service-only scale or rollout key, null
+// included, refuses it.
 func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	var j JobManifest
 	dec := json.NewDecoder(bytes.NewReader(payload))
@@ -236,18 +257,30 @@ func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	if err := checkJobLimits(payload); err != nil {
 		return nil, err
 	}
+	if err := refuseNullHealth(payload); err != nil {
+		return nil, err
+	}
 	return &j, nil
 }
 
 // jobLimitFields are the JSON names of a job's limits.
 var jobLimitFields = []string{"completions", "parallelism", "backoff_limit", "active_deadline_seconds"}
 
+// jobServiceOnly are the JSON names of the service-only fields the embedded
+// manifest carries, with why a job takes none.
+var jobServiceOnly = map[string]string{
+	"scale":   "is a service field: a job runs its completions under its parallelism",
+	"rollout": "is a service field: a job is not rolled out",
+}
+
 // checkJobLimits walks the payload's top-level object key by key. A limit
 // decodes into a pointer, so an explicit null would read as the field
 // omitted and take its default: it is refused naming the field. The struct
 // decoder matches a key to a field case-insensitively and keeps the last of
 // repeated keys, so a limit is matched the same way here and a limit given
-// more than once, in any spelling, is refused too.
+// more than once, in any spelling, is refused too. A service-only key
+// (scale or rollout), matched the same way, is refused whatever its value:
+// an explicit null decodes as the field omitted, so only the key shows it.
 func checkJobLimits(payload []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -263,6 +296,11 @@ func checkJobLimits(payload []byte) error {
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
 			return &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
+		}
+		for f, reason := range jobServiceOnly {
+			if strings.EqualFold(key, f) {
+				return &ManifestError{Field: f, Reason: reason}
+			}
 		}
 		field := ""
 		for _, f := range jobLimitFields {
@@ -300,9 +338,13 @@ type Job struct {
 	// runID(Generation, Runs+1), so a job deployed again under the same
 	// name starts at sequence one without meeting the runs an undeploy
 	// left behind.
-	Runs      int64     `json:"runs"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Runs int64 `json:"runs"`
+	// Grants holds, per kind, the reference the grant returned for the
+	// job's unit; UndeployJob revokes them. A job takes no name grant: it
+	// declares no ports and is never registered.
+	Grants    map[GrantKind]string `json:"grants,omitempty"`
+	CreatedAt time.Time            `json:"created_at"`
+	UpdatedAt time.Time            `json:"updated_at"`
 }
 
 // runPhase is where a run is: running until its completions succeed, its

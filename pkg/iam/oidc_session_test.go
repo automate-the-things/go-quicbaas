@@ -14,9 +14,13 @@
 package iam
 
 import (
+	"context"
+	stderrors "errors"
 	"slices"
 	"testing"
 	"time"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // TestIssueSessionToken_RoundTrip proves a ceremony-minted session token
@@ -28,8 +32,9 @@ import (
 // record no longer grants: the record must win. The groups claim is the names
 // of the roles the record binds, since the account holds no group list.
 func TestIssueSessionToken_RoundTrip(t *testing.T) {
+	t.Parallel()
 	provider, _, _, _, memStorage := createTestOIDCProvider(t)
-	user := seedCeremonyUser(t, memStorage, "tenant-a", "user-42", []string{"admin", "operator"})
+	user := seedCeremonyUser(t, memStorage, "tenant-a", "user-42@example.com", []string{"admin", "operator"})
 	for _, r := range []*Role{
 		{ID: "admin", TenantID: "tenant-a", Name: "Administrators"},
 		{ID: "operator", TenantID: "tenant-a", Name: "Operators"},
@@ -89,11 +94,12 @@ func TestIssueSessionToken_RoundTrip(t *testing.T) {
 // TestRevokeSessionToken invalidates a minted bearer so subsequent validation
 // fails — the logout path for ceremony-issued session tokens.
 func TestRevokeSessionToken(t *testing.T) {
+	t.Parallel()
 	provider, _, _, _, memStorage := createTestOIDCProvider(t)
-	seedCeremonyUser(t, memStorage, "tenant-a", "user-1", []string{"viewer"})
+	seedCeremonyUser(t, memStorage, "tenant-a", "user-1@example.com", []string{"viewer"})
 
 	token, _, err := provider.IssueSessionToken(t.Context(), SessionIdentity{
-		Subject:  "user-1",
+		Subject:  "user-1@example.com",
 		TenantID: "tenant-a",
 	})
 	if err != nil {
@@ -112,5 +118,47 @@ func TestRevokeSessionToken(t *testing.T) {
 	// Invalid after revocation.
 	if _, err := provider.ValidateAccessToken(t.Context(), token); err == nil {
 		t.Fatal("expected validation to fail after revoke")
+	}
+}
+
+// failingLookupTokenStorage fails every by-value lookup the way an
+// unreachable store does.
+type failingLookupTokenStorage struct {
+	*mockTokenStorage
+	err error
+}
+
+func (f *failingLookupTokenStorage) GetTokenByValue(context.Context, string) (*Token, error) {
+	return nil, f.err
+}
+
+// TestRevokeToken_LookupFailureIsNotNotFound proves a refresh-token lookup
+// that fails is reported as that failure, not as a token never issued:
+// callers that ignore NotFound would otherwise answer logout with the
+// refresh token still live.
+func TestRevokeToken_LookupFailureIsNotNotFound(t *testing.T) {
+	provider, _, _, tokenStorage, _ := createTestOIDCProvider(t)
+	outage := stderrors.New("store unavailable")
+	provider.tokenService.storage = &failingLookupTokenStorage{mockTokenStorage: tokenStorage, err: outage}
+
+	err := provider.RevokeSessionToken(t.Context(), "opaque-refresh-token")
+	if err == nil {
+		t.Fatal("RevokeSessionToken succeeded although the lookup failed")
+	}
+	if dberrors.IsNotFound(err) {
+		t.Fatalf("a lookup failure was reported as not found: %v", err)
+	}
+	if !stderrors.Is(err, outage) {
+		t.Fatalf("error %v does not wrap the lookup failure", err)
+	}
+}
+
+// TestRevokeToken_UnknownRefreshIsNotFound keeps a token the store does not
+// know reported as not found.
+func TestRevokeToken_UnknownRefreshIsNotFound(t *testing.T) {
+	provider, _, _, _, _ := createTestOIDCProvider(t)
+	err := provider.RevokeSessionToken(t.Context(), "never-issued")
+	if !dberrors.IsNotFound(err) {
+		t.Fatalf("RevokeSessionToken(unknown) = %v, want not found", err)
 	}
 }

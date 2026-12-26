@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -42,9 +46,13 @@ func newMemObjects() *memObjects {
 	return &memObjects{data: map[string][]byte{}}
 }
 
-func (m *memObjects) PutObject(_ context.Context, req *service.PutObjectRequest) (*service.PutObjectResponse, error) {
+func (m *memObjects) PutObject(ctx context.Context, req *service.PutObjectRequest) (*service.PutObjectResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// The commit check runs at commit time, as the object service runs it.
+	if err := objectscope.CommitCheck(ctx); err != nil {
+		return nil, err
+	}
 	m.data[req.TenantID+"|"+req.Key] = append([]byte(nil), req.Value...)
 	m.puts = append(m.puts, req)
 	return &service.PutObjectResponse{}, nil
@@ -60,12 +68,15 @@ func (m *memObjects) GetObject(_ context.Context, req *service.GetObjectRequest)
 	return &service.GetObjectResponse{Key: req.Key, Value: append([]byte(nil), v...)}, nil
 }
 
-func (m *memObjects) DeleteObject(_ context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
+func (m *memObjects) DeleteObject(ctx context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := req.TenantID + "|" + req.Key
 	if _, ok := m.data[k]; !ok {
 		return nil, service.ErrNotFound
+	}
+	if err := objectscope.CommitCheck(ctx); err != nil {
+		return nil, err
 	}
 	delete(m.data, k)
 	return &service.DeleteObjectResponse{}, nil
@@ -94,7 +105,7 @@ type fixture struct {
 func newFixture(t *testing.T, maxState int64) *fixture {
 	t.Helper()
 	f := &fixture{objects: newMemObjects(), locks: newMemLockStore()}
-	h, err := NewHandler(Config{Objects: f.objects, Locks: f.locks, Tenant: headerTenant, Name: headerName, MaxStateBytes: maxState})
+	h, err := newHandler(Config{Objects: f.objects, Tenant: headerTenant, Name: headerName, MaxStateBytes: maxState}, f.locks)
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
@@ -204,8 +215,12 @@ func TestHandler_LockHeldAnswers423WithHolder(t *testing.T) {
 	wantStatus(t, f.do(t, "t2", methodLock, "prod", "", lockBody(t, LockInfo{ID: "c"})), http.StatusOK, "LOCK as other tenant")
 
 	wantHolder(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
-	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusOK, "force UNLOCK")
-	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusConflict, "UNLOCK of no lock")
+	// An empty UNLOCK (force-unlock) is refused and the holder keeps the
+	// lock (#3728, owner question 3 open).
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusBadRequest, "force UNLOCK")
+	wantHolder(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "UNLOCK by the holder")
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusConflict, "UNLOCK of no lock")
 	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), http.StatusOK, "LOCK after release")
 }
 
@@ -241,9 +256,9 @@ func TestHandler_RefusesBadRequests(t *testing.T) {
 }
 
 func TestHandler_TenantErrorRefused(t *testing.T) {
-	h, err := NewHandler(Config{Objects: newMemObjects(), Locks: newMemLockStore(), Tenant: func(*http.Request) (string, error) {
+	h, err := newHandler(Config{Objects: newMemObjects(), Tenant: func(*http.Request) (string, error) {
 		return "t1", errors.New("no identity")
-	}, Name: func(*http.Request) string { return "prod" }})
+	}, Name: func(*http.Request) string { return "prod" }}, newMemLockStore())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,16 +277,218 @@ func TestHandler_StoreErrorsAreInternal(t *testing.T) {
 	}
 }
 
+// logLine is one line a recordingLogger received.
+type logLine struct {
+	level string
+	msg   string
+	args  []any
+}
+
+// recordingLogger records the lines logged through it.
+type recordingLogger struct {
+	mu    sync.Mutex
+	lines []logLine
+}
+
+func (l *recordingLogger) add(level, msg string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, logLine{level: level, msg: msg, args: args})
+}
+
+func (l *recordingLogger) recorded() []logLine {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]logLine(nil), l.lines...)
+}
+
+func (l *recordingLogger) Debug(msg string, args ...any) { l.add("debug", msg, args...) }
+func (l *recordingLogger) Debugf(format string, args ...interface{}) {
+	l.add("debug", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) Info(msg string, args ...any) { l.add("info", msg, args...) }
+func (l *recordingLogger) Infof(format string, args ...interface{}) {
+	l.add("info", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) Warn(msg string, args ...any) { l.add("warn", msg, args...) }
+func (l *recordingLogger) Warnf(format string, args ...interface{}) {
+	l.add("warn", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) Error(msg string, args ...any) { l.add("error", msg, args...) }
+func (l *recordingLogger) Errorf(format string, args ...interface{}) {
+	l.add("error", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) Fatal(msg string) { l.add("fatal", msg) }
+func (l *recordingLogger) Fatalf(format string, args ...interface{}) {
+	l.add("fatal", fmt.Sprintf(format, args...))
+}
+func (l *recordingLogger) WithField(string, interface{}) interfaces.Logger     { return l }
+func (l *recordingLogger) WithFields(map[string]interface{}) interfaces.Logger { return l }
+func (l *recordingLogger) WithError(error) interfaces.Logger                   { return l }
+
+// field returns the value logged under key in line, and whether it is there.
+func (line logLine) field(key string) (any, bool) {
+	for i := 0; i+1 < len(line.args); i += 2 {
+		if k, ok := line.args[i].(string); ok && k == key {
+			return line.args[i+1], true
+		}
+	}
+	return nil, false
+}
+
+// TestHandler_ServerErrorIsLoggedWithCause proves a GET that fails in the
+// object store is logged once at error level with its method, state,
+// tenant, status and underlying error, while the client gets only the
+// status text.
+func TestHandler_ServerErrorIsLoggedWithCause(t *testing.T) {
+	log := &recordingLogger{}
+	objects := &lookupFailObjects{memObjects: newMemObjects(), err: errors.New("catalog lookup: kv detail")}
+	h, err := newHandler(Config{Objects: objects, Tenant: headerTenant, Name: headerName, Logger: log}, newMemLockStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{h: h}
+	rec := f.do(t, "t1", http.MethodGet, "prod", "", nil)
+	wantStatus(t, rec, http.StatusInternalServerError, "GET on a failing object store")
+	if strings.Contains(rec.Body.String(), "kv detail") {
+		t.Fatalf("error body leaks the store error: %q", rec.Body.String())
+	}
+	lines := log.recorded()
+	if len(lines) != 1 || lines[0].level != "error" {
+		t.Fatalf("logged %+v, want one error line", lines)
+	}
+	want := map[string]any{"method": http.MethodGet, "state": "prod", "tenant": "t1", "status": http.StatusInternalServerError}
+	for key, value := range want {
+		if got, ok := lines[0].field(key); !ok || got != value {
+			t.Errorf("logged %s = %v, want %v", key, got, value)
+		}
+	}
+	if got, _ := lines[0].field("error"); !strings.Contains(fmt.Sprint(got), "catalog lookup: kv detail") {
+		t.Errorf("logged error = %v, want the underlying error", got)
+	}
+}
+
+// TestHandler_ClientErrorsAreNotLogged proves a missing state (404) and a
+// held lock (423) are answered without a log line.
+func TestHandler_ClientErrorsAreNotLogged(t *testing.T) {
+	log := &recordingLogger{}
+	h, err := newHandler(Config{Objects: newMemObjects(), Tenant: headerTenant, Name: headerName, Logger: log}, newMemLockStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{h: h}
+	wantStatus(t, f.do(t, "t1", http.MethodGet, "prod", "", nil), http.StatusNotFound, "GET of a missing state")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "LOCK")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), http.StatusLocked, "LOCK held")
+	if lines := log.recorded(); len(lines) != 0 {
+		t.Fatalf("logged %+v, want nothing", lines)
+	}
+}
+
+// lookupFailObjects fails GET and DELETE as the object-storage service does
+// when its catalog lookup fails for a reason other than a miss.
+type lookupFailObjects struct {
+	*memObjects
+	err error
+}
+
+func (o *lookupFailObjects) GetObject(context.Context, *service.GetObjectRequest) (*service.GetObjectResponse, error) {
+	return nil, o.err
+}
+
+func (o *lookupFailObjects) DeleteObject(context.Context, *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
+	return nil, o.err
+}
+
+// TestHandler_CatalogLookupFailureIsNotAbsence: a failed lookup is a server
+// error, never "no state" on GET or "deleted" on DELETE (#3728).
+func TestHandler_CatalogLookupFailureIsNotAbsence(t *testing.T) {
+	objects := &lookupFailObjects{memObjects: newMemObjects(), err: fmt.Errorf("objectstorage: read catalog entry: %w", errors.New("catalog unavailable"))}
+	h, err := newHandler(Config{Objects: objects, Tenant: headerTenant, Name: headerName}, newMemLockStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{h: h, objects: objects.memObjects}
+	wantStatus(t, f.do(t, "t1", http.MethodGet, "prod", "", nil), http.StatusInternalServerError, "GET on failed lookup")
+	wantStatus(t, f.do(t, "t1", http.MethodDelete, "prod", "", nil), http.StatusInternalServerError, "DELETE on failed lookup")
+}
+
+// scopeCheckObjects fails a write that does not carry the state backend's
+// scope, as the object-storage service refuses one under the state keyspace.
+type scopeCheckObjects struct {
+	*memObjects
+}
+
+func (o *scopeCheckObjects) PutObject(ctx context.Context, req *service.PutObjectRequest) (*service.PutObjectResponse, error) {
+	if !objectscope.IsStateScope(ctx) {
+		return nil, service.ErrForbidden
+	}
+	return o.memObjects.PutObject(ctx, req)
+}
+
+func (o *scopeCheckObjects) DeleteObject(ctx context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
+	if !objectscope.IsStateScope(ctx) {
+		return nil, service.ErrForbidden
+	}
+	return o.memObjects.DeleteObject(ctx, req)
+}
+
+// TestHandler_StateInReservedKeyspace: states live in the reserved keyspace
+// and are written under the state backend's scope; an ordinary object named
+// like a state is neither read as one nor overwritten (#3728).
+func TestHandler_StateInReservedKeyspace(t *testing.T) {
+	objects := &scopeCheckObjects{memObjects: newMemObjects()}
+	h, err := newHandler(Config{Objects: objects, Tenant: headerTenant, Name: headerName}, newMemLockStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{h: h, objects: objects.memObjects}
+	objects.data["t1|tfstate:prod"] = []byte("ordinary object")
+
+	if !objectscope.IsStateKey(objectKey("prod")) {
+		t.Fatalf("state key %q is outside the reserved keyspace", objectKey("prod"))
+	}
+	wantStatus(t, f.do(t, "t1", http.MethodGet, "prod", "", nil), http.StatusNotFound, "GET with only an ordinary object")
+	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "", []byte(`{}`)), http.StatusOK, "POST")
+	wantStatus(t, f.do(t, "t1", http.MethodDelete, "prod", "", nil), http.StatusOK, "DELETE")
+	if got := string(objects.data["t1|tfstate:prod"]); got != "ordinary object" {
+		t.Fatalf("the ordinary object became %q", got)
+	}
+}
+
 func TestHandler_NewHandlerNeedsEachDependency(t *testing.T) {
-	objs, locks := newMemObjects(), newMemLockStore()
+	objs, kv := newMemObjects(), catalog.NewMemoryKV()
 	for name, cfg := range map[string]Config{
-		"objects": {Locks: locks, Tenant: headerTenant, Name: headerName},
-		"locks":   {Objects: objs, Tenant: headerTenant, Name: headerName},
-		"tenant":  {Objects: objs, Locks: locks, Name: headerName},
-		"name":    {Objects: objs, Locks: locks, Tenant: headerTenant},
+		"objects":    {CatalogKV: kv, Tenant: headerTenant, Name: headerName},
+		"catalog KV": {Objects: objs, Tenant: headerTenant, Name: headerName},
+		"tenant":     {Objects: objs, CatalogKV: kv, Name: headerName},
+		"name":       {Objects: objs, CatalogKV: kv, Tenant: headerTenant},
 	} {
 		if _, err := NewHandler(cfg); err == nil {
 			t.Errorf("NewHandler without %s: no error", name)
 		}
+	}
+	if _, err := newHandler(Config{Objects: objs, Tenant: headerTenant, Name: headerName}, nil); err == nil {
+		t.Error("newHandler without a lock store: no error")
+	}
+}
+
+// TestHandler_NewHandlerKeepsLocksInTheCatalogKV: the handler NewHandler
+// builds keeps its lock records in the catalog KV it is given, where a
+// state write's catalog transaction can check its write guard (#3734).
+func TestHandler_NewHandlerKeepsLocksInTheCatalogKV(t *testing.T) {
+	kv := catalog.NewMemoryKV()
+	h, err := NewHandler(Config{Objects: newMemObjects(), CatalogKV: kv, Tenant: headerTenant, Name: headerName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := serve(h, methodLock, "", strings.NewReader(`{"ID":"a"}`))
+	wantStatus(t, rec, http.StatusOK, "LOCK")
+	raw, err := kv.Get(context.Background(), []byte(lockKey("t1", "prod")))
+	if err != nil {
+		t.Fatalf("the lock record is not in the catalog KV: %v", err)
+	}
+	if info, err := parseLockInfo(raw); err != nil || info.ID != "a" {
+		t.Fatalf("lock record = %q, %v; want lock a", raw, err)
 	}
 }

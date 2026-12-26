@@ -28,4 +28,4 @@ The CRI endpoint and every Kubernetes adapter compile only under the shared buil
   - `quicbaasd`, `quicbaas` and `quicbaas-git-sign` link no `k8s.io/` package.
   - The gate's stub is the side compiled by default.
   - A program that asks for the CRI endpoint gets the descriptive error (exit 3) without the tag, and the component with it.
-  - The unit model (`pkg/fleet/unit`), the unit runtime, key release (`pkg/xkms`), policy and image (`pkg/ociregistry`) packages depend on the gate in neither build.
+  - The unit model (`pkg/fleet/unit`), the unit runtime, key release (`pkg/xkms`), policy and image (`pkg/ociregistry`) packages depend on the gate in neither build. The check fails if the listing does not include the root package of each of these packages, so a package that has moved cannot let it pass with nothing to inspect.

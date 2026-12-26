@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // catalogKeyReader reads one key; transport.KVClient satisfies it.
@@ -31,26 +32,81 @@ type catalogKeyReader interface {
 	Get(ctx context.Context, key string, opts ...transport.ReadOption) ([]byte, error)
 }
 
-// catalogBatchMu serializes every commit of the batch fallback in the
+// catalogBatchLock serializes every commit of the batch fallback in the
 // process, so a request's compares and its batch are one step for every
-// other catalog writer.
-var catalogBatchMu sync.Mutex
+// other catalog writer. It is taken through lockCatalogBatch, so that a
+// stalled holder cannot hold a waiting request past its deadline.
+var catalogBatchLock waitLock
+
+// waitLock is a mutex whose waiters give up when their context ends. A
+// waiter blocks on a channel that the holder's release closes, selecting
+// on its context at the same time, so a waiter that gives up leaves
+// nothing behind. Released waiters race for the lock, as sync.Mutex's do.
+type waitLock struct {
+	mu    sync.Mutex
+	held  bool
+	freed chan struct{} // closed and dropped by the next release
+}
+
+// lock takes l, or returns ctx's error when ctx ends first. The release it
+// returns may be called more than once; only its first call releases.
+func (l *waitLock) lock(ctx context.Context) (unlock func(), err error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		l.mu.Lock()
+		if !l.held {
+			l.held = true
+			l.mu.Unlock()
+			var once sync.Once
+			return func() { once.Do(l.release) }, nil
+		}
+		if l.freed == nil {
+			l.freed = make(chan struct{})
+		}
+		freed := l.freed
+		l.mu.Unlock()
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (l *waitLock) release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = false
+	if l.freed != nil {
+		close(l.freed)
+		l.freed = nil
+	}
+}
+
+// lockCatalogBatch takes catalogBatchLock, waiting no longer than ctx
+// allows, and returns its release; it returns ctx's error when ctx ends
+// first.
+func lockCatalogBatch(ctx context.Context) (unlock func(), err error) {
+	return catalogBatchLock.lock(ctx)
+}
 
 // catalogKeyPrefix is the object catalog's keyspace on the platform shard.
 var catalogKeyPrefix = []byte(catalog.DefaultQRDBNamespace)
 
-// lockCatalogKeys holds catalogBatchMu when any of keys is in the object
-// catalog's keyspace and returns its release. Every raw write to catalog
-// keys outside catalogBatchTransactor (live restore) takes it, so no such
-// write lands between the fallback's compares and its batch.
-func lockCatalogKeys(keys ...[]byte) (unlock func()) {
+// lockCatalogKeys holds catalogBatchLock when any of keys is in the object
+// catalog's keyspace and returns its release, or ctx's error when ctx ends
+// before it is free. Every raw write to catalog keys outside
+// catalogBatchTransactor (live restore) takes it, so no such write lands
+// between the fallback's compares and its batch.
+func lockCatalogKeys(ctx context.Context, keys ...[]byte) (unlock func(), err error) {
 	for _, key := range keys {
 		if bytes.HasPrefix(key, catalogKeyPrefix) {
-			catalogBatchMu.Lock()
-			return catalogBatchMu.Unlock
+			return lockCatalogBatch(ctx)
 		}
 	}
-	return func() {}
+	return func() {}, nil
 }
 
 // catalogBatchTransactor commits the object catalog's batches through the
@@ -62,7 +118,7 @@ func lockCatalogKeys(keys ...[]byte) (unlock func()) {
 // committed without its index keys.
 //
 // The batch plane checks no compares, so this single-node fallback checks
-// them itself: under catalogBatchMu it reads each compared key, and applies
+// them itself: under catalogBatchLock it reads each compared key, and applies
 // the batch only if every compare holds, else it reports the transaction
 // not succeeded and writes nothing. Every other raw write to the catalog
 // keyspace of a standalone node, live restore through backupLiveStorage,
@@ -72,6 +128,14 @@ func lockCatalogKeys(keys ...[]byte) (unlock func()) {
 // must be absent, and version greater than 0 for a key that must exist (the
 // guard of an expected empty value). Any other compare, and any failure
 // branch, is refused rather than applied without its guard.
+//
+// A transaction that compares or writes a record kept beside the catalog's
+// own keys (catalog.KVRecordStore: the state backend's write guards and
+// locks, and the commit expectations that make a state write conditional on
+// its guard) is refused (errRecordOnBatchFallback). The fallback checks its
+// compares before the batch, and the batch it submits carries no condition
+// the store enforces, so a guarded state write could not be one transaction
+// with its guard check; state operations need the qrdb transaction plane.
 type catalogBatchTransactor struct {
 	batch transport.BatchClient
 	kv    catalogKeyReader
@@ -93,6 +157,16 @@ func (c *catalogBatchTransactor) ExecuteTransaction(ctx context.Context, req *tr
 			return nil, fmt.Errorf("object catalog: batch: compare on %q is not supported without the qrdb transaction plane", cmp.Key)
 		}
 	}
+	for _, cmp := range req.Compares {
+		if isCatalogRecordKey(cmp.Key) {
+			return nil, fmt.Errorf("object catalog: batch: compare on %q: %w", cmp.Key, errRecordOnBatchFallback)
+		}
+	}
+	for _, op := range req.SuccessOps {
+		if isCatalogRecordKey(op.Key) {
+			return nil, fmt.Errorf("object catalog: batch: write of %q: %w", op.Key, errRecordOnBatchFallback)
+		}
+	}
 	if len(req.Compares) > 0 && c.kv == nil {
 		return nil, errors.New("object catalog: batch: conditional transaction without a key reader")
 	}
@@ -100,8 +174,11 @@ func (c *catalogBatchTransactor) ExecuteTransaction(ctx context.Context, req *tr
 		return &transport.TransactionResponse{Succeeded: true}, nil
 	}
 
-	catalogBatchMu.Lock()
-	defer catalogBatchMu.Unlock()
+	unlock, err := lockCatalogBatch(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("object catalog: batch: wait for the catalog lock: %w", err)
+	}
+	defer unlock()
 	for _, cmp := range req.Compares {
 		holds, err := c.compareHolds(ctx, cmp)
 		if err != nil {
@@ -118,6 +195,30 @@ func (c *catalogBatchTransactor) ExecuteTransaction(ctx context.Context, req *tr
 		return nil, fmt.Errorf("object catalog: batch: %w", err)
 	}
 	return &transport.TransactionResponse{Succeeded: true}, nil
+}
+
+// errRecordOnBatchFallback refuses a transaction on a record kept beside
+// the catalog's own keys when only the batch fallback is available.
+// It is an unavailable error: the operation needs a node with the plane.
+var errRecordOnBatchFallback = &dberrors.QBError{
+	Code: dberrors.ErrUnavailable,
+	Op:   "object catalog: batch",
+	Err:  errors.New("records beside the catalog, such as state guards and locks, need the qrdb transaction plane"),
+}
+
+// isCatalogRecordKey reports whether key is in the catalog's namespace but
+// outside the catalog's own keys: a record of a catalog.KVRecordStore.
+func isCatalogRecordKey(key []byte) bool {
+	rest, ok := bytes.CutPrefix(key, catalogKeyPrefix)
+	if !ok {
+		return false
+	}
+	for _, p := range []string{catalog.PrefixCatalog, catalog.PrefixIndex, catalog.PrefixPendingDeletion} {
+		if bytes.HasPrefix(rest, []byte(p)) {
+			return false
+		}
+	}
+	return true
 }
 
 // catalogBatchCompareSupported reports whether the fallback can check cmp:

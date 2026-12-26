@@ -90,7 +90,7 @@ func TestReadSpendReportCarriesTheScopesOwnLimits(t *testing.T) {
 		t.Fatalf("Record: %v", err)
 	}
 	projects := NewInMemoryProjectStore()
-	if err := projects.Create(ctx, &Project{ID: "p1", TenantID: "t1", Name: "p1", Spend: dailyTokens(1000)}); err != nil {
+	if err := projects.Create(asAPIWriter(ctx), &Project{ID: "p1", TenantID: "t1", Name: "p1", Spend: dailyTokens(1000)}); err != nil {
 		t.Fatalf("Create project: %v", err)
 	}
 	tenants := NewInMemoryTenantSpendPolicyStore()

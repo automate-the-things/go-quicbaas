@@ -846,7 +846,7 @@ func handleProjectError(w http.ResponseWriter, r *http.Request, err error) {
 	var notFound *service.ProjectNotFoundError
 	var alreadyExists *service.ProjectAlreadyExistsError
 	var bound *service.ProjectBoundError
-	var deleting *sdlc.DeleteInProgressError
+	var deleting *service.ProjectDeleteInProgressError
 	var binding *sdlc.BindInProgressError
 	var invalid *service.ProjectInvalidError
 	var accessDenied *service.ProjectAccessDeniedError

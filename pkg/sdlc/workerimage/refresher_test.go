@@ -101,6 +101,25 @@ func TestRefresh_SmokesEveryAgentThePromotionWouldRunPlusTheDefaultModel(t *test
 	}
 }
 
+// The default smoke's backend is the configuration's: the refresh names none
+// of its own, so a fleet that configures another backend smokes on it first.
+func TestRefresh_TheDefaultSmokeRunsOnTheConfiguredBackend(t *testing.T) {
+	cfg := testConfig()
+	cfg.SmokeBackend, cfg.SmokeModel = "lab-cli", "lab-model"
+	h := newHarness(t, cfg)
+
+	report := h.r.Refresh(t.Context(), TriggerManual)
+
+	var got []string
+	for _, req := range h.smoker.requests {
+		got = append(got, req.Backend+"/"+req.Model)
+	}
+	want := []string{"lab-cli/lab-model", "claude/claude-opus-5-5", "codex/gpt-5.5"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("smokes = %v, want %v (outcome %s: %s)", got, want, report.Outcome, report.Error)
+	}
+}
+
 // smokerFunc adapts a function to Smoker.
 type smokerFunc func(ctx context.Context, req SmokeRequest) (string, error)
 
@@ -698,6 +717,7 @@ func TestNewRefresher_RefusesAnIncompleteConfiguration(t *testing.T) {
 		"digest repository":     func(c *Config) { c.Repository = "worker@" + testDigest },
 		"registry without path": func(c *Config) { c.Registry = "registry" },
 		"tagged registry":       func(c *Config) { c.Registry = "reg.example:3000/o/w:1" },
+		"no smoke backend":      func(c *Config) { c.SmokeBackend = " " },
 		"no smoke model":        func(c *Config) { c.SmokeModel = " " },
 		"negative uid":          func(c *Config) { c.UID = -1 },
 		"bad base":              func(c *Config) { c.Base = "1.0+x" },

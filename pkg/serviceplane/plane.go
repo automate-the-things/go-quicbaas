@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // Verb is a lifecycle verb.
@@ -90,6 +93,50 @@ type Config struct {
 	// anything is granted or launched.
 	// Nil takes them from a Launcher that implements BrokerLauncher.
 	BrokerTenants []string
+	// Placer places each instance of a job run and releases it; a plane
+	// without one serves no job (ErrConfig). With one, the Launcher must
+	// implement ExitWaiter, the Verifier JobVerifier, and Node is required.
+	Placer Placer
+	// Node is the placement node this plane's launcher runs instances on:
+	// ReconcileJobs launches the instances placed on it, and no other.
+	Node string
+	// JobPoll is how often RunJob reads its run's progress and acts on it.
+	// Zero is DefaultJobPoll.
+	JobPoll time.Duration
+}
+
+// DefaultJobPoll is how often a run's controller reads its run when the
+// plane's Config sets no JobPoll.
+const DefaultJobPoll = time.Second
+
+// Placer places and releases a job run's instances: *placement.Placer
+// fills it. Both calls act in the job's tenant's placement namespace.
+type Placer interface {
+	Place(ctx context.Context, tenant string, req *placement.PlacementRequest) (*placement.PlaceResult, error)
+	Release(ctx context.Context, tenant, workloadID string) error
+}
+
+// ExitStatus is how a job instance stands: still running, or exited with
+// Code.
+type ExitStatus struct {
+	Exited bool
+	Code   int
+}
+
+// ExitWaiter is the Launcher capability a plane that runs jobs needs.
+// Wait inspects svc's instance once and answers whether it has exited and
+// its code; it does not block until the instance exits, since each node's
+// reconcile tick asks again. An instance whose container is gone answers
+// an error that wraps ErrInstanceGone; any other error is the engine being
+// unreachable, and the instance is asked again on the next tick.
+type ExitWaiter interface {
+	Wait(ctx context.Context, svc *Service) (ExitStatus, error)
+}
+
+// JobVerifier verifies a signed job manifest under the job domain; Keyring
+// fills it.
+type JobVerifier interface {
+	VerifyJob(sj *SignedJob) (*JobManifest, error)
 }
 
 // BrokerLauncher is a Launcher that enforces the broker privilege class's
@@ -99,6 +146,16 @@ type Config struct {
 type BrokerLauncher interface {
 	Launcher
 	BrokerTenants() []string
+}
+
+// ManifestAdmitter is an optional Launcher capability. AdmitManifest
+// refuses a manifest the launcher would refuse at launch whatever the
+// instance, such as a probe or a restart policy its node does not run, and
+// it changes nothing. The plane asks it before it stores a record or issues
+// a grant, so such a manifest is refused as invalid and leaves nothing
+// behind. A launcher without it is asked nothing.
+type ManifestAdmitter interface {
+	AdmitManifest(m *Manifest) error
 }
 
 // DefaultStaleClaim is Config.StaleClaim's default.
@@ -115,6 +172,9 @@ type Plane struct {
 	renewClaim time.Duration
 	roller     Roller
 	brokers    map[string]bool
+	placer     Placer
+	node       string
+	jobPoll    time.Duration
 }
 
 // NewPlane checks cfg and returns the Plane.
@@ -163,7 +223,23 @@ func NewPlane(cfg Config) (*Plane, error) {
 		}
 		brokers[t] = true
 	}
-	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers}, nil
+	if cfg.Placer != nil {
+		if _, ok := cfg.Launcher.(ExitWaiter); !ok {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs a launcher that reports exits", ErrConfig)
+		}
+		if _, ok := cfg.Verifier.(JobVerifier); !ok {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs a verifier of signed jobs", ErrConfig)
+		}
+		if !keyPart(cfg.Node) {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs the name of its placement node", ErrConfig)
+		}
+	}
+	poll := cfg.JobPoll
+	if poll <= 0 {
+		poll = DefaultJobPoll
+	}
+	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers,
+		placer: cfg.Placer, node: cfg.Node, jobPoll: poll}, nil
 }
 
 // classAllowed refuses a broker-class manifest of a tenant that is not one
@@ -284,7 +360,17 @@ func (p *Plane) replace(ctx context.Context, tenant string, sm *SignedManifest) 
 	return p.launch(ctx, VerbRedeploy, cur, &next, true)
 }
 
-// Undeploy halts a service, revokes its grants and removes it. A grant whose
+// OwnedDeleter is a Roller that stores records a service owns: the rollout
+// controller's slot record, of writer class controller with the service as
+// its owner. Undeploy calls DeleteOwned before it removes the service, so a
+// crash in between leaves the owner for a retried undeploy to finish, never
+// an orphan. A record the service does not own is refused, never deleted.
+type OwnedDeleter interface {
+	DeleteOwned(ctx context.Context, tenant, service string) error
+}
+
+// Undeploy halts a service, revokes its grants, deletes the records it owns
+// (OwnedDeleter) and removes it. A grant whose
 // revoke fails with ErrLeftToExpire (its issuer is not reachable from this
 // node) is settled as revoked: it is dropped from the record and left to
 // expire, never revoked at another CA.
@@ -376,6 +462,18 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 		// record out of start, resume and restart.
 		return p.settleNext(ctx, VerbUndeploy, cur, &next, ErrGrant, errors.Join(errs...))
 	}
+	if od, ok := p.roller.(OwnedDeleter); ok {
+		if err := od.DeleteOwned(ctx, next.Tenant, next.Name); err != nil {
+			// Keep the service, halted, for a retried undeploy: its owned
+			// records go before it does. A record held by another writer
+			// is that writer's refusal, not a store failure.
+			sentinel := ErrStore
+			if errors.Is(err, writerclass.ErrRefused) {
+				sentinel = ErrConflict
+			}
+			return p.settleNext(ctx, VerbUndeploy, cur, &next, sentinel, fmt.Errorf("delete owned records: %w", err))
+		}
+	}
 	sctx, cancel = settleCtx(ctx)
 	defer cancel()
 	return p.store.remove(sctx, string(VerbUndeploy), cur)
@@ -449,6 +547,8 @@ func (p *Plane) Stop(ctx context.Context, tenant, name string) (*Service, error)
 // ErrTransition. A live verb renews its claim, so only a claim whose holder
 // stopped renewing goes stale.
 func (p *Plane) MarkHalted(ctx context.Context, tenant, name, reason string) (*Service, error) {
+	// A halt is status the platform sets: it keeps the service's writer.
+	ctx = asPlatform(ctx)
 	cur, err := p.store.load(ctx, "halt", tenant, name)
 	if err != nil {
 		return nil, err
@@ -472,7 +572,10 @@ func (p *Plane) MarkHalted(ctx context.Context, tenant, name, reason string) (*S
 // it. The node runs it at start and on a timer. It answers the services it
 // recovered; a service another node settled first is skipped. A live verb
 // renews its claim, so only a claim whose holder stopped renewing goes
-// stale.
+// stale. A running service whose instance no longer runs whole on a
+// launcher that answers RunningChecker is halted on it, then marked halted
+// (reconcileRunning); one whose halt fails stays running, is reported, and
+// is retried on the next pass.
 func (p *Plane) Recover(ctx context.Context) ([]*Service, error) {
 	all, err := p.store.listAll(ctx)
 	if err != nil {
@@ -495,8 +598,11 @@ func (p *Plane) Recover(ctx context.Context) ([]*Service, error) {
 		}
 		out = append(out, got)
 	}
-	// A running record whose instance has exited is halted here, before
-	// RenewNames refreshes its name, so discovery stops advertising it.
+	// A running record whose instance has exited, wholly or in part, is
+	// halted here, before RenewNames refreshes its name, so discovery stops
+	// advertising it: the launcher halts what remains of the instance
+	// before the record is marked halted, and a halt that fails is retried
+	// on the next pass.
 	halted, herrs := p.reconcileRunning(ctx, all)
 	out = append(out, halted...)
 	errs = append(errs, herrs...)
@@ -509,6 +615,7 @@ func (p *Plane) Recover(ctx context.Context) ([]*Service, error) {
 // taken, since the scan is left alone (ErrConflict). Unlike MarkHalted it
 // never halts a running service. The swap is guarded by the loaded record.
 func (p *Plane) recoverStale(ctx context.Context, scanned *Service, cutoff time.Time) (*Service, error) {
+	ctx = asPlatform(ctx)
 	cur, err := p.store.load(ctx, "recover", scanned.Tenant, scanned.Name)
 	if err != nil {
 		return nil, err
@@ -630,9 +737,12 @@ var ErrNodeUnreachable = errors.New("serviceplane: owning node agent not reachab
 // exited on its owning agent.
 const exitedReason = "the instance exited on its node"
 
-// reconcileRunning marks halted each running record whose active instance
-// the launcher reports exited. It skips records the launcher cannot
-// inspect, and records that changed since they were listed.
+// reconcileRunning halts each running record whose active instance the
+// launcher reports not running, what remains of the instance first
+// (haltExited), and marks it halted. It skips records the launcher cannot
+// inspect, and records that changed since they were listed or whose claim
+// was lost. A halt that fails is reported and leaves the record running,
+// so the next pass retries it.
 func (p *Plane) reconcileRunning(ctx context.Context, all []*Service) ([]*Service, []error) {
 	checker, ok := p.launcher.(RunningChecker)
 	if !ok {
@@ -667,11 +777,19 @@ func (p *Plane) reconcileRunning(ctx context.Context, all []*Service) ([]*Servic
 	return out, errs
 }
 
-// haltExited marks seen halted, provided the stored record is still the
-// running record Recover inspected: a verb that settled in between (a
-// restart, a switch) has launched another instance, which was not the one
-// found exited.
+// haltExited halts what remains of seen's instance and marks it halted,
+// provided the stored record is still the running record Recover
+// inspected: a verb that settled in between (a restart, a switch) has
+// launched another instance, which was not the one found exited
+// (ErrConflict). One container of a unit that exited leaves the others
+// running, with their credentials, so the record is claimed for a stop and
+// the launcher halts the instance before the record is marked halted. A
+// lost claim halts nothing, or writes nothing after the halt, and answers
+// an error that matches ErrConflict. A halt that fails returns the record
+// to running, so the next pass finds the instance not running again and
+// retries: a halted record would hide the containers that survived.
 func (p *Plane) haltExited(ctx context.Context, seen *Service) (*Service, error) {
+	ctx = asPlatform(ctx)
 	cur, err := p.store.load(ctx, "halt", seen.Tenant, seen.Name)
 	if err != nil {
 		return nil, err
@@ -679,9 +797,30 @@ func (p *Plane) haltExited(ctx context.Context, seen *Service) (*Service, error)
 	if cur.svc.State != StateRunning || !cur.svc.UpdatedAt.Equal(seen.UpdatedAt) || cur.svc.Slot != seen.Slot {
 		return nil, ErrConflict
 	}
+	loaded := *cur.svc
+	claimed := *cur.svc
+	claimed.State, claimed.Verb, claimed.UpdatedAt = StateTransitioning, VerbStop, p.now()
+	// The halt owns the record now: a renewal in flight loses its claim.
+	claimed.RenewClaim = nil
+	cur, err = p.store.swap(ctx, "halt", cur, &claimed)
+	if err != nil {
+		return nil, err
+	}
+	halted := p.held(ctx, "halt", &cur, func(c context.Context) error { return p.launcher.Halt(c, &loaded) })
+	if lostClaim(halted) {
+		return nil, halted
+	}
+	// The halt has run: settle it even if ctx ends now.
+	sctx, cancel := settleCtx(ctx)
+	defer cancel()
 	next := *cur.svc
+	if halted != nil {
+		next.State, next.Verb, next.Reason, next.UpdatedAt = StateRunning, "", loaded.Reason, p.now()
+		_, err := p.store.swap(sctx, "halt", cur, &next)
+		return nil, errors.Join(fmt.Errorf("halt the exited instance of %s/%s: %w", loaded.Tenant, loaded.Name, halted), err)
+	}
 	next.State, next.Verb, next.Reason, next.UpdatedAt = StateHalted, "", exitedReason, p.now()
-	st, err := p.store.swap(ctx, "halt", cur, &next)
+	st, err := p.store.swap(sctx, "halt", cur, &next)
 	if err != nil {
 		return nil, err
 	}
@@ -692,6 +831,8 @@ func (p *Plane) haltExited(ctx context.Context, seen *Service) (*Service, error)
 // credentials to the running instance and records the new references. It
 // returns the updated record, or nil when nothing changed.
 func (p *Plane) renew(ctx context.Context, scanned *Service) (*Service, error) {
+	// A renewal is status the platform sets: it keeps the service's writer.
+	ctx = asPlatform(ctx)
 	// Claim the record before any grant touches the registry: a concurrent
 	// renewer that loses this compare-and-swap returns without registering
 	// or revoking anything, so it can never revoke the winner's live name.
@@ -848,7 +989,64 @@ func (p *Plane) verify(verb Verb, tenant string, sm *SignedManifest) (*Manifest,
 	if err := p.classAllowed(string(verb), m); err != nil {
 		return nil, err
 	}
+	if err := admitScale(string(verb), tenant, m); err != nil {
+		return nil, err
+	}
+	if err := p.admitLaunch(string(verb), tenant, m); err != nil {
+		return nil, err
+	}
 	return m, nil
+}
+
+// admitScale is the scale and rollout admission every path that admits a
+// manifest runs (deploy, replace, and a signed release filled into a slot):
+// the fields must be valid and served by the plane.
+func admitScale(op, tenant string, m *Manifest) error {
+	err := m.validateScale()
+	if err == nil {
+		err = scaleServed(m)
+	}
+	if err != nil {
+		return &ServiceError{Op: op, Tenant: tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
+	}
+	return nil
+}
+
+// admitLaunch asks the launcher, when it implements ManifestAdmitter,
+// whether it would launch m at all, so a manifest it refuses is refused
+// before anything is stored or granted, as admitScale refuses one.
+func (p *Plane) admitLaunch(op, tenant string, m *Manifest) error {
+	a, ok := p.launcher.(ManifestAdmitter)
+	if !ok {
+		return nil
+	}
+	if err := a.AdmitManifest(m); err != nil {
+		return &ServiceError{Op: op, Tenant: tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
+	}
+	return nil
+}
+
+// scaleServed refuses the scale and rollout fields the plane does not serve
+// yet: it runs exactly one instance and rolls out by ab-switch.
+func scaleServed(m *Manifest) error {
+	switch {
+	case m.perNode():
+		return &ManifestError{Field: "scale.perNode", Reason: "is not served yet: a service runs one instance"}
+	case m.replicas() != 1:
+		return &ManifestError{Field: "scale.replicas", Reason: "is not served yet: a service runs exactly one instance"}
+	case m.Scale != nil && m.Scale.StableIdentity:
+		return &ManifestError{Field: "scale.stableIdentity", Reason: "is not served yet: a service runs one instance"}
+	case m.minAvailable() != 0:
+		return &ManifestError{Field: "scale.minAvailable", Reason: "is not served yet: a service runs one instance"}
+	case m.strategy() == strategyRolling:
+		return &ManifestError{Field: "rollout.strategy", Reason: "rolling is not served yet: a release rolls out by ab-switch"}
+	case m.maxSurge() != 1:
+		// The bounds are rolling's: ab-switch honours only the defaults.
+		return &ManifestError{Field: "rollout.maxSurge", Reason: "is not served yet: only the default 1 is, as a release rolls out by ab-switch"}
+	case m.maxUnavailable() != 0:
+		return &ManifestError{Field: "rollout.maxUnavailable", Reason: "is not served yet: only the default 0 is, as a release rolls out by ab-switch"}
+	}
+	return nil
 }
 
 // claim moves the service to transitioning under verb, if verb is legal in

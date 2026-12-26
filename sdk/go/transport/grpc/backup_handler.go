@@ -36,12 +36,15 @@ func isBackupService(name string) bool {
 type backupHandlerFunc func(ctx context.Context, client pb.QuicBaaSClient, req interface{}) (interface{}, error)
 
 // backupMethodMap dispatches Backup methods onto the quicbaas.QuicBaaS
-// backup RPCs: Create -> CreateBackup, List -> ListBackups and
-// Restore -> RestoreBackup.
+// backup RPCs: Create -> CreateBackup, List -> ListBackups,
+// Restore -> RestoreBackup, Delete -> DeleteBackup and
+// Verify -> VerifyBackup.
 var backupMethodMap = map[string]backupHandlerFunc{
 	"Create":  handleBackupCreate,
 	"List":    handleBackupList,
 	"Restore": handleBackupRestore,
+	"Delete":  handleBackupDelete,
+	"Verify":  handleBackupVerify,
 }
 
 // handleBackupRequest routes one Backup method over conn.
@@ -119,6 +122,42 @@ func handleBackupRestore(ctx context.Context, client pb.QuicBaaSClient, req inte
 	}
 	// RestoreBackup answers once the restore has finished.
 	return &service.RestoreBackupResponse{Status: backupRestoreCompleted, Progress: 100}, nil
+}
+
+// handleBackupDelete takes the service's delete request the backup client
+// sends and answers the service's delete response. The wire response
+// carries no message.
+func handleBackupDelete(ctx context.Context, client pb.QuicBaaSClient, req interface{}) (interface{}, error) {
+	const op = "grpc.backup.Delete"
+	r, err := sdkRequest[service.DeleteBackupRequest](op, req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.DeleteBackup(ctx, &pb.DeleteBackupRequest{BackupId: r.BackupID})
+	if err != nil {
+		return nil, convertGRPCError(err, op)
+	}
+	return &service.DeleteBackupResponse{Success: resp.GetSuccess()}, nil
+}
+
+// handleBackupVerify takes the service's verify request the backup client
+// sends and answers the service's verify response. An invalid backup is an
+// answer: its message, when there is one, is the one issue reported.
+func handleBackupVerify(ctx context.Context, client pb.QuicBaaSClient, req interface{}) (interface{}, error) {
+	const op = "grpc.backup.Verify"
+	r, err := sdkRequest[service.VerifyBackupRequest](op, req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.VerifyBackup(ctx, &pb.VerifyBackupRequest{BackupId: r.BackupID})
+	if err != nil {
+		return nil, convertGRPCError(err, op)
+	}
+	out := &service.VerifyBackupResponse{Valid: resp.GetValid(), ChecksumMatch: resp.GetChecksumValid()}
+	if !out.Valid && resp.GetMessage() != "" {
+		out.Issues = []string{resp.GetMessage()}
+	}
+	return out, nil
 }
 
 // backupRestoreCompleted is the service status of a finished restore.

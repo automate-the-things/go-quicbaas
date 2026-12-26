@@ -25,7 +25,11 @@ case $1 in
     exit 1 ;;
   build)
     for a in "$@"; do
-      case $a in id=goproxy,src=*) cat "${a#id=goproxy,src=}" > "$STUB_LOG.goproxy" ;; esac
+      case $a in
+        id=goproxy,src=*) cat "${a#id=goproxy,src=}" > "$STUB_LOG.goproxy" ;;
+        id=devcache_apt_proxy,src=*) cat "${a#id=devcache_apt_proxy,src=}" > "$STUB_LOG.apt" ;;
+        id=devcache_npm_registry,src=*) cat "${a#id=devcache_npm_registry,src=}" > "$STUB_LOG.npm" ;;
+      esac
     done
     [ "${STUB_BUILD_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
 esac
@@ -113,6 +117,34 @@ fi
 if [[ "$(< "$work/out")" == *sentinel-not-an-address* ]]; then
   fail "(2c) the cache value reached make's output"
 fi
+
+# (2d) compose missing, the apt and npm caches set (go-quicbaas#3162): each
+# reaches the build only as its secret file, holding the variable's value,
+# which is gone once make returns and appears in neither the docker command
+# line nor make's output.
+newcase plain-apt-npm
+DEVCACHE_APT_PROXY=http://apt-cache.invalid:3142 DEVCACHE_NPM_REGISTRY=http://npm-cache.invalid:4873 \
+  build docker-build-toolchain-image
+[ "$rc" = 0 ] || fail "(2d) make exited $rc: $(tail -n 3 "$work/out")"
+b=$(lines 'build *')
+for pair in devcache_apt_proxy:apt:http://apt-cache.invalid:3142 devcache_npm_registry:npm:http://npm-cache.invalid:4873; do
+  id=${pair%%:*}; rest=${pair#*:}; log=${rest%%:*}; want=${rest#*:}
+  case $b in *"--secret id=$id,src="*) ;; *) fail "(2d) docker build lacks the $id secret: '$b'" ;; esac
+  [ "$(cat "$STUB_LOG.$log" 2>/dev/null)" = "$want" ] || fail "(2d) the $id secret does not hold $want"
+  f=${b#*--secret id=$id,src=}
+  f=${f%% *}
+  [ -n "$f" ] && [ ! -e "$f" ] || fail "(2d) the $id secret file '$f' outlived the build"
+done
+for v in apt-cache.invalid npm-cache.invalid; do
+  case $b in *"$v"*) fail "(2d) $v reached the docker command line: '$b'" ;; esac
+  if [[ "$(< "$work/out")" == *"$v"* ]]; then fail "(2d) $v reached make's output"; fi
+done
+# Unset, both secrets are empty: the build keeps the public mirrors.
+newcase plain-no-apt-npm
+build docker-build-toolchain-image
+[ "$rc" = 0 ] || fail "(2d) unset: make exited $rc: $(tail -n 3 "$work/out")"
+[ -z "$(cat "$STUB_LOG.apt" 2>/dev/null)" ] || fail "(2d) unset: the apt secret is not empty"
+[ -z "$(cat "$STUB_LOG.npm" 2>/dev/null)" ] || fail "(2d) unset: the npm secret is not empty"
 
 # (2b) compose missing, both images: the integration build gets its target
 # and BUILD_TAGS.

@@ -160,16 +160,14 @@ func TestRaceShardsCoverEveryPackageOnce(t *testing.T) {
 }
 
 // TestShardPackagesWeighsUnmeasuredPackages: in a times file that measures
-// every package but one, the unmeasured package is still dealt, weighed by
-// its test bytes (#3553). The file weighs one package at an hour and the
-// rest at nothing, so over three shards the hour takes a shard alone, the
-// unmeasured package, weighing more than nothing, takes the second alone, and
-// the measured-at-nothing packages share the third.
+// some packages, the unmeasured ones are still dealt, weighed by their test
+// bytes at the measured packages' seconds per test byte (#3553). Each case
+// passes only for rates in a narrow range around its own measured rate, and
+// the cases' ranges are disjoint, so no fixed rate passes both (#3617).
 func TestShardPackagesWeighsUnmeasuredPackages(t *testing.T) {
 	// Each case builds fixture packages whose _test.go files have controlled
-	// sizes, measures some of them, and checks the two-shard deal. An
-	// unmeasured package weighs its test bytes at the measured packages'
-	// seconds per test byte; the cases together fail any fixed rate.
+	// sizes, measures two of them, and checks the two-shard deal. Heaviest
+	// first, each package goes to the lighter shard (ties to shard 0).
 	cases := []struct {
 		name  string
 		sizes map[string]int     // test bytes of each fixture package
@@ -177,19 +175,20 @@ func TestShardPackagesWeighsUnmeasuredPackages(t *testing.T) {
 		want  [2][]string
 	}{
 		{
-			// 0.04 s per byte: big (3000 bytes) weighs 120 s, small (100) 4 s,
-			// so big goes alone. Any rate under about 0.027 s per byte makes
-			// big lighter than m1 and m2 together and deals {big m1} {m2 small}.
+			// 80 s over 2000 measured bytes: 0.04 s per byte. u2 (1000 bytes)
+			// weighs 40 s and u1 (500) 20 s: m2 55, u2 40, m1 25 and u1 20
+			// deal {m2 u1} {m1 u2}. Only rates from 0.03 to 0.05 s per byte
+			// (and the tie at 0.055) give this deal; 0.075 deals {m1 u2} {m2 u1}.
 			name:  "rate 0.04",
-			sizes: map[string]int{"m1": 1000, "m2": 1000, "big": 3000, "small": 100},
-			times: map[string]float64{"m1": 40, "m2": 40},
-			want:  [2][]string{{"big"}, {"m1", "m2", "small"}},
+			sizes: map[string]int{"m1": 1000, "m2": 1000, "u1": 500, "u2": 1000},
+			times: map[string]float64{"m1": 25, "m2": 55},
+			want:  [2][]string{{"m2", "u1"}, {"m1", "u2"}},
 		},
 		{
-			// 0.075 s per byte: u2 (1000 bytes) weighs 75 s and u1 (500) 37.5 s:
-			// m2 110, u2 75, m1 40 and u1 37.5 deal {m2 u1} {m1 u2}. A rate
-			// off by more than about 6% either way (0.03 or 0.04 s per byte
-			// among them) moves u1 or u2 to the other shard.
+			// 150 s over 2000 measured bytes: 0.075 s per byte. u2 (1000 bytes)
+			// weighs 75 s and u1 (500) 37.5 s: m2 110, u2 75, m1 40 and u1 37.5
+			// deal {m2 u1} {m1 u2}. Only rates from 0.07 to 0.08 s per byte
+			// (and the tie at 0.11) give this deal; 0.04 deals {m2} {m1 u1 u2}.
 			name:  "rate 0.075",
 			sizes: map[string]int{"m1": 1000, "m2": 1000, "u1": 500, "u2": 1000},
 			times: map[string]float64{"m1": 40, "m2": 110},

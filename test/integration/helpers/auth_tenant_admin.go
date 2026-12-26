@@ -193,9 +193,9 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 // invite flow, binding the cert. adminBearer is the system admin's: the users
 // route requires users:create (the same permission as gRPC CreateUser), and
 // since go-quicbaas#2342 a system caller acts in the tenant the URL names,
-// re-authorized there through the tenant lift. The user holds no role: the
-// caller grants whatever the principal is for.
-func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
+// re-authorized there through the tenant lift. The user is created holding
+// roleID, the role the principal is for: user create refuses a user with no role.
+func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
 	certPEM, keyPEM, err = issueTenantClientCertAs(ctx, tenantID, principal)
 	if err != nil {
 		return "", nil, nil, &TenantAdminCertError{TenantID: tenantID, Cause: err}
@@ -203,7 +203,7 @@ func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, admi
 
 	// The create-user response carries the one-time invite_token.
 	email := fmt.Sprintf("%s-%s@integration.test", principal, sanitizeTenantID(tenantID))
-	userID, inviteToken, err := createTenantAdminUser(ctx, baseURL, tenantID, principal, email, adminBearer)
+	userID, inviteToken, err := createTenantAdminUser(ctx, baseURL, tenantID, principal, email, roleID, adminBearer)
 	if err != nil {
 		return "", nil, nil, &TenantProvisionError{Step: "create user", TenantID: tenantID, Cause: err}
 	}
@@ -312,7 +312,7 @@ func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (c
 // tenant admin's bearer and returns the user ID and the one-time invite token.
 // The user is provisioned with auth_methods=["piv"] so the PIV activation
 // path is expected.
-func createTenantAdminUser(ctx context.Context, baseURL, tenantID, principal, email, adminBearer string) (userID, inviteToken string, err error) {
+func createTenantAdminUser(ctx context.Context, baseURL, tenantID, principal, email, roleID, adminBearer string) (userID, inviteToken string, err error) {
 	displayName := "Tenant Admin (" + tenantID + ")"
 	if principal != tenantAdminPrincipal {
 		displayName = principal + " (" + tenantID + ")"
@@ -323,6 +323,7 @@ func createTenantAdminUser(ctx context.Context, baseURL, tenantID, principal, em
 		"name":         displayName,
 		"enabled":      true,
 		"auth_methods": []string{"piv"},
+		"roles":        []string{roleID},
 	}
 
 	endpoint := baseURL + "/api/v1/tenants/" + tenantID + "/users"
@@ -411,10 +412,11 @@ func postLoginWithCert(ctx context.Context, baseURL string, certPEM, keyPEM []by
 		},
 	}
 
-	// A tenant-scoped cert login is served by quicbaas's OIDC-session
-	// PIVLogin at /api/v1/iam/login/piv (pkg/api/rest/routes_iam.go). On a
-	// composed node /api/v1/auth/login/piv belongs to xkms's module, which
-	// does not resolve a tenant-scoped user and rejects it with 401.
+	// This helper logs in at quicbaas's OIDC-session PIVLogin,
+	// /api/v1/iam/login/piv (pkg/api/rest/routes_iam.go). The xkms
+	// /api/v1/auth/login/piv, mounted only under allow_unattested, also
+	// answers a tenant admin's certificate with a tenant-bound platform
+	// bearer.
 	endpoint := baseURL + "/api/v1/iam/login/piv"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {

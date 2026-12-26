@@ -291,3 +291,33 @@ func (s *tenantBarrierService) TenantBarrierStatus(ctx context.Context, tenantID
 	}
 	return qrdb.TenantBarrierStatus(ctx, &qrdbtransport.TenantBarrierStatusRequest{TenantID: tenantID})
 }
+
+// TenantBarrierStatusClient is the facade's status read in go-qrdb's own
+// shape, qrdbtransport.TenantClient.TenantBarrierStatus: the shape sdk/go
+// serves on every transport (Client.TenantMgmt). A consumer that reads a
+// tenant's barrier status through the public API (the software factory's
+// attention inbox) is handed this in-process, so core declares no reader of
+// the consumer's and the consumer needs no core type. The facade applies
+// the tenant read binding beneath it, as it does for every transport.
+type TenantBarrierStatusClient struct {
+	facade TenantBarrierServicer
+}
+
+// NewTenantBarrierStatusClient wraps facade's status read. A nil facade
+// answers every read as unavailable.
+func NewTenantBarrierStatusClient(facade TenantBarrierServicer) *TenantBarrierStatusClient {
+	return &TenantBarrierStatusClient{facade: facade}
+}
+
+// TenantBarrierStatus reports req.TenantID's barrier through the facade. A
+// nil request or an empty tenant id is refused before the facade is asked.
+func (c *TenantBarrierStatusClient) TenantBarrierStatus(ctx context.Context, req *qrdbtransport.TenantBarrierStatusRequest) (*qrdbtransport.TenantBarrierStatusResponse, error) {
+	const op = "tenant_barrier.status"
+	if req == nil || req.TenantID == "" {
+		return nil, NewError(errors.ErrInvalidInput, op, "a tenant barrier status read names a tenant")
+	}
+	if c == nil || c.facade == nil {
+		return nil, NewError(errors.ErrUnavailable, op, "tenant barrier service unavailable: no facade is wired")
+	}
+	return c.facade.TenantBarrierStatus(ctx, req.TenantID)
+}
