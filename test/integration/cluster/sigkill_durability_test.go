@@ -243,12 +243,17 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	}
 	t.Logf("cluster acknowledged %d writes; SIGKILL %v", len(acked), containers)
 
+	// A node reads no seal credential (docs/SPEC.md, node-package): a node
+	// with no TPM restarts sealed over its kept data, and the suite, acting as
+	// the operator, unseals it over the API with this passphrase.
+	passphrase, err := helpers.SealPassphrase()
+	require.NoError(t, err, "the passphrase the restarted nodes are unsealed with")
+
 	urlsBefore := containerRESTURLs(t, containers)
 	grpcBefore := containerGRPCEndpoints(t, containers)
 	runDocker(t, append([]string{"kill", "-s", "KILL"}, containers...)...)
 	runDocker(t, append([]string{"start"}, containers...)...)
 	clients = containerGRPCClients(t, containers)
-	members = containerSDKClients(t, containers, sigkillRecoveryTimeout)
 	// docker start can publish new host ports: point the suite's node URLs
 	// and gRPC endpoints at the restarted containers so later tests do not
 	// dial the old ports.
@@ -259,6 +264,16 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	require.NoError(t, helpers.RebindNodeGRPCEndpoints(grpcBefore, grpcAfter),
 		"rebind the suite's node gRPC endpoints to the restarted containers")
 
+	for _, u := range urlsAfter {
+		ctx, cancel := context.WithTimeout(t.Context(), sigkillRecoveryTimeout)
+		err := helpers.UnsealSystemBarrier(ctx, helpers.NewHTTPClient(pollRequestTimeout), u, passphrase)
+		cancel()
+		require.NoError(t, err, "unseal %s over the API after the restart", u)
+	}
+
+	// A sealed node refuses the login, so the membership clients are opened
+	// once every node is unsealed.
+	members = containerSDKClients(t, containers, sigkillRecoveryTimeout)
 	for n, member := range members {
 		pollUntil(t, sigkillRecoveryTimeout, fmt.Sprintf("node %d sees a leader after SIGKILL", n+1),
 			func(ctx context.Context) (bool, error) { return shardHasLeader(member)(ctx) == nil, nil })

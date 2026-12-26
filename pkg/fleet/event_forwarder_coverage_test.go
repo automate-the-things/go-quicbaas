@@ -16,15 +16,19 @@ package fleet
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 
@@ -122,7 +126,7 @@ func newTestForwarder(t *testing.T, cfg EventForwarderConfig) *EventForwarder {
 		cfg.ServerAddr = "bufnet"
 	}
 	if cfg.Logger == nil {
-		cfg.Logger = &testLogger{t: t}
+		cfg.Logger = newTestLogger(t)
 	}
 	f, err := NewEventForwarder(cfg)
 	if err != nil {
@@ -136,7 +140,7 @@ func newTestForwarder(t *testing.T, cfg EventForwarderConfig) *EventForwarder {
 // -----------------------------------------------------------------------------
 
 func TestNewEventForwarder_Errors(t *testing.T) {
-	if _, err := NewEventForwarder(EventForwarderConfig{Logger: &testLogger{t: t}}); !errors.Is(err, ErrForwarderNoServer) {
+	if _, err := NewEventForwarder(EventForwarderConfig{Logger: newTestLogger(t)}); !errors.Is(err, ErrForwarderNoServer) {
 		t.Fatalf("want ErrForwarderNoServer, got %v", err)
 	}
 	if _, err := NewEventForwarder(EventForwarderConfig{ServerAddr: "x"}); !errors.Is(err, ErrForwarderNoLogger) {
@@ -477,5 +481,131 @@ func TestEventForwarder_Dial_TLSPath(t *testing.T) {
 	}
 	if conn2 != nil {
 		t.Fatal("dial without TLS returned a connection alongside the refusal")
+	}
+}
+
+// startTLSTestServer starts an httptest TLS server on 127.0.0.1 with the
+// given version bounds and returns it with a pool that trusts its
+// certificate.
+func startTLSTestServer(t *testing.T, minVersion, maxVersion uint16) (*httptest.Server, *x509.CertPool) {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	// h2 is offered so a gRPC client's handshake reaches certificate
+	// verification rather than failing on ALPN.
+	srv.TLS = &tls.Config{MinVersion: minVersion, MaxVersion: maxVersion, NextProtos: []string{"h2"}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	return srv, pool
+}
+
+// TestEventForwarder_RefusesTLS12Server asserts that a control plane that
+// offers no more than TLS 1.2 is refused with a ForwarderTLSVersionError
+// naming its address, even when the caller's configuration allows TLS 1.2.
+func TestEventForwarder_RefusesTLS12Server(t *testing.T) {
+	srv, pool := startTLSTestServer(t, tls.VersionTLS12, tls.VersionTLS12)
+	addr := srv.Listener.Addr().String()
+
+	f := newTestForwarder(t, EventForwarderConfig{
+		ServerAddr: addr,
+		TLSConfig:  &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := f.runOnce(ctx)
+	if err == nil {
+		t.Fatal("runOnce against a TLS 1.2 server returned nil")
+	}
+	var refusal *ForwarderTLSVersionError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("runOnce error = %v, want a *ForwarderTLSVersionError", err)
+	}
+	if refusal.ServerAddr != addr {
+		t.Fatalf("ServerAddr = %q, want %q", refusal.ServerAddr, addr)
+	}
+	if refusal.Cause == nil {
+		t.Fatal("ForwarderTLSVersionError has a nil Cause")
+	}
+}
+
+// TestEventForwarder_TLS13ServerReceivesEvents asserts that the forwarder
+// delivers events to a control plane that speaks TLS 1.3.
+func TestEventForwarder_TLS13ServerReceivesEvents(t *testing.T) {
+	certSrv, pool := startTLSTestServer(t, tls.VersionTLS13, 0)
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	orch := newFakeOrchestrator()
+	gs := grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
+		Certificates: certSrv.TLS.Certificates,
+		MinVersion:   tls.VersionTLS13,
+	})))
+	pb.RegisterOrchestratorServiceServer(gs, orch)
+	go func() { _ = gs.Serve(lis) }()
+	defer gs.Stop()
+
+	f := newTestForwarder(t, EventForwarderConfig{
+		ServerAddr: lis.Addr().String(),
+		TLSConfig:  &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.Start(ctx)
+
+	f.ObserveEvent(&orchestration.SessionEvent{
+		SessionID: "s1",
+		TenantID:  "t1",
+		Kind:      orchestration.KindAssistantChunk,
+	})
+	select {
+	case <-orch.gotEvent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for event delivery over TLS 1.3")
+	}
+
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopCancel()
+	if err := f.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
+// TestEventForwarder_UntrustedServerIsNotAVersionRefusal asserts that a
+// handshake that fails for another reason, here an untrusted certificate,
+// is not reported as a TLS version refusal.
+func TestEventForwarder_UntrustedServerIsNotAVersionRefusal(t *testing.T) {
+	srv, _ := startTLSTestServer(t, tls.VersionTLS13, 0)
+
+	f := newTestForwarder(t, EventForwarderConfig{
+		ServerAddr: srv.Listener.Addr().String(),
+		TLSConfig:  &tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS13},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := f.runOnce(ctx)
+	if err == nil {
+		t.Fatal("runOnce against an untrusted server returned nil")
+	}
+	var refusal *ForwarderTLSVersionError
+	if errors.As(err, &refusal) {
+		t.Fatalf("runOnce error = %v, an untrusted certificate is not a version refusal", err)
+	}
+}
+
+// TestNewEventForwarder_RaisesTLSFloorOnACopy asserts that the forwarder
+// raises its TLS floor to 1.3 without changing the caller's configuration.
+func TestNewEventForwarder_RaisesTLSFloorOnACopy(t *testing.T) {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	f := newTestForwarder(t, EventForwarderConfig{ServerAddr: "127.0.0.1:9", TLSConfig: cfg})
+	if f.tlsConfig.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("forwarder MinVersion = %#x, want TLS 1.3", f.tlsConfig.MinVersion)
+	}
+	if cfg.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("caller MinVersion = %#x, want it left at TLS 1.2", cfg.MinVersion)
 	}
 }

@@ -173,7 +173,7 @@ func TestContainerLauncher_Launch_ParameterFiles(t *testing.T) {
 		t.Fatalf("Launch: %v", err)
 	}
 	run := fake.runs[0]
-	if len(run.Volumes) != 1 || run.Volumes[0].Name != "data" {
+	if len(run.Volumes) != 1 || run.Volumes[0].Name != serviceVolumeName("acme", "web", "data") {
 		t.Fatalf("volumes = %+v, want only the data volume claimed", run.Volumes)
 	}
 	var mount *orchestration.ContainerMount
@@ -258,7 +258,7 @@ func TestContainerLauncher_Launch_UnresolvedParameterStartsNothing(t *testing.T)
 				t.Fatalf("handed %d started %d, want the references measured once and nothing started", len(fake.handed), len(fake.runs))
 			}
 			// The name is freed before the launch, and again after it failed.
-			name := serviceContainerName(svc)
+			name := serviceInstanceName(svc)
 			if len(fake.pulled) != 1 || len(fake.removed) != 2 || fake.removed[0] != name || fake.removed[1] != name {
 				t.Fatalf("pulled %v removed %v, want one pull and only %s removed", fake.pulled, fake.removed, name)
 			}

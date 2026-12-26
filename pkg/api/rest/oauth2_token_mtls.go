@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -111,6 +112,12 @@ func (h *IAMHandler) TokenMTLS(w http.ResponseWriter, r *http.Request) {
 	// This is done before reaching the OIDC provider so a bad cert gets a
 	// deterministic 401 regardless of provider availability.
 	if authErr := h.authenticateMTLSClient(ctx, peerCert, clientID); authErr != nil {
+		// A client-store outage says nothing about the client's credentials.
+		if dberrors.Is(authErr, dberrors.ErrUnavailable) {
+			RespondOAuthError(w, r, http.StatusServiceUnavailable,
+				&OAuthError{Code: ErrServerError, ErrorDescription: "client authentication is temporarily unavailable"})
+			return
+		}
 		RespondOAuthError(w, r, http.StatusUnauthorized,
 			&OAuthError{Code: ErrInvalidClient, ErrorDescription: "client authentication failed"})
 		return
@@ -144,6 +151,11 @@ func (h *IAMHandler) TokenMTLS(w http.ResponseWriter, r *http.Request) {
 		oauthErr := &iam.OAuthError{}
 		if errors.As(err, &oauthErr) {
 			statusCode := http.StatusBadRequest
+			if oauthErr.ErrorCode == ErrServerError {
+				// A client-store outage (clientAuthOAuthError): the server, not
+				// the request, failed, so answer 503 and let the client retry.
+				statusCode = http.StatusServiceUnavailable
+			}
 			if oauthErr.ErrorCode == iam.ErrOAuthInvalidClient {
 				statusCode = http.StatusUnauthorized
 			}
@@ -186,8 +198,14 @@ func (h *IAMHandler) getOIDCProvider(ctx context.Context) (*iam.OIDCProvider, er
 func (h *IAMHandler) authenticateMTLSClient(ctx context.Context, cert *x509.Certificate, clientID string) error {
 	// Prefer PKI auth (tls_client_auth) when available.
 	if h.pkiAuth != nil {
-		if _, err := h.pkiAuth.AuthenticateClient(ctx, cert, clientID); err == nil {
+		_, err := h.pkiAuth.AuthenticateClient(ctx, cert, clientID)
+		if err == nil {
 			return nil
+		}
+		// A store outage is not a reason to try the next method: it is the
+		// answer, and the handler maps it to 503.
+		if dberrors.Is(err, dberrors.ErrUnavailable) {
+			return err
 		}
 	}
 	// Fall back to self-signed thumbprint (self_signed_tls_client_auth).

@@ -35,6 +35,7 @@ printf '%s\n' \
 	"$it/multiprotocol" \
 	"$it/secrets" \
 	"$it/secrets-resolver" \
+	"$it/state-backend" \
 	"$it/storage/object" \
 	"$it/vector/grpcauthz" \
 	"$m/cmd/quicbaasd" >"$work/pkgs"
@@ -66,7 +67,8 @@ expect iam "$it/iam"
 expect core "$it/api/grpc" "$it/auth" "$it/cluster" "$it/scheduler"
 expect secrets "$it/secrets"
 expect rest1 "$it/iamx" "$it/secrets-resolver" "$m/cmd/quicbaasd"
-expect rest2 "$it/api/rest" "$it/kms" "$it/multiprotocol" "$it/storage/object" "$it/vector/grpcauthz"
+expect rest2 "$it/api/rest" "$it/kms" "$it/multiprotocol" "$it/state-backend" "$it/storage/object" \
+	"$it/vector/grpcauthz"
 
 # (ii) --list names the shards, and together they partition the list.
 [ "$(sh "$script" --list)" = 'cli-1 cli-2 cli-3 iam core secrets rest1 rest2' ] ||
@@ -218,6 +220,8 @@ files() {
 	fail "--select raft/ printed '$(files test/integration/raft/x_test.go)', want rest1"
 [ "$(files test/integration/helpers/testdata/a/b.json)" = 'rest2 ' ] ||
 	fail "--select helpers/testdata printed '$(files test/integration/helpers/testdata/a/b.json)', want rest2"
+[ "$(files test/integration/state-backend/state_backend_test.go)" = 'rest2 ' ] ||
+	fail "--select state-backend/ printed '$(files test/integration/state-backend/state_backend_test.go)', want rest2"
 [ -z "$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)" ] ||
 	fail "--select outside test/integration/<dir>/ printed '$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)', want nothing"
 got=$(files test/integration/raft/a_test.go test/integration/cluster/b_test.go test/integration/cli/runner.go test/integration/raft/c.go)

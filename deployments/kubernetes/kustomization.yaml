@@ -15,8 +15,6 @@
 #     --from-literal=spiffe-trust-domain=<your trust domain>
 #   kubectl -n quicbaas create secret tls quicbaas-server-tls \
 #     --cert=server.crt --key=server.key
-#   kubectl -n quicbaas create secret generic quicbaas-seal \
-#     --from-literal=passphrase="$(openssl rand -base64 32)"
 #   kubectl apply -k deployments/kubernetes
 #
 # docs/deployment/kubernetes.md is the guide. The image tag below is the ONE

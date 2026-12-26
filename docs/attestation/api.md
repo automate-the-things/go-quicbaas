@@ -54,6 +54,12 @@ result says `verified: false`; errors are reserved for unusable requests
 (400 / `INVALID_ARGUMENT`), missing records (404 / `NOT_FOUND`) and an
 unreachable store (503 / `UNAVAILABLE`).
 
+`pcr_bank` and `launch_log` are optional on `AppraiseQuote` on every transport
+(gRPC, REST, MCP and the Go SDK). `launch_log` is the `measurement_log` an
+attested launch returned, sent back unchanged (MCP: the same JSON keys, with
+`base` and `measurement` in base64); `pcr_bank` names the bank the PCRs were
+quoted in. An empty log is the same as none.
+
 ### `reference_values` on container specs
 
 `AttestContainer` and the orchestrator's `SpawnSession` carry

@@ -19,6 +19,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 func TestFleetHeartbeatReport_ObservationOfNothing(t *testing.T) {
@@ -37,7 +39,7 @@ func TestFleetHeartbeatReport_ObservationCopiesEveryField(t *testing.T) {
 	agents := []string{}
 	images := []string{"img:1"}
 	relay := true
-	sample := &HostMetrics{CollectedAt: time.Unix(100, 0), CPUCount: Measured(8)}
+	sample := &HostMetrics{CollectedAt: time.Unix(100, 0), CPUCount: measure.Measured(8)}
 	report := &FleetHeartbeatReport{
 		Backends:          &backends,
 		MaxConcurrentJobs: 2,
@@ -137,19 +139,19 @@ func TestParseReading(t *testing.T) {
 		name       string
 		value      *float64
 		provenance string
-		want       Reading
+		want       measure.Reading
 	}{
-		{"measured", &value, "measured", Measured(3.5)},
-		{"derived", &value, "derived", Derived(3.5)},
-		{"absent value is unread, not zero", nil, "measured", Unread()},
-		{"unknown provenance is unread", &value, "unknown", Unread()},
-		{"estimated is not telemetry", &value, "estimated", Unread()},
-		{"unrecognised provenance is unread", &value, "guessed", Unread()},
-		{"NaN is never a measurement", &notANumber, "measured", Unread()},
+		{"measured", &value, "measured", measure.Measured(3.5)},
+		{"derived", &value, "derived", measure.Derived(3.5)},
+		{"absent value is unread, not zero", nil, "measured", measure.Unread()},
+		{"unknown provenance is unread", &value, "unknown", measure.Unread()},
+		{"estimated is not telemetry", &value, "estimated", measure.Unread()},
+		{"unrecognised provenance is unread", &value, "guessed", measure.Unread()},
+		{"NaN is never a measurement", &notANumber, "measured", measure.Unread()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ParseReading(tc.value, tc.provenance); got != tc.want {
+			if got := measure.ParseReading(tc.value, tc.provenance); got != tc.want {
 				t.Fatalf("ParseReading = %#v, want %#v", got, tc.want)
 			}
 		})
