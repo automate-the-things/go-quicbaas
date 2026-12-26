@@ -871,6 +871,22 @@ func (c *sdkOrchestratorClient) AnswerFleetPlacementConsent(ctx context.Context,
 	return c.sdk.Orchestrator().AnswerFleetPlacementConsent(ctx, req)
 }
 
+func (c *sdkOrchestratorClient) DeclareFleetNode(ctx context.Context, req *orchestratorSDK.DeclareFleetNodeRequest) (*orchestratorSDK.FleetNodeDeclaration, error) {
+	return c.sdk.Orchestrator().DeclareFleetNode(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) GetFleetNodeDeclaration(ctx context.Context, req *orchestratorSDK.GetFleetNodeDeclarationRequest) (*orchestratorSDK.FleetNodeDeclaration, error) {
+	return c.sdk.Orchestrator().GetFleetNodeDeclaration(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) ListFleetNodeDeclarations(ctx context.Context, req *orchestratorSDK.ListFleetNodeDeclarationsRequest) (*orchestratorSDK.ListFleetNodeDeclarationsResponse, error) {
+	return c.sdk.Orchestrator().ListFleetNodeDeclarations(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) DeleteFleetNodeDeclaration(ctx context.Context, req *orchestratorSDK.DeleteFleetNodeDeclarationRequest) (*orchestratorSDK.DeleteFleetNodeDeclarationResponse, error) {
+	return c.sdk.Orchestrator().DeleteFleetNodeDeclaration(ctx, req)
+}
+
 func (c *sdkOrchestratorClient) GetCostSettings(ctx context.Context, req *orchestratorSDK.GetCostSettingsRequest) (*orchestratorSDK.CostSettings, error) {
 	return c.sdk.Orchestrator().GetCostSettings(ctx, req)
 }

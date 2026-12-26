@@ -429,6 +429,10 @@ func (s *Server) startOrchestration() error {
 			if bindErr := bindFleetPlacement(s.quicBaaSService, orchKV, s.fleetRegistry, store); bindErr != nil {
 				s.logger.Warnf("Fleet placement disabled: %v", bindErr)
 			}
+			// Fleet node declarations live in the same KV.
+			if bindErr := bindFleetNodeDeclarations(s.quicBaaSService, orchKV); bindErr != nil {
+				s.logger.Warnf("Fleet node declarations disabled: %v", bindErr)
+			}
 		}
 
 		// Wire workflow loader backed by the QuicBaaS internal KV store. Workflow
