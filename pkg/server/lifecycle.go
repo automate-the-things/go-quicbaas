@@ -1997,6 +1997,10 @@ func (s *Server) startService() error {
 		builder = builder.WithRaftNode(s.raftNode)
 	}
 
+	// A secret read for a caller, as for a backend's credential references,
+	// is decided by the node authorizer with the stored-user re-check.
+	builder = builder.WithSecretReadAuthorizer(s.secretReadAuthorizer())
+
 	// Add KMS manager if initialized
 	if s.kmsManager != nil {
 		builder = builder.WithKMSManager(s.kmsManager)
