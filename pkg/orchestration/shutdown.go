@@ -142,11 +142,12 @@ func (s *agentServiceImpl) drainPhase(ctx context.Context, phase string, wg *syn
 }
 
 // runningJobIDs lists the jobs the service still has a goroutine for, keyed
-// as tenant/job, in a stable order.
+// as tenant/job, in a stable order. A finished job keeps its record and is not
+// listed; a cancelled job is listed until its goroutine returns.
 func (s *agentServiceImpl) runningJobIDs() []string {
 	var ids []string
-	s.jobs.Range(func(key, _ any) bool {
-		if id, ok := key.(string); ok {
+	s.jobGoroutines.Range(func(_, value any) bool {
+		if id, ok := value.(string); ok {
 			ids = append(ids, id)
 		}
 		return true
