@@ -20,9 +20,12 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // fleetTelemetrySeries files fleet device telemetry in the node's time-series
@@ -89,9 +92,11 @@ func newFleetTelemetrySeries(storage interfaces.TimeSeriesStorage, retention tim
 
 // WritePoints implements fleetregistry.TelemetrySeries. The points are written
 // as one batch, so a heartbeat's telemetry lands whole or not at all. The
-// tenant's first write in this process also sets its series' retention; a
-// failure to is reported after the points are filed, and retried next write.
-func (f *fleetTelemetrySeries) WritePoints(_ context.Context, tenantID string, points []fleetregistry.TelemetryPoint) error {
+// caller's context reaches the storage unchanged, so go-qrdb decides the write
+// for the caller, in the caller's tenant. The tenant's first write in this
+// process also sets its series' retention; a failure to is reported after the
+// points are filed, and retried next write.
+func (f *fleetTelemetrySeries) WritePoints(ctx context.Context, tenantID string, points []fleetregistry.TelemetryPoint) error {
 	batch := make([]interfaces.DataPoint, len(points))
 	for i, p := range points {
 		batch[i] = interfaces.DataPoint{
@@ -101,17 +106,20 @@ func (f *fleetTelemetrySeries) WritePoints(_ context.Context, tenantID string, p
 			Timestamp: p.At,
 		}
 	}
-	if err := f.storage.WriteBatch(batch); err != nil {
+	if err := f.storage.WriteBatch(ctx, batch); err != nil {
 		return err
 	}
-	return f.retainTenant(tenantID)
+	return f.retainTenant(ctx, tenantID)
 }
 
 // ApplyRetention sets the retention policy on every fleet device series
 // already stored, under every tenant. It is run at startup, so series whose
 // tenants never report again still age out.
 func (f *fleetTelemetrySeries) ApplyRetention() error {
-	stored, err := f.storage.ListMetrics("", 0)
+	// Startup work no caller is behind: the call is anonymous, and the
+	// node's context binder decides what it runs as.
+	ctx := context.Background()
+	stored, err := f.storage.ListMetrics(ctx, "", 0)
 	if err != nil {
 		return err
 	}
@@ -119,7 +127,7 @@ func (f *fleetTelemetrySeries) ApplyRetention() error {
 		if !isFleetDeviceSeries(metric) {
 			continue
 		}
-		if err := f.setRetention(metric); err != nil {
+		if err := f.setRetention(ctx, metric); err != nil {
 			return err
 		}
 	}
@@ -128,12 +136,18 @@ func (f *fleetTelemetrySeries) ApplyRetention() error {
 
 // retainTenant sets the retention policy on tenantID's fleet device series
 // once per process lifetime.
-func (f *fleetTelemetrySeries) retainTenant(tenantID string) error {
+func (f *fleetTelemetrySeries) retainTenant(ctx context.Context, tenantID string) error {
 	if _, done := f.retained.Load(tenantID); done {
 		return nil
 	}
+	// The policy is the platform's, not the reporting device's: the caller's
+	// identity is removed on purpose, so the node's context binder runs the
+	// call as the service principal. That principal acts only in the system
+	// tenant, so the call is bound there; the policy is keyed by the metric's
+	// name, which carries the tenant, and applies to the tenant's points.
+	ctx = tenantctx.WithSystem(qrdbsdk.WithIdentity(ctx, nil))
 	for _, metric := range fleetregistry.DeviceMetrics() {
-		if err := f.setRetention(service.TenantScopedMetric(tenantID, metric)); err != nil {
+		if err := f.setRetention(ctx, service.TenantScopedMetric(tenantID, metric)); err != nil {
 			return err
 		}
 	}
@@ -142,9 +156,9 @@ func (f *fleetTelemetrySeries) retainTenant(tenantID string) error {
 }
 
 // setRetention keeps metric's raw points for the series' retention.
-func (f *fleetTelemetrySeries) setRetention(metric string) error {
+func (f *fleetTelemetrySeries) setRetention(ctx context.Context, metric string) error {
 	policy := &interfaces.RetentionPolicy{Duration: f.retention, Aggregation: interfaces.AggNone}
-	if err := f.storage.SetRetentionPolicy(metric, policy); err != nil {
+	if err := f.storage.SetRetentionPolicy(ctx, metric, policy); err != nil {
 		return &FleetTelemetryRetentionError{Metric: metric, Cause: err}
 	}
 	return nil
