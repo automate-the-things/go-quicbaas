@@ -440,15 +440,18 @@ All backend operations return typed errors from `pkg/orchestration`:
 
 ## Inference Backends
 
-`pkg/orchestration/inference` defines an interface for model providers that
+`pkg/inference` defines an interface for model providers that
 take one request and return one answer. It is a library seam only: **no
 provider ships, and no server path calls its registry.** The stateless
 inference the server offers, `POST /api/v1/orchestrator/inference` (permission
 `orchestrator:inference`), goes through the agent backends above.
 
+An adapter outside this repository imports `sdk/go/inference`, which re-exports
+the same types and the same registry.
+
 | Name | What it is |
 |---|---|
-| `Factory` | Builds a backend from an `InferenceConfig` provider entry |
+| `Factory` | Builds a backend from a `Config`; `ProviderConfig.ToInferenceConfig` makes one from an `InferenceConfig` provider entry |
 | `Registry` | `Register`, `MustRegister`, `Unregister`, `Create`, `Providers`, `HasProvider`; package functions `Register`, `MustRegister`, `Create`, `Providers` use a default registry |
 | `Model` | `ID`, `Name`, `ContextWindow`, `Capabilities` |
 | `GenerateRequest` | `Model`, `Messages`, `MaxTokens`, `Temperature`, `TopP`, `Tools`, `Metadata` |
