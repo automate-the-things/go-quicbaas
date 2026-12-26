@@ -327,6 +327,7 @@ func TestE2E_ACandidateThatFailsItsProbesIsNeverPromoted(t *testing.T) {
 	// fail it.
 	candidateLabels := build.Labels()
 	candidateLabels[softwarefactoryworker.LabelLanguages] = "go"
+	candidateLabels[softwarefactoryworker.LabelHooks] = strings.Join(softwarefactoryworker.Hooks, " ")
 	candidateID, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{candidate}, Labels: candidateLabels})
 	require.NoError(t, err)
 	t.Cleanup(func() {
