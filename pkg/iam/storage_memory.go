@@ -1356,6 +1356,12 @@ func (m *MemoryStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool
 	return true, nil
 }
 
+// ConsumeRefreshToken is the earlier name of RevokeTokenIfLive, kept for
+// callers that use it.
+func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	return m.RevokeTokenIfLive(ctx, jti)
+}
+
 func (m *MemoryStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

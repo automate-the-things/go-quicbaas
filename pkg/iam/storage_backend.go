@@ -1738,6 +1738,12 @@ func (s *BackendStorage) RevokeTokenIfLive(ctx context.Context, jti string) (boo
 	return true, nil
 }
 
+// ConsumeRefreshToken is the earlier name of RevokeTokenIfLive, kept for
+// callers that use it.
+func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	return s.RevokeTokenIfLive(ctx, jti)
+}
+
 // IsTokenRevoked checks if a token is revoked.
 func (s *BackendStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	token, err := s.GetToken(ctx, jti)

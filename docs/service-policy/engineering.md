@@ -48,6 +48,7 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | Kind | Decides | Subject | Enforced at |
 |---|---|---|---|
 | `admission` | Whether an image may launch: signed, with provenance, listed in the reference values; the audited allow-unsigned exception | a launch | the node agent, before the container starts |
+| `intake` | Whether a project's queue admits new work: `open` leaves the project's park state in charge, `closed` refuses new tasks and jobs. Named by the project ID. Documents put under `admission` before this kind existed are read for the same project when no `intake` document is stored, and decide the same way | a project | the agent service's task dispatch and job start |
 | `sandbox` | The sandbox mode of a spawn | a spawn request | the orchestrator |
 | `sandbox-network` | The container network mode of an agent sandbox | a spawn request | the orchestrator |
 | `mount` | Which mounts a container may carry | a launch | the node agent |
@@ -162,6 +163,7 @@ Semantics:
 | A key or secret is released; a certificate is issued | the Verifier and the key policy's release condition | go-xkms (`attested-key-release`, `attested-workload-identity`) | the key policy; the attestation result. Per the evidence and key-release protocol (go-xkms `docs/attested-key-release/engineering.md`) |
 | A unit opens or accepts a connection, on a node with no platform | the node agent's connection path, at both ends | go-quicbaas (`unit-network`) | `workload-network` documents and instance records |
 | A unit's port carries a packet, on a node with the platform | OpenFlow at the instance's port | go-trusted-platform (`workload-network-policy`) | `workload-network` documents and instance records, through `sdk/go` |
+| The host holds a plugin's port open to clients outside the platform | the host's listener | go-quicbaas (`plugin-ingress`) | the package's `workload-network` document in the system tenant ([extension host](../plugin-host/engineering.md) §11) |
 | An HTTP request reaches a workload that has no authorization of its own | the platform's reverse proxy | go-trusted-platform | the caller's service identity |
 | A platform API call is allowed | the RBAC and ABAC decision point | go-qrdb | roles and policies in go-qrdb |
 
