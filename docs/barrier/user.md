@@ -96,16 +96,26 @@ new Shamir shares as part of the same operation, not afterwards.
 ### Prepare for losing the credential
 
 ```bash
-quicbaas barrier recovery generate
+quicbaas barrier recovery generate --threshold 3 --total 5 --so-pin-file /run/secrets/so-pin
 quicbaas barrier recovery status
 ```
+
+`recovery generate` needs `--threshold` and `--total`, and the SO PIN when a PIN
+backend is configured. `recovery status` says whether recovery keys exist.
 
 Generate the recovery material **before** you need it and store it somewhere
 that survives the loss you are insuring against. Recovery material stored on the
 same host as the barrier insures nothing.
 
 ```bash
-quicbaas barrier recovery recover
+quicbaas barrier recovery recover --shares-file /etc/quicbaas/recovery.txt
+```
+
+If a recovery key is lost or an officer leaves, delete the set and generate a
+new one. The deleted keys can no longer recover the barrier.
+
+```bash
+quicbaas barrier recovery delete
 ```
 
 ### Issue a root token

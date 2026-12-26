@@ -168,6 +168,25 @@ type CeremonyEnrollExternalOfficerResponse struct {
 	SealedShare string
 }
 
+// CeremonyOfficerInfo is the non-secret view of one enrolled officer.
+type CeremonyOfficerInfo struct {
+	// Username is the unique identifier of the officer.
+	Username string
+
+	// AuthFactor is the auth factor identifier ("mtls", "webauthn", "piv").
+	AuthFactor string
+
+	// ShareIndex is the 1-based Shamir share index assigned to this officer.
+	ShareIndex int
+}
+
+// CeremonyOfficerRoster reads the officers go-qrdb holds as enrolled.
+// go-qrdb serves the roster on its BarrierClient, not on its CeremonyClient,
+// so the facade takes it as a dependency of its own.
+type CeremonyOfficerRoster interface {
+	OfficerList(ctx context.Context) ([]*transport.OfficerStatus, error)
+}
+
 // CeremonyServiceMissingError signals that the ceremony facade was
 // constructed without an underlying go-qrdb CeremonyClient.
 type CeremonyServiceMissingError struct{}
@@ -210,6 +229,10 @@ type CeremonyServicer interface {
 	// CeremonyEnrollExternalOfficer enrols an officer whose key material
 	// lives outside the daemon.
 	CeremonyEnrollExternalOfficer(ctx context.Context, req *CeremonyEnrollExternalOfficerRequest) (*CeremonyEnrollExternalOfficerResponse, error)
+
+	// CeremonyListOfficers returns the enrolled officers. The list is empty
+	// when no officer has been enrolled.
+	CeremonyListOfficers(ctx context.Context) ([]CeremonyOfficerInfo, error)
 }
 
 // CeremonyService implements CeremonyServicer by delegating to a
@@ -220,6 +243,9 @@ type CeremonyService struct {
 	// client is the qrdb SDK CeremonyClient. May be nil before lifecycle
 	// wiring completes.
 	client transport.CeremonyClient
+
+	// roster reads the enrolled officers. Nil until SetOfficerRoster runs.
+	roster CeremonyOfficerRoster
 }
 
 // Compile-time interface check.
@@ -230,6 +256,13 @@ var _ CeremonyServicer = (*CeremonyService)(nil)
 // return CeremonyServiceMissingError.
 func NewCeremonyService(client transport.CeremonyClient) *CeremonyService {
 	return &CeremonyService{client: client}
+}
+
+// SetOfficerRoster wires the source CeremonyListOfficers reads. It must be the
+// roster of the same ceremony the client enrols officers into. Call it before
+// the service is shared between goroutines.
+func (s *CeremonyService) SetOfficerRoster(roster CeremonyOfficerRoster) {
+	s.roster = roster
 }
 
 // CeremonyInitialize starts the initialization ceremony.
@@ -399,4 +432,24 @@ func (s *CeremonyService) CeremonyEnrollExternalOfficer(ctx context.Context, req
 		return nil, err
 	}
 	return &CeremonyEnrollExternalOfficerResponse{SealedShare: resp.SealedShare}, nil
+}
+
+// CeremonyListOfficers returns the enrolled officers.
+func (s *CeremonyService) CeremonyListOfficers(ctx context.Context) ([]CeremonyOfficerInfo, error) {
+	if s.roster == nil {
+		return nil, &CeremonyServiceMissingError{}
+	}
+	enrolled, err := s.roster.OfficerList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	officers := make([]CeremonyOfficerInfo, 0, len(enrolled))
+	for _, o := range enrolled {
+		officers = append(officers, CeremonyOfficerInfo{
+			Username:   o.Username,
+			AuthFactor: o.AuthFactor,
+			ShareIndex: o.ShareIndex,
+		})
+	}
+	return officers, nil
 }

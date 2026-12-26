@@ -17,7 +17,6 @@ import (
 	"errors"
 	"os"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -155,17 +154,6 @@ func (e *StoreTypeUnsupportedError) Error() string {
 	return "crypto backend: " + string(e.Backend) + " has no key-store type (valid: software, tpm2, pkcs11)"
 }
 
-// AEADUnsupportedError is returned by AEADProvider for a backend that cannot
-// back an AEAD provider in this phase (anything other than software/tpm2).
-type AEADUnsupportedError struct {
-	Backend config.BackendType
-}
-
-// Error implements the error interface.
-func (e *AEADUnsupportedError) Error() string {
-	return "crypto backend: " + string(e.Backend) + " AEAD provider not supported (valid: software, tpm2)"
-}
-
 // HardwareProbe is the cached result of probing the local platform for crypto
 // hardware. It is computed once by DetectHardware at resolver construction.
 type HardwareProbe struct {
@@ -269,27 +257,6 @@ func (r *BackendResolver) StoreType(spec BackendSpec) (xkmssdk.StoreType, error)
 		return "", &StoreTypeUnsupportedError{Backend: bt}
 	}
 	return st, nil
-}
-
-// AEADProvider returns a qrdb AEAD provider for the data-plane barrier's
-// symmetric key wrapping, or nil when the spec resolves to software (nil = qrdb
-// uses its software default, which is already AES-256-GCM).
-//
-// Phase 1 scope: tpm2 also returns nil — the barrier root key is protected by
-// the TPM seal strategy, while the per-key-epoch AEAD remains software until the
-// TPM backend instance is shared out of buildTPM2Strategy (see design 5.3). Any
-// other backend yields AEADUnsupportedError.
-func (r *BackendResolver) AEADProvider(spec BackendSpec) (qrdbsdk.AEADProvider, error) {
-	bt, err := r.Resolve(spec)
-	if err != nil {
-		return nil, err
-	}
-	switch bt {
-	case config.BackendTypeSoftware, config.BackendTypeTPM2:
-		return nil, nil
-	default:
-		return nil, &AEADUnsupportedError{Backend: bt}
-	}
 }
 
 // wrapServiceBackend wraps a constructed go-xkms KeyProvider in a service

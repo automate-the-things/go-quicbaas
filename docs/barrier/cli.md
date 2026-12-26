@@ -46,6 +46,9 @@ quicbaas barrier recovery generate
 quicbaas barrier recovery recover
                                 --share <s1> [--share <s2> ...]
                                 | --shares-file <path>        ('-' = stdin)
+quicbaas barrier recovery status                              (do recovery keys exist? yes or no)
+quicbaas barrier recovery delete
+                                [-y | --assume-yes]           (skip the confirmation prompt)
 ```
 
 > **Enable-encryption.** Migrating an unencrypted barrier to a keyed strategy
@@ -361,6 +364,17 @@ quicbaas barrier recovery recover --share key-a --share key-b --share key-c
 # or, keeping the quorum off argv:
 quicbaas barrier recovery recover --shares-file /etc/quicbaas/recovery.txt
 cat recovery.txt | quicbaas barrier recovery recover --shares-file -
+```
+
+`recovery status` says whether recovery keys have been generated; it returns no
+key material. `recovery delete` makes the current set useless: the keys the
+recovery officers hold can no longer recover the barrier. It asks for
+confirmation unless `-y` is given. Both need an unsealed barrier.
+
+```bash
+quicbaas barrier recovery status
+quicbaas barrier recovery status --output json    # {"has_recovery_keys": true}
+quicbaas barrier recovery delete
 ```
 
 ### Enable-encryption

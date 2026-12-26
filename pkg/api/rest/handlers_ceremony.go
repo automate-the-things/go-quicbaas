@@ -17,6 +17,7 @@ package rest
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"time"
 
@@ -103,6 +104,20 @@ type enrollExternalOfficerRequest struct {
 // POST /api/v1/init/enroll-external-officer.
 type enrollExternalOfficerResponse struct {
 	SealedShare string `json:"sealed_share,omitempty"`
+}
+
+// ceremonyOfficerInfoResponse is one enrolled officer in the response of
+// GET /api/v1/init/officers.
+type ceremonyOfficerInfoResponse struct {
+	Username   string `json:"username"`
+	AuthFactor string `json:"auth_factor"`
+	ShareIndex int    `json:"share_index"`
+}
+
+// ceremonyListOfficersResponse is the JSON response for
+// GET /api/v1/init/officers.
+type ceremonyListOfficersResponse struct {
+	Officers []ceremonyOfficerInfoResponse `json:"officers"`
 }
 
 // ---------------------------------------------------------------------------
@@ -381,9 +396,9 @@ func (s *Server) HandleCeremonySignCSR(w http.ResponseWriter, r *http.Request) {
 
 // HandleCeremonyListOfficers handles GET /api/v1/init/officers.
 //
-// Returns the persistent ceremony officer registry shape:
+// Returns the officers enrolled into the ceremony:
 //
-//	{ "officers": [ ... ] }
+//	{ "officers": [ {"username": ..., "auth_factor": ..., "share_index": ...} ] }
 //
 // While the registry is empty (no officers enrolled yet) the array is
 // returned empty rather than a 404 — the UI lists the empty roster as
@@ -397,14 +412,26 @@ func (s *Server) HandleCeremonyListOfficers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// The ceremony service does not (yet) expose a typed ListOfficers
-	// method on its facade. Until the persistent ceremony-registry
-	// surface lands, return an empty roster — the front-end's
-	// CeremonyOfficerList component renders the empty-state placeholder
-	// in this case rather than an error banner.
-	RespondJSON(w, r, http.StatusOK, map[string]interface{}{
-		"officers": []interface{}{},
-	})
+	enrolled, err := s.ceremonySvc.CeremonyListOfficers(r.Context())
+	if err != nil {
+		var missing *service.CeremonyServiceMissingError
+		if errors.As(err, &missing) {
+			RespondError(w, r, http.StatusServiceUnavailable, ErrCeremonyServiceUnavailable)
+			return
+		}
+		s.handleServiceError(w, r, err)
+		return
+	}
+
+	officers := make([]ceremonyOfficerInfoResponse, 0, len(enrolled))
+	for _, o := range enrolled {
+		officers = append(officers, ceremonyOfficerInfoResponse{
+			Username:   o.Username,
+			AuthFactor: o.AuthFactor,
+			ShareIndex: o.ShareIndex,
+		})
+	}
+	RespondJSON(w, r, http.StatusOK, ceremonyListOfficersResponse{Officers: officers})
 }
 
 // HandleCeremonyEnrollExternalOfficer handles

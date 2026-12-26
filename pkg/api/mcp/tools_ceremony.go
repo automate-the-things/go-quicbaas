@@ -257,7 +257,7 @@ func (r *ToolRegistry) registerCeremonyTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_ceremony_list_officers",
-		Description: "Return the persistent ceremony-officer registry. The roster may be empty before any officers are enrolled.",
+		Description: "Return the officers enrolled into the ceremony: username, auth factor and share index. The list is empty before any officer is enrolled.",
 		InputSchema: map[string]interface{}{
 			"type":       "object",
 			"properties": map[string]interface{}{},
@@ -463,14 +463,21 @@ func executeCeremonySignCSR(ctx context.Context, svc service.CeremonyServicer, a
 }
 
 // executeCeremonyListOfficers implements quicbaas_ceremony_list_officers.
-// The CeremonyServicer facade does not (yet) expose a typed ListOfficers
-// method; the REST handler returns an empty roster in this case so the UI's
-// list component renders an empty-state rather than a banner error. The MCP
-// tool mirrors that exact shape.
-func executeCeremonyListOfficers(_ context.Context, _ service.CeremonyServicer, _ map[string]interface{}) (interface{}, error) {
-	return map[string]interface{}{
-		"officers": []interface{}{},
-	}, nil
+// The result has the shape of the REST response.
+func executeCeremonyListOfficers(ctx context.Context, svc service.CeremonyServicer, _ map[string]interface{}) (interface{}, error) {
+	enrolled, err := svc.CeremonyListOfficers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	officers := make([]interface{}, 0, len(enrolled))
+	for _, o := range enrolled {
+		officers = append(officers, map[string]interface{}{
+			"username":    o.Username,
+			"auth_factor": o.AuthFactor,
+			"share_index": o.ShareIndex,
+		})
+	}
+	return map[string]interface{}{"officers": officers}, nil
 }
 
 // executeCeremonyEnrollExternalOfficer implements

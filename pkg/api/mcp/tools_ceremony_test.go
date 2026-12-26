@@ -54,6 +54,8 @@ type fakeCeremonyService struct {
 	signErr           error
 	enrollResp        *service.CeremonyEnrollExternalOfficerResponse
 	enrollErr         error
+	officers          []service.CeremonyOfficerInfo
+	officersErr       error
 
 	// observed args
 	gotInitReq       *service.CeremonyInitRequest
@@ -75,6 +77,10 @@ type fakeCeremonyService struct {
 func (f *fakeCeremonyService) CeremonyInitialize(_ context.Context, req *service.CeremonyInitRequest) (*service.CeremonyInitInfo, error) {
 	f.gotInitReq = req
 	return f.initInfo, f.initErr
+}
+
+func (f *fakeCeremonyService) CeremonyListOfficers(context.Context) ([]service.CeremonyOfficerInfo, error) {
+	return f.officers, f.officersErr
 }
 
 func (f *fakeCeremonyService) CeremonyStatus(_ context.Context) (*service.CeremonyStatusInfo, error) {
@@ -288,6 +294,17 @@ func TestCeremonyToolsExecuteSuccess(t *testing.T) {
 		officers, ok := m["officers"].([]interface{})
 		require.True(t, ok)
 		assert.Len(t, officers, 0)
+	})
+
+	t.Run("list_officers_enrolled", func(t *testing.T) {
+		fake.officers = []service.CeremonyOfficerInfo{{Username: "alice", AuthFactor: "piv", ShareIndex: 2}}
+		t.Cleanup(func() { fake.officers = nil })
+
+		out, err := r.ExecuteTool(ctx, "quicbaas_ceremony_list_officers", nil)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]interface{}{"officers": []interface{}{
+			map[string]interface{}{"username": "alice", "auth_factor": "piv", "share_index": 2},
+		}}, out)
 	})
 
 	t.Run("enroll_external_officer_with_cert", func(t *testing.T) {
@@ -521,11 +538,10 @@ func TestCeremonyToolsPropagatesServiceError(t *testing.T) {
 		signErr:           sentinel,
 		enrollResp:        &service.CeremonyEnrollExternalOfficerResponse{},
 		enrollErr:         sentinel,
+		officersErr:       sentinel,
 	}
 	r := newCeremonyTestRegistry(t, fake)
 
-	// Note: list_officers returns the empty roster locally without
-	// invoking the service, so it is intentionally omitted here.
 	calls := []struct {
 		name string
 		args map[string]interface{}
@@ -543,6 +559,7 @@ func TestCeremonyToolsPropagatesServiceError(t *testing.T) {
 		{"qrdb_ceremony_sign_csr", map[string]interface{}{
 			"username": "u", "csr_pem": "c", "so_pin": "p", "role": "node",
 		}},
+		{"quicbaas_ceremony_list_officers", nil},
 		{"qrdb_ceremony_enroll_external_officer", map[string]interface{}{
 			"username": "u", "auth_factor": "mtls", "cert_pem": "c",
 		}},

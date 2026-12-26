@@ -142,7 +142,6 @@ func TestAuthBypass_GRPC(t *testing.T) {
 		{"root token", "/qrdb.v1.QRDBService/BarrierRootToken", true, true},
 		{"barrier share-claim begin", "/qrdb.v1.QRDBService/BarrierShareClaimBegin", true, true},
 		{"barrier share-claim complete", "/qrdb.v1.QRDBService/BarrierShareClaimComplete", true, true},
-		{"ceremony list-officers mirror", "/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers", true, true},
 		{"quicbaas health", "/quicbaas.v1.QuicBaaS/Health", true, true},
 
 		// ScopePreOperational: the self-authorizing ceremony claim handshakes
@@ -167,6 +166,7 @@ func TestAuthBypass_GRPC(t *testing.T) {
 		{"ceremony initialize excluded", "/qrdb.v1.QRDBService/CeremonyInitialize", false, false},
 		{"ceremony sign-csr excluded", "/qrdb.v1.QRDBService/CeremonySignCSR", false, false},
 		{"ceremony enroll-ext-officer excluded", "/qrdb.v1.QRDBService/CeremonyEnrollExternalOfficer", false, false},
+		{"ceremony list-officers excluded", "/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers", false, false},
 		{"ceremony mirror initialize excluded", "/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize", false, false},
 
 		{"KV get denied", "/quicbaas.v1.QuicBaaS/Get", false, false},
@@ -216,7 +216,6 @@ func TestAuthBypass_RESTPath(t *testing.T) {
 		{"submit unseal-share", "/v1/barrier/unseal-share", true, true, ""},
 		{"recovery recover", "/v1/barrier/recovery/recover", true, true, ""},
 		{"officer claim prefix", "/v1/barrier/officers/alice/claim/begin", true, true, ""},
-		{"officer list init mirror", "/api/v1/init/officers", true, true, ""},
 		{"bootstrap prefix", "/v1/bootstrap/trust", true, true, ""},
 		{"cluster secret", "/api/v1/cluster/secret", true, true, ""},
 		{"health", "/health", true, true, ""},
@@ -237,6 +236,8 @@ func TestAuthBypass_RESTPath(t *testing.T) {
 		{"init initialize mirror excluded", "/api/v1/init/initialize", false, false, ""},
 		{"sign-csr excluded", "/v1/ceremony/sign-csr", false, false, ""},
 		{"enroll-external-officer excluded", "/v1/init/enroll-external-officer", false, false, ""},
+		{"ceremony officer list excluded", "/v1/ceremony/officers", false, false, http.MethodGet},
+		{"ceremony officer list init mirror excluded", "/api/v1/init/officers", false, false, http.MethodGet},
 		{"kms denied", "/api/v1/kms/keys", false, false, ""},
 		{"credentials excluded", "/v1/credentials", false, false, ""},
 		{"exact-entry subpath not prefix", "/v1/barrier/unseal/extra", false, false, ""},
@@ -290,7 +291,6 @@ func TestAuthBypass_NativeQUIC(t *testing.T) {
 		{"shamir unseal-shares", opBarrier, []byte{subBarrierShamirUnsealShares}, true, true},
 		{"recovery recover", opBarrier, []byte{subBarrierRecoveryRecover}, true, true},
 		{"root token", opBarrier, []byte{subBarrierRootToken}, true, true},
-		{"ceremony list-officers", opCeremony, []byte{subCeremonyListOfficers}, true, true},
 
 		// ScopePreOperational.
 		{"ceremony status", opCeremony, []byte{subCeremonyStatus}, true, false},
@@ -306,6 +306,7 @@ func TestAuthBypass_NativeQUIC(t *testing.T) {
 		{"ceremony initialize excluded", opCeremony, []byte{subCeremonyInitialize}, false, false},
 		{"ceremony sign-csr excluded", opCeremony, []byte{subCeremonySignCSR}, false, false},
 		{"ceremony enroll-officer excluded", opCeremony, []byte{subCeremonyEnrollExternalOfficer}, false, false},
+		{"ceremony list-officers excluded", opCeremony, []byte{subCeremonyListOfficers}, false, false},
 
 		// 0x04 is barrier seal — deliberately excluded from the allowlist.
 		{"barrier seal denied", opBarrier, []byte{0x04}, false, false},
@@ -403,7 +404,6 @@ func TestAuthBypass_MCPTool(t *testing.T) {
 		{"shamir unseal-shares", "qrdb_barrier_shamir_unseal_shares", true, true},
 		{"recovery recover", "qrdb_barrier_recovery_recover", true, true},
 		{"submit unseal-share", "qrdb_ceremony_submit_unseal_share", true, true},
-		{"quicbaas officer list", "quicbaas_ceremony_list_officers", true, true},
 
 		// ScopePreOperational.
 		{"ceremony status", "qrdb_ceremony_status", true, false},
@@ -417,6 +417,7 @@ func TestAuthBypass_MCPTool(t *testing.T) {
 		// StrictCeremonyExclusions applies to MCP too.
 		{"ceremony initialize excluded", "qrdb_ceremony_initialize", false, false},
 		{"ceremony sign-csr excluded", "qrdb_ceremony_sign_csr", false, false},
+		{"ceremony officer list excluded", "quicbaas_ceremony_list_officers", false, false},
 
 		{"barrier seal excluded", "qrdb_barrier_seal", false, false},
 		{"KV tool denied", "quicbaas_kv_get", false, false},

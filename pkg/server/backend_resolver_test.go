@@ -211,30 +211,6 @@ func TestBackendResolver_StoreTypeNotCompiled(t *testing.T) {
 	}
 }
 
-func TestBackendResolver_AEADProvider(t *testing.T) {
-	r := NewBackendResolver(noHardwareConfig())
-
-	// software resolves to nil (qrdb uses its software AES-256-GCM default).
-	ap, err := r.AEADProvider(BackendSpec{Backend: config.BackendTypeSoftware})
-	if err != nil {
-		t.Fatalf("AEADProvider(software) returned error: %v", err)
-	}
-	if ap != nil {
-		t.Fatalf("AEADProvider(software) = %v, want nil (qrdb default)", ap)
-	}
-}
-
-func TestBackendResolver_AEADProviderUnsupported(t *testing.T) {
-	r := NewBackendResolver(noHardwareConfig())
-
-	// quantum is valid + compiled but not a supported AEAD backend.
-	_, err := r.AEADProvider(BackendSpec{Backend: config.BackendTypeQuantum})
-	var unsupported *AEADUnsupportedError
-	if !errors.As(err, &unsupported) {
-		t.Fatalf("AEADProvider(quantum) error = %v, want *AEADUnsupportedError", err)
-	}
-}
-
 func TestDetectHardware_NoHardwarePicksSoftware(t *testing.T) {
 	cfg := noHardwareConfig()
 	probe := DetectHardware(cfg)
