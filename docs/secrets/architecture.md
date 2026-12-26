@@ -141,11 +141,11 @@ version entry it reserved, and leaves the winner's write in place; retrying
 re-reads the pointer. On a store without these verbs the pointer write is
 unconditional, so run exactly one writer process per shared store.
 
-**Across nodes.** The server's store (`pkg/server/kv_store.go`) carries the
-guarded verbs whenever go-qrdb's KV client offers them
-(`transport.GuardedKVClient`) and forwards them to go-qrdb, which decides
-each condition inside the replicated store. Every node of a cluster writes
-through that one store, so the arbitration above is cluster-wide: writers on
+**Across nodes.** The server's store (`pkg/server/secrets_kvstore.go`) keeps
+each secret in the store of the tenant its path names, and a platform secret
+in the system tenant's. It forwards the guarded verbs to that store in
+go-qrdb, which decides each condition inside the replicated store. Every node
+of a cluster writes a secret through the same store, so the arbitration above is cluster-wide: writers on
 different nodes racing on one secret each get a distinct version or
 `ErrWriteConflict`, never a lost or shared version.
 `TestKVBackend_TwoNodesArbitrateConcurrentWrites` races writers on two
