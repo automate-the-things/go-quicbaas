@@ -20,8 +20,9 @@ import (
 const quicbaasServicePrincipal = "quicbaas"
 
 // quicbaasServicePrincipalPermissions is the exact authority of the service
-// principal: the role operations of the platform role store and the vector
-// operations of the node vector storage. No wildcard and no built-in role.
+// principal: what the node's own tasks need, each listed with its task, and
+// nothing a caller's request alone uses. No wildcard and no built-in role.
+// TestPrincipalGrantsPinned holds the list.
 var quicbaasServicePrincipalPermissions = []qrdbperm.Permission{
 	qrdbperm.RolesCreate,
 	qrdbperm.RolesRead,
@@ -38,6 +39,19 @@ var quicbaasServicePrincipalPermissions = []qrdbperm.Permission{
 	// The readiness probe reads the node-host topology (every Raft shard has
 	// a leader) on an unauthenticated health request.
 	qrdbperm.AdminTopology,
+	// Reading a shard's members: a node learns the certificate authority of
+	// every other member, so it trusts a client certificate another member
+	// signed (cluster_client_cas.go), and the scheduler asks whether this node
+	// leads before it dispatches a cluster-wide job (pkg/scheduler).
+	qrdbperm.AdminPeers,
+	// The service registry asks, once at start, whether the node serves
+	// leases, versions and watch (pkg/registry/backend.go).
+	qrdbperm.AdminCapabilities,
+	// The retention of the fleet telemetry series: every stored series is
+	// listed at start, and the policy is set then and at a tenant's first
+	// write (fleet_telemetry_series.go).
+	qrdbperm.TSListMetrics,
+	qrdbperm.TSSetRetention,
 	qrdbperm.VectorNamespaceCreate,
 	qrdbperm.VectorNamespaceUpdate,
 	qrdbperm.VectorNamespaceDelete,
