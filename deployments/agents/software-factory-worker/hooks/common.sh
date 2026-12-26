@@ -125,12 +125,15 @@ snapshot() {
 }
 
 # leave_git_environment drops what git set for the commit that runs the hook
-# (its index above all), so a command run from here cannot write to it.
+# (its index above all), so a command run from here cannot write to it. The
+# container's own git configuration stays: a project's private modules are
+# reached through GIT_CONFIG_COUNT, and a lint command needs them.
 leave_git_environment() {
-    local names
+    local names name
     names=$(git rev-parse --local-env-vars) || die "git cannot name its environment"
-    # shellcheck disable=SC2086 # one name per word
-    unset $names
+    for name in $names; do
+        [ "$name" = GIT_CONFIG_COUNT ] || unset "$name"
+    done
 }
 
 # read_edit reads the tool call an agent CLI sends on standard input and sets

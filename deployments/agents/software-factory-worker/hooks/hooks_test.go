@@ -371,6 +371,12 @@ func TestHookFormatLint(t *testing.T) {
 		require.Error(t, err, out)
 		assert.Contains(t, out, "src/a.txt is not formatted")
 	})
+	t.Run("keeps the container's git configuration for the commands", func(t *testing.T) {
+		r := newRepository(t, list(t, "QUICBAAS_HOOK_LINT", `[ "$(git config probe.value)" = kept ] && [ -z "${GIT_INDEX_FILE:-}" ]`),
+			"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=probe.value", "GIT_CONFIG_VALUE_0=kept")
+		r.write("src/a.txt", "two\n")
+		r.requireCommitted()
+	})
 	t.Run("passes a clean change", func(t *testing.T) {
 		r := newRepository(t, settings...)
 		r.write("src/a.txt", "two\n")
