@@ -115,8 +115,13 @@ func (a *securityOfficerOnlyAuthorizer) requireSecurityOfficer(ctx context.Conte
 	}
 	userID := auth.SubjectFromIdentity(identity).UserID
 	if userID == 0 {
-		// The identity names no account to read, so the roles its
-		// authenticator resolved decide.
+		// A token without a verified uid names no account to read, and the
+		// roles it presents date from its issuance: it is refused.
+		if auth.IsTokenSubject(identity) {
+			return deny(identity.Subject, securityOfficerOnlyRoleMissing)
+		}
+		// Any other identity is a go-qrdb certificate's: the roles its
+		// authenticator resolved for this request decide.
 		if holdsAny(identity.Roles, ids) {
 			return nil
 		}
@@ -163,6 +168,8 @@ type securityOfficerRoleStore struct {
 	store *iam.IdentityStore
 }
 
+// storedRoleIDs returns the roles the account holds directly and through its
+// role bindings; a binding stops counting once it is removed.
 func (r securityOfficerRoleStore) storedRoleIDs(ctx context.Context, tenantID string, userID uint64) ([]string, error) {
 	user, err := r.store.GetUser(ctx, tenantID, userID)
 	if err != nil {
@@ -171,10 +178,7 @@ func (r securityOfficerRoleStore) storedRoleIDs(ctx context.Context, tenantID st
 		}
 		return nil, err
 	}
-	if user == nil {
-		return nil, nil
-	}
-	return user.Roles, nil
+	return iam.EffectiveRoleIDs(user), nil
 }
 
 // securityOfficerRoleResolver returns the role store the IAM components

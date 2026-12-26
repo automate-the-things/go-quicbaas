@@ -30,6 +30,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
@@ -318,6 +320,52 @@ func TestSecurityOfficerOnlyAuthorizer_PresentedRoleOfAnAccountIsNotEnough(t *te
 	store.err = errors.New("identity store down")
 	var unresolved *SecurityOfficerRoleUnresolvedError
 	require.ErrorAs(t, authz.Authorize(ctx, so, "shared_state", "manage"), &unresolved)
+}
+
+// A token without a verified uid names no account, so the Security Officer
+// role it presents admits no one. A certificate identity has no account
+// either, but its authenticator resolved its roles for this request, so the
+// same role admits it.
+func TestSecurityOfficerOnlyAuthorizer_TokenWithoutAccountIsRefused(t *testing.T) {
+	base := newFirstBootRoleStore(t, "")
+	soID := base.roleID(t, qrdbsdk.RoleNameSO)
+	store := &accountRoleStore{firstBootRoleStore: base}
+	inner := rbac.New(base)
+	authz := &securityOfficerOnlyAuthorizer{inner: inner, roles: func() qrdbsdk.RoleNameResolver { return store }}
+	ctx := tenant.WithTenantID(context.Background(), qrdbsdk.SystemTenantID)
+
+	token := auth.MarkTokenSubject(systemCaller("app", soID), 0)
+	require.NoError(t, inner.Authorize(ctx, token, "shared_state", "manage"), "the inner decision admits the presented role")
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, token, "shared_state", "manage"), securityOfficerOnlyRoleMissing)
+
+	assert.NoError(t, authz.Authorize(ctx, systemCaller("app", soID), "shared_state", "manage"))
+}
+
+// A Security Officer role held through a binding admits the account while the
+// binding is active, and stops admitting it once the binding is removed.
+func TestSecurityOfficerOnlyAuthorizer_BoundRoleCountsWhileActive(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), qrdbsdk.SystemTenantID)
+	mem := iam.NewMemoryStorage()
+	ids := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
+	soID := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameSO)
+	require.NoError(t, mem.CreateRole(ctx, &iam.Role{ID: soID, Name: qrdbsdk.RoleNameSO, TenantID: qrdbsdk.SystemTenantID}))
+	user, err := ids.CreateUser(ctx, qrdbsdk.SystemTenantID, iam.CreateUserOptions{
+		Username: "bound", Name: "Bound", Email: "bound@example.com", Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+
+	store := securityOfficerRoleStore{RoleAdapter: qrdbadapter.WrapRole(ids), store: ids}
+	authz := &securityOfficerOnlyAuthorizer{inner: allowAllAuthorizer{}, roles: func() qrdbsdk.RoleNameResolver { return store }}
+	token := scopedSystemCaller("bound", user.ID)
+
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, token, "shared_state", "manage"), securityOfficerOnlyRoleMissing)
+
+	binding := qrdbsdk.RoleBinding{RoleID: soID}
+	require.NoError(t, ids.AddUserRoleBinding(ctx, qrdbsdk.SystemTenantID, user.ID, binding))
+	assert.NoError(t, authz.Authorize(ctx, token, "shared_state", "manage"))
+
+	require.NoError(t, ids.RemoveUserRoleBinding(ctx, qrdbsdk.SystemTenantID, user.ID, binding))
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, token, "shared_state", "manage"), securityOfficerOnlyRoleMissing)
 }
 
 type denyAuthorizer struct{ err error }
