@@ -120,7 +120,12 @@ quicbaas iam user update <user-id> --tenant <tenant-id>
 
 #### Flags
 - `--name string`: New user name
-- `--roles stringSlice`: New roles for user
+- `--roles stringSlice`: New roles for user (comma-separated)
+
+`--roles` replaces the user's roles; roles not listed are revoked. A listed role
+the user does not have is assigned, and missing roles are assigned before any
+role is revoked. An empty list or a blank entry is refused before anything is
+changed: use `quicbaas iam user role revoke` to remove a role.
 
 ### user delete
 
