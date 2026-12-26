@@ -24,6 +24,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
@@ -81,6 +83,21 @@ func embeddedSecretVerbs(tr transport.Transport) embeddedVerbs {
 		errs["delete"] = client.Delete(ctx, path)
 		return errs, returned
 	}
+}
+
+// TestOwnStores_PlatformSecretEmbedded proves a caller with an identity that
+// binds the system tenant stores, reads, lists and deletes a platform secret
+// through the SDK's embedded client.
+func TestOwnStores_PlatformSecretEmbedded(t *testing.T) {
+	srv := newEnforcingNode(t)
+	tr, err := sdkembedded.New(secretsServiceOver(t, srv, srv.newTenantSecretsKVStore()))
+	require.NoError(t, err)
+	caller := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "operator", Authenticated: true})
+	errs, returned := embeddedSecretVerbs(tr)(tenantctx.WithSystem(caller), "app/platform")
+	for verb, err := range errs {
+		assert.NoError(t, err, verb)
+	}
+	assert.Equal(t, []string{"app/platform", "app/platform"}, returned, "the secret is read and listed")
 }
 
 // TestOwnStores_RefusedCallersEmbedded proves the SDK's embedded client is
