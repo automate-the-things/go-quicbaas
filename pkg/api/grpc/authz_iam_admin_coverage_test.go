@@ -73,6 +73,7 @@ var iamRESTTwinRoutes = map[string]string{
 	"/quicbaas.iam.v1.FederationService/DeleteProvider":     "DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}",
 	"/quicbaas.iam.v1.FederationService/LinkAccount":        "POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/",
 	"/quicbaas.iam.v1.FederationService/GetUserLinks":       "GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/",
+	"/quicbaas.iam.v1.FederationService/UnlinkAccount":      "DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}",
 	"/quicbaas.iam.v1.SessionService/ListSessions":          "GET /api/v1/iam/sessions",
 	"/quicbaas.iam.v1.SessionService/GetSession":            "GET /api/v1/iam/sessions/{id}",
 	"/quicbaas.iam.v1.SessionService/RevokeSession":         "DELETE /api/v1/iam/sessions/{id}",
@@ -90,9 +91,8 @@ var iamRESTTwinRoutes = map[string]string{
 // iamGrantWithoutRESTTwin names the mapped iam.proto methods whose grant is
 // not their REST twin's, and why.
 var iamGrantWithoutRESTTwin = map[string]string{
-	"/quicbaas.iam.v1.IAMService/GetUserByUsername":    "no REST route; mirrors the qrdb GetUserByUsername grant",
-	"/quicbaas.iam.v1.IAMService/ReconcileRoles":       "REST is tenants:create; see the grpcMethodPermissions comment",
-	"/quicbaas.iam.v1.FederationService/UnlinkAccount": "REST is users:update and its handler escalates; see the grpcMethodPermissions comment",
+	"/quicbaas.iam.v1.IAMService/GetUserByUsername": "no REST route; mirrors the qrdb GetUserByUsername grant",
+	"/quicbaas.iam.v1.IAMService/ReconcileRoles":    "REST is tenants:create; see the grpcMethodPermissions comment",
 }
 
 // restRouteGoldenGrants reads the frozen REST route permission golden and

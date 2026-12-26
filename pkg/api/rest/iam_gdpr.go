@@ -458,6 +458,12 @@ func (h *IAMHandler) GetExportStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The route's users:read reads one's own export; another account's also
+	// takes the tenant grant, before anything is looked up.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "read") {
+		return
+	}
+
 	// Get export status
 	exportReq, err := manager.GetExportStatus(ctx, exportID)
 	if err != nil {
@@ -520,6 +526,12 @@ func (h *IAMHandler) DownloadExport(w http.ResponseWriter, r *http.Request) {
 	if manager == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "GDPR manager not initialized"))
+		return
+	}
+
+	// The route's users:read reads one's own export; another account's also
+	// takes the tenant grant, before anything is looked up.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "read") {
 		return
 	}
 

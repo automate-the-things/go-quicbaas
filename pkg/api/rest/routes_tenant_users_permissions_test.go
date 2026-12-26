@@ -63,15 +63,14 @@ func TestTenantUserRoutesNeverTakeATenantPermission(t *testing.T) {
 	}
 }
 
-// tenantAdminUserRoutes are the user routes that keep a tenants:* grant: an
-// account link, and fetching an export record. Generating backup codes and
-// requesting an export are the tenant's own: they take users:update and
-// users:read, and a system caller naming another tenant is refused
-// (go-quicbaas#2945).
+// tenantAdminUserRoutes are the user routes that keep a tenants:* grant: only
+// creating an account link. Generating backup codes and requesting an export
+// are the tenant's own: they take users:update and users:read, and a system
+// caller naming another tenant is refused (go-quicbaas#2945). Fetching an
+// export takes users:read, and its handler asks tenants:read for another
+// user's.
 var tenantAdminUserRoutes = map[string]string{
-	"POST " + tenantUsersPrefix + "{user_id}/links/":                          "tenants:create",
-	"GET " + tenantUsersPrefix + "{user_id}/gdpr/export/{export_id}":          "tenants:read",
-	"GET " + tenantUsersPrefix + "{user_id}/gdpr/export/{export_id}/download": "tenants:read",
+	"POST " + tenantUsersPrefix + "{user_id}/links/": "tenants:create",
 }
 
 // TestTenantUserPermissionsMatchOtherTransports pins each user-subtree route
@@ -122,11 +121,11 @@ func TestTenantUserPermissionsMatchOtherTransports(t *testing.T) {
 
 		// GDPR: requesting an export reads the user's personal data
 		// (users:read, the tenant's own admin only, go-quicbaas#2945);
-		// fetching one keeps tenants:read; deletion (and cancelling one) is
+		// fetching one is users:read too; deletion (and cancelling one) is
 		// users:delete; consent records are user updates.
 		"POST " + user + "/gdpr/export":                     perm("users", "read"),
-		"GET " + user + "/gdpr/export/{export_id}":          perm("tenants", "read"),
-		"GET " + user + "/gdpr/export/{export_id}/download": perm("tenants", "read"),
+		"GET " + user + "/gdpr/export/{export_id}":          perm("users", "read"),
+		"GET " + user + "/gdpr/export/{export_id}/download": perm("users", "read"),
 		"POST " + user + "/gdpr/deletion":                   perm("users", "delete"),
 		"GET " + user + "/gdpr/deletion/{deletion_id}":      perm("users", "read"),
 		"DELETE " + user + "/gdpr/deletion/{deletion_id}":   perm("users", "delete"),
