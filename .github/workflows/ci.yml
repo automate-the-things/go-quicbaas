@@ -1198,6 +1198,10 @@ env:
   # expression, which the integration job repeats. A pull request is the fast
   # tier unless labelled ci:full; merge_group, a push to main and a dispatch
   # on main (or ci/deps-bump, which the guard refuses here) are the full tier.
+  # CUSTOMIZE (#4067): under the merge queue (CI_MERGE_QUEUE `true`) a pull
+  # request without ci:full is a short run: format, lint, build and the unit
+  # tests of the touched packages. The jobs CI Gate's queue_runs names skip,
+  # and the merge_group run runs the full suite once.
   CI_FULL_TIER: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
   # v1.30 (fix 3): a PR runs the lint-gates job only when a changed file
   # matches this extended regex. The default matches every file.
@@ -1366,6 +1370,7 @@ jobs:
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.81: the PR changes a go.mod or go.sum
       code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
       web_paths: ${{ steps.diff.outputs.web_paths }}     # v1.84.0 (go-quicbaas): false only on a PR under the merge queue that changes no WEB_PATTERN file
+      touched_tests: ${{ steps.diff.outputs.touched_tests }}   # CUSTOMIZE (#4067): the make targets a short pull request run adds to the image job
       components: ${{ steps.diff.outputs.components }}   # v1.86.0: ",all," or the CI_COMPONENTS the PR touches (",go," for the root module)
       go_paths: ${{ steps.diff.outputs.go_paths }}       # v1.86.0: false only on a PR under the merge queue whose files are all docs or declared components
       verdict: ${{ steps.guard.outputs.verdict }}
@@ -2190,6 +2195,26 @@ jobs:
             integration_paths=false
           fi
           echo "docs-only push to main: $docs_push"
+          # CUSTOMIZE (#4067): touched_tests, the make targets of the touched
+          # components that no unit shard covers. The image job runs them on a
+          # short pull request run. Fixed target names only, never a file
+          # name; any doubt (the diff unread or empty) names every target.
+          touched_tests=test-sdk-go,test-sdk-ts,test-sdk-js,test-software-factory-worker,test-tooling
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only --no-renames "$BASE_SHA...HEAD") && [ -n "$files" ]; then
+            touched_tests=
+            # touched <regex> <target>: adds the target unless no file matches.
+            touched() {
+              local rc=0
+              printf '%s\n' "$files" | grep -qE -- "$1" || rc=$?
+              [ "$rc" = 1 ] || touched_tests="${touched_tests:+$touched_tests,}$2"
+            }
+            touched '^sdk/go/' test-sdk-go
+            touched '^sdk/typescript/' test-sdk-ts
+            touched '^sdk/javascript/' test-sdk-js
+            touched '^deployments/agents/software-factory-worker/' test-software-factory-worker
+            touched '^(scripts/|test/buildgates/|\.github/|Makefile$)' test-tooling
+          fi
+          echo "touched tests: ${touched_tests:-none}"
           echo "lint-gates: $lint_gates"
           echo "integration paths: $integration_paths; code paths: $code_paths; web paths: $web_paths; components: $components; go_paths: $go_paths"
           echo "go.mod or go.sum changed: $gomod"
@@ -2200,6 +2225,7 @@ jobs:
             echo "gomod=$gomod"
             echo "integration_paths=$integration_paths"
             echo "lint_gates=$lint_gates"
+            echo "touched_tests=$touched_tests"
             echo "web_paths=$web_paths"
           } >> "$GITHUB_OUTPUT"
 
@@ -2255,12 +2281,15 @@ jobs:
           # shards (no threshold on a scoped run). unit-pass reads no
           # selection (always full, so its proof stands). #3518: the
           # integration shards are integration-shards' selection.
+          # CUSTOMIZE (#4067): image annotates `scoped` on a short pull
+          # request run, which tests the touched components only.
           MQ_SCOPE_JOBS: |
             lint=Lint [
             unit=Unit tests -race (
             coverage=Unit tests -race (
             integration-image=Integration image [
             integration=Integration shards [
+            image=Devcontainer image [
         run: |
           set -uo pipefail
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
@@ -2333,6 +2362,13 @@ jobs:
                   SKIP="$SKIP$key,"
                 fi
               done <<<"$MQ_PROOF_JOBS"
+              # CUSTOMIZE (#4067): a short run can prove unit (every shard
+              # full) while coverage was skipped. coverage needs this run's
+              # unit shards, so unit is proven only together with coverage.
+              case $SKIP in
+                *,coverage,*) ;;
+                *) SKIP=${SKIP/,unit,/,} ;;
+              esac
               echo "tree $tree: pull_request run $id of PR #$pr (head $head) tested it with a green CI Gate"
               return 0
             done < <(jq -r --arg h "$head" '[.workflow_runs[] | select(.event == "pull_request" and .head_sha == $h and .conclusion == "success") | .id] | sort | reverse | .[]' "$RUNNER_TEMP/mq-runs.json")
@@ -3151,7 +3187,8 @@ jobs:
     name: Lint secure-analyzer (unit tag sets)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0: not on a docs-only push to main
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # v1.87.0: not on a docs-only push to main
     timeout-minutes: 90       # CUSTOMIZE: a cold toolchain image build, then the lint stages
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3391,7 +3428,8 @@ jobs:
     name: Lint go vet, analyzer integration and self-test
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0: not on a docs-only push to main
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # v1.87.0: not on a docs-only push to main
     timeout-minutes: 90       # CUSTOMIZE: a cold toolchain image build, then the lint stages
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3894,6 +3932,12 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/trim-ci-caches.sh "$CI_STACK_PREFIX" "$TOOLCHAIN_IMAGE"
 
+      # CUSTOMIZE (#4067): the merge queue proof reads this annotation
+      # (MQ_SCOPE_JOBS), so a short run never proves this job.
+      - name: Annotate the short run (#4067)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: echo "::notice title=ci-scope::scoped make build and the tests of the touched components"
+
       # CUSTOMIZE: nested modules (sdk/go, xkey) and variants (FIPS) are built
       # by `make build` itself, never by an extra step here.
       - name: make build
@@ -3905,9 +3949,18 @@ jobs:
       # and the web job that ran them is gone. Their npm ci runs offline from
       # the npm cache the toolchain image seeds from the SDK lockfiles, so the
       # step needs no network.
+      # CUSTOMIZE (#4067): a short pull request run takes the next step instead.
       - name: make test-sdk-ts test-sdk-js
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-sdk-ts test-sdk-js"
+
+      # CUSTOMIZE (#4067): the targets of the touched components that no unit
+      # shard covers (preflight's touched_tests: fixed target names, commas).
+      - name: make the tests of the touched components (#4067)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') && needs.preflight.outputs.touched_tests != '' }}
+        env:
+          TOUCHED_TESTS: ${{ needs.preflight.outputs.touched_tests }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make ${TOUCHED_TESTS//,/ }"
 
       # v1.42 (ruling 742 (1)): `make security` (gosec, govulncheck, go mod
       # verify, trivy fs) and `trivy image (integration image)` left this job.
@@ -4300,7 +4353,8 @@ jobs:
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     timeout-minutes: 60
     needs: [preflight, toolchain, unit]   # v1.34; v1.85.0
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.unit.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}   # v1.84.0: not on a PR under the merge queue whose diff misses CODE_PATTERN
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.unit.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # v1.84.0: not on a PR under the merge queue whose diff misses CODE_PATTERN
     env:
       DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -4542,7 +4596,8 @@ jobs:
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     timeout-minutes: 90
     needs: [preflight, toolchain]   # v1.34; v1.85.0
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',unit-pass,') }}   # v1.84.0: not on a PR under the merge queue whose diff misses CODE_PATTERN
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',unit-pass,') && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # v1.84.0: not on a PR under the merge queue whose diff misses CODE_PATTERN
     strategy:
       fail-fast: false
       matrix:
@@ -4819,7 +4874,8 @@ jobs:
     needs: [preflight, unit-pass]
     # v1.85.2: an aggregator of unit-pass's legs (its step reads their result,
     # so a failed leg still reports here); preflight is named.
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',unit-passes,') }}   # v1.84.0: not on a PR under the merge queue whose diff misses CODE_PATTERN
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',unit-passes,') && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}   # v1.84.0: not on a PR under the merge queue whose diff misses CODE_PATTERN
     steps:
       - name: Every unit-pass leg succeeded
         env:
@@ -4853,7 +4909,8 @@ jobs:
     # v1.26: never on a draft. v1.29.3: on a schedule run, only on the
     # schedule guard's `run`. v1.30: only on `run` on every event, and on a PR
     # only when a changed file matches LINT_GATES_PATTERN (fix 3).
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.lint_gates != 'false' && !contains(needs.preflight.outputs.mq_skip, ',lint-gates,') }}
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.lint_gates != 'false' && !contains(needs.preflight.outputs.mq_skip, ',lint-gates,') && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     timeout-minutes: 45       # CUSTOMIZE: ceil(1.5 x this job's 72-hour p95), ci-standard.md §12
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -5104,7 +5161,8 @@ jobs:
     name: Integration image [build once, hand to the jobs]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight]
-    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && (needs.preflight.outputs.code_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && (needs.preflight.outputs.go_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && (needs.preflight.outputs.code_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && (needs.preflight.outputs.go_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     timeout-minutes: 45       # CUSTOMIZE: ceil(1.5 x a cold integration image build's p95)
     permissions:
       contents: read
@@ -5269,7 +5327,8 @@ jobs:
     name: Integration test-runner image [build once, hand to the jobs]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight]
-    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && (needs.preflight.outputs.code_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && (needs.preflight.outputs.go_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && (needs.preflight.outputs.code_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && (needs.preflight.outputs.go_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     timeout-minutes: 45       # CUSTOMIZE: ceil(1.5 x a cold integration image build's p95)
     permissions:
       contents: read
@@ -5440,7 +5499,8 @@ jobs:
     name: Integration shards [toolchain image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     timeout-minutes: 45       # a cold toolchain image build, then one go list
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -6043,7 +6103,8 @@ jobs:
     name: Container runtime integration
     needs: [preflight]
     runs-on: ubuntu-latest
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' }}
+    # CUSTOMIZE (#4067): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -6203,6 +6264,9 @@ jobs:
           TOOLCHAIN_HIT: ${{ needs.preflight.outputs.toolchain_hit }}
           RUNNER_DOCKER: ${{ needs.preflight.outputs.runner_docker }}
           SERVER_URL: ${{ github.server_url }}
+          # CUSTOMIZE (#4067): true on a short pull request run, whose queue
+          # jobs (queue_runs below) skip. Unset or empty is strict.
+          SHORT_PR: ${{ github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A `held` verdict reaching this step
@@ -6247,6 +6311,15 @@ jobs:
             case "$1" in lint-secure-analyzer | lint-vet) return 0;; esac
             return 1
           }
+          # CUSTOMIZE (#4067): queue_runs <job>: the merge queue runs it, not a
+          # short pull request run.
+          queue_runs() {
+            local q
+            for q in lint-secure-analyzer lint-vet coverage unit-pass unit-passes lint-gates integration-shards integration-image integration-test-image integration containerruntime-integration; do
+              [ "$q" != "$1" ] || return 0
+            done
+            return 1
+          }
           check() { # <job> <result> <pr|code|scoped|full|selected|nightly|diff|once>
             case "$2" in
               success) echo "OK   $1";;
@@ -6286,6 +6359,9 @@ jobs:
                   echo "SKIP $1 (integration-shards selected no shard for this diff; the merge queue runs every shard)"
                 elif [ "$3" = nightly ] && [ "${NIGHTLY}" != true ]; then
                   echo "SKIP $1 (nightly and dispatch only)"
+                # CUSTOMIZE (#4067): the short pull request run.
+                elif [ "${SHORT_PR:-}" = true ] && queue_runs "$1"; then
+                  echo "SKIP $1 (the merge queue runs it)"
                 else
                   echo "FAIL $1 (skipped)"; BAD=1
                 fi;;
