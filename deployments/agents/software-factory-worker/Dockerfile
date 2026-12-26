@@ -1007,6 +1007,442 @@ RUN set -eux; \
     chmod 0644 /etc/quicbaas/gitleaks/gitleaks.toml /etc/quicbaas/gitleaks/.gitleaksignore; \
     gitleaks dir --no-banner --exit-code 1 --config /etc/quicbaas/gitleaks/gitleaks.toml --gitleaks-ignore-path /etc/quicbaas/gitleaks /etc/quicbaas/gitleaks
 
+# THE PROFILE HOOKS (image.go HooksDir, LabelHooks). git runs the pre-commit
+# below in every repository of this image, through the system core.hooksPath. It
+# refuses a commit that breaks the task's profile: a protected path, a
+# credential, unformatted code, or a bug fix that changes a test the base
+# holds. The runner hands a task's settings over in the environment; a
+# container without them commits as if the hooks were not here. Claude Code
+# reads its managed settings file before any other, so its edit tools refuse a
+# protected path and a locked test before the file is written.
+#
+# The hooks are feedback, never the proof: the agent has sudo in this
+# container, and git has --no-verify. The daemon's own check of the pushed diff
+# decides (pkg/sdlc/diff_guard.go).
+#
+# hooks/ beside this file holds the source. Each file is written here again
+# because the image builds from an empty context, and a test compares the two.
+COPY --chown=root:root --chmod=0555 <<'END_COMMON' /etc/quicbaas/hooks/common.sh
+# shellcheck shell=bash disable=SC2034 # a sourcing hook reads what is set here
+# What the profile hooks share. Each hook sources this file; it is not run.
+#
+# A hook refuses with exit status 2, the one status Claude Code reads as "do
+# not run this edit"; git reads any status but 0 as a refusal. An error of the
+# hook itself is a refusal too, never a pass.
+
+set -uo pipefail
+
+rule=${0##*/}
+rule=${rule%.sh}
+refused=0
+scratch=
+worktree=
+git_dir=
+
+# refuse prints one line that names the rule, and lets the hook go on so that
+# it can name every refusal.
+refuse() {
+    printf '%s: refused: %s\n' "$rule" "$1" >&2
+    refused=1
+}
+
+# die refuses for an error of the hook itself.
+die() {
+    refuse "$1"
+    exit 2
+}
+
+# finish removes what the hook made and makes every failure status 2.
+finish() {
+    local status=$?
+    trap - EXIT
+    if [ -n "$worktree" ]; then
+        git --git-dir="$git_dir" worktree remove --force "$worktree" >/dev/null 2>&1
+        rm -rf -- "${worktree:?}" || status=2
+    fi
+    if [ -n "$scratch" ]; then
+        rm -rf -- "${scratch:?}" || status=2
+    fi
+    if [ "$status" -ne 0 ] || [ "$refused" -ne 0 ]; then
+        exit 2
+    fi
+    exit 0
+}
+trap finish EXIT
+trap 'exit 2' HUP INT TERM
+
+# quoted prints a path or a command on one line, whatever it holds.
+quoted() { printf '%q' "$1"; }
+
+# read_list NAME ARRAY reads the setting NAME, a JSON list of strings, into
+# ARRAY. An unset or empty setting is an empty list.
+read_list() {
+    local -n list_ref=$2
+    local value=${!1:-}
+    list_ref=()
+    [ -n "$value" ] || return 0
+    jq -es 'length == 1 and (.[0] | type == "array" and all(.[]; type == "string"))' \
+        <<<"$value" >/dev/null 2>&1 || die "$1 is not a JSON list of strings, or jq cannot run"
+    mapfile -d '' -t list_ref < <(jq --raw-output0 '.[]' <<<"$value" 2>/dev/null)
+    wait "$!" || die "$1 cannot be read"
+}
+
+# covered PATH ENTRY... reports whether an entry covers PATH: an entry that ends
+# in "/" is a prefix, any other is one exact path, and a blank one matches
+# nothing.
+covered() {
+    local LC_ALL=C path=$1 entry
+    shift
+    for entry in "$@"; do
+        [[ $entry =~ [^[:space:]] ]] || continue
+        if [[ $path == "$entry" ]] || [[ $entry == */ && $path == "$entry"* ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# read_head sets parent to the commit the staged change is judged against, or
+# to nothing for the first commit of a repository, and against to its tree.
+read_head() {
+    local branch
+    if parent=$(git rev-parse --verify --quiet 'HEAD^{commit}'); then
+        against=$parent
+        return 0
+    fi
+    parent=
+    branch=$(git symbolic-ref --quiet HEAD) || die "HEAD cannot be read"
+    if git show-ref --verify --quiet "$branch"; then
+        die "HEAD names no commit"
+    fi
+    against=$(git hash-object -t tree /dev/null) || die "git cannot name the empty tree"
+}
+
+# staged_paths ARRAY TREE [OPTION...] lists every path the index changes
+# against TREE. A rename is a delete and an add, so both of its sides are listed.
+staged_paths() {
+    local -n paths_ref=$1
+    local tree=$2
+    shift 2
+    mapfile -d '' -t paths_ref < <(git --no-replace-objects diff-index --cached -z --no-renames \
+        --no-relative --ignore-submodules=none --name-only "$@" "$tree" -- 2>/dev/null)
+    wait "$!" || die "git cannot list the staged change"
+}
+
+# snapshot sets commit to a commit of the staged tree on top of HEAD. It is on
+# no branch. It is made from a copy of the index, so the index is not written.
+# commit is empty when nothing is staged.
+snapshot() {
+    local index tree held
+    read_head
+    index=$(git rev-parse --path-format=absolute --git-path index) || die "git cannot name the index"
+    git_dir=$(git rev-parse --absolute-git-dir) || die "git cannot name the repository"
+    scratch=$(mktemp -d) || die "no scratch directory can be made"
+    if [ -e "$index" ]; then
+        cp -- "$index" "$scratch/index" || die "the index cannot be copied"
+    fi
+    tree=$(GIT_INDEX_FILE=$scratch/index git write-tree 2>/dev/null) || die "git cannot write the staged tree"
+    held=$(git rev-parse --verify --quiet "$against^{tree}") || die "the tree of HEAD cannot be read"
+    commit=
+    [ "$tree" != "$held" ] || return 0
+    commit=$(GIT_AUTHOR_NAME=hook GIT_AUTHOR_EMAIL=hook@invalid GIT_COMMITTER_NAME=hook GIT_COMMITTER_EMAIL=hook@invalid \
+        git commit-tree ${parent:+-p "$parent"} -m "$rule" "$tree" 2>/dev/null) || die "git cannot commit the staged tree"
+}
+
+# leave_git_environment drops what git set for the commit that runs the hook
+# (its index above all), so a command run from here cannot write to it. The
+# container's own git configuration stays: a project's private modules are
+# reached through GIT_CONFIG_COUNT, and a lint command needs them.
+leave_git_environment() {
+    local names name
+    names=$(git rev-parse --local-env-vars) || die "git cannot name its environment"
+    for name in $names; do
+        [ "$name" = GIT_CONFIG_COUNT ] || unset "$name"
+    done
+}
+
+# read_edit reads the tool call an agent CLI sends on standard input and sets
+# edit_roots and edit_paths: each repository and the path in it that the edit
+# writes. A symbolic link is judged under its own name and under the file it
+# leads to. A file in no repository gives none.
+read_edit() {
+    local fields file folder real candidate top
+    edit_roots=()
+    edit_paths=()
+    leave_git_environment
+    mapfile -d '' -t fields < <(jq --raw-output0 '
+        (.tool_input.file_path // .tool_input.notebook_path | strings | select(. != "")),
+        (.cwd // "" | strings)' 2>/dev/null)
+    wait "$!" || die "the tool call cannot be read"
+    [ "${#fields[@]}" -eq 2 ] || die "the tool call names no file"
+    file=${fields[0]}
+    if [[ $file != /* ]]; then
+        [ -n "${fields[1]}" ] || die "the tool call names a relative file and no directory"
+        file=${fields[1]}/$file
+    fi
+    IFS= read -r -d '' folder < <(realpath -z -m -- "${file%/*}/") || die "the edited file cannot be resolved"
+    IFS= read -r -d '' real < <(realpath -z -m -- "$file") || die "the edited file cannot be resolved"
+    for candidate in "${folder%/}/${file##*/}" "$real"; do
+        top=${candidate%/*}
+        while [ -n "$top" ] && [ ! -e "$top/.git" ]; do
+            top=${top%/*}
+        done
+        [ -e "$top/.git" ] || continue
+        [ "$(git -C "$top/" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] ||
+            die "git cannot read the repository of $(quoted "$candidate")"
+        edit_roots+=("$top/")
+        edit_paths+=("${candidate#"$top"/}")
+        [ "$candidate" != "$real" ] || break
+    done
+}
+
+# inert ends a hook whose setting is unset. An agent CLI's tool call is read to
+# its end first, so the CLI does not write to a closed pipe.
+inert() {
+    if [ "${1:-}" = --edit ]; then
+        cat >/dev/null
+    fi
+    exit 0
+}
+END_COMMON
+COPY --chown=root:root --chmod=0555 <<'END_PROTECTED_PATHS' /etc/quicbaas/hooks/protected-paths.sh
+#!/bin/bash
+# Refuses a change to a path the project's profile protects.
+#
+#   protected-paths.sh          judges the staged change against HEAD
+#   protected-paths.sh --edit   judges the one file of a tool call (standard input)
+#
+# QUICBAAS_HOOK_PROTECTED_PATHS is a JSON list. Unset or empty: does nothing.
+
+# shellcheck source=common.sh
+. "${BASH_SOURCE[0]%/*}/common.sh" || { echo "protected-paths: refused: common.sh cannot be read" >&2; exit 2; }
+
+[ -n "${QUICBAAS_HOOK_PROTECTED_PATHS:-}" ] || inert "$@"
+protected=()
+read_list QUICBAAS_HOOK_PROTECTED_PATHS protected
+
+if [ "${1:-}" = --edit ]; then
+    read_edit
+    paths=(${edit_paths[@]+"${edit_paths[@]}"})
+else
+    read_head
+    staged_paths paths "$against"
+fi
+for path in ${paths[@]+"${paths[@]}"}; do
+    if covered "$path" ${protected[@]+"${protected[@]}"}; then
+        refuse "$(quoted "$path") is a protected path of this project"
+    fi
+done
+END_PROTECTED_PATHS
+COPY --chown=root:root --chmod=0555 <<'END_CREDENTIALS' /etc/quicbaas/hooks/credentials.sh
+#!/bin/bash
+# Refuses a staged change that carries a credential: gitleaks over a commit of
+# the staged tree, the way the daemon scans a pushed diff. The config and the
+# ignore file are the image's own, never the checkout's, and what is found is
+# redacted.
+#
+# It runs when QUICBAAS_HOOK_PROTECTED_PATHS is set: a profile that protects
+# paths is the one whose diffs are scanned. Unset or empty: does nothing.
+
+# shellcheck source=common.sh
+. "${BASH_SOURCE[0]%/*}/common.sh" || { echo "credentials: refused: common.sh cannot be read" >&2; exit 2; }
+
+guard=/etc/quicbaas/gitleaks
+
+[ -n "${QUICBAAS_HOOK_PROTECTED_PATHS:-}" ] || inert "$@"
+if [ ! -r "$guard/gitleaks.toml" ] || [ ! -r "$guard/.gitleaksignore" ]; then
+    die "$guard does not hold the scanner's config and ignore file"
+fi
+command -v gitleaks >/dev/null || die "gitleaks is not installed"
+snapshot
+[ -n "$commit" ] || exit 0
+
+leave_git_environment
+export GIT_DIR=$git_dir GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/no-grafts \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.attributesFile GIT_CONFIG_VALUE_0=/dev/null
+range=${parent:+$parent..}$commit
+[ "$(git rev-list --count "$range" 2>/dev/null)" = 1 ] || die "git cannot read the staged commit"
+gitleaks git --no-banner --redact --exit-code 1 --config "$guard/gitleaks.toml" \
+    --gitleaks-ignore-path "$guard/.gitleaksignore" \
+    --report-format json --report-path "$scratch/report.json" \
+    --log-opts="--text --no-textconv --no-ext-diff $range" "$guard" </dev/null >/dev/null 2>&1
+status=$?
+[ "$status" -ne 0 ] || exit 0
+# Two strings per finding: the file, then the line and the rule.
+mapfile -d '' -t findings < <(jq --raw-output0 \
+    '.[] | .File, "line \(.StartLine): gitleaks rule \(.RuleID)"' "$scratch/report.json" 2>/dev/null)
+wait "$!" || die "gitleaks failed with status $status"
+[ "${#findings[@]}" -gt 0 ] || die "gitleaks failed with status $status"
+for ((i = 0; i + 1 < ${#findings[@]}; i += 2)); do
+    refuse "$(quoted "${findings[i]}") carries a credential (${findings[i + 1]})"
+done
+END_CREDENTIALS
+COPY --chown=root:root --chmod=0555 <<'END_FORMAT_LINT' /etc/quicbaas/hooks/format-lint.sh
+#!/bin/bash
+# Refuses a staged change that the project's format commands would change, or
+# that a format or lint command fails on. The commands run in a throwaway
+# worktree of the staged tree, beside the checkout, so a path relative to it
+# leads where it leads from the checkout, which is never written.
+#
+# QUICBAAS_HOOK_FORMAT and QUICBAAS_HOOK_LINT are JSON lists of shell commands.
+# Unset or empty: does nothing.
+
+# shellcheck source=common.sh
+. "${BASH_SOURCE[0]%/*}/common.sh" || { echo "format-lint: refused: common.sh cannot be read" >&2; exit 2; }
+
+if [ -z "${QUICBAAS_HOOK_FORMAT:-}" ] && [ -z "${QUICBAAS_HOOK_LINT:-}" ]; then
+    inert "$@"
+fi
+format=() lint=()
+read_list QUICBAAS_HOOK_FORMAT format
+read_list QUICBAAS_HOOK_LINT lint
+[ $((${#format[@]} + ${#lint[@]})) -gt 0 ] || exit 0
+snapshot
+[ -n "$commit" ] || exit 0
+
+checkout=$(git rev-parse --show-toplevel) || die "git cannot name the checkout"
+leave_git_environment
+worktree=$(mktemp -d "${checkout%/*}/.quicbaas-hook-XXXXXXXX") || die "no worktree can be made beside the checkout"
+git --git-dir="$git_dir" -c core.hooksPath=/dev/null worktree add --quiet --detach "$worktree" "$commit" \
+    >/dev/null 2>&1 || die "git cannot check out the staged tree"
+
+# run COMMAND runs one command in the worktree, without the hooks' settings: a
+# commit the command makes somewhere else is not this task's.
+run() (
+    unset "${!QUICBAAS_HOOK_@}"
+    cd "$worktree" && exec sh -c "$1" </dev/null >/dev/null 2>&1
+)
+
+failed() { refuse "the $1 command $(quoted "$3") failed with status $2"; }
+
+for command in ${format[@]+"${format[@]}"}; do
+    run "$command" || failed "format" "$?" "$command"
+done
+[ "$refused" -eq 0 ] || exit 2
+mapfile -d '' -t changed < <(git -C "$worktree" --no-replace-objects -c core.fsmonitor=false status --porcelain -z \
+    --no-renames --untracked-files=all 2>/dev/null)
+wait "$!" || die "git cannot list what the format commands changed"
+for entry in ${changed[@]+"${changed[@]}"}; do
+    refuse "$(quoted "${entry:3}") is not formatted: the project's format commands change it"
+done
+[ "$refused" -eq 0 ] || exit 2
+for command in ${lint[@]+"${lint[@]}"}; do
+    run "$command" || failed "lint" "$?" "$command"
+done
+END_FORMAT_LINT
+COPY --chown=root:root --chmod=0555 <<'END_TESTS_LOCKED' /etc/quicbaas/hooks/tests-locked.sh
+#!/bin/bash
+# Refuses a bug fix that changes, deletes or renames a test the base branch
+# holds. A new test file passes, and so does a test put back to the base's
+# content.
+#
+#   tests-locked.sh          judges the staged change against HEAD
+#   tests-locked.sh --edit   judges the one file of a tool call (standard input)
+#
+# QUICBAAS_HOOK_BUG_FIX is 1 for a bug fix, QUICBAAS_HOOK_TEST_PATHS is a JSON
+# list and QUICBAAS_HOOK_BASE_BRANCH is the base branch. Without the flag or the
+# test paths: does nothing.
+
+# shellcheck source=common.sh
+. "${BASH_SOURCE[0]%/*}/common.sh" || { echo "tests-locked: refused: common.sh cannot be read" >&2; exit 2; }
+
+if [ -z "${QUICBAAS_HOOK_BUG_FIX:-}" ] || [ -z "${QUICBAAS_HOOK_TEST_PATHS:-}" ]; then
+    inert "$@"
+fi
+[ "$QUICBAAS_HOOK_BUG_FIX" = 1 ] || die "QUICBAAS_HOOK_BUG_FIX is not 1"
+tests=() staged=() changed=()
+read_list QUICBAAS_HOOK_TEST_PATHS tests
+base_ref=refs/remotes/origin/${QUICBAAS_HOOK_BASE_BRANCH:-}
+git check-ref-format "$base_ref" 2>/dev/null || die "QUICBAAS_HOOK_BASE_BRANCH names no branch"
+
+# read_base DIR sets base to the base branch's commit in the repository at DIR.
+read_base() {
+    base=$(git -C "$1" rev-parse --verify --quiet "$base_ref^{commit}") ||
+        die "$base_ref is not in this repository, so the locked tests cannot be read"
+}
+
+locked() { refuse "$(quoted "$1") is a test the base branch holds, and a bug fix may only add tests"; }
+
+if [ "${1:-}" = --edit ]; then
+    read_edit
+    for i in ${edit_paths[@]+"${!edit_paths[@]}"}; do
+        covered "${edit_paths[i]}" ${tests[@]+"${tests[@]}"} || continue
+        read_base "${edit_roots[i]}"
+        held=$(GIT_LITERAL_PATHSPECS=1 git --no-replace-objects -C "${edit_roots[i]}" \
+            ls-tree --full-tree --object-only "$base" -- "${edit_paths[i]}" 2>/dev/null) ||
+            die "git cannot read the base branch"
+        [ -z "$held" ] || locked "${edit_paths[i]}"
+    done
+    exit
+fi
+
+read_base .
+read_head
+staged_paths staged "$against"
+# What the base holds and the index changes, deletes or renames away.
+staged_paths changed "$base" --diff-filter=a
+declare -A differs=()
+for path in ${changed[@]+"${changed[@]}"}; do
+    differs["x$path"]=1
+done
+for path in ${staged[@]+"${staged[@]}"}; do
+    if [ -n "${differs["x$path"]:-}" ] && covered "$path" ${tests[@]+"${tests[@]}"}; then
+        locked "$path"
+    fi
+done
+END_TESTS_LOCKED
+COPY --chown=root:root --chmod=0555 <<'END_PRE_COMMIT' /etc/quicbaas/hooks/pre-commit
+#!/bin/bash
+# The pre-commit hook git runs in every repository of this image (the system
+# core.hooksPath). It runs the four profile hooks and refuses the commit when
+# one refuses. A system core.hooksPath hides the repository's own hook, so that
+# one runs last, with the same arguments, and its status is the answer.
+
+set -uo pipefail
+here=${BASH_SOURCE[0]%/*}
+
+status=0
+for hook in protected-paths credentials tests-locked format-lint; do
+    "$here/$hook.sh" || status=1
+done
+[ "$status" -eq 0 ] || exit 1
+
+common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+own=$common/hooks/pre-commit
+if [ -f "$own" ] && [ -x "$own" ] && [ ! "$own" -ef "${BASH_SOURCE[0]}" ]; then
+    exec "$own" "$@"
+fi
+END_PRE_COMMIT
+COPY --chown=root:root --chmod=0644 <<'CLAUDE_MANAGED_SETTINGS' /etc/claude-code/managed-settings.json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/etc/quicbaas/hooks/protected-paths.sh --edit"
+          },
+          {
+            "type": "command",
+            "command": "/etc/quicbaas/hooks/tests-locked.sh --edit"
+          }
+        ]
+      }
+    ]
+  }
+}
+CLAUDE_MANAGED_SETTINGS
+RUN set -eux; \
+    chown -R root:root /etc/quicbaas/hooks /etc/claude-code; \
+    chmod 0755 /etc/quicbaas /etc/quicbaas/hooks /etc/claude-code; \
+    for hook in /etc/quicbaas/hooks/*; do bash -n "$hook"; done; \
+    test "$(printf '["a"]' | jq --raw-output0 '.[]' | wc -c)" = 2; \
+    jq -e '.hooks.PreToolUse | length > 0' /etc/claude-code/managed-settings.json >/dev/null; \
+    git config --system core.hooksPath /etc/quicbaas/hooks
+
 # RUBY-LSP, Ruby's language server: a gem, installed against Debian's ruby at
 # its pin (toolchain.mk RUBY_LSP_VERSION), into /usr/local/bin where serena
 # finds it on the PATH. Offline and with an empty HOME it cannot compose a
@@ -1547,6 +1983,7 @@ LABEL org.opencontainers.image.title="QuicBaaS Software Factory Worker" \
       io.quicbaas.worker.codex.version="${CODEX_VERSION}" \
       io.quicbaas.worker.gemini.version="${GEMINI_CLI_VERSION}" \
       io.quicbaas.worker.languages="${WORKER_LANGUAGES}" \
+      io.quicbaas.worker.hooks="protected-paths credentials format-lint tests-locked" \
       io.quicbaas.worker.go.version="${GO_VERSION}" \
       io.quicbaas.worker.golangci-lint.version="${GOLANGCI_VERSION}" \
       io.quicbaas.worker.gosec.version="${GOSEC_VERSION}" \

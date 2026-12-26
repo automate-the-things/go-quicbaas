@@ -356,6 +356,42 @@ const DevcacheEnvSHA256 = "54ebcd1955daa328f31ebe8c93b50b71fcb9489a4a45a0a2986c5
 // read. The Dockerfile writes both files; it builds from an empty context.
 const GitleaksGuardDir = "/etc/quicbaas/gitleaks"
 
+// HooksDir is the root-owned directory of the image's profile hooks. The
+// system core.hooksPath names it, so git runs its pre-commit in every
+// repository of the image. The Dockerfile writes it from hooks/ beside this
+// file, which is the source.
+const HooksDir = "/etc/quicbaas/hooks"
+
+// ClaudeManagedSettings is the root-owned settings file Claude Code reads. It
+// holds the edit hooks and nothing else.
+const ClaudeManagedSettings = "/etc/claude-code/managed-settings.json"
+
+// Hooks names the profile hooks, each of which is <HooksDir>/<name>.sh.
+var Hooks = []string{"protected-paths", "credentials", "format-lint", "tests-locked"}
+
+// LabelHooks names, space-separated, the profile hooks the image carries. An
+// image without it was built before the hooks existed.
+const LabelHooks = "io.quicbaas.worker.hooks"
+
+// HooksFromLabels reads the profile hooks an image's labels declare. An image
+// built before the label existed declares none.
+func HooksFromLabels(labels map[string]string) []string {
+	return strings.Fields(labels[LabelHooks])
+}
+
+// The environment a task's settings reach the hooks in. A list is a JSON array
+// of strings on one line. A hook whose setting is unset or empty does nothing.
+const (
+	EnvHookProtectedPaths = "QUICBAAS_HOOK_PROTECTED_PATHS"
+	EnvHookFormat         = "QUICBAAS_HOOK_FORMAT"
+	EnvHookLint           = "QUICBAAS_HOOK_LINT"
+	EnvHookTestPaths      = "QUICBAAS_HOOK_TEST_PATHS"
+	EnvHookBaseBranch     = "QUICBAAS_HOOK_BASE_BRANCH"
+	// EnvHookBugFix is HookBugFix for a bug fix and unset for any other task.
+	EnvHookBugFix = "QUICBAAS_HOOK_BUG_FIX"
+	HookBugFix    = "1"
+)
+
 // Agents are the npm-installed agent-CLI versions an image carries. Gemini is
 // installed for operators to use by hand; it is not in the content tag (Tag).
 type Agents struct {
