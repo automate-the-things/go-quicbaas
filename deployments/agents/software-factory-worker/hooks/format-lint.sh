@@ -33,8 +33,10 @@ run() (
     cd "$worktree" && exec sh -c "$1" </dev/null >/dev/null 2>&1
 )
 
+failed() { refuse "the $1 command $(quoted "$3") failed with status $2"; }
+
 for command in ${format[@]+"${format[@]}"}; do
-    run "$command" || refuse "the format command $(quoted "$command") failed with status $?"
+    run "$command" || failed "format" "$?" "$command"
 done
 [ "$refused" -eq 0 ] || exit 2
 mapfile -d '' -t changed < <(git -C "$worktree" --no-replace-objects -c core.fsmonitor=false status --porcelain -z \
@@ -45,5 +47,5 @@ for entry in ${changed[@]+"${changed[@]}"}; do
 done
 [ "$refused" -eq 0 ] || exit 2
 for command in ${lint[@]+"${lint[@]}"}; do
-    run "$command" || refuse "the lint command $(quoted "$command") failed with status $?"
+    run "$command" || failed "lint" "$?" "$command"
 done
