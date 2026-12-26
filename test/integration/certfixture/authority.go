@@ -256,8 +256,9 @@ type ClientFixture struct {
 	File string `json:"file"`
 
 	// CommonName is the subject common name. For a login credential this is
-	// the principal's email, which is also what the SPIFFE SAN's name segment
-	// carries.
+	// the account's username, which is also what the SPIFFE SAN's name segment
+	// carries, so the CA refuses one that is not segment-safe ('@' included).
+	// The principal's e-mail address goes in Email.
 	CommonName string `json:"common_name"`
 
 	// Email, when set, is added as an rfc822Name SAN so a server-side identity
