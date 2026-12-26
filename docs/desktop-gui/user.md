@@ -2660,7 +2660,6 @@ Status: ✓ Healthy (no rotation needed yet)
 | Unseal Database | Unlock | Unseals with key shares or password (if sealed) | `POST /v1/seal/unseal` |
 | Seal Database | Lock | Seals the database (only if unsealed) | `POST /v1/seal/seal` |
 | Rekey | Refresh | Changes the master key by splitting it into new shares | `POST /v1/seal/rekey` |
-| Rotate Root Key | Sync | Rotates the root encryption key (long-term protection) | `POST /v1/seal/rotate-root` |
 | Generate Recovery Key | Plus | Creates a new emergency recovery key | `POST /v1/seal/recovery/generate` |
 | Delete Recovery Key | Trash | Removes a recovery key (shows warning) | `DELETE /v1/seal/recovery` |
 

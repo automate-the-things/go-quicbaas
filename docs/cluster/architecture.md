@@ -166,6 +166,8 @@ QuicBaaS maps its discovery config to qrdb's discovery engine:
 | `token` | `token` | Token-service discovery |
 | `kubernetes`, `consul` | `static` | External orchestrator uses static IPs |
 
+Any other non-empty value stops the start with an error.
+
 ## Multi-Raft Architecture
 
 ### Why Multi-Raft?
@@ -849,11 +851,12 @@ metadata:
 data:
   config.yaml: |
     discovery:
-      methods:
-        - type: kubernetes
-          namespace: quicbaas
-          service: quicbaas
-          refresh_interval: 30s
+      type: static
+    raft:
+      join_addresses:
+        - "1=quicbaas-0.quicbaas.quicbaas.svc.cluster.local:8001"
+        - "2=quicbaas-1.quicbaas.quicbaas.svc.cluster.local:8001"
+        - "3=quicbaas-2.quicbaas.quicbaas.svc.cluster.local:8001"
     cluster:
       min_quorum: 2
     membership:

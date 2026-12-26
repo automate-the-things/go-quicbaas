@@ -894,7 +894,7 @@ QuicBaaS provides a simple, cross-platform secrets solution that works with Kube
 
 | Component | Description | Status |
 |-----------|-------------|--------|
-| **Service Discovery** | Kubernetes-native node discovery | ✅ Implemented |
+| **Service Discovery** | Static peer list; `discovery.type: kubernetes` runs as `static` | ✅ Implemented |
 | **Secrets Fetch CLI** | Init container/sidecar for secret injection | ✅ Implemented |
 | **Helm Chart** | Kubernetes deployment templates | ✅ Implemented |
 | **Path Encryption** | Transparent encryption at rest | ✅ Implemented |
@@ -938,30 +938,6 @@ volumes:
 ```
 
 See Container Secrets Integration for complete documentation.
-
-### Kubernetes Service Discovery
-
-QuicBaaS can discover cluster nodes using Kubernetes APIs:
-
-```yaml
-# quicbaas.yaml
-discovery:
-  type: kubernetes
-  kubernetes:
-    namespace: quicbaas
-    service_name: quicbaas-headless
-    port_name: raft
-    label_selector: "app=quicbaas"
-```
-
-```go
-import "github.com/jeremyhahn/go-quicbaas/pkg/discovery"
-
-disc := discovery.NewKubernetesDiscovery(config, logger)
-nodes, err := disc.Discover(ctx)
-```
-
-See `pkg/discovery/kubernetes.go` for the complete implementation.
 
 ### Deployment
 

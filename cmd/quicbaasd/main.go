@@ -153,7 +153,7 @@ Discovery methods:
   - multicast  Zero-config LAN discovery via UDP multicast (default)
   - static     Fixed peer list via --join-addresses
   - dns        DNS SRV record lookup
-  - kubernetes Kubernetes pod discovery
+  - kubernetes Uses the static peer list
 
 Examples:
   # Start with multicast discovery (default)
@@ -166,7 +166,7 @@ Examples:
   # Start with DNS discovery
   quicbaasd node --node-id 1 --discovery dns
 
-  # Start with Kubernetes discovery
+  # Start on Kubernetes with the static peer list
   quicbaasd node --node-id 1 --discovery kubernetes`,
 		RunE: runNode,
 	}
