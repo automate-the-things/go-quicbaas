@@ -65,6 +65,9 @@ NODE_VERSION := v26.15.1
 NODE_SHA256_X86_64 := 382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae
 NODE_SHA256_AARCH64 := 47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420
 NPM_VERSION := 12.2.3
+# npm in the toolchain image bundles a node-tar with known vulnerabilities, so the image replaces it with this one; the pins go when an npm release bundles tar 8.
+NPM_TAR_VERSION := 8.1.9
+NPM_TAR_SHA256 := 05ebae98f888f03a43bb1e1a15725e5a7f2866152dc4daddc9978aacc1cb6e1e
 UV_VERSION := 0.14.0
 UV_SHA256_X86_64 := 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
 UV_SHA256_AARCH64 := 8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
