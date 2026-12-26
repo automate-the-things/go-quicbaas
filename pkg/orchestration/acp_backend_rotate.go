@@ -18,13 +18,20 @@ import "context"
 // =============================================================================
 // In-place account rotation
 //
-// A live session's credential reaches its agent by one of two mechanisms, and
+// A live session's credential reaches its agent by one of three mechanisms, and
 // only one of them can be changed without restarting anything:
 //
 //   - PROCESS ENVIRONMENT, captured at exec time. A persistent stream-json
 //     subprocess and a JSON-RPC agent both hold theirs for as long as they
 //     live, so moving them onto a different account means a new process — that
 //     is the close-then-resume path in orchestrator_account_rotation.go.
+//
+//   - A DIRECTORY MOUNTED INTO A CONTAINER, fixed when the container was
+//     created. It holds for every sandboxed session, also for an exec one that
+//     has no process between turns: the running container keeps the outgoing
+//     account's directory, and no other can be mounted into it. Moving it means
+//     a new container, through the same close-then-resume path. A session that
+//     is not persistent cannot be resumed, so it stays on its account.
 //
 //   - SESSION-HELD CONFIGURATION, re-read per prompt. The one-shot CLI path
 //     stores its environment on the session and rebuilds the child process's
@@ -33,7 +40,7 @@ import "context"
 //     and no context is lost, because a one-shot session carries no context in
 //     a process to begin with.
 //
-// RotateAccount implements the second case and declines the first, so the
+// RotateAccount implements the last case and declines the others, so the
 // caller can try the cheap mechanism unconditionally and fall back to the
 // expensive one only when the session actually needs it.
 // =============================================================================
@@ -143,6 +150,23 @@ func (b *ACPBackend) RotateAccount(ctx context.Context, req *RotateAccountReques
 	sess, ok := val.(*acpSession)
 	if !ok {
 		return nil, &SessionNotFoundError{SessionID: req.SessionID}
+	}
+
+	if sess.containerID != "" {
+		// Close and resume is the only way out of a container, and Resume
+		// refuses a session that is not persistent: declining that one with
+		// the routing signal would close it for good.
+		if !req.Spawn.Persistent {
+			return nil, &SessionNotRotatableError{
+				SessionID: req.SessionID,
+				Reason:    "its credential is mounted into the running container, and a non-persistent session cannot be resumed in a new one",
+			}
+		}
+		return nil, &SessionRotateUnsupportedError{
+			Backend:   b.Type(),
+			SessionID: req.SessionID,
+			Reason:    "the credential is mounted into the running container; the session must be closed and resumed in a new one",
+		}
 	}
 
 	if sess.cmd != nil || sess.transport != nil {
