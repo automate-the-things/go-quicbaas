@@ -408,6 +408,13 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestParameterStore(ctx, method, reqBody)
 	}
 
+	// These Secrets verbs send the arguments their tools read and answer with
+	// the client's types; a map request and the other verbs keep the generic
+	// path below.
+	if verb, ok := secretsToolVerbs[method]; ok && isMCPSecretsService(service) && isStructRequest(reqBody) {
+		return t.requestSecrets(ctx, method, verb, reqBody)
+	}
+
 	// Policy documents are the closed quicbaas_policy_documents_* tool set.
 	if isMCPPolicyDocumentsService(service) {
 		return t.requestPolicyDocument(ctx, method, reqBody)
