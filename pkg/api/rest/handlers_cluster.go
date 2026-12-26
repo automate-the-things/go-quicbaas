@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -601,11 +602,10 @@ func (s *Server) HandleGetRebalancePlan(w http.ResponseWriter, r *http.Request) 
 // Migration Handlers
 // =============================================================================
 
-// HandleStartMigration starts a data migration operation
+// HandleStartMigration checks a data migration request and refuses it: this
+// build has no data migration.
 // POST /api/v1/cluster/migrate.
 func (s *Server) HandleStartMigration(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	// Read request body
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -642,24 +642,10 @@ func (s *Server) HandleStartMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// For now, return a simple response
-	// Real implementation would start an async migration job
-	resp := MigrationResponse{
-		OperationID:   fmt.Sprintf("migration-%d-%d-%d", req.SourceShardID, req.TargetShardID, time.Now().Unix()),
-		Status:        "started",
-		SourceShardID: req.SourceShardID,
-		TargetShardID: req.TargetShardID,
-		EstimatedTime: 0,
-		Timestamp:     time.Now(),
-	}
-
-	// Suppress unused variable warning
-	_ = ctx
-
-	RespondJSON(w, r, http.StatusAccepted, resp)
+	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleStartMigration", "cluster migration start"))
 }
 
-// HandleGetMigrationStatus gets the status of a migration operation
+// HandleGetMigrationStatus refuses: this build has no data migration.
 // GET /api/v1/cluster/migrate/status.
 func (s *Server) HandleGetMigrationStatus(w http.ResponseWriter, r *http.Request) {
 	// Get operation ID from query parameter
@@ -672,22 +658,10 @@ func (s *Server) HandleGetMigrationStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// For now, return a not found response
-	// Real implementation would look up migration status
-	resp := MigrationStatusResponse{
-		OperationID:     operationID,
-		Status:          "not_found",
-		KeysProcessed:   0,
-		BytesProcessed:  0,
-		PercentComplete: 0,
-		ElapsedTime:     0,
-		Timestamp:       time.Now(),
-	}
-
-	RespondJSON(w, r, http.StatusOK, resp)
+	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleGetMigrationStatus", "cluster migration status"))
 }
 
-// HandleCancelMigration cancels an ongoing migration operation
+// HandleCancelMigration refuses: this build has no data migration.
 // DELETE /api/v1/cluster/migrate.
 func (s *Server) HandleCancelMigration(w http.ResponseWriter, r *http.Request) {
 	// Get operation ID from query parameter
@@ -700,27 +674,17 @@ func (s *Server) HandleCancelMigration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// For now, return a simple response
-	// Real implementation would cancel the migration job
-	resp := CancelMigrationResponse{
-		OperationID: operationID,
-		Cancelled:   true,
-		Message:     "migration cancelled",
-		Timestamp:   time.Now(),
-	}
-
-	RespondJSON(w, r, http.StatusOK, resp)
+	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleCancelMigration", "cluster migration cancel"))
 }
 
 // =============================================================================
 // Upgrade Handlers
 // =============================================================================
 
-// HandleStartUpgrade starts a rolling upgrade operation
+// HandleStartUpgrade checks a rolling upgrade request and refuses it: this
+// build has no rolling upgrade.
 // POST /api/v1/cluster/upgrade.
 func (s *Server) HandleStartUpgrade(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	// Read request body
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -749,39 +713,11 @@ func (s *Server) HandleStartUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// For now, return a simple response
-	// Real implementation would start an async upgrade job
-	resp := UpgradeResponse{
-		OperationID:   fmt.Sprintf("upgrade-%s-%d", req.TargetVersion, time.Now().Unix()),
-		Status:        "started",
-		TargetVersion: req.TargetVersion,
-		Timestamp:     time.Now(),
-	}
-
-	// Suppress unused variable warning
-	_ = ctx
-
-	RespondJSON(w, r, http.StatusAccepted, resp)
+	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleStartUpgrade", "cluster upgrade start"))
 }
 
-// HandleGetUpgradeStatus gets the status of an upgrade operation
+// HandleGetUpgradeStatus refuses: this build has no rolling upgrade.
 // GET /api/v1/cluster/upgrade/status.
 func (s *Server) HandleGetUpgradeStatus(w http.ResponseWriter, r *http.Request) {
-	// Get operation ID from query parameter (optional)
-	operationID := r.URL.Query().Get("operation_id")
-
-	// For now, return a not running response
-	// Real implementation would track upgrade progress
-	resp := UpgradeStatusResponse{
-		OperationID:     operationID,
-		Status:          "not_running",
-		NodesUpgraded:   0,
-		TotalNodes:      0,
-		PercentComplete: 0,
-		CurrentVersion:  "",
-		TargetVersion:   "",
-		Timestamp:       time.Now(),
-	}
-
-	RespondJSON(w, r, http.StatusOK, resp)
+	s.handleServiceError(w, r, api.NewUnimplementedOperationError("rest.HandleGetUpgradeStatus", "cluster upgrade status"))
 }
