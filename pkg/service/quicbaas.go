@@ -31,8 +31,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
-
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
@@ -465,7 +463,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		tsShardID = svc.config.TimeSeriesShardID
 	}
 	svc.timeSeriesService = &timeSeriesService{svc: svc, tsStorage: tsStorage, shardID: tsShardID}
-	svc.operationsService = newOperationsService(svc)
+	svc.operationsService = newOperationsService()
 
 	// Initialize watch manager for key change notifications
 	svc.watchManager = watch.NewManager()
@@ -4825,44 +4823,17 @@ func (t *timeSeriesService) validateTimeSeriesQueryRequest(req *TimeSeriesQueryR
 	return nil
 }
 
-// operationsService handles operational management tasks like migrations and upgrades.
-// It tracks operations in-memory with unique job IDs for async operation monitoring.
-type operationsService struct {
-	svc *quicBaaS
+// operationsService answers the data migration, node replacement and node
+// upgrade verbs. None of them has an implementation, so each one checks its
+// input and then refuses: it never reports a job that nothing runs.
+type operationsService struct{}
 
-	// In-memory job tracking
-	jobs   map[string]*operationJob
-	jobsMu sync.RWMutex
+func newOperationsService() *operationsService {
+	return &operationsService{}
 }
 
-// operationJob represents an asynchronous operation (migration, upgrade, node replacement).
-type operationJob struct {
-	ID        string
-	Type      string // "migration", "upgrade", "replacement"
-	Status    string // "initiated", "running", "completed", "failed"
-	Progress  float64
-	StartTime time.Time
-
-	// Migration-specific fields
-	SourceShard   uint64
-	TargetShard   uint64
-	ItemsMigrated uint64
-	TotalItems    uint64
-
-	// Upgrade-specific fields
-	NodeID         uint64
-	CurrentVersion string
-	TargetVersion  string
-}
-
-func newOperationsService(svc *quicBaaS) *operationsService {
-	return &operationsService{
-		svc:  svc,
-		jobs: make(map[string]*operationJob),
-	}
-}
-
-func (o *operationsService) MigrateData(ctx context.Context, req *MigrateDataRequest) (*MigrateDataResponse, error) {
+// MigrateData refuses with ErrUnimplemented.
+func (o *operationsService) MigrateData(_ context.Context, req *MigrateDataRequest) (*MigrateDataResponse, error) {
 	if req == nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -4870,47 +4841,11 @@ func (o *operationsService) MigrateData(ctx context.Context, req *MigrateDataReq
 			Err:  &api.NilInputError{Name: "request"},
 		}
 	}
-
-	// Generate unique migration ID
-	migrationID := fmt.Sprintf("migration-%s", uuid.New().String())
-
-	// Create job entry
-	job := &operationJob{
-		ID:          migrationID,
-		Type:        "migration",
-		Status:      "initiated",
-		Progress:    0.0,
-		StartTime:   time.Now(),
-		SourceShard: req.SourceShard,
-		TargetShard: req.TargetShard,
-		TotalItems:  10000, // Mock estimate
-	}
-
-	o.jobsMu.Lock()
-	o.jobs[migrationID] = job
-	o.jobsMu.Unlock()
-
-	// Log the operation
-	if o.svc.logger != nil {
-		o.svc.logger.WithFields(map[string]interface{}{
-			"migration_id": migrationID,
-			"source_shard": req.SourceShard,
-			"target_shard": req.TargetShard,
-			"concurrency":  req.Concurrency,
-		}).Info("Migration initiated")
-	}
-
-	// In production, this would kick off an async goroutine to perform the migration
-	// For now, we just return the initiated status
-
-	return &MigrateDataResponse{
-		MigrationID:       migrationID,
-		Status:            "initiated",
-		EstimatedDuration: 3600, // 1 hour estimate in seconds
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.MigrateData", "MigrateData")
 }
 
-func (o *operationsService) GetMigrationProgress(ctx context.Context, req *GetMigrationProgressRequest) (*GetMigrationProgressResponse, error) {
+// GetMigrationProgress refuses with ErrUnimplemented.
+func (o *operationsService) GetMigrationProgress(_ context.Context, req *GetMigrationProgressRequest) (*GetMigrationProgressResponse, error) {
 	if req == nil || req.MigrationID == "" {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -4918,46 +4853,11 @@ func (o *operationsService) GetMigrationProgress(ctx context.Context, req *GetMi
 			Err:  &api.RequiredFieldError{Field: "migration ID"},
 		}
 	}
-
-	o.jobsMu.RLock()
-	job, exists := o.jobs[req.MigrationID]
-	o.jobsMu.RUnlock()
-
-	if !exists {
-		return nil, &errors.QBError{
-			Code: errors.ErrNotFound,
-			Op:   "service.GetMigrationProgress",
-			Err:  &api.NotFoundError{Resource: "migration", ID: req.MigrationID},
-		}
-	}
-
-	if job.Type != "migration" {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.GetMigrationProgress",
-			Err:  &api.InvalidInputError{Message: "job " + req.MigrationID + " is not a migration"},
-		}
-	}
-
-	// Calculate ETA based on progress
-	var eta int64
-	if job.Progress > 0 && job.Progress < 100 {
-		elapsed := time.Since(job.StartTime).Seconds()
-		totalEstimate := elapsed / (job.Progress / 100.0)
-		eta = int64(totalEstimate - elapsed)
-	}
-
-	return &GetMigrationProgressResponse{
-		MigrationID:   job.ID,
-		Progress:      job.Progress,
-		Status:        job.Status,
-		ItemsMigrated: job.ItemsMigrated,
-		TotalItems:    job.TotalItems,
-		ETA:           eta,
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.GetMigrationProgress", "GetMigrationProgress")
 }
 
-func (o *operationsService) ReplaceNode(ctx context.Context, req *ReplaceNodeRequest) (*ReplaceNodeResponse, error) {
+// ReplaceNode refuses with ErrUnimplemented.
+func (o *operationsService) ReplaceNode(_ context.Context, req *ReplaceNodeRequest) (*ReplaceNodeResponse, error) {
 	if req == nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -4965,48 +4865,11 @@ func (o *operationsService) ReplaceNode(ctx context.Context, req *ReplaceNodeReq
 			Err:  &api.NilInputError{Name: "request"},
 		}
 	}
-
-	// Generate unique job ID
-	jobID := fmt.Sprintf("replace-%s", uuid.New().String())
-
-	// Create job entry
-	job := &operationJob{
-		ID:        jobID,
-		Type:      "replacement",
-		Status:    "initiated",
-		Progress:  0.0,
-		StartTime: time.Now(),
-	}
-
-	o.jobsMu.Lock()
-	o.jobs[jobID] = job
-	o.jobsMu.Unlock()
-
-	// Log the operation
-	if o.svc.logger != nil {
-		o.svc.logger.WithFields(map[string]interface{}{
-			"job_id":      jobID,
-			"shard_id":    req.ShardID,
-			"old_node_id": req.OldNodeID,
-			"new_node_id": req.NewNodeID,
-			"new_address": req.NewAddress,
-		}).Info("Node replacement initiated")
-	}
-
-	// In production, this would:
-	// 1. Add new node to cluster
-	// 2. Initiate data sync from old node
-	// 3. Wait for sync completion
-	// 4. Update routing tables
-	// 5. Remove old node
-
-	return &ReplaceNodeResponse{
-		JobID:  jobID,
-		Status: "initiated",
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.ReplaceNode", "ReplaceNode")
 }
 
-func (o *operationsService) UpgradeNode(ctx context.Context, req *UpgradeNodeRequest) (*UpgradeNodeResponse, error) {
+// UpgradeNode refuses with ErrUnimplemented.
+func (o *operationsService) UpgradeNode(_ context.Context, req *UpgradeNodeRequest) (*UpgradeNodeResponse, error) {
 	if req == nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -5014,50 +4877,11 @@ func (o *operationsService) UpgradeNode(ctx context.Context, req *UpgradeNodeReq
 			Err:  &api.NilInputError{Name: "request"},
 		}
 	}
-
-	// Generate unique job ID
-	jobID := fmt.Sprintf("upgrade-%s", uuid.New().String())
-
-	// Create job entry
-	job := &operationJob{
-		ID:             jobID,
-		Type:           "upgrade",
-		Status:         "initiated",
-		Progress:       0.0,
-		StartTime:      time.Now(),
-		NodeID:         req.NodeID,
-		CurrentVersion: "1.0.0", // Mock current version
-		TargetVersion:  req.TargetVersion,
-	}
-
-	o.jobsMu.Lock()
-	o.jobs[jobID] = job
-	o.jobsMu.Unlock()
-
-	// Log the operation
-	if o.svc.logger != nil {
-		o.svc.logger.WithFields(map[string]interface{}{
-			"job_id":         jobID,
-			"node_id":        req.NodeID,
-			"target_version": req.TargetVersion,
-		}).Info("Node upgrade initiated")
-	}
-
-	// In production, this would perform a rolling upgrade:
-	// 1. Drain connections from node
-	// 2. Stop node gracefully
-	// 3. Upgrade binary
-	// 4. Restart node
-	// 5. Verify health
-	// 6. Resume traffic
-
-	return &UpgradeNodeResponse{
-		JobID:  jobID,
-		Status: "initiated",
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.UpgradeNode", "UpgradeNode")
 }
 
-func (o *operationsService) GetUpgradeStatus(ctx context.Context, req *GetUpgradeStatusRequest) (*GetUpgradeStatusResponse, error) {
+// GetUpgradeStatus refuses with ErrUnimplemented.
+func (o *operationsService) GetUpgradeStatus(_ context.Context, req *GetUpgradeStatusRequest) (*GetUpgradeStatusResponse, error) {
 	if req == nil || req.JobID == "" {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -5065,34 +4889,7 @@ func (o *operationsService) GetUpgradeStatus(ctx context.Context, req *GetUpgrad
 			Err:  &api.RequiredFieldError{Field: "job ID"},
 		}
 	}
-
-	o.jobsMu.RLock()
-	job, exists := o.jobs[req.JobID]
-	o.jobsMu.RUnlock()
-
-	if !exists {
-		return nil, &errors.QBError{
-			Code: errors.ErrNotFound,
-			Op:   "service.GetUpgradeStatus",
-			Err:  &api.NotFoundError{Resource: "job", ID: req.JobID},
-		}
-	}
-
-	if job.Type != "upgrade" {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.GetUpgradeStatus",
-			Err:  &api.InvalidInputError{Message: "job " + req.JobID + " is not an upgrade"},
-		}
-	}
-
-	return &GetUpgradeStatusResponse{
-		JobID:          job.ID,
-		Progress:       job.Progress,
-		Status:         job.Status,
-		CurrentVersion: job.CurrentVersion,
-		TargetVersion:  job.TargetVersion,
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.GetUpgradeStatus", "GetUpgradeStatus")
 }
 
 // =============================================================================

@@ -16,8 +16,10 @@
 package cli
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -62,7 +64,7 @@ func runBackupCreate(t *testing.T, runner *TestRunner, cmd CommandDef, backupNam
 // TestBackupLifecycle tests the complete backup lifecycle across all transports.
 // This includes create, list, status, verify, and delete operations.
 func TestBackupLifecycle(t *testing.T) {
-	RunForAllTransports(t, "BackupLifecycle", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupLifecycle", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("test-backup")
@@ -86,7 +88,7 @@ func TestBackupLifecycle(t *testing.T) {
 
 // TestBackupCreate tests creating a backup with default options across all transports.
 func TestBackupCreate(t *testing.T) {
-	RunForAllTransports(t, "BackupCreate", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupCreate", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("create-backup")
@@ -101,7 +103,7 @@ func TestBackupCreate(t *testing.T) {
 
 // TestBackupCreateIncremental tests creating an incremental backup across all transports.
 func TestBackupCreateIncremental(t *testing.T) {
-	RunForAllTransports(t, "BackupCreateIncremental", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupCreateIncremental", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// First create a full backup
@@ -124,7 +126,7 @@ func TestBackupCreateIncremental(t *testing.T) {
 
 // TestBackupCreateWithGzipCompression tests creating a backup with gzip compression.
 func TestBackupCreateWithGzipCompression(t *testing.T) {
-	RunForAllTransports(t, "BackupCreateGzip", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupCreateGzip", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("gzip-backup")
@@ -139,7 +141,7 @@ func TestBackupCreateWithGzipCompression(t *testing.T) {
 
 // TestBackupCreateWithZstdCompression tests creating a backup with zstd compression.
 func TestBackupCreateWithZstdCompression(t *testing.T) {
-	RunForAllTransports(t, "BackupCreateZstd", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupCreateZstd", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("zstd-backup")
@@ -154,7 +156,7 @@ func TestBackupCreateWithZstdCompression(t *testing.T) {
 
 // TestBackupCreateWithNoCompression tests creating a backup without compression.
 func TestBackupCreateWithNoCompression(t *testing.T) {
-	RunForAllTransports(t, "BackupCreateNoCompression", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupCreateNoCompression", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("nocompress-backup")
@@ -169,7 +171,7 @@ func TestBackupCreateWithNoCompression(t *testing.T) {
 
 // TestBackupCreateWithEncryption tests creating an encrypted backup.
 func TestBackupCreateWithEncryption(t *testing.T) {
-	RunForAllTransports(t, "BackupCreateEncrypted", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupCreateEncrypted", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("encrypted-backup")
@@ -187,7 +189,7 @@ func TestBackupCreateWithEncryption(t *testing.T) {
 
 // TestBackupCreateWithStoragePath tests creating a backup to a specific storage path.
 func TestBackupCreateWithStoragePath(t *testing.T) {
-	RunForAllTransports(t, "BackupCreateStoragePath", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupCreateStoragePath", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("path-backup")
@@ -204,7 +206,7 @@ func TestBackupCreateWithStoragePath(t *testing.T) {
 
 // TestBackupCreateWithAllOptions tests creating a backup with all options combined.
 func TestBackupCreateWithAllOptions(t *testing.T) {
-	RunForAllTransports(t, "BackupCreateAllOptions", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupCreateAllOptions", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("allopts-backup")
@@ -281,7 +283,7 @@ func TestBackupCreateEncryptionInvalidKeyLength(t *testing.T) {
 
 // TestBackupList tests listing backups across all transports.
 func TestBackupList(t *testing.T) {
-	RunForAllTransports(t, "BackupList", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupList", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -301,7 +303,7 @@ func TestBackupList(t *testing.T) {
 
 // TestBackupListWithLimit tests listing backups with a limit.
 func TestBackupListWithLimit(t *testing.T) {
-	RunForAllTransports(t, "BackupListWithLimit", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupListWithLimit", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create multiple backups and track their real IDs
@@ -331,7 +333,7 @@ func TestBackupListWithLimit(t *testing.T) {
 
 // TestBackupListWithStoragePath tests listing backups from specific storage path.
 func TestBackupListWithStoragePath(t *testing.T) {
-	RunForAllTransports(t, "BackupListWithStoragePath", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupListWithStoragePath", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		storagePath := "/tmp/quicbaas-test-backups"
@@ -353,7 +355,7 @@ func TestBackupListWithStoragePath(t *testing.T) {
 
 // TestBackupListWithOutputFormats tests listing backups with different output formats.
 func TestBackupListWithOutputFormats(t *testing.T) {
-	RunForAllTransports(t, "BackupListOutputFormats", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupListOutputFormats", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -382,7 +384,7 @@ func TestBackupListWithOutputFormats(t *testing.T) {
 
 // TestBackupStatus tests getting backup status across all transports.
 func TestBackupStatus(t *testing.T) {
-	RunForAllTransports(t, "BackupStatus", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupStatus", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -402,7 +404,7 @@ func TestBackupStatus(t *testing.T) {
 
 // TestBackupStatusNoBackupID tests getting general backup status without specific ID.
 func TestBackupStatusNoBackupID(t *testing.T) {
-	RunForAllTransports(t, "BackupStatusGeneral", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupStatusGeneral", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Get general backup status
@@ -413,7 +415,7 @@ func TestBackupStatusNoBackupID(t *testing.T) {
 
 // TestBackupStatusWithStoragePath tests getting backup status with storage path.
 func TestBackupStatusWithStoragePath(t *testing.T) {
-	RunForAllTransports(t, "BackupStatusWithPath", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupStatusWithPath", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		storagePath := "/tmp/quicbaas-test-backups"
@@ -439,7 +441,7 @@ func TestBackupStatusWithStoragePath(t *testing.T) {
 
 // TestBackupRestore tests restoring from a backup across all transports.
 func TestBackupRestore(t *testing.T) {
-	RunForAllTransports(t, "BackupRestore", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupRestore", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -459,7 +461,7 @@ func TestBackupRestore(t *testing.T) {
 
 // TestBackupRestoreWithVerify tests restoring with verification enabled.
 func TestBackupRestoreWithVerify(t *testing.T) {
-	RunForAllTransports(t, "BackupRestoreWithVerify", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupRestoreWithVerify", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -479,7 +481,7 @@ func TestBackupRestoreWithVerify(t *testing.T) {
 
 // TestBackupRestoreWithoutVerify tests restoring with verification disabled.
 func TestBackupRestoreWithoutVerify(t *testing.T) {
-	RunForAllTransports(t, "BackupRestoreNoVerify", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupRestoreNoVerify", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -499,7 +501,7 @@ func TestBackupRestoreWithoutVerify(t *testing.T) {
 
 // TestBackupRestoreWithSkipExisting tests restoring with skip-existing option.
 func TestBackupRestoreWithSkipExisting(t *testing.T) {
-	RunForAllTransports(t, "BackupRestoreSkipExisting", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupRestoreSkipExisting", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -519,7 +521,7 @@ func TestBackupRestoreWithSkipExisting(t *testing.T) {
 
 // TestBackupRestoreWithStoragePath tests restoring from specific storage path.
 func TestBackupRestoreWithStoragePath(t *testing.T) {
-	RunForAllTransports(t, "BackupRestoreStoragePath", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupRestoreStoragePath", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		storagePath := "/tmp/quicbaas-test-backups"
@@ -541,7 +543,7 @@ func TestBackupRestoreWithStoragePath(t *testing.T) {
 
 // TestBackupRestoreWithAllOptions tests restoring with all options combined.
 func TestBackupRestoreWithAllOptions(t *testing.T) {
-	RunForAllTransports(t, "BackupRestoreAllOptions", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupRestoreAllOptions", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		storagePath := "/tmp/quicbaas-test-backups"
@@ -575,18 +577,17 @@ func TestBackupRestoreInvalidPointInTime(t *testing.T) {
 	RunForAllTransports(t, "BackupRestoreInvalidPIT", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
-		// Create a backup first
-		backupName := UniqueKey("restorepiterr-backup")
-		createCmd := BackupCreateCommand(backupName)
-		backupID := runBackupCreate(t, runner, createCmd, backupName)
+		// The timestamp is parsed before any call, so the check holds on a
+		// transport with no backup service too, where no backup can be created.
+		backupID := UniqueKey("restorepiterr-backup")
+		if !slices.Contains(backupTransportsWithoutService, runner.transport) {
+			backupID = runBackupCreate(t, runner, BackupCreateCommand(backupID), backupID)
+			defer runner.Run(BackupDeleteCommand(backupID, true))
+		}
 
 		// Try to restore with invalid point-in-time
 		restoreCmd := BackupRestoreErrorInvalidPointInTimeCommand(backupID)
 		runner.RunAndAssert(restoreCmd)
-
-		// Cleanup
-		cleanup := BackupDeleteCommand(backupID, true)
-		runner.Run(cleanup)
 	})
 }
 
@@ -596,7 +597,7 @@ func TestBackupRestoreInvalidPointInTime(t *testing.T) {
 
 // TestBackupDelete tests deleting a backup with force flag across all transports.
 func TestBackupDelete(t *testing.T) {
-	RunForAllTransports(t, "BackupDelete", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupDelete", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -612,7 +613,7 @@ func TestBackupDelete(t *testing.T) {
 
 // TestBackupDeleteWithStoragePath tests deleting from specific storage path.
 func TestBackupDeleteWithStoragePath(t *testing.T) {
-	RunForAllTransports(t, "BackupDeleteStoragePath", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupDeleteStoragePath", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		storagePath := "/tmp/quicbaas-test-backups"
@@ -630,7 +631,7 @@ func TestBackupDeleteWithStoragePath(t *testing.T) {
 
 // TestBackupDeleteWithOutputFormats tests deleting with different output formats.
 func TestBackupDeleteWithOutputFormats(t *testing.T) {
-	RunForAllTransports(t, "BackupDeleteOutputFormats", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupDeleteOutputFormats", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		formats := []string{"table", "json", "yaml"}
@@ -655,18 +656,25 @@ func TestBackupDeleteValidatesBackupID(t *testing.T) {
 	RunForAllTransports(t, "BackupDeleteValidatesBackupID", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
-		backupName := UniqueKey("validate-backup")
-		backupID := runBackupCreate(t, runner, BackupCreateCommand(backupName), backupName)
-		runner.RunAndAssert(BackupVerifyCommand(backupID))
+		// The ID is checked before any call, so a transport with no backup
+		// service answers the input error too, but has no backup to keep.
+		served := !slices.Contains(backupTransportsWithoutService, runner.transport)
+		backupID := UniqueKey("validate-backup")
+		if served {
+			backupID = runBackupCreate(t, runner, BackupCreateCommand(backupID), backupID)
+			runner.RunAndAssert(BackupVerifyCommand(backupID))
+		}
 
 		for _, id := range []string{"..", "x/../" + backupID} {
 			runner.RunAndAssert(BackupDeleteInvalidIDCommand(id))
 		}
 
-		// The backup is still there and intact.
-		runner.RunAndAssert(BackupVerifyCommand(backupID))
+		if served {
+			// The backup is still there and intact.
+			runner.RunAndAssert(BackupVerifyCommand(backupID))
 
-		runner.RunAndAssert(BackupDeleteCommand(backupID, true))
+			runner.RunAndAssert(BackupDeleteCommand(backupID, true))
+		}
 	})
 }
 
@@ -676,7 +684,7 @@ func TestBackupDeleteValidatesBackupID(t *testing.T) {
 
 // TestBackupVerify tests verifying backup integrity across all transports.
 func TestBackupVerify(t *testing.T) {
-	RunForAllTransports(t, "BackupVerify", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupVerify", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -696,7 +704,7 @@ func TestBackupVerify(t *testing.T) {
 
 // TestBackupVerifyWithStoragePath tests verifying from specific storage path.
 func TestBackupVerifyWithStoragePath(t *testing.T) {
-	RunForAllTransports(t, "BackupVerifyStoragePath", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupVerifyStoragePath", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		storagePath := "/tmp/quicbaas-test-backups"
@@ -718,7 +726,7 @@ func TestBackupVerifyWithStoragePath(t *testing.T) {
 
 // TestBackupVerifyEncrypted tests verifying an encrypted backup.
 func TestBackupVerifyEncrypted(t *testing.T) {
-	RunForAllTransports(t, "BackupVerifyEncrypted", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupVerifyEncrypted", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		encryptKey := "12345678901234567890123456789012"
@@ -740,7 +748,7 @@ func TestBackupVerifyEncrypted(t *testing.T) {
 
 // TestBackupVerifyWithOutputFormats tests verifying with different output formats.
 func TestBackupVerifyWithOutputFormats(t *testing.T) {
-	RunForAllTransports(t, "BackupVerifyOutputFormats", func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "BackupVerifyOutputFormats", backupTransportsWithoutService, func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		// Create a backup first
@@ -760,6 +768,36 @@ func TestBackupVerifyWithOutputFormats(t *testing.T) {
 		// Cleanup
 		cleanup := BackupDeleteCommand(backupID, true)
 		runner.Run(cleanup)
+	})
+}
+
+// =============================================================================
+// Backup Refusal Tests
+// =============================================================================
+
+// TestBackup_NoServiceOverGRPC tests that every backup verb over gRPC and Unix
+// exits non-zero, names itself as not implemented and names the transport that
+// serves backups. It does not probe for the service: the refusal is the subject.
+func TestBackup_NoServiceOverGRPC(t *testing.T) {
+	RunForTransports(t, "BackupNoServiceOverGRPC", backupTransportsOtherThanGRPC, func(t *testing.T, runner *TestRunner) {
+		for _, tc := range []struct {
+			verb string
+			args []string
+		}{
+			{"CreateBackup", []string{"backup", "create", "refused-backup"}},
+			{"ListBackups", []string{"backup", "list"}},
+			{"ListBackups", []string{"backup", "status"}},
+			{"VerifyBackup", []string{"backup", "status", "backup-1"}},
+			{"VerifyBackup", []string{"backup", "verify", "backup-1"}},
+			{"DeleteBackup", []string{"backup", "delete", "backup-1", "--yes"}},
+			{"RestoreBackup", []string{"backup", "restore", "backup-1"}},
+		} {
+			stdout, stderr, err := runner.Run(CommandDef{Name: tc.verb + " refused", Args: tc.args})
+			require.Error(t, err, "[%s] %v must be refused: stdout=%s", runner.transport, tc.args, stdout)
+			assert.Contains(t, stderr, tc.verb+" over gRPC", "[%s] %v", runner.transport, tc.args)
+			assert.Contains(t, stderr, "not yet implemented", "[%s] %v", runner.transport, tc.args)
+			assert.Contains(t, stderr, "--transport rest", "[%s] %v", runner.transport, tc.args)
+		}
 	})
 }
 

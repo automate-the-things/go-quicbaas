@@ -530,12 +530,12 @@ This document provides a comprehensive overview of all CLI commands in QuicBaaS,
 
 | Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
 |---------|------|------|------|------|-----|-------|--------|
-| `backup create` | Y | Y | Y | - | Y | B | Complete |
-| `backup list` | Y | Y | Y | - | Y | B | Complete |
-| `backup restore` | Y | Y | Y | - | Y | B | Complete |
-| `backup delete` | Y | Y | Y | - | Y | B | Complete |
-| `backup verify` | Y | Y | Y | - | Y | B | Complete |
-| `backup status` | Y | Y | Y | - | Y | B | Complete |
+| `backup create` | - | Y | Y | - | Y | B | Not implemented over gRPC |
+| `backup list` | - | Y | Y | - | Y | B | Not implemented over gRPC |
+| `backup restore` | - | Y | Y | - | Y | B | Not implemented over gRPC |
+| `backup delete` | - | Y | Y | - | Y | B | Not implemented over gRPC |
+| `backup verify` | - | Y | Y | - | Y | B | Not implemented over gRPC |
+| `backup status` | - | Y | Y | - | Y | B | Not implemented over gRPC |
 
 ### Cache Module
 
@@ -955,8 +955,8 @@ Alias: `quicbaas dynsec`. All eight verbs route through
 
 | Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
 |---------|------|------|------|------|-----|-------|--------|
-| `upgrade start` | Y | Y | Y | - | Y | U | Complete |
-| `upgrade status` | Y | Y | Y | - | Y | U | Complete |
+| `upgrade start` | - | - | - | - | - | U | Not implemented |
+| `upgrade status` | - | - | - | - | - | U | Not implemented |
 
 ### User Module (Legacy)
 

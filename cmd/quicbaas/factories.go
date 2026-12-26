@@ -21,6 +21,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -537,61 +538,41 @@ func (w *GRPCBackupClientWrapper) Close() error {
 	return w.adapter.Close()
 }
 
-// grpcBackupAdapter adapts the gRPC client to the BackupClient interface.
+// grpcBackupAdapter is the backup client of the gRPC transport. The gRPC API
+// has no backup call wired to this command, so every verb refuses and names the
+// transport that serves backups.
 type grpcBackupAdapter struct {
 	client *grpc.Client
 }
 
-// CreateBackup creates a backup via gRPC.
-func (a *grpcBackupAdapter) CreateBackup(ctx context.Context, req *BackupCreateRequest) (*cli.BackupCreateResponse, error) {
-	return &cli.BackupCreateResponse{
-		BackupID:    "grpc-backup",
-		Type:        req.BackupType,
-		Compression: req.Compression,
-		Encryption:  req.Encryption,
-		Timestamp:   time.Now(),
-		Success:     true,
-		Message:     "gRPC backup not yet implemented",
-	}, nil
+// refuseGRPCBackup is the typed refusal of one backup verb over gRPC.
+func refuseGRPCBackup(verb string) error {
+	return api.NewUnimplementedOperationError("cli.backup", verb+" over gRPC (use --transport rest)")
 }
 
-// ListBackups lists backups via gRPC.
-func (a *grpcBackupAdapter) ListBackups(ctx context.Context, req *BackupListRequest) (*cli.BackupListResponse, error) {
-	return &cli.BackupListResponse{
-		Backups:     []cli.BackupInfo{},
-		TotalCount:  0,
-		StoragePath: req.StoragePath,
-	}, nil
+// CreateBackup refuses with ErrUnimplemented.
+func (a *grpcBackupAdapter) CreateBackup(_ context.Context, _ *BackupCreateRequest) (*cli.BackupCreateResponse, error) {
+	return nil, refuseGRPCBackup("CreateBackup")
 }
 
-// RestoreBackup restores a backup via gRPC.
-func (a *grpcBackupAdapter) RestoreBackup(ctx context.Context, req *BackupRestoreRequest) (*cli.BackupRestoreResponse, error) {
-	return &cli.BackupRestoreResponse{
-		BackupID:  req.BackupID,
-		Timestamp: time.Now(),
-		Success:   true,
-		Message:   "gRPC restore not yet implemented",
-	}, nil
+// ListBackups refuses with ErrUnimplemented.
+func (a *grpcBackupAdapter) ListBackups(_ context.Context, _ *BackupListRequest) (*cli.BackupListResponse, error) {
+	return nil, refuseGRPCBackup("ListBackups")
 }
 
-// DeleteBackup deletes a backup via gRPC.
-func (a *grpcBackupAdapter) DeleteBackup(ctx context.Context, req *BackupDeleteRequest) (*cli.BackupDeleteResponse, error) {
-	return &cli.BackupDeleteResponse{
-		BackupID:  req.BackupID,
-		Deleted:   true,
-		Message:   "gRPC delete not yet implemented",
-		Timestamp: time.Now(),
-	}, nil
+// RestoreBackup refuses with ErrUnimplemented.
+func (a *grpcBackupAdapter) RestoreBackup(_ context.Context, _ *BackupRestoreRequest) (*cli.BackupRestoreResponse, error) {
+	return nil, refuseGRPCBackup("RestoreBackup")
 }
 
-// VerifyBackup verifies a backup via gRPC.
-func (a *grpcBackupAdapter) VerifyBackup(ctx context.Context, req *BackupVerifyRequest) (*cli.BackupVerifyResponse, error) {
-	return &cli.BackupVerifyResponse{
-		BackupID:      req.BackupID,
-		Valid:         true,
-		ChecksumValid: true,
-		Timestamp:     time.Now(),
-	}, nil
+// DeleteBackup refuses with ErrUnimplemented.
+func (a *grpcBackupAdapter) DeleteBackup(_ context.Context, _ *BackupDeleteRequest) (*cli.BackupDeleteResponse, error) {
+	return nil, refuseGRPCBackup("DeleteBackup")
+}
+
+// VerifyBackup refuses with ErrUnimplemented.
+func (a *grpcBackupAdapter) VerifyBackup(_ context.Context, _ *BackupVerifyRequest) (*cli.BackupVerifyResponse, error) {
+	return nil, refuseGRPCBackup("VerifyBackup")
 }
 
 // Close closes the underlying gRPC client.

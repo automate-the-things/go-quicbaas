@@ -262,40 +262,33 @@ func TestOperationsService_UpgradeNode_NilRequest(t *testing.T) {
 	assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code)
 }
 
+// requireVerbRefused requires the typed not-implemented error, naming the verb.
+func requireVerbRefused(t *testing.T, err error, verb string) {
+	t.Helper()
+	var qbErr *dberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, dberrors.ErrUnimplemented, qbErr.Code)
+	assert.Contains(t, err.Error(), verb)
+}
+
 func TestOperationsService_GetUpgradeStatus_WrongJobType(t *testing.T) {
 	svc := createTestService(t)
 	defer svc.Close()
 
-	// Create a migration (not an upgrade)
-	_, err := svc.MigrateData(context.Background(), &MigrateDataRequest{
+	// No migration is started, so no migration job ID exists to confuse with
+	// an upgrade's.
+	migration, err := svc.MigrateData(context.Background(), &MigrateDataRequest{
 		SourceShard: 1,
 		TargetShard: 2,
 	})
-	require.NoError(t, err)
+	requireVerbRefused(t, err, "MigrateData")
+	assert.Nil(t, migration)
 
-	// Get the underlying operationsService to find the internal job ID
-	impl := svc.(*quicBaaS)
-	impl.operationsService.jobsMu.RLock()
-	var migrationJobID string
-	for id, job := range impl.operationsService.jobs {
-		if job.Type == "migration" {
-			migrationJobID = id
-			break
-		}
-	}
-	impl.operationsService.jobsMu.RUnlock()
-
-	require.NotEmpty(t, migrationJobID, "should have a migration job")
-
-	// Try to get upgrade status using the migration job ID - should fail with wrong type
 	resp, err := svc.GetUpgradeStatus(context.Background(), &GetUpgradeStatusRequest{
-		JobID: migrationJobID,
+		JobID: "migration-1",
 	})
-	require.Error(t, err)
+	requireVerbRefused(t, err, "GetUpgradeStatus")
 	assert.Nil(t, resp)
-	var qbErr *dberrors.QBError
-	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code)
 }
 
 type covMockCAService struct {
@@ -1837,38 +1830,12 @@ func TestRBACServiceImpl_RevokeRole_InvalidInput(t *testing.T) {
 }
 
 // GetMigrationProgress Tests (60% -> 80%).
-func TestOperationsServiceImpl_GetMigrationProgress_Success(t *testing.T) {
-	svc := &quicBaaS{
-		logger: testLoggerCoverage(t),
-	}
-
-	opsSvc := newOperationsService(svc)
-
-	job := &operationJob{
-		ID:            "mig123",
-		Type:          "migration",
-		Status:        "running",
-		Progress:      0.5,
-		ItemsMigrated: 50,
-		TotalItems:    100,
-		StartTime:     time.Now(),
-	}
-
-	opsSvc.jobsMu.Lock()
-	opsSvc.jobs["mig123"] = job
-	opsSvc.jobsMu.Unlock()
-
-	req := &GetMigrationProgressRequest{
+func TestOperationsServiceImpl_GetMigrationProgress_Refused(t *testing.T) {
+	resp, err := newOperationsService().GetMigrationProgress(context.Background(), &GetMigrationProgressRequest{
 		MigrationID: "mig123",
-	}
-
-	resp, err := opsSvc.GetMigrationProgress(context.Background(), req)
-	require.NoError(t, err)
-	assert.Equal(t, "mig123", resp.MigrationID)
-	assert.Equal(t, 0.5, resp.Progress)
-	assert.Equal(t, "running", resp.Status)
-	assert.Equal(t, uint64(50), resp.ItemsMigrated)
-	assert.Equal(t, uint64(100), resp.TotalItems)
+	})
+	requireVerbRefused(t, err, "GetMigrationProgress")
+	assert.Nil(t, resp)
 }
 
 // Delegation Methods Tests - Coverage for wrapper methods.
@@ -2063,108 +2030,70 @@ func TestCacheService_UpdateCacheConfig_Success(t *testing.T) {
 	assert.True(t, resp.Updated)
 }
 
-func TestOperationsService_MigrateData_Success(t *testing.T) {
+func TestOperationsService_MigrateData_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	req := &MigrateDataRequest{
+	resp, err := svc.MigrateData(context.Background(), &MigrateDataRequest{
 		SourceShard: 1,
 		TargetShard: 2,
 		Concurrency: 4,
-	}
-
-	resp, err := svc.MigrateData(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.NotEmpty(t, resp.MigrationID)
-	assert.Equal(t, "initiated", resp.Status)
+	})
+	requireVerbRefused(t, err, "MigrateData")
+	assert.Nil(t, resp)
 }
 
-func TestOperationsService_GetMigrationProgress_Success(t *testing.T) {
+func TestOperationsService_GetMigrationProgress_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	// Create migration first
-	createReq := &MigrateDataRequest{
-		SourceShard: 1,
-		TargetShard: 2,
-	}
-	createResp, err := svc.MigrateData(context.Background(), createReq)
-	require.NoError(t, err)
-
-	// Get progress
-	req := &GetMigrationProgressRequest{
-		MigrationID: createResp.MigrationID,
-	}
-
-	resp, err := svc.GetMigrationProgress(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, createResp.MigrationID, resp.MigrationID)
-	assert.Equal(t, "initiated", resp.Status)
+	resp, err := svc.GetMigrationProgress(context.Background(), &GetMigrationProgressRequest{
+		MigrationID: "migration-1",
+	})
+	requireVerbRefused(t, err, "GetMigrationProgress")
+	assert.Nil(t, resp)
 }
 
-func TestOperationsService_ReplaceNode_Success(t *testing.T) {
+func TestOperationsService_ReplaceNode_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	req := &ReplaceNodeRequest{
+	resp, err := svc.ReplaceNode(context.Background(), &ReplaceNodeRequest{
 		ShardID:    1,
 		OldNodeID:  2,
 		NewNodeID:  3,
 		NewAddress: "localhost:5003",
-	}
-
-	resp, err := svc.ReplaceNode(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.NotEmpty(t, resp.JobID)
-	assert.Equal(t, "initiated", resp.Status)
+	})
+	requireVerbRefused(t, err, "ReplaceNode")
+	assert.Nil(t, resp)
 }
 
-func TestOperationsService_UpgradeNode_Success(t *testing.T) {
+func TestOperationsService_UpgradeNode_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	req := &UpgradeNodeRequest{
+	resp, err := svc.UpgradeNode(context.Background(), &UpgradeNodeRequest{
 		NodeID:        1,
 		TargetVersion: "2.0.0",
-	}
-
-	resp, err := svc.UpgradeNode(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.NotEmpty(t, resp.JobID)
-	assert.Equal(t, "initiated", resp.Status)
+	})
+	requireVerbRefused(t, err, "UpgradeNode")
+	assert.Nil(t, resp)
 }
 
-func TestOperationsService_GetUpgradeStatus_Success(t *testing.T) {
+func TestOperationsService_GetUpgradeStatus_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	// Create upgrade first
-	createReq := &UpgradeNodeRequest{
-		NodeID:        1,
-		TargetVersion: "2.0.0",
-	}
-	createResp, err := svc.UpgradeNode(context.Background(), createReq)
-	require.NoError(t, err)
-
-	// Get status
-	req := &GetUpgradeStatusRequest{
-		JobID: createResp.JobID,
-	}
-
-	resp, err := svc.GetUpgradeStatus(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, createResp.JobID, resp.JobID)
-	assert.Equal(t, "initiated", resp.Status)
+	resp, err := svc.GetUpgradeStatus(context.Background(), &GetUpgradeStatusRequest{
+		JobID: "upgrade-1",
+	})
+	requireVerbRefused(t, err, "GetUpgradeStatus")
+	assert.Nil(t, resp)
 }
 
 func TestHealthService_Health_Success(t *testing.T) {
