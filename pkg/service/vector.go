@@ -331,6 +331,15 @@ type VectorSDKProviderSetter interface {
 	SetSDKProvider(provider QRDBClientProvider)
 }
 
+// VectorServiceCloser is implemented by a VectorService that runs background
+// jobs. The owner of the vector storage calls Close before it closes the
+// storage.
+type VectorServiceCloser interface {
+	// Close refuses new operations, cancels the background jobs and waits
+	// until they have returned or ctx ends.
+	Close(ctx context.Context) error
+}
+
 // VectorServiceOption is a functional option for configuring the vector service.
 type VectorServiceOption func(*vectorService)
 
@@ -378,6 +387,14 @@ func (v *vectorService) SetRaftNode(raftNode interfaces.RaftNode) {
 // service (e.g., standalone mode where startVector runs before startService).
 func (v *vectorService) SetSDKProvider(provider QRDBClientProvider) {
 	v.sdkProvider = provider
+}
+
+// Close refuses every later operation.
+func (v *vectorService) Close(_ context.Context) error {
+	v.mu.Lock()
+	v.closed = true
+	v.mu.Unlock()
+	return nil
 }
 
 // NewVectorService creates a new vector service implementation.
