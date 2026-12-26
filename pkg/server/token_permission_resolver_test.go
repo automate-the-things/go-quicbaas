@@ -17,16 +17,22 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -94,7 +100,7 @@ func TestTokenRBACClient_TenantUserReadsItsOwnPermissions(t *testing.T) {
 	assert.Equal(t, "acme", call.tenant)
 }
 
-func TestTokenRBACClient_SystemTenantUserStaysWithTheServicePrincipal(t *testing.T) {
+func TestTokenRBACClient_SystemTenantUserReadsItsOwnPermissions(t *testing.T) {
 	inner := &recordingRBAC{perms: []qrdbtransport.PermissionInfo{{Name: "roles:list"}}}
 	subject := &qrdbtransport.Identity{Subject: "root", TenantID: tenantctx.SystemTenantID, Roles: []string{"role-1"}}
 
@@ -103,9 +109,11 @@ func TestTokenRBACClient_SystemTenantUserStaysWithTheServicePrincipal(t *testing
 	assert.Equal(t, inner.perms, perms)
 
 	require.Len(t, inner.calls, 1)
-	assert.Equal(t, "ListPermissions", inner.calls[0].method)
-	assert.Same(t, subject, inner.calls[0].argument)
-	assert.Nil(t, inner.calls[0].caller)
+	call := inner.calls[0]
+	assert.Equal(t, "ListOwnPermissions", call.method)
+	assert.Equal(t, &qrdbsdk.Identity{Subject: "root", TenantID: tenantctx.SystemTenantID, Roles: []string{"role-1"}}, call.caller)
+	assert.True(t, call.tenantBound)
+	assert.Equal(t, tenantctx.SystemTenantID, call.tenant)
 }
 
 func TestTokenRBACClient_CallerIdentityIsKept(t *testing.T) {
@@ -238,4 +246,64 @@ func TestTokenPermissionResolver_TenantUserGetsAToken(t *testing.T) {
 		&qrdbtransport.Identity{Subject: user.Username, TenantID: "acme", Roles: []string{role.ID}})
 	require.Error(t, err)
 	assert.Empty(t, perms)
+}
+
+// TestTokenPermissionResolver_SystemAdministratorGetsAToken logs the first
+// administrator in with its certificate on a real node that enforces
+// authorization. The node calls the token service back in the context it bound
+// for a login nobody was signed in for.
+func TestTokenPermissionResolver_SystemAdministratorGetsAToken(t *testing.T) {
+	setupOIDCTestXKMS(t)
+	srv := withTempServer(t)
+	srv.config.Security.RequireAuthz = true
+	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
+	t.Cleanup(func() { assert.NoError(t, srv.stopQRDBNode(), "stopping the qrdb node") })
+	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
+	require.NotNil(t, srv.qrdbNode.AuthMiddleware(), "the node enforces authorization")
+
+	srv.xkmsCA = newFakeTrustedCA(t)
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	srv.config.IAM.PIVLogin.Enabled = true
+	srv.config.IAM.PIVLogin.AllowUnattested = true
+	certPath, _ := writeBootstrapPIVCert(t)
+	srv.config.Auth.BootstrapAdminPIVCertPath = certPath
+	wireCAAdapter(t, srv)
+	components, err := srv.initializeIAMComponents()
+	require.NoError(t, err, "first boot")
+	srv.iamComponents = components
+	srv.iamReady.Store(true)
+	issuer, ok := srv.loginSessionIssuer.(*oidcSessionIssuer)
+	require.True(t, ok)
+	attached, ok := components.(*iamComponents)
+	require.True(t, ok)
+	issuer.SetProvider(attached.oidcProvider)
+	issuer.SetAuthFactorClient(srv.qrdbNode.Client().UserAuthFactors())
+	issuer.SetInProcessAuthFactors(srv.qrdbNode.UserAuthFactorService())
+
+	certPEM, err := os.ReadFile(certPath)
+	require.NoError(t, err)
+	block, _ := pem.Decode(certPEM)
+	require.NotNil(t, block)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+
+	ctx := qrdbauth.WithTLSState(service.WithVerifiedPeerCert(context.Background(), cert), &tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{cert},
+		VerifiedChains:   [][]*x509.Certificate{{cert}},
+	})
+	ceremony := service.NewLoginService(srv.qrdbNode.Client().Login())
+	begin, err := ceremony.BeginLogin(ctx, &qrdbtransport.BeginLoginRequest{
+		Type:     qrdbtransport.FactorTypeMTLS,
+		Hint:     bootstrapAdminUsername,
+		TenantID: tenantctx.SystemTenantID,
+	})
+	require.NoError(t, err)
+	login, err := ceremony.FinishLogin(ctx, &qrdbtransport.FinishLoginRequest{
+		SessionID: begin.SessionID,
+		Type:      qrdbtransport.FactorTypeMTLS,
+	})
+	require.NoError(t, err, "the administrator logs in with nobody signed in")
+	claims, err := components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.Bearer)
+	require.NoError(t, err)
+	assert.NotEmpty(t, claims.SCP)
 }
