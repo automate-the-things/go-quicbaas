@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1476,25 +1477,26 @@ func TestMemoryStateStorage_SaveState(t *testing.T) {
 			}
 
 			// Verify state was stored
-			stored, err := storage.GetState(context.Background(), tt.state.Nonce)
+			stored, err := storage.TakeState(context.Background(), tt.state.Nonce)
 			if err != nil {
-				t.Errorf("GetState() after save failed: %v", err)
+				t.Errorf("TakeState() after save failed: %v", err)
 				return
 			}
 			if stored.Nonce != tt.state.Nonce {
-				t.Errorf("GetState() Nonce = %v, want %v", stored.Nonce, tt.state.Nonce)
+				t.Errorf("TakeState() Nonce = %v, want %v", stored.Nonce, tt.state.Nonce)
 			}
 		})
 	}
 }
 
-func TestMemoryStateStorage_GetState(t *testing.T) {
+func TestMemoryStateStorage_TakeState(t *testing.T) {
 	tests := []struct {
-		name      string
-		token     string
-		setup     func(s *MemoryStateStorage)
-		wantErr   bool
-		wantErrIs error
+		name        string
+		token       string
+		setup       func(s *MemoryStateStorage)
+		wantErr     bool
+		wantErrIs   error
+		wantExpired bool
 	}{
 		{
 			name:  "existing_state_found",
@@ -1518,7 +1520,7 @@ func TestMemoryStateStorage_GetState(t *testing.T) {
 			wantErrIs: ErrStateNotFound,
 		},
 		{
-			name:  "expired_state_returns_error",
+			name:  "expired_state_is_returned_and_consumed",
 			token: "expired-nonce",
 			setup: func(s *MemoryStateStorage) {
 				state := &LoginState{
@@ -1530,8 +1532,7 @@ func TestMemoryStateStorage_GetState(t *testing.T) {
 				}
 				_ = s.SaveState(context.Background(), state)
 			},
-			wantErr:   true,
-			wantErrIs: ErrStateExpired,
+			wantExpired: true,
 		},
 	}
 
@@ -1542,36 +1543,44 @@ func TestMemoryStateStorage_GetState(t *testing.T) {
 				tt.setup(storage)
 			}
 
-			state, err := storage.GetState(context.Background(), tt.token)
+			state, err := storage.TakeState(context.Background(), tt.token)
 			if tt.wantErr {
 				if err == nil {
-					t.Errorf("GetState() expected error, got nil")
+					t.Errorf("TakeState() expected error, got nil")
 					return
 				}
 				if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
-					t.Errorf("GetState() error = %v, want error matching %v", err, tt.wantErrIs)
+					t.Errorf("TakeState() error = %v, want error matching %v", err, tt.wantErrIs)
 				}
 				return
 			}
 			if err != nil {
-				t.Errorf("GetState() unexpected error = %v", err)
+				t.Errorf("TakeState() unexpected error = %v", err)
 				return
 			}
 			if state == nil {
-				t.Error("GetState() returned nil state")
+				t.Error("TakeState() returned nil state")
+				return
+			}
+			if state.IsExpired() != tt.wantExpired {
+				t.Errorf("TakeState() IsExpired = %v, want %v", state.IsExpired(), tt.wantExpired)
+			}
+			if _, err := storage.TakeState(context.Background(), tt.token); !errors.Is(err, ErrStateNotFound) {
+				t.Errorf("second TakeState() error = %v, want ErrStateNotFound", err)
 			}
 		})
 	}
 }
 
-func TestMemoryStateStorage_DeleteState(t *testing.T) {
+func TestMemoryStateStorage_TakeState_Consumes(t *testing.T) {
 	tests := []struct {
-		name  string
-		token string
-		setup func(s *MemoryStateStorage)
+		name    string
+		token   string
+		setup   func(s *MemoryStateStorage)
+		wantErr error
 	}{
 		{
-			name:  "delete_existing_state",
+			name:  "take_existing_state",
 			token: "test-nonce-123",
 			setup: func(s *MemoryStateStorage) {
 				state := &LoginState{
@@ -1585,8 +1594,9 @@ func TestMemoryStateStorage_DeleteState(t *testing.T) {
 			},
 		},
 		{
-			name:  "delete_non_existent_state_is_noop",
-			token: "non-existent",
+			name:    "take_non_existent_state_is_not_found",
+			token:   "non-existent",
+			wantErr: ErrStateNotFound,
 		},
 	}
 
@@ -1597,16 +1607,19 @@ func TestMemoryStateStorage_DeleteState(t *testing.T) {
 				tt.setup(storage)
 			}
 
-			err := storage.DeleteState(context.Background(), tt.token)
-			if err != nil {
-				t.Errorf("DeleteState() unexpected error = %v", err)
+			state, err := storage.TakeState(context.Background(), tt.token)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("TakeState() error = %v, want %v", err, tt.wantErr)
 				return
 			}
+			if tt.wantErr == nil && state.Nonce != tt.token {
+				t.Errorf("TakeState() Nonce = %v, want %v", state.Nonce, tt.token)
+			}
 
-			// Verify state was deleted
-			_, err = storage.GetState(context.Background(), tt.token)
+			// Verify the state is gone
+			_, err = storage.TakeState(context.Background(), tt.token)
 			if !errors.Is(err, ErrStateNotFound) {
-				t.Errorf("GetState() after delete should return ErrStateNotFound, got %v", err)
+				t.Errorf("TakeState() after take should return ErrStateNotFound, got %v", err)
 			}
 		})
 	}
@@ -1638,17 +1651,17 @@ func TestMemoryStateStorage_CleanupExpired(t *testing.T) {
 
 	// Verify expired states were deleted
 	for _, nonce := range []string{"expired-1", "expired-2"} {
-		_, err := storage.GetState(context.Background(), nonce)
+		_, err := storage.TakeState(context.Background(), nonce)
 		if !errors.Is(err, ErrStateNotFound) {
-			t.Errorf("GetState(%s) after cleanup should return ErrStateNotFound, got %v", nonce, err)
+			t.Errorf("TakeState(%s) after cleanup should return ErrStateNotFound, got %v", nonce, err)
 		}
 	}
 
 	// Verify valid states remain
 	for _, nonce := range []string{"valid-1", "valid-2"} {
-		_, err := storage.GetState(context.Background(), nonce)
+		_, err := storage.TakeState(context.Background(), nonce)
 		if err != nil {
-			t.Errorf("GetState(%s) after cleanup should succeed, got %v", nonce, err)
+			t.Errorf("TakeState(%s) after cleanup should succeed, got %v", nonce, err)
 		}
 	}
 }
@@ -1853,19 +1866,36 @@ func TestMemoryStateStorage_ConcurrentAccess(t *testing.T) {
 	const goroutines = 10
 	const iterations = 100
 
-	// Concurrent reads
+	// Each goroutine saves and takes a nonce of its own, and all of them take
+	// the shared one.
+	var sharedWins atomic.Int32
 	for i := 0; i < goroutines; i++ {
 		go func() {
+			defer func() { done <- true }()
+			own := fmt.Sprintf("own-nonce-%d", i)
 			for j := 0; j < iterations; j++ {
-				_, _ = storage.GetState(ctx, "test-nonce")
+				if err := storage.SaveState(ctx, &LoginState{Nonce: own, ExpiresAt: state.ExpiresAt}); err != nil {
+					t.Errorf("SaveState(%s) failed: %v", own, err)
+				}
+				if got, err := storage.TakeState(ctx, own); err != nil || got.Nonce != own {
+					t.Errorf("TakeState(%s) = %v, %v", own, got, err)
+				}
+				switch _, err := storage.TakeState(ctx, "test-nonce"); {
+				case err == nil:
+					sharedWins.Add(1)
+				case !errors.Is(err, ErrStateNotFound):
+					t.Errorf("TakeState(test-nonce) error = %v, want ErrStateNotFound", err)
+				}
 			}
-			done <- true
 		}()
 	}
 
 	// Wait for all goroutines
 	for i := 0; i < goroutines; i++ {
 		<-done
+	}
+	if wins := sharedWins.Load(); wins != 1 {
+		t.Errorf("the shared state was taken %d times, want exactly 1", wins)
 	}
 }
 
@@ -2132,9 +2162,9 @@ func TestMemoryStateStorage_DataIsolation(t *testing.T) {
 	original.RedirectURI = "https://modified.example.com/callback"
 
 	// Retrieved state should have original redirect URI
-	stored, err := storage.GetState(ctx, original.Nonce)
+	stored, err := storage.TakeState(ctx, original.Nonce)
 	if err != nil {
-		t.Fatalf("GetState() failed: %v", err)
+		t.Fatalf("TakeState() failed: %v", err)
 	}
 
 	if stored.RedirectURI != "https://original.example.com/callback" {

@@ -1461,26 +1461,6 @@ func (s *BackendStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) 
 	return nil
 }
 
-// GetAuthCode retrieves an authorization code.
-func (s *BackendStorage) GetAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
-	data, err := s.get(ctx, authCodeKey(code))
-	if err != nil {
-		return nil, err
-	}
-
-	var authCode AuthCodeData
-	if err := json.Unmarshal(data, &authCode); err != nil {
-		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.authcode.get", Err: err}
-	}
-
-	return &authCode, nil
-}
-
-// DeleteAuthCode removes an authorization code.
-func (s *BackendStorage) DeleteAuthCode(ctx context.Context, code string) error {
-	return s.delete(ctx, authCodeKey(code))
-}
-
 // TakeAuthCode reads an authorization code and removes it with a guarded
 // delete of the bytes it read. Only the caller whose delete removes the code
 // gets it; every other caller gets a not-found error. A store without a

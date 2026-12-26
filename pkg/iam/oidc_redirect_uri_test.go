@@ -126,9 +126,9 @@ func TestOIDCAuthorizeDefaultRedirectURI(t *testing.T) {
 		if resp.RedirectURI != "https://app.example/cb" {
 			t.Errorf("Authorize() redirect_uri = %q, want the registered one", resp.RedirectURI)
 		}
-		code, err := tokenStorage.GetAuthCode(ctx, resp.Code)
+		code, err := tokenStorage.TakeAuthCode(ctx, resp.Code)
 		if err != nil {
-			t.Fatalf("GetAuthCode() error = %v", err)
+			t.Fatalf("TakeAuthCode() error = %v", err)
 		}
 		if code.RedirectURI != "https://app.example/cb" {
 			t.Errorf("stored code redirect_uri = %q, want the resolved one", code.RedirectURI)
