@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -36,6 +37,7 @@ import (
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -74,7 +76,9 @@ type WebAuthnFactoryParams struct {
 	// registering a passkey has no session yet, and an index registration has
 	// no caller at all. On QRDB such a call runs as the service principal,
 	// which go-qrdb refuses in every tenant but the system one. A call with a
-	// principal stays on QRDB and is checked as that principal.
+	// principal stays on QRDB and is checked as that principal, except for the
+	// caller's own passkeys: those are this service's records, so the factory
+	// checks that the caller owns them and then reads them here.
 	// Optional; when nil every call takes QRDB.
 	InProcessQRDB *qrdbsdk.Client
 
@@ -569,7 +573,8 @@ func (f *WebAuthnServiceFactory) tenantStores(tenantID string) (xkmswebauthn.Use
 	if err != nil {
 		return nil, nil, err
 	}
-	return users, &webAuthnTenantCredentials{WebAuthnCredentialStore: creds, users: users}, nil
+	tenantUsers := &webAuthnTenantUserStore{UserStore: users, records: clients.users(), clients: clients}
+	return tenantUsers, &webAuthnTenantCredentials{WebAuthnCredentialStore: creds, users: users, clients: clients}, nil
 }
 
 // tenantClients returns the go-qrdb clients tenantID's relying party works on.
@@ -580,7 +585,8 @@ func (f *WebAuthnServiceFactory) tenantClients(tenantID string) webAuthnTenantCl
 // webAuthnTenantClients chooses, per call, the go-qrdb client a tenant's
 // passkey calls run on: the node's client for a call carrying a principal,
 // the in-process client for one without. Both are bound to the relying
-// party's tenant, so a principal of another tenant is refused.
+// party's tenant, so a principal of another tenant is refused. A caller's own
+// passkeys are the one exception: see callerHandle.
 type webAuthnTenantClients struct {
 	node      *qrdbsdk.Client
 	inProcess *qrdbsdk.Client
@@ -591,6 +597,29 @@ type webAuthnTenantClients struct {
 // runs in process because no principal is behind it.
 func (c webAuthnTenantClients) bind(ctx context.Context) (context.Context, bool) {
 	return qrdbsdk.ContextWithTenant(ctx, c.tenantID), qrdbsdk.IdentityFromContext(ctx) == nil
+}
+
+// callerHandle returns the WebAuthn handle of the account behind ctx, when that
+// account may own passkeys of this relying party: the principal is bound to its
+// tenant and resolved to an account. The account is the one the caller was
+// authenticated as, never its name or a value of the request.
+func (c webAuthnTenantClients) callerHandle(ctx context.Context) ([]byte, bool) {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if c.inProcess == nil || identity == nil || identity.TenantID == "" || identity.TenantID != c.tenantID {
+		return nil, false
+	}
+	userID := auth.SubjectFromIdentity(identity).UserID
+	if userID == 0 {
+		return nil, false
+	}
+	return xkmswebauthn.HandleFromUserID(userID), true
+}
+
+// ownerContext returns the context the caller's own passkeys are reached with
+// once ownership was checked: the relying party's tenant and no principal, so
+// the calls made with it run in process.
+func (c webAuthnTenantClients) ownerContext(ctx context.Context) context.Context {
+	return qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, c.tenantID), nil)
 }
 
 // users returns the user client of the tenant's user store.
@@ -819,14 +848,87 @@ func (s *webAuthnTenantKVStore) PutAllIfAllUnchanged(ctx context.Context, guards
 	return store.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
+// webAuthnTenantUserStore is a tenant's WebAuthn user store. A user it returns
+// carries the user's passkeys. The user record is always read as the caller, so
+// go-qrdb decides who reads it; the passkeys that come with the caller's own
+// record are the caller's own and are read in process.
+type webAuthnTenantUserStore struct {
+	xkmswebauthn.UserStore
+	records qrdbtransport.UserClient
+	clients webAuthnTenantClients
+}
+
+// TenantID returns the tenant this store looks users up in.
+func (s *webAuthnTenantUserStore) TenantID() string { return s.clients.tenantID }
+
+// own returns the caller's own user when lookup, run as the caller, answers the
+// caller's own record, and nil otherwise. The caller then makes the plain call,
+// which reports what stood in the way.
+func (s *webAuthnTenantUserStore) own(ctx context.Context, lookup func(ctx context.Context) (*qrdbtransport.User, error)) (xkmswebauthn.User, error) {
+	handle, ok := s.clients.callerHandle(ctx)
+	if !ok {
+		return nil, nil
+	}
+	record, err := lookup(ctx)
+	if err != nil || record == nil || !bytes.Equal(xkmswebauthn.HandleFromUserID(record.ID), handle) {
+		return nil, nil
+	}
+	return s.UserStore.GetByID(s.clients.ownerContext(ctx), handle)
+}
+
+// GetByID returns the user with the handle userID.
+func (s *webAuthnTenantUserStore) GetByID(ctx context.Context, userID []byte) (xkmswebauthn.User, error) {
+	if handle, ok := s.clients.callerHandle(ctx); ok && bytes.Equal(handle, userID) {
+		user, err := s.own(ctx, func(ctx context.Context) (*qrdbtransport.User, error) {
+			id, err := xkmswebauthn.UserIDFromHandle(userID)
+			if err != nil {
+				return nil, err
+			}
+			return s.records.GetUser(ctx, id)
+		})
+		if user != nil || err != nil {
+			return user, err
+		}
+	}
+	return s.UserStore.GetByID(ctx, userID)
+}
+
+// GetByEmail returns the user with the given email address.
+func (s *webAuthnTenantUserStore) GetByEmail(ctx context.Context, email string) (xkmswebauthn.User, error) {
+	user, err := s.own(ctx, func(ctx context.Context) (*qrdbtransport.User, error) {
+		return s.records.GetUserByEmail(ctx, s.clients.tenantID, email)
+	})
+	if user != nil || err != nil {
+		return user, err
+	}
+	return s.UserStore.GetByEmail(ctx, email)
+}
+
+// GetByUsername returns the user with the given username.
+func (s *webAuthnTenantUserStore) GetByUsername(ctx context.Context, username string) (xkmswebauthn.User, error) {
+	user, err := s.own(ctx, func(ctx context.Context) (*qrdbtransport.User, error) {
+		return s.records.GetUserByUsername(ctx, s.clients.tenantID, username)
+	})
+	if user != nil || err != nil {
+		return user, err
+	}
+	return s.UserStore.GetByUsername(ctx, username)
+}
+
 // webAuthnTenantCredentials confines a credential store to the passkeys of
 // one tenant's users. The node's client keeps every tenant's credentials in
 // one keyspace, under the credential ID alone, so a credential belongs to a
 // tenant only through its owner: one whose owner is not a user of the tenant
 // is reported as not found.
+//
+// A passkey is this service's own record, so the store decides about a caller's
+// own passkeys itself: a caller who is a user of the tenant reaches the
+// passkeys of that account in process, after the owner was compared. Any other
+// call with a principal is go-qrdb's to decide, on the node's client.
 type webAuthnTenantCredentials struct {
 	xkmssdk.WebAuthnCredentialStore
-	users xkmswebauthn.UserStore
+	users   xkmswebauthn.UserStore
+	clients webAuthnTenantClients
 }
 
 // ownsUser reports whether userID names a user of the store's tenant.
@@ -840,22 +942,71 @@ func (s *webAuthnTenantCredentials) ownsUser(ctx context.Context, userID []byte)
 	return true, nil
 }
 
-// GetByUserID returns the passkeys of a user of the tenant, and none for any
-// other user.
-func (s *webAuthnTenantCredentials) GetByUserID(ctx context.Context, userID []byte) ([]*xkmssdk.WebAuthnCredential, error) {
-	owned, err := s.ownsUser(ctx, userID)
-	if err != nil {
-		return nil, err
+// caller returns the handle of the user of the tenant behind ctx and the
+// context that user's own passkeys are reached with. A nil handle is a call
+// the owner rule does not cover.
+func (s *webAuthnTenantCredentials) caller(ctx context.Context) ([]byte, context.Context, error) {
+	handle, ok := s.clients.callerHandle(ctx)
+	if !ok {
+		return nil, ctx, nil
 	}
-	if !owned {
-		return []*xkmssdk.WebAuthnCredential{}, nil
+	own := s.clients.ownerContext(ctx)
+	owned, err := s.ownsUser(own, handle)
+	if err != nil || !owned {
+		return nil, ctx, err
 	}
-	return s.WebAuthnCredentialStore.GetByUserID(ctx, userID)
+	return handle, own, nil
 }
 
-// GetByCredentialID returns the passkey when its owner is a user of the
-// tenant.
-func (s *webAuthnTenantCredentials) GetByCredentialID(ctx context.Context, credID []byte) (*xkmssdk.WebAuthnCredential, error) {
+// forUser returns the context the passkeys of userID are reached with: the
+// owner's when the caller is that user, and ctx itself for any other call.
+func (s *webAuthnTenantCredentials) forUser(ctx context.Context, userID []byte) (context.Context, error) {
+	if handle, ok := s.clients.callerHandle(ctx); !ok || !bytes.Equal(handle, userID) {
+		return ctx, nil
+	}
+	_, scoped, err := s.caller(ctx)
+	return scoped, err
+}
+
+// find returns the passkey credID, the context it is reached with, and whether
+// it is the caller's own by the owner of the stored record. A user of the
+// tenant who may read neither it nor other users' passkeys gets the same
+// ErrCredentialNotFound whether or not the passkey exists.
+func (s *webAuthnTenantCredentials) find(ctx context.Context, credID []byte) (*xkmssdk.WebAuthnCredential, context.Context, bool, error) {
+	handle, own, err := s.caller(ctx)
+	if err != nil {
+		return nil, ctx, false, err
+	}
+	if handle != nil {
+		cred, ownErr := s.WebAuthnCredentialStore.GetByCredentialID(own, credID)
+		if ownErr == nil && bytes.Equal(cred.UserID, handle) {
+			return cred, own, true, nil
+		}
+		if ownErr != nil && !errors.Is(ownErr, xkmswebauthn.ErrCredentialNotFound) {
+			return nil, ctx, false, ownErr
+		}
+	}
+	cred, err := s.tenantCredential(ctx, credID)
+	if handle != nil && qrdbDenied(err) {
+		err = xkmswebauthn.ErrCredentialNotFound
+	}
+	if err != nil {
+		return nil, ctx, false, err
+	}
+	return cred, ctx, false, nil
+}
+
+// qrdbDenied reports whether err is go-qrdb's refusal of the caller, as opposed
+// to a call that failed.
+func qrdbDenied(err error) bool {
+	var rbacDenied *qrdbsdk.PermissionDeniedError
+	var abacDenied *qrdbsdk.ABACPolicyDeniedError
+	return errors.As(err, &rbacDenied) || errors.As(err, &abacDenied)
+}
+
+// tenantCredential reads the passkey credID with ctx when its owner is a user
+// of the tenant.
+func (s *webAuthnTenantCredentials) tenantCredential(ctx context.Context, credID []byte) (*xkmssdk.WebAuthnCredential, error) {
 	cred, err := s.WebAuthnCredentialStore.GetByCredentialID(ctx, credID)
 	if err != nil {
 		return nil, err
@@ -870,36 +1021,92 @@ func (s *webAuthnTenantCredentials) GetByCredentialID(ctx context.Context, credI
 	return cred, nil
 }
 
-// Update refreshes a passkey of the tenant.
-func (s *webAuthnTenantCredentials) Update(ctx context.Context, cred *xkmssdk.WebAuthnCredential) error {
-	if cred != nil && len(cred.ID) > 0 {
-		if _, err := s.GetByCredentialID(ctx, cred.ID); err != nil {
+// Save stores a new passkey. A caller adds one to the caller's own account; a
+// credential ID that is already stored is refused whoever owns it.
+func (s *webAuthnTenantCredentials) Save(ctx context.Context, cred *xkmssdk.WebAuthnCredential) error {
+	if cred != nil {
+		var err error
+		if ctx, err = s.forUser(ctx, cred.UserID); err != nil {
 			return err
 		}
+	}
+	return s.WebAuthnCredentialStore.Save(ctx, cred)
+}
+
+// GetByUserID returns the passkeys of a user of the tenant, and none for any
+// other user.
+func (s *webAuthnTenantCredentials) GetByUserID(ctx context.Context, userID []byte) ([]*xkmssdk.WebAuthnCredential, error) {
+	ctx, err := s.forUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	owned, err := s.ownsUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !owned {
+		return []*xkmssdk.WebAuthnCredential{}, nil
+	}
+	return s.WebAuthnCredentialStore.GetByUserID(ctx, userID)
+}
+
+// GetByCredentialID returns the passkey when its owner is a user of the
+// tenant and the caller may read it.
+func (s *webAuthnTenantCredentials) GetByCredentialID(ctx context.Context, credID []byte) (*xkmssdk.WebAuthnCredential, error) {
+	cred, _, _, err := s.find(ctx, credID)
+	return cred, err
+}
+
+// forUpdate returns the context the stored passkey cred names is changed with.
+// The owner of the stored record decides, and an update never moves the
+// caller's own passkey to another account.
+func (s *webAuthnTenantCredentials) forUpdate(ctx context.Context, cred *xkmssdk.WebAuthnCredential) (context.Context, error) {
+	if cred == nil || len(cred.ID) == 0 {
+		return ctx, nil
+	}
+	stored, scoped, own, err := s.find(ctx, cred.ID)
+	if err != nil {
+		return nil, err
+	}
+	if own && !bytes.Equal(stored.UserID, cred.UserID) {
+		return nil, xkmswebauthn.ErrCredentialOwnerMismatch
+	}
+	return scoped, nil
+}
+
+// Update refreshes a passkey of the tenant.
+func (s *webAuthnTenantCredentials) Update(ctx context.Context, cred *xkmssdk.WebAuthnCredential) error {
+	ctx, err := s.forUpdate(ctx, cred)
+	if err != nil {
+		return err
 	}
 	return s.WebAuthnCredentialStore.Update(ctx, cred)
 }
 
 // UpdateSignCount refreshes the sign counter of a passkey of the tenant.
 func (s *webAuthnTenantCredentials) UpdateSignCount(ctx context.Context, cred *xkmssdk.WebAuthnCredential, checked uint32) error {
-	if cred != nil && len(cred.ID) > 0 {
-		if _, err := s.GetByCredentialID(ctx, cred.ID); err != nil {
-			return err
-		}
+	ctx, err := s.forUpdate(ctx, cred)
+	if err != nil {
+		return err
 	}
 	return s.WebAuthnCredentialStore.UpdateSignCount(ctx, cred, checked)
 }
 
 // Delete removes a passkey of the tenant.
 func (s *webAuthnTenantCredentials) Delete(ctx context.Context, credID []byte) error {
-	if _, err := s.GetByCredentialID(ctx, credID); err != nil {
+	_, scoped, _, err := s.find(ctx, credID)
+	if err != nil {
 		return err
 	}
-	return s.WebAuthnCredentialStore.Delete(ctx, credID)
+	return s.WebAuthnCredentialStore.Delete(scoped, credID)
 }
 
 // DeleteByUserID removes the passkeys of a user of the tenant.
 func (s *webAuthnTenantCredentials) DeleteByUserID(ctx context.Context, userID []byte) error {
+	ctx, err := s.forUser(ctx, userID)
+	if err != nil {
+		return err
+	}
 	owned, err := s.ownsUser(ctx, userID)
 	if err != nil || !owned {
 		return err
