@@ -187,6 +187,8 @@ row has not landed is not registered, and its documents are refused by name.
 | `role` | string | required | The name of a stored role of the tenant, built-in or not; deploy grants its RBAC to the service identity. A plugin instance's role is the role of its grant ([capability grant](../plugin-capabilities/engineering.md)) | `services` |
 | `ports` | list of `{name, port, protocol}` | empty | `name` a DNS label unique in the list; `port` 1 to 65535; `protocol` `TCP` or `UDP`, default `TCP` | `services` |
 | `policies` | list of policy names | empty | Each names a stored policy document of this tenant; a name that does not resolve fails the deploy | `services` |
+| `declarations` | list of declaration digests | empty | Each is the digest of a signed declaration (go-xkms `manifest-declarations`). The list is bound into the descriptor digest; a declaration not listed is not attached to the release | `application-manifest-claims` |
+| `manifestPolicy` | `{callers, callees, nodes}` | absent | Each member is the name of a stored manifest policy of this tenant; a name that does not resolve fails the deploy. `callers` and `callees` are the call policy; `nodes` constrains placement | `manifest-call-policy`, `manifest-placement` |
 
 A service with `scale.replicas` 0 is deployed and stopped.
 
@@ -322,8 +324,9 @@ agent.
 ### 4.7 Unit runtime contract
 
 Every unit, of class `process` or `container`, native or Pod, first party or
-not, receives the same three endpoints from the node agent and nothing else
-from the host. This is the whole interface between a unit and its node; it is
+not, receives the same three endpoints from the node agent, the inspection
+bundle while its tenant has inspection switched on, and nothing else from the
+host. This is the whole interface between a unit and its node; it is
 stated here once (rows `unit-supervision`, `unit-process-class`,
 `unit-identity`).
 
@@ -331,6 +334,7 @@ stated here once (rows `unit-supervision`, `unit-process-class`,
 |---|---|---|
 | Notify socket | A Unix datagram socket named in the unit's environment | The unit writes its readiness line and its watchdog reports to it; `supervision.watchdogSeconds` reads them |
 | Identity files | The instance's key, certificate and trust bundle | At the path, under the file names and with the renewal the workload identity contract fixes ([go-xkms workload identity](https://github.com/automate-the-things/go-xkms/blob/main/docs/workload-identity/engineering.md)) |
+| Inspection bundle | The tenant's inspection authority certificate, as a file of its own beside the identity files, present only while the tenant has inspection switched on for the unit (`traffic-inspection`). It holds no key and is never added to the trust bundle | The unit accepts an inspected outside host's certificate because it chains to this file; a host that is not inspected (the bypass list, a destination outside the tenant's document) presents its own certificate, which the unit checks against the roots it already uses for outside hosts, as with inspection off. The node agent places the file when inspection is switched on and removes it when it is switched off, and at once, with no wait for a refresh, when a control-plane member tells it on the node link that the tenant's inspection authority is destroyed |
 | Host socket | A Unix socket, one per unit, served by the node agent | The only path from a unit to the host API. The unit connects with mutual TLS under its own identity; the SDK client reads the socket path and the identity files from the unit's environment |
 
 A unit holds no other credential for the host and no in-process handle on it:
@@ -443,6 +447,7 @@ manifest lists the releases a cluster may run.
 | `identity` | The SPIFFE ID and the serial of its current certificate |
 | `launchMeasurements` | One per container start, in order |
 | `attestationResult` | The identifier of the node attestation result its identity was issued on (row `unit-identity`) |
+| `manifestHead` | The digest of the attestation manifest head in force for the instance, as go-xkms issued it (row `unit-manifest-claims`) |
 | `ready` | Whether the instance is registered; without probes, true once every `main` and `sidecar` container runs |
 | `labels` | The metadata labels of the service |
 
