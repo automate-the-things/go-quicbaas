@@ -181,6 +181,9 @@ func (a *qrdbABACSync) allPolicies(ctx context.Context) (all []*iam.Policy, seal
 			return nil, nil, err
 		}
 		for _, t := range tenants {
+			if t.Provisioning != nil {
+				continue // its creation has not finished
+			}
 			tenantIDs[t.ID] = struct{}{}
 		}
 	}

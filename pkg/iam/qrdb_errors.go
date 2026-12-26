@@ -32,6 +32,7 @@ import (
 //	*EntitlementError                 → ErrForbidden  (403)
 //	ErrSharedBarrierImmutable         → ErrForbidden  (403)
 //	ErrTenantExists                   → ErrAlreadyExists (409)
+//	*TenantDeletedError               → ErrConflict   (409)
 //	ErrTenantMissing                  → ErrNotFound   (404)
 //	ErrMigrationInProgress            → ErrConflict   (409)
 //	ErrMigrationSourceNotNone         → ErrConflict   (409)
@@ -54,6 +55,12 @@ func mapQRDBTenantError(op string, err error) error {
 	}
 	if errors.Is(err, qrdbsdk.ErrTenantExists) {
 		return &dberrors.QBError{Code: dberrors.ErrAlreadyExists, Op: op, Err: err}
+	}
+	// Checked before ErrTenantMissing: an ID the engine has retired can never
+	// be created again, which is a conflict and not a missing tenant.
+	var deleted *qrdbsdk.TenantDeletedError
+	if errors.As(err, &deleted) {
+		return &dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: err}
 	}
 	if errors.Is(err, qrdbsdk.ErrTenantMissing) {
 		return &dberrors.QBError{Code: dberrors.ErrNotFound, Op: op, Err: err}

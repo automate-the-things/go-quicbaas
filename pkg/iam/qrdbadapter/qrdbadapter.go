@@ -51,6 +51,7 @@ import (
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -344,8 +345,12 @@ func (a *RoleAdapter) verifyCanonicalRole(ctx context.Context, tenantID string, 
 
 // undoSeed removes the roles a failed seeding run created and returns the
 // error the run reports: seedErr, or an *iam.RoleSeedCleanupError carrying it
-// when some of those roles could not be removed.
+// when some of those roles could not be removed. Under
+// tenantctx.CallerCleansUp the roles stay for CreateTenant to remove.
 func (a *RoleAdapter) undoSeed(ctx context.Context, tenantID string, created []*qrdbsdk.Role, seedErr error) error {
+	if tenantctx.CallerCleansUp(ctx) {
+		return seedErr
+	}
 	if err := a.deleteRoles(ctx, tenantID, created); err != nil {
 		return &iam.RoleSeedCleanupError{TenantID: tenantID, Seed: seedErr, Cleanup: err}
 	}

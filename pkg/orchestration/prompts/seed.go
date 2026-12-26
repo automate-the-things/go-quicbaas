@@ -19,6 +19,8 @@ import (
 	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // SeedAuthor authors every copy a tenant is seeded with.
@@ -189,8 +191,12 @@ func (s *Seeder) systemBody(ctx context.Context, ref Ref) (string, error) {
 
 // undo deletes what a failed seed wrote. A record that will not delete is
 // joined onto the cause rather than hidden, so the operator learns the
-// tenant was left partly seeded.
+// tenant was left partly seeded. Under tenantctx.CallerCleansUp the records
+// stay: the tenant creation purges them, unless a retry already relies on them.
 func (s *Seeder) undo(ctx context.Context, created []Ref, failure *SeedError) error {
+	if tenantctx.CallerCleansUp(ctx) {
+		return failure
+	}
 	for _, ref := range created {
 		if err := s.store.Delete(ctx, ref); err != nil {
 			failure.Cause = errors.Join(failure.Cause, err)
