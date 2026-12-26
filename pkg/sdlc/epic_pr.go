@@ -58,10 +58,11 @@ func EpicBranch(epic IssueRef) (string, error) {
 }
 
 // RenderEpicPRBody renders the epic PR body (SF-TR-05): the Closes lines for
-// the epic and its members, sorted ascending and deduplicated; the docs files
-// changed (paths under docs/ or ending .md), sorted and deduplicated; and the
-// open questions, numbered. An empty section reads "None.". The input is not
-// modified, and the same input renders byte-identical.
+// the epic and its members, sorted ascending and deduplicated; the epic's
+// plan; the docs files changed (paths under docs/ or ending .md), sorted and
+// deduplicated; and the open questions, numbered. An empty section reads
+// "None.". The input is not modified, and the same input renders
+// byte-identical.
 func RenderEpicPRBody(in EpicPRInput) string {
 	var b strings.Builder
 
@@ -73,6 +74,8 @@ func RenderEpicPRBody(in EpicPRInput) string {
 	for _, n := range closes {
 		b.WriteString("Closes #" + strconv.Itoa(n) + "\n")
 	}
+
+	b.WriteString("\n## Plan\n\n" + epicPlanLink(in.Epic.Number, in.HeadSHA) + "\n")
 
 	b.WriteString("\n## Docs changed\n\n")
 	docs := epicDocsChanged(in.ChangedPaths)
@@ -97,6 +100,21 @@ func RenderEpicPRBody(in EpicPRInput) string {
 		b.WriteString("None.\n")
 	}
 	return b.String()
+}
+
+// epicPlanLink links the epic's plan at the head commit. A forge resolves a
+// relative link in a pull request against the pull request's own address, so
+// the link climbs to the repository and names the blob, as GitHub serves it.
+// Without a head there is nothing to link, and the path stands alone.
+func epicPlanLink(epic int, head string) string {
+	if epic <= 0 {
+		return "None."
+	}
+	path := PlanPath(epic)
+	if head == "" {
+		return path
+	}
+	return "[" + path + "](../blob/" + head + "/" + path + ")"
 }
 
 // epicCloses returns the positive issue numbers of the epic and its members,

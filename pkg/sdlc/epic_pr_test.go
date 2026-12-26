@@ -77,6 +77,8 @@ func TestSF_TR_05_EpicPRBody(t *testing.T) {
 		"Closes #1694\n" +
 		"Closes #2362\n" +
 		"Closes #2400\n" +
+		"\n## Plan\n\n" +
+		"docs/plans/2362.md\n" +
 		"\n## Docs changed\n\n" +
 		"- README.md\n" +
 		"- docs/images/flow.svg\n" +
@@ -103,12 +105,30 @@ func TestSF_TR_05_EpicPRBody(t *testing.T) {
 	}
 	wantEmpty := "## Closes\n\n" +
 		"Closes #7\n" +
+		"\n## Plan\n\n" +
+		"docs/plans/7.md\n" +
 		"\n## Docs changed\n\n" +
 		"None.\n" +
 		"\n## Open questions\n\n" +
 		"None.\n"
 	if got := RenderEpicPRBody(empty); got != wantEmpty {
 		t.Fatalf("RenderEpicPRBody(empty) =\n%s\nwant\n%s", got, wantEmpty)
+	}
+}
+
+// The body links the epic's plan at the head commit. A path alone would
+// resolve against the pull request's own address, so the link climbs to the
+// repository first.
+func TestRenderEpicPRBody_LinksThePlan(t *testing.T) {
+	in := epicBodyInput()
+	in.HeadSHA = "a1b2c3"
+	want := "\n## Plan\n\n[docs/plans/2362.md](../blob/a1b2c3/docs/plans/2362.md)\n\n## Docs changed\n"
+	if got := RenderEpicPRBody(in); !strings.Contains(got, want) {
+		t.Fatalf("RenderEpicPRBody =\n%s\nwant it to hold\n%s", got, want)
+	}
+	in.Epic.Number = 0
+	if got := RenderEpicPRBody(in); !strings.Contains(got, "\n## Plan\n\nNone.\n") {
+		t.Fatalf("RenderEpicPRBody without an epic number =\n%s\nwant no plan", got)
 	}
 }
 

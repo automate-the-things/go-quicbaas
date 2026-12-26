@@ -42,6 +42,8 @@ type ArtifactStage string
 const (
 	// StageIssue is the issue the work starts from.
 	StageIssue ArtifactStage = "issue"
+	// StagePlan is the epic's plan, in the first commit of its branch.
+	StagePlan ArtifactStage = "plan"
 	// StageBranch is the branch the work is cut on.
 	StageBranch ArtifactStage = "branch"
 	// StageCommit is the worker's signed commit.
@@ -77,6 +79,7 @@ func (b *ProjectBinding) ArtifactChain() []ChainLink {
 	_, counting := b.CountingReviewer()
 	return []ChainLink{
 		{Stage: StageIssue, Setting: "readiness", Enabled: b.Readiness.RequireAcceptanceCriteria && !b.Readiness.SkipDependencies},
+		{Stage: StagePlan, Setting: "profile", Enabled: b.Profile == ProfileAINative},
 		{Stage: StageBranch, Setting: "strategy", Enabled: true},
 		{Stage: StageCommit, Setting: "worker", Enabled: true},
 		{Stage: StageVerification, Setting: "verification", Enabled: len(b.Verification) > 0},

@@ -28,10 +28,11 @@ spec `EpicPullRequestSpec` builds:
 
 - **Head and base.** The head is the epic branch. The spec is refused unless a
   base is named and a backup ref holds the head.
-- **Body** (`RenderEpicPRBody`, SF-TR-05). It has three sections. The first
+- **Body** (`RenderEpicPRBody`, SF-TR-05). It has four sections. The first
   holds the Closes lines for the epic and its members, sorted and
-  deduplicated. The second lists the docs files changed: paths under `docs/`
-  or ending `.md`, sorted and deduplicated. The third numbers the open
+  deduplicated. The second links the epic's plan, `docs/plans/<n>.md`, at the
+  head commit. The third lists the docs files changed: paths under `docs/`
+  or ending `.md`, sorted and deduplicated. The fourth numbers the open
   questions. An empty section reads `None.`, and the same input always
   renders the same bytes.
 - **Draft** (`EpicPRIsDraft`). The pull request stays draft until it is
