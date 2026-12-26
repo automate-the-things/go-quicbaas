@@ -670,7 +670,7 @@ func (s *reviewRun) checkSeat(seat ReviewerProfile) error {
 		(family == "" || slices.Contains(s.agents.authorFamilies, family)) {
 		return &ReviewerNotIndependentError{ProjectID: s.binding.ProjectID, Family: family}
 	}
-	if currentInference().RefusesReview(family) {
+	if currentInference().refusesReview(family) {
 		return &ReviewerFamilyRefusedError{ProjectID: s.binding.ProjectID, Agent: seat.Agent, Family: family}
 	}
 	return nil
@@ -967,16 +967,32 @@ func (s *reviewRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 // configures. The spawn names the Agent, which supplies that same model, and a
 // local model presents no provider credential, so the spawn skips the account
 // pool (orchestration.SpawnNeedsNoAccount).
+//
+// THE SEAT'S ENDPOINT IS HONORED OR THE SPAWN IS REFUSED. The seat was
+// checked against its Agent and the inference configuration when it was
+// bound, and either can change after: a stored endpoint whose provider is no
+// longer local, or whose Agent no longer runs the provider's reviewer
+// backend, would otherwise review on whatever the node configures under the
+// pinned model's name. A seat that reviews on a local model and carries no
+// endpoint is refused for the same reason (SeatEndpointMismatchError).
 func placeReviewer(req *orchestration.SpawnSessionRequest, seat ReviewerConfig, agent orchestration.Agent) error {
 	if affinity := strings.TrimSpace(seat.HostAffinity); affinity != "" {
 		req.HostAffinity = affinity
 		req.HostAffinityStrict = true
 	}
+	endpoint := strings.TrimSpace(seat.Endpoint)
 	local, ok := currentInference().localReviewProvider(agent)
+	if ok != (endpoint != "") {
+		agentID := agent.ID
+		if agentID == "" {
+			agentID = strings.TrimSpace(seat.Agent)
+		}
+		return &SeatEndpointMismatchError{Seat: seat.Name, Agent: agentID, Model: agent.Model, HasEndpoint: endpoint != ""}
+	}
 	if !ok {
 		return nil
 	}
-	config, err := opencodeProviderConfig(local, seat.Endpoint, agent.Model)
+	config, err := opencodeProviderConfig(local, endpoint, agent.Model)
 	if err != nil {
 		return err
 	}

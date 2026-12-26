@@ -136,7 +136,7 @@
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/testutil/nsswrapper
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/models
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/version
-1.0 github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference
+1.0 github.com/jeremyhahn/go-quicbaas/pkg/inference
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/database
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/initmarker
 1.0 github.com/jeremyhahn/go-quicbaas/pkg/util/httpbody

@@ -34,10 +34,10 @@ const Kind = "okta"
 // from each call's input and is used for that call only. Its HTTP client is
 // the one the host passes to NewServer; it builds none of its own.
 //
-// OnboardTenant and Health are served. OffboardTenant and VerifyLogin are
-// refused with codes.Unimplemented until the row's later slices
-// (docs/plans/3808.md slices 5 and 6); today an Okta login is verified by the
-// host's generic OIDC federation flow.
+// OnboardTenant, OffboardTenant and Health are served. VerifyLogin is refused
+// with codes.Unimplemented until the row's login slice (docs/plans/3808.md
+// slice 6); today an Okta login is verified by the host's generic OIDC
+// federation flow.
 type Server struct {
 	idpv1.UnimplementedIdentityProviderServer
 
@@ -96,7 +96,7 @@ func (s *Server) OnboardTenant(ctx context.Context, req *idpv1.OnboardTenantRequ
 		if !ok || id == "" {
 			return nil, status.Errorf(codes.Internal, "okta: onboard tenant %q in org %q: group %q has no Okta ID", req.GetTenantId(), req.GetOrg(), g.Name)
 		}
-		resp.Groups = append(resp.Groups, &idpv1.ProvisionedGroup{Name: g.Name, Id: id})
+		resp.Groups = append(resp.Groups, &idpv1.ProvisionedGroup{Name: g.Name, Id: id, Existed: result.ExistingGroups[g.Name]})
 	}
 	return resp, nil
 }

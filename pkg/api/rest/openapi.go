@@ -51,8 +51,8 @@ var openAPIMethods = map[string]string{
 	// LOCK and UNLOCK (the OpenTofu http state backend) have no OpenAPI
 	// 3.0 operation; the path item records them under specification
 	// extension keys, so the document still names every route.
-	MethodLock:   "x-quicbaas-lock",
-	MethodUnlock: "x-quicbaas-unlock",
+	methodLock:   "x-quicbaas-lock",
+	methodUnlock: "x-quicbaas-unlock",
 }
 
 type openAPIDoc struct {

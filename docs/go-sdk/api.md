@@ -2694,6 +2694,32 @@ MCP**. Two transports need more:
 Both are upstream go-qrdb gaps. File them against go-qrdb rather than working
 around them downstream.
 
+## Engine profiles
+
+An engine profile gives the orchestration engine one kind of work: its task
+sources, validators, job runners, hooks, prompts, workflow definitions and
+account providers. It is not the "SDLC profile" of `docs/sdlc`, which is one
+project's artifact-chain setting. Implement `quicbaas.Profile` and compose it:
+
+```go
+srv, err := quicbaas.NewServer(cfg, quicbaas.WithProfile(opsProfile))
+```
+
+`WithProfile` is repeatable. Profiles register before the engine starts, start
+after it and before interrupted jobs are recovered, and stop in reverse order.
+What `Registrations` returns is added to process-wide registries once, so it
+must read the profile's live state and hold none.
+
+The server records a profile's name in the platform store before it starts it.
+A server that finds a recorded profile it was not composed with refuses to
+start with `*ProfileNotComposedError`: without that profile, a project it uses
+would look free to delete. Turn a profile off with its `Enabled` method, and
+keep it composed. A profile that is off registers and starts nothing, and its
+`InUseChecker` and `Modules` are still served.
+
+A server serves one project-in-use checker. The SDLC module brings one today,
+so a server with a node refuses another profile's checker at start.
+
 ## Embedded server lifecycle
 
 `Start()` does **not** unwind on failure. It returns at the first component
@@ -2734,6 +2760,20 @@ if errors.As(err, &unsupported) {
     // lists the accepted names.
 }
 ```
+
+## Inference provider re-exports (`sdk/go/inference`)
+
+`sdk/go/inference` serves an inference provider adapter that may import only
+the quicbaas SDK.
+
+| Package | Re-exports | Upstream |
+|---|---|---|
+| `sdk/go/inference` | Types: `APIInferenceBackend`, `Factory`, `Registry`, `Role`, `FinishReason`, `Capability`, `Model`, `Message`, `Tool`, `GenerateRequest`, `Usage`, `GenerateResponse`, `GenerateChunk`, `SecretRef`, `Config`, `ProviderNotRegisteredError`, `ProviderAlreadyRegisteredError`, `InvalidProviderConfigError` | go-quicbaas `pkg/inference` |
+| `sdk/go/inference` | Constants and errors: `RoleSystem`, `RoleUser`, `RoleAssistant`, `RoleTool`, `FinishReasonStop`, `FinishReasonLength`, `FinishReasonToolUse`, `FinishReasonError`, `CapabilityTools`, `CapabilityVision`, `CapabilityThinking`, `CapabilityStreaming`, `ErrProviderNotRegistered`, `ErrProviderAlreadyRegistered`, `ErrInvalidProviderConfig`, `ErrNilFactory`, `ErrEmptyProvider` | go-quicbaas `pkg/inference` |
+| `sdk/go/inference` | Functions and the registry: `NewRegistry`, `Register`, `MustRegister`, `Create`, `Providers`, `Default` | go-quicbaas `pkg/inference` |
+
+An adapter registered through it is found by the server that links it.
+quicbaas ships no provider adapter.
 
 ## Tenant context re-exports (`sdk/go/tenantctx`)
 

@@ -641,6 +641,36 @@ var (
 		Err:  &IAMMessageError{Message: "impersonation target resolver not configured"},
 	}
 
+	// ErrAdminAuditLoggerRequired is returned when CreateAssignment or
+	// StartImpersonation is invoked on a manager with no AuditLogger: a
+	// grant is never stored without its audit record, so with no logger
+	// it is not stored at all (#3060, SPEC row audit-record-before-grant).
+	ErrAdminAuditLoggerRequired = &dberrors.QBError{
+		Code: dberrors.ErrInternal,
+		Op:   "iam.admin.audit",
+		Err:  &IAMMessageError{Message: "admin audit logger not configured"},
+	}
+
+	// ErrAdminGrantOutcomeUnconfirmed is returned when the store of an
+	// admin assignment or impersonation session failed and whether the
+	// grant was nevertheless persisted could not be confirmed. The trail
+	// keeps the grant's pending record, uncorrected: the outcome is
+	// indeterminate, and the record says no more than is known.
+	ErrAdminGrantOutcomeUnconfirmed = &dberrors.QBError{
+		Code: dberrors.ErrInternal,
+		Op:   "iam.admin.audit",
+		Err:  &IAMMessageError{Message: "grant store failed and its persisted state could not be confirmed"},
+	}
+
+	// ErrAdminGrantOutcomeUnrecorded is returned when a grant was stored
+	// but the record of its confirmed outcome could not be written. The
+	// grant's pending record names it, so it is never unaudited.
+	ErrAdminGrantOutcomeUnrecorded = &dberrors.QBError{
+		Code: dberrors.ErrInternal,
+		Op:   "iam.admin.audit",
+		Err:  &IAMMessageError{Message: "grant stored but its outcome record could not be written"},
+	}
+
 	// ErrImpersonationSessionNotFound is returned when an impersonation session is not found.
 	ErrImpersonationSessionNotFound = &dberrors.QBError{
 		Code: dberrors.ErrNotFound,
