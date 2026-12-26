@@ -26,7 +26,7 @@ ENV CGO_ENABLED=0 \
 RUN go test -tags integration -c -o /out/merge-result.test ./pkg/sdlc/
 
 # Stage 2: the runtime, git and the suite that drives it.
-FROM alpine:3.24.1
+FROM alpine:3.25.1
 
 LABEL maintainer="Jeremy Hahn"
 LABEL description="QuicBaaS merge-result snapshot integration test runner"
