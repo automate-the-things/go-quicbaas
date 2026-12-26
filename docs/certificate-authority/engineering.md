@@ -60,6 +60,13 @@ key usages and SAN rules are go-xkms's and are documented once there:
 - [Certificate types](../../../go-xkms/docs/ca/certificate-types.md)
 - [CA configuration](../../../go-xkms/docs/ca/configuration.md)
 
+The usage of an issue request names a go-xkms profile and adds none:
+`client` is the `client` profile, `server` the `server` profile, and `both`
+the `tls-peer` profile (server and client authentication). `both` never
+issues a server-only certificate. Where the pinned go-xkms release does not
+carry `tls-peer`, `both` is refused with a typed error until the pin does.
+An unknown usage is refused; it does not fall back to `server`.
+
 Who creates a private key, and where, is QuicBaaS's own rule:
 [key-custody.md](key-custody.md).
 
