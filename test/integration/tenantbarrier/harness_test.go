@@ -54,12 +54,13 @@
 // located by QUICBAAS_BINARY) through the cli package's runner.
 //
 // Identity model (owner decision): the system-admin bearer (helpers.AuthPIV)
-// is a CONTROL-PLANE identity — it provisions tenants and may READ any
-// tenant barrier's status, but it is DENIED every tenant-barrier mutation
-// (init/unseal/unseal-share/seal). All barrier lifecycle writes are performed
-// under a tenant-admin bearer minted via helpers.AuthTenantAdmin, matching
-// the locked architecture where tenant admins self-bootstrap their own
-// barriers.
+// is a CONTROL-PLANE identity — it provisions tenants, and it is DENIED
+// every tenant-barrier mutation (init/unseal/unseal-share/seal). With
+// authorization on, the node refuses it a tenant barrier's status as well:
+// go-qrdb registers the tenant_barrier permissions tenant-only. All barrier
+// lifecycle writes, and the status reads, are performed under a tenant-admin
+// bearer minted via helpers.AuthTenantAdmin, matching the locked architecture
+// where tenant admins self-bootstrap their own barriers.
 //
 // Volume-pool availability is detected at runtime by attempting a passphrase
 // init against a probe tenant and checking for the canonical "volume pool not
