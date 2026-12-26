@@ -1565,6 +1565,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			}
 		}
 
+		// Close the vector service before anything that holds its storage: it
+		// refuses new operations, cancels the background compactions and
+		// index rebuilds, and waits for them within ctx. A job that outlives
+		// this step would read a closed store.
+		if closer, ok := s.vectorService.(service.VectorServiceCloser); ok {
+			s.logger.Info("Shutting down vector service...")
+			if err := closer.Close(ctx); err != nil {
+				errs = append(errs, err)
+				s.logger.WithError(err).Error("Failed to shutdown vector service")
+			} else {
+				s.logger.Info("Vector service shutdown complete")
+			}
+		}
+
 		// Shutdown backend manager (before catalog manager)
 		if s.backendManager != nil {
 			s.logger.Info("Shutting down backend manager...")
