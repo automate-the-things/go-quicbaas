@@ -64,6 +64,40 @@ func (s *Server) SetSealedWindowGate(
 	operational sealedwindow.OperationalProbe,
 	allowlist []string,
 ) {
+	s.sealedListenerProbe = nil
+	s.installSealedGate(probe, operational, allowlist)
+}
+
+// SetSealedWindowListenerGate installs go-qrdb's gate for a listener that
+// exists only while the node is sealed (qrdbserver.SealedWindowListenerMiddleware)
+// in place of the lifetime gate of SetSealedWindowGate. While probe reports
+// sealed it serves the allowlist, including the verbs the lifetime gate keeps
+// for this listener: barrier status, and, until first boot completes, barrier
+// initialization and officer registration. Once probe reports unsealed it
+// refuses every request, because nothing authenticates a caller on this
+// listener.
+//
+// A request holds the probe's admission while it is served, so the gates of
+// one sealed window share one probe, and a handler behind this gate must not
+// be gated by the same probe again.
+//
+// Must be called before Start. A nil probe leaves the gate uninstalled.
+func (s *Server) SetSealedWindowListenerGate(
+	probe qrdbserver.SealedWindowListenerProbe,
+	operational sealedwindow.OperationalProbe,
+	allowlist []string,
+) {
+	s.sealedListenerProbe = probe
+	s.installSealedGate(probe, operational, allowlist)
+}
+
+// installSealedGate stores the gate's probe, allowlist and authentication
+// bypass, and rebuilds the router over them.
+func (s *Server) installSealedGate(
+	probe qrdbserver.SealedWindowProbe,
+	operational sealedwindow.OperationalProbe,
+	allowlist []string,
+) {
 	s.sealedProbe = probe
 	s.sealedAllowlist = allowlist
 

@@ -752,6 +752,10 @@ type Server struct {
 	// the sealed window is being served.
 	sealedWindowFacade service.QuicBaaS
 
+	// sealedWindowGateProbe gates the listeners of the current sealed window
+	// (see sealedListenerProbe). Non-nil only while the window is being served.
+	sealedWindowGateProbe qrdbsdksrv.SealedWindowListenerProbe
+
 	// bootstrapAdminUserID and bootstrapAdminTenantID identify the pending
 	// admin user created by firstBootBootstrap, letting later admin binding
 	// paths find the right user without re-querying the identity store.

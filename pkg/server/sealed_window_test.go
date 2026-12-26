@@ -163,12 +163,6 @@ func TestSealedServicerProxies_FailClosedWhileSealed(t *testing.T) {
 	assert.Equal(t, "sealed", health.Status)
 }
 
-// TestConstantSealedProbe asserts the sealed-phase listeners' probe pins
-// sealed for the listener's whole lifetime.
-func TestConstantSealedProbe(t *testing.T) {
-	assert.True(t, constantSealedProbe{}.IsSealed())
-}
-
 // TestLiveSealedWindowProbe_RefusesAfterUnseal: qrdb's anonymous sealed REST
 // handler, gated by the live probe, serves while the barrier is sealed and
 // answers 503 on every route once it unseals, before the listener is torn
