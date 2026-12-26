@@ -165,12 +165,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Certificate", "GenerateCRL"}:      gapAmbiguous + "xkms.ca.generateCRL",
 	{"quicbaas.Certificate", "GetCABundle"}:      gapAmbiguous + "quicbaas_certificate_chain",
 
-	// --- Crypto ------------------------------------------------------------
-	{"quicbaas.Crypto", "GenerateDataKey"}:        gapNameDrift + "quicbaas_crypto_datakey",
-	{"quicbaas.Crypto", "GenerateWrappedDataKey"}: gapNameDrift + "quicbaas_crypto_datakey_wrapped",
-	{"quicbaas.Crypto", "GenerateHMAC"}:           gapNameDrift + "quicbaas_crypto_hmac",
-	{"quicbaas.Crypto", "GenerateRandom"}:         gapNameDrift + "quicbaas_crypto_random",
-
 	// --- DEK ---------------------------------------------------------------
 	// The path-addressed DEK verbs are retired (owner decision 2026-12-09,
 	// row #1653 R4): the server no longer registers a quicbaas_dek_* tool.
@@ -208,9 +202,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 
 	{"quicbaas.IAM.Policy", "GetEffectivePermissions"}: gapNoTool,
 
-	// --- Object storage ----------------------------------------------------
-	{"quicbaas.ObjectTransfer", "FetchObject"}: gapNameDrift + "quicbaas_object_transfer_fetch",
-
 	// --- OCI registry --------------------------------------------------------
 	// The /v2 distribution exchange carries raw blob and manifest bytes. It is
 	// served over REST, QUIC and gRPC (and Unix through gRPC); MCP tool results
@@ -228,9 +219,8 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Operations", "GetUpgradeStatus"}:     gapNoTool,
 
 	// --- Secrets -----------------------------------------------------------
-	{"quicbaas.Secrets", "ListVersions"}: gapNameDrift + "quicbaas_secrets_versions",
-	{"quicbaas.Secrets", "GetVersion"}:   gapNoTool,
-	{"quicbaas.Secrets", "GetData"}:      gapRefusedOverMCP,
+	{"quicbaas.Secrets", "GetVersion"}: gapNoTool,
+	{"quicbaas.Secrets", "GetData"}:    gapRefusedOverMCP,
 
 	// --- Vector ------------------------------------------------------------
 	{"quicbaas.Vector", "Compact"}:               gapNameDrift + "quicbaas_vector_admin_compact_namespace",
