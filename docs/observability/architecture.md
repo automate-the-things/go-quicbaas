@@ -25,15 +25,16 @@ is alive and not ready. One shared answer would make a supervisor restart it.
 What readiness looks at:
 
 - a standalone node is always ready;
-- a cluster node that reaches its Raft shards through a client is ready when
-  every shard has a leader;
-- a cluster node that runs Raft itself reports ready even when a shard has no
-  leader;
+- a cluster node is ready when every shard has a leader;
 - the seal state is not part of the answer. Ask the
   [barrier](../barrier/user.md) for it.
 
 The three probes are public on REST, on gRPC as one `Health` call and on MCP as
-three tools. On REST and gRPC they also answer while the server is sealed.
+three tools. On REST and gRPC they also answer while the server is sealed. A
+server that starts sealed listens on `server.sealed_bind_host` until it is
+unsealed. The default is `127.0.0.1`, so a probe from another host gets no
+answer until then.
+
 Some subsystems have their own health route, so a failed embedding provider does not make the whole
 node look unready. Those routes need a permission; [api.md](api.md) lists them.
 
@@ -56,10 +57,11 @@ error, so its logs do not mix with command output.
 
 ## Tracing
 
-Only the `quicbaas` command line tool can export traces, and only when it is
-built with the `otel` build tag. The project's build targets and images do not
-set the tag; without it the tracing settings do nothing. The server exports no
-traces. The library `pkg/tracing` exists, and no part of the server uses it.
+Only the `quicbaas` command line tool can set up a trace exporter, and only when
+it is built with the `otel` build tag. The project's build targets and images do
+not set the tag; without it the tracing settings do nothing. Spans are created
+by the REST and gRPC server code, not by the client code, so a command that
+calls a server exports none. The server exports no traces. The library `pkg/tracing` exists, and no part of the server uses it.
 
 ## Alternatives rejected
 
@@ -74,8 +76,8 @@ traces. The library `pkg/tracing` exists, and no part of the server uses it.
 - **Health is public.** It tells anyone who can reach the port whether the node
   is up and ready. The probes share the listener of the REST API and cannot be
   bound apart from it; limit access with the network or a proxy.
-- **Metrics show shape.** Some labels carry tenant, namespace or key
-  identifiers. Any signed-in caller can read them.
+- **Metrics need a login.** They describe the whole node. Let only the scraper
+  reach the route.
 - **Logs are not redacted.** The logger writes each field as it gets it.
 - **Trace export is not encrypted.** The `otlpgrpc` exporter connects without
   TLS. Send it only to a collector on a trusted network.
