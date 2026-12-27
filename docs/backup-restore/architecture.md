@@ -8,7 +8,7 @@
 | Component | Location | Role |
 |---|---|---|
 | CLI `quicbaas backup` | `cmd/quicbaas/backup.go` | Verbs `create`, `list`, `restore`, `delete`, `verify`, `status`; see [cli.md](cli.md). |
-| SDK backup client | `sdk/go/client/backup` | Create, list, restore over every SDK transport; see [api.md](api.md). |
+| SDK backup client | `sdk/go/client/backup` | Create, list, restore, delete and verify over every SDK transport; see [api.md](api.md). |
 | API servers | `pkg/api/rest`, `pkg/api/grpc`, `pkg/api/mcp` | Authorise and call the backup service. |
 | Backup service | `pkg/service/quicbaas.go` (`backupService`) | Maps requests onto the manager; returns `ErrNotImplemented` when no manager runs. |
 | Backup manager | `pkg/backup` (`BackupManager`) | Snapshot, pipeline, object store, scheduler, retention, metrics. |
@@ -27,15 +27,17 @@ implementation that [SPEC](../SPEC.md) row `backup-restore` plans to remove.
 
 ## Create
 
-1. The service reads the backup type from the request (`full` or
-   `incremental`, default `full`). Compression, encryption and the object
+1. The service takes the backup type from the request's `Name`: `incremental`
+   gives an incremental backup, any other name a full one. The gRPC server
+   sets that name from the request's `backup_type`; the SDK's gRPC and Unix
+   transports send no type, so they always ask for a full backup. Compression, encryption and the object
    store come from the node's configuration, not from the request.
 2. The manager names the backup `backup-<uuid>` and iterates every key of the
    store into one snapshot of length-prefixed key/value records. The server
    passes no raft node, so there is one snapshot, shard `0`, with Raft index
    and term `0`. With a raft node the manager makes one snapshot per shard the
-   node reports and records each shard's config-change index and term, or `0`
-   for both when it cannot read them.
+   node reports and records each shard's Raft index and term, or `0` for
+   both when it cannot read them.
 3. Each snapshot gets a SHA-256 checksum over its records.
 4. The whole `Backup` value is JSON-encoded, compressed (`none`, `gzip` or
    `zstd`), then encrypted (`none` or `aes-256-gcm`). The stored object is
@@ -108,8 +110,9 @@ The manager registers these under `quicbaas_backup_`: `backups_total`,
 | Symptom | Cause | Action |
 |---|---|---|
 | `backup store unavailable: no qrdb node is running` | The embedded qrdb node has not started. | Wait for the node, then retry. |
-| Every backup call returns not implemented | `backup.enabled` is false or the manager failed to start. | Check the server log at start-up. |
+| Every backup call returns not implemented | `backup.enabled` is false. | Set it to `true` and restart the node. |
+| The server does not start with `backup.enabled` true | The backup manager could not start, for example because the key is not 32 bytes long or the object store could not be opened. | Read the start-up error and correct the `backup` section. |
 | Backups are not encrypted | `aes-256-gcm` is set without `backup.encryption_key`; the server logs a warning and turns encryption off. | Set a 32-byte key (base64 or raw). |
 | Restore fails to decrypt | The node's key differs from the one the backup was made with. | Restore on a node with the original key. |
 | Checksum mismatch on restore or verify | The stored object changed. | Use another backup. |
-| Backup times out | Large store or slow object store. | Raise `backup.timeout`. |
+| Backup times out | The caller's own timeout ended the request. `backup.timeout` applies to scheduled backups only, and a server runs none. | Raise the client's timeout. |
