@@ -97,19 +97,19 @@ RUN --mount=type=secret,id=goproxy \
     go build -ldflags "-X main.Version=${gosec_version}" -o "${GOBIN}/gosec" github.com/securego/gosec/v2/cmd/gosec; \
     cd /; rm -rf /tmp/gosec; \
     "${GOBIN}/gosec" -version; \
-    # buf, which `make proto-breaking` (a public-surface guard, #3527) runs. The floors only raise:
-    # buf needs a golang.org/x/tools pseudo-version above the floor, and lowering it lowers buf.
+    # buf from source, as gosec. A floor is applied only when buf resolves to an older version: lowering a module lowers buf.
     buf_version="$(pin BUF_VERSION)"; \
     mkdir /tmp/buf; cd /tmp/buf; \
     go mod init build.local/buf; \
     go get "github.com/bufbuild/buf/cmd/buf@${buf_version}"; \
+    floors=""; \
     for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
-        if current="$(go list -m -f '{{.Version}}' "${floor%@*}" 2>/dev/null)" \
-            && [ "$(printf '%s\n%s\n' "${floor#*@}" "$current" | sort -V | head -n 1)" != "${floor#*@}" ]; then \
-            go get "$floor"; \
-        fi; \
+        have="$(go list -m -f '{{.Version}}' "${floor%@*}" 2>/dev/null || :)"; \
+        if [ -n "$have" ] && [ "$(printf '%s\n%s\n' "$have" "${floor#*@}" | sort -V | tail -n 1)" != "$have" ]; then floors="$floors $floor"; fi; \
     done; \
-    go build -ldflags "-s -w" -o "${GOBIN}/buf" github.com/bufbuild/buf/cmd/buf; \
+    if [ -n "$floors" ]; then go get $floors; fi; \
+    go get "github.com/bufbuild/buf/cmd/buf@${buf_version}"; \
+    go build -o "${GOBIN}/buf" github.com/bufbuild/buf/cmd/buf; \
     cd /; rm -rf /tmp/buf; \
     "${GOBIN}/buf" --version; \
     # trivy from source with the image's Go and the floors: the release binary links Go 1.27.4 and x/net v0.62.0.
