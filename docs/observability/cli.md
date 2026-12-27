@@ -32,6 +32,10 @@ These flags belong to `quicbaas` only. They work in a binary built with the
 `otel` build tag. The project's build targets do not set that tag, and without
 it the flags are accepted and do nothing.
 
+With the tag, the flags set up an exporter. Spans are created only by the REST
+and gRPC server code, so a command that calls a server exports no span of its
+own.
+
 A flag wins over its environment variable, which wins over the configuration
 key, which wins over the default:
 
@@ -44,11 +48,6 @@ key, which wins over the default:
 
 Any exporter value other than `otlpgrpc` means `stdout`. The connection to the
 collector does not use TLS.
-
-```bash
-quicbaas --tracing-enabled --tracing-exporter otlpgrpc \
-  --otlp-endpoint localhost:4317 cluster status
-```
 
 ## Read health
 
