@@ -8,9 +8,11 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -215,6 +217,132 @@ func TestIAMMappersAdminAssignmentTenantIDsFromSDKRequest(t *testing.T) {
 		t.Fatalf("update: unexpected error: %v", err)
 	}
 	assertTenantIDs(t, "t2")
+}
+
+// newAssignmentRecorder returns an SDK admin client over a REST server that
+// records the assignment bodies it receives.
+func newAssignmentRecorder(t *testing.T) (iam.AdminClient, *[]map[string]interface{}) {
+	t.Helper()
+	bodies := &[]map[string]interface{}{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		*bodies = append(*bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"a1"}`))
+	}))
+	t.Cleanup(server.Close)
+	return iam.NewAdminClient(newTestTransport(t, server)), bodies
+}
+
+func recordAssignmentUpdate(t *testing.T, update *iam.UpdateAdminAssignmentRequest) map[string]interface{} {
+	t.Helper()
+	admin, bodies := newAssignmentRecorder(t)
+	if _, err := admin.UpdateAssignment(context.Background(), "a1", update); err != nil {
+		t.Fatalf("UpdateAssignment: %v", err)
+	}
+	if len(*bodies) != 1 {
+		t.Fatalf("server received %d request(s), want 1", len(*bodies))
+	}
+	return (*bodies)[0]
+}
+
+func assertAssignmentLimits(t *testing.T, body map[string]interface{}) {
+	t.Helper()
+	if want := []interface{}{"user:delete"}; !reflect.DeepEqual(body["denied_permissions"], want) {
+		t.Errorf("denied_permissions = %v, want %v", body["denied_permissions"], want)
+	}
+	want := []interface{}{map[string]interface{}{"resource_type": "user", "resource_pattern": "user:eng-*"}}
+	if !reflect.DeepEqual(body["resource_scopes"], want) {
+		t.Errorf("resource_scopes = %v, want %v", body["resource_scopes"], want)
+	}
+	if v, ok := body["constraints"]; ok {
+		t.Errorf("constraints = %v, want absent: the server has no such field", v)
+	}
+}
+
+func assignmentConstraints() *iam.AdminConstraints {
+	return &iam.AdminConstraints{
+		DeniedOperations: []string{"user:delete"},
+		ResourceFilters:  []iam.ResourceFilter{{Type: "user", Pattern: "user:eng-*"}},
+	}
+}
+
+func TestUpdateAdminAssignment_KeepsActiveAndExpiry(t *testing.T) {
+	body := recordAssignmentUpdate(t, &iam.UpdateAdminAssignmentRequest{Permissions: []string{"user:read"}})
+	if want := map[string]interface{}{"permissions": []interface{}{"user:read"}}; !reflect.DeepEqual(body, want) {
+		t.Errorf("body = %v, want %v", body, want)
+	}
+}
+
+func TestUpdateAdminAssignment_SendsWhatTheCallerSet(t *testing.T) {
+	expiry := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	status := iam.AdminAssignmentStatusSuspended
+	body := recordAssignmentUpdate(t, &iam.UpdateAdminAssignmentRequest{
+		Status: &status, ExpiresAt: expiry, Constraints: assignmentConstraints(),
+	})
+	if body["active"] != false {
+		t.Errorf("active = %v, want false", body["active"])
+	}
+	if body["expires_at"] != "2030-01-02T03:04:05Z" {
+		t.Errorf("expires_at = %v", body["expires_at"])
+	}
+	assertAssignmentLimits(t, body)
+}
+
+func TestUpdateAdminAssignment_NarrowsTenants(t *testing.T) {
+	body := recordAssignmentUpdate(t, &iam.UpdateAdminAssignmentRequest{TenantIDs: []string{"t1"}})
+	if want := map[string]interface{}{"tenant_ids": []interface{}{"t1"}}; !reflect.DeepEqual(body, want) {
+		t.Errorf("body = %v, want %v", body, want)
+	}
+}
+
+func TestCreateAdminAssignment_KeepsLimits(t *testing.T) {
+	admin, bodies := newAssignmentRecorder(t)
+	if _, err := admin.CreateAssignment(context.Background(), &iam.CreateAdminAssignmentRequest{
+		AdminID: "1", RoleID: "tenant_admin", GrantedBy: "a",
+		ExpiresAt: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC), Constraints: assignmentConstraints(),
+	}); err != nil {
+		t.Fatalf("CreateAssignment: %v", err)
+	}
+	if len(*bodies) != 1 {
+		t.Fatalf("server received %d request(s), want 1", len(*bodies))
+	}
+	if got := (*bodies)[0]["expires_at"]; got != "2030-01-02T03:04:05Z" {
+		t.Errorf("expires_at = %v", got)
+	}
+	assertAssignmentLimits(t, (*bodies)[0])
+}
+
+// TestAdminAssignment_RefusesUnstoredLimits: a limit no server stores is
+// refused by the SDK client, and an unstored constraint handed to the
+// transport directly is refused there. Neither reaches the server.
+func TestAdminAssignment_RefusesUnstoredLimits(t *testing.T) {
+	yes := true
+	admin, bodies := newAssignmentRecorder(t)
+	h := &iamRESTHandler{}
+	unstored := map[string]interface{}{"ip_allowlist": []interface{}{"192.0.2.0/24"}}
+	ctx := context.Background()
+
+	_, createErr := admin.CreateAssignment(ctx, &iam.CreateAdminAssignmentRequest{
+		AdminID: "1", RoleID: "tenant_admin", RequiresMFA: true, RequiresApproval: true,
+	})
+	_, updateErr := admin.UpdateAssignment(ctx, "a1", &iam.UpdateAdminAssignmentRequest{RequiresMFA: &yes})
+	_, rawCreateErr := h.handleAdminRequest(ctx, "CreateAssignment", map[string]interface{}{"constraints": unstored})
+	_, rawUpdateErr := h.handleAdminRequest(ctx, "UpdateAssignment", map[string]interface{}{
+		"assignment_id": "a1", "update": map[string]interface{}{"constraints": unstored},
+	})
+	for call, err := range map[string]error{
+		"create": createErr, "update": updateErr, "raw create": rawCreateErr, "raw update": rawUpdateErr,
+	} {
+		if !errors.Is(err, iam.ErrAdminAssignmentFieldNotStored) {
+			t.Errorf("%s: err = %v, want ErrAdminAssignmentFieldNotStored", call, err)
+		}
+	}
+	if len(*bodies) != 0 {
+		t.Errorf("server received %d request(s), want none", len(*bodies))
+	}
 }
 
 // TestIAMMappersPolicyServerFormat exercises mapServerPolicyToSDK,

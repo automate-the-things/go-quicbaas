@@ -1793,7 +1793,7 @@ func (s *IAMServer) UpdateAdminAssignment(ctx context.Context, req *iampb.Update
 		DeniedPermissions: deniedPermissions,
 		ResourceScopes:    resourceScopes,
 		ExpiresAt:         expiresAt,
-		Active:            &req.Active,
+		Active:            req.Active,
 		Metadata:          req.Metadata,
 	}
 

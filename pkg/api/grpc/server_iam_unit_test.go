@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
@@ -286,7 +287,7 @@ func TestIAMServer_UpdateAdminAssignment_ServiceError(t *testing.T) {
 
 	_, err := srv.UpdateAdminAssignment(callerContext("t-1"), &iampb.UpdateAdminAssignmentRequest{
 		Id:     "a-1",
-		Active: true,
+		Active: proto.Bool(true),
 	})
 	require.Error(t, err)
 	assert.Equal(t, codes.NotFound, status.Code(err))

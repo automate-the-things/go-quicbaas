@@ -1602,7 +1602,7 @@ func TestIAMServer_UpdateAdminAssignment_Success(t *testing.T) {
 		ResourceScopes:    []*iampb.ResourceScope{{ResourceType: "doc", ResourcePattern: "test/*"}},
 		ExpiresAt:         timestamppb.New(time.Now().Add(48 * time.Hour)),
 		Metadata:          map[string]string{"note": "updated"},
-		Active:            true,
+		Active:            proto.Bool(true),
 	})
 
 	require.NoError(t, err)

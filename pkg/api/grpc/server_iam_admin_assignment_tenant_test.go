@@ -16,12 +16,14 @@ package grpc
 import (
 	"context"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -80,7 +82,7 @@ func TestIAMServerAdminAssignment_CrossTenantGetUpdateDeleteNotFound(t *testing.
 	upd, err := srv.UpdateAdminAssignment(ctxA, &iampb.UpdateAdminAssignmentRequest{
 		Id:        idB,
 		AdminRole: iampb.AdminRole_ADMIN_ROLE_USER_ADMIN,
-		Active:    true,
+		Active:    proto.Bool(true),
 	})
 	requireCode(t, err, codes.NotFound)
 	assert.Nil(t, upd)
@@ -109,7 +111,7 @@ func TestIAMServerAdminAssignment_SameTenantSucceeds(t *testing.T) {
 	upd, err := srv.UpdateAdminAssignment(ctxA, &iampb.UpdateAdminAssignmentRequest{
 		Id:        idA,
 		AdminRole: iampb.AdminRole_ADMIN_ROLE_USER_ADMIN,
-		Active:    true,
+		Active:    proto.Bool(true),
 	})
 	require.NoError(t, err)
 	assert.Equal(t, iampb.AdminRole_ADMIN_ROLE_USER_ADMIN, upd.GetAdminRole())
@@ -140,7 +142,7 @@ func TestIAMServerAdminAssignment_OtherTenantIsPermissionDenied(t *testing.T) {
 	upd, err := srv.UpdateAdminAssignment(ctxA, &iampb.UpdateAdminAssignmentRequest{
 		Id:        idA,
 		TenantIds: []string{"tenant-b"},
-		Active:    true,
+		Active:    proto.Bool(true),
 	})
 	requireCode(t, err, codes.PermissionDenied)
 	assert.Nil(t, upd)
@@ -153,6 +155,42 @@ func TestIAMServerAdminAssignment_OtherTenantIsPermissionDenied(t *testing.T) {
 	stored, err := srv.GetAdminAssignment(sysCtx, &iampb.GetAdminAssignmentRequest{Id: idA})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tenant-a"}, stored.GetTenantIds())
+}
+
+// TestUpdateAdminAssignment_WithoutActiveKeepsState: an update that does not
+// carry active leaves the state and the expiry the assignment has.
+func TestUpdateAdminAssignment_WithoutActiveKeepsState(t *testing.T) {
+	expiry := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name   string
+		active bool
+	}{
+		{"suspended stays suspended", false},
+		{"active stays active", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newAdminAssignmentTenantServer(t)
+			id := seedTenantAssignment(t, srv, "1", "tenant-a")
+			sysCtx := tenantctx.WithSystem(context.Background())
+			_, err := srv.iamService.UpdateAdminAssignment(sysCtx, id, iam.UpdateAdminAssignmentOptions{
+				Active:    &tc.active,
+				ExpiresAt: &expiry,
+			})
+			require.NoError(t, err)
+
+			upd, err := srv.UpdateAdminAssignment(sysCtx, &iampb.UpdateAdminAssignmentRequest{
+				Id:          id,
+				Permissions: []string{"user:read"},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"user:read"}, upd.GetPermissions())
+
+			stored, err := srv.GetAdminAssignment(sysCtx, &iampb.GetAdminAssignmentRequest{Id: id})
+			require.NoError(t, err)
+			assert.Equal(t, tc.active, stored.GetActive())
+			assert.True(t, expiry.Equal(stored.GetExpiresAt().AsTime()))
+		})
+	}
 }
 
 func TestIAMServerAdminAssignment_ListOnlyCallerTenant(t *testing.T) {

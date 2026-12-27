@@ -301,6 +301,16 @@ quicbaas iam admin assignment create \
 | `expires_at` | When the assignment expires |
 | `granted_by` | Admin who created the assignment |
 
+An update changes only the fields it carries. A field that is left out keeps its
+stored value, including `active`, `expires_at` and `tenant_ids`.
+
+The Go SDK sets `denied_permissions` and `resource_scopes` through
+`AdminConstraints.DeniedOperations` and `AdminConstraints.ResourceFilters`. An
+assignment stores no other constraint. The SDK refuses a create or update that
+sets `RequiresMFA`, `RequiresApproval`, a time window, an IP allowlist, a daily
+limit, a ticket requirement, allowed operations or resource filter tags, with an
+`AdminAssignmentFieldNotStoredError` that names the fields.
+
 #### Resource Scoping
 
 Limit admin access to specific resources within tenants:

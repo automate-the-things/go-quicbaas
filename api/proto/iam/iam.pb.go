@@ -6365,10 +6365,12 @@ type UpdateAdminAssignmentRequest struct {
 	DeniedPermissions []string               `protobuf:"bytes,5,rep,name=denied_permissions,json=deniedPermissions,proto3" json:"denied_permissions,omitempty"`
 	ResourceScopes    []*ResourceScope       `protobuf:"bytes,6,rep,name=resource_scopes,json=resourceScopes,proto3" json:"resource_scopes,omitempty"`
 	ExpiresAt         *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	Active            bool                   `protobuf:"varint,8,opt,name=active,proto3" json:"active,omitempty"`
-	Metadata          map[string]string      `protobuf:"bytes,9,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// active is applied only when it is present: an update that leaves it out
+	// keeps the state the assignment has.
+	Active        *bool             `protobuf:"varint,8,opt,name=active,proto3,oneof" json:"active,omitempty"`
+	Metadata      map[string]string `protobuf:"bytes,9,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpdateAdminAssignmentRequest) Reset() {
@@ -6451,8 +6453,8 @@ func (x *UpdateAdminAssignmentRequest) GetExpiresAt() *timestamppb.Timestamp {
 }
 
 func (x *UpdateAdminAssignmentRequest) GetActive() bool {
-	if x != nil {
-		return x.Active
+	if x != nil && x.Active != nil {
+		return *x.Active
 	}
 	return false
 }
@@ -14566,7 +14568,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"+\n" +
 	"\x19GetAdminAssignmentRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\x8b\x04\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\x9b\x04\n" +
 	"\x1cUpdateAdminAssignmentRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x129\n" +
 	"\n" +
@@ -14577,12 +14579,13 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x12denied_permissions\x18\x05 \x03(\tR\x11deniedPermissions\x12G\n" +
 	"\x0fresource_scopes\x18\x06 \x03(\v2\x1e.quicbaas.iam.v1.ResourceScopeR\x0eresourceScopes\x129\n" +
 	"\n" +
-	"expires_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x16\n" +
-	"\x06active\x18\b \x01(\bR\x06active\x12W\n" +
+	"expires_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x1b\n" +
+	"\x06active\x18\b \x01(\bH\x00R\x06active\x88\x01\x01\x12W\n" +
 	"\bmetadata\x18\t \x03(\v2;.quicbaas.iam.v1.UpdateAdminAssignmentRequest.MetadataEntryR\bmetadata\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\".\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
+	"\a_active\".\n" +
 	"\x1cDeleteAdminAssignmentRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"9\n" +
 	"\x1dDeleteAdminAssignmentResponse\x12\x18\n" +
@@ -16062,6 +16065,7 @@ func file_api_proto_iam_iam_proto_init() {
 	file_api_proto_iam_iam_proto_msgTypes[1].OneofWrappers = []any{}
 	file_api_proto_iam_iam_proto_msgTypes[59].OneofWrappers = []any{}
 	file_api_proto_iam_iam_proto_msgTypes[68].OneofWrappers = []any{}
+	file_api_proto_iam_iam_proto_msgTypes[82].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
