@@ -1,155 +1,49 @@
 # Ollama — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Every verb and flag, with runnable examples. Feature folder: `docs/ollama/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-Ollama integration commands for interacting with local Ollama embedding models.
+The `quicbaas ollama` commands. They accept only `--transport grpc` and refuse the
+CLI's default transport, `unix`. For `--address` and the other global flags see
+[the multiprotocol CLI page](../multiprotocol-api/cli.md).
 
-## Overview
+These commands send neither the stored login nor `--tenant`. A server with
+`security.require_authz: true`, which is the default, therefore refuses each of
+them with `authentication required for gRPC method`. With such a server use
+[the REST routes or the MCP tools](api.md).
 
-These commands allow you to check Ollama health, list available models, get model information, and generate embeddings. All commands connect to a running QuicBaaS server via gRPC.
+## Verbs
 
-## Commands
+| Verb | Argument | Flags |
+|---|---|---|
+| `health` | none | `--full-check` |
+| `models` (alias `list`) | none | `--prefix`, `--list` / `-l` |
+| `model` | the model name | none |
+| `embed` | the text | `--model` |
+| `embed-batch` | none | `--texts` (required), `--model` |
 
-### health
+`--prefix` and `--full-check` have no effect: the server does not read them.
+`--texts` is a JSON array of strings. There is no `model info` verb: write `quicbaas ollama model NAME`.
 
-Check the health status of the Ollama service.
+## Flags of the group
 
-```bash
-quicbaas ollama health
-```
+| Flag | Default | Purpose |
+|---|---|---|
+| `--output` | `table` | `table`, `json` or `yaml` |
+| `--tls` | `false` | Use TLS; required, with `--tls-ca` or with a client certificate and key |
+| `--tls-cert`, `--tls-key` | none | Client certificate and key files |
+| `--tls-ca` | none | CA certificate file |
+| `--max-retries` | `3` | Number of retries |
+| `--retry-backoff` | `100ms` | First wait between retries |
 
-#### Flags
-- `--full-check`: Include full health check with model availability
-
-#### Examples
-
-```bash
-# Check Ollama health
-quicbaas ollama health
-
-# Check with full model availability check
-quicbaas ollama health --full-check
-
-# Output as JSON
-quicbaas ollama health --output json
-```
-
-### models
-
-List all available models from the Ollama service.
-
-Alias: `list`
+## Examples
 
 ```bash
-quicbaas ollama models
+quicbaas ollama health --transport grpc --address kms.example.com:9443 --tls --tls-ca ca.pem
+quicbaas ollama models --transport grpc --address kms.example.com:9443 --tls --tls-ca ca.pem
+quicbaas ollama model nomic-embed-text --transport grpc --address kms.example.com:9443 --tls --tls-ca ca.pem
+quicbaas ollama embed-batch --texts '["one", "two"]' --transport grpc --address kms.example.com:9443 --tls --tls-ca ca.pem
+quicbaas ollama embed "Hello, world" --output json --transport grpc --address kms.example.com:9443 --tls --tls-ca ca.pem
 ```
 
-#### Flags
-- `--prefix string`: Filter models by name prefix
-- `-l, --list`: List models (same as running without flags)
-
-#### Examples
-
-```bash
-# List all models
-quicbaas ollama models
-
-# List models with name prefix filter
-quicbaas ollama models --prefix nomic
-
-# Output as JSON
-quicbaas ollama models --output json
-```
-
-### model info
-
-Retrieve detailed information about a specific Ollama model.
-
-```bash
-quicbaas ollama model info <model-name>
-```
-
-#### Examples
-
-```bash
-# Get info for nomic-embed-text model
-quicbaas ollama model info nomic-embed-text
-
-# Output as JSON
-quicbaas ollama model info nomic-embed-text --output json
-
-# Output as YAML
-quicbaas ollama model info nomic-embed-text --output yaml
-```
-
-### embed
-
-Generate an embedding vector for the provided text.
-
-```bash
-quicbaas ollama embed <text>
-```
-
-#### Flags
-- `--model string`: Model to use for embedding (uses default if not specified)
-
-#### Examples
-
-```bash
-# Generate embedding using default model
-quicbaas ollama embed "Hello, world!"
-
-# Generate embedding using specific model
-quicbaas ollama embed "Hello, world!" --model nomic-embed-text
-
-# Output as JSON
-quicbaas ollama embed "Hello, world!" --output json
-```
-
-### embed-batch
-
-Generate embedding vectors for multiple texts in a single request.
-
-```bash
-quicbaas ollama embed-batch
-```
-
-#### Flags
-- `--texts string`: JSON array of texts to embed (required)
-- `--model string`: Model to use for embedding (uses default if not specified)
-
-#### Examples
-
-```bash
-# Generate embeddings for multiple texts
-quicbaas ollama embed-batch --texts '["Hello", "World", "Test"]'
-
-# Generate embeddings using specific model
-quicbaas ollama embed-batch --texts '["Hello", "World"]' --model nomic-embed-text
-
-# Output as JSON
-quicbaas ollama embed-batch --texts '["Hello", "World"]' --output json
-```
-
-## Global Flags
-
-All ollama commands support these flags:
-
-| Flag | Description | Default |
-|------|-------------|---------|
-| `--timeout` | Request timeout | `30s` |
-| `--output` | Output format (json, yaml, table) | `table` |
-| `--tls` | Enable TLS | `false` |
-| `--tls-cert` | TLS client certificate file | - |
-| `--tls-key` | TLS client key file | - |
-| `--tls-ca` | TLS CA certificate file | - |
-| `--max-retries` | Maximum number of retry attempts | `3` |
-| `--retry-backoff` | Initial retry backoff duration | `100ms` |
-
-## Notes
-
-- Ollama must be running and accessible from the QuicBaaS server
-- Model availability depends on which models have been pulled in Ollama
-- Batch operations are more efficient for generating multiple embeddings
-- The default model is configured server-side
+The table output shows the first five values of the vector for `embed`, and the
+first three of each vector for `embed-batch`. Use `--output json` for all of them.
