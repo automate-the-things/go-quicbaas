@@ -14,14 +14,15 @@
 | SDK client | `sdk/go/client/vector` |
 
 The build tag `vector` compiles the feature. `make build` sets it unless
-`WITH_VECTOR=0`. `make build-gpu` adds the tag `gpu`, but the server never asks
+`WITH_VECTOR=0`, which also needs `WITH_RAG=0`. `make build-gpu` adds the tag `gpu`, but the server never asks
 for a GPU index.
 
 ## Rules
 
 - Do not write an index algorithm here. Use go-qrdb's.
-- The dimension is fixed when the namespace is created. A vector of another
-  dimension is refused with both numbers; it is never changed to fit. The usual
+- The dimension is fixed when the namespace is created. A single write of a
+  vector of another dimension is refused with both numbers. This service does
+  not check the dimension in a batch; it passes the batch to go-qrdb. The usual
   cause is a change of [embedding model](../embeddings/architecture.md).
 - A namespace cannot be changed in place. `UpdateNamespace` is refused on every
   transport, because deleting and creating it again would destroy its vectors.
@@ -39,9 +40,10 @@ the list.
 
 | Case | Code |
 |---|---|
-| Empty namespace or vector, dimension 0, ID 0, `k` below 1, wrong dimension | `ErrInvalidInput` |
+| Empty namespace or vector, dimension 0, ID 0, `k` below 1, wrong dimension in a single write | `ErrInvalidInput` |
 | Unknown namespace on a write, rebuild or statistics call | `ErrNotFound` |
 | Namespace already exists | `ErrAlreadyExists` |
+| go-qrdb refuses or fails a write | `ErrRaft` |
 
 ## Configuration
 
@@ -69,8 +71,8 @@ package reads them, so they have no effect. RAG has its own settings; see
 | `quicbaas_vector_operation_errors_total` | `operation`, `error_type` |
 | `quicbaas_vector_index_size_bytes`, `quicbaas_vector_vector_count` | `namespace` |
 
-`GetStats` returns zeros for all search times; the service does not measure
-them there.
+`quicbaas_vector_index_size_bytes` is registered but never set. `GetIndexStats`
+returns zeros for all search times; the service does not measure them there.
 
 ## Tests
 
@@ -80,8 +82,8 @@ them there.
 | `make test-vector-filter` | The filter expression package |
 | `make test-vector-autoindex` | The index recommender |
 | `make test-vector-distributed` | The distributed search code |
-| `make test-vector-compaction` | The compaction jobs |
-| `make coverage-vector` | Coverage of all vector packages |
+| `make test-vector-compaction` | The compaction state machine, which no server path uses |
+| `make coverage-vector` | Coverage of the filter, recommender, compaction and distributed search code |
 
 The HNSW, scalar index, quantization and bloom filter tests are in go-qrdb. The
 targets with those names here only say so.
