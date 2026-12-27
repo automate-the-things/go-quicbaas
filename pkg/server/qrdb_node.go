@@ -291,6 +291,13 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// "self must be present in members" validation.
 	qcfg.Raft.Join = cfg.Raft.Join
 
+	// The log settings: entries between two automatic snapshots, entries kept
+	// after one, and the bytes of log one shard may hold in memory. Zero keeps
+	// the node's own default.
+	qcfg.Raft.SnapshotEntries = cfg.Raft.SnapshotEntries
+	qcfg.Raft.CompactionOverhead = cfg.Raft.CompactionOverhead
+	qcfg.Raft.MaxInMemLogSize = cfg.Raft.MaxInMemLogSize
+
 	// Map the quicbaas static peer list (JoinAddresses) into the qrdb
 	// "replicaID=address" Peers format. quicbaas JoinAddresses carry raw
 	// host:port strings with no replicaID prefix; we cannot know the
