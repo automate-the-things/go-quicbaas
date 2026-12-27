@@ -21,10 +21,10 @@ import (
 	"testing"
 )
 
-// The volumes and record sizes below are the burn-in tenant's, measured on
-// 2026-09-23: 3,648 persisted jobs (median 875 bytes, a long tail of 30 KB
-// records carrying lead memory), 153 tasks averaging 9.6 KB (a 4.7 KB issue
-// body and 3.5 KB of output artifacts), and 1,207 durable session records.
+// The volumes and record sizes below model a busy tenant: 3,648 persisted jobs
+// (median 875 bytes, a long tail of 30 KB records carrying lead memory), 153
+// tasks averaging 9.6 KB (a 4.7 KB issue body and 3.5 KB of output artifacts),
+// and 1,207 durable session records.
 const (
 	benchTenant   = "bench-tenant"
 	benchJobs     = 3648
@@ -33,7 +33,7 @@ const (
 )
 
 // listFixture is a service over a memory KV seeded with jobs, tasks and
-// sessions shaped like the burn-in tenant's.
+// sessions shaped like a busy tenant's.
 type listFixture struct {
 	svc *agentServiceImpl
 	ctx context.Context
@@ -42,7 +42,7 @@ type listFixture struct {
 // listVolume is how many of each record a listFixture holds.
 type listVolume struct{ jobs, tasks, sessions int }
 
-// burnInVolume is the burn-in tenant's volume, for the benchmarks.
+// burnInVolume is the busy tenant's volume, for the benchmarks.
 var burnInVolume = listVolume{jobs: benchJobs, tasks: benchTasks, sessions: benchSessions}
 
 func newListFixture(tb testing.TB, volume listVolume) *listFixture {

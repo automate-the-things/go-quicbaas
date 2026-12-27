@@ -82,7 +82,7 @@ func (r *fleetLeaseRig) acquire(projectID string, n int) error {
 }
 
 // =============================================================================
-// The aggregate bound — the failure observed on 2026-09-12
+// The aggregate bound — quotas that hold one by one and overrun the fleet together
 // =============================================================================
 
 // TestFleetCapacity_ProjectsInsideTheirOwnQuotaCannotExceedTheFleet is the whole
