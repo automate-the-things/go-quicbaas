@@ -184,10 +184,9 @@ func closeBody(t *testing.T, resp *http.Response) {
 	}
 }
 
-// readBody reads and closes a response body.
+// readBody reads a response body; the caller closes it.
 func readBody(t *testing.T, resp *http.Response) string {
 	t.Helper()
-	defer closeBody(t, resp)
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read body: %v", err)

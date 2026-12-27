@@ -31,6 +31,7 @@ func TestEngineStartServesPlainHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
+	defer closeBody(t, resp)
 	if body := readBody(t, resp); body != "ok" {
 		t.Fatalf("body = %q, want ok", body)
 	}
@@ -112,6 +113,7 @@ func TestEngineServesTLSWithHTTP2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
+	defer closeBody(t, resp)
 	if body := readBody(t, resp); body != "ok" {
 		t.Fatalf("body = %q, want ok", body)
 	}
@@ -151,6 +153,7 @@ func TestEngineTLSListenerH1Only(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET: %v", err)
 	}
+	defer closeBody(t, resp)
 	if body := readBody(t, resp); body != "ok" {
 		t.Fatalf("body = %q, want ok", body)
 	}

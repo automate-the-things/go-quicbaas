@@ -16,7 +16,7 @@ const (
 	// AuthModeToken requires bearer-token authentication.
 	AuthModeToken = "token"
 	// AuthModeMTLSOrToken accepts either mutual-TLS or bearer-token authentication.
-	AuthModeMTLSOrToken = "mtls-or-token"
+	AuthModeMTLSOrToken = AuthModeMTLS + "-or-" + AuthModeToken
 )
 
 // Listener protocols accepted by ListenerConfig.Protocols.
