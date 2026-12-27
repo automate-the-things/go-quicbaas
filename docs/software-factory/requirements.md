@@ -146,7 +146,7 @@ and threshold as configuration in qrdb, so a ruling changes a value, not code.
 
 | ID | Step | Performed today by | Frequency | Judgement needed | Class |
 |---|---|---|---|---|---|
-| SF-MR-01 | Check the merge preconditions: the PR is open; the required check is green on the head; on `code-review` PRs the approval is current; no REQUEST_CHANGES stands; and the forge accepts the branch | coordinator | per merge pass | No | deterministic |
+| SF-MR-01 | Check the merge preconditions: the PR is open; the required check is green on the head; on `code-review` PRs the approval is current; no REQUEST_CHANGES stands; and the forge accepts the branch. A PR without the `code-review` label is never sent for review (SF-RV-01), so when its required review context has no run on the head, the pass publishes it green as "no review required"; a pending, red or skipped run is never overwritten | coordinator | per merge pass | No | deterministic |
 | SF-MR-02 | Arm auto-merge and the merge queue on the PR, pinned to the head commit; the merge queue merges and the factory never merges | coordinator | per merge pass | No | deterministic |
 | SF-MR-03 | Fast-forward the local main after each merge | coordinator | per merge | No | deterministic |
 | SF-MR-04 | Order PRs into the merge queue: critical-path rows first, then by PR number | coordinator | per merge pass | No | deterministic |
