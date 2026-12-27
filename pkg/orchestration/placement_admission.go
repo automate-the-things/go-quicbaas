@@ -81,7 +81,9 @@ func NewFleetPlacementAdmission(registry FleetRegistry, admission *FleetAdmissio
 }
 
 // AdmitPlacement admits host for tenantID when any of the tenant's
-// registered nodes on host admits one more job at the host's live load.
+// registered nodes on host admits one more job at that node's live load. A
+// destination is a host identity; a node's Host and the load's keys are the
+// host:port its daemon is dialled on.
 func (a *FleetPlacementAdmission) AdmitPlacement(ctx context.Context, tenantID, host string) error {
 	refused := &PlacementAdmissionRefusedError{TenantID: tenantID, Host: host}
 	if tenantID == "" || host == "" {
@@ -93,17 +95,18 @@ func (a *FleetPlacementAdmission) AdmitPlacement(ctx context.Context, tenantID, 
 		refused.Reason, refused.Cause = "fleet registry unreadable", err
 		return refused
 	}
-	load := FleetNodeLoad{Live: a.load.LiveJobsByHost()[host]}
+	live := a.load.LiveJobsByHost()
 	now := a.now()
+	identity := PlacementHostIdentity(host)
 	onHost := 0
 	for _, node := range nodes {
 		// The registry is tenant-scoped; a node of another tenant is never
 		// a destination, however it came back.
-		if node == nil || node.Host != host || node.TenantID != tenantID {
+		if node == nil || PlacementHostIdentity(node.Host) != identity || node.TenantID != tenantID {
 			continue
 		}
 		onHost++
-		refusal := a.admission.Admit(node, load, now)
+		refusal := a.admission.Admit(node, FleetNodeLoad{Live: live[node.Host]}, now)
 		if refusal == nil {
 			return nil
 		}

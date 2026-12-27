@@ -135,6 +135,12 @@ type SessionRecord struct {
 	// how a session detail finds its job and a job detail finds its sessions.
 	JobID string `json:"job_id,omitempty"`
 
+	// Role is the kind of work the session was spawned for
+	// (SpawnSessionRequest.Role), empty when the caller named none and on a
+	// record written before roles were kept. Placement reads it to tell a
+	// review, which may be moved, from agent work.
+	Role AgentRole `json:"role,omitempty"`
+
 	// Backend names the registered backend that owns the session.
 	Backend string `json:"backend"`
 
