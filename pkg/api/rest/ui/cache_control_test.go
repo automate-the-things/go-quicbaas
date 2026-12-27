@@ -31,9 +31,9 @@ func serveUI(t *testing.T, path string) *httptest.ResponseRecorder {
 }
 
 // TestUI_TheEntryPageIsNeverCachedStale: index.html names the current
-// asset hashes, so a browser must revalidate it on every load — the
-// 2026-09-22 stale-bundle report was a browser heuristically caching it in
-// the absence of any directive.
+// asset hashes, so a browser must revalidate it on every load. Without a
+// directive a browser caches it heuristically and keeps the previous bundle
+// after a deploy.
 func TestUI_TheEntryPageIsNeverCachedStale(t *testing.T) {
 	// http.FileServer canonicalises "/index.html" to "./" with a redirect, so
 	// the entry page is reached as "/" (200) and an unknown client route
