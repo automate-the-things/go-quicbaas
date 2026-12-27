@@ -17,9 +17,9 @@
 
 QUIC has no column: it carries the REST routes over HTTP/3 on the REST port, once
 the server is unsealed. The gRPC operations are on
-`quicbaas.ceremony.v1.Ceremony`. All except `CeremonyListOfficers` are also on go-qrdb's `qrdb.v1.QRDBService`. go-qrdb's
-REST paths under `/v1/ceremony/` serve the same operations; external enrolment is
-at `/v1/init/enroll-external-officer`.
+`quicbaas.ceremony.v1.Ceremony`. All except `CeremonyListOfficers` are also on
+go-qrdb's `qrdb.v1.QRDBService`. go-qrdb's REST paths under `/v1/ceremony/` serve
+the same operations; external enrolment is at `/v1/init/enroll-external-officer`.
 
 A claim has two calls because the officer signs a challenge in between. The
 server returns a share once and then destroys its copy. Request and response
