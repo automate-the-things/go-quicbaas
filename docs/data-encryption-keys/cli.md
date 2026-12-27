@@ -90,9 +90,10 @@ refuse it also when `--data-dir` keeps the directory.
 
 ## Errors
 
-All validation failures are typed:
-
 | Type | Condition |
 |------|-----------|
-| `DEKFlagInvalidError` | A flag carries a missing, out-of-range or contradictory value |
+| `DEKFlagInvalidError` | A required flag is missing or zero, a file or stdin cannot be read, or the ciphertext is not base64 |
 | `DEKTenantEmbeddedRefusedError` | `encrypt` or `rewrap` was run on the embedded transport |
+
+An unknown `--output` format and two flags that exclude each other are also
+refused before any call is made, with other errors.
