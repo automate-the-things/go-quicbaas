@@ -65,7 +65,7 @@ func TestBackend_VersionCreatedByIsTheMintingPrincipal(t *testing.T) {
 func TestManager_ListVersionsCarriesCreatedBy(t *testing.T) {
 	t.Parallel()
 
-	mgr, err := NewManager(&ManagerOptions{Backend: NewMemoryBackend()})
+	mgr, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: NewMemoryBackend()})
 	require.NoError(t, err)
 	require.NoError(t, mgr.Store(asPrincipal("alice"), "p", map[string][]byte{"data": []byte("v")}, nil))
 

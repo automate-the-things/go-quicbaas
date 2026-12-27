@@ -85,7 +85,7 @@ func TestContainerRuntimeIntegrationRunsInCI(t *testing.T) {
 				if _, ok := doc.On["pull_request"]; !ok {
 					t.Error("CI must run on pull requests")
 				}
-				const want = "${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' }}"
+				const want = "${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' && " + queueTerm + " }}"
 				if job.If != want {
 					t.Errorf("runtime suite condition = %q, want the regular Go code scope", job.If)
 				}
