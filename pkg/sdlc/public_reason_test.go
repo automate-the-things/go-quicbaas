@@ -246,8 +246,9 @@ func TestPublicOutput_InvalidUTF8DoesNotEraseTheDiagnostic(t *testing.T) {
 
 // TestPublicVerificationSummary_CarriesNoOutput is #213: whatever a failed
 // command printed, including a secret no pattern recognises, none of it is in
-// the summary. The summary still names the command, its exit status, the size
-// of what was withheld, and the job record that holds the output.
+// the summary. The summary still numbers the check and gives its exit status,
+// the size of what was withheld, and the job record that holds the output. The
+// command and its program are in that record and not in the summary.
 func TestPublicVerificationSummary_CarriesNoOutput(t *testing.T) {
 	const bare = "recovery phrase: plover kestrel amber ninety"
 	failed := []orchestration.ValidationResult{
@@ -260,11 +261,16 @@ func TestPublicVerificationSummary_CarriesNoOutput(t *testing.T) {
 			t.Errorf("the summary carries output %q:\n%s", output, got)
 		}
 	}
+	for _, name := range []string{"make", "`go`", "vet"} {
+		if strings.Contains(got, name) {
+			t.Errorf("the summary names the command %q:\n%s", name, got)
+		}
+	}
 	// A command that ran reports the output size measured at exec, not the
 	// length of its trimmed stderr plus its bounded stdout tail.
 	for _, want := range []string{
-		"- `make` exited 2; 40000 bytes of output withheld from publication",
-		"- `go` failed; 7 bytes",
+		"- check 1 exited 2; 40000 bytes of output withheld from publication",
+		"- check 2 failed; 7 bytes",
 		"`" + auditVerification + "` audit record of job job-7.",
 	} {
 		if !strings.Contains(got, want) {
@@ -273,19 +279,59 @@ func TestPublicVerificationSummary_CarriesNoOutput(t *testing.T) {
 	}
 }
 
-// TestPublicCheckSummary_PublishesTheProgramNameOnly: a verification command
+// TestPublicVerificationSummary_NumbersTheChecksAsTheAuditRecordOrdersThem:
+// the summary gives a check's number in place of its program. Check n is the
+// nth failed command on the job's verification record, which holds the whole
+// command, so a reader of both can tell which command failed.
+func TestPublicVerificationSummary_NumbersTheChecksAsTheAuditRecordOrdersThem(t *testing.T) {
+	rig := newRunnerRig(t)
+	failed := auditVerificationResults(rig.job(t), []orchestration.ValidationResult{
+		{Name: "gofmt -l .", Passed: true},
+		{Name: "make lint", ExitCode: 2, OutputBytes: 10},
+		{Name: "go vet ./...", Passed: true},
+		{Name: "staticcheck ./...", ExitCode: 3, OutputBytes: 20},
+	})
+	var recorded []string
+	for _, details := range rig.auditDetails(auditVerification) {
+		if strings.Contains(details, " passed=false ") {
+			recorded = append(recorded, details)
+		}
+	}
+	if len(recorded) != 2 {
+		t.Fatalf("failed records = %q, want two", recorded)
+	}
+	got := publicVerificationSummary("job-7", failed, publicOutputLimit)
+	for i, want := range []struct{ record, line string }{
+		{"command=make lint passed=false exit_code=2 ", "- check 1 exited 2; 10 bytes"},
+		{"command=staticcheck ./... passed=false exit_code=3 ", "- check 2 exited 3; 20 bytes"},
+	} {
+		if !strings.HasPrefix(recorded[i], want.record) {
+			t.Errorf("failed record %d = %q, want it to lead with %q", i+1, recorded[i], want.record)
+		}
+		if !strings.Contains(got, want.line) {
+			t.Errorf("the summary lacks %q:\n%s", want.line, got)
+		}
+	}
+	for _, name := range []string{"gofmt", "make", "lint", "vet", "staticcheck"} {
+		if strings.Contains(got, name) {
+			t.Errorf("the summary names the command %q:\n%s", name, got)
+		}
+	}
+}
+
+// TestPublicCheckSummary_PublishesNoPartOfTheCommand: a verification command
 // can carry a secret assignment, a private path and an internal endpoint. The
-// park comment names the program's base name and none of them.
-func TestPublicCheckSummary_PublishesTheProgramNameOnly(t *testing.T) {
+// park comment gives the check's number and none of them, nor the program.
+func TestPublicCheckSummary_PublishesNoPartOfTheCommand(t *testing.T) {
 	failed := []orchestration.ValidationResult{{
 		Name:     "TOKEN=secret /private/path/run --endpoint https://internal.example",
 		ExitCode: 1,
 	}}
 	got := publicVerificationSummary("job-7", failed, publicOutputLimit)
-	if !strings.Contains(got, "- `run` exited 1") {
-		t.Errorf("the comment does not name the program:\n%s", got)
+	if !strings.Contains(got, "- check 1 exited 1") {
+		t.Errorf("the comment does not number the check:\n%s", got)
 	}
-	for _, private := range []string{"TOKEN", "secret", "/private/path", "internal.example", "--endpoint"} {
+	for _, private := range []string{"run", "TOKEN", "secret", "/private/path", "internal.example", "--endpoint"} {
 		if strings.Contains(got, private) {
 			t.Errorf("the comment publishes %q:\n%s", private, got)
 		}
@@ -308,8 +354,11 @@ func TestPublicVerificationSummary_KeepsThePointerWithinItsBudget(t *testing.T) 
 	if !strings.Contains(got, "audit record of job job-7.") {
 		t.Errorf("the summary dropped the pointer to the output:\n%s", got)
 	}
-	if !strings.Contains(got, "more failed check(s)") || !strings.Contains(got, "- `make` exited 1") {
+	if !strings.Contains(got, "more failed check(s)") || !strings.Contains(got, "- check 1 exited 1") {
 		t.Errorf("the summary neither lists the first check nor counts the rest:\n%s", got)
+	}
+	if strings.Contains(got, "make") {
+		t.Errorf("the summary names the checks' program:\n%s", got)
 	}
 	if publicVerificationSummary("job-7", failed, 10) != "" {
 		t.Error("a budget the pointer cannot fit in yields a summary; want none")
