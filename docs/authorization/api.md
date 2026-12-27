@@ -28,12 +28,14 @@ A REST route with no entry in `frozenRoutePermissions` makes
 `TestRoutes_FrozenPermissionsGolden` (`pkg/api/rest/routes_test.go`) diffs it
 against `pkg/api/rest/testdata/route_permissions.golden` and
 `route_surface.golden` (tag-gated routes go in the `_<tag>.golden` fragments).
-Routes classed `RouteAuthPublic` — health and version, OAuth2 client
-registration reads, PIV login, token refresh and invite activation — carry
-their own credential or none.
+Routes classed `RouteAuthPublic` — health and version; reading, updating and
+deleting an OAuth2 client registration; PIV and WebAuthn login; token refresh;
+invite lookup and activation; the SDLC webhook — carry their own credential or
+none.
 
-Permission strings in the REST and MCP tables are literals rather than go-qrdb's
-`Permission*` constants (SPEC D10).
+The REST and MCP tables name a permission in two ways: some entries take a
+`Permission*` constant of go-qrdb or a constant of `pkg/permission`, the others
+write `resource` and `action` as string literals.
 
 ## Roles: `quicbaas.RBAC` — SDK package `sdk/go/client/rbac`
 
