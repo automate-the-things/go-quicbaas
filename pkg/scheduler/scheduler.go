@@ -658,11 +658,12 @@ func (s *SchedulerEngine) TriggerJob(ctx context.Context, jobID uint64, tenantID
 		return JobNotFoundError{JobID: jobID}
 	}
 
-	// Only pending or paused jobs can be triggered
-	if job.Status != JobStatusPending && job.Status != JobStatusPaused {
+	// Only a pending job can be triggered: executeJob skips a paused one, so
+	// it is resumed first.
+	if job.Status != JobStatusPending {
 		return InvalidJobError{
 			Field:   "status",
-			Message: "job must be pending or paused to trigger",
+			Message: "job must be pending to trigger",
 		}
 	}
 
@@ -685,9 +686,10 @@ func (s *SchedulerEngine) TriggerJob(ctx context.Context, jobID uint64, tenantID
 	default:
 		// A FULL QUEUE IS A REFUSAL, NOT A SUCCESS. This used to return nil
 		// on the strength of "the next tick will pick it up" — which is true
-		// only of a job that is DUE. A paused job, or a stranded firing at or
-		// below its monotonic claim mark, is never picked up by the tick, so
-		// the dropped trigger was a repair reported done that never happened.
+		// only of a job that is DUE. A job scheduled for later is not picked up
+		// by the next tick, and a stranded firing at or below its monotonic
+		// claim mark never is, so the dropped trigger was a repair reported
+		// done that never happened.
 		// The caller decides whether to retry; this reports the truth.
 		return TriggerQueueFullError{JobID: jobID}
 	}

@@ -1311,23 +1311,20 @@ func TestTriggerJob(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("triggers paused job successfully", func(t *testing.T) {
+	t.Run("refuses paused job", func(t *testing.T) {
 		storage := newMockJobStorage()
 		scheduler := New(nil, storage)
 		ctx := context.Background()
 
+		var calls atomic.Int32
 		err := scheduler.RegisterHandler("test-handler", func(ctx context.Context, job *Job) (*JobResult, error) {
+			calls.Add(1)
 			return &JobResult{Success: true}, nil
 		})
 		require.NoError(t, err)
 
 		err = scheduler.Start(ctx)
 		require.NoError(t, err)
-		defer func() {
-			stopCtx, cancel := context.WithTimeout(ctx, time.Second)
-			defer cancel()
-			_ = scheduler.Stop(stopCtx)
-		}()
 
 		job := &Job{
 			Name:      "test-job",
@@ -1344,7 +1341,15 @@ func TestTriggerJob(t *testing.T) {
 
 		err = scheduler.TriggerJob(ctx, job.ID, "")
 
-		require.NoError(t, err)
+		var invalidErr InvalidJobError
+		assert.ErrorAs(t, err, &invalidErr)
+		assert.Equal(t, "status", invalidErr.Field)
+
+		stopCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		require.NoError(t, scheduler.Stop(stopCtx))
+		assert.Zero(t, calls.Load(), "the handler does not run")
+		assert.Equal(t, JobStatusPaused, storage.getJobDirect(job.ID).Status, "the job stays paused")
 	})
 
 	t.Run("returns error when scheduler not running", func(t *testing.T) {
