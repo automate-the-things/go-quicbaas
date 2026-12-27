@@ -221,62 +221,6 @@ func TestGRPCTLSOption_WithCAOnly(t *testing.T) {
 	assert.NotEmpty(t, opts, "should return TLS option with CA only")
 }
 
-// --------------------------------------------------------------------------
-// NodeReplacementManager: AddNode duplicate error
-// --------------------------------------------------------------------------
-
-func TestNodeReplacementManager_AddDuplicateNode(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
-	require.NoError(t, err)
-
-	err = mgr.AddNode(context.Background(), "dup-node", "addr1")
-	require.NoError(t, err)
-
-	err = mgr.AddNode(context.Background(), "dup-node", "addr2")
-	assert.Error(t, err, "adding duplicate node should fail")
-}
-
-// --------------------------------------------------------------------------
-// NodeReplacementManager: ReplaceNode when old node does not exist
-// succeeds silently and registers the new node.
-// --------------------------------------------------------------------------
-
-func TestNodeReplacementManager_ReplaceNodeNoOldNode(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
-	require.NoError(t, err)
-
-	// ReplaceNode succeeds even when old node is not registered
-	report, err := mgr.ReplaceNode(context.Background(), "ghost", "new-node", "addr-new")
-	assert.NoError(t, err)
-	require.NotNil(t, report)
-	assert.True(t, report.Success)
-	assert.Equal(t, "ghost", report.OldNodeID)
-	assert.Equal(t, "new-node", report.NewNodeID)
-
-	// New node should now be registered
-	state, found := mgr.GetNodeState("new-node")
-	assert.True(t, found)
-	assert.Equal(t, "addr-new", state.Address)
-}
-
-// --------------------------------------------------------------------------
-// NewNodeReplacementManager: constructor accepts nil logger (no validation)
-// --------------------------------------------------------------------------
-
-func TestNewNodeReplacementManager_NilLogger(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	mgr, err := NewNodeReplacementManager(DefaultNodeReplacementConfig(), nil)
-	assert.NoError(t, err)
-	assert.NotNil(t, mgr)
-}
-
 func TestRunCacheWarmCommand_NoPrefixes(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
@@ -394,223 +338,37 @@ func TestRunCacheWarmCommand_SuccessTable(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// getNodeManager tests (74.1% -> higher coverage)
-// --------------------------------------------------------------------------
-
-func TestGetNodeManager_WithDefaults(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedHCI := nodeHealthCheckInterval
-	savedHCT := nodeHealthCheckTimeout
-	savedET := nodeEvacuationTimeout
-	savedGP := nodeGracePeriod
-	savedMT := nodeMaxTransfers
-	savedVD := nodeVerifyData
-	savedAR := nodeAutoReplace
-	defer func() {
-		currentNodeManager = savedManager
-		nodeHealthCheckInterval = savedHCI
-		nodeHealthCheckTimeout = savedHCT
-		nodeEvacuationTimeout = savedET
-		nodeGracePeriod = savedGP
-		nodeMaxTransfers = savedMT
-		nodeVerifyData = savedVD
-		nodeAutoReplace = savedAR
-	}()
-
-	currentNodeManager = nil
-	nodeHealthCheckInterval = 0
-	nodeHealthCheckTimeout = 0
-	nodeEvacuationTimeout = 0
-	nodeGracePeriod = 0
-	nodeMaxTransfers = 0
-	nodeVerifyData = true
-	nodeAutoReplace = false
-
-	mgr, err := getNodeManager()
-	assert.NoError(t, err)
-	require.NotNil(t, mgr)
-	assert.Equal(t, mgr, currentNodeManager)
-}
-
-func TestGetNodeManager_WithCustomValues(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedHCI := nodeHealthCheckInterval
-	savedHCT := nodeHealthCheckTimeout
-	savedET := nodeEvacuationTimeout
-	savedGP := nodeGracePeriod
-	savedMT := nodeMaxTransfers
-	savedVD := nodeVerifyData
-	savedAR := nodeAutoReplace
-	defer func() {
-		currentNodeManager = savedManager
-		nodeHealthCheckInterval = savedHCI
-		nodeHealthCheckTimeout = savedHCT
-		nodeEvacuationTimeout = savedET
-		nodeGracePeriod = savedGP
-		nodeMaxTransfers = savedMT
-		nodeVerifyData = savedVD
-		nodeAutoReplace = savedAR
-	}()
-
-	currentNodeManager = nil
-	nodeHealthCheckInterval = 10 * time.Second
-	nodeHealthCheckTimeout = 3 * time.Second
-	nodeEvacuationTimeout = 15 * time.Minute
-	nodeGracePeriod = 2 * time.Minute
-	nodeMaxTransfers = 5
-	nodeVerifyData = false
-	nodeAutoReplace = true
-
-	mgr, err := getNodeManager()
-	assert.NoError(t, err)
-	require.NotNil(t, mgr)
-}
-
-func TestGetNodeManager_Cached(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	defer func() { currentNodeManager = savedManager }()
-
-	currentNodeManager = nil
-	nodeHealthCheckInterval = 0
-	nodeHealthCheckTimeout = 0
-	nodeEvacuationTimeout = 0
-	nodeGracePeriod = 0
-	nodeMaxTransfers = 0
-
-	mgr1, err := getNodeManager()
-	require.NoError(t, err)
-	require.NotNil(t, mgr1)
-
-	mgr2, err := getNodeManager()
-	require.NoError(t, err)
-	assert.Equal(t, mgr1, mgr2, "should return cached node manager")
-}
-
-// --------------------------------------------------------------------------
 // runNodeAdd / runNodeList full execution tests
 // --------------------------------------------------------------------------
 
 func TestRunNodeAdd_TableOutput(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-
-	cmd := newNodeAddCommand()
-	// Set output format AFTER command creation
-	nodeOutputFormat = "table"
-	err := cmd.RunE(cmd, []string{"test-node-add-1", "localhost:9001"})
-	assert.NoError(t, err)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "add", "4", "10.0.0.4:63001")
+	require.NoError(t, err)
+	assert.Equal(t, "Node 4 added to shards 1, 2\n", out)
 }
 
 func TestRunNodeAdd_JSONOutput(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-
-	cmd := newNodeAddCommand()
-	// Set output format AFTER command creation
-	nodeOutputFormat = "json"
-	err := cmd.RunE(cmd, []string{"json-node-add", "localhost:9002"})
-	assert.NoError(t, err)
-}
-
-func TestRunNodeReplace_TableOutput(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-
-	cmd := newNodeReplaceCommand()
-	nodeOutputFormat = "table"
-	err := cmd.RunE(cmd, []string{"old-node-r", "new-node-r", "localhost:9003"})
-	assert.NoError(t, err)
-}
-
-func TestRunNodeReplace_JSONOutput(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-
-	cmd := newNodeReplaceCommand()
-	nodeOutputFormat = "json"
-	err := cmd.RunE(cmd, []string{"old-j-r", "new-j-r", "localhost:9004"})
-	assert.NoError(t, err)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "add", "4", "10.0.0.4:63001", "--output", "json")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"node_id":"4","address":"10.0.0.4:63001","shards":[1,2]}`, out)
 }
 
 func TestRunNodeList_EmptyJSON(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-
-	cmd := newNodeListCommand()
-	nodeOutputFormat = "json"
-	err := cmd.RunE(cmd, nil)
-	assert.NoError(t, err)
+	useNodeTestServer(t).members = nil
+	out, err := runNodeCommand(t, "list", "--output", "json")
+	require.NoError(t, err)
+	assert.JSONEq(t, "[]", out)
 }
 
 func TestRunNodeList_WithNodesTable(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-	nodeOutputFormat = "table"
-
-	// Add a node first
-	addCmd := newNodeAddCommand()
-	err := addCmd.RunE(addCmd, []string{"list-node-tbl", "localhost:9005"})
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "list")
 	require.NoError(t, err)
-
-	// Now list them
-	listCmd := newNodeListCommand()
-	nodeOutputFormat = "table"
-	err = listCmd.RunE(listCmd, nil)
-	assert.NoError(t, err)
+	for _, want := range []string{"NODE ID", "10.0.0.1:63001", "10.0.0.2:63001", "10.0.0.3:63001", "HEALTHY"} {
+		assert.Contains(t, out, want)
+	}
 }
 
 // --------------------------------------------------------------------------
@@ -618,28 +376,10 @@ func TestRunNodeList_WithNodesTable(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestRunNodeRemove_TableOutput(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	// Create a manager with a node to remove
-	mgr, err := NewNodeReplacementManager(DefaultNodeReplacementConfig(), asInterfaceLogger(log))
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "remove", "3")
 	require.NoError(t, err)
-
-	err = mgr.AddNode(context.Background(), "remove-me", "localhost:9006")
-	require.NoError(t, err)
-
-	currentNodeManager = mgr
-
-	cmd := newNodeRemoveCommand()
-	nodeOutputFormat = "table"
-	err = cmd.RunE(cmd, []string{"remove-me"})
-	assert.NoError(t, err)
+	assert.Equal(t, "Node 3 removed from shards 1, 2\n", out)
 }
 
 // --------------------------------------------------------------------------
@@ -689,50 +429,6 @@ func TestInitializeCacheWarmerDependencies_NilLog(t *testing.T) {
 	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "logger not initialized")
-}
-
-// --------------------------------------------------------------------------
-// displayNodeState JSON path
-// --------------------------------------------------------------------------
-
-func TestDisplayNodeState_JSON(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedOutput := nodeOutputFormat
-	defer func() { nodeOutputFormat = savedOutput }()
-
-	nodeOutputFormat = "json"
-
-	state := &NodeState{
-		NodeID:  "display-test",
-		Address: "localhost:9999",
-		Status:  NodeStatusHealthy,
-	}
-
-	err := displayNodeState(state)
-	assert.NoError(t, err)
-}
-
-// --------------------------------------------------------------------------
-// displayNodeReplacementReport JSON path
-// --------------------------------------------------------------------------
-
-func TestDisplayNodeReplacementReport_JSON(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedOutput := nodeOutputFormat
-	defer func() { nodeOutputFormat = savedOutput }()
-
-	nodeOutputFormat = "json"
-
-	report := &NodeReplacementReport{
-		OldNodeID: "old-display",
-		NewNodeID: "new-display",
-		Success:   true,
-	}
-
-	err := displayNodeReplacementReport(report)
-	assert.NoError(t, err)
 }
 
 func ensureTestLoggerInitialized(t *testing.T) {
@@ -867,135 +563,6 @@ func TestMemoryIterator_Close(t *testing.T) {
 	err := it.Close()
 	assert.NoError(t, err)
 	assert.Nil(t, it.pairs, "Close should nil out pairs")
-}
-
-// --------------------------------------------------------------------------
-// NodeStatus.String tests (covers the default "unknown" branch)
-// --------------------------------------------------------------------------
-
-func TestNodeStatus_String(t *testing.T) {
-	tests := []struct {
-		name     string
-		status   NodeStatus
-		expected string
-	}{
-		{"Healthy", NodeStatusHealthy, "healthy"},
-		{"Degraded", NodeStatusDegraded, "degraded"},
-		{"Failed", NodeStatusFailed, "failed"},
-		{"Unknown", NodeStatus(99), "unknown"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, tt.status.String())
-		})
-	}
-}
-
-// --------------------------------------------------------------------------
-// DefaultNodeReplacementConfig tests
-// --------------------------------------------------------------------------
-
-func TestDefaultNodeReplacementConfig(t *testing.T) {
-	replacementCfg := DefaultNodeReplacementConfig()
-	require.NotNil(t, replacementCfg)
-
-	assert.Equal(t, 30*time.Second, replacementCfg.HealthCheckInterval)
-	assert.Equal(t, 5*time.Second, replacementCfg.HealthCheckTimeout)
-	assert.Equal(t, 30*time.Minute, replacementCfg.EvacuationTimeout)
-	assert.True(t, replacementCfg.VerifyData)
-	assert.False(t, replacementCfg.AutoReplace)
-	assert.Equal(t, 5*time.Minute, replacementCfg.GracePeriod)
-	assert.Equal(t, 2, replacementCfg.MaxConcurrentTransfers)
-}
-
-// --------------------------------------------------------------------------
-// NodeReplacementManager edge cases
-// --------------------------------------------------------------------------
-
-func TestNodeReplacementManager_RemoveNonexistentNode(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
-	require.NoError(t, err)
-
-	report, err := mgr.RemoveNode(context.Background(), "nonexistent")
-	assert.Error(t, err)
-	assert.Nil(t, report)
-}
-
-func TestNodeReplacementManager_GetNodeState(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
-	require.NoError(t, err)
-
-	// Not found
-	state, found := mgr.GetNodeState("missing")
-	assert.False(t, found)
-	assert.Nil(t, state)
-
-	// Add then get
-	err = mgr.AddNode(context.Background(), "node-1", "localhost:8080")
-	require.NoError(t, err)
-
-	state, found = mgr.GetNodeState("node-1")
-	assert.True(t, found)
-	assert.Equal(t, "node-1", state.NodeID)
-	assert.Equal(t, "localhost:8080", state.Address)
-	assert.Equal(t, NodeStatusHealthy, state.Status)
-}
-
-func TestNodeReplacementManager_GetAllNodes(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
-	require.NoError(t, err)
-
-	// Empty
-	nodes := mgr.GetAllNodes()
-	assert.Empty(t, nodes)
-
-	// Add two nodes
-	err = mgr.AddNode(context.Background(), "n1", "addr1")
-	require.NoError(t, err)
-	err = mgr.AddNode(context.Background(), "n2", "addr2")
-	require.NoError(t, err)
-
-	nodes = mgr.GetAllNodes()
-	assert.Len(t, nodes, 2)
-}
-
-func TestNodeReplacementManager_ReplaceNode(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
-	require.NoError(t, err)
-
-	// Add old node
-	err = mgr.AddNode(context.Background(), "old", "addr-old")
-	require.NoError(t, err)
-
-	// Replace
-	report, err := mgr.ReplaceNode(context.Background(), "old", "new", "addr-new")
-	assert.NoError(t, err)
-	assert.NotNil(t, report)
-	assert.True(t, report.Success)
-	assert.Equal(t, "old", report.OldNodeID)
-	assert.Equal(t, "new", report.NewNodeID)
-
-	// Old node should be gone
-	_, found := mgr.GetNodeState("old")
-	assert.False(t, found)
-
-	// New node should exist
-	state, found := mgr.GetNodeState("new")
-	assert.True(t, found)
-	assert.Equal(t, "addr-new", state.Address)
 }
 
 // TestFormatBytesBoundaries tests formatBytes with boundary values.
