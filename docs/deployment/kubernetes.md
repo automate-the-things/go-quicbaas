@@ -1,8 +1,8 @@
 # Kubernetes Deployment Guide
 
-> **Status: REFERENCE** · Last verified: 2026-11-14
-> Kubernetes deployment of QuicBaaS: the manifests in
-> [`deployments/kubernetes`](../../deployments/kubernetes).
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+
+The manifests are in [`deployments/kubernetes`](../../deployments/kubernetes).
 
 QuicBaaS runs on Kubernetes as a 3-node Raft cluster. All three nodes run one
 go-quicbaas release tag. The manifests are plain YAML and kustomize; there is
@@ -28,7 +28,9 @@ no Helm chart.
 - A default StorageClass that provisions `ReadWriteOnce` volumes. Each replica
   claims 20Gi.
 - A CNI that enforces NetworkPolicy, if you rely on `networkpolicy.yaml`.
-- Access to `ghcr.io/automate-the-things/go-quicbaas/quicbaasd`.
+- Access to the `quicbaasd` image under the name the manifests use,
+  `ghcr.io/automate-the-things/go-quicbaas/quicbaasd`: see
+  [One release tag](#one-release-tag).
 - A container runtime that gives each container an `RLIMIT_MEMLOCK` of at
   least 3 MiB. The daemon locks its secrets in memory and sizes that budget as
   the limit minus 2 MiB of headroom (the full default budget when the limit is
@@ -102,9 +104,10 @@ format matches `raft.member_identities` in
 [cluster architecture](../cluster/architecture.md).
 No seal credential is created: a node has no credential file and no
 environment variable for the seal. Each node starts under `seal.strategy: auto`.
-A node with a TPM unseals with no person; a node with none starts sealed and is
-unsealed over the API (`quicbaas barrier init`, then `quicbaas barrier unseal`
-after each restart).
+A node with a TPM that is already provisioned for the seal unseals with no
+person; any other node starts sealed and is unsealed over the API
+(`quicbaas barrier init`, then `quicbaas barrier unseal` after each restart).
+See [A sealed pod](#a-sealed-pod).
 
 The SPIFFE trust domain is stamped into every certificate the cluster issues,
 and login resolves the tenant from it. First boot refuses to start without it,
@@ -118,7 +121,7 @@ kubectl apply -k deployments/kubernetes
 kubectl -n quicbaas wait --for=jsonpath='{.status.readyReplicas}'=3 statefulset/quicbaas --timeout=10m
 ```
 
-`rollout status` does not support the OnDelete update strategy, so the check waits for three ready replicas, and the revision check lives in the upgrade procedure below.
+`kubectl rollout status` does not support the OnDelete update strategy, so the check waits for three ready replicas, and the revision check lives in the upgrade procedure below.
 
 ## One release tag
 
@@ -130,10 +133,9 @@ The shipped `newTag` is a placeholder that names no image. Before the first
 apply, set it to a release whose image serves REST, because the probes and
 clients use it: edit the `newTag` line, or run
 `kustomize edit set image ghcr.io/automate-the-things/go-quicbaas/quicbaasd:<release>` in
-`deployments/kubernetes`. 0.16.0-alpha and 0.16.1-alpha were built with
-`gms_pure_go` alone. They register no REST routes and never pass a probe, so
-the build gate refuses them. Releases built from this Dockerfile's default
-`BUILD_TAGS` include `rest`.
+`deployments/kubernetes`. The images of 0.16.0-alpha and 0.16.1-alpha register
+no REST routes and never pass a probe, so the build gate refuses them. An image
+built from the default `BUILD_TAGS` of the repository's `Dockerfile` includes `rest`.
 
 `test/buildgates/image_tags_test.go` fails when a published Dockerfile's
 default tags exclude the probe routes. `test/buildgates/kubernetes_test.go`
@@ -182,6 +184,23 @@ All three probes use HTTPS on the `rest` port. REST always serves TLS.
 
 `pkg/api/rest/health_paths_test.go` fails if a probe path is not a served route.
 
+### A sealed pod
+
+While a node is sealed it serves REST and gRPC on `server.sealed_bind_host`,
+`127.0.0.1` by default, and on its Unix socket. The ConfigMap does not set that
+key, so neither the kubelet's probes nor the `quicbaas` Service reach a sealed
+pod, and the startup probe restarts the container after 5 minutes. Unseal from
+inside the pod before that:
+
+```bash
+printf '%s' "$PP" | kubectl -n quicbaas exec -i quicbaas-<n> -- \
+  quicbaas --address /var/run/quicbaas/quicbaas.sock barrier unseal --passphrase-stdin
+```
+
+`$PP` holds the seal passphrase. On the first start run `barrier init` the same way first. Setting
+`server.sealed_bind_host` in `configmap.yaml` makes the sealed listeners, and so
+the liveness route, reachable from outside the pod.
+
 ## Failover
 
 - Losing one node of three keeps the Raft quorum, so the cluster keeps serving.
@@ -194,7 +213,7 @@ All three probes use HTTPS on the `rest` port. REST always serves TLS.
 
 `make integration-test-cluster` and `make integration-test-cluster-failover`
 prove formation, smoke traffic and leader failover on a 3-node cluster of one
-build. They run under Docker in CI.
+build, under Docker. The nightly workflow runs the failover target.
 
 ## Upgrades
 
@@ -257,9 +276,10 @@ sh deployments/kubernetes/renew-raft-cert.sh <n>
 
 Use the script's path from the repository root, or wherever your checkout is.
 
-- The script exits non-zero before it touches the cluster when the new
-  certificate presents a different key.
-- It updates Secret `quicbaas-raft-keys`.
+- The script exits non-zero before it changes anything when the new
+  certificate presents a different key than `old/quicbaas-<n>.crt`, or when the
+  certificate deployed in Secret `quicbaas-raft-keys` presents a different key.
+- It updates only that replica's certificate in Secret `quicbaas-raft-keys`.
 - It evicts the pod through the Eviction API, so the PodDisruptionBudget is
   enforced. A refused eviction stops the script; wait until all three
   replicas are ready and run it again.
@@ -269,8 +289,7 @@ Run it for each replica in turn.
 
 A new key is not a renewal. Do not generate a new key for a replica, rebuild
 `member-identities` and restart the pods: every restarted replica then
-refuses to start ("the committed identity for this replica is ... but this
-host presents ..."). Changing a member's key means removing that member and
+refuses to start, because its key does not match the committed identity. Changing a member's key means removing that member and
 adding it back under its new identity while the other two hold the quorum.
 These manifests fix each node ID to its ordinal and do not do that. Treat a
 compromised replica key as an incident that needs that membership change, and
@@ -294,7 +313,9 @@ keep the keys on the replicas they were issued for.
   keys.
 - `quicbaas-raft-tls` and `quicbaas-server-tls` mount with mode `0440`,
   readable through `fsGroup: 1000`.
-- The data at rest is sealed, and auth is on (`seal.enabled`, `auth.enabled`).
+- The data at rest is sealed and auth is on: the ConfigMap sets `seal.enabled: true`
+  with `seal.strategy: auto`, and `auth.enabled: true`. No seal credential
+  reaches the pods.
 - Narrow the client ingress rule in `networkpolicy.yaml` to the namespaces
   that call QuicBaaS.
 
