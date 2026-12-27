@@ -204,6 +204,24 @@ func (s *agentServiceImpl) TakeNodeRestartReport(ctx context.Context, report Nod
 	if finding.Verdict == SessionReconcileFailed {
 		return &AgentServiceError{Sentinel: ErrAgentServiceUnavailable, Message: finding.Evidence}
 	}
+	// Losing to a conclusion at work says nothing about how that one ends, and
+	// a report taken is not sent again. So the closed record is what takes it.
+	if finding.Verdict != SessionReconcileConcluded {
+		current, readErr := s.store.GetSession(ctx, report.TenantID, report.SessionID)
+		if errors.Is(readErr, ErrAgentStoreNotFound) {
+			return nil
+		}
+		if readErr != nil {
+			return readErr
+		}
+		if current.Status != SessionStateClosed {
+			return &AgentServiceError{
+				Sentinel: ErrAgentServiceUnavailable,
+				Message:  "session " + report.SessionID + " is being concluded and its ending is not recorded yet",
+			}
+		}
+		return nil
+	}
 	s.logger.Infof("orchestration: session %s concluded (%s): %s",
 		record.SessionID, ConcludedByNodeRestart, evidence)
 	return nil
@@ -251,23 +269,105 @@ func (s *agentServiceImpl) authorizeNodeRestartReport(
 
 // markNodeSessionResumable records that a persistent session waits for its next
 // prompt. A session whose resume already failed keeps its error, which is the
-// only account of why it stopped.
+// only account of why it stopped, and one that was closed since the report was
+// read stays closed.
 func (s *agentServiceImpl) markNodeSessionResumable(ctx context.Context, record *SessionRecord, runID string) error {
-	if record.Status == SessionStateError {
+	current, err := s.store.TransitionSession(ctx, record.TenantID, record.SessionID, func(r *SessionRecord) bool {
+		if r.Status == SessionStateClosed || r.NodeRestartRun == runID {
+			return false
+		}
+		if r.Status != SessionStateError {
+			r.Status = SessionStateResumable
+		}
+		r.NodeRestartRun = runID
+		r.NodeResumePending = true
+		return true
+	})
+	if errors.Is(err, ErrAgentStoreNotFound) {
 		return nil
 	}
-	record.Status = SessionStateResumable
-	record.NodeRestartRun = runID
-	if err := s.store.PutSession(ctx, record); err != nil {
+	if err != nil {
 		return err
 	}
 	if mem, ok := s.liveSessionRecord(record.SessionID); ok {
-		mem.resumable.Store(true)
+		mem.resumable.Store(current.AwaitsNodeResume())
+	}
+	if current.Status != SessionStateResumable {
+		return nil
 	}
 	s.setSessionMetaStatus(ctx, record.TenantID, record.SessionID, SessionStateResumable)
 	s.logger.Infof("orchestration: session %s is resumable: its node (%s) restarted",
 		record.SessionID, record.HostAffinity)
 	return nil
+}
+
+// sessionClosedError reports a session that was closed, on this cluster member
+// or on another one.
+func sessionClosedError(sessionID string) error {
+	return &AgentServiceError{Sentinel: ErrSessionClosed, Message: "session " + sessionID + " was closed"}
+}
+
+// attachNodeSession gives a session on a fleet node a live entry on this
+// cluster member when its node can be addressed from here, and reports whether
+// it did. Without that entry nothing here could reach the process.
+func (s *agentServiceImpl) attachNodeSession(ctx context.Context, record *SessionRecord) bool {
+	if record.BackendLocal || record.HostAffinity == "" {
+		return false
+	}
+	mem := liveEntryOf(record)
+	if _, held := s.sessions.LoadOrStore(record.SessionID, mem); held {
+		return true
+	}
+	if _, err := s.lookupBackendCtx(s.pinSessionBackend(ctx, record.SessionID), record.Backend, ""); err != nil {
+		s.sessions.CompareAndDelete(record.SessionID, mem)
+		return false
+	}
+	return true
+}
+
+// refreshNodeSessionTeardown brings what a teardown reads from the live entry
+// of a persistent session on a fleet node into line with its durable record:
+// whether there is a process to end, and every grant to withdraw. Another cluster member may have resumed the session since this one
+// last looked at it.
+func (s *agentServiceImpl) refreshNodeSessionTeardown(
+	ctx context.Context, mem *sessionRecord, storageTenant, sessionID string) error {
+	if mem.BackendLocal || !mem.Persistent || s.store == nil {
+		return nil
+	}
+	record, err := s.store.GetSession(ctx, storageTenant, sessionID)
+	if errors.Is(err, ErrAgentStoreNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	mem.resumable.Store(record.AwaitsNodeResume())
+	for _, leaseID := range record.CredentialLeaseIDs {
+		mem.AddCredentialLease(leaseID)
+	}
+	return nil
+}
+
+// endResumedUnderClose ends the process of a session that was resumed between
+// the teardown, which found none, and the write that closed the record. A
+// resume that commits after that write finds the closed record and ends its
+// own process (resumeSession).
+func (s *agentServiceImpl) endResumedUnderClose(
+	ctx context.Context, mem *sessionRecord, storageTenant, sessionID string, backend AgentBackend) error {
+	if mem.BackendLocal || !mem.Persistent || s.store == nil {
+		return nil
+	}
+	record, err := s.store.GetSession(ctx, storageTenant, sessionID)
+	if errors.Is(err, ErrAgentStoreNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if record.NodeResumePending {
+		return nil
+	}
+	return s.concludeBackend(ctx, mem, storageTenant, sessionID, backend)
 }
 
 // refreshNodeSessionResumable brings the live entry of a persistent session on
@@ -281,8 +381,10 @@ func (s *agentServiceImpl) refreshNodeSessionResumable(ctx context.Context, sess
 	if err != nil {
 		return &SessionResumeError{SessionID: sessionID, Cause: err}
 	}
+	if record.Status == SessionStateClosed {
+		return sessionClosedError(sessionID)
+	}
 	// A resume that failed is tried again by the next prompt, as a local one is.
-	retry := record.Status == SessionStateError && mem.resumable.Load()
-	mem.resumable.Store(record.Resumable() || retry)
+	mem.resumable.Store(record.AwaitsNodeResume())
 	return nil
 }

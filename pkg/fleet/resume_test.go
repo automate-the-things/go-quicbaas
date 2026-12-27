@@ -232,7 +232,6 @@ func TestResume_ASecondCallerTriesWhenTheFirstFailed(t *testing.T) {
 	}
 }
 
-
 // TestResumeSession_ABackendThatCannotIsUnsupported: the typed error carries
 // the reason, whether the backend has no Resume or refuses this session.
 func TestResumeSession_ABackendThatCannotIsUnsupported(t *testing.T) {

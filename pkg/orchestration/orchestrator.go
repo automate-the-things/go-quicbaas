@@ -3273,6 +3273,13 @@ func (s *agentServiceImpl) CloseSession(ctx context.Context, req *CloseSessionRe
 			}, nil
 		}
 
+		// A session on a fleet node may have been spawned or resumed by
+		// another cluster member. Its process is ended like any other, so the
+		// close goes on below, against the node.
+		if s.attachNodeSession(ctx, record) {
+			return s.CloseSession(ctx, req)
+		}
+
 		// A STALE RECORD IS CLOSEABLE, AND THIS IS THE VERB THAT CLOSES IT.
 		// The session has a durable record that says it is running and no live
 		// entry and no backend that will admit to it — a session whose process
