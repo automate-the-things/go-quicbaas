@@ -106,9 +106,10 @@ func WithInsecurePlaintextCredentials() Option {
 	}
 }
 
-// WithCredentials sets the username and password for auto-authentication.
-// The transport will automatically authenticate using the quicbaas_login tool
-// before making requests that require authentication.
+// WithCredentials sets a username and password. MCP serves no password login,
+// so a request that needs authentication is refused, before anything is sent,
+// with an error errors.IsPasswordLoginUnsupported recognizes. Log in over the
+// gRPC or REST transport and use WithAuthToken instead.
 func WithCredentials(username, password string) Option {
 	return func(t *Transport) {
 		t.username = username

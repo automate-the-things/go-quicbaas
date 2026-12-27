@@ -310,10 +310,9 @@ func TestTransport_Request_DeadlineDuringInitialize(t *testing.T) {
 	}
 }
 
-// TestTransport_AuthSession drives the WithCredentials auto-authenticate
-// flow: the first non-public tool call triggers a quicbaas_login tool call,
-// the access token is extracted from the login response, and every
-// subsequent request carries it as a Bearer Authorization header.
+// TestTransport_AuthSession drives a transport that was given a token: every
+// request carries it as a Bearer Authorization header, and no request is a
+// login.
 func TestTransport_AuthSession(t *testing.T) {
 	var loginCalls int
 	var sawAuthHeader string
@@ -321,12 +320,8 @@ func TestTransport_AuthSession(t *testing.T) {
 	type authHeaderKey struct{}
 
 	srv := mcpserver.NewMCPServer("TestServer", "1.0.0")
-	srv.AddTool(mcpgo.NewTool("quicbaas_login"), func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+	srv.AddTool(mcpgo.NewTool("quicbaas_login"), func(_ context.Context, _ mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		loginCalls++
-		args := req.GetArguments()
-		if args["username"] != "alice" || args["password"] != "s3cr3t" {
-			t.Errorf("login args = %+v", args)
-		}
 		return mcpgo.NewToolResultText(string(mustMarshalJSON(map[string]interface{}{
 			"access_token": "tok-123",
 		}))), nil
@@ -346,7 +341,7 @@ func TestTransport_AuthSession(t *testing.T) {
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second},
-		WithCredentials("alice", "s3cr3t"),
+		WithAuthToken("tok-123"),
 		WithInsecurePlaintextCredentials(),
 	)
 	if err != nil {
@@ -357,19 +352,20 @@ func TestTransport_AuthSession(t *testing.T) {
 	if _, err := tr.Request(context.Background(), "quicbaas.KV", "Get", map[string]interface{}{"id": 1}); err != nil {
 		t.Fatalf("Request: %v", err)
 	}
-	if loginCalls != 1 {
-		t.Errorf("login calls = %d, want 1", loginCalls)
-	}
 	if sawAuthHeader != "Bearer tok-123" {
 		t.Errorf("Authorization header = %q, want %q", sawAuthHeader, "Bearer tok-123")
 	}
 
-	// A second request must NOT re-authenticate: the session is cached.
+	// A second request carries the same token.
+	sawAuthHeader = ""
 	if _, err := tr.Request(context.Background(), "quicbaas.KV", "Get", map[string]interface{}{"id": 2}); err != nil {
 		t.Fatalf("Request (2nd): %v", err)
 	}
-	if loginCalls != 1 {
-		t.Errorf("login calls after 2nd request = %d, want 1 (session should be cached)", loginCalls)
+	if sawAuthHeader != "Bearer tok-123" {
+		t.Errorf("Authorization header (2nd) = %q, want %q", sawAuthHeader, "Bearer tok-123")
+	}
+	if loginCalls != 0 {
+		t.Errorf("login calls = %d, want 0", loginCalls)
 	}
 }
 

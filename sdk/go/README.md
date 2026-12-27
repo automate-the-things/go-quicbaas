@@ -180,7 +180,7 @@ check, as above.
 ```go
 client, err := quicbaas.NewClient("http://localhost:8080",
     quicbaas.WithMCP(),
-    quicbaas.WithMCPCredentials("username", "password"),
+    quicbaas.WithMCPAuthToken(token), // from a login over gRPC or REST
 )
 ```
 
