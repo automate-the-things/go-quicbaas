@@ -44,7 +44,7 @@ func requireBindingForbidden(t *testing.T, err error, msg ...any) {
 func TestSecretsService_ServiceBindingGuardsTheServicesCredentials(t *testing.T) {
 	t.Parallel()
 
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	svc := newSecretsService(mgr, newMockLogger())
 
@@ -171,7 +171,7 @@ func TestSecretsService_ServiceBindingGuardsTheServicesCredentials(t *testing.T)
 func TestSecretsService_ServiceBindingCoversSystemTenantQualifiedIDs(t *testing.T) {
 	t.Parallel()
 
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	svc := newSecretsService(mgr, newMockLogger())
 
