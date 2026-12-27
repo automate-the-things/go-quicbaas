@@ -24,9 +24,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 func TestNewCache(t *testing.T) {
