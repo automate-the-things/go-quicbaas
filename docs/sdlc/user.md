@@ -53,7 +53,7 @@ steps are done in on a live node.
    `sdlc.repo_hosts`, parks the task for an operator with the repository named
    rather than failing inside the worker. `--autonomous` sets the switch by hand for a project that is
    not going to be bound; see
-   [Autonomous projects](../orchestration/autonomy-and-dispatch.md).
+   [Autonomous projects](../orchestration/engineering.md#autonomous-projects).
 
 2. **Store the forge token and webhook secret** in the tenant's secrets
    (`quicbaas secrets put <path>`), then **bind**:
