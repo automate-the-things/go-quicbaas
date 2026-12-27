@@ -1,6 +1,8 @@
 # QuicBaaS Go SDK
 
-Official Go client SDK for QuicBaaS - a distributed, encrypted key-value database with built-in KMS, secrets management, and AI capabilities.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+
+The Go client SDK for QuicBaaS, a distributed, encrypted key-value database with built-in KMS, secrets management and AI services.
 
 ## Installation
 
@@ -32,8 +34,8 @@ func main() {
     ctx := context.Background()
     _, err = client.KV().Put(ctx, &quicbaas.PutRequest{
         EntityType: "users",
-        Key:        "user-123",
-        Value:      []byte(`{"name": "Alice", "email": "alice@example.com"}`),
+        ID:         123,
+        Data:       []byte(`{"name": "Alice", "email": "alice@example.com"}`),
     })
     if err != nil {
         log.Fatal(err)
@@ -42,32 +44,36 @@ func main() {
     // Get the value back
     resp, err := client.KV().Get(ctx, &quicbaas.GetRequest{
         EntityType: "users",
-        Key:        "user-123",
+        ID:         123,
     })
     if err != nil {
         log.Fatal(err)
     }
 
-    log.Printf("Retrieved: %s", string(resp.Value))
+    log.Printf("Retrieved: %s", string(resp.Data))
 }
 ```
 
 ## Available Services
 
-The SDK provides unified access to all QuicBaaS services:
+The client groups its services behind accessors. Each accessor returns a
+service whose methods return the clients listed below. The full list, with
+every method, is in [docs/go-sdk/api.md](../../docs/go-sdk/api.md).
 
-### Core Data Operations
-- **KV**: Key-value storage with Watch support
-- **Batch**: Atomic batch operations
-- **Transaction**: Compare-and-swap transactions
-- **Query**: Secondary index queries
+### Core data: `CoreData()`
+- **KV**: key-value storage with Watch support
+- **Batch**: atomic batch operations
+- **Transaction**: compare-and-swap transactions
+- **Query**: secondary index queries
 
-### Cluster Management
-- **Cluster**: Cluster status and node management
-- **Health**: Health checks and probes
-- **Operations**: Cluster operations (migration, rebalancing, upgrades)
-- **Cache**: Cache management and statistics
-- **QRDBCluster**: go-qrdb's cluster membership and rebalance clients (package `qrdbcluster`)
+### Cluster management: `ClusterMgmt()`
+- **Cluster**: cluster status and node management
+- **Health**: health checks and probes
+- **Operations**: cluster operations (migration, rebalancing, upgrades)
+- **Cache**: cache management and statistics
+- **Registry**: service registry
+- **Services**: service management
+- **QRDBCluster**: go-qrdb's cluster membership and rebalance clients (package `qrdbcluster`). See [go-qrdb clustering](https://github.com/automate-the-things/go-qrdb/blob/main/docs/clustering/api.md).
 
 ```go
 cm := c.ClusterMgmt()
@@ -80,39 +86,43 @@ An authenticated call needs the gRPC or Unix transport: there the
 MCP return Unimplemented. `cl.Rebalance` is nil when the transport has no
 rebalance service, as on the embedded transport.
 
-### Security Services
-- **Auth**: Authentication management
-- **Seal**: Seal/unseal operations
-- **KMS**: Key management service
-- **Secrets**: Secret storage with versioning
-- **Crypto**: Encryption/decryption as a service
-- **RBAC**: Role-based access control
-- **DynamicSecrets**: Dynamic credential generation
-- **Certificate**: Certificate management
-- **TenantDEK**: go-qrdb's per-tenant data encryption keyring (rotate, retire, encrypt, decrypt, rewrap)
+### Security: `Security()`
+- **Auth**: authentication, with FIDO2, PIV, device and factor sub-services
+- **KMS**: key management
+- **Secrets**: secret storage with versioning
+- **DynamicSecrets**: dynamic credential generation
+- **SecretResolver**: secret reference resolution
+- **Crypto**: encryption and decryption as a service
+- **Certificate** and **CertificateExt**: certificate management
+- **ACME**, **Trust**, **Attestation**, **TPMPolicy**, **SSH**
+- **RBAC**: role-based access control
+- **DEK**, **TenantDEK**, **SealStore**: data encryption keys; TenantDEK is go-qrdb's per-tenant keyring (rotate, retire, encrypt, decrypt, rewrap)
+- **Barrier** and **Ceremony**: seal, unseal and key ceremonies. There is no separate seal client.
+- **Credentials**, **QRDBAudit**
 
-### Identity & Access
-- **IAM**: Identity and access management with multi-tenancy
+### Identity: `Identity()`
+- **IAM**: identity and access management with multi-tenancy
 
-### Specialized Storage
-- **Vector**: Vector similarity search
-- **TimeSeries**: Time-series data storage
-- **ObjectStorage**: S3-compatible object storage
-- **ObjectStorageAdmin**: Object storage administration
-- **ObjectTransfer**: Optimized object transfer operations
-- **ParameterStore**: Hierarchical parameter management
+### Search: `Search()`
+- **Vector**: vector similarity search
+- **TimeSeries** and **QRDBTimeSeries**: time-series data
 
-### Async & Scheduling
-- **Scheduler**: Job scheduling and execution
-- **Messaging**: Pub/sub messaging and push notifications
+### Storage: `Storage()`
+- **ObjectStorage**, **ObjectStorageAdmin**, **ObjectTransfer**: S3-compatible object storage
+- **ParameterStore**: hierarchical parameters
+- **Backup** and **QRDBBackup**: backup and restore
 
-### AI/ML Integration
-- **Embedding**: Embedding generation (Voyage, OpenAI, Ollama, LMStudio)
-- **Ollama**: Direct Ollama integration
-- **RAG**: Retrieval-augmented generation
+### Async: `Async()`
+- **Scheduler**: job scheduling and execution
+- **Messaging**: pub/sub messaging and push notifications
 
-### Backup & Recovery
-- **Backup**: Backup and restore operations
+### AI: `AI()`
+- **Embedding** and **QRDBEmbedding**: embedding generation
+- **Ollama**: direct Ollama access
+- **RAG**: retrieval-augmented generation
+
+### Other accessors
+- `BarrierCeremonyMgmt()`, `TenantMgmtService()` and `Compute()` (images and services).
 
 ## Transport Options
 
@@ -161,14 +171,10 @@ client, err := quicbaas.NewClient("", quicbaas.WithEmbedded(srv.Service()))
 #### Server lifecycle
 
 `Start()` does **not** unwind on failure. It returns at the first component
-that fails, and every component started before it stays up: the embedded qrdb
-node, an open audit log, the cache-cleanup goroutine, the lease reaper, the
-scheduler poll loop. An embedded or library caller that takes the error and
-walks away leaks all of them for the lifetime of its process.
+that fails, and every component started before it stays up. A caller that
+drops the error leaks those components for the life of its process.
 
-**A non-nil error from `Start()` MUST be followed by `Shutdown()`.** The
-daemon gets this for free — it logs and exits, and process teardown collects
-everything — but an embedding application does not.
+**A non-nil error from `Start()` MUST be followed by `Shutdown()`.**
 
 `Shutdown()` is safe on a server that never started, on one that started
 fully, and on one that stopped anywhere in between: it releases whatever
@@ -251,7 +257,7 @@ for event := range watcher.Events() {
 ### Mounting your own ServiceModule
 
 A host that embeds a QuicBaaS node can mount its own capability plane on that
-node — served over gRPC, unix, REST and MCP under the node's single authorizer,
+node, served over gRPC, unix, REST and MCP under the node's single authorizer,
 alongside the `quicbaas` and `xkms` modules:
 
 ```go
@@ -266,7 +272,7 @@ func (m *deviceModule) RegisterHTTP(r *quicbaas.ModuleHTTPRegistrar) {
 srv, err := quicbaas.NewServer(cfg, quicbaas.WithModule(&deviceModule{}))
 ```
 
-`quicbaas.WithModule` is the only supported shape — the SDK exposes no qrdb
+`quicbaas.WithModule` is the only supported shape. The SDK exposes no qrdb
 server constructor, because composing the node is go-quicbaas's job. Note that
 modules do **not** reach QUIC or the embedded in-process transport. See
 [docs/go-sdk/api.md](../../docs/go-sdk/api.md) § *Mounting a host
@@ -274,9 +280,9 @@ ServiceModule*.
 
 ## More Information
 
-For detailed documentation, examples, and the server implementation, visit the main repository:
-
-https://github.com/jeremyhahn/go-quicbaas
+- [API reference](../../docs/go-sdk/api.md)
+- [Architecture](../../docs/go-sdk/architecture.md)
+- [User guide](../../docs/go-sdk/user.md)
 
 ## License
 
