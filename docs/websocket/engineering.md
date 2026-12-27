@@ -30,15 +30,20 @@ channels.
 - Delivery QoS is the lower of the publish and subscription QoS.
 - Retained messages are stored but not sent to a new subscriber.
 
+In all three handlers the delivery buffer of a connection holds 100 messages; a
+message that finds it full is dropped.
+
 ## MQTT
 
-QoS 0, 1 and 2, wildcards and the retain flag are parsed. The delivery buffer of
-a client holds 100 messages; a message that finds it full is dropped.
+QoS 0, 1 and 2, wildcards and the retain flag are parsed. An unacknowledged
+message is not sent again.
 
 ## AMQP
 
 Connection, Channel, Exchange, Queue, Basic and Tx methods are handled. Limits:
 
+- A method without a handler ends the connection. `Channel.Close-Ok` is one, so
+  a client that answers the server's `Channel.Close` is disconnected.
 - `Basic.Publish` ignores the exchange and the content body: an empty message
   goes to the routing key.
 - Exchanges and bindings are stored but not used for routing: a consumer gets
@@ -58,6 +63,8 @@ Client commands: `CONNECT`/`STOMP`, `SEND`, `SUBSCRIBE`, `UNSUBSCRIBE`,
 - Without `accept-version` the connection is STOMP 1.0. Version 1.2 requires
   `host`.
 - A `SEND` in a transaction is held until `COMMIT`; `ABORT` drops it.
+- With the in-memory hub, `COMMIT` does not return when the transaction holds a
+  `SEND` to a destination the same connection is subscribed to.
 - A destination is matched literally: a subscription with a wildcard receives
   nothing sent to a topic it covers.
 - In `client` mode an `ACK` clears every pending message of the subscription;
