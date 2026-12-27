@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -637,6 +638,44 @@ func TestFleetServeHelp_BackendURLs(t *testing.T) {
 		assert.Contains(t, usage, "served when --backends names it or acp", name)
 	}
 	assert.Contains(t, flags.Lookup("ollama-url").Usage, `the "ollama" and "ollama-agent" backends use`)
+}
+
+// TestFleetServeHelp_Images holds the help of the image flags to how a node
+// picks an image: the map is keyed by the name of a served backend, and the
+// registry prefixes only a map image that has no slash.
+func TestFleetServeHelp_Images(t *testing.T) {
+	withServeGlobals(t)
+	flags := newFleetServeCommand().Flags()
+
+	mapUsage := flags.Lookup("image-map").Usage
+	_, example, found := strings.Cut(mapUsage, "e.g., ")
+	require.True(t, found, "the help of --image-map gives an example")
+	serveServerAddr = "https://x:8443"
+	serveTenantID = "t1"
+	serveBackendsCSV = "acp,ollama"
+	serveImageMapCSV = strings.TrimSuffix(example, ")")
+	cfg, err := buildServeConfig()
+	require.NoError(t, err)
+	require.Len(t, cfg.ImageMap, 1)
+	for backend := range cfg.ImageMap {
+		assert.True(t, cfg.Serves(fleet.BackendKind(backend)), "the example maps %q, which no node serves", backend)
+	}
+
+	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
+		Backends:      map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}},
+		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		ImageMap:      map[string]string{"claude": "claude-code:v1", "codex": "quicbaas/codex:v1"},
+		ImageRegistry: "registry.example",
+		Logger:        newCaptureLogger(),
+	})
+	require.NoError(t, err)
+	prefixed, _ := runtime.ImageFor("claude")
+	assert.Equal(t, "registry.example/claude-code:v1", prefixed)
+	kept, _ := runtime.ImageFor("codex")
+	assert.Equal(t, "quicbaas/codex:v1", kept)
+	assert.Contains(t, flags.Lookup("image-registry").Usage, "--image-map images that contain no slash")
+
+	assert.Contains(t, flags.Lookup("auto-pull").Usage, "Pull every --image-map image at startup")
 }
 
 // TestBuildServeConfig_JobCapFlag: the declared job count reaches the config

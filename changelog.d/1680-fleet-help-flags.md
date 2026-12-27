@@ -8,3 +8,6 @@
   moves because the server does not run the actuator (#1680).
 - The help of `--openvino-url` and `--vllm-url` says that `--backends` selects
   the backend, and `--ollama-url` names both backends that use it (#1680).
+- The help of `--image-map`, `--image-registry` and `--auto-pull`, and the
+  fleet node's sample environment, say which key the map takes, which images
+  get the registry prefix and which images are pulled at startup (#1680).
