@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"reflect"
 	"slices"
@@ -138,6 +139,9 @@ type quicBaaS struct {
 	cacheManager interfaces.CacheManager
 	backupMgr    interfaces.BackupManager
 	logger       interfaces.Logger
+
+	// cacheWrites orders cache fills against the writes that overlap them.
+	cacheWrites cacheWriteCounters
 
 	// secretRegistry is the unified secret resolver registry built by the
 	// server; wired via SetSecretRegistry so embedded SDK clients can adopt it.
@@ -1020,6 +1024,69 @@ func kvCacheKey(shardID uint64, key []byte) string {
 	return strconv.FormatUint(shardID, 10) + "|" + string(key)
 }
 
+// cacheWriteCounters counts the writes of cached keys, so a value that was
+// taken from the store before a write is not cached after it. Keys share a
+// fixed number of counters: a write of another key on the same counter costs
+// at most one cache fill, never a wrong value. The zero value is ready to use.
+type cacheWriteCounters [256]cacheWriteCounter
+
+// cacheWriteCounter is held only around the cache calls, never over a store
+// call.
+type cacheWriteCounter struct {
+	mu     sync.Mutex
+	writes uint64
+}
+
+// of returns the counter of a cache key.
+func (c *cacheWriteCounters) of(cacheKey string) *cacheWriteCounter {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(cacheKey))
+	return &c[h.Sum32()%uint32(len(c))]
+}
+
+// cacheWritesSeen returns the write count of a key. A caller takes it before
+// its store call and hands it to fillCached or storeCached after it.
+func (d *quicBaaS) cacheWritesSeen(shardID uint64, key []byte) uint64 {
+	counter := d.cacheWrites.of(kvCacheKey(shardID, key))
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	return counter.writes
+}
+
+// fillCached caches a value read from the store, unless a write moved the
+// count since seen: the value may then be older than that write.
+func (d *quicBaaS) fillCached(shardID uint64, key, value []byte, seen uint64) {
+	if d.cacheManager == nil {
+		return
+	}
+	cacheKey := kvCacheKey(shardID, key)
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	if counter.writes == seen {
+		_ = d.cacheManager.Set(context.Background(), cacheKey, value)
+	}
+}
+
+// storeCached caches a value that was just written to the store. When another
+// write moved the count since seen, the store may hold that write's value, so
+// the key is dropped instead.
+func (d *quicBaaS) storeCached(shardID uint64, key, value []byte, seen uint64) {
+	if d.cacheManager == nil {
+		return
+	}
+	cacheKey := kvCacheKey(shardID, key)
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	if counter.writes == seen {
+		_ = d.cacheManager.Set(context.Background(), cacheKey, value)
+	} else {
+		_ = d.cacheManager.Delete(context.Background(), cacheKey)
+	}
+	counter.writes++
+}
+
 // dropCached removes the cached value of every key ops wrote on a shard, so
 // the next eventually consistent read takes the value from the store. It is
 // also called for a write that failed: the caller cannot tell whether that
@@ -1030,8 +1097,16 @@ func (d *quicBaaS) dropCached(shardID uint64, ops []qrdbtransport.Op) {
 		return
 	}
 	for _, op := range ops {
-		_ = d.cacheManager.Delete(context.Background(), kvCacheKey(shardID, op.Key))
+		d.dropCachedKey(kvCacheKey(shardID, op.Key))
 	}
+}
+
+func (d *quicBaaS) dropCachedKey(cacheKey string) {
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	counter.writes++
+	_ = d.cacheManager.Delete(context.Background(), cacheKey)
 }
 
 func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, error) {
@@ -1103,6 +1178,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	// put moved the key from *ExpectedVersion to the next version, which
 	// under the mvcc engine is exactly the new stored version.
 	version := uint64(1)
+	writesSeen := k.svc.cacheWritesSeen(shardID, key)
 	if req.ExpectedVersion == nil {
 		if err := client.KV().Put(ctx, string(key), req.Data); err != nil {
 			k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
@@ -1155,9 +1231,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	}
 
 	// Update cache if available (use the same tenant-aware key)
-	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Set(context.Background(), kvCacheKey(shardID, key), req.Data)
-	}
+	k.svc.storeCached(shardID, key, req.Data, writesSeen)
 
 	return resp, nil
 }
@@ -1282,6 +1356,7 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 			Err:  err,
 		}
 	}
+	writesSeen := k.svc.cacheWritesSeen(shardID, key)
 	data, version, err := readKV(ctx, client, string(key), req.ReadVersion)
 	if err != nil {
 		// Key-not-found from the transport is not a Raft error; return the
@@ -1317,8 +1392,8 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 		resp.Found = true
 
 		// Update cache (only for non-empty values to avoid cache pollution)
-		if k.svc.cacheManager != nil && len(data) > 0 {
-			_ = k.svc.cacheManager.Set(context.Background(), kvCacheKey(shardID, key), data)
+		if len(data) > 0 {
+			k.svc.fillCached(shardID, key, data, writesSeen)
 		}
 	}
 
@@ -1436,9 +1511,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 	}
 
 	// Invalidate cache (use the same tenant-aware key)
-	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Delete(context.Background(), kvCacheKey(shardID, key))
-	}
+	k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 
 	resp := &DeleteResponse{
 		Deleted:   true,
