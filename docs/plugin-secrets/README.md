@@ -1,6 +1,6 @@
 # Plugin secrets
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Planned: nothing on this page is on main yet.
 
 ## Scope
@@ -17,12 +17,12 @@ Send: a control-plane member puts the secret into one HTTPS request to the host 
 
 No call returns a stored value to the plugin. A node agent carries a request with a handle and never holds a value
 
-Where the secret's key policy says so, it is used only for an instance whose evidence meets the release condition
+Where the secret's key policy says so, it is used only for an instance whose evidence meets the release condition: the member asks go-xkms with `CheckKeyRelease`, with fresh evidence for each use, and uses the secret only after a yes
 
 Acceptance: a test shows a plugin made an authenticated call to an outside host with a bound secret, by send and by sign; that no host API call open to it returned the value, and that the value is in none of its environment, files, logs or responses; a handle of another tenant or of another plugin is refused with a typed error
 
 Seams: go-xkms `attested-key-release`, `key-ring-namespaces`
 
-Depends on `plugin-host`, `plugin-capabilities`, `plugin-egress` and `plugin-data`
+Depends on `plugin-host`, `plugin-capabilities`, `plugin-egress`, `plugin-data`, `plugin-kit`, `secrets` and `service-principals`
 
 Plan: [plans/3814.md](../plans/3814.md)
