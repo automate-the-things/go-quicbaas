@@ -1359,15 +1359,10 @@ func (t *Transport) mapEmbeddingMethod(method string) (string, string) {
 	case "BatchGenerate", "BatchGenerateEmbeddings":
 		return "/api/v1/embedding/batch", http.MethodPost
 
-	// Legacy CRUD operations (backward compatibility)
-	case "Search":
-		return "/api/v1/embedding/search", http.MethodPost
-	case "Upsert":
-		return "/api/v1/embedding/upsert", http.MethodPost
-	case "Delete":
-		return "/api/v1/embedding/delete", http.MethodPost
-	case "Get":
-		return "/api/v1/embedding/get", http.MethodPost
+	// The REST API has no route for these: the embedding handler refuses a
+	// method without an endpoint before a request is sent.
+	case "Search", "Upsert", "Delete", "Get":
+		return "", ""
 
 	// Provider management
 	case "ListProviders":
