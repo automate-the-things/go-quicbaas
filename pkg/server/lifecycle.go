@@ -55,6 +55,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
@@ -2012,6 +2013,7 @@ func (s *Server) startService() error {
 	// Add KMS manager if initialized
 	if s.kmsManager != nil {
 		builder = builder.WithKMSManager(s.kmsManager)
+		builder = builder.WithKeyUseLogger(iam.NewNodeAuditLogger(s.ensureQRDBAuditSink()))
 		s.logger.Info("KMS manager attached to service")
 
 		cryptoMgr := crypto.NewMemoryCryptoManager(s.kmsManager)

@@ -33,10 +33,9 @@
 //
 // Key-use audit (AU-2)
 //
-// KMSKeyUseAuditLogger extends KMSAuditLogger with LogKeyUse, which records
-// principal, keyID, operation, allow/deny outcome, and timestamp for each
-// crypto call. Emit occurs from checkKeyAuthz so both allow and deny outcomes
-// are captured uniformly regardless of transport.
+// Each crypto call records the actor, tenant, key ID and version, operation
+// and outcome through the service's KeyUseLogger when it ends, a refused call
+// too, regardless of transport. See recordKeyUse.
 package service
 
 import (
@@ -49,33 +48,12 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
 // kmsKeyPolicyPrefix is the KVStore namespace for persisted per-key policies.
 const kmsKeyPolicyPrefix = "kms:policy:"
-
-// keyUseOutcome records whether a key-use operation was allowed or denied.
-type keyUseOutcome string
-
-const (
-	keyUseOutcomeAllow keyUseOutcome = "allow"
-	keyUseOutcomeDeny  keyUseOutcome = "deny"
-)
-
-// KMSKeyUseAuditLogger extends KMSAuditLogger with per-operation key-use logging.
-// Implementations must be safe for concurrent use.
-type KMSKeyUseAuditLogger interface {
-	KMSAuditLogger
-
-	// LogKeyUse records a single key-use operation for AU-2 compliance.
-	//   - principal: authenticated subject ID (username or user ID)
-	//   - keyID:     the key involved in the operation
-	//   - operation: one of "encrypt", "decrypt", "sign", "verify", "generate_data_key"
-	//   - outcome:   "allow" or "deny"
-	//   - timestamp: when the operation occurred
-	LogKeyUse(ctx context.Context, principal, keyID, operation string, outcome keyUseOutcome, timestamp time.Time) error
-}
 
 // kmsKeyPolicyKey returns the KVStore key for a given keyID's policy.
 func kmsKeyPolicyKey(keyID string) string {
@@ -141,7 +119,23 @@ func (k *kmsServiceImpl) deleteKeyPolicy(ctx context.Context, keyID string) erro
 }
 
 // checkKeyAuthz enforces per-key authorization for the given operation and
-// emits a key-use audit event for both allow and deny outcomes.
+// records the decision as a key use. The crypto operations call
+// evaluateKeyAuthz instead: they record the use when it ends, with its
+// outcome and key version.
+func (k *kmsServiceImpl) checkKeyAuthz(ctx context.Context, keyID, operation string) error {
+	if auth.IsSystemContext(ctx) || !k.authzEnabled {
+		return nil
+	}
+	if err := k.evaluateKeyAuthz(ctx, keyID, operation); err != nil {
+		k.recordKeyUse(ctx, keyID, operation, 0, iam.AuditOutcomeDenied)
+		return err
+	}
+	k.recordKeyUse(ctx, keyID, operation, 0, iam.AuditOutcomeSuccess)
+	return nil
+}
+
+// evaluateKeyAuthz decides whether the caller may use the key for the given
+// operation. It records nothing.
 //
 // Fail-closed semantics:
 //  1. System contexts (auth.IsSystemContext) bypass authz entirely.
@@ -151,7 +145,7 @@ func (k *kmsServiceImpl) deleteKeyPolicy(ctx context.Context, keyID string) erro
 //  5. Default-allow when no policy has been stored for the key (any
 //     authenticated principal may use it until a policy is set).
 //  6. Explicit deny entries take precedence over allow entries.
-func (k *kmsServiceImpl) checkKeyAuthz(ctx context.Context, keyID, operation string) error {
+func (k *kmsServiceImpl) evaluateKeyAuthz(ctx context.Context, keyID, operation string) error {
 	// System-context bypass: scheduler / daemon internal operations.
 	if auth.IsSystemContext(ctx) {
 		return nil
@@ -165,33 +159,24 @@ func (k *kmsServiceImpl) checkKeyAuthz(ctx context.Context, keyID, operation str
 	// Extract authenticated principal from context.
 	subject, ok := auth.SubjectFromContext(ctx)
 	if !ok || !subject.Authenticated {
-		k.emitKeyUseAudit(ctx, "", keyID, operation, keyUseOutcomeDeny)
 		return NewError(errors.ErrForbidden, "kms.checkKeyAuthz", "no authenticated principal in request context")
 	}
 
 	// Load the stored policy for this key.
 	policy, err := k.loadKeyPolicy(ctx, keyID)
 	if err != nil {
-		k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeDeny)
 		return WrapError(err, errors.ErrForbidden, "kms.checkKeyAuthz", "failed to evaluate key policy")
 	}
 
 	// No policy stored → default-allow for any authenticated principal;
 	// otherwise the stored policy must allow the call.
 	if reason := k.keyPolicyDenies(subject, policy, keyID, operation); reason != "" {
-		k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeDeny)
 		return NewError(errors.ErrForbidden, "kms.checkKeyAuthz", reason)
 	}
 
 	// A rotated version ("<base>_v<n>") is held to its base key's policy
 	// too, so naming the version never escapes the key's policy.
-	if err := k.checkBaseKeyPolicy(ctx, subject, keyID, operation); err != nil {
-		k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeDeny)
-		return err
-	}
-
-	k.emitKeyUseAudit(ctx, subject.ID, keyID, operation, keyUseOutcomeAllow)
-	return nil
+	return k.checkBaseKeyPolicy(ctx, subject, keyID, operation)
 }
 
 // keyPolicyDenies evaluates a stored key policy for the subject and
@@ -363,26 +348,4 @@ var keyManagementOperations = map[string]struct{}{
 func isKeyManagementOperation(op string) bool {
 	_, ok := keyManagementOperations[op]
 	return ok
-}
-
-// emitKeyUseAudit emits a key-use audit event when a KMSKeyUseAuditLogger is
-// configured. Audit logging is best-effort; errors are logged but never
-// returned to callers so a logging failure cannot silently suppress authz.
-func (k *kmsServiceImpl) emitKeyUseAudit(ctx context.Context, principal, keyID, operation string, outcome keyUseOutcome) {
-	if k.auditLogger == nil {
-		return
-	}
-	useLogger, ok := k.auditLogger.(KMSKeyUseAuditLogger)
-	if !ok {
-		return
-	}
-	if err := useLogger.LogKeyUse(ctx, principal, keyID, operation, outcome, time.Now()); err != nil {
-		if k.logger != nil {
-			k.logger.WithError(err).WithFields(map[string]interface{}{
-				"key_id":    keyID,
-				"operation": operation,
-				"outcome":   string(outcome),
-			}).Warn("failed to write key-use audit log")
-		}
-	}
 }

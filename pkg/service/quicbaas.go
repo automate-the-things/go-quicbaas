@@ -482,6 +482,10 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		// construction path: persisted key policies gate every key use.
 		kmsImpl := newKMSService(kmsManager, logger)
 		WithKMSAuthzEnabled(true)(kmsImpl)
+		WithKeyUseLogger(b.keyUseLogger)(kmsImpl)
+		if b.keyUseLogger == nil && logger != nil {
+			logger.Warn("no key use logger is configured: the use of KMS keys is not audited")
+		}
 		// The KMS service always gets the durable store: it holds the
 		// persisted key policies and replicated version status, whether or
 		// not the scheduler runs.

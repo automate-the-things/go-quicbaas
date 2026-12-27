@@ -202,6 +202,7 @@ type kmsServiceImpl struct {
 	metrics           *kmsMetrics
 	safetyTracker     *AEADSafetyTracker
 	auditLogger       KMSAuditLogger
+	keyUseLogger      KeyUseLogger // records each use of a key
 	backendRegistry   *kms.BackendRegistry
 	reencryptionState *reencryptionState
 	dekStore          *dekStore
