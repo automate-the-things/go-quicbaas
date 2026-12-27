@@ -1,5 +1,7 @@
 # The root the node-package tests apply: it starts the released image from the
-# outputs of the node module with the docker provider.
+# outputs of the node module with the docker provider. The tests run a copy of
+# it: the committed lock file holds the publisher's checksums of the provider,
+# and `tofu init` adds the checksum of the installed package to it.
 
 terraform {
   required_version = ">= 1.13.0"
@@ -27,11 +29,40 @@ variable "trust_domain" {
   type        = string
 }
 
+variable "tls_certificate_pem" {
+  description = "Serving certificate; null lets the node's own CA issue it."
+  type        = string
+  default     = null
+}
+
+variable "tls_private_key_pem" {
+  description = "Private key of the serving certificate."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "tls_ca_pem" {
+  description = "CA of the serving certificate."
+  type        = string
+  default     = null
+}
+
+variable "seed_base64" {
+  description = "Signed seed file, base64-encoded; null places none."
+  type        = string
+  default     = null
+}
+
 module "node" {
   source = "../../../../../deployments/opentofu/modules/node"
 
-  image        = var.image
-  trust_domain = var.trust_domain
+  image               = var.image
+  trust_domain        = var.trust_domain
+  tls_certificate_pem = var.tls_certificate_pem
+  tls_private_key_pem = var.tls_private_key_pem
+  tls_ca_pem          = var.tls_ca_pem
+  seed_base64         = var.seed_base64
 }
 
 resource "docker_image" "node" {
