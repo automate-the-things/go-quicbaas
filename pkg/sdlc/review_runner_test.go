@@ -35,11 +35,9 @@ import (
 // The review runner's rig
 // =============================================================================
 //
-// TWENTY-SIX VERSIONS OF A SHELL WORKFLOW ARE A SPECIFICATION WRITTEN IN
-// INCIDENT REPORTS, and the tests below are that specification. Each one is a
-// production failure the shell review automation shipped; each fails without
-// its fix. They are named for the property rather than for the version that
-// broke it, because the property is what has to keep holding.
+// Each test below pins one property of a review, and is named for that
+// property: a review that loses one either blocks a pull request nobody can
+// unblock or lets one through nobody judged.
 //
 // The rig is the real module over in-memory stores: the real runner, the real
 // verdict parser, the real gate, and the module's own forge and container
@@ -297,15 +295,13 @@ func TestReviewRunner_TheReviewerIsSpawnedFromTheBindingAndSignsNothing(t *testi
 	}
 }
 
-// TestReviewRunner_RefusesAClaudeReviewer pins the owner ruling of 2026-09-13:
-// claude reviews nothing in this fleet.
+// TestReviewRunner_RefusesAClaudeReviewer pins the rule that claude reviews
+// nothing.
 //
-// THIS TEST REPLACES ONE THAT ASSERTED THE OPPOSITE. It used to bind a codex
-// worker and a claude reviewer — a topology the independence rule allowed,
-// because the two families differ — and check that the claude reviewer received
-// the full-control container grant. That configuration is now refused outright:
-// independence is necessary and no longer sufficient, because Claude Code writes
-// this fleet's code and does not judge it.
+// A codex worker with a claude reviewer satisfies the independence rule,
+// because the two families differ, and is refused all the same: independence
+// is necessary and not sufficient, because Claude Code writes this fleet's
+// code and does not judge it.
 //
 // The refusal happens BEFORE a model is spent, and it is not behind
 // RequireIndependentReviewer: an operator switching that policy off must not be
@@ -701,12 +697,10 @@ func TestReviewRunner_AReplyWithNoDeclarationIsNotAVerdict(t *testing.T) {
 // A reply that stated no verdict is asked once more for one
 // =============================================================================
 //
-// Measured on the burn-in fleet, 2026-09-22 03:39, PR #983, review job
-// c64bd251: the reviewer had read the whole diff and ended its turn on a
-// progress note — "I'm finishing the checks around forge mergeability" — with
-// no declaration. The job was failed and the session closed, and the sweep
-// spawned a fresh container to re-read the same diff from nothing. A whole
-// review's cost thrown away because the model paused mid-sentence.
+// A reviewer can read the whole diff and end its turn on a progress note, with
+// no declaration. Failing the job there closes the session, and the next sweep
+// pays for a fresh container to read the same diff from nothing. The session
+// that holds the review is asked once for the verdict instead.
 
 func TestReviewRunner_AReplyWithNoVerdictIsAskedOnceMoreInTheSameSession(t *testing.T) {
 	rig := newReviewRunnerRig(t)
@@ -1282,10 +1276,9 @@ func TestValidateReviewJobConfig_RefusesWhatCannotBeDriven(t *testing.T) {
 // The forge failing, at each point it can
 // =============================================================================
 //
-// Every one of these used to be a way for the shell automation to leave a
-// pull request in a state nobody could read: a verdict with no status, a
-// status with no verdict, a job that reported success on a write that never
-// landed. The runner reports each as the fault it is.
+// Each of these can leave a pull request in a state nobody can read: a verdict
+// with no status, a status with no verdict, a job that reports success on a
+// write that never landed. The runner reports each as the fault it is.
 
 func TestReviewRunner_AForgeFailureAtAnyStepIsReported(t *testing.T) {
 	boom := errors.New("the forge stopped answering")

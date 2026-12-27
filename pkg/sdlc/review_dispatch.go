@@ -34,10 +34,10 @@ import (
 // binding and the forge, inside the job, at the moment the job runs.
 //
 // This is why the runner takes a pull request number and no head, and why
-// label routing is absent rather than merely discouraged. Everything the
-// shell automation read out of a payload — the reviewer, the trigger, the
-// bypass, the head — is read here from a record instead, and every one of
-// those substitutions closed an incident.
+// label routing is absent rather than merely discouraged. The reviewer, the
+// trigger, the bypass and the head are each read from a record: a payload is
+// written by whoever caused the delivery, and is stale by the time the job
+// runs.
 //
 // THE ONE THING THIS LAYER DECIDES IS WHETHER THE PIPELINE HAS FINISHED GREEN,
 // and it decides that by reading the forge rather than the payload. See
@@ -165,10 +165,10 @@ type ReviewerAccountAvailability interface {
 // A REVIEW WITH NO USABLE ACCOUNT IS NOT STARTED. When every account the
 // seat's Agent could draw on is errored, revoked or over budget, the job's
 // only possible outcome is a failed spawn, and the sweep would start one every
-// pass for as long as nobody fixes the account (go-codec watcher, 2026-09-28).
-// The dispatch is held instead; the account's own inbox item says what to fix,
-// and the next sweep dispatches by itself once an account is usable again.
-// Without a checker every review is dispatched, as it always was.
+// pass for as long as nobody fixes the account. The dispatch is held instead;
+// the account's own inbox item says what to fix, and the next sweep dispatches
+// by itself once an account is usable again. Without a checker every review is
+// dispatched.
 func (d *ReviewDispatcher) SetAccountAvailability(accounts ReviewerAccountAvailability) {
 	d.accounts = accounts
 }
@@ -199,10 +199,10 @@ func NewReviewDispatcher(bindings BindingReader, overrides ReviewerOverrideReade
 // RedispatchReview asks for a review of one pull request by whichever seat is
 // selected for it now, and reports whether one started.
 //
-// IT IS WHAT AN OPERATOR'S OVERRIDE MEANS, AND IT NEVER CANCELS. Owner ruling
-// 2026-09-25: switching reviewer lets every review already running finish
-// normally; the switch decides who reviews from here on. So this is an
-// ordinary dispatch, read against the override just recorded.
+// IT IS WHAT AN OPERATOR'S OVERRIDE MEANS, AND IT NEVER CANCELS. Switching
+// reviewer lets every review already running finish normally; the switch
+// decides who reviews from here on. So this is an ordinary dispatch, read
+// against the override just recorded.
 //
 // A REVIEW STILL RUNNING HOLDS THE PULL REQUEST'S LEASE (ReviewLeaseSubject),
 // so the engine refuses the new job as a duplicate and this answers false:
@@ -228,11 +228,10 @@ func (d *ReviewDispatcher) RedispatchReview(ctx context.Context, tenantID, proje
 //     a job that exists to fail.
 //   - THE PIPELINE. A review of a head whose checks are pending or red is work
 //     spent on a tree CI may still reject, and it invites the reviewer to run
-//     the suite itself to find out — measured at fourteen minutes of wall
-//     clock and a whole attempt in go-quicbaas#927. The gate is the project's
-//     own RequireGreenChecks policy, evaluated through the SAME function the
-//     merge gate uses, so "green enough to review" and "green enough to
-//     merge" cannot drift apart.
+//     the suite itself to find out, which can spend the whole attempt. The
+//     gate is the project's own RequireGreenChecks policy, evaluated through
+//     the SAME function the merge gate uses, so "green enough to review" and
+//     "green enough to merge" cannot drift apart.
 //
 // Everything that is a matter of the pull request's current state — draft,
 // closed, already reviewed — is still left to the job, because it is only
