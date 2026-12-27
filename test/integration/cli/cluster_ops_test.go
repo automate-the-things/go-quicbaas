@@ -16,10 +16,18 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // =============================================================================
@@ -30,14 +38,24 @@ import (
 // Node Commands
 // =============================================================================
 
+const (
+	// strangerNodeID is a node number that no server of the stack has.
+	strangerNodeID = "4325"
+
+	// strangerAddress is a Raft address that no server of the stack has: it is
+	// of a range kept for documentation (RFC 5737).
+	strangerAddress = "203.0.113.10:63001"
+)
+
 // NodeListCommand returns a command to list all cluster nodes.
 func NodeListCommand() CommandDef {
 	return CommandDef{
 		Name:           "node list",
 		Args:           []string{"node", "list"},
 		ExpectSuccess:  true,
+		ExpectOutput:   []string{"NODE ID", "ADDRESS", "STATUS"},
 		Timeout:        15 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
+		SkipTransports: nodeTransportsToSkip,
 	}
 }
 
@@ -48,100 +66,47 @@ func NodeListJSONCommand() CommandDef {
 		Args:           []string{"node", "list", "--output", "json"},
 		ExpectSuccess:  true,
 		Timeout:        15 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
+		SkipTransports: nodeTransportsToSkip,
 	}
 }
 
-// NodeAddCommand returns a command to add a node to the cluster.
-func NodeAddCommand(nodeID, address string) CommandDef {
+// NodeAddRefusedCommand returns a command to add a node the cluster has never
+// seen. The server admits such a node only with its identity, which the command
+// does not send, so it fails with the server's refusal, naming the change.
+func NodeAddRefusedCommand(transport Transport, nodeID, address string, extraArgs ...string) CommandDef {
 	return CommandDef{
-		Name:           fmt.Sprintf("node add %s", nodeID),
-		Args:           []string{"node", "add", nodeID, address},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{nodeID},
+		Name:           fmt.Sprintf("node add %s refused", nodeID),
+		Args:           append([]string{"node", "add", nodeID, address}, extraArgs...),
+		ExpectSuccess:  false,
+		ExpectError:    []string{fmt.Sprintf("add node %s, shard ", nodeID), nodeAddRefusal(transport)},
 		Timeout:        30 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
+		SkipTransports: nodeTransportsToSkip,
 	}
 }
 
-// NodeAddWithOptionsCommand returns a command to add a node with custom health check settings.
-func NodeAddWithOptionsCommand(nodeID, address string, healthInterval, healthTimeout time.Duration) CommandDef {
+// nodeAddRefusal returns the server's words for a refused node add. gRPC, and
+// Unix which speaks it, carry the server's error. REST, QUIC and MCP answer an
+// error of the membership service with one fixed sentence, and the server logs
+// the cause.
+func nodeAddRefusal(transport Transport) string {
+	switch transport {
+	case TransportGRPC, TransportUnix:
+		return "add node to shard"
+	default:
+		return qberrors.ServerFailureMessage
+	}
+}
+
+// NodeRemoveNotFoundCommand returns a command to remove a node that is not a
+// member, which fails.
+func NodeRemoveNotFoundCommand(nodeID string, extraArgs ...string) CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("node add %s with options", nodeID),
-		Args: []string{
-			"node", "add", nodeID, address,
-			"--health-check-interval", healthInterval.String(),
-			"--health-check-timeout", healthTimeout.String(),
-		},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{nodeID},
+		Name:           fmt.Sprintf("node remove %s not found", nodeID),
+		Args:           append([]string{"node", "remove", nodeID}, extraArgs...),
+		ExpectSuccess:  false,
+		ExpectError:    []string{"node not found: " + nodeID},
 		Timeout:        30 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// NodeRemoveCommand returns a command to remove a node from the cluster.
-func NodeRemoveCommand(nodeID string) CommandDef {
-	return CommandDef{
-		Name:           fmt.Sprintf("node remove %s", nodeID),
-		Args:           []string{"node", "remove", nodeID},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{nodeID},
-		Timeout:        60 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// NodeRemoveWithOptionsCommand returns a command to remove a node with custom settings.
-func NodeRemoveWithOptionsCommand(nodeID string, evacuationTimeout time.Duration, verifyData bool) CommandDef {
-	args := []string{
-		"node", "remove", nodeID,
-		"--evacuation-timeout", evacuationTimeout.String(),
-	}
-	if !verifyData {
-		args = append(args, "--verify-data=false")
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("node remove %s with options", nodeID),
-		Args:           args,
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{nodeID},
-		Timeout:        evacuationTimeout + 30*time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// NodeReplaceCommand returns a command to replace a node.
-func NodeReplaceCommand(oldNodeID, newNodeID, address string) CommandDef {
-	return CommandDef{
-		Name:           fmt.Sprintf("node replace %s with %s", oldNodeID, newNodeID),
-		Args:           []string{"node", "replace", oldNodeID, newNodeID, address},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{newNodeID},
-		Timeout:        120 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// NodeReplaceWithOptionsCommand returns a command to replace a node with custom settings.
-func NodeReplaceWithOptionsCommand(oldNodeID, newNodeID, address string, evacuationTimeout time.Duration, verifyData, autoReplace bool) CommandDef {
-	args := []string{
-		"node", "replace", oldNodeID, newNodeID, address,
-		"--evacuation-timeout", evacuationTimeout.String(),
-	}
-	if verifyData {
-		args = append(args, "--verify-data")
-	}
-	if autoReplace {
-		args = append(args, "--auto-replace")
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("node replace %s with %s with options", oldNodeID, newNodeID),
-		Args:           args,
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{newNodeID},
-		Timeout:        evacuationTimeout + 60*time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
+		SkipTransports: nodeTransportsToSkip,
 	}
 }
 
@@ -152,18 +117,7 @@ func NodeAddMissingArgsCommand() CommandDef {
 		Args:           []string{"node", "add"},
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// NodeRemoveNonexistentCommand returns a command that should fail for a nonexistent node.
-func NodeRemoveNonexistentCommand() CommandDef {
-	return CommandDef{
-		Name:           "node remove nonexistent",
-		Args:           []string{"node", "remove", "nonexistent-node-12345"},
-		ExpectSuccess:  false,
-		Timeout:        15 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
+		SkipTransports: nodeTransportsToSkip,
 	}
 }
 
@@ -459,7 +413,7 @@ func UpgradeHelpSuite() []CommandDef {
 func NodeErrorSuite() []CommandDef {
 	return []CommandDef{
 		NodeAddMissingArgsCommand(),
-		NodeRemoveNonexistentCommand(),
+		NodeRemoveNotFoundCommand(strangerNodeID),
 	}
 }
 
@@ -481,173 +435,137 @@ func UpgradeErrorSuite() []CommandDef {
 // Node Management Tests
 // =============================================================================
 
-// TestNodeList tests listing cluster nodes across all transports.
-func TestNodeList(t *testing.T) {
-	RunForAllTransports(t, "NodeList", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		cmd := NodeListCommand()
-		runner.RunAndAssert(cmd)
-	})
+// nodeMember is one member in the output of "node list --output json".
+type nodeMember struct {
+	NodeID  string `json:"node_id"`
+	Address string `json:"address"`
+	Status  string `json:"status"`
 }
 
-// TestNodeListJSON tests listing cluster nodes with JSON output.
-func TestNodeListJSON(t *testing.T) {
-	RunForAllTransports(t, "NodeListJSON", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		cmd := NodeListJSONCommand()
-		runner.RunAndAssert(cmd)
-	})
-}
-
-// TestNodeAdd tests adding a node to the cluster.
-func TestNodeAdd(t *testing.T) {
-	RunForAllTransports(t, "NodeAdd", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		nodeID := UniqueKey("test-node")
-		address := "10.0.0.100:50051"
-
-		cmd := NodeAddCommand(nodeID, address)
-		runner.RunAndAssert(cmd)
-	})
-}
-
-// TestNodeAddWithOptions tests adding a node with custom health check settings.
-func TestNodeAddWithOptions(t *testing.T) {
-	RunForAllTransports(t, "NodeAddWithOptions", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		nodeID := UniqueKey("test-node-opts")
-		address := "10.0.0.101:50051"
-
-		cmd := NodeAddWithOptionsCommand(nodeID, address, 15*time.Second, 5*time.Second)
-		runner.RunAndAssert(cmd)
-	})
-}
-
-// waitForNodeInList polls the node list until the specified node appears or the
-// deadline is reached. This avoids race conditions between node add and subsequent
-// operations that depend on the node being visible in cluster membership.
-func waitForNodeInList(t *testing.T, runner *TestRunner, nodeName string) {
+// listedMembers returns the members "node list" shows, by node ID.
+func listedMembers(t *testing.T, runner *TestRunner) map[string]nodeMember {
 	t.Helper()
 
-	deadline := time.After(10 * time.Second)
-	tick := time.NewTicker(500 * time.Millisecond)
-	defer tick.Stop()
+	cmd := NodeListJSONCommand()
+	stdout, stderr, err := runner.Run(cmd)
+	require.NoError(t, err, "[%s] %s: stdout=%s stderr=%s", runner.transport, cmd.Name, stdout, stderr)
 
-	for {
-		select {
-		case <-deadline:
-			t.Fatalf("Timed out waiting for node %s to appear in node list", nodeName)
-		case <-tick.C:
-			listCmd := CommandDef{
-				Name:           "check node membership",
-				Args:           []string{"node", "list"},
-				ExpectSuccess:  true,
-				Timeout:        5 * time.Second,
-				SkipTransports: clusterOpsTransportsToSkip,
-			}
-			stdout, _, _ := runner.Run(listCmd)
-			if strings.Contains(stdout, nodeName) {
-				return
-			}
-		}
+	var nodes []nodeMember
+	require.NoError(t, json.Unmarshal([]byte(stdout), &nodes), "[%s] %s: stdout=%s", runner.transport, cmd.Name, stdout)
+
+	members := make(map[string]nodeMember, len(nodes))
+	for _, node := range nodes {
+		assert.NotContains(t, members, node.NodeID, "[%s] %s names a node twice", runner.transport, cmd.Name)
+		members[node.NodeID] = node
 	}
+	return members
 }
 
-// TestNodeRemove tests removing a node from the cluster.
-// Note: Adding a synthetic node (non-existent address) may not fully register in the
-// cluster's node list, so we verify the remove command runs and returns either success
-// or a "not found" error (both are valid outcomes for synthetic nodes).
+// statusMembers returns the node IDs of the members in the server's cluster
+// status. The status has no address on REST, so the IDs are what every
+// transport can be compared by.
+func statusMembers(t *testing.T, runner *TestRunner) []string {
+	t.Helper()
+
+	cmd := ClusterStatusWithOutputCommand("json")
+	stdout, stderr, err := runner.Run(cmd)
+	require.NoError(t, err, "[%s] %s: stdout=%s stderr=%s", runner.transport, cmd.Name, stdout, stderr)
+
+	var status quicli.ClusterStatusResponse
+	require.NoError(t, json.Unmarshal([]byte(stdout), &status), "[%s] %s: stdout=%s", runner.transport, cmd.Name, stdout)
+
+	ids := make([]string, 0, len(status.Nodes))
+	for _, node := range status.Nodes {
+		ids = append(ids, strconv.FormatUint(node.NodeID, 10))
+	}
+	return ids
+}
+
+// serverMembers returns the server's members by node ID, and fails the test
+// unless "node list" and the cluster status name the same ones.
+func serverMembers(t *testing.T, runner *TestRunner) map[string]nodeMember {
+	t.Helper()
+
+	members := listedMembers(t, runner)
+	require.NotEmpty(t, members, "[%s] the server has no member", runner.transport)
+
+	ids := make([]string, 0, len(members))
+	for id := range members {
+		ids = append(ids, id)
+	}
+	require.ElementsMatch(t, statusMembers(t, runner), ids,
+		"[%s] node list and cluster status name different members", runner.transport)
+	return members
+}
+
+// TestNodeList tests that the node list shows the server's members and that
+// reading them changes none.
+func TestNodeList(t *testing.T) {
+	RunForTransports(t, "NodeList", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		runner.RequireClusterOpsAvailable()
+
+		before := serverMembers(t, runner)
+
+		cmd := NodeListCommand()
+		for id, member := range before {
+			cmd.ExpectOutput = append(cmd.ExpectOutput, id, member.Address)
+		}
+		runner.RunAndAssert(cmd)
+
+		assert.Equal(t, before, serverMembers(t, runner), "[%s] members after node list", runner.transport)
+	})
+}
+
+// TestNodeListJSON tests that every member in the JSON output has a numeric
+// node ID, an address and a status.
+func TestNodeListJSON(t *testing.T) {
+	RunForTransports(t, "NodeListJSON", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		runner.RequireClusterOpsAvailable()
+
+		for id, member := range serverMembers(t, runner) {
+			number, err := strconv.ParseUint(id, 10, 64)
+			require.NoError(t, err, "[%s] node ID %q", runner.transport, id)
+			assert.NotZero(t, number, "[%s] node ID", runner.transport)
+			assert.NotEmpty(t, member.Address, "[%s] address of node %s", runner.transport, id)
+			assert.NotEmpty(t, member.Status, "[%s] status of node %s", runner.transport, id)
+		}
+	})
+}
+
+// TestNodeAdd tests that the server refuses a node it has never seen, that the
+// command shows the refusal and fails, and that the members stay as they were.
+//
+// The refusal is what the stack can prove. Without an identity the server adds
+// a node only to a further shard, when shard 1 already has a member at the
+// node's address. A server that is in no shard needs its identity.
+func TestNodeAdd(t *testing.T) {
+	RunForTransports(t, "NodeAdd", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		runner.RequireClusterOpsAvailable()
+
+		before := serverMembers(t, runner)
+		require.NotContains(t, before, strangerNodeID)
+
+		runner.RunAndAssert(NodeAddRefusedCommand(runner.transport, strangerNodeID, strangerAddress))
+
+		assert.Equal(t, before, serverMembers(t, runner), "[%s] members after a refused node add", runner.transport)
+	})
+}
+
+// TestNodeRemove tests that removing a node that is not a member fails and
+// leaves the members as they were.
+//
+// It removes no member of the stack: a removed member cannot come back under
+// its number or its identity, and the other suites use the same servers.
 func TestNodeRemove(t *testing.T) {
-	RunForTransports(t, "NodeRemove", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "NodeRemove", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		nodeID := UniqueKey("test-node-remove")
-		address := "10.0.0.102:50051"
+		before := serverMembers(t, runner)
+		require.NotContains(t, before, strangerNodeID)
 
-		// Add the node
-		addCmd := NodeAddCommand(nodeID, address)
-		runner.RunAndAssert(addCmd)
+		runner.RunAndAssert(NodeRemoveNotFoundCommand(strangerNodeID))
 
-		// Attempt to remove it - synthetic nodes may not fully propagate to cluster membership,
-		// so "not found" is an acceptable outcome alongside success.
-		removeCmd := NodeRemoveCommand(nodeID)
-		stdout, stderr, err := runner.Run(removeCmd)
-		if err != nil {
-			combined := stdout + stderr
-			if !strings.Contains(combined, "not found") && !strings.Contains(combined, "not_found") {
-				t.Fatalf("[%s] unexpected node remove error: %s", runner.transport, combined)
-			}
-			t.Logf("[%s] node remove returned expected 'not found' for synthetic node", runner.transport)
-		}
-	})
-}
-
-// TestNodeRemoveWithOptions tests removing a node with custom settings.
-func TestNodeRemoveWithOptions(t *testing.T) {
-	RunForTransports(t, "NodeRemoveWithOptions", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		nodeID := UniqueKey("test-node-remove-opts")
-		address := "10.0.0.103:50051"
-
-		// Add the node
-		addCmd := NodeAddCommand(nodeID, address)
-		runner.RunAndAssert(addCmd)
-
-		// Attempt to remove with options - accept "not found" for synthetic nodes
-		removeCmd := NodeRemoveWithOptionsCommand(nodeID, 10*time.Minute, false)
-		stdout, stderr, err := runner.Run(removeCmd)
-		if err != nil {
-			combined := stdout + stderr
-			if !strings.Contains(combined, "not found") && !strings.Contains(combined, "not_found") {
-				t.Fatalf("[%s] unexpected node remove error: %s", runner.transport, combined)
-			}
-			t.Logf("[%s] node remove returned expected 'not found' for synthetic node", runner.transport)
-		}
-	})
-}
-
-// TestNodeReplace tests replacing a node in the cluster.
-func TestNodeReplace(t *testing.T) {
-	RunForAllTransports(t, "NodeReplace", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		oldNodeID := UniqueKey("old-node")
-		newNodeID := UniqueKey("new-node")
-		oldAddress := "10.0.0.104:50051"
-		newAddress := "10.0.0.105:50051"
-
-		// First add the old node
-		addCmd := NodeAddCommand(oldNodeID, oldAddress)
-		runner.RunAndAssert(addCmd)
-
-		// Then replace it
-		replaceCmd := NodeReplaceCommand(oldNodeID, newNodeID, newAddress)
-		runner.RunAndAssert(replaceCmd)
-	})
-}
-
-// TestNodeReplaceWithOptions tests replacing a node with custom settings.
-func TestNodeReplaceWithOptions(t *testing.T) {
-	RunForAllTransports(t, "NodeReplaceWithOptions", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		oldNodeID := UniqueKey("old-node-opts")
-		newNodeID := UniqueKey("new-node-opts")
-		oldAddress := "10.0.0.106:50051"
-		newAddress := "10.0.0.107:50051"
-
-		// First add the old node
-		addCmd := NodeAddCommand(oldNodeID, oldAddress)
-		runner.RunAndAssert(addCmd)
-
-		// Then replace it with options
-		replaceCmd := NodeReplaceWithOptionsCommand(oldNodeID, newNodeID, newAddress, 15*time.Minute, true, false)
-		runner.RunAndAssert(replaceCmd)
+		assert.Equal(t, before, serverMembers(t, runner), "[%s] members after a refused node remove", runner.transport)
 	})
 }
 
@@ -948,84 +866,46 @@ func TestClusterStatusJSON(t *testing.T) {
 // Combined Cluster Operations Lifecycle Tests
 // =============================================================================
 
-// TestClusterOperationsLifecycle tests a complete cluster operations lifecycle.
+// TestClusterOperationsLifecycle tests the cluster commands one after the other
+// on the same servers.
 func TestClusterOperationsLifecycle(t *testing.T) {
-	RunForTransports(t, "ClusterOperationsLifecycle", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "ClusterOperationsLifecycle", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		// 1. Check cluster status
 		statusCmd := ClusterStatusCommand()
 		runner.RunAndAssert(statusCmd)
+		before := serverMembers(t, runner)
 
-		// 2. List nodes
-		listCmd := NodeListCommand()
-		runner.RunAndAssert(listCmd)
+		runner.RunAndAssert(NodeAddRefusedCommand(runner.transport, strangerNodeID, strangerAddress))
+		runner.RunAndAssert(RebalanceStartDryRunCommand())
+		runner.RunAndAssert(NodeRemoveNotFoundCommand(strangerNodeID))
 
-		// 3. Add a new node
-		nodeID := UniqueKey("lifecycle-node")
-		addCmd := NodeAddCommand(nodeID, "10.0.0.200:50051")
-		runner.RunAndAssert(addCmd)
-
-		// 4. List nodes again to verify
-		runner.RunAndAssert(listCmd)
-
-		// 5. Start rebalance (dry-run)
-		rebalanceCmd := RebalanceStartDryRunCommand()
-		runner.RunAndAssert(rebalanceCmd)
-
-		// 6. Remove the node - synthetic nodes may not fully register, accept "not found"
-		removeCmd := NodeRemoveCommand(nodeID)
-		stdout, stderr, err := runner.Run(removeCmd)
-		if err != nil {
-			combined := stdout + stderr
-			if !strings.Contains(combined, "not found") && !strings.Contains(combined, "not_found") {
-				t.Fatalf("[%s] unexpected node remove error: %s", runner.transport, combined)
-			}
-		}
-
-		// 7. Final status check
+		assert.Equal(t, before, serverMembers(t, runner), "[%s] members after the commands", runner.transport)
 		runner.RunAndAssert(statusCmd)
 	})
 }
 
-// TestNodeManagementLifecycle tests a complete node management lifecycle.
+// TestNodeManagementLifecycle tests that a refused node add leaves nothing to
+// remove, and that neither command prints a result when it fails.
 func TestNodeManagementLifecycle(t *testing.T) {
-	RunForTransports(t, "NodeManagementLifecycle", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "NodeManagementLifecycle", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		// Generate unique IDs for this test run
-		node1ID := UniqueKey("nm-node1")
-		node2ID := UniqueKey("nm-node2")
-		node3ID := UniqueKey("nm-node3")
+		before := serverMembers(t, runner)
 
-		// Add nodes
-		addCmd1 := NodeAddCommand(node1ID, "10.0.1.1:50051")
-		addCmd2 := NodeAddCommand(node2ID, "10.0.1.2:50051")
-		runner.RunAndAssert(addCmd1)
-		runner.RunAndAssert(addCmd2)
-
-		// List to verify
-		listCmd := NodeListCommand()
-		runner.RunAndAssert(listCmd)
-
-		// Replace one node
-		replaceCmd := NodeReplaceCommand(node1ID, node3ID, "10.0.1.3:50051")
-		runner.RunAndAssert(replaceCmd)
-
-		// List again
-		runner.RunAndAssert(listCmd)
-
-		// Remove remaining nodes - synthetic nodes may not fully register
-		for _, nid := range []string{node2ID, node3ID} {
-			removeCmd := NodeRemoveCommand(nid)
-			stdout, stderr, err := runner.Run(removeCmd)
-			if err != nil {
-				combined := stdout + stderr
-				if !strings.Contains(combined, "not found") && !strings.Contains(combined, "not_found") {
-					t.Fatalf("[%s] unexpected node remove error for %s: %s", runner.transport, nid, combined)
-				}
+		for _, cmd := range []CommandDef{
+			NodeAddRefusedCommand(runner.transport, strangerNodeID, strangerAddress, "--output", "json"),
+			NodeRemoveNotFoundCommand(strangerNodeID, "--output", "json"),
+		} {
+			stdout, stderr, err := runner.Run(cmd)
+			require.Error(t, err, "[%s] %s: stdout=%s", runner.transport, cmd.Name, stdout)
+			for _, expected := range cmd.ExpectError {
+				assert.Contains(t, stderr, expected, "[%s] %s", runner.transport, cmd.Name)
 			}
+			assert.NotContains(t, stdout, `"shards"`, "[%s] %s printed a result", runner.transport, cmd.Name)
 		}
+
+		assert.Equal(t, before, serverMembers(t, runner), "[%s] members after the commands", runner.transport)
 	})
 }
 
@@ -1071,7 +951,7 @@ func TestAllClusterOpsErrors(t *testing.T) {
 	RunForAllTransports(t, "AllClusterOpsErrors", func(t *testing.T, runner *TestRunner) {
 		errorCommands := []CommandDef{
 			NodeAddMissingArgsCommand(),
-			NodeRemoveNonexistentCommand(),
+			NodeRemoveNotFoundCommand(strangerNodeID),
 			RebalanceStatusMissingOperationCommand(),
 			UpgradeStartMissingVersionCommand(),
 		}

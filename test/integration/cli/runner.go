@@ -33,14 +33,18 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
-// clusterOpsTransportsToSkip defines which transports to skip for cluster operations
-// that still hardcode gRPC client usage (node, upgrade).
-// Rebalance commands now use the SDK transport layer and work with all transports.
+// clusterOpsTransportsToSkip defines which transports the upgrade and cluster
+// status tests skip: the upgrade commands still use a gRPC client of their own.
 var clusterOpsTransportsToSkip = []Transport{TransportREST, TransportMCP, TransportQUIC, TransportUnix}
 
 // rebalanceTransportsToSkip is empty because rebalance commands now use the SDK
 // transport layer and work with all supported transports.
 var rebalanceTransportsToSkip []Transport
+
+// nodeTransportsToSkip is empty because the node commands call the SDK's
+// cluster client, whose Status, Nodes, AddNode and RemoveNode exist on gRPC,
+// REST, QUIC, MCP and Unix.
+var nodeTransportsToSkip []Transport
 
 // Transport represents a transport protocol type.
 type Transport string
@@ -734,7 +738,7 @@ func (r *TestRunner) RequireClusterOpsAvailable() {
 		Args:           []string{"node", "list"},
 		ExpectSuccess:  true,
 		Timeout:        15 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
+		SkipTransports: nodeTransportsToSkip,
 	}
 
 	// If the transport is in the skip list, we cannot probe - the test should
