@@ -12,7 +12,10 @@ the result with commands from other features.
 - A `quicbaasd` binary and a configuration file you control.
 - A TLS certificate, key and CA for the node, or the ones the server
   generates under its data directory on first start.
-- For a cluster: a certificate, key and CA for Raft traffic between nodes.
+- For a cluster: a certificate, key and CA for Raft traffic between nodes, or
+  the ones the nodes provision themselves.
+- For `security.fips_mode`: a host whose kernel runs in FIPS mode. On any
+  other host the start is refused.
 
 ## First run: a hardened node
 
@@ -30,24 +33,17 @@ security:
   fips_mode: true
   require_authz: true        # the default; leave it on
   insecure_dev_mode: false   # the default; never true outside a development machine
-  tls_client_auth: true
-  require_mtls: true         # refuse clients without a certificate from the trusted CA
+  require_mtls: true         # refuse clients without a certificate from a trusted CA
   authz_mode: hybrid         # offline, online or hybrid (the default)
-  authorization:
-    audit:
-      enabled: true
-      log_denied: true
-      log_allowed: false
 
-raft:
-  mutual_tls: true           # the default
+raft:                        # a cluster's own mutual TLS material
   tls_cert_file: /etc/quicbaas/raft.crt
   tls_key_file: /etc/quicbaas/raft.key
   tls_ca_file: /etc/quicbaas/ca.crt
 ```
 
 ```bash
-quicbaasd start --config /etc/quicbaas/config.yaml --fips
+quicbaasd start --config /etc/quicbaas/config.yaml
 quicbaas barrier status
 ```
 
@@ -60,13 +56,15 @@ TLS-only.
 
 Choose a 3-of-5 Shamir split with `quicbaasd init`, before the first start. The
 `barrier init-shamir` verb was removed (#1830); see
-[the Shamir flow](../bootstrap/cli.md#shamir-flow).
+[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow).
 
 ```bash
-quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
+quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3 \
+  --so-pin "<SO PIN>" --user-pin "<user PIN>"
 ```
 
-Unseal with a quorum of the shares:
+Then start the node and run the ceremony, in which each officer claims a
+share. Unseal with a quorum of the shares:
 
 ```bash
 quicbaas barrier unseal-shares --share "<share 1>" --share "<share 2>" --share "<share 3>"
@@ -87,18 +85,22 @@ quicbaas iam audit query --outcome failure
 
 ### Check the response headers
 
+The browser security headers are sent by the sealed-window listener only. On a
+sealed node:
+
 ```bash
-curl -sI https://kms.example.com/health
+curl -ksI https://127.0.0.1:8443/health
 ```
 
-Over TLS the response carries `Strict-Transport-Security`, `X-Frame-Options:
-DENY`, `X-Content-Type-Options: nosniff` and the other headers listed in
-[`api.md`](api.md#security-headers).
+The response carries `Strict-Transport-Security`, `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff` and the other headers listed in
+[`api.md`](api.md#security-headers). An unsealed node does not send them; add
+them on the load balancer.
 
 ### Put the node behind a load balancer
 
-List the balancer's address in `server.trusted_proxies`. Then the rate limit,
-the logs and the audit records use the client address the balancer forwards.
+List the balancer's address in `server.trusted_proxies`. Then the rate limit
+and the OAuth2 audit records use the client address the balancer forwards.
 Without it every request appears to come from the balancer, and all clients
 share one rate-limit budget.
 
@@ -110,9 +112,11 @@ share one rate-limit budget.
 | Start refused naming `server.rest.bind_address`, `server.grpc.bind_address` or `server.mcp.bind_address` | Two enabled listeners resolve to different hosts | Give the enabled listeners the same host |
 | Start refused: `REST rate limit must be -1 (disabled), 0 (default) or positive` | `server.rest.rate_limit` below `-1` | Use `-1`, `0` or a positive number |
 | `429 Too Many Requests`, code `rate_limited` | The source passed its per-second budget | Wait for `Retry-After` (1 second), or raise `server.rest.rate_limit` |
+| Start refused: `FIPS mode is not available on this system` | `security.fips_mode` or `--fips` on a host whose kernel is not in FIPS mode | Turn on the kernel's FIPS mode, or leave the setting off |
+| Start refused: `TLS CA file is required when client auth is enabled` | `security.tls_client_auth: true` without `security.tls_ca_file` | Set `security.tls_ca_file` |
 | `429` on `/oauth2/token` while other routes answer | The OAuth2 limiter, 10 requests per second per peer, which no setting changes | Slow the client down |
 | All clients throttled together | Behind a load balancer not listed in `server.trusted_proxies` | List it |
-| No `Strict-Transport-Security` header | The request did not arrive over TLS | Connect with `https://` |
+| No `Strict-Transport-Security` header | The node is unsealed: only the sealed-window listener sends it | Add the header on the load balancer |
 
 ## See also
 
