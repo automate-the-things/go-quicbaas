@@ -8,8 +8,7 @@ A Docker Compose stack for quicbaasd and signalbridge, and a smoke test.
   no go-signal service.
 - `smoke_test.go` - Connectivity and bot command test
 
-The compose file builds `quicbaasd` from `test/Dockerfile` and `signalbridge`
-from `Dockerfile.signalbridge` in this directory. Neither file is in the
+The compose file builds both images from Dockerfiles that are not in the
 repository, so the images do not build and the stack does not start.
 
 ## Running Tests
