@@ -31,7 +31,7 @@ quicbaas iam policy test --tenant <tenant-id> \
 ```
 
 A custom role is created with `quicbaas iam role create`. Every role verb is in
-[cli.md](cli.md) and [iam/cli.md](../iam/cli.md#role).
+[cli.md](cli.md) and [iam/cli.md](../iam/cli.md#role-management).
 
 ## Common tasks
 
@@ -62,7 +62,9 @@ so a condition on it never matches.
 `quicbaas iam policy test` (above) asks whether a subject is allowed under
 the tenant's current policies. `quicbaas iam pep check` asks the same
 question of the policy enforcement point; `quicbaas iam pep check-batch -f
-requests.json` asks many at once. Both return go-qrdb's decision.
+requests.json` asks many at once. Both return go-qrdb's decision. `policy test`
+sends only the subject's `id` and `roles`; to check a policy that reads another
+subject attribute, use `pep check`.
 
 An allow names the ABAC policy and rule that granted it in `matched_policy`
 and `matched_rule`, but only to a caller allowed to see them. Who may see
@@ -85,6 +87,7 @@ fields empty. The rule is stated with the PEP in
 | `validate` or `apply` refuses an unknown key | The document is read with known keys only. Fix the typo or remove the key; `all:`, `any:`, `none:` and rule-level `subjects:` are refused. |
 | `apply` fails because the policy exists | `apply` only creates. Replace the stored policy with `quicbaas iam policy update -f policy.yaml`. |
 | Every request in a tenant is denied | A stored policy could not be read. The server log has a WARN line naming the tenant, the policy and the unknown keys, and a policy get or list API response carries `load_error`. Replace it with a corrected document: `quicbaas iam policy update -f policy.yaml`. |
+| Every request in a sealed tenant is denied | A sealed tenant's policies cannot be read, so every request except those on its barrier is denied. Unseal the tenant; its stored policies are then loaded. |
 | A condition on IP address or time never matches | Request context is not passed to the decision; see [Write a tenant ABAC policy](#write-a-tenant-abac-policy). |
 
 ## See also
