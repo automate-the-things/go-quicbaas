@@ -1,6 +1,6 @@
 # Public releasability
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-25
 > What the public release of this repository ships.
 
 This repository ships publicly: a module zip, a release tarball, two container
@@ -16,11 +16,11 @@ six classes:
 
 | Class | What it covers | Use instead |
 |---|---|---|
-| `lab-address` | An address on the fleet subnet | RFC 5737 documentation addresses — `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` |
-| `lab-host` | A fleet hostname: the build and runner servers, the GPU and NPU workstations, the remote fleet node host | The role, not the machine: `quicbaas.example.com:8443`, `agent-01`, `gpu-01.internal`, `npu-host.internal` |
-| `owner-path` | A path under the owner's home directory, the lab's shared network mount, or the burn-in node's deployment directory | A repository-relative path, or `/var/lib`, `/srv`, `/home/agent` |
+| `lab-address` | An address on a private network of the operator | RFC 5737 documentation addresses — `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` |
+| `lab-host` | The hostname of a private machine | The role, not the machine: `quicbaas.example.com:8443`, `agent-01`, `gpu-01.internal`, `npu-host.internal` |
+| `owner-path` | A path under a personal home directory, a private network mount or a private deployment directory | A repository-relative path, or `/var/lib`, `/srv`, `/home/agent` |
 | `owner-account` | The owner's account name on its own | A role: `operator`, `agent`, or the module path |
-| `coord-host` | The fleet's coordination services: forge and registry endpoints, the agent accounts that use them, and the variables that carry their credentials | `forge.example.com`, `registry.example:5000`, a role account such as `company-agent`, and a variable named for what it holds, such as `FORGE_READ_TOKEN` |
+| `coord-host` | A private service: its endpoint, the accounts that use it, and the variables that carry its credentials | `forge.example.com`, `registry.example:5000`, a role account such as `company-agent`, and a variable named for what it holds, such as `FORGE_READ_TOKEN` |
 | `internal-email` | A mail address on an internal domain | An RFC 2606 address: `agent@example.com` |
 
 The fleet's own subnet, hostnames and path prefixes are never written down in
@@ -31,18 +31,17 @@ The CI step "Releasability (private patterns)" greps the tracked tree with it,
 and `pkg/labstrings` reads the same variable when it is set. Without it,
 `TestTheTrackedTreeIsPubliclyReleasable` skips and says so.
 
-Local configuration — the burn-in node's node config, its project bindings, its
-deployment tooling — belongs in the private `automatethethings` infra
-repository, not here.
+The configuration of a private deployment belongs in a private repository, not
+here.
 
 Benchmark provenance names the hardware class, not the machine: "measured on
-an Intel Arrow Lake workstation", never the fleet hostname.
+an Intel Arrow Lake workstation", never the hostname.
 
 One thing is explicitly *not* a violation:
 
 - **RFC 1918 literals that are not the fleet subnet.** Tests across this tree
-  use `192.168.1.x` as an opaque address that is never dialed. The gate does not
-  look at `192.168.0.0/16` at large, only at the fleet's own /24.
+  use `192.168.1.x` as an opaque address that is never dialed. The gate
+  matches the private pattern file only, not `192.168.0.0/16` at large.
 
 Test files are published and scanned like everything else; they use neutral
 fixtures (`agent-NN`, `gpu-01`, `198.51.100.x`, `/home/agent`). The gate's
@@ -53,8 +52,8 @@ their rules from reference values (`203.0.113.x`, `fleet-node-NN`,
 ## Development tooling stays private
 
 `CLAUDE.md` and `AGENTS.md` (at any depth), `.claude/` and `.serena/` are the
-agent development workflow. They name the private forge and internal
-identities, so they stay in the private repository and are never published.
+agent development workflow. They are not part of the product and are
+never published.
 
 The exclusion list is `.gitattributes`: each entry is `export-ignore`, which
 every archive git builds applies — `git archive`, and the source tarball a
