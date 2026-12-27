@@ -15,8 +15,8 @@ const fakeGo = `#!/bin/sh
 eval "printf '%s\n' \"\${FAKE_$2-}\""
 `
 
-// TestCIGoIntegrityScript: ruling 869. The script passes only the pool's
-// expected module environment and names each departure from it.
+// TestCIGoIntegrityScript: the script passes only the pool's expected module
+// environment and names each departure from it.
 func TestCIGoIntegrityScript(t *testing.T) {
 	script, err := filepath.Abs("../../scripts/ci-go-integrity.sh")
 	if err != nil {
