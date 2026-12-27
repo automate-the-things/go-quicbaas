@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -84,6 +86,126 @@ func TestCryptoService_KeyUse_ProductionLogger(t *testing.T) {
 		"user-1 generate_mac any-key v1 success",
 		" encrypt any-key v1 denied",
 	}, got)
+}
+
+// TestCryptoService_KeyUse_EveryOperation runs each data operation as an
+// allowed caller and as one without credentials, and reads its key-use
+// records back from the production audit logger.
+func TestCryptoService_KeyUse_EveryOperation(t *testing.T) {
+	seal := func(t *testing.T, version string) []byte {
+		t.Helper()
+		ciphertext, err := json.Marshal(xkmssdk.EncryptedData{
+			Ciphertext: []byte("sealed"),
+			Metadata:   map[string][]byte{"kv": []byte(version)},
+		})
+		require.NoError(t, err)
+		return ciphertext
+	}
+	v1, v2 := seal(t, "1"), seal(t, "2")
+	message := []byte("hello")
+	attrs := &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM}
+
+	tests := map[string]struct {
+		run func(ctx context.Context, svc *cryptoService) error
+		// allowed and refused are the "operation version" pairs recorded.
+		allowed, refused []string
+	}{
+		"Encrypt": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.Encrypt(ctx, &EncryptRequest{KeyID: "any-key", Plaintext: message})
+			return err
+		}, []string{"encrypt 2"}, []string{"encrypt 2"}},
+		"Decrypt": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "any-key", Ciphertext: v1})
+			return err
+		}, []string{"decrypt 1"}, []string{"decrypt 1"}},
+		"Rewrap": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.Rewrap(ctx, &RewrapRequest{KeyID: "any-key", Ciphertext: v1})
+			return err
+		}, []string{"decrypt 1", "encrypt 2"}, []string{"decrypt 1"}},
+		"EncryptBatch": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.EncryptBatch(ctx, &EncryptBatchRequest{KeyID: "any-key", Items: []BatchEncryptItem{{Plaintext: message}, {Plaintext: message}}})
+			return err
+		}, []string{"encrypt 2"}, []string{"encrypt 2"}},
+		"DecryptBatch": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.DecryptBatch(ctx, &DecryptBatchRequest{KeyID: "any-key", Items: []BatchDecryptItem{{Ciphertext: v1}, {Ciphertext: v2}, {Ciphertext: v1}}})
+			return err
+		}, []string{"decrypt 1", "decrypt 2"}, []string{"decrypt 1", "decrypt 2"}},
+		"GenerateDataKey": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.GenerateDataKey(ctx, &GenerateDataKeyRequest{KeyID: "any-key", KeyAttributes: attrs})
+			return err
+		}, []string{"generate_data_key 2"}, []string{"generate_data_key 2"}},
+		"GenerateWrappedDataKey": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.GenerateWrappedDataKey(ctx, &GenerateWrappedDataKeyRequest{KeyID: "any-key", KeyAttributes: attrs})
+			return err
+		}, []string{"generate_data_key 2"}, []string{"generate_data_key 2"}},
+		"Sign": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.Sign(ctx, &SignRequest{KeyID: "any-key", Message: message})
+			return err
+		}, []string{"sign 1"}, []string{"sign 1"}},
+		"Verify": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.Verify(ctx, &VerifyRequest{KeyID: "any-key", Message: message, Signature: []byte("sig:hello")})
+			return err
+		}, []string{"verify 1"}, []string{"verify 1"}},
+		"GenerateHMAC": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.GenerateHMAC(ctx, &HMACRequest{KeyID: "any-key", Message: message})
+			return err
+		}, []string{"generate_mac 1"}, []string{"generate_mac 1"}},
+		"VerifyHMAC": {func(ctx context.Context, svc *cryptoService) error {
+			_, err := svc.VerifyHMAC(ctx, &VerifyHMACRequest{KeyID: "any-key", Message: message, HMAC: []byte("hmac:hello")})
+			return err
+		}, []string{"verify_mac 1"}, []string{"verify_mac 1"}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			logger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(100))
+			svc, ctx := newKeyUseCrypto(t, logger)
+			scoped, err := scopeKeyID(ctx, "any-key")
+			require.NoError(t, err)
+			svc.kmsManager.(*mockKMSManager).keys[scoped].version = 2
+			manager := svc.cryptoManager.(*mockCryptoManager)
+			manager.encryptFn = func(context.Context, string, []byte, []byte) ([]byte, error) { return v2, nil }
+			manager.encryptBatchFn = func(context.Context, string, [][]byte, []byte) ([][]byte, error) {
+				return [][]byte{v2, v2}, nil
+			}
+			manager.rewrapFn = func(context.Context, string, []byte, []byte) ([]byte, error) { return v2, nil }
+
+			recorded := func(outcome iam.AuditOutcome) []string {
+				events, _, err := logger.Query(ctx, &iam.AuditFilter{Limit: 100})
+				require.NoError(t, err)
+				var got []string
+				for _, e := range events {
+					if e.Outcome == outcome {
+						got = append(got, fmt.Sprintf("%s %v", e.Action, e.Details[iam.KeyUseDetailKeyVersion]))
+					}
+				}
+				return got
+			}
+
+			require.NoError(t, tc.run(ctx, svc))
+			assert.ElementsMatch(t, tc.allowed, recorded(iam.AuditOutcomeSuccess))
+			assert.Empty(t, recorded(iam.AuditOutcomeDenied))
+
+			require.Error(t, tc.run(systemTenantCtx(), svc))
+			assert.ElementsMatch(t, tc.refused, recorded(iam.AuditOutcomeDenied))
+			assert.ElementsMatch(t, tc.allowed, recorded(iam.AuditOutcomeSuccess))
+			assert.Empty(t, recorded(iam.AuditOutcomeFailure))
+		})
+	}
+}
+
+// TestCryptoService_KeyUse_FailureIsRecorded: an allowed use whose operation
+// fails is recorded as a failure, not as a refusal.
+func TestCryptoService_KeyUse_FailureIsRecorded(t *testing.T) {
+	logger := &mockKeyUseAuditLogger{}
+	svc, ctx := newKeyUseCrypto(t, logger)
+	svc.cryptoManager.(*mockCryptoManager).signFn = func(context.Context, string, []byte, string, bool) ([]byte, error) {
+		return nil, stderrors.New("backend unavailable")
+	}
+
+	_, err := svc.Sign(ctx, &SignRequest{KeyID: "any-key", Message: []byte("hello")})
+	require.Error(t, err)
+	require.Len(t, logger.events, 1)
+	assert.Equal(t, iam.AuditOutcomeFailure, logger.events[0].Outcome)
 }
 
 type failingKeyUseLogger struct{ calls int }
