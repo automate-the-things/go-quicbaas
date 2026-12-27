@@ -540,7 +540,7 @@ func (s *IdentityStore) ensureFleetNodeCertUser(
 		Updated:      now,
 	}
 	announceFleetNodeCertWrite(opts.BeforeWrite, user)
-	if createErr := s.userStorage.CreateUser(ctx, user); createErr != nil {
+	if createErr := s.createMachineUser(ctx, user); createErr != nil {
 		// Lost a race with a concurrent registration of the same daemon: the
 		// record now exists and is this identity's own, so converge onto it.
 		if isAlreadyExistsError(createErr) {

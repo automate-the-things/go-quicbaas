@@ -173,6 +173,7 @@ See [`../embeddings/architecture.md`](../embeddings/architecture.md).
 | `iam tenant barrier` calls rejected | The tenant is on the shared barrier and has no barrier object. This is an entitlement rejection, not an authorization failure — do not go looking for a missing permission. |
 | A tenant's data is unreachable after a restart | Its dedicated barrier is sealed. Unseal it. |
 | Unseal fails with a correct passphrase | The tenant's strategy is Shamir, not passphrase. Check `officer status` and collect a quorum with `unseal-share`. |
+| Creating or inviting a user, or a first federated sign-in, fails with a `users` quota error | The tenant holds as many users as its `max_users` setting allows. Remove users or raise the limit; `0` means no limit. Existing users are not affected. |
 | Deleting a tenant seems to leave data behind | Deletion removes the tenant object. For a shared-barrier tenant, seal-based shredding is not available; plan deletion accordingly. |
 
 ## What this feature does not do

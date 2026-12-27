@@ -47,8 +47,9 @@ func (m *DefaultTenantManager) QRDBProvisioner() QRDBTenantProvisioner {
 // SetUserStorage wires the routed (qrdb-backed) user store at server init so
 // DeleteTenant can deprovision the tenant's users through it — purging the
 // broker profile and IDMap records that the legacy
-// BackendStorage cascade no longer reaches. When unset, DeleteTenant's
-// user-deprovision step is a no-op.
+// BackendStorage cascade no longer reaches — and CheckQuota can count them
+// against the tenant's user limit. When unset, DeleteTenant's user-deprovision
+// step is a no-op and a tenant that has a user limit takes no new user.
 func (m *DefaultTenantManager) SetUserStorage(s UserStorage) {
 	m.userStorage = s
 }
