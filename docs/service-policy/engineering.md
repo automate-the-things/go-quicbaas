@@ -143,8 +143,11 @@ A default applies only to an absent field: `null` is refused for every field.
 Every decision is bound to the verified document's tenant: the selected unit
 and every selector or identity peer must be the tenant's.
 
-`pkg/policy/workloadnetwork` validates a document and decides one flow against
-one document. Nothing enforces the kind on main.
+`pkg/policy/workloadnetwork` validates a document and decides, against one
+document, one flow or whether a host's listener may hold one port open to every
+client. A listener is allowed only by an ingress rule that names the port and a
+`cidr` peer that covers every address of the listener's family. Nothing
+enforces the kind on main.
 
 Semantics the enforcement is built to (*planned*):
 
@@ -228,8 +231,8 @@ document whose signature it has not verified.
 
 ## 8. Errors
 
-The engine's errors (`pkg/policy`), each wrapped with the document's kind and
-name:
+The engine's errors (`pkg/policy`). One that is about a given document is
+wrapped with its kind and name:
 
 | Error | When |
 |---|---|
