@@ -1,18 +1,16 @@
 # Signal Bridge Integration Tests
 
-End-to-end integration tests for go-signal + quicbaasd + signalbridge stack.
-
-## Architecture
-
-The Signal Bridge stack brings together:
-- **go-signal** - Chat/messaging protocol
-- **quicbaasd** - QuicBaaS daemon (KV store, event streaming)
-- **signalbridge** - Bridge between signal protocol and quicbaasd
+A Docker Compose stack for quicbaasd and signalbridge, and a smoke test.
 
 ## Test Structure
 
-- `docker-compose.yml` - Multi-container test environment
-- `smoke_test.go` - Basic connectivity and bot command test
+- `docker-compose.yml` - The services `quicbaasd` and `signalbridge`. There is
+  no go-signal service.
+- `smoke_test.go` - Connectivity and bot command test
+
+The compose file builds `quicbaasd` from `test/Dockerfile` and `signalbridge`
+from `Dockerfile.signalbridge` in this directory. Neither file is in the
+repository, so the images do not build and the stack does not start.
 
 ## Running Tests
 
@@ -21,25 +19,17 @@ make integration-test-signalbridge
 ```
 
 This target:
-1. Brings up the docker-compose stack
-2. Waits for services to be healthy
-3. Runs the smoke test
+1. Runs `docker compose up -d`; it goes on when that fails
+2. Waits up to 30 seconds for a service to be healthy, then goes on
+3. Runs the smoke test on the host
 4. Tears down the stack
 
 ## Smoke Test Coverage
 
-The initial smoke test verifies:
-- All services start successfully
-- Bot responds to `help` command
-- Basic event flow works end-to-end
+- `TestSignalBridgeSmoke` - The bridge's health check, the bot's `help` command
+  and the connection to quicbaasd. A failed `help` command is logged and does
+  not fail the test.
+- `TestSignalBridgeQuicBaaSIntegration` - The health check of quicbaasd
 
-## Future Coverage
-
-Additional tests to implement:
-- Message delivery through signal bridge
-- State synchronization between protocol and KV store
-- Multi-user chat scenarios
-- Persistence across restarts
-- Error handling and recovery
-
-See `test/integration/CLAUDE.md` for full integration testing conventions.
+The first test skips when `signalbridge-bridge:8000` cannot be reached, the
+second when `quicbaasd:9090` cannot. The target succeeds with both skipped.
