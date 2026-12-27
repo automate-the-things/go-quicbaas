@@ -13,9 +13,14 @@ Editing one changes what agents are told. The rules:
   `../prompt_set.go`, and a hole declared required must stay.
 - There are no conditionals and no loops. A clause that appears only
   sometimes is its own prompt, spliced in through a hole.
+- **Some literals may not be removed.** The engine parses the replies to some
+  prompts, so `../prompt_set.go` lists the words those prompts must keep:
+  `reviewer_system` must keep `approved` and `new_work_items`, for example. A
+  save that drops one is refused by name.
 - The final newline is not part of the prompt. Whitespace between assembled
   pieces belongs to the Go assembler, not to the file.
 - A file no specification declares is dead; the package's tests refuse it.
 
-`go test ./pkg/orchestration/ -run Prompt` checks all of that, and the golden
-tests in `testdata/prompts/` say whether an edit changed what an agent reads.
+`go test ./pkg/orchestration/ -run Prompt` checks all of that. It also compares
+rendered prompts with the golden files in `../testdata/prompts/`, which says
+whether an edit changed what an agent reads.
