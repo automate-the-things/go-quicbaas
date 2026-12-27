@@ -118,7 +118,7 @@ expire, by default 15 minutes after they were issued.
 | A token works on one service and fails on another | It was issued for a different audience. Ask for one with the right `resource` |
 | `invalid_request` about the code challenge | The client does not use PKCE with `S256`. `plain` is not accepted |
 | `invalid_grant` on refresh | The refresh token was already used. Each one works once; keep the newest |
-| Federated login is refused although the password was right | No group of the user matches the provider's mapping, or the user has no link and automatic provisioning is off |
+| Federated login is refused although the password was right | The user has no link and automatic provisioning is off |
 | Dynamic registration answers `access_denied` | It is off by default. An administrator turns it on, see [configuration](api.md#configuration) |
 
 ## What this feature does not do
