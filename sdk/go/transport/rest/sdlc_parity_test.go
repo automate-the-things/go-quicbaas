@@ -64,10 +64,10 @@ func TestSDLCRESTHandler_CarriesEveryVerb(t *testing.T) {
 	}
 }
 
-// TestSDLCParity_BindingHooksRoundTrip drives bind, read and rebind through
-// the SDK's REST transport: the hook settings survive, and a bind without them
-// clears them.
-func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+// bindingStore is a server that holds the binding it was last sent, reached
+// through this transport: bind and read are its two verbs.
+func bindingStore(t *testing.T) (bind func(sdlc.ProjectBinding) *sdlc.ProjectBinding, read func() *sdlc.ProjectBinding) {
+	t.Helper()
 	var mu sync.Mutex
 	var held []byte
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,16 +85,10 @@ func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
 		_, _ = w.Write(held)
 	})
 	server := httptest.NewServer(handler)
-	defer server.Close()
+	t.Cleanup(server.Close)
 	tr := newTestTransport(t, server)
 	ctx := context.Background()
-	want := sdlc.HookConfig{
-		Format:    []string{"make fmt", "gofmt -l ."},
-		Lint:      []string{"make vet", "make lint"},
-		BugLabels: []string{"type:defect", "bug"},
-		TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
-	}
-	bind := func(binding sdlc.ProjectBinding) *sdlc.ProjectBinding {
+	bind = func(binding sdlc.ProjectBinding) *sdlc.ProjectBinding {
 		t.Helper()
 		bound, err := tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlc.BindRequest{TenantID: "t", ProjectID: "p1", Binding: binding})
 		if err != nil {
@@ -102,13 +96,27 @@ func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
 		}
 		return bound.(*sdlc.ProjectBinding)
 	}
-	read := func() *sdlc.ProjectBinding {
+	read = func() *sdlc.ProjectBinding {
 		t.Helper()
 		binding, err := tr.Request(ctx, "quicbaas.SDLC", "Binding", &sdlc.GetBindingRequest{TenantID: "t", ProjectID: "p1"})
 		if err != nil {
 			t.Fatalf("Binding: %v", err)
 		}
 		return binding.(*sdlc.ProjectBinding)
+	}
+	return bind, read
+}
+
+// TestSDLCParity_BindingHooksRoundTrip drives bind, read and rebind through
+// the SDK's REST transport: the hook settings survive, and a bind without them
+// clears them.
+func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+	bind, read := bindingStore(t)
+	want := sdlc.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make vet", "make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
 	}
 
 	bind(sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Hooks: want})
@@ -126,5 +134,24 @@ func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
 	bind(sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3})
 	if got := read(); !reflect.DeepEqual(got.Hooks, sdlc.HookConfig{}) {
 		t.Fatalf("after a bind without hooks: %+v, want none", got.Hooks)
+	}
+}
+
+// TestSDLCParity_BindingAutonomyRoundTrips: each tier survives a bind, a read
+// and a rebind of what was read, and a bind without one clears it.
+func TestSDLCParity_BindingAutonomyRoundTrips(t *testing.T) {
+	bind, read := bindingStore(t)
+	for _, tier := range []string{"review", "merge", "production", ""} {
+		if got := bind(sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Autonomy: tier}); got.Autonomy != tier {
+			t.Fatalf("the bind answered %q, want %q", got.Autonomy, tier)
+		}
+		first := read()
+		if first.Autonomy != tier {
+			t.Fatalf("read back: %q, want %q", first.Autonomy, tier)
+		}
+		bind(*first)
+		if got := read(); got.Autonomy != tier {
+			t.Fatalf("after a rebind: %q, want %q", got.Autonomy, tier)
+		}
 	}
 }

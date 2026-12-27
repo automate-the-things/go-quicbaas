@@ -1048,6 +1048,46 @@ func TestLabelReconciler_CompletedTaskStillSettlesOnMerged(t *testing.T) {
 	}
 }
 
+// TestLabelReconciler_CompletedTaskWithAnOpenPullRequestSettlesOnInReview: a
+// tier below merge completes a task with its pull request open, and the sweep
+// must not call that merged. When a person merges it, the same sweep does.
+func TestLabelReconciler_CompletedTaskWithAnOpenPullRequestSettlesOnInReview(t *testing.T) {
+	task := testTaskRecord(reconcileIssue)
+	task.Status = orchestration.TaskStatusCompleted
+	task.ConclusionReason = orchestration.TaskConcludedCompleted
+	rig := newReconcileRig(t, []string{"factory:in-review"}, task)
+	ctx := context.Background()
+	if err := rig.store.PutDelivery(ctx, testTenant, &Delivery{
+		TaskID: testTask, ProjectID: testProject, Attempt: 1, Branch: "issue/25", Base: "main", Target: "main",
+		RequiresPullRequest: true, HeadSHA: "head-1",
+		PullRequest: DeliveryPullRequest{Number: 100, URL: "http://forge.test/acme/api/pulls/100", State: PullRequestOpen},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.forge.prs[100] = &ForgePullRequest{Number: 100, State: "open", HeadSHA: "head-1"}
+
+	if finding := only(t, rig.sweep(t)); finding.Verdict != LabelReconcileConsistent {
+		t.Fatalf("verdict = %q (%s), want consistent", finding.Verdict, finding.Evidence)
+	}
+	if got := rig.forge.issueLabels(reconcileIssue); !hasAll(got, []string{"factory:in-review"}) {
+		t.Fatalf("labels = %v, want the issue still in review", got)
+	}
+
+	rig.forge.getPRErrs = []error{errors.New("forge down")}
+	if finding := only(t, rig.sweep(t)); finding.Verdict != LabelReconcileDeferred {
+		t.Fatalf("verdict = %q (%s), want an unreadable pull request deferred", finding.Verdict, finding.Evidence)
+	}
+
+	rig.forge.prs[100].Merged = true
+	rig.forge.prs[100].State = "closed"
+	if finding := only(t, rig.sweep(t)); finding.Verdict != LabelReconcileRelabelled {
+		t.Fatalf("verdict = %q (%s), want relabelled", finding.Verdict, finding.Evidence)
+	}
+	if got := rig.forge.issueLabels(reconcileIssue); !hasAll(got, []string{"factory:merged"}) {
+		t.Fatalf("labels = %v, want factory:merged", got)
+	}
+}
+
 // TestLabelReconciler_IncoherentRunnerParkIsUndecidable is the fail-closed edge:
 // the park label is read off BlockKind, which means something only while the task
 // is actually parked. A record naming a runner park while resting elsewhere is
