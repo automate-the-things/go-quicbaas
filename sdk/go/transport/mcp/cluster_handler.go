@@ -220,9 +220,7 @@ func clusterArguments(method string, req interface{}, generic func(interface{}) 
 			return nil, errors.Wrap(err, errors.CodeInvalidInput, "mcp.cluster.RemoveNode",
 				"invalid node ID format: "+r.NodeID)
 		}
-		// The SDK request names no shard, so shardID is zero, as the gRPC
-		// transport sends it.
-		return map[string]interface{}{"shardID": uint64(0), "nodeID": nodeID}, nil
+		return map[string]interface{}{"shardID": r.ShardID, "nodeID": nodeID}, nil
 	default:
 		return generic(req), nil
 	}
