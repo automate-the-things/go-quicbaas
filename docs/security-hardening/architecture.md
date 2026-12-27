@@ -21,17 +21,17 @@ client
 listener on server.host (or the per-protocol bind_address), loopback by default
   │
   ▼
-transport protections (REST middleware / gRPC interceptors)   — api.md
-  │
-  ▼
-sealed-window gate: while the barrier is sealed, only the allowlist answers
-  │
-  ▼
-authorization gate: default-deny, decided by go-qrdb
+sealed: transport protections → sealed-window gate (only the allowlist answers)
+unsealed: authentication and default-deny authorization by go-qrdb
+          → rate limit and body limit on the quicbaas REST routes
   │
   ▼
 handlers and services
 ```
+
+While the barrier is sealed the listener is quicbaas's own, on
+`server.sealed_bind_host`. After unseal it is the embedded go-qrdb node's.
+[`api.md`](api.md) lists which protection runs on which of the two.
 
 ## Configuration gates at start
 
@@ -44,6 +44,8 @@ weaken this posture:
 | TLS for network serving | REST, gRPC or MCP is enabled without TLS | `security.tls_enabled` |
 | One listen host | Two enabled listeners among REST, gRPC and MCP resolve to different hosts (`ServerConfig.NodeListenHost`) | the first disagreeing `server.*.bind_address` |
 | Rate limit | `server.rest.rate_limit` is below `-1` | `server.rest.rate_limit` |
+| Client CA | `security.tls_client_auth` is true and `security.tls_ca_file` is empty | `security.tls_ca_file` |
+| FIPS host | `security.fips_mode` is true and the kernel does not run in FIPS mode (`/proc/sys/crypto/fips_enabled` is not `1`) | `security.fips_mode` |
 
 TLS has no configuration key (`SecurityConfig.TLSEnabled` is not read from
 the file or the environment), so the TLS gate only fires for an in-process
@@ -60,15 +62,19 @@ does not trigger the authorization gate.
   do the fleet spawn server (`pkg/fleet/spawn_server_auth.go`), the fleet
   enrollment client (`pkg/fleet/enrollment.go`) and the deploy preflight check
   (`pkg/fleet/deploy/preflight.go`).
-- Client certificates: `security.tls_client_auth` turns on client
-  authentication; by default a certificate is verified if given.
-  `security.require_mtls` requires one that chains to the trusted CA.
-- Raft traffic between nodes uses mutual TLS by default (`raft.mutual_tls`),
-  with `raft.tls_cert_file`, `raft.tls_key_file` and `raft.tls_ca_file`.
+- Client certificates: by default a certificate is verified if given.
+  `security.tls_client_auth` and `security.require_mtls` each require one that
+  chains to a trusted CA: the platform CA, or `security.tls_ca_file`.
+- Raft traffic between the nodes of a cluster always uses mutual TLS. The
+  material comes from `raft.tls_cert_file`, `raft.tls_key_file` and
+  `raft.tls_ca_file` when all three are set; otherwise the nodes provision it
+  themselves (`raft.raft_enrollment`). The key `raft.mutual_tls` is accepted
+  and changes nothing.
 
 ## Ingress
 
-- `server.host` defaults to `127.0.0.1`. `quicbaasd --http-address` sets it.
+- `server.host` defaults to `127.0.0.1`. The `quicbaasd`
+  flags `--host` and `--http-address` set it.
 - `server.rest.bind_address`, `server.grpc.bind_address` and
   `server.mcp.bind_address` may override it, but the enabled listeners must
   agree on one host.
@@ -82,34 +88,39 @@ does not trigger the authorization gate.
 ## Authorization
 
 - `security.require_authz` (default `true`) puts a default-deny scope and RBAC
-  gate on the network transports: a request that is not public and not
-  cluster mTLS must carry a valid platform token with the required scope.
+  gate on the network transports: a request that is not public must be
+  authenticated, by a client certificate or a platform token, and hold the
+  permission of the operation.
 - `security.authz_mode` sets whether a token's liveness is checked online in
   addition to its signed scopes: `offline`, `online`, or `hybrid` (the
   default), which caches a positive answer for `security.liveness_cache_ttl`
   (15 s by default). A tenant setting can override the mode.
-- On MCP, a tool with no permission mapping is denied and is not listed in
-  `tools/list`.
+- On MCP, a call of a tool with no permission mapping is denied.
 
 ## FIPS 140-3 mode
 
-`security.fips_mode` (or `--fips`) asks for FIPS mode. At start the server
-checks `crypto/fips140.Enabled()` (`pkg/fips`):
+`security.fips_mode` (or `--fips`) asks for FIPS mode. Validation refuses it
+on a host whose kernel does not run in FIPS mode. On a host that does, the
+server checks `crypto/fips140.Enabled()` (`pkg/fips`) at start:
 
 - In a build made with `GOFIPS140` (`make build-fips`, which writes
   `quicbaasd-fips` and the matching CLI), the check passes and the server logs
   the crypto provider and the kernel FIPS status.
 - In any other build the server logs a warning and **starts anyway**.
 
-With FIPS mode on, these parts refuse what FIPS does not approve:
+What the code refuses depends on the Go runtime's FIPS mode, not on
+`security.fips_mode`. When `crypto/fips140` is enabled (the default of a FIPS
+build):
 
 - DEK algorithms, at config validation (`pkg/config/kms_fips.go`) and in the
-  KMS service (`pkg/service/kms_dek_fips.go`);
-- the WebSocket transport, which is unavailable in FIPS-only mode
-  (`pkg/api/websocket`);
-- the signal bridge (`pkg/signalbridge/fips.go`);
-- the SSH algorithms of a remote deploy (`pkg/fleet/deploy/fips.go`);
-- HMAC secrets for JWTs below the FIPS minimum (`pkg/xkms/jwt_fips.go`).
+  KMS service (`pkg/service/kms_dek_fips.go`), must be FIPS-approved;
+- a remote deploy offers only FIPS-approved SSH key exchanges, ciphers and
+  MACs (`pkg/fleet/deploy/fips.go`);
+- a JWT HMAC secret shorter than 14 bytes is refused
+  (`pkg/xkms/jwt_fips.go`).
+
+Under `GODEBUG=fips140=only` the WebSocket transport (`pkg/api/websocket`) and
+the signal bridge (`pkg/signalbridge/fips.go`) are unavailable too.
 
 ## Remote deploy host keys
 
