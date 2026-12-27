@@ -38,10 +38,10 @@ another host and the daemon must not link a vendor's runtime. See
 ```
 REST, gRPC, MCP or embedded call
   -> embedding service: checks the request and the provider's status
-  -> no provider named: the manager's cache, then the default provider
-  -> a provider named, the default changed, or `cache_bypass` set: that provider
-     or the default, without the cache
-  -> one HTTP request to the backend
+  -> one text, no provider named: the manager's cache, then the default provider
+  -> a batch, a provider named, the default changed, or `cache_bypass` set: that
+     provider or the default, without the cache
+  -> an HTTP request to the backend; a large batch may need more than one
 ```
 
 The cache is in memory. Its loss costs time, not data. It cannot be cleared:
