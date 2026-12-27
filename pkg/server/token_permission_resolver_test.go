@@ -22,6 +22,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -253,6 +254,16 @@ func TestTokenPermissionResolver_TenantUserGetsAToken(t *testing.T) {
 // authorization. The node calls the token service back in the context it bound
 // for a login nobody was signed in for.
 func TestTokenPermissionResolver_SystemAdministratorGetsAToken(t *testing.T) {
+	components, login := logInFirstAdministrator(t)
+	claims, err := components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.Bearer)
+	require.NoError(t, err)
+	assert.NotEmpty(t, claims.SCP)
+}
+
+// logInFirstAdministrator boots a real node that enforces authorization and
+// logs its first administrator in with the certificate, nobody being signed in.
+func logInFirstAdministrator(t *testing.T) (service.IAMComponents, *service.FinishLoginResult) {
+	t.Helper()
 	setupOIDCTestXKMS(t)
 	srv := withTempServer(t)
 	srv.config.Security.RequireAuthz = true
@@ -303,7 +314,26 @@ func TestTokenPermissionResolver_SystemAdministratorGetsAToken(t *testing.T) {
 		Type:      qrdbtransport.FactorTypeMTLS,
 	})
 	require.NoError(t, err, "the administrator logs in with nobody signed in")
+	return components, login
+}
+
+// TestLogin_SubjectIsTheUserID pins what a login answers. The subject of the
+// response is the account's user ID. In the session token the uid claim is
+// that ID and sub is the username.
+func TestLogin_SubjectIsTheUserID(t *testing.T) {
+	components, login := logInFirstAdministrator(t)
+	ctx := tenantctx.WithSystem(context.Background())
+	admin, err := components.GetIdentityStore().GetUserByUsername(ctx, tenantctx.SystemTenantID, bootstrapAdminUsername)
+	require.NoError(t, err)
+	require.NotZero(t, admin.ID)
+	userID := strconv.FormatUint(admin.ID, 10)
+
+	require.NotNil(t, login.Identity)
+	assert.Equal(t, userID, login.Identity.Subject, "the response subject is the user ID")
+	assert.Equal(t, tenantctx.SystemTenantID, login.Identity.TenantID)
+
 	claims, err := components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.Bearer)
 	require.NoError(t, err)
-	assert.NotEmpty(t, claims.SCP)
+	assert.Equal(t, admin.ID, claims.UserID, "uid is the user ID")
+	assert.Equal(t, bootstrapAdminUsername, claims.Subject, "sub is the username")
 }
