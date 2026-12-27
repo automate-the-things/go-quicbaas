@@ -1193,9 +1193,9 @@ func (m *MemoryStorage) ValidateClientSecret(ctx context.Context, clientID, clie
 
 	m.mu.RLock()
 	app, exists := m.apps[clientID]
-	stored := ""
+	stored, disabled := "", false
 	if exists {
-		stored = app.ClientSecret
+		stored, disabled = app.ClientSecret, app.Disabled
 	}
 	m.mu.RUnlock()
 
@@ -1227,7 +1227,8 @@ func (m *MemoryStorage) ValidateClientSecret(ctx context.Context, clientID, clie
 		}
 		return false, err
 	}
-	return ok, nil
+	// Decided after the derivation, as BackendStorage does.
+	return ok && !disabled, nil
 }
 
 // TokenStorage implementation

@@ -56,6 +56,7 @@ const (
 	IAMService_DeleteApp_FullMethodName                 = "/quicbaas.iam.v1.IAMService/DeleteApp"
 	IAMService_ListApps_FullMethodName                  = "/quicbaas.iam.v1.IAMService/ListApps"
 	IAMService_RotateAppSecret_FullMethodName           = "/quicbaas.iam.v1.IAMService/RotateAppSecret"
+	IAMService_ValidateClient_FullMethodName            = "/quicbaas.iam.v1.IAMService/ValidateClient"
 	IAMService_CreatePolicy_FullMethodName              = "/quicbaas.iam.v1.IAMService/CreatePolicy"
 	IAMService_GetPolicy_FullMethodName                 = "/quicbaas.iam.v1.IAMService/GetPolicy"
 	IAMService_UpdatePolicy_FullMethodName              = "/quicbaas.iam.v1.IAMService/UpdatePolicy"
@@ -175,6 +176,9 @@ type IAMServiceClient interface {
 	ListApps(ctx context.Context, in *ListAppsRequest, opts ...grpc.CallOption) (*ListAppsResponse, error)
 	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
 	RotateAppSecret(ctx context.Context, in *RotateAppSecretRequest, opts ...grpc.CallOption) (*Application, error)
+	// ValidateClient mirrors REST POST /api/v1/iam/validate-client and takes its tenants:read grant.
+	// A refusal is a response with valid false and does not say why.
+	ValidateClient(ctx context.Context, in *ValidateClientRequest, opts ...grpc.CallOption) (*ValidateClientResponse, error)
 	// Policy management
 	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:create grant.
 	CreatePolicy(ctx context.Context, in *CreatePolicyRequest, opts ...grpc.CallOption) (*Policy, error)
@@ -612,6 +616,16 @@ func (c *iAMServiceClient) RotateAppSecret(ctx context.Context, in *RotateAppSec
 	return out, nil
 }
 
+func (c *iAMServiceClient) ValidateClient(ctx context.Context, in *ValidateClientRequest, opts ...grpc.CallOption) (*ValidateClientResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ValidateClientResponse)
+	err := c.cc.Invoke(ctx, IAMService_ValidateClient_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *iAMServiceClient) CreatePolicy(ctx context.Context, in *CreatePolicyRequest, opts ...grpc.CallOption) (*Policy, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Policy)
@@ -972,6 +986,9 @@ type IAMServiceServer interface {
 	ListApps(context.Context, *ListAppsRequest) (*ListAppsResponse, error)
 	// RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
 	RotateAppSecret(context.Context, *RotateAppSecretRequest) (*Application, error)
+	// ValidateClient mirrors REST POST /api/v1/iam/validate-client and takes its tenants:read grant.
+	// A refusal is a response with valid false and does not say why.
+	ValidateClient(context.Context, *ValidateClientRequest) (*ValidateClientResponse, error)
 	// Policy management
 	// CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:create grant.
 	CreatePolicy(context.Context, *CreatePolicyRequest) (*Policy, error)
@@ -1148,6 +1165,9 @@ func (UnimplementedIAMServiceServer) ListApps(context.Context, *ListAppsRequest)
 }
 func (UnimplementedIAMServiceServer) RotateAppSecret(context.Context, *RotateAppSecretRequest) (*Application, error) {
 	return nil, status.Error(codes.Unimplemented, "method RotateAppSecret not implemented")
+}
+func (UnimplementedIAMServiceServer) ValidateClient(context.Context, *ValidateClientRequest) (*ValidateClientResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ValidateClient not implemented")
 }
 func (UnimplementedIAMServiceServer) CreatePolicy(context.Context, *CreatePolicyRequest) (*Policy, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreatePolicy not implemented")
@@ -1916,6 +1936,24 @@ func _IAMService_RotateAppSecret_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _IAMService_ValidateClient_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ValidateClientRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IAMServiceServer).ValidateClient(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: IAMService_ValidateClient_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IAMServiceServer).ValidateClient(ctx, req.(*ValidateClientRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _IAMService_CreatePolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreatePolicyRequest)
 	if err := dec(in); err != nil {
@@ -2556,6 +2594,10 @@ var IAMService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RotateAppSecret",
 			Handler:    _IAMService_RotateAppSecret_Handler,
+		},
+		{
+			MethodName: "ValidateClient",
+			Handler:    _IAMService_ValidateClient_Handler,
 		},
 		{
 			MethodName: "CreatePolicy",

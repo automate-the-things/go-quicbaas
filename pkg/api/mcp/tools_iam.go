@@ -1011,6 +1011,25 @@ func (r *ToolRegistry) registerAppTools() {
 			"required": []string{"client_id"},
 		},
 	})
+
+	r.addTool(ToolDefinition{
+		Name:        "quicbaas_iam_app_validate_client",
+		Description: "Check whether a client ID and secret are valid; a refusal does not say why",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"client_id": map[string]interface{}{
+					"type":        "string",
+					"description": "OAuth client identifier",
+				},
+				"client_secret": map[string]interface{}{
+					"type":        "string",
+					"description": "Client secret to check",
+				},
+			},
+			"required": []string{"client_id", "client_secret"},
+		},
+	})
 }
 
 // =============================================================================
@@ -2772,6 +2791,22 @@ func (r *ToolRegistry) executeIAMAppRotateSecret(ctx context.Context, args map[s
 		"client_secret": resp.ClientSecret,
 		"timestamp":     resp.Timestamp,
 	})
+}
+
+func (r *ToolRegistry) executeIAMAppValidateClient(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	iamSvc, err := r.getIAMService()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := iamSvc.ValidateClient(ctx, &service.ValidateClientRequest{
+		ClientID:     getString(args, "client_id"),
+		ClientSecret: getString(args, "client_secret"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return marshalResult(resp)
 }
 
 // =============================================================================

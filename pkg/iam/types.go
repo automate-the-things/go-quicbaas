@@ -429,6 +429,12 @@ type Application struct {
 	// RedirectURIs is the list of allowed OAuth redirect URIs
 	RedirectURIs []string `json:"redirect_uris" yaml:"redirect_uris"`
 
+	// Disabled refuses every client authentication and authorization request
+	// of this application until it is enabled again. The caller gets the
+	// refusal an unknown client gets. It is stored as the exception so a
+	// record written before the field existed reads as enabled.
+	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty"`
+
 	// ResourcePrefix is the resource namespace for this application
 	ResourcePrefix string `json:"resource_prefix,omitempty" yaml:"resource_prefix,omitempty"`
 

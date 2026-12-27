@@ -276,6 +276,14 @@ type IAMService interface {
 	//   - error: ErrNotFound, ErrUnauthorized, ErrTimeout
 	RotateAppSecret(ctx context.Context, req *RotateAppSecretRequest) (*RotateAppSecretResponse, error)
 
+	// ValidateClient answers whether a client ID and secret are valid. A
+	// refusal is a response with Valid false, never an error, and does not say
+	// why.
+	// Returns:
+	//   - ValidateClientResponse: Contains the answer
+	//   - error: ErrInvalidInput, ErrForbidden, ErrUnavailable, ErrCanceled
+	ValidateClient(ctx context.Context, req *ValidateClientRequest) (*ValidateClientResponse, error)
+
 	// =============================================================================
 	// Policy Operations
 	// =============================================================================

@@ -103,6 +103,8 @@ func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
 		"quicbaas_iam_user_delete": {"users", "delete"},
 		// POST .../apps/{client_id}/rotate-secret; gRPC RotateAppSecret.
 		"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
+		// POST /api/v1/iam/validate-client; gRPC ValidateClient.
+		"quicbaas_iam_app_validate_client": {"tenants", "read"},
 	}
 	served := map[string]bool{}
 	for _, spec := range ModuleTools() {

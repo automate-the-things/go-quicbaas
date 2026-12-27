@@ -19,6 +19,7 @@ import (
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // TestIAMServiceAdapter_AppVerbsStayInTenant proves the gRPC app verbs look
@@ -55,6 +56,16 @@ func TestIAMServiceAdapter_AppVerbsStayInTenant(t *testing.T) {
 	}
 	if _, err := appManager.ValidateClient(ctx, victim.ClientID, victim.ClientSecret); err != nil {
 		t.Fatalf("refused cross-tenant verbs must leave the secret valid: %v", err)
+	}
+
+	for tenant, want := range map[string]bool{"tenant-a": false, "tenant-b": true} {
+		valid, err := adapter.ValidateClient(tenantctx.WithTenant(ctx, tenant), victim.ClientID, victim.ClientSecret)
+		if err != nil || valid != want {
+			t.Fatalf("ValidateClient as %s = %v, %v, want %v", tenant, valid, err, want)
+		}
+	}
+	if valid, err := adapter.ValidateClient(ctx, victim.ClientID, victim.ClientSecret); err == nil || valid {
+		t.Fatalf("ValidateClient with no caller tenant = %v, %v, want an error", valid, err)
 	}
 
 	got, err := adapter.GetApp(ctx, "tenant-b", victim.ClientID)

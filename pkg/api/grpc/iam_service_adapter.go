@@ -694,6 +694,12 @@ func (a *IAMServiceAdapter) RotateAppSecret(ctx context.Context, tenantID, clien
 	return a.appManager.RotateSecretInTenant(ctx, tenantID, clientID)
 }
 
+// ValidateClient answers whether a client ID and secret are valid for a client
+// the caller's tenant owns.
+func (a *IAMServiceAdapter) ValidateClient(ctx context.Context, clientID, clientSecret string) (bool, error) {
+	return a.appManager.CheckClientCredentials(ctx, clientID, clientSecret)
+}
+
 // =============================================================================
 // Policy Operations
 // =============================================================================

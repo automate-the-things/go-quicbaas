@@ -25,6 +25,7 @@ import (
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -435,6 +436,9 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 	if err := applyMTLSUpdate(app, opts); err != nil {
 		return nil, &AppMetadataError{Cause: err}
 	}
+	if opts.Enabled != nil {
+		app.Disabled = !*opts.Enabled
+	}
 
 	app.Updated = time.Now()
 
@@ -589,6 +593,68 @@ func (m *AppManager) ValidateClientCredentials(ctx context.Context, clientID, cl
 		return false, err
 	}
 	return true, nil
+}
+
+// CheckClientCredentials answers a caller's question whether a client ID and
+// secret are valid. Every transport's credential check calls it.
+//
+// (false, nil) is the one refusal: a wrong secret, an unknown client, a
+// disabled client and a client of another tenant are not told apart. An error
+// means the question was not answered: the context carries no tenant or is
+// done, an argument is empty, or the client store could not be read.
+//
+// The caller's tenant comes from ctx. The request names no tenant, so a caller
+// in the system tenant is answered for a client of any tenant and every other
+// caller only for its own tenant's clients.
+func (m *AppManager) CheckClientCredentials(ctx context.Context, clientID, clientSecret string) (bool, error) {
+	const op = "iam.app.CheckClientCredentials"
+	callerTenant, err := tenantctx.FromContext(ctx, op)
+	if err != nil {
+		return false, err
+	}
+	if clientID == "" {
+		return false, dberrors.New(dberrors.ErrInvalidInput, op, "client_id is required")
+	}
+	if clientSecret == "" {
+		return false, dberrors.New(dberrors.ErrInvalidInput, op, "client_secret is required")
+	}
+
+	valid, err := m.storage.ValidateClientSecret(ctx, clientID, clientSecret)
+	if err != nil {
+		return false, unansweredClientCheck(ctx, op, err)
+	}
+	if !valid || tenantctx.IsSystem(callerTenant) {
+		return valid, nil
+	}
+
+	// The secret was valid, so this read is not a probe.
+	app, err := m.storage.GetApp(ctx, clientID)
+	if err != nil {
+		return false, unansweredClientCheck(ctx, op, err)
+	}
+	return app.TenantID == callerTenant, nil
+}
+
+// unansweredClientCheck sorts a failed credential check: nil when err is about
+// the client (unknown, corrupt or unusable record), which is a refusal, and an
+// error when the check could not be made.
+func unansweredClientCheck(ctx context.Context, op string, err error) error {
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return dberrors.Wrap(err, dberrors.ErrCanceled, op)
+	case errors.Is(err, context.DeadlineExceeded):
+		return dberrors.Wrap(err, dberrors.ErrDeadlineExceeded, op)
+	case dberrors.IsNotFound(err),
+		errors.As(err, new(*appRecordCorruptError)),
+		errors.Is(err, ErrSecretRotationRequired),
+		errors.Is(err, ErrSecretHashMalformed):
+		return nil
+	default:
+		return dberrors.Wrap(err, dberrors.ErrUnavailable, op)
+	}
 }
 
 // Helper methods

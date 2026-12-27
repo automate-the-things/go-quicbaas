@@ -723,6 +723,10 @@ type UpdateAppOptions struct {
 	// self_signed_tls_client_auth client.
 	MTLSCertThumbprint *string
 
+	// Enabled disables (false) or enables (true) the application: a disabled
+	// application is refused at every client authentication.
+	Enabled *bool
+
 	// The fields below are carried by the SDK's UpdateAppRequest but have no
 	// place in Application. An update that sets any of them is refused with
 	// AppFieldNotStoredError rather than silently dropping the value.
@@ -765,9 +769,6 @@ type UpdateAppOptions struct {
 
 	// Metadata is custom metadata (not stored).
 	Metadata *map[string]string
-
-	// Enabled controls whether the application is active (not stored).
-	Enabled *bool
 }
 
 // unstoredFields names every field the options set that Application has no
@@ -790,7 +791,6 @@ func (o UpdateAppOptions) unstoredFields() []string {
 		{"refresh_token_ttl", o.RefreshTokenTTL != nil},
 		{"id_token_ttl", o.IDTokenTTL != nil},
 		{"metadata", o.Metadata != nil},
-		{"enabled", o.Enabled != nil},
 	}
 	var fields []string
 	for _, f := range set {
