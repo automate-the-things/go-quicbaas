@@ -33,7 +33,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/health"
@@ -108,7 +107,7 @@ type Client interface {
 	// Security().Auth(), Security().Seal(), Security().KMS(),
 	// Security().Secrets(), Security().Crypto(), Security().RBAC(),
 	// Security().DynamicSecrets(), Security().Certificate(),
-	// Security().DEK(). There is exactly one canonical entry point per
+	// Security().TenantDEK(). There is exactly one canonical entry point per
 	// capability (the locked-architecture rule); the flat Client.X()
 	// shortcuts were removed.
 	//
@@ -962,41 +961,6 @@ type (
 	GetTLSConfigResponse = certificate.GetTLSConfigResponse
 )
 
-// DEKClient is an alias for the dek.Client interface.
-type DEKClient = dek.Client
-
-// DEK request/response type aliases
-
-// DEKInfo is an alias for dek.DEKInfo.
-type DEKInfo = dek.DEKInfo
-
-// CreateDEKRequest is an alias for dek.CreateDEKRequest.
-type CreateDEKSDKRequest = dek.CreateDEKRequest
-
-// CreateDEKResponse is an alias for dek.CreateDEKResponse.
-type CreateDEKSDKResponse = dek.CreateDEKResponse
-
-// ListDEKsRequest is an alias for dek.ListDEKsRequest.
-type ListDEKsSDKRequest = dek.ListDEKsRequest
-
-// ListDEKsResponse is an alias for dek.ListDEKsResponse.
-type ListDEKsSDKResponse = dek.ListDEKsResponse
-
-// RotateDEKRequest is an alias for dek.RotateDEKRequest.
-type RotateDEKSDKRequest = dek.RotateDEKRequest
-
-// RotateDEKResponse is an alias for dek.RotateDEKResponse.
-type RotateDEKSDKResponse = dek.RotateDEKResponse
-
-// DeleteDEKRequest is an alias for dek.DeleteDEKRequest.
-type DeleteDEKSDKRequest = dek.DeleteDEKRequest
-
-// DeleteDEKResponse is an alias for dek.DeleteDEKResponse.
-type DeleteDEKSDKResponse = dek.DeleteDEKResponse
-
-// DEKStatusResponse is an alias for dek.DEKStatusResponse.
-type DEKStatusResponse = dek.DEKStatusResponse
-
 // =============================================================================
 // ObjectStorage Client Type Aliases
 // =============================================================================
@@ -1781,7 +1745,6 @@ type client struct {
 	rbacClient               RBACClient
 	dynamicSecretsClient     DynamicSecretsClient
 	certificateClient        CertificateClient
-	dekClient                DEKClient
 	objectStorageClient      ObjectStorageClient
 	objectStorageAdminClient ObjectStorageAdminClient
 	objectTransferClient     ObjectTransferClient
@@ -2485,24 +2448,6 @@ func (c *client) certificate() CertificateClient {
 	return c.certificateClient
 }
 
-// dek returns the DEK client. Reachable via Security().DEK().
-func (c *client) dek() DEKClient {
-	c.mu.RLock()
-	if c.dekClient != nil {
-		c.mu.RUnlock()
-		return c.dekClient
-	}
-	c.mu.RUnlock()
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.dekClient == nil {
-		c.dekClient = newDEKClient(c.transport)
-	}
-	return c.dekClient
-}
-
 // ObjectStorage returns the ObjectStorage client for object storage operations.
 func (c *client) ObjectStorage() ObjectStorageClient {
 	c.mu.RLock()
@@ -2848,7 +2793,6 @@ func newOperationsClient(t Transport) OperationsClient         { return operatio
 func newRBACClient(t Transport) RBACClient                     { return rbac.NewClient(t) }
 func newDynamicSecretsClient(t Transport) DynamicSecretsClient { return dynamicsecrets.NewClient(t) }
 func newCertificateClient(t Transport) CertificateClient       { return certificate.NewClient(t) }
-func newDEKClient(t Transport) DEKClient                       { return dek.NewClient(t) }
 func newObjectStorageClient(t Transport) ObjectStorageClient   { return objectstorage.NewClient(t) }
 func newObjectStorageAdminClient(t Transport) ObjectStorageAdminClient {
 	return objectstorageadmin.NewClient(t)

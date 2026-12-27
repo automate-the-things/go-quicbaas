@@ -31,12 +31,8 @@ import (
 )
 
 // kmsServicePrefix is the gRPC-style service identifier the SDK KMS client
-// routes through. The DEK SDK client routes through quicbaas.DEK; the gRPC
-// transport serves no DEK verb, so DEK verbs use the REST transport.
-const (
-	kmsServicePrefix = "quicbaas.KMS"
-	dekServicePrefix = "quicbaas.DEK"
-)
+// routes through.
+const kmsServicePrefix = "quicbaas.KMS"
 
 // isKMSService reports whether svc targets the quicbaas.KMS surface. The KMS
 // SDK client sends plain Go structs that do not implement proto.Message, so
@@ -46,17 +42,11 @@ func isKMSService(svc string) bool {
 	return strings.HasPrefix(svc, kmsServicePrefix)
 }
 
-// isDEKService reports whether svc targets the quicbaas.DEK surface. The
-// gRPC server no longer serves it; handleRequest answers Unimplemented.
-func isDEKService(svc string) bool {
-	return strings.HasPrefix(svc, dekServicePrefix)
-}
-
 // kmsHandler converts between the SDK KMS client structs and the generated
-// KeyManagement / Crypto proto types (DEK verbs use the REST transport). It
-// delegates the actual struct<->protobuf conversion and RPC to the pkg/api/grpc
-// Client, which wraps the transport's existing connection via NewClientWithConn
-// so no second connection is dialed and no conversion logic is forked.
+// KeyManagement / Crypto proto types. It delegates the actual
+// struct<->protobuf conversion and RPC to the pkg/api/grpc Client, which wraps
+// the transport's existing connection via NewClientWithConn so no second
+// connection is dialed and no conversion logic is forked.
 type kmsHandler struct {
 	conn   *grpc.ClientConn
 	client *apigrpc.Client
@@ -73,14 +63,14 @@ func newKMSHandler(conn *grpc.ClientConn) (*kmsHandler, error) {
 	return &kmsHandler{conn: conn, client: client}, nil
 }
 
-// kmsHandlerFunc handles a single KMS/DEK method.
+// kmsHandlerFunc handles a single KMS method.
 type kmsHandlerFunc func(h *kmsHandler, ctx context.Context, req interface{}) (interface{}, error)
 
 // kmsHandlerMap maps method names to handler functions for O(1) dispatch. Every
 // method exposed by the KeyManagement / Crypto proto services (and wrapped by
-// the pkg/api/grpc Client) is wired here; DEK verbs use the REST transport. A
-// method missing from the map returns a clear unimplemented error rather than
-// falling through to the untyped conn.Invoke path, matching the certificate handler precedent.
+// the pkg/api/grpc Client) is wired here. A method missing from the map
+// returns a clear unimplemented error rather than falling through to the
+// untyped conn.Invoke path, matching the certificate handler precedent.
 var kmsHandlerMap = map[string]kmsHandlerFunc{
 	// KeyManagement service.
 	"GenerateKey":             (*kmsHandler).handleGenerateKey,
@@ -106,13 +96,13 @@ var kmsHandlerMap = map[string]kmsHandlerFunc{
 	"BackendStatus":           (*kmsHandler).handleBackendStatus,
 }
 
-// handleRequest routes a KMS/DEK request to the appropriate handler based on
+// handleRequest routes a KMS request to the appropriate handler based on
 // the method name.
 func (h *kmsHandler) handleRequest(ctx context.Context, _ string, method string, req interface{}) (interface{}, error) {
 	handler, ok := kmsHandlerMap[method]
 	if !ok {
 		return nil, errors.NewUnimplemented("kmsHandler.handleRequest",
-			"method not exposed by KeyManagement/Crypto/DEKManagement gRPC proto: "+method+
+			"method not exposed by KeyManagement/Crypto gRPC proto: "+method+
 				" (use the REST transport for this verb)")
 	}
 	return handler(h, ctx, req)
@@ -431,8 +421,8 @@ func (h *kmsHandler) handleBackendStatus(ctx context.Context, _ interface{}) (in
 // =============================================================================
 
 // stringFieldByName extracts a string field from any struct (or pointer to a
-// struct) via reflection. The KMS/DEK SDK clients send unexported request
-// types (getKeyRequest, deleteKeyRequest, getDEKRequest, ...) carrying a single
+// struct) via reflection. The KMS SDK client sends unexported request
+// types (getKeyRequest, deleteKeyRequest, ...) carrying a single
 // identifier, so a typed assertion is impossible from outside their package; we
 // match structurally instead.
 func stringFieldByName(req interface{}, name string) (string, bool) {
@@ -656,28 +646,5 @@ func sdkExportFormatToService(format kmsclient.ExportFormat) string {
 		return "pem"
 	default:
 		return ""
-	}
-}
-
-// stringToServiceKeyAlgorithm converts the DEK SDK's string algorithm name into
-// the service-layer KeyAlgorithm enum.
-func stringToServiceKeyAlgorithm(s string) service.KeyAlgorithm {
-	switch s {
-	case "AES-256-GCM", "AES256GCM":
-		return service.KeyAlgAES256GCM
-	case "CHACHA20-POLY1305", "CHACHA20POLY1305":
-		return service.KeyAlgChaCha20Poly1305
-	case "RSA-2048", "RSA2048":
-		return service.KeyAlgRSA2048
-	case "RSA-4096", "RSA4096":
-		return service.KeyAlgRSA4096
-	case "ECDSA-P256", "ECDSAP256":
-		return service.KeyAlgECDSAP256
-	case "ECDSA-P384", "ECDSAP384":
-		return service.KeyAlgECDSAP384
-	case "ED25519":
-		return service.KeyAlgEd25519
-	default:
-		return service.KeyAlgAES256GCM
 	}
 }

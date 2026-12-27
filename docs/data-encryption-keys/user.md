@@ -1,121 +1,28 @@
 # Data Encryption Keys — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-11-24
-> Task-oriented guide to creating, rotating and retiring DEKs. Feature folder:
-> `docs/data-encryption-keys/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Task-oriented guide to rotating, using and retiring a tenant's DEKs. Feature
+> folder: `docs/data-encryption-keys/`.
 
-A data encryption key encrypts records. The KMS wraps it, the barrier protects
-the wrapping, and losing a DEK means losing the data under it. That last
-sentence is the whole reason this feature has a safety interlock.
+A data encryption key encrypts records. Each tenant has its own versioned
+keyring, kept by the server under the barrier; the keys never leave it.
+Retiring a key version makes the data still sealed under it unreadable.
+
+The path-addressed keys (`quicbaas dek create`, `get`, `list`, `rotate`,
+`delete`, `status`, `set-default`, `set-safety`, `clear-safety`, `reencrypt`
+and `reencrypt-progress`) are retired. Use the tenant keyring below.
 
 ## Prerequisites
 
 - An initialised and **unsealed** barrier ([`../barrier/`](../barrier/user.md)).
   Every operation here fails while sealed, by design.
-- A principal with the DEK permissions. They are per verb, so creating and
-  deleting are separately grantable — and they should be.
-
-## First run
-
-```bash
-# Create a DEK at a path.
-quicbaas dek create tenants/acme/records
-
-# Confirm it.
-quicbaas dek get tenants/acme/records
-quicbaas dek status tenants/acme/records
-
-# See everything.
-quicbaas dek list
-```
-
-DEKs are addressed by **path**, not by an opaque id. Choose the path
-deliberately: it is how every later operation names the key, and it is what
-appears in the audit trail.
-
-## Common tasks
-
-### Nominate a default
-
-```bash
-quicbaas dek set-default tenants/acme/records
-```
-
-The default is used when a write names no DEK. Changing it does not re-encrypt
-anything already written — new records use the new default, old records keep
-their version.
-
-### Rotate
-
-```bash
-quicbaas dek rotate tenants/acme/records
-```
-
-Rotation creates a new version. Existing records stay on the old one. Rotation
-alone therefore improves nothing about already-written data; it limits the
-exposure of *future* writes.
-
-### Re-encryption is not implemented
-
-`quicbaas dek reencrypt` is refused with not-implemented: the server validates
-the flags and the tenant, then rewrites nothing. Because rotation leaves old
-records on the old version, do not retire or delete that version while records
-still use it. To move a tenant keyring ciphertext to the current version, use
-`quicbaas dek tenant rewrap`.
-
-### Engage the safety interlock
-
-```bash
-quicbaas dek set-safety tenants/acme/records --max-operations 1000000 --max-bytes 68719476736 --warning-percent 80
-```
-
-An AEAD key is only safe for a bounded number of encryptions. The interlock
-sets that bound for one path-addressed DEK, and the server's AEAD safety
-tracker holds it, so it holds against the API as well as the CLI. Past
-`--warning-percent` the server warns; the use counted against that DEK that
-reaches the bound, and every use after it, is refused. `quicbaas dek status`
-shows the usage counted so far.
-
-What the interlock bounds today:
-
-- **The path-addressed DEK only.** The bound lives in the server's tracker for
-  the DEK you name.
-- **The path-addressed store performs no encryption of its own.** No
-  `quicbaas dek` verb encrypts under a path-addressed DEK, so nothing in this
-  release counts a use against it on its own.
-- **The tenant keyring has no per-version use bound yet.** The keyring that
-  `quicbaas dek tenant` drives (see [Tenant keyring](#tenant-keyring)) is not
-  covered by `set-safety`. Rotate it on your own schedule.
-
-**Rotate to clear a refusal.** Rotation gives a new key version whose usage
-starts at zero; it is never refused by the interlock.
-
-```bash
-quicbaas dek clear-safety tenants/acme/records
-```
-
-Clearing drops the DEK's own bound back to the server default. Treat it as a
-deliberate, audited step.
-
-### Retire a DEK
-
-```bash
-# 1. Rotate, and confirm no data is still under the old version
-#    (re-encryption is not implemented).
-quicbaas dek rotate tenants/acme/records
-
-# 2. Then, if the key is genuinely unused:
-quicbaas dek clear-safety tenants/acme/records
-quicbaas dek delete tenants/acme/records
-```
-
-**There is no undo.** Data still encrypted under a deleted DEK is gone. The
-sequence above is the only safe order.
+- A principal with the `dek` permission of the verb. A tenant admin rotates
+  and retires; encrypting, decrypting and rewrapping need a data-encryption
+  grant, which the tenant Operator role holds and the Admin role does not.
 
 ## Tenant keyring
 
-Each tenant also has its own versioned DEK keyring, which does the real data
-encryption. `quicbaas dek tenant` drives it:
+`quicbaas dek tenant` drives the keyring:
 
 ```bash
 # Show the keyring: the current version and the versions still held.
@@ -131,17 +38,24 @@ quicbaas dek tenant encrypt --plaintext 'card 4242' --aad order-17
 quicbaas dek tenant decrypt --ciphertext <base64> --aad order-17
 quicbaas dek tenant decrypt --ciphertext-file ./card.ct --aad order-17
 
-# Move a ciphertext onto the current version.
+# Re-seal a ciphertext under the current version. This prints a new ciphertext
+# and stores nothing: replace the stored one with it.
 quicbaas dek tenant rewrap --ciphertext <base64> --aad order-17
 
-# Retire an old version once nothing is sealed under it.
+# Retire an old version once every replacement is stored and has been read back
+# with decrypt.
 quicbaas dek tenant retire --version 1
 ```
 
 - **Every verb acts only on the caller's own tenant.** There is no flag to name
   another tenant's keyring.
-- **`rewrap` moves a ciphertext to the current version.** Rewrap everything
-  sealed under a version before you retire it.
+- **`rewrap` prints a new ciphertext and stores nothing.** The output is the
+  same data sealed under the current version. It replaces the stored
+  ciphertext, and it opens with the same `--aad`. A ciphertext already under the
+  current version is printed unchanged. The old ciphertext stays
+  sealed under the old version, so rewrap everything sealed under a version,
+  store each replacement and read it back with `decrypt` before you retire that
+  version.
 - **`decrypt` prints the plaintext bytes exactly.** The default output adds no
   newline, so redirecting stdout to a file preserves the bytes. JSON and YAML
   output carry plaintext that is not valid UTF-8 base64-encoded, with
@@ -158,23 +72,50 @@ quicbaas dek tenant retire --version 1
   host. Over MCP every keyring verb needs an https address, because the session
   sends the bearer from its first request; the SDK refuses the call before
   anything is sent.
-- **No use bound.** The safety interlock does not cover this keyring yet; see
-  [Engage the safety interlock](#engage-the-safety-interlock).
+- **No use bound.** An AEAD key is only safe for a bounded number of
+  encryptions, and the keyring does not count them yet. Rotate it on your own
+  schedule.
+
+## Retire a version safely
+
+```bash
+# 1. Make a new version current.
+quicbaas dek tenant rotate
+
+# 2. Rewrap every stored ciphertext. The keyring does not know where
+#    ciphertexts are stored; no command finds them for you. The command only
+#    prints the new ciphertext: write it to a new file, not over the old one.
+quicbaas dek tenant rewrap --ciphertext-file ./card.ct --aad order-17 > ./card.new.ct
+
+# 3. Read the replacement back with the same --aad and check the data.
+quicbaas dek tenant decrypt --ciphertext-file ./card.new.ct --aad order-17
+
+# 4. Replace the stored ciphertext with the new one, and read it back from
+#    where it is stored.
+mv ./card.new.ct ./card.ct
+quicbaas dek tenant decrypt --ciphertext-file ./card.ct --aad order-17
+
+# 5. Only when every replacement is stored and read back, destroy the old
+#    version's key.
+quicbaas dek tenant retire --version 1
+```
+
+**There is no undo.** Data still sealed under a retired version is gone. If the
+output of `rewrap` was not stored, the stored ciphertext is still sealed under
+the old version, and retiring that version loses the data.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
 | Every DEK command fails | The barrier is sealed. `quicbaas barrier status`. |
-| Encryption refused with an AEAD limit error | The path-addressed DEK reached its safety bound. That is a different error from a permission denial — rotate the DEK, do not go looking for a missing grant. |
-| `reencrypt` fails with not-implemented | Expected. Re-encryption of existing data is not implemented; nothing was rewritten. |
-| Rotating did not protect old data | Correct. Rotation affects new writes only; old records stay on the old version. |
-| Records unreadable after a delete | They were still encrypted under the deleted key. There is no recovery. |
-| `set-default` did not change anything visible | It affects writes that name no DEK. Existing records are unaffected. |
+| `encrypt` or `decrypt` is denied for a tenant admin | The Admin role holds no data-encryption grant. Use a principal with the Operator role. |
+| Rotating did not protect old data | Correct. Rotation affects new writes only; rewrap the old ciphertexts. |
+| A ciphertext no longer opens after a retire | It was still sealed under the retired version. There is no recovery. |
 
 ## What this feature does not do
 
 - **It does not manage the wrapping key.** That is [`../kms/`](../kms/user.md).
 - **It does not protect against a lost barrier.** DEKs live under the barrier;
   see [`../barrier/user.md`](../barrier/user.md).
-- **It has no undelete and no key escrow.** Deletion is final.
+- **It has no undo and no key escrow.** Retiring a version is final.

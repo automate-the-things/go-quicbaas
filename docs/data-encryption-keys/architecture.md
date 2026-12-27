@@ -1,14 +1,15 @@
 # Data Encryption Keys — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Design, component boundaries and data flow. Feature folder: `docs/data-encryption-keys/`.
 
 Encryption key management for data at rest.
 
 ## Status
 
-In progress (SPEC row `data-encryption-keys`, #1653). Two DEK surfaces exist
-side by side until the owner's word removes the second:
+In progress (SPEC row `data-encryption-keys`, #1653). One DEK surface
+is served; the second implementation stays in the tree, reached by no
+transport and no Go SDK client, until the owner's word removes it:
 
 - **go-qrdb's per-tenant keyring**, re-exported. go-qrdb owns it: key
   generation, versions, wrapping under the barrier, tenant isolation and the
@@ -25,7 +26,7 @@ go-qrdb (embedded node)
       never leaving the server; HTTP /v1/dek/* and the qrdb.v1 gRPC RPCs
 
 go-quicbaas
-  ├── sdk/go: Security().TenantDEK() → quicbaas.QRDBDEKClient
+  ├── sdk/go: Security().TenantDEK() → quicbaas.DEKClient
   │     (alias of go-qrdb's sdk/go/transport.DEKClient)
   │     ├── gRPC, Unix: the go-qrdb SDK client's DEK(), with the caller's bearer
   │     ├── embedded: the node's DEK servicer, bound to the caller's tenant
@@ -112,4 +113,4 @@ retirement on one node is in force on every node at the next call.
   path-addressed store's contract
 - [user.md](user.md) - operator guide
 - [cli.md](cli.md) - `quicbaas dek` and `quicbaas dek tenant`
-- [go-sdk api.md](../go-sdk/api.md) - `QRDBDEKClient`
+- [go-sdk api.md](../go-sdk/api.md) - `DEKClient`
