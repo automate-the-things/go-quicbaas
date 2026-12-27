@@ -1,6 +1,6 @@
 # Audit Logging — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Design, component boundaries and data flow. Feature folder: `docs/audit-logging/`.
 
 ## Overview
@@ -41,7 +41,7 @@ logger at `audit/node-audit.log` under the storage data directory.
 | Rotation | At 100 MiB, to `node-audit-YYYY-MM-DD-NNN.log`; the chain continues in the new file |
 | Retention | Rotated files older than 90 days are removed when the server starts |
 | Files | Folder mode 0750, file mode 0600 |
-| No durable data directory | The last 1024 events are kept in memory and lost at a restart; the server logs a warning |
+| No data directory, or the folder or file cannot be opened | The last 1024 events are kept in memory and lost at a restart; the server logs a warning |
 
 No configuration key changes these values.
 
@@ -57,7 +57,7 @@ No configuration key changes these values.
 | `category` | `authentication`, `authorization`, `administration`, `security` |
 | `action` | What was done |
 | `outcome` | `success`, `failure`, `denied`, `pending` (attempted; a later record states the result) |
-| `actor` | User, client and session, the token's `jti`, scopes and roles, the service identity, and the impersonating user |
+| `actor` | User ID, username and email, client and session, the token's `jti`, scopes and roles, the service identity, and the impersonating user |
 | `resource` | `type`, `id`, `name` |
 | `details` | Free key-value data |
 | `ip_address`, `user_agent` | Origin of the request |
@@ -73,7 +73,8 @@ No configuration key changes these values.
   `pending`. If that record cannot be written, or no audit logger is configured,
   nothing is stored. After the store, a second record for the same action and
   resource states the confirmed outcome, `success` or `failure`, and names the
-  first in its `resolves_event_id` detail. A `pending` record that no later
+  first in its `resolves_event_id` detail. When the store's answer leaves the
+  result unknown, no second record is written. A `pending` record that no later
   record resolves is an indeterminate outcome, not a success.
 - `iam.LogDualIdentity` records the calling service's identity beside the user.
 
@@ -91,7 +92,9 @@ returned. Therefore:
 ## Deletion
 
 `DeleteOlderThan` always returns 0 and deletes nothing. Only the retention of
-rotated files removes records. There is no retention setting per tenant.
+rotated files removes records. There is no retention setting per tenant:
+`iam.AuditPolicy` has a `RetentionDays` field, but nothing in the server uses the
+type.
 
 ## Tenant isolation
 
