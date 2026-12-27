@@ -7,7 +7,8 @@ The command uses the global connection flags of
 [the CLI](../multiprotocol-api/cli.md), such as `--transport` and `--address`. The default
 transport is the local Unix socket. `admin export` and `admin import` work over
 gRPC and the Unix socket only. A namespace name is an argument, not a flag. No
-command asks for confirmation.
+command asks for confirmation. Some flags have no effect on some transports; see
+[Transport differences](#transport-differences).
 
 ## Namespaces
 
@@ -18,7 +19,8 @@ command asks for confirmation.
 | `namespace info <name>` | none |
 | `namespace delete <name>` | none |
 
-`namespace create` has no flag for the metric; the namespace uses L2 distance.
+`namespace create` has no flag for the metric; the namespace uses L2 distance,
+or cosine distance when it is created with `--transport mcp`.
 
 ## Vectors
 
@@ -64,4 +66,16 @@ results are not reranked. `--min-score` is the largest distance to return.
 | `admin progress` | `--operation-id`, `--namespace`, `-n` |
 
 `admin import` reads the file that `admin export` writes without compression. It
-has no flag for a gzip file: decompress the file first.
+has no flag for a gzip file: decompress the file first. Keep `--batch-size` at
+1000 or less: with more, the export stops after the first 1000 vectors and
+reports no error.
+
+## Transport differences
+
+| Transport | Difference |
+|---|---|
+| REST, QUIC | `list` returns the first 100 vectors without their numbers, whatever `--limit`, `--page-token` and `--include-vectors` say |
+| REST, QUIC | `namespace list` ignores `--prefix` |
+| REST, QUIC | `update-metadata` always replaces all metadata, also with `--merge` |
+| MCP | `search hybrid`, `search by-metadata`, `admin compact` and `admin progress` fail |
+| MCP | IDs are stored in another form: a vector written over MCP is not found by its ID over another transport, and the reverse |
