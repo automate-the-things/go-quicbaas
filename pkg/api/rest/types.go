@@ -216,8 +216,8 @@ type ClusterStatusResponse struct {
 	// NodeID is the current node ID
 	NodeID uint64 `json:"node_id"`
 
-	// RaftAddress is the Raft communication address
-	RaftAddress string `json:"raft_address"`
+	// RaftAddress is this node's Raft address, left out when it is not known
+	RaftAddress string `json:"raft_address,omitempty"`
 
 	// LeaderID is the ID of the cluster leader (from first shard)
 	LeaderID string `json:"leader_id,omitempty"`
@@ -246,8 +246,9 @@ type ShardInfo struct {
 	// LeaderID is the current leader node ID
 	LeaderID uint64 `json:"leader_id"`
 
-	// IsLeader indicates if this node is the leader
-	IsLeader bool `json:"is_leader"`
+	// IsLeader indicates if this node leads the shard, left out when the
+	// shard has no known leader
+	IsLeader *bool `json:"is_leader,omitempty"`
 
 	// Members is the list of member node IDs
 	Members []uint64 `json:"members"`

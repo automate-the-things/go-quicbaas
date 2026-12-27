@@ -1044,6 +1044,33 @@ func (s *Server) HandleRangeQuery(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, r, http.StatusOK, resp)
 }
 
+// selfNode returns the entry of nodes that describes this daemon. The service
+// lists the nodes in no fixed order, so the entry is found by the daemon's own
+// node ID; a list that does not name the daemon answers with its first entry.
+// In standalone mode the list is empty, and the result carries only the
+// daemon's configured node ID, so the UI always sees a non-zero value.
+func (s *Server) selfNode(nodes []*service.NodeInfo) service.NodeInfo {
+	for _, node := range nodes {
+		if node.NodeID == s.config.NodeID {
+			return *node
+		}
+	}
+	if len(nodes) > 0 {
+		return *nodes[0]
+	}
+	return service.NodeInfo{NodeID: s.config.NodeID}
+}
+
+// leadsShard reports whether node nodeID is the shard leader leaderID. It
+// returns nil when either is unknown, so the reply leaves the value out.
+func leadsShard(nodeID, leaderID uint64) *bool {
+	if nodeID == 0 || leaderID == 0 {
+		return nil
+	}
+	leads := nodeID == leaderID
+	return &leads
+}
+
 // HandleClusterStatus handles GET requests for cluster status.
 func (s *Server) HandleClusterStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -1067,30 +1094,23 @@ func (s *Server) HandleClusterStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	self := s.selfNode(serviceResp.Nodes)
+
 	// Build shard info
 	var shards []ShardInfo
 	for _, shardInfo := range serviceResp.Shards {
 		shard := ShardInfo{
 			ShardID:  shardInfo.ShardID,
 			LeaderID: shardInfo.LeaderID,
-			IsLeader: false, // Determined by comparing node ID with leader ID
+			IsLeader: leadsShard(self.NodeID, shardInfo.LeaderID),
 			Members:  shardInfo.Replicas,
 			State:    convertHealthStatus(shardInfo.Status),
 		}
 		shards = append(shards, shard)
 	}
 
-	// Extract info from first node. In standalone mode the topology call
-	// returns an empty Nodes slice; fall back to the daemon's own node ID
-	// from the REST server config so the UI always sees a non-zero value.
 	var leaderIDStr string
-	var totalNodes int
 	var members []uint64
-	nodeID := s.config.NodeID // daemon-configured fallback
-	if len(serviceResp.Nodes) > 0 {
-		nodeID = serviceResp.Nodes[0].NodeID
-		totalNodes = len(serviceResp.Nodes)
-	}
 	if len(shards) > 0 {
 		leaderIDStr = fmt.Sprintf("%d", shards[0].LeaderID)
 		members = shards[0].Members
@@ -1098,10 +1118,10 @@ func (s *Server) HandleClusterStatus(w http.ResponseWriter, r *http.Request) {
 
 	// Build response
 	resp := ClusterStatusResponse{
-		NodeID:      nodeID,
-		RaftAddress: "", // Not available in service response
+		NodeID:      self.NodeID,
+		RaftAddress: self.Address,
 		LeaderID:    leaderIDStr,
-		TotalNodes:  totalNodes,
+		TotalNodes:  len(serviceResp.Nodes),
 		Members:     members,
 		Shards:      shards,
 		Healthy:     len(shards) > 0,
@@ -1134,13 +1154,15 @@ func (s *Server) HandleClusterShards(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	self := s.selfNode(serviceResp.Nodes)
+
 	// Build shard info
 	var shards []ShardInfo
 	for _, shardInfo := range serviceResp.Shards {
 		shard := ShardInfo{
 			ShardID:  shardInfo.ShardID,
 			LeaderID: shardInfo.LeaderID,
-			IsLeader: false,
+			IsLeader: leadsShard(self.NodeID, shardInfo.LeaderID),
 			Members:  shardInfo.Replicas,
 			State:    convertHealthStatus(shardInfo.Status),
 		}
