@@ -2,8 +2,8 @@
 
 - The node's environment variable for object storage is
   `QUICBAAS_OBJECT_STORAGE_ENABLED` and no other (#1673). The spelling
-  `QUICBAAS_OBJECTSTORAGE_ENABLED` is no longer read, and a node that still
-  sets it gets no warning: rename it in the node's environment.
+  `QUICBAAS_OBJECTSTORAGE_ENABLED` is no longer read. A node that still sets
+  it, even empty, does not start; the error names the variable to set. Rename it in the node's environment.
 - `quicbaas object` changes with the move to the Go SDK (#1673):
   - `object delete` needs `--permanent`. The server keeps no soft-deleted
     copy, so a delete without the flag is refused before anything is deleted.

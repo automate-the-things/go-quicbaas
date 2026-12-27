@@ -1549,6 +1549,17 @@ func (e *RemovedKeyError) Error() string {
 // name instead of ignoring it.
 var RemovedEnvBlocks = []string{"qrdb"}
 
+// RemovedEnvVariables are the environment variables that were renamed while
+// the key they set stayed, each with the old key it spelled and the variable to
+// set in its place. They are refused by presence, an empty one included: a node
+// that still sets one would start without the setting. A configuration file is
+// not looked at for them.
+var RemovedEnvVariables = map[string]RemovedKeyError{
+	"QUICBAAS_OBJECTSTORAGE_ENABLED": {
+		Key: "objectstorage.enabled", Variable: "QUICBAAS_OBJECTSTORAGE_ENABLED", Replacement: ObjectStorageEnabledEnv,
+	},
+}
+
 // removedKeyEnvPrefix is the environment prefix both configuration loaders
 // bind (config.Loader and quicbaasd's initConfig).
 const removedKeyEnvPrefix = "QUICBAAS_"
@@ -1579,7 +1590,8 @@ func (e *RemovedKeyError) Unwrap() error { return ErrRemovedKey }
 // RefuseRemovedKeys returns a typed error for the first removed key the
 // loaded configuration (file or environment) sets, in key order so the
 // refusal is deterministic. A removed block (RemovedEnvBlocks) is refused
-// for any QUICBAAS_ variable under it too, not only for the block itself.
+// for any QUICBAAS_ variable under it too, not only for the block itself, and
+// a renamed variable (RemovedEnvVariables) after the keys, in name order.
 func RefuseRemovedKeys(v *viper.Viper) error {
 	keys := make([]string, 0, len(RemovedKeys))
 	for key := range RemovedKeys {
@@ -1600,6 +1612,17 @@ func RefuseRemovedKeys(v *viper.Viper) error {
 		}
 		if name := variableUnderRemovedBlock(key, environ); name != "" {
 			return &RemovedKeyError{Key: key, Variable: name, Replacement: RemovedKeys[key]}
+		}
+	}
+	names := make([]string, 0, len(RemovedEnvVariables))
+	for name := range RemovedEnvVariables {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if _, set := os.LookupEnv(name); set {
+			removed := RemovedEnvVariables[name]
+			return &removed
 		}
 	}
 	return nil
