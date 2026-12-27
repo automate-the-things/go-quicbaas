@@ -1829,19 +1829,20 @@ func getStringMap(args map[string]interface{}, key string) map[string]string {
 	return nil
 }
 
-// Helper function to marshal result to JSON-compatible format.
+// marshalResult converts a tool result to JSON-compatible types. Every number
+// keeps its exact value: one that float64 carries exactly decodes as float64,
+// and any other, such as an integer above 2^53, stays a json.Number.
 func marshalResult(v interface{}) (interface{}, error) {
-	return marshalResultNumbers(v, false)
+	result, err := marshalEntityResult(v)
+	if err != nil {
+		return nil, err
+	}
+	return exactFloats(result)
 }
 
-// marshalEntityResult is marshalResult for the entity KV tools: numbers
-// decode as json.Number, so a uint64 entity ID above 2^53 keeps its exact
-// token when the result is encoded for the caller.
+// marshalEntityResult is marshalResult for the entity KV tools: every number
+// decodes as json.Number, whatever its size.
 func marshalEntityResult(v interface{}) (interface{}, error) {
-	return marshalResultNumbers(v, true)
-}
-
-func marshalResultNumbers(v interface{}, exact bool) (interface{}, error) {
 	// Convert to JSON and back to get JSON-compatible types
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -1849,15 +1850,49 @@ func marshalResultNumbers(v interface{}, exact bool) (interface{}, error) {
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(data))
-	if exact {
-		dec.UseNumber()
-	}
+	dec.UseNumber()
 	var result interface{}
 	if err := dec.Decode(&result); err != nil {
 		return nil, err
 	}
 
 	return result, nil
+}
+
+// exactFloats replaces, in place, each json.Number in a decoded JSON value by
+// the float64 that encodes to the same token, and leaves the others alone.
+func exactFloats(v interface{}) (interface{}, error) {
+	switch value := v.(type) {
+	case json.Number:
+		number, err := value.Float64()
+		if err != nil {
+			return value, nil // out of float64's range: only the token is exact
+		}
+		token, err := json.Marshal(number)
+		if err != nil {
+			return nil, err
+		}
+		if string(token) == value.String() {
+			return number, nil
+		}
+	case map[string]interface{}:
+		for key, item := range value {
+			exact, err := exactFloats(item)
+			if err != nil {
+				return nil, err
+			}
+			value[key] = exact
+		}
+	case []interface{}:
+		for i, item := range value {
+			exact, err := exactFloats(item)
+			if err != nil {
+				return nil, err
+			}
+			value[i] = exact
+		}
+	}
+	return v, nil
 }
 
 // parseJSONObject converts a map[string]interface{} to a typed struct via JSON round-trip.
