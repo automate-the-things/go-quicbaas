@@ -1538,7 +1538,9 @@ The renewal credential is **opaque**, not a JWT:
   secret is the lookup handle; the secret itself is never a storage key.
 - **Rotated on every redemption.** The presented credential is revoked and a
   replacement is returned. Replaying a rotated credential is refused — the
-  OAuth 2.1 §4.13.2 detection for a stolen refresh token.
+  OAuth 2.1 §4.13.2 detection for a stolen refresh token. The presented
+  credential is revoked last, after the replacement is stored, so a renewal
+  that fails before that leaves it usable.
 - Rotation **inherits the original absolute expiry**. A session cannot be
   extended indefinitely by refreshing; it lives at most `RefreshTokenTTL` from
   the login that created it.
