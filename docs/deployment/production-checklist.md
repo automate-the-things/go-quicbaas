@@ -101,7 +101,10 @@ iptables -A INPUT -p udp --dport 63000 -s <node-cidr> -j ACCEPT
 
 - [ ] Generate or obtain TLS certificates for client connections
 - [ ] Configure certificate chain (server cert + intermediate + root CA)
-- [ ] Clients support TLS 1.3: the listeners accept nothing older, and TLS cannot be turned off
+
+Every listener requires TLS 1.3. No configuration key lowers the version or selects cipher suites.
+
+- [ ] Clients support TLS 1.3
 
 ```yaml
 # quicbaas.yaml
@@ -111,6 +114,8 @@ security:
   tls_ca_file: /etc/quicbaas/certs/ca.crt
   tls_client_auth: true  # Refuse every client without a certificate
 ```
+
+TLS is always on; `security.tls_enabled` is not a configuration key.
 
 Without `tls_client_auth`, a client certificate is optional and is verified when
 one is given. With it, load balancer health checks, Prometheus and browsers need
@@ -123,19 +128,20 @@ a client certificate too.
 **Raft mTLS (cluster communication):**
 
 - [ ] Generate separate certificates for Raft communication
-- [ ] Configure mutual TLS for all Raft traffic
 - [ ] Verify all nodes use same CA for validation
 
 ```yaml
 # quicbaas.yaml
 raft:
-  mutual_tls: true
-  # Certificate paths configured separately for Raft
+  tls_ca_file: /etc/quicbaas/raft-tls/ca.crt
+  tls_cert_file: /etc/quicbaas/raft-tls/node1.crt
+  tls_key_file: /etc/quicbaas/raft-tls/node1.key
 ```
 
-- [ ] Raft mTLS enabled (`mutual_tls: true`)
-- [ ] Raft certificates deployed to all nodes
-- [ ] Certificate CN/SAN matches node addresses
+Raft between cluster nodes always runs over mutual TLS. Set all three paths: with one or two of them the node ignores them and provisions its own Raft certificate instead. The node does not read `raft.mutual_tls`.
+
+- [ ] Raft certificates deployed to all nodes, all three paths set
+- [ ] Each node's certificate key is the one its `spki:` identity was derived from (see [3.3](#33-cluster-membership-configuration))
 
 ### 2.2 Certificate Management
 
@@ -160,7 +166,7 @@ openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out s
 
 For deployments requiring FIPS 140-3 compliance:
 
-- [ ] Build QuicBaaS with `GOFIPS140=v1.0.0` set
+- [ ] Build QuicBaaS in FIPS mode (`make build-fips`), or use the `-fips` release image or binary
 - [ ] Use FIPS-approved cryptographic algorithms only
 - [ ] Enable FIPS mode in configuration
 
@@ -179,14 +185,14 @@ security:
 **JWT Authentication:**
 
 - [ ] Configure a hardware-backed xkms backend (TPM 2.0 or PKCS#11) so the auto-generated ES256 signing key is hardware-protected
-- [ ] Keep access tokens short-lived
+- [ ] Configure token TTL (the access token TTL must be between 1 minute and 60 minutes)
 - [ ] Set the refresh token lifetime
 - [ ] Test token revocation
 
 ```yaml
 # quicbaas.yaml
 auth:
-  access_token_ttl: 15m     # the default; at most 60m
+  access_token_ttl: 15m     # the default
   refresh_token_ttl: 168h   # the default
   allow_password_auth: false  # the default; sign in with WebAuthn, OIDC or mTLS
 ```
@@ -196,7 +202,7 @@ There is no JWT secret to generate or manage: the ES256 signing key is created i
 **OIDC Integration:**
 
 An external identity provider is registered per tenant through the API, not in
-`quicbaas.yaml` ([OAuth 2.1 and OIDC guide](../oauth2-oidc/user.md#federate-an-external-idp)):
+`quicbaas.yaml` ([OAuth 2.1 and OIDC guide](../oauth2-oidc/user.md#let-users-log-in-with-your-identity-provider)):
 `quicbaas iam provider create` registers it and `quicbaas iam provider list` shows it.
 
 - [ ] Register QuicBaaS with identity provider (Okta, Azure AD, etc.)
@@ -225,21 +231,23 @@ The loader also accepts a `security.authorization` section (`provider`, `rbac`,
 - [ ] `security.require_authz` is not set to `false` in any node's configuration
 - [ ] Define roles based on principle of least privilege
 - [ ] Create admin, operator, and read-only roles at minimum
-- [ ] Test the roles with representative scenarios
+- [ ] Define attribute-based policies where roles are not enough
+- [ ] Test the roles and policies with representative scenarios
 - [ ] Default deny policy in place
 - [ ] Admin accounts use MFA (if IAM enabled)
 - [ ] Service accounts have minimal required permissions
 
 ### 2.6 Audit Logging Setup
 
-Audit logging is always on and has no configuration key. Each node appends to
-`<storage.data_dir>/audit/node-audit.log`, a file whose entries are chained with
-an HMAC so that a changed or removed entry is detectable. If the node cannot use
-that file it logs the reason at start-up and keeps the entries in memory only,
-where a restart loses them.
+Audit logging is always on: no configuration key enables it or moves it. Each node
+appends to `<storage.data_dir>/audit/node-audit.log`, a file whose entries are
+chained with an HMAC so that a changed or removed entry is detectable. If the node
+cannot use that file it logs the reason at start-up and keeps the entries in memory
+only, where a restart loses them. `quicbaas iam audit query` reads the identity events.
 
-- [ ] `<storage.data_dir>/audit/node-audit.log` exists on every node and grows
+- [ ] `<storage.data_dir>/audit/node-audit.log` is on persistent storage on every node and grows
 - [ ] Set retention policy
+- [ ] Test log completeness
 - [ ] Copy the file, do not truncate or edit it: either breaks the chain
 - [ ] Log shipping to central SIEM (if applicable)
 - [ ] Audit log access restricted to security team
@@ -266,10 +274,10 @@ where a restart loses them.
 ### 3.2 Raft Configuration
 
 The daemon takes its Raft identity, membership and TLS from `quicbaas.yaml`
-(section 3.3). It does **not** apply the timing and log settings the loader also
-accepts: `rtt_millisecond`, `election_rtt`, `heartbeat_rtt`, `request_timeout`,
-`snapshot_entries`, `compaction_overhead` and `max_in_mem_log_size`. Setting them
-changes nothing. The embedded qrdb node runs on its own defaults.
+(section 3.3). It does **not** apply the timing, log and queue settings the loader
+also accepts: `rtt_millisecond`, `election_rtt`, `heartbeat_rtt`, `request_timeout`,
+`snapshot_entries`, `compaction_overhead`, `max_in_mem_log_size` and the queue sizes.
+Setting them changes nothing. The embedded qrdb node runs on its own defaults.
 
 - [ ] Network latency between the members is low and stable (<10ms), since the timeouts cannot be raised to suit a slower link
 - [ ] All nodes have the same Raft configuration apart from `node_id`, `raft_address`, `member_identities` and the certificate paths
@@ -305,7 +313,6 @@ raft:
   member_identities:            # the other founders; node 2 lists 1 and 3
     - "2=spki:<sha256 of node2.crt SubjectPublicKeyInfo>"
     - "3=spki:<sha256 of node3.crt SubjectPublicKeyInfo>"
-  mutual_tls: true
   tls_ca_file: /etc/quicbaas/raft-tls/ca.crt
   tls_cert_file: /etc/quicbaas/raft-tls/node1.crt
   tls_key_file: /etc/quicbaas/raft-tls/node1.key
@@ -350,7 +357,7 @@ GET /api/v1/health/ready    # Readiness (accepting traffic)
 GET /api/v1/health/live     # Liveness (process running)
 ```
 
-All three answer without credentials.
+They need no credential and are served over HTTPS on the REST port.
 
 **Load Balancer Health Check Configuration:**
 
@@ -379,22 +386,16 @@ All three answer without credentials.
 backup:
   enabled: true
   storage_backend: "local"
-  work_dir: /var/lib/quicbaas/backups  # the backups are written here
-  default_compression: "zstd"          # or "gzip", "none"
+  work_dir: /var/lib/quicbaas-backup  # The backups are stored here
+  default_compression: "zstd"         # or "gzip", "none"
   default_encryption: "aes-256-gcm"
-  encryption_key: "<output of openssl rand -base64 32>"
   timeout: 30m
 ```
 
-- `encryption_key` is 32 bytes, base64-encoded or raw; any other length stops the
-  daemon at start-up. With no key the daemon logs a warning and writes
-  **unencrypted** backups. The key is read from the file only: `${VAR}` is not
-  expanded, so keep the file at mode 0600.
-- Use the `local` backend and copy `work_dir` off the node. The daemon passes the
-  backup manager a directory and nothing else, so there is no key for a bucket or
-  its credentials.
-- Every backup is a snapshot of the whole store. There is no incremental or
-  point-in-time backup.
+- `storage_backend` is a provider type (`local`, `s3`, `minio`, `gcs`, `azure`), not the name of an `object_storage` backend. The daemon hands the provider only a path and a prefix, no bucket, endpoint or credentials, so use `local` and copy the directory off the node.
+- Without `work_dir` the backups go to `<storage.data_dir>/backups`.
+- Set the key in `QUICBAAS_BACKUP_ENCRYPTION_KEY`: 32 bytes, raw or base64 (`openssl rand -base64 32`). Any other length stops the daemon at start-up. Without a key `aes-256-gcm` logs a warning and the backups are **not encrypted**. A configuration file does not expand `${VAR}`; if you put the key itself there, as `backup.encryption_key`, keep the file at mode 0600.
+- Every backup is a snapshot of the whole store. There is no incremental or point-in-time backup.
 
 **Backup Commands:**
 
@@ -417,16 +418,23 @@ A node acts on the name and the backup ID. It ignores the other options these
 commands take, such as `--incremental`, `--storage-type` and `--point-in-time`;
 compression and encryption come from `quicbaas.yaml`.
 
+**Recommended Schedule:**
+
+| Backup Type | Frequency | Retention |
+|-------------|-----------|-----------|
+| Full | Daily | 30 days |
+
+- [ ] `work_dir` on persistent storage and copied off the node
 - [ ] After the first `backup create`, a new file is in `work_dir` on that node
-- [ ] The start-up log does not say `disabling backup encryption`
-- [ ] The encryption key is stored outside the cluster: without it no backup can be restored
-- [ ] Backup schedule automated outside the daemon (cron, Kubernetes CronJob), at least daily. `quicbaas.yaml` has no schedule
-- [ ] Backups copied to a location geographically separate from the cluster
+- [ ] Backup encryption key set, and no `disabling backup encryption` warning in the log
+- [ ] The encryption key is stored outside the cluster: without it no encrypted backup can be restored
+- [ ] Backup schedule automated outside the daemon (cron, Kubernetes CronJob): `quicbaas.yaml` has no schedule
+- [ ] Backup location geographically separate from cluster
 
 ### 4.2 Retention Policies
 
-- [ ] Define how long backups are kept
-- [ ] Remove expired backups with `quicbaas backup delete <backup-id>`, from the same job that creates them
+- [ ] Define the backup retention period
+- [ ] Automate the removal of expired backups (`quicbaas backup delete <backup-id>`), from the same job that creates them
 - [ ] Verify backup storage capacity for retention period
 - [ ] Document compliance requirements for retention
 
@@ -447,7 +455,7 @@ Recovery should be tested regularly:
 # Find the backup ID
 quicbaas backup list --address https://node1.example.com:8081 --tls-ca /etc/quicbaas/certs/ca.crt
 
-# Verify the backup, then restore it
+# Verify the backup, then restore it (restore also verifies first by default)
 quicbaas backup verify <backup-id> --address https://node1.example.com:8081 --tls-ca /etc/quicbaas/certs/ca.crt
 quicbaas backup restore <backup-id> --address https://node1.example.com:8081 --tls-ca /etc/quicbaas/certs/ca.crt
 ```
@@ -463,9 +471,9 @@ quicbaas backup restore <backup-id> --address https://node1.example.com:8081 --t
 
 ### 5.1 Prometheus Metrics Endpoints
 
-Each node serves its metrics at `/api/v1/metrics/` on the REST port, over HTTPS,
-to an authenticated caller. Give Prometheus an OAuth client of its own; it needs
-no scope. The secret is shown once:
+Each node serves its metrics at `/api/v1/metrics/` on the REST port
+(`server.rest.port`), over HTTPS, to an authenticated caller. Give Prometheus an
+OAuth client of its own; it needs no scope. The secret is shown once:
 
 ```bash
 quicbaas oauth2 client create --tenant <tenant> --name prometheus --grant-type client_credentials --address https://node1.example.com:8081 --tls-ca /etc/quicbaas/certs/ca.crt
@@ -520,7 +528,7 @@ runs beside QuicBaaS on each node. QuicBaaS does not emit them.
 | Cluster quorum | Healthy node count | `sum(up{job="quicbaas"})` |
 | Failed Raft operations | Reads and writes the Raft store refused, as when there is no leader | `sum by (instance) (rate(quicbaas_service_errors_total{error_type="raft_error"}[5m]))` |
 
-No metric names the Raft leader. `quicbaas cluster status` does (section 7.2).
+No metric names the Raft leader; `quicbaas cluster status` does.
 
 **Performance Metrics:**
 
@@ -554,7 +562,8 @@ A series appears after the first request of its kind, so an idle node shows none
 | Restore errors | Failed restores | `increase(quicbaas_backup_restore_errors_total[1h])` |
 
 There are no metrics for the storage engine's cache and compaction, for Raft
-snapshots, or for upgrades and rebalancing.
+snapshots, or for upgrades and rebalancing. A general request-duration metric and
+a Raft proposal latency metric are registered but never recorded.
 
 - [ ] Dashboard showing all key metrics
 - [ ] Historical data retention configured (minimum 30 days)
@@ -600,17 +609,18 @@ has backups enabled and has never made one.
 
 ### 6.1 Cache Sizing
 
-The in-memory cache keeps frequently read entries. `max_size` counts entries, not
-bytes.
+The in-memory cache improves read performance by keeping frequently read entries.
 
 ```yaml
 # quicbaas.yaml
 cache:
   enabled: true
   default_ttl: 5m
-  max_size: 10000       # entries
+  max_size: 10000       # Entries, not bytes
   cleanup_interval: 1m
 ```
+
+The server uses these four keys. It does not use `cache.write_through` or the `cache.l2_*` (Redis) keys.
 
 - [ ] `max_size` times the size of a typical entry fits in the RAM left after the working set
 - [ ] Host memory watched while `max_size` is raised (section 5.2)
@@ -620,33 +630,24 @@ cache:
 ```yaml
 # quicbaas.yaml
 server:
-  max_connections: 1000
-  read_timeout: 30s
-  write_timeout: 30s
-  idle_timeout: 60s
   shutdown_timeout: 30s
 ```
 
-**Tuning Guidelines:**
+`server.max_connections`, `read_timeout`, `write_timeout` and `idle_timeout` apply to the REST listener that runs while the node is sealed. After unseal the node's own listener serves REST and does not take them, so limit connections at the load balancer.
 
-| Setting | Small | Medium | Large |
-|---------|-------|--------|-------|
-| max_connections | 500 | 1000 | 5000 |
-
-- [ ] `write_timeout` above 25s: a handler may wait that long for a Raft commit
-- [ ] Connection limits set based on expected load
-- [ ] File descriptor limit well above `max_connections` (section 1.2)
-- [ ] Timeout values appropriate for network latency
+- [ ] Connection limits set at the load balancer, based on expected load
+- [ ] File descriptor limits set (see [1.2](#12-software-prerequisites))
 
 ### 6.3 Graceful Shutdown (durability-critical)
 
 `quicbaasd` must terminate through its own SIGINT/SIGTERM handler. That handler
 runs `Server.Shutdown`, which closes the embedded qrdb node and therefore its
-PebbleDB. Writes are synced to disk before they are acknowledged, so a killed
-process does not lose them; the graceful path drains requests in progress and
-leaves the store clean for the next start. The exception is a node started with
-`QRDB_NOSYNC_WRITES=1`, a setting for tests: its unflushed writes are lost unless
-it stops gracefully.
+PebbleDB in order. A write the server acknowledged is synced to disk and
+survives a killed process (`test/integration/durability/sigkill_test.go`). That
+does not hold when `QRDB_NOSYNC_WRITES=1` is set, which is for tests only: its
+unflushed writes are lost unless the node stops gracefully. A killed process also
+drops the requests in progress; the graceful path drains them and leaves the
+store clean for the next start.
 
 - [ ] `QRDB_NOSYNC_WRITES` is not set on any node
 - [ ] Supervisor sends `SIGTERM` (not `SIGKILL`) and waits for the process to
@@ -656,7 +657,7 @@ it stops gracefully.
       `docker stop -t`).
 - [ ] A graceful stop exits **0**. A non-zero exit on `SIGTERM` means something
       terminated the process from inside a signal handler and the store was not
-      closed — treat it as a data-loss defect, not a cosmetic exit code.
+      closed: find the cause.
 - [ ] The shutdown log contains `Performing graceful shutdown...` followed by
       `Embedded qrdb node shutdown complete`.
 
@@ -664,8 +665,8 @@ it stops gracefully.
 enclave and the process sealer on every orderly exit, and installs no signal
 handler: SIGTERM reaches the daemon's own graceful shutdown. Never reintroduce a
 handler that exits from inside the signal handler (the memguard-era
-`CatchInterrupt` did): it always beats the graceful path and reintroduces the
-data loss. The invariant is pinned by `test/integration/durability` and
+`CatchInterrupt` did): it always beats the graceful path, so the store is not
+closed. The invariant is pinned by `test/integration/durability` and
 `TestSecureSubsystem_DoesNotInstallProcessKillingSignalHandler`.
 
 #### Locked-memory budget
@@ -702,15 +703,16 @@ RLIMIT_MEMLOCK)` records what was installed.
 The loader accepts these keys and the daemon does not apply them. Do not copy
 them from older examples, and do not count on them:
 
-- Raft timing and log settings (section 3.2).
-- Storage engine settings under `storage`: `cache_size`, `mem_table_size`, `max_open_files`, `max_concurrent_reads`, `max_concurrent_writes`, `l0_compaction_threshold`, `compression_type` and `sync_writes`. Writes are synced whatever `sync_writes` says.
-- `cache.write_through`.
+- Raft timing, log and queue settings (see [3.2](#32-raft-configuration)).
+- Storage engine settings under `storage`: `cache_size`, `mem_table_size`, `max_open_files`, `max_concurrent_reads`, `max_concurrent_writes`, `l0_*`, `compression_type`, `sync_writes`, `disable_wal` and the rest. Of `storage.*` the node uses `backend` and `data_dir`.
+- The cache keys named in section 6.1.
 - `security.authorization` (section 2.5).
 
 What an operator can tune is the hardware, the kernel and file limits (section
-1.2), the cache and the connection limits above, and the locked-memory budget.
+1.2), the cache (section 6.1) and the locked-memory budget (section 6.3).
 
 - [ ] None of these keys is in the deployed configuration
+- [ ] Load test run with the engine's defaults
 
 ---
 
@@ -729,10 +731,10 @@ What an operator can tune is the hardware, the kernel and file limits (section
 **Security:**
 
 - [ ] TLS certificates deployed and valid
-- [ ] mTLS enabled for Raft communication
+- [ ] Raft certificates deployed
 - [ ] Authentication configured and tested
 - [ ] Roles and policies created
-- [ ] Audit file present on every node
+- [ ] Audit log present on every node and shipped
 - [ ] Firewall rules applied
 
 **High Availability:**
@@ -821,7 +823,6 @@ server:
   grpc:
     enabled: true
     port: 9091
-  max_connections: 1000
 
 raft:
   node_id: 1  # Change per node
@@ -834,7 +835,6 @@ raft:
   member_identities:  # Change per node: the other two founders
     - "2=spki:<sha256 of node2.crt SubjectPublicKeyInfo>"
     - "3=spki:<sha256 of node3.crt SubjectPublicKeyInfo>"
-  mutual_tls: true
   tls_ca_file: /etc/quicbaas/certs/ca.crt
   tls_cert_file: /etc/quicbaas/certs/node1.crt  # Change per node
   tls_key_file: /etc/quicbaas/certs/node1.key   # Change per node
@@ -851,10 +851,9 @@ security:
 backup:
   enabled: true
   storage_backend: "local"
-  work_dir: /var/lib/quicbaas/backups
+  work_dir: /var/lib/quicbaas-backup
   default_compression: "zstd"
-  default_encryption: "aes-256-gcm"
-  encryption_key: "<output of openssl rand -base64 32>"
+  default_encryption: "aes-256-gcm"  # Needs QUICBAAS_BACKUP_ENCRYPTION_KEY
 
 logging:
   level: "info"
