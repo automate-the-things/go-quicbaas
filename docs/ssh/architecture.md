@@ -5,7 +5,7 @@
 
 ## Purpose
 
-Agent deployment and fleet work need SSH keys. This feature keeps the private
+Agent deployment and git over SSH need SSH keys. This feature keeps the private
 half in the server. A caller asks for a key to be generated and later for a
 digest to be signed. It never holds the key.
 
@@ -25,13 +25,14 @@ No method exports a private key. Every item is addressed by scope (`user`,
 ## Component Boundaries
 
 - **go-xkms** owns the key store, the crypto and the client contract. See its
-  [SSH keys documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-keys/architecture.md).
+  [SSH keys documentation](https://github.com/jeremyhahn/go-xkms/blob/main/docs/ssh-keys/architecture.md).
 - **This project** composes the go-xkms client in the server
   (`pkg/server/ssh_store.go`) and offers it on its own transports
   (`pkg/service/ssh_service.go`). This facade is a parallel implementation that
   the [SPEC](../SPEC.md) row `ssh` removes.
 - **[Software factory](../software-factory/)** uses the keys:
-  `quicbaas fleet deploy --ssh-key-name` names a key held here.
+  `quicbaas fleet deploy --ssh-key-name` names a key held here. So do a
+  project's git access key and its commit signing key.
 
 ## Where the Keys Live
 
@@ -40,7 +41,8 @@ No method exports a private key. Every item is addressed by scope (`user`,
   data operations cannot reach it. No private key is written to a file.
 - **Backend keys**: a key generated with a `Backend` is created and used on that
   registered crypto backend. A hardware-backed private key does not leave the
-  device. The CLI has no flag for it; the SDK request has the field.
+  device. The CLI has no flag for it. gRPC, MCP and embedded requests carry the
+  field; REST and QUIC drop it, and the key is then a software key.
 - **`xkms.url`**, when set, replaces the local store with a remote go-xkms
   server. `xkms.token` is the bearer token for it. The remote connection serves
   SSH only.
@@ -51,7 +53,8 @@ There is no file-backed fallback.
 
 ### Migration from the plaintext store
 
-A sealed server that finds a store in `<data-dir>/xkms-ssh` moves it at start:
+A sealed server without `xkms.url` that finds a store in `<data-dir>/xkms-ssh`
+moves it at start:
 
 1. It copies each record into the sealed store and reads it back.
 2. It proves each key: the public key and fingerprint must match, and a
@@ -62,7 +65,8 @@ A sealed server that finds a store in `<data-dir>/xkms-ssh` moves it at start:
 A failure stops the start with `SSHStoreMigrationError` and leaves the old store
 as it was. A record that the sealed store already holds with other bytes is a
 `RecordConflictError`; nothing is overwritten. A server that is not sealed warns
-and leaves the old store in place.
+and leaves the old store in place. With `xkms.url` set, the old store is neither
+read nor moved.
 
 Overwriting destroys the live copy only. Snapshots, backups and some file
 systems and disks can keep old blocks, so replace every migrated key.
@@ -75,12 +79,20 @@ operator ── fleet deploy --ssh-key-name ──▶ SSH handshake with the tar
    └── SignDigest(digest) ──▶ server ── signature ──▶ handshake continues
 ```
 
-The SSH connection runs from the caller's process to the target host. The server
-receives a digest, signs it and returns the signature. The SSH stream never
-passes through the server, so it is not a jump host.
+For `fleet deploy` and `Session().Dial`, the SSH connection runs from the
+caller's process to the target host. The server receives a digest, signs it and
+returns the signature. The SSH stream does not pass through the server, so it is
+not a jump host.
 
-Each signature, and each refused one, is written to the audit log with the
-caller's name.
+A project's git work runs in the server, which opens that SSH connection itself.
+It does not use the known hosts of this feature: it pins a git host's key at the
+first contact, in `.hostkeys` under the projects root, and checks it afterwards.
+
+Each `SignDigest` call that reaches the key store is written to the audit log as
+`ssh.key.sign`, with the caller's name and whether it succeeded. The record is
+best effort: a signature does not fail when the audit log is unavailable. A call
+refused for a missing permission or a missing digest has no such record, and
+neither has a signature the server makes for its own git work.
 
 ## Trust Boundaries
 
