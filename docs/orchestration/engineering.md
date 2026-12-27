@@ -1673,7 +1673,15 @@ certificate, and only once per start of the node:
 | --- | --- |
 | Persistent | `resumable`; the next prompt resumes it on the same node |
 | Not persistent | `closed` with the reason `node_restart` |
-| Already `closed` | unchanged |
+| Already `closed`, also by a close that arrives with the report | unchanged |
+| Being closed | the report is answered as one to send again, until the closed record is written |
+
+That a session waits for its node to resume it is kept in its record, also
+after a resume that failed, so the next prompt tries again on every cluster
+member. A close on any member ends the process the node runs for the session
+and withdraws every credential grant its record names. A session closed while
+it is being resumed stays closed: the new process is ended, its grant is
+withdrawn, and the prompt answers `ErrSessionClosed`.
 
 The resume takes the path of a local session: the server's and the tenant's
 current policies are asked first, as for a spawn: the sandbox mode, the trust

@@ -324,12 +324,18 @@ func (s *agentServiceImpl) concludeSession(
 		return false, teardownErr
 	}
 
+	skippedProcess := mem.resumable.Load()
 	if err := s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, owned.reason); err != nil {
 		// The teardown stands — `concluded` is deliberately NOT released, or
 		// the next caller would tear down a process that is already gone. What
 		// is owed is the durable half, and the next caller will retry exactly
 		// that.
 		return false, err
+	}
+	if skippedProcess {
+		if err := s.endResumedUnderClose(ctx, mem, storageTenant, sessionID, backend); err != nil {
+			return true, err
+		}
 	}
 	return true, nil
 }
@@ -466,6 +472,9 @@ func (s *agentServiceImpl) concludeBackend(
 	storageTenant, sessionID string,
 	backend AgentBackend,
 ) error {
+	if err := s.refreshNodeSessionTeardown(ctx, mem, storageTenant, sessionID); err != nil {
+		return err
+	}
 	if backend != nil && !mem.resumable.Load() {
 		// A teardown failure is RETURNED, not logged and stepped over: the
 		// process may still be running, and a conclusion written over a live
