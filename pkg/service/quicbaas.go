@@ -2425,7 +2425,11 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 // refusal stays a permission error, so no caller can read it as absence or as
 // a transport fault; every other failure is a Raft error.
 func qrdbFailure(op string, err error) *errors.QBError {
-	code := errors.ErrRaft
+	return qrdbFailureAs(errors.ErrRaft, op, err)
+}
+
+// qrdbFailureAs is qrdbFailure for a verb whose other failures carry code.
+func qrdbFailureAs(code errors.ErrorCode, op string, err error) *errors.QBError {
 	var denied *qrdbsdk.PermissionDeniedError
 	var abacDenied *qrdbsdk.ABACPolicyDeniedError
 	if stderrors.As(err, &denied) || stderrors.As(err, &abacDenied) {
@@ -3929,11 +3933,7 @@ func (t *timeSeriesService) Aggregate(ctx context.Context, req *AggregateRequest
 			t.svc.metrics.requestsTotal.With("Aggregate", "error").Inc()
 			t.svc.metrics.errorsByType.With("raft_error").Inc()
 		}
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.Aggregate",
-			Err:  err,
-		}
+		return nil, qrdbFailure("service.Aggregate", err)
 	}
 
 	// Parse entities and extract time-series data
@@ -4091,11 +4091,7 @@ func (t *timeSeriesService) TimeSeriesQuery(ctx context.Context, req *TimeSeries
 			t.svc.metrics.requestsTotal.With("TimeSeriesQuery", "error").Inc()
 			t.svc.metrics.errorsByType.With("raft_error").Inc()
 		}
-		return &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.TimeSeriesQuery",
-			Err:  err,
-		}
+		return qrdbFailure("service.TimeSeriesQuery", err)
 	}
 
 	// Parse entities and extract time-series data points
@@ -4270,20 +4266,12 @@ func (t *timeSeriesService) WritePoint(ctx context.Context, req *WritePointReque
 			}
 		}
 		if err := client.TimeSeries().TSWritePoint(ctx, sdkPoint); err != nil {
-			return nil, &errors.QBError{
-				Code: errors.ErrRaft,
-				Op:   "timeSeriesService.WritePoint",
-				Err:  err,
-			}
+			return nil, qrdbFailureAs(errors.ErrRaft, "timeSeriesService.WritePoint", err)
 		}
 	} else {
 		// Fallback to direct storage write when Raft not available
 		if err := t.tsStorage.WritePoint(ctx, point); err != nil {
-			return nil, &errors.QBError{
-				Code: errors.ErrInternal,
-				Op:   "timeSeriesService.WritePoint",
-				Err:  err,
-			}
+			return nil, qrdbFailureAs(errors.ErrInternal, "timeSeriesService.WritePoint", err)
 		}
 	}
 
@@ -4367,21 +4355,13 @@ func (t *timeSeriesService) WriteBatch(ctx context.Context, req *WriteBatchReque
 			}
 		}
 		if err := client.TimeSeries().TSWriteBatch(ctx, sdkPoints); err != nil {
-			return nil, &errors.QBError{
-				Code: errors.ErrRaft,
-				Op:   "timeSeriesService.WriteBatch",
-				Err:  err,
-			}
+			return nil, qrdbFailureAs(errors.ErrRaft, "timeSeriesService.WriteBatch", err)
 		}
 	} else {
 		// Fallback to direct storage write when Raft not available
 		valuePoints := localPointsToStorageBatch(points)
 		if err := t.tsStorage.WriteBatch(ctx, valuePoints); err != nil {
-			return nil, &errors.QBError{
-				Code: errors.ErrInternal,
-				Op:   "timeSeriesService.WriteBatch",
-				Err:  err,
-			}
+			return nil, qrdbFailureAs(errors.ErrInternal, "timeSeriesService.WriteBatch", err)
 		}
 	}
 
@@ -4471,11 +4451,7 @@ func (t *timeSeriesService) TSQuery(ctx context.Context, req *TSQueryRequest) (*
 	// Execute query
 	result, err := t.tsStorage.QueryRich(ctx, storageReq)
 	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "timeSeriesService.TSQuery",
-			Err:  err,
-		}
+		return nil, qrdbFailureAs(errors.ErrInternal, "timeSeriesService.TSQuery", err)
 	}
 
 	// Convert result to service response. Metric names are returned as the
@@ -4560,11 +4536,7 @@ func (t *timeSeriesService) DeleteSeries(ctx context.Context, req *TSDeleteReque
 
 	// Execute delete
 	if err := t.tsStorage.DeleteSeries(ctx, storageReq); err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "timeSeriesService.DeleteSeries",
-			Err:  err,
-		}
+		return nil, qrdbFailureAs(errors.ErrInternal, "timeSeriesService.DeleteSeries", err)
 	}
 
 	return &TSDeleteResponse{
@@ -4606,11 +4578,7 @@ func (t *timeSeriesService) GetRetentionPolicy(ctx context.Context, req *TSGetRe
 	// Get retention policy from storage
 	policy, err := t.tsStorage.GetRetentionPolicy(ctx, scopedMetric)
 	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "timeSeriesService.GetRetentionPolicy",
-			Err:  err,
-		}
+		return nil, qrdbFailureAs(errors.ErrInternal, "timeSeriesService.GetRetentionPolicy", err)
 	}
 
 	// Convert to service response
@@ -4674,11 +4642,7 @@ func (t *timeSeriesService) SetRetentionPolicy(ctx context.Context, req *TSSetRe
 
 	// Set retention policy in storage
 	if err := t.tsStorage.SetRetentionPolicy(ctx, scopedMetric, storagePolicy); err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "timeSeriesService.SetRetentionPolicy",
-			Err:  err,
-		}
+		return nil, qrdbFailureAs(errors.ErrInternal, "timeSeriesService.SetRetentionPolicy", err)
 	}
 
 	return &TSSetRetentionPolicyResponse{
@@ -4721,11 +4685,7 @@ func (t *timeSeriesService) ListMetrics(ctx context.Context, req *TSListMetricsR
 	// Get metrics from storage
 	metrics, err := t.tsStorage.ListMetrics(ctx, scopedPrefix, limit)
 	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "timeSeriesService.ListMetrics",
-			Err:  err,
-		}
+		return nil, qrdbFailureAs(errors.ErrInternal, "timeSeriesService.ListMetrics", err)
 	}
 
 	// Strip tenant prefix from returned metric names so callers see
