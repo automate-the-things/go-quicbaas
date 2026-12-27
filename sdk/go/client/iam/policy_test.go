@@ -671,6 +671,45 @@ func TestPolicyClient_List(t *testing.T) {
 	})
 }
 
+// TestPolicyClient_SpecYAMLFromMap: Get and List decode the base64 spec_yaml
+// of a map reply, and refuse a reply whose spec_yaml does not decode instead
+// of returning a policy without its document or a list without the policy.
+func TestPolicyClient_SpecYAMLFromMap(t *testing.T) {
+	read := func(specYAML string) (*Policy, error, *ListPoliciesResponse, error) {
+		entry := map[string]interface{}{"name": "p1", "tenant_id": "t1", "spec_yaml": specYAML}
+		client := NewPolicyClient(&mockPolicyTransport{
+			requestFunc: func(_ context.Context, _, method string, _ interface{}) (interface{}, error) {
+				if method == "List" {
+					return map[string]interface{}{"policies": []interface{}{entry}}, nil
+				}
+				return entry, nil
+			},
+		})
+		got, getErr := client.Get(context.Background(), "t1", "p1")
+		list, listErr := client.List(context.Background(), "t1", nil)
+		return got, getErr, list, listErr
+	}
+
+	got, getErr, list, listErr := read("cnVsZXM6IFtdCg==")
+	if getErr != nil || listErr != nil {
+		t.Fatalf("get: %v, list: %v", getErr, listErr)
+	}
+	if string(got.SpecYAML) != "rules: []\n" {
+		t.Errorf("get SpecYAML = %q", got.SpecYAML)
+	}
+	if len(list.Policies) != 1 || string(list.Policies[0].SpecYAML) != "rules: []\n" {
+		t.Errorf("list = %+v", list.Policies)
+	}
+
+	_, getErr, _, listErr = read("not base64!")
+	if getErr == nil {
+		t.Error("get accepted a spec_yaml that does not decode")
+	}
+	if listErr == nil {
+		t.Error("list accepted a spec_yaml that does not decode")
+	}
+}
+
 func TestPolicyClient_Validate(t *testing.T) {
 	t.Run("success - valid policy", func(t *testing.T) {
 		expectedResult := &ValidationResult{
