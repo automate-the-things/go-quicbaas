@@ -2301,7 +2301,7 @@ func mapServerPolicyToSDK(resp interface{}) interface{} {
 	}
 
 	// The stored document, base64 as the SDK's []byte SpecYAML decodes it.
-	if specYAML, ok := policyMap["spec_yaml"].(string); ok {
+	if specYAML := policyMap["spec_yaml"]; specYAML != nil {
 		result["spec_yaml"] = specYAML
 	}
 
