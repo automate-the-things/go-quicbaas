@@ -727,15 +727,15 @@ for the QuicBaaS-owned policy store that is still in place.
 
 | Method | Path (`/api/v1/tenants/{tenant_id}` +) | Permission (`resource:action`) |
 |--------|----------------------------------------|--------------------------------|
-| GET | `/policies/` | `tenants:read` |
-| POST | `/policies/` | `tenants:create` |
-| GET | `/policies/{policy_name}` | `tenants:read` |
-| PUT | `/policies/{policy_name}` | `tenants:create` |
-| DELETE | `/policies/{policy_name}` | `tenants:delete` |
-| POST | `/policies/validate` | `tenants:create` |
-| POST | `/policies/test` | `tenants:create` |
-| POST | `/policies/simulate` | `tenants:create` |
-| POST | `/policies/effective-permissions` | `tenants:create` |
+| GET | `/policies/` | `policies:list` |
+| POST | `/policies/` | `policies:create` |
+| GET | `/policies/{policy_name}` | `policies:read` |
+| PUT | `/policies/{policy_name}` | `policies:update` |
+| DELETE | `/policies/{policy_name}` | `policies:delete` |
+| POST | `/policies/validate` | `policies:test` |
+| POST | `/policies/test` | `policies:test` |
+| POST | `/policies/simulate` | `policies:test` |
+| POST | `/policies/effective-permissions` | `policies:test` |
 
 Over gRPC, the same operations are `IAMService` `CreatePolicy`, `GetPolicy`,
 `UpdatePolicy`, `DeletePolicy`, `ListPolicies`, `ValidatePolicy` and
