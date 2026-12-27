@@ -28,8 +28,10 @@ The command picks the server mode and the storage backend: `start`, `node` and `
 ```bash
 quicbaasd start --config configs/pebble-local.yaml --data-dir /var/lib/quicbaas        # one node, no Raft
 quicbaasd cluster --config configs/raft-single-node.yaml --data-dir /var/lib/quicbaas   # one Raft node
-quicbaasd node --config configs/raft-3-node/node1.yaml                                 # node 1 of three
+quicbaasd node --config configs/raft-3-node/node1.yaml --discovery static              # node 1 of three
 ```
+
+The `node` command uses `multicast` discovery unless `--discovery` is given, whatever `discovery.type` in the file says, so the three-node command needs `--discovery static`.
 
 `quicbaasd` without a command starts no node. Without `--config`, `quicbaasd` looks for `quicbaas.yaml` or `config.yaml` in `/etc/quicbaas`, `$HOME/.quicbaas` and `.`, and uses its defaults when it finds none.
 
