@@ -10,8 +10,10 @@ aggregates. A metric is a named series, for example `cpu.usage`. Tags such as
 
 - A server with time series turned on: `enabled: true` in the `timeseries`
   block of its configuration, or `QUICBAAS_TIMESERIES_ENABLED=true`.
-- A login with the permissions `timeseries:write` and `timeseries:query`, and
-  `timeseries:delete_series` to delete.
+- A login with the permission for each command, over gRPC:
+  `timeseries:write_point`, `timeseries:write_batch`, `timeseries:query`,
+  `timeseries:get_retention`, `timeseries:set_retention`,
+  `timeseries:list_metrics` and `timeseries:delete_series`.
 - The server's gRPC address. The commands do not work over the Unix socket.
 
 ## First run
@@ -40,9 +42,9 @@ Add the connection flags above to each command.
 | See the metrics | `quicbaas ts list-metrics` |
 | Delete a time range | `quicbaas ts delete --metric cpu.usage --start ... --end ...` |
 
-`delete` does not ask for confirmation. Give both `--start` and `--end`: with
-only one of them it deletes the whole series. The [CLI page](cli.md) has every
-flag.
+`delete` does not ask for confirmation. Give both `--start` and `--end`:
+without a complete range it reports success and deletes nothing. The
+[CLI page](cli.md) has every flag.
 
 ## Troubleshooting
 
@@ -51,4 +53,4 @@ flag.
 | `unsupported transport: unix` | Add `--transport grpc` and `--address` |
 | `REST transport is not yet implemented` | Use `--transport grpc` |
 | `is not yet implemented for MCP transport` | Use `--transport grpc` for `delete` and `list-metrics` |
-| Permission denied on a query | Queries need `timeseries:write` over REST; ask for that permission |
+| Permission denied | Ask for the permission of that command. REST and MCP use other names; see [the API page](api.md#permissions) |
