@@ -345,6 +345,27 @@ func TestHTTPTransport_FetchPreKeyBundle_Error(t *testing.T) {
 	}
 }
 
+// TestHTTPTransport_FetchPreKeyBundle_MalformedOneTimePreKey asserts that a
+// one-time pre-key the server sent but the bridge cannot decode is an error,
+// not a bundle without a one-time pre-key.
+func TestHTTPTransport_FetchPreKeyBundle_MalformedOneTimePreKey(t *testing.T) {
+	for name, key := range map[string]string{"bad base64": "!!", "empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(&signalapi.PreKeyResponseEntity{
+					Devices: []signalapi.PreKeyResponseItemEntity{{
+						DeviceId: 1,
+						PreKey:   &signalapi.PreKeyEntity{KeyId: 8, PublicKey: key},
+					}},
+				})
+			}))
+			if _, err := tr.FetchPreKeyBundle(context.Background(), SignalAccount{ACI: "a"}, "r", 1); !IsKind(err, ErrKindProtocol) {
+				t.Fatalf("want a protocol error, got %v", err)
+			}
+		})
+	}
+}
+
 // TestHTTPTransport_SendEnvelope dispatches and reports needsSync.
 func TestHTTPTransport_SendEnvelope(t *testing.T) {
 	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
