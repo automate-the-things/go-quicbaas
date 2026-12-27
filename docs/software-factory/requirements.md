@@ -117,7 +117,7 @@ and threshold as configuration in qrdb, so a ruling changes a value, not code.
 | SF-TR-06 | Arm native auto-merge on qualifying PRs. Hold `code-review` PRs until they are approved | script: the merge armer (arm-merge) | every status loop | No | deterministic |
 | SF-TR-07 | Update a behind or conflicting branch by merging main into it, never by rebase | coordinator | on conflict | No while the merge is clean | deterministic |
 
-`pkg/sdlc` moves to `pkg/orchestration` after the parity rows land.
+`pkg/sdlc` does not move inside this repository: it leaves it in row `extract-software-factory` ([plan](../plans/3812.md)).
 
 ### Review
 
