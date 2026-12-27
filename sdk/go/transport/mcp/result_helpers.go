@@ -25,6 +25,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,8 +96,8 @@ func getResultUint64(m map[string]interface{}, key string) uint64 {
 		}
 		return uint64(v)
 	case json.Number:
-		if n, err := v.Int64(); err == nil && n >= 0 {
-			return uint64(n)
+		if n, err := strconv.ParseUint(v.String(), 10, 64); err == nil {
+			return n
 		}
 	}
 	return 0

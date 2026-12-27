@@ -1534,7 +1534,15 @@ type GetObjectResponse struct {
 	// metadata contains full metadata (if requested).
 	Metadata *ObjectMetadata `protobuf:"bytes,8,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	// found indicates if the object exists.
-	Found         bool `protobuf:"varint,9,opt,name=found,proto3" json:"found,omitempty"`
+	Found bool `protobuf:"varint,9,opt,name=found,proto3" json:"found,omitempty"`
+	// tenant_id is the tenant that owns the object.
+	TenantId string `protobuf:"bytes,16,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// created_at is when the object was created.
+	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,17,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	// modified_at is when the object was last modified.
+	ModifiedAt *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
+	// backend is the storage backend serving the object.
+	Backend       string `protobuf:"bytes,19,opt,name=backend,proto3" json:"backend,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1630,6 +1638,34 @@ func (x *GetObjectResponse) GetFound() bool {
 		return x.Found
 	}
 	return false
+}
+
+func (x *GetObjectResponse) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *GetObjectResponse) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *GetObjectResponse) GetModifiedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ModifiedAt
+	}
+	return nil
+}
+
+func (x *GetObjectResponse) GetBackend() string {
+	if x != nil {
+		return x.Backend
+	}
+	return ""
 }
 
 // DeleteObjectRequest removes an object from storage.
@@ -1891,7 +1927,15 @@ type HeadObjectResponse struct {
 	// status is the object's lifecycle status.
 	Status ObjectStatus `protobuf:"varint,9,opt,name=status,proto3,enum=quicbaas.objectstorage.v1.ObjectStatus" json:"status,omitempty"`
 	// tier is the current storage tier.
-	Tier          StorageTier `protobuf:"varint,10,opt,name=tier,proto3,enum=quicbaas.objectstorage.v1.StorageTier" json:"tier,omitempty"`
+	Tier StorageTier `protobuf:"varint,10,opt,name=tier,proto3,enum=quicbaas.objectstorage.v1.StorageTier" json:"tier,omitempty"`
+	// tenant_id is the tenant that owns the object.
+	TenantId string `protobuf:"bytes,16,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// backend is the storage backend holding the object.
+	Backend string `protobuf:"bytes,17,opt,name=backend,proto3" json:"backend,omitempty"`
+	// replica_count is the number of replicas of the object.
+	ReplicaCount int32 `protobuf:"varint,18,opt,name=replica_count,json=replicaCount,proto3" json:"replica_count,omitempty"`
+	// created_at is when the object was first stored.
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1994,6 +2038,34 @@ func (x *HeadObjectResponse) GetTier() StorageTier {
 		return x.Tier
 	}
 	return StorageTier_STORAGE_TIER_UNSPECIFIED
+}
+
+func (x *HeadObjectResponse) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *HeadObjectResponse) GetBackend() string {
+	if x != nil {
+		return x.Backend
+	}
+	return ""
+}
+
+func (x *HeadObjectResponse) GetReplicaCount() int32 {
+	if x != nil {
+		return x.ReplicaCount
+	}
+	return 0
+}
+
+func (x *HeadObjectResponse) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
 }
 
 // ListObjectsRequest retrieves objects in a namespace.
@@ -6825,7 +6897,7 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\x10include_metadata\x18\x03 \x01(\bR\x0fincludeMetadata\x12\x18\n" +
 	"\aversion\x18\x04 \x01(\x04R\aversion\x12\x1d\n" +
 	"\n" +
-	"timeout_ms\x18\x05 \x01(\x03R\ttimeoutMsJ\x04\b\x06\x10\v\"\x90\x03\n" +
+	"timeout_ms\x18\x05 \x01(\x03R\ttimeoutMsJ\x04\b\x06\x10\v\"\xbf\x04\n" +
 	"\x11GetObjectResponse\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value\x12!\n" +
@@ -6835,7 +6907,13 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\aversion\x18\x06 \x01(\x04R\aversion\x12J\n" +
 	"\x04tags\x18\a \x03(\v26.quicbaas.objectstorage.v1.GetObjectResponse.TagsEntryR\x04tags\x12E\n" +
 	"\bmetadata\x18\b \x01(\v2).quicbaas.objectstorage.v1.ObjectMetadataR\bmetadata\x12\x14\n" +
-	"\x05found\x18\t \x01(\bR\x05found\x1a7\n" +
+	"\x05found\x18\t \x01(\bR\x05found\x12\x1b\n" +
+	"\ttenant_id\x18\x10 \x01(\tR\btenantId\x129\n" +
+	"\n" +
+	"created_at\x18\x11 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12;\n" +
+	"\vmodified_at\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"modifiedAt\x12\x18\n" +
+	"\abackend\x18\x13 \x01(\tR\abackend\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\n" +
@@ -6858,7 +6936,7 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x1d\n" +
 	"\n" +
-	"timeout_ms\x18\x04 \x01(\x03R\ttimeoutMsJ\x04\b\x05\x10\v\"\xf1\x03\n" +
+	"timeout_ms\x18\x04 \x01(\x03R\ttimeoutMsJ\x04\b\x05\x10\v\"\x88\x05\n" +
 	"\x12HeadObjectResponse\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x16\n" +
 	"\x06exists\x18\x02 \x01(\bR\x06exists\x12\x12\n" +
@@ -6871,7 +6949,12 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\x04tags\x18\b \x03(\v27.quicbaas.objectstorage.v1.HeadObjectResponse.TagsEntryR\x04tags\x12?\n" +
 	"\x06status\x18\t \x01(\x0e2'.quicbaas.objectstorage.v1.ObjectStatusR\x06status\x12:\n" +
 	"\x04tier\x18\n" +
-	" \x01(\x0e2&.quicbaas.objectstorage.v1.StorageTierR\x04tier\x1a7\n" +
+	" \x01(\x0e2&.quicbaas.objectstorage.v1.StorageTierR\x04tier\x12\x1b\n" +
+	"\ttenant_id\x18\x10 \x01(\tR\btenantId\x12\x18\n" +
+	"\abackend\x18\x11 \x01(\tR\abackend\x12#\n" +
+	"\rreplica_count\x18\x12 \x01(\x05R\freplicaCount\x129\n" +
+	"\n" +
+	"created_at\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\v\x10\x10\"\xac\x02\n" +
@@ -7485,133 +7568,136 @@ var file_api_proto_objectstorage_proto_depIdxs = []int32{
 	93,  // 28: quicbaas.objectstorage.v1.PutObjectResponse.created_at:type_name -> google.protobuf.Timestamp
 	85,  // 29: quicbaas.objectstorage.v1.GetObjectResponse.tags:type_name -> quicbaas.objectstorage.v1.GetObjectResponse.TagsEntry
 	6,   // 30: quicbaas.objectstorage.v1.GetObjectResponse.metadata:type_name -> quicbaas.objectstorage.v1.ObjectMetadata
-	93,  // 31: quicbaas.objectstorage.v1.DeleteObjectResponse.deleted_at:type_name -> google.protobuf.Timestamp
-	93,  // 32: quicbaas.objectstorage.v1.HeadObjectResponse.modified_at:type_name -> google.protobuf.Timestamp
-	86,  // 33: quicbaas.objectstorage.v1.HeadObjectResponse.tags:type_name -> quicbaas.objectstorage.v1.HeadObjectResponse.TagsEntry
-	0,   // 34: quicbaas.objectstorage.v1.HeadObjectResponse.status:type_name -> quicbaas.objectstorage.v1.ObjectStatus
-	2,   // 35: quicbaas.objectstorage.v1.HeadObjectResponse.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
-	8,   // 36: quicbaas.objectstorage.v1.ListObjectsResponse.objects:type_name -> quicbaas.objectstorage.v1.ObjectInfo
-	8,   // 37: quicbaas.objectstorage.v1.ListByTenantResponse.objects:type_name -> quicbaas.objectstorage.v1.ObjectInfo
-	87,  // 38: quicbaas.objectstorage.v1.CopyObjectRequest.override_tags:type_name -> quicbaas.objectstorage.v1.CopyObjectRequest.OverrideTagsEntry
-	93,  // 39: quicbaas.objectstorage.v1.CopyObjectResponse.created_at:type_name -> google.protobuf.Timestamp
-	93,  // 40: quicbaas.objectstorage.v1.ArchiveObjectResponse.archived_at:type_name -> google.protobuf.Timestamp
-	2,   // 41: quicbaas.objectstorage.v1.RestoreObjectRequest.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
-	93,  // 42: quicbaas.objectstorage.v1.RestoreObjectResponse.estimated_completion:type_name -> google.protobuf.Timestamp
-	39,  // 43: quicbaas.objectstorage.v1.VerifyObjectResponse.locations:type_name -> quicbaas.objectstorage.v1.LocationVerification
-	9,   // 44: quicbaas.objectstorage.v1.SetObjectPolicyRequest.replication_policy:type_name -> quicbaas.objectstorage.v1.ReplicationPolicy
-	10,  // 45: quicbaas.objectstorage.v1.SetObjectPolicyRequest.archive_policy:type_name -> quicbaas.objectstorage.v1.ArchivePolicy
-	11,  // 46: quicbaas.objectstorage.v1.SetObjectPolicyRequest.retention_policy:type_name -> quicbaas.objectstorage.v1.RetentionPolicy
-	93,  // 47: quicbaas.objectstorage.v1.SetObjectPolicyResponse.updated_at:type_name -> google.protobuf.Timestamp
-	12,  // 48: quicbaas.objectstorage.v1.GetObjectPolicyResponse.policy:type_name -> quicbaas.objectstorage.v1.ObjectPolicy
-	12,  // 49: quicbaas.objectstorage.v1.GetObjectPolicyResponse.explicit_policy:type_name -> quicbaas.objectstorage.v1.ObjectPolicy
-	12,  // 50: quicbaas.objectstorage.v1.GetObjectPolicyResponse.inherited_policy:type_name -> quicbaas.objectstorage.v1.ObjectPolicy
-	1,   // 51: quicbaas.objectstorage.v1.BackendInfo.type:type_name -> quicbaas.objectstorage.v1.BackendType
-	2,   // 52: quicbaas.objectstorage.v1.BackendInfo.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
-	93,  // 53: quicbaas.objectstorage.v1.BackendInfo.last_health_check:type_name -> google.protobuf.Timestamp
-	88,  // 54: quicbaas.objectstorage.v1.BackendInfo.metadata:type_name -> quicbaas.objectstorage.v1.BackendInfo.MetadataEntry
-	1,   // 55: quicbaas.objectstorage.v1.ListBackendsRequest.type:type_name -> quicbaas.objectstorage.v1.BackendType
-	2,   // 56: quicbaas.objectstorage.v1.ListBackendsRequest.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
-	44,  // 57: quicbaas.objectstorage.v1.ListBackendsResponse.backends:type_name -> quicbaas.objectstorage.v1.BackendInfo
-	93,  // 58: quicbaas.objectstorage.v1.GetBackendHealthResponse.last_check:type_name -> google.protobuf.Timestamp
-	93,  // 59: quicbaas.objectstorage.v1.ObjectStorageTenantUsage.calculated_at:type_name -> google.protobuf.Timestamp
-	49,  // 60: quicbaas.objectstorage.v1.GetObjectStorageTenantUsageResponse.usage:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantUsage
-	52,  // 61: quicbaas.objectstorage.v1.GetObjectStorageTenantQuotasResponse.quotas:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantQuotas
-	49,  // 62: quicbaas.objectstorage.v1.GetObjectStorageTenantQuotasResponse.usage:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantUsage
-	52,  // 63: quicbaas.objectstorage.v1.SetObjectStorageTenantQuotasRequest.quotas:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantQuotas
-	93,  // 64: quicbaas.objectstorage.v1.SetObjectStorageTenantQuotasResponse.updated_at:type_name -> google.protobuf.Timestamp
-	13,  // 65: quicbaas.objectstorage.v1.PutObjectChunk.metadata:type_name -> quicbaas.objectstorage.v1.PutObjectRequest
-	13,  // 66: quicbaas.objectstorage.v1.BatchPutObjectsRequest.objects:type_name -> quicbaas.objectstorage.v1.PutObjectRequest
-	14,  // 67: quicbaas.objectstorage.v1.BatchPutObjectsResponse.results:type_name -> quicbaas.objectstorage.v1.PutObjectResponse
-	89,  // 68: quicbaas.objectstorage.v1.BatchPutObjectsResponse.errors:type_name -> quicbaas.objectstorage.v1.BatchPutObjectsResponse.ErrorsEntry
-	90,  // 69: quicbaas.objectstorage.v1.BatchDeleteObjectsResponse.errors:type_name -> quicbaas.objectstorage.v1.BatchDeleteObjectsResponse.ErrorsEntry
-	16,  // 70: quicbaas.objectstorage.v1.BatchGetObjectsResponse.objects:type_name -> quicbaas.objectstorage.v1.GetObjectResponse
-	1,   // 71: quicbaas.objectstorage.v1.CreateBackendRequest.type:type_name -> quicbaas.objectstorage.v1.BackendType
-	2,   // 72: quicbaas.objectstorage.v1.CreateBackendRequest.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
-	91,  // 73: quicbaas.objectstorage.v1.CreateBackendRequest.config:type_name -> quicbaas.objectstorage.v1.CreateBackendRequest.ConfigEntry
-	93,  // 74: quicbaas.objectstorage.v1.CreateBackendResponse.created_at:type_name -> google.protobuf.Timestamp
-	92,  // 75: quicbaas.objectstorage.v1.UpdateBackendRequest.config:type_name -> quicbaas.objectstorage.v1.UpdateBackendRequest.ConfigEntry
-	2,   // 76: quicbaas.objectstorage.v1.UpdateBackendRequest.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
-	93,  // 77: quicbaas.objectstorage.v1.UpdateBackendResponse.updated_at:type_name -> google.protobuf.Timestamp
-	93,  // 78: quicbaas.objectstorage.v1.SetBackendStatusResponse.updated_at:type_name -> google.protobuf.Timestamp
-	44,  // 79: quicbaas.objectstorage.v1.GetStorageStatsResponse.backend_stats:type_name -> quicbaas.objectstorage.v1.BackendInfo
-	49,  // 80: quicbaas.objectstorage.v1.GetStorageStatsResponse.tenant_stats:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantUsage
-	93,  // 81: quicbaas.objectstorage.v1.GetStorageStatsResponse.calculated_at:type_name -> google.protobuf.Timestamp
-	93,  // 82: quicbaas.objectstorage.v1.RunGarbageCollectionResponse.started_at:type_name -> google.protobuf.Timestamp
-	93,  // 83: quicbaas.objectstorage.v1.GetGarbageCollectionProgressResponse.completed_at:type_name -> google.protobuf.Timestamp
-	93,  // 84: quicbaas.objectstorage.v1.CompactBackendResponse.started_at:type_name -> google.protobuf.Timestamp
-	13,  // 85: quicbaas.objectstorage.v1.ObjectStorageService.PutObject:input_type -> quicbaas.objectstorage.v1.PutObjectRequest
-	15,  // 86: quicbaas.objectstorage.v1.ObjectStorageService.GetObject:input_type -> quicbaas.objectstorage.v1.GetObjectRequest
-	17,  // 87: quicbaas.objectstorage.v1.ObjectStorageService.DeleteObject:input_type -> quicbaas.objectstorage.v1.DeleteObjectRequest
-	19,  // 88: quicbaas.objectstorage.v1.ObjectStorageService.HeadObject:input_type -> quicbaas.objectstorage.v1.HeadObjectRequest
-	21,  // 89: quicbaas.objectstorage.v1.ObjectStorageService.ListObjects:input_type -> quicbaas.objectstorage.v1.ListObjectsRequest
-	23,  // 90: quicbaas.objectstorage.v1.ObjectStorageService.ListByTag:input_type -> quicbaas.objectstorage.v1.ListByTagRequest
-	25,  // 91: quicbaas.objectstorage.v1.ObjectStorageService.ListByTenant:input_type -> quicbaas.objectstorage.v1.ListByTenantRequest
-	27,  // 92: quicbaas.objectstorage.v1.ObjectStorageService.CopyObject:input_type -> quicbaas.objectstorage.v1.CopyObjectRequest
-	29,  // 93: quicbaas.objectstorage.v1.ObjectStorageService.ReplicateObject:input_type -> quicbaas.objectstorage.v1.ReplicateObjectRequest
-	31,  // 94: quicbaas.objectstorage.v1.ObjectStorageService.MigrateObject:input_type -> quicbaas.objectstorage.v1.MigrateObjectRequest
-	33,  // 95: quicbaas.objectstorage.v1.ObjectStorageService.ArchiveObject:input_type -> quicbaas.objectstorage.v1.ArchiveObjectRequest
-	35,  // 96: quicbaas.objectstorage.v1.ObjectStorageService.RestoreObject:input_type -> quicbaas.objectstorage.v1.RestoreObjectRequest
-	37,  // 97: quicbaas.objectstorage.v1.ObjectStorageService.VerifyObject:input_type -> quicbaas.objectstorage.v1.VerifyObjectRequest
-	40,  // 98: quicbaas.objectstorage.v1.ObjectStorageService.SetObjectPolicy:input_type -> quicbaas.objectstorage.v1.SetObjectPolicyRequest
-	42,  // 99: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectPolicy:input_type -> quicbaas.objectstorage.v1.GetObjectPolicyRequest
-	45,  // 100: quicbaas.objectstorage.v1.ObjectStorageService.ListBackends:input_type -> quicbaas.objectstorage.v1.ListBackendsRequest
-	47,  // 101: quicbaas.objectstorage.v1.ObjectStorageService.GetBackendHealth:input_type -> quicbaas.objectstorage.v1.GetBackendHealthRequest
-	50,  // 102: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectStorageTenantUsage:input_type -> quicbaas.objectstorage.v1.GetObjectStorageTenantUsageRequest
-	53,  // 103: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectStorageTenantQuotas:input_type -> quicbaas.objectstorage.v1.GetObjectStorageTenantQuotasRequest
-	55,  // 104: quicbaas.objectstorage.v1.ObjectStorageService.SetObjectStorageTenantQuotas:input_type -> quicbaas.objectstorage.v1.SetObjectStorageTenantQuotasRequest
-	15,  // 105: quicbaas.objectstorage.v1.ObjectStorageService.StreamGetObject:input_type -> quicbaas.objectstorage.v1.GetObjectRequest
-	58,  // 106: quicbaas.objectstorage.v1.ObjectStorageService.StreamPutObject:input_type -> quicbaas.objectstorage.v1.PutObjectChunk
-	59,  // 107: quicbaas.objectstorage.v1.ObjectStorageService.BatchPutObjects:input_type -> quicbaas.objectstorage.v1.BatchPutObjectsRequest
-	61,  // 108: quicbaas.objectstorage.v1.ObjectStorageService.BatchDeleteObjects:input_type -> quicbaas.objectstorage.v1.BatchDeleteObjectsRequest
-	63,  // 109: quicbaas.objectstorage.v1.ObjectStorageService.BatchGetObjects:input_type -> quicbaas.objectstorage.v1.BatchGetObjectsRequest
-	65,  // 110: quicbaas.objectstorage.v1.ObjectStorageAdmin.CreateBackend:input_type -> quicbaas.objectstorage.v1.CreateBackendRequest
-	67,  // 111: quicbaas.objectstorage.v1.ObjectStorageAdmin.UpdateBackend:input_type -> quicbaas.objectstorage.v1.UpdateBackendRequest
-	69,  // 112: quicbaas.objectstorage.v1.ObjectStorageAdmin.DeleteBackend:input_type -> quicbaas.objectstorage.v1.DeleteBackendRequest
-	71,  // 113: quicbaas.objectstorage.v1.ObjectStorageAdmin.SetBackendStatus:input_type -> quicbaas.objectstorage.v1.SetBackendStatusRequest
-	73,  // 114: quicbaas.objectstorage.v1.ObjectStorageAdmin.GetStorageStats:input_type -> quicbaas.objectstorage.v1.GetStorageStatsRequest
-	75,  // 115: quicbaas.objectstorage.v1.ObjectStorageAdmin.RunGarbageCollection:input_type -> quicbaas.objectstorage.v1.RunGarbageCollectionRequest
-	77,  // 116: quicbaas.objectstorage.v1.ObjectStorageAdmin.GetGarbageCollectionProgress:input_type -> quicbaas.objectstorage.v1.GetGarbageCollectionProgressRequest
-	79,  // 117: quicbaas.objectstorage.v1.ObjectStorageAdmin.RepairObject:input_type -> quicbaas.objectstorage.v1.RepairObjectRequest
-	81,  // 118: quicbaas.objectstorage.v1.ObjectStorageAdmin.CompactBackend:input_type -> quicbaas.objectstorage.v1.CompactBackendRequest
-	14,  // 119: quicbaas.objectstorage.v1.ObjectStorageService.PutObject:output_type -> quicbaas.objectstorage.v1.PutObjectResponse
-	16,  // 120: quicbaas.objectstorage.v1.ObjectStorageService.GetObject:output_type -> quicbaas.objectstorage.v1.GetObjectResponse
-	18,  // 121: quicbaas.objectstorage.v1.ObjectStorageService.DeleteObject:output_type -> quicbaas.objectstorage.v1.DeleteObjectResponse
-	20,  // 122: quicbaas.objectstorage.v1.ObjectStorageService.HeadObject:output_type -> quicbaas.objectstorage.v1.HeadObjectResponse
-	22,  // 123: quicbaas.objectstorage.v1.ObjectStorageService.ListObjects:output_type -> quicbaas.objectstorage.v1.ListObjectsResponse
-	24,  // 124: quicbaas.objectstorage.v1.ObjectStorageService.ListByTag:output_type -> quicbaas.objectstorage.v1.ListByTagResponse
-	26,  // 125: quicbaas.objectstorage.v1.ObjectStorageService.ListByTenant:output_type -> quicbaas.objectstorage.v1.ListByTenantResponse
-	28,  // 126: quicbaas.objectstorage.v1.ObjectStorageService.CopyObject:output_type -> quicbaas.objectstorage.v1.CopyObjectResponse
-	30,  // 127: quicbaas.objectstorage.v1.ObjectStorageService.ReplicateObject:output_type -> quicbaas.objectstorage.v1.ReplicateObjectResponse
-	32,  // 128: quicbaas.objectstorage.v1.ObjectStorageService.MigrateObject:output_type -> quicbaas.objectstorage.v1.MigrateObjectResponse
-	34,  // 129: quicbaas.objectstorage.v1.ObjectStorageService.ArchiveObject:output_type -> quicbaas.objectstorage.v1.ArchiveObjectResponse
-	36,  // 130: quicbaas.objectstorage.v1.ObjectStorageService.RestoreObject:output_type -> quicbaas.objectstorage.v1.RestoreObjectResponse
-	38,  // 131: quicbaas.objectstorage.v1.ObjectStorageService.VerifyObject:output_type -> quicbaas.objectstorage.v1.VerifyObjectResponse
-	41,  // 132: quicbaas.objectstorage.v1.ObjectStorageService.SetObjectPolicy:output_type -> quicbaas.objectstorage.v1.SetObjectPolicyResponse
-	43,  // 133: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectPolicy:output_type -> quicbaas.objectstorage.v1.GetObjectPolicyResponse
-	46,  // 134: quicbaas.objectstorage.v1.ObjectStorageService.ListBackends:output_type -> quicbaas.objectstorage.v1.ListBackendsResponse
-	48,  // 135: quicbaas.objectstorage.v1.ObjectStorageService.GetBackendHealth:output_type -> quicbaas.objectstorage.v1.GetBackendHealthResponse
-	51,  // 136: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectStorageTenantUsage:output_type -> quicbaas.objectstorage.v1.GetObjectStorageTenantUsageResponse
-	54,  // 137: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectStorageTenantQuotas:output_type -> quicbaas.objectstorage.v1.GetObjectStorageTenantQuotasResponse
-	56,  // 138: quicbaas.objectstorage.v1.ObjectStorageService.SetObjectStorageTenantQuotas:output_type -> quicbaas.objectstorage.v1.SetObjectStorageTenantQuotasResponse
-	57,  // 139: quicbaas.objectstorage.v1.ObjectStorageService.StreamGetObject:output_type -> quicbaas.objectstorage.v1.ObjectChunk
-	14,  // 140: quicbaas.objectstorage.v1.ObjectStorageService.StreamPutObject:output_type -> quicbaas.objectstorage.v1.PutObjectResponse
-	60,  // 141: quicbaas.objectstorage.v1.ObjectStorageService.BatchPutObjects:output_type -> quicbaas.objectstorage.v1.BatchPutObjectsResponse
-	62,  // 142: quicbaas.objectstorage.v1.ObjectStorageService.BatchDeleteObjects:output_type -> quicbaas.objectstorage.v1.BatchDeleteObjectsResponse
-	64,  // 143: quicbaas.objectstorage.v1.ObjectStorageService.BatchGetObjects:output_type -> quicbaas.objectstorage.v1.BatchGetObjectsResponse
-	66,  // 144: quicbaas.objectstorage.v1.ObjectStorageAdmin.CreateBackend:output_type -> quicbaas.objectstorage.v1.CreateBackendResponse
-	68,  // 145: quicbaas.objectstorage.v1.ObjectStorageAdmin.UpdateBackend:output_type -> quicbaas.objectstorage.v1.UpdateBackendResponse
-	70,  // 146: quicbaas.objectstorage.v1.ObjectStorageAdmin.DeleteBackend:output_type -> quicbaas.objectstorage.v1.DeleteBackendResponse
-	72,  // 147: quicbaas.objectstorage.v1.ObjectStorageAdmin.SetBackendStatus:output_type -> quicbaas.objectstorage.v1.SetBackendStatusResponse
-	74,  // 148: quicbaas.objectstorage.v1.ObjectStorageAdmin.GetStorageStats:output_type -> quicbaas.objectstorage.v1.GetStorageStatsResponse
-	76,  // 149: quicbaas.objectstorage.v1.ObjectStorageAdmin.RunGarbageCollection:output_type -> quicbaas.objectstorage.v1.RunGarbageCollectionResponse
-	78,  // 150: quicbaas.objectstorage.v1.ObjectStorageAdmin.GetGarbageCollectionProgress:output_type -> quicbaas.objectstorage.v1.GetGarbageCollectionProgressResponse
-	80,  // 151: quicbaas.objectstorage.v1.ObjectStorageAdmin.RepairObject:output_type -> quicbaas.objectstorage.v1.RepairObjectResponse
-	82,  // 152: quicbaas.objectstorage.v1.ObjectStorageAdmin.CompactBackend:output_type -> quicbaas.objectstorage.v1.CompactBackendResponse
-	119, // [119:153] is the sub-list for method output_type
-	85,  // [85:119] is the sub-list for method input_type
-	85,  // [85:85] is the sub-list for extension type_name
-	85,  // [85:85] is the sub-list for extension extendee
-	0,   // [0:85] is the sub-list for field type_name
+	93,  // 31: quicbaas.objectstorage.v1.GetObjectResponse.created_at:type_name -> google.protobuf.Timestamp
+	93,  // 32: quicbaas.objectstorage.v1.GetObjectResponse.modified_at:type_name -> google.protobuf.Timestamp
+	93,  // 33: quicbaas.objectstorage.v1.DeleteObjectResponse.deleted_at:type_name -> google.protobuf.Timestamp
+	93,  // 34: quicbaas.objectstorage.v1.HeadObjectResponse.modified_at:type_name -> google.protobuf.Timestamp
+	86,  // 35: quicbaas.objectstorage.v1.HeadObjectResponse.tags:type_name -> quicbaas.objectstorage.v1.HeadObjectResponse.TagsEntry
+	0,   // 36: quicbaas.objectstorage.v1.HeadObjectResponse.status:type_name -> quicbaas.objectstorage.v1.ObjectStatus
+	2,   // 37: quicbaas.objectstorage.v1.HeadObjectResponse.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
+	93,  // 38: quicbaas.objectstorage.v1.HeadObjectResponse.created_at:type_name -> google.protobuf.Timestamp
+	8,   // 39: quicbaas.objectstorage.v1.ListObjectsResponse.objects:type_name -> quicbaas.objectstorage.v1.ObjectInfo
+	8,   // 40: quicbaas.objectstorage.v1.ListByTenantResponse.objects:type_name -> quicbaas.objectstorage.v1.ObjectInfo
+	87,  // 41: quicbaas.objectstorage.v1.CopyObjectRequest.override_tags:type_name -> quicbaas.objectstorage.v1.CopyObjectRequest.OverrideTagsEntry
+	93,  // 42: quicbaas.objectstorage.v1.CopyObjectResponse.created_at:type_name -> google.protobuf.Timestamp
+	93,  // 43: quicbaas.objectstorage.v1.ArchiveObjectResponse.archived_at:type_name -> google.protobuf.Timestamp
+	2,   // 44: quicbaas.objectstorage.v1.RestoreObjectRequest.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
+	93,  // 45: quicbaas.objectstorage.v1.RestoreObjectResponse.estimated_completion:type_name -> google.protobuf.Timestamp
+	39,  // 46: quicbaas.objectstorage.v1.VerifyObjectResponse.locations:type_name -> quicbaas.objectstorage.v1.LocationVerification
+	9,   // 47: quicbaas.objectstorage.v1.SetObjectPolicyRequest.replication_policy:type_name -> quicbaas.objectstorage.v1.ReplicationPolicy
+	10,  // 48: quicbaas.objectstorage.v1.SetObjectPolicyRequest.archive_policy:type_name -> quicbaas.objectstorage.v1.ArchivePolicy
+	11,  // 49: quicbaas.objectstorage.v1.SetObjectPolicyRequest.retention_policy:type_name -> quicbaas.objectstorage.v1.RetentionPolicy
+	93,  // 50: quicbaas.objectstorage.v1.SetObjectPolicyResponse.updated_at:type_name -> google.protobuf.Timestamp
+	12,  // 51: quicbaas.objectstorage.v1.GetObjectPolicyResponse.policy:type_name -> quicbaas.objectstorage.v1.ObjectPolicy
+	12,  // 52: quicbaas.objectstorage.v1.GetObjectPolicyResponse.explicit_policy:type_name -> quicbaas.objectstorage.v1.ObjectPolicy
+	12,  // 53: quicbaas.objectstorage.v1.GetObjectPolicyResponse.inherited_policy:type_name -> quicbaas.objectstorage.v1.ObjectPolicy
+	1,   // 54: quicbaas.objectstorage.v1.BackendInfo.type:type_name -> quicbaas.objectstorage.v1.BackendType
+	2,   // 55: quicbaas.objectstorage.v1.BackendInfo.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
+	93,  // 56: quicbaas.objectstorage.v1.BackendInfo.last_health_check:type_name -> google.protobuf.Timestamp
+	88,  // 57: quicbaas.objectstorage.v1.BackendInfo.metadata:type_name -> quicbaas.objectstorage.v1.BackendInfo.MetadataEntry
+	1,   // 58: quicbaas.objectstorage.v1.ListBackendsRequest.type:type_name -> quicbaas.objectstorage.v1.BackendType
+	2,   // 59: quicbaas.objectstorage.v1.ListBackendsRequest.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
+	44,  // 60: quicbaas.objectstorage.v1.ListBackendsResponse.backends:type_name -> quicbaas.objectstorage.v1.BackendInfo
+	93,  // 61: quicbaas.objectstorage.v1.GetBackendHealthResponse.last_check:type_name -> google.protobuf.Timestamp
+	93,  // 62: quicbaas.objectstorage.v1.ObjectStorageTenantUsage.calculated_at:type_name -> google.protobuf.Timestamp
+	49,  // 63: quicbaas.objectstorage.v1.GetObjectStorageTenantUsageResponse.usage:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantUsage
+	52,  // 64: quicbaas.objectstorage.v1.GetObjectStorageTenantQuotasResponse.quotas:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantQuotas
+	49,  // 65: quicbaas.objectstorage.v1.GetObjectStorageTenantQuotasResponse.usage:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantUsage
+	52,  // 66: quicbaas.objectstorage.v1.SetObjectStorageTenantQuotasRequest.quotas:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantQuotas
+	93,  // 67: quicbaas.objectstorage.v1.SetObjectStorageTenantQuotasResponse.updated_at:type_name -> google.protobuf.Timestamp
+	13,  // 68: quicbaas.objectstorage.v1.PutObjectChunk.metadata:type_name -> quicbaas.objectstorage.v1.PutObjectRequest
+	13,  // 69: quicbaas.objectstorage.v1.BatchPutObjectsRequest.objects:type_name -> quicbaas.objectstorage.v1.PutObjectRequest
+	14,  // 70: quicbaas.objectstorage.v1.BatchPutObjectsResponse.results:type_name -> quicbaas.objectstorage.v1.PutObjectResponse
+	89,  // 71: quicbaas.objectstorage.v1.BatchPutObjectsResponse.errors:type_name -> quicbaas.objectstorage.v1.BatchPutObjectsResponse.ErrorsEntry
+	90,  // 72: quicbaas.objectstorage.v1.BatchDeleteObjectsResponse.errors:type_name -> quicbaas.objectstorage.v1.BatchDeleteObjectsResponse.ErrorsEntry
+	16,  // 73: quicbaas.objectstorage.v1.BatchGetObjectsResponse.objects:type_name -> quicbaas.objectstorage.v1.GetObjectResponse
+	1,   // 74: quicbaas.objectstorage.v1.CreateBackendRequest.type:type_name -> quicbaas.objectstorage.v1.BackendType
+	2,   // 75: quicbaas.objectstorage.v1.CreateBackendRequest.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
+	91,  // 76: quicbaas.objectstorage.v1.CreateBackendRequest.config:type_name -> quicbaas.objectstorage.v1.CreateBackendRequest.ConfigEntry
+	93,  // 77: quicbaas.objectstorage.v1.CreateBackendResponse.created_at:type_name -> google.protobuf.Timestamp
+	92,  // 78: quicbaas.objectstorage.v1.UpdateBackendRequest.config:type_name -> quicbaas.objectstorage.v1.UpdateBackendRequest.ConfigEntry
+	2,   // 79: quicbaas.objectstorage.v1.UpdateBackendRequest.tier:type_name -> quicbaas.objectstorage.v1.StorageTier
+	93,  // 80: quicbaas.objectstorage.v1.UpdateBackendResponse.updated_at:type_name -> google.protobuf.Timestamp
+	93,  // 81: quicbaas.objectstorage.v1.SetBackendStatusResponse.updated_at:type_name -> google.protobuf.Timestamp
+	44,  // 82: quicbaas.objectstorage.v1.GetStorageStatsResponse.backend_stats:type_name -> quicbaas.objectstorage.v1.BackendInfo
+	49,  // 83: quicbaas.objectstorage.v1.GetStorageStatsResponse.tenant_stats:type_name -> quicbaas.objectstorage.v1.ObjectStorageTenantUsage
+	93,  // 84: quicbaas.objectstorage.v1.GetStorageStatsResponse.calculated_at:type_name -> google.protobuf.Timestamp
+	93,  // 85: quicbaas.objectstorage.v1.RunGarbageCollectionResponse.started_at:type_name -> google.protobuf.Timestamp
+	93,  // 86: quicbaas.objectstorage.v1.GetGarbageCollectionProgressResponse.completed_at:type_name -> google.protobuf.Timestamp
+	93,  // 87: quicbaas.objectstorage.v1.CompactBackendResponse.started_at:type_name -> google.protobuf.Timestamp
+	13,  // 88: quicbaas.objectstorage.v1.ObjectStorageService.PutObject:input_type -> quicbaas.objectstorage.v1.PutObjectRequest
+	15,  // 89: quicbaas.objectstorage.v1.ObjectStorageService.GetObject:input_type -> quicbaas.objectstorage.v1.GetObjectRequest
+	17,  // 90: quicbaas.objectstorage.v1.ObjectStorageService.DeleteObject:input_type -> quicbaas.objectstorage.v1.DeleteObjectRequest
+	19,  // 91: quicbaas.objectstorage.v1.ObjectStorageService.HeadObject:input_type -> quicbaas.objectstorage.v1.HeadObjectRequest
+	21,  // 92: quicbaas.objectstorage.v1.ObjectStorageService.ListObjects:input_type -> quicbaas.objectstorage.v1.ListObjectsRequest
+	23,  // 93: quicbaas.objectstorage.v1.ObjectStorageService.ListByTag:input_type -> quicbaas.objectstorage.v1.ListByTagRequest
+	25,  // 94: quicbaas.objectstorage.v1.ObjectStorageService.ListByTenant:input_type -> quicbaas.objectstorage.v1.ListByTenantRequest
+	27,  // 95: quicbaas.objectstorage.v1.ObjectStorageService.CopyObject:input_type -> quicbaas.objectstorage.v1.CopyObjectRequest
+	29,  // 96: quicbaas.objectstorage.v1.ObjectStorageService.ReplicateObject:input_type -> quicbaas.objectstorage.v1.ReplicateObjectRequest
+	31,  // 97: quicbaas.objectstorage.v1.ObjectStorageService.MigrateObject:input_type -> quicbaas.objectstorage.v1.MigrateObjectRequest
+	33,  // 98: quicbaas.objectstorage.v1.ObjectStorageService.ArchiveObject:input_type -> quicbaas.objectstorage.v1.ArchiveObjectRequest
+	35,  // 99: quicbaas.objectstorage.v1.ObjectStorageService.RestoreObject:input_type -> quicbaas.objectstorage.v1.RestoreObjectRequest
+	37,  // 100: quicbaas.objectstorage.v1.ObjectStorageService.VerifyObject:input_type -> quicbaas.objectstorage.v1.VerifyObjectRequest
+	40,  // 101: quicbaas.objectstorage.v1.ObjectStorageService.SetObjectPolicy:input_type -> quicbaas.objectstorage.v1.SetObjectPolicyRequest
+	42,  // 102: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectPolicy:input_type -> quicbaas.objectstorage.v1.GetObjectPolicyRequest
+	45,  // 103: quicbaas.objectstorage.v1.ObjectStorageService.ListBackends:input_type -> quicbaas.objectstorage.v1.ListBackendsRequest
+	47,  // 104: quicbaas.objectstorage.v1.ObjectStorageService.GetBackendHealth:input_type -> quicbaas.objectstorage.v1.GetBackendHealthRequest
+	50,  // 105: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectStorageTenantUsage:input_type -> quicbaas.objectstorage.v1.GetObjectStorageTenantUsageRequest
+	53,  // 106: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectStorageTenantQuotas:input_type -> quicbaas.objectstorage.v1.GetObjectStorageTenantQuotasRequest
+	55,  // 107: quicbaas.objectstorage.v1.ObjectStorageService.SetObjectStorageTenantQuotas:input_type -> quicbaas.objectstorage.v1.SetObjectStorageTenantQuotasRequest
+	15,  // 108: quicbaas.objectstorage.v1.ObjectStorageService.StreamGetObject:input_type -> quicbaas.objectstorage.v1.GetObjectRequest
+	58,  // 109: quicbaas.objectstorage.v1.ObjectStorageService.StreamPutObject:input_type -> quicbaas.objectstorage.v1.PutObjectChunk
+	59,  // 110: quicbaas.objectstorage.v1.ObjectStorageService.BatchPutObjects:input_type -> quicbaas.objectstorage.v1.BatchPutObjectsRequest
+	61,  // 111: quicbaas.objectstorage.v1.ObjectStorageService.BatchDeleteObjects:input_type -> quicbaas.objectstorage.v1.BatchDeleteObjectsRequest
+	63,  // 112: quicbaas.objectstorage.v1.ObjectStorageService.BatchGetObjects:input_type -> quicbaas.objectstorage.v1.BatchGetObjectsRequest
+	65,  // 113: quicbaas.objectstorage.v1.ObjectStorageAdmin.CreateBackend:input_type -> quicbaas.objectstorage.v1.CreateBackendRequest
+	67,  // 114: quicbaas.objectstorage.v1.ObjectStorageAdmin.UpdateBackend:input_type -> quicbaas.objectstorage.v1.UpdateBackendRequest
+	69,  // 115: quicbaas.objectstorage.v1.ObjectStorageAdmin.DeleteBackend:input_type -> quicbaas.objectstorage.v1.DeleteBackendRequest
+	71,  // 116: quicbaas.objectstorage.v1.ObjectStorageAdmin.SetBackendStatus:input_type -> quicbaas.objectstorage.v1.SetBackendStatusRequest
+	73,  // 117: quicbaas.objectstorage.v1.ObjectStorageAdmin.GetStorageStats:input_type -> quicbaas.objectstorage.v1.GetStorageStatsRequest
+	75,  // 118: quicbaas.objectstorage.v1.ObjectStorageAdmin.RunGarbageCollection:input_type -> quicbaas.objectstorage.v1.RunGarbageCollectionRequest
+	77,  // 119: quicbaas.objectstorage.v1.ObjectStorageAdmin.GetGarbageCollectionProgress:input_type -> quicbaas.objectstorage.v1.GetGarbageCollectionProgressRequest
+	79,  // 120: quicbaas.objectstorage.v1.ObjectStorageAdmin.RepairObject:input_type -> quicbaas.objectstorage.v1.RepairObjectRequest
+	81,  // 121: quicbaas.objectstorage.v1.ObjectStorageAdmin.CompactBackend:input_type -> quicbaas.objectstorage.v1.CompactBackendRequest
+	14,  // 122: quicbaas.objectstorage.v1.ObjectStorageService.PutObject:output_type -> quicbaas.objectstorage.v1.PutObjectResponse
+	16,  // 123: quicbaas.objectstorage.v1.ObjectStorageService.GetObject:output_type -> quicbaas.objectstorage.v1.GetObjectResponse
+	18,  // 124: quicbaas.objectstorage.v1.ObjectStorageService.DeleteObject:output_type -> quicbaas.objectstorage.v1.DeleteObjectResponse
+	20,  // 125: quicbaas.objectstorage.v1.ObjectStorageService.HeadObject:output_type -> quicbaas.objectstorage.v1.HeadObjectResponse
+	22,  // 126: quicbaas.objectstorage.v1.ObjectStorageService.ListObjects:output_type -> quicbaas.objectstorage.v1.ListObjectsResponse
+	24,  // 127: quicbaas.objectstorage.v1.ObjectStorageService.ListByTag:output_type -> quicbaas.objectstorage.v1.ListByTagResponse
+	26,  // 128: quicbaas.objectstorage.v1.ObjectStorageService.ListByTenant:output_type -> quicbaas.objectstorage.v1.ListByTenantResponse
+	28,  // 129: quicbaas.objectstorage.v1.ObjectStorageService.CopyObject:output_type -> quicbaas.objectstorage.v1.CopyObjectResponse
+	30,  // 130: quicbaas.objectstorage.v1.ObjectStorageService.ReplicateObject:output_type -> quicbaas.objectstorage.v1.ReplicateObjectResponse
+	32,  // 131: quicbaas.objectstorage.v1.ObjectStorageService.MigrateObject:output_type -> quicbaas.objectstorage.v1.MigrateObjectResponse
+	34,  // 132: quicbaas.objectstorage.v1.ObjectStorageService.ArchiveObject:output_type -> quicbaas.objectstorage.v1.ArchiveObjectResponse
+	36,  // 133: quicbaas.objectstorage.v1.ObjectStorageService.RestoreObject:output_type -> quicbaas.objectstorage.v1.RestoreObjectResponse
+	38,  // 134: quicbaas.objectstorage.v1.ObjectStorageService.VerifyObject:output_type -> quicbaas.objectstorage.v1.VerifyObjectResponse
+	41,  // 135: quicbaas.objectstorage.v1.ObjectStorageService.SetObjectPolicy:output_type -> quicbaas.objectstorage.v1.SetObjectPolicyResponse
+	43,  // 136: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectPolicy:output_type -> quicbaas.objectstorage.v1.GetObjectPolicyResponse
+	46,  // 137: quicbaas.objectstorage.v1.ObjectStorageService.ListBackends:output_type -> quicbaas.objectstorage.v1.ListBackendsResponse
+	48,  // 138: quicbaas.objectstorage.v1.ObjectStorageService.GetBackendHealth:output_type -> quicbaas.objectstorage.v1.GetBackendHealthResponse
+	51,  // 139: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectStorageTenantUsage:output_type -> quicbaas.objectstorage.v1.GetObjectStorageTenantUsageResponse
+	54,  // 140: quicbaas.objectstorage.v1.ObjectStorageService.GetObjectStorageTenantQuotas:output_type -> quicbaas.objectstorage.v1.GetObjectStorageTenantQuotasResponse
+	56,  // 141: quicbaas.objectstorage.v1.ObjectStorageService.SetObjectStorageTenantQuotas:output_type -> quicbaas.objectstorage.v1.SetObjectStorageTenantQuotasResponse
+	57,  // 142: quicbaas.objectstorage.v1.ObjectStorageService.StreamGetObject:output_type -> quicbaas.objectstorage.v1.ObjectChunk
+	14,  // 143: quicbaas.objectstorage.v1.ObjectStorageService.StreamPutObject:output_type -> quicbaas.objectstorage.v1.PutObjectResponse
+	60,  // 144: quicbaas.objectstorage.v1.ObjectStorageService.BatchPutObjects:output_type -> quicbaas.objectstorage.v1.BatchPutObjectsResponse
+	62,  // 145: quicbaas.objectstorage.v1.ObjectStorageService.BatchDeleteObjects:output_type -> quicbaas.objectstorage.v1.BatchDeleteObjectsResponse
+	64,  // 146: quicbaas.objectstorage.v1.ObjectStorageService.BatchGetObjects:output_type -> quicbaas.objectstorage.v1.BatchGetObjectsResponse
+	66,  // 147: quicbaas.objectstorage.v1.ObjectStorageAdmin.CreateBackend:output_type -> quicbaas.objectstorage.v1.CreateBackendResponse
+	68,  // 148: quicbaas.objectstorage.v1.ObjectStorageAdmin.UpdateBackend:output_type -> quicbaas.objectstorage.v1.UpdateBackendResponse
+	70,  // 149: quicbaas.objectstorage.v1.ObjectStorageAdmin.DeleteBackend:output_type -> quicbaas.objectstorage.v1.DeleteBackendResponse
+	72,  // 150: quicbaas.objectstorage.v1.ObjectStorageAdmin.SetBackendStatus:output_type -> quicbaas.objectstorage.v1.SetBackendStatusResponse
+	74,  // 151: quicbaas.objectstorage.v1.ObjectStorageAdmin.GetStorageStats:output_type -> quicbaas.objectstorage.v1.GetStorageStatsResponse
+	76,  // 152: quicbaas.objectstorage.v1.ObjectStorageAdmin.RunGarbageCollection:output_type -> quicbaas.objectstorage.v1.RunGarbageCollectionResponse
+	78,  // 153: quicbaas.objectstorage.v1.ObjectStorageAdmin.GetGarbageCollectionProgress:output_type -> quicbaas.objectstorage.v1.GetGarbageCollectionProgressResponse
+	80,  // 154: quicbaas.objectstorage.v1.ObjectStorageAdmin.RepairObject:output_type -> quicbaas.objectstorage.v1.RepairObjectResponse
+	82,  // 155: quicbaas.objectstorage.v1.ObjectStorageAdmin.CompactBackend:output_type -> quicbaas.objectstorage.v1.CompactBackendResponse
+	122, // [122:156] is the sub-list for method output_type
+	88,  // [88:122] is the sub-list for method input_type
+	88,  // [88:88] is the sub-list for extension type_name
+	88,  // [88:88] is the sub-list for extension extendee
+	0,   // [0:88] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_objectstorage_proto_init() }

@@ -42,6 +42,46 @@ func isMCPObjectStorageService(service string) bool {
 	return trimServiceName(service) == "ObjectStorage"
 }
 
+// mcpObjectStorageReads are the ObjectStorage verbs that may be retried:
+// each only reads, so a replay after a lost reply changes nothing.
+// VerifyObject is one: the service reads every copy under a shared lock
+// and repairs nothing. Every other ObjectStorage verb, every mutation and
+// any name not listed here, is sent at most once: replaying a copy,
+// migration, archive, policy or quota change, batch or single put or delete
+// after a lost reply can undo or repeat a write the server already made.
+var mcpObjectStorageReads = []string{
+	"GetObject",
+	"HeadObject",
+	"ListObjects",
+	"ListByTag",
+	"ListByTenant",
+	"VerifyObject",
+	"GetObjectPolicy",
+	"ListBackends",
+	"GetBackendHealth",
+	"GetTenantUsage",
+	"GetTenantQuotas",
+	"BatchGetObjects",
+}
+
+// isMCPObjectStorageRead reports whether method is one of
+// mcpObjectStorageReads.
+func isMCPObjectStorageRead(method string) bool {
+	for _, read := range mcpObjectStorageReads {
+		if method == read {
+			return true
+		}
+	}
+	return false
+}
+
+// isMCPObjectStorageMutation reports whether service and method name an
+// ObjectStorage verb that is sent at most once: any verb that is not one of
+// mcpObjectStorageReads.
+func isMCPObjectStorageMutation(service, method string) bool {
+	return isMCPObjectStorageService(service) && !isMCPObjectStorageRead(method)
+}
+
 // objectStorageMethodToTool maps ObjectStorage SDK method names onto
 // quicbaasd MCP tool names.
 var objectStorageMethodToTool = map[string]string{
@@ -324,6 +364,9 @@ func (h *objectStorageHandler) transformDelete(req interface{}) (map[string]inte
 	}
 	args := map[string]interface{}{"key": r.Key}
 	putStringArg(args, "tenant_id", r.TenantID)
+	if r.Permanent {
+		args["permanent"] = true
+	}
 	return args, nil
 }
 
@@ -337,6 +380,7 @@ func (h *objectStorageHandler) decodeDelete(resp interface{}) (interface{}, erro
 		Success:   getResultBool(m, "success"),
 		Size:      getResultInt64(m, "size"),
 		Timestamp: getResultInt64(m, "timestamp"),
+		Permanent: getResultBool(m, "permanent"),
 	}, nil
 }
 

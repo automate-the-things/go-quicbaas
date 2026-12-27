@@ -1352,18 +1352,19 @@ func TestExpandEnvVars_UndefinedVariable(t *testing.T) {
 // =============================================================================
 
 func TestCreateObjectStorageGRPCClient_TLSEnabled_MissingCert(t *testing.T) {
-	origTLSEnabled := objectTLSEnabled
-	origTLSCert := objectTLSCert
-	origTLSKey := objectTLSKey
+	withClientTLSGlobals(t) // no data-dir CA either
+	origTLSCert := tlsCert
+	origTLSKey := tlsKey
+	origTLSCA := tlsCA
 	defer func() {
-		objectTLSEnabled = origTLSEnabled
-		objectTLSCert = origTLSCert
-		objectTLSKey = origTLSKey
+		tlsCert = origTLSCert
+		tlsKey = origTLSKey
+		tlsCA = origTLSCA
 	}()
 
-	objectTLSEnabled = true
-	objectTLSCert = ""
-	objectTLSKey = ""
+	tlsCert = ""
+	tlsKey = ""
+	tlsCA = ""
 
 	client, err := createObjectStorageGRPCClient()
 	assert.Error(t, err)
@@ -1372,18 +1373,19 @@ func TestCreateObjectStorageGRPCClient_TLSEnabled_MissingCert(t *testing.T) {
 }
 
 func TestCreateObjectStorageGRPCClient_TLSEnabled_MissingKey(t *testing.T) {
-	origTLSEnabled := objectTLSEnabled
-	origTLSCert := objectTLSCert
-	origTLSKey := objectTLSKey
+	withClientTLSGlobals(t) // no data-dir CA either
+	origTLSCert := tlsCert
+	origTLSKey := tlsKey
+	origTLSCA := tlsCA
 	defer func() {
-		objectTLSEnabled = origTLSEnabled
-		objectTLSCert = origTLSCert
-		objectTLSKey = origTLSKey
+		tlsCert = origTLSCert
+		tlsKey = origTLSKey
+		tlsCA = origTLSCA
 	}()
 
-	objectTLSEnabled = true
-	objectTLSCert = "/path/to/cert.pem"
-	objectTLSKey = ""
+	tlsCert = "/path/to/cert.pem"
+	tlsKey = ""
+	tlsCA = ""
 
 	client, err := createObjectStorageGRPCClient()
 	assert.Error(t, err)

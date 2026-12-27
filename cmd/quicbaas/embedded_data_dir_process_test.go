@@ -156,3 +156,56 @@ func TestEmbeddedDataDir_Refusals(t *testing.T) {
 	require.ErrorAs(t, err, &refused, "a store of another trust domain is refused")
 	assert.Contains(t, refused.Reason, "example.org")
 }
+
+// A refused directory is not the CLI's to change: it keeps the permissions it
+// had, whichever check refuses it, so --data-dir naming a shared directory by
+// mistake does not lock its other users out.
+func TestEmbeddedDataDir_RefusalKeepsPermissions(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		prepare func(t *testing.T, dir string)
+		reason  string
+	}{
+		{
+			name: "holds other data",
+			prepare: func(t *testing.T, dir string) {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o600))
+			},
+			reason: "not an embedded CLI store",
+		},
+		{
+			name: "marked for another trust domain",
+			prepare: func(t *testing.T, dir string) {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, embeddedDataDirMarker), []byte("example.org"), 0o600))
+			},
+			reason: "example.org",
+		},
+		{
+			name: "used by another invocation",
+			prepare: func(t *testing.T, dir string) {
+				holder, err := os.Create(filepath.Join(dir, embeddedDataDirMarker))
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = holder.Close() })
+				_, err = holder.WriteString(embeddedCLITrustDomain)
+				require.NoError(t, err)
+				require.NoError(t, lockEmbeddedMarker(holder))
+			},
+			reason: "another invocation",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Cleanup(releaseEmbeddedDataDir)
+			dir := t.TempDir()
+			tt.prepare(t, dir)
+			require.NoError(t, os.Chmod(dir, 0o755))
+
+			_, _, err := embeddedDataDirFrom(dir)
+			var refused *EmbeddedDataDirRefusedError
+			require.ErrorAs(t, err, &refused)
+			assert.Contains(t, refused.Reason, tt.reason)
+			info, err := os.Stat(dir)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "the refused directory is unchanged")
+		})
+	}
+}
