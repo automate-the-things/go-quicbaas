@@ -7,6 +7,7 @@
 #   docker compose -f configs/docker/docker-compose.raft-3-node.yaml up
 
 server:
+  mode: "cluster"  # Raft consensus; storage.backend picks the engine
   host: "0.0.0.0"
   # Bind host for the sealed-window (pre-unseal ceremony/unseal) listeners;
   # loopback by default — set to 0.0.0.0 only when remote Shamir officers
@@ -72,7 +73,7 @@ membership:
 
 # PebbleDB storage configuration
 storage:
-  backend: "raft"
+  backend: "pebble"
   data_dir: "/data/quicbaas"
   wal_dir: "/data/quicbaas/wal"
   cache_size: 134217728  # 128MB
