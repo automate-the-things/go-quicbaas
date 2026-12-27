@@ -17,6 +17,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -431,7 +434,7 @@ func (a *SchedulerAdapter) GetJobHistory(ctx context.Context, req *GetSchedulerJ
 		limit = 100
 	}
 
-	executions, err := a.scheduler.GetJobHistory(ctx, req.JobID, tenantID, limit)
+	executions, err := a.jobHistoryPage(ctx, req.JobID, tenantID, req.Cursor, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -452,15 +455,11 @@ func (a *SchedulerAdapter) GetJobHistory(ctx context.Context, req *GetSchedulerJ
 		}
 	}
 
-	// Generate cursor for pagination if we hit the limit
+	// A full page may have a next one; its cursor is the last execution ID.
 	var nextCursor string
-	hasMore := false
-	if len(serviceExecs) >= limit {
-		hasMore = true
-		if len(serviceExecs) > 0 {
-			lastExec := serviceExecs[len(serviceExecs)-1]
-			nextCursor = string(rune(lastExec.ID))
-		}
+	hasMore := len(serviceExecs) >= limit
+	if hasMore {
+		nextCursor = strconv.FormatUint(serviceExecs[len(serviceExecs)-1].ID, 10)
 	}
 
 	return &GetSchedulerJobHistoryResponse{
@@ -469,6 +468,49 @@ func (a *SchedulerAdapter) GetJobHistory(ctx context.Context, req *GetSchedulerJ
 		HasMore:    hasMore,
 		Timestamp:  time.Now(),
 	}, nil
+}
+
+// jobHistoryPage reads up to limit executions of a job, those after the
+// execution the cursor names, in the order the storage gives them. An empty
+// cursor reads the first page.
+//
+// The storage takes no cursor, and its order is that of its keys' text, not of
+// the IDs' values. So a later page reads from the start with a limit that
+// doubles until the page is full or the history ends, and drops everything up
+// to the cursor's execution.
+func (a *SchedulerAdapter) jobHistoryPage(ctx context.Context, jobID uint64, tenantID, cursor string, limit int) ([]*scheduler.JobExecution, error) {
+	if cursor == "" {
+		return a.scheduler.GetJobHistory(ctx, jobID, tenantID, limit)
+	}
+	last, err := strconv.ParseUint(cursor, 10, 64)
+	if err != nil {
+		return nil, WrapError(err, errors.ErrInvalidInput, "scheduler.GetJobHistory",
+			"the cursor is not one a history page returned")
+	}
+
+	for read := limit; ; {
+		if read > math.MaxInt/2 {
+			read = math.MaxInt
+		} else {
+			read *= 2
+		}
+		executions, err := a.scheduler.GetJobHistory(ctx, jobID, tenantID, read)
+		if err != nil {
+			return nil, err
+		}
+		at := slices.IndexFunc(executions, func(exec *scheduler.JobExecution) bool { return exec.ID == last })
+		page := executions[at+1:]
+		if at >= 0 && len(page) >= limit {
+			return page[:limit], nil
+		}
+		if len(executions) < read {
+			if at < 0 {
+				return nil, NewError(errors.ErrInvalidInput, "scheduler.GetJobHistory",
+					"the cursor names no execution of the job")
+			}
+			return page, nil
+		}
+	}
 }
 
 // GetStatus returns scheduler status and statistics.
