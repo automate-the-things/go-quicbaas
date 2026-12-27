@@ -1,6 +1,6 @@
 # Testing: engineering
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How to write and run go-quicbaas tests: every transport, the server suites,
 > module downloads in test images, test ports, and the UI wire contract.
 
@@ -264,7 +264,7 @@ Location: `test/integration/cluster/`. The stack is
 
 | Target | What it does |
 |---|---|
-| `make integration-test-cluster` | Builds and starts nodes 1 to 3, adds node 4 through the AddNode API, runs the whole package, removes the stack |
+| `make integration-test-cluster` | Builds and starts nodes 1 to 3, adds node 4 through the AddNode API, runs the package with the `integration` tag, removes the stack |
 | `make integration-test-cluster-failover` | Builds one image, starts nodes 1 to 3, checks formation and a replicated write, stops the leader's container, then checks that the survivors elect a leader, keep the data and accept writes |
 | `make integration-test-cluster-scheduler` | Checks that a cluster-wide scheduler job fires once per tick, before and after the leader's container is stopped |
 | `make integration-test-cluster-membership` | Runs only `TestQRDBCluster_DynamicMembership`, against a cluster that already runs |
@@ -301,9 +301,11 @@ Location: `test/integration/seal/`
 | `make integration-test-seal` | awskms (against an emulator) and Vault | `docker-compose.seal.yml` |
 | `make integration-test-seal-hardware` | TPM 2.0 (swtpm) and PKCS#11 (SoftHSM2) | `docker-compose.seal-hardware.yml` |
 
-The strategies come from the server's own factories,
-`pkg/server/seal_factory_<backend>.go`. Most are behind a build tag, so the
-images are built with the tags of the strategies under test.
+The strategies come from the server's own factories. TPM 2.0 is always compiled
+in (`pkg/server/seal_factories.go`). AWS KMS, Azure Key Vault, GCP KMS, PKCS#11
+and Vault are each behind a build tag (`pkg/server/seal_factory_<backend>.go`),
+and the tests of a strategy carry its tag too, so the images are built with the
+tags of the strategies under test.
 
 ### Configuration: deployment_id
 
@@ -326,7 +328,8 @@ This suits a single node only. **Do not rely on this fallback in a
 cluster**: nodes with different `node_id` values would derive different
 `deployment_id` values and refuse to cluster.
 
-Environment variable: `QUICBAAS_RAFT_DEPLOYMENT_ID`.
+`quicbaasd` also reads it from the environment variable
+`QUICBAAS_RAFT_DEPLOYMENT_ID`.
 
 ### Passphrase barrier auto-unseal
 
