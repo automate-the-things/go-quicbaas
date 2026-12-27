@@ -378,6 +378,9 @@ type Module struct {
 	// trustDomain carries the WithSPIFFETrustDomain option.
 	trustDomain string
 
+	// resolveIssuerVerifier carries the WithIssuerVerifier option.
+	resolveIssuerVerifier IssuerVerifierResolver
+
 	// resolveHost carries the WithHostGRPCServers option; nil leaves every
 	// HostGRPCServers service answering Unavailable.
 	resolveHost HostGRPCResolver
@@ -607,7 +610,7 @@ func (m *Module) PublicGRPCMethods() []string {
 // never a nil dereference.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	for _, entry := range grpcRegistrations {
-		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.gateRequest, m.bindCallerGrant)
+		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.resolveIssuerVerifier, m.gateRequest, m.bindCallerGrant)
 		if entry.unixOnly {
 			desc = unixPeerOnly(desc)
 		}
@@ -625,7 +628,7 @@ func (m *Module) RegisterQUIC(reg grpc.ServiceRegistrar) {
 		if entry.grpcOnly || entry.unixOnly {
 			continue
 		}
-		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.gateRequest, m.bindCallerGrant), nil)
+		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.resolveIssuerVerifier, m.gateRequest, m.bindCallerGrant), nil)
 	}
 }
 
@@ -967,9 +970,11 @@ func (m *Module) bindCallerGrant(ctx context.Context) context.Context {
 // Every handler runs with the qrdb identity the unified server verified
 // projected onto the quicbaas Subject (auth.ContextWithIdentitySubject), as
 // the REST and MCP surfaces do, so services read their caller the same way
-// on every transport. When that chain bound no tenant, the tenant of a
-// verified client certificate is bound under trustDomain (peerTenantContext).
-func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomain string, gate func(ctx context.Context, fullMethod string, req any) error, bind func(context.Context) context.Context) *grpc.ServiceDesc {
+// on every transport. A presented client certificate is resolved to its
+// verified chain first (resolvePeerChain), and one that does not resolve
+// fails the call. When the chain bound no tenant, the tenant of that
+// certificate is bound under trustDomain (peerTenantContext).
+func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomain string, verifier IssuerVerifierResolver, gate func(ctx context.Context, fullMethod string, req any) error, bind func(context.Context) context.Context) *grpc.ServiceDesc {
 	desc := &grpc.ServiceDesc{
 		ServiceName: src.ServiceName,
 		HandlerType: src.HandlerType,
@@ -992,7 +997,7 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 				if bind != nil {
 					ctx = bind(ctx)
 				}
-				return handler(svc, ctx, dec, projectingInterceptor(interceptor, trustDomain, fullMethod, gate))
+				return handler(svc, ctx, dec, projectingInterceptor(interceptor, trustDomain, verifier, fullMethod, gate))
 			},
 		})
 	}
@@ -1007,7 +1012,11 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 				if err != nil {
 					return err
 				}
-				ctx, err := peerTenantContext(ss.Context(), trustDomain)
+				ctx, err := resolvePeerChain(ss.Context(), verifier)
+				if err != nil {
+					return err
+				}
+				ctx, err = peerTenantContext(ctx, trustDomain)
 				if err != nil {
 					return err
 				}
@@ -1023,11 +1032,16 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 // generated unary handler calls the chain itself, so the projection has to
 // sit innermost: qrdb's auth chain is what binds the identity. The verified
 // certificate's tenant is bound at the same point, so it sees what the chain
-// bound and never replaces it.
-func projectingInterceptor(chain grpc.UnaryServerInterceptor, trustDomain, fullMethod string, gate func(context.Context, string, any) error) grpc.UnaryServerInterceptor {
+// bound and never replaces it. The certificate is resolved there too, after
+// the server's own limits and authentication admitted the call.
+func projectingInterceptor(chain grpc.UnaryServerInterceptor, trustDomain string, verifier IssuerVerifierResolver, fullMethod string, gate func(context.Context, string, any) error) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		project := func(ctx context.Context, req any) (any, error) {
-			ctx, err := peerTenantContext(ctx, trustDomain)
+			ctx, err := resolvePeerChain(ctx, verifier)
+			if err != nil {
+				return nil, err
+			}
+			ctx, err = peerTenantContext(ctx, trustDomain)
 			if err != nil {
 				return nil, err
 			}

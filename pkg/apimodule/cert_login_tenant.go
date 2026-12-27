@@ -31,8 +31,8 @@ var XKMSCertLoginRoutes = []string{
 	"/api/v1/auth/login/piv",
 }
 
-// certLoginTenantModule refuses, on its certificate-login routes, a verified
-// client certificate that has been revoked, then binds the tenant the
+// certLoginTenantModule refuses, on its certificate-login routes, a client
+// certificate that does not resolve to a verified chain or has been revoked, then binds the tenant the
 // certificate names before the wrapped handler runs. Every other registration
 // and every module extension passes through unchanged.
 type certLoginTenantModule struct {
@@ -44,6 +44,7 @@ type certLoginTenantModule struct {
 	trustDomain string
 	routes      map[string]struct{}
 	revocation  qrdbsdk.RevocationChecker
+	verifier    IssuerVerifierResolver
 }
 
 // NilRevocationCheckerError reports a certificate-login wrapper built without
@@ -58,8 +59,9 @@ func (e *NilRevocationCheckerError) Error() string {
 }
 
 // NewCertLoginTenantModule wraps mod so that each public route in routes first
-// refuses a verified TLS client certificate that revocation reports revoked,
-// and then runs with the tenant that certificate names, resolved by qrdb's
+// resolves a presented TLS client certificate to its verified chain with the
+// issuer verifier the verifier resolver returns, refuses a certificate that
+// does not resolve or that revocation reports revoked, and then runs with the tenant that certificate names, resolved by qrdb's
 // certificate-to-tenant rule (qrdbsdk.TenantFromClientCert) pinned to
 // trustDomain. That is the binding qrdb documents for a composing host that
 // resolves a certificate's user on a public route.
@@ -70,13 +72,13 @@ func (e *NilRevocationCheckerError) Error() string {
 // 401 and a revocation lookup that fails is answered 503, as qrdb maps
 // RevocationCheckError, so the login fails closed in both cases.
 //
-// A request with no verified client certificate is passed through unchanged
+// A request that presents no client certificate is passed through unchanged
 // and the wrapped handler decides it, as is one whose certificate names no
 // tenant. A certificate the rule refuses (a SPIFFE SAN from another trust
 // domain, a malformed or ambiguous one) is answered 401 without reaching the
 // handler. An empty trustDomain binds no tenant, as on the module's gRPC
 // surface, but revocation is still checked.
-func NewCertLoginTenantModule(mod qrdbserver.ServiceModule, trustDomain string, routes []string, revocation qrdbsdk.RevocationChecker) (qrdbserver.ServiceModule, error) {
+func NewCertLoginTenantModule(mod qrdbserver.ServiceModule, trustDomain string, routes []string, revocation qrdbsdk.RevocationChecker, verifier IssuerVerifierResolver) (qrdbserver.ServiceModule, error) {
 	if mod == nil {
 		return nil, &NilModuleError{}
 	}
@@ -108,6 +110,7 @@ func NewCertLoginTenantModule(mod qrdbserver.ServiceModule, trustDomain string, 
 		trustDomain:                  trustDomain,
 		routes:                       set,
 		revocation:                   revocation,
+		verifier:                     verifier,
 	}, nil
 }
 
@@ -132,11 +135,12 @@ func (m *certLoginTenantModule) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) 
 	m.ServiceModule.RegisterHTTP(bound)
 }
 
-// bindCertTenant returns next run under the tenant the verified client
-// certificate names, once revocation has cleared that certificate.
+// bindCertTenant returns next run under the tenant the client certificate
+// names, once the certificate resolved to a verified chain and revocation has
+// cleared its leaf.
 func (m *certLoginTenantModule) bindCertTenant(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+	return withResolvedChain(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || !hasVerifiedChain(r.TLS) {
 			next(w, r)
 			return
 		}
@@ -171,5 +175,5 @@ func (m *certLoginTenantModule) bindCertTenant(next http.HandlerFunc) http.Handl
 		}
 		ctx := qrdbsdk.ContextWithTenant(r.Context(), qrdbsdk.NormalizeTenantID(tenantID))
 		next(w, r.WithContext(ctx))
-	}
+	}, m.verifier)
 }

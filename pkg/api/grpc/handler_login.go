@@ -68,44 +68,48 @@ func RegisterLoginServer(server *grpc.Server, svc service.LoginServicer, log *lo
 	pb.RegisterLoginServer(server, NewLoginServer(svc, log))
 }
 
-// verifiedPeerCertFromGRPC extracts the leaf certificate from the gRPC TLS
-// handshake's VERIFIED chain. Returns nil when the connection is not mTLS or
-// no chain was verified. Using VerifiedChains (not the raw PeerCertificates)
-// guarantees the certificate passed chain validation against the configured
-// client CA — the facade keys an mtls login off it.
-func verifiedPeerCertFromGRPC(ctx context.Context) *x509.Certificate {
-	p, ok := peer.FromContext(ctx)
-	if !ok || p == nil {
-		return nil
+// callerTLSState returns the caller's TLS connection state: the gRPC peer's,
+// or the one the QUIC transport binds with qrdbauth.WithTLSState. It is nil
+// for a connection without TLS.
+func callerTLSState(ctx context.Context) *tls.ConnectionState {
+	if p, ok := peer.FromContext(ctx); ok && p != nil {
+		if tlsInfo, isTLS := p.AuthInfo.(credentials.TLSInfo); isTLS {
+			return &tlsInfo.State
+		}
 	}
-	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
-	if !ok {
-		return nil
-	}
-	state := tlsInfo.State
-	if len(state.VerifiedChains) > 0 && len(state.VerifiedChains[0]) > 0 {
-		return state.VerifiedChains[0][0]
-	}
-	return nil
+	return qrdbauth.TLSStateFromContext(ctx)
 }
 
-// verifiedTLSStateFromGRPC returns the peer's TLS connection state only when
-// the handshake produced a verified chain (the same checks as
-// verifiedPeerCertFromGRPC); otherwise nil, so an unverified state is never
-// bound.
-func verifiedTLSStateFromGRPC(ctx context.Context) *tls.ConnectionState {
-	p, ok := peer.FromContext(ctx)
-	if !ok || p == nil {
-		return nil
+// verifiedPeerCertFromGRPC extracts the leaf certificate from the caller's
+// VERIFIED chain. It returns nil when the caller presented no certificate, and
+// an error when it presented one that carries no verified chain: such a caller
+// is refused, never served as one without a certificate. Using VerifiedChains
+// (not the raw PeerCertificates) guarantees the certificate passed chain
+// validation — the facade keys an mtls login off it.
+func verifiedPeerCertFromGRPC(ctx context.Context) (*x509.Certificate, error) {
+	state, err := verifiedTLSStateFromGRPC(ctx)
+	if err != nil || state == nil {
+		return nil, err
 	}
-	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
-	if !ok {
-		return nil
+	return state.VerifiedChains[0][0], nil
+}
+
+// verifiedTLSStateFromGRPC returns the caller's TLS connection state only when
+// it carries a verified chain, so an unverified state is never bound. It is
+// nil when the caller presented no certificate, and an error when a presented
+// certificate carries no verified chain.
+func verifiedTLSStateFromGRPC(ctx context.Context) (*tls.ConnectionState, error) {
+	state := callerTLSState(ctx)
+	if state == nil {
+		return nil, nil
 	}
-	if len(tlsInfo.State.VerifiedChains) > 0 && len(tlsInfo.State.VerifiedChains[0]) > 0 {
-		return &tlsInfo.State
+	if len(state.VerifiedChains) > 0 && len(state.VerifiedChains[0]) > 0 {
+		return state, nil
 	}
-	return nil
+	if len(state.PeerCertificates) > 0 {
+		return nil, qrdbauth.ErrInvalidCertificate
+	}
+	return nil, nil
 }
 
 // mapLoginError translates service-layer login errors into gRPC status errors.
@@ -159,12 +163,14 @@ func (s *LoginServer) FinishLogin(ctx context.Context, in *pb.FinishLoginRequest
 
 	// Attach the verified peer certificate (network transport). The facade
 	// fails closed for an mtls request when this is absent.
-	if cert := verifiedPeerCertFromGRPC(ctx); cert != nil {
-		ctx = service.WithVerifiedPeerCert(ctx, cert)
+	state, err := verifiedTLSStateFromGRPC(ctx)
+	if err != nil {
+		return nil, status.Error(codes.Unauthenticated, "client certificate refused")
 	}
-	// Bind the verified TLS state so the node can check the handshake for an
-	// mtls login. Only a verified chain is ever bound.
-	if state := verifiedTLSStateFromGRPC(ctx); state != nil {
+	if state != nil {
+		ctx = service.WithVerifiedPeerCert(ctx, state.VerifiedChains[0][0])
+		// Bind the verified TLS state so the node can check the handshake for
+		// an mtls login. Only a verified chain is ever bound.
 		ctx = qrdbauth.WithTLSState(ctx, state)
 	}
 
