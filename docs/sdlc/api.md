@@ -51,7 +51,7 @@ and the embedded transport and requires the same answer from each.
 
 The two `worker_images:*` permissions are cross-tenant (qrdb `ScopeCross`):
 the refresh rebinds images in EVERY tenant's bindings, so only a system-tenant
-identity exercises them. See [the worker image refresh](../agent-fleet/worker-image.md).
+identity exercises them. See [the worker image refresh](../agent-fleet/engineering.md#the-worker-image-refresh).
 
 Onboarding sits under `sdlc:bind` and conformance under `sdlc:read`, and the
 split is the point rather than a convention: an operator auditing a fleet must
