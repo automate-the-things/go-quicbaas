@@ -314,6 +314,10 @@ message ResumeSessionRequest {
     quicbaas.orchestrator.v1.SpawnSessionRequest spawn = 2;
     // transcript primes a backend that cannot restore the conversation itself.
     SessionTranscript transcript = 3;
+    // check_only asks whether the node could resume the session and starts
+    // nothing. The answer carries unsupported or no field at all. Of spawn it
+    // needs the tenant, the backend, the persistence and the sandbox mode.
+    bool check_only = 4;
 }
 
 // SessionTranscript is the bounded conversation a resumed agent is told.
@@ -343,4 +347,16 @@ message ResumeSessionResponse {
     // unsupported says why the backend cannot resume this session. When it is
     // set nothing was started and no other field is.
     string unsupported = 5;
+}
+
+// SessionFaultEvidence is the status detail that says why a call about one
+// session failed, where the status code alone has several causes. A reader
+// that does not know the fault treats the status as one without this detail.
+message SessionFaultEvidence {
+    // fault is session_process_missing (NOT_FOUND: the node holds no process
+    // for the session) or node_restart_report_refused (PERMISSION_DENIED: the
+    // caller is not the node the session is bound to).
+    string fault = 1;
+    // session_id is the session the fault is about.
+    string session_id = 2;
 }

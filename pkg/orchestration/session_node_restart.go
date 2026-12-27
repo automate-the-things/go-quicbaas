@@ -16,6 +16,11 @@ package orchestration
 import (
 	"context"
 	"errors"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
 
 // =============================================================================
@@ -118,6 +123,63 @@ func (e *SessionProcessGoneError) Error() string {
 
 // Unwrap returns the sentinel error for errors.Is support.
 func (e *SessionProcessGoneError) Unwrap() error { return ErrSessionProcessGone }
+
+// The faults a SessionFaultEvidence names. A closed set: a reader treats any
+// other value as no evidence.
+const (
+	// sessionFaultProcessMissing: the node holds no process for the session.
+	sessionFaultProcessMissing = "session_process_missing"
+
+	// sessionFaultReportRefused: the caller is not the node the session is
+	// bound to, and will not be when it reports again.
+	sessionFaultReportRefused = "node_restart_report_refused"
+)
+
+// SessionProcessMissingStatus is the answer of a node that holds no process
+// for the session. The bare code is also the answer for a backend the node
+// does not serve, so the reason travels as a status detail.
+func SessionProcessMissingStatus(sessionID, message string) error {
+	return sessionFaultStatus(codes.NotFound, sessionFaultProcessMissing, sessionID, message)
+}
+
+// NodeRestartReportRefusedStatus is the answer to a report that is refused for
+// good. The detail tells it from a refusal of the whole event stream, which
+// says nothing about one report.
+func NodeRestartReportRefusedStatus(sessionID, message string) error {
+	return sessionFaultStatus(codes.PermissionDenied, sessionFaultReportRefused, sessionID, message)
+}
+
+// IsNodeRestartReportRefused reports whether err is the control plane's final
+// refusal of the report about sessionID.
+func IsNodeRestartReportRefused(err error, sessionID string) bool {
+	return hasSessionFault(err, codes.PermissionDenied, sessionFaultReportRefused, sessionID)
+}
+
+// sessionFaultStatus is a status with a SessionFaultEvidence.
+func sessionFaultStatus(code codes.Code, fault, sessionID, message string) error {
+	st := status.New(code, message)
+	detailed, err := st.WithDetails(&proto.SessionFaultEvidence{Fault: fault, SessionId: sessionID})
+	if err != nil {
+		return st.Err()
+	}
+	return detailed.Err()
+}
+
+// hasSessionFault reports whether err is a status of this code that names this
+// fault of this session.
+func hasSessionFault(err error, code codes.Code, fault, sessionID string) bool {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != code {
+		return false
+	}
+	for _, detail := range st.Details() {
+		if evidence, is := detail.(*proto.SessionFaultEvidence); is &&
+			evidence.GetFault() == fault && evidence.GetSessionId() == sessionID {
+			return true
+		}
+	}
+	return false
+}
 
 // nodeRestartEvidence is the detail recorded with a session that ends because
 // its node restarted.
