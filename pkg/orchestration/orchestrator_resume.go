@@ -478,6 +478,11 @@ func (s *agentServiceImpl) resumeSession(
 		return launchErr
 	}
 
+	if !mem.BackendLocal {
+		if beginErr := s.beginNodeResume(ctx, mem, record); beginErr != nil {
+			return beginErr
+		}
+	}
 	result, err := resumer.Resume(ctx, &ResumeRequest{
 		SessionID:  sessionID,
 		Spawn:      spawn,
@@ -643,6 +648,7 @@ func applySessionResumed(record *SessionRecord, result *ResumeResult) {
 	record.ResumeMode = result.Mode
 	record.ResumeError = ""
 	record.NodeResumePending = false
+	record.NodeResumeAttempts = 0
 	record.LastActivity = time.Now().UnixNano()
 	if result.Session == nil {
 		return

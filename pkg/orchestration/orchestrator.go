@@ -463,6 +463,11 @@ type sessionRecord struct {
 	// falsely saying closed. Nil while no conclusion is in flight.
 	conclusion atomic.Pointer[sessionConclusion]
 
+	// teardown is what the durable record of a persistent session on a fleet
+	// node said when its teardown began. The write that closes the record is
+	// refused once the record says something else. Nil for any other session.
+	teardown atomic.Pointer[nodeTeardown]
+
 	// logMu serializes the session's log transition — read metadata, close it,
 	// append the ending — among conclusion callers.
 	//

@@ -166,3 +166,94 @@ func TestPromptSession_AResumeThatIsNotRecordedRunsNoTurn(t *testing.T) {
 		t.Errorf("%d session_resumed events, want 1", got)
 	}
 }
+
+// lostAnswerBackend starts the process of a resume on the node and loses the
+// answer when loseAnswer is set. It fails the first failCloses closes.
+type lostAnswerBackend struct {
+	grantingBackend
+	loseAnswer bool
+	failCloses int
+}
+
+var errNodeClose = errors.New("the node could not end the process")
+
+func (b *lostAnswerBackend) Resume(ctx context.Context, req *ResumeRequest) (*ResumeResult, error) {
+	result, err := b.grantingBackend.Resume(ctx, req)
+	if err == nil && b.loseAnswer {
+		return nil, &SessionResumeError{SessionID: req.SessionID, Cause: ErrFleetNodeUnreachable}
+	}
+	return result, err
+}
+
+func (b *lostAnswerBackend) Close(ctx context.Context, sessionID string) error {
+	if b.failCloses > 0 {
+		b.failCloses--
+		return errNodeClose
+	}
+	return b.grantingBackend.Close(ctx, sessionID)
+}
+
+func (b *lostAnswerBackend) heldResume(_ context.Context, sessionID string) (string, bool, error) {
+	return "lease-2", b.liveSessions[sessionID], nil
+}
+
+// checkCloseIsRetried closes a session whose node fails the first close, and
+// again: the first close leaves the session open and the second ends the
+// process and the grant.
+func checkCloseIsRetried(t *testing.T, h *resumeHarness, sessionID string) {
+	t.Helper()
+	leases := &revokedLeases{}
+	h.service.accountLeases = leases
+	if err := closeSession(h, sessionID); !errors.Is(err, errNodeClose) {
+		t.Fatalf("the first close = %v, want the node's error", err)
+	}
+	if record := storedSession(t, h, sessionID); record.Status == SessionStateClosed {
+		t.Fatal("the session is closed while its process runs")
+	}
+	if err := closeSession(h, sessionID); err != nil {
+		t.Fatalf("the second close: %v", err)
+	}
+	if record := storedSession(t, h, sessionID); record.Status != SessionStateClosed {
+		t.Errorf("session is %v after the second close, want closed", record.Status)
+	}
+	if h.backend.liveSessions[sessionID] {
+		t.Error("a process is left on the node")
+	}
+	if !slices.Contains(leases.ids, "lease-2") {
+		t.Errorf("withdrawn grants = %v, want lease-2", leases.ids)
+	}
+}
+
+// TestCloseSession_AResumeWhoseAnswerIsLostIsEndedOnItsNode: the node started
+// the process of a resume and its answer never arrived, so no record names the
+// process or its grant. A close ends both, and is retried until it did.
+func TestCloseSession_AResumeWhoseAnswerIsLostIsEndedOnItsNode(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	useNodeBackend(h, &lostAnswerBackend{
+		grantingBackend: grantingBackend{h.backend}, loseAnswer: true, failCloses: 1})
+	takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
+	if err := promptSession(h, sessionID); !errors.Is(err, ErrFleetNodeUnreachable) {
+		t.Fatalf("prompt = %v, want ErrFleetNodeUnreachable", err)
+	}
+
+	checkCloseIsRetried(t, h, sessionID)
+}
+
+// TestCloseSession_AProcessResumedUnderTheCloseEndsBeforeTheRecordCloses:
+// another member resumes the session after the teardown found no process. The
+// node fails to end that process, and the session stays open for a retry.
+func TestCloseSession_AProcessResumedUnderTheCloseEndsBeforeTheRecordCloses(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	useNodeBackend(h, &lostAnswerBackend{grantingBackend: grantingBackend{h.backend}, failCloses: 1})
+	other := secondMember(t, h)
+	h.service.store = &interruptedStore{AgentStore: h.store, beforeConclude: func() {
+		if err := promptSession(other, sessionID); err != nil {
+			t.Errorf("prompt on the other member: %v", err)
+		}
+	}}
+	takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
+
+	checkCloseIsRetried(t, h, sessionID)
+}

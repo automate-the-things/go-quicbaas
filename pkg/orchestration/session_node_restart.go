@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -350,6 +351,7 @@ func (s *agentServiceImpl) markNodeSessionResumable(ctx context.Context, record 
 		}
 		r.NodeRestartRun = runID
 		r.NodeResumePending = true
+		r.NodeResumeAttempts = 0
 		return true
 	})
 	if errors.Is(err, ErrAgentStoreNotFound) {
@@ -394,49 +396,253 @@ func (s *agentServiceImpl) attachNodeSession(ctx context.Context, record *Sessio
 	return true
 }
 
+// nodeTeardown is what the durable record of a session on a fleet node said
+// when the teardown of the session began: which run of its node it was lost
+// to, whether a resume was pending or asked for, and the grants to withdraw.
+type nodeTeardown struct {
+	restartRun     string
+	resumePending  bool
+	resumeAttempts int
+	leaseIDs       []string
+	// unresolved is the record when the node was asked for a resume and
+	// nothing says how that ended, nil otherwise.
+	unresolved *SessionRecord
+}
+
+func nodeTeardownOf(record *SessionRecord) *nodeTeardown {
+	teardown := &nodeTeardown{
+		restartRun:     record.NodeRestartRun,
+		resumePending:  record.NodeResumePending,
+		resumeAttempts: record.NodeResumeAttempts,
+		leaseIDs:       slices.Clone(record.CredentialLeaseIDs),
+	}
+	if record.AwaitsNodeResume() && record.NodeResumeAttempts > 0 {
+		teardown.unresolved = record
+	}
+	return teardown
+}
+
+// covers reports whether a teardown begun on t released everything record
+// names now.
+func (t *nodeTeardown) covers(record *SessionRecord) bool {
+	if t.restartRun != record.NodeRestartRun || t.resumePending != record.NodeResumePending ||
+		t.resumeAttempts != record.NodeResumeAttempts {
+		return false
+	}
+	for _, leaseID := range record.CredentialLeaseIDs {
+		if !slices.Contains(t.leaseIDs, leaseID) {
+			return false
+		}
+	}
+	return true
+}
+
 // refreshNodeSessionTeardown brings what a teardown reads from the live entry
 // of a persistent session on a fleet node into line with its durable record:
-// whether there is a process to end, and every grant to withdraw. Another cluster member may have resumed the session since this one
-// last looked at it.
+// whether there is a process to end, and every grant to withdraw. Another
+// cluster member may have resumed the session since this one last looked at it.
+//
+// It returns what the teardown has to cover, nil for any other session. The
+// live entry takes it once the teardown is through: a failed one covers
+// nothing.
 func (s *agentServiceImpl) refreshNodeSessionTeardown(
-	ctx context.Context, mem *sessionRecord, storageTenant, sessionID string) error {
+	ctx context.Context, mem *sessionRecord, storageTenant, sessionID string) (*nodeTeardown, error) {
 	if mem.BackendLocal || !mem.Persistent || s.store == nil {
-		return nil
+		return nil, nil
 	}
 	record, err := s.store.GetSession(ctx, storageTenant, sessionID)
 	if errors.Is(err, ErrAgentStoreNotFound) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mem.resumable.Store(record.AwaitsNodeResume())
 	for _, leaseID := range record.CredentialLeaseIDs {
 		mem.AddCredentialLease(leaseID)
 	}
+	return nodeTeardownOf(record), nil
+}
+
+// errTeardownOutdated reports a session that was resumed, or reported lost
+// again, after its teardown began. The record stays open until a teardown has
+// released what the session holds now.
+var errTeardownOutdated = errors.New("agent: the session changed while it was being closed")
+
+// maxTeardownAttempts bounds how often one caller tears down a session that
+// keeps changing while it is closed.
+const maxTeardownAttempts = 3
+
+// completeConclusion makes the durable half of a conclusion, and repeats the
+// teardown when the session came back since the last one. The record is closed
+// only after a teardown that covers it, so one that fails here is retried by
+// the next close.
+func (s *agentServiceImpl) completeConclusion(
+	ctx context.Context, mem *sessionRecord, tenantID, storageTenant, sessionID string,
+	reason SessionConclusionReason, backend AgentBackend) error {
+	err := s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, reason)
+	for attempt := 1; attempt < maxTeardownAttempts && errors.Is(err, errTeardownOutdated); attempt++ {
+		if err = s.concludeBackend(ctx, mem, storageTenant, sessionID, backend); err != nil {
+			return err
+		}
+		err = s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, reason)
+	}
+	return err
+}
+
+// commitConclusion closes the durable record. A persistent session on a fleet
+// node is closed only while the record is the one its teardown was made for.
+func (s *agentServiceImpl) commitConclusion(
+	ctx context.Context, mem *sessionRecord, storageTenant, sessionID string, reason SessionConclusionReason) error {
+	teardown := mem.teardown.Load()
+	if teardown == nil {
+		return s.store.ConcludeSession(ctx, storageTenant, sessionID, reason)
+	}
+	outdated := false
+	_, err := s.store.TransitionSession(ctx, storageTenant, sessionID, func(r *SessionRecord) bool {
+		outdated = r.Status != SessionStateClosed && !teardown.covers(r)
+		if outdated || concludedRecord(r) {
+			return false
+		}
+		applySessionConclusion(r, reason)
+		return true
+	})
+	if err == nil && outdated {
+		return errors.Join(errTeardownOutdated, &AgentServiceError{
+			Sentinel: ErrAgentServiceUnavailable,
+			Message:  "session " + sessionID + " was resumed while it was being closed; close it again",
+		})
+	}
+	return err
+}
+
+// beginNodeResume records that the session's node is about to be asked for a
+// resume. From here until the resume is recorded, a close has to ask the node
+// what it holds.
+func (s *agentServiceImpl) beginNodeResume(ctx context.Context, mem *sessionRecord, record *SessionRecord) error {
+	closed, outdated := false, false
+	_, err := s.store.TransitionSession(ctx, record.TenantID, record.SessionID, func(r *SessionRecord) bool {
+		closed = r.Status == SessionStateClosed || mem.concluded.Load()
+		outdated = !closed && r.NodeRestartRun != record.NodeRestartRun
+		if closed || outdated || !r.NodeResumePending {
+			return false
+		}
+		r.NodeResumeAttempts++
+		return true
+	})
+	switch {
+	case err != nil:
+		return &SessionResumeError{SessionID: record.SessionID, Cause: errors.Join(errResumeNotRecorded, err)}
+	case closed:
+		return sessionClosedError(record.SessionID)
+	case outdated:
+		return &SessionResumeError{SessionID: record.SessionID, Cause: errResumeOutdated}
+	}
 	return nil
 }
 
-// endResumedUnderClose ends the process of a session that was resumed between
-// the teardown, which found none, and the write that closed the record. A
-// resume that commits after that write finds the closed record and ends its
-// own process (resumeSession).
-func (s *agentServiceImpl) endResumedUnderClose(
-	ctx context.Context, mem *sessionRecord, storageTenant, sessionID string, backend AgentBackend) error {
-	if mem.BackendLocal || !mem.Persistent || s.store == nil {
-		return nil
+// resumeHolder is a backend that can say what an earlier resume of a session
+// left on its node.
+type resumeHolder interface {
+	// heldResume reports whether the node has the session, and the credential
+	// grant its resume took out, "" for none. A resume that is still running
+	// is an error, since there is nothing to end yet.
+	heldResume(ctx context.Context, sessionID string) (leaseID string, held bool, err error)
+}
+
+var _ resumeHolder = (*RemoteACPBackend)(nil)
+
+// endUnresolvedResume ends what a resume left on the session's node when its
+// answer never arrived: the process, and the grant its credential was
+// delivered under. The grant goes on the record before the process ends, since
+// the node forgets it with the process. An error leaves the session open, so
+// that the close can be tried again.
+func (s *agentServiceImpl) endUnresolvedResume(
+	ctx context.Context, mem *sessionRecord, teardown *nodeTeardown, backend AgentBackend) error {
+	record := teardown.unresolved
+	if holder, answers := backend.(resumeHolder); answers {
+		leaseID, held, err := holder.heldResume(ctx, record.SessionID)
+		if err != nil || !held {
+			return err
+		}
+		if leaseID != "" {
+			if err := s.recordHeldLease(ctx, mem, teardown, leaseID); err != nil {
+				return err
+			}
+		}
 	}
-	record, err := s.store.GetSession(ctx, storageTenant, sessionID)
-	if errors.Is(err, ErrAgentStoreNotFound) {
-		return nil
+	if err := backend.Close(ctx, record.SessionID); err != nil && !isSessionGoneError(err) {
+		return err
 	}
+	return nil
+}
+
+// recordHeldLease puts a grant only the session's node knew of on the durable
+// record and among the ones the teardown at work withdraws.
+func (s *agentServiceImpl) recordHeldLease(
+	ctx context.Context, mem *sessionRecord, teardown *nodeTeardown, leaseID string) error {
+	record := teardown.unresolved
+	mem.AddCredentialLease(leaseID)
+	current, err := s.store.TransitionSession(ctx, record.TenantID, record.SessionID, func(r *SessionRecord) bool {
+		if r.Status == SessionStateClosed || slices.Contains(r.CredentialLeaseIDs, leaseID) {
+			return false
+		}
+		r.AddCredentialLease(leaseID)
+		return true
+	})
 	if err != nil {
 		return err
 	}
-	if record.NodeResumePending {
-		return nil
+	teardown.leaseIDs = slices.Clone(current.CredentialLeaseIDs)
+	for _, id := range teardown.leaseIDs {
+		mem.AddCredentialLease(id)
 	}
-	return s.concludeBackend(ctx, mem, storageTenant, sessionID, backend)
+	return nil
+}
+
+// heldResume implements resumeHolder. The node's refusal of a check carries
+// the result of the resume that started the session.
+func (b *RemoteACPBackend) heldResume(ctx context.Context, sessionID string) (string, bool, error) {
+	release, err := b.beginOp()
+	if err != nil {
+		return "", false, err
+	}
+	defer release()
+	client, err := b.client(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	rpcCtx, err := b.authCtx(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	_, rpcErr := client.ResumeSession(rpcCtx, &proto.ResumeSessionRequest{
+		SessionId: sessionID,
+		Spawn:     b.spawnRequestToProto(&SpawnRequest{Persistent: true}, nil, nil),
+		CheckOnly: true,
+	})
+	switch status.Code(rpcErr) {
+	case codes.OK, codes.Unimplemented:
+		// A node that does not know the call resumed nothing.
+		return "", false, nil
+	case codes.AlreadyExists:
+	default:
+		return "", false, &RemoteBackendRPCError{Op: "ResumeSession", Err: rpcErr}
+	}
+	for _, detail := range status.Convert(rpcErr).Details() {
+		resumed, ok := detail.(*proto.ResumeSessionResponse)
+		if !ok {
+			continue
+		}
+		if resumed.GetSession() == nil {
+			return "", false, &AgentServiceError{
+				Sentinel: ErrAgentServiceUnavailable,
+				Message:  "session " + sessionID + " is still being resumed on its node; close it again",
+			}
+		}
+		return resumed.GetSession().GetCredentialLeaseId(), true, nil
+	}
+	return "", true, nil
 }
 
 // nodeSessionCheckTimeout bounds how long the caller of a prompt waits for the
