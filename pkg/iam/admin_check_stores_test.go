@@ -108,6 +108,8 @@ func (s *tenantStoresAdminStorage) DeleteAssignmentVersion(ctx context.Context, 
 	return s.of(ctx).DeleteAssignmentVersion(ctx, id, version)
 }
 
+func (s *tenantStoresAdminStorage) ConditionalWrites() error { return nil }
+
 func newTenantStoresManager(t *testing.T) (*AdminManager, *tenantStoresAdminStorage) {
 	t.Helper()
 	storage := newTenantStoresAdminStorage()
@@ -300,6 +302,83 @@ func TestCheckPermission_DeletedSharedGrantStaysRevoked(t *testing.T) {
 			resp, err = m.CheckPermission(tenantCtx("tenant-1"), req)
 			require.NoError(t, err)
 			assert.False(t, resp.Allowed, "a deleted shared grant must not grant: %s", resp.Reason)
+		})
+	}
+}
+
+// A grant moved to another tenant and then deleted stays revoked in the
+// tenant it was moved from, whose store still holds a copy the deleted
+// record no longer names.
+func TestCheckPermission_DeletedMovedGrantStaysRevoked(t *testing.T) {
+	m, storage := newTenantStoresManager(t)
+	sys := tenantctx.WithSystem(context.Background())
+	putAssignment(t, storage, tenantctx.SystemTenantID, "grant", []string{"tenant-1"})
+	putAssignment(t, storage, "tenant-1", "grant", []string{"tenant-1"})
+	allowed := func(tenant string) bool {
+		resp, err := m.CheckPermission(tenantCtx(tenant), &AdminCheckRequest{UserID: 60001, Permission: PermUserRead})
+		require.NoError(t, err)
+		return resp.Allowed
+	}
+	require.True(t, allowed("tenant-1"))
+
+	_, err := m.UpdateAssignment(sys, "grant", UpdateAdminAssignmentOptions{TenantIDs: []string{"tenant-2"}})
+	require.NoError(t, err)
+	assert.False(t, allowed("tenant-1"), "a moved grant must not grant in its former tenant")
+	assert.True(t, allowed("tenant-2"))
+
+	require.NoError(t, m.DeleteAssignment(sys, "grant"))
+	assert.False(t, allowed("tenant-1"), "deleting a moved grant restored it in its former tenant")
+	assert.False(t, allowed("tenant-2"))
+
+	// The former tenant can neither find nor bring back its stale copy.
+	t1 := tenantCtx("tenant-1")
+	_, err = m.GetAssignment(t1, "grant")
+	assert.ErrorIs(t, err, ErrAdminAssignmentNotFound)
+	active := true
+	_, err = m.UpdateAssignment(t1, "grant", UpdateAdminAssignmentOptions{Active: &active})
+	assert.ErrorIs(t, err, ErrAdminAssignmentNotFound)
+	for _, ctx := range []context.Context{t1, tenantCtx("tenant-2"), sys} {
+		listed, err := m.ListAssignments(ctx, ListAdminAssignmentsOptions{})
+		require.NoError(t, err)
+		assert.Empty(t, listed)
+	}
+}
+
+// A listing's filters judge the system record of an assignment, never a
+// tenant copy the record has overtaken, and its pages are cut after that.
+func TestListAssignments_SystemRecordDecidesFilters(t *testing.T) {
+	m, storage := newTenantStoresManager(t)
+	sys := tenantctx.WithSystem(context.Background())
+	for _, id := range []string{"a-stale", "b-stale"} {
+		putAssignment(t, storage, tenantctx.SystemTenantID, id, []string{"tenant-1"})
+		putAssignment(t, storage, "tenant-1", id, []string{"tenant-1"})
+	}
+	putAssignment(t, storage, "tenant-1", "own", []string{"tenant-1"})
+	inactive, role := false, AdminRoleReadOnly
+	for _, id := range []string{"a-stale", "b-stale"} {
+		_, err := m.UpdateAssignment(sys, id, UpdateAdminAssignmentOptions{Active: &inactive, AdminRole: &role})
+		require.NoError(t, err)
+	}
+
+	for name, tc := range map[string]struct {
+		opts ListAdminAssignmentsOptions
+		want []string
+	}{
+		"active only":            {ListAdminAssignmentsOptions{ActiveOnly: true}, []string{"own"}},
+		"active only, one page":  {ListAdminAssignmentsOptions{ActiveOnly: true, Limit: 1}, []string{"own"}},
+		"active only, next page": {ListAdminAssignmentsOptions{ActiveOnly: true, Limit: 1, Offset: 1}, []string{}},
+		"former role":            {ListAdminAssignmentsOptions{AdminRole: AdminRoleUserAdmin}, []string{"own"}},
+		"current role":           {ListAdminAssignmentsOptions{AdminRole: AdminRoleReadOnly}, []string{"a-stale", "b-stale"}},
+		"no filter":              {ListAdminAssignmentsOptions{}, []string{"a-stale", "b-stale", "own"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			listed, err := m.ListAssignments(tenantCtx("tenant-1"), tc.opts)
+			require.NoError(t, err)
+			ids := []string{}
+			for _, a := range listed {
+				ids = append(ids, a.ID)
+			}
+			assert.ElementsMatch(t, tc.want, ids)
 		})
 	}
 }

@@ -140,6 +140,43 @@ func TestVersionedAdminStorage_Contract(t *testing.T) {
 	}
 }
 
+// createMockKVStore is casMockKVStore with the store's create-only write,
+// which answers err when it is set.
+type createMockKVStore struct {
+	casMockKVStore
+	err error
+}
+
+func (s createMockKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if s.err != nil {
+		return false, s.err
+	}
+	if _, ok := s.data[key]; ok {
+		return false, nil
+	}
+	s.data[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
+// A create goes through the KV store's create-only write where it has one:
+// a duplicate is refused, and a refusal of that write stores nothing.
+func TestBackendAdminStorage_CreateOnlyWrite(t *testing.T) {
+	ctx := context.Background()
+	kv := createMockKVStore{casMockKVStore: casMockKVStore{swapMockKVStore{newMockKVStore().(*mockKVStore)}}}
+	storage := NewBackendAdminStorage(kv)
+	storeGrant(t, storage, "grant", "tenant-1")
+	err := storage.CreateAssignment(ctx, &AdminAssignment{ID: "grant", UserID: 60002})
+	require.Error(t, err)
+	assert.Equal(t, dberrors.ErrAlreadyExists, dberrors.Code(err), "got %v", err)
+	assert.Equal(t, uint64(60001), storedGrant(t, storage, "grant").UserID)
+
+	kv.err = errStoreDown
+	storage = NewBackendAdminStorage(kv)
+	require.ErrorIs(t, storage.CreateAssignment(ctx, &AdminAssignment{ID: "other", UserID: 60002}), errStoreDown)
+	_, err = storage.GetAssignment(ctx, "other")
+	assert.True(t, dberrors.IsNotFound(err), "got %v", err)
+}
+
 func TestBackendAdminStorage_VersionedFaults(t *testing.T) {
 	ctx := context.Background()
 

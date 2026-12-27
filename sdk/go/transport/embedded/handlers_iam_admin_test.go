@@ -1578,10 +1578,10 @@ func TestHandleIAMAdminCheckPermission_SharedAssignmentIDHiddenFromTenantSubject
 // none is), as the production tenant-routed KV store does: an assignment
 // the system creates lives apart from one a tenant creates.
 type tenantRoutedAdminStorage struct {
-	stores map[string]iam.AdminStorage
+	stores map[string]*iam.MemoryAdminStorage
 }
 
-func (s *tenantRoutedAdminStorage) of(ctx context.Context) iam.AdminStorage {
+func (s *tenantRoutedAdminStorage) of(ctx context.Context) *iam.MemoryAdminStorage {
 	tenant, ok := tenantctx.Lookup(ctx)
 	if !ok || tenant == "" {
 		tenant = tenantctx.SystemTenantID
@@ -1618,6 +1618,20 @@ func (s *tenantRoutedAdminStorage) GetUserAssignments(ctx context.Context, userI
 	return s.of(ctx).GetUserAssignments(ctx, userID)
 }
 
+func (s *tenantRoutedAdminStorage) ConditionalWrites() error { return nil }
+
+func (s *tenantRoutedAdminStorage) GetAssignmentVersion(ctx context.Context, id string) (*iam.AdminAssignment, []byte, error) {
+	return s.of(ctx).GetAssignmentVersion(ctx, id)
+}
+
+func (s *tenantRoutedAdminStorage) SwapAssignment(ctx context.Context, a *iam.AdminAssignment, version []byte) ([]byte, bool, error) {
+	return s.of(ctx).SwapAssignment(ctx, a, version)
+}
+
+func (s *tenantRoutedAdminStorage) DeleteAssignmentVersion(ctx context.Context, id string, version []byte) (bool, error) {
+	return s.of(ctx).DeleteAssignmentVersion(ctx, id, version)
+}
+
 // A tenant subject's check weighs the shared assignments the system store
 // holds as well as its tenant's own (#3738): binding the caller's tenant
 // confines what the answer discloses, not which records decide it. A shared
@@ -1626,7 +1640,7 @@ func TestHandleIAMAdminCheckPermission_SystemAndTenantStoresBothDecide(t *testin
 	newService := func(t *testing.T) *mockQuicBaaSWithAuthorizedAdmin {
 		t.Helper()
 		mgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
-			AdminStorage:         &tenantRoutedAdminStorage{stores: map[string]iam.AdminStorage{}},
+			AdminStorage:         &tenantRoutedAdminStorage{stores: map[string]*iam.MemoryAdminStorage{}},
 			ImpersonationStorage: iam.NewMemoryImpersonationStorage(),
 			AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 			TargetResolver:       embeddedAllowAllTargetResolver{},

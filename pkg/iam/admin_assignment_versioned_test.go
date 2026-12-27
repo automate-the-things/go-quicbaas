@@ -17,10 +17,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -98,58 +100,104 @@ func TestCheckPermission_RecordingUseKeepsRevocation(t *testing.T) {
 	assert.NotNil(t, stored.LastUsedAt, "the use was not recorded")
 }
 
-// An update whose audit write fails is undone only over the version it
-// wrote: a revocation another server wrote meanwhile stands.
-func TestUpdateAssignment_AuditRollbackKeepsLaterChange(t *testing.T) {
+// An update whose audit write fails never took effect: a permission check on
+// another server while the record is written, which records the grant's use,
+// neither sees the new permission nor makes it stand.
+func TestUpdateAssignment_AuditFailureWithConcurrentCheck(t *testing.T) {
 	storage := NewMemoryAdminStorage()
 	storeGrant(t, storage, "grant", "tenant-1")
 	m, logger := newVersionedTestManager(t, storage)
+	other, _ := newVersionedTestManager(t, storage)
 	sys := tenantctx.WithSystem(context.Background())
+	check := func(permission AdminPermission) bool {
+		resp, err := other.CheckPermission(tenantCtx("tenant-1"), &AdminCheckRequest{UserID: 60001, Permission: permission})
+		require.NoError(t, err)
+		return resp.Allowed
+	}
 	logger.onLog = func() error {
-		revoked := *storedGrant(t, storage, "grant")
-		revoked.Active = false
-		require.NoError(t, storage.UpdateAssignment(sys, &revoked))
+		assert.True(t, check(PermUserRead))
+		assert.False(t, check(PermAuditDelete), "an unrecorded permission must not grant")
 		return errAuditSinkDown
 	}
 
-	_, err := m.UpdateAssignment(sys, "grant", UpdateAdminAssignmentOptions{Permissions: []AdminPermission{PermUserRead, PermUserUpdate}})
+	_, err := m.UpdateAssignment(sys, "grant", UpdateAdminAssignmentOptions{Permissions: []AdminPermission{PermUserRead, PermAuditDelete}})
 	require.ErrorIs(t, err, errAuditSinkDown)
 	stored := storedGrant(t, storage, "grant")
-	assert.False(t, stored.Active, "the rollback undid a later revocation")
-
-	// With no later write, the rollback restores the record.
-	logger.onLog = func() error { return errAuditSinkDown }
-	_, err = m.UpdateAssignment(sys, "grant", UpdateAdminAssignmentOptions{Permissions: []AdminPermission{PermUserUpdate}})
-	require.ErrorIs(t, err, errAuditSinkDown)
-	assert.Equal(t, []AdminPermission{PermUserRead, PermUserUpdate}, storedGrant(t, storage, "grant").Permissions)
+	assert.Equal(t, []AdminPermission{PermUserRead}, stored.Permissions)
+	assert.NotNil(t, stored.LastUsedAt, "the check must have recorded its use")
+	assert.False(t, check(PermAuditDelete))
 }
 
-// A store without conditional writes is refused an update or a delete,
-// never written unconditionally.
-func TestAssignmentWrites_RefusedWithoutConditionalStore(t *testing.T) {
-	inner := NewMemoryAdminStorage()
-	storeGrant(t, inner, "grant", "tenant-1")
-	m, _ := newVersionedTestManager(t, struct{ AdminStorage }{inner})
-	inactive := false
-	sys := tenantctx.WithSystem(context.Background())
-
-	for name, write := range map[string]func() error{
-		"update": func() error {
-			_, err := m.UpdateAssignment(sys, "grant", UpdateAdminAssignmentOptions{Active: &inactive})
-			return err
-		},
-		"caller update": func() error {
-			_, err := m.UpdateAssignmentForCaller(tenantCtx("tenant-1"), "grant", UpdateAdminAssignmentOptions{Active: &inactive})
-			return err
-		},
-		"delete":        func() error { return m.DeleteAssignment(sys, "grant") },
-		"caller delete": func() error { return m.DeleteAssignmentForCaller(tenantCtx("tenant-1"), "grant") },
-	} {
-		err := write()
-		require.Error(t, err, name)
-		assert.Contains(t, err.Error(), "no conditional write", name)
+// The assignment an update returns, and the values it was given, are the
+// caller's: changing them leaves the stored grant as it was audited.
+func TestUpdateAssignment_ResultIsDetached(t *testing.T) {
+	storage := NewMemoryAdminStorage()
+	storeGrant(t, storage, "grant", "tenant-1")
+	m, _ := newVersionedTestManager(t, storage)
+	expires := time.Now().UTC().Add(time.Hour)
+	opts := UpdateAdminAssignmentOptions{
+		TenantIDs:         []string{"tenant-1"},
+		Permissions:       []AdminPermission{PermUserRead},
+		DeniedPermissions: []AdminPermission{PermUserDelete},
+		Metadata:          map[string]string{"k": "v"},
+		ExpiresAt:         &expires,
 	}
-	assert.True(t, storedGrant(t, inner, "grant").Active)
+
+	updated, err := m.UpdateAssignment(tenantctx.WithSystem(context.Background()), "grant", opts)
+	require.NoError(t, err)
+	want := storedGrant(t, storage, "grant")
+
+	updated.TenantIDs[0] = "tenant-2"
+	updated.Permissions[0] = PermUserUpdate
+	updated.DeniedPermissions[0] = PermUserRead
+	updated.Metadata["k"] = "changed"
+	*updated.ExpiresAt = expires.Add(24 * time.Hour)
+	updated.Active = false
+
+	got := storedGrant(t, storage, "grant")
+	assert.Equal(t, want, got)
+	assert.Equal(t, []string{"tenant-1"}, got.TenantIDs)
+	assert.Equal(t, []AdminPermission{PermUserRead}, got.Permissions)
+	assert.Equal(t, map[string]string{"k": "v"}, got.Metadata)
+}
+
+// A manager is refused a store that could keep a grant but not revoke it:
+// one without conditional writes, or over a KV store that lacks either of
+// them.
+func TestNewAdminManager_RefusesStoreWithoutConditionalWrites(t *testing.T) {
+	kv := newMockKVStore().(*mockKVStore)
+	type swapper interface {
+		CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+	}
+	for name, tc := range map[string]struct {
+		storage AdminStorage
+		refused bool
+	}{
+		"no capability":   {struct{ AdminStorage }{NewMemoryAdminStorage()}, true},
+		"KV with neither": {NewBackendAdminStorage(struct{ interfaces.KVStore }{kv}), true},
+		"KV without swap": {NewBackendAdminStorage(kv), true},
+		"KV without delete": {NewBackendAdminStorage(struct {
+			interfaces.KVStore
+			swapper
+		}{kv, swapMockKVStore{kv}}), true},
+		"KV with both": {NewBackendAdminStorage(casMockKVStore{swapMockKVStore{kv}}), false},
+		"memory":       {NewMemoryAdminStorage(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, err := NewAdminManager(AdminManagerOptions{
+				AdminStorage:         tc.storage,
+				ImpersonationStorage: NewMemoryImpersonationStorage(),
+				AuditLogger:          &mockAuditLogger{},
+			})
+			if !tc.refused {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Nil(t, m)
+			assert.Contains(t, err.Error(), "no conditional write")
+		})
+	}
 }
 
 // moveOnVersionReadStorage moves the assignment to tenant-2 once, right

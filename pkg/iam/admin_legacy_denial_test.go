@@ -83,12 +83,12 @@ func TestAdminManager_CheckPermission_LegacyDeniedNameStillDenies(t *testing.T) 
 // test can visit the granting assignment before or after the denying one;
 // MemoryAdminStorage iterates a map and gives no order.
 type orderedAdminStorage struct {
-	AdminStorage
+	*MemoryAdminStorage
 	reverse bool
 }
 
 func (s *orderedAdminStorage) GetUserAssignments(ctx context.Context, userID uint64) ([]*AdminAssignment, error) {
-	out, err := s.AdminStorage.GetUserAssignments(ctx, userID)
+	out, err := s.MemoryAdminStorage.GetUserAssignments(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func TestAdminManager_CheckPermission_DenialWinsAcrossAssignments(t *testing.T) 
 		{"denial visited first", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			storage := &orderedAdminStorage{AdminStorage: NewMemoryAdminStorage(), reverse: tc.reverse}
+			storage := &orderedAdminStorage{MemoryAdminStorage: NewMemoryAdminStorage(), reverse: tc.reverse}
 			manager, err := NewAdminManager(AdminManagerOptions{
 				AdminStorage:         storage,
 				ImpersonationStorage: NewMemoryImpersonationStorage(),
@@ -156,12 +156,12 @@ func TestAdminManager_CheckPermission_DenialWinsAcrossAssignments(t *testing.T) 
 // idOrderedAdminStorage returns a user's assignments sorted by ID, ascending
 // or descending, so a test fixes which record storage yields first.
 type idOrderedAdminStorage struct {
-	AdminStorage
+	*MemoryAdminStorage
 	reverse bool
 }
 
 func (s *idOrderedAdminStorage) GetUserAssignments(ctx context.Context, userID uint64) ([]*AdminAssignment, error) {
-	out, err := s.AdminStorage.GetUserAssignments(ctx, userID)
+	out, err := s.MemoryAdminStorage.GetUserAssignments(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +220,7 @@ func TestAdminManager_CheckPermission_HiddenDenialKeepsVisibleExplanation(t *tes
 				require.NoError(t, storage.CreateAssignment(sys, &sharedCopy))
 				require.NoError(t, storage.CreateAssignment(sys, &localCopy))
 				manager, err := NewAdminManager(AdminManagerOptions{
-					AdminStorage:         &idOrderedAdminStorage{AdminStorage: storage, reverse: reverse},
+					AdminStorage:         &idOrderedAdminStorage{MemoryAdminStorage: storage, reverse: reverse},
 					ImpersonationStorage: NewMemoryImpersonationStorage(),
 				})
 				require.NoError(t, err)

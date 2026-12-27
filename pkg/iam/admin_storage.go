@@ -66,8 +66,7 @@ func (m *MemoryAdminStorage) CreateAssignment(ctx context.Context, assignment *A
 	}
 
 	// Create a copy to avoid external modifications
-	a := *assignment
-	m.assignments[assignment.ID] = &a
+	m.assignments[assignment.ID] = assignment.clone()
 
 	return nil
 }
@@ -93,8 +92,7 @@ func (m *MemoryAdminStorage) GetAssignment(ctx context.Context, id string) (*Adm
 	}
 
 	// Return a copy
-	a := *assignment
-	return &a, nil
+	return assignment.clone(), nil
 }
 
 // GetAssignmentVersion reads a detached copy of an assignment with its
@@ -134,14 +132,17 @@ func (m *MemoryAdminStorage) SwapAssignment(ctx context.Context, assignment *Adm
 	if ok, err := m.holdsVersion(assignment.ID, version, op); err != nil || !ok {
 		return nil, false, err
 	}
-	a := *assignment
-	written, err := json.Marshal(&a)
+	a := assignment.clone()
+	written, err := json.Marshal(a)
 	if err != nil {
 		return nil, false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
-	m.assignments[assignment.ID] = &a
+	m.assignments[assignment.ID] = a
 	return written, true, nil
 }
+
+// ConditionalWrites reports that the in-memory store has them.
+func (m *MemoryAdminStorage) ConditionalWrites() error { return nil }
 
 // DeleteAssignmentVersion removes an assignment only while the stored record
 // still encodes to version; it reports false when the record changed or is
@@ -199,8 +200,7 @@ func (m *MemoryAdminStorage) UpdateAssignment(ctx context.Context, assignment *A
 	}
 
 	// Create a copy
-	a := *assignment
-	m.assignments[assignment.ID] = &a
+	m.assignments[assignment.ID] = assignment.clone()
 
 	return nil
 }
@@ -237,37 +237,12 @@ func (m *MemoryAdminStorage) ListAssignments(ctx context.Context, opts ListAdmin
 	now := time.Now().UTC()
 
 	for _, assignment := range m.assignments {
-		// Apply filters
-		if opts.UserID != 0 && assignment.UserID != opts.UserID {
+		if !assignmentMatchesList(assignment, opts, now) {
 			continue
-		}
-
-		if opts.AdminRole != "" && assignment.AdminRole != opts.AdminRole {
-			continue
-		}
-
-		// Same tenant rule as CheckPermission (assignmentMatchesTenant,
-		// #357): a tenant filter matches only assignments that name that
-		// tenant; empty TenantIDs is system-tenant scope, so a
-		// tenant-filtered listing must not surface system-scope grants.
-		if !assignmentMatchesTenant(assignment, opts.TenantID) {
-			continue
-		}
-
-		if opts.ActiveOnly {
-			// Skip inactive assignments
-			if !assignment.Active {
-				continue
-			}
-			// Skip expired assignments
-			if assignment.ExpiresAt != nil && now.After(*assignment.ExpiresAt) {
-				continue
-			}
 		}
 
 		// Create a copy
-		a := *assignment
-		result = append(result, &a)
+		result = append(result, assignment.clone())
 	}
 
 	// Apply pagination
@@ -309,8 +284,7 @@ func (m *MemoryAdminStorage) GetUserAssignments(ctx context.Context, userID uint
 		}
 
 		// Create a copy
-		a := *assignment
-		result = append(result, &a)
+		result = append(result, assignment.clone())
 	}
 
 	return result, nil

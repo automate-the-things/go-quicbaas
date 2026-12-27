@@ -50,15 +50,19 @@ func NewBackendAdminStorage(kv interfaces.KVStore) *BackendAdminStorage {
 }
 
 // Compile-time check.
-var _ AdminStorage = (*BackendAdminStorage)(nil)
+var (
+	_ AdminStorage          = (*BackendAdminStorage)(nil)
+	_ VersionedAdminStorage = (*BackendAdminStorage)(nil)
+)
 
 func adminAssignmentKey(id string) string {
 	return keyPrefixAdminAssignment + id
 }
 
-// CreateAssignment persists a new admin assignment. Rejects duplicates by
-// performing a check-then-write — the operation is single-tenant and the
-// surrounding AdminManager already serialises mutations behind its own mutex.
+// CreateAssignment persists a new admin assignment and refuses a duplicate.
+// It writes with the store's PutIfAbsent where it has one: a tenant-routed
+// store refuses that verb for a tenant whose store has no conditional
+// writes, so no grant is kept where it could not be revoked.
 func (s *BackendAdminStorage) CreateAssignment(ctx context.Context, assignment *AdminAssignment) error {
 	if assignment == nil || assignment.ID == "" {
 		return &dberrors.QBError{
@@ -68,15 +72,25 @@ func (s *BackendAdminStorage) CreateAssignment(ctx context.Context, assignment *
 		}
 	}
 	key := adminAssignmentKey(assignment.ID)
-	if _, err := s.kv.Get(ctx, key); err == nil {
-		return &dberrors.QBError{
-			Code: dberrors.ErrAlreadyExists,
-			Op:   "iam.admin_storage.create_assignment",
-		}
-	}
+	exists := &dberrors.QBError{Code: dberrors.ErrAlreadyExists, Op: "iam.admin_storage.create_assignment"}
 	data, err := json.Marshal(assignment)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.admin_storage.create_assignment", Err: err}
+	}
+	if creator, ok := s.kv.(interface {
+		PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	}); ok {
+		created, err := creator.PutIfAbsent(ctx, key, data)
+		if err != nil {
+			return err
+		}
+		if !created {
+			return exists
+		}
+		return nil
+	}
+	if _, err := s.kv.Get(ctx, key); err == nil {
+		return exists
 	}
 	return s.kv.Put(ctx, key, data)
 }
@@ -174,9 +188,7 @@ func (s *BackendAdminStorage) SwapAssignment(ctx context.Context, assignment *Ad
 // the record changed or is gone. A store without CompareAndDelete is refused.
 func (s *BackendAdminStorage) DeleteAssignmentVersion(ctx context.Context, id string, version []byte) (bool, error) {
 	const op = "iam.admin_storage.delete_assignment"
-	deleter, ok := s.kv.(interface {
-		CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
-	})
+	deleter, ok := s.kv.(assignmentDeleter)
 	if !ok {
 		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op,
 			Err: &IAMMessageError{Message: "the admin assignment store has no conditional delete"}}
@@ -188,6 +200,22 @@ func (s *BackendAdminStorage) DeleteAssignmentVersion(ctx context.Context, id st
 // conditional assignment write across servers.
 type assignmentSwapper interface {
 	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+}
+
+// assignmentDeleter is the store's compare-and-delete.
+type assignmentDeleter interface {
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
+// ConditionalWrites refuses a store whose KVStore has no CompareAndSwap or no
+// CompareAndDelete: an assignment kept there could never be revoked.
+func (s *BackendAdminStorage) ConditionalWrites() error {
+	_, swaps := s.kv.(assignmentSwapper)
+	_, deletes := s.kv.(assignmentDeleter)
+	if !swaps || !deletes {
+		return errNoConditionalAssignmentWrites()
+	}
+	return nil
 }
 
 // DeleteAssignment removes an admin assignment.
@@ -216,26 +244,8 @@ func (s *BackendAdminStorage) ListAssignments(ctx context.Context, opts ListAdmi
 	now := time.Now().UTC()
 	out := make([]*AdminAssignment, 0, len(all))
 	for _, a := range all {
-		if opts.UserID != 0 && a.UserID != opts.UserID {
+		if !assignmentMatchesList(a, opts, now) {
 			continue
-		}
-		if opts.AdminRole != "" && a.AdminRole != opts.AdminRole {
-			continue
-		}
-		// Same tenant rule as CheckPermission (assignmentMatchesTenant,
-		// #357): a tenant filter matches only assignments that name that
-		// tenant; empty TenantIDs is system-tenant scope, so a
-		// tenant-filtered listing must not surface system-scope grants.
-		if !assignmentMatchesTenant(a, opts.TenantID) {
-			continue
-		}
-		if opts.ActiveOnly {
-			if !a.Active {
-				continue
-			}
-			if a.ExpiresAt != nil && now.After(*a.ExpiresAt) {
-				continue
-			}
 		}
 		out = append(out, a)
 	}
