@@ -44,7 +44,7 @@ linkedOperators:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `botIdentity` | required | Registered phone number or username |
+| `botIdentity` | required | Phone number or username, written to the start log line only; `serve` uses the account in the state file |
 | `goSignalURL` | required | `https://` base URL of the go-signal server |
 | `quicbaasAddr` | required | QuicBaaS address, or the socket path with the `unix` transport. `http://` is refused; with the `grpc` transport an `https://` address uses REST |
 | `deviceName` | `orchestrator-bot` | Not used; `register` takes the name from `--device-name` |
@@ -107,7 +107,7 @@ sends neither.
   no edit. A streamed answer arrives as a new message for each chunk, each with
   the text so far.
 - A send that fails, whatever the HTTP status, is retried up to 5 times (6 sends
-  in all), waiting from 500 ms, doubling, up to 30 s. A send above `rateLimit`
+  in all). The waits are 500 ms, 1 s, 2 s, 4 s and 8 s. A send above `rateLimit`
   fails at once.
 - There is no limit on inbound messages.
 - A message that cannot be decrypted is acknowledged. Its Signal session is reset
@@ -145,7 +145,8 @@ err := svc.ProvisionTenant(ctx, "tenant-abc", &signal.SignalTenantConfig{Enabled
 
 Unit tests are in `pkg/signal`, under the same build tag, and in
 `pkg/signalbridge`, which needs no tag. `make integration-test-signalbridge` runs
-the smoke test in `test/integration/signalbridge` against a Docker Compose stack
-of `quicbaasd` and the bridge, without a go-signal server. The bridge image needs
-`Dockerfile.signalbridge`, which is not in the repository. The test skips when it
-cannot reach the stack.
+the two tests in `test/integration/signalbridge` with a Docker Compose stack of
+`quicbaasd` and the bridge, without a go-signal server. The bridge image needs
+`Dockerfile.signalbridge`, which is not in the repository. The target runs the
+tests even when the stack does not start. They run on the host and use the
+stack's service names, and skip when they cannot reach them.
