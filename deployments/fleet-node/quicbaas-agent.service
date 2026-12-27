@@ -45,7 +45,7 @@ StateDirectory=quicbaas-agent
 #   QUICBAAS_SANDBOX_ULIMITS=memlock=4294967296
 #   QUICBAAS_ALLOWED_MOUNT_ROOTS=/srv/agent-workspaces
 #   QUICBAAS_AUTO_PULL=1
-#   QUICBAAS_IMAGE_MAP=claude-code=quicbaas/claude-code:v1
+#   QUICBAAS_IMAGE_MAP=claude=quicbaas/claude-code:v1
 #   QUICBAAS_IMAGE_REGISTRY=ghcr.io/automatethethings
 #   QUICBAAS_MCP_ENDPOINT=https://quicbaas.example.com:8443/mcp
 #   QUICBAAS_HEARTBEAT_INTERVAL=30s
