@@ -377,6 +377,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 
 	// A tenant's prompt sets. Served here and, verbatim, on the Unix
 	// transport.
+	if isPolicyDocumentsService(service) {
+		return handlePolicyDocumentRequest(ctx, conn, method, req)
+	}
 	if isPromptsService(service) {
 		return handlePromptRequest(ctx, conn, method, req)
 	}
