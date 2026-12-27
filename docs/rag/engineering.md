@@ -18,7 +18,7 @@ These keys change what a caller gets:
 | `rag.enabled` | | Use `rag.embedding` for the [embedding service](../embeddings/engineering.md) |
 | `rag.embedding.*` | `QUICBAAS_RAG_EMBEDDING_API_URL`, `--rag-embedding-api-url` for `api_url` | Provider of the embedding service |
 | `rag.ingest_root` | `QUICBAAS_RAG_INGEST_ROOT` | The folder that the MCP index tools may read. Empty refuses them. It works also when `rag.enabled` is false |
-| `ollama.*` | | [The Ollama service](../ollama/engineering.md#configuration) that embeds questions |
+| `ollama.*` | | [The Ollama service](../ollama/engineering.md#configuration-options) that embeds questions |
 
 An empty `rag.embedding.api_url` gives the provider's own address:
 
@@ -97,6 +97,11 @@ rag:
 
 `openai` and `voyage` need `api_key`; `ollama` and `lmstudio` need `api_url`.
 
+The pipeline does not use the `query` block, nor `circuit_breaker_threshold`,
+`circuit_breaker_timeout`, `enable_tracing`, `metrics_namespace` and `enable_cache`
+of the `pipeline` block. It has no cache, and the circuit breaker opens with fixed
+settings: 5 failures, 60 seconds.
+
 ## Go package
 
 A Go program can run the pipeline itself:
@@ -114,7 +119,8 @@ if err := system.IndexContent(ctx, "doc1", "The text", nil); err != nil {
 resp, err := system.Query(ctx, "the question", pipeline.QueryOptions{TopK: 10})
 ```
 
-- The index is in memory, unless `WithVectorIndexFactory` gives another one.
+- The index is in memory, unless `WithVectorIndexFactory` gives another one. The
+  server gives one that stores the vectors in go-qrdb.
 - `npu` is refused with `UnsupportedProviderError`.
 - `config.DefaultRAGConfig()` returns the values above.
 
