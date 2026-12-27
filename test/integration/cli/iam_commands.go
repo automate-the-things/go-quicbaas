@@ -474,13 +474,10 @@ func IAMAuditQueryCommand(tenantID string) CommandDef {
 
 // IAMAuditQueryWithFiltersCommand returns a command to query IAM audit events with filters.
 // IAM operations are supported via gRPC, REST, Unix, and MCP transports.
-func IAMAuditQueryWithFiltersCommand(tenantID, eventType, category, outcome string) CommandDef {
+func IAMAuditQueryWithFiltersCommand(tenantID, eventType, outcome string) CommandDef {
 	args := []string{"iam", "audit", "query", "--tenant", tenantID}
 	if eventType != "" {
 		args = append(args, "--event-type", eventType)
-	}
-	if category != "" {
-		args = append(args, "--category", category)
 	}
 	if outcome != "" {
 		args = append(args, "--outcome", outcome)

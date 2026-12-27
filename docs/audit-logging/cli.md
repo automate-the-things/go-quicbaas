@@ -24,15 +24,18 @@ quicbaas iam audit query [flags]
 
 | Flag | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--event-type` | string | none | no | Exact event type, e.g. `user.login`, `policy.created` |
-| `--category` | string | none | no | Event category, e.g. `authentication`, `authorization`, `management` |
-| `--outcome` | string | none | no | `success` or `failure` |
+| `--event-type` | string | none | no | Event type: `authentication`, `authorization`, `user_management`, `role_management`, `policy_management`, `data_access`, `configuration`, `system`, `gdpr` or `admin` |
+| `--outcome` | string | none | no | `success`, `failure`, `denied` or `pending` |
 | `--actor` | string | none | no | Actor (principal) id |
 | `--resource` | string | none | no | Resource id the event acted on |
 | `--start-time` | string | none | no | RFC 3339 timestamp; events strictly after it |
 | `--end-time` | string | none | no | RFC 3339 timestamp; events strictly before it |
 | `--limit` | int | `100` | no | Maximum events returned |
 | `--offset` | int | `0` | no | Pagination offset |
+
+A value that `--event-type` or `--outcome` does not list is refused, and no query
+is sent. The event type is not the action: `user.login` is an action, which the
+output shows and no flag filters by.
 
 Filters combine with AND. With no filters at all the query returns the most
 recent `--limit` events.
@@ -45,7 +48,7 @@ quicbaas iam audit query
 
 # Every failed authentication in a window.
 quicbaas iam audit query \
-  --category authentication \
+  --event-type authentication \
   --outcome failure \
   --start-time 2026-08-18T00:00:00Z \
   --end-time 2026-08-19T00:00:00Z
@@ -58,7 +61,7 @@ quicbaas iam audit query --actor user-4f2a --limit 50 --offset 50
 quicbaas iam audit query --resource kms-key-prod-signing
 
 # Machine-readable, for an evidence bundle.
-quicbaas iam audit query --category authorization --outcome failure --output json
+quicbaas iam audit query --event-type authorization --outcome denied --output json
 ```
 
 `--limit` is a hard cap per call, not a total. An investigation that needs more

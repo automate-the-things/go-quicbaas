@@ -55,7 +55,7 @@ that audit is enabled before investigating anything else.
 ```bash
 # Every failed authentication in the window.
 quicbaas iam audit query \
-  --category authentication --outcome failure \
+  --event-type authentication --outcome failure \
   --start-time 2026-08-18T00:00:00Z --end-time 2026-08-19T00:00:00Z
 
 # Then everything that principal actually did.
@@ -75,7 +75,7 @@ quicbaas iam audit query --resource kms-key-prod-signing --limit 200
 
 ```bash
 quicbaas iam audit query \
-  --category authorization --outcome failure \
+  --event-type authorization --outcome denied \
   --start-time 2026-07-01T00:00:00Z --end-time 2026-08-01T00:00:00Z \
   --output json > authz-denials-2026-07.json
 ```
@@ -87,7 +87,7 @@ silently truncated its evidence.
 ### Follow one event to its detail
 
 ```bash
-quicbaas iam audit query --event-type policy.deleted --limit 10
+quicbaas iam audit query --event-type authorization --limit 10
 quicbaas iam audit get <event-id> --output json
 ```
 
