@@ -9,7 +9,7 @@ Encrypted images with pull inside the node agent's boundary. Layers use the ocic
 
 ## On main
 
-- The registry (`pkg/ociregistry`) stores encrypted layers as opaque blobs and holds no layer key. Its `require_encrypted_layers` option refuses a manifest that lists an unencrypted layer.
+- The registry (`pkg/ociregistry`) stores encrypted layers as opaque blobs and holds no layer key. Its `oci_registry.require_encrypted_layers` option, off by default, refuses a manifest that lists a layer whose media type does not end in `+encrypted`. The check reads media types only, not layer content or annotations.
 - Nothing encrypts an image, wraps a layer key or decrypts a layer.
 
 ## Acceptance
