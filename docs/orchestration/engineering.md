@@ -2030,7 +2030,7 @@ competing answer. The `review` runner answers `review:<projectID>:#<number>`;
 the `preflight` runner answers `preflight:<projectID>`, and the `triage`
 runner answers `triage:<projectID>`, because a project's triage
 pass is about the project and not about one issue — see
-[triage.md](../sdlc/triage.md).
+[sdlc/engineering.md](../sdlc/engineering.md#triage).
 
 `OffProjectBudget` says the job does not spend a worker slot. It is carried
 on the record as `JobLease.OffBudget`, because the budget has three readers —
@@ -2190,7 +2190,7 @@ creates its own per-item Tasks.
 |---|---|---|
 | `workflow` (`ControlLoop`, registered by the engine's `init`) | a lead agent decomposes a description into a DAG of work items executed by workers | the engine's eleven non-terminal states |
 | `sdlc` (`pkg/sdlc/runner.go`, registered by the module) | one issue, one branch, one worker; no lead, no decomposition | `initializing → executing → validating → reviewing → (re-delegating → executing \| completing) → cleanup`, plus `escalating`. Its recovery answers per state (`runnerResumeStates`); `escalating` resumes at `escalating` so the park is delivered before the job fails |
-| `triage` (`pkg/sdlc/triage_runner.go`, registered by the module) | the front half of the loop: which issues are ready to be worked, and marks them. Per **project**, not per task; one session for however many issues it judges | `initializing → executing → cleanup`. See [triage.md](../sdlc/triage.md) |
+| `triage` (`pkg/sdlc/triage_runner.go`, registered by the module) | the front half of the loop: which issues are ready to be worked, and marks them. Per **project**, not per task; one session for however many issues it judges | `initializing → executing → cleanup`. See [sdlc/engineering.md](../sdlc/engineering.md#triage) |
 | `review` (`pkg/sdlc/review_runner.go`, registered by the module) | one pull request, one head, one verdict; a reviewer that writes no code | `initializing → executing → completing → cleanup`. Every interrupted review resumes at `initializing`: the forge is the record, and the first step asks it whether this head already carries this reviewer's verdict |
 | `preflight` (`pkg/sdlc/preflight_runner.go`, registered by the module) | runs a project's own verification commands once on its default branch, before autonomy is switched on; it opens a worker session for the checkout and never prompts it, so there is no agent turn, and it is off the project's budget | `initializing → validating → cleanup` |
 
@@ -2410,7 +2410,7 @@ Both outer loops walk every tenant, then every autonomous project, on the
 `DefaultOrchestrationSweepInterval` tick (`pkg/config/config.go`). A verified
 webhook delivery runs them at once ([Nudges](#nudges)); the SDLC module's
 `discovery` setting chooses between polling, webhooks and both
-([review.md](../sdlc/review.md#discovery-modes--poll-webhook-both)).
+([sdlc/engineering.md](../sdlc/engineering.md#discovery-modes--poll-webhook-both)).
 
 What the loops deliberately do not do:
 
@@ -2418,7 +2418,7 @@ What the loops deliberately do not do:
 - merge the two outer loops into one: they serve different stages, and the
   second exists to retry what the first missed;
 - ask an agent for work Go can do: classifying a red check
-  ([ci-failure-classification.md](../sdlc/ci-failure-classification.md)),
+  ([sdlc/architecture.md](../sdlc/architecture.md#ci-failure-classification)),
   admission ([admission-and-readiness.md](../software-factory/admission-and-readiness.md)),
   the merge ([sdlc architecture](../sdlc/architecture.md)) and the credential
   tier ([the forge credential](#the-forge-credential)) are the engine's.
@@ -2799,8 +2799,7 @@ The forge token never touches a disk:
   cannot take it is a workspace fault (`ForgeCredentialDeliveryError`), parked
   like any other, with the failure in the `sdlc:workspace_checkout` evidence.
 - **Revoked on close.** Every session close — success, failure, a review or
-  triage turn, a merge-train turn — removes the file before the container is
-  closed. A removal that fails is `ForgeCredentialRevokeError`: logged and
+  triage turn — removes the file before the container is closed. A removal that fails is `ForgeCredentialRevokeError`: logged and
   audited as `forge_credential`, naming the session and exit status, never the
   token. The close then goes ahead anyway. Releasing the workspace zeroes the
   daemon's copy.
