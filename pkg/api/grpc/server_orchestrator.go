@@ -706,6 +706,14 @@ func (s *OrchestratorServer) StartJob(ctx context.Context, req *pb.OrchestratorS
 		return nil, status.Error(codes.InvalidArgument, "description is required")
 	}
 
+	// A workflow file is a path on the daemon's own filesystem: a network
+	// caller may not name one, and its load errors would describe that
+	// filesystem to the caller. Register the workflow with CreateWorkflow and
+	// start the job by workflow_name.
+	if req.GetWorkflowFile() != "" {
+		return nil, status.Error(codes.InvalidArgument, "workflow_file is not accepted over gRPC; register the workflow with CreateWorkflow and pass workflow_name")
+	}
+
 	tenantCtx, tenantID, err := orchestratorTenant(ctx, req.GetTenantId())
 	if err != nil {
 		return nil, err
@@ -720,7 +728,6 @@ func (s *OrchestratorServer) StartJob(ctx context.Context, req *pb.OrchestratorS
 		MaxIterations: int(req.MaxIterations),
 		PollInterval:  req.PollInterval,
 		WorkflowName:  req.GetWorkflowName(),
-		WorkflowFile:  req.GetWorkflowFile(),
 		Runner:        req.GetRunner(),
 		TaskID:        req.GetTaskId(),
 		Attempt:       int(req.GetAttempt()),

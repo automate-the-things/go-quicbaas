@@ -143,6 +143,8 @@ row has not landed is not registered, and its documents are refused by name.
 | `role` | string | required | The name of a stored role of the tenant, built-in or not; deploy grants its RBAC to the service identity. A plugin instance's role is the role of its grant ([capability grant](../plugin-capabilities/engineering.md)) | `services` |
 | `ports` | list of `{name, port, protocol}` | empty | `name` a DNS label unique in the list; `port` 1 to 65535; `protocol` `TCP` or `UDP`, default `TCP` | `services` |
 | `policies` | list of policy names | empty | Each names a stored policy document of this tenant; a name that does not resolve fails the deploy | `services` |
+| `declarations` | list of declaration digests | empty | Each is the digest of a signed declaration (go-xkms `manifest-declarations`). The list is bound into the descriptor digest; a declaration not listed is not attached to the release | `application-manifest-claims` |
+| `manifestPolicy` | `{callers, callees, nodes}` | absent | Each member is the name of a stored manifest policy of this tenant; a name that does not resolve fails the deploy. `callers` and `callees` are the call policy; `nodes` constrains placement | `manifest-call-policy`, `manifest-placement` |
 
 A service with `scale.replicas` 0 is deployed and stopped.
 
@@ -254,7 +256,7 @@ has one container entry, whose fields change meaning as follows.
 | `binary.path` | Required: the absolute path of the binary in the node image or the node package |
 | `binary.digest` | Required: the digest of the binary, with its algorithm identifier; the launch is refused when the file does not match |
 | `command`, `args`, `env`, `workingDir`, `resources` | As for a container |
-| `securityContext` | The capabilities, seccomp profile, uid and gid come only from the unit's signed policy; a template that asks for more than the policy grants is refused at admission |
+| `securityContext` | The capabilities, seccomp profile, uid, gid and the paths the unit sees come only from the unit's signed policy; the unit's view of the file system holds its program and those paths, read-only unless the policy says otherwise; a template that asks for more than the policy grants is refused at admission |
 | `volumeMounts`, probes | Not set; readiness and watchdog use the supervisor's notify socket |
 
 A `process` unit has no sandbox network of its own unless its policy grants
@@ -272,6 +274,22 @@ Fields of the unit template read by the supervisor (row `unit-supervision`).
 | `supervision.restartBudget` | `{count, windowSeconds}` | set by the agent | A unit that restarts more than `count` times in the window is left down and reported |
 | `supervision.watchdogSeconds` | integer | absent | When set, a unit that does not report on the notify socket within the interval is restarted |
 | `supervision.after` | list of unit names | empty | Units of the same node that must be ready first; a cycle is refused |
+| `supervision.cleanup` | list of strings | absent | The arguments with which the unit's own program is run when the unit is left down |
+| `supervision.holdsProcesses` | boolean | false | The unit may hand the agent processes to hold; refused at admission unless the signed policy allows it |
+
+The clean-up step runs under the unit's policy, one at a time, and is repeated
+with the restart backoff until it exits with success or the unit starts again.
+For a unit stopped because its value is no longer listed, the agent runs the
+step of the newest release of the unit whose value the signed set lists; while
+there is none, the unit's status is down and not cleaned.
+
+A held process belongs to a unit and is no unit. The unit passes its pidfd on
+the notify socket with a name that is unique in the unit; the agent moves it to
+a control group leaf beside the unit's, writes the name, pid and start time to
+the unit's state file, and gives the unit the names and pidfds of its held
+processes at each start. The agent does not restart, measure or list a held
+process as a unit. It ends one when its unit asks, when its unit is removed, and
+at node shutdown, when the unit is given the time to end them first.
 
 Stop, start and restart act on one unit and never on another unit or on the
 agent.
@@ -279,8 +297,9 @@ agent.
 ### 4.7 Unit runtime contract
 
 Every unit, of class `process` or `container`, native or Pod, first party or
-not, receives the same three endpoints from the node agent and nothing else
-from the host. This is the whole interface between a unit and its node; it is
+not, receives the same three endpoints from the node agent, the inspection
+bundle while its tenant has inspection switched on, and nothing else from the
+host. This is the whole interface between a unit and its node; it is
 stated here once (rows `unit-supervision`, `unit-process-class`,
 `unit-identity`).
 
@@ -288,6 +307,7 @@ stated here once (rows `unit-supervision`, `unit-process-class`,
 |---|---|---|
 | Notify socket | A Unix datagram socket named in the unit's environment | The unit writes its readiness line and its watchdog reports to it; `supervision.watchdogSeconds` reads them |
 | Identity files | The instance's key, certificate and trust bundle | At the path, under the file names and with the renewal the workload identity contract fixes (go-xkms `docs/attested-workload-identity/engineering.md`) |
+| Inspection bundle | The tenant's inspection authority certificate, as a file of its own beside the identity files, present only while the tenant has inspection switched on for the unit (`traffic-inspection`). It holds no key and is never added to the trust bundle | The unit accepts an inspected outside host's certificate because it chains to this file; a host that is not inspected (the bypass list, a destination outside the tenant's document) presents its own certificate, which the unit checks against the roots it already uses for outside hosts, as with inspection off. The node agent places the file when inspection is switched on and removes it when it is switched off, and at once, with no wait for a refresh, when a control-plane member tells it on the node link that the tenant's inspection authority is destroyed |
 | Host socket | A Unix socket, one per unit, served by the node agent | The only path from a unit to the host API. The unit connects with mutual TLS under its own identity; the SDK client reads the socket path and the identity files from the unit's environment |
 
 A unit holds no other credential for the host and no in-process handle on it:
@@ -339,7 +359,7 @@ refused with a typed error naming the field.
 | `service` | string | required | A service's full name in this tenant |
 | `address` | string | `cluster` | `cluster` (a stable address in the tenant's network), `headless` (names resolve to ready instances) or `loadBalancer` |
 | `ports` | list of `{name, port, targetPort}` | every port of the service | `targetPort` names a port of the service |
-| `routes` | list of `{host, path, port}` | empty | HTTP routes by host and path prefix; `port` names a port of the service |
+| `routes` | list of `{host, path, port}` | empty | HTTP routes by host and path prefix; `port` names a port of the service; `host` is one exact name. The proxy (row `reverse-proxy`) checks no caller on a route: a route that no `workload-network` document opens to a peer outside the tenant is refused |
 
 ## 7a. Static set
 
@@ -400,6 +420,7 @@ manifest lists the releases a cluster may run.
 | `identity` | The SPIFFE ID and the serial of its current certificate |
 | `launchMeasurements` | One per container start, in order |
 | `attestationResult` | The identifier of the node attestation result its identity was issued on (row `unit-identity`) |
+| `manifestHead` | The digest of the attestation manifest head in force for the instance, as go-xkms issued it (row `unit-manifest-claims`) |
 | `ready` | Whether the instance is registered; without probes, true once every `main` and `sidecar` container runs |
 | `labels` | The metadata labels of the service |
 
