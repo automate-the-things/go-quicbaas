@@ -177,6 +177,8 @@ func (s *agentServiceImpl) TakeNodeRestartReport(ctx context.Context, report Nod
 
 	record, err := s.store.GetSession(ctx, report.TenantID, report.SessionID)
 	if errors.Is(err, ErrAgentStoreNotFound) {
+		s.logger.Infof("orchestration: a node reported session %s lost to its restart; tenant %s has no such session",
+			report.SessionID, report.TenantID)
 		return nil
 	}
 	if err != nil {
