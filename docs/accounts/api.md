@@ -144,7 +144,6 @@ Every response that carries an account uses `AccountRESTResponse`
 {
   "id": "acct_abc123",
   "tenant_id": "acme",
-  "project_id": "",
   "provider": "claude",
   "display_name": "claude1",
   "default": true,
@@ -162,8 +161,9 @@ Every response that carries an account uses `AccountRESTResponse`
 }
 ```
 
-`billing`, `spend`, `credential_secret_file` and `last_error` are omitted when
-not set. The time fields `available_at`, `credential_expires_at`,
+`project_id`, `display_name`, `billing`, `spend`, `credential_secret_ref`,
+`credential_secret_file`, `max_concurrent_sessions` and `last_error` are omitted
+when not set. The time fields `available_at`, `credential_expires_at`,
 `last_validated_at`, `last_used_at` and `last_refreshed_at` are always present;
 one that is not set is the zero time, `0001-01-01T00:00:00Z`. `status` is `awaiting_credential`, `active`,
 `revoked`, `error` or `limited`. `credential_health` is `unknown`, `valid`,
@@ -330,7 +330,8 @@ body, from the same vocabulary as gRPC spawn evidence
 (`orchestration.SpawnFaultClass`). The daemon reads up to 64 KiB of the error
 body for the class before it shortens the message to 512 bytes.
 
-Every attempt, granted or refused, writes one audit event naming the account,
+Every attempt that passes the tenant check, granted or refused, writes one
+audit event naming the account,
 the agent and, when present, the lease and job. No credential field is ever in
 it.
 
