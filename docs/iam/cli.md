@@ -57,6 +57,8 @@ Users, roles and role bindings are go-qrdb's; see the
 [go-qrdb identity and RBAC CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/cli.md)
 and [go-qrdb roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md).
 
+<a id="role-management"></a>
+
 ## role
 
 | Verb | Flags |
