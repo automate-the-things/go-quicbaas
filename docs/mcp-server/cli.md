@@ -118,7 +118,7 @@ the default behaviour.
 
 ```bash
 quicbaas mcp tools
-quicbaas mcp call quicbaas_health
+quicbaas mcp call qrdb_health
 quicbaas mcp call quicbaas_kv_get --args '{"entityType":"user","id":1}'
 ```
 

@@ -102,7 +102,7 @@ client, err := quicbaas.NewClient("http://localhost:8080",
 | `WithMCP()` | Select MCP transport |
 | `WithMCPAuthToken(token)` | Use a pre-existing Bearer token from OAuth2 / WebAuthn |
 
-Public tools (`quicbaas_health`, `quicbaas_liveness`, `quicbaas_readiness`) do not require authentication.
+Public tools (`qrdb_health`, `quicbaas_liveness`, `quicbaas_readiness`) do not require authentication.
 
 ### Limitations
 
