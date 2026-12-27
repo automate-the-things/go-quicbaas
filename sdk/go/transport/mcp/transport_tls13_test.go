@@ -25,7 +25,7 @@ import (
 // configuration, with one that names TLS 1.2, and with a supplied client that
 // has no transport.
 func TestTransport_RefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	for name, tc := range map[string]struct {
 		tls  *tls.Config
 		opts []Option

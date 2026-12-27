@@ -13,6 +13,7 @@
 package provenance
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
@@ -20,7 +21,7 @@ import (
 
 // TestNewRegistry_DefaultClientRefusesTLS12 proves the default client refuses a registry without TLS 1.3.
 func TestNewRegistry_DefaultClientRefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	r, err := NewRegistry(peer.URL, nil)
 	if err != nil {
 		t.Fatal(err)

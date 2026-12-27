@@ -24,7 +24,7 @@ import (
 // TestRESTClient_RefusesTLS12 proves the client refuses a server without TLS 1.3, by default and when the
 // caller's configuration names TLS 1.2.
 func TestRESTClient_RefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	log := testLogger(t)
 	for name, opts := range map[string][]ClientOption{
 		"default":              nil,

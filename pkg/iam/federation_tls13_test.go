@@ -13,6 +13,7 @@
 package iam
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
@@ -20,7 +21,7 @@ import (
 
 // TestFederationManager_DefaultClientRefusesTLS12 proves the default client refuses an identity provider without TLS 1.3.
 func TestFederationManager_DefaultClientRefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
 	peer.RequireClientRefuses(t, manager.httpClient)
 }

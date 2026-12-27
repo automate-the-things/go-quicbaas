@@ -29,7 +29,7 @@ import (
 // TLS 1.3 when the caller's configuration names TLS 1.2. gRPC reports a failed
 // handshake as a status, so the refusal is read from its message.
 func TestTransport_RefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	tr, err := New(&transport.Config{
 		Address:   strings.TrimPrefix(peer.URL, "https://"),
 		Timeout:   10 * time.Second,

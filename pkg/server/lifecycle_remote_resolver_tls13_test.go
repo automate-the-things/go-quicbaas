@@ -13,6 +13,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
@@ -20,7 +21,7 @@ import (
 
 // TestCentralOAuth2TokenSource_DefaultClientRefusesTLS12 proves the default client refuses a central without TLS 1.3.
 func TestCentralOAuth2TokenSource_DefaultClientRefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	src := newCentralOAuth2TokenSource(&OrchestratorDaemonClient{}, peer.URL, "")
 	peer.RequireClientRefuses(t, src.client)
 }
