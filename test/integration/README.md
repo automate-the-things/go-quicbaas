@@ -348,7 +348,7 @@ The Makefile automatically discovers packages via pattern matching:
 
 ## Test Conventions
 
-Per `CLAUDE.md`:
+The integration tests follow these rules:
 
 1. **CLI packages**: Test E2E using the CLI binary across all protocols
 2. **Non-CLI packages**: Test service layer API with positive, negative, and edge cases

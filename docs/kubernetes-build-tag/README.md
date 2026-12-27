@@ -1,11 +1,11 @@
 # Kubernetes build tag
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-17
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> The tag and its gate are on main. The CRI endpoint they gate is [planned](../kubernetes-cri/README.md).
 
 ## Scope
 
-One shared build tag, `kubernetes`, gates every Kubernetes-specific part of go-quicbaas: the CRI endpoint and its adapters. It is off by default; without it each gated entry point is a stub that returns a descriptive error. The unit model, key release, policy, image encryption and the SDN attachment are never behind it.
+One shared build tag, `kubernetes`, gates every Kubernetes-specific part of go-quicbaas: the CRI endpoint and its adapters, once they are built. It is off by default; without it each gated entry point is a stub that returns a descriptive error. The unit model, key release, policy, image encryption and the SDN attachment are never behind it.
 
 ## Acceptance
 
@@ -17,12 +17,12 @@ The CRI endpoint and every Kubernetes adapter compile only under the shared buil
 - `kubernetes.Require(component)` returns nil with the tag. Without it, it returns a `*kubernetes.NotBuiltError` that matches `kubernetes.ErrNotBuilt`. The error names the component and says how to build it in:
   `kubernetes: CRI endpoint is not compiled into this build: Kubernetes support is off by default; rebuild with -tags kubernetes (e.g. make build GO_BUILD_TAGS=kubernetes)`.
   An empty component name returns `kubernetes.ErrNoComponent` in both builds.
-- A Kubernetes component (the CRI endpoint of row `kubernetes-cri` is `kubernetes.ComponentCRI`) puts its real code, and every `k8s.io` import, in files tagged `kubernetes` under `pkg/kubernetes/`. Its `!kubernetes` stub calls `Require`.
+- A Kubernetes component puts its real code, and every `k8s.io` import, in files tagged `kubernetes` under `pkg/kubernetes/`. Its `!kubernetes` stub calls `Require`. The one component named so far is `kubernetes.ComponentCRI`, the planned CRI endpoint; no `k8s.io` import exists yet.
 - Building it in: `make build GO_BUILD_TAGS=kubernetes`. `BUILD_TAGS`, the default set of every shipped binary, never carries the tag.
 
 ## Enforcement
 
-- `pkg/kubernetes/tag_scope_test.go` walks every Go file in the repository. It fails if a file outside `pkg/kubernetes/` names the tag in a build constraint, negated or not. It also fails if a file outside `pkg/kubernetes/`, `cmd/` and this row's integration suite imports the gate. So the unit model, key release, policy and image encryption cannot be put behind the tag.
+- `pkg/kubernetes/tag_scope_test.go` walks every Go file in the repository. It fails if a file outside `pkg/kubernetes/` names the tag in a build constraint, negated or not. It also fails if a file outside `pkg/kubernetes/`, `cmd/` and the feature's integration suite imports the gate. So the unit model, key release, policy and image encryption cannot be put behind the tag.
 - The unit gate compiles both sides. `TEST_EXTRA_TAGS` carries `kubernetes`, so the maximal pass builds the tagged side. The minimal pass is built from `BUILD_TAGS`, so it builds the stubs.
 - `make integration-test-kubernetes-build-tag` (`test/integration/kubernetes_build_tag/`, no Docker) runs on the default `BUILD_TAGS` and checks four things:
   - `quicbaasd`, `quicbaas` and `quicbaas-git-sign` link no `k8s.io/` package.

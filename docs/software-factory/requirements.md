@@ -1,7 +1,7 @@
 # Software Factory — Requirements
 
-> **Status: NORMATIVE** · Last verified: 2026-10-14 against the handbook's
-> factory documents at `main` 5d88fd4
+> **Status: NORMATIVE** · Last verified: 2026-10-14 against the manual
+> factory
 > The requirements contract of the `software-factory` row of
 > [../SPEC.md](../SPEC.md). Conflicts with this document are defects.
 
@@ -79,10 +79,9 @@ factory.
 
 ### Placement & capacity
 
-The gates and values below are what the manual factory runs today (handbook
-`local-software-factory.md` §9 and §10). The owner's rulings on the account
-pool and the caps are open with the Company Agent. The factory holds every cap
-and threshold as configuration in qrdb, so a ruling changes a value, not code.
+The gates and values below are what the manual factory runs today. The account
+pool and the caps are not settled. The factory holds every cap and
+threshold as configuration in qrdb, so a decision changes a value, not code.
 
 | ID | Step | Performed today by | Frequency | Judgement needed | Class |
 |---|---|---|---|---|---|
@@ -222,39 +221,39 @@ links the existing design where there is one.
 
 | ID | Requirement | Covers | Designed in |
 |---|---|---|---|
-| SF-D-01 | The factory reads the open issues of every bound project from the forge, by webhook or poll, and records each one in qrdb with its labels, milestone, priority and claim. | SF-IT-01 | [triage.md](../sdlc/triage.md#which-issues-are-candidates) |
-| SF-D-02 | The factory reports every open issue that is not labelled, milestoned and `task:ready`. It never closes an issue itself. | SF-IT-02 | [triage.md](../sdlc/triage.md#triage-never-closes-an-issue) |
+| SF-D-01 | The factory reads the open issues of every bound project from the forge, by webhook or poll, and records each one in qrdb with its labels, milestone, priority and claim. | SF-IT-01 | [triage.md](../sdlc/engineering.md#which-issues-are-candidates) |
+| SF-D-02 | The factory reports every open issue that is not labelled, milestoned and `task:ready`. It never closes an issue itself. | SF-IT-02 | [triage.md](../sdlc/engineering.md#when-triage-closes-an-issue) |
 | SF-D-03 | The factory orders the ready queue by rule: release-blocker and release-candidate issues first, then priority label and milestone. An unmilestoned `priority:low` issue waits while a stuck PR or a due milestone has work. | SF-IT-04 | [../sdlc/architecture.md](../sdlc/architecture.md) |
-| SF-D-04 | The factory claims an issue with `task:in-progress` before any worker starts, and skips an issue that is already claimed. | SF-IT-05 | [autonomy-and-dispatch.md](../orchestration/autonomy-and-dispatch.md#the-claim-takes-the-task-off-the-queue) |
-| SF-D-05 | The factory renders the lane brief from the issue and the triage verdict, with no model turn: Objective, Context, Scope, Done when, Route and SPEC row. | SF-IT-07, SF-DA-03 | [prompt-sets.md](prompt-sets.md) |
+| SF-D-04 | The factory claims an issue with `task:in-progress` before any worker starts, and skips an issue that is already claimed. | SF-IT-05 | [autonomy-and-dispatch.md](../orchestration/engineering.md#the-claim-takes-the-task-off-the-queue) |
+| SF-D-05 | The factory renders the lane brief from the issue and the triage verdict, with no model turn: Objective, Context, Scope, Done when, Route and SPEC row. | SF-IT-07, SF-DA-03 | [prompt-sets.md](engineering.md#prompt-sets) |
 | SF-D-06 | The factory refuses to brief an issue that names neither a SPEC row nor relayed owner words, and puts the issue on the owner queue. | SF-DA-03, SF-OQ-02 | — |
-| SF-D-07 | The factory picks a lane's backend, model and effort from a routing table keyed on the issue's labels and size class. | SF-LN-01 | [agents.md](agents.md) |
-| SF-D-08 | The factory launches a lane as one container holding an isolated clone, one agent session and one per-lane code-intelligence server. The lane's container never pushes. | SF-LN-02 | [autonomy-and-dispatch.md](../orchestration/autonomy-and-dispatch.md) |
-| SF-D-09 | The factory starts the next ready issue within five minutes of a lane ending, while ready issues and capacity exist, and keeps at least three issues in flight. | SF-LN-03 | [admission-and-readiness.md](admission-and-readiness.md#admission) |
+| SF-D-07 | The factory picks a lane's backend, model and effort from a routing table keyed on the issue's labels and size class. | SF-LN-01 | [agents.md](engineering.md#agents) |
+| SF-D-08 | The factory launches a lane as one container holding an isolated clone, one agent session and one per-lane code-intelligence server. The lane's container never pushes. | SF-LN-02 | [autonomy-and-dispatch.md](../orchestration/engineering.md#autonomous-projects) |
+| SF-D-09 | The factory starts the next ready issue within five minutes of a lane ending, while ready issues and capacity exist, and keeps at least three issues in flight. | SF-LN-03 | [admission-and-readiness.md](architecture.md#admission) |
 | SF-D-10 | The factory classifies each lane as running, done, limited or stalled from its event log, and records the end reason: idle grace, session cap, limit or crash. | SF-LN-04 | [../accounts/architecture.md](../accounts/architecture.md#the-reaper-and-the-stall-detector) |
 | SF-D-11 | The factory restarts a stalled lane, and resumes a crashed lane from its fetched branch and ledger. It does neither by waking an agent. | SF-LN-05, SF-LN-06 | [../accounts/architecture.md](../accounts/architecture.md#recovery) |
 | SF-D-12 | The factory rolls a session at its context threshold once the ledger is written, and resumes the work from the ledger. | SF-LN-08 | [../sdlc/architecture.md](../sdlc/architecture.md#a-full-context-rolls-the-session-not-the-attempt) |
 | SF-D-13 | The factory deletes a lane's branch, container, clone and volumes only after three things: the stranded-work detector passes, the backup refs are verified, and the lane's records are retained. | SF-LN-10, SF-MR-05, SF-RT-02, SF-RT-04 | — |
-| SF-D-14 | Before each placement, the factory measures every build host: busy CPU with running lanes and CI jobs inside it, memory and CPU pressure, available and total memory, the lanes running and starting from every project, container disk use, and the 1- and 15-minute load. | SF-PL-01 | [admission-and-readiness.md](admission-and-readiness.md#fleet-capacity-two-sources-one-answer) |
-| SF-D-15 | The factory places a lane or a verify only on a host that passes the gates of SF-PL-02, plus any per-host load caps configured, and that is prepared, under its disk ceiling and not excluded. It chooses among eligible hosts by the configured policy: lowest committed share of cores by default, or a fixed order, or most headroom. | SF-PL-02, SF-PL-05 | [admission-and-readiness.md](admission-and-readiness.md#fleet-capacity-two-sources-one-answer) |
+| SF-D-14 | Before each placement, the factory measures every build host: busy CPU with running lanes and CI jobs inside it, memory and CPU pressure, available and total memory, the lanes running and starting from every project, container disk use, and the 1- and 15-minute load. | SF-PL-01 | [admission-and-readiness.md](architecture.md#fleet-capacity-two-sources-one-answer) |
+| SF-D-15 | The factory places a lane or a verify only on a host that passes the gates of SF-PL-02, plus any per-host load caps configured, and that is prepared, under its disk ceiling and not excluded. It chooses among eligible hosts by the configured policy: lowest committed share of cores by default, or a fixed order, or most headroom. | SF-PL-02, SF-PL-05 | [admission-and-readiness.md](architecture.md#fleet-capacity-two-sources-one-answer) |
 | SF-D-16 | The factory serializes placement per host, so two concurrent decisions never both take the last capacity on one host. A placed lane counts against the host's lane cap, committed CPU and memory from the moment it is placed until its own load shows in the host's measurements. The factory holds a placed slot until the lane reports in, and expires the reservation after its lease. | SF-PL-03 | [../accounts/architecture.md](../accounts/architecture.md#reservations) |
-| SF-D-17 | The factory parks a lane that no host can take, and readmits it when a host measurement changes. | SF-PL-04 | [admission-and-readiness.md](admission-and-readiness.md#parking-not-waiting) |
+| SF-D-17 | The factory parks a lane that no host can take, and readmits it when a host measurement changes. | SF-PL-04 | [admission-and-readiness.md](architecture.md#parking-not-waiting) |
 | SF-D-18 | The factory prepares a new host only after the owner's approval is recorded, and only by starting a container through the fleet node daemon. | SF-PL-06 | [../agent-fleet/architecture.md](../agent-fleet/architecture.md) |
-| SF-D-19 | When a lane or verify ends, the factory trims the project's shared build cache to three quarters of its ceiling, sparing entries used in the last 120 minutes. | SF-PL-07 | [storage-tiers.md](storage-tiers.md) |
+| SF-D-19 | When a lane or verify ends, the factory trims the project's shared build cache to three quarters of its ceiling, sparing entries used in the last 120 minutes. | SF-PL-07 | [storage-tiers.md](architecture.md#workspace-storage-tiers) |
 | SF-D-20 | The factory verifies a finished lane in the toolchain image on a build host. The checks are signatures against the key the forge publishes, the agent identity as author, no tool-attribution trailers, a clean merge into main, and the gates: lint, vet across build tags, build, race tests, coverage as CI measures it, coded sentinels and the feature integration targets. It keeps one log per gate. | SF-VG-01, SF-VG-02, SF-VG-03, SF-VG-04 | [../sdlc/architecture.md](../sdlc/architecture.md#verification-judges-the-merge-result-not-the-branch-tree) |
-| SF-D-21 | The factory puts the `code-review` label on a change that touches a security-review path or tags a release, and on no other change. | SF-IT-05, SF-VG-05 | [../sdlc/review.md](../sdlc/review.md) |
-| SF-D-22 | The factory lands every verified lane of an epic on the epic's one PR from `issue/<n>-<slug>`, opening the PR once and rewriting its body after; it creates no `train/` branch. A member PR found beside its epic PR is folded into the epic branch and closed with a pointer to the epic PR. | SF-TR-01 | [../sdlc/merge-train.md](../sdlc/merge-train.md#the-epic-pull-request) |
-| SF-D-23 | The factory keeps at most the repository's own cap of non-draft PRs open; drafts never count, and a cap of zero or less is refused and holds every PR draft (fail closed). A PR past the cap stays draft, and verified work waits in its branch. | SF-TR-01 | [../sdlc/merge-train.md](../sdlc/merge-train.md#the-open-pr-cap) |
-| SF-D-24 | The factory merges one branch into another (a member PR's branch into its epic branch) signed and no-fast-forward, never by a rewrite; a conflict refuses the merge and writes nothing. It refuses to open the epic PR unless a backup ref holds the head. | SF-TR-03, SF-RT-02 | [../sdlc/merge-train.md](../sdlc/merge-train.md#building) |
-| SF-D-25 | The factory opens the epic PR with the Closes lines, the docs files changed and the open questions in its body. It labels the PR `task:ready`, inherits `code-review` from its issues, keeps it draft until it is labelled, and never force-pushes. | SF-TR-05 | [../sdlc/merge-train.md](../sdlc/merge-train.md#the-epic-pull-request) |
-| SF-D-26 | On every pass, the factory arms native auto-merge on qualifying PRs and holds `code-review` PRs until they are approved. | SF-TR-06 | [../sdlc/merge-train.md](../sdlc/merge-train.md#landing) |
-| SF-D-27 | The factory updates a behind or conflicting branch by merging main into it, never by rebase. It wakes an agent only when that merge conflicts. | SF-TR-07 | [../sdlc/merge-train.md](../sdlc/merge-train.md#restart) |
-| SF-D-28 | The factory requests a review when the preconditions hold: the label, the base merged in, the claim held and CI green on the head. It re-requests review after any push that makes an approval stale. It never lets the author identity approve. | SF-RV-01, SF-RV-05, SF-RV-07 | [../sdlc/review.md](../sdlc/review.md) |
-| SF-D-29 | The factory tracks every REQUEST_CHANGES. It wakes the review-response worker at once, marks the PR as a defect when it is unanswered at 24 hours, and puts the PR on the owner queue after 3 rounds. | SF-RV-03, SF-RV-06 | [../sdlc/review.md](../sdlc/review.md) |
-| SF-D-30 | The factory follows the required check on every train head. It treats a long pending run as a queue (no re-push, re-run or cancel) and a cancelled run as no verdict. | SF-CI-01, SF-CI-02 | [ci-failure-classification.md](../sdlc/ci-failure-classification.md#the-verdicts) |
-| SF-D-31 | The factory classifies a red run by signature. It re-runs only the failed jobs of a known infrastructure failure, within the re-run budget. For a code failure it wakes a fix worker in time to answer within 1 hour. | SF-CI-03 | [ci-failure-classification.md](../sdlc/ci-failure-classification.md#the-re-run-budget) |
+| SF-D-21 | The factory puts the `code-review` label on a change that touches a security-review path or tags a release, and on no other change. | SF-IT-05, SF-VG-05 | [../sdlc/review.md](../sdlc/engineering.md#review) |
+| SF-D-22 | The factory lands every verified lane of an epic on the epic's one PR from `issue/<n>-<slug>`, opening the PR once and rewriting its body after; it creates no `train/` branch. A member PR found beside its epic PR is folded into the epic branch and closed with a pointer to the epic PR. | SF-TR-01 | [../sdlc/merge-train.md](../sdlc/architecture.md#the-epic-pull-request) |
+| SF-D-23 | The factory keeps at most the repository's own cap of non-draft PRs open; drafts never count, and a cap of zero or less is refused and holds every PR draft (fail closed). A PR past the cap stays draft, and verified work waits in its branch. | SF-TR-01 | [../sdlc/merge-train.md](../sdlc/architecture.md#the-open-pr-cap) |
+| SF-D-24 | The factory merges one branch into another (a member PR's branch into its epic branch) signed and no-fast-forward, never by a rewrite; a conflict refuses the merge and writes nothing. It refuses to open the epic PR unless a backup ref holds the head. | SF-TR-03, SF-RT-02 | [../sdlc/merge-train.md](../sdlc/architecture.md#building) |
+| SF-D-25 | The factory opens the epic PR with the Closes lines, the docs files changed and the open questions in its body. It labels the PR `task:ready`, inherits `code-review` from its issues, keeps it draft until it is labelled, and never force-pushes. | SF-TR-05 | [../sdlc/merge-train.md](../sdlc/architecture.md#the-epic-pull-request) |
+| SF-D-26 | On every pass, the factory arms native auto-merge on qualifying PRs and holds `code-review` PRs until they are approved. | SF-TR-06 | [../sdlc/merge-train.md](../sdlc/architecture.md#landing) |
+| SF-D-27 | The factory updates a behind or conflicting branch by merging main into it, never by rebase. It wakes an agent only when that merge conflicts. | SF-TR-07 | [../sdlc/merge-train.md](../sdlc/architecture.md#restart) |
+| SF-D-28 | The factory requests a review when the preconditions hold: the label, the base merged in, the claim held and CI green on the head. It re-requests review after any push that makes an approval stale. It never lets the author identity approve. | SF-RV-01, SF-RV-05, SF-RV-07 | [../sdlc/review.md](../sdlc/engineering.md#review) |
+| SF-D-29 | The factory tracks every REQUEST_CHANGES. It wakes the review-response worker at once, marks the PR as a defect when it is unanswered at 24 hours, and puts the PR on the owner queue after 3 rounds. | SF-RV-03, SF-RV-06 | [../sdlc/review.md](../sdlc/engineering.md#review) |
+| SF-D-30 | The factory follows the required check on every train head. It treats a long pending run as a queue (no re-push, re-run or cancel) and a cancelled run as no verdict. | SF-CI-01, SF-CI-02 | [ci-failure-classification.md](../sdlc/architecture.md#the-verdicts) |
+| SF-D-31 | The factory classifies a red run by signature. It re-runs only the failed jobs of a known infrastructure failure, within the re-run budget. For a code failure it wakes a fix worker in time to answer within 1 hour. | SF-CI-03 | [ci-failure-classification.md](../sdlc/architecture.md#the-re-run-budget) |
 | SF-D-32 | The factory dispatches the batch suites on main after each merge. It files one issue per distinct real finding, deduplicated against the open issues by test and signature. | SF-CI-05, SF-CI-06 | — |
-| SF-D-33 | The factory arms auto-merge and the merge queue on a PR only when it is open, its required check is green on the head, its approval is current on a `code-review` PR, and no REQUEST_CHANGES stands. The merge queue merges; the factory never merges. PRs enter the queue critical-path rows first, then by PR number. | SF-MR-01, SF-MR-02, SF-MR-04 | [../sdlc/merge-train.md](../sdlc/merge-train.md#landing) |
+| SF-D-33 | The factory arms auto-merge and the merge queue on a PR only when it is open, its required check is green on the head, its approval is current on a `code-review` PR, and no REQUEST_CHANGES stands. The merge queue merges; the factory never merges. PRs enter the queue critical-path rows first, then by PR number. | SF-MR-01, SF-MR-02, SF-MR-04 | [../sdlc/merge-train.md](../sdlc/architecture.md#landing) |
 | SF-D-34 | After each merge, the factory fast-forwards its mirror of main, confirms the closed issues and releases the claim. | SF-MR-03, SF-MR-06 | [../sdlc/architecture.md](../sdlc/architecture.md#outcomes-every-way-a-task-stops-and-what-reaches-the-issue) |
 | SF-D-35 | The factory tags a release on a green main when the release gate is met, then runs the post-tag consumer check. | SF-MR-07 | — |
 | SF-D-36 | The factory keeps each account's 5-hour and 7-day usage and reset times in qrdb. | SF-AC-01 | [../accounts/architecture.md](../accounts/architecture.md#the-consumption-ledger) |
@@ -271,13 +270,12 @@ links the existing design where there is one.
 | SF-D-47 | The factory refuses a PR that adds an internal host name, address or home path to a feature folder, or a feature doc without its status banner. | SF-DA-05 | — |
 | SF-D-48 | The factory refuses to file an issue about a cross-project feature until a row with the same name exists in both projects' SPECs. | SF-DA-06 | — |
 | SF-D-49 | The factory keeps the owner queue in qrdb. Each question is numbered and holds its options, the reversible choice in force, its relay path and its answer. The factory keeps working on the reversible choice. When an answer picks a listed option, it applies the answer with no model turn. | SF-OQ-02, SF-OQ-03 | — |
-| SF-D-50 | Before a lane is cleaned, the factory retains the lane's transcript, ledger, end reason and gate logs with the lane record. It ages them out by policy. | SF-RT-01, SF-RT-03, SF-RT-05 | [storage-tiers.md](storage-tiers.md) |
+| SF-D-50 | Before a lane is cleaned, the factory retains the lane's transcript, ledger, end reason and gate logs with the lane record. It ages them out by policy. | SF-RT-01, SF-RT-03, SF-RT-05 | [storage-tiers.md](architecture.md#workspace-storage-tiers) |
 
 ### Scripts these requirements replace
 
-The handbook's SDLC automation reference (`software/docs/20`) lists the
-factory scripts with no go-quicbaas replacement mapped yet. These rows map
-them.
+These rows map the scripts of the manual factory to the requirements that
+replace them.
 
 | Script | Replaced by |
 |---|---|
@@ -293,18 +291,18 @@ below hold for every wake.
 
 | ID | Requirement | Designed in |
 |---|---|---|
-| SF-A-01 | Every wake is a task with a typed input record and a typed output record. The factory reads the result from structure, never from prose. An output that is not a valid record is asked for once more, and after that the task is parked. | [triage.md](../sdlc/triage.md#the-verdict-is-read-from-structure-never-from-prose), [review.md](../sdlc/review.md#a-reply-that-stated-no-verdict-is-asked-once-more-for-one) |
-| SF-A-02 | A wake's input is the smallest context that decides its question: the records its row names, the fleet snapshot rather than transcripts, and log excerpts within the log budget. The worker's tools are cut down to what its output needs. | [ci-failure-classification.md](../sdlc/ci-failure-classification.md#two-log-budgets) |
-| SF-A-03 | Every wake runs under its role's spend window and its turn cap. A wake that reaches either ends with its outcome recorded and is not re-run automatically. | [agents.md](agents.md#spend-limits), [../sdlc/architecture.md](../sdlc/architecture.md#why-budget_exhausted-cannot-be-readmitted) |
-| SF-A-04 | No timer wakes an agent. Every wake is recorded with the event that triggered it. | [triage.md](../sdlc/triage.md#what-wakes-it) |
-| SF-A-05 | No agent's instructions ask it to do deterministic work. The factory does that work, and the prompt does not mention it. | [prompt-sets.md](prompt-sets.md#offloadable-work-what-we-are-still-paying-a-model-to-do) |
+| SF-A-01 | Every wake is a task with a typed input record and a typed output record. The factory reads the result from structure, never from prose. An output that is not a valid record is asked for once more, and after that the task is parked. | [triage.md](../sdlc/engineering.md#the-verdict-is-read-from-structure-never-from-prose), [review.md](../sdlc/engineering.md#a-reply-that-stated-no-verdict-is-asked-once-more-for-one) |
+| SF-A-02 | A wake's input is the smallest context that decides its question: the records its row names, the fleet snapshot rather than transcripts, and log excerpts within the log budget. The worker's tools are cut down to what its output needs. | [ci-failure-classification.md](../sdlc/architecture.md#two-log-budgets) |
+| SF-A-03 | Every wake runs under its role's spend window and its turn cap. A wake that reaches either ends with its outcome recorded and is not re-run automatically. | [agents.md](engineering.md#spend-limits), [../sdlc/architecture.md](../sdlc/architecture.md#why-budget_exhausted-cannot-be-readmitted) |
+| SF-A-04 | No timer wakes an agent. Every wake is recorded with the event that triggered it. | [triage.md](../sdlc/engineering.md#what-wakes-it) |
+| SF-A-05 | No agent's instructions ask it to do deterministic work. The factory does that work, and the prompt does not mention it. | [prompt-sets.md](engineering.md#step-inventory) |
 
 | ID | Worker | Woken when | Input context | Output | Budget or cap | Covers |
 |---|---|---|---|---|---|---|
-| SF-A-06 | Triage | A candidate issue is new, or has changed since its last verdict | The issue's title, body, labels and milestone; the SPEC row it names; the IDs of its cluster | `ready`, `not ready` with the missing fields, or `split` with child slices (objective, scope, done when, SPEC row) | Triage bounding: one per project, off the worker budget ([triage.md](../sdlc/triage.md#bounding-one-per-project-and-off-the-worker-budget)) | SF-IT-03, SF-IT-06 |
+| SF-A-06 | Triage | A candidate issue is new, or has changed since its last verdict | The issue's title, body, labels and milestone; the SPEC row it names; the IDs of its cluster | `ready`, `not ready` with the missing fields, or `split` with child slices (objective, scope, done when, SPEC row) | Triage bounding: one per project, off the worker budget ([triage.md](../sdlc/engineering.md#bounding-one-per-project-and-off-the-worker-budget)) | SF-IT-03, SF-IT-06 |
 | SF-A-07 | Coding | A ready, claimed issue has a host and an account | The rendered brief, the checked-out branch, and the ledger on a resume | Signed commits on the branch, the ledger and the turn outcome. No push and no PR | One slice per session; more than about 300 turns means split; the 6-hour session cap; the role's spend window | SF-LN-09, SF-DA-04 |
 | SF-A-08 | Fix | A failed gate, or a CI code-failure verdict | The failing gate's or job's log excerpt within the log budget, the diff and the brief | Fix commits on the same branch or train, or a written cause | The role's spend window. A red PR is answered within 1 hour | SF-VG-06, SF-CI-04 |
-| SF-A-09 | Review | The review preconditions hold on a new head | The diff against base, the changed-file list, the issue's done-when, and the conventions that no lint rule checks | APPROVED, or REQUEST_CHANGES with inline findings | One review job per PR at a time; the reviewer seat's spend window; the independence rule ([agents.md](agents.md#failover)) | SF-RV-02 |
+| SF-A-09 | Review | The review preconditions hold on a new head | The diff against base, the changed-file list, the issue's done-when, and the conventions that no lint rule checks | APPROVED, or REQUEST_CHANGES with inline findings | One review job per PR at a time; the reviewer seat's spend window; the independence rule ([agents.md](engineering.md#failover)) | SF-RV-02 |
 | SF-A-10 | Review response | A REQUEST_CHANGES verdict | The findings, the lines they cite and the brief | For each finding: accept (it becomes a fix task) or a rebuttal | 3 rounds; answered within 2 hours | SF-RV-04 |
 | SF-A-11 | Conflict resolution | Merging main into a branch, or a lane into a train, conflicts | The conflicting hunks with both sides, and both lanes' briefs | A merge commit that resolves the conflict, or a re-slice verdict | The role's spend window | SF-TR-04 |
 | SF-A-12 | Lane recovery | The restart and resume rules of SF-D-11 are used up for a lane | The lane's ledger, its end reasons and its gate results | `resume`, `re-slice` or `abandon`, with a reason | The role's spend window | SF-LN-07 |
@@ -314,7 +312,6 @@ below hold for every wake.
 
 ## Token cost
 
-The token cost of each step comes from the Software Department's step
-inventory, which it builds from its lane ledgers. When the department supplies
-that inventory, the cost becomes a column of the step inventory. This document
-states no cost figures until then.
+The token cost of each step comes from a step inventory built from the lane
+ledgers. When that inventory exists, the cost becomes a column of the
+step inventory. This document states no cost figures until then.

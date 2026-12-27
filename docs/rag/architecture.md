@@ -1,216 +1,57 @@
 # RAG — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Design, component boundaries and data flow. Feature folder: `docs/rag/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-## Overview
+How a question becomes context for a language model. QuicBaaS returns the context;
+it does not call the model that writes the answer.
 
-The RAG pipeline follows a modular design with clear separation between components. Adapters bridge implementation details to pipeline interfaces.
+## Data flow of a query
 
-```
-Query -> QueryHandler -> VectorSearcher -> Ranker -> ContextBuilder -> Response
-           |                |                |            |
-           v                v                v            v
-       Embedding        IVF Index      HybridRanker    Builder
-       Provider                        (BM25 + RRF)   (Templates)
-```
+1. A transport checks `rag:query` and calls `pkg/rag/ragservice`, the one
+   implementation behind every transport.
+2. The [Ollama service](../ollama/architecture.md) embeds the question.
+3. The [vector service](../vector/architecture.md) returns the nearest vectors of the
+   namespace.
+4. Each distance becomes a similarity, and hits below `min_score` are dropped.
+5. The builder in `pkg/rag/context` formats the hits with a template and cuts them
+   to the token limit.
 
-## Pipeline Components
+There is no keyword search and no reranking in this path. `BuildContext` runs only
+step 5, on results that the caller sends.
 
-### 1. Query Handler
+## Boundaries
 
-Processes incoming queries and generates embeddings.
+| Part | Role |
+|---|---|
+| `pkg/rag/ragservice` | Query and context, for every transport |
+| `pkg/rag/context` | Templates, citations, token limit |
+| `pkg/api/mcp` | The tools that index files on the server |
+| `pkg/rag` (`System`) | A pipeline with BM25, rank fusion, a query cache and a circuit breaker, for Go programs that import the package |
+| `pkg/rag/indexing`, `watcher`, `chunking` | A library that watches a folder and indexes it; the server does not start it |
+| go-qrdb | Vector storage, and a second RAG service that stores whole documents |
 
-```go
-type QueryHandler interface {
-    Process(ctx context.Context, query string) (*ProcessedQuery, error)
-    Close() error
-}
+The server creates a `System` when `rag.enabled` is set, but no transport calls it.
+Its settings therefore do not change a query.
 
-type ProcessedQuery struct {
-    Original   string
-    Cleaned    string
-    Embedding  []float32
-    Intent     string
-    CacheHit   bool
-    CachedResp *QueryResponse
-}
-```
+## Two embedding paths
 
-### 2. Vector Searcher
+A query is embedded by Ollama. The index tools and the reindex route use the
+default provider of the [embedding service](../embeddings/architecture.md). Both must
+use the same model, or the distances mean nothing.
 
-Performs similarity search against the vector index.
+## Trust boundaries
 
-```go
-type VectorSearcher interface {
-    Search(ctx context.Context, embedding []float32, opts SearchOptions) ([]Result, error)
-    Close() error
-}
+- Queries see only the vectors of the caller's tenant, as the vector service gives
+  them.
+- The index tools read files with the rights of the server. `rag.ingest_root`
+  confines them, symbolic links included; without it they are refused.
+- Stored text goes into the context unchanged. Treat it as data from its author,
+  not as instructions.
+- Question and text go to the embedding provider.
 
-type SearchOptions struct {
-    TopK      int
-    MinScore  float32
-    Namespace string
-    Filters   map[string]interface{}
-}
-```
+## go-qrdb's RAG service on this server
 
-### 3. Ranker
-
-Ranks and fuses results from multiple sources.
-
-```go
-type Ranker interface {
-    Rank(ctx context.Context, query string, vectorResults, keywordResults []Result) ([]Result, error)
-    Close() error
-}
-```
-
-The `HybridRanker` implementation provides:
-- **BM25 Scoring**: Term frequency-inverse document frequency scoring
-- **RRF Fusion**: Reciprocal Rank Fusion combining vector and keyword results
-- **Reranking**: Optional cross-encoder reranking for improved relevance
-
-### 4. Context Builder
-
-Builds LLM-ready context from ranked results.
-
-```go
-type ContextBuilder interface {
-    Build(ctx context.Context, results []Result, opts ContextOptions) (*BuiltContext, error)
-    Close() error
-}
-
-type BuiltContext struct {
-    Content   string
-    Tokens    int
-    Truncated bool
-}
-```
-
-## Adapter Pattern
-
-Adapters bridge internal implementations to pipeline interfaces:
-
-```
-pipeline.Ranker         <-- RankerAdapter         <-- ranking.HybridRanker
-pipeline.ContextBuilder <-- ContextBuilderAdapter <-- context.Builder
-```
-
-### RankerAdapter
-
-Converts between `pipeline.Result` and `ranking.Result` types:
-
-```go
-adapter, err := adapters.NewRankerAdapter(hybridRanker,
-    adapters.WithRankerConfig(&adapters.RankerConfig{
-        EnableHybrid:  true,
-        VectorWeight:  0.7,
-        KeywordWeight: 0.3,
-    }),
-)
-```
-
-### ContextBuilderAdapter
-
-Converts between `pipeline.Result` and `context.Result` types:
-
-```go
-adapter, err := adapters.NewContextBuilderAdapter(builder,
-    adapters.WithContextBuilderConfig(&adapters.ContextBuilderConfig{
-        DefaultMaxTokens: 8000,
-        DefaultTemplate:  ragcontext.TemplateMarkdown,
-        IncludeCitations: true,
-    }),
-)
-```
-
-## Data Flow
-
-### Query Execution
-
-```
-1. Query received
-   |
-2. QueryHandler.Process()
-   - Clean query text
-   - Generate embedding via Provider.Embed()
-   - Check cache (optional)
-   |
-3. VectorSearcher.Search()
-   - Search IVF index with embedding
-   - Apply filters and score threshold
-   |
-4. Ranker.Rank()
-   - Score with BM25
-   - Fuse with RRF (if hybrid enabled)
-   - Rerank top-K (if enabled)
-   |
-5. ContextBuilder.Build()
-   - Format results with template
-   - Truncate to token limit
-   - Add citations
-   |
-6. Return QueryResponse
-```
-
-### Indexing Flow
-
-```
-1. Content received
-   |
-2. Provider.Embed()
-   - Generate embedding vector
-   |
-3. VectorIndex.Add()
-   - Store vector with metadata
-   |
-4. Return success
-```
-
-## Resilience
-
-### Circuit Breaker
-
-Protects against cascading failures:
-
-```go
-type CircuitBreaker struct {
-    threshold int           // Failures before opening
-    timeout   time.Duration // Time before half-open
-    state     atomic.Value  // closed/open/half-open
-}
-```
-
-States:
-- **Closed**: Normal operation, counting failures
-- **Open**: Rejecting requests after threshold exceeded
-- **Half-Open**: Testing with limited requests after timeout
-
-### Concurrency Control
-
-Semaphore limits concurrent queries:
-
-```go
-semaphore := make(chan struct{}, config.MaxConcurrentQueries)
-
-select {
-case semaphore <- struct{}{}:
-    defer func() { <-semaphore }()
-    // Execute query
-case <-ctx.Done():
-    return nil, ErrQueryTimeout
-}
-```
-
-## Metrics
-
-Built-in observability:
-
-| Metric | Description |
-|--------|-------------|
-| `queries_total` | Total queries processed |
-| `query_latency` | Query processing time |
-| `cache_hits` | Cache hit count |
-| `errors_total` | Error count by type |
-| `avg_relevance` | Average result relevance |
+The server builds it over its own embedding service. Each document lives in the
+database of the caller's tenant. A lease per document keeps two writers apart. A
+cluster refuses writes, because go-qrdb cannot yet check that lease in the same
+step as the write.

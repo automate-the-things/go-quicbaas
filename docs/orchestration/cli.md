@@ -1,33 +1,36 @@
 # Orchestration — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
-> Every verb and flag of the orchestration engine's command groups, with
-> runnable examples: `quicbaas orchestrator`. The `quicbaas fleet` group is in
-> [../agent-fleet/cli.md](../agent-fleet/cli.md). Feature folder:
-> `docs/orchestration/`. Conflicts with this document are defects.
-
-Complete reference for QuicBaaS orchestration commands. All commands use the SDK client with multi-protocol support (gRPC, REST, QUIC, Unix, MCP).
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Every verb and flag of `quicbaas orchestrator`, and of the `quicbaas agents`
+> group. Feature folder: `docs/orchestration/`.
 
 ## Output Formats
 
-All commands support `--output` flag with values: `table` (default), `json`, `yaml`.
+`quicbaas orchestrator` and `quicbaas agents` take `--output` with `table`
+(default), `json` or `yaml`. `agents` also has the short form `-o`.
+`orchestrator inference` and `orchestrator attach` have their own formats,
+described with the command.
 
-```bash
-quicbaas orchestrator <command> --output json
-quicbaas fleet <command> --output yaml
-```
+A command exits with 0 on success and 1 on any error.
 
 ## Global Flags
 
-- `--tenant <tenant>` - Tenant ID (default: "default")
-- `--output <format>` - Output format: json, yaml, table (default: table)
-- `--timeout <duration>` - Command timeout (default: 30s)
+| Flag | Default | Meaning |
+|---|---|---|
+| `--tenant <id>` | `system` | Tenant ID |
+| `--timeout <duration>` | `30s` | Command timeout |
+| `--transport <name>` | `unix` | `grpc`, `rest`, `quic`, `unix`, `mcp` or `embedded` |
+| `--address <addr>` | the server's Unix socket | Server address for the chosen transport |
+| `--tls`, `--tls-ca`, `--tls-cert`, `--tls-key` | off, empty | TLS and mutual TLS |
+
+`--transport quic` is REST over HTTP/3: give it the server's REST address, and
+TLS. See [api.md](api.md#transports).
 
 ## Paging, Sorting and Search
 
-Every server-backed list command — `orchestrator job list`, `orchestrator task
+The server-backed list commands — `orchestrator job list`, `orchestrator task
 list`, `orchestrator sessions`, `fleet list`, `project list` and `account
-list` — reads one page at a time and takes the same flags, which map onto the
+list` — read one page at a time and take the same flags, which map onto the
 list endpoints' `limit`, `offset`, `sort` and `q` parameters
 ([api.md](api.md)):
 
@@ -61,9 +64,12 @@ server, and takes none of these flags.
 
 ### orchestrator run
 
-Start an autonomous orchestration control loop. Decomposes a task, schedules work items, assigns agents, executes work, and reviews results. The control loop runs server-side and jobs continue running independently of the CLI -- disconnecting or timing out does not cancel the job.
+Start an orchestration job and follow it. The job runs on the server.
 
-The CLI auto-subscribes to real-time event streaming via `SubscribeJobEvents`. Events (state transitions, task progress, agent output) are displayed as they occur. If the event stream is unavailable, the CLI falls back to polling at `--poll-interval`.
+The command subscribes to the job's events and prints them as they occur. It
+also reads the job's status every `--poll-interval`, and exits when the job is
+completed or failed. Ctrl+C cancels the job. A client that is killed or loses
+its connection does not stop it.
 
 ```bash
 quicbaas orchestrator run "Build a tic-tac-toe game"
@@ -78,23 +84,21 @@ Arguments:
 - `<description>` - Task description (required)
 
 Flags:
-- `--lead <ref>` - The [Agent or pool](../software-factory/agents.md) the lead runs as:
+- `--lead <ref>` - The [Agent or pool](../software-factory/engineering.md#agents) the lead runs as:
   `<agent-id>`, `agent:<id>` or `pool:<id>`. The default is the project's
   default lead.
 - `--project <id>` - Project ID to scope the job
 - `--workflow <name>` - Use a built-in workflow by name (e.g., software-dev)
 - `--workflow-file <path>` - Path to a custom workflow YAML file
 - `--max-iterations <int>` - Maximum re-delegation iterations (default: 10)
-- `--poll-interval <duration>` - Interval between status polls (default: 5s)
+- `--poll-interval <duration>` - Interval between status reads (default: 5s)
 - `--runner <name>` - Job runner driving the job's states (default:
-  `workflow`); see [job-runners.md](job-runners.md)
+  `workflow`); see [engineering.md](engineering.md#job-runners)
 - `--verbosity <level>` - Display verbosity: `info` (default), `verbose` or
   `debug`
 - `--prompt-append <text>` / `--prompt-append-file <path>` - Prompt material
   appended to every session the job spawns, the lead's included. `-` reads
-  stdin. At most 64 KiB. See [agents.md](../software-factory/agents.md#run-time-prompt-material).
-
-Press Ctrl+C to cancel a running job.
+  stdin. At most 64 KiB. See [agents.md](../software-factory/engineering.md#run-time-prompt-material).
 
 ### orchestrator job status
 
@@ -126,6 +130,21 @@ Flags (plus the [paging flags](#paging-sorting-and-search)):
   The server applies the narrowing; see
   [../accounts/architecture.md](../accounts/architecture.md#reading-the-attempt-history-back).
 
+### orchestrator job events
+
+Follow the events of a running job.
+
+```bash
+quicbaas orchestrator job events job_abc123
+quicbaas orchestrator job events job_abc123 --verbosity debug
+```
+
+Flags:
+- `--verbosity <level>` - `info`, `verbose` (default) or `debug`
+
+With `--output json` or `yaml` the command prints the job's status instead of
+its events.
+
 ### orchestrator job cancel
 
 Cancel a running orchestration job.
@@ -143,9 +162,9 @@ Arguments:
 
 `quicbaas agents list|get|create -f|update <id> -f|delete|used-by` and
 `quicbaas agents pools list|get|create -f|update <id> -f|delete|used-by`
-manage the tenant's [Agents and pools](../software-factory/agents.md). Definitions are YAML or
+manage the tenant's [Agents and pools](../software-factory/engineering.md#agents). Definitions are YAML or
 JSON. Deleting an Agent or pool that something still references is refused,
-and the refusal lists every user.
+and the refusal lists every user. `create` and `update` need `-f`/`--file`.
 
 ## Workflow Management
 
@@ -183,7 +202,7 @@ settings are documented in
 
 ### orchestrator health
 
-Check orchestrator health and all active sessions.
+Check orchestrator health.
 
 ```bash
 quicbaas orchestrator health
@@ -194,7 +213,6 @@ Response (table format):
 ```
 Healthy:        true
 Status:         ready
-Timestamp:      2026-03-31T14:22:00Z
 
 COMPONENT       STATUS
 sessions        healthy
@@ -203,7 +221,7 @@ backends        healthy
 
 ### orchestrator backends
 
-List available agent backends and their capabilities.
+List the agent backends. JSON and YAML output add their capabilities.
 
 ```bash
 quicbaas orchestrator backends
@@ -212,13 +230,11 @@ quicbaas orchestrator backends --output json
 
 Response (table format):
 ```
-NAME        TYPE        KIND            STATUS      AVAILABLE
-claude      acp         agent           running     true
-codex       acp         agent           running     true
-opencode    acp         agent           running     true
-ollama      ollama      model_server    running     true
+NAME        TYPE        STATUS      AVAILABLE
+claude      acp         running     true
+ollama      ollama      running     true
 
-Total: 4 backends
+Total: 2 backends
 ```
 
 ---
@@ -227,7 +243,7 @@ Total: 4 backends
 
 ### orchestrator spawn
 
-Create a persistent agent session from a tenant [Agent or pool](../software-factory/agents.md),
+Create a persistent agent session from a tenant [Agent or pool](../software-factory/engineering.md#agents),
 or on a raw backend.
 
 ```bash
@@ -236,16 +252,17 @@ quicbaas orchestrator spawn --pool reviewers --role review
 quicbaas orchestrator spawn --backend claude
 quicbaas orchestrator spawn --backend ollama --model llama3
 quicbaas orchestrator spawn --backend claude --project proj_123
-quicbaas orchestrator spawn --backend claude --system-prompt "You are a Go expert"
 quicbaas orchestrator spawn --agent claude-coder --prompt-append-file ./context.md
 ```
 
 Flags:
 - `--agent <id>` / `--pool <id>` / `--backend <name>` - Exactly one is
   required. A pool fails over along its Agents.
-- `--role <role>` - The slot the session fills; an Agent must declare it
+- `--role <role>` - The slot the session fills; an Agent must declare it.
+  `general`, `coding`, `review`, `triage`, `lead` or `project_manager`
 - `--model <model>` - Model identifier, used with `--backend` only
-- `--system-prompt <text>` - Custom system prompt
+- `--system-prompt <text>` - Accepted, but not sent to the server. Use
+  `--prompt-append`
 - `--prompt-append <text>` / `--prompt-append-file <path>` - Prompt material
   appended after the session's resolved prompt. `-` reads stdin. At most
   64 KiB.
@@ -283,7 +300,8 @@ Container ID:   container_xyz789
 
 ### orchestrator rotate-account
 
-Move a running session onto a different pooled provider account. See
+Move a running session onto a different pooled provider account. Flags:
+`--reason`, `--hold-outgoing` and `--available-at`. See
 [../accounts/cli.md](../accounts/cli.md#quicbaas-orchestrator-rotate-account).
 
 ### orchestrator prompt
@@ -293,7 +311,7 @@ Send a prompt to an active agent session and stream the agent's response.
 The turn itself is asynchronous — the server accepts it and runs it in the
 background, because a real agent turn outlasts any request timeout. The CLI then
 attaches to the session's event stream so the command still reads as a
-synchronous conversation. See Asynchronous Agent Turns.
+synchronous conversation.
 
 ```bash
 quicbaas orchestrator prompt sess_abc123 "Write unit tests for auth handler"
@@ -363,8 +381,8 @@ Session ID:     sess_abc123
 Backend:        claude
 Status:         idle
 Container ID:   container_xyz789
-Created:        2026-03-31T14:20:00Z
-Last Active:    2026-03-31T14:22:30Z
+Created:        2030-01-15T14:20:00Z
+Last Active:    2030-01-15T14:22:30Z
 ```
 
 ### orchestrator close
@@ -400,8 +418,8 @@ quicbaas orchestrator sessions --all
 Response (table format):
 ```
 SESSION ID          BACKEND     STATUS      LAST ACTIVE
-sess_abc123         claude      idle        2026-03-31T14:22:30Z
-sess_def456         ollama      active      2026-03-31T14:23:15Z
+sess_abc123         claude      idle        2030-01-15T14:22:30Z
+sess_def456         ollama      active      2030-01-15T14:23:15Z
 Showing 1–2 of 2.
 ```
 
@@ -424,6 +442,9 @@ Flags:
 - `--description <text>` - Task description
 - `--team <name>` - Team name
 - `--assigned-to <agentID>` - Assign to specific agent
+- `--auto-spawn` - Dispatch a one-shot job at once on the best-matching agent
+- `--backend <name>` - Restrict auto-spawn to this backend
+- `--gpu` - Restrict auto-spawn to agents with a GPU
 - `--prompt-append <text>` / `--prompt-append-file <path>` - Prompt material
   every attempt at the task carries to the sessions it spawns (the worker's,
   for a module runner). `-` reads stdin. At most 64 KiB.
@@ -433,11 +454,7 @@ Response (table format):
 ID:             task_abc123
 Subject:        Build the project
 Status:         pending
-Team:           (empty)
-Description:    (empty)
-Assigned To:    (empty)
 Version:        1
-Created:        2026-03-31T14:20:00Z
 ```
 
 ### orchestrator task get
@@ -512,7 +529,7 @@ another node is aborted by its own lease heartbeat, which re-reads the task,
 within a third of the lease TTL. Either way the lease is released and the
 container is torn down. Until then the delivery runner re-reads its task
 before every state, every push and every pull request, so a block that races a
-publication wins (go-quicbaas#1054).
+publication wins.
 
 Both checks ask whether the task still names **this job** as its open attempt,
 not only whether it is blocked. Readmission moves the old job's binding into
@@ -558,10 +575,9 @@ Requires `orchestrator:task_readmit`.
 
 ### orchestrator task delete
 
-Remove a task, its artifacts, its claim mark and its source reservation. The
-last of those is why the verb exists: while a task that can still run holds
-it, the forge issue or ticket the task was adopted from cannot be adopted
-again.
+Remove a task, its artifacts, its claim mark and its source reservation. While a
+task that can still run holds that reservation, the forge issue or ticket it
+was adopted from cannot be adopted again.
 
 A task that reached a terminal status does not need deleting for that: its
 reservation stops binding, and the next sweep takes it over, adopting a fresh
@@ -579,13 +595,10 @@ quicbaas orchestrator task delete task_abc123
 Arguments:
 - `<taskID>` - Task ID to delete
 
-Requires `orchestrator:task_create` — deleting a task record is the inverse of
-writing one, and the permission vocabulary go-qrdb owns carries no separate
-delete action for the orchestrator family.
+Requires `orchestrator:task_create`; there is no separate delete permission.
 
 Jobs are not rewritten by a delete. A concluded job keeps the `task_id` naming
-what it was an attempt at, because that is a fact about the past; resolving it
-afterwards answers "task not found", which is the accurate answer.
+what it was an attempt at. Resolving it afterwards answers "task not found".
 
 ---
 
@@ -598,7 +611,7 @@ Use an agent to decompose a high-level task into structured work items.
 ```bash
 quicbaas orchestrator decompose "Implement user authentication"
 quicbaas orchestrator decompose "Build REST API" --backend ollama
-quicbaas orchestrator decompose "Add caching layer" --backend claude --model claude-3-opus
+quicbaas orchestrator decompose "Add caching layer" --backend claude
 quicbaas orchestrator decompose "Refactor storage" --project proj_123
 ```
 
@@ -612,145 +625,36 @@ Flags:
 
 ---
 
-## REST API (Alternative to CLI)
+## Stateless Inference
 
-Every command above is also a REST route. The verified route table, with the
-permission each requires, is in [api.md](api.md#transports).
+### orchestrator inference
 
----
+Send one prompt to a backend that needs no session, such as the Ollama engine
+on a fleet node. The orchestrator picks an online agent that serves the
+backend.
 
-## quicbaas orchestrator
-
-Operate against the orchestration layer: backends, agents, sessions,
-prompts, jobs, workflows, and stateless inference. Every subcommand
-goes through the SDK abstraction and works on every transport (REST,
-gRPC, QUIC, MCP, Unix socket).
-
-### Subcommands
-
-| Command | Description |
-|---------|-------------|
-| `backends list` | List backends registered with the orchestrator |
-| `session spawn` | Open a persistent ACP session against a session-based backend |
-| `session prompt` | Send a prompt into an existing session |
-| `session attach` | Replay history + tail live events for a session |
-| `session list` | List sessions filterable by tenant / backend / status |
-| `inference` | Send a stateless prompt — no session needed |
-| `jobs list` / `jobs start` | Queue and inspect orchestration jobs |
-| `workflows list` / `workflows run` | Named multi-step workflow execution |
-
-### quicbaas orchestrator inference
-
-Stateless prompt routed to a fleet-resident backend (e.g., the Ollama
-instance bundled with each fleet node daemon). The orchestrator picks an
-online agent serving the chosen backend, forwards the prompt over an
-mTLS-authenticated gRPC channel, and streams the response back.
-
-#### Flags
-
-| Flag | Type | Description |
-|------|------|-------------|
-| `--backend` | string (required) | Backend name (`ollama`, etc.). Session-only backends (`claude`, `codex`, `opencode`) are rejected with `InferUnsupportedError`. |
-| `--prompt` | string (required) | The user prompt. |
-| `--model` | string | Backend model identifier. Defaults to the backend's `default_model`. |
-| `--system-prompt` | string | Optional system message prepended to the prompt. |
-| `--host-affinity` | string | Pin to an agent by name or hostname. |
-| `--metadata` | `key=value` (repeatable) | Forwarded verbatim to the backend. |
-| `--stream` | bool | Emit NDJSON chunks as they arrive instead of buffering. |
-| `--tenant` | string | Defaults to the global `--tenant` flag (`default`). |
-| `--timeout` | duration | Per-call timeout. Defaults to the global `--timeout`. |
-| `--output` | `table\|json\|yaml` | Output format. Default `table`. |
-
-#### Examples
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--backend` | required | Backend name. A session-based backend (`claude`, `codex`, `opencode`) is refused: use `spawn` and `prompt` |
+| `--prompt` | required | The prompt |
+| `--model` | the backend's default | Model name |
+| `--system-prompt` | empty | System message put before the prompt |
+| `--host-affinity` | empty | Pin the call to a fleet node by name or host |
+| `--stream` | `false` | Print the answer as it arrives |
+| `--output` | `text` | `text` or `json` |
 
 ```bash
-# Default (REST) — auto-selected from the URL scheme.
 quicbaas orchestrator inference \
   --backend ollama --model qwen3:1.7b \
   --prompt "explain QUIC in three sentences"
 
-# Streaming.
-quicbaas orchestrator inference \
-  --backend ollama --model qwen3:1.7b \
-  --prompt "tell me a haiku about mTLS" \
-  --stream
-
-# Pin to a specific agent.
-quicbaas orchestrator inference \
-  --backend ollama --host-affinity gpu-node-01 \
-  --prompt "summarise the NIST CSF"
-
-# Same command over each transport.
-quicbaas --transport grpc --address localhost:19090 \
+quicbaas --transport grpc --address kms.example.com:19090 \
   --tls-ca ./data/certs/ca-chain.crt \
-  orchestrator inference --backend ollama --prompt "ping"
-
-quicbaas --transport quic --address localhost:10443 \
-  --tls-ca ./data/certs/ca-chain.crt \
-  orchestrator inference --backend ollama --prompt "ping"
-
-quicbaas --transport mcp --address localhost:11443 \
-  --tls-ca ./data/certs/ca-chain.crt \
-  orchestrator inference --backend ollama --prompt "ping"
-
-quicbaas --transport unix --address /tmp/quicbaas.sock \
-  orchestrator inference --backend ollama --prompt "ping"
+  orchestrator inference --backend ollama --prompt "ping" --stream
 ```
 
-#### Output (`--output json`)
-
-```json
-{
-  "content": [{"type": "text", "text": "QUIC is..."}],
-  "model": "qwen3:1.7b",
-  "stop_reason": "end_turn"
-}
-```
-
-#### Streaming output (`--stream`)
-
-NDJSON, one chunk per line:
-
-```json
-{"delta":[{"type":"text","text":"QUIC "}],"final":false}
-{"delta":[{"type":"text","text":"is..."}],"final":false}
-{"delta":[{"type":"text","text":""}],"model":"qwen3:1.7b","stop_reason":"end_turn","final":true}
-```
-
-#### Errors
-
-| Exit | Cause |
-|------|-------|
-| 0 | Successful response. |
-| 1 | Invalid flag combination, missing required flags. |
-| 2 | Backend rejects sessionless prompts (use `session spawn` + `session prompt`). |
-| 3 | No online agent serves the requested backend in this tenant. |
-| 4 | Network / mTLS handshake failure. |
-| 5 | Backend returned an error mid-stream. |
-
-#### See also
-
-- [Fleet quick start](../agent-fleet/user.md#quick-start) — deploy a node.
-- [agents/inference.md](user.md) — RPC, REST, SDK, and GUI reference.
-- [Deploy reference](../agent-fleet/cli.md#fleet-deploy) — how to put a node on a remote host.
-
-### quicbaas orchestrator backends list
-
-List all backends the orchestrator knows about, including their
-capabilities (session-based vs. sessionless, tool use, file access,
-streaming).
-
-```bash
-quicbaas orchestrator backends list --output json
-```
-
-```json
-[
-  {"name":"ollama","type":"ollama","capabilities":{"persistent_sessions":false,"streaming":true}},
-  {"name":"claude","type":"acp","capabilities":{"persistent_sessions":true,"tool_use":true,"file_access":true,"acp":true}},
-  ...
-]
-```
+`--stream` prints text. `--stream --output json` prints one JSON object per
+line. See [api.md](api.md) for the message fields.
 
 ---
 

@@ -1,247 +1,102 @@
 # Credentials — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented usage, in the order tasks are done. Feature folder: `docs/credentials/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-Dynamic credential generation with pluggable providers, certificate authority, and database credentials.
+Named credentials keep secret values, such as passwords and API keys, on the
+node under a name. A value can be rotated to a new version while the
+previous version stays readable for a grace period, so readers can move to
+the new value one at a time.
 
-## Overview
+The credential service comes from go-qrdb; its own guide is
+[go-qrdb's credentials user guide](https://github.com/automate-the-things/go-qrdb/blob/main/docs/credentials/user.md).
+Certificates are a different feature; see
+[Certificate Authority](../certificate-authority/user.md).
 
-QuicBaaS Credentials Engine provides dynamic credential generation for certificates, database credentials, and other short-lived secrets. It features a pluggable provider architecture allowing external implementations (such as go-xkms TrustedCA) to replace the built-in lightweight CA.
+## Prerequisites
 
-## Key Features
+- A running node that has been initialised and unsealed.
+- The `quicbaas` command, pointed at the node with `--transport` and
+  `--address` (by default the local Unix socket).
+- An identity holding the `credentials:*` permission of each verb you use;
+  the list is in [API](api.md).
 
-| Feature | Description |
-|---------|-------------|
-| **Certificate Provider** | Pluggable CA interface for mTLS certificates |
-| **Built-in CA** | Lightweight self-signed CA for standalone deployments |
-| **External CA Support** | Integration with go-xkms TrustedCA for full PKI |
-| **Database Credentials** | Dynamic PostgreSQL and MySQL credential generation |
-| **Short-Lived Secrets** | Automatic expiration and renewal |
-| **Lease Management** | TTL-based credential lifecycle |
+## First run
 
-## Architecture
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                    Credentials Service                           │
-├──────────────────────────────────────────────────────────────────┤
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────────────────┐   │
-│  │  REST API   │  │  gRPC API   │  │        CLI              │   │
-│  └──────┬──────┘  └──────┬──────┘  └───────────┬─────────────┘   │
-│         │                │                      │                │
-│         └────────────────┼──────────────────────┘                │
-│                          ▼                                       │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │                 CertificateService                         │  │
-│  │           (Service Layer Wrapper)                          │  │
-│  └───────────────────────┬────────────────────────────────────┘  │
-│                          ▼                                       │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │              CertificateProvider Interface                 │  │
-│  │  ┌──────────────────┐     ┌─────────────────────────────┐  │  │
-│  │  │  BuiltinProvider │     │  External Provider          │  │  │
-│  │  │  (Self-signed CA)│     │  (go-xkms TrustedCA)        │  │  │
-│  │  └──────────────────┘     └─────────────────────────────┘  │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                  │
-│  ┌───────────────────────────────────────────────────────────┐   │
-│  │              Database Credential Generators               │   │
-│  │  ┌─────────────────┐     ┌─────────────────────────────┐  │   │
-│  │  │   PostgreSQL    │     │         MySQL               │  │   │
-│  │  └─────────────────┘     └─────────────────────────────┘  │   │
-│  └───────────────────────────────────────────────────────────┘   │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-## Quick Start
-
-### Issue a Certificate
+Store a value, read it back and look at its versions:
 
 ```bash
-# Issue client certificate
-quicbaas ca issue --common-name my-client --usage client --validity-days 30
-
-# Issue server certificate with SANs
-quicbaas ca issue --common-name api-server \
-  --usage server \
-  --dns api.example.com \
-  --ip 192.0.2.10
-
-# Issue certificate for both client and server auth
-quicbaas ca issue --common-name mtls-service --usage both --validity-days 365
+quicbaas credential submit api-key --value "$API_KEY"
+quicbaas credential retrieve api-key
+quicbaas credential versions api-key
+quicbaas credential list
 ```
 
-### Get CA Certificate
+To reach a remote node over REST instead of the local socket:
 
 ```bash
-# CA certificate details
-quicbaas ca info
-
-# CA bundle (PEM)
-quicbaas ca bundle
+quicbaas --transport rest --address kms.example.com:8443 --tls \
+  --tls-ca ca.crt credential list
 ```
 
-### Revoke a Certificate
+## Common tasks
+
+### Rotate a value with a grace period
 
 ```bash
-quicbaas ca revoke <serial>
+quicbaas credential rotate db-password --value "$NEW_PASSWORD" --grace 24h
 ```
 
-Signing an external CSR and verifying a certificate have no CLI verb; see
-[cli.md](cli.md).
+The output names the previous and the new version and the time until which
+the previous version stays readable. Without `--grace` the previous version
+is wiped at once.
 
-## Certificate Flow
-
-```
-┌──────────────┐     ┌─────────────────────┐     ┌────────────────┐
-│   Client     │     │  CertificateService │     │    Provider    │
-└──────┬───────┘     └──────────┬──────────┘     └───────┬────────┘
-       │                        │                        │
-       │  IssueCertificate()    │                        │
-       │───────────────────────>│                        │
-       │                        │  IssueCertificate()    │
-       │                        │───────────────────────>│
-       │                        │                        │
-       │                        │     Generate Key       │
-       │                        │<──────────────────────>│
-       │                        │                        │
-       │                        │     Sign with CA       │
-       │                        │<──────────────────────>│
-       │                        │                        │
-       │                        │  IssuedCertificate     │
-       │                        │<───────────────────────│
-       │  Certificate + Key     │                        │
-       │<───────────────────────│                        │
-       │                        │                        │
-```
-
-## Provider Interface
-
-The `CertificateProvider` interface allows pluggable CA implementations:
-
-```go
-type CertificateProvider interface {
-    // Certificate operations
-    IssueCertificate(ctx context.Context, req *CertificateRequest) (*IssuedCertificate, error)
-    SignCSR(ctx context.Context, csrPEM []byte, req *CertificateRequest) (*IssuedCertificate, error)
-    Revoke(ctx context.Context, cert *IssuedCertificate) error
-    Verify(ctx context.Context, cert *x509.Certificate) error
-
-    // CA access
-    CACertificate() (*x509.Certificate, error)
-    CACertificatePEM() ([]byte, error)
-    CABundle() ([]byte, error)
-
-    // TLS configuration
-    TLSConfig(ctx context.Context, req *TLSConfigRequest) (*tls.Config, error)
-
-    // Identity and status
-    Identity() string
-    IsInitialized() bool
-
-    // Low-level signing (for advanced use)
-    Signer() crypto.Signer
-}
-```
-
-## Configuration
-
-### Built-in Provider
-
-```yaml
-credentials:
-  certificates:
-    enabled: true
-    provider: builtin
-
-    builtin:
-      # Auto-generate self-signed CA (default)
-      auto_generate: true
-
-      # Or use existing CA
-      ca_cert_file: /path/to/ca.crt
-      ca_key_file: /path/to/ca.key
-
-      # CA subject (for auto-generation)
-      subject:
-        common_name: "QuicBaaS CA"
-        organization: "My Organization"
-
-      # Default certificate settings
-      defaults:
-        validity_days: 365
-        key_algorithm: ecdsa  # ecdsa or rsa
-        key_size: 256         # 256 for ECDSA P-256, 2048/4096 for RSA
-```
-
-### External Provider (go-xkms TrustedCA)
-
-```yaml
-credentials:
-  certificates:
-    enabled: true
-    provider: external
-
-    external:
-      # go-xkms TrustedCA integration
-      type: xkms   # go-xkms TrustedCA
-      address: "localhost:8443"
-      ca_bundle: /path/to/ca-bundle.pem
-      client_cert: /path/to/client.crt
-      client_key: /path/to/client.key
-```
-
-## Documentation
-
-| Document | Description |
-|----------|-------------|
-| [Architecture](architecture.md) | Component design and provider interface |
-| Configuration | Complete configuration reference |
-| [CLI Usage](cli.md) | Command-line interface reference |
-| [API Reference](api.md) | REST, gRPC, and MCP API documentation |
-
-## Use Cases
-
-### mTLS for Services
+### Read an older version during the grace period
 
 ```bash
-# Issue server certificate
-quicbaas ca issue --common-name api-server \
-  --usage server \
-  --dns api.example.com \
-  --validity-days 90
-
-# Issue client certificate for service-to-service auth
-quicbaas ca issue --common-name backend-client --usage client --validity-days 30
+quicbaas credential retrieve db-password --version 1
 ```
 
-### Short-Lived Certificates
+Once the grace period has elapsed, the old version is refused.
+
+### Remove expired versions
 
 ```bash
-# Issue certificate with 1-day validity
-quicbaas ca issue --common-name ephemeral-client --usage client --validity-days 1
+quicbaas credential gc db-password
 ```
 
-### Programmatic Usage
+Expired versions are not removed on their own; run `gc` per name, for
+example from a scheduled job.
 
-```go
-// Get the certificate service
-certSvc := quicBaaS.Certificate()
+### Delete a credential
 
-// Issue a certificate
-resp, err := certSvc.IssueCertificate(ctx, &service.IssueCertificateRequest{
-    CommonName:   "my-service",
-    Organization: "My Org",
-    DNSNames:     []string{"my-service.local"},
-    Usage:        "server",
-    ValidityDays: 30,
-})
-if err != nil {
-    log.Fatal(err)
-}
-
-// Use the certificate
-fmt.Println(resp.CertificatePEM)
-fmt.Println(resp.PrivateKeyPEM)
+```bash
+quicbaas credential delete db-password
 ```
+
+This removes the value and its older versions.
+
+### Use JSON output in scripts
+
+`list`, `rotate` and `versions` take `--output json`.
+
+## Credentials made by dynamic secrets
+
+Dynamic secrets store each credential they generate under a name of the
+form `dynamic-<id>`. Such a credential can be read only while its lease is
+active, and it cannot be submitted, rotated or deleted by hand; it changes
+only through its lease. See [Dynamic Secrets](../secrets/dynamic-secrets.md).
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Not found | The name or version does not exist, or the version's grace period has elapsed. Check with `credential list` and `credential versions <name>`. |
+| Unavailable | The node is sealed. Unseal it and retry. |
+| Unimplemented | The node serves no credential service. |
+| Permission denied | Your identity lacks the verb's `credentials:*` permission. |
+| `retrieve` waits and then times out | The node uses the in-memory `manual` strategy and no value has been submitted for the name yet. Submit it, or raise `--timeout`. |
+| A `dynamic-<id>` credential is refused | Its lease has expired or been revoked, or the call tried to change it. Request a new one through dynamic secrets. |
+| A missing name or value is reported | Every verb except `list` needs a name; `submit` and `rotate` need `--value`. |
+
+More detail: [CLI](cli.md), [API](api.md), [Architecture](architecture.md),
+[Engineering](engineering.md).

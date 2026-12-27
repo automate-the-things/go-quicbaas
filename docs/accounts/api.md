@@ -1,6 +1,6 @@
 # Accounts — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every wire surface for pooled accounts, spend limits, cost and account rotation. Feature folder: `docs/accounts/`. Conflicts with this document are defects.
 
 The design is in [architecture.md](architecture.md), the errors and their
@@ -18,7 +18,7 @@ Every verb on this page is served on every transport:
 | Unix | The gRPC wire over a domain socket |
 | QUIC | The REST surface over HTTP/3 |
 | MCP | `quicbaas_agent_account_*` and `quicbaas_orchestrator_*` tools (`pkg/api/mcp`) |
-| Embedded | In-process operations (`sdk/go/transport/embedded/transport.go:296-307`) |
+| Embedded | In-process operations (`sdk/go/transport/embedded/transport.go`) |
 
 The Go SDK reaches the account verbs through `SDK().Account()`
 (`sdk/go/client/account/client.go`) and the orchestrator verbs through
@@ -29,23 +29,23 @@ The Go SDK reaches the account verbs through `SDK().Account()`
 
 | Verb | REST | gRPC RPC | MCP tool | Embedded op | Permission |
 | --- | --- | --- | --- | --- | --- |
-| Create | `POST /api/v1/agent-accounts/` | `CreateAccount` | `quicbaas_agent_account_create` | `quicbaas.Account/Create` | `credentials:store` |
+| Create | `POST /api/v1/agent-accounts/` | `CreateAccount` | `quicbaas_agent_account_create` | `quicbaas.Account/Create` | `agent_accounts:write` |
 | List | `GET /api/v1/agent-accounts/` | `ListAccounts` | `quicbaas_agent_account_list` | `quicbaas.Account/List` | `agent_accounts:list` |
 | Get | `GET /api/v1/agent-accounts/{id}` | `GetAccount` | `quicbaas_agent_account_get` | `quicbaas.Account/Get` | `agent_accounts:read` |
-| Update | `PUT /api/v1/agent-accounts/{id}` | `UpdateAccount` | `quicbaas_agent_account_update` | `quicbaas.Account/Update` | `credentials:store` |
-| Delete | `DELETE /api/v1/agent-accounts/{id}` | `DeleteAccount` | `quicbaas_agent_account_delete` | `quicbaas.Account/Delete` | `credentials:delete` |
-| Set default | `POST /api/v1/agent-accounts/{id}/default` | `SetDefaultAccount` | `quicbaas_agent_account_set_default` | `quicbaas.Account/SetDefault` | `credentials:store` |
-| Rotate credential | `POST /api/v1/agent-accounts/{id}/rotate` | `RotateAccountCredential` | `quicbaas_agent_account_rotate` | `quicbaas.Account/RotateCredential` | `credentials:rotate` |
-| Revoke | `POST /api/v1/agent-accounts/{id}/revoke` | `RevokeAccount` | `quicbaas_agent_account_revoke` | `quicbaas.Account/Revoke` | `credentials:delete` |
+| Update | `PUT /api/v1/agent-accounts/{id}` | `UpdateAccount` | `quicbaas_agent_account_update` | `quicbaas.Account/Update` | `agent_accounts:write` |
+| Delete | `DELETE /api/v1/agent-accounts/{id}` | `DeleteAccount` | `quicbaas_agent_account_delete` | `quicbaas.Account/Delete` | `agent_accounts:delete` |
+| Set default | `POST /api/v1/agent-accounts/{id}/default` | `SetDefaultAccount` | `quicbaas_agent_account_set_default` | `quicbaas.Account/SetDefault` | `agent_accounts:write` |
+| Rotate credential | `POST /api/v1/agent-accounts/{id}/rotate` | `RotateAccountCredential` | `quicbaas_agent_account_rotate` | `quicbaas.Account/RotateCredential` | `agent_accounts:rotate` |
+| Revoke | `POST /api/v1/agent-accounts/{id}/revoke` | `RevokeAccount` | `quicbaas_agent_account_revoke` | `quicbaas.Account/Revoke` | `agent_accounts:write` |
 | Usage | `GET /api/v1/agent-accounts/{id}/usage` | `GetAccountUsage` | `quicbaas_agent_account_usage` | `quicbaas.Account/Usage` | `agent_accounts:read` |
 | Release | `POST /api/v1/agent-accounts/{id}/materialize` | `MaterializeAccountCredential` | `quicbaas_agent_account_materialize` | `quicbaas.Account/Materialize` | `agent_accounts:materialize` |
 | Reserve | `POST /api/v1/agent-accounts/{id}/reservations` | `ReserveAccountSession` | `quicbaas_agent_account_reserve_session` | `quicbaas.Account/ReserveSession` | `agent_accounts:materialize` |
 | Release reservation | `DELETE /api/v1/agent-accounts/{id}/reservations/{rid}` | `ReleaseAccountSession` | `quicbaas_agent_account_release_session` | `quicbaas.Account/ReleaseSession` | `agent_accounts:materialize` |
 
-Routes: `pkg/api/rest/routes.go:290-301`. Permissions:
-`pkg/api/rest/testdata/route_permissions.golden`, `account.proto:37-85` and
-`pkg/api/mcp/authz_qrdb.go:404-421`. MCP tools:
-`pkg/api/mcp/account_tools.go:70-246`.
+Routes: `pkg/api/rest/routes.go`. Permissions:
+`pkg/api/rest/testdata/route_permissions.golden`, `account.proto` and
+`pkg/api/mcp/authz_qrdb.go`. MCP tools:
+`pkg/api/mcp/account_tools.go`.
 
 The `credential` argument of `quicbaas_agent_account_create` and
 `quicbaas_agent_account_rotate` has the REST body's shape: `access_token`,
@@ -59,8 +59,10 @@ object fails with `AccountCredentialFilesError` before the service is called.
 
 The permissions split three ways:
 
-- **Writes** use the `credentials:*` actions: `store` to create, update and set
-  the default, `rotate` to replace a credential, `delete` to delete or revoke.
+- **Writes** use `agent_accounts:write` to create, update, set the default and
+  revoke, `agent_accounts:rotate` to replace a credential, and
+  `agent_accounts:delete` to delete. Only the tenant administrator role holds
+  them; an operator has the reads.
 - **Reads** use `agent_accounts:list` and `agent_accounts:read`. They return
   metadata only, never credential material.
 - **Release and reservations** use `agent_accounts:materialize`. Holding the
@@ -68,7 +70,7 @@ The permissions split three ways:
   tenant-scoped `agent-runtime` role.
 
 The write and read verbs take the tenant from the request (`tenant_id`, or
-`?tenant_id=` on a REST path verb, `handlers_account.go:669`). The release and
+`?tenant_id=` on a REST path verb, `handlers_account.go`). The release and
 reservation verbs take it from the authenticated principal. A `tenant_id` that
 names another tenant is refused `403`.
 
@@ -76,7 +78,7 @@ names another tenant is refused `403`.
 
 ### Create
 
-`POST /api/v1/agent-accounts/` (`handlers_account.go:80`). Answers `201` with
+`POST /api/v1/agent-accounts/` (`handlers_account.go`). Answers `201` with
 `{account, timestamp}`.
 
 ```json
@@ -119,7 +121,7 @@ Durations in `spend` are Go durations in nanoseconds.
 
 ### Update
 
-`PUT /api/v1/agent-accounts/{id}?tenant_id=acme` (`handlers_account.go:161`).
+`PUT /api/v1/agent-accounts/{id}?tenant_id=acme` (`handlers_account.go`).
 Only the fields present change:
 
 | Field | Effect |
@@ -136,7 +138,7 @@ Answers `{account, timestamp}`.
 ### The account
 
 Every response that carries an account uses `AccountRESTResponse`
-(`handlers_account.go:196`). It never carries credential material.
+(`handlers_account.go`). It never carries credential material.
 
 ```json
 {
@@ -160,10 +162,12 @@ Every response that carries an account uses `AccountRESTResponse`
 }
 ```
 
-Empty fields are omitted: `billing` and `spend` when not configured,
-`available_at` except on a `limited` account, `credential_expires_at` when the
-expiry is unknown. `status` is `active`, `revoked`, `error` or `limited`. `credential_health` is
-`unknown`, `valid`, `expiring` or `expired`.
+`billing`, `spend`, `credential_secret_file` and `last_error` are omitted when
+not set. The time fields `available_at`, `credential_expires_at`,
+`last_validated_at`, `last_used_at` and `last_refreshed_at` are always present;
+one that is not set is the zero time, `0001-01-01T00:00:00Z`. `status` is `awaiting_credential`, `active`,
+`revoked`, `error` or `limited`. `credential_health` is `unknown`, `valid`,
+`expiring` or `expired`.
 
 ### Other verbs
 
@@ -179,15 +183,17 @@ expiry is unknown. `status` is `active`, `revoked`, `error` or `limited`. `crede
 
 List takes `tenant_id` (required), `provider`, `project_id`, `status` and the
 shared paging parameters (see
-[../software-factory/api.md](../orchestration/api.md#list-paging-sorting-and-search)).
-`facets` counts the matches by provider and by status.
+[../orchestration/api.md](../orchestration/api.md#list-paging-sorting-and-search)).
+The `status` filter is served on REST, QUIC and the embedded transport; gRPC,
+Unix and MCP do not take it. `facets` counts the matches by provider and by
+status.
 
 Usage answers:
 
 ```json
 {
   "usage": {"total_tokens": 5200, "budget_limit": 0, "percent_used": 0,
-            "by_agent": {"agent-01": 5200}, "last_updated": "2026-01-01T00:00:00Z"},
+            "by_agent": {"agent-01": 5200}, "last_updated": 1767225600000000000},
   "live_sessions": 1,
   "spend": {"admits": false, "refusal": "quota_exhausted", "window": "five-hour",
             "axis": "tokens", "used": 2000000, "limit": 2000000,
@@ -195,7 +201,7 @@ Usage answers:
 }
 ```
 
-`spend` is the account's spend headroom (`account_spend_headroom.go:42`): the
+`spend` is the account's spend headroom (`account_spend_headroom.go`): the
 same verdict the selection filter applies. `refusal` is `quota_exhausted` or
 `breaker_open`; `failures` is set for an open breaker. A worker daemon reads
 it so that its own selection skips a spent account.
@@ -229,7 +235,7 @@ project and a tenant share:
 `ListAccountsRequest` takes `tenant_id`, `provider`, `project_id`, `limit` (0
 means 25, at most 100), `offset`, `sort` (`field` or `field:desc`; an unknown
 field is `InvalidArgument`) and `q`. The response carries `accounts`, `total`,
-`timestamp`, `limit`, `offset` and `next_offset`.
+`timestamp`, `limit`, `offset`, `next_offset` and `facets`.
 
 ## Reservations
 
@@ -258,8 +264,8 @@ expected_live}` answers `{reservation_id, timestamp}`;
 ## The release verb
 
 `POST /api/v1/agent-accounts/{id}/materialize` hands an account's credential to
-an enrolled worker daemon (`handlers_account.go:866-1010`,
-`pkg/service/account_materialize.go:301`). It is the only verb whose response
+an enrolled worker daemon (`handlers_account.go`,
+`pkg/service/account_materialize.go`). It is the only verb whose response
 is secret material; see
 [architecture.md](architecture.md#the-release-verb).
 
@@ -306,7 +312,7 @@ job_id, lease_id}`. The response carries the credential, `lease_id` 11,
 
 ### Refusals
 
-Checked in this order (`account_materialize.go:319-433`):
+Checked in this order (`account_materialize.go`):
 
 | Check | REST | gRPC |
 | --- | --- | --- |
@@ -331,6 +337,9 @@ it.
 ## Spend policy
 
 The tenant's own spend limits (`handlers_orchestrator_spend_policy.go`).
+
+The embedded operations are `quicbaas.Orchestrator/GetTenantSpendPolicy` and
+`quicbaas.Orchestrator/SetTenantSpendPolicy`.
 
 | Verb | REST | gRPC (`OrchestratorService`) | MCP | Permission |
 | --- | --- | --- | --- | --- |
@@ -377,6 +386,7 @@ admission enforces both is in
 | --- | --- |
 | gRPC | `OrchestratorService/GetSpendReport` |
 | MCP | `quicbaas_orchestrator_cost` |
+| Embedded | `quicbaas.Orchestrator/GetSpendReport` |
 | Go SDK | `client.Orchestrator().GetSpendReport` |
 
 Permission `spend_report:read`, held by Admin and Operator in the caller's own
@@ -415,14 +425,14 @@ GET /api/v1/orchestrator/cost
                "total_tokens": 5200, "equivalent_micros": 36500, "billed_micros": 0,
                "policy_status": "none"}],
  "models": [{"engine": "claude", "model": "claude-opus-4-5-20251101", "total_tokens": 5200, "equivalent_micros": 36500}],
- "hosts": [{"host": "gpu-01.internal:9091", "total_tokens": 5200}],
+ "hosts": [{"host": "gpu-01.example.com:9091", "total_tokens": 5200}],
  "measured_energy_entries": 0, "electricity_entries": 0}
 ```
 
 Rules a client must follow:
 
 - **The scope is a path.** A level is accepted only with every level above it;
-  a skipped level is `400`. Over MCP, `-` at a level opens the subtree of
+  a skipped level is `400`. `-` at a level opens the subtree of
   entries with no value there, such as a job that belongs to no task.
 - **Zero entries means unmeasured.** Read `priced_entries` before
   `equivalent_micros` and `billed_entries` before `billed_micros`. Zero means
@@ -435,14 +445,16 @@ Rules a client must follow:
   whose policy could not be read (`unknown`).
 - A deployment that records no consumption answers `503`, not an empty report.
 
-The MCP tool takes `tenant_id`, `project_id`, `task_id`, `job_id`, `session_id`
-and `round`.
+The MCP tool takes the same parameters; `tenant_id` is required there.
 
 ## Cost settings
 
 How a tenant's local inference is costed
 (`handlers_orchestrator_cost_settings.go`,
 [architecture.md](architecture.md#local-inference-is-costed-from-electricity)).
+
+The embedded operations are `quicbaas.Orchestrator/GetCostSettings` and
+`quicbaas.Orchestrator/SetCostSettings`.
 
 | Verb | REST | gRPC (`OrchestratorService`) | MCP | Permission |
 | --- | --- | --- | --- | --- |
@@ -456,7 +468,7 @@ PUT /api/v1/orchestrator/cost-settings?tenant_id=acme
 
 The body replaces the settings. An absent price inherits the configuration;
 an engine set to `0` is not costed for electricity. Both verbs answer
-(`cost_settings.go:272`):
+(`cost_settings.go`):
 
 ```json
 {
@@ -467,7 +479,7 @@ an engine set to `0` is not costed for electricity. Both verbs answer
 ```
 
 `source` is `tenant_settings`, `tenant_config`, `deployment_config` or
-`default` (`price_book.go:471-474`). Errors: an invalid value `400` (MCP
+`default` (`price_book.go`). Errors: an invalid value `400` (MCP
 `CostSettingsArgumentError`), another tenant `403`, the store or the accessor
 unavailable `503`.
 
@@ -479,7 +491,7 @@ Move a running session onto another pooled account
 | Transport | Name |
 | --- | --- |
 | REST | `POST /api/v1/orchestrator/sessions/{sessionID}/rotate-account` |
-| gRPC | `OrchestratorService/RotateSessionAccount` (`orchestrator.proto:43`) |
+| gRPC | `OrchestratorService/RotateSessionAccount` (`orchestrator.proto`) |
 | MCP | `quicbaas_orchestrator_rotate_account` |
 | Embedded | `quicbaas.Orchestrator/RotateSessionAccount` |
 
@@ -500,7 +512,7 @@ POST /api/v1/orchestrator/sessions/sess_abc123/rotate-account?tenant_id=acme
 | `available_at` | 5 (`available_at_unix`) | When the held account rejoins; empty or 0 applies the default backoff |
 
 The body may be empty. The response
-(`orchestrator.proto:899`; REST also carries `credential_lease_id` and
+(`orchestrator.proto`; REST also carries `credential_lease_id` and
 `reservation_id`):
 
 ```json
@@ -512,11 +524,11 @@ The body may be empty. The response
 `resume` when the process was rebuilt and the transcript replayed. A session
 pinned with a bare `account_id` is refused `409`; an unknown session is `404`;
 a deployment without rotation answers `501`
-(`handlers_orchestrator.go:314-363`).
+(`handlers_orchestrator.go`).
 
 ## Spawn fields
 
-`SpawnSessionRequest` (`orchestrator.proto:620-667`) selects the account:
+`SpawnSessionRequest` (`orchestrator.proto`) selects the account:
 
 | Field | Number | Meaning |
 | --- | --- | --- |
@@ -526,7 +538,7 @@ a deployment without rotation answers `501`
 | `account_allow` | 19 | Restrict to these accounts; rotatable among them |
 | `account_exclude` | 26 | Accounts to skip. Set by rotation. |
 
-The response carries `credential_lease_id` 8 (`:775`), the delivery grant
-the session was served under, and `reservation_id` 10 (`:784`). The rest of
+The response carries `credential_lease_id` 8, the delivery grant
+the session was served under, and `reservation_id` 10. The rest of
 spawn is in
 [../orchestration/architecture.md](../orchestration/architecture.md).

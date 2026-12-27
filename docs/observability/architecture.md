@@ -1,87 +1,87 @@
 # Observability — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Design and boundaries of health, metrics, logging and tracing. Feature
-> folder: `docs/observability/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Design and boundaries of health, metrics, logging and tracing.
 
 ## The problem
 
-Three different readers need three different things from a running server, and
-conflating them produces a surface that serves none of them:
+Three readers need three different things from a running server:
 
-- an **orchestrator** needs a fast, unauthenticated yes/no on whether to route
-  traffic here or restart the process;
-- an **operator** needs metrics and logs to explain behaviour over time;
-- a **developer** needs traces to explain one request.
+- a **supervisor or load balancer** needs a fast yes or no without a login;
+- an **operator** needs metrics and logs that explain behaviour over time;
+- a **developer** needs detail about one request or command.
 
-## The shape chosen
+## Health
 
-Three separate surfaces, deliberately not unified.
+| Route | Question it answers |
+|---|---|
+| `GET /api/v1/health` | Does the node report itself healthy? |
+| `GET /api/v1/health/live` | Does the process answer? |
+| `GET /api/v1/health/ready` | Can the node take traffic? |
 
-### Health — `pkg/api/rest` health routes
+Liveness and readiness are separate because a node that waits for its cluster
+is alive and not ready. One shared answer would make a supervisor restart it.
 
-| Route | Handler | Question it answers |
-|---|---|---|
-| `GET /api/v1/health` | `HandleHealth` | Is the process alive and its subsystems reporting? |
-| `GET /api/v1/health/live` | `HandleLiveness` | Should the supervisor restart this process? |
-| `GET /api/v1/health/ready` | `HandleReadiness` | Should a load balancer send it traffic? |
+What readiness looks at:
 
-Liveness and readiness are separate because the answers diverge exactly when it
-matters: a server that is sealed, or still bootstrapping, or waiting on a Raft
-quorum is **alive and not ready**. Collapsing them into one endpoint produces a
-restart loop during precisely the conditions the operator needs to observe.
+- a standalone node is always ready;
+- a cluster node that reaches its Raft shards through a client is ready when
+  every shard has a leader;
+- a cluster node that runs Raft itself reports ready even when a shard has no
+  leader;
+- the seal state is not part of the answer. Ask the
+  [barrier](../barrier/user.md) for it.
 
-The SDK reaches these through `Client.ClusterMgmt().Health()` with methods
-`Ping`, `Liveness` and `Readiness`. Health is one of the few **public** MCP
-tools — `qrdb_health`, `quicbaas_liveness`, `quicbaas_readiness` appear in the
-public-tool set at `sdk/go/transport/mcp/transport.go:691-698`, so a probe does
-not need a token.
+The three probes are public on REST, on gRPC as one `Health` call and on MCP as
+three tools. On REST and gRPC they also answer while the server is sealed.
+Some subsystems have their own health route, so a failed embedding provider does not make the whole
+node look unready. Those routes need a permission; [api.md](api.md) lists them.
 
-Several subsystems expose their own health route rather than folding into the
-top-level one — `/api/v1/ollama/health`, `/api/v1/orchestrator/health`,
-`/api/v1/vector/health`, `/api/v1/xkms/health`,
-`/api/v1/object-backends/{name}/health`. That is deliberate: a degraded
-embedding provider should not make the whole process look unready.
+## Metrics
 
-### Metrics — `pkg/metrics`
+The REST server serves one Prometheus registry on `GET /api/v1/metrics/`. The
+caller must be signed in. [engineering.md](engineering.md) lists the metric
+families.
 
-Prometheus-style counters and gauges, exposed on the metrics route. Metric
-names are part of the contract; `engineering.md` enumerates them.
+A second registry, in `pkg/metrics`, holds the metrics of object storage, the
+parameter store, orchestration and others. No route serves it, so a scraper
+does not see them.
 
-### Logging and tracing — `pkg/logger`, `pkg/tracing`
+## Logging
 
-Structured logging with `--log-level` and `--log-file` as root persistent flags
-(`cmd/quicbaas/main.go:161-162`). Tracing is OpenTelemetry, and it is
-**build-tag-gated**: `cmd/quicbaas/tracing_no_otel.go` compiles a no-op when the
-tag is absent. A build without it does not merely emit no spans — it does not
-carry the dependency.
+`quicbaasd` and `quicbaas` write structured logs. The logger comes from
+go-qrdb; `pkg/logger` re-exports it. The server writes to standard output or to
+the file given with `--log-file`. The command line tool writes to standard
+error, so its logs do not mix with command output.
 
-### Alternatives rejected
+## Tracing
 
-- **One `/health` endpoint.** Rejected for the restart-loop reason above.
-- **Authenticating the health probes.** Rejected: a probe that needs a token
-  fails during exactly the sealed or half-booted states it exists to report.
-  The trade-off is accepted and stated in the trust boundary below.
-- **Always compiling in OpenTelemetry.** Rejected; the no-op build tag keeps the
-  dependency out of builds that will never export a span.
+Only the `quicbaas` command line tool can export traces, and only when it is
+built with the `otel` build tag. The project's build targets and images do not
+set the tag; without it the tracing settings do nothing. The server exports no
+traces. The library `pkg/tracing` exists, and no part of the server uses it.
+
+## Alternatives rejected
+
+- **One health endpoint.** It would cause the restart loop described above.
+- **A login for the health probes.** A probe with a token fails in the states
+  it exists to report.
+- **OpenTelemetry in every build.** The build tag keeps the dependency out of
+  builds that never export a trace.
 
 ## Trust boundaries
 
-- **Health endpoints are unauthenticated.** They disclose liveness, readiness,
-  and by implication whether the server is sealed or bootstrapping. Treat that
-  as information disclosure and bind them accordingly — the per-protocol
-  `bind_address` settings exist so the probe surface need not be network-wide.
-- **Metrics can leak shape.** Counter cardinality reveals tenant and key names
-  if labels are chosen carelessly. `engineering.md` states which labels are
-  bounded.
-- **Logs are where secrets escape.** Nothing in this feature redacts a value a
-  caller put into a log field.
+- **Health is public.** It tells anyone who can reach the port whether the node
+  is up and ready. The probes share the listener of the REST API and cannot be
+  bound apart from it; limit access with the network or a proxy.
+- **Metrics show shape.** Some labels carry tenant, namespace or key
+  identifiers. Any signed-in caller can read them.
+- **Logs are not redacted.** The logger writes each field as it gets it.
+- **Trace export is not encrypted.** The `otlpgrpc` exporter connects without
+  TLS. Send it only to a collector on a trusted network.
 
-## What this feature deliberately does not do
+## What this feature does not do
 
-- **It does not alert.** No rules, no thresholds, no notification path.
-- **It does not store history.** Metrics are scraped; nothing here retains a
-  time series. Persisting them is `../timeseries/`'s job if you choose to.
-- **It is not the audit trail.** Audit is a security record with integrity
-  requirements (`../audit-logging/`); logs are diagnostics. Do not substitute
-  one for the other.
+- It does not alert. It has no thresholds and no notification path.
+- It does not store history. A scraper does.
+- It is not the audit trail. See [audit logging](../audit-logging/).

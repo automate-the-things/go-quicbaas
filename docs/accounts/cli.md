@@ -1,6 +1,6 @@
 # Accounts — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every `quicbaas` command for pooled accounts, spend limits and cost. Feature folder: `docs/accounts/`. Conflicts with this document are defects.
 
 Every command goes through the Go SDK, so it behaves the same on every
@@ -14,19 +14,20 @@ The design is in [architecture.md](architecture.md) and the wire surface in
 ## quicbaas account
 
 `cmd/quicbaas/account.go`. The group's `--output` flag (`table`, `json`,
-`yaml`; default `table`) applies to every verb (`account.go:252`).
+`yaml`; default `table`) applies to every verb (`account.go`).
 
-| Command | Line | Does |
-| --- | --- | --- |
-| `create` | `:273` | Create an account over a tenant secret or an inline credential |
-| `list` | `:390` | List the tenant's accounts |
-| `get <accountID>` | `:459` | Show one account: identifiers only, never the credential |
-| `update <accountID>` | `:496` | Change the name, project scope, refresh policy, credential source, session cap, billing or spend policy |
-| `delete <accountID>` | `:598` | Delete the account and its inline envelope. A referenced secret is kept. |
-| `rotate <accountID>` | `:639` | Replace an inline credential |
-| `revoke <accountID>` | `:689` | Revoke the account |
-| `set-default <accountID>` | `:734` | Make this the default of its scope |
-| `usage <accountID>` | `:771` | Tokens, live sessions and spend headroom |
+| Command | Does |
+| --- | --- |
+| `create` | Create an account over a tenant secret or an inline credential |
+| `list` | List the tenant's accounts |
+| `get <accountID>` | Show one account: identifiers only, never the credential |
+| `update <accountID>` | Change the name, project scope, refresh policy, credential source, session cap, billing or spend policy |
+| `delete <accountID>` | Delete the account and its inline envelope. A referenced secret is kept. |
+| `setup` | Give each account that awaits its first credential one, by prompt |
+| `rotate <accountID>` | Replace an inline credential |
+| `revoke <accountID>` | Revoke the account |
+| `set-default <accountID>` | Make this the default of its scope |
+| `usage <accountID>` | Tokens, live sessions and spend headroom |
 
 ### create
 
@@ -70,18 +71,18 @@ quicbaas --tenant acme account create --provider codex --display-name reviewer \
   --credential-secret-ref agents/codex/reviewer/auth_json \
   --credential-secret-file .codex/auth.json
 
-# Inline, from stdin
-claude setup-token | quicbaas --tenant acme account create --provider claude \
-  --display-name alice-work --refresh-policy oauth2 --credential-file -
+# Inline, from a credential document on stdin
+quicbaas --tenant acme account create --provider claude \
+  --display-name alice-work --refresh-policy none --credential-file - < credential.json
 ```
 
 ### list
 
 | Flag | Meaning |
 | --- | --- |
-| `--provider` | Only this provider (`:407`) |
-| `--project` | Only accounts scoped to this project (`:408`) |
-| `--search`, `--sort`, `--limit`, `--all` | The shared paging flags (`:405`); see [../software-factory/cli.md](../orchestration/cli.md#paging-sorting-and-search) |
+| `--provider` | Only this provider |
+| `--project` | Only accounts scoped to this project |
+| `--search`, `--sort`, `--limit`, `--all` | The shared paging flags; see [../orchestration/cli.md](../orchestration/cli.md#paging-sorting-and-search) |
 
 ```bash
 quicbaas --tenant acme account list --provider claude --output json
@@ -90,7 +91,7 @@ quicbaas --tenant acme account list --search work --sort display_name --limit 50
 
 ### update
 
-Flags change only what they name (`:521-529`):
+Flags change only what they name:
 
 | Flag | Meaning |
 | --- | --- |
@@ -153,7 +154,7 @@ have no CLI command.
 
 ### Billing flags
 
-`cmd/quicbaas/account_billing.go:70-71`, on `create` and `update`:
+`cmd/quicbaas/account_billing.go`, on `create` and `update`:
 
 | Flag | Meaning |
 | --- | --- |
@@ -163,8 +164,8 @@ have no CLI command.
 ### Spend flags
 
 On `create` and `update`, an account's spend policy is set with the shared
-window flags (`cmd/quicbaas/spend_flags.go:64,66`) and the breaker flags
-(`cmd/quicbaas/account_spend.go:61-65`):
+window flags (`cmd/quicbaas/spend_flags.go`) and the breaker flags
+(`cmd/quicbaas/account_spend.go`):
 
 | Flag | Meaning |
 | --- | --- |
@@ -188,10 +189,10 @@ quicbaas --tenant acme account update acct_abc123 \
 spend limits: sliding windows over every turn charged to the tenant. When a
 window is spent, admission defers every project of the tenant.
 
-| Command | Line | Does |
-| --- | --- | --- |
-| `get` | `:59` | Show each window and its live usage |
-| `set` | `:65` | Replace the limits with `--spend-window` (repeatable), or remove them with `--clear-spend`. Requires `spend_policy:write`. |
+| Command | Does |
+| --- | --- |
+| `get` | Show each window and its live usage |
+| `set` | Replace the limits with `--spend-window` (repeatable), or remove them with `--clear-spend`. Requires `spend_policy:write`. |
 
 ```bash
 quicbaas --tenant acme orchestrator spend-policy get
@@ -202,11 +203,11 @@ quicbaas --tenant acme orchestrator spend-policy set --clear-spend
 
 ## quicbaas orchestrator cost
 
-`cmd/quicbaas/orchestrator_cost.go:63`. Show one scope of the consumption
+`cmd/quicbaas/orchestrator_cost.go`. Show one scope of the consumption
 ledger: tokens, list-price equivalent, billed cost, local energy (and how much
 was measured), and breakdowns by host, model and the level below.
 
-The scope is a path, so each flag needs every one above it (`:85-96`):
+The scope is a path, so each flag needs every one above it:
 
 | Flag | Meaning |
 | --- | --- |
@@ -222,7 +223,7 @@ The scope is a path, so each flag needs every one above it (`:85-96`):
 
 ```bash
 quicbaas --tenant acme orchestrator cost
-quicbaas --tenant acme orchestrator cost --host gpu-01.internal
+quicbaas --tenant acme orchestrator cost --host gpu-01.example.com
 quicbaas --tenant acme orchestrator cost --agent claude-coder
 quicbaas --tenant acme orchestrator cost --project p1 --task t1 \
   --from 2026-01-01T00:00:00Z --output json
@@ -250,7 +251,7 @@ quicbaas --tenant acme orchestrator cost-settings set --clear
 
 ## quicbaas orchestrator rotate-account
 
-`cmd/quicbaas/orchestrator.go:452-479`. Move a running session onto a
+`cmd/quicbaas/orchestrator.go`. Move a running session onto a
 different pooled account. The session keeps its identifier, transcript and
 cost history; the replacement account opens a new attribution segment.
 
@@ -286,8 +287,8 @@ or `resume` when the agent process was rebuilt and the transcript replayed.
 ## Spawn flags
 
 `quicbaas orchestrator spawn` selects an account with four flags
-(`cmd/quicbaas/orchestrator.go:215-222`). The rest of the spawn command is in
-[../software-factory/cli.md](../orchestration/cli.md#orchestrator-spawn).
+(`cmd/quicbaas/orchestrator.go`). The rest of the spawn command is in
+[../orchestration/cli.md](../orchestration/cli.md#orchestrator-spawn).
 
 | Flag | Meaning |
 | --- | --- |

@@ -1,12 +1,18 @@
 # QuicBaaS JavaScript SDK
 
-A complete JavaScript client library for QuicBaaS - a high-performance, multi-faceted, distributed key-value database built on multi-Raft consensus.
+JavaScript client for the QuicBaaS REST API.
 
 ## Installation
 
+Build the client from this repository:
+
 ```bash
-npm install @quicbaas/client
+cd sdk/javascript
+npm ci
+npm run build
 ```
+
+The build writes the client to `dist`.
 
 ## Quick Start
 
@@ -17,7 +23,7 @@ import { QuicBaaS } from '@quicbaas/client';
 const db = new QuicBaaS('https://localhost:8080');
 
 // Authenticate
-await db.auth().login('admin', 'password');
+await db.auth().login(username, password);
 
 // Key-Value operations
 await db.kv().put('users', 'user1', { name: 'John', email: 'john@example.com' });
@@ -194,10 +200,11 @@ await db.iam().revokeRole('tenant-1', 'user-1', 'role-1');
 
 ## Browser Usage
 
-For direct browser usage via script tag:
+For a page that loads the client with a script tag, `npm run build` makes
+`dist/quicbaas.browser.min.js`:
 
 ```html
-<script src="https://unpkg.com/@quicbaas/client/dist/quicbaas.browser.min.js"></script>
+<script src="dist/quicbaas.browser.min.js"></script>
 <script>
   const db = new QuicBaaS.QuicBaaS('https://api.example.com');
   // Use the SDK...
@@ -206,7 +213,7 @@ For direct browser usage via script tag:
 
 ## API Reference
 
-See the [API Documentation](./docs/api.md) for complete reference.
+The clients are in [src/clients](./src/clients).
 
 ## License
 

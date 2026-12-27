@@ -1,141 +1,111 @@
 # Desktop GUI — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Implementation contract for the Wails desktop application and its bindings.
 > Feature folder: `docs/desktop-gui/`.
 
-## Build-tag gating
+## Start-up
 
-The GUI is compiled only under the `desktop` build tag.
+`main` in `cmd/quicbaas/main.go` decides before cobra parses anything:
 
-- `cmd/quicbaas/gui_desktop.go` (`//go:build desktop`) holds `launchGUI`, which
-  calls `wails.Run`.
-- `cmd/quicbaas/gui_stub.go` (`//go:build !desktop`) holds a `launchGUI` that
-  returns `&GUIUnavailableError{}`.
+1. `isGUIOnly` is true when the arguments hold no subcommand and no help or
+   version request. Global flags and their values are skipped.
+2. `hasDisplay` looks for a display. Without one the process prints
+   `cannot launch desktop GUI — no graphical display detected` and exits **2**.
+3. `launchGUI` opens the window. In a build without the `desktop` tag it
+   returns `GUIUnavailableError`, the process says to rebuild, and exits **2**.
 
-`main` calls `launchGUI` at `cmd/quicbaas/main.go:492` and, on
-`GUIUnavailableError`, prints:
+| System | A display is present when |
+|---|---|
+| Linux | `DISPLAY` or `WAYLAND_DISPLAY` is set, or an X11 or Wayland socket exists |
+| macOS | `SSH_TTY` is not set |
+| Windows | always |
 
-```
-quicbaas: this build was compiled without the desktop GUI.
-Rebuild with `make build` to get the GUI-capable binary, or run a CLI subcommand (see `quicbaas --help`).
-```
+Both cases of exit 2 are part of the contract: a wrapper can tell "cannot start
+here" from an ordinary failure (exit 1).
 
-and exits **2**. That exit code is part of the contract: a wrapper script can
-distinguish "no GUI in this build" from an ordinary failure.
+## Building
+
+| Target | Result |
+|---|---|
+| `make build-cli` | `quicbaas` with the desktop application, tags `desktop production webkit2_41`; needs CGO, `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` |
+| `make build-daemon` | `quicbaasd` with the web console |
+| `make build` | both, and `quicbaas-git-sign` |
+| `make build-desktop`, `make build-desktop-linux` | aliases of `make build-cli` |
+| `make build-desktop-mac`, `make build-desktop-windows` | not wired: they fail and say to build on that system |
+| `make test-desktop` | the Go tests of the desktop-tagged client |
+
+`cmd/quicbaas/gui_desktop.go` carries `//go:build desktop` and
+`cmd/quicbaas/gui_stub.go` the opposite.
 
 ## Assets are embedded
 
-```go
-//go:embed all:frontend/dist
-var assets embed.FS
-```
-
 The console is built in
 [automate-the-things/quicbaas-console](https://github.com/automate-the-things/quicbaas-console),
-not here. This repository keeps a placeholder `index.html` in
-`cmd/quicbaas/frontend/dist` (and in `pkg/api/rest/ui/dist`, which
-`pkg/api/rest/ui/embed.go` embeds for the daemon), so the desktop-tagged client
-compiles without the console. **Whatever is in `dist` is silently shipped**:
-`go build` will not tell you the placeholder is still there, so a release build
-copies the console's `dist/` into both directories before the Go build.
+not here. This repository keeps a placeholder `index.html` in two embed
+directories:
 
-## The seven bindings
+| Directory | Embedded in | By |
+|---|---|---|
+| `cmd/quicbaas/frontend/dist` | `quicbaas` | `cmd/quicbaas/gui_desktop.go` |
+| `pkg/api/rest/ui/dist` | `quicbaasd` (tag `rest`) | `pkg/api/rest/ui/embed.go` |
 
-`launchGUI` constructs seven binding objects and starts each in `OnStartup`
-(`cmd/quicbaas/gui_desktop.go:44-60`):
+**Whatever is in `dist` is shipped without a warning.** A release build copies
+the console's `dist/` into both directories before the Go build.
+
+The server answers an unknown path under `/ui/` with `index.html`. The entry
+page is sent with `Cache-Control: no-cache`; files under `assets/` are cached
+as immutable for one year.
+
+## The eight bindings
 
 | Binding | Constructor | Surface it fronts |
 |---|---|---|
-| Connection | `NewConnectionBinding(log)` | server address, transport, TLS material |
+| Connection | `NewConnectionBinding(log)` | server address and transport |
 | Orchestrator | `NewOrchestratorBinding(log, conn)` | orchestration operations |
 | Sessions | `NewSessionBinding(log, conn)` | session event history and subscriptions |
-| Agents | `NewFleetBinding(log, conn)` | fleet registry queries |
-| Embedded server | `NewEmbeddedServerBinding(log)` | standalone-mode server control |
-| Agent deploy | `NewFleetDeployBinding(log, conn)` | remote deployment |
+| Fleet | `NewFleetBinding(log, conn)` | fleet registry queries |
+| Embedded server | `NewEmbeddedServerBinding(log)` | in-process server control |
+| Fleet deploy | `NewFleetDeployBinding(log, conn)` | remote deployment |
 | SSH keys | `NewSSHKeysBinding(log)` | server-held SSH keys |
+| Agent catalog | `NewAgentCatalogBinding(log, conn)` | agent definitions and pools |
 
-Six of the seven take `conn`, which is the invariant worth stating: **the GUI
-holds one connection and every binding shares it.** A binding that constructs
-its own client would produce a window where half the panes talk to one server
-and half to another.
+A binding that reads the connected server takes `conn`. If it built its own
+client, half the panes would talk to one server and half to another.
 
-`EmbeddedServerBinding` and `SSHKeysBinding` do not take `conn` because they are
-local: one controls an in-process server, the other reaches the key store
-through its own path.
+- `ConnectionBinding.Connect` takes an address, a transport and a tenant ID.
+  The transport is `grpc` (also when empty), `rest`, `quic`, `unix` or
+  `mcp`. The tenant ID is not used. It passes no TLS files and no credential
+  to the client.
+- `EmbeddedServerBinding` runs one server at a time with in-memory storage and
+  REST on the loopback address:
 
-## Window
+| Start option | Default |
+|---|---|
+| `data_dir` | a temporary directory, removed on stop |
+| `host` | `127.0.0.1` |
+| `rest_port` | `0`: a free port |
+| `log_level` | `error` |
 
-`Title: "QuicBaaS"`, `Width: 1600`, `Height: 1000`. Those are the shipped
-defaults; the layout in `frontend/src/views/` assumes roughly that aspect.
+- `SSHKeysBinding` builds a client for each call the way `quicbaas ssh`
+  does, in the `user` scope of the operating-system user.
+
+Failed calls reach the console as `{code, status, message}` (`formatGUIError`).
+
+A changed binding signature breaks the console at run time, not at compile
+time: change `sdk/typescript/src/wails.ts` with it.
 
 ## Logging
 
-GUI mode honours `--log-file`. Because cobra has not parsed flags at the point
-`launchGUI` is reached, `extractLogFileFlag(os.Args[1:])` scans `os.Args`
-directly (`cmd/quicbaas/main.go:482`). A change to how that flag is spelled must
-be made in both places — this is the one flag parsed twice in the codebase.
+`extractLogFileFlag` reads `--log-file` from `os.Args`, because cobra has not
+parsed flags yet. A change to the flag's spelling is made there and at the
+cobra definition. Level and format are fixed to `info` and `json`.
 
-Log level is fixed to `info` with `json` format in GUI mode
-(`buildLoggerConfig("info", "json", guiLogFile)`); `--log-level` does not reach
-it.
+## Window
 
-## Console layout
+Title `QuicBaaS`, 1600 by 1000.
 
-The console's sources (views, components, stores) and its Wails frontend
-configuration live in [automate-the-things/quicbaas-console](https://github.com/automate-the-things/quicbaas-console).
-This repository holds only the embed directory:
+## Tests
 
-```
-cmd/quicbaas/frontend/
-  dist/              placeholder index.html, or the console's dist/ copied in; embedded by go:embed
-```
-
-`user.md` walks the views.
-
-## Counters say what they count
-
-A `StatCard`'s label and its value have to agree. A tile labelled "Active
-Sessions" over `sessions.length` told an operator 54 when one session was live
-and 54 were closed (go-quicbaas#850), and they read system state off it for days.
-
-- A card claiming live state — active, open, pending, running — counts live
-  records. `lib/sessions.ts` holds the one definition of a live session
-  (terminal = `closed`, `error`).
-- **The lifecycle field's name depends on the transport, not the store.** REST
-  sends `state` (`orchestration.SessionInfo`, written out verbatim); the Wails
-  binding renames it to `status`. Both stores fill from the same call, so a
-  counter naming one field is dead on the other platform — two of them were, each
-  reading 0 while sessions ran (go-quicbaas#864). `countLiveSessions` reads the
-  value; do not reintroduce a way to name the field. go-quicbaas#856 normalises
-  this at the SDK seam, and `sdk/typescript/test/listSessions.test.ts` pins what
-  the transport returns today so that change announces itself.
-- **A store double is not evidence about the wire.** Both counter defects shipped
-  green because the tests handed the view a record shaped the way the code
-  expected. Fixtures carry the shape the TRANSPORT produces, and the shape itself
-  is asserted in the SDK's own suite.
-- A card showing a total says total, and the other number goes in the
-  qualifying `description` line: `value={live}` with
-  `description="{all.length} total"`. That pattern is already on Active Jobs,
-  Pending Tasks and Total Jobs; use it rather than a new one.
-- The fetches stay unfiltered. The list views legitimately show closed
-  sessions and finished jobs, so the filtering belongs in the count, not in the
-  request — narrowing a shared store's fetch to fix a counter breaks its list.
-
-## Test strategy
-
-- The console's unit and Playwright end-to-end tests, the only tests that
-  exercise a binding against a real server, live in
-  [automate-the-things/quicbaas-console](https://github.com/automate-the-things/quicbaas-console).
-- This repository tests the Go side: `make test-desktop` builds and tests the
-  desktop-tagged client against the placeholder.
-- A GUI change that alters a binding signature breaks the Svelte side silently
-  at runtime rather than at compile time. Regenerating the Wails bindings is
-  part of the change, not a follow-up.
-
-## Known unimplemented views
-
-Four surfaces are present in the navigation and do nothing: Async Scheduler
-"View History", Orchestrator Events click-through, Orchestrator Fleet "View
-Details", and the Orchestrator Jobs detail view. They are recorded here because
-a reader finding a dead control needs to know it is known, not undiscovered.
+The console's unit and end-to-end tests live in its own repository. This
+repository tests the Go side with `make test-desktop`, against the placeholder.

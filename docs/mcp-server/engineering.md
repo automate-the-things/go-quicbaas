@@ -1,6 +1,6 @@
 # MCP Server — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Implementation contract for the MCP surface. Feature folder:
 > `docs/mcp-server/`.
 
@@ -27,137 +27,190 @@ func (r *ToolRegistry) registerSchedulerTools() {
 }
 ```
 
-That is `pkg/api/mcp/scheduler_tools.go:13` verbatim in shape. Three fields, and
-all three are load-bearing:
+This is the shape of `registerSchedulerTools` in
+`pkg/api/mcp/scheduler_tools.go`. All three fields matter:
 
-- **`Name`** must match what `ToolName` (`sdk/go/transport/mcp/transport.go:882`)
-  will emit for the service/method pair the SDK dispatches. If it does not, the
-  call arrives at a tool that is not registered.
-- **`Description`** is read by a model and influences whether the tool is chosen
+- **`Name`** must match what `ToolName` in `sdk/go/transport/mcp` emits for
+  the service and method the SDK dispatches. Otherwise the call reaches a tool
+  that is not registered. Characters outside `[A-Za-z0-9_-]` are replaced by
+  `_` when the tool is registered on go-qrdb's server.
+- **`Description`** is read by a model and decides whether the tool is chosen
   correctly. It is not a code comment.
-- **`InputSchema`** is JSON Schema. `enum` constraints are worth writing —
-  `"owner_type": {"enum": ["system","tenant","delegated"]}` is what stops a
-  model inventing a fourth.
+- **`InputSchema`** is JSON Schema. Write `enum` constraints:
+  `"owner_type": {"enum": ["system","tenant","delegated"]}` stops a model
+  inventing a fourth value.
 
-## Tool naming — the rule and its exceptions
+A new tool also needs a permission in `pkg/api/mcp/authz_qrdb.go`. A tool
+without one is denied on every call.
 
-`ToolName` resolves in this order (`transport.go:882-980`):
+## Build tags
 
-1. If the method already starts with `quicbaas_` or `qrdb_`, it **is** the tool
-   name; return it unchanged. This is the path the CLI uses when it passes a
-   pre-constructed name.
-2. **IAM** — explicit lookup via `mapIAMToolName`, falling back to
+| Tag set | What is built |
+|---------|---------------|
+| `mcp` | The registry and its tools |
+| `mcp && rag` | Adds the five `quicbaas_rag_*` tools |
+| `mcp && !rag` | Stubs that register no RAG tools |
+| `!mcp` | A stub package with no tools |
+
+## What QuicBaaS registers
+
+`pkg/apimodule` `RegisterMCP` registers every tool `ModuleTools()` returns on
+go-qrdb's MCP server, with the permissions from `MCPToolPermissions()`.
+`ModuleTools()` leaves out:
+
+- `qrdbNativeDuplicateTools`: tools go-qrdb already serves under the same
+  name;
+- `xkms.*` tools other than `xkms.ca.*`: go-xkms's module serves those.
+
+That is 491 tools in a default build and 496 with the `rag` tag.
+
+## Tool naming: the rule and its exceptions
+
+`ToolName(service, method)` resolves in this order:
+
+1. A method that already starts with `quicbaas_` or `qrdb_` is the tool name.
+   The CLI uses this path when it passes a full name.
+2. **IAM**: `mapIAMToolName`, falling back to
    `quicbaas_iam_<subsystem>_<snake_case_method>`.
-3. **Orchestrator sessions** — `orchestratorMethodTools`.
-4. **Pooled accounts** — `accountMethodTools`.
-5. **SSH** — `sshToolName`.
-6. **Dynamic secrets** — `dynamicSecretsToolName`.
-7. **PIV** and **FIDO2** — `pivToolName` / `fido2ToolName`, which produce the
-   dotted xkms compatibility names (`xkms.piv.*`, `xkms.fido2.*`) that the
-   generic derivation could never generate.
-8. **Projects** — `projectToolName`.
-9. Otherwise `quicbaas_<service>_<snake_case_method>`, with a special case: core
-   KV operations (`Put`, `Get`, `Delete`, `List`, `Scan`) become `qrdb_*`
-   because they are qrdb-mirror tools, while quicbaas-specific KV methods keep
-   the `quicbaas_` prefix.
+3. **Orchestrator**: `orchestratorMethodTools`.
+4. **Accounts**: `accountMethodTools`.
+5. **SSH**: `sshToolName`.
+6. **Dynamic secrets**: `dynamicSecretsToolName`.
+7. **PIV**: `pivToolName`, giving `xkms.piv.*` names.
+8. **FIDO2**: `fido2ToolName`, giving `xkms_fido2_*` names.
+9. **Projects**: `projectToolName`.
+10. **SDLC**: `sdlcToolName`.
+11. **Agents**: `agentsToolName`.
+12. **Parameter store**: `parameterStoreVerbs`.
+13. **Ollama**: `ollamaVerbs`.
+14. **Health**: `healthVerbs`.
+15. **Cache**: `cacheVerbs`.
+16. **Prompts**: `promptVerbs`.
+17. **Policy documents**: `policyDocumentVerbs`.
+18. Otherwise a generic rule:
+    - KV `Put`, `Get`, `Delete`, `List` become `quicbaas_kv_<verb>`; `Scan`
+      becomes `qrdb_scan`; any other KV method becomes
+      `quicbaas_<lowercased_method>`, with no underscores added.
+    - Batch methods become `quicbaas_batch_<snake_case_method>`.
+    - Health `Check` becomes `qrdb_health`; `Liveness` and `Readiness`
+      become `quicbaas_liveness` and `quicbaas_readiness`; any other becomes
+      `quicbaas_health_<snake_case_method>`.
+    - Everything else becomes `quicbaas_<service>_<snake_case_method>`.
 
-**Adding a method to a subsystem with a lookup table means adding a row to that
-table.** The fallback will produce a name nothing registered.
+PIV and FIDO2 tools are served by go-xkms's module, not by QuicBaaS.
+
+**Adding a method to a subsystem with a lookup table means adding a row to
+that table.** The fallback produces a name nothing registered.
 
 ## IAM session tools are self-service
 
-`quicbaas_iam_session_get`, `_list`, `_revoke` and `_revoke_all`
-(`pkg/api/mcp/tools_iam_session.go`) act only on the authenticated caller's own
-sessions, the same semantics as the embedded transport's `requireSessionOwner`
-(ruling 207). An administrator ending another user's sessions uses an IAM users
-verb, not a session tool.
+Six tools in `pkg/api/mcp/tools_iam_session.go` act only on the
+authenticated caller's own sessions. An administrator ending another user's
+sessions uses an IAM users verb, not a session tool.
 
-- `user_id` and `tenant_id` are optional on `_list` and `_revoke_all`; they
-  default to the caller. A value naming another user or tenant is refused as
-  forbidden, as is a call with no authenticated caller.
-- `_get` and `_revoke` refuse a session owned by another user or tenant.
-- The four tools are tenant-scoped (`iamTenantScopedTools`) and require
-  `user_authfactors:login`, the grant the embedded transport requires for the
-  `quicbaas.Auth` session verbs.
-- Results are `iam.SessionView`: no `token_hash` or `refresh_hash` ever leaves
-  the server.
+| Tool | Arguments | Permission | Tenant-scoped |
+|------|-----------|------------|---------------|
+| `quicbaas_iam_session_get` | `session_id` | `user_authfactors:login` | no |
+| `quicbaas_iam_session_list` | `user_id`, `tenant_id` (optional) | `user_authfactors:login` | yes |
+| `quicbaas_iam_session_revoke` | `session_id` | `user_authfactors:login` | no |
+| `quicbaas_iam_session_revoke_all` | `user_id`, `tenant_id` (optional) | `user_authfactors:login` | yes |
+| `quicbaas_iam_session_revoke_others` | `keep_session_id`; `user_id`, `tenant_id` (optional) | `user_authfactors:login` | yes |
+| `quicbaas_iam_session_touch` | `session_id` | `users:update` | no |
+
+- `user_id` and `tenant_id` default to the caller. A value naming another user
+  or tenant is refused as forbidden, as is a call with no authenticated
+  caller.
+- `_get`, `_revoke` and `_touch` refuse a session owned by another user or
+  tenant. `_revoke_others` requires that the caller owns `keep_session_id`.
+- Results are `iam.SessionView`; no token hash leaves the server.
 
 The SDK routes `Auth` `GetSession`, `ListSessions`, `RevokeSession` and
 `RevokeAllSessions` to these tools through `authSessionTools`
 (`sdk/go/transport/mcp/auth_handler.go`) and decodes the views with
-`service.NewAuthSession`; the revoke verbs return nil.
+`service.NewAuthSession`. The revoke verbs return nil.
 
 ## Public tools
 
-`publicTools` (`pkg/api/mcp/authz.go`) is the server's exhaustive set:
+`publicTools` (`pkg/api/mcp/authz.go`) is the full set:
 
 ```
 qrdb_health           quicbaas_liveness     quicbaas_readiness
 ```
 
-`quicbaas_login_begin` is declared dead in `authz_qrdb_unmapped.go` too. Every
-call allocates a login attempt in the pinned go-qrdb SDK that only
-`quicbaas_login_finish` removes; the SDK neither expires nor caps abandoned
-attempts, and `quicbaas_login_finish` is refused here, so a public
-`quicbaas_login_begin` would let a caller grow the daemon's memory without
-bound. It becomes public once the pinned SDK bounds abandoned attempts.
+They are registered as identity-gated: an authenticated caller may call them
+without a permission. Adding a name grants a capability to every
+authenticated caller; it is a security change.
 
-`quicbaas_login_finish` is declared dead in `authz_qrdb_unmapped.go`: it needs
-the caller's verified mTLS leaf, and on go-qrdb's MCP listener that leaf reaches
-a handler only through go-qrdb's SDK verified-chain seam (go-qrdb#1181). Never
-substitute `PeerCertificates[0]` or a verifier built here.
+`quicbaas_login_begin` and `quicbaas_login_finish` are declared dead in
+`authz_qrdb_unmapped.go`, so MCP refuses them:
 
-The SDK client's `isPublicTool` (`sdk/go/transport/mcp/transport.go`) skips
-`ensureAuthenticated` for these tools, and also for `quicbaas_login_begin`, `quicbaas_login_finish` and `quicbaas_login`, which its
-logins call but the server refuses or does not register. Everything else runs
-`ensureAuthenticated` before dispatch.
-Adding a name publishes an unauthenticated capability; it is a security change,
-not a convenience.
+- `quicbaas_login_begin`: every call allocates a login attempt in go-qrdb's
+  SDK that only `quicbaas_login_finish` removes. The SDK neither expires nor
+  caps abandoned attempts, so a callable `quicbaas_login_begin` would let a
+  caller grow the daemon's memory without bound.
+- `quicbaas_login_finish`: it needs the caller's verified mTLS leaf
+  certificate, and go-qrdb's MCP server does not pass it to handlers. Never
+  substitute `PeerCertificates[0]` or a verifier built here.
 
-Two tests hold the set to intent. `TestPublicTools_MatchDocumentedSet`
-(`authz_public_test.go`) pins it to the list above, so widening it means changing
-the docs and the test together. `TestMCPPermissions_PublicToolsExist`
-(`authz_qrdb_coverage_test.go`) fails on an entry that names no registered tool,
-which a later tool of the same name would otherwise inherit as public.
-`TestLoginBegin_StaysDeclaredDead` (`authz_public_test.go`) keeps
-`quicbaas_login_begin` out of the set until that bound exists.
+The SDK's `isPublicTool` (`sdk/go/transport/mcp/transport.go`) skips
+`ensureAuthenticated` for the three public tools and for
+`quicbaas_login_begin`, `quicbaas_login_finish` and `quicbaas_login`.
+Every other tool runs `ensureAuthenticated` first.
 
-## Transport mechanics
+Tests that hold the set:
 
-- **Streamable HTTP**, configured by `streamableHTTPOptions`
-  (`transport.go:708`). The header set is read *dynamically* per request via
-  `WithHTTPHeaderFunc(t.dynamicHeaders)`, which is what allows a token acquired
-  mid-session by the login flow to take effect on in-flight and future requests
-  on both the session client and the independent raw transport.
-- **Retry** is at the `requestWithRetry` layer with `errors.IsRetryable`
-  gating; non-retryable errors return immediately.
-- **`ensureInitialized`** runs before every call: MCP is session-oriented and
-  the session is established lazily.
+- `TestPublicTools_MatchDocumentedSet` (`authz_public_test.go`) pins it to the
+  list above.
+- `TestMCPPermissions_PublicToolsExist` (`authz_qrdb_coverage_test.go`) fails
+  on an entry that names no registered tool.
+- `TestLoginBegin_StaysDeclaredDead` (`authz_public_test.go`) keeps
+  `quicbaas_login_begin` out of the set.
+
+## Tool errors
+
+`ToolErrorResult` (`pkg/api/mcp/tool_error.go`) maps a handler error to a
+`tools/call` result with `isError: true` and `structuredContent.code`. The
+codes are listed in [api.md](api.md#tool-error-codes). An error with no
+closer class gets `-32603`.
+
+## Transport mechanics (SDK)
+
+- **Streamable HTTP**, set up by `streamableHTTPOptions`. Headers are read per
+  request through `WithHTTPHeaderFunc(t.dynamicHeaders)`, so a token acquired
+  during the session applies to later requests.
+- **Session**: `ensureInitialized` opens the MCP session on first use.
+- **Retry**: `requestWithRetry` retries errors that `errors.IsRetryable`
+  accepts, up to `MaxRetries` (default 3), waiting 100 ms and doubling up to
+  `MaxRetryBackoff`. It stops on a non-retryable error or when the context
+  ends.
+- **Secrets**: `GetData` on secrets is refused before any request is sent.
 
 ## Sealed window
 
-`pkg/api/mcp/sealed_window.go` carries the subset of tools answerable before the
-barrier is unsealed. Everything else must fail closed while sealed — a tool that
-answers from a sealed server is either serving stale state or reaching data it
-should not be able to read.
+`SetSealedWindowGate` (`pkg/api/mcp/sealed_window.go`) admits only tools on
+`sealedwindow.MCPAllowlist` while the barrier is sealed. The allowlist is
+shared with REST, gRPC and QUIC. Any other `tools/call` is refused before
+authorization with a `SealedWindowError` (code `-32006`). `initialize`,
+`tools/list` and `ping` are not gated. Allowlisted tools are admitted without
+a bearer token while sealed, and each such call is audited.
 
 ## Test strategy
 
-- **The build-time assertion that every emittable name is registered is the load
-  bearing test.** `ToolName` is exported for exactly this purpose; keep the
-  assertion.
-- Schema tests: a tool whose `InputSchema` does not accept the arguments its
-  handler requires fails only at call time, and only for a model that guessed
-  right about everything else.
-- Authorization tests must cover the *filtered* `tools/list`, not just
-  allow/deny on invocation. A leaked tool listing is an information disclosure
-  even if the call is refused.
-- Parity: a capability reachable over REST and MCP must behave identically. The
-  multiprotocol parity suite is where that is asserted.
+- **Every name the SDK can emit is registered.** `ToolName` is exported so
+  `sdk_toolname_contract_test.go` can assert this. Keep it.
+- **api.md lists the served tools.**
+  `TestAPIDoc_ToolInventoryMatchesServedSurface`
+  (`pkg/api/mcp/docs_api_inventory_test.go`) reads the `## Available Tools`
+  section of [api.md](api.md#available-tools). It fails on a listed name that
+  is not served, a `prefix_*` family that matches nothing, a served tool that
+  no entry covers, and a public tool not named exactly.
+- **Schemas**: a tool whose `InputSchema` does not accept the arguments its
+  handler needs fails only at call time.
+- **Parity**: a capability reachable over REST and MCP must behave the same
+  on both.
 
 ## Observability
 
-Tool invocations are auditable. Because an MCP caller is frequently an agent
-principal, the audit trail is the only place the sequence of actions an
-autonomous agent took is reconstructable — see
+An MCP caller is often an agent principal. The audit trail is where the
+sequence of its actions can be rebuilt; see
 [`../audit-logging/`](../audit-logging/user.md).
