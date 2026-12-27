@@ -472,7 +472,14 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 	} else {
 		werr = m.providerStorage.UpdateProvider(ctx, provider)
 	}
+
+	// Invalidate cache, whether or not the write returned an error: a rename
+	// can land and still return one, when its old name is not released.
+	m.invalidateClientCache(provider.TenantID, provider.ID)
+
 	if err := werr; err != nil {
+		m.logProviderEvent(ctx, provider, "update", false,
+			map[string]interface{}{"error": err.Error()})
 		var changed *ProviderChangedError
 		if errors.As(err, &changed) {
 			return err
@@ -480,9 +487,6 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 		return NewIAMError(ErrProviderInvalid, "iam.federation.update",
 			"failed to update provider", err)
 	}
-
-	// Invalidate cache
-	m.invalidateClientCache(provider.TenantID, provider.ID)
 
 	// Log audit event
 	m.logProviderEvent(ctx, provider, "update", true, nil)
