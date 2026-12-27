@@ -13,14 +13,16 @@ import (
 
 // fakeAdmission refuses the hosts in refuse and admits the rest.
 type fakeAdmission struct {
-	mu     sync.Mutex
-	refuse map[string]error
-	calls  []string
+	mu       sync.Mutex
+	refuse   map[string]error
+	calls    []string
+	profiles []*FleetJobProfile
 }
 
-func (f *fakeAdmission) AdmitPlacement(_ context.Context, _, host string) error {
+func (f *fakeAdmission) AdmitPlacement(_ context.Context, _, host string, profile *FleetJobProfile) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.profiles = append(f.profiles, profile)
 	f.calls = append(f.calls, host)
 	return f.refuse[host]
 }
@@ -143,6 +145,19 @@ func TestPlacementActuator_RefusesANilOrTenantlessReport(t *testing.T) {
 	}
 	if f.relocator.count() != 0 || len(f.admission.calls) != 0 {
 		t.Fatal("a refused report reached a port")
+	}
+}
+
+func TestPlacementActuator_AdmitsAtTheSpecsProfile(t *testing.T) {
+	t.Parallel()
+	f := newActuatorFixture(t)
+	report := testDriftReport(PlacementAutomatic, "ci", relocateFinding("w1", "host-a", "host-b"))
+	report.Profile = &FleetJobProfile{CPUCores: 2, MemoryBytes: 1 << 30}
+	if _, err := f.actuator.Actuate(context.Background(), report); err != nil {
+		t.Fatalf("Actuate: %v", err)
+	}
+	if len(f.admission.profiles) != 1 || f.admission.profiles[0] != report.Profile {
+		t.Fatalf("admission profiles = %+v, want the report's", f.admission.profiles)
 	}
 }
 

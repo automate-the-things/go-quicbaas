@@ -32,17 +32,17 @@ func (m PlacementMove) String() string {
 }
 
 // Relocator moves one piece of work. It is a port: how a session leaves a
-// host (strict affinity, drain, custody) is the wiring's concern (open
-// questions 2 and 3). It returns nil only when the work has moved. It does
+// host is the implementation's concern (OrderRelocator). It returns nil only when the work has moved. It does
 // not record anything; the actuator records every move it orders.
 type Relocator interface {
 	Relocate(ctx context.Context, move PlacementMove) error
 }
 
-// PlacementAdmission checks a destination before a move is ordered. A nil
-// error admits; any error is a refusal, and its text is recorded.
+// PlacementAdmission checks a destination before a move is ordered, for work
+// of the given resource profile (nil is the fleet's default). A nil error
+// admits; any error is a refusal, and its text is recorded.
 type PlacementAdmission interface {
-	AdmitPlacement(ctx context.Context, tenantID, host string) error
+	AdmitPlacement(ctx context.Context, tenantID, host string, profile *FleetJobProfile) error
 }
 
 // ActuationResult is what one Actuate call did with a report.
@@ -166,7 +166,7 @@ func (a *PlacementActuator) Actuate(ctx context.Context, report *DriftReport) (*
 			TenantID: report.TenantID, SpecName: report.Spec, SpecGeneration: report.Generation,
 			Role: report.Role, WorkID: finding.WorkID, FromHost: from, ToHost: finding.Remedy.Destinations[0],
 		}
-		if err := a.order(ctx, result, move, finding.Kind); err != nil {
+		if err := a.order(ctx, result, move, finding.Kind, report.Profile); err != nil {
 			return nil, err
 		}
 	}
@@ -175,14 +175,14 @@ func (a *PlacementActuator) Actuate(ctx context.Context, report *DriftReport) (*
 
 // order admission-checks move, relocates it when admitted, and records the
 // outcome either way.
-func (a *PlacementActuator) order(ctx context.Context, result *ActuationResult, move PlacementMove, kind DriftFindingKind) error {
+func (a *PlacementActuator) order(ctx context.Context, result *ActuationResult, move PlacementMove, kind DriftFindingKind, profile *FleetJobProfile) error {
 	rec := ActuationRecord{
 		TenantID: move.TenantID, SpecName: move.SpecName, SpecGeneration: move.SpecGeneration,
 		Role: move.Role, WorkID: move.WorkID, FromHost: move.FromHost, ToHost: move.ToHost,
 		FindingKind: kind, OrderedAt: a.now(),
 	}
 	var cause error
-	if err := a.admission.AdmitPlacement(ctx, move.TenantID, move.ToHost); err != nil {
+	if err := a.admission.AdmitPlacement(ctx, move.TenantID, move.ToHost, profile); err != nil {
 		rec.Outcome, cause = ActuationAdmissionRefused, err
 	} else if err := a.relocator.Relocate(ctx, move); err != nil {
 		rec.Outcome, cause = ActuationFailed, err

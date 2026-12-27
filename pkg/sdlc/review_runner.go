@@ -437,6 +437,10 @@ type reviewRun struct {
 	// checkout is made, before the reviewer is prompted.
 	workspace *containerWorkspace
 
+	// relocateTo is the host the next spawn must land on, set only while a
+	// placement order is carried out (respawnOn).
+	relocateTo string
+
 	// teardown releases what the run acquired, in reverse order.
 	teardown []func()
 }
@@ -918,6 +922,10 @@ func (s *reviewRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 	if err := placeReviewer(req, s.reviewer.ReviewerConfig, s.agents.seatAgents[s.reviewer.Name]); err != nil {
 		return nil, err
 	}
+	if s.relocateTo != "" {
+		req.HostAffinity = s.relocateTo
+		req.HostAffinityStrict = true
+	}
 	// Create is false and stays false: the branch exists — the author pushed
 	// it — and the reviewer reads it rather than cutting anything.
 	//
@@ -1087,6 +1095,9 @@ func (s *reviewRun) execute(ctx context.Context) (orchestration.JobState, error)
 	if s.sessionID == "" {
 		return "", &ReviewSessionError{PullRequest: s.subject.PullRequest, Message: "there is no reviewer session to prompt"}
 	}
+	if err := s.relocate(ctx); err != nil {
+		return "", err
+	}
 	prompt := s.reviewPrompt()
 	reminder := false
 	for {
@@ -1121,6 +1132,36 @@ func (s *reviewRun) execute(ctx context.Context) (orchestration.JobState, error)
 		}
 		return "", parseErr
 	}
+}
+
+// relocate moves the reviewer to the host placement ordered, if it ordered
+// one.
+//
+// BEFORE THE FIRST TURN IS THE ONLY MOMENT A REVIEWER MAY MOVE. It has read
+// nothing yet, so a new session on another host loses nothing; once prompted
+// it holds the analysis its verdict, or the reminder, depends on. A seat
+// pinned to a host reaches its model server from there and never moves: the
+// order goes untaken and is withdrawn.
+func (s *reviewRun) relocate(ctx context.Context) error {
+	if strings.TrimSpace(s.reviewer.HostAffinity) != "" {
+		return nil
+	}
+	return s.job.RelocateSession(ctx, s.sessionID, s.respawnOn)
+}
+
+// respawnOn closes the reviewer's session and spawns it again with a fresh
+// checkout, strictly on host unless it is empty.
+func (s *reviewRun) respawnOn(ctx context.Context, host string) error {
+	s.release(ctx)
+	s.relocateTo = host
+	defer func() { s.relocateTo = "" }()
+	if err := s.spawnReviewer(ctx); err != nil {
+		return err
+	}
+	if err := s.openCheckout(ctx); err != nil {
+		return err
+	}
+	return s.readReviewGuide(ctx)
 }
 
 // prompt sends one turn to the reviewer's session.
