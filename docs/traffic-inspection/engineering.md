@@ -9,6 +9,11 @@ detection engines, and the tools that build an allow list. Rows
 `traffic-inspection`, `plugin-egress`, `plugin-secrets` and `unit-network`
 cite it and do not restate it.
 
+Planned: none of this page is built. The policy kind `inspection`, the extension
+point `inspection-engine`, the record, the tools of §8 and the inspecting code
+do not exist yet, and no outbound TLS is inspected. The page is the contract
+they are to be built to; [plans/4020.md](../plans/4020.md) orders the work.
+
 Related contracts: egress and secrets by handle
 ([plugin-host/engineering.md](../plugin-host/engineering.md) §10); the policy
 model ([service-policy/engineering.md](../service-policy/engineering.md)); the
