@@ -28,6 +28,10 @@ if err := srv.Start(); err != nil {
 }
 ```
 
+Start `cfg` from `quicbaas.EmbeddedServerConfig()`. It sets `server.embedded`, so
+`Start` returns when the server is ready, and it opens no network listener.
+Without `server.embedded`, `Start` blocks until the server is told to stop.
+
 Put the `Shutdown` call directly after `NewServer`. A failed `Start` does not
 clean up after itself. `Shutdown` is safe to call more than once and on a server
 that never started. A process can run one server at a time.
@@ -40,7 +44,8 @@ A server whose seal uses a passphrase needs the passphrase when it is created:
 srv, err := quicbaas.NewServer(cfg, server.WithSealPassphrase(passphrase))
 ```
 
-Without it, an embedded server refuses to start and the error says so. You can
+`server` is `github.com/jeremyhahn/go-quicbaas/pkg/server`. Without the
+passphrase, an embedded server refuses to start and the error says so. You can
 also use a hardware seal, which needs no passphrase. See
 [Barrier](../barrier/user.md).
 
