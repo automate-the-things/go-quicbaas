@@ -128,23 +128,23 @@ service IAMService {
   }
 
   // Application (OAuth client) management
-  // RegisterApp mirrors REST POST /api/v1/tenants/{tenant_id}/apps/ and takes its tenants:create grant.
+  // RegisterApp mirrors REST POST /api/v1/tenants/{tenant_id}/apps/ and takes its apps:create grant.
   rpc RegisterApp(RegisterAppRequest) returns (Application) {
       option (qrdb.v1.permission) = "apps:create";
   }
-  // GetApp mirrors REST GET /api/v1/tenants/{tenant_id}/apps/{client_id} and takes its tenants:read grant.
+  // GetApp mirrors REST GET /api/v1/tenants/{tenant_id}/apps/{client_id} and takes its apps:read grant.
   rpc GetApp(GetAppRequest) returns (Application) {
       option (qrdb.v1.permission) = "apps:read";
   }
-  // UpdateApp mirrors REST PUT /api/v1/tenants/{tenant_id}/apps/{client_id} and takes its tenants:create grant.
+  // UpdateApp mirrors REST PUT /api/v1/tenants/{tenant_id}/apps/{client_id} and takes its apps:update grant.
   rpc UpdateApp(UpdateAppRequest) returns (Application) {
       option (qrdb.v1.permission) = "apps:update";
   }
-  // DeleteApp mirrors REST DELETE /api/v1/tenants/{tenant_id}/apps/{client_id} and takes its tenants:delete grant.
+  // DeleteApp mirrors REST DELETE /api/v1/tenants/{tenant_id}/apps/{client_id} and takes its apps:delete grant.
   rpc DeleteApp(DeleteAppRequest) returns (DeleteAppResponse) {
       option (qrdb.v1.permission) = "apps:delete";
   }
-  // ListApps mirrors REST GET /api/v1/tenants/{tenant_id}/apps/ and takes its tenants:read grant.
+  // ListApps mirrors REST GET /api/v1/tenants/{tenant_id}/apps/ and takes its apps:list grant.
   rpc ListApps(ListAppsRequest) returns (ListAppsResponse) {
       option (qrdb.v1.permission) = "apps:list";
   }
@@ -154,31 +154,31 @@ service IAMService {
   }
 
   // Policy management
-  // CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:create grant.
+  // CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its policies:create grant.
   rpc CreatePolicy(CreatePolicyRequest) returns (Policy) {
       option (qrdb.v1.permission) = "policies:create";
   }
-  // GetPolicy mirrors REST GET /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its tenants:read grant.
+  // GetPolicy mirrors REST GET /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:read grant.
   rpc GetPolicy(GetPolicyRequest) returns (Policy) {
       option (qrdb.v1.permission) = "policies:read";
   }
-  // UpdatePolicy mirrors REST PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its tenants:create grant.
+  // UpdatePolicy mirrors REST PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:update grant.
   rpc UpdatePolicy(UpdatePolicyRequest) returns (Policy) {
       option (qrdb.v1.permission) = "policies:update";
   }
-  // DeletePolicy mirrors REST DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its tenants:delete grant.
+  // DeletePolicy mirrors REST DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its policies:delete grant.
   rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse) {
       option (qrdb.v1.permission) = "policies:delete";
   }
-  // ListPolicies mirrors REST GET /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:read grant.
+  // ListPolicies mirrors REST GET /api/v1/tenants/{tenant_id}/policies/ and takes its policies:list grant.
   rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse) {
       option (qrdb.v1.permission) = "policies:list";
   }
-  // ValidatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/validate and takes its tenants:create grant.
+  // ValidatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/validate and takes its policies:test grant.
   rpc ValidatePolicy(ValidatePolicyRequest) returns (ValidatePolicyResponse) {
       option (qrdb.v1.permission) = "policies:test";
   }
-  // TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its tenants:create grant.
+  // TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its policies:test grant.
   rpc TestPolicy(TestPolicyRequest) returns (TestPolicyResponse) {
       option (qrdb.v1.permission) = "policies:test";
   }

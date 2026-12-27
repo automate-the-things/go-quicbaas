@@ -1,3 +1,32 @@
 ### Security
 
-- A system-tenant caller that names another tenant in the URL is refused that tenant's data with 403: reads, policy evaluations and responses carrying second-factor secrets are refused, and so are writes to its users, roles, applications and policies. The system tenant keeps lifecycle access only (update the tenant record, set its quotas, delete it) and may invite the tenant's first owner while the tenant has no active owner (#2890).
+- A system-tenant caller that names another tenant in a REST URL is refused
+  with 403 for that tenant's users, roles, sessions, applications, policies
+  and identity providers, writes included (#2890). It may still read, update
+  and delete the tenant record and set its quotas.
+- The system tenant may create one kind of user in another tenant: a pending
+  account that holds only the tenant's administrator role, while the tenant
+  has no active owner (#2890). Provisioning a tenant that already has an
+  active owner is refused with 403.
+
+### Changed
+
+- The REST routes under `/api/v1/tenants/{tenant_id}` ask for a grant on the
+  resource they act on (#2890). A caller that holds only `tenants:create`,
+  `tenants:read` or `tenants:delete` is refused with 403 on these routes:
+  - `/apps/`: `apps:list`, `apps:read`, `apps:create`, `apps:update` or
+    `apps:delete`. Rotating a client secret still takes `tenants:create`.
+  - `/policies/`: `policies:list`, `policies:read`, `policies:create`,
+    `policies:update` or `policies:delete`. Test, validate, simulate and
+    effective permissions take `policies:test`.
+  - `/providers/`: `identity_providers:list`, `identity_providers:read`,
+    `identity_providers:create`, `identity_providers:update` or
+    `identity_providers:delete`.
+  - `/roles/`: `roles:list`, `roles:read`, `roles:create`, `roles:update` or
+    `roles:delete`. Reconciling the built-in roles takes `roles:create`.
+- The gRPC methods for applications, policies and identity providers, and the
+  MCP tools for policies and for reading, listing and deleting identity
+  providers, take the same grants as those REST routes (#2890).
+- The built-in tenant administrator role holds the new `apps:*`, `policies:*`
+  and `identity_providers:*` grants, and existing tenants get them at the next
+  start (#2890). Add them to a custom role that manages these resources.
