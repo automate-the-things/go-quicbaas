@@ -22,9 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// retiredDEKMethods are the eleven path-addressed DEK methods the embedded
-// transport served under both quicbaas.KMS and quicbaas.DEK before row
-// #1653 retired them (R4, owner decision 2026-12-09).
+// retiredDEKMethods are the eleven path-addressed DEK methods. They are retired
+// (#1653): the embedded transport must serve them under neither quicbaas.KMS nor
+// quicbaas.DEK.
 var retiredDEKMethods = []string{
 	"CreateDEK",
 	"GetDEK",

@@ -41,8 +41,8 @@
 // test. That is deliberate: a fake built out of the adapter's own structs
 // cannot disagree with it, and disagreeing is the fake's whole job.
 //
-// MEASURED AGAINST GITEA 1.27.1 on 2026-08-20 for the event expansion; the
-// rest is the documented API surface.
+// The event expansion is that of Gitea 1.27.1; the rest is the documented API
+// surface.
 package giteafake
 
 import (
@@ -169,7 +169,7 @@ type BranchProtection struct {
 // eventFamilies is Gitea's expansion of a coarse event into the set it
 // actually stores.
 //
-// An independent statement of the same measurement the adapter carries. Two
+// An independent statement of the same expansion the adapter carries. Two
 // copies is the point here rather than the usual defect: if the fake expanded
 // with the adapter's own map, a read-back that compared the two would be
 // comparing a value with itself.

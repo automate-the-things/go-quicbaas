@@ -251,7 +251,7 @@ func TestLC_StartKMS_Disabled(t *testing.T) {
 
 // TestLC_StartSecrets_Disabled verifies that startSecrets is always-on: even when
 // Secrets.Enabled is false in config, the secrets manager is initialized because
-// the operator decision (2026-04-22) is "if compiled in, it's enabled".
+// the rule is "if compiled in, it's enabled".
 func TestLC_StartSecrets_Disabled(t *testing.T) {
 	t.Parallel()
 	srv := withSecretsTestNode(t, withTempServer(t))

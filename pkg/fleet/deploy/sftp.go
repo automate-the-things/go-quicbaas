@@ -45,9 +45,9 @@ func UploadBinary(ctx context.Context, target Target, localPath, remotePath stri
 // replaces the binary of an agent that is running, and the remote refuses
 // to open a running executable for writing (SFTP answers a bare "Failure"),
 // so an in-place upload fails on every host that already has an agent
-// running (measured redeploying the fleet, 2026-09-23). The upload lands at
-// remotePath+uploadSuffix and a POSIX rename swaps it in atomically: the
-// running process keeps its old inode, and a restart runs the new one.
+// running. The upload lands at remotePath+uploadSuffix and a POSIX rename
+// swaps it in atomically: the running process keeps its old inode, and a
+// restart runs the new one.
 func (c *SSHClient) Upload(ctx context.Context, localPath, remotePath string) error {
 	if c.UnderlyingClient() == nil {
 		return &SFTPUploadError{LocalPath: localPath, RemotePath: remotePath, Cause: errClosed}
