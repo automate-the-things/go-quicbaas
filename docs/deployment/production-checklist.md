@@ -178,7 +178,7 @@ security:
 **JWT Authentication:**
 
 - [ ] Configure a hardware-backed xkms backend (TPM 2.0 or PKCS#11) so the auto-generated ES256 signing key is hardware-protected
-- [ ] Configure token TTL (recommended 1 hour or less)
+- [ ] Configure token TTL (the access token TTL must be between 1 minute and 60 minutes; default 15 minutes)
 - [ ] Set up refresh token mechanism
 - [ ] Configure token revocation
 
@@ -186,7 +186,7 @@ security:
 # quicbaas.yaml
 auth:
   enabled: true
-  access_token_ttl: 1h
+  access_token_ttl: 15m
   refresh_token_ttl: 24h
 ```
 
