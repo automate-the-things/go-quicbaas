@@ -27,6 +27,7 @@ import (
 	"time"
 
 	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -62,6 +63,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
@@ -946,14 +948,14 @@ type Server struct {
 	// are the ones the concluded-workspace sweep consults.
 	sessionWorkspaces *orchestration.WorkspaceManager
 
-	// embeddedDialerRegistry maps FleetNode.Host → bufconn dialer
+	// embeddedDialerRegistry maps FleetNode.Host → in-memory listener
 	// for embedded agents. The remote backend pool consults this registry
 	// before attempting a real TCP dial.
 	embeddedDialerRegistry *EmbeddedDialerRegistry
 
-	// embeddedBackendDialers caches per-agent ConnDialer closures keyed by
+	// embeddedBackendDialers caches per-agent in-memory listeners keyed by
 	// agentID. Used internally by installEmbeddedBackendDialer.
-	embeddedBackendDialers map[string]func(context.Context, string) (*ggrpc.ClientConn, error)
+	embeddedBackendDialers map[string]*bufconn.Listener
 
 	// Shutdown coordination
 	shutdownChan chan struct{}
@@ -1026,6 +1028,18 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 		}
 	}
 
+	// The switch is checked here for the same reason: a host that builds the
+	// server directly is refused too when this build has no plugin host.
+	if cfg.PluginHost.Enabled {
+		if err := pluginhost.Require(); err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "server.NewServer",
+				Err:  fmt.Errorf("plugin_host.enabled: %w", err),
+			}
+		}
+	}
+
 	// Apply functional options
 	var options serverOptions
 	for _, opt := range opts {
@@ -1093,6 +1107,9 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	log.Info("Initializing QuicBaaS server")
 	log.Infof("Version: %s", version.Short())
 	log.Infof("Node ID: %d", cfg.Raft.NodeID)
+	if cfg.PluginHost.Enabled {
+		log.Warn("plugin_host.enabled is set, but this build serves no plugin channel yet")
+	}
 
 	// Validate FIPS mode if enabled
 	if cfg.Security.FIPSMode {

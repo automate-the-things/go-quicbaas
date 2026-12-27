@@ -1325,7 +1325,11 @@ install: build ## Install the binary
 # (pkg/kubernetes/, SPEC row kubernetes-build-tag) into the maximal pass; the
 # minimal pass, built from BUILD_TAGS, compiles their !kubernetes stubs. It is
 # off in every shipped binary by default: GO_BUILD_TAGS=kubernetes builds it in.
-TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes $(CONTAINER_LIB_TAGS)
+#
+# quicbaas_plugin_host compiles the plugin host (pkg/pluginhost) into the
+# maximal pass; the minimal pass, built from BUILD_TAGS, compiles its
+# !quicbaas_plugin_host side. It is off in every shipped binary.
+TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes quicbaas_plugin_host $(CONTAINER_LIB_TAGS)
 
 # Note: Go 1.25+ requires space-separated tags, not comma-separated.
 # The leading !integration is documentation: `integration` is simply absent

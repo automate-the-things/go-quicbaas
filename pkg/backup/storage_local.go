@@ -99,7 +99,7 @@ func openBackupFile(dir, id, name string, flag int) (*os.File, error) {
 		return nil, err
 	}
 	defer root.Close()
-	file, err := root.OpenFile(name, flag, 0o666)
+	file, err := root.OpenFile(name, flag, 0o600)
 	if err != nil {
 		return nil, err
 	}

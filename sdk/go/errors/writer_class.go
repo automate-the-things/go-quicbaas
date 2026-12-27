@@ -42,8 +42,9 @@ func (r WriterClassRecord) String() string {
 
 // WriterClassRefusedError is the refusal of a write from a writer class
 // that does not manage the object: an update, delete or prune of an object
-// another class (or another controller's owner) holds. Every transport
-// answers it as a conflict; the SDK decodes that conflict to this type.
+// another class (or another controller's owner) holds. The server answers
+// it as a conflict, which gRPC and Unix carry as already-exists; the SDK
+// decodes both to this type.
 //
 // It embeds a *QBError carrying CodeConflict, so IsConflict still
 // classifies it, while IsWriterClassRefused identifies it precisely.
@@ -108,10 +109,11 @@ var writerClassRecordText = regexp.MustCompile(`^([a-z]+)(?:\(([^/()]*)/([^()]*)
 
 // AsWriterClassRefused answers err as a *WriterClassRefusedError when it is
 // a conflict whose message carries the server's writer-class refusal, and
-// err unchanged otherwise (nil included). A transport calls it on the error
-// a services verb answered.
+// err unchanged otherwise (nil included). gRPC and Unix answer the server's
+// conflict as already-exists, so both codes are read. A transport calls it
+// on the error a services verb answered.
 func AsWriterClassRefused(err error) error {
-	if err == nil || IsWriterClassRefused(err) || !IsConflict(err) {
+	if err == nil || IsWriterClassRefused(err) || (!IsConflict(err) && !IsAlreadyExists(err)) {
 		return err
 	}
 	refused, ok := ParseWriterClassRefused(Op(err), err.Error())

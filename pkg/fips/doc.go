@@ -111,7 +111,7 @@
 //   - ECDH with P-256, P-384, P-521
 //
 // TLS:
-//   - TLS 1.2+ with approved cipher suites
+//   - TLS 1.3 with approved cipher suites
 //
 // # References
 //

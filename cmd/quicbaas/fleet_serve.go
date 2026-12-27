@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 )
 
 // =============================================================================
@@ -200,6 +201,13 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	}
 
 	logger := cliLoggerForFleetServe()
+
+	if cfg.PluginHost.Enabled {
+		if err := pluginhost.Require(); err != nil {
+			return formatError(fmt.Errorf("plugin_host.enabled: %w", err))
+		}
+		logger.Warnf("plugin_host.enabled is set, but this build serves no plugin channel yet")
+	}
 
 	// The work dir is the owner label the runtime stamps on its containers
 	// and sweeps by, so a second runtime on it would reap this one's
@@ -678,23 +686,9 @@ type oauth2Token = oauthpkg.Token
 // daemon's client certificate on the TLS handshake and trusts the server
 // CA bundle from ServerCAFile.
 func buildFleetHTTPClient(cfg *fleet.Config) (*http.Client, error) {
-	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	tlsCfg, err := buildFleetTLSConfig(cfg)
 	if err != nil {
-		return nil, &OpError{Op: "agent serve: load agent key pair", Cause: err}
-	}
-
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-	if cfg.ServerCAFile != "" {
-		pemBytes, err := os.ReadFile(cfg.ServerCAFile)
-		if err != nil {
-			return nil, &OpError{Op: "agent serve: read server CA", Cause: err}
-		}
-		if !pool.AppendCertsFromPEM(pemBytes) {
-			return nil, &MessageError{Message: fmt.Sprintf("agent serve: no PEM certificates parsed from %s", cfg.ServerCAFile)}
-		}
+		return nil, err
 	}
 
 	base, ok := http.DefaultTransport.(*http.Transport)
@@ -702,11 +696,7 @@ func buildFleetHTTPClient(cfg *fleet.Config) (*http.Client, error) {
 		return nil, &MessageError{Message: "agent serve: http.DefaultTransport is not an *http.Transport"}
 	}
 	transport := base.Clone()
-	transport.TLSClientConfig = &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      pool,
-		MinVersion:   tls.VersionTLS12,
-	}
+	transport.TLSClientConfig = tlsCfg
 	return &http.Client{
 		Transport: transport,
 		Timeout:   30 * time.Second,
