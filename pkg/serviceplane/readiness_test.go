@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 )
 
 // gatedManifest is validManifest whose container has a readiness probe.
@@ -557,19 +555,6 @@ func TestRenewNames_ACancelledRenewalStoresWhatItRenewed(t *testing.T) {
 	})
 }
 
-// exitLauncher is the package's fake launcher as a plane that runs jobs
-// takes it: it reports exits and admits every manifest.
-type exitLauncher struct{ *launcher }
-
-func (exitLauncher) Wait(context.Context, *Service) (ExitStatus, error) { return ExitStatus{}, nil }
-
-// filingScheduler is a JobScheduler that files every job.
-type filingScheduler struct{}
-
-func (filingScheduler) ScheduleJob(context.Context, *scheduler.Job) error { return nil }
-
-func (filingScheduler) DeleteJob(context.Context, uint64, string, bool) error { return nil }
-
 // TestDeployJob_RefusesProbes: a job's instance is not probed, so a job that
 // sets a probe is refused with no job stored and no grant issued, by a
 // launcher that would have taken it too.
@@ -583,7 +568,7 @@ func TestDeployJob_RefusesProbes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, func(c *Config) {
 				c.Launcher = exitLauncher{&launcher{}}
-				c.Placer, c.Node, c.Scheduler = noPlacer{}, "n1", filingScheduler{}
+				c.Placer, c.Node, c.Scheduler = noPlacer{}, "n1", &filingScheduler{}
 			})
 			j := validJob()
 			set(&j.Containers[0])

@@ -1,6 +1,7 @@
 package serviceplanetest
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"testing"
@@ -86,6 +87,33 @@ func TestLauncher_Report(t *testing.T) {
 	}
 	if err := rt.Launcher.Report(ctx, p, svc, true, ""); !errors.Is(err, serviceplane.ErrInstanceGone) {
 		t.Fatalf("report of a halted instance: %v, want ErrInstanceGone", err)
+	}
+}
+
+// TestRuntime_SignIsolationClassSignsWhatSignRefuses: for a class Sign
+// accepts, the result is Sign's own; for an unknown one the signature holds
+// and the manifest is what the verifier refuses.
+func TestRuntime_SignIsolationClassSignsWhatSignRefuses(t *testing.T) {
+	rt := NewRuntime(t)
+	m := Manifest("acme", "web")
+	m.IsolationClass = serviceplane.IsolationNode
+	want, err := serviceplane.Sign(m, KeyID, rt.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rt.SignIsolationClass(t, "acme", "web", serviceplane.IsolationNode)
+	if !bytes.Equal(got.Payload, want.Payload) || got.KeyID != want.KeyID || !bytes.Equal(got.Signature, want.Signature) {
+		t.Fatalf("signed %+v, want what Sign signs, %+v", got, want)
+	}
+
+	_, err = rt.Verifier.Verify(rt.SignIsolationClass(t, "acme", "web", "vm"))
+	var me *serviceplane.ManifestError
+	if !errors.As(err, &me) || me.Field != "isolationClass" {
+		t.Fatalf("Verify of an unknown class = %v, want a ManifestError on isolationClass", err)
+	}
+	var se *serviceplane.SignatureError
+	if errors.As(err, &se) {
+		t.Fatalf("Verify of an unknown class = %v, a signature error", err)
 	}
 }
 

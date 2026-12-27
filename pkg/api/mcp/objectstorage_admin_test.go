@@ -304,6 +304,47 @@ func TestObjectAdminUpdateBackend_Success(t *testing.T) {
 	}
 }
 
+// A config that cannot be read whole is refused, so no setting is dropped
+// without a word, and the service is not called.
+func TestObjectAdminBackendConfig_Refused(t *testing.T) {
+	configs := []struct {
+		name        string
+		config      interface{}
+		errContains string
+	}{
+		{"number", map[string]interface{}{"bucket": "b", "port": float64(9000)}, `"port"`},
+		{"boolean", map[string]interface{}{"forcePathStyle": true}, `"forcePathStyle"`},
+		{"null", map[string]interface{}{"accessKey_secret_ref": nil}, `"accessKey_secret_ref"`},
+		{"object", map[string]interface{}{"region": map[string]interface{}{"a": "b"}}, `"region"`},
+		{"not an object", "bucket=b", "config must be an object"},
+		{"a list", []interface{}{"bucket"}, "config must be an object"},
+	}
+	for _, tool := range []string{"quicbaas_object_admin_create_backend", "quicbaas_object_admin_update_backend"} {
+		for _, tc := range configs {
+			t.Run(tool+"/"+tc.name, func(t *testing.T) {
+				called := false
+				registry := newObjAdminRegistryWithMock(t, &mockObjectStorageAdminService{
+					createBackendFunc: func(context.Context, *service.CreateBackendRequest) (*service.CreateBackendResponse, error) {
+						called = true
+						return &service.CreateBackendResponse{}, nil
+					},
+					updateBackendFunc: func(context.Context, *service.UpdateBackendRequest) (*service.UpdateBackendResponse, error) {
+						called = true
+						return &service.UpdateBackendResponse{}, nil
+					},
+				})
+				result, err := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{
+					"name": "backend-1", "type": "s3", "tier": "hot", "config": tc.config,
+				})
+				require.Error(t, err)
+				assert.Nil(t, result)
+				assert.Contains(t, err.Error(), tc.errContains)
+				assert.False(t, called, "the service must not be called")
+			})
+		}
+	}
+}
+
 // =============================================================================
 // DeleteBackend Tests
 // =============================================================================
