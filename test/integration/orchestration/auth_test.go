@@ -160,13 +160,10 @@ func mintClientCredentialsToken(ctx context.Context, t *testing.T, client *http.
 // migration; the client_credentials grant is the surviving programmatic-agent
 // authentication path and is what this test name describes.
 //
-// Authentication (the token is honored, i.e. not rejected with 401) is the
-// assertion under test here. With REST RBAC enforcement now wired
-// (pkg/server/lifecycle_rest.go calls configureRESTAuthz), a bare
-// client_credentials token carries no roles and is therefore RBAC-denied (403)
-// on the protected orchestrator endpoint; the assertion tolerates 200 as well so
-// it remains correct under any future role-grant policy. The decisive guarantee
-// is that the request is never rejected as unauthenticated (401).
+// The application is registered without permission scopes, so its token is
+// valid and holds no permission. REST authorization is enforced, so the
+// orchestrator endpoint answers exactly 403: the caller is authenticated (not
+// 401) and is not allowed (not 200).
 func TestE2E_AgentAuth_OAuth2(t *testing.T) {
 	requireQuicBaaS(t)
 
@@ -180,8 +177,7 @@ func TestE2E_AgentAuth_OAuth2(t *testing.T) {
 	accessToken := mintClientCredentialsToken(ctx, t, client, creds)
 
 	// Use the minted token against a protected orchestrator endpoint. The
-	// token authenticates the caller, so the request must not be rejected as
-	// unauthenticated (401).
+	// token authenticates the caller and holds no permission.
 	healthReq, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		env.quicbaasURL+"/api/v1/orchestrator/health", nil)
 	require.NoError(t, err, "build orchestrator health request")
@@ -191,14 +187,8 @@ func TestE2E_AgentAuth_OAuth2(t *testing.T) {
 	require.NoError(t, err, "orchestrator health request should complete")
 	defer healthResp.Body.Close()
 
-	require.NotEqualf(t, http.StatusUnauthorized, healthResp.StatusCode,
-		"OAuth2 client_credentials bearer must authenticate (must not return 401), got status %d",
-		healthResp.StatusCode)
-	assert.Containsf(t,
-		[]int{http.StatusOK, http.StatusForbidden},
-		healthResp.StatusCode,
-		"authenticated request should be allowed (200) or RBAC-denied (403), got %d",
-		healthResp.StatusCode)
+	require.Equal(t, http.StatusForbidden, healthResp.StatusCode,
+		"a valid token without a permission must be denied with 403")
 }
 
 // TestE2E_AgentAuth_UnauthorizedDenied verifies that accessing a protected
@@ -220,17 +210,8 @@ func TestE2E_AgentAuth_UnauthorizedDenied(t *testing.T) {
 	require.NoError(t, err, "request should complete")
 	defer resp.Body.Close()
 
-	// If auth is enforced, expect 401. If not enforced (dev mode), the test
-	// documents the behavior without failing.
-	if resp.StatusCode == http.StatusUnauthorized {
-		t.Log("Auth enforcement confirmed: unauthenticated request returned 401")
-	} else if resp.StatusCode == http.StatusOK {
-		t.Log("Auth not enforced (dev/test mode): unauthenticated request returned 200")
-	} else {
-		assert.True(t,
-			resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusOK,
-			"expected 401 or 200, got %d", resp.StatusCode)
-	}
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode,
+		"a request without a token must be refused with 401")
 }
 
 // TestE2E_AgentAuth_ForbiddenDenied verifies that a valid-but-unprivileged
@@ -252,17 +233,6 @@ func TestE2E_AgentAuth_UnauthorizedDenied(t *testing.T) {
 //   - valid bare token    -> 403 (this test)
 func TestE2E_AgentAuth_ForbiddenDenied(t *testing.T) {
 	requireQuicBaaS(t)
-
-	// REST RBAC enforcement is intentionally deferred (see
-	// pkg/server/lifecycle_rest_authz.go: configureRESTAuthz). The OIDC token the
-	// cluster mints for the admin principal does not yet carry the "admin" role
-	// through to the authorization check, so enforcing RBAC 403s every
-	// authenticated caller cluster-wide. Until the admin role-propagation chain
-	// (IAM token issuance -> claims.Roles -> RBAC grant) is fixed and validated
-	// against the live cluster, the REST surface keeps its prior reachable
-	// behaviour and a valid-but-unprivileged token is NOT denied with 403. This
-	// leg of the auth matrix is re-enabled together with enforcement.
-	t.Skip("REST RBAC enforcement deferred pending admin role-propagation fix (see configureRESTAuthz)")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
