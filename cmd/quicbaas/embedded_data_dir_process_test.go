@@ -156,3 +156,39 @@ func TestEmbeddedDataDir_Refusals(t *testing.T) {
 	require.ErrorAs(t, err, &refused, "a store of another trust domain is refused")
 	assert.Contains(t, refused.Reason, "example.org")
 }
+
+// TestEmbeddedDataDir_RefusalKeepsMode proves a refused directory is left as
+// it was: only a directory the CLI goes on to use is narrowed to 0700.
+func TestEmbeddedDataDir_RefusalKeepsMode(t *testing.T) {
+	mode := func(dir string) os.FileMode {
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		return info.Mode().Perm()
+	}
+	for name, file := range map[string]struct{ name, content string }{
+		"foreign file":         {"server.db", "a server's data"},
+		"another trust domain": {embeddedDataDirMarker, "other.example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, file.name), []byte(file.content), 0o600))
+			require.NoError(t, os.Chmod(dir, 0o755))
+
+			_, _, err := embeddedDataDirFrom(dir)
+
+			var refused *EmbeddedDataDirRefusedError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, os.FileMode(0o755), mode(dir), "a refused directory keeps its mode")
+		})
+	}
+	t.Run("empty, then the CLI's own", func(t *testing.T) {
+		dir := t.TempDir()
+		for range 2 {
+			require.NoError(t, os.Chmod(dir, 0o755))
+			_, _, err := embeddedDataDirFrom(dir)
+			require.NoError(t, err)
+			releaseEmbeddedDataDir()
+			assert.Equal(t, os.FileMode(0o700), mode(dir))
+		}
+	})
+}
