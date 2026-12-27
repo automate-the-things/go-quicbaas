@@ -1231,6 +1231,7 @@ func sdkAppFromInternal(a *iam.Application) iamsdk.Application {
 		ResponseTypes:           a.ResponseTypes,
 		Scopes:                  a.Scopes,
 		TokenEndpointAuthMethod: iamsdk.ParseTokenEndpointAuthMethod(a.TokenEndpointAuthMethod),
+		Enabled:                 !a.Disabled,
 		MTLSCertThumbprint:      a.MTLSCertThumbprint,
 		MTLSSubjectDN:           a.MTLSSubjectDN,
 		MTLSSANDNS:              a.MTLSSANDNS,
@@ -1442,6 +1443,25 @@ func handleIAMAppRotateSecret(ctx context.Context, svc service.QuicBaaS, req int
 		ClientID:     a.ClientID,
 		ClientSecret: a.ClientSecret,
 	}, nil
+}
+
+func handleIAMAppValidateClient(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	clientID, hasID := iamRequestField(req, "ClientID")
+	clientSecret, hasSecret := iamRequestField(req, "ClientSecret")
+	if !hasID || !hasSecret {
+		return nil, NewInvalidRequestTypeError("quicbaas.IAM.App", "ValidateClient",
+			"*iam.validateClientRequest", typeNameOf(req))
+	}
+	mgr, err := appManagerFor(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	// The manager confines the check to the tenant the call is bound to.
+	valid, err := mgr.CheckClientCredentials(ctx, clientID, clientSecret)
+	if err != nil {
+		return nil, err
+	}
+	return &iamsdk.ValidateClientResponse{Valid: valid}, nil
 }
 
 // =============================================================================

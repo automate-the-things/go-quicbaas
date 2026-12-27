@@ -90,12 +90,13 @@ var iamUnaryHandlers = map[string]handlerFunc{
 	"quicbaas.IAM.Policy/GetEffectivePermissions": handleIAMPolicyGetEffectivePermissions,
 
 	// App
-	"quicbaas.IAM.App/Register":     handleIAMAppRegister,
-	"quicbaas.IAM.App/Get":          handleIAMAppGet,
-	"quicbaas.IAM.App/List":         handleIAMAppList,
-	"quicbaas.IAM.App/Update":       handleIAMAppUpdate,
-	"quicbaas.IAM.App/Delete":       handleIAMAppDelete,
-	"quicbaas.IAM.App/RotateSecret": handleIAMAppRotateSecret,
+	"quicbaas.IAM.App/Register":       handleIAMAppRegister,
+	"quicbaas.IAM.App/Get":            handleIAMAppGet,
+	"quicbaas.IAM.App/List":           handleIAMAppList,
+	"quicbaas.IAM.App/Update":         handleIAMAppUpdate,
+	"quicbaas.IAM.App/Delete":         handleIAMAppDelete,
+	"quicbaas.IAM.App/RotateSecret":   handleIAMAppRotateSecret,
+	"quicbaas.IAM.App/ValidateClient": handleIAMAppValidateClient,
 
 	// Session. RevokeOther is the spelling the gRPC transport also accepts.
 	// Touch stamps server time through SessionManager.UpdateActivity, as the

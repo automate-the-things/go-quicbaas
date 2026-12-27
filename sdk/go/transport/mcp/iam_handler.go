@@ -117,12 +117,13 @@ var iamToolMap = map[string]string{
 	"Policy.GetEffectivePermissions": "quicbaas_iam_policy_effective_permissions",
 
 	// App Operations
-	"App.Register":     "quicbaas_iam_app_register",
-	"App.Get":          "quicbaas_iam_app_get",
-	"App.Update":       "quicbaas_iam_app_update",
-	"App.Delete":       "quicbaas_iam_app_delete",
-	"App.List":         "quicbaas_iam_app_list",
-	"App.RotateSecret": "quicbaas_iam_app_rotate_secret",
+	"App.Register":       "quicbaas_iam_app_register",
+	"App.Get":            "quicbaas_iam_app_get",
+	"App.Update":         "quicbaas_iam_app_update",
+	"App.Delete":         "quicbaas_iam_app_delete",
+	"App.List":           "quicbaas_iam_app_list",
+	"App.RotateSecret":   "quicbaas_iam_app_rotate_secret",
+	"App.ValidateClient": "quicbaas_iam_app_validate_client",
 
 	// MFA Operations
 	"MFA.GetMFAStatus":          "quicbaas_mfa_status",
