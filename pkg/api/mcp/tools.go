@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
@@ -79,6 +80,10 @@ type ToolRegistry struct {
 	caSvc xkmsca.Servicer
 	// caMu guards caSvc: SetCAService may run while tools read it.
 	caMu sync.RWMutex
+	// policyDocs serves the quicbaas_policy_documents_* tools; nil answers
+	// PolicyDocumentServiceUnavailableError. policyDocsMu guards it.
+	policyDocs   documents.Servicer
+	policyDocsMu sync.RWMutex
 
 	// tenantGovernance backs qrdb_tenant_update_quotas and
 	// qrdb_tenant_update_entitlements. Wired post-construction via
@@ -262,6 +267,7 @@ func (r *ToolRegistry) registerTools() {
 	r.registerAccountTools()
 	r.registerCostSettingsTools()
 	r.registerAgentCatalogTools()
+	r.registerPolicyDocumentTools()
 	r.registerSSHTools()
 
 	// Register Scheduler tools
@@ -1369,6 +1375,9 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		}
 		if isAgentCatalogTool(name) {
 			return r.executeAgentCatalogTool(ctx, name, args)
+		}
+		if isPolicyDocumentTool(name) {
+			return r.executePolicyDocumentTool(ctx, name, args)
 		}
 
 		// Check if it's a scheduler placement tool

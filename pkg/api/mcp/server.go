@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -158,6 +159,14 @@ func (s *Server) SetTenantBarrierService(svc service.TenantBarrierServicer) {
 func (s *Server) SetCAService(svc xkmsca.Servicer) {
 	if s.tools != nil {
 		s.tools.SetCAService(svc)
+	}
+}
+
+// SetPolicyDocumentService wires the signed policy documents service behind
+// the quicbaas_policy_documents_* tools. Passing nil takes them offline.
+func (s *Server) SetPolicyDocumentService(svc documents.Servicer) {
+	if s.tools != nil {
+		s.tools.SetPolicyDocumentService(svc)
 	}
 }
 

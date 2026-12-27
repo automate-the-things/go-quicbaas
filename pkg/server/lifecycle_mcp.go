@@ -107,6 +107,8 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	mcpServer.SetUserService(newQRDBUserServicerProxy(s))
 	mcpServer.SetUserAuthFactorService(newQRDBUserAuthFactorServicerProxy(s))
 	mcpServer.SetRoleAssignmentAuthorizer(s.mcpRoleAssignmentAuthorizer)
+	// Signed policy documents: the same service REST and gRPC serve.
+	mcpServer.SetPolicyDocumentService(s.policyDocuments())
 	s.logger.Info("User and UserAuthFactor services wired into MCP server")
 
 	return mcpServer, nil
