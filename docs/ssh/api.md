@@ -7,7 +7,7 @@ REST paths are under `/api/v1/ssh`. The same routes are served under
 `/api/v1/xkms/v1/ssh` for the go-xkms REST client. The gRPC service is
 `quicbaas.ssh.v1.SSHService`; the Unix socket serves the same service. MCP names
 have the prefix `quicbaas_ssh_`. Embedded calls use the same SDK methods in the
-process. QUIC is the REST route over HTTP/3, on the REST port (see
+process. QUIC is the REST route over HTTP/3, on the REST port of a server with TLS (see
 [multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only)).
 
 | Capability | REST | gRPC method | MCP | SDK (`Security().SSH()`) | Permission |
@@ -33,17 +33,22 @@ process. QUIC is the REST route over HTTP/3, on the REST port (see
 The SDK's checks and `AuthorizedKeys().Get` run in the client from a list, so
 over the SDK they need `keys:list`.
 
-## REST Request Bodies
+## REST Requests and Replies
 
 | Endpoint | Fields |
 |---|---|
-| `POST /keys` | `scope`, `owner`, `name`, `algorithm`, `rsa_bits`, `comment` |
+| `POST /keys` | `scope`, `owner`, `name`, `algorithm`, `rsa_bits`, `comment`. There is no `backend` field here; gRPC, MCP and embedded calls have it |
 | `POST /keys/import` | `scope`, `owner`, `name`, `comment`, `pem` (base64), `passphrase_b64` |
 | `POST .../sign` | `digest` (base64), `algorithm` |
-| `POST /known-hosts/{host}/verify`, `POST /authorized/verify` | `scope`, `owner`, `fingerprint`, `algorithm` |
+| `POST /known-hosts` | `scope`, `owner`, `host`, `public_key` (required), `source`. The fingerprint and algorithm come from the key |
+| `POST /authorized/keys` | `scope`, `owner`, `name`, `line`, `options`, `comment` |
+| `POST /authorized` | `public_key`, `options`, `comment` |
+| `POST /known-hosts/{host}/verify`, `POST /authorized/verify` | `scope`, `owner`, `fingerprint`. An `algorithm` is accepted and not compared |
 
-Lists reply `{"items": [...]}` and take `scope` and `owner` in the query. A
-create replies `201`; a delete replies `204`.
+Lists reply `{"items": [...]}` and take `scope` and `owner` in the query, as
+`DELETE /known-hosts/{host}` does. A create replies `201` and a delete `204`. The
+host-key check replies `204` when the key matches; the authorized-key check
+replies `200` with the entry.
 
 ## Errors
 
@@ -52,4 +57,12 @@ create replies `201`; a delete replies `204`.
 | 400 | Invalid request, or an algorithm that does not fit the key |
 | 404 | No such key, pin or entry |
 | 409 | The host key differs from the pin; the body has `expected` and `received` |
+| 409 | The pin or entry exists already, or another owner has a `tenant` key of that name |
+| 500 | Any other failure |
 | 503 | The server has no SSH key store |
+
+gRPC replies `Unavailable` when there is no key store, and `InvalidArgument` for
+a missing digest, an undecodable passphrase or an algorithm that does not fit.
+For a missing or duplicate item it replies `NotFound` or `AlreadyExists` when the
+keys are on a remote go-xkms server (`xkms.url`), and `Internal` when they are in
+the local store.
