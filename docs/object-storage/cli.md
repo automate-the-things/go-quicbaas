@@ -160,7 +160,7 @@ quicbaas object copy docs/report.pdf backup/report.pdf
 | `--compression-level` | No effect | `0` |
 
 ```bash
-quicbaas object archive backup/2025-12.tar --target-store archive --delete-from-primary
+quicbaas object archive backup/2025-12.tar --target-store archive
 ```
 
 ### object restore
