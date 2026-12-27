@@ -18,7 +18,7 @@ starts sealed serves REST over TCP only until it is unsealed, so QUIC does not
 reach it in that time.
 
 REST paths are under `/api/v1/barrier`; the same paths are served under
-`/v1/barrier`. gRPC methods are on `quicbaas.barrier.v1.Barrier`. The SDK column
+`/v1/barrier`, by go-qrdb's own handlers once the node has booted. gRPC methods are on `quicbaas.barrier.v1.Barrier`. The SDK column
 is the method on `Security().Barrier()`, on every transport and embedded.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | SDK, embedded included | Permission |
@@ -37,7 +37,22 @@ is the method on `Security().Barrier()`, on every transport and embedded.
 | Root token | `POST /root-token` | `BarrierRootToken` | as REST | `qrdb_barrier_root_token` | `BarrierGenerateRootToken` | `seal:bootstrap` |
 | Enable encryption | `POST /enable-encryption` | `BarrierEnableEncryption` | as REST | `qrdb_barrier_enable_encryption` | `BarrierEnableEncryption` | `seal:enable_encryption` |
 
-No transport serves a Shamir initialise for the system barrier (#1830). The Go
+The permission column holds for `/api/v1/barrier`,
+`quicbaas.barrier.v1.Barrier` and the MCP tools. go-qrdb's own surface, that is
+`/v1/barrier` on a booted node and `qrdb.v1.QRDBService`, names four of them
+differently:
+
+| Capability | Permission on go-qrdb's surface |
+|---|---|
+| Status | `seal:status` |
+| Initialise | `seal:bootstrap` |
+| Unseal | `seal:unseal` |
+| Seal | `seal:seal` |
+
+QuicBaaS has no Shamir initialise for the system barrier (#1830). go-qrdb's
+mount on a booted node also registers `POST /v1/barrier/shamir/initialize`
+(`seal:initialize_shamir`) and `POST /v1/barrier/shamir/seal-vote`
+(`seal:submit_seal_vote`). The Go
 SDK keeps the method `BarrierInitializeShamir`: over REST, QUIC and MCP it
 answers `CodeUnimplemented` without a call, and over gRPC and Unix the server
 refuses it with `PermissionDenied`. A client built with `WithEmbeddedQRDB` calls
@@ -82,7 +97,8 @@ argument is a JSON string, which the server converts to bytes.
 - No call returns a share or a recovery key. `rekey` and `recovery/generate`
   return the numbers and how many were sealed to officers.
 - `shamir/unseal-share` returns `required`, `submitted` and `complete`.
-- Timestamps are RFC 3339 with nanoseconds on every transport.
+- `initialized_at` is RFC 3339: with nanoseconds from QuicBaaS's own handlers,
+  in whole seconds from `/v1/barrier/status` on a booted node.
 - Recovery status is `has_keys` on REST and `has_recovery_keys` on gRPC and MCP.
   Each is the field go-qrdb's client for that transport reads.
 
@@ -109,7 +125,7 @@ seals.
 |---|---|---|
 | Target field | `target_strategy` | `strategy` |
 | Scope | system barrier; a body `tenant_id` is refused with `400` | body `tenant_id`; empty is the system barrier |
-| Success | `204` | `200 {"status":"migration_started","scope":"system"}` or `"tenant"` |
+| Success | `204` | `200` with `status` `migration_started` and `scope` `system` or `tenant` |
 | Used by | direct callers | the Go SDK, the CLI and the TypeScript SDK |
 
 gRPC and the per-tenant REST route also name the target `target_strategy`. The
@@ -121,10 +137,12 @@ Other fields on both: `mechanism` (`swap` default, `inplace`), `availability`
 (`online` default, `quiesced`), `passphrase`, `shamir_threshold`,
 `shamir_total`.
 
-On `/v1` the handler authorises the scope the body selects:
-`seal:enable_encryption` for the system barrier, or
-`tenant_barrier:enable_encryption` against the named tenant. It answers `401`
-with no identity, `403` on a denial and `503` with no authorizer.
+On `/v1` a booted node requires `seal:enable_encryption` for both scopes. The
+answer comes after at most 750 ms: a refusal inside that time is an error
+answer, a later failure is only logged. Poll `GET /v1/barrier/status` to see the
+strategy change.
+
+A sealed node refuses enable-encryption on both paths.
 
 ## Route ownership
 
