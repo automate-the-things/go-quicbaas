@@ -1,43 +1,73 @@
 # Integration Tests
 
-End-to-end integration tests for QuicBaaS running against a real 3-node cluster in Docker.
+End-to-end integration tests for QuicBaaS. Many run against a 3-node cluster in
+Docker; others start their own server or daemon.
 
 ## Test Categories
 
-| Category | Directory | Description |
-|----------|-----------|-------------|
-| api | `api/` | API layer tests |
-| auth | `auth/` | Authentication/authorization |
-| backup | `backup/` | Backup/restore operations |
-| batch | `batch/` | Batch processing |
-| cache | `cache/` | Caching layer (L1/L2) |
-| catalog | `catalog/` | Catalog service |
-| cli | `cli/` | CLI binary E2E tests |
-| cluster | `cluster/` | Cluster operations |
-| dao | `dao/` | Generic DAO layer |
-| discovery | `discovery/` | Service discovery |
-| embedding | `embedding/` | Vector embeddings |
-| iam | `iam/` | Identity & access management |
-| kms | `kms/` | Key management service |
-| kvstore | `kvstore/` | Key-value store |
-| mcp | `mcp/` | Model Context Protocol |
-| objectstore | `objectstore/` | Object storage |
-| observability | `observability/` | Metrics/tracing |
-| parameter_store | `parameter_store/` | Parameter store |
-| raft | `raft/` | Raft consensus |
-| rag | `rag/` | RAG (retrieval-augmented generation) |
-| routing | `routing/` | Request routing |
-| scheduler | `scheduler/` | Job scheduler |
-| seal | `seal/` | Seal/unseal operations |
-| secrets | `secrets/` | Secrets management |
-| secrets-resolver | `secrets-resolver/` | Secret resolution |
-| security | `security/` | Security features |
-| server | `server/` | Server lifecycle |
-| service | `service/` | Service layer |
-| storage | `storage/` | Storage backends |
-| timeseries | `timeseries/` | Time series data |
-| transactions | `transactions/` | Transaction support |
-| vector | `vector/` | Vector search |
+| Directory | Description |
+|-----------|-------------|
+| `agent/` | Agent orchestration (needs Ollama) |
+| `agents/` | Orchestration with real agents (needs Docker and provider credentials) |
+| `api/` | gRPC and REST API (`api/grpc/`, `api/rest/`) |
+| `auth/` | Authorization seam used by every protocol |
+| `authzfake/` | Shared test double for the authorization suites, no tests |
+| `backup/` | Backup and restore |
+| `batch/` | Batch processing |
+| `cache/` | Cache, with the Redis L2 cache |
+| `certfixture/` | Issues the TLS and PIV material of the suite |
+| `cli/` | CLI binary, on every transport |
+| `cluster/` | Raft cluster operation, failure and membership |
+| `containerruntime/` | In-process container runtime |
+| `containers/` | Agent container images, no tests |
+| `dataplane/` | The principal the suites use to read and write entities |
+| `docker/` | SoftHSM and swtpm images, no tests |
+| `durability/` | Entities survive a daemon restart |
+| `embedded/` | Embedded, in-process server |
+| `fleet_enrollment/` | Fleet node enrollment and dispatch |
+| `fleet_runtime/` | Fleet node daemon |
+| `helpers/` | Shared test utilities |
+| `iac-contract/` | Read-back of every kind an infrastructure-as-code provider manages |
+| `iam/` | Identity and access management |
+| `init/` | `quicbaasd init`, start and verify, see [its README](init/README.md) |
+| `kms/` | Key management, see [its README](kms/README.md) |
+| `kubernetes_build_tag/` | The default build links no Kubernetes client |
+| `lifecycle/` | Server start and shutdown release their resources |
+| `login/` | Unified login ceremony |
+| `mcp/` | Model Context Protocol |
+| `messaging/` | Messaging |
+| `multiprotocol/` | CLI against one daemon that the package starts, OCI registry |
+| `node-package/` | First start of the node package |
+| `observability/` | Metrics and tracing |
+| `openapi-generated/` | The OpenAPI document each node serves |
+| `orchestration/` | Orchestrator, end to end (needs Ollama) |
+| `orchestration_gpu/` | Orchestration on a GPU |
+| `orchestrator/` | Orchestration in an embedded server |
+| `parameter_store/` | Parameter store |
+| `placement/` | Workload placement and scheduler jobs |
+| `plugin_ingress/` | Host listener for plugins |
+| `plugin_namespace/` | Guards for reserved plugin names |
+| `project/` | Project service |
+| `raft/` | Raft consensus |
+| `rag/` | RAG (needs Ollama) |
+| `routing/` | Request routing |
+| `scheduler/` | Job scheduler |
+| `seal/` | Barrier seals in the cloud and in hardware, see [its README](seal/README.md) |
+| `secrets/` | Secrets, see [the multi-protocol page](secrets/MULTIPROTOCOL_TESTS.md) |
+| `secrets-resolver/` | Secret resolution |
+| `server/` | Server lifecycle |
+| `services/` | Service plane |
+| `session_attach/` | Session events over SSE |
+| `signalbridge/` | Signal Bridge, see [its README](signalbridge/README.md) |
+| `standalone/` | Standalone server on one node |
+| `state-backend/` | OpenTofu HTTP state backend |
+| `storage/` | Object storage (`storage/object/`) |
+| `tenantbarrier/` | Per-tenant barrier, on a node with the seal enabled |
+| `timeseries/` | Time series |
+| `transactions/` | Transactions |
+| `transport/` | Embedded transport dispatches every SDK method |
+| `vector/` | Vector search |
+| `workerimage/` | Worker image |
 
 ## Running Tests
 
@@ -59,10 +89,11 @@ make integration-test-vector
 make integration-test-rag
 make integration-test-timeseries
 make integration-test-backup
-make integration-test-dao
 ```
 
 ### Run with go test (inside Docker)
+
+These commands need the endpoints and certificates of the test-runner container.
 
 ```bash
 # All tests
@@ -97,6 +128,10 @@ Tests run in Docker containers using `docker-compose.integration.yml`.
 
 ### Start Cluster Manually
 
+`make integration-images` builds the images. Set `QUICBAAS_INTEGRATION_IMAGE` to
+the node image and `IT_TEST_IMAGE` to the test-runner image, which also issues
+the certificates. The nodes start sealed: secrets work after an unseal.
+
 ```bash
 cd test/integration
 docker compose -f docker-compose.integration.yml up -d test-node1 test-node2 test-node3
@@ -116,34 +151,40 @@ docker compose -f docker-compose.integration.yml down -v
 
 ### Cluster Architecture
 
-- **test-node1**: Primary node (REST :18080, gRPC :15051, QUIC :14433, MCP :18888)
-- **test-node2**: Secondary node (REST :18081, gRPC :15052, QUIC :14434, MCP :18889)
-- **test-node3**: Secondary node (REST :18082, gRPC :15053, QUIC :14435, MCP :18890)
-- **ollama**: Embedding service for vector/RAG tests
+- **test-node1**, **test-node2**, **test-node3**: the cluster
+- **test-selfreg**: a separate daemon with self-service registration enabled and no unseal
+- **test-node4**, **test-node5**: extra nodes behind a compose profile, for membership tests
+- **certs-init**: issues the TLS and PIV certificates of the run
+- **floci**, **fake-gcs-server**, **azurite**, **minio**: storage and cloud emulators
+- **ollama**, **ollama-setup**: models for the embedding and RAG tests
+
+Inside the network a cluster node listens on 8080 (REST over TLS, and HTTP/3 on
+UDP), 50051 (gRPC), 4433/udp and 8888 (MCP). Docker picks the host ports: read
+one with `docker compose -f docker-compose.integration.yml port test-node1 8080`.
 
 ## Environment Variables
 
-Set by `docker-compose.integration.yml`:
+Set by `docker-compose.integration.yml` for the test runner, among others:
 
 ```bash
 # REST endpoints
-QUICBAAS_NODE1_URL=http://test-node1:8080
-QUICBAAS_NODE2_URL=http://test-node2:8080
-QUICBAAS_NODE3_URL=http://test-node3:8080
+QUICBAAS_NODE1_URL=https://test-node1:8080
+QUICBAAS_NODE2_URL=https://test-node2:8080
+QUICBAAS_NODE3_URL=https://test-node3:8080
 
 # gRPC endpoints
 QUICBAAS_NODE1_GRPC=test-node1:50051
 QUICBAAS_NODE2_GRPC=test-node2:50051
 QUICBAAS_NODE3_GRPC=test-node3:50051
 
-# QUIC endpoints
-QUICBAAS_NODE1_QUIC=test-node1:4433
-QUICBAAS_NODE2_QUIC=test-node2:4433
-QUICBAAS_NODE3_QUIC=test-node3:4433
+# QUIC endpoints (HTTP/3 on the REST port, UDP)
+QUICBAAS_NODE1_QUIC=test-node1:8080
+QUICBAAS_NODE2_QUIC=test-node2:8080
+QUICBAAS_NODE3_QUIC=test-node3:8080
 
 # MCP endpoints
-QUICBAAS_NODE1_MCP=http://test-node1:8888/mcp
-QUICBAAS_MCP_ENDPOINT=http://test-node1:8888/mcp
+QUICBAAS_NODE1_MCP=https://test-node1:8888/mcp
+QUICBAAS_MCP_ENDPOINT=https://test-node1:8888/mcp
 
 # Unix socket endpoints
 QUICBAAS_NODE1_UNIX=/var/run/quicbaas/node1.sock
@@ -159,43 +200,33 @@ OLLAMA_URL=http://ollama:11434
 
 ## Multi-Protocol Test Pattern
 
-Tests validate functionality across all 6 supported protocols:
-- **Embedded** - Direct in-process SDK access (skipped in integration tests)
+QuicBaaS has 6 protocols:
+- **Embedded** - Direct in-process SDK access
 - **REST** - HTTP/JSON API
 - **gRPC** - Protocol Buffers over HTTP/2
-- **QUIC** - Binary protocol over QUIC transport
+- **QUIC** - HTTP/3 over QUIC
 - **Unix Socket** - gRPC over Unix domain sockets
 - **MCP** - Model Context Protocol (JSON-RPC 2.0 tool interface)
 
-### Protocol Compliance Status
+### Protocols per Directory
 
-Directories with CLI support must implement multi-protocol tests. Current status:
+The `multiprotocol_test.go` files run these protocols. The CLI tests in `cli/`
+also run commands over QUIC and MCP.
 
-| Directory | Embedded | REST | gRPC | QUIC | Unix | MCP | Status |
-|-----------|----------|------|------|------|------|-----|--------|
-| auth | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| backup | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| batch | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| cache | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| cluster | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| iam | ✅ | ✅ | ✅ | ⏳ | ✅ | ⏳ | PARTIAL |
-| kms | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| parameter_store | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| scheduler | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| seal | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| secrets | ⏳ | ✅ | ✅ | ✅ | ✅ | ✅ | PARTIAL |
-| secrets-resolver | ⏳ | ✅ | ✅ | ✅ | ✅ | ✅ | PARTIAL |
-| timeseries | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| transactions | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
-| vector | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | COMPLIANT |
+| Directory | REST | gRPC | Unix | QUIC |
+|-----------|------|------|------|------|
+| auth, iam | yes | yes | yes | yes |
+| backup, batch, cache, cluster, kms, messaging, parameter_store, scheduler, secrets, secrets-resolver, timeseries, transactions, vector | yes | yes | yes | no |
+| orchestration | yes | yes | no | no |
 
-Legend: ✅ Implemented | ⏳ Placeholder/Pending | ❌ Missing
-
-**Note:** Embedded protocol adapters skip gracefully in integration tests since they require an in-process `service.QuicBaaS` instance. Integration tests run against containerized servers via network protocols.
+All but `orchestration` add **Embedded** only when `helpers.IsEmbeddedAvailable()`
+is true: `QUICBAAS_EMBEDDED_ENABLED` is `true` and the package registered a
+service. No compose file here sets that variable, so Embedded does not run.
+The packages `embedded/` and `standalone/` test in-process servers.
 
 ### Protocol Interface Pattern
 
-Each multiprotocol test defines an interface abstracting protocol differences:
+Some multiprotocol tests define an interface abstracting protocol differences:
 
 ```go
 type featureProtocol interface {
@@ -214,15 +245,12 @@ func TestFeatureMultiProtocol(t *testing.T) {
     ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
     defer cancel()
 
-    protocols := getAllProtocols() // Returns Embedded, REST, gRPC, QUIC, Unix, MCP
+    protocols := getAllProtocols()
 
     for _, protocol := range protocols {
         t.Run(protocol.Name(), func(t *testing.T) {
             err := protocol.Setup(t, ctx)
-            if err != nil {
-                t.Skipf("Skipping %s: setup failed: %v", protocol.Name(), err)
-                return
-            }
+            require.NoError(t, err)
             defer protocol.Teardown(t)
 
             // Run tests against this protocol
@@ -298,10 +326,7 @@ package myfeature
 
 import (
     "context"
-    "fmt"
     "testing"
-
-    quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
 // Define protocol interface
@@ -312,8 +337,7 @@ type myProtocol interface {
     Name() string
 }
 
-// Implement for each protocol (all 6 required)
-type embeddedProtocol struct { client quicbaas.Client }
+// Implement for each protocol
 type restProtocol struct { /* ... */ }
 type grpcProtocol struct { /* ... */ }
 type quicProtocol struct { /* ... */ }
@@ -322,7 +346,6 @@ type mcpProtocol struct { /* ... */ }
 
 func getAllProtocols() []myProtocol {
     return []myProtocol{
-        &embeddedProtocol{},   // Skips in integration tests
         &restProtocol{},
         &grpcProtocol{},
         &quicProtocol{},
@@ -331,10 +354,6 @@ func getAllProtocols() []myProtocol {
     }
 }
 
-// Embedded protocol Setup returns error to skip in integration context
-func (p *embeddedProtocol) Setup(t *testing.T, ctx context.Context) error {
-    return fmt.Errorf("embedded protocol not available in integration test context")
-}
 ```
 
 ### 5. Add Makefile Target (automatic)
@@ -392,20 +411,18 @@ unixEndpoints := helpers.GetUnixSocketEndpoints() // Unix sockets
 
 ### Tests Skipped
 
-- **Embedded**: Always skipped in integration tests (requires in-process service)
-- **Unix Socket**: Socket may not be exposed in Docker
-- **QUIC**: Some QUIC clients pending implementation
-- **MCP**: Requires MCP tools to be implemented for the feature
+- **Embedded**: Not run unless a service is registered, see [Protocols per Directory](#protocols-per-directory)
+- **Ollama**: `make integration-test` leaves out the tests that need Ollama. Set `OLLAMA_CPU=1` or `GPU_HOST=<host>` to include them. A local NVIDIA GPU includes them too
 
 ### Timeouts
 
 1. Increase context timeout in test
-2. Check cluster health: `curl http://localhost:18080/api/v1/health/ready`
+2. Check cluster health: `docker compose -f docker-compose.integration.yml exec test-node1 curl -ksf https://localhost:8080/api/v1/health/ready`
 3. Verify no resource exhaustion
 
 ### Cluster Not Ready
 
-Wait for health checks:
+Wait for health checks. The script runs inside the test-runner container:
 ```bash
 ./test/integration/health_check.sh
 ```
