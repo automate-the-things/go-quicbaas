@@ -173,12 +173,9 @@ var iamServiceRefusedMethods = map[string]string{
 	// CheckAdminPermission, the parallel admin-assignment engine's check.
 	"/quicbaas.iam.v1.IAMService/CheckAdminPermission": "the parallel admin-assignment engine, which the authorization row removes",
 
-	// Lookups by ID with no tenant check.
-	"/quicbaas.iam.v1.IAMService/EndImpersonation":        "the handler looks the record up by ID with no tenant check",
-	"/quicbaas.iam.v1.IAMService/GetActiveImpersonations": "the handler looks the record up by ID with no tenant check",
-	"/quicbaas.iam.v1.IAMService/GetExportStatus":         "the handler looks the record up by ID with no tenant check",
-	"/quicbaas.iam.v1.IAMService/CancelDeletion":          "the handler looks the record up by ID with no tenant check",
-	"/quicbaas.iam.v1.IAMService/GetDeletionStatus":       "the handler looks the record up by ID with no tenant check",
+	// Impersonation end and list.
+	"/quicbaas.iam.v1.IAMService/EndImpersonation":        "the manager confines the session to the caller's tenant; the grant awaits an owner decision",
+	"/quicbaas.iam.v1.IAMService/GetActiveImpersonations": "the manager confines the session to the caller's tenant; the grant awaits an owner decision",
 
 	// Refused on every transport.
 	"/quicbaas.iam.v1.IAMService/RequestExport":   "refused on every transport by owner decision",
@@ -417,11 +414,8 @@ var grpcMethodPermissions = withSharedIAMPermissions(map[string]methodPermission
 	// generation and erasure processing are refused on every transport.
 	// RequestExport stays unmapped with them: the request starts export
 	// generation in the background with no further check.
-	// CheckAdminPermission, EndImpersonation, GetActiveImpersonations,
-	// GetExportStatus, CancelDeletion and GetDeletionStatus stay unmapped as
-	// well: each handler
-	// looks its object up by ID with no tenant check, so a grant would let a
-	// caller reach another tenant's record.
+	// CheckAdminPermission, EndImpersonation and GetActiveImpersonations stay
+	// unmapped pending an owner decision.
 	// AssignRole and RevokeRole stay unmapped pending the owner's ruling on
 	// their grant. UpdateUser is mapped below; requireUserUpdateArguments
 	// adds roles:assign/unassign for a role list, users:enable/disable for a
@@ -498,6 +492,12 @@ var grpcMethodPermissions = withSharedIAMPermissions(map[string]methodPermission
 	"/quicbaas.iam.v1.IAMService/DeleteAdminAssignment": {"roles", "unassign"},
 	// Mirrors REST GET /api/v1/admin/assignments/ (roles:list).
 	"/quicbaas.iam.v1.IAMService/ListAdminAssignments": {"roles", "list"},
+
+	// Mirrors REST GET .../users/{user_id}/gdpr/export/{export_id}
+	// (tenants:read). GDPR export stays out of pkg/authzmap; the consent and
+	// deletion RPCs take their permission from it.
+	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"tenants", "read"},
+
 	// ---- quicbaas.iam.v1.FederationService: providers and account links ----
 	//
 	// Provider and account-link RPCs are the gRPC twins of the in-tenant

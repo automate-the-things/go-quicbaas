@@ -198,8 +198,9 @@ var operations = map[Operation]Permission{
 	DeletionRequest: {"users", "delete"},
 	DeletionRead:    {"users", "read"},
 	DeletionCancel:  {"users", "delete"},
-	// GDPR export is REST only: REST pins its grants in its own table
-	// (go-quicbaas#2945), so it has no entry here.
+	// GDPR export has no entry here: REST pins its grants in its own table
+	// (go-quicbaas#2945), and gRPC GetExportStatus and the MCP
+	// export-status tool pin the same tenants:read in theirs.
 
 	MFAList:            {"users", "read"},
 	MFAEnroll:          {"users", "update"},
@@ -331,11 +332,13 @@ var grpcMethods = map[string]Operation{
 	iamSvc + "TestPolicy":     PolicyTest,
 	iamSvc + "ValidatePolicy": PolicyValidate,
 
-	iamSvc + "GrantConsent":     ConsentGrant,
-	iamSvc + "WithdrawConsent":  ConsentWithdraw,
-	iamSvc + "GetConsent":       ConsentRead,
-	iamSvc + "ListUserConsents": ConsentList,
-	iamSvc + "RequestDeletion":  DeletionRequest,
+	iamSvc + "GrantConsent":      ConsentGrant,
+	iamSvc + "WithdrawConsent":   ConsentWithdraw,
+	iamSvc + "GetConsent":        ConsentRead,
+	iamSvc + "ListUserConsents":  ConsentList,
+	iamSvc + "RequestDeletion":   DeletionRequest,
+	iamSvc + "GetDeletionStatus": DeletionRead,
+	iamSvc + "CancelDeletion":    DeletionCancel,
 
 	federationSvc + "CreateProvider": ProviderCreate,
 	federationSvc + "GetProvider":    ProviderRead,
