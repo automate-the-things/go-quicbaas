@@ -1144,10 +1144,12 @@ naming a failure (`--- FAIL`, `FAIL\t`, `panic:`, `error:`, `Error `,
 `make: *** `) from ahead of the tail, then the last
 `VerificationSummaryTailLines` lines of each stream, each line cut at
 `VerificationSummaryLineBytes`. When verification failing spends the round budget, the
-escalation carries none of those lines and does not name the command or its
-program. It gives each failed check's number, exit status and count of withheld
-bytes (`check 1 exited 2; 1052 bytes of output withheld from publication`) and
-names the job whose `sdlc:verification` records hold the rest. Check n is the
+posted reason carries no output of the command and does not name the command or
+its program. For each failed check it gives the check's number, its exit status
+and how many bytes of output were withheld (`check 1 exited 2; 1052 bytes of
+output withheld from publication`), and it points to the job's
+`sdlc:verification` record, which holds the failing lines
+(`publicVerificationSummary` in `pkg/sdlc/public_reason.go`). Check n is the
 nth failed command of that round's records. The list is sized to the 1200 bytes
 the posted comment keeps, and the checks that do not fit are counted. For the
 record, the output is redacted whole before any of it is selected or cut.
