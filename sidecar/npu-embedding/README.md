@@ -5,14 +5,14 @@ NPU. It is consumed by go-quicbaas's `npu` embedding provider
 (`pkg/embedding/npu.go`) over HTTP.
 
 Full documentation, including every measured number and the deployment
-procedure, is in [`docs/embeddings/npu.md`](../../docs/embeddings/engineering.md#npu-embedding-provider).
+procedure, is in [`docs/embeddings/npu.md`](../../docs/embeddings/npu.md).
 
 ## Why it exists as a sidecar
 
 The NPU lives on one host while `quicbaasd` runs on another, so a network
 boundary already exists. Keeping OpenVINO out of the Go daemon also means the
-daemon's build does not depend on a vendor runtime being installed everywhere,
-which `CLAUDE.md` requires. This mirrors `pkg/embedding/ollama.go`, which
+daemon's build does not depend on a vendor runtime being installed everywhere.
+This mirrors `pkg/embedding/ollama.go`, which
 likewise reaches a local inference engine through a configured URL.
 
 ## Why it is not a speedup
