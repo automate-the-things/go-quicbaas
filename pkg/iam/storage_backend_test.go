@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -603,11 +604,12 @@ func TestBatchProcessor_ProcessPolicies_DryRunValidation(t *testing.T) {
 		t.Fatalf("ImportPolicies failed: %v", err)
 	}
 
-	time.Sleep(200 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Succeeded != 1 {
 		t.Errorf("expected 1 success in dry run, got %d", saved.Progress.Succeeded)
+	}
+	if _, err := tenantMgr.GetPolicy(ctx, tenantID, "dry-run-test"); !errors.Is(err, ErrPolicyNotFound) {
+		t.Errorf("a no-write import must not create the policy, got %v", err)
 	}
 }
 
@@ -639,11 +641,12 @@ func TestBatchProcessor_ProcessPolicies_ValidateOnlyMode(t *testing.T) {
 		t.Fatalf("ImportPolicies failed: %v", err)
 	}
 
-	time.Sleep(200 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Succeeded != 1 {
 		t.Errorf("expected 1 success in validate-only mode, got %d", saved.Progress.Succeeded)
+	}
+	if _, err := tenantMgr.GetPolicy(ctx, tenantID, "validate-only-test"); !errors.Is(err, ErrPolicyNotFound) {
+		t.Errorf("a no-write import must not create the policy, got %v", err)
 	}
 }
 
