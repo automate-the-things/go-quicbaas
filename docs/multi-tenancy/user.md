@@ -1,12 +1,11 @@
 # Multi-Tenancy — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Task-oriented guide to running more than one tenant on one deployment.
 > Feature folder: `docs/multi-tenancy/`.
 
-A tenant is the isolation unit: identities, policies, data and — where
-entitled — its own encryption barrier. The interesting question is never "how
-do I create a tenant"; it is "what exactly is isolated, and what is not".
+A tenant is the unit of isolation: identities, policies, data and, if you
+choose it, an encryption barrier of its own.
 
 ## Prerequisites
 
@@ -21,22 +20,22 @@ do I create a tenant"; it is "what exactly is isolated, and what is not".
 **Shared barrier.** Every tenant's data rests under the system barrier. Tenants
 are separated by identity, policy and key scoping, not by cryptography an
 operator cannot reach. `iam tenant barrier` calls are rejected as entitlement
-violations, because there is no per-tenant barrier object.
+violations, because the tenant has no barrier. `iam tenant create` and
+`iam tenant provision` make tenants of this kind.
 
 **Dedicated barrier.** The tenant has its own barrier, under its own seal
 strategy and credentials. An infrastructure operator holding neither the
-passphrase nor a Shamir quorum cannot read the tenant's data, and sealing it
-crypto-shreds that tenant without touching any other.
+passphrase nor a Shamir quorum can unseal it, and while it is sealed the
+tenant's data is unreadable. Sealing it touches no other tenant.
 
-Choose deliberately. The second posture is what makes a compliance claim about
-operator access defensible; the first is simpler and is the right answer when
-all tenants are yours.
+Use the first when all tenants are yours. Use the second when an operator must
+be unable to read a tenant's data.
 
 ## First run
 
 ```bash
 # Create a tenant.
-quicbaas iam tenant create acme-corp
+quicbaas iam tenant create acme-corp --name "Acme Corp"
 
 # Confirm it.
 quicbaas iam tenant get acme-corp
@@ -45,8 +44,8 @@ quicbaas iam tenant get acme-corp
 quicbaas --tenant acme-corp iam user list
 ```
 
-`--tenant` defaults to `system`. Almost every "why can't I see the data I just
-wrote" question in a multi-tenant deployment is this flag.
+`--tenant` defaults to `system`. Check it first when data you just wrote seems
+to be missing.
 
 ## Common tasks
 
@@ -58,7 +57,7 @@ provisioning it. The tenant and its first admin are created in one call
 the SDK, or `quicbaas iam tenant provision` on the command line; see
 [cli.md](cli.md)).
 
-Provisioning accepts only `"isolation_type": "prefix"` for now: the tenant
+Provisioning accepts only `"isolation_type": "prefix"`: the tenant
 shares the system barrier and its IAM is readable as soon as it exists. An
 empty isolation type means `barrier`, and `barrier`, `volume` and `raft` are
 all refused with `ProvisionBarrierIsolationError` before anything is written.
@@ -93,7 +92,7 @@ The admin enrolls in one of two ways:
   `InviteClient.GetInvite`, then `ActivateFIDO2Begin` and
   `ActivateFIDO2Finish`, or `ActivatePIV`. Each call takes the tenant ID and
   the token. The calls need no bearer token and work over REST, gRPC, Unix
-  and the embedded transport. MCP has no invite tools yet. Activating with a
+  and the embedded transport. MCP has no invite tools. Activating with a
   PIV certificate also enrolls that certificate as an `mtls` login factor.
 
 Provisioning an existing tenant again in `cert` mode issues no new
@@ -114,38 +113,44 @@ again. See
 
 ### Give a tenant its own barrier
 
+The isolation type is fixed when the tenant is created. A tenant made with
+`iam tenant create` has no barrier of its own, and `init` is refused for it. A
+tenant with isolation type `barrier`, `volume` or `raft` is created through the
+[API](api.md#tenant-lifecycle) with the `isolation_type` field, and its barrier
+is then initialized with a credential of that tenant:
+
 ```bash
-quicbaas iam tenant barrier init --tenant acme-corp
+printf '%s' "$PP" | quicbaas iam tenant barrier init --tenant acme-corp \
+    --strategy passphrase --passphrase-stdin
 quicbaas iam tenant barrier status --tenant acme-corp
 ```
-
-Do this at tenant creation. Retrofitting a barrier onto a tenant with data is
-not a configuration change.
 
 ### Unseal a tenant after a restart
 
 ```bash
-quicbaas iam tenant barrier unseal --tenant acme-corp
+printf '%s' "$PP" | quicbaas iam tenant barrier unseal --tenant acme-corp --passphrase-stdin
 
 # Or, with a Shamir quorum, once per officer:
-quicbaas iam tenant barrier unseal-share --tenant acme-corp
+printf '%s' "$SHARE" | quicbaas iam tenant barrier unseal-share --tenant acme-corp --share-stdin
 quicbaas iam tenant barrier officer status --tenant acme-corp
 ```
 
-A tenant with a dedicated barrier is **sealed after every restart** until
-somebody unseals it. Its data is unreachable in the meantime. That is the
-feature working, and it is the operational cost of the isolation posture.
+A tenant barrier under a passphrase or a Shamir quorum is **sealed after every
+restart** until somebody unseals it. Its data is unreachable in the meantime.
 
 ### Offboard a tenant
 
 ```bash
-quicbaas iam tenant barrier seal --tenant acme-corp   # crypto-shred
 quicbaas iam tenant delete acme-corp --yes
 ```
 
-Sealing first is what makes the deletion meaningful for a dedicated-barrier
-tenant: the data becomes unreadable immediately rather than merely
-unreferenced.
+This deletes the tenant's users, prompts and IAM record, and retires the tenant
+ID for good. To stop access without deleting, seal the barrier of a tenant that
+has its own; sealing can be undone by unsealing:
+
+```bash
+quicbaas iam tenant barrier seal --tenant acme-corp --yes
+```
 
 ## What is isolated, and what is not
 
@@ -156,28 +161,25 @@ unreferenced.
 | Tenant-scoped keys | The system barrier and control plane |
 | Audit events, by tenant scope | Host resources: CPU, memory, disk, connection limits |
 
-**Object Storage and Dynamic Secrets tenant isolation is interface-only and
-marked deferred.** Do not plan a compliance claim on cryptographic isolation of
-those two surfaces without checking their current state first — this is
-recorded because the gap sits behind an interface that looks complete.
-
-**The embedding cache is not tenant-partitioned in any request path today.**
-Tenant-scoped cache-key helpers exist and are tested, but nothing calls them.
-See [`../embeddings/architecture.md`](../embeddings/architecture.md).
+Object storage confines each request to the caller's own tenant. The embedding
+cache is not separated by tenant; see
+[`../embeddings/architecture.md`](../embeddings/architecture.md).
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
 | Data written a moment ago is not visible | `--tenant` differs between the two commands. It defaults to `system`. |
-| `iam tenant barrier` calls rejected | The tenant is on the shared barrier and has no barrier object. This is an entitlement rejection, not an authorization failure — do not go looking for a missing permission. |
+| `iam tenant barrier` calls rejected | The tenant is on the shared barrier and has none of its own, or the credential belongs to another tenant. |
+| `iam tenant create` fails | `--name` is required. |
 | A tenant's data is unreachable after a restart | Its dedicated barrier is sealed. Unseal it. |
 | Unseal fails with a correct passphrase | The tenant's strategy is Shamir, not passphrase. Check `officer status` and collect a quorum with `unseal-share`. |
-| Deleting a tenant seems to leave data behind | Deletion removes the tenant object. For a shared-barrier tenant, seal-based shredding is not available; plan deletion accordingly. |
+| A deleted tenant's ID is refused | A deleted ID is retired for good. Use another one. |
 
 ## What this feature does not do
 
-- **No resource quotas or noisy-neighbour control.** CPU, memory and connection
-  limits are per process, not per tenant.
+- **No CPU, memory or connection limits per tenant.** Those are per process.
+  Storage, key, user, database and similar limits do exist per tenant; see
+  [engineering.md](engineering.md#tenant-entitlements-and-quotas).
 - **No tenant-level network isolation.** All tenants share the listeners.
-- **No cross-tenant queries.** By design; there is no "as any tenant" mode.
+- **No queries across tenants.** Each request acts in one tenant.
