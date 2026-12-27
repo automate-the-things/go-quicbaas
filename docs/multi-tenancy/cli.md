@@ -32,7 +32,7 @@ requires at least one of them.
 | Flag | Default | Description |
 |---|---|---|
 | `--name` | — | Display name |
-| `--max-users` | `0` on `create` | Maximum number of users, `0` for unlimited. Recorded in the tenant's settings; creating a user does not check it |
+| `--max-users` | `0` on `create` | Maximum number of users, `0` for unlimited. Creating a user over the [limit](engineering.md#the-user-limit-of-a-tenant) is refused with a `resource_exhausted` error that reads `quota exceeded for users: limit=…, current=…` |
 | `--mfa-required` | `false` | Records in the tenant's settings that MFA is required for all users |
 
 `create` has no isolation flag: its tenants share the system barrier
@@ -158,7 +158,7 @@ quicbaas iam tenant barrier officer status --tenant acme-corp
 (`--passphrase-stdin`, preferred), in `QUICBAAS_BARRIER_PASSPHRASE`, or on
 argv as `--passphrase`, in that precedence order. Prefer stdin: an argv
 passphrase is readable by every process on the host for the life of the
-call. See [barrier/cli.md §3a](../barrier/cli.md#3a-how-the-passphrase-gets-in).
+call. See [the barrier CLI](../barrier/cli.md#passphrase).
 
 ### Behaviours to know
 
