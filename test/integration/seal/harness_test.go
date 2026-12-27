@@ -47,6 +47,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -71,6 +72,15 @@ const daemonBinaryEnv = "QUICBAASD_BINARY"
 
 // cliBinaryEnv overrides the auto-discovered quicbaas CLI path.
 const cliBinaryEnv = "QUICBAAS_BINARY"
+
+// sealTrustDomainEnv carries iam.spiffe_trust_domain to the daemon. A node
+// refuses to initialize without one: the CA stamps it onto the administrator
+// certificate, and login resolves the tenant from that name.
+const sealTrustDomainEnv = "QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN"
+
+// sealTrustDomain is the SPIFFE trust domain every node of the suite is
+// initialized and started under.
+const sealTrustDomain = "quicbaas.example.test"
 
 // daemonStartTimeout bounds the wait for a per-test daemon to reach
 // readiness. Cloud-strategy boot adds the seal-factory backend construction
@@ -319,9 +329,74 @@ func spawnSealDaemon(t *testing.T, strategyID, cfgYAML string) *sealDaemon {
 	return spawnSealDaemonWithEnv(t, strategyID, cfgYAML, nil)
 }
 
+// sealNodeEnv returns the environment the init and the start process of one
+// node share, so both see the same trust domain. extraEnv entries come last:
+// os/exec keeps the last value of a repeated key, so they win over the base.
+func sealNodeEnv(dataDir string, extraEnv []string) []string {
+	return append([]string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + dataDir,
+		sealTrustDomainEnv + "=" + sealTrustDomain,
+	}, extraEnv...)
+}
+
+// initSealNode runs `quicbaasd init` for a fresh node under dataDir: it
+// populates the data dir and the CA without a barrier ceremony.
+func initSealNode(t *testing.T, binary, dataDir string, extraEnv []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary,
+		"init",
+		"--barrier-strategy", "none",
+		"--data-dir", dataDir,
+	) // #nosec G204 - args produced by test
+	cmd.Env = sealNodeEnv(dataDir, extraEnv)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("quicbaasd init for seal suite failed: %v\noutput:\n%s", err, string(out))
+	}
+}
+
+// TestSealNodeInitTrustDomain pins the harness itself, with no KMS emulator:
+// a node of the suite initializes, its administrator certificate names the
+// suite's trust domain, and an extraEnv entry wins over that default.
+func TestSealNodeInitTrustDomain(t *testing.T) {
+	const override = "override.example.test"
+	for _, tc := range []struct {
+		name     string
+		extraEnv []string
+		want     string
+	}{
+		{name: "default", want: sealTrustDomain},
+		{name: "extraEnv wins", extraEnv: []string{sealTrustDomainEnv + "=" + override}, want: override},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			initSealNode(t, resolveDaemonBinary(t), dataDir, tc.extraEnv)
+
+			certPath := filepath.Join(dataDir, "admin", "admin.crt")
+			raw, err := os.ReadFile(certPath) // #nosec G304 - path rooted at t.TempDir
+			if err != nil {
+				t.Fatalf("read administrator certificate: %v", err)
+			}
+			block, _ := pem.Decode(raw)
+			if block == nil {
+				t.Fatalf("no PEM block in %s", certPath)
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatalf("parse administrator certificate: %v", err)
+			}
+			if len(cert.URIs) != 1 || cert.URIs[0].Host != tc.want {
+				t.Fatalf("administrator certificate URIs = %v; want one in trust domain %q", cert.URIs, tc.want)
+			}
+		})
+	}
+}
+
 // spawnSealDaemonWithEnv is spawnSealDaemon extended with extra env vars
-// injected into the daemon start process. extraEnv entries are appended after
-// the base env and take precedence over any base-env entries with the same key.
+// injected into the daemon init and start processes. extraEnv entries take
+// precedence over any base-env entries with the same key.
 // This is used by hardware-strategy tests (e.g. SOFTHSM2_CONF for pkcs11) that
 // need the daemon to find a per-test resource the base env does not carry.
 func spawnSealDaemonWithEnv(t *testing.T, strategyID, cfgYAML string, extraEnv []string) *sealDaemon {
@@ -331,17 +406,7 @@ func spawnSealDaemonWithEnv(t *testing.T, strategyID, cfgYAML string, extraEnv [
 	dataDir := t.TempDir()
 
 	// Phase 1: daemon-side init to populate the data dir + CA.
-	initCtx, cancelInit := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancelInit()
-	initCmd := exec.CommandContext(initCtx, binary,
-		"init",
-		"--barrier-strategy", "none",
-		"--data-dir", dataDir,
-	) // #nosec G204 - args produced by test
-	initCmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dataDir}
-	if initOut, initErr := initCmd.CombinedOutput(); initErr != nil {
-		t.Fatalf("quicbaasd init for seal suite failed: %v\noutput:\n%s", initErr, string(initOut))
-	}
+	initSealNode(t, binary, dataDir, extraEnv)
 
 	// Render the seal config YAML to a file under the data dir.
 	cfgPath := filepath.Join(dataDir, "seal.yaml")
@@ -394,9 +459,7 @@ func startSealDaemonProcess(t *testing.T, binary, dataDir, cfgPath, strategyID s
 		"--unix-socket", ports.Unix,
 	}
 
-	env := []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + dataDir,
+	env := sealNodeEnv(dataDir, append([]string{
 		"QUICBAAS_SERVER_HOST=127.0.0.1",
 		"QUICBAAS_DISCOVERY_ENABLED=false",
 		"QUICBAAS_ENABLE_SCHEDULER=false",
@@ -406,8 +469,7 @@ func startSealDaemonProcess(t *testing.T, binary, dataDir, cfgPath, strategyID s
 		// the "none" init marker. The value must match the YAML's
 		// seal.strategy (viper.IsSet("seal.strategy") is what flips the flag).
 		"QUICBAAS_SEAL_STRATEGY=" + strategyID,
-	}
-	env = append(env, extraEnv...)
+	}, extraEnv...))
 
 	logPath := filepath.Join(dataDir, "quicbaasd.log")
 	// #nosec G304 - logPath rooted at t.TempDir
