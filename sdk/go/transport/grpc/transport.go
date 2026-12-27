@@ -656,6 +656,17 @@ func (t *Transport) RequestStream(ctx context.Context, service, method string, r
 		return s, nil
 	}
 
+	// The KV watch is a server stream of WatchResponse protos, served as
+	// QuicBaaS.Watch and converted to the SDK response on Recv.
+	if isKVStreamService(service) {
+		s, streamErr := openKVWatch(ctx, t, conn, method, req)
+		if streamErr != nil {
+			t.returnConn(conn)
+			return nil, streamErr
+		}
+		return s, nil
+	}
+
 	// Build full method path
 	fullMethod := "/" + service + "/" + method
 
