@@ -135,28 +135,22 @@ func TestSecretCache_StartCleanupGoroutine(t *testing.T) {
 		Version:   1,
 		CreatedAt: time.Now(),
 	}
+	start := time.Now()
 	cache.Set("test", secret)
 
-	// Start cleanup in background
-	done := make(chan bool)
+	// Run a cleanup in the background and wait for it to end
+	done := make(chan struct{})
 	go func() {
-		// Run cleanup for a short time
-		ticker := time.NewTicker(50 * time.Millisecond)
-		select {
-		case <-ticker.C:
-			cache.cleanup()
-		case <-time.After(200 * time.Millisecond):
-		}
-		ticker.Stop()
-		done <- true
+		defer close(done)
+		cache.cleanup()
 	}()
-
-	// Wait for cleanup to run
 	<-done
 
-	// Give time for entry to expire
-	time.Sleep(150 * time.Millisecond)
+	// That cleanup leaves the entry alone while its TTL lasts: the entry is
+	// served until the TTL passes, and not after it.
+	waitForExpiry(t, cache, start, "test")
 	cache.cleanup()
+	assert.Zero(t, storedEntries(cache), "cleanup left an expired entry stored")
 
 	// Entry should be cleaned up
 	result := cache.Get("test")
@@ -167,6 +161,8 @@ func TestSecretCache_CleanupMultipleEntries(t *testing.T) {
 	cache := NewSecretCache(50 * time.Millisecond)
 
 	// Add multiple entries
+	start := time.Now()
+	keys := make([]string, 0, 5)
 	for i := 0; i < 5; i++ {
 		secret := &Secret{
 			Key:       string(rune('a' + i)),
@@ -174,19 +170,21 @@ func TestSecretCache_CleanupMultipleEntries(t *testing.T) {
 			Version:   1,
 			CreatedAt: time.Now(),
 		}
-		cache.Set(string(rune('a'+i)), secret)
+		cache.Set(secret.Key, secret)
+		keys = append(keys, secret.Key)
 	}
 
-	// Wait for entries to expire
-	time.Sleep(100 * time.Millisecond)
+	// All are served until the TTL passes, and stay stored until cleanup
+	waitForExpiry(t, cache, start, keys...)
+	assert.Equal(t, 5, storedEntries(cache), "expired entries stay stored until cleanup")
 
 	// Run cleanup
 	cache.cleanup()
+	assert.Zero(t, storedEntries(cache), "cleanup left expired entries stored")
 
 	// All entries should be gone
-	for i := 0; i < 5; i++ {
-		result := cache.Get(string(rune('a' + i)))
-		assert.Nil(t, result)
+	for _, key := range keys {
+		assert.Nil(t, cache.Get(key))
 	}
 }
 
@@ -199,17 +197,14 @@ func TestSecretCache_GetExpiredEntry(t *testing.T) {
 		Version:   1,
 		CreatedAt: time.Now(),
 	}
+	start := time.Now()
 	cache.Set("test", secret)
 
-	// Verify it's there initially
-	result := cache.Get("test")
-	assert.NotNil(t, result)
-
-	// Wait for expiration
-	time.Sleep(100 * time.Millisecond)
+	// Served until the TTL passes: this fails if the entry is missing earlier
+	waitForExpiry(t, cache, start, "test")
 
 	// Should return nil for expired entry
-	result = cache.Get("test")
+	result := cache.Get("test")
 	assert.Nil(t, result)
 }
 
