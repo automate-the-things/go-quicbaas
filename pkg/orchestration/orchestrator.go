@@ -2613,6 +2613,24 @@ func (p *promptTurnPlan) appendPromptSubmitted(s *agentServiceImpl) {
 	})
 }
 
+// sessionLogEnd is the sequence of the last event in the log of the session a
+// turn is sent to on a fleet node. The node pushes the turn's events to the
+// log of its own tenant, whoever the caller is, and an event numbered at or
+// below its end is taken for one the log already holds. Zero for a local
+// backend, which appends through this service.
+func (s *agentServiceImpl) sessionLogEnd(ctx context.Context, plan *promptTurnPlan) uint64 {
+	remote, ok := plan.backend.(*RemoteACPBackend)
+	if !ok || s.sessionLog == nil || plan.request.SessionID == "" {
+		return 0
+	}
+	end, err := s.sessionLog.LatestSequence(ctx, remote.registration.TenantID, plan.request.SessionID)
+	if err != nil {
+		s.logger.Warnf("orchestration: session %s: the end of its log could not be read: %v", plan.request.SessionID, err)
+		return 0
+	}
+	return end
+}
+
 // runPromptTurn dispatches the planned turn to the backend and records the
 // agent's output on the session log. It is shared by the synchronous and
 // asynchronous entry points so both produce an identical transcript.
@@ -2729,6 +2747,7 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	// The record says ACTIVE only while the turn runs: the idle sweep spares
 	// an active session and nothing else (session_reconcile.go joblessIdle).
 	s.markSessionTurn(ctx, plan.request.SessionID, true)
+	plan.request.LogEnd = s.sessionLogEnd(ctx, plan)
 	resp, err := plan.backend.Prompt(ctx, plan.request)
 	// A backend retired while the turn waited (its node re-enrolled or its
 	// trust changed) admits no RPC; the turn is sent on the backend the

@@ -659,10 +659,17 @@ func (r *Runtime) Prompt(ctx context.Context, backendName string, req *orchestra
 		return nil, &SentinelDetailError{Sentinel: ErrRuntimeUnknownBackend, Detail: fmt.Sprintf("%q", backendName)}
 	}
 
+	// The control plane says where the session's log ends, and has recorded
+	// the prompt there itself: the events of this turn go after it.
+	logged := req != nil && req.LogEnd > 0
+	if r.eventForwarder != nil && logged {
+		r.eventForwarder.StartAfter(req.SessionID, req.LogEnd)
+	}
+
 	// Record a PromptSubmitted event up front so attachers see the prompt
 	// even when the backend call fails. Tenant is the session's recorded
 	// tenant from Spawn; we fall back to "" when the session is unknown.
-	if r.eventForwarder != nil && req != nil && req.Prompt != "" {
+	if r.eventForwarder != nil && req != nil && req.Prompt != "" && !logged {
 		r.sessionTenantsMu.Lock()
 		tenantID := r.sessionTenants[req.SessionID]
 		r.sessionTenantsMu.Unlock()
@@ -695,7 +702,11 @@ func (r *Runtime) Prompt(ctx context.Context, backendName string, req *orchestra
 		}
 	}
 
-	return backend.Prompt(ctx, req)
+	resp, err := backend.Prompt(ctx, req)
+	if r.eventForwarder != nil && logged {
+		r.eventForwarder.Flush(ctx, req.SessionID)
+	}
+	return resp, err
 }
 
 // Infer runs a stateless prompt against the named backend without creating a

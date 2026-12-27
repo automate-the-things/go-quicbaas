@@ -254,6 +254,11 @@ type PromptRequest struct {
 	Model         string               `json:"model,omitempty"`
 	SystemPrompt  string               `json:"system_prompt,omitempty"`
 	EventCallback SessionEventCallback `json:"-"` // Real-time event streaming (not serialized)
+
+	// LogEnd is the sequence of the last event in the session's log when the
+	// prompt was sent to a fleet node, which numbers the session's events
+	// after it. Zero when it is not known.
+	LogEnd uint64 `json:"-"`
 }
 
 // PromptResponse contains the agent's response.

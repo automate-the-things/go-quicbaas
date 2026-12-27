@@ -764,6 +764,7 @@ func (s *GRPCSpawnServer) Prompt(req *proto.PromptSessionRequest, stream grpc.Se
 		Prompt:       req.GetPrompt(),
 		Model:        req.GetModel(),
 		SystemPrompt: req.GetSystemPrompt(),
+		LogEnd:       req.GetLogEnd(),
 	}
 
 	resp, err := s.runtime.Prompt(ctx, req.GetBackend(), promptReq)

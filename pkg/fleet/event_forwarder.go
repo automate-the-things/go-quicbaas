@@ -232,6 +232,57 @@ func (f *EventForwarder) CallbackFor(tenantID, backend string) orchestration.Ses
 // due to full queue. Reset only by restart.
 func (f *EventForwarder) Drops() uint64 { return f.drops.Load() }
 
+// StartAfter makes the next event of a session follow sequence, the last one
+// the control plane's log of the session holds. It never moves the numbering
+// back.
+func (f *EventForwarder) StartAfter(sessionID string, sequence uint64) {
+	f.recordAck(sessionID, sequence)
+	f.seqMu.Lock()
+	defer f.seqMu.Unlock()
+	ctr, ok := f.seqs[sessionID]
+	if !ok {
+		ctr = &atomic.Uint64{}
+		f.seqs[sessionID] = ctr
+	}
+	if ctr.Load() < sequence {
+		ctr.Store(sequence)
+	}
+}
+
+// flushTimeout bounds how long a turn's answer waits for its events.
+const flushTimeout = 2 * time.Second
+
+// Flush waits until the control plane has acknowledged every event numbered so
+// far for a session. The control plane appends its own events once it has the
+// turn's answer, and one of them would take the number of an event still on
+// its way. It gives up after flushTimeout, so a control plane that is not
+// reached delays an answer and does not hold it.
+func (f *EventForwarder) Flush(ctx context.Context, sessionID string) {
+	f.seqMu.Lock()
+	ctr := f.seqs[sessionID]
+	f.seqMu.Unlock()
+	if ctr == nil || !f.started.Load() {
+		return
+	}
+	last := ctr.Load()
+	timeout := time.NewTimer(flushTimeout)
+	defer timeout.Stop()
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	for !f.alreadyAcked(sessionID, last) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-f.stopCh:
+			return
+		case <-timeout.C:
+			f.logger.Warnf("event forwarder: session %s: events up to %d are not acknowledged yet", sessionID, last)
+			return
+		case <-poll.C:
+		}
+	}
+}
+
 // nextSequence returns the next per-session sequence number. First event
 // in a session gets 1.
 func (f *EventForwarder) nextSequence(sessionID string) uint64 {
