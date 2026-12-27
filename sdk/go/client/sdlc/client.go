@@ -380,6 +380,14 @@ type ProjectBinding struct {
 	// bind replaces the whole record, so a bind without hooks clears them.
 	Hooks HookConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 
+	// Autonomy is how far the pipeline takes a delivery without a person:
+	// "review" stops at the reviewed pull request, "merge" merges it, and
+	// "production" merges it and then waits for a ruler to authorize the
+	// merged commit. Empty merges, as before the tiers. The server refuses any
+	// other value. Carried for the reason Reviewers is: a bind replaces the
+	// whole record.
+	Autonomy string `json:"autonomy,omitempty" yaml:"autonomy,omitempty"`
+
 	CreatedAt time.Time `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
 }

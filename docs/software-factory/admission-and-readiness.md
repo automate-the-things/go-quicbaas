@@ -38,8 +38,8 @@ above what its operator set.
 
 `Project.Quotas.MaxConcurrency` bounds **running workers**. It does not bound open jobs. For the sdlc runner the states that spend a slot are
 `initializing`, `executing`, `validating`, `re-delegating` and `completing`.
-`reviewing`, `cleanup` and `escalating` hold no slot. A job in `reviewing` is
-waiting on a CI pipeline and a reviewer, often for 30 to 90 minutes, with no worker
+`reviewing`, `production`, `cleanup` and `escalating` hold no slot. A job in
+`reviewing` is waiting on a CI pipeline and a reviewer, often for 30 to 90 minutes, with no worker
 turn running. If it held its slot for that wait, two such jobs could hold both of a
 project's slots, and the next ready task would sit `pending` while no worker ran
 anywhere.
