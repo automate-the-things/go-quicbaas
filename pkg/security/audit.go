@@ -2439,6 +2439,8 @@ func (al *AuditLogger) cleanupOldBackups() {
 
 // autoFlush periodically flushes buffered logs.
 func (al *AuditLogger) autoFlush() {
+	defer notifyAutoFlush(al, true)
+
 	ticker := time.NewTicker(al.config.FlushInterval)
 	defer ticker.Stop()
 
@@ -2446,9 +2448,21 @@ func (al *AuditLogger) autoFlush() {
 		select {
 		case <-ticker.C:
 			_ = al.Flush() // Ignore flush error during periodic flush
+			notifyAutoFlush(al, false)
 		case <-al.shutdown:
 			return
 		}
+	}
+}
+
+// autoFlushHook, when set, runs after each periodic flush of a logger, and once
+// more with stopped true when that logger's flush goroutine ends. It is nil in
+// production; tests set it to observe the goroutine.
+var autoFlushHook atomic.Pointer[func(al *AuditLogger, stopped bool)]
+
+func notifyAutoFlush(al *AuditLogger, stopped bool) {
+	if hook := autoFlushHook.Load(); hook != nil {
+		(*hook)(al, stopped)
 	}
 }
 
