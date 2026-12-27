@@ -659,7 +659,7 @@ func (s *Server) startSDLC() error {
 	}
 	runner, err := sdlc.NewRunner(sdlc.RunnerConfig{
 		Hooks: hooks, Tokens: sdlcService, Signing: signing, Guard: guard, CheckoutRoot: cfg.CheckoutRoot,
-		SocketsRoot: socketsRoot,
+		SocketsRoot: socketsRoot, Rulers: rulers,
 	})
 	if err != nil {
 		return &SDLCInitError{Component: "job runner", Cause: err}

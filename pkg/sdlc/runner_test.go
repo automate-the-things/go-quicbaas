@@ -1019,6 +1019,8 @@ func TestRunner_ResumeState(t *testing.T) {
 		orchestration.JobStateReviewing: orchestration.JobStateReviewing,
 		// Head-bound and idempotent.
 		orchestration.JobStateCompleting: orchestration.JobStateCompleting,
+		// The request is recorded; the wait goes on for the same answer.
+		JobStateProduction: JobStateProduction,
 		// The merge and the post-merge steps are done; teardown needs no
 		// session.
 		orchestration.JobStateCleanup: orchestration.JobStateCleanup,
@@ -1059,6 +1061,7 @@ func TestRunner_OnlyTheWorkerBearingStatesSpendTheProjectBudget(t *testing.T) {
 		orchestration.JobStateReviewing:    true,
 		orchestration.JobStateRedelegating: false,
 		orchestration.JobStateCompleting:   false,
+		JobStateProduction:                 true,
 		orchestration.JobStateCleanup:      true,
 		orchestration.JobStateEscalating:   true,
 	}
