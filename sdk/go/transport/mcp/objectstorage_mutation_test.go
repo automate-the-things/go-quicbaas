@@ -24,6 +24,7 @@ import (
 	"github.com/mark3labs/mcp-go/server/servertest"
 
 	osclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -104,6 +105,36 @@ func TestRequest_ObjectReadsRetry(t *testing.T) {
 	}
 	if got := calls.Load(); got != 4 {
 		t.Errorf("quicbaas_object_get called %d times, want 4 (1 + 3 retries)", got)
+	}
+}
+
+// A delete without Permanent is refused before the tool is called: the server
+// reads an absent permanent argument as leave to remove every copy.
+func TestRequest_ObjectNotPermanentDeleteKeepsObject(t *testing.T) {
+	for tool, del := range map[string]func(osclient.Client) error{
+		"quicbaas_object_delete": func(c osclient.Client) error {
+			_, err := c.DeleteObject(context.Background(), &osclient.DeleteObjectRequest{Key: "ns:a", TenantID: "t1"})
+			return err
+		},
+		"quicbaas_object_batch_delete": func(c osclient.Client) error {
+			_, err := c.BatchDeleteObjects(context.Background(), &osclient.BatchDeleteObjectsRequest{Keys: []string{"ns:a"}, TenantID: "t1"})
+			return err
+		},
+	} {
+		t.Run(tool, func(t *testing.T) {
+			cfg, calls := newUnavailableObjectToolServer(t, tool)
+			tr, err := New(cfg)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			t.Cleanup(func() { _ = tr.Close() })
+			if err := del(osclient.NewClient(tr)); !sdkerrors.IsInvalidInput(err) {
+				t.Errorf("got %v, want an invalid-input refusal", err)
+			}
+			if n := calls.Load(); n != 0 {
+				t.Errorf("the server was called %d times, want 0", n)
+			}
+		})
 	}
 }
 

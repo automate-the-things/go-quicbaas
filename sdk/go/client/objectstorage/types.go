@@ -13,7 +13,11 @@
 
 package objectstorage
 
-import "io"
+import (
+	"io"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+)
 
 // =============================================================================
 // Object CRUD Types
@@ -137,9 +141,26 @@ type DeleteObjectRequest struct {
 
 	// Permanent requests permanent deletion: every backend copy and the
 	// catalog entry are removed. The server keeps no soft-deleted copy, so
-	// callers that need a recoverable delete must not send the request.
+	// the client refuses false with a SoftDeleteUnsupportedError.
 	Permanent bool
 }
+
+// SoftDeleteUnsupportedError refuses a delete whose Permanent field is false.
+// The server keeps no recoverable copy of a deleted object, so the client
+// returns it on every transport before anything is sent. It carries
+// CodeInvalidInput.
+type SoftDeleteUnsupportedError struct {
+	*errors.QBError
+}
+
+// newSoftDeleteUnsupported returns the refusal of the operation op.
+func newSoftDeleteUnsupported(op string) *SoftDeleteUnsupportedError {
+	return &SoftDeleteUnsupportedError{QBError: errors.NewInvalidInput(op,
+		"soft delete is not supported: set Permanent to delete the object and its backend copies")}
+}
+
+// Unwrap exposes the coded error to errors.As and the code predicates.
+func (e *SoftDeleteUnsupportedError) Unwrap() error { return e.QBError }
 
 // DeleteObjectResponse contains the result of deleting an object.
 type DeleteObjectResponse struct {
@@ -981,8 +1002,8 @@ type BatchDeleteObjectsRequest struct {
 	// TenantID identifies the tenant.
 	TenantID string
 
-	// Permanent bypasses soft delete.
-	// Defaults to false.
+	// Permanent requests permanent deletion, the only kind the server
+	// supports; the client refuses false with a SoftDeleteUnsupportedError.
 	Permanent bool
 
 	// Atomic requires all deletes to succeed or all fail.

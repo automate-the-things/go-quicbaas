@@ -394,7 +394,7 @@ func TestClient_DeleteObject_Success(t *testing.T) {
 	client := NewClient(mockT)
 	ctx := context.Background()
 
-	resp, err := client.DeleteObject(ctx, &DeleteObjectRequest{Key: "test:key"})
+	resp, err := client.DeleteObject(ctx, &DeleteObjectRequest{Key: "test:key", Permanent: true})
 
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
@@ -428,7 +428,7 @@ func TestClient_DeleteObject_Validation(t *testing.T) {
 		},
 		{
 			name:    "valid request",
-			req:     &DeleteObjectRequest{Key: "test:key"},
+			req:     &DeleteObjectRequest{Key: "test:key", Permanent: true},
 			wantErr: false,
 		},
 	}
@@ -443,6 +443,43 @@ func TestClient_DeleteObject_Validation(t *testing.T) {
 	}
 }
 
+// A delete that does not ask for a permanent one is refused before the
+// transport sees it: the server removes every copy, so sending it would erase
+// an object the caller expects to recover.
+func TestClient_Delete_NotPermanentNeverDispatched(t *testing.T) {
+	calls := 0
+	client := NewClient(&mockTransport{
+		requestFn: func(context.Context, string, string, interface{}) (interface{}, error) {
+			calls++
+			return nil, nil
+		},
+	})
+	for name, del := range map[string]func() error{
+		"DeleteObject": func() error {
+			_, err := client.DeleteObject(context.Background(), &DeleteObjectRequest{Key: "test:key"})
+			return err
+		},
+		"BatchDeleteObjects": func() error {
+			_, err := client.BatchDeleteObjects(context.Background(), &BatchDeleteObjectsRequest{Keys: []string{"test:key"}})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := del()
+			var refused *SoftDeleteUnsupportedError
+			if !stderrors.As(err, &refused) {
+				t.Fatalf("got %v, want a SoftDeleteUnsupportedError", err)
+			}
+			if !errors.IsInvalidInput(err) {
+				t.Errorf("got code %v, want invalid input", errors.Code(err))
+			}
+		})
+	}
+	if calls != 0 {
+		t.Errorf("the transport saw %d requests, want 0", calls)
+	}
+}
+
 func TestClient_DeleteObject_NilResponse(t *testing.T) {
 	mockT := &mockTransport{
 		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
@@ -452,7 +489,7 @@ func TestClient_DeleteObject_NilResponse(t *testing.T) {
 	client := NewClient(mockT)
 	ctx := context.Background()
 
-	_, err := client.DeleteObject(ctx, &DeleteObjectRequest{Key: "test:key"})
+	_, err := client.DeleteObject(ctx, &DeleteObjectRequest{Key: "test:key", Permanent: true})
 	if err == nil {
 		t.Error("expected error for nil response")
 	}
@@ -2268,7 +2305,8 @@ func TestClient_BatchDeleteObjects_Success(t *testing.T) {
 	ctx := context.Background()
 
 	resp, err := client.BatchDeleteObjects(ctx, &BatchDeleteObjectsRequest{
-		Keys: []string{"test:key1", "test:key2"},
+		Keys:      []string{"test:key1", "test:key2"},
+		Permanent: true,
 	})
 
 	if err != nil {
@@ -2291,7 +2329,7 @@ func TestClient_BatchDeleteObjects_NilResponse(t *testing.T) {
 	client := NewClient(mockT)
 	ctx := context.Background()
 
-	_, err := client.BatchDeleteObjects(ctx, &BatchDeleteObjectsRequest{Keys: []string{"k"}})
+	_, err := client.BatchDeleteObjects(ctx, &BatchDeleteObjectsRequest{Keys: []string{"k"}, Permanent: true})
 	if err == nil {
 		t.Error("expected error for nil response")
 	}
@@ -2317,17 +2355,17 @@ func TestClient_BatchDeleteObjects_Validation(t *testing.T) {
 		},
 		{
 			name:    "empty keys",
-			req:     &BatchDeleteObjectsRequest{Keys: []string{}},
+			req:     &BatchDeleteObjectsRequest{Keys: []string{}, Permanent: true},
 			wantErr: true,
 		},
 		{
 			name:    "empty key in list",
-			req:     &BatchDeleteObjectsRequest{Keys: []string{"k1", "", "k2"}},
+			req:     &BatchDeleteObjectsRequest{Keys: []string{"k1", "", "k2"}, Permanent: true},
 			wantErr: true,
 		},
 		{
 			name:    "valid request",
-			req:     &BatchDeleteObjectsRequest{Keys: []string{"k1", "k2"}},
+			req:     &BatchDeleteObjectsRequest{Keys: []string{"k1", "k2"}, Permanent: true},
 			wantErr: false,
 		},
 	}
@@ -2351,7 +2389,7 @@ func TestClient_BatchDeleteObjects_TooManyKeys(t *testing.T) {
 		keys[i] = "k" + strconv.Itoa(i)
 	}
 
-	_, err := client.BatchDeleteObjects(ctx, &BatchDeleteObjectsRequest{Keys: keys})
+	_, err := client.BatchDeleteObjects(ctx, &BatchDeleteObjectsRequest{Keys: keys, Permanent: true})
 	if err == nil {
 		t.Error("expected error for too many keys")
 	}
@@ -3355,7 +3393,7 @@ func TestClient_InvalidResponseType(t *testing.T) {
 		{
 			name: "DeleteObject",
 			fn: func() error {
-				_, err := client.DeleteObject(ctx, &DeleteObjectRequest{Key: "k"})
+				_, err := client.DeleteObject(ctx, &DeleteObjectRequest{Key: "k", Permanent: true})
 				return err
 			},
 		},
@@ -3495,7 +3533,7 @@ func TestClient_InvalidResponseType(t *testing.T) {
 		{
 			name: "BatchDeleteObjects",
 			fn: func() error {
-				_, err := client.BatchDeleteObjects(ctx, &BatchDeleteObjectsRequest{Keys: []string{"k"}})
+				_, err := client.BatchDeleteObjects(ctx, &BatchDeleteObjectsRequest{Keys: []string{"k"}, Permanent: true})
 				return err
 			},
 		},
@@ -3543,7 +3581,7 @@ func TestClient_TransportErrors(t *testing.T) {
 		{
 			name: "DeleteObject",
 			fn: func() error {
-				_, err := client.DeleteObject(ctx, &DeleteObjectRequest{Key: "k"})
+				_, err := client.DeleteObject(ctx, &DeleteObjectRequest{Key: "k", Permanent: true})
 				return err
 			},
 		},
@@ -3683,7 +3721,7 @@ func TestClient_TransportErrors(t *testing.T) {
 		{
 			name: "BatchDeleteObjects",
 			fn: func() error {
-				_, err := client.BatchDeleteObjects(ctx, &BatchDeleteObjectsRequest{Keys: []string{"k"}})
+				_, err := client.BatchDeleteObjects(ctx, &BatchDeleteObjectsRequest{Keys: []string{"k"}, Permanent: true})
 				return err
 			},
 		},

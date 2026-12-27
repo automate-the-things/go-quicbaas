@@ -1125,6 +1125,9 @@ func validateDeleteObjectRequest(req *DeleteObjectRequest) error {
 	if req.Key == "" {
 		return errors.NewInvalidInput("objectstorage.DeleteObject", "key is required")
 	}
+	if !req.Permanent {
+		return newSoftDeleteUnsupported("objectstorage.DeleteObject")
+	}
 	return nil
 }
 
@@ -1382,6 +1385,9 @@ func validateBatchDeleteObjectsRequest(req *BatchDeleteObjectsRequest) error {
 		if key == "" {
 			return errors.NewInvalidInput("objectstorage.BatchDeleteObjects", "empty key not allowed")
 		}
+	}
+	if !req.Permanent {
+		return newSoftDeleteUnsupported("objectstorage.BatchDeleteObjects")
 	}
 	return nil
 }

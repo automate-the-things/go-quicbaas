@@ -175,7 +175,7 @@ func TestObjectStorageRESTRoutes(t *testing.T) {
 		CreatedAt: osCreated.UnixNano(), Backend: osServingBackend,
 	})
 
-	del, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/b", TenantID: "acme"})
+	del, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/b", TenantID: "acme", Permanent: true})
 	if err != nil {
 		t.Fatalf("DeleteObject: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestObjectStorageRESTServerErrors(t *testing.T) {
 			return err
 		},
 		"DeleteObject": func(c objectstorage.Client) error {
-			_, err := c.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a"})
+			_, err := c.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a", Permanent: true})
 			return err
 		},
 		"ListObjects": func(c objectstorage.Client) error {
@@ -397,7 +397,7 @@ func TestObjectStorageRESTKeysThatNameOtherRoutesReachTheObject(t *testing.T) {
 		}
 	}
 	before := len(seen)
-	if _, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/policy"}); err != nil {
+	if _, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/policy", Permanent: true}); err != nil {
 		t.Errorf("DeleteObject docs:a/policy: %v", err)
 	}
 	if len(seen) != before+1 || last() != "/api/v1/objects/docs:a/policy" {
