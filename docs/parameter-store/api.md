@@ -27,7 +27,8 @@ the REST routes over HTTP/3, and the Unix socket carries the gRPC service.
 | Go, gRPC and Unix | All eight methods |
 | Go, MCP | All eight methods; a value that is not valid UTF-8 is refused |
 | Go, REST and QUIC | `MISSING`: the client has no handler for this service and its calls reach no server route. Call the REST API directly |
-| TypeScript, REST | Available |
+| TypeScript, REST | All eight methods, on `client.parameters` |
+| JavaScript, REST | Get, set, delete, list and the three batches, on `parameterStore()`. `value` is sent and returned as is, so encode and decode the base64 yourself. `searchByTags` calls a route the server does not have |
 
 The Go client is `client.ParameterStore()`, with `GetParameter`,
 `SetParameter`, `DeleteParameter`, `GetParameters`, `SetParameters`,
@@ -48,17 +49,22 @@ adds it. `GET /api/v1/parameters/app/db/host` reads `/app/db/host`.
 
 ```json
 {
-  "path": "/app/db/host",
-  "value": "ZGIuZXhhbXBsZS5jb20=",
-  "type": "string",
-  "tags": {"env": "prod"},
-  "created_at": "2026-01-02T03:04:05Z",
-  "updated_at": "2026-01-02T03:04:05Z"
+  "parameter": {
+    "path": "/app/db/host",
+    "value": "ZGIuZXhhbXBsZS5jb20=",
+    "type": "string",
+    "tags": {"env": "prod"},
+    "is_encrypted": false,
+    "audit_enabled": false,
+    "created_at": "2026-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z"
+  },
+  "timestamp": "2026-01-02T03:04:06Z"
 }
 ```
 
-`value` is base64. The other fields are `description`, `is_encrypted`,
-`kms_key_id`, `expires_at`, `audit_enabled`, `created_by` and `updated_by`.
+`value` is base64. The other fields, present when they are set, are
+`description`, `kms_key_id`, `expires_at`, `created_by` and `updated_by`.
 
 ### Set
 
@@ -69,38 +75,43 @@ adds it. `GET /api/v1/parameters/app/db/host` reads `/app/db/host`.
 | `description` | none | Free text |
 | `tags` | none | Object of string to string |
 | `ttl_seconds` | none | Seconds until the parameter expires |
-| `overwrite` | `true` | `false` refuses the write when the path already has a value |
-| `kms_key_id` | none | A key identifier kept with the parameter |
+| `overwrite` | `true` | `false` refuses the write when the path already has a value, an expired one included |
+| `kms_key_id` | none | A key identifier kept with the parameter. It sets `is_encrypted` to `true`; the value is not encrypted with the key |
 | `audit_enabled` | `false` | Kept with the parameter; it does not change what is audited |
 
-The answer is `201` when the path was new and `200` when it was replaced, with
+The answer is `201` when the path was new or its
+parameter had expired, and `200` when it was replaced, with
 `path`, `created` and `timestamp`.
 
 ### List
 
 | Query | Default | Meaning |
 |---|---|---|
-| `prefix` | none | Path prefix |
+| `prefix` | none | Start of the path, compared as text: `/app` also matches `/application` |
 | `recursive` | `true` | `false` returns only the direct children of the prefix |
 | `with_values` | `false` | `false` returns only the paths |
 | `with_decryption` | `false` | Accepted; it does not change the answer |
 | `limit` | `100` | 1 to 1000; any other value is read as 100 |
-| `cursor` | none | `next_cursor` of the previous page |
+| `cursor` | none | `next_cursor` of the previous page, sent back unchanged |
 
 The answer has `parameters`, `next_cursor`, `has_more`, `total_count` and
 `timestamp`. `total_count` counts this page, not every match.
+
+Pages follow the order of the paths. Inside a page with values the parameters
+are in no fixed order, and expired ones are left out.
 
 ### Batch and search
 
 | Route | Body | Answer |
 |---|---|---|
 | `batch/get` | `paths`, `with_decryption` | `parameters`, and `errors`: a message for each path that was not read |
-| `batch/set` | `parameters`, each with `path` and the body fields of a set except `overwrite` | One result for each parameter |
+| `batch/set` | `parameters`, each with `path` and the body fields of a set except `overwrite` | One result for each parameter, `created` always `true` |
 | `batch/delete` | `paths` | `results` and `deleted_count` |
 | `search` | `tags` (required), `prefix`, `with_values`, `with_decryption`, `limit` (100), `cursor` | `parameters`, `next_cursor`, `has_more` |
 
-- `batch/set` always overwrites and is not atomic. It writes one parameter
-  after another and stops at the first failure; the ones already written stay.
+- `batch/set` always overwrites and is not atomic. It checks every entry before
+  it writes the first, then writes one after another and stops at the first
+  failure; the ones already written stay, and the answer is the error alone.
 - `search` returns the parameters that carry every tag named.
 
 ### Errors
@@ -119,6 +130,9 @@ The answer has `parameters`, `next_cursor`, `has_more`, `total_count` and
   `with_decryption` is `false`. Set `overwrite` to replace a value and
   `recursive` to list below the first level.
 - Times are Unix nanoseconds.
+- `type` is an enum; unspecified is `string`.
+- `limit` is 100 when it is zero or less, and has no maximum.
+- `SetParameters` always overwrites, whatever `overwrite` an entry carries.
 
 ## MCP
 
@@ -126,4 +140,5 @@ The answer has `parameters`, `next_cursor`, `has_more`, `total_count` and
   in a string.
 - `value` is stored as the text that was sent. It is not base64-decoded.
 - `quicbaas_parameter_list` requires `prefix`.
-- `overwrite` and `recursive` default to true, `limit` to 100.
+- `overwrite` and `recursive` default to true, `limit` to 100 with no
+  maximum.
