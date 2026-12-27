@@ -25,16 +25,17 @@ import (
 // The fixture corpus
 // =============================================================================
 //
-// Every .log under testdata is a REAL Gitea Actions job log from the
-// 2026-09-12 incident, trimmed to the tail the classifier actually reads. The
-// trim is the only edit: no line was written, reworded or reordered, so a rule
-// that passes here passes against what the fleet really emitted. Provenance is
+// Every .log under testdata is a REAL Gitea Actions job log, trimmed to the
+// tail the classifier actually reads. Unless its case says otherwise, the trim
+// is the only edit: no line was written, reworded or reordered, so a rule that
+// passes here passes against what a runner really emits. Provenance is
 // recorded per case in the `source` field below, because a fixture nobody can
 // trace back is a fixture nobody can re-derive.
 //
 // Sizes are deliberate: the classifier is handed a bounded tail in production
-// (pkg/sdlc reads at most DefaultChecksClassifyBytes per check), and a 43,787
-// line log committed to the tree would be a liability rather than evidence.
+// (pkg/sdlc reads at most DefaultChecksClassifyBytes per check), and a whole
+// log of tens of thousands of lines committed to the tree would be a liability
+// rather than evidence.
 
 // fixture reads one testdata log.
 func fixture(t *testing.T, name string) string {

@@ -28,11 +28,10 @@ import (
 // different latencies and with different failure modes, which is why the
 // default runs BOTH: webhook delivery is at-least-once and droppable, so a
 // deployment that deletes the sweep trades a token cost for a liveness bug —
-// one lost delivery strands a change until a person notices. Measured on the
-// burn-in node, 2026-09-13: a repository with no webhook provisioned at all
-// left two finished pull requests permanently unmergeable, because the review
-// status branch protection requires was never written and nothing ever looked
-// again (go-quicbaas#933).
+// one lost delivery strands a change until a person notices. With no webhook
+// and no sweep, a finished pull request stays unmergeable for good: the review
+// status branch protection requires is never written, and nothing looks again
+// (go-quicbaas#933).
 //
 // THE MODES ARE INDEPENDENT, NOT A FLAG IN FRONT OF ONE CODE PATH. `poll`
 // must work on a node with no ingress configured at all, and `webhook` must
