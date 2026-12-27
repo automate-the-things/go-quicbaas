@@ -134,6 +134,29 @@ tag does not compile in a shard, so no shard runs it.
   real git in a container. `storage-file` runs `pkg/storage/file`, whose
   integration-only tests no CI job runs yet.
 
+## Running the standalone and cluster suites
+
+`test/integration/standalone` starts an embedded server on a temporary data
+directory. It needs no container, so it also runs directly:
+
+```bash
+go test -count=1 -tags integration -run 'TestStandalone_' ./test/integration/standalone/
+```
+
+`make integration-test-cluster` starts the nodes of
+`test/integration/docker-compose.cluster.yml` and sets the variables below.
+`make integration-test-cluster-membership` runs only
+`TestQRDBCluster_DynamicMembership` and starts nothing: set the variables for a
+running cluster first.
+
+| Variable | Meaning | When it is not set |
+|---|---|---|
+| `QUICBAAS_NODE1_URL`, `QUICBAAS_NODE2_URL`, `QUICBAAS_NODE3_URL` | REST address of each node | The `TestQRDBCluster_*` tests skip |
+| `QUICBAAS_NODE4_URL` | REST address of the node that joins | The membership test skips |
+| `QUICBAAS_NODE1_DATADIR`, `QUICBAAS_NODE2_DATADIR`, `QUICBAAS_NODE3_DATADIR` | Data directory of each node on the host | The at-rest encryption test skips |
+
+The seal suites are in [barrier engineering](../barrier/engineering.md).
+
 ## FIPS coverage by build tag
 
 Nightly `fips` (`make test-fips-shard`) runs `FIPS_PKGS` (`./...`) with no

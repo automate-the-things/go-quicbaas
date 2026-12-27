@@ -751,7 +751,7 @@ the exact call sequence and the SDK types a host implements against.
   end users hit on top of the composed server.
 - `docs/architecture/barrier.md` — the
   StorageBarrier contract that the composed `StrategyRegistry` serves.
-- [`docs/testing/phase-f-integration-guide.md`](../testing/phase-f-integration-guide.md) —
-  Phase F end-to-end integration test guide (standalone, cluster, seal/hardware).
+- [`docs/testing/ci-coverage.md`](../testing/ci-coverage.md#running-the-standalone-and-cluster-suites) —
+  how to run the standalone and cluster integration suites.
 - Locked architecture spec
   §4 — "Composition over inheritance" rule.
