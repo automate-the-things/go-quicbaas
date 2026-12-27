@@ -932,9 +932,45 @@ func sdkAuditEventToServerWire(e *iam.AuditEvent) map[string]interface{} {
 	return wire
 }
 
+// auditQueryParams returns the query parameters GET /api/v1/iam/audit reads.
+// The route takes one event type, one category and one outcome.
+func auditQueryParams(q *iam.AuditQuery) (url.Values, error) {
+	eventType, category, outcome, err := q.Single()
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	for name, v := range map[string]string{
+		"tenant_id":   q.TenantID,
+		"event_type":  eventType,
+		"category":    category,
+		"outcome":     outcome,
+		"actor_id":    q.ActorID,
+		"resource_id": q.ResourceID,
+	} {
+		if v != "" {
+			params.Set(name, v)
+		}
+	}
+	for name, t := range map[string]*time.Time{"start_time": q.StartTime, "end_time": q.EndTime} {
+		if t != nil {
+			params.Set(name, t.Format(time.RFC3339Nano))
+		}
+	}
+	for name, n := range map[string]int{"limit": q.Limit, "offset": q.Offset} {
+		if n > 0 {
+			params.Set(name, strconv.Itoa(n))
+		}
+	}
+	return params, nil
+}
+
 // handleAuditRequest handles Audit service requests.
 func (h *iamRESTHandler) handleAuditRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
-	reqMap, _ := toMap(req)
+	reqMap, err := toMap(req)
+	if err != nil {
+		return nil, errors.NewInvalidInput("iamRESTHandler.handleAuditRequest", "invalid request type")
+	}
 
 	switch method {
 	case "Query":
@@ -945,18 +981,16 @@ func (h *iamRESTHandler) handleAuditRequest(ctx context.Context, method string, 
 		if filterMap == nil {
 			filterMap = reqMap
 		}
-		queryParams := []string{}
-		if tenantID := getString(filterMap, "tenant_id"); tenantID != "" {
-			queryParams = append(queryParams, "tenant_id="+tenantID)
+		query, err := iam.NewAuditQuery("REST", filterMap)
+		if err != nil {
+			return nil, err
 		}
-		if actorID := getString(filterMap, "actor_id"); actorID != "" {
-			queryParams = append(queryParams, "actor_id="+actorID)
+		params, err := auditQueryParams(query)
+		if err != nil {
+			return nil, err
 		}
-		if outcome := getString(filterMap, "outcome"); outcome != "" {
-			queryParams = append(queryParams, "outcome="+outcome)
-		}
-		if len(queryParams) > 0 {
-			auditPath += "?" + strings.Join(queryParams, "&")
+		if len(params) > 0 {
+			auditPath += "?" + params.Encode()
 		}
 		return h.doRequest(ctx, http.MethodGet, auditPath, nil)
 
@@ -966,9 +1000,9 @@ func (h *iamRESTHandler) handleAuditRequest(ctx context.Context, method string, 
 		if eventID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleAuditRequest", "event_id is required")
 		}
-		auditGetPath := "/api/v1/iam/audit/" + eventID
+		auditGetPath := "/api/v1/iam/audit/" + url.PathEscape(eventID)
 		if tenantID := getString(reqMap, "tenant_id"); tenantID != "" {
-			auditGetPath += "?tenant_id=" + tenantID
+			auditGetPath += "?" + url.Values{"tenant_id": {tenantID}}.Encode()
 		}
 		return h.doRequest(ctx, http.MethodGet, auditGetPath, nil)
 

@@ -285,6 +285,9 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 				return nil, err
 			}
 		}
+		if toolName == "quicbaas_iam_audit_query" {
+			return auditQueryArguments(flatArgs)
+		}
 		flatArgs = transformIAMToolArguments(toolName, flatArgs)
 	}
 
@@ -717,6 +720,47 @@ func refuseAuditDeleteScope(args map[string]interface{}) error {
 		eventTypeCount = len(eventTypes)
 	}
 	return iamsdk.RefuseUnsupportedAuditDeleteScope(dryRun, eventTypeCount)
+}
+
+// auditQueryArguments returns the arguments the audit query tool reads for a
+// filter. The tool takes one category and one outcome, and no event type.
+func auditQueryArguments(filter map[string]interface{}) (map[string]interface{}, error) {
+	const transportName = "MCP"
+	query, err := iamsdk.NewAuditQuery(transportName, filter)
+	if err != nil {
+		return nil, err
+	}
+	if len(query.EventTypes) > 0 {
+		return nil, &iamsdk.AuditFilterUnsupportedError{Field: "event_type", Transport: transportName}
+	}
+	_, category, outcome, err := query.Single()
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]interface{}{}
+	for name, v := range map[string]string{
+		"tenant_id":   query.TenantID,
+		"category":    category,
+		"outcome":     outcome,
+		"actor_id":    query.ActorID,
+		"resource_id": query.ResourceID,
+		"action":      query.Action,
+	} {
+		if v != "" {
+			args[name] = v
+		}
+	}
+	for name, t := range map[string]*time.Time{"start_time": query.StartTime, "end_time": query.EndTime} {
+		if t != nil {
+			args[name] = t.Format(time.RFC3339Nano)
+		}
+	}
+	for name, n := range map[string]int{"limit": query.Limit, "offset": query.Offset} {
+		if n > 0 {
+			args[name] = n
+		}
+	}
+	return args, nil
 }
 
 // isMCPIAMService returns true if the service is an IAM service.

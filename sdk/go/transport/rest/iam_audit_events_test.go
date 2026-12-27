@@ -18,6 +18,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,4 +135,113 @@ func TestAuditEventWithoutActorOrResource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, got.Actor)
 	assert.Nil(t, got.Resource)
+}
+
+// refusedAuditFilters are the filters the audit service reads on no
+// transport.
+var refusedAuditFilters = map[string]iam.AuditFilter{
+	"actor_type":     {ActorType: "user"},
+	"target_id":      {TargetID: "x"},
+	"target_type":    {TargetType: "user"},
+	"actions":        {Actions: []string{"role.assign"}},
+	"severity":       {Severity: ptr(iam.AuditSeverityInfo)},
+	"ip_address":     {IPAddress: "192.0.2.1"},
+	"ip_addresses":   {IPAddresses: []string{"192.0.2.1"}},
+	"session_id":     {SessionID: "s1"},
+	"correlation_id": {CorrelationID: "c1"},
+	"resource_type":  {ResourceType: "role"},
+	"order_by":       {OrderBy: "timestamp"},
+	"order_desc":     {OrderDesc: true},
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// requireEveryAuditFilterTested fails for a field of iam.AuditFilter that no
+// case names, so a new filter cannot be dropped without a test saying so.
+func requireEveryAuditFilterTested(t *testing.T, tested map[string]bool) {
+	t.Helper()
+	typ := reflect.TypeOf(iam.AuditFilter{})
+	for i := 0; i < typ.NumField(); i++ {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		assert.True(t, tested[name], "no case covers the filter %s", name)
+	}
+}
+
+// auditRequests records the requests of a server that holds no events.
+func auditRequests(t *testing.T) (iam.AuditClient, *[]*url.URL) {
+	t.Helper()
+	var requests []*url.URL
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL)
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte(`{"events":[],"total":0}`)); err != nil {
+			t.Errorf("write reply: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return iam.NewAuditClient(newTestTransport(t, srv)), &requests
+}
+
+func TestAuditQueryFilters(t *testing.T) {
+	start := time.Date(2026, 3, 4, 5, 6, 7, 89000000, time.FixedZone("plus2", 2*60*60))
+	tests := []struct {
+		field  string
+		filter iam.AuditFilter
+		want   url.Values
+	}{
+		{"tenant_id", iam.AuditFilter{TenantID: "t 1&x=y"}, url.Values{"tenant_id": {"t 1&x=y"}}},
+		{"actor_id", iam.AuditFilter{ActorID: "a+b&outcome=success#z"}, url.Values{"actor_id": {"a+b&outcome=success#z"}}},
+		{"resource_id", iam.AuditFilter{ResourceID: "r%1"}, url.Values{"resource_id": {"r%1"}}},
+		{"event_type", iam.AuditFilter{EventType: iam.AuditEventTypeSession}, url.Values{"event_type": {"session"}}},
+		{"event_types", iam.AuditFilter{EventTypes: []iam.AuditEventType{iam.AuditEventTypeAuthentication}}, url.Values{"event_type": {"authentication"}}},
+		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeSuccess)}, url.Values{"outcome": {"success"}}},
+		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeDenied)}, url.Values{"outcome": {"denied"}}},
+		{"start_time", iam.AuditFilter{StartTime: start}, url.Values{"start_time": {"2026-03-04T03:06:07.089Z"}}},
+		{"end_time", iam.AuditFilter{EndTime: start}, url.Values{"end_time": {"2026-03-04T03:06:07.089Z"}}},
+		{"limit", iam.AuditFilter{Limit: 7}, url.Values{"limit": {"7"}}},
+		{"offset", iam.AuditFilter{Offset: 9}, url.Values{"offset": {"9"}}},
+		{"include_details", iam.AuditFilter{IncludeDetails: true}, url.Values{}},
+		{"action", iam.AuditFilter{Action: "tenant"}, url.Values{"event_type": {"tenant"}}},
+		{"action", iam.AuditFilter{Action: "role.assign"}, url.Values{}},
+	}
+	tested := map[string]bool{}
+	for _, tt := range tests {
+		tested[tt.field] = true
+		t.Run(tt.field, func(t *testing.T) {
+			client, requests := auditRequests(t)
+			_, err := client.Query(context.Background(), &tt.filter)
+			require.NoError(t, err)
+			require.Len(t, *requests, 1)
+			if !tt.want.Has("limit") {
+				tt.want.Set("limit", "100")
+			}
+			assert.Equal(t, tt.want, (*requests)[0].Query())
+		})
+	}
+	refuse := func(t *testing.T, field string, filter iam.AuditFilter) {
+		client, requests := auditRequests(t)
+		_, err := client.Query(context.Background(), &filter)
+		var refused *iam.AuditFilterUnsupportedError
+		require.ErrorAs(t, err, &refused)
+		assert.Equal(t, field, refused.Field)
+		assert.Empty(t, *requests)
+	}
+	for field, filter := range refusedAuditFilters {
+		tested[field] = true
+		t.Run(field, func(t *testing.T) { refuse(t, field, filter) })
+	}
+	// The server reads one event type.
+	t.Run("two event types", func(t *testing.T) {
+		refuse(t, "event_types", iam.AuditFilter{EventTypes: []iam.AuditEventType{iam.AuditEventTypeMFA, iam.AuditEventTypeSession}})
+	})
+	requireEveryAuditFilterTested(t, tested)
+}
+
+func TestAuditGetEscapesItsValues(t *testing.T) {
+	client, requests := auditRequests(t)
+	_, err := client.Get(context.Background(), "t 1&x=y", "evt 1?tenant_id=t2#z")
+	require.NoError(t, err)
+	require.Len(t, *requests, 1)
+	assert.Equal(t, "/api/v1/iam/audit/evt 1?tenant_id=t2#z", (*requests)[0].Path)
+	assert.Equal(t, url.Values{"tenant_id": {"t 1&x=y"}}, (*requests)[0].Query())
 }

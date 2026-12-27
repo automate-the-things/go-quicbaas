@@ -16,6 +16,8 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,4 +160,99 @@ func TestAuditEventWithoutActorOrResource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, got.Actor)
 	assert.Nil(t, got.Resource)
+}
+
+// refusedAuditFilters are the filters the audit service reads on no
+// transport.
+var refusedAuditFilters = map[string]iam.AuditFilter{
+	"actor_type":     {ActorType: "user"},
+	"target_id":      {TargetID: "x"},
+	"target_type":    {TargetType: "user"},
+	"actions":        {Actions: []string{"role.assign"}},
+	"severity":       {Severity: ptr(iam.AuditSeverityInfo)},
+	"ip_address":     {IPAddress: "192.0.2.1"},
+	"ip_addresses":   {IPAddresses: []string{"192.0.2.1"}},
+	"session_id":     {SessionID: "s1"},
+	"correlation_id": {CorrelationID: "c1"},
+	"resource_type":  {ResourceType: "role"},
+	"order_by":       {OrderBy: "timestamp"},
+	"order_desc":     {OrderDesc: true},
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// requireEveryAuditFilterTested fails for a field of iam.AuditFilter that no
+// case names, so a new filter cannot be dropped without a test saying so.
+func requireEveryAuditFilterTested(t *testing.T, tested map[string]bool) {
+	t.Helper()
+	typ := reflect.TypeOf(iam.AuditFilter{})
+	for i := 0; i < typ.NumField(); i++ {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		assert.True(t, tested[name], "no case covers the filter %s", name)
+	}
+}
+
+func TestAuditQueryFilters(t *testing.T) {
+	start := time.Date(2026, 3, 4, 5, 6, 7, 89000000, time.FixedZone("plus2", 2*60*60))
+	type arguments = map[string]interface{}
+	tests := []struct {
+		field  string
+		filter iam.AuditFilter
+		want   arguments
+	}{
+		{"tenant_id", iam.AuditFilter{TenantID: auditTestTenant}, arguments{"tenant_id": auditTestTenant}},
+		{"actor_id", iam.AuditFilter{ActorID: "a&b=c"}, arguments{"actor_id": "a&b=c"}},
+		{"resource_id", iam.AuditFilter{ResourceID: "r1"}, arguments{"resource_id": "r1"}},
+		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeSuccess)}, arguments{"outcome": "success"}},
+		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeDenied)}, arguments{"outcome": "denied"}},
+		{"start_time", iam.AuditFilter{StartTime: start}, arguments{"start_time": "2026-03-04T03:06:07.089Z"}},
+		{"end_time", iam.AuditFilter{EndTime: start}, arguments{"end_time": "2026-03-04T03:06:07.089Z"}},
+		{"limit", iam.AuditFilter{Limit: 7}, arguments{"limit": float64(7)}},
+		{"offset", iam.AuditFilter{Offset: 9}, arguments{"offset": float64(9)}},
+		{"include_details", iam.AuditFilter{IncludeDetails: true}, arguments{}},
+		{"action", iam.AuditFilter{Action: "role.assign"}, arguments{"action": "role.assign"}},
+	}
+	record := func(sent *[]arguments) auditToolFunc {
+		return func(_ context.Context, _ string, args map[string]interface{}) (interface{}, error) {
+			*sent = append(*sent, args)
+			return arguments{"events": []interface{}{}, "total": 0}, nil
+		}
+	}
+	tested := map[string]bool{}
+	for _, tt := range tests {
+		tested[tt.field] = true
+		t.Run(tt.field, func(t *testing.T) {
+			var sent []arguments
+			_, err := auditOverMCP(t, record(&sent)).Query(context.Background(), &tt.filter)
+			require.NoError(t, err)
+			if _, ok := tt.want["limit"]; !ok {
+				tt.want["limit"] = float64(100)
+			}
+			assert.Equal(t, []arguments{tt.want}, sent)
+		})
+	}
+	refuse := func(t *testing.T, field string, filter iam.AuditFilter) {
+		var sent []arguments
+		_, err := auditOverMCP(t, record(&sent)).Query(context.Background(), &filter)
+		var refused *iam.AuditFilterUnsupportedError
+		require.ErrorAs(t, err, &refused)
+		assert.Equal(t, field, refused.Field)
+		assert.Empty(t, sent)
+	}
+	for field, filter := range refusedAuditFilters {
+		tested[field] = true
+		t.Run(field, func(t *testing.T) { refuse(t, field, filter) })
+	}
+	// The server's tool has no event type filter.
+	for field, filter := range map[string]iam.AuditFilter{
+		"event_type":  {EventType: iam.AuditEventTypeSession},
+		"event_types": {EventTypes: []iam.AuditEventType{iam.AuditEventTypeSession}},
+	} {
+		tested[field] = true
+		t.Run(field, func(t *testing.T) { refuse(t, "event_type", filter) })
+	}
+	t.Run("action that names an event type", func(t *testing.T) {
+		refuse(t, "event_type", iam.AuditFilter{Action: "session"})
+	})
+	requireEveryAuditFilterTested(t, tested)
 }
