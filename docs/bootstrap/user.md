@@ -108,7 +108,7 @@ static key, or a pinned public key.
 |---|---|
 | Every API call 503s on a fresh server | Correct: the barrier is not initialised. Run the ceremony. |
 | A remote officer cannot reach the ceremony | `sealed_bind_host` defaults to loopback. It is separate from every other bind address. |
-| Ceremony completes but the server stays sealed | Initialisation and unseal are different steps. `quicbaas barrier unseal`. |
+| Ceremony completes but the server stays sealed | Initialisation and unseal are different steps. Run `quicbaas barrier unseal-shares` for Shamir, `quicbaas barrier unseal` for a passphrase. |
 | `quicbaas init` offers no way to initialise | Correct. It has five verbs and none of them bootstrap. Initialisation is `quicbaasd init`, on the daemon. |
 | `quicbaasd init` says already initialised | It is once-only. You want `barrier unseal` or `barrier status`. |
 | Shamir ceremony stalls partway | A two-phase claim was begun and not completed — the officer did not touch the device. `init status` shows where it stopped. |

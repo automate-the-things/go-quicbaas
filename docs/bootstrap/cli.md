@@ -368,7 +368,8 @@ quicbaas init initialize \
 #    proving possession of their private key. Each share is released EXACTLY
 #    ONCE; the only way to recover it afterwards is for that officer to supply it.
 quicbaas init claim-cert  --username alice --csr-key alice.key --output alice.crt
-quicbaas init claim-share --username alice --cert alice.crt --key alice.key
+quicbaas init claim-share --username alice --tls-cert alice.crt --tls-key alice.key \
+  --output alice.share.json
 
 # Track progress at any point (never reports share bytes):
 quicbaas init officer status
@@ -376,9 +377,9 @@ quicbaas init officer status
 # 6. A quorum submits shares. The barrier unseals, the sealed window closes,
 #    and the daemon completes its boot — first-boot IAM runs behind the now
 #    unsealed barrier.
-quicbaas barrier unseal --share "$SHARE_A"
-quicbaas barrier unseal --share "$SHARE_B"
-quicbaas barrier unseal --share "$SHARE_C"
+#    The file holds one share per line; '-' reads them from stdin. Fewer shares
+#    than the threshold accumulate toward it.
+quicbaas barrier unseal-shares --shares-file shares.txt
 ```
 
 ### Officers whose key material is external
