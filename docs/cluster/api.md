@@ -5,8 +5,8 @@
 
 QuicBaaS serves two sets of cluster calls: its own `Cluster` and `Operations`
 services, and go-qrdb's cluster, membership and rebalance clients, re-exported
-by the Go SDK. Several calls of the first set accept a request and do no work;
-the table "What each call does" says which.
+by the Go SDK. Several calls of the first set do no work: some accept the
+request, others answer not implemented. The table "What each call does" says which.
 
 ## Transport matrix
 
@@ -66,14 +66,14 @@ serve, and its MCP transport calls tool names the server does not have, such as
 | Status, nodes, shards, leader | Read go-qrdb's topology. Every node and shard is reported healthy: health is not measured. |
 | Add node, remove node | Change the Raft membership of one shard through go-qrdb. A zero shard ID or node ID, or an empty address, is refused. |
 | Replace node, REST | Adds the replacement and removes the old node on every shard that holds the old node. Reports success when at least one shard succeeded; not found when no shard holds the node. |
-| Replace node, other transports | Records an in-memory job with status `initiated`. Membership does not change. |
+| Replace node, other transports | Checks the request, then answers not implemented. Membership does not change. |
 | Create shard | Checks the request, then answers not implemented. |
 | Start rebalance | Returns an operation ID. No data moves. |
 | Rebalance plan | Returns the present shard count as the target. Computes no moves. |
 | Rebalance status | With an operation ID: not found. Without one: `not_running` over REST, refused on the other transports. |
-| Migrate, upgrade over REST | Check the request and answer 202 `started`. Nothing runs: the migration status is always `not_found`, the upgrade status always `not_running`. |
-| Cancel migration | Answers `cancelled: true` for any operation ID. Nothing was running. |
-| Migrate, upgrade on other transports | Record an in-memory job with status `initiated` that never advances and is lost on restart. |
+| Migrate, upgrade over REST | Check the request, then answer 501 not implemented, also for the migration status and the upgrade status. The migration status requires `operation_id`. |
+| Cancel migration | Requires `operation_id`, then answers 501 not implemented. |
+| Migrate, upgrade on other transports | Check the request, then answer not implemented, also for the progress and status calls. No job is recorded. |
 
 ## Member identity
 
