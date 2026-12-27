@@ -1,6 +1,6 @@
 # Cache — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > The `quicbaas cache` commands. Feature folder: `docs/cache/`.
 
 ## Scope
@@ -15,7 +15,7 @@ To read, clear or resize the cache of a running server, use the REST, gRPC or MC
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--output` | string | `table` | `json`, `yaml` or `table` |
+| `--output` | string | `table` | `json`, `yaml`, `table` or `raw` (short text) |
 
 The global `quicbaas` flags apply too. `--config` selects the configuration file and `--timeout` (default `30s`) bounds `warm`.
 
@@ -44,7 +44,7 @@ quicbaas cache stats
 |---|---|---|---|
 | `--yes`, `-y` | bool | `false` | Do not ask for confirmation |
 
-Without `--yes` the command asks first, and any answer but `y` or `yes` prints `Cache clear cancelled`. An entity type that the configuration does not enable is refused with `caching is not enabled for entity type`.
+Without `--yes` the command asks first, and any answer but `y` or `yes` prints `Cache clear cancelled`. An entity type is refused with `caching is not enabled for entity type` when its own entry has `enabled: false` or `cache.enabled` is `false`. An entity type with no entry is accepted.
 
 ## `quicbaas cache enable <entity-type>` and `quicbaas cache disable <entity-type>`
 
@@ -59,10 +59,12 @@ Reads keys by prefix from the server into the command's own cache, and reports h
 | `--prefix` | string, repeatable | none, required | Key prefix to read |
 | `--rate` | int | `0` | Keys per second; 0 is no limit |
 | `--max-keys` | int | `0` | Most keys to read; 0 is no limit |
-| `--batch-size` | int | `100` | Keys per read |
+| `--batch-size` | int | `100` | Keys read between two waits when `--rate` is set |
 
 ```bash
 quicbaas cache warm --prefix "user:" --max-keys 1000
 ```
+
+The command needs a `max_size` above 0 and a `default_ttl` that is not negative in the configuration. When a read fails or the timeout passes, it prints the state `failed` and still exits with status 0.
 
 Without a prefix the command fails with `no prefixes specified; use --prefix flag to specify key prefixes to warm`.
