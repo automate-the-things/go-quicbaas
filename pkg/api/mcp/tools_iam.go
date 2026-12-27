@@ -1307,6 +1307,10 @@ func (r *ToolRegistry) executeIAMTenantCreate(ctx context.Context, args map[stri
 		return nil, err
 	}
 
+	if err := refuseUnstoredTenantFields(args); err != nil {
+		return nil, err
+	}
+
 	req := &service.CreateTenantRequest{
 		ID:   getString(args, "id"),
 		Name: getString(args, "name"),
@@ -1437,10 +1441,7 @@ func (r *ToolRegistry) executeIAMTenantUpdate(ctx context.Context, args map[stri
 	return marshalResult(resp)
 }
 
-// tenantSettingsForUpdate returns the settings a display_name update is
-// applied to: the caller's settings when sent, otherwise a copy of the
-// stored tenant's settings so the other settings stay unchanged.
-// refuseUnstoredTenantFields refuses a tenant update whose arguments set
+// refuseUnstoredTenantFields refuses a tenant create or update whose arguments set
 // description, metadata or status, which no tenant stores yet (#1518).
 func refuseUnstoredTenantFields(args map[string]interface{}) error {
 	metadata, _ := args["metadata"].(map[string]interface{})
@@ -1452,6 +1453,9 @@ func refuseUnstoredTenantFields(args map[string]interface{}) error {
 	)
 }
 
+// tenantSettingsForUpdate returns the settings a display_name update is
+// applied to: the caller's settings when sent, otherwise a copy of the
+// stored tenant's settings so the other settings stay unchanged.
 func tenantSettingsForUpdate(ctx context.Context, iamSvc service.IAMService, req *service.UpdateTenantRequest) (*iam.TenantSettings, error) {
 	if req.Settings != nil {
 		return req.Settings, nil
