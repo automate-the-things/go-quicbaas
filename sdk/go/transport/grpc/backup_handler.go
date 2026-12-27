@@ -15,6 +15,8 @@ package grpc
 
 import (
 	"context"
+	"math"
+	"strconv"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -83,27 +85,51 @@ func handleBackupCreate(ctx context.Context, client pb.QuicBaaSClient, req inter
 
 // handleBackupList takes the service's list request the backup client sends
 // and answers the service's list response. The wire BackupInfo carries no
-// name, description or status, so those stay empty.
+// name, description or status, so those stay empty, and the wire carries no
+// total, so TotalCount is the number of backups returned.
+//
+// The wire continues a list from a token, not from an offset, so an offset is
+// refused. The service's list response has no field for the token, so the
+// pages it announces are read here, up to the request's limit.
 func handleBackupList(ctx context.Context, client pb.QuicBaaSClient, req interface{}) (interface{}, error) {
 	const op = "grpc.backup.List"
-	if _, err := sdkRequest[service.ListBackupsRequest](op, req); err != nil {
+	r, err := sdkRequest[service.ListBackupsRequest](op, req)
+	if err != nil {
 		return nil, err
 	}
-	resp, err := client.ListBackups(ctx, &pb.ListBackupsRequest{})
-	if err != nil {
-		return nil, convertGRPCError(err, op)
+	if r.Offset != 0 {
+		return nil, errors.NewInvalidInput(op, "offset is not supported over gRPC, got "+strconv.FormatUint(r.Offset, 10))
 	}
-	out := &service.ListBackupsResponse{Backups: make([]*service.BackupMetadata, 0, len(resp.GetBackups()))}
-	for _, info := range resp.GetBackups() {
-		size := info.GetSize()
-		if size < 0 {
-			size = 0
+	if r.Limit > math.MaxInt32 {
+		return nil, errors.NewInvalidInput(op, "limit must be at most "+strconv.Itoa(math.MaxInt32)+", got "+strconv.FormatUint(r.Limit, 10))
+	}
+
+	limit := int(r.Limit)
+	out := &service.ListBackupsResponse{Backups: []*service.BackupMetadata{}}
+	page := &pb.ListBackupsRequest{Limit: int32(limit)}
+	for {
+		resp, err := client.ListBackups(ctx, page)
+		if err != nil {
+			return nil, convertGRPCError(err, op)
 		}
-		out.Backups = append(out.Backups, &service.BackupMetadata{
-			BackupID:  info.GetBackupId(),
-			Size:      uint64(size),
-			Timestamp: info.GetTimestamp(),
-		})
+		for _, info := range resp.GetBackups() {
+			out.Backups = append(out.Backups, &service.BackupMetadata{
+				BackupID:  info.GetBackupId(),
+				Size:      uint64(max(info.GetSize(), 0)),
+				Timestamp: info.GetTimestamp(),
+			})
+		}
+		next := resp.GetNextToken()
+		if next == "" || (limit > 0 && len(out.Backups) >= limit) {
+			break
+		}
+		if next == page.GetContinuationToken() {
+			return nil, errors.NewInternal(op, "the server repeated next_token "+strconv.Quote(next))
+		}
+		page = &pb.ListBackupsRequest{ContinuationToken: next}
+		if limit > 0 {
+			page.Limit = int32(limit - len(out.Backups))
+		}
 	}
 	out.TotalCount = uint64(len(out.Backups))
 	return out, nil

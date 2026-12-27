@@ -15,7 +15,9 @@ package grpc
 
 import (
 	"context"
+	"math"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/backup"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -44,6 +47,13 @@ type fakeBackupServer struct {
 	backups     []*pb.BackupInfo
 	deleteResp  *pb.DeleteBackupResponse
 	verifyResp  *pb.VerifyBackupResponse
+
+	// pageSize, when positive, is the largest page ListBackups answers.
+	pageSize int
+	// stuckToken, when set, is the next_token of every page.
+	stuckToken string
+	listLimits []int32
+	listTokens []string
 }
 
 func (f *fakeBackupServer) fail() error {
@@ -67,7 +77,30 @@ func (f *fakeBackupServer) ListBackups(_ context.Context, req *pb.ListBackupsReq
 	if err := f.fail(); err != nil {
 		return nil, err
 	}
-	return &pb.ListBackupsResponse{Backups: f.backups}, nil
+	f.listLimits = append(f.listLimits, req.GetLimit())
+	f.listTokens = append(f.listTokens, req.GetContinuationToken())
+	if f.stuckToken != "" {
+		return &pb.ListBackupsResponse{Backups: f.backups, NextToken: f.stuckToken}, nil
+	}
+	if f.pageSize <= 0 {
+		return &pb.ListBackupsResponse{Backups: f.backups}, nil
+	}
+	start := 0
+	for i, b := range f.backups {
+		if b.GetBackupId() == req.GetContinuationToken() {
+			start = i + 1
+		}
+	}
+	size := f.pageSize
+	if limit := int(req.GetLimit()); limit > 0 && limit < size {
+		size = limit
+	}
+	end := min(start+size, len(f.backups))
+	resp := &pb.ListBackupsResponse{Backups: f.backups[start:end]}
+	if end < len(f.backups) {
+		resp.NextToken = f.backups[end-1].GetBackupId()
+	}
+	return resp, nil
 }
 
 func (f *fakeBackupServer) RestoreBackup(_ context.Context, req *pb.RestoreBackupRequest) (*pb.RestoreBackupResponse, error) {
@@ -184,6 +217,98 @@ func TestBackupHandler_ListMapsEveryBackup(t *testing.T) {
 		w := want[i]
 		if got.ID != w.ID || got.Size != w.Size || got.Encrypted != w.Encrypted || !got.CreatedAt.Equal(w.CreatedAt) {
 			t.Errorf("List[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+}
+
+func listBackups(t *testing.T, tr *Transport, req *service.ListBackupsRequest) (*service.ListBackupsResponse, error) {
+	t.Helper()
+	resp, err := tr.Request(context.Background(), "quicbaas.Backup", "List", req)
+	if err != nil {
+		return nil, err
+	}
+	list, ok := resp.(*service.ListBackupsResponse)
+	if !ok {
+		t.Fatalf("List answered %T, want *service.ListBackupsResponse", resp)
+	}
+	return list, nil
+}
+
+func backupIDs(list *service.ListBackupsResponse) []string {
+	ids := make([]string, 0, len(list.Backups))
+	for _, b := range list.Backups {
+		ids = append(ids, b.BackupID)
+	}
+	return ids
+}
+
+func TestBackupHandler_ListCarriesTheLimit(t *testing.T) {
+	fake := &fakeBackupServer{backups: []*pb.BackupInfo{{BackupId: "b-1"}, {BackupId: "b-2"}}}
+	_, tr := newBackupClient(t, fake)
+
+	if _, err := listBackups(t, tr, &service.ListBackupsRequest{Limit: 2}); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if got := fake.lastList.GetLimit(); got != 2 {
+		t.Errorf("ListBackups limit = %d, want 2", got)
+	}
+}
+
+// The service's list response has no field for the wire's next_token, so the
+// handler reads the pages it announces.
+func TestBackupHandler_ListReadsTheNextPages(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		limit      uint64
+		wantIDs    []string
+		wantLimits []int32
+		wantTokens []string
+	}{
+		{"every backup", 0, []string{"b-1", "b-2", "b-3", "b-4", "b-5"}, []int32{0, 0, 0}, []string{"", "b-2", "b-4"}},
+		{"up to the limit", 3, []string{"b-1", "b-2", "b-3"}, []int32{3, 1}, []string{"", "b-2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeBackupServer{pageSize: 2, backups: []*pb.BackupInfo{
+				{BackupId: "b-1"}, {BackupId: "b-2"}, {BackupId: "b-3"}, {BackupId: "b-4"}, {BackupId: "b-5"},
+			}}
+			_, tr := newBackupClient(t, fake)
+
+			list, err := listBackups(t, tr, &service.ListBackupsRequest{Limit: tc.limit})
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if got := backupIDs(list); !reflect.DeepEqual(got, tc.wantIDs) {
+				t.Errorf("List = %v, want %v", got, tc.wantIDs)
+			}
+			if !reflect.DeepEqual(fake.listLimits, tc.wantLimits) || !reflect.DeepEqual(fake.listTokens, tc.wantTokens) {
+				t.Errorf("ListBackups limits %v and tokens %q, want %v and %q", fake.listLimits, fake.listTokens, tc.wantLimits, tc.wantTokens)
+			}
+		})
+	}
+}
+
+func TestBackupHandler_ListRefusesARepeatedToken(t *testing.T) {
+	fake := &fakeBackupServer{stuckToken: "b-1", backups: []*pb.BackupInfo{{BackupId: "b-1"}}}
+	_, tr := newBackupClient(t, fake)
+
+	if _, err := listBackups(t, tr, &service.ListBackupsRequest{}); err == nil || !strings.Contains(err.Error(), "next_token") {
+		t.Errorf("List with a repeated token gave %v, want an error that names next_token", err)
+	}
+}
+
+func TestBackupHandler_ListRefusesAPageTheWireCannotCarry(t *testing.T) {
+	for field, req := range map[string]*service.ListBackupsRequest{
+		"offset": {Limit: 2, Offset: 4},
+		"limit":  {Limit: math.MaxInt32 + 1},
+	} {
+		fake := &fakeBackupServer{}
+		_, tr := newBackupClient(t, fake)
+		_, err := listBackups(t, tr, req)
+		if !errors.IsInvalidInput(err) || !strings.Contains(err.Error(), field) {
+			t.Errorf("List %+v gave %v, want invalid input that names %s", req, err, field)
+		}
+		if fake.calls != 0 {
+			t.Errorf("a refused %s reached the server %d times", field, fake.calls)
 		}
 	}
 }
