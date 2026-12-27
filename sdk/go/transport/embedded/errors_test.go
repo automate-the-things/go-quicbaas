@@ -14,6 +14,8 @@
 package embedded
 
 import (
+	stderrors "errors"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +24,7 @@ import (
 	pkgsdlc "github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 func TestErrTransportClosed(t *testing.T) {
@@ -85,6 +88,11 @@ func TestErrRecvOnClosedStream(t *testing.T) {
 		msg := ErrRecvOnClosedStream.Error()
 		assert.Contains(t, msg, "cannot receive on closed stream")
 		assert.Contains(t, msg, "CONNECTION")
+	})
+
+	t.Run("is transport.ErrStreamClosed and not io.EOF", func(t *testing.T) {
+		assert.True(t, stderrors.Is(ErrRecvOnClosedStream, transport.ErrStreamClosed))
+		assert.False(t, stderrors.Is(ErrRecvOnClosedStream, io.EOF))
 	})
 }
 
