@@ -234,9 +234,8 @@ func (s *TriageScheduler) Sweep(ctx context.Context, tenants orchestration.Tenan
 		// guards StartJob on the tenant bound to the CONTEXT — so a sweep
 		// passing only the argument is refused `tenant ID required` for every
 		// bound project of every tenant on every pass, and the backstop triages
-		// nothing while reporting itself started. Measured on the burn-in node:
-		// four consecutive passes, one project, four refusals. The task-source
-		// poller stamps it for the same reason (task_source.go).
+		// nothing while reporting itself started. The task-source poller stamps
+		// it for the same reason (task_source.go).
 		tenantCtx := orchestration.ContextWithTenant(ctx, tenantID)
 		bindings, err := s.bindings.ListBindings(tenantCtx, tenantID)
 		if err != nil {
@@ -244,8 +243,6 @@ func (s *TriageScheduler) Sweep(ctx context.Context, tenants orchestration.Tenan
 			continue
 		}
 		for _, binding := range bindings {
-			// A project whose mode runs no sweep (`webhook`) is triaged by
-			// its deliveries alone; skipping it is not a failure.
 			// A project whose mode runs no sweep (`webhook`) is triaged by
 			// its deliveries alone; skipping it is not a failure.
 			if binding == nil || !binding.Discovery.Admits(DiscoveryPathSweep) {

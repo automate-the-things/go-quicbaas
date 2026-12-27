@@ -32,10 +32,8 @@ import (
 // — the attempt, the round, how long it took, what the reply carried, and the
 // reply itself — because a turn whose text is discarded leaves nobody able to
 // say whether the worker asked a question, cited a rule it may not break, or
-// died. Three attempts at go-truststrap#26 were spent proving that
-// (go-quicbaas#787): each ran the same prompt, each was charged as a failure
-// of the work, and the job records held four events, none of them the
-// worker's answer.
+// died, and every attempt that runs the same prompt is charged as a failure of
+// the work.
 //
 // AND A TURN THAT CHANGED NOTHING IS CLASSIFIED FROM STRUCTURE, NEVER FROM
 // PROSE. The engine already refuses to grep a message for a decision that
@@ -211,9 +209,9 @@ type TurnVerdict struct {
 	// IT IS SET EXACTLY WHERE Condition IS UnblockOperatorRepair, and the two
 	// say the same thing to different readers: the condition says who must act
 	// before the task returns, the class says who is not charged for it. A row
-	// that waits on an operator and still spends the task's attempt budget is
-	// the accounting defect go-quicbaas#908 measured — two of the task's three
-	// attempts spent on a workspace nobody had mounted.
+	// that waits on an operator and still spends the task's attempt budget
+	// charges the work for a fault that is not its own, such as a workspace
+	// nobody has mounted.
 	FaultClass string
 
 	// Headline is the sentence that introduces the worker's text wherever
@@ -308,11 +306,11 @@ const MaxSilentTurns = 1
 // something; even the fastest honest no-change turn — one that reads the tree
 // and declares `satisfied` — spends tens of seconds doing it, and a turn that
 // declares a stop is classified on its declaration before this bound is
-// consulted at all. What it catches was measured at 451ms on the burn-in
-// fleet (go-quicbaas#62, 2026-09-22): a persistent CLI session holding a
-// queued background-task notification answered THAT when the review round
-// arrived — one text block, no tool use, nothing changed — and the round, the
-// job and one of the task's attempts were spent on it.
+// consulted at all. What it catches comes back in well under a second: a
+// persistent CLI session holding a queued background-task notification answers
+// THAT when the review round arrives — one text block, no tool use, nothing
+// changed — and without this bound the round, the job and one of the task's
+// attempts would be spent on it.
 const NonAnswerTurnBound = 5 * time.Second
 
 // MaxNonAnswerTurns bounds how many times one attempt re-sends a prompt the

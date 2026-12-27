@@ -139,26 +139,23 @@ func (s TriagePromptSpec) Validate() error {
 //
 // PROJECT-STABLE CONTENT COMES FIRST, AND THAT ORDER IS THE POINT.
 //
-// A triage turn is ~94% PREFILL — the prompt runs 5,600-7,500 tokens and the
-// answer is two lines, 24-44 tokens. Measured on an 8B: 28.7 s of prefill
-// against 1.9 s of decode. So the only optimisation that matters is not
-// prefilling the same tokens twice, and every local serving runtime in use
-// here caches a prompt PREFIX and reuses it when
-// the next prompt starts with the same bytes.
+// A triage turn is nearly all PREFILL: the prompt runs to thousands of tokens
+// and the answer is a few lines. So the optimisation that matters is not
+// prefilling the same tokens twice, and local serving runtimes cache a prompt
+// PREFIX and reuse it when the next prompt starts with the same bytes.
 //
 // The sections above the issue are identical for EVERY issue in one sweep:
 // the repository, the open-issue list a duplicate is judged against, the
 // project's verification commands, and its closing policy. Ordered this way, a
 // sweep over twenty issues prefills that block once instead of twenty times.
 //
-// The previous order defeated it completely. `Issue: #<n>` sat on the THIRD
-// line, so two prompts in the same sweep diverged after about forty tokens and
-// shared essentially no prefix, while the genuinely stable sections sat at the
-// END where a cache can never reach them.
+// Anything that differs per issue must therefore stay below them. An issue
+// number near the top would make two prompts of one sweep diverge there, and
+// leave the stable sections where a prefix cache can never reach them.
 //
 // IT IS ALSO THE BETTER ORDER FOR THE ANSWER, which is why this is not a
-// trade. The decisive evidence — this issue, its body, its discussion — now
-// lands nearest the question, where attention is strongest. A model asked to
+// trade. The decisive evidence — this issue, its body, its discussion — lands
+// nearest the question, where attention is strongest. A model asked to
 // judge one issue reads that issue last and answers immediately after it.
 func TriagePrompt(spec TriagePromptSpec) (string, error) {
 	if err := spec.Validate(); err != nil {
@@ -232,10 +229,10 @@ func TriagePrompt(spec TriagePromptSpec) (string, error) {
 // and what they said is the answer to it: the fact needs-info asked for, or the
 // ruling an escalation waited on. Rendered flat, that answer is one comment
 // among many, and a small model reads the old verdict's "blocked on an owner
-// ruling" over the ruling posted right under it -- measured on go-luks2#12
-// (2026-09-21): the NPU re-asked for a ruling the thread already carried. So
-// the comments after triage's last verdict are marked as the answer, and the
-// discussion opens by saying which verdict they answer.
+// ruling" over the ruling posted right under it, and asks again for what the
+// thread already carries. So the comments after triage's last verdict are
+// marked as the answer, and the discussion opens by saying which verdict they
+// answer.
 func writeTriageComments(b *strings.Builder, comments []ForgeComment) {
 	comments, omitted := budgetTriageComments(comments, triageDiscussionBudget)
 	if omitted > 0 {
@@ -272,10 +269,9 @@ func writeTriageComments(b *strings.Builder, comments []ForgeComment) {
 
 // triageDiscussionBudget bounds the discussion's bytes in one prompt.
 //
-// THE PROMPT MUST FIT THE SMALLEST MODEL THAT JUDGES. go-truststrap#23
-// carried a discussion that rendered to ~19,500 tokens against an NPU that
-// accepts 15,444, and was refused before every prompt -- never judged, on
-// every pass, with an audit line nobody reads. The charter is ~1,500 tokens,
+// THE PROMPT MUST FIT THE SMALLEST MODEL THAT JUDGES, one that accepts about
+// 15,000 tokens. A longer prompt is refused before the model reads it, so its
+// issue would never be judged, on any pass. The charter is ~1,500 tokens,
 // the candidate list and body a few thousand, the measured facts at most
 // ~1,000; 20,000 bytes of discussion (~5,000 tokens) keeps the whole prompt
 // near 10,000 tokens. The NEWEST comments are what a re-triage needs --
