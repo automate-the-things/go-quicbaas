@@ -83,6 +83,14 @@ together. With all three set, a cluster node uses them for the Raft transport.
 With none set, it provisions its own material. With only one or two set, the
 node does not start, and the error names the keys that are missing.
 
+### Raft log settings
+
+| Key | Unit | Default |
+|-----|------|---------|
+| `raft.snapshot_entries` | log entries between two automatic snapshots | 10000 |
+| `raft.compaction_overhead` | log entries kept after a snapshot, from which a follower that is behind catches up | 5000 |
+| `raft.max_in_mem_log_size` | bytes of log one shard may hold in memory | 67108864 (64 MiB) |
+
 For application-level **service** membership (instances of a named service
 joining and leaving at runtime), use the QuicBaaS [service registry](../service-registry/user.md),
 which is lease-based: each instance holds a lease and is removed automatically
