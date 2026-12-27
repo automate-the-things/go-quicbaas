@@ -32,7 +32,7 @@ import (
 
 func newRotationTestService(t *testing.T) (*secretsService, interfaces.SecretsManager) {
 	t.Helper()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	return newSecretsService(mgr, newMockLogger()), mgr
 }
@@ -313,7 +313,7 @@ func TestSecretsService_RotationLosesToAnInterleavedWrite(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 			require.NoError(t, err)
 			wrapped := &interleavingSecretsManager{Manager: mgr}
 			svc := newSecretsService(wrapped, newMockLogger())
@@ -448,7 +448,7 @@ func TestSecretsService_RetentionOnlyEditKeepsDeadline(t *testing.T) {
 func TestSecretsService_RetentionOnlyEditKeepsDeadlineAfterConflict(t *testing.T) {
 	t.Parallel()
 	const path = "tenant/acme/db/conflict"
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	wrapped := &interleavingSecretsManager{Manager: mgr}
 	svc := newSecretsService(wrapped, newMockLogger())
@@ -674,7 +674,7 @@ func TestSecretsService_StoredLambdaPolicyIsNotRotated(t *testing.T) {
 // the rotation job; a due policy is rotated by that job alone, gaining a
 // version and an advanced deadline.
 func TestQuicBaaS_SecretsRotationJobRotatesADuePolicy(t *testing.T) {
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	schedulerKV := kvstore.NewMemory()
 	svc := createTestService(t, func(b *serviceBuilder) {

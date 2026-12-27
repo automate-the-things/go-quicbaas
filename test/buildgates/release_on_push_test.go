@@ -16,6 +16,7 @@ package buildgates
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -151,6 +152,8 @@ func releaseOnPushProblems(raw []byte) []string {
 				add("the tag step's HEAD_SHA is not the CI run's head_sha")
 			}
 			for _, w := range []struct{ text, problem string }{
+				{`before=$(git rev-parse --verify -q "$HEAD_SHA^1") || before=`, "does not compare the commit with its first parent"},
+				{`docs=$(EVENT=push REF=refs/heads/main BEFORE="$before" sh scripts/docs-only.sh)`, "does not ask scripts/docs-only.sh about the commit"},
 				{`git tag --points-at "$HEAD_SHA" --list 'v*'`, "does not skip a commit that already carries a v* tag"},
 				{`git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1`, "does not take the highest v* tag"},
 				{`.$((10#${BASH_REMATCH[3]} + 1))-alpha"`, "does not bump PATCH and append -alpha"},
@@ -212,6 +215,7 @@ func TestReleaseOnPushProblemsCatchesRegressions(t *testing.T) {
 		{"top-level write", "permissions: {}", "permissions: write-all", "top-level permissions"},
 		{"unpinned checkout", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "actions/checkout@v7", "not pinned"},
 		{"shallow checkout", "fetch-depth: 0", "fetch-depth: 1", "full history"},
+		{"tags a docs-only commit", `sh scripts/docs-only.sh)`, `echo docs_push=false)`, "scripts/docs-only.sh"},
 		{"tags a tagged commit", `git tag --points-at "$HEAD_SHA" --list 'v*'`, "true", "already carries a v* tag"},
 		{"no -alpha suffix", ` + 1))-alpha"`, ` + 1))"`, "append -alpha"},
 		{"forced push", "git push --atomic origin", "git push --force --atomic origin", "forces the tag push"},
@@ -228,6 +232,75 @@ func TestReleaseOnPushProblemsCatchesRegressions(t *testing.T) {
 			}
 			if !hit {
 				t.Errorf("mutation not caught: want a problem containing %q", m.want)
+			}
+		})
+	}
+}
+
+// TestReleaseOnPushTagsNoDocsOnlyCommit runs the tag step in a clone of a
+// throwaway repository. The green CI run of a documentation-only commit
+// tested no code, so the step tags nothing for it; a code commit, a code file
+// moved into docs/ and a commit with no parent are tagged (#4279).
+func TestReleaseOnPushTagsNoDocsOnlyCommit(t *testing.T) {
+	var wf releaseOnPushWorkflow
+	if err := yaml.Unmarshal(readReleaseOnPush(t), &wf); err != nil {
+		t.Fatal(err)
+	}
+	var step releaseOnPushStep
+	for _, st := range wf.Jobs[releaseOnPushJob].Steps {
+		if st.ID == "tag" {
+			step = st
+		}
+	}
+	filter := readFile(t, docsOnlyScript)
+	const tagged = "next=v0.1.1-alpha\n"
+	cases := []struct {
+		name   string
+		change docsOnlyChange
+		// root pushes the base commit, which has no parent.
+		root bool
+		want string
+	}{
+		{name: "documentation only", change: docsOnlyChange{write: []string{"docs/x.md", "README.md"}}, want: "next=\n"},
+		{name: "code", change: docsOnlyChange{write: []string{"main.go"}}, want: tagged},
+		{name: "code and documentation", change: docsOnlyChange{write: []string{"docs/x.md", "main.go"}}, want: tagged},
+		{name: "code moved into docs", change: docsOnlyChange{base: []string{"main.go"}, moves: [][2]string{{"main.go", "docs/main.go"}}}, want: tagged},
+		{name: "a commit with no parent", root: true, want: "next=v0.0.1-alpha\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, base := commitChange(t, tc.change)
+			head := runGit(t, dir, "rev-parse", "HEAD")
+			if tc.root {
+				head = base
+				runGit(t, dir, "checkout", "-q", base)
+			} else {
+				runGit(t, dir, "tag", "v0.1.0-alpha", base)
+			}
+			// The step reads the script from the checkout, untracked here so
+			// that it is no part of the commit under test.
+			writeRepoFile(t, dir, "scripts/docs-only.sh", filter)
+			origin := t.TempDir()
+			runGit(t, origin, "init", "-q", "--bare")
+			runGit(t, dir, "remote", "add", "origin", origin)
+
+			output := filepath.Join(t.TempDir(), "output")
+			cmd := exec.Command("bash", "-e", "-c", step.Run)
+			cmd.Dir = dir
+			cmd.Env = append(gitEnv(dir), "HEAD_SHA="+head, "GITHUB_OUTPUT="+output, "SUBMODULE_TAGS="+step.Env["SUBMODULE_TAGS"])
+			log, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("the tag step failed: %v\n%s", err, log)
+			}
+			if got := readFile(t, output); got != tc.want {
+				t.Errorf("step output = %q, want %q\n%s", got, tc.want, log)
+			}
+			var want string
+			if next := strings.TrimSpace(strings.TrimPrefix(tc.want, "next=")); next != "" {
+				want = step.Env["SUBMODULE_TAGS"] + "/" + next + "\n" + next
+			}
+			if got := runGit(t, origin, "tag", "--list"); got != want {
+				t.Errorf("tags pushed = %q, want %q\n%s", got, want, log)
 			}
 		})
 	}
