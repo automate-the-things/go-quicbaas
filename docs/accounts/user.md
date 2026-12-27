@@ -1,6 +1,6 @@
 # Accounts — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > How to pool provider accounts, cap their spend and read what the work cost, in the order you do it. Feature folder: `docs/accounts/`. Conflicts with this document are defects.
 
 A pooled account is one provider login (a `claude`, `codex` or `opencode`
@@ -12,20 +12,14 @@ The examples use the tenant `acme` and the server `quicbaas.example.com`.
 
 ## First login: the default accounts
 
-A default install creates one default account for each frontier provider
-(Anthropic and OpenAI), with status `awaiting_credential`. At first login, give
-each its credential, for example a long-lived token:
+Each tenant gets one default account for each frontier provider (Anthropic and
+OpenAI), named `default-<provider>`, with status `awaiting_credential`. At first
+login, give each its credential, for example a long-lived token.
+`quicbaas --tenant acme account setup` asks for each in turn
+([cli.md](cli.md#setup)). `quicbaas auth login` names the accounts still awaiting
+a credential, on stderr, and points at this command.
 
-- In the web UI, the **Accounts** page opens on **Set up your provider
-  accounts**: one write-only field per account awaiting its credential. Save
-  sends it to the secret store, the account turns `active` and leaves the list.
-  Until every account has its credential, every other page shows a **Set up
-  your provider accounts** banner that names them and links to that step.
-- On the command line, `quicbaas --tenant acme account setup` asks for each in
-  turn ([cli.md](cli.md)). `quicbaas auth login` names the accounts still
-  awaiting a credential, on stderr, and points at this command.
-
-Neither shows the credential again. Replace it later with a rotate (step 6).
+No command shows the credential again. Replace it later with a rotate (step 6).
 
 ## 1. Store the credential as a tenant secret
 
@@ -170,7 +164,7 @@ quicbaas --tenant acme orchestrator cost
 quicbaas --tenant acme orchestrator cost --project p1
 quicbaas --tenant acme orchestrator cost --project p1 --task t1 --job j1
 quicbaas --tenant acme orchestrator cost --from 2026-01-01T00:00:00Z
-quicbaas --tenant acme orchestrator cost --host gpu-01.internal:9091
+quicbaas --tenant acme orchestrator cost --host gpu-01.example.com:9091
 ```
 
 Each report has two money figures:
@@ -202,6 +196,7 @@ returns to the configuration.
 
 | `status` | Why | What to do |
 | --- | --- | --- |
+| `awaiting_credential` | A default account has no credential yet | `account setup` |
 | `error` | The secret could not be read, the provider rejected the login, or an `oauth2` renewal failed. `last_error` says which. | For a referenced account, fix the secret, then run `account update <id> --credential-secret-ref <ref>`; a successful check returns it to `active`. For an inline account, `account rotate`. |
 | `limited` | The provider reported a usage limit | Nothing. It rejoins the pool at `available_at`. |
 | `revoked` | An operator revoked it | Revocation is final. Create a new account. |
