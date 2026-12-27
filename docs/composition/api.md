@@ -13,8 +13,8 @@ program that embeds the server are in [user.md](user.md).
 |---|---|---|
 | KMS service | QuicBaaS | [KMS](../kms/api.md) |
 | Certificate authority, ACME | QuicBaaS and go-xkms | [Certificate authority](../certificate-authority/api.md) |
-| Barrier: status, initialize, unseal, seal, rekey | go-qrdb's service on this server | [Barrier](../barrier/api.md) |
-| Ceremonies and first boot | go-qrdb's service, plus the QuicBaaS `init` calls | [Bootstrap](../bootstrap/api.md) |
+| Barrier: status, initialize, unseal, seal, rekey | go-qrdb's service on this server. The REST routes under `/api/v1/barrier/` are QuicBaaS's and pass each call to it | [Barrier](../barrier/api.md) |
+| Ceremonies and first boot | go-qrdb's service. QuicBaaS serves its own `/api/v1/init/` routes only on the listener that runs while the barrier is sealed | [Bootstrap](../bootstrap/api.md) |
 | Named credentials | go-qrdb | [Credentials](../credentials/api.md) |
 | Attestation | QuicBaaS | [Attestation](../attestation/api.md) |
 | Login, WebAuthn, FIDO2 | QuicBaaS, go-xkms for WebAuthn | [IAM](../iam/api.md) |
@@ -25,8 +25,10 @@ program that embeds the server are in [user.md](user.md).
 
 QuicBaaS serves these REST routes itself. Only the CA calls also have an MCP
 tool from QuicBaaS. For gRPC, the Unix socket and the other MCP tools, use
-go-xkms's own services in the link above. QUIC here means REST over HTTP/3 on
-the REST port, so it has the same routes.
+go-xkms's own services in the link above. On the Unix socket QuicBaaS also
+serves its own certificate, trust and PIV gRPC services; a TCP caller gets
+`Unimplemented` for them. QUIC here means REST over HTTP/3 on the REST port, so
+it has the same routes.
 
 ### Keys and backends
 
@@ -97,7 +99,9 @@ the REST port, so it has the same routes.
 
 ### SSH
 
-The routes under `/api/v1/xkms/v1/ssh/` are listed in [SSH](../ssh/api.md).
+The routes under `/api/v1/xkms/v1/ssh/` are the same calls as those under
+`/api/v1/ssh/`, with the same permissions, for go-xkms's REST client. The calls
+are described in [SSH](../ssh/api.md).
 
 ## Trust packages in the SDK
 
