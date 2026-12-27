@@ -20,8 +20,14 @@ These commands allow you to perform CRUD operations on entities stored in QuicBa
 - `--tls-cert string`: TLS client certificate file
 - `--tls-key string`: TLS client key file
 - `--tls-ca string`: TLS CA certificate file
-- `--max-retries int`: Maximum number of retry attempts (default: 3)
-- `--retry-backoff duration`: Initial retry backoff duration (default: 100ms)
+- `--max-retries int`: Maximum number of retry attempts after a request that
+  failed with a retryable error, such as an unavailable server (default: 3)
+- `--retry-backoff duration`: Wait before the first retry; it doubles with each
+  further retry (default: 100ms)
+
+The two retry flags apply over gRPC and the Unix socket. Over REST only
+`data query` retries, and there `--max-retries 0` means the default of 3. The
+`txn` commands do not retry.
 
 ## Commands
 
