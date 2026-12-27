@@ -116,8 +116,11 @@ stored spec at its new generation.
 `GET .../{name}/drift` is the read-only report of the role's work against the
 hosts the spec admits: `observed_work`, `admissible_hosts` and `findings`,
 each with a `kind`, the `host` and `work_id` it is about, and a `remedy`.
-Drift is reported and never acted on here; `actuate` is stored for the
-actuator, which is not built yet.
+Drift is reported and never acted on here. `actuate` is stored for the
+placement sweep, which actuates only specs declared with it and records the
+drift of every other spec as report-only. The sweep and its actuator are built
+but the server does not run them yet, so no route moves work
+([placement.md](placement.md), slice P5).
 
 `DELETE` answers `{ "name": "agents", "withdrawn": true }` and the list
 answers `{ "specs": [ ... ], "count": 1 }`.
