@@ -32,8 +32,11 @@ Without `--force`, `delete-channel` and `unsubscribe` ask first.
   `--filter` are stored but do not change delivery.
 - `--priority` and the message's `--ttl` are sent as metadata for the receiver.
   The server does not act on them.
-- The server does not detect duplicates, so `dedup-stats` shows zeros or an error
-  that depends on the transport.
+- Over gRPC, `publish-delta` publishes the whole new state as one change. Over
+  REST it publishes one change for each field that differs.
+- The server does not detect duplicates. Over gRPC `dedup-stats` shows zeros;
+  over REST it fails with "deduplication is not enabled". `channel-info` reads
+  the same counters, so it fails over REST too.
 
 ## Example
 
