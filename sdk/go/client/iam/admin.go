@@ -172,7 +172,8 @@ type CreateAdminAssignmentRequest struct {
 	// is refused with AdminAssignmentFieldNotStoredError.
 	RequiresApproval bool `json:"requires_approval,omitempty"`
 
-	// ApproverIDs are the IDs of users who can approve.
+	// ApproverIDs is not stored by an assignment: a create that sets it is
+	// refused with AdminAssignmentFieldNotStoredError.
 	ApproverIDs []string `json:"approver_ids,omitempty"`
 
 	// GrantedBy is the user ID of the admin granting this assignment.
@@ -302,7 +303,8 @@ type AdminAssignment struct {
 	// RoleName is the admin role name.
 	RoleName string `json:"role_name,omitempty"`
 
-	// Constraints are the permission constraints.
+	// Constraints are the limits stored with the assignment: its denied
+	// operations and resource filters. Nil when it has neither.
 	Constraints *AdminConstraints `json:"constraints,omitempty"`
 
 	// Status is the assignment status.
@@ -672,7 +674,7 @@ func (c *adminClient) UpdateAssignment(ctx context.Context, assignmentID string,
 		return nil, errors.NewInvalidInput("iam.admin.UpdateAssignment", "request is required")
 	}
 	requiresMFA := req.RequiresMFA != nil && *req.RequiresMFA
-	if err := checkAdminAssignmentFieldsStored(requiresMFA, false, req.Constraints); err != nil {
+	if err := checkAdminAssignmentFieldsStored(requiresMFA, false, nil, req.Constraints); err != nil {
 		return nil, err
 	}
 
@@ -921,7 +923,7 @@ func validateCreateAdminAssignmentRequest(req *CreateAdminAssignmentRequest) err
 	if req.Scope != AdminScopeGlobal && req.ScopeID == "" {
 		return errors.NewInvalidInput("iam.admin.CreateAssignment", "scope ID is required for non-global scope")
 	}
-	return checkAdminAssignmentFieldsStored(req.RequiresMFA, req.RequiresApproval, req.Constraints)
+	return checkAdminAssignmentFieldsStored(req.RequiresMFA, req.RequiresApproval, req.ApproverIDs, req.Constraints)
 }
 
 func validateAdminCheckRequest(req *AdminCheckRequest) error {

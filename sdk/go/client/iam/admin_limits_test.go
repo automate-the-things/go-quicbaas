@@ -17,6 +17,8 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // unstoredConstraints sets every constraint no server stores, next to one it
@@ -79,6 +81,7 @@ func TestAdminAssignment_RefusesUnstoredLimits(t *testing.T) {
 	}{
 		{"create requires MFA", create(func(r *CreateAdminAssignmentRequest) { r.RequiresMFA = true }), []string{"requires_mfa"}},
 		{"create requires approval", create(func(r *CreateAdminAssignmentRequest) { r.RequiresApproval = true }), []string{"requires_approval"}},
+		{"create approvers", create(func(r *CreateAdminAssignmentRequest) { r.ApproverIDs = []string{"2"} }), []string{"approver_ids"}},
 		{"create constraints", create(func(r *CreateAdminAssignmentRequest) { r.Constraints = unstoredConstraints() }), unstoredConstraintFields},
 		{"update requires MFA", update(&UpdateAdminAssignmentRequest{RequiresMFA: &yes}), []string{"requires_mfa"}},
 		{"update constraints", update(&UpdateAdminAssignmentRequest{Constraints: unstoredConstraints()}), unstoredConstraintFields},
@@ -96,6 +99,27 @@ func TestAdminAssignment_RefusesUnstoredLimits(t *testing.T) {
 				t.Fatalf("transport called %d time(s), want none", calls)
 			}
 		})
+	}
+}
+
+// TestErrAdminAssignmentFieldNotStored_OwnIdentity proves the refusal is an
+// invalid-input error, and that no other invalid input matches its sentinel.
+func TestErrAdminAssignmentFieldNotStored_OwnIdentity(t *testing.T) {
+	client := NewAdminClient(&mockTransport{})
+	_, refused := client.CreateAssignment(context.Background(), &CreateAdminAssignmentRequest{
+		AdminID: "1", RoleID: "tenant_admin", RequiresMFA: true,
+	})
+	assertAdminFieldsRefused(t, refused, []string{"requires_mfa"})
+	if !sdkerrors.IsInvalidInput(refused) {
+		t.Errorf("err = %v, want an invalid-input error", refused)
+	}
+
+	_, other := client.UpdateAssignment(context.Background(), "", &UpdateAdminAssignmentRequest{})
+	if !sdkerrors.IsInvalidInput(other) {
+		t.Fatalf("err = %v, want an invalid-input error for an empty ID", other)
+	}
+	if errors.Is(other, ErrAdminAssignmentFieldNotStored) {
+		t.Errorf("err = %v matches ErrAdminAssignmentFieldNotStored, want it not to", other)
 	}
 }
 
