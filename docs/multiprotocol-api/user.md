@@ -19,7 +19,6 @@ This document provides comprehensive documentation for all QuicBaaS services, th
    - [Cache Service](#cache-service)
 3. [Security Services](#security-services)
    - [Auth Service](#auth-service)
-   - [Seal Service](#seal-service)
    - [KMS Service](#kms-service)
    - [Secrets Service](#secrets-service)
    - [Crypto Service](#crypto-service)
@@ -791,7 +790,7 @@ Semantic embedding generation and management.
 | `GetProviderInfo` | Returns detailed information about a specific provider |
 | `SetDefaultProvider` | Sets the default embedding provider |
 | `GetCacheStats` | Returns statistics about the embedding cache |
-| `ClearCache` | Invalidates all or specific embedding cache entries |
+| `ClearCache` | Not supported: the call is refused and removes no entry |
 
 **Supported Providers:**
 - Voyage AI
@@ -893,7 +892,7 @@ QuicBaaS services are accessible through multiple transport protocols. All 28 se
 
 ### MCP Protocol Support
 
-QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. The MCP server registers 520 tools on the default build (515 with `WITH_RAG=0`), counted from `pkg/api/mcp/tools.go`'s `registerTools`, enabling AI assistants and language models to interact with QuicBaaS programmatically. Forty-two of them are declared deliberately unmapped in `pkg/api/mcp/authz_qrdb_unmapped.go` and filtered out of `tools/list` by the authorization gate, so 478 are reachable — see the [README's category breakdown](../../README.md#mcp-tools-ai-agents).
+QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. The MCP server registers 520 tools on the default build (515 with `WITH_RAG=0`), counted from `pkg/api/mcp/tools.go`'s `registerTools`, enabling AI assistants and language models to interact with QuicBaaS programmatically. Forty-two of them are declared deliberately unmapped in `pkg/api/mcp/authz_qrdb_unmapped.go` and filtered out of `tools/list` by the authorization gate, so 478 are reachable — see the [README's MCP examples](../../README.md#mcp-tools).
 
 **Source:** `pkg/api/mcp/`
 
