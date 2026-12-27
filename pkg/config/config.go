@@ -2186,9 +2186,19 @@ type BackupConfig struct {
 	// Enabled determines if backup functionality is available
 	Enabled bool `mapstructure:"enabled"`
 
-	// StorageBackend references a named backend from ObjectStorage.Backends
-	// Required if Enabled is true
+	// StorageBackend references a named backend from ObjectStorage.Backends,
+	// or names a backend type whose settings are in StorageConfig.
+	// Supported types: "local", "s3", "minio", "gcs", "azure"
+	// Default: "local", which is always the type and never a named backend.
 	StorageBackend string `mapstructure:"storage_backend"`
+
+	// StorageConfig contains type-specific settings as key-value pairs, used
+	// when StorageBackend is a type. A named backend has its own Config, and
+	// setting both is refused. It may hold credentials.
+	// Required keys: s3 "bucket" and "region"; minio "endpoint", "bucket",
+	// "access_key" and "secret_key"; gcs "bucket"; azure "container",
+	// "account_name" and "account_key". local takes an optional "path".
+	StorageConfig map[string]string `mapstructure:"storage_config"`
 
 	// DefaultCompression specifies default compression algorithm
 	// Supported: "none", "gzip", "zstd"

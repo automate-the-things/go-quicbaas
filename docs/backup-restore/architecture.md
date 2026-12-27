@@ -46,6 +46,31 @@ QuicBaaS supports multiple storage backends for backup storage:
 | **Azure** | Azure Blob Storage | `azure` |
 | **MinIO** | Self-hosted S3-compatible storage | `minio` |
 
+`backup.storage_backend` is one of these types, with its settings in
+`backup.storage_config`, or the name of an entry of `object_storage.backends`,
+whose own `config` is then used. The two are not combined: `storage_config`
+next to a named backend stops the start. `local` is the default and is always
+the type, never a named backend.
+
+The daemon does not start when backups are enabled and a required setting is
+missing. The error names the key, for example
+`backup.storage_config.bucket is required`.
+
+| Type | Required settings |
+|------|-------------------|
+| `local` | none; `path` defaults to `backup.work_dir`, or to `backups` under the data directory |
+| `s3` | `bucket`, `region`; `access_key` and `secret_key` together, or neither to use the AWS credential chain |
+| `minio` | `endpoint`, `bucket`, `access_key`, `secret_key` |
+| `gcs` | `bucket`; the credentials are the Application Default Credentials |
+| `azure` | `container`, `account_name`, `account_key` |
+
+`access_key_id` and `secret_access_key` are accepted for `access_key` and
+`secret_key`. `prefix` is optional for every type and defaults to `backups`.
+
+The daemon does not expand `${NAME}` in the configuration file. In the
+examples below it stands for a value your deployment tooling writes into the
+file; keep that file readable only by the daemon.
+
 #### Local Storage Configuration
 
 ```yaml
@@ -78,8 +103,8 @@ backup:
   storage_config:
     bucket: my-quicbaas-backups
     prefix: backups
-    # Uses Application Default Credentials or specify path
-    credentials_file: /path/to/service-account.json
+    # Uses Application Default Credentials: to use a key file, set
+    # GOOGLE_APPLICATION_CREDENTIALS in the daemon's environment
 ```
 
 #### Azure Blob Storage Configuration
