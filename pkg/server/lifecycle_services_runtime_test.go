@@ -142,8 +142,12 @@ func TestComposedServicePlaneRuntime_FillsTheNodeLauncherAndAnswersServices(t *t
 	}
 	if l, ok := rt.Launcher.(*containerLauncher); !ok {
 		t.Fatalf("launcher = %#v, want the node's container launcher", rt.Launcher)
-	} else if srv.serviceProbes == nil || l.probes != srv.serviceProbes || l.probes.node != l.node || l.probes.engine != l.engine {
+	} else if srv.serviceProbes == nil || l.probes != srv.serviceProbes || l.probes.node != l.node {
 		t.Fatalf("probes = %+v, want the launcher's own, kept for shutdown", srv.serviceProbes)
+	} else if engine, err := l.probes.engineFor(&serviceplane.Manifest{}); err != nil || engine != l.engine {
+		t.Fatalf("the probes reach a node unit on %v, %v, want the launcher's engine", engine, err)
+	} else if _, err := l.probes.engineFor(&serviceplane.Manifest{IsolationClass: serviceplane.IsolationConfidentialVM}); !errors.Is(err, serviceplane.ErrSandboxProvider) {
+		t.Fatalf("the probes' engine for a confidential-vm unit: %v, want the launcher's refusal", err)
 	}
 	if got, ok := rt.Verifier.(serviceplane.Keyring); !ok || len(got) != 1 || got["k1"] == nil {
 		t.Fatalf("verifier = %#v, want the composer's keyring holding k1", rt.Verifier)

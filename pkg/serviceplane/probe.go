@@ -190,24 +190,27 @@ func validateProbePort(field, name string, ports []Port) error {
 	return &ProbeError{Field: field, Reason: "names no entry of ports: " + strconv.Quote(name)}
 }
 
-// healthNulls reads a manifest's probes and restart policy as the JSON they
-// were written as. A struct decode gives "readinessProbe": null,
-// "periodSeconds": null or "restartPolicy": null the same zero value as an
-// absent field, so a signed manifest that wrote a probe would run without
-// it; refuse tells the two apart, as perNodeProbe does for perNode. It
-// decodes with encoding/json, so it matches the keys the struct decode
-// matched.
+// healthNulls reads a manifest's probes, restart policy and isolation class
+// as the JSON they were written as. A struct decode gives
+// "readinessProbe": null, "periodSeconds": null, "restartPolicy": null or
+// "isolationClass": null the same zero value as an absent field, so a signed
+// manifest that wrote a probe would run without it, and one that wrote its
+// isolation class as null would run as node; refuse tells the two apart, as
+// perNodeProbe does for perNode. It decodes with encoding/json, so it
+// matches the keys the struct decode matched.
 type healthNulls struct {
 	Containers []struct {
 		LivenessProbe  json.RawMessage `json:"livenessProbe"`
 		ReadinessProbe json.RawMessage `json:"readinessProbe"`
 		StartupProbe   json.RawMessage `json:"startupProbe"`
 	} `json:"containers"`
-	RestartPolicy json.RawMessage `json:"restartPolicy"`
+	RestartPolicy  json.RawMessage `json:"restartPolicy"`
+	IsolationClass json.RawMessage `json:"isolationClass"`
 }
 
 // refuse refuses a probe written as null, a null anywhere inside a probe,
-// with the path below it, and a restart policy written as null.
+// with the path below it, and a restart policy or an isolation class written
+// as null, which would run as node.
 func (h *healthNulls) refuse() error {
 	for i, c := range h.Containers {
 		for _, p := range []struct {
@@ -229,12 +232,16 @@ func (h *healthNulls) refuse() error {
 	if isJSONNull(h.RestartPolicy) {
 		return &ManifestError{Field: "restartPolicy", Reason: "is null: omit it"}
 	}
+	if isJSONNull(h.IsolationClass) {
+		return &ManifestError{Field: "isolationClass", Reason: "is null: omit it"}
+	}
 	return nil
 }
 
 // refuseNullHealth refuses a manifest payload, or a job payload, which
-// embeds the manifest's fields, that writes a probe, a field inside one or
-// the restart policy as null. payload has already decoded.
+// embeds the manifest's fields, that writes a probe, a field inside one, the
+// restart policy or the isolation class as null; a null isolation class would
+// run as node. payload has already decoded.
 func refuseNullHealth(payload []byte) error {
 	var h healthNulls
 	if err := json.Unmarshal(payload, &h); err != nil {

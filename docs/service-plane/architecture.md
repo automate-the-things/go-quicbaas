@@ -109,7 +109,9 @@ argv-building tests leave with the old exec core: `TestExecContainerRuntime_Buil
   - `TestExecContainerRuntime_Exec_*` and `TestExecContainerRuntime_RunInteractive_*`;
   - `TestSweepOwned_*`, `TestInspectImage_*` and `TestRunImage_*`.
 
-Once these tests pass, two pieces are removed:
+Two pieces are removed by the row `exec-runtime-removal`, once the agent
+runs units and sessions on this runtime and carries their connections
+(`unit-network`):
 
 - `ExecContainerRuntime`: `pkg/orchestration/container_runtime*.go`,
   `container_exec.go`, `container_sweep.go`, `container_reaper.go`, and the
@@ -272,6 +274,24 @@ that sets any probe is refused.
 **Placement** reuses `pkg/scheduler/placement`. `FleetDeployService`, the SSH
 install of the daemon itself, stays as node bootstrap. Its verbs are not
 service verbs.
+
+### A sandbox provider that is gone
+
+A unit of the `confidential-vm` class runs on the sandbox provider of its node.
+The aliases `kata-qemu-snp` and `kata-qemu-tdx` are not a platform requirement: such a unit runs on the provider of whatever platform its node has.
+If the node starts without that provider while such units still run, the server
+cannot reach them: `Halt` and `Remove` refuse with `no sandbox provider`, and so
+does an undeploy, because it cannot tell that the unit has stopped. The refusal
+keeps the record of the unit, so nothing that still runs is forgotten.
+
+To recover:
+
+1. Register the provider for the same platform class on that node again, and
+   start the server with it.
+2. Repeat the halt or the undeploy. It now reaches the unit.
+
+Do not delete the record by another way before the unit has stopped: the
+confidential VM would keep running with nothing that names it.
 
 ### Releases, generations and rollout
 

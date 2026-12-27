@@ -57,7 +57,7 @@ func TestServicePlaneResolver_BuildsThePlaneOnceOnTheStandaloneNode(t *testing.T
 
 	// The node's own launcher reports readiness to the plane it serves.
 	l := testLauncher(t, &fakeServiceContainers{})
-	l.probes = &serviceProbes{node: l.node, engine: l.engine}
+	l.probes = &serviceProbes{node: l.node, engineFor: l.engineFor}
 	plane, err = srv.servicePlaneResolver(service.ServicePlaneRuntime{Verifier: rt.Verifier, Launcher: l})(ctx)
 	require.NoError(t, err)
 	require.Same(t, plane, l.probes.attached())
