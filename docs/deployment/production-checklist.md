@@ -443,17 +443,14 @@ backup:
 **Backup Commands:**
 
 ```bash
-# Manual full backup
-quicbaas backup create --type full --name daily-backup
-
-# Incremental backup
-quicbaas backup create --type incremental --name hourly-backup
+# Manual backup; every backup is a full backup
+quicbaas backup create daily-backup
 
 # List backups
 quicbaas backup list
 
 # Verify backup integrity
-quicbaas backup verify --name daily-backup
+quicbaas backup verify <backup-id>
 ```
 
 **Recommended Schedule:**
@@ -461,8 +458,6 @@ quicbaas backup verify --name daily-backup
 | Backup Type | Frequency | Retention |
 |-------------|-----------|-----------|
 | Full | Daily | 30 days |
-| Incremental | Hourly | 7 days |
-| Point-in-time | Continuous | 24 hours |
 
 - [ ] Backup storage backend configured (S3, GCS, Azure, local)
 - [ ] Backup encryption enabled
@@ -471,7 +466,7 @@ quicbaas backup verify --name daily-backup
 
 ### 4.2 Retention Policies
 
-- [ ] Define retention periods per backup type
+- [ ] Define the backup retention period
 - [ ] Configure automatic cleanup of expired backups
 - [ ] Verify backup storage capacity for retention period
 - [ ] Document compliance requirements for retention
@@ -496,10 +491,9 @@ quicbaas backup list
 # Verify the backup, then restore it (restore also verifies first by default)
 quicbaas backup verify <backup-id>
 quicbaas backup restore <backup-id>
-
-# Point-in-time recovery
-quicbaas backup restore <backup-id> --point-in-time 2025-01-07T10:00:00Z
 ```
+
+A restore writes the whole backup; the node does not restore to a point in time.
 
 - [ ] Recovery tested within last 90 days
 - [ ] Recovery documentation current
@@ -967,7 +961,3 @@ logging:
 | On-call Engineer | (configure) |
 | Database Admin | (configure) |
 | Security Team | (configure) |
-
----
-
-Last Updated: 2026-02-03
