@@ -928,7 +928,8 @@ The JWT issued by QuicBaaS IAM contains:
 {
   // Standard OIDC claims
   "iss": "https://iam.quicbaas.acme.com",
-  "sub": "user_abc123",
+  "sub": "alice",                 // username (unified login); the user ID in the authorization-code flow
+  "uid": "7301234567890123456",   // user ID
   "aud": ["app_ord_abc123xyz", "app_billing_def456"],
   "exp": 1735689600,
   "iat": 1735686000,
@@ -1609,13 +1610,23 @@ signed in and then dies at the 15-minute boundary.
 ```json
 {
   "bearer": "<jwt>",
-  "identity": { "subject": "...", "tenant_id": "...", "roles": ["..."] },
+  "identity": { "subject": "7301234567890123456", "tenant_id": "...", "roles": ["..."] },
   "expires_at": "2026-08-08T12:00:00Z",
   "factor_id": "...",
   "refresh_token": "<opaque>",
   "refresh_expires_at": "2026-08-15T11:45:00Z"
 }
 ```
+
+`identity.subject` is the account's user ID in decimal. It does not change when
+the account is renamed. The username is not in the response body; it is the
+`sub` claim of the bearer:
+
+| Value | Holds |
+|---|---|
+| `identity.subject` in the response | the user ID |
+| `uid` claim of the bearer | the user ID |
+| `sub` claim of the bearer | the username |
 
 `refresh_token` / `refresh_expires_at` are omitted when no refresh issuer is
 bound (early boot). The same two fields are carried by the gRPC
@@ -2924,7 +2935,8 @@ claims, err := oidcProvider.ValidateAccessToken(ctx, accessToken)
 if err != nil {
     return err
 }
-log.Printf("User: %s", claims.Subject)   // a qrdb user ID
+log.Printf("User ID: %d", claims.UserID)    // the uid claim, a qrdb user ID
+log.Printf("Username: %s", claims.Subject)  // the sub claim of a login's bearer
 log.Printf("Roles: %v", claims.Roles)
 ```
 

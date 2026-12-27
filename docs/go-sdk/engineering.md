@@ -664,7 +664,7 @@ if err != nil {
 }
 
 if claims.Valid {
-    log.Printf("User: %s", claims.Subject)
+    log.Printf("User: %s", claims.Subject) // the username, for the bearer of a unified login
     log.Printf("Roles: %v", claims.Roles)
     log.Printf("Auth Method: %v", claims.AMR) // ["webauthn","hwk"] or ["mtls","hwk"]
     log.Printf("Attestation: %s", claims.AttestationMethod)
