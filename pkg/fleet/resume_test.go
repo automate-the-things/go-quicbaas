@@ -363,7 +363,9 @@ type checkedBackend struct {
 	refuse error
 }
 
-func (b *checkedBackend) CheckResume(context.Context, *orchestration.ResumeRequest) error { return b.refuse }
+func (b *checkedBackend) CheckResume(context.Context, *orchestration.ResumeRequest) error {
+	return b.refuse
+}
 
 // TestResumeSession_ACheckStartsNothing: a check gets the answer a resume
 // would get, and the backend is not asked to resume anything.
