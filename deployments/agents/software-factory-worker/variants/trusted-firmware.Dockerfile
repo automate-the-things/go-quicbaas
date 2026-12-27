@@ -1,4 +1,4 @@
-# trusted-firmware lane image: the published worker plus cppcheck, trivy and the OP-TEE QEMU build's host tools; trivy's pins match pkg/version/toolchain.mk (variants_test.go).
+# trusted-firmware lane image: the published worker plus cppcheck, trivy, the OP-TEE QEMU build's host tools and the tools layer (image, TPM, AVR and QEMU tools); trivy's pins match pkg/version/toolchain.mk (variants_test.go).
 ARG BASE=ghcr.io/jeremyhahn/quicbaas-software-factory-worker:current
 FROM ${BASE} AS trivy
 USER root
@@ -29,6 +29,13 @@ RUN apt-get -o Acquire::ForceIPv4=true update \
       file libgnutls28-dev python3-pip python3-setuptools \
       bc bison cpio device-tree-compiler flex libslirp-dev ninja-build \
       python3-cryptography python3-pyelftools python3-venv wget \
+      zstd lz4 lzop libarchive-tools 7zip zip xxd xorriso syslinux-utils \
+      qemu-utils parted fdisk gdisk dosfstools e2fsprogs mtools squashfs-tools \
+      swtpm swtpm-tools tpm2-tools sbsigntool fakeroot \
+      busybox kmod cmake gnupg uuid-runtime iproute2 \
+      netcat-openbsd bind9-dnsutils chrpath diffstat gawk socat gcc-avr \
+      binutils-avr avr-libc simavr gcovr qemu-system-arm qemu-system-misc \
+      qemu-system-x86 \
  && for floor in \
       libkrb5-3=1.21.3-5+deb13u2 libgssapi-krb5-2=1.21.3-5+deb13u2 libk5crypto3=1.21.3-5+deb13u2 \
       libkrb5support0=1.21.3-5+deb13u2 libgssrpc4t64=1.21.3-5+deb13u2 libkadm5clnt-mit12=1.21.3-5+deb13u2 \
@@ -46,6 +53,16 @@ RUN apt-get -o Acquire::ForceIPv4=true update \
  && cppcheck --version && test -x /usr/bin/file \
  && python3 -c 'import ensurepip, cryptography, elftools' \
  && dtc --version && ninja --version
+RUN set -eu; \
+    for tool in file cpio zstd lz4 lzop bsdtar 7z zip xxd xorriso isohybrid \
+        qemu-img parted sfdisk sgdisk mkfs.vfat mkfs.ext4 mcopy mksquashfs \
+        swtpm swtpm_setup tpm2_getcap dtc sbsign wget fakeroot busybox depmod \
+        bison flex bc cmake ninja gpg uuidgen ip nc dig chrpath diffstat gawk \
+        socat avr-gcc avr-objcopy simavr gcovr qemu-system-aarch64 \
+        qemu-system-avr qemu-system-x86_64; do \
+      command -v "$tool" >/dev/null || { echo "$tool is not on the PATH" >&2; exit 1; }; \
+    done; \
+    test -f /usr/lib/avr/include/avr/io.h
 COPY --from=trivy /out/trivy /usr/local/bin/trivy
 RUN trivy --version
 USER 1000:1000
