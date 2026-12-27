@@ -70,7 +70,7 @@ example.
 ### Call a tool with arguments
 
 ```bash
-quicbaas mcp call quicbaas_iam_user_get \
+quicbaas mcp call quicbaas_iam_user_get --address quicbaas.example.com:11443 \
   --args '{"tenant_id":"acme","user_id":"30001"}'
 ```
 
@@ -89,9 +89,9 @@ permission is refused. The tool list is not filtered: the assistant sees
 every tool name, including ones it may not call. Containment is the
 permission check on each call.
 
-Three tools need only an authenticated caller and no permission:
-`qrdb_health`, `quicbaas_liveness` and `quicbaas_readiness`. A request with
-no credential at all gets `401`.
+Two tools need only an authenticated caller and no permission:
+`quicbaas_liveness` and `quicbaas_readiness`. `qrdb_health` needs
+`admin:health`. A request with no credential at all gets `401`.
 
 ### Keep a record of what an agent did
 
@@ -102,7 +102,8 @@ of what it did. See [`../audit-logging/user.md`](../audit-logging/user.md).
 
 | Symptom | Likely cause |
 |---|---|
-| `404 page not found`, or `MCP initialize failed: ...` | `--address` is not the MCP port, or `server.mcp.enabled` is `false`. See [troubleshooting a 404](cli.md#troubleshooting-a-404). |
+| `404 page not found` | `--address` is the port of another HTTP listener, not the MCP port. See [troubleshooting a 404](cli.md#troubleshooting-a-404). |
+| Connection refused | Nothing listens there: `server.mcp.enabled` is `false`, the port is wrong, or the node booted sealed and is not unsealed yet. |
 | `the mcp commands need an MCP HTTP endpoint, but --address is the Unix socket ...` | Pass `--address host:port` of the MCP listener. |
 | HTTP `401` before `initialize` | No credential, or the server does not accept it. Send a bearer token in `Authorization: Bearer`, or an mTLS client certificate. |
 | A call fails with `-32003` | The caller lacks the tool's permission, or the call crosses tenants. |
