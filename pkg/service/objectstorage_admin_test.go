@@ -29,6 +29,7 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // =============================================================================
@@ -1037,17 +1038,18 @@ func TestGetGarbageCollectionProgress_Success(t *testing.T) {
 	gcResp, err := svc.RunGarbageCollection(ctx, gcReq)
 	require.NoError(t, err)
 
-	// Wait a bit for GC to make progress
-	time.Sleep(50 * time.Millisecond)
-
-	// Get progress
 	req := &GetGarbageCollectionProgressRequest{
 		OperationID: gcResp.OperationID,
 	}
 
-	resp, err := svc.GetGarbageCollectionProgress(ctx, req)
+	// The operation runs in the background: ask for its progress until it
+	// has ended.
+	var resp *GetGarbageCollectionProgressResponse
+	poll.Until(t, 30*time.Second, func() bool {
+		resp, err = svc.GetGarbageCollectionProgress(ctx, req)
+		return err != nil || resp.Status != GCStatusRunning
+	}, "the garbage collection never ended")
 	require.NoError(t, err)
-	assert.NotNil(t, resp)
 	assert.Equal(t, gcResp.OperationID, resp.OperationID)
 }
 
