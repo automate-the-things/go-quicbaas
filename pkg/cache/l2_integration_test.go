@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 func newTestL2Logger(t *testing.T) interfaces.Logger {
@@ -218,8 +219,10 @@ func TestL2CacheIntegration(t *testing.T) {
 			t.Fatalf("Failed to set value: %v", err)
 		}
 
-		// Wait for async write to complete
-		time.Sleep(100 * time.Millisecond)
+		// The L2 write runs in its own goroutine; wait for its metric.
+		poll.Until(t, 10*time.Second, func() bool {
+			return cm.GetMetrics().Get("l2_sets") == 1
+		}, "the async L2 write never completed")
 
 		// Verify value is in L2 (async write should have completed)
 		l2Value, err := l2Cache.Get(ctx, key)
