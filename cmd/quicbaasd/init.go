@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -38,15 +39,22 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 )
 
-// InvalidAdminFactorError reports an --admin-factor value outside the
+// InvalidAdminFactorError reports an administrator login factor outside the
 // canonical go-qrdb vocabulary.
 type InvalidAdminFactorError struct {
-	Cause error
+	// FromConfig is true when the value came from auth.admin_factors rather
+	// than from --admin-factor.
+	FromConfig bool
+	Cause      error
 }
 
 // Error returns a human-readable description.
 func (e *InvalidAdminFactorError) Error() string {
-	return "init: invalid --admin-factor (must be one of mtls, fido2, piv): " + e.Cause.Error()
+	setting := "--admin-factor"
+	if e.FromConfig {
+		setting = "auth.admin_factors"
+	}
+	return "init: invalid " + setting + " (must be one of mtls, fido2, piv): " + e.Cause.Error()
 }
 
 // Unwrap returns the wrapped error.
@@ -107,6 +115,37 @@ type inlineInitFlags struct {
 	credentialStrategy string
 	adminFactors       []string
 	passkeyDevice      string
+
+	// adminFactorsSet and passkeyDeviceSet report that the flag was given, so
+	// a flag given empty is told apart from one not given. An empty value that
+	// was given still wins over the operator's configuration.
+	adminFactorsSet  bool
+	passkeyDeviceSet bool
+}
+
+// recordExplicitAdminLogin notes which administrator login flags were given.
+func (f *inlineInitFlags) recordExplicitAdminLogin(cmd *cobra.Command) {
+	f.adminFactorsSet = cmd.Flags().Changed("admin-factor")
+	f.passkeyDeviceSet = cmd.Flags().Changed("passkey-device")
+}
+
+// adminLoginFactors returns the administrator's login factors for this init:
+// the flag when it was given, else the operator's configuration. fromConfig
+// tells which one, so a refusal can name the setting to correct.
+func (f *inlineInitFlags) adminLoginFactors(operatorCfg *config.Config) (factors []string, fromConfig bool) {
+	if f.adminFactorsSet || len(f.adminFactors) > 0 || operatorCfg == nil {
+		return f.adminFactors, false
+	}
+	return slices.Clone(operatorCfg.Auth.AdminFactors), true
+}
+
+// adminPasskeyDevice returns the authenticator to enroll with: the flag when it
+// was given, else the operator's configuration.
+func (f *inlineInitFlags) adminPasskeyDevice(operatorCfg *config.Config) string {
+	if f.passkeyDeviceSet || f.passkeyDevice != "" || operatorCfg == nil {
+		return f.passkeyDevice
+	}
+	return operatorCfg.Auth.PasskeyDevice
 }
 
 // wireInlineInitFlags attaches the full init flag set onto cmd. The canonical
@@ -175,13 +214,13 @@ func validateInlineInitFlags(f *inlineInitFlags) error {
 	if isPassphraseStrategy(f.barrierStrategy) && f.secret == "" {
 		return ErrSecretRequiredForSoftware
 	}
-	// Reject an unknown --admin-factor here, in the validation seam, so the
-	// failure lands BEFORE any state exists. go-qrdb owns the vocabulary, so
+	// Reject an unknown login factor here, from the flag or the configuration, in
+	// the validation seam, so the failure lands BEFORE any state exists. go-qrdb owns the vocabulary, so
 	// parsing through its canonical parser keeps all three daemons in step
 	// rather than each maintaining its own list.
-	if len(f.adminFactors) > 0 {
-		if _, err := qrdbsdk.ParseAdminFactors(f.adminFactors); err != nil {
-			return &InvalidAdminFactorError{Cause: err}
+	if factors, fromConfig := f.adminLoginFactors(cfg); len(factors) > 0 {
+		if _, err := qrdbsdk.ParseAdminFactors(factors); err != nil {
+			return &InvalidAdminFactorError{FromConfig: fromConfig, Cause: err}
 		}
 	}
 
@@ -241,6 +280,7 @@ func runInlineInit(cmd *cobra.Command, f *inlineInitFlags) error {
 		}
 	}
 
+	f.recordExplicitAdminLogin(cmd)
 	if err := validateInlineInitFlags(f); err != nil {
 		return err
 	}
@@ -454,8 +494,9 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	// the administrator with the credentials they asked for. Without this the
 	// admin would silently fall back to the mTLS baseline and an operator who
 	// requested a passkey would discover it only at their first login attempt.
-	cfg.Auth.AdminFactors = f.adminFactors
-	cfg.Auth.PasskeyDevice = f.passkeyDevice
+	// A flag that was given wins; otherwise the configured value is used.
+	cfg.Auth.AdminFactors, _ = f.adminLoginFactors(operatorCfg)
+	cfg.Auth.PasskeyDevice = f.adminPasskeyDevice(operatorCfg)
 
 	// Propagate the operator's SPIFFE trust domain into the init run. This is
 	// load-bearing, not cosmetic: the xkms CAAdapter stamps the tenant-scoped
