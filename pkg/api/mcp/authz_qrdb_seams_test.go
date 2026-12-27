@@ -231,16 +231,17 @@ func TestPermissionLiterals_OnlyListedSeams(t *testing.T) {
 }
 
 // TestMCPPermissions_ConstantRowsKeepTheirGrant pins the permission of the
-// tools whose row names a constant in place of the text it once spelled.
+// tools whose row names a constant, or a pkg/authzmap operation, in place of
+// the text it once spelled.
 func TestMCPPermissions_ConstantRowsKeepTheirGrant(t *testing.T) {
 	t.Parallel()
 
 	for tool, want := range map[string]string{
 		"quicbaas_iam_federation_linkaccount": "tenants:create",
-		"quicbaas_iam_policy_create":          "tenants:create",
-		"quicbaas_iam_policy_update":          "tenants:create",
-		"quicbaas_iam_policy_test":            "tenants:create",
-		"quicbaas_iam_policy_validate":        "tenants:create",
+		"quicbaas_iam_policy_create":          "policies:create",
+		"quicbaas_iam_policy_update":          "policies:update",
+		"quicbaas_iam_policy_test":            "policies:test",
+		"quicbaas_iam_policy_validate":        "policies:test",
 		"quicbaas_iam_audit_delete":           "audit_events:delete",
 	} {
 		resource, action, ok := getToolQRDBPermission(tool)
