@@ -3,7 +3,7 @@
 `test/integration/init` is the canonical "init + start + transport" matrix
 covering every supported combination of barrier strategy and listener
 transport for the `quicbaasd` binary per
-[`docs/08-bootstrap-auth-architecture.md`](../../docs/08-bootstrap-auth-architecture.md) §6.
+[`docs/08-bootstrap-auth-architecture.md`](../../../docs/bootstrap/architecture.md) §6.
 
 ## What it covers
 
