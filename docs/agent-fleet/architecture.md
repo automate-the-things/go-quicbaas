@@ -310,8 +310,9 @@ person's word. The code is `pkg/orchestration/placement*.go`; the verbs are in
 [api.md](api.md#placement-specs) and [cli.md](cli.md#fleet-placement).
 
 Specs, the drift report, consent requests and the actuation ledger are served
-on every transport. The server does not run the actuator, so nothing moves
-work yet ([Planned](#planned-placement-work)).
+on every transport. The scheduler leader runs the actuator and moves review
+work ([The sweep](#the-sweep-and-the-move)). Agent sessions are not moved
+([Credential custody](#credential-custody)).
 
 ### Desired-state model
 
@@ -324,7 +325,7 @@ A `PlacementSpec` places a role onto **hosts**:
 | `host_count` | How many admissible hosts carry the role |
 | `hosts` | The named hosts that carry the role |
 | `required_capabilities` | All must be present on a host. A hard match, never a score |
-| `profile` | A `FleetJobProfile` for the role. It is stored and validated; admission does not read it |
+| `profile` | A `FleetJobProfile` for the role. Admission sizes a move by it |
 | `actuate` | False: report drift only. True: the actuator may move work |
 | `generation` | Orders edits. A put that read generation N writes N+1 by compare-and-swap, so of two racing edits one is refused. A withdraw leaves a tombstone, so a recreated spec continues the name's generations and never matches an old client's edit or an old grant |
 
@@ -343,6 +344,7 @@ holds no verified machine identity to join them.
 
 **Host affinity is per request; a spec is the standing rule.**
 `WithHostAffinity` and `WithHostAffinityStrict` carry a hint for one request.
+A move re-spawns the session with strict affinity to the destination.
 
 **Capacity admission is separate.** `FleetAdmission.Admit` decides whether one
 host has room now; a spec says which hosts are permitted. The drift report
@@ -355,8 +357,11 @@ A spec names its target with `host_count` or with `hosts`, never both. Raising
 `host_count` when a host joins is the whole operator action. The destinations
 of a finding are ordered by host name.
 
-Admission uses one profile for every job (`DefaultFleetJobProfile`: 1 core and
-2 GiB), recalibrated from measured nodes ([Admission](user.md#admission)).
+Admission divides a destination's measured room by the spec's `profile`. A
+spec without one uses the fleet's profile, which starts as
+`DefaultFleetJobProfile` (1 core and 2 GiB) and is recalibrated from measured
+nodes ([Admission](user.md#admission)). A spec's own profile is not
+recalibrated.
 
 ### Credential custody
 
@@ -379,9 +384,12 @@ The report compares three inputs:
    capabilities, which answers "can anything on this host do X";
 3. the live work of the role: session records (tenant, session id, host).
 
-The server classifies a remote session as `agent` work and a local one as no
-role. A report for a role the session store does not record (`ci`, `review`)
-is refused with `PlacementRoleUnobservedError`, a failed precondition.
+The session record keeps the role its session was spawned with. The server
+classifies a remote reviewer session as `review` work, any other remote session
+as `agent` work, and a local one as no role. A record written before sessions
+kept their role reads as `agent`. A report for a role the session store does
+not record (`ci`) is refused with `PlacementRoleUnobservedError`, a failed
+precondition.
 
 | Finding | Meaning |
 |---|---|
@@ -453,10 +461,39 @@ outcomes are `relocated`, `failed` and `admission_refused`. The record id
 includes the outcome, so a move that failed and then succeeded leaves two
 records, while repeats of one result collapse.
 
-**The sweep** (`PlacementSweep.SweepTenant`) acts only on the scheduler
-leader. It reports drift for each of a tenant's specs and actuates only those
-declared with `actuate`; the others are recorded as `report_only`. It skips a
-role it cannot observe, and an error in one spec does not stop the rest.
+### The sweep and the move
+
+**The scheduler leader runs the sweep** (`PlacementSweep.SweepTenant`,
+`pkg/server/fleet_placement_sweep.go`) over every tenant, by default every 30
+seconds. A single node leads itself; a clustered node that cannot read who
+leads does not sweep. The sweep reports drift for each of a tenant's specs and
+actuates only those declared with `actuate`; the others are recorded as
+`report_only`. It skips a role it cannot observe. An error in one spec or one
+tenant does not stop the rest.
+
+**A move is an order that the session's own job carries out**
+(`OrderRelocator`, `RelocationStore`), because the job holds the session's id
+and is the only one that knows when it is between turns:
+
+1. The sweep stores the order in the tenant's KV store and waits.
+2. The review job takes it before its first prompt, when the session holds no
+   work. It closes the session and spawns it again with strict affinity to the
+   destination.
+3. If the destination refuses, the job spawns the session on its origin again
+   and settles the order as failed.
+4. The sweep reads the outcome, and the actuator records it.
+
+An order that no job takes within 30 seconds is withdrawn and recorded as
+`failed`; a later sweep orders it again while the drift lasts. An order is
+either taken or withdrawn, never both. A review that is past its first prompt,
+or that names the host it must run on, is not moved.
+
+Limits:
+
+- The live load that admission reads counts the sessions of the leader's own
+  process, not those of other control-plane nodes.
+- If the leader stops between a move and its record, the move has no record.
+- Moves within one tenant run one after another.
 
 ### Interfaces
 
@@ -481,10 +518,8 @@ The tests run with `make test-fleet-placement` and
 
 None of this is in the code:
 
-- a `Relocator`: it closes the session and re-spawns it with strict affinity
-  to the destination host, and only between turns;
-- the server running the sweep, for every tenant;
-- a job profile per role, read by admission;
+- a recorded `ci` role, without which `ci` drift is not observed;
+- moving a review after its first prompt;
 - per-host credential custody, after which a granted `agent` move is carried
   out.
 
@@ -499,7 +534,7 @@ matching it.
 
 ### Open questions
 
-1. Where is a session's `ci` or `review` class recorded?
+1. Which session records a `ci` run?
 2. Is a spec per tenant with hosts shared across tenants, or system-scoped?
    This decides whether the inventory reads one tenant or all of them.
 3. Which go-xkms feature holds per-host credential custody with refresh
