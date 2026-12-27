@@ -19,6 +19,7 @@ package iam
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -912,6 +913,20 @@ func convertToPolicy(resp interface{}) (*Policy, bool) {
 		policy.UpdatedBy = v
 	}
 
+	// The stored document is base64 in a JSON reply. One that does not decode
+	// refuses the policy: without it a caller would edit and store a policy
+	// that lost its conditions.
+	switch v := respMap["spec_yaml"].(type) {
+	case []byte:
+		policy.SpecYAML = v
+	case string:
+		specYAML, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return nil, false
+		}
+		policy.SpecYAML = specYAML
+	}
+
 	// Handle effect
 	if effectRaw, ok := respMap["effect"]; ok {
 		switch e := effectRaw.(type) {
@@ -1302,9 +1317,11 @@ func (c *policyClient) List(ctx context.Context, tenantID string, req *ListPolic
 		switch policies := policiesRaw.(type) {
 		case []interface{}:
 			for _, p := range policies {
-				if policy, ok := convertToPolicy(p); ok {
-					result.Policies = append(result.Policies, *policy)
+				policy, ok := convertToPolicy(p)
+				if !ok {
+					return nil, errors.NewInternal("iam.Policy.List", "invalid policy in response")
 				}
+				result.Policies = append(result.Policies, *policy)
 			}
 		case []*Policy:
 			for _, p := range policies {
