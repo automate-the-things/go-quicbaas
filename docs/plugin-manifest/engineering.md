@@ -1,6 +1,6 @@
 # Plugin manifest and package
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Planned. Only the parts under [On main](#on-main) exist. Plan: [3556](../plans/3556.md).
 
 What a plugin is, what its package holds, the fields of its manifest and the
@@ -15,18 +15,24 @@ grant ([plugin-capabilities/engineering.md](../plugin-capabilities/engineering.m
 the unit and native descriptor schema
 ([native-descriptor/engineering.md](../native-descriptor/engineering.md));
 the policy model ([service-policy/engineering.md](../service-policy/engineering.md));
-the cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)).
+the cryptographic agility contract (planned in [go-xkms](https://github.com/jeremyhahn/go-xkms)).
 
 ## On main
 
 - §4: the reservation table and the checks on names
   ([Plugin namespace](../plugin-namespace/README.md)).
 - §3: `pkg/systemunits` embeds a `plugin.yaml` and a unit template
-  (`unit.json`) for each first-party unit. The server does not start them.
+  (`unit.json`) for each first-party unit. The server does not start them. Its
+  decoder is closed and knows only the fields those units use: `apiVersion`,
+  `id`, `version`, `contract`, `runs`, `permissions.calls`, `scope`, `tenancy`,
+  `isolation` and `units`.
+- §3, `tags`: `pkg/pluginset` holds the typed error for a plugin whose build
+  tag is off (`NotCompiledError`), and every transport maps it to its
+  unimplemented code. No plugin returns it yet.
 
 No package format, install verb, `quicbaas plugin` command, lock file or
-signature check of a package exists. The rest of this page is the contract
-they are built to.
+signature check of a package exists, and the go-qrdb release in `go.mod` has no
+plugin contract. The rest of this page is the contract they are built to.
 
 ## 1. What a plugin is
 
