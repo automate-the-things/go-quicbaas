@@ -1,6 +1,6 @@
 # Accounts — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Design, component boundaries and data flow. Feature folder: `docs/accounts/`. Conflicts with this document are defects.
 
 A **pooled provider account** is one provider login that an agent session can
@@ -38,9 +38,9 @@ All code is in `pkg/orchestration` unless a path says otherwise.
 | `AccountStore` | `account_store.go` | Account metadata in the tenant's orchestration KV, at `orch/account/{tenant}/{id}`. Every write is a compare-and-swap. |
 | `AccountSecretStore` | `account_secret_store.go` | The credential envelope, in the platform `SecretsManager` under a tenant-specific DEK. |
 | `AccountResolver` | `account_resolver.go` | Turns a selection request into environment variables and files ready for a spawn. It is the same code on the control plane and on every worker daemon. |
-| `AccountStrategyRegistry` | `account_strategy*.go` | The named selection strategies: `least_usage` (the default) and `static`. |
+| `AccountStrategyRegistry` | `account_strategy.go` | The named selection strategies: `least_usage` (the default) and `static`. |
 | `AccountSessionReserver` | `account_balancing.go` | Live-session counts and the reservation table that enforces `max_concurrent_sessions`. |
-| `AccountTokenManager` | `account_token_manager.go` | Renews credentials before use, single-flight per tenant and account. |
+| `AccountTokenManager` | `account_refresher.go` | Renews credentials before use, single-flight per tenant and account. |
 | `OAuth2TokenRefresher` | `account_refresher_oauth2.go` | A provider-agnostic RFC 6749 §6 `refresh_token` grant client. |
 | `AccountCredentialLeaser` | `account_lease.go` | Delivery leases over `pkg/lease.LeaseManager`. |
 | `service.AccountService` | `pkg/service/account_service.go` | Tenant-enforced CRUD, the release verb, and reservations. It never returns credential material except from the release verb. |
@@ -94,7 +94,7 @@ never is. Secret references are described in
 **It resolves in the account's tenant, every time.** Every resolution reads the
 secret through the tenant `SecretsService`, scoped to the account's own
 `tenant_id`, whatever tenant the caller's context carried
-(`service.NewAccountSecretResolver`, `pkg/service/account_secret_ref.go:49`).
+(`service.NewAccountSecretResolver`, `pkg/service/account_secret_ref.go`).
 That covers both an in-process spawn and the release verb that serves a worker
 host. A system administrator who provisions tenant T's account gets T's
 secret. A same-named secret in the system keyspace or in another tenant is
@@ -281,7 +281,7 @@ next account, which claims the vacancy.
 **Credential health.** `Account.CredentialHealth()` derives `unknown`,
 `valid`, `expiring` or `expired` from `CredentialExpiresAt`, where `expiring`
 means within `AccountCredentialExpiryWarning` (24h,
-`account_types.go:126`). It is reported as `credential_health` and never
+`account_types.go`). It is reported as `credential_health` and never
 stored: `Account.MarshalJSON` adds it on the way out, and the durable write
 bypasses that method. `unknown` is the honest answer for a static token whose
 expiry the operator never declared; QuicBaaS does not contact a provider to
@@ -346,7 +346,7 @@ Selection is a pure function over the metadata half.
   resolution. Rotation uses `account_exclude` to guarantee forward progress.
 - **An Agent's `account` policy** supplies the strategy and allow-list for
   every spawn by that Agent, unless the spawn pins `account_id`. See
-  [../software-factory/agents.md](../software-factory/agents.md#accounts).
+  [../software-factory/agents.md](../software-factory/engineering.md#accounts).
 
 An account is a candidate only if it is selectable now: `active`, or `limited`
 with a hold that has lapsed. `revoked` and `error` need an operator. A static
@@ -430,7 +430,7 @@ refunded and requeued, never parked.
 Counting records alone lags the truth. A session record is written only after
 its spawn succeeds, so a burst of resolutions all read the pre-spawn count. The
 control plane's session counter is therefore also a **reservation table**
-(`AccountSessionReserver`, `account_balancing.go:223`), and every resolution
+(`AccountSessionReserver`, `account_balancing.go`), and every resolution
 claims a slot in it.
 
 1. **Occupancy is counted for every account, and the cap is enforced only
@@ -442,7 +442,7 @@ claims a slot in it.
    conditionally on the live count it selected by (`ExpectLive`). If another
    claim moved that count, the claim is refused with
    `AccountSessionCountChangedError`, and the resolver selects again on the new
-   counts, up to `maxClaimAttempts` (8, `account_resolver.go:210`). The final
+   counts, up to `maxClaimAttempts` (8, `account_resolver.go`). The final
    attempt claims unconditionally, with the cap still enforced. A burst of N
    resolutions converges within N attempts and spreads across the pool. A
    pinned account has nothing to re-select to and is claimed unconditionally.
@@ -455,7 +455,7 @@ claims a slot in it.
    resolver gives the slot back. If the spawn fails, the ACP backend does
    (`AccountReservationReleaser`). A reservation that is neither named nor
    released expires after `AccountSessionReservationTTL` (15 minutes,
-   `account_balancing.go:188`).
+   `account_balancing.go`).
 
 A **worker daemon** selects its account itself, so it reserves against the
 control plane's table rather than one of its own; a per-host table would let
@@ -475,7 +475,7 @@ does not refuse its own resume. The field stays on the control plane.
 ### The expiry buffer
 
 A new session is not started on a credential that expires within
-`AccountCredentialExpiryBuffer` (2 minutes, `account_balancing.go:59`). This
+`AccountCredentialExpiryBuffer` (2 minutes, `account_balancing.go`). This
 applies only to credentials QuicBaaS cannot renew: a static token with a
 declared expiry. An `oauth2` account is renewed at resolve, and an account with
 no recorded expiry is unaffected.
@@ -487,7 +487,7 @@ resume, which carries `ReplacesSessionID`, is exempt.
 ### When the whole pool is unavailable
 
 The whole pool can be found unavailable in two places, and both report through
-`reportAccountPoolExhausted` (`account_pool_exhaustion.go:92`):
+`reportAccountPoolExhausted` (`account_pool_exhaustion.go`):
 
 - **At spawn**: a resolution that finds every candidate on a limit hold
   (`AccountsCoolingDownError`), at its cap (`AccountsSaturatedError`), or spent
@@ -543,7 +543,7 @@ the account service the same `AccountTokenManager` the in-process resolver
 uses, so an `oauth2` account is renewed on the side that owns its refresh token
 before the envelope is released. Without that wiring the release verb fails
 closed with `503`. On the daemon, `cmd/quicbaas/fleet_serve.go` composes the
-resolver with `agent.NewAccountPool` over the daemon's control-plane client and
+resolver with `fleet.NewAccountPool` over the daemon's control-plane client and
 token source, and `Runtime.SetAccountResolver` attaches it to every ACP backend
 the daemon serves. A daemon with no resolver refuses every pooled spawn with
 `account: resolver not configured`.
@@ -605,7 +605,7 @@ delivery stays authorized without renewal, so the two cannot fight:
 
 Delivery grants are renewable with **no renewal cap**. The bound that matters
 is the session's conclusion, which revokes outright. `DefaultAccountDeliveryTTL`
-is one hour (`account_lease.go:88`, configured as
+is one hour (`account_lease.go`, configured as
 `orchestration.account_delivery_ttl`), the backstop for a session whose
 conclusion never ran because its node was destroyed.
 
@@ -800,7 +800,7 @@ context overflow would walk the whole pool through the same failure. Retry
 hints (`retry-after` in seconds, milliseconds or HTTP date, and epoch
 `resets_at` / `rate_limit_reset`) are clamped to `(0, MaxAccountLimitBackoff]`
 (24h). With no hint, `DefaultAccountLimitBackoff` (5h) applies
-(`account_limit_classifier.go:73,78`). The matched evidence is stored on
+(`account_limit_classifier.go`). The matched evidence is stored on
 `last_error` after redaction, so a provider that echoes the presented token
 cannot turn a metadata record into a copy of the credential.
 
@@ -827,7 +827,7 @@ the verdict crosses the daemon wire as `provider_auth_rejected` and
 When the control plane sees the verdict (`errorOnAccountAuthRejection`), it
 puts the account in `error` with a `last_error` that begins `re-login needed:`,
 and returns `TurnAccountAuthRejectedError` (`ErrAccountAuthRejected`,
-`account_auth_rejection.go:175`). Downstream:
+`account_auth_rejection.go`). Downstream:
 
 - the SDLC worker rolls its session onto another account, once per account,
   audited `class=account_auth_rejected`;
@@ -849,11 +849,11 @@ Rotation is authorized per session, and a deliberate pin is honored:
 `account_allow` is an additive filter, never a source: an ID the tenant does
 not own is not a candidate. The policy is persisted on `SessionRecord`
 (`AccountAuto`, `AccountAllow`), and `SessionRecord.CanRotateAccount()`
-(`session_store.go:378`) is the single place the decision is made. Remote
+(`session_store.go`) is the single place the decision is made. Remote
 sessions are rotated by the daemon that owns them.
 
 `agentServiceImpl.RotateSessionAccount`
-(`orchestrator_account_rotation.go:333`) runs under the same keyed lock as
+(`orchestrator_account_rotation.go`) runs under the same keyed lock as
 resume. It holds the outgoing account, selects a replacement with the outgoing
 account excluded outright, and puts the session back in service by the
 cheapest mechanism:
@@ -889,7 +889,7 @@ uncharged until the first hold lifts. The runner's side is in
 `SessionRecord.AccountHistory`, a sequence of segments
 (`AccountAssignment{AccountID, Strategy, From, To, Reason}`) opened and closed
 together with the scalar by `SessionRecord.OpenAccountSegment`
-(`session_store.go:444`). Turns are attributed per segment: the in-memory
+(`session_store.go`). Turns are attributed per segment: the in-memory
 record's account ID is an atomic that rotation updates at the moment the move
 commits, so no account is billed for another's tokens.
 
@@ -1003,7 +1003,8 @@ expired record whose turn is in neither, an unrecorded record not yet expired,
 and a record that cannot be read refuse the account's turns on every node.
 Nothing is reclaimed by age.
 
-Owner decision (2026-12-03): "cross-node admission is in scope: recovery data persisted, any node reconciles, fail closed."
+The rule: admission across nodes persists its recovery data, any node can
+reconcile it, and it fails closed.
 
 The **attribution plane** is the chain, so a roll-up at any level is a prefix
 scan of that level's subtree. The four **quota planes** are keyed by account,
@@ -1028,7 +1029,7 @@ sentinel.
 ### Where a turn becomes an entry
 
 There is one site: `agentServiceImpl.recordTurnUsage`
-(`turn_usage_recorder.go:124`), called from `runPromptTurn`. It writes the
+(`turn_usage_recorder.go`), called from `runPromptTurn`. It writes the
 counters and the ledger together, so a turn is in both or in neither.
 
 - The **turn identity** is minted when the turn is planned (`planPromptTurn`),
@@ -1116,7 +1117,7 @@ by the same comparison (`evaluateWindows`) over its own quota plane:
 | Spender | Where the limits live | Measured over | Enforced |
 | --- | --- | --- | --- |
 | Account | `Account.Spend.Quota`, with the breaker | The account's pooled turns | A candidate filter in selection, and at credential release |
-| Agent | `Agent.Spend` ([../software-factory/agents.md](../software-factory/agents.md#spend-limits)) | Every turn of every session that ran as the Agent | At spawn: a pool passes over it; named alone it is refused (`AgentSpendExhaustedError`) |
+| Agent | `Agent.Spend` ([../software-factory/agents.md](../software-factory/engineering.md#spend-limits)) | Every turn of every session that ran as the Agent | At spawn: a pool passes over it; named alone it is refused (`AgentSpendExhaustedError`) |
 | Project | `Project.Spend` | Every turn charged to the project, pooled and local | Admission defers the project (`project_spend`) |
 | Tenant | `TenantSpendPolicy`, at `orch/spendpolicy/{tenant}` | Every turn charged to the tenant | Admission defers every project of the tenant (`tenant_spend`) |
 
@@ -1181,9 +1182,9 @@ session is reconstituted or the backend runs.
 A project's and a tenant's limits cannot be enforced at release, because no
 single account carries them. They are enforced at **admission**, which is the
 fourth input the dispatcher asks every sweep (see
-[../software-factory/admission-and-readiness.md](../software-factory/admission-and-readiness.md#the-four-inputs)).
+[../software-factory/admission-and-readiness.md](../software-factory/architecture.md#the-four-inputs)).
 
-`ScopeSpend` (`admission_spend.go:132`) asks the tenant first, because the
+`ScopeSpend` (`admission_spend.go`) asks the tenant first, because the
 tenant's limits stop every project it owns and so explain the most. Only when
 the tenant admits does it ask the project. Limits that meter nothing admit
 without reading the ledger. A spent window **defers** the project with a typed
@@ -1200,7 +1201,7 @@ counter `quicbaas_factory_spend_deferrals_total{tenant,project,axis,reason}`
 resource, action `spend_deferred`, resource ID
 `{project}/{axis}/{reason}/{window}`), and a warning log line. A window that
 could not be summed fails closed with `AdmissionUndecidableError`. The reader
-is wired in `pkg/server/lifecycle_orchestration.go:618`.
+is wired in `pkg/server/lifecycle_orchestration.go`.
 
 A tenant-level spend report carries the tenant's own windows, and a
 project-level report the project's (`scope_policy_status`, `scope_windows`),
@@ -1216,7 +1217,7 @@ failure.
 The one non-derived decision is which host gets the half-open trial. That is a
 guarded create on `orch/costprobe/{tenant}/{account}`, released by a guarded
 delete. At the spawn gate, the trial's only release is its TTL
-(`spendProbeTTL`, one minute, `account_spend_authority.go:69`), because a
+(`spendProbeTTL`, one minute, `account_spend_authority.go`), because a
 spawned session's outcome reaches the ledger rather than the gate.
 
 ### Fail closed, never with a number
@@ -1294,7 +1295,7 @@ dollars = kWh × electricity_price_per_kwh
 
 **Runtime cost settings.** The rate and per-engine draws are also settable per
 tenant while the node runs, stored at `orch/costsettings/{tenant}`
-(`CostSettings`, `cost_settings.go:48`), and they beat the configuration. A
+(`CostSettings`, `cost_settings.go`), and they beat the configuration. A
 replace replaces everything; an absent rate or engine inherits the
 configuration. The surfaces are in [api.md](api.md#cost-settings).
 
@@ -1319,7 +1320,8 @@ tenant-scoped, under `fleet.device.power_watts`, `.utilization`,
 `device` and `provenance` (`pkg/fleetregistry/telemetry.go`). A storage failure is logged
 and never marks a node dead. Every `fleet.device.*` series carries a retention
 policy of `orchestration.pricing.telemetry_retention` (14 days by default,
-`fleet_telemetry_series.go`). Expiring points is the time-series engine's job.
+`pkg/server/fleet_telemetry_series.go`). Expiring points is the time-series
+engine's job.
 
 `orchestration.pricing.engine_devices` binds an engine to a device class; there
 is no default binding. A turn's window is `[occurred_at − duration,
@@ -1352,7 +1354,7 @@ turns and turns under `unknown` stay unpriced.
 ### Billing
 
 How an account is billed is a fact about the account (`Account.Billing`,
-`account_billing.go:92`):
+`account_billing.go`):
 
 | Account billing | A turn's `billed_micros` |
 | --- | --- |
@@ -1385,7 +1387,7 @@ scopes read their quota planes, one scan per hourly bucket the range overlaps.
 
 **Subscription fees.** A tenant-level report pro-rates every fee-carrying
 subscription over the range: `AccountBilling.FeeShare`
-(`account_billing.go:136`) is `monthly_fee_micros × range / 30.436875 days`,
+(`account_billing.go`) is `monthly_fee_micros × range / 30.436875 days`,
 rounded down. Each share starts no earlier than the account's registration, and
 an idle subscription is listed beside its fee. An unranged report shares fees
 from the first recorded turn to now. The shares are summed as
@@ -1434,7 +1436,7 @@ concluded. The job envelope, runners and dispatcher are described in
 
 ### The lease
 
-Every job a service runs holds a **JobLease** (`job_lease.go:91`) before its
+Every job a service runs holds a **JobLease** (`job_lease.go`) before its
 first session is spawned:
 
 ```
@@ -1461,7 +1463,7 @@ type JobLease struct {
 
 **Admission.** A contender takes a held lease only when the holder released,
 the holder's generation is lower, or the holder's heartbeat is older than the
-TTL (`jobLeaseAdmits`, `job_lease.go:342`). A job re-acquiring its own lease at
+TTL (`jobLeaseAdmits`, `job_lease.go`). A job re-acquiring its own lease at
 its own generation is admitted; that is resumption after a restart. Anything
 else is declined with `JobLeaseTakenError{HeldBy, HeldByJobID, Generation}`.
 
@@ -1477,7 +1479,7 @@ an acquire that would put a project over `Project.Quotas.MaxConcurrency` with
 `ProjectCapacityExceededError{Live, Limit, RetryAt}`. Live means unreleased and
 heartbeating within the TTL. The fleet and backend capacity checks wrap it the
 same way; see
-[../software-factory/admission-and-readiness.md](../software-factory/admission-and-readiness.md).
+[../software-factory/admission-and-readiness.md](../software-factory/architecture.md#admission-and-readiness).
 
 **Off the budget.** A lease with `OffBudget` set is outside `MaxConcurrency` in
 both directions: admitted while the budget is full, and not filling it. A runner
@@ -1485,8 +1487,8 @@ declares it through `JobLeasePolicy.OffProjectBudget`; the `review` runner does,
 so a project at `max_concurrency: 1` can still review its own pull requests.
 The flags are on the record, because the budget has three readers: the capacity
 store, the task dispatcher and the task-source poller. All three answer through
-`JobLease.CountsAgainstBudget(now, ttl)` (`job_lease.go:215`); the schedulers
-use `CountLiveJobLeases` (`task_dispatcher.go:971`), which is a budget count, not
+`JobLease.CountsAgainstBudget(now, ttl)` (`job_lease.go`); the schedulers
+use `CountLiveJobLeases` (`task_dispatcher.go`), which is a budget count, not
 a job count.
 
 **Off the budget, per state.** A runner whose jobs hold a worker slot in some
@@ -1496,7 +1498,7 @@ states and not others declares the difference with
 `JobRun.SetState` moves the lease with `JobLeaseStore.Rebudget`, rewriting
 `OffBudget` and `AwaitingSlot` and heartbeating in the same write. A move off
 the budget is never refused. A move back on is counted against
-`JobLease.HoldsSlot` (`job_lease.go:231`). When the project is full, the job
+`JobLease.HoldsSlot` (`job_lease.go`). When the project is full, the job
 **waits** in the state it is leaving and marks its lease `AwaitingSlot`, which
 `CountsAgainstBudget` counts, so new work cannot take the slot first. The move
 is retried every TTL/3. A budget write that answers an error leaves the run's
@@ -1507,15 +1509,15 @@ arbiter.
 **Dormant.** The same move marks the lease `Dormant`: a job in an off-budget
 state of such a runner runs no worker, and the sdlc runner closes its container
 on entry to `reviewing`. The fleet and backend checks count
-`JobLease.ClaimsWorker` (`job_lease.go:255`), so a dormant job is off both.
+`JobLease.ClaimsWorker` (`job_lease.go`), so a dormant job is off both.
 Their `Rebudget` admits a dormant job waking, counted against `HoldsWorker`
-(`job_lease.go:241`), and a refusal makes the round wait. A review or triage job
+(`job_lease.go`), and a refusal makes the round wait. A review or triage job
 is off the budget for its whole life and is never dormant.
 
 **Subject.** A lease is named after the work it holds: the task's source
 reference for task-bound work, otherwise whatever `JobLeasePolicy.LeaseSubject`
 answers. Without a policy, a job bound to no task is leased by its own id. See
-[../orchestration/job-runners.md](../orchestration/job-runners.md).
+[../orchestration/job-runners.md](../orchestration/engineering.md#job-runners).
 
 **Heartbeat.** The envelope heartbeats on every state transition and on a
 ticker at TTL/3, started when the lease is acquired and stopped by
@@ -1544,7 +1546,7 @@ holder, rather than as a failed job minutes later.
 
 A job bound to a task concludes the task **synchronously**, on the goroutine
 that ran the loop, immediately after `Run` returns
-(`agentServiceImpl.concludeAttempt`, `task_attempt.go:1183`). The task is
+(`agentServiceImpl.concludeAttempt`, `task_attempt.go`). The task is
 written once through compare-and-swap on `Task.Version`; a conflict re-reads
 and re-derives, so a concurrent block, readmit or artifact write survives.
 
@@ -1563,8 +1565,8 @@ report about the same job is refused with `AttemptConcludedError`.
 | `accounts_spent` | `AccountsSpentError` | Refunded, requeued at `AvailableAt` (clamped to 24h); never counts toward the park bound |
 | `account_limited`, `account_auth_rejected` | A pinned held account; a rejected login | Refunded, requeued |
 | `project_capacity_exceeded` | `ProjectCapacityExceededError` | Refunded, requeued at `RetryAt` |
-| `forge_unreachable` | An error unwrapping to `ErrForgeUnreachable` (`task_attempt.go:216`): a forge call unanswered after the adapter's retries and reconciliation ([../sdlc/architecture.md](../sdlc/architecture.md#forge-transport-deadlines-retries-and-unanswered-writes)) | Refunded, requeued (bounded) |
-| `agent_interrupted` | An error unwrapping to `ErrAgentInterrupted` (`FaultAgentInterrupted`, `task_attempt.go:208`): a worker turn whose Prompt the fleet node stopped serving, or a container stream that closed with no exit of the worker's own | Refunded, requeued (bounded); never charged |
+| `forge_unreachable` | An error unwrapping to `ErrForgeUnreachable` (`task_attempt.go`): a forge call unanswered after the adapter's retries and reconciliation ([../sdlc/architecture.md](../sdlc/architecture.md#forge-transport-deadlines-retries-and-unanswered-writes)) | Refunded, requeued (bounded) |
+| `agent_interrupted` | An error unwrapping to `ErrAgentInterrupted` (`FaultAgentInterrupted`, `task_attempt.go`): a worker turn whose Prompt the fleet node stopped serving, or a container stream that closed with no exit of the worker's own | Refunded, requeued (bounded); never charged |
 | `consumption_pending` | An error unwrapping to `ErrConsumptionPending` (`ConsumptionPendingError`): a turn refused because an earlier turn's consumption is not yet in the ledger | Refunded, requeued (bounded); never charged |
 | `spend_check_unavailable` | An error unwrapping to `ErrSpendCheckUnavailable` (`SpendCheckUnavailableError`): a turn refused because the account record or the spend ledger could not be read | Refunded, requeued (bounded); never charged |
 | `no_provider_account`, `no_account_resolver`, `account_credential_missing`, `account_refresher_missing` | Resolver errors | Refunded, **blocked** for a human |
@@ -1574,10 +1576,10 @@ report about the same job is refused with `AttemptConcludedError`.
 | `""` | Any other failure | Charged; requeued, or `failed` with `Result.Metadata["reason"]="budget_exhausted"` |
 
 The full set of resolver classes is `resolverFaultClasses`
-(`task_attempt.go:359`).
+(`task_attempt.go`).
 
-**The budget.** `Task.ChargedAttempts()` (`task_attempt.go:943`) is `Attempts -
-EnvironmentFaults`. `Task.BudgetExhausted()` (`task_attempt.go:962`) compares
+**The budget.** `Task.ChargedAttempts()` (`task_attempt.go`) is `Attempts -
+EnvironmentFaults`. `Task.BudgetExhausted()` (`task_attempt.go`) compares
 it to `AttemptBudget`, which defaults to `DefaultAttemptBudget` (3).
 `Task.Deferred(now)` reads `RetryNotBefore`. Three consecutive environmental
 faults (`MaxConsecutiveEnvironmentFaults`, 3) block the task and charge the
@@ -1613,8 +1615,8 @@ before it can be reached.
 The classes above are read off a typed error on the dispatch path. A second
 family arrives by a different door: a judgement a runner makes while it holds
 the job, carried on `BlockReason.FaultClass` through `JobRun.Park(kind, reason,
-faultClass)` (`job_run.go:1308`). There are six classes
-(`operatorFaultClasses`, `task_attempt.go:322`):
+faultClass)` (`job_run.go`). There are six classes
+(`operatorFaultClasses`, `task_attempt.go`):
 
 | Class | Proved by | Accounting |
 | --- | --- | --- |
@@ -1632,18 +1634,18 @@ task after the repair and the issue comment names the cause; and the daemon's
 log attributes the fault to the factory rather than to the work.
 
 **An unrecognized class is charged.** `OperatorFaultClass`
-(`task_attempt.go:352`) answers false for anything outside the six, and
+(`task_attempt.go`) answers false for anything outside the six, and
 `JobRun.Park` drops such a class while keeping the park. Reading a genuine
 failure as infrastructure would refund every attempt of a broken change.
 
-**A question is refunded.** `ParkAwaitsAnAnswer` (`task_attempt.go:340`)
+**A question is refunded.** `ParkAwaitsAnAnswer` (`task_attempt.go`)
 refunds a `needs_info` park, because the work is waiting on an answer, not
 failing. Every other unclassified park, such as an owner's decision, a spent
 review budget or a repeated prompt, is charged.
 
 ### Reading the attempt history back
 
-`Task.AttemptHistory()` (`task_attempt.go:1535`) names every job that ran the
+`Task.AttemptHistory()` (`task_attempt.go`) names every job that ran the
 task.
 
 **The narrowing is the server's.** `ListJobs(ctx, tenantID, *JobFilter)`
@@ -1668,7 +1670,7 @@ tenant whose barrier may by then be sealed.
 
 The two scopes differ only in whether they impose a deadline. `jobRecordOp`
 covers one record and is bounded by `jobRecordTimeout` (5 s,
-`orchestrator.go:4472`). `jobRecordScope(ctx)` covers the two scans, drops the
+`orchestrator.go`). `jobRecordScope(ctx)` covers the two scans, drops the
 context's values and adds no deadline of its own, so a deadline-less listing is
 never truncated by a fallback ceiling. Cancellation is forwarded in both. A
 record written with no tenant files under the system tenant.
@@ -1676,10 +1678,10 @@ record written with no tenant files under the system tenant.
 ### The reaper and the stall detector
 
 Both run from the server on the heartbeat cadence (TTL/3) through
-`agentServiceImpl.Sweep` (`job_admission.go:294`), and both are no-ops when
+`agentServiceImpl.Sweep` (`job_admission.go`), and both are no-ops when
 nothing is bound.
 
-**Reaper** (`NewJobReaper`, `job_reaper.go:137`) scans every unreleased lease.
+**Reaper** (`NewJobReaper`, `job_reaper.go`) scans every unreleased lease.
 A lease whose heartbeat is older than the TTL and whose job is not running in
 this process is a death: the persisted `JobStatus` is marked `failed` /
 `abandoned`, the task is concluded through `concludeAttempt`, and the lease is
@@ -1687,7 +1689,7 @@ released. A late heartbeat on a job running here is `run_live` and untouched. A
 dead lease with no task, or whose task has moved past the job, is `orphaned`
 and released.
 
-**Stall detector** (`NewJobStallDetector`, `job_stall.go:292`) examines this
+**Stall detector** (`NewJobStallDetector`, `job_stall.go`) examines this
 node's running, task-bound loops against per-state bounds
 (`orchestration.idle_thresholds`, defaults in `DefaultJobIdleThresholds`).
 Whether a state is session-backed is the job's own runner's declaration when
@@ -1697,7 +1699,7 @@ asked whether any of its `SessionIDs` is still addressable through
 concluded as a charged failure. A job past its bound in any other state, or
 with an addressable session, is reported once per threshold period and left
 running. A session whose state cannot be read concludes nothing. The detector
-validates operator thresholds against `KnownJobStates()` (`job_runner.go:347`)
+validates operator thresholds against `KnownJobStates()` (`job_runner.go`)
 through `JobIdleThresholdsFrom`, so a state any registered runner declares can
 be configured.
 
@@ -1754,7 +1756,7 @@ a job and before the first thing that closes a store.
 1. marks the service draining, so a job launched from here on is refused with
    `ServiceShuttingDownError`;
 2. waits for every launched job goroutine, then every asynchronous turn, within
-   one window (`DefaultShutdownDrainTimeout`, 10 s, `shutdown.go:30`, or the
+   one window (`DefaultShutdownDrainTimeout`, 10 s, `shutdown.go`, or the
    caller's deadline);
 3. returns `DrainTimeoutError` naming what it left running when the window
    closes first.
