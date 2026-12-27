@@ -32,9 +32,10 @@
 // sdk/go (the exported-API diff, slice 2 of #3527), the native descriptor and
 // the iac-contract read-back (slice 4 of #3527, after rows native-descriptor
 // and iac-contract, #3524), the OpenAPI document (row openapi-generated,
-// #3551), the CRI, which tracks upstream (row kubernetes-cri, #3543), and
-// policy documents. A surface is not listed without a guard: the gate would
-// have nothing to run for it.
+// #3551), the CRI, which tracks upstream (row kubernetes-cri, #3543), policy
+// documents, and the configuration keys, permission names, error codes, audit
+// record names and metric names (slice 7 of #3527). A surface is not listed
+// without a guard: the gate would have nothing to run for it.
 package publicsurface
 
 import "slices"
@@ -103,9 +104,7 @@ type Contract struct {
 	Name string
 	// Description says what the contract covers.
 	Description string
-	// Level is preview or stable. A contract moves to stable when the
-	// reference plugin and one independent plugin have passed two releases
-	// unchanged.
+	// Level is preview or stable. Every contract of version 1 is stable.
 	Level Level
 	// Guards check the contract; the plugin rows add them.
 	Guards []Guard
@@ -146,25 +145,26 @@ var surfaces = []Surface{
 }
 
 // contracts is the table Contracts returns a copy of, at the levels version 1
-// ships them at.
+// ships them at: every one of them is stable.
 var contracts = []Contract{
 	{Name: "plugin-namespace-rules", Description: "the plugin namespace rules", Level: Stable},
 	{Name: "unit-runtime", Description: "the unit runtime contract", Level: Stable},
 	{Name: "change-feed-semantics", Description: "the change-feed semantics", Level: Stable},
 	{Name: "manifest-permission-vocabulary", Description: "the permission vocabulary a manifest requests", Level: Stable},
 	{Name: "plugin-host-api", Description: "the host API a plugin calls (sdk/go)", Level: Stable},
-	{Name: "plugin-manifest-schema", Description: "the plugin manifest schema", Level: Preview},
-	{Name: "extension-host-protocol", Description: "the extension host protocol", Level: Preview},
-	{Name: "call-context", Description: "the call context of the extension host protocol", Level: Preview},
-	{Name: "kind-registration", Description: "kind registration", Level: Preview},
-	{Name: "package-format", Description: "the package format", Level: Preview},
-	{Name: "signature-chain", Description: "the package signature chain", Level: Preview},
-	{Name: "admission-policy-kind", Description: "the admission policy kind", Level: Preview},
-	{Name: "grant-policy-kind", Description: "the grant policy kind", Level: Preview},
-	{Name: "provider-contracts", Description: "the provider contracts", Level: Preview},
-	{Name: "mcp-tool-records", Description: "the MCP tool records", Level: Preview},
-	{Name: "command-table-records", Description: "the command-table records", Level: Preview},
-	{Name: "catalog-records", Description: "the catalog records", Level: Preview},
+	{Name: "plugin-manifest-schema", Description: "the plugin manifest schema", Level: Stable},
+	{Name: "extension-host-protocol", Description: "the extension host protocol", Level: Stable},
+	{Name: "call-context", Description: "the call context of the extension host protocol", Level: Stable},
+	{Name: "kind-registration", Description: "kind registration", Level: Stable},
+	{Name: "package-format", Description: "the package format", Level: Stable},
+	{Name: "signature-chain", Description: "the package signature chain", Level: Stable},
+	{Name: "grant-record", Description: "the record of the permissions a plugin is granted", Level: Stable},
+	{Name: "admission-policy-kind", Description: "the admission policy kind", Level: Stable},
+	{Name: "grant-policy-kind", Description: "the grant policy kind", Level: Stable},
+	{Name: "provider-contracts", Description: "the provider contracts", Level: Stable},
+	{Name: "mcp-tool-records", Description: "the MCP tool records", Level: Stable},
+	{Name: "command-table-records", Description: "the command-table records", Level: Stable},
+	{Name: "catalog-records", Description: "the catalog records", Level: Stable},
 }
 
 // Surfaces returns the public surfaces. The slice and its entries are the

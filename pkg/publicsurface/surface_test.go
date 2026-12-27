@@ -182,7 +182,7 @@ func TestSurfaces_VersionsMatchWhatIsServed(t *testing.T) {
 }
 
 // TestContracts_LevelsAtVersion1 checks every extension contract against the
-// level SPEC row public-surface-stability gives it at version 1.
+// level SPEC row public-surface-stability gives it at version 1: all are stable.
 func TestContracts_LevelsAtVersion1(t *testing.T) {
 	want := map[string]Level{
 		"plugin-namespace-rules":         Stable,
@@ -190,18 +190,19 @@ func TestContracts_LevelsAtVersion1(t *testing.T) {
 		"change-feed-semantics":          Stable,
 		"manifest-permission-vocabulary": Stable,
 		"plugin-host-api":                Stable,
-		"plugin-manifest-schema":         Preview,
-		"extension-host-protocol":        Preview,
-		"call-context":                   Preview,
-		"kind-registration":              Preview,
-		"package-format":                 Preview,
-		"signature-chain":                Preview,
-		"admission-policy-kind":          Preview,
-		"grant-policy-kind":              Preview,
-		"provider-contracts":             Preview,
-		"mcp-tool-records":               Preview,
-		"command-table-records":          Preview,
-		"catalog-records":                Preview,
+		"plugin-manifest-schema":         Stable,
+		"extension-host-protocol":        Stable,
+		"call-context":                   Stable,
+		"kind-registration":              Stable,
+		"package-format":                 Stable,
+		"signature-chain":                Stable,
+		"grant-record":                   Stable,
+		"admission-policy-kind":          Stable,
+		"grant-policy-kind":              Stable,
+		"provider-contracts":             Stable,
+		"mcp-tool-records":               Stable,
+		"command-table-records":          Stable,
+		"catalog-records":                Stable,
 	}
 	got := map[string]Level{}
 	for _, c := range Contracts() {
@@ -257,7 +258,7 @@ func TestTable_CallersCannotChangeIt(t *testing.T) {
 	}
 	c := Contracts()
 	c[0].Level = Preview
-	if Contracts()[0].Level == Preview {
+	if Contracts()[0].Level != Stable {
 		t.Fatal("editing the result of Contracts() changed the table")
 	}
 }
