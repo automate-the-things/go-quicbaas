@@ -46,7 +46,8 @@ curl -X POST https://kms.example.com:8443/api/v1/messaging/publish/orders \
 The channel must exist. A channel name has 1 to 256 characters: letters, digits
 and `_ - . / : *`.
 
-To send only what changed, give both states:
+To send only what changed, give both states. The server compares them field by
+field over REST and MCP; over gRPC it sends the whole new state as one change:
 
 ```bash
 quicbaas msg publish-delta orders \
@@ -64,7 +65,8 @@ Receiving needs two gRPC calls:
    stream.
 
 Read the stream without long pauses. A subscriber that falls behind by more than
-its buffer is disconnected, and must subscribe again.
+its buffer is disconnected, and must subscribe again. The server does not say so:
+the stream stays open and brings no more messages.
 
 REST, the MCP tools, the command line and the SDK can create a subscription but
 cannot receive its messages. In a cluster, subscribe on the same server that the
@@ -82,7 +84,7 @@ coding tool. It does not use messaging channels.
 |--------------|-----|
 | "messaging notification service is not configured" (501) | `messaging.enabled` is `false` |
 | "channel not found" on publish | Create the channel, or subscribe to it first |
-| The stream ends by itself | The subscriber was too slow, or the channel was deleted |
+| The stream stays open but brings no more messages | The subscriber was too slow, the subscription was removed or the channel was deleted. Subscribe again |
 | Persistence, time-to-live or filters change nothing | These options are accepted but have no effect: see [architecture.md](architecture.md#settings-without-an-effect) |
 
 ## Related
