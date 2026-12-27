@@ -136,8 +136,9 @@ func (h *IAMHandler) BeginMFAEnrollment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// Enrolling another account's second factor hands out its TOTP secret:
-	// that keeps the tenant-admin grant (owner ruling 361c).
-	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+	// that keeps the tenant-admin grant (owner ruling 361c), tenants:delete:
+	// tenants:create is cross-scope, held by no tenant identity.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
 		return
 	}
 
@@ -205,9 +206,9 @@ func (h *IAMHandler) CompleteMFAEnrollment(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	// Completing another account's enrollment keeps the tenant-admin grant
-	// (owner ruling 361c).
-	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "create") {
+	// Completing another account's enrollment keeps the tenant-admin grant,
+	// tenants:delete (owner ruling 361c).
+	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "delete") {
 		return
 	}
 
@@ -387,7 +388,7 @@ func (h *IAMHandler) BeginMFAChallenge(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
 		return
 	}
 
@@ -443,7 +444,7 @@ func (h *IAMHandler) VerifyMFAChallenge(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "create") {
+	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "delete") {
 		return
 	}
 
