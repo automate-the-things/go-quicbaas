@@ -635,9 +635,11 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.v1.QuicBaaS/IntrospectToken": {"user_authfactors", "login"},
 
 	// ---- quicbaas.v1.QuicBaaS: time-series ----
-	"/quicbaas.v1.QuicBaaS/Aggregate":            {"timeseries", "aggregate"},
-	"/quicbaas.v1.QuicBaaS/TimeSeriesQuery":      {"timeseries", "query"},
-	"/quicbaas.v1.QuicBaaS/TSQuery":              {"timeseries", "query"},
+	// Each verb asks the permission of the go-qrdb call it ends in. Aggregate
+	// and TimeSeriesQuery compute over a key-value scan, which is kv:range.
+	"/quicbaas.v1.QuicBaaS/Aggregate":            {"kv", "range"},
+	"/quicbaas.v1.QuicBaaS/TimeSeriesQuery":      {"kv", "range"},
+	"/quicbaas.v1.QuicBaaS/TSQuery":              {"timeseries", "rich_query"},
 	"/quicbaas.v1.QuicBaaS/TSGetRetentionPolicy": {"timeseries", "get_retention"},
 	"/quicbaas.v1.QuicBaaS/TSListMetrics":        {"timeseries", "list_metrics"},
 	"/quicbaas.v1.QuicBaaS/TSWritePoint":         {"timeseries", "write_point"},
