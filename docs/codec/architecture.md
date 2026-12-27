@@ -21,13 +21,13 @@ client ──(transport encoding)──▶ go-quicbaas API ──(Go values)─�
 
 - **Transport encoding** is fixed by each transport, not by a codec setting:
   JSON bodies on REST and QUIC, Protocol Buffers on gRPC and the Unix socket,
-  JSON-RPC on MCP, and no encoding at all in embedded mode (`api.md`).
+  JSON-RPC on MCP, and no encoding at all in embedded mode.
 - **Storage encoding** is go-qrdb's concern from the moment a Go value enters
   `sdk/go`.
 
 ## What go-quicbaas does not have
 
-- No codec service, SDK client or CLI command (`api.md`).
+- No codec service, SDK client or CLI command.
 - No `codec:` configuration block: `config.Config` has no `Codec` field and
   `sdk/go` exports no `CodecConfig`.
 - No codec negotiation on REST: no `Accept`-driven codec selection, no
