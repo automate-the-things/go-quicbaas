@@ -19,11 +19,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/version"
 )
+
+// variantDockerfiles is every worker image variant this package builds.
+var variantDockerfiles = []string{
+	"go-trusted-platform.Dockerfile",
+	"go-xkms.Dockerfile",
+	"trusted-firmware.Dockerfile",
+}
 
 // variantFixedPackageFloors is every package the variant vulnerability scan
 // flagged with a Debian security fix, at its fixed version. Each variant
@@ -61,7 +69,7 @@ func readVariantDockerfile(t *testing.T, name string) string {
 // upgrades the base image's packages in its own apt RUN, and fails its build
 // when a package the scan flagged is still below its fixed version.
 func TestVariantDockerfiles_UpgradeAndCheckFixedPackages(t *testing.T) {
-	for _, name := range []string{"go-xkms.Dockerfile", "trusted-firmware.Dockerfile"} {
+	for _, name := range variantDockerfiles {
 		t.Run(name, func(t *testing.T) {
 			dockerfile := readVariantDockerfile(t, name)
 			updateAt := strings.Index(dockerfile, " update \\")
@@ -150,7 +158,7 @@ func TestVariantDockerfiles_FloorCheckRejectsBelowFloor(t *testing.T) {
 		}
 		return installed
 	}
-	for _, name := range []string{"go-xkms.Dockerfile", "trusted-firmware.Dockerfile"} {
+	for _, name := range variantDockerfiles {
 		t.Run(name, func(t *testing.T) {
 			script := variantFloorCheckScript(t, readVariantDockerfile(t, name))
 			for _, pass := range []struct {
@@ -186,6 +194,136 @@ func TestVariantDockerfiles_FloorCheckRejectsBelowFloor(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestVariantDockerfiles_ListIsTheDirectory proves the list the variant tests
+// range over names every variants/*.Dockerfile, so none escapes them.
+func TestVariantDockerfiles_ListIsTheDirectory(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("variants", "*.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, path := range paths {
+		names = append(names, filepath.Base(path))
+	}
+	slices.Sort(names)
+	if want := slices.Sorted(slices.Values(variantDockerfiles)); !slices.Equal(names, want) {
+		t.Errorf("variants/ holds %q, but variantDockerfiles lists %q", names, want)
+	}
+}
+
+// variantToolsLayerPackages is every package of the tools layer the
+// go-trusted-platform and trusted-firmware variants share.
+var variantToolsLayerPackages = strings.Fields(`
+	file cpio zstd lz4 lzop libarchive-tools 7zip zip xxd xorriso syslinux-utils
+	qemu-utils parted fdisk gdisk dosfstools e2fsprogs mtools squashfs-tools
+	swtpm swtpm-tools tpm2-tools device-tree-compiler sbsigntool wget fakeroot
+	busybox kmod bison flex bc cmake ninja-build gnupg uuid-runtime iproute2
+	netcat-openbsd bind9-dnsutils chrpath diffstat gawk socat gcc-avr
+	binutils-avr avr-libc simavr gcovr qemu-system-arm qemu-system-misc
+	qemu-system-x86`)
+
+// variantToolsLayerTools is every command the tools layer's build check looks
+// for.
+var variantToolsLayerTools = strings.Fields(`
+	file cpio zstd lz4 lzop bsdtar 7z zip xxd xorriso isohybrid
+	qemu-img parted sfdisk sgdisk mkfs.vfat mkfs.ext4 mcopy mksquashfs
+	swtpm swtpm_setup tpm2_getcap dtc sbsign wget fakeroot busybox depmod
+	bison flex bc cmake ninja gpg uuidgen ip nc dig chrpath diffstat gawk
+	socat avr-gcc avr-objcopy simavr gcovr qemu-system-aarch64
+	qemu-system-avr qemu-system-x86_64`)
+
+// variantToolCheckLoop cuts the `for tool in ... done` loop out of a variant
+// Dockerfile, and fails unless the avr-libc header check follows it.
+func variantToolCheckLoop(t *testing.T, dockerfile string) string {
+	t.Helper()
+	start := strings.Index(dockerfile, "for tool in")
+	if start == -1 {
+		t.Fatal("the Dockerfile has no `for tool in` loop")
+	}
+	loop, rest, found := strings.Cut(dockerfile[start:], "done")
+	if !found {
+		t.Fatal("the `for tool in` loop has no `done`")
+	}
+	after := strings.ReplaceAll(rest, "\\\n", " ")
+	if !regexp.MustCompile(`^; *test -f /usr/lib/avr/include/avr/io\.h\n`).MatchString(after) {
+		t.Error("`test -f /usr/lib/avr/include/avr/io.h` does not follow the tool loop")
+	}
+	return loop + "done"
+}
+
+// TestVariantDockerfiles_ToolsLayer proves the two variants that carry the
+// tools layer install every package of it, and that their one tool check fails
+// the build for each missing tool and names it.
+func TestVariantDockerfiles_ToolsLayer(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatalf("sh is required to run the variant tool check: %v", err)
+	}
+	loops := map[string]string{}
+	for _, name := range []string{"go-trusted-platform.Dockerfile", "trusted-firmware.Dockerfile"} {
+		t.Run(name, func(t *testing.T) {
+			dockerfile := readVariantDockerfile(t, name)
+			_, rest, found := strings.Cut(dockerfile, "install -y --no-install-recommends")
+			installs, _, floors := strings.Cut(rest, "for floor in")
+			if !found || !floors {
+				t.Fatal("the Dockerfile has no install list followed by a floor loop")
+			}
+			installed := map[string]int{}
+			for _, word := range strings.Fields(installs) {
+				installed[word]++
+			}
+			for _, pkg := range variantToolsLayerPackages {
+				if installed[pkg] != 1 {
+					t.Errorf("the install list names %s %d times, want once", pkg, installed[pkg])
+				}
+			}
+
+			loop := variantToolCheckLoop(t, dockerfile)
+			loops[name] = loop
+			script := strings.ReplaceAll(loop, "\\\n", " ")
+			bin := t.TempDir()
+			stub := func(t *testing.T, tool string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(bin, tool), nil, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := func() (string, error) {
+				cmd := exec.Command(sh, "-c", script)
+				cmd.Env = []string{"PATH=" + bin}
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				err := cmd.Run()
+				return stderr.String(), err
+			}
+			for _, tool := range variantToolsLayerTools {
+				stub(t, tool)
+			}
+			if stderr, err := run(); err != nil {
+				t.Fatalf("the tool check failed with every tool on the PATH: %v\n%s", err, stderr)
+			}
+			for _, tool := range variantToolsLayerTools {
+				t.Run("missing/"+tool, func(t *testing.T) {
+					if err := os.Remove(filepath.Join(bin, tool)); err != nil {
+						t.Fatal(err)
+					}
+					defer stub(t, tool)
+					stderr, err := run()
+					if err == nil {
+						t.Fatalf("the tool check passed without %s", tool)
+					}
+					if want := tool + " is not on the PATH\n"; stderr != want {
+						t.Errorf("stderr = %q, want %q", stderr, want)
+					}
+				})
+			}
+		})
+	}
+	if gtp, tf := loops["go-trusted-platform.Dockerfile"], loops["trusted-firmware.Dockerfile"]; gtp != tf {
+		t.Errorf("the two tool checks differ:\ngo-trusted-platform:\n%s\ntrusted-firmware:\n%s", gtp, tf)
 	}
 }
 
