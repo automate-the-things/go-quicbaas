@@ -1,6 +1,6 @@
 # Multiprotocol API — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > The capability on every transport, with permissions. Feature folder: `docs/multiprotocol-api/`.
 
 HTTP/JSON interface for database operations.
@@ -304,9 +304,6 @@ curl -X POST https://localhost:8443/api/v1/transaction \
     ],
     "success": [
       {"type": "put", "entity_type": "user", "id": 1, "data": {"name": "John Updated"}}
-    ],
-    "failure": [
-      {"type": "get", "entity_type": "user", "id": 1}
     ]
   }'
 ```
@@ -314,8 +311,9 @@ curl -X POST https://localhost:8443/api/v1/transaction \
 - `compare[]`: `entity_type`, `id`, `target` (`version`, `value` or `exists`),
   `operator` (`equal`, `not_equal`, `greater`, `less`, `greater_equal` or
   `less_equal`), and `version` or `value` (a JSON value)
-- `success[]` and `failure[]`: `type` (`put`, `delete` or `get`),
-  `entity_type`, `id`, `data` (a JSON value)
+- `success[]` and `failure[]`: `type` (`put` or `delete`), `entity_type`,
+  `id`, `data` (a JSON value). A transaction does not read: one that holds a
+  `get` is refused with a 400 before anything is written
 
 Response:
 ```json
@@ -335,41 +333,38 @@ and the responses of the `failure` operations.
 
 ## Backup Operations
 
-Manage database backups through the REST API.
+| Route | Permission |
+|-------|------------|
+| `POST /api/v1/backups` | `backup:create` |
+| `GET /api/v1/backups` | `backup:list` |
+| `DELETE /api/v1/backups/{id}` | `backup:delete` |
+| `POST /api/v1/backups/{id}/restore` | `backup:create` |
+| `POST /api/v1/backups/{id}/verify` | `backup:create` |
+| `GET /api/v1/backups/{id}/status` | `backup:read` |
+
+Errors on these routes are plain text, not the JSON object of
+[Error Handling](#error-handling). An invalid backup ID is a 400 on restore,
+delete, verify and status; every other failure is a 500, a server without a
+backup manager included.
 
 ### Create Backup
 
 `POST /api/v1/backups`
 
-Create a new backup of the database.
-
 ```bash
-curl -X POST http://localhost:8080/api/v1/backups \
+curl -X POST https://localhost:8443/api/v1/backups \
   -H "Content-Type: application/json" \
-  -d '{
-    "name": "prod-backup",
-    "description": "Weekly production backup",
-    "compression": "zstd",
-    "encryption": "aes-256-gcm",
-    "include_shards": [1, 2, 3]
-  }'
+  -d '{"name": "incremental"}'
 ```
 
-Request body:
-```json
-{
-  "name": "backup-name",
-  "description": "optional description",
-  "compression": "none|gzip|zstd",
-  "encryption": "none|aes-256-gcm",
-  "include_shards": [1, 2, 3]
-}
-```
+`name` selects the backup type: `full` or `incremental`. Any other value, and
+an empty body, takes a full backup. The fields `description`, `compression`,
+`encryption` and `include_shards` are accepted and have no effect.
 
-Response (201 Created):
+Response (201 Created, sent when the backup is finished):
 ```json
 {
-  "backup_id": "backup-prod-backup-1729123456",
+  "backup_id": "backup-6f1c1f0e-0a55-4a0e-9d1b-2f6d1c1f7f10",
   "timestamp": 1729123456000000000,
   "size": 104857600,
   "status": "completed"
@@ -380,24 +375,21 @@ Response (201 Created):
 
 `GET /api/v1/backups`
 
-List all available backups.
-
 ```bash
-curl "http://localhost:8080/api/v1/backups?limit=10&offset=0"
+curl "https://localhost:8443/api/v1/backups?limit=10"
 ```
 
-Query parameters:
-- `limit` - Maximum number of backups to return (default: 100)
-- `offset` - Number of backups to skip for pagination
+`limit` is the maximum number of backups to return (default 100). `offset` is
+accepted and has no effect.
 
 Response:
 ```json
 {
   "backups": [
     {
-      "backup_id": "backup-prod-backup-1729123456",
-      "name": "prod-backup",
-      "description": "Weekly production backup",
+      "backup_id": "backup-6f1c1f0e-0a55-4a0e-9d1b-2f6d1c1f7f10",
+      "name": "full",
+      "description": "Backup created at 2026-10-12T12:00:00Z",
       "size": 104857600,
       "timestamp": 1729123456000000000,
       "status": "completed",
@@ -408,14 +400,14 @@ Response:
 }
 ```
 
+`name` is the backup type.
+
 ### Delete Backup
 
 `DELETE /api/v1/backups/{id}`
 
-Delete a backup from storage.
-
 ```bash
-curl -X DELETE http://localhost:8080/api/v1/backups/backup-prod-backup-1729123456
+curl -X DELETE https://localhost:8443/api/v1/backups/$BACKUP_ID
 ```
 
 Response:
@@ -429,30 +421,20 @@ Response:
 
 `POST /api/v1/backups/{id}/restore`
 
-Restore data from a backup.
-
 ```bash
-curl -X POST http://localhost:8080/api/v1/backups/backup-prod-backup-1729123456/restore \
+curl -X POST https://localhost:8443/api/v1/backups/$BACKUP_ID/restore \
   -H "Content-Type: application/json" \
-  -d '{
-    "target_shards": [1, 2, 3]
-  }'
+  -d '{"target_shards": [1, 2, 3]}'
 ```
 
-Request body:
-```json
-{
-  "backup_id": "backup-prod-backup-1729123456",
-  "target_shards": [1, 2, 3]
-}
-```
+`target_shards` is optional. The restore verifies the checksums and runs
+before the response is sent, so the reply always reports a finished job:
 
-Response:
 ```json
 {
-  "job_id": "restore-abc123",
-  "status": "in_progress",
-  "progress": 0.0
+  "job_id": "restore-backup-6f1c1f0e-0a55-4a0e-9d1b-2f6d1c1f7f10",
+  "status": "completed",
+  "progress": 100
 }
 ```
 
@@ -460,29 +442,18 @@ Response:
 
 `POST /api/v1/backups/{id}/verify`
 
-Verify the integrity of a backup. Checks metadata validity, shard snapshot presence, SHA-256 checksums, and data structure integrity.
+Verify the integrity of a backup: metadata, shard snapshot presence, SHA-256
+checksums and data structure.
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/backups/backup-prod-backup-1729123456/verify
+curl -X POST https://localhost:8443/api/v1/backups/$BACKUP_ID/verify
 ```
 
-Response:
+Response (`issues`, a list of strings, is present only when there are any):
 ```json
 {
   "valid": true,
-  "checksum_match": true,
-  "issues": []
-}
-```
-
-Response (integrity failure):
-```json
-{
-  "valid": false,
-  "checksum_match": false,
-  "issues": [
-    "Shard 2 checksum mismatch: expected sha256:abc123, got sha256:def456"
-  ]
+  "checksum_match": true
 }
 ```
 
@@ -490,20 +461,10 @@ Response (integrity failure):
 
 `GET /api/v1/backups/{id}/status`
 
-Get the current status of a backup, including integrity verification results.
+Runs the same verification and returns the same fields plus `backup_id`.
 
 ```bash
-curl http://localhost:8080/api/v1/backups/backup-prod-backup-1729123456/status
-```
-
-Response:
-```json
-{
-  "backup_id": "backup-prod-backup-1729123456",
-  "valid": true,
-  "checksum_match": true,
-  "issues": []
-}
+curl https://localhost:8443/api/v1/backups/$BACKUP_ID/status
 ```
 
 ## Cluster Operations
@@ -665,26 +626,33 @@ curl -X DELETE https://localhost:8443/api/v1/entities/user/1
 
 ## Client Libraries
 
+The repository holds a Go SDK ([go-sdk](../go-sdk/api.md)) and the TypeScript
+SDK below. There is no Python client.
+
 ### JavaScript/TypeScript
 
 ```typescript
-import { QuicBaaSClient } from '@quicbaas/client';
+import { createClient } from '@quicbaas/sdk';
 
-const client = new QuicBaaSClient({
-  baseURL: 'http://localhost:8080/api/v1',
-  apiKey: 'your-api-key'
+const client = await createClient({
+  baseURL: 'https://localhost:8443',
+  transport: 'rest',
+  token: accessToken, // or a function that returns a promise of one
 });
 
-// Put operation
-await client.put('user', 1, {
+await client.entities.put('user', 1, {
   name: 'John',
-  email: 'john@example.com'
+  email: 'john@example.com',
 });
 
-// Get operation
-const user = await client.get('user', 1);
-console.log(user);
+const user = await client.entities.get('user', 1);
+console.log(user.data);
 ```
+
+The package is `sdk/typescript`. `rest` and `wails` (the desktop app) are
+implemented; `grpc-web`, `unix`, `mcp` and `quic` are stubs. Without
+`transport` the client picks `wails` inside the desktop app and `rest`
+elsewhere.
 
 #### 64-bit integers in REST responses (`@quicbaas/sdk`)
 
@@ -707,30 +675,12 @@ registry lease). Pass such a value back to the SDK unchanged; never
 `Number()` it. Raft `shard_id`, `node_id` and `leader_id` stay `number`:
 they are operator-configured replica ids, far below 2^53.
 
-### Python
-
-```python
-from quicbaas import Client
-
-client = Client(
-    base_url='http://localhost:8080/api/v1',
-    api_key='your-api-key'
-)
-
-# Put operation
-client.put('user', 1, {
-    'name': 'John',
-    'email': 'john@example.com'
-})
-
-# Get operation
-user = client.get('user', 1)
-print(user)
-```
-
 ## Ollama Operations
 
-QuicBaaS integrates with Ollama for embedding generation. These endpoints require Ollama to be configured and running.
+QuicBaaS integrates with Ollama for embedding generation. Without a
+configured Ollama, health answers 200 with `"available": false` and the other
+routes answer 503. The permissions are `ollama:health`, `ollama:model_list`,
+`ollama:model_info` and, for both embed routes, `ollama:embed`.
 
 ### Ollama Health
 
@@ -739,7 +689,7 @@ QuicBaaS integrates with Ollama for embedding generation. These endpoints requir
 Check Ollama connectivity and status.
 
 ```bash
-curl http://localhost:8080/api/v1/ollama/health
+curl https://localhost:8443/api/v1/ollama/health
 ```
 
 Response:
@@ -759,7 +709,7 @@ Response:
 List available Ollama models.
 
 ```bash
-curl http://localhost:8080/api/v1/ollama/models
+curl https://localhost:8443/api/v1/ollama/models
 ```
 
 Response:
@@ -790,7 +740,7 @@ Response:
 Get detailed information about a specific model.
 
 ```bash
-curl http://localhost:8080/api/v1/ollama/models/nomic-embed-text
+curl https://localhost:8443/api/v1/ollama/models/nomic-embed-text
 ```
 
 Response:
@@ -811,13 +761,15 @@ Response:
 
 `POST /api/v1/ollama/embed`
 
-Generate an embedding for a single text using the default model.
+Generate an embedding for a single text. `model` is optional; without it the
+default model is used. An empty `text` is a 400.
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/ollama/embed \
+curl -X POST https://localhost:8443/api/v1/ollama/embed \
   -H "Content-Type: application/json" \
   -d '{
-    "text": "What is QuicBaaS?"
+    "text": "What is QuicBaaS?",
+    "model": "nomic-embed-text"
   }'
 ```
 
@@ -831,28 +783,16 @@ Response:
 }
 ```
 
-### Generate Embedding with Model
 
-`POST /api/v1/ollama/embed/{model}`
-
-Generate an embedding using a specific model.
-
-```bash
-curl -X POST http://localhost:8080/api/v1/ollama/embed/mxbai-embed-large \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text": "What is QuicBaaS?"
-  }'
-```
 
 ### Batch Embed
 
 `POST /api/v1/ollama/embed/batch`
 
-Generate embeddings for multiple texts.
+Generate embeddings for multiple texts. An empty `texts` is a 400.
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/ollama/embed/batch \
+curl -X POST https://localhost:8443/api/v1/ollama/embed/batch \
   -H "Content-Type: application/json" \
   -d '{
     "texts": [
@@ -868,9 +808,9 @@ Response:
 ```json
 {
   "embeddings": [
-    {"values": [0.1, -0.2, ...]},
-    {"values": [0.3, -0.4, ...]},
-    {"values": [0.5, -0.6, ...]}
+    [0.1, -0.2, ...],
+    [0.3, -0.4, ...],
+    [0.5, -0.6, ...]
   ],
   "model": "nomic-embed-text",
   "dimensions": 768,
@@ -881,7 +821,8 @@ Response:
 
 ## RAG Operations
 
-Retrieval-Augmented Generation context building operations.
+Retrieval-Augmented Generation context building operations. Both routes need
+the permission `rag:query`.
 
 ### RAG Query
 
@@ -890,7 +831,7 @@ Retrieval-Augmented Generation context building operations.
 Perform an all-in-one RAG query: generate embedding, search vectors, and build context.
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/rag/query \
+curl -X POST https://localhost:8443/api/v1/rag/query \
   -H "Content-Type: application/json" \
   -d '{
     "query": "How does error handling work?",
@@ -916,6 +857,12 @@ Request body:
   "model": "embedding-model-name"
 }
 ```
+
+`query` and `namespace` are required. Defaults: `top_k` 10, `max_tokens` 4000,
+`min_score` 0.7 (an explicit `0` turns the filter off; a value outside 0 to 1
+is a 400), `template` `markdown`. An unknown template name means `markdown`.
+A query always truncates with the `smart` strategy. `citations` is present
+only when `include_citations` is true.
 
 Response:
 ```json
@@ -950,7 +897,7 @@ Response:
 Build LLM context from user-provided search results.
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/rag/context \
+curl -X POST https://localhost:8443/api/v1/rag/context \
   -H "Content-Type: application/json" \
   -d '{
     "results": [
@@ -1001,6 +948,11 @@ Request body:
 }
 ```
 
+An empty `results` is a 400. `max_tokens` defaults to 4000, `template` to
+`markdown` and `truncation_strategy` to `smart`; an unknown name means the
+default. The metadata keys read are `file_path`, `file_name`, `language`,
+`start_line` and `end_line`.
+
 Response:
 ```json
 {
@@ -1027,14 +979,24 @@ Response:
 }
 ```
 
+### RAG Documents
+
+| Route | Operation | Permission |
+|-------|-----------|------------|
+| `GET /api/v1/rag/documents` | list documents | `rag:list_documents` |
+| `GET /api/v1/rag/documents/{id}` | get one document | `rag:list_documents` |
+| `DELETE /api/v1/rag/documents/{id}` | delete a document | `rag:delete_document` |
+| `POST /api/v1/rag/documents/{id}/reindex` | reindex a document | `rag:ingest` |
+
+See the [RAG API](../rag/api.md).
+
 ## See Also
 
-- gRPC API - Binary protocol
-- CLI Documentation - Command-line interface
+- [gRPC API](#grpc-api) - Binary protocol
+- [CLI](cli.md) - Command-line interface
 - [Architecture](architecture.md) - System design
-- [RAG MCP Tools](../rag/api.md) - RAG MCP tool reference
+- [RAG API](../rag/api.md) - RAG on every transport
 - [Backup and Recovery](../backup-restore/architecture.md) - Backup operations guide
-
 
 ---
 
@@ -1083,148 +1045,50 @@ service QuicBaaS {
 }
 ```
 
+This is a selection. The service also has `ListEntityTypes`, `Watch`,
+`BatchExecute`, `StreamBatchPut`, the `TS*` time-series calls, and the backup,
+authentication, role, node, shard, migration, rebalance, upgrade and cache
+calls. The proto file is the full list; `api/proto` holds the protos of the
+other services.
+
 ### Server Connection
 
-#### Unix Socket (Default)
+Every gRPC listener uses TLS 1.3. There is no plaintext listener.
 
-Unix domain sockets are the default and recommended transport for local communication:
+| Listener | Default address | Setting |
+|----------|-----------------|---------|
+| Unix socket | `~/quicbaas.sock` | `server.unix.socket`, `--unix-socket` |
+| TCP | `127.0.0.1:9443` | `--grpc-port`; `0` serves gRPC on the Unix socket only |
 
-```
-unix:///tmp/quicbaas.sock          (development)
-unix:///var/run/quicbaas/quicbaas.sock  (production)
-```
+The socket file has mode 0660. A caller on the socket authenticates as on TCP,
+with a bearer token or a client certificate. `pkg/api/grpc` also holds
+`SO_PEERCRED` transport credentials, verifiers and interceptors (Linux only);
+the server does not install them.
 
-Unix sockets provide:
-- Lower latency than TCP (no network stack overhead)
-- No port management required
-- Enhanced security through filesystem permissions
-- Automatic detection from bare paths ending in `.sock`
-- **Peer credentials authentication** via SO_PEERCRED (kernel-verified UID/GID/PID)
-
-##### Peer Credentials Authentication
-
-QuicBaaS extracts peer credentials from Unix socket connections using the Linux `SO_PEERCRED` socket option. These credentials are kernel-verified and cannot be spoofed by the connecting process.
-
-**Types:**
-
-| Type | Description |
-|------|-------------|
-| `PeerCredentials` | Contains PID, UID, and GID of the connecting process |
-| `PeerCredentialsAuthInfo` | Implements gRPC `credentials.AuthInfo` |
-| `UnixTransportCredentials` | Implements gRPC `credentials.TransportCredentials` |
-
-**Verifiers:**
-
-| Verifier | Description |
-|----------|-------------|
-| `AllowAllVerifier` | Allows all credentials (testing/open environments) |
-| `RootOnlyVerifier` | Only allows root (UID 0) |
-| `UIDVerifier` | Allows specific UIDs (with root bypass) |
-| `GIDVerifier` | Allows specific GIDs (with root bypass) |
-| `ChainVerifier` | Chains multiple verifiers (all must pass) |
-
-**Server-side usage:**
-
-```go
-import grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
-
-// Create transport credentials
-creds := grpcapi.NewUnixTransportCredentials()
-
-// Create a UID-based verifier (allow UIDs 1000 and 1001)
-verifier := grpcapi.NewUIDVerifier(1000, 1001)
-
-// Create interceptors
-unaryInterceptor := grpcapi.UnaryPeerCredentialsInterceptor(verifier, logger)
-streamInterceptor := grpcapi.StreamPeerCredentialsInterceptor(verifier, logger)
-
-// Create gRPC server with credentials
-server := grpc.NewServer(
-    grpc.Creds(creds),
-    grpc.UnaryInterceptor(unaryInterceptor),
-    grpc.StreamInterceptor(streamInterceptor),
-)
-```
-
-**Extracting credentials in handlers:**
-
-```go
-func (s *Server) SomeMethod(ctx context.Context, req *pb.Request) (*pb.Response, error) {
-    creds := grpcapi.PeerCredentialsFromContext(ctx)
-    if creds != nil {
-        log.Printf("Request from PID %d, UID %d, GID %d", creds.PID, creds.UID, creds.GID)
-        if creds.IsRoot() {
-            // Handle root user
-        }
-    }
-    // ...
-}
-```
-
-**Platform support:**
-- **Linux**: Full SO_PEERCRED support
-- **macOS/Windows**: Stub implementation (returns error for credential extraction)
-
-#### TCP
-
-TCP listeners are optional and must be explicitly enabled:
-
-```
-localhost:50051    (insecure)
-localhost:50052    (TLS)
-```
-
-Enable TCP with `--enable-tcp` flag or `enable_tcp: true` in configuration.
+The server accepts and sends messages of up to 10 MB and 256 concurrent
+streams per connection.
 
 ### Authentication
 
-#### Unix Socket Connection (Recommended)
+#### Bearer Token
+
+Send the token in the `authorization` metadata key:
 
 ```go
-// Using bare socket path (auto-detected)
-conn, err := grpc.Dial("unix:///tmp/quicbaas.sock", grpc.WithInsecure())
+creds, err := credentials.NewClientTLSFromFile("ca-chain.crt", "")
+if err != nil {
+    log.Fatal(err)
+}
+
+conn, err := grpc.NewClient("localhost:9443", grpc.WithTransportCredentials(creds))
 if err != nil {
     log.Fatal(err)
 }
 defer conn.Close()
 
 client := proto.NewQuicBaaSClient(conn)
-```
-
-The client automatically detects unix sockets from:
-- `unix://` prefix: `unix:///tmp/quicbaas.sock`
-- `unix-abstract://` prefix: `unix-abstract://quicbaas`
-- Bare paths ending in `.sock`: `/tmp/quicbaas.sock`
-
-#### Insecure TCP Connection (Development)
-
-```go
-conn, err := grpc.Dial("localhost:50051", grpc.WithInsecure())
-if err != nil {
-    log.Fatal(err)
-}
-defer conn.Close()
-
-client := proto.NewQuicBaaSClient(conn)
-```
-
-#### TLS Connection (Production)
-
-```go
-creds, err := credentials.NewClientTLSFromFile("ca.crt", "")
-if err != nil {
-    log.Fatal(err)
-}
-
-conn, err := grpc.Dial("localhost:50052",
-    grpc.WithTransportCredentials(creds),
-)
-if err != nil {
-    log.Fatal(err)
-}
-defer conn.Close()
-
-client := proto.NewQuicBaaSClient(conn)
+ctx := metadata.AppendToOutgoingContext(context.Background(),
+    "authorization", "Bearer "+token)
 ```
 
 #### Mutual TLS (mTLS)
@@ -1235,7 +1099,7 @@ if err != nil {
     log.Fatal(err)
 }
 
-caCert, err := os.ReadFile("ca.crt")
+caCert, err := os.ReadFile("ca-chain.crt")
 if err != nil {
     log.Fatal(err)
 }
@@ -1243,18 +1107,39 @@ if err != nil {
 caCertPool := x509.NewCertPool()
 caCertPool.AppendCertsFromPEM(caCert)
 
-tlsConfig := &tls.Config{
-    Certificates: []tls.Certificate{cert},
-    RootCAs:      caCertPool,
-}
-
-creds := credentials.NewTLS(tlsConfig)
-conn, err := grpc.Dial("localhost:50052",
-    grpc.WithTransportCredentials(creds),
+conn, err := grpc.NewClient("localhost:9443",
+    grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+        Certificates: []tls.Certificate{cert},
+        RootCAs:      caCertPool,
+        MinVersion:   tls.VersionTLS13,
+    })),
 )
 ```
 
+#### Unix Socket
+
+The same credentials apply; only the target changes:
+
+```go
+conn, err := grpc.NewClient("unix:///home/me/quicbaas.sock",
+    grpc.WithTransportCredentials(creds))
+```
+
+The repository's own client, `NewClient` in `pkg/api/grpc`, takes `unix://`
+and `unix-abstract://` targets and also a bare path that ends in `.sock`.
+
+#### Tenant
+
+Put, Get, Delete and List read the metadata key `x-tenant-id`. It may name
+only the caller's own tenant; any other is `PERMISSION_DENIED`.
+
 ### API Reference
+
+`ConsistencyLevel` has the values `CONSISTENCY_LEVEL_LINEARIZABLE`,
+`CONSISTENCY_LEVEL_STRONG` and `CONSISTENCY_LEVEL_EVENTUAL`. Unset
+(`CONSISTENCY_LEVEL_UNSPECIFIED`) means linearizable. The field lists below name the
+request fields the server reads. The proto has more, and those are accepted
+without effect.
 
 #### Put Operation
 
@@ -1263,11 +1148,7 @@ req := &proto.PutRequest{
     EntityType:  "user",
     Id:          1,
     Data:        []byte(`{"name":"John","email":"john@example.com"}`),
-    Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_QUORUM,
-    Metadata: map[string]string{
-        "source": "api",
-        "version": "1.0",
-    },
+    Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_LINEARIZABLE,
 }
 
 resp, err := client.Put(ctx, req)
@@ -1275,21 +1156,22 @@ if err != nil {
     log.Fatal(err)
 }
 
-fmt.Printf("Stored with ID: %d, Version: %d\n", resp.Id, resp.Version)
+fmt.Printf("Stored ID %d\n", resp.Id)
 ```
 
 **Request Fields:**
 - `entity_type` (string) - Entity category (e.g., "user", "sensor")
-- `id` (uint64) - Unique identifier (0 for auto-generated)
+- `id` (uint64) - Unique identifier; the server assigns none, and Get and Delete refuse 0
 - `data` (bytes) - Serialized entity data
-- `consistency` (ConsistencyLevel) - LOCAL or QUORUM
-- `ttl_seconds` (uint64) - Time-to-live (0 = no expiration)
-- `metadata` (map<string,string>) - Optional key-value metadata
-- `shard_id` (uint64) - Target shard (0 = auto-assign)
+- `consistency` (ConsistencyLevel) - Consistency level
+
+The metadata key `write-mode` selects the write mode: `sync` (the default),
+`batched` or `wal_durable`. `ttl_seconds`, `metadata` and `shard_id` have no
+effect.
 
 **Response Fields:**
-- `id` (uint64) - Assigned or provided identifier
-- `version` (uint64) - Entity version number
+- `id` (uint64) - The identifier of the request
+- `version` (uint64) - Always 1; it is not the stored version
 - `timestamp` (int64) - Server timestamp (Unix nanoseconds)
 - `leader_id` (uint64) - Node that handled the write
 
@@ -1297,20 +1179,18 @@ fmt.Printf("Stored with ID: %d, Version: %d\n", resp.Id, resp.Version)
 
 ```go
 req := &proto.GetRequest{
-    EntityType:      "user",
-    Id:              1,
-    Consistency:     proto.ConsistencyLevel_CONSISTENCY_LEVEL_LOCAL,
-    IncludeMetadata: true,
+    EntityType:  "user",
+    Id:          1,
+    Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_EVENTUAL,
 }
 
 resp, err := client.Get(ctx, req)
-if err != nil {
-    log.Fatal(err)
-}
-
-if !resp.Found {
+if status.Code(err) == codes.NotFound {
     log.Println("Entity not found")
     return
+}
+if err != nil {
+    log.Fatal(err)
 }
 
 fmt.Printf("Data: %s\n", string(resp.Data))
@@ -1319,17 +1199,18 @@ fmt.Printf("Data: %s\n", string(resp.Data))
 **Request Fields:**
 - `entity_type` (string) - Entity category
 - `id` (uint64) - Unique identifier
-- `consistency` (ConsistencyLevel) - LOCAL or QUORUM
-- `shard_id` (uint64) - Target shard (0 = auto-detect)
-- `include_metadata` (bool) - Return metadata with response
+- `consistency` (ConsistencyLevel) - Consistency level
+
+The read timeout is 5000 ms; `timeout_ms`, `shard_id` and `include_metadata`
+have no effect.
 
 **Response Fields:**
 - `id` (uint64) - Unique identifier
 - `data` (bytes) - Serialized entity data
-- `version` (uint64) - Current entity version
-- `timestamp` (int64) - Last modified timestamp (Unix nanoseconds)
-- `metadata` (map<string,string>) - Optional metadata
-- `found` (bool) - Whether the key exists
+- `timestamp` (int64) - Time of the read (Unix nanoseconds)
+- `found` (bool) - `true`; a missing entity is the status `NOT_FOUND`
+
+`metadata` is always empty.
 
 #### Delete Operation
 
@@ -1337,8 +1218,7 @@ fmt.Printf("Data: %s\n", string(resp.Data))
 req := &proto.DeleteRequest{
     EntityType:  "user",
     Id:          1,
-    Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_QUORUM,
-    Version:     1, // Optional: for optimistic locking
+    Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_LINEARIZABLE,
 }
 
 resp, err := client.Delete(ctx, req)
@@ -1352,9 +1232,10 @@ fmt.Printf("Deleted: %v\n", resp.Deleted)
 **Request Fields:**
 - `entity_type` (string) - Entity category
 - `id` (uint64) - Unique identifier to delete
-- `consistency` (ConsistencyLevel) - LOCAL or QUORUM
-- `shard_id` (uint64) - Target shard (0 = auto-detect)
-- `version` (uint64) - Optional version for optimistic locking (0 = no check)
+- `consistency` (ConsistencyLevel) - Consistency level
+
+`version` and `shard_id` have no effect: Delete does no version check. Use a
+[transaction](#transaction-1) to delete on a condition.
 
 **Response Fields:**
 - `deleted` (bool) - Whether the key existed and was deleted
@@ -1364,10 +1245,8 @@ fmt.Printf("Deleted: %v\n", resp.Deleted)
 
 ```go
 req := &proto.ListRequest{
-    EntityType:      "user",
-    PageSize:        100,
-    Consistency:     proto.ConsistencyLevel_CONSISTENCY_LEVEL_LOCAL,
-    IncludeMetadata: false,
+    EntityType: "user",
+    PageSize:   100,
 }
 
 stream, err := client.List(ctx, req)
@@ -1396,11 +1275,8 @@ for {
 
 **Request Fields:**
 - `entity_type` (string) - Entity category
-- `page_size` (uint32) - Results per page
+- `page_size` (uint32) - Results per page (maximum 10000)
 - `page_token` (string) - Continuation token from previous response
-- `consistency` (ConsistencyLevel) - LOCAL or QUORUM
-- `shard_id` (uint64) - Target shard (0 = all shards)
-- `include_metadata` (bool) - Return metadata with entities
 
 **Response Fields:**
 - `entities` ([]Entity) - Batch of results
@@ -1434,8 +1310,6 @@ if resp.NextPageToken != "" {
 **Request Fields:**
 - `page_size` (uint32) - Maximum results per page (default: 100, max: 1000)
 - `page_token` (string) - Continuation token from previous response
-- `consistency` (ConsistencyLevel) - LOCAL or QUORUM
-- `timeout_ms` (int64) - Operation timeout in milliseconds
 
 **Response Fields:**
 - `entity_types` ([]string) - List of unique entity type names
@@ -1446,12 +1320,10 @@ if resp.NextPageToken != "" {
 
 ```go
 req := &proto.QueryRequest{
-    EntityType:      "user",
-    IndexName:       "email",
-    Value:           []byte("john@example.com"),
-    PageSize:        50,
-    Consistency:     proto.ConsistencyLevel_CONSISTENCY_LEVEL_LOCAL,
-    IncludeMetadata: false,
+    EntityType:  "user",
+    IndexName:   "email",
+    Value:       []byte("john@example.com"),
+    Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_EVENTUAL,
 }
 
 stream, err := client.Query(ctx, req)
@@ -1477,13 +1349,11 @@ for {
 **Request Fields:**
 - `entity_type` (string) - Entity category
 - `index_name` (string) - Name of the index to query
-- `value` (bytes) - Exact value to match (for equality queries)
-- `range_start` (bytes) - Inclusive start for range queries
-- `range_end` (bytes) - Inclusive end for range queries
-- `page_size` (uint32) - Number of results
-- `page_token` (string) - Continuation token
-- `consistency` (ConsistencyLevel) - LOCAL or QUORUM
-- `include_metadata` (bool) - Return metadata
+- `value` (bytes) - Exact value to match
+- `consistency` (ConsistencyLevel) - Consistency level
+
+Query is an equality lookup: the range and paging fields do not narrow it.
+`ScanIndex` walks an index with a fixed limit of 100.
 
 **Response Fields:**
 - `entities` ([]Entity) - Matching entities
@@ -1504,14 +1374,14 @@ if err != nil {
 
 fmt.Printf("Cluster ID: %s\n", resp.ClusterId)
 for _, node := range resp.Nodes {
-    fmt.Printf("Node %d: %s (Leader: %v, Health: %s)\n",
-        node.NodeId, node.Address, node.IsLeader, node.HealthStatus)
+    fmt.Printf("Node %d (Leader: %v, Health: %s)\n",
+        node.NodeId, node.IsLeader, node.HealthStatus)
 }
 ```
 
 **Response Fields:**
 - `cluster_id` (string) - Unique cluster identifier
-- `nodes` ([]NodeInfo) - Information about all nodes
+- `nodes` ([]NodeInfo) - Information about all nodes; `address` is always empty
 - `shards` ([]ShardInfo) - Information about all shards
 - `timestamp` (int64) - Status collection time (Unix nanoseconds)
 
@@ -1531,7 +1401,6 @@ req := &proto.BatchPutRequest{
             Data:       []byte(`{"name":"Jane"}`),
         },
     },
-    Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_QUORUM,
 }
 
 resp, err := client.BatchPut(ctx, req)
@@ -1540,9 +1409,12 @@ if err != nil {
 }
 
 for _, r := range resp.Responses {
-    fmt.Printf("Stored ID %d, Version %d\n", r.Id, r.Version)
+    fmt.Printf("Stored ID %d\n", r.Id)
 }
 ```
+
+`consistency` and `shard_id` are read from each entry of `requests`, not from
+the batch. An empty batch is `INVALID_ARGUMENT`.
 
 #### Health Check
 
@@ -1562,7 +1434,7 @@ fmt.Printf("Status: %s, Uptime: %d seconds\n",
 
 #### Transaction
 
-Atomic compare-and-swap operations with ACID guarantees.
+The compares and the selected branch commit as one atomic transaction.
 
 ```go
 // Example: Optimistic locking update
@@ -1586,15 +1458,6 @@ req := &proto.TransactionRequest{
             Data:       []byte(`{"name":"John Updated","email":"john@example.com"}`),
         },
     },
-    // Failure operations: execute if any comparison fails
-    Failure: []*proto.TransactionOp{
-        {
-            OpType:     proto.TransactionOpType_TRANSACTION_OP_TYPE_GET,
-            EntityType: "user",
-            Id:         1,
-        },
-    },
-    Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_QUORUM,
 }
 
 resp, err := client.Transaction(ctx, req)
@@ -1606,12 +1469,6 @@ if resp.Succeeded {
     fmt.Println("Update successful")
 } else {
     fmt.Println("Version conflict detected")
-    // Check failure operations results
-    for _, opResp := range resp.Responses {
-        if opResp.OpType == proto.TransactionOpType_TRANSACTION_OP_TYPE_GET {
-            fmt.Printf("Current version: %d\n", opResp.Version)
-        }
-    }
 }
 ```
 
@@ -1619,16 +1476,19 @@ if resp.Succeeded {
 - `compare` ([]CompareCondition) - Predicates to evaluate (all must succeed)
 - `success` ([]TransactionOp) - Operations to execute if all comparisons succeed
 - `failure` ([]TransactionOp) - Operations to execute if any comparison fails
-- `consistency` (ConsistencyLevel) - Transaction consistency level
-- `shard_id` (uint64) - Target shard (must be same for all operations)
-- `timeout_ms` (int64) - Maximum time to wait (default: 30000ms)
+
+At least one `success` or `failure` operation is required. `consistency`,
+`shard_id` and `timeout_ms` have no effect.
 
 **Compare Targets:**
-- `VERSION` - Compare entity version number
-- `VALUE` - Compare entity data value
-- `EXISTS` - Check if entity exists
-- `CREATE` - Check entity creation timestamp
-- `MOD` - Check entity modification timestamp
+- `VERSION` - Compare the entity's version (`version`, not 0)
+- `VALUE` - Compare the entity's data (`value`, not empty); not with
+  `GREATER_EQUAL` or `LESS_EQUAL`
+- `EXISTS` - Check whether the entity exists: `EQUAL` holds when it does,
+  `NOT_EQUAL` when it does not; no other operator is accepted
+
+`CREATE` and `MOD` are in the proto, and the server refuses them with
+`INVALID_ARGUMENT`. A `VERSION` or `VALUE` compare on an absent entity is false.
 
 **Compare Operators:**
 - `EQUAL` (==)
@@ -1640,8 +1500,10 @@ if resp.Succeeded {
 
 **Transaction Operations:**
 - `PUT` - Create or update entity
-- `GET` - Retrieve entity
 - `DELETE` - Delete entity
+
+A transaction does not read: one that holds a `GET` is refused with
+`INVALID_ARGUMENT` before anything is written.
 
 **Response Fields:**
 - `succeeded` (bool) - Whether all comparisons succeeded
@@ -1659,8 +1521,7 @@ Compare: []*proto.CompareCondition{
         EntityType: "counter",
         Id:         1,
         Target:     proto.CompareTarget_COMPARE_TARGET_EXISTS,
-        Operator:   proto.CompareOperator_COMPARE_OPERATOR_EQUAL,
-        Version:    1, // 1 = exists, 0 = doesn't exist
+        Operator:   proto.CompareOperator_COMPARE_OPERATOR_EQUAL, // NOT_EQUAL: does not exist
     },
 }
 ```
@@ -1704,15 +1565,22 @@ package main
 import (
     "context"
     "log"
+    "os"
     "time"
 
     "google.golang.org/grpc"
+    "google.golang.org/grpc/credentials"
+    "google.golang.org/grpc/metadata"
+
     proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
 
 func main() {
-    // Connect via Unix socket (recommended for local connections)
-    conn, err := grpc.Dial("unix:///tmp/quicbaas.sock", grpc.WithInsecure())
+    creds, err := credentials.NewClientTLSFromFile("ca-chain.crt", "")
+    if err != nil {
+        log.Fatal(err)
+    }
+    conn, err := grpc.NewClient("localhost:9443", grpc.WithTransportCredentials(creds))
     if err != nil {
         log.Fatal(err)
     }
@@ -1721,26 +1589,27 @@ func main() {
     client := proto.NewQuicBaaSClient(conn)
     ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
     defer cancel()
+    ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+os.Getenv("TOKEN"))
 
     // Put operation
     putReq := &proto.PutRequest{
         EntityType:  "user",
         Id:          1,
         Data:        []byte(`{"name":"John","email":"john@example.com"}`),
-        Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_QUORUM,
+        Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_LINEARIZABLE,
     }
 
     putResp, err := client.Put(ctx, putReq)
     if err != nil {
         log.Fatal(err)
     }
-    log.Printf("Put: ID=%d, Version=%d", putResp.Id, putResp.Version)
+    log.Printf("Put: ID=%d", putResp.Id)
 
     // Get operation
     getReq := &proto.GetRequest{
         EntityType:  "user",
         Id:          1,
-        Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_LOCAL,
+        Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_EVENTUAL,
     }
 
     getResp, err := client.Get(ctx, getReq)
@@ -1748,15 +1617,13 @@ func main() {
         log.Fatal(err)
     }
 
-    if getResp.Found {
-        log.Printf("Get: %s", string(getResp.Data))
-    }
+    log.Printf("Get: %s", string(getResp.Data))
 
     // Delete operation
     deleteReq := &proto.DeleteRequest{
         EntityType:  "user",
         Id:          1,
-        Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_QUORUM,
+        Consistency: proto.ConsistencyLevel_CONSISTENCY_LEVEL_LINEARIZABLE,
     }
 
     deleteResp, err := client.Delete(ctx, deleteReq)
@@ -1835,25 +1702,18 @@ Clients read the code back from the status. The root gRPC client
 
 ### Performance
 
-#### Connection Pooling
+#### Message Size
+
+The server's limit is 10 MB each way; a Go client receives at most 4 MB unless
+it raises its own limit:
 
 ```go
-conn, err := grpc.Dial("localhost:50051",
-    grpc.WithInsecure(),
+conn, err := grpc.NewClient("localhost:9443",
+    grpc.WithTransportCredentials(creds),
     grpc.WithDefaultCallOptions(
         grpc.MaxCallRecvMsgSize(10*1024*1024),
         grpc.MaxCallSendMsgSize(10*1024*1024),
     ),
-)
-```
-
-#### Compression
-
-```go
-import "google.golang.org/grpc/encoding/gzip"
-
-resp, err := client.Put(ctx, req,
-    grpc.UseCompressor(gzip.Name),
 )
 ```
 
@@ -1868,13 +1728,16 @@ stream, err := client.List(ctx, &proto.ListRequest{
 
 #### Keepalive
 
+The server refuses client pings more often than every 30 seconds, and pings on
+a connection without a stream. It closes a connection that has been idle for 15
+minutes, and any connection after 30 minutes; the Go client reconnects.
+
 ```go
-conn, err := grpc.Dial("localhost:50051",
-    grpc.WithInsecure(),
+conn, err := grpc.NewClient("localhost:9443",
+    grpc.WithTransportCredentials(creds),
     grpc.WithKeepaliveParams(keepalive.ClientParameters{
-        Time:                10 * time.Second,
-        Timeout:             3 * time.Second,
-        PermitWithoutStream: true,
+        Time:    30 * time.Second,
+        Timeout: 10 * time.Second,
     }),
 )
 ```
@@ -2013,8 +1876,8 @@ req := &proto.RAGQueryRequest{
     Namespace:       "codebase",
     TopK:            10,
     MaxTokens:       4000,
-    MinScore:        0.7,
-    Template:        proto.RAG_TEMPLATE_MARKDOWN,
+    MinScore:        gproto.Float32(0.7), // google.golang.org/protobuf/proto
+    Template:        proto.RAGTemplate_RAG_TEMPLATE_MARKDOWN,
     IncludeCitations: true,
 }
 
@@ -2058,9 +1921,9 @@ req := &proto.RAGBuildContextRequest{
         },
     },
     MaxTokens:          2000,
-    Template:           proto.RAG_TEMPLATE_MARKDOWN,
+    Template:           proto.RAGTemplate_RAG_TEMPLATE_MARKDOWN,
     IncludeCitations:   true,
-    TruncationStrategy: proto.RAG_TRUNCATION_SMART,
+    TruncationStrategy: proto.RAGTruncationStrategy_RAG_TRUNCATION_SMART,
 }
 
 resp, err := client.BuildContext(ctx, req)
@@ -2091,10 +1954,10 @@ fmt.Printf("Tokens: %d, Results: %d\n", resp.Tokens, resp.ResultCount)
 
 ### See Also
 
-- CLI Documentation - Command-line interface
-- REST API - HTTP/JSON interface
+- [CLI](cli.md) - Command-line interface
+- [REST API](#base-url) - HTTP/JSON interface
 - [Architecture](architecture.md) - System design
-- [RAG MCP Tools](../rag/api.md) - RAG MCP tool reference
+- [RAG API](../rag/api.md) - RAG on every transport
 
 
 ---
@@ -2114,7 +1977,8 @@ dialect documented above over HTTP/3.
 ### SDK transport
 
 `quictransport.New` builds an `*http.Client` whose `RoundTripper` is quic-go's
-`http3.Transport` and hands it to the REST transport via
+`http3.Transport`, wrapped so that a security-officer PIN goes only to the
+configured host, and hands it to the REST transport via
 `rest.WithHTTPClient` (`sdk/go/transport/quic/transport.go`). Every request is
 therefore built, sent and decoded exactly as the REST transport does it: the
 same endpoint mapping, the same JSON bodies, the same error decoding.
@@ -2158,5 +2022,5 @@ hardware-backed `crypto.Signer` certificates, are preserved. With no
 
 ### See Also
 
-- REST API - the dialect this transport carries
+- [REST API](#base-url) - the dialect this transport carries
 - [Architecture](architecture.md) - System design and the HTTP/3 caveat
