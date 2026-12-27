@@ -1,6 +1,6 @@
 # QuicBaaS configuration files
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 
 This directory holds example configuration files for `quicbaasd`. The [annotated example configuration](../.quicbaas.example.yaml) explains the keys.
 
@@ -14,17 +14,21 @@ This directory holds example configuration files for `quicbaasd`. The [annotated
 | `raft-single-node.yaml` | `cluster` | `pebble` | No | One Raft node |
 | `raft-3-node/node1.yaml` … `node3.yaml` | `cluster` | `pebble` | No | Three Raft nodes |
 
-Every file sets `security.tls_enabled: false` and enables REST, gRPC or MCP. `quicbaasd` validates the configuration at start and refuses that pair with `network serving requires TLS`. Set `security.tls_enabled: true` before you use a file.
+Every file passes the configuration validator, and every key in it is a key of the configuration. A file still needs values from you before the node starts:
 
-The command picks the server mode and the storage backend: `start`, `node` and `cluster` each store in PebbleDB, whatever `server.mode` and `storage.backend` say. `raft` is not a storage backend.
+- The single-node files set `storage.data_dir` to a relative path or leave it empty. Give an absolute path in the file or with `--data-dir`.
+- The 3-node files hold placeholders. Replace each `<sha256-hex>` in `raft.member_identities` with the identity of that node's certificate, and put the certificate, the key and the CA at the `raft.tls_*_file` paths. The [cluster guide](../docs/cluster/user.md#start-a-cluster) has the steps.
 
-The files also carry blocks that are not keys of the configuration (`server.quic`, and `cluster` and `membership` in the 3-node files). The loader ignores them.
+TLS is always on for REST, gRPC and MCP: no key turns it off. HTTP/3 comes up with REST on the same port.
+
+The command picks the server mode and the storage backend: `start`, `node` and `cluster` each store in PebbleDB, whatever `server.mode` and `storage.backend` say. `raft` is not a storage backend: `server.mode: cluster` turns Raft on.
 
 ## Start a node
 
 ```bash
-quicbaasd start --config configs/pebble-local.yaml        # one node, no Raft
-quicbaasd cluster --config configs/raft-single-node.yaml   # one Raft node
+quicbaasd start --config configs/pebble-local.yaml --data-dir /var/lib/quicbaas        # one node, no Raft
+quicbaasd cluster --config configs/raft-single-node.yaml --data-dir /var/lib/quicbaas   # one Raft node
+quicbaasd node --config configs/raft-3-node/node1.yaml                                 # node 1 of three
 ```
 
 `quicbaasd` without a command starts no node. Without `--config`, `quicbaasd` looks for `quicbaas.yaml` or `config.yaml` in `/etc/quicbaas`, `$HOME/.quicbaas` and `.`, and uses its defaults when it finds none.
@@ -63,7 +67,7 @@ The 3-node Compose file maps host ports to container ports 8443 and 9443, while 
 - `storage.data_dir`: data directory (`--data-dir` sets it too); when it is set and `storage.wal_dir` is not, the write-ahead log goes to `<data_dir>/wal`.
 - `storage.cache_size`: cache size in bytes (default 256 MiB).
 - `logging.level`: `debug`, `info`, `warn` or `error`.
-- `security.*`: TLS files, client authentication and authorization. A server with a network listener does not start with TLS off.
+- `security.*`: TLS files, client authentication and authorization.
 
 ## See also
 
