@@ -6,13 +6,13 @@ This directory holds example configuration files for `quicbaasd`. The [annotated
 
 ## Files
 
-| File | `storage.backend` | Starts as shipped | Written for |
-|---|---|---|---|
-| `memory.yaml` | `memory` | No | Tests |
-| `file-local.yaml` | `file` | No | Development |
-| `pebble-local.yaml` | `pebble` | No | One node with PebbleDB |
-| `raft-single-node.yaml` | `raft` | No | One Raft node |
-| `raft-3-node/node1.yaml` … `node3.yaml` | `raft` | No | Three Raft nodes |
+| File | `server.mode` | `storage.backend` | Starts as shipped | Written for |
+|---|---|---|---|---|
+| `memory.yaml` | not set (`standalone`) | `memory` | No | Tests |
+| `file-local.yaml` | not set (`standalone`) | `file` | No | Development |
+| `pebble-local.yaml` | not set (`standalone`) | `pebble` | No | One node with PebbleDB |
+| `raft-single-node.yaml` | `cluster` | `pebble` | No | One Raft node |
+| `raft-3-node/node1.yaml` … `node3.yaml` | `cluster` | `pebble` | No | Three Raft nodes |
 
 Every file sets `security.tls_enabled: false` and enables REST, gRPC or MCP. `quicbaasd` validates the configuration at start and refuses that pair with `network serving requires TLS`. Set `security.tls_enabled: true` before you use a file.
 
