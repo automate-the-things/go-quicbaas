@@ -112,13 +112,40 @@ type UninstallResult struct {
 	Removed    []string
 }
 
+// legacyCredentialsFile is the enrollment file in the work directory that
+// earlier releases wrote. It holds a client secret.
+const legacyCredentialsFile = "credentials.json"
+
+// The daemon's enrollment record lies at <entity type>/<id> in its store.
+const (
+	enrollmentRecordDir = "fleet_credentials"
+	enrollmentRecordID  = "1"
+)
+
+// ProjectsRootOverlapError reports a projects root that is, holds or lies
+// under the directory of the daemon's credentials.
+type ProjectsRootOverlapError struct {
+	ProjectsRoot string
+	Credentials  string
+}
+
+// Error implements the error interface.
+func (e *ProjectsRootOverlapError) Error() string {
+	return "projects_root " + e.ProjectsRoot + " overlaps the credentials directory " + e.Credentials +
+		"; nothing was stopped or removed: move the workspaces to another directory and set projects_root to it"
+}
+
 // UninstallNode stops and disables the agent, then removes everything the
 // deploy installed: the unit, the config file, the binary, the start script,
 // the mTLS identity, the daemon's persisted credentials, and its log and pid
 // files. Workspaces — the projects root and the rest of the work directory —
 // are kept unless purgeWorkspaces is set, because they hold checkouts a job
-// may still need. Removing an agent that is already gone succeeds.
+// may still need. Removing an agent that is already gone succeeds. A layout
+// it cannot remove safely is refused before anything is stopped or removed.
 func UninstallNode(ctx context.Context, c Target, l Layout, purgeWorkspaces bool) (*UninstallResult, error) {
+	if err := checkUninstallLayout(l, purgeWorkspaces); err != nil {
+		return &UninstallResult{}, err
+	}
 	result := &UninstallResult{Supervisor: InstalledSupervisor(ctx, c, l)}
 
 	switch result.Supervisor {
@@ -145,24 +172,14 @@ func UninstallNode(ctx context.Context, c Target, l Layout, purgeWorkspaces bool
 	}
 	result.Removed = append(result.Removed, files...)
 
-	// The credentials are a store of their own, one directory inside the work
-	// directory, so removing them leaves the workspaces beside it in place.
-	credentials := path.Join(l.WorkDir, fleet.CredentialsDirName)
-	if err := checkPurgeTarget(credentials, l.Home); err != nil {
+	removed, err := removeCredentials(ctx, c, l)
+	if err != nil {
 		return result, err
 	}
-	if _, _, err := c.Exec(ctx, "rm -rf "+shellQuotePath(credentials)); err != nil {
-		return result, err
-	}
-	result.Removed = append(result.Removed, credentials)
+	result.Removed = append(result.Removed, removed...)
 
 	if purgeWorkspaces {
 		dirs := []string{l.ProjectsRoot, l.WorkDir}
-		for _, dir := range dirs {
-			if err := checkPurgeTarget(dir, l.Home); err != nil {
-				return result, err
-			}
-		}
 		if _, _, err := c.Exec(ctx, "rm -rf "+quotePaths(dirs)); err != nil {
 			return result, err
 		}
@@ -181,6 +198,53 @@ func UninstallNode(ctx context.Context, c Target, l Layout, purgeWorkspaces bool
 // filesystem root, the user's home, or an ancestor of it. projects_root is
 // operator-supplied, and a typo there must not turn --purge-workspaces into
 // `rm -rf /`.
+// removeCredentials removes the enrollment record, the enrollment file of an
+// earlier release, and the partial files an interrupted write of either left.
+// It names each one, and rmdir takes the directories only when they are
+// empty, so a file that is not the daemon's stays.
+func removeCredentials(ctx context.Context, c Target, l Layout) ([]string, error) {
+	store := credentialsDir(l)
+	records := path.Join(store, enrollmentRecordDir)
+	files := []string{path.Join(records, enrollmentRecordID), path.Join(l.WorkDir, legacyCredentialsFile)}
+
+	// The globs stay outside the quotes so that the shell expands them.
+	partial := shellQuotePath(path.Join(records, ".tmp-set-")) + "* " +
+		shellQuotePath(path.Join(l.WorkDir, legacyCredentialsFile+".tmp-")) + "*"
+	if _, _, err := c.Exec(ctx, "rm -f "+quotePaths(files)+" "+partial); err != nil {
+		return nil, err
+	}
+	if _, _, err := c.Exec(ctx, "rmdir "+quotePaths([]string{records, store})+" 2>/dev/null || true"); err != nil {
+		return files, err
+	}
+	return files, nil
+}
+
+func credentialsDir(l Layout) string {
+	return path.Join(l.WorkDir, fleet.CredentialsDirName)
+}
+
+// checkUninstallLayout refuses a layout whose removal could take something
+// that is not the deploy's own.
+func checkUninstallLayout(l Layout, purgeWorkspaces bool) error {
+	if purgeWorkspaces {
+		for _, dir := range []string{l.ProjectsRoot, l.WorkDir} {
+			if err := checkPurgeTarget(dir, l.Home); err != nil {
+				return err
+			}
+		}
+	}
+	credentials, projects := credentialsDir(l), path.Clean(l.ProjectsRoot)
+	if holdsPath(projects, credentials) || holdsPath(credentials, projects) {
+		return &ProjectsRootOverlapError{ProjectsRoot: projects, Credentials: credentials}
+	}
+	return nil
+}
+
+// holdsPath reports whether the clean path p is dir or lies under it.
+func holdsPath(dir, p string) bool {
+	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
+}
+
 func checkPurgeTarget(dir, home string) error {
 	dir = path.Clean(dir)
 	home = path.Clean(home)
