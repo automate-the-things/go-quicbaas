@@ -6,6 +6,7 @@ package serviceplane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -36,41 +37,142 @@ func (l *enforcingLauncher) EnforcesIsolation(class IsolationClass) bool {
 	return slices.Contains(l.classes, class)
 }
 
-// Every launch of the plane passes the isolation class check: launchEnforced
-// alone names the launcher's Launch, called or taken as a value.
-func TestLauncherLaunch_OnlyInLaunchEnforced(t *testing.T) {
-	files, err := filepath.Glob("*.go")
+// launchUse is one place that names the method Launch of a field launcher.
+type launchUse struct {
+	file string
+	line int
+	// fn is the function the use is in, or "" outside any function.
+	fn string
+}
+
+func (u launchUse) String() string {
+	fn := u.fn
+	if fn == "" {
+		fn = "no function"
+	}
+	return fmt.Sprintf("%s:%d in %s", u.file, u.line, fn)
+}
+
+// launchUses parses one Go file and answers each use of the method Launch on
+// a field launcher in it, called or taken as a value. src is the source, or
+// nil to read file.
+func launchUses(file string, src any) ([]launchUse, error) {
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, file, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var uses []launchUse
+	for _, decl := range parsed.Decls {
+		var name string
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			name = fn.Name.Name
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			launch, ok := n.(*ast.SelectorExpr)
+			if !ok || launch.Sel.Name != "Launch" {
+				return true
+			}
+			if field, ok := ast.Unparen(launch.X).(*ast.SelectorExpr); ok && field.Sel.Name == "launcher" {
+				uses = append(uses, launchUse{file: file, line: fset.Position(launch.Sel.Pos()).Line, fn: name})
+			}
+			return true
+		})
+	}
+	return uses, nil
+}
+
+// packageLaunchUses answers the launchUses of every non-test Go file of this
+// package's directory and the directories under it.
+func packageLaunchUses(t *testing.T) []launchUse {
+	t.Helper()
+	var uses []launchUse
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		in, err := launchUses(path, nil)
+		uses = append(uses, in...)
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var in []string
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, decl := range parsed.Decls {
-			name := file
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				name = fn.Name.Name
-			}
-			ast.Inspect(decl, func(n ast.Node) bool {
-				launch, ok := n.(*ast.SelectorExpr)
-				if !ok || launch.Sel.Name != "Launch" {
-					return true
-				}
-				if field, ok := launch.X.(*ast.SelectorExpr); ok && field.Sel.Name == "launcher" {
-					in = append(in, name)
-				}
-				return true
-			})
-		}
+	return uses
+}
+
+// onlyLaunchEnforced refuses uses unless they are exactly one, inside
+// launchEnforced, and names the file, line and function of each.
+func onlyLaunchEnforced(uses []launchUse) error {
+	if len(uses) == 1 && uses[0].fn == "launchEnforced" {
+		return nil
 	}
-	if !slices.Equal(in, []string{"launchEnforced"}) {
-		t.Fatalf("launcher.Launch is used in %v, want launchEnforced alone, once", in)
+	return fmt.Errorf("launcher.Launch is used at %v, want one use, in launchEnforced", uses)
+}
+
+// Every launch of the plane passes the isolation class check: launchEnforced
+// alone names the launcher's Launch, called or taken as a value, in this
+// package and the packages under it.
+func TestLauncherLaunch_OnlyInLaunchEnforced(t *testing.T) {
+	if err := onlyLaunchEnforced(packageLaunchUses(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLauncherLaunch_ASecondUseIsReported: the check above fails on a use of
+// the launcher's Launch added to the package's own, naming where it is, and
+// on a package that has none.
+func TestLauncherLaunch_ASecondUseIsReported(t *testing.T) {
+	own := packageLaunchUses(t)
+	for name, tc := range map[string]struct {
+		file, src string
+		// want is the use the check names, or "" for a source that has none.
+		want string
+	}{
+		"another method calls it": {
+			"added.go", "package serviceplane\n\nfunc (p *Plane) direct() error {\n\treturn p.launcher.Launch(nil, nil)\n}\n",
+			"added.go:4 in direct",
+		},
+		"launchEnforced calls it twice": {
+			"added.go", "package serviceplane\n\nfunc (p *Plane) launchEnforced() error {\n\treturn p.launcher.Launch(nil, nil)\n}\n",
+			"added.go:4 in launchEnforced",
+		},
+		"a closure in a package below": {
+			"rollout/added.go", "package rollout\n\nfunc run(s slots) {\n\tgo func() {\n\t\t_ = (s.plane.launcher).Launch(nil, nil)\n\t}()\n}\n",
+			"rollout/added.go:5 in run",
+		},
+		"taken as a value": {
+			"added.go", "package serviceplane\n\nfunc (p *Plane) value() any {\n\treturn p.launcher.Launch\n}\n",
+			"added.go:4 in value",
+		},
+		"outside any function": {
+			"added.go", "package serviceplane\n\nvar direct = shared.launcher.Launch\n",
+			"added.go:3 in no function",
+		},
+		"only a comment, a string and other methods": {
+			"added.go", "package serviceplane\n\n// p.launcher.Launch(ctx, svc)\nfunc (p *Plane) other() string {\n\t_ = p.launcher.Halt(nil, nil)\n\t_ = p.rocket.Launch(nil, nil)\n\treturn \"p.launcher.Launch(ctx, svc)\"\n}\n",
+			"",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			added, err := launchUses(tc.file, tc.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = onlyLaunchEnforced(slices.Concat(own, added))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("a source without a launch is reported: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the check answers %v, want it to name %q", err, tc.want)
+			}
+		})
+	}
+	if err := onlyLaunchEnforced(nil); err == nil {
+		t.Error("a package that never launches passes the check")
 	}
 }
 
