@@ -146,7 +146,7 @@ The commands act in the tenant that `--tenant` names (default `system`);
 | `--default-roles <list>` | Roles of a new user |
 
 `--allow-linking` needs `--allowed-email-domains`. gRPC and the Unix socket refuse
-that list, and REST does not apply it, so these two flags work only with
+that list, and REST cannot store it, so these two flags work only with
 `--transport embedded`.
 
 ```bash
