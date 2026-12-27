@@ -717,7 +717,6 @@ func (s *embeddingService) validateSetDefaultProviderRequest(req *SetDefaultProv
 // Helper Methods
 // =============================================================================
 
-// handleEmbeddingError converts embedding package errors to QBErrors.
 // ProviderDisabledError indicates a request named a provider that an operator
 // has disabled through SetProviderStatus.
 //
@@ -901,6 +900,8 @@ func (s *embeddingService) embedMany(
 	return vecs, target.Dimensions(), nil
 }
 
+// handleEmbeddingError converts embedding package errors to QBErrors. An error
+// that already has a code keeps it, so that every transport reports it as such.
 func (s *embeddingService) handleEmbeddingError(err error, operation, provider string) error {
 	if s.metrics != nil {
 		s.metrics.operationErrors.With(operation, "embedding_error").Inc()
@@ -915,9 +916,11 @@ func (s *embeddingService) handleEmbeddingError(err error, operation, provider s
 		}).Error("Embedding operation failed")
 	}
 
-	// Map embedding errors to QBErrors using errors.Is()
 	var code quicbaasErrors.ErrorCode
+	var coded *quicbaasErrors.QBError
 	switch {
+	case errors.As(err, &coded) && coded.Code != quicbaasErrors.ErrUnknown:
+		code = coded.Code
 	case errors.Is(err, embedding.ErrProviderNotFound):
 		code = quicbaasErrors.ErrNotFound
 	case errors.Is(err, embedding.ErrInvalidInput):
