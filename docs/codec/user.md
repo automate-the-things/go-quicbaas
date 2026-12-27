@@ -18,7 +18,10 @@ Pick the transport, not a codec:
 | JSON-RPC for an agent | MCP |
 | No encoding at all | the embedded transport (in-process Go values) |
 
-`api.md` lists what each transport puts on the wire.
+The embedded transport encodes nothing, so a round trip that depends on field
+order, zero values or number precision can give another result there than over a
+network transport. See
+[the transport model](../multiprotocol-api/architecture.md).
 
 ## Rendering CLI output
 
