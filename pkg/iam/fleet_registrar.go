@@ -61,7 +61,7 @@ type FleetRegistrarRequest struct {
 	AdvertisedAddress string
 
 	// Reachability is the outcome of the control plane's probe of Host:
-	// orchestration.FleetNodeReachable, or FleetNodeReachabilityUnverified
+	// fleetregistry.FleetNodeReachable, or FleetNodeReachabilityUnverified
 	// when no probe ran.
 	Reachability string
 

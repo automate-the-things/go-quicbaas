@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -361,7 +362,7 @@ var fleetPlacementErrorCode = []struct {
 		return stderrors.As(err, &e)
 	}, errors.ErrPreconditionFailed},
 	{func(err error) bool {
-		var e *orchestration.PlacementInventoryInvalidError
+		var e *fleetregistry.PlacementInventoryInvalidError
 		return stderrors.As(err, &e)
 	}, errors.ErrPreconditionFailed},
 	{func(err error) bool { var e *orchestration.PlacementWorkUnnameableError; return stderrors.As(err, &e) }, errors.ErrPreconditionFailed},

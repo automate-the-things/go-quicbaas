@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -171,12 +172,12 @@ func TestRemoteResolver_ASigningSpawnIsPlacedOnARelayCapableAgent(t *testing.T) 
 		t.Fatal(err)
 	}
 	cannot := seenAgo("agent-09", "agent-09:9091", time.Second)
-	busyRelay := seenAgo("agent-02", "vs02:9091", time.Second, orchestration.FleetNodeTraitSigningRelay)
-	idleRelay := seenAgo("agent-03", "vs03:9091", time.Second, orchestration.FleetNodeTraitSigningRelay)
+	busyRelay := seenAgo("agent-02", "vs02:9091", time.Second, fleetregistry.FleetNodeTraitSigningRelay)
+	idleRelay := seenAgo("agent-03", "vs03:9091", time.Second, fleetregistry.FleetNodeTraitSigningRelay)
 
 	pool := balancingPool(map[string]int{"vs02:9091": 2}, cannot, busyRelay, idleRelay)
 	pool.signingRoot = root
-	trait := orchestration.SigningAgentTrait(id)
+	trait := fleetregistry.SigningAgentTrait(id)
 	if got := pool.localSigningTrait(); got != trait {
 		t.Fatalf("localSigningTrait = %q, want %q", got, trait)
 	}

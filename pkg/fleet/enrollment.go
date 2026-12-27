@@ -61,6 +61,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -165,7 +166,7 @@ type ProductionEnrollerDeps struct {
 
 	// SigningRelay reports whether the daemon's runtime can serve relayed
 	// signing sockets (Runtime.SigningRelayEnabled), advertised on the
-	// register payload as orchestration.FleetNodeTraitSigningRelay so the control
+	// register payload as fleetregistry.FleetNodeTraitSigningRelay so the control
 	// plane can place a signing spawn here from the first spawn. Nil
 	// advertises nothing.
 	SigningRelay func() bool
@@ -439,12 +440,12 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	// And the signing sockets this host can mount, so a delivery worker can be
 	// placed here from the first spawn rather than from the first heartbeat.
 	for _, id := range cfg.SigningAgents() {
-		backendNames = append(backendNames, orchestration.SigningAgentTrait(id))
+		backendNames = append(backendNames, fleetregistry.SigningAgentTrait(id))
 	}
 	// And the signing relay, so a signing spawn can be placed here even though
 	// this host reaches no control-plane sockets root (go-quicbaas#1013).
 	if e.signingRelay != nil && e.signingRelay() {
-		backendNames = append(backendNames, orchestration.FleetNodeTraitSigningRelay)
+		backendNames = append(backendNames, fleetregistry.FleetNodeTraitSigningRelay)
 	}
 
 	payload := map[string]interface{}{

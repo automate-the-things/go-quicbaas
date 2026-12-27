@@ -26,6 +26,7 @@ import (
 	"time"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -704,7 +705,7 @@ func (r *fleetRegistry) observeTenantFleetNodes(ctx context.Context, tenantID st
 		}
 		node := &FleetNode{}
 		if unmarshalErr := json.Unmarshal(value, node); unmarshalErr != nil {
-			decodeErr = &PlacementInventoryInvalidError{
+			decodeErr = &fleetregistry.PlacementInventoryInvalidError{
 				TenantID: tenantID,
 				NodeID:   strings.TrimPrefix(key, prefix),
 				Reason:   "does not decode",
@@ -1063,9 +1064,9 @@ func reconcileFleetNodeBackends(agent *FleetNode, observed *FleetNodeObservation
 		_, isTrait := fleetNodeCapabilityTraits[capability]
 		// A signing-agent trait survives only an observation that says
 		// nothing about it; one that reports the list replaces it below.
-		keepSigning := isSigningAgentTrait(capability) && observed.SigningAgents == nil
+		keepSigning := fleetregistry.IsSigningAgentTrait(capability) && observed.SigningAgents == nil
 		// The relay trait likewise survives only an observation silent on it.
-		if capability == FleetNodeTraitSigningRelay && observed.SigningRelay != nil {
+		if capability == fleetregistry.FleetNodeTraitSigningRelay && observed.SigningRelay != nil {
 			continue
 		}
 		if isTrait || keepSigning {
@@ -1073,10 +1074,10 @@ func reconcileFleetNodeBackends(agent *FleetNode, observed *FleetNodeObservation
 		}
 	}
 	for _, id := range observed.SigningAgents {
-		traits = append(traits, SigningAgentTrait(id))
+		traits = append(traits, fleetregistry.SigningAgentTrait(id))
 	}
 	if observed.SigningRelay != nil && *observed.SigningRelay {
-		traits = append(traits, FleetNodeTraitSigningRelay)
+		traits = append(traits, fleetregistry.FleetNodeTraitSigningRelay)
 	}
 
 	capabilities := make([]string, 0, len(observed.Backends)+len(traits))

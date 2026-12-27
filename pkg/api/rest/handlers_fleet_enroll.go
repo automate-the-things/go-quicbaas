@@ -31,6 +31,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -470,7 +471,7 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 // With a prober wired, an address the control plane cannot resolve and dial
 // is refused with its *orchestration.AgentAddressUnreachableError; without
 // one the address is registered as unverified.
-func (s *Server) fleetNodeDialAddress(ctx context.Context, req *fleetEnrollRequest, peer *x509.Certificate) (string, orchestration.FleetNodeReachability, error) {
+func (s *Server) fleetNodeDialAddress(ctx context.Context, req *fleetEnrollRequest, peer *x509.Certificate) (string, fleetregistry.FleetNodeReachability, error) {
 	address := strings.TrimSpace(req.AdvertiseAddr)
 	if address == "" {
 		address = dialableFleetNodeHost(req.BindAddr, req.Hostname, peer)
@@ -484,12 +485,12 @@ func (s *Server) fleetNodeDialAddress(ctx context.Context, req *fleetEnrollReque
 	}
 	prober := s.fleetAddressProberOrNil()
 	if prober == nil {
-		return address, orchestration.FleetNodeReachabilityUnverified, nil
+		return address, fleetregistry.FleetNodeReachabilityUnverified, nil
 	}
 	if err := prober.Probe(ctx, address); err != nil {
 		return "", "", err
 	}
-	return address, orchestration.FleetNodeReachable, nil
+	return address, fleetregistry.FleetNodeReachable, nil
 }
 
 // extractFleetNodePeerCertificate pulls the mTLS peer certificate from the

@@ -765,7 +765,7 @@ func (p *remoteBackendPool) pickDaemonLocked(
 func canServeSigningSocket(r *orchestration.FleetNode, signingTrait string) bool {
 	return r.EffectiveKind() == orchestration.FleetNodeKindEmbedded ||
 		capabilityContains(r.Capabilities, signingTrait) ||
-		capabilityContains(r.Capabilities, orchestration.FleetNodeTraitSigningRelay)
+		capabilityContains(r.Capabilities, fleetregistry.FleetNodeTraitSigningRelay)
 }
 
 // recentPlacementWindow is how long a placement counts as recent when two
@@ -1100,7 +1100,7 @@ func (p *remoteBackendPool) requiredSigningTrait(ctx context.Context) (string, e
 	if err != nil {
 		return unreachableSigningTrait, err
 	}
-	return orchestration.SigningAgentTrait(id), nil
+	return fleetregistry.SigningAgentTrait(id), nil
 }
 
 // localSigningTrait is this daemon's signing-agent trait, or "" when its
@@ -1114,13 +1114,13 @@ func (p *remoteBackendPool) localSigningTrait() string {
 	if err != nil {
 		return ""
 	}
-	return orchestration.SigningAgentTrait(id)
+	return fleetregistry.SigningAgentTrait(id)
 }
 
 // unreachableSigningTrait is a trait no agent can advertise — its identifier
 // is not the shape DiscoverSigningRootIDs reports — so a signing spawn this
 // daemon cannot identify is placed on no agent.
-const unreachableSigningTrait = orchestration.FleetNodeTraitSigningAgentPrefix + "unidentified"
+const unreachableSigningTrait = fleetregistry.FleetNodeTraitSigningAgentPrefix + "unidentified"
 
 // buildNoMatchError constructs a NoMatchingFleetNodeError that names the
 // unsatisfied constraint and all active filters for clear operator messaging.

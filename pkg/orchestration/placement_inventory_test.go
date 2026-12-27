@@ -9,6 +9,8 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // Two daemons enrolled on one host: the records the adapter must group.
@@ -64,8 +66,8 @@ func TestIndexPlacementHosts_RefusesOneHostDescribedTwice(t *testing.T) {
 		t.Fatalf("IndexPlacementHosts = %v, want h1 refused as ambiguous", err)
 	}
 
-	if _, err := IndexPlacementHosts([]PlacementHost{{NodeIDs: []string{"n9"}}}); !errors.Is(err, ErrPlacementInventoryInvalid) {
-		t.Fatalf("hostless entry = %v, want ErrPlacementInventoryInvalid", err)
+	if _, err := IndexPlacementHosts([]PlacementHost{{NodeIDs: []string{"n9"}}}); !errors.Is(err, fleetregistry.ErrPlacementInventoryInvalid) {
+		t.Fatalf("hostless entry = %v, want fleetregistry.ErrPlacementInventoryInvalid", err)
 	}
 }
 
@@ -78,7 +80,7 @@ func TestFleetInventory_RefusesARecordThatNamesNoHost(t *testing.T) {
 		t.Fatalf("NewFleetInventory: %v", err)
 	}
 	_, err = inventory.PlacementHosts(context.Background(), "tenant-a")
-	var invalid *PlacementInventoryInvalidError
+	var invalid *fleetregistry.PlacementInventoryInvalidError
 	if !errors.As(err, &invalid) || invalid.NodeID != "n4" || invalid.TenantID != "tenant-a" {
 		t.Fatalf("PlacementHosts = %v, want n4 refused as hostless", err)
 	}
@@ -128,10 +130,10 @@ func TestFleetInventory_RefusesMalformedRegistryRecords(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, ErrPlacementInventoryInvalid) {
-				t.Fatalf("PlacementHosts = %v, want ErrPlacementInventoryInvalid", err)
+			if !errors.Is(err, fleetregistry.ErrPlacementInventoryInvalid) {
+				t.Fatalf("PlacementHosts = %v, want fleetregistry.ErrPlacementInventoryInvalid", err)
 			}
-			var invalid *PlacementInventoryInvalidError
+			var invalid *fleetregistry.PlacementInventoryInvalidError
 			if !errors.As(err, &invalid) || invalid.TenantID != "tenant-a" || invalid.NodeID != tc.wantID || invalid.Reason == "" {
 				t.Fatalf("PlacementHosts = %#v, want %q refused with a reason", err, tc.wantID)
 			}
@@ -217,7 +219,7 @@ func TestFleetInventory_GroupsDaemonEndpointsByHost(t *testing.T) {
 		t.Fatalf("NewFleetInventory: %v", err)
 	}
 	_, err = inventory.PlacementHosts(ctx, "tenant-a")
-	var invalid *PlacementInventoryInvalidError
+	var invalid *fleetregistry.PlacementInventoryInvalidError
 	if !errors.As(err, &invalid) || invalid.NodeID != "n5" {
 		t.Fatalf("PlacementHosts = %v, want n5 refused as hostless", err)
 	}
