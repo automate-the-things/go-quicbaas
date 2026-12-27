@@ -26,40 +26,19 @@ The global `--transport` flag (default `unix`; also `grpc`, `rest`, `quic`,
 
 | Verb | `grpc` | `rest`, `quic` | `unix` (default) | `mcp` | `embedded` |
 |---|---|---|---|---|---|
-| `create`, `list`, `restore`, `delete`, `verify`, `status` | placeholder | yes | yes | yes | yes |
-
-On `grpc` every verb returns a placeholder answer and sends nothing to the node.
-No backup is made.
+| `create`, `list`, `restore`, `delete`, `verify`, `status` | yes | yes | yes | yes | yes |
 
 ## Flags on every verb
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--output` | string | `table` | Output format (`json`, `yaml`, `table`, `raw`) |
-| `--storage-type` | string | `local` | Storage backend (`local`, `s3`, `azure`, `gcs`) |
-| `--bucket` | string | — | S3 or GCS bucket name |
-| `--region` | string | — | AWS region; `us-east-1` when neither the flag nor `AWS_REGION` / `AWS_DEFAULT_REGION` is set |
-| `--endpoint` | string | — | Custom endpoint of an S3-compatible server (with `--storage-type s3`) |
-| `--container` | string | — | Azure blob container |
-| `--credentials-file` | string | `~/.quicbaas/backup-credentials.yaml` | Path to the credentials file |
-| `--profile` | string | — | Named profile from the credentials file |
 
-On `create`, `list` and `restore`, the CLI checks the storage flags and takes
-credentials from flags, environment variables, the credentials file and the cloud
-provider's default chain. Flags always win. For the S3 and Azure
-credentials, a value in the file wins over the environment variable. For all
-other settings, the environment variable wins over the file. `delete`, `verify`
-and `status` accept the flags and ignore them. The environment variables the CLI
-reads are:
-
-| Backend | Variables |
-|---|---|
-| `s3` | `AWS_BUCKET`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` |
-| `azure` | `AZURE_STORAGE_CONTAINER`, `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_KEY`, `AZURE_STORAGE_CONNECTION_STRING` |
-| `gcs` | `GCS_BUCKET`, `GOOGLE_CLOUD_BUCKET`, `GCS_PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS` |
-
-The node does not use the storage flags: it writes to and reads from its own
-configured backup store.
+The node writes to and reads from its own configured backup store, and no
+request can change it. On every transport, every verb refuses the storage flags
+`--storage-type`, `--bucket`, `--region`, `--endpoint`, `--container`,
+`--credentials-file`, `--profile` and `--storage-path`: the command fails and
+sends nothing to the node.
 
 ## Verbs
 
@@ -71,20 +50,19 @@ quicbaas backup create <name> [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--compression` | string | `zstd` | `none`, `gzip` or `zstd` |
-| `--encryption` | string | `none` | `none` or `aes256` |
-| `--encrypt-key` | string | — | Key for `aes256`; must be exactly 32 bytes |
 | `--incremental` | bool | `false` | Ask for an incremental backup |
-| `--storage-path` | string | `/var/lib/quicbaas/backups` | Shown in the output |
 
-The CLI rejects an unknown compression or encryption name, and `aes256`
-without a 32-byte `--encrypt-key`. The node then creates the backup with its
-configured compression and encryption, not the flags. Only `mcp` sends
-`--incremental`, and the node ignores it (`MISSING`). Over `mcp`, `rest`, `quic`
-and `embedded` the node reads the type from the backup name: the name
+The node creates the backup with its configured compression and encryption. With
+`--compression`, `--encryption` or `--encrypt-key` the command fails and no
+backup is made. The output shows the compression and encryption the node reported, or
+`not reported by the node`.
+
+Only `grpc` and `mcp` send `--incremental`. Over `grpc` it labels the backup
+incremental; over `mcp` the node ignores it (`MISSING`). Over `mcp`, `rest`,
+`quic` and `embedded` the node reads the type from the backup name: the name
 `incremental` labels the backup incremental, any other name makes it full. Over
 `unix` every backup is full. The content is the whole store in each case. The
-name itself is not stored. Over `grpc` no backup is created.
+name itself is not stored.
 
 ```bash
 quicbaas backup create nightly
@@ -99,8 +77,7 @@ quicbaas backup list [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--limit` | int | `100` | Maximum number of backups to list; only `mcp` and `embedded` send it, the other transports list up to 100 |
-| `--storage-path` | string | `/var/lib/quicbaas/backups` | Shown in the output |
+| `--limit` | int | `100` | Maximum number of backups to list; only `grpc`, `mcp` and `embedded` send it, the other transports list up to 100 |
 
 ### backup restore
 
@@ -110,16 +87,12 @@ quicbaas backup restore <backup-id> [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--point-in-time` | string | — | RFC 3339 timestamp; the CLI checks its format |
 | `--verify` | bool | `true` | Verify the backup before restoring |
-| `--skip-existing` | bool | `false` | Skip keys that already exist |
-| `--storage-path` | string | `/var/lib/quicbaas/backups` | Shown in the output |
-| `--encrypt-key` | string | — | Key of an encrypted backup |
 
-The node does not take these options from the request. It always verifies
-checksums before restoring, overwrites keys that exist, and restores the whole
-backup; `--point-in-time`, `--verify=false` and `--skip-existing` have no
-effect on it.
+The node always verifies checksums before restoring, overwrites keys that
+exist, and restores the whole backup. `--verify=false` has no effect on it.
+With `--point-in-time`, `--skip-existing` or `--encrypt-key` the command fails
+and nothing is restored.
 
 ### backup delete
 
@@ -130,7 +103,8 @@ quicbaas backup delete <backup-id> [flags]
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `-y`, `--yes` | bool | `false` | Skip the confirmation prompt |
-| `--storage-path` | string | `/var/lib/quicbaas/backups` | Shown in the output |
+
+The command fails when the node reports that it did not delete the backup.
 
 ### backup verify
 
@@ -138,10 +112,8 @@ quicbaas backup delete <backup-id> [flags]
 quicbaas backup verify <backup-id> [flags]
 ```
 
-| Flag | Type | Default | Description |
-|---|---|---|---|
-| `--storage-path` | string | — | Accepted; not shown in the output |
-| `--encrypt-key` | string | — | Key of an encrypted backup |
+The node reads the backup with its own `backup.encryption_key`. With
+`--encrypt-key` the command fails and nothing is verified.
 
 ### backup status
 
@@ -152,10 +124,6 @@ quicbaas backup status [backup-id] [flags]
 With a backup ID, the CLI verifies that backup and prints its details. Without
 one, it lists the backups and prints the first one as completed. The list is in order
 of backup ID, not of time, so the first one need not be the newest.
-
-| Flag | Type | Default | Description |
-|---|---|---|---|
-| `--storage-path` | string | `/var/lib/quicbaas/backups` | Accepted; not shown in the output |
 
 ## Server configuration
 
@@ -180,8 +148,7 @@ schedule, run `quicbaas backup create` from cron or another scheduler.
 
 | Message | Cause |
 |---|---|
-| `encryption key is required when using AES-256 encryption` | `--encryption aes256` without `--encrypt-key` |
-| `encryption key must be exactly 32 bytes for AES-256, got N bytes` | `--encrypt-key` of the wrong length |
+| `--<flag> is not supported: ...` | A storage flag, or another flag the node does not carry out. The message names the flag; drop it and run the command again. |
 | `invalid point-in-time timestamp` | `--point-in-time` is not RFC 3339 |
 
 ## See also
