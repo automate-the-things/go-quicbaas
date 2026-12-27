@@ -657,6 +657,11 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 		return nil, errors.Wrap(err, errors.CodeInvalidInput, "iamRESTHandler.handleAppRequest", "invalid request")
 	}
 
+	// The client check names no tenant: the server confines it to the caller's.
+	if method == "ValidateClient" {
+		return h.validateClient(ctx, reqMap)
+	}
+
 	tenantID := getString(reqMap, "tenant_id")
 	if tenantID == "" {
 		return nil, errors.NewInvalidInput("iamRESTHandler.handleAppRequest", "tenant_id is required")
@@ -710,6 +715,29 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleAppRequest", "unsupported method: "+method)
 	}
+}
+
+// clientRefusedMessage is what doRequest makes of the 401 the server answers
+// when a client ID and secret are not valid: its error code and description.
+const clientRefusedMessage = "unauthorized: invalid client credentials"
+
+// validateClient handles POST /api/v1/iam/validate-client. The server answers
+// a refused client with 401, the status it also gives a caller whose own
+// credential is not accepted. Only the refusal's message is read as an answer;
+// every other 401 stays an error.
+func (h *iamRESTHandler) validateClient(ctx context.Context, reqMap map[string]interface{}) (interface{}, error) {
+	resp, err := h.doRequest(ctx, http.MethodPost, "/api/v1/iam/validate-client", map[string]interface{}{
+		"client_id":     getString(reqMap, "client_id"),
+		"client_secret": getString(reqMap, "client_secret"),
+	})
+	if err != nil {
+		var refusal *errors.QBError
+		if stderrors.As(err, &refusal) && refusal.Code == errors.CodeUnauthorized && refusal.Message == clientRefusedMessage {
+			return map[string]interface{}{"valid": false}, nil
+		}
+		return nil, err
+	}
+	return resp, nil
 }
 
 // appListPageSize is the page size listAllApps requests: the largest limit

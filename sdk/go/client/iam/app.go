@@ -51,6 +51,15 @@ type AppClient interface {
 
 	// RotateSecret generates a new client secret for an application.
 	RotateSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error)
+
+	// ValidateClient answers whether a client ID and secret are valid.
+	//
+	// It returns false and no error for a wrong secret, an unknown client, a
+	// disabled client and a client the caller's tenant does not own, and does
+	// not say which. An error means the question was not answered, for example
+	// because the caller is not allowed to ask or the server is unavailable.
+	// A caller in the system tenant may ask about a client of any tenant.
+	ValidateClient(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 
 // GrantType represents an OAuth2 grant type.
@@ -434,7 +443,9 @@ type UpdateAppRequest struct {
 	// Metadata contains updated custom metadata.
 	Metadata map[string]string `json:"metadata,omitempty"`
 
-	// Enabled controls whether the application is active.
+	// Enabled disables (false) or enables (true) the application. A disabled
+	// application is refused at every client authentication. Nil leaves it
+	// unchanged.
 	Enabled *bool `json:"enabled,omitempty"`
 
 	// MTLSCertThumbprint replaces the pinned base64url SHA-256 cert
@@ -514,8 +525,9 @@ type Application struct {
 	// IDTokenTTL is the ID token lifetime.
 	IDTokenTTL time.Duration `json:"id_token_ttl,omitempty"`
 
-	// Enabled indicates if the application is active.
-	Enabled bool `json:"enabled,omitempty"`
+	// Enabled indicates if the application is active. It is serialised for
+	// every value: a disabled application must not read as an omitted one.
+	Enabled bool `json:"enabled"`
 
 	// MTLSCertThumbprint is the SHA-256 thumbprint of the pinned client
 	// certificate for self_signed_tls_client_auth clients (RFC 8705 §2.2).
@@ -537,6 +549,26 @@ type Application struct {
 
 	// UpdatedAt is when the application was last updated.
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
+}
+
+// UnmarshalJSON reads an application. A server reports the state as disabled,
+// and only when it is true, so without an enabled field the application is
+// enabled unless disabled says otherwise.
+func (a *Application) UnmarshalJSON(data []byte) error {
+	type plain Application
+	wire := struct {
+		*plain
+		Enabled  *bool `json:"enabled"`
+		Disabled bool  `json:"disabled"`
+	}{plain: (*plain)(a)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	a.Enabled = !wire.Disabled
+	if wire.Enabled != nil {
+		a.Enabled = *wire.Enabled
+	}
+	return nil
 }
 
 // ListAppsResponse contains the list of applications.
@@ -595,6 +627,17 @@ type listAppsRequest struct {
 type rotateSecretRequest struct {
 	TenantID string `json:"tenant_id"`
 	ClientID string `json:"client_id"`
+}
+
+type validateClientRequest struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
+// ValidateClientResponse is the answer a transport returns for ValidateClient.
+type ValidateClientResponse struct {
+	// Valid is whether the client ID and secret are valid.
+	Valid bool `json:"valid"`
 }
 
 // appClient implements the AppClient interface.
@@ -818,6 +861,48 @@ func (c *appClient) RotateSecret(ctx context.Context, tenantID, clientID string)
 
 	// Handle map[string]interface{} response from REST/MCP transports.
 	return convertMapResponse[RotateSecretResponse](resp, "iam.app.RotateSecret")
+}
+
+// ValidateClient answers whether a client ID and secret are valid.
+func (c *appClient) ValidateClient(ctx context.Context, clientID, clientSecret string) (bool, error) {
+	const op = "iam.app.ValidateClient"
+	if clientID == "" {
+		return false, errors.NewInvalidInput(op, "client ID is required")
+	}
+	if clientSecret == "" {
+		return false, errors.NewInvalidInput(op, "client secret is required")
+	}
+	if ctx == nil {
+		return false, errors.NewInvalidInput(op, "context is required")
+	}
+
+	resp, err := c.transport.Request(ctx, appServiceName, "ValidateClient", &validateClientRequest{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+	})
+	if err != nil {
+		return false, err
+	}
+	if resp == nil {
+		return false, errors.NewInternal(op, "nil response from server")
+	}
+
+	// If already the expected type, return directly.
+	if answer, ok := resp.(*ValidateClientResponse); ok {
+		return answer.Valid, nil
+	}
+
+	// Handle map[string]interface{} response from REST/MCP transports. A reply
+	// without the answer is an error, not a refusal.
+	fields, ok := resp.(map[string]interface{})
+	if !ok {
+		return false, errors.NewInternal(op, "unexpected response from server")
+	}
+	valid, ok := fields["valid"].(bool)
+	if !ok {
+		return false, errors.NewInternal(op, "response carries no answer")
+	}
+	return valid, nil
 }
 
 // withAppTimestamps gives a map response the created_at and updated_at keys that
