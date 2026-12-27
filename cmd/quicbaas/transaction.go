@@ -417,9 +417,9 @@ func runTxnExecuteCommand(cmd *cobra.Command, args []string) error {
 	if tlsEnabled {
 		scheme = "https"
 	}
-	url := fmt.Sprintf("%s/v1/transaction", strings.TrimSuffix(restAddress, "/"))
+	url := fmt.Sprintf("%s/api/v1/transaction", strings.TrimSuffix(restAddress, "/"))
 	if !strings.HasPrefix(restAddress, "http://") && !strings.HasPrefix(restAddress, "https://") {
-		url = fmt.Sprintf("%s://%s/v1/transaction", scheme, restAddress)
+		url = fmt.Sprintf("%s://%s/api/v1/transaction", scheme, restAddress)
 	}
 
 	// Create HTTP client. QuicBaaS bans insecure TLS — when HTTPS is in use,
