@@ -299,7 +299,9 @@ barriers_unsealed() {
             PROGRESS="${PROGRESS} ${url}=unsealed"
             continue
         fi
-        if printf '%s' "$body" | grep -q '"initialized_at" *: *"[1-9]'; then
+        # A sealed node says that it is initialised with a flag and gives no
+        # time; a node of an older version gives only the time.
+        if printf '%s' "$body" | grep -q -e '"initialized" *: *true' -e '"initialized_at" *: *"[1-9]'; then
             code=$(printf '{"secret":"%s"}' "$secret" | http_status POST "${url}/api/v1/barrier/unseal" \
                 -H 'Content-Type: application/json' --data-binary @-)
             PROGRESS="${PROGRESS} ${url}=unseal:${code}"
