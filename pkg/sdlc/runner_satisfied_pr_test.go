@@ -26,11 +26,10 @@ import (
 // A satisfied turn on the task's own pull request (X5)
 // =============================================================================
 //
-// Measured on go-luks2#209 (2026-09-22): attempt 1 opened PR #210, the
-// integration run died, and the worker's next turn said "I made no changes
-// this round ... satisfied". The task concluded already_satisfied and the
-// issue was told nothing would happen; the pull request was approved with CI
-// green an hour later and sat unmerged for three days.
+// A worker whose earlier attempt opened a pull request can truthfully say it
+// changed nothing this round. Concluding the task as already_satisfied there
+// would tell the issue nothing is going to happen and leave the open pull
+// request with nobody to merge it, so the state of the pull request decides.
 
 func TestSatisfiedOnOwnPullRequest_AnOpenPullRequestGoesToReview(t *testing.T) {
 	run := resumeRun(t, openDelivery(210, "df8ae49c"),
