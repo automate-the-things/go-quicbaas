@@ -1,6 +1,6 @@
 # Cache — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Configuration and the `pkg/cache` package. Feature folder: `docs/cache/`.
 
 ## Configuration
@@ -26,7 +26,7 @@ The keys are under `cache` in the server's configuration file.
 | `l2_redis_use_secrets` | bool | `false` | No |
 | `l2_redis_secret_path` | string | `cache/redis/password` | No |
 
-The server accepts the keys marked "No", but no server code acts on them. The `quicbaas cache` commands read `entities`.
+The server accepts the keys marked "No", but no server code acts on them. The `quicbaas cache` commands read `entities`, except `warm`.
 
 `cache.l2_redis_addr` can also be set with `QUICBAAS_CACHE_L2_REDIS_ADDR` or `quicbaasd --cache-l2-redis-addr`.
 
@@ -34,9 +34,12 @@ The server accepts the keys marked "No", but no server code acts on them. The `q
 
 The server does not check this block. The `quicbaas cache` commands `stats`, `clear`, `enable` and `disable` refuse a configuration in which:
 
-- `max_size` or `default_ttl` is negative, or `cleanup_interval` is not above 0;
+- `max_size` is negative, or is 0 while `enabled` is true;
+- `default_ttl` is negative, or `cleanup_interval` is not above 0;
 - an entity name is empty, or an entity's `ttl` or `max_size` is negative;
 - `l2_enabled` is true and `l2_redis_addr` is empty, `l2_ttl` or `l2_redis_db` is negative, or `l2_redis_use_secrets` is true with no `l2_redis_secret_path`.
+
+`quicbaas cache warm` checks only that `max_size` is above 0 and `default_ttl` is not negative.
 
 ### Entity size
 
@@ -71,7 +74,7 @@ An entity with `max_size: 0` gets `max_size / (number of configured entities + 1
 | Key missing or expired | A "not found" error; test with `errors.IsNotFound` |
 | Empty key, nil value, or a bad `Config` | An "invalid input" error |
 | Redis used without the build tag | `ErrNotImplemented`: `Redis L2 cache support not compiled in (build with -tags l2_redis)` |
-| Redis password not readable | `ErrNilInternalSecretStore`, `ErrEmptySecretPath`, `ErrEmptySecretValue`, `ErrEmptySecret` |
+| Redis password secret: no store, an empty path or an empty value | `ErrNilInternalSecretStore`, `ErrEmptySecretPath`, `ErrEmptySecretValue`, `ErrEmptySecret` |
 
 ## Observability
 
@@ -83,4 +86,4 @@ The counters live in the process and are read through `Stats()` and the [statist
 
 `make build WITH_L2_REDIS=1` compiles the Redis code in. This does not connect it to the server.
 
-Unit tests are in `pkg/cache`. The Redis integration tests are in `test/integration/cache/`; `make integration-test-cache-redis` runs them in Docker.
+Unit tests are in `pkg/cache`. The Redis integration tests are in `test/integration/cache/`; `make integration-test-cache-redis` starts Redis in Docker and runs them on the host.
