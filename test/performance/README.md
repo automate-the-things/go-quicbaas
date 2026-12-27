@@ -1,6 +1,6 @@
 # QuicBaaS Performance Testing Suite
 
-This directory contains comprehensive Go-based performance tests and benchmarks for QuicBaaS.
+This directory contains Go benchmarks and a load test tool for QuicBaaS.
 
 ## Directory Structure
 
@@ -30,6 +30,11 @@ test/performance/
 2. **CA certificate:** the tests use TLS 1.3. Set `QUICBAAS_CA_FILE` to the PEM
    file of the CA that issued the server certificate. Without it, only the
    system's certificates are trusted.
+
+The benchmarks and the pipelined tool send no token, and the gRPC server refuses
+a KV `Put` or `Get` without one. Against such a server the write benchmarks count
+every call as failed and report 0 `req/sec`, and `BenchmarkGetThroughput` and
+`BenchmarkMixedWorkload` stop while they write their first data.
 
 ### Run All QuicBaaS Performance Tests
 
@@ -73,7 +78,7 @@ go test -bench=BenchmarkMixedWorkload/50read_50write -benchtime=30s ./test/perfo
 QuicBaaS supports multiple write modes for different performance/durability trade-offs:
 
 - **`sync`**: Wait for quorum commit - Highest durability
-- **`wal`**: Wait for local WAL write - Balanced performance/durability
+- **`wal_durable`**: Wait for local WAL write - Balanced performance/durability
 - **`batched`**: Batched async writes - Highest throughput
 
 These benchmarks do not set a write mode.
@@ -92,15 +97,17 @@ Performance tests vary across multiple dimensions:
 
 ### Metrics Reported
 
-- **req/sec**: Throughput (requests per second)
-- **ms/op**, **ms/batch**: Average latency in milliseconds
+- **req/sec**: Successful requests per second; in `BenchmarkBatchPutThroughput`,
+  batches per second in which every write succeeded
+- **ms/op**, **ms/batch**: Average latency of the successful ones in milliseconds
 - **p99_ms**: 99th percentile latency (`BenchmarkPutThroughput`)
 
 ## Standalone Load Testing Tools
 
 ### Pipelined Load Test
 
-High-throughput load testing with pipelined requests:
+Each worker sends `--pipeline` concurrent `Put` requests and waits for all of
+them before it sends the next group:
 
 ```bash
 cd test/performance/cmd/pipelined
@@ -131,14 +138,6 @@ Error: QuicBaaS server not available
 ```bash
 make run-local
 ```
-
-### Connection Pool Exhaustion
-
-```
-Error: too many open connections
-```
-
-**Solution**: Reduce worker count or connection pool size in test parameters.
 
 ### High Latency
 
