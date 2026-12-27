@@ -35,7 +35,7 @@ Every row below is derived from source, not from prose. The columns mean:
 
 Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 0; MCP tools registered server-side: 44.
 
-MCP tools: `quicbaas_iam_app_delete`, `quicbaas_iam_app_get`, `quicbaas_iam_app_list`, `quicbaas_iam_app_register`, `quicbaas_iam_app_rotate_secret`, `quicbaas_iam_app_update`, `quicbaas_iam_audit_delete`, `quicbaas_iam_audit_get`, `quicbaas_iam_audit_query`, `quicbaas_iam_policy_create`, `quicbaas_iam_policy_delete`, `quicbaas_iam_policy_get`, `quicbaas_iam_policy_list`, `quicbaas_iam_policy_test`, `quicbaas_iam_policy_update`, `quicbaas_iam_role_create`, `quicbaas_iam_role_delete`, `quicbaas_iam_role_get`, `quicbaas_iam_role_list`, `quicbaas_iam_role_update`, `quicbaas_iam_tenant_create`, `quicbaas_iam_tenant_delete`, `quicbaas_iam_tenant_get`, `quicbaas_iam_tenant_list`, `quicbaas_iam_tenant_update`, `quicbaas_iam_user_assign_role`, `quicbaas_iam_user_create`, `quicbaas_iam_user_delete`, `quicbaas_iam_user_get`, `quicbaas_iam_user_list`, `quicbaas_iam_user_revoke_role`, `quicbaas_iam_user_update`, `quicbaas_mfa_backup_codes_generate`, `quicbaas_mfa_backup_codes_status`, `quicbaas_mfa_backup_codes_verify`, `quicbaas_mfa_challenge_begin`, `quicbaas_mfa_challenge_verify`, `quicbaas_mfa_disable`, `quicbaas_mfa_enroll_begin`, `quicbaas_mfa_enroll_cancel`, `quicbaas_mfa_enroll_complete`, `quicbaas_mfa_status`, `quicbaas_pep_check`, `quicbaas_pep_check_batch`
+MCP tools: `quicbaas_iam_app_delete`, `quicbaas_iam_app_get`, `quicbaas_iam_app_list`, `quicbaas_iam_app_register`, `quicbaas_iam_app_rotate_secret`, `quicbaas_iam_app_update`, `quicbaas_iam_app_validate_client`, `quicbaas_iam_audit_delete`, `quicbaas_iam_audit_get`, `quicbaas_iam_audit_query`, `quicbaas_iam_policy_create`, `quicbaas_iam_policy_delete`, `quicbaas_iam_policy_get`, `quicbaas_iam_policy_list`, `quicbaas_iam_policy_test`, `quicbaas_iam_policy_update`, `quicbaas_iam_role_create`, `quicbaas_iam_role_delete`, `quicbaas_iam_role_get`, `quicbaas_iam_role_list`, `quicbaas_iam_role_update`, `quicbaas_iam_tenant_create`, `quicbaas_iam_tenant_delete`, `quicbaas_iam_tenant_get`, `quicbaas_iam_tenant_list`, `quicbaas_iam_tenant_update`, `quicbaas_iam_user_assign_role`, `quicbaas_iam_user_create`, `quicbaas_iam_user_delete`, `quicbaas_iam_user_get`, `quicbaas_iam_user_list`, `quicbaas_iam_user_revoke_role`, `quicbaas_iam_user_update`, `quicbaas_mfa_backup_codes_generate`, `quicbaas_mfa_backup_codes_status`, `quicbaas_mfa_backup_codes_verify`, `quicbaas_mfa_challenge_begin`, `quicbaas_mfa_challenge_verify`, `quicbaas_mfa_disable`, `quicbaas_mfa_enroll_begin`, `quicbaas_mfa_enroll_cancel`, `quicbaas_mfa_enroll_complete`, `quicbaas_mfa_status`, `quicbaas_pep_check`, `quicbaas_pep_check_batch`
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
@@ -72,7 +72,7 @@ every transport sees, so it is the shape to reason about:
 | IAM sub-service | SDK methods |
 |---|---|
 | `quicbaas.IAM.Admin` | `CheckPermission`, `CreateAssignment`, `DeleteAssignment`, `EndImpersonation`, `GetAssignment`, `ListActiveImpersonations`, `ListAssignments`, `StartImpersonation`, `UpdateAssignment` |
-| `quicbaas.IAM.App` | `Delete`, `Get`, `List`, `Register`, `RotateSecret`, `Update` |
+| `quicbaas.IAM.App` | `Delete`, `Get`, `List`, `Register`, `RotateSecret`, `Update`, `ValidateClient` |
 | `quicbaas.IAM.Audit` | `Delete`, `Get`, `Query`, `Record`, `RecordAsync` |
 | `quicbaas.IAM.Federation` | `CreateProvider`, `DeleteProvider`, `GetProvider`, `ListProviders`, `UpdateProvider` |
 | `quicbaas.IAM.GDPR` | `CancelDeletion`, `GenerateExport`, `GetConsent`, `GetDeletionStatus`, `GetExportStatus`, `GrantConsent`, `ListConsents`, `RequestDeletion`, `RequestExport`, `WithdrawConsent` |
@@ -119,6 +119,7 @@ Every transport resolves these names by table, not by derivation:
   - `quicbaas_iam_app_register`
   - `quicbaas_iam_app_rotate_secret`
   - `quicbaas_iam_app_update`
+  - `quicbaas_iam_app_validate_client`
   - `quicbaas_iam_audit_delete`
   - `quicbaas_iam_audit_get`
   - `quicbaas_iam_audit_query`
@@ -716,6 +717,27 @@ Response:
 ```
 POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
 ```
+
+**Disable or Enable a Client**
+```
+PUT /api/v1/tenants/{tenant_id}/apps/{client_id}
+Content-Type: application/json
+
+{"enabled": false}
+```
+
+A disabled client reads back with `"disabled": true` and cannot authenticate.
+
+**Check a Client ID and Secret**
+```
+POST /api/v1/iam/validate-client
+Content-Type: application/json
+
+{"client_id": "app_ord_abc123xyz", "client_secret": "sk_live_xxxxxxxxxxxxx"}
+```
+
+Answers `{"valid": true}`, or `401` with one and the same body for a wrong secret,
+an unknown client, a disabled client and another tenant's client.
 
 ---
 

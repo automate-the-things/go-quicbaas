@@ -107,7 +107,7 @@ including the ones a hosting product depends on most:
 | `IAM.User` | Create, Get, Update, Delete, List, GetByEmail, FindByUsername, AssignRole, RevokeRole, Approve, Reject, ListRoleBindings, AddRoleBinding, RemoveRoleBinding |
 | `IAM.Role` | Create, Get, Update, Delete, List, Reconcile |
 | `IAM.Policy` | Create, Get, List, Update, Delete, Validate, Test, Simulate, GetEffectivePermissions |
-| `IAM.App` | Register, Get, List, Update, Delete, RotateSecret |
+| `IAM.App` | Register, Get, List, Update, Delete, RotateSecret, ValidateClient |
 | `IAM.Session` | Get, List, Touch, Revoke, RevokeAll, RevokeOthers (`RevokeOther` accepted) |
 | `IAM.Admin` | CreateAssignment, GetAssignment, UpdateAssignment, DeleteAssignment, ListAssignments, CheckPermission, StartImpersonation, EndImpersonation, ListActiveImpersonations (`GetActiveImpersonations` accepted) |
 | `IAM.PEP` | Check, CheckBatch |
