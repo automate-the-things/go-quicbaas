@@ -692,7 +692,7 @@ func TestNewSDLCService_TheForgeTransportReachesTheAdapter(t *testing.T) {
 // Autonomy
 // =============================================================================
 
-// TestSDLCService_BindTurnsTheProjectAutonomous pins the owner's ruling that
+// TestSDLCService_BindTurnsTheProjectAutonomous pins the rule that
 // binding a forge IS the autonomy switch: the bound project is stored back
 // with Autonomous set, and no default workflow is required to bind.
 func TestSDLCService_BindTurnsTheProjectAutonomous(t *testing.T) {
@@ -867,12 +867,11 @@ func newSDLCServiceRigForTenant(t *testing.T, ownerTenant, projectID string, log
 	return rig
 }
 
-// TestSDLCService_BindInSystemTenantSucceedsWithWarning locks the owner ruling
-// (2026-09-09, issue #658): the system tenant has parity with regular tenants
-// and MAY register and bind an SDLC project. The bind must succeed — not be
-// refused — and must emit exactly one operator-facing WARN that the worker
-// runs at SYSTEM privilege. If this ever regresses into a refusal, or the
-// warning disappears, parity has been silently broken.
+// TestSDLCService_BindInSystemTenantSucceedsWithWarning: the system tenant has
+// parity with regular tenants and MAY register and bind an SDLC project (#658).
+// The bind must succeed — not be refused — and must emit exactly one
+// operator-facing WARN that the worker runs at SYSTEM privilege. A refusal, or a
+// missing warning, breaks parity silently.
 func TestSDLCService_BindInSystemTenantSucceedsWithWarning(t *testing.T) {
 	const projectID = "proj-system-sdlc"
 	var logs bytes.Buffer
@@ -1000,9 +999,9 @@ func TestSDLCService_BindAcceptsNoReviewer(t *testing.T) {
 	}
 }
 
-// TestSDLCService_BindAcceptsReviewerWithResolvableToken closes the loop: the
-// reviewer that the go-luks2 burn-in needed, with its secret present, binds and
-// comes back through Binding() intact.
+// TestSDLCService_BindAcceptsReviewerWithResolvableToken closes the loop: a
+// reviewer whose token secret is present binds and comes back through Binding()
+// intact.
 func TestSDLCService_BindAcceptsReviewerWithResolvableToken(t *testing.T) {
 	const projectID = "proj-reviewer-ok"
 	var logs bytes.Buffer
@@ -1030,17 +1029,14 @@ func TestSDLCService_BindAcceptsReviewerWithResolvableToken(t *testing.T) {
 	}
 }
 
-// TestSDLCService_UnbindSurvivesAnUnresolvableForgeToken is the regression test
-// for a binding that could never be deleted.
+// TestSDLCService_UnbindSurvivesAnUnresolvableForgeToken proves a binding whose
+// forge token is gone can still be deleted.
 //
-// THE TRAP, MEASURED ON THE BURN-IN NODE (2026-09-14): a project was deleted
-// while still bound, which orphaned its SDLC binding; the triage backstop
-// starts a job for every BOUND project, so the orphan failed a job on every
-// pass for ever. The operator's way out is Unbind — but Unbind offboards the
-// forge first, offboarding needs the binding's forge token, and that secret had
-// been deleted too. `DELETE .../binding` answered 500 "secret has been deleted"
-// with retryable=false, on every attempt. There was no verb that could remove
-// the record.
+// A project deleted while still bound orphans its SDLC binding, and the triage
+// backstop starts a job for every BOUND project, so the orphan fails a job on
+// every pass for ever. The operator's way out is Unbind — but Unbind offboards
+// the forge first, and offboarding needs the binding's forge token, whose secret
+// may have been deleted too.
 //
 // A missing secret is permanent: no retry resolves it, so refusing buys nothing
 // and costs the operator their only escape. The local record goes; what is left
@@ -1316,7 +1312,7 @@ func TestSDLCService_ReviewerTokenIsTheReviewersSecretEvenWithANodeCommand(t *te
 }
 
 // TestSDLCService_UnbindStillRefusesATransientForgeFailure is the other half,
-// and the reason the fix is narrow rather than a blanket "ignore offboarding".
+// and the reason Unbind does not simply ignore every offboarding failure.
 //
 // A FORGE THAT IS MERELY DOWN WILL WORK ON RETRY. Dropping the local record for
 // that would leave a live webhook delivering to a node that no longer routes
@@ -1349,16 +1345,14 @@ func TestSDLCService_UnbindStillRefusesATransientForgeFailure(t *testing.T) {
 	}
 }
 
-// TestSDLCService_UnbindSurvivesAForgeThatRefusesTheAccount is the second half
-// of the real burn-in failure, and the reason the not-found check alone was not
-// enough.
+// TestSDLCService_UnbindSurvivesAForgeThatRefusesTheAccount: a not-found check
+// alone is not enough.
 //
-// RESTORING THE DELETED SECRET ONLY MOVED THE REFUSAL. With the token back, the
-// same unbind answered `403 user should be an owner or a collaborator with
-// admin write of a repository` — the agent is not a repo admin, so it cannot
-// list or delete the webhook. Repeating that call can never succeed, and the
-// binding was still undeletable while the triage backstop kept failing a job
-// against it every pass.
+// With a token that resolves, the forge can still answer `403 user should be an
+// owner or a collaborator with admin write of a repository`: an agent that is
+// not a repo admin cannot list or delete the webhook. Repeating that call can
+// never succeed, so refusing would leave the binding undeletable while the
+// triage backstop fails a job against it every pass.
 func TestSDLCService_UnbindSurvivesAForgeThatRefusesTheAccount(t *testing.T) {
 	const projectID = "proj-unbind-not-admin"
 	var logs bytes.Buffer

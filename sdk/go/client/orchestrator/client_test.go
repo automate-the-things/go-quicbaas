@@ -1118,20 +1118,16 @@ func TestStartJob_ForwardsLeadAgentID(t *testing.T) {
 	assert.Equal(t, "agent-lead-1", captured.LeadAgentID)
 }
 
-// TestTaskArtifact_DecodesTheServerShape is the regression test for an SDK type
-// that disagreed with the server in five of its seven fields.
-//
-// THE PAYLOAD BELOW IS VERBATIM from the burn-in node (2026-09-14), the
-// outcome_comment artifact the SDLC module writes on every issue it touches:
+// TestTaskArtifact_DecodesTheServerShape proves the SDK type decodes an artifact
+// in the shape the server sends. The payload is the outcome_comment artifact the
+// SDLC module writes on every issue it touches, as answered by:
 //
 //	GET /api/v1/orchestrator/tasks/<id>?tenant_id=<t>
 //
-// Against the old type this failed outright with "cannot unmarshal object into
-// Go struct field TaskArtifact.output_artifacts.ref of type string", so
-// `quicbaas orchestrator task get` could not read ANY task that had ever
-// commented on an issue — which is every task that has ever run. `ref` is an
-// object, `mime_type` was spelled `content_type`, `content` was spelled
-// `data`, and `kind` and `metadata` had nowhere to go at all.
+// `ref` is an object, the content fields are `mime_type` and `content`, and
+// `kind` and `metadata` are fields of their own. A type that disagrees, such as
+// one with a string `ref`, fails the decode outright, so `quicbaas orchestrator
+// task get` could read no task that has commented on an issue.
 func TestTaskArtifact_DecodesTheServerShape(t *testing.T) {
 	const payload = `{
 	  "kind": "url",

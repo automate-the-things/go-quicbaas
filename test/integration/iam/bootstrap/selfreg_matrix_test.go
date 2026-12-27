@@ -36,13 +36,13 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
-// The self-registration on/off matrix over REST (#358). The owner ruled on
-// 2026-09-01 that with iam.self_service_registration.enabled false (the
-// default) registration is invite-only, and with it true an anonymous
-// registrant creates a tenant and becomes its Admin. Each test boots its own
-// daemon in its own temp dir and drives a real WebAuthn ceremony from a
-// software authenticator, so the matrix is proved against the running
-// handlers, the WebAuthn relying party and the identity store together.
+// The self-registration on/off matrix over REST (#358). With
+// iam.self_service_registration.enabled false (the default) registration is
+// invite-only; with it true an anonymous registrant creates a tenant and
+// becomes its Admin. Each test boots its own daemon in its own temp dir and
+// drives a real WebAuthn ceremony from a software authenticator, so the matrix
+// is proved against the running handlers, the WebAuthn relying party and the
+// identity store together.
 
 const (
 	// selfRegRPID and selfRegOrigin are the relying party the daemon serves

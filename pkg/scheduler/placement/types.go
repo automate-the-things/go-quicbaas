@@ -23,10 +23,9 @@
 // architecture, an attestation verdict, an isolation tier, a routing domain —
 // reaches the engine as a label the caller chose, and is matched by a
 // constraint the caller wrote. That is what makes placement a scheduler
-// capability rather than a platform one (handbook doc 00, L1 amendment of
-// 2026-10-01): a product built on QuicBaaS that is not a trusted-computing
-// platform wants exactly this, and the platform's node facts are simply
-// labels to it.
+// capability rather than a platform one: a product built on QuicBaaS that is
+// not a trusted-computing platform wants exactly this, and the platform's node
+// facts are simply labels to it.
 //
 // Liveness rides go-qrdb leases. A node registers its facts under a lease and
 // heartbeats it; when the node stops, the lease expires, qrdb deletes the

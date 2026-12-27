@@ -28,10 +28,9 @@ import (
 
 // Client secrets rest as a PBKDF2-HMAC-SHA256 digest.
 //
-// PBKDF2 is the KDF the owner ratified for this repository. It is also the
-// only choice here that survives the repository's own compliance gate: CI runs
-// with GODEBUG=fips140=only, and PBKDF2-HMAC-SHA256 is approved under
-// SP 800-132 while bcrypt's Blowfish core is not approved at all. The
+// PBKDF2 is the only choice here that survives the repository's own compliance
+// gate: CI runs with GODEBUG=fips140=only, and PBKDF2-HMAC-SHA256 is approved
+// under SP 800-132 while bcrypt's Blowfish core is not approved at all. The
 // derivation below uses the standard library's crypto/pbkdf2, which is served
 // by the Go Cryptographic Module, rather than golang.org/x/crypto/pbkdf2,
 // which is not.
@@ -46,23 +45,16 @@ const (
 	//
 	// MEASURE IT BEFORE QUOTING IT, and say on WHAT. The cost of one
 	// verification is hardware-dependent across roughly a 5x range, so a bare
-	// figure is not a fact about this code — it is a fact about one machine:
+	// figure is not a fact about this code — it is a fact about one machine.
+	// The two ends this value is reasoned from:
 	//
-	//	~57.7 ms   Intel Core Ultra 9 285K, Go 1.26, SHA extensions available
-	//	~131.6 ms  same host and build, GODEBUG=cpu.sha=off
-	//	~308 ms    recorded 2026-08-25 on a 32-core host whose CPU model was
-	//	           not captured — carried forward as evidence that slower
-	//	           deployments exist, NOT as a reproducible data point. Anyone
-	//	           relying on it should re-measure and record the model.
+	//	~57.7 ms   fast: Intel Core Ultra 9 285K, SHA extensions available
+	//	~308 ms    slow: a 32-core host of unrecorded CPU model, so evidence
+	//	           that slower deployments exist, NOT a reproducible figure
 	//
-	// (The first two are medians of 7 runs at these exact parameters,
-	// measured 2026-08-26.)
-	//
-	// An earlier revision called the ~57 ms figure stale and replaced it with
-	// ~308 ms. It was not stale — it is what this hardware actually does. Nor
-	// is the gap explained by SHA acceleration alone: disabling the SHA
-	// extensions here costs ~2.3x, not 5x, so the rest is the difference
-	// between machines. Both numbers are real; neither supersedes the other.
+	// SHA acceleration alone does not explain the gap: disabling the SHA
+	// extensions on the fast host costs ~2.3x, not 5x. Both numbers are real;
+	// neither supersedes the other.
 	//
 	// Which end to reason from depends on the question, and the two answers
 	// point OPPOSITE ways — carrying one across to the other inverts it:
@@ -95,8 +87,8 @@ const (
 	// of service, since the stored value would be dictating how long a request
 	// worker is occupied.
 	//
-	// The qualifier "that reaches verification" is load-bearing and was added
-	// after this comment was found asserting more than the code delivers.
+	// The qualifier "that reaches verification" is load-bearing: the claim
+	// covers no attempt that is refused before a derivation.
 	// AuthenticateServiceAccount does equalize every outcome, and so does the
 	// OAuth2 application path: AppManager.ValidateClient authenticates the
 	// secret before it reads the app, so an unknown client ID, a record that
