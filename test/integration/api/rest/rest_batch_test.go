@@ -59,9 +59,9 @@ type BatchPutResponse struct {
 }
 
 type PutResponse struct {
-	Created    bool   `json:"created"`
-	EntityType string `json:"entity_type"`
-	ID         uint64 `json:"id"`
+	EntityType string    `json:"entity_type"`
+	ID         uint64    `json:"id"`
+	Timestamp  time.Time `json:"timestamp"`
 }
 
 // BatchDeleteResponse represents the REST API batch delete response
@@ -128,7 +128,7 @@ func TestRESTBatchPutSuccess(t *testing.T) {
 
 	// Verify all operations succeeded
 	for i, op := range batchReq.Operations {
-		assert.True(t, batchResp.Responses[i].Created)
+		assert.Positive(t, batchResp.Responses[i].Timestamp.UnixNano())
 		assert.Equal(t, op.ID, batchResp.Responses[i].ID)
 		assert.Equal(t, op.EntityType, batchResp.Responses[i].EntityType)
 	}
@@ -308,10 +308,12 @@ func TestRESTBatchPutUnrelatedEntities(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.True(t, batchResp.Success)
-	assert.Equal(t, 3, len(batchResp.Responses))
+	require.Len(t, batchResp.Responses, 3)
 
-	for _, resp := range batchResp.Responses {
-		assert.True(t, resp.Created)
+	for i, op := range batchReq.Operations {
+		assert.Equal(t, op.ID, batchResp.Responses[i].ID)
+		assert.Equal(t, op.EntityType, batchResp.Responses[i].EntityType)
+		assert.Positive(t, batchResp.Responses[i].Timestamp.UnixNano())
 	}
 
 	t.Logf("REST batch put succeeded for %d unrelated entity types", len(batchReq.Operations))
