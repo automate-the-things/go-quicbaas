@@ -129,10 +129,12 @@ const (
 //     gRPC IAMService and QuicBaaS role RPCs already required);
 //   - MFA acts on a user's authentication factors, so it takes qrdb's
 //     authfactor:* (enroll, verify, challenge, list, revoke);
-//   - apps, policies, identity providers and GDPR requests have no qrdb
-//     resource, so they take apps:*, policies:*, identity_providers:*,
-//     consents:* and gdpr:*, registered self-scoped in pkg/permission and
-//     granted by default to the tenant administrator role only.
+//   - consents and GDPR deletion requests act on a user's data, so they take
+//     qrdb's users:* (read, update, delete);
+//   - apps, policies and identity providers have no qrdb resource, so they
+//     take apps:*, policies:* and identity_providers:*, registered self-scoped
+//     in pkg/permission and granted by default to the tenant administrator
+//     role only.
 var operations = map[Operation]Permission{
 	UserCreate: {"users", "create"},
 	UserRead:   {"users", "read"},

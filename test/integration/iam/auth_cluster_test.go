@@ -68,7 +68,7 @@ func (tc *testCluster) asTenantAdmin(t *testing.T, tenantID string) *testCluster
 }
 
 // asGDPRCaller returns the asTenantAdmin view of tc for tenantID. GDPR and
-// consent reads and writes take their own gdpr:* and consents:* permissions,
+// consent reads and writes take users:* permissions (read, update, delete),
 // which the tenant administrator role holds, so every method runs as the
 // tenant's admin; the system admin is refused a tenant's records.
 func (tc *testCluster) asGDPRCaller(t *testing.T, tenantID string) *testCluster {
