@@ -187,19 +187,11 @@ func (s *embeddingService) GenerateEmbedding(ctx context.Context, req *GenerateE
 		}).Debug("Generating embedding")
 	}
 
-	// Capture cache stats before the call to determine cache hit
-	statsBefore := s.manager.GetStats()
-	cacheHitsBefore := statsBefore.CacheHits
-
 	// Generate the embedding, honouring an explicitly requested provider.
-	embeddingVec, routedDimensions, err := s.embedOne(ctx, req.Provider, req.Text)
+	embeddingVec, routedDimensions, cacheHit, err := s.embedOne(ctx, req.Provider, req.Text)
 	if err != nil {
 		return nil, s.handleEmbeddingError(err, "generate", providerName)
 	}
-
-	// Check if this was a cache hit by comparing stats
-	statsAfter := s.manager.GetStats()
-	cacheHit := statsAfter.CacheHits > cacheHitsBefore
 
 	// Get dimensions for metadata. A routed request reports the dimensions of
 	// the provider that actually served it, not the default provider's.
@@ -820,38 +812,39 @@ func (s *embeddingService) effectiveDefaultProvider() EmbeddingProvider {
 // Routing directly to a provider bypasses the manager's cache, because the
 // cache belongs to the manager and is keyed for its default provider. A routed
 // request is therefore always a cache miss, which the reported metadata
-// reflects honestly.
+// reflects honestly. The boolean result tells whether this call was answered
+// from the cache.
 func (s *embeddingService) embedOne(
 	ctx context.Context,
 	provider EmbeddingProvider,
 	text string,
-) ([]float32, int, error) {
+) ([]float32, int, bool, error) {
 	provider = s.resolveProvider(provider)
 	if provider == "" {
 		if name, disabled := s.managerDefaultDisabled(); disabled {
-			return nil, 0, &ProviderDisabledError{Provider: name}
+			return nil, 0, false, &ProviderDisabledError{Provider: name}
 		}
-		vec, err := s.manager.Embed(ctx, text)
-		return vec, 0, err
+		vec, cacheHit, err := s.manager.EmbedWithCacheStatus(ctx, text)
+		return vec, 0, cacheHit, err
 	}
 
 	if s.providerDisabled(string(provider)) {
-		return nil, 0, &ProviderDisabledError{Provider: string(provider)}
+		return nil, 0, false, &ProviderDisabledError{Provider: string(provider)}
 	}
 
 	target, err := s.manager.GetProvider(string(provider))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	if target == nil {
-		return nil, 0, embedding.ErrProviderNotFound
+		return nil, 0, false, embedding.ErrProviderNotFound
 	}
 
 	vec, err := target.Embed(ctx, text)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
-	return vec, target.Dimensions(), nil
+	return vec, target.Dimensions(), false, nil
 }
 
 // embedMany is the batch counterpart of embedOne and follows the same routing

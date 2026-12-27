@@ -370,6 +370,76 @@ func TestMapQRDBError(t *testing.T) {
 
 // TestManager_EmbedBatch_NativeProvider_Error covers the error branch of the
 // native go-qrdb provider path in Manager.EmbedBatch.
+// =============================================================================
+// EmbedWithCacheStatus
+// =============================================================================
+
+func TestManager_EmbedWithCacheStatus(t *testing.T) {
+	newManager := func(t *testing.T, cached bool) (*Manager, *fakeProvider) {
+		t.Helper()
+		cfg := validManagerConfig()
+		cfg.CacheEnabled = cached
+		cfg.CacheSize = 16
+		cfg.CacheTTL = 3600
+		m, err := NewManager(cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = m.Close() })
+		fp := &fakeProvider{dims: 3}
+		require.NoError(t, m.RegisterProvider(cfg.Provider, fp))
+		return m, fp
+	}
+	embed := func(t *testing.T, m *Manager, text string) ([]float32, bool) {
+		t.Helper()
+		vec, hit, err := m.EmbedWithCacheStatus(context.Background(), text)
+		require.NoError(t, err)
+		return vec, hit
+	}
+
+	t.Run("a repeated text is a hit", func(t *testing.T) {
+		m, fp := newManager(t, true)
+		first, hit := embed(t, m, "text")
+		assert.False(t, hit)
+		second, hit := embed(t, m, "text")
+		assert.True(t, hit)
+		assert.Equal(t, first, second)
+		assert.Equal(t, 1, fp.embedCalls)
+	})
+
+	t.Run("without a cache every call is a miss", func(t *testing.T) {
+		m, fp := newManager(t, false)
+		_, hit := embed(t, m, "text")
+		assert.False(t, hit)
+		_, hit = embed(t, m, "text")
+		assert.False(t, hit)
+		assert.Equal(t, 2, fp.embedCalls)
+	})
+
+	t.Run("a failed call is no hit", func(t *testing.T) {
+		m, fp := newManager(t, true)
+		fp.embedErr = &fakeProviderError{msg: "provider failure"}
+		vec, hit, err := m.EmbedWithCacheStatus(context.Background(), "text")
+		assert.ErrorIs(t, err, fp.embedErr)
+		assert.Nil(t, vec)
+		assert.False(t, hit)
+	})
+
+	t.Run("a provider that cannot mark its calls gives no hit", func(t *testing.T) {
+		cfg := validManagerConfig()
+		m, err := NewManager(cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = m.Close() })
+		require.NoError(t, m.inner.RegisterProvider(cfg.Provider, &nativeQRDBProvider{dims: 2}))
+		_, hit := embed(t, m, "text")
+		assert.False(t, hit)
+	})
+
+	t.Run("a manager without an engine", func(t *testing.T) {
+		_, hit, err := (&Manager{}).EmbedWithCacheStatus(context.Background(), "text")
+		assert.ErrorIs(t, err, ErrProviderNotFound)
+		assert.False(t, hit)
+	})
+}
+
 func TestManager_EmbedBatch_NativeProvider_Error(t *testing.T) {
 	cfg := validManagerConfig()
 	m, err := NewManager(cfg)

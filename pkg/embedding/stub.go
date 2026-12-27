@@ -123,6 +123,7 @@ type Stats struct {
 // EmbeddingManagerInterface defines the interface that Manager implements.
 type EmbeddingManagerInterface interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
+	EmbedWithCacheStatus(ctx context.Context, text string) ([]float32, bool, error)
 	EmbedBatch(ctx context.Context, texts []string) ([][]float32, error)
 	Dimensions() (int, error)
 	GetProvider(name string) (Provider, error)
@@ -141,6 +142,9 @@ func (m *Manager) RegisterProvider(_ string, _ Provider) error { return ErrVecto
 func (m *Manager) GetProvider(_ string) (Provider, error)      { return nil, ErrVectorNotEnabled }
 func (m *Manager) Embed(_ context.Context, _ string) ([]float32, error) {
 	return nil, ErrVectorNotEnabled
+}
+func (m *Manager) EmbedWithCacheStatus(_ context.Context, _ string) ([]float32, bool, error) {
+	return nil, false, ErrVectorNotEnabled
 }
 func (m *Manager) EmbedBatch(_ context.Context, _ []string) ([][]float32, error) {
 	return nil, ErrVectorNotEnabled

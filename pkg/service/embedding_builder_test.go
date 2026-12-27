@@ -34,6 +34,7 @@ type mockEmbeddingManager struct {
 	dimensionsFunc      func() (int, error)
 	getProviderFunc     func(name string) (interfaces.EmbeddingProvider, error)
 	getStatsFunc        func() interfaces.EmbeddingStats
+	cacheHit            bool // answer of EmbedWithCacheStatus
 	closeCalled         bool
 	registeredProviders map[string]interfaces.EmbeddingProvider
 }
@@ -49,6 +50,11 @@ func (m *mockEmbeddingManager) Embed(ctx context.Context, text string) ([]float3
 		return m.embedFunc(ctx, text)
 	}
 	return []float32{0.1, 0.2, 0.3}, nil
+}
+
+func (m *mockEmbeddingManager) EmbedWithCacheStatus(ctx context.Context, text string) ([]float32, bool, error) {
+	vec, err := m.Embed(ctx, text)
+	return vec, m.cacheHit && err == nil, err
 }
 
 func (m *mockEmbeddingManager) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {

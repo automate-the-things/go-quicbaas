@@ -64,6 +64,11 @@ type EmbeddingManager interface {
 	// It checks cache first and stores results in cache if enabled.
 	Embed(ctx context.Context, text string) ([]float32, error)
 
+	// EmbedWithCacheStatus generates an embedding as Embed does and reports
+	// whether this very call was answered from the cache, whatever other calls
+	// do at the same time.
+	EmbedWithCacheStatus(ctx context.Context, text string) (vec []float32, cacheHit bool, err error)
+
 	// EmbedBatch generates embeddings for multiple texts.
 	// It leverages caching and provider batch APIs for efficiency.
 	EmbedBatch(ctx context.Context, texts []string) ([][]float32, error)

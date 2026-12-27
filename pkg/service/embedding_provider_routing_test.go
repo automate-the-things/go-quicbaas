@@ -775,10 +775,10 @@ func TestEmptyDisabledSetSkipsTheManagerLookup(t *testing.T) {
 		t.Fatal("unexpected service type")
 	}
 
-	// GenerateEmbedding already reads stats twice for cache accounting; the
-	// disabled check must add nothing on top of that.
+	// Reading the stats goes to the engine; with nothing disabled the check
+	// must not do it.
 	before := statsCalls
-	if _, _, err := svc.embedOne(context.Background(), "", "text"); err != nil {
+	if _, _, _, err := svc.embedOne(context.Background(), "", "text"); err != nil {
 		t.Fatalf("embedOne: %v", err)
 	}
 	if statsCalls != before {
