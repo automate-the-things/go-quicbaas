@@ -48,7 +48,7 @@ cause.
 | `ErrNoSPIFFETrustDomain` | A CA exists but `iam.spiffe_trust_domain` is empty | Set it and restart |
 | `ErrNoDataDirForAdminBundle` | No `storage.data_dir` to write the bundle to | Set it and restart |
 | `ErrEmptyAdminCSR` | The CSR file is empty | Fix the file and restart |
-| `BootstrapAdminUnusableError` | A resumed first boot found an administrator that cannot authenticate | Read the cause in the message |
+| `BootstrapAdminUnusableError` | A resumed first boot found an administrator that cannot authenticate | Reactivate the account, or delete it, and start again |
 | `AdminBundleNotDeliveredError` | A reissue still delivered no bundle | Wipe the data directory and bootstrap again |
 
 A resumed first boot issues a new certificate, binds it in place of the
@@ -66,7 +66,11 @@ directory for any other error in this table.
 Prefer the CSR path in production: the private key never reaches the server. An
 unreadable or empty CSR fails first boot; it does not fall back to a generated key.
 The existing-certificate path binds the SPKI thumbprint and the SHA-256 of the
-certificate, and makes the user active.
+certificate, and makes the user active. It does not enrol `auth.admin_factors` and
+prints no banner. `quicbaasd init` does not read this key, so it applies only when
+first boot runs in `quicbaasd start`. `quicbaasd init` takes the extra factors and the
+passkey device from its flags, not from `auth.admin_factors` and
+`auth.passkey_device`.
 
 The directory has mode `0700` and its files `0600`. The SPKI binding survives a
 renewal that keeps the same key pair.
@@ -97,7 +101,8 @@ srv, err := sdk.NewServer(cfg)
 
 `cfg` is an `sdk.ServerFullConfig`. The embedded go-qrdb node receives the same
 trust domain. An embedded server whose barrier is sealed does not start; it returns
-`EmbeddedSealedBootError`.
+`EmbeddedSealedBootError`. Give it `server.WithSealPassphrase` or an auto-unseal
+strategy.
 
 ## Separation of duties
 
@@ -114,11 +119,11 @@ all-permission `Owner` role is not created.
 | `auth.admin_factors` | empty | Extra administrator factors |
 | `auth.passkey_device` | empty | FIDO2 device for the administrator |
 | `server.sealed_bind_host` | `127.0.0.1` | Bind address before unseal |
-| `bootstrap.seed` | empty | Not applied. When set, init and start fail with `ErrSeedNotApplied` |
+| `bootstrap.seed` | empty | Not applied. When set, init and start fail: `ErrSeedNotApplied`, or `ErrSeedWithoutTrust` without a `seed_trust` |
 | `bootstrap.seed_trust` | empty | One PEM public key; required with `bootstrap.seed` |
 
 ## See also
 
 - [Architecture](architecture.md) · [API](api.md) · [CLI](cli.md)
-- [Sealed-window boot](../barrier/engineering.md#sealed-window)
+- [Sealed-window boot](../barrier/engineering.md#sealed-window-boot)
 - [go-qrdb ceremony engineering](https://github.com/automate-the-things/go-qrdb/blob/main/docs/ceremony/engineering.md)
