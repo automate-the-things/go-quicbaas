@@ -306,8 +306,13 @@ has one container entry, whose fields change meaning as follows.
 | `securityContext` | The capabilities, seccomp profile, uid, gid and the paths the unit sees come only from the unit's signed policy; the unit's view of the file system holds its program and those paths, read-only unless the policy says otherwise; a template that asks for more than the policy grants is refused at admission |
 | `volumeMounts`, probes | Not set; readiness and watchdog use the supervisor's notify socket |
 
-A `process` unit has no sandbox network of its own unless its policy grants
-one; its cgroup is one leaf under the agent's unit hierarchy. Its launch
+A `process` unit is a service of the system tenant; any other tenant's is
+refused. Its signed policy is a document of kind `process-unit`
+([policy model](../service-policy/engineering.md) §2). It has loopback and no
+other network interface unless its policy grants it the node's network. Its
+program is one the node's signed list of programs names with its digest; a node
+with no list that verifies refuses the class. Its cgroup is one leaf under the
+agent's unit hierarchy. Its launch
 measurement is the binary digest, the configuration hash and the policy hash,
 recorded as a container's is. `isolationClass` must be `node`.
 
