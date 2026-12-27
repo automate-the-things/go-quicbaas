@@ -217,9 +217,8 @@ func TestAttentionService_List_AProjectWithWorkOrClosedIntakeIsNotIdle(t *testin
 
 // TestAttentionService_Resolve_NoteReachesALiveTask pins the note on a task
 // that is not parked. An operator's scope change for queued or running work
-// (go-blockstore#74, 2026-09-28: the go-enclave target moved to v0.6.1-alpha
-// while the task waited on the project's quota) has to reach the issue the
-// worker re-reads at dispatch, without moving the task or its labels.
+// has to reach the issue the worker re-reads at dispatch, without moving the
+// task or its labels.
 func TestAttentionService_Resolve_NoteReachesALiveTask(t *testing.T) {
 	for _, status := range []orchestration.TaskStatus{
 		orchestration.TaskStatusPending,

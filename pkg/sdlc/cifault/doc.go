@@ -16,11 +16,9 @@
 //
 // A red check is three different events wearing one colour: the change's own
 // test failure, a runner that died holding the job, and a host that could not
-// start the job at all. Answering them the same way is what costs money — a
-// settled red was decisive, the job went to re-delegation, and a coding agent
-// was paid to author another attempt at a change that was never the problem.
-// Measured on 2026-09-12: one CI host provisioned without its config file
-// cost three lanes roughly 1.5M tokens re-deriving the same symptom.
+// start the job at all. Answering them the same way is what costs money: a
+// coding agent is paid to author another attempt at a change that was never
+// the problem.
 //
 // # The verdicts
 //
@@ -38,8 +36,7 @@
 // The two misclassifications are not equally expensive. Calling a genuine
 // failure "void" auto-retries a broken change — the engine pays for CI over
 // and over and the defect never reaches anyone who could fix it. Calling a
-// void run "genuine" costs one wasted agent attempt, which is what happens
-// today anyway.
+// void run "genuine" costs one wasted agent attempt.
 //
 // So GENUINE IS THE DEFAULT AND EVERY OTHER VERDICT MUST BE EARNED by a
 // signature that only infrastructure produces. A log this package does not

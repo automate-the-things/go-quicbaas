@@ -23,7 +23,7 @@ import (
 )
 
 // The log tails below are the distinguishing lines of real Gitea Actions job
-// logs from 2026-09-12, the same corpus pkg/cifault/testdata holds whole. They
+// logs, the same kind of log pkg/sdlc/cifault/testdata holds at length. They
 // are quoted here rather than read from that package's testdata because what
 // this file tests is the SEAM — the module's records becoming the classifier's
 // inputs — and a fixture large enough to be realistic would hide which line
@@ -38,28 +38,26 @@ const stamp = "2026-09-12T17:58:40.5536932Z "
 
 const (
 	// logGenuine is a red the change owns: a failed recipe, then the runner's
-	// own end-of-job marker. From job 77312.
+	// own end-of-job marker.
 	logGenuine = stamp + "FAIL\tgithub.com/jeremyhahn/go-quicbaas/pkg/fleet\t1.161s\n" +
 		stamp + "make: *** [Makefile:516: vet] Error 1\n" +
 		stamp + "Cleaning up container for job Lint\n" +
 		stamp + "Job failed\n"
 
 	// logRunnerDied is a suite that simply stops: no marker, nothing failing.
-	// From job 77459, which carried zero FAIL lines in 43,787.
 	logRunnerDied = stamp + "=== RUN   TestSession_ConcurrentCloseDetection\n" +
 		stamp + "--- PASS: TestSession_ConcurrentCloseDetection (0.00s)\n" +
 		stamp + "PASS\n" +
 		stamp + "ok  \tgithub.com/jeremyhahn/go-quicbaas/pkg/api/websocket\t35.451s\n"
 
-	// logHostDefect is a container the OCI runtime refused. From job 77604.
+	// logHostDefect is a container the OCI runtime refused.
 	logHostDefect = stamp + "docker run image=forge.internal:3000/jeremyhahn/ci-runner:latest\n" +
 		stamp + "failed to start container: Error response from daemon: failed to create task for container: " +
 		"failed to create shim task: OCI runtime create failed: runc create failed: unable to start " +
 		"container process: error during container init: error mounting \"/var/lib/lxcfs/proc/diskstats\"\n"
 
 	// logModuleResolution is a private module the toolchain could not resolve.
-	// From job 77532, with the fixture binding's forge owner in place of the
-	// real one. "acme" is what testBinding declares.
+	// The owner, "acme", is the forge owner testBinding declares.
 	logModuleResolution = stamp + "Running go vet...\n" +
 		stamp + "go: github.com/acme/go-auth@v0.2.0-alpha: reading github.com/acme/go-auth/go.mod " +
 		"at revision v0.2.0-alpha: unknown revision v0.2.0-alpha\n" +
@@ -67,8 +65,7 @@ const (
 		stamp + "Job failed\n"
 
 	// logRunnerTeardown is a job whose every step and post-step passed, which
-	// the runner then failed removing its own container. The teardown lines
-	// are the ones go-luks2 PR #203 recorded on 2026-09-22 (go-quicbaas#1011).
+	// the runner then failed removing its own container (go-quicbaas#1011).
 	logRunnerTeardown = stamp + "Success - Post Checkout code\n" +
 		stamp + "Cleaning up container for job Unit Tests\n" +
 		stamp + "Timed out waiting for the daemon to remove container 895cf614c74b, its volumes and network may be left behind\n" +
@@ -82,7 +79,7 @@ const (
 	logStepFailedThenTeardown = stamp + "ok  \tgithub.com/jeremyhahn/go-luks2/pkg/header\t0.212s\n" +
 		stamp + "##[error]Process completed with exit code 1.\n" + logRunnerTeardown
 
-	// logRegistryUnreachable is a job image that never arrived. From job 77520.
+	// logRegistryUnreachable is a job image that never arrived.
 	logRegistryUnreachable = stamp + "docker pull image=forge.internal:3000/jeremyhahn/ci-runner:latest\n" +
 		stamp + "failed to pull image 'forge.internal:3000/jeremyhahn/ci-runner:latest' (): Error response " +
 		"from daemon: http: server gave HTTP response to HTTPS client\n"
