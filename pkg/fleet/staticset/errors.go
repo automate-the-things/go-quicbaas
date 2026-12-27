@@ -12,7 +12,10 @@
 
 package staticset
 
-import "errors"
+import (
+	"errors"
+	"io/fs"
+)
 
 // Reasons a layout or a blob is refused. LayoutError and BlobError wrap them.
 var (
@@ -55,12 +58,34 @@ var (
 	ErrDigestMismatch = errors.New("does not match its digest")
 )
 
+// unreadableError is ErrUnreadable with the operating system's reason, so that
+// a missing file is told from one the agent may not read.
+type unreadableError struct{ cause error }
+
+// unreadable returns ErrUnreadable with the reason in err. The path is left
+// out: the error around it names the file by its place in the layout.
+func unreadable(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return &unreadableError{cause: err}
+}
+
+// Error implements the error interface.
+func (e *unreadableError) Error() string {
+	return ErrUnreadable.Error() + ": " + e.cause.Error()
+}
+
+// Unwrap returns ErrUnreadable and the operating system's reason.
+func (e *unreadableError) Unwrap() []error { return []error{ErrUnreadable, e.cause} }
+
 // LayoutError reports a layout that is refused. It names the setting and,
 // where one file is at fault, the file; never what the file holds.
 type LayoutError struct {
 	// File is oci-layout or index.json, or empty for the directory itself.
 	File string
-	// Reason is one of the reasons above.
+	// Reason is, or wraps, one of the reasons above.
 	Reason error
 }
 
@@ -79,7 +104,7 @@ func (e *LayoutError) Unwrap() error { return e.Reason }
 type BlobError struct {
 	// Digest names the blob. It is empty when the reason is ErrInvalidDigest.
 	Digest string
-	// Reason is one of the reasons above.
+	// Reason is, or wraps, one of the reasons above.
 	Reason error
 }
 
