@@ -123,7 +123,7 @@ and threshold as configuration in qrdb, so a ruling changes a value, not code.
 
 | ID | Step | Performed today by | Frequency | Judgement needed | Class |
 |---|---|---|---|---|---|
-| SF-RV-01 | Request a review once its preconditions hold: the `code-review` label, the base merged in, the `task:in-progress` claim, and CI green | script: the review requester (review-request) | per PR head | No | deterministic |
+| SF-RV-01 | Request a review once nothing but the review can stop the merge: the PR is open, not a draft, mergeable with its base, and CI is green on the head; it carries the `code-review` label where the project reviews labelled PRs only; and the PR's review lease is free | script: the review requester (review-request) | per PR head | No | deterministic |
 | SF-RV-02 | Review the diff and return APPROVED or REQUEST_CHANGES | script: the review requester runs the review engine | per PR head | Yes | agent |
 | SF-RV-03 | Track every REQUEST_CHANGES. It is answered within 2 hours; unanswered at 24 hours it is a defect | coordinator | per verdict | No | deterministic |
 | SF-RV-04 | Judge each finding, then accept it as a fix or answer it with a written rebuttal | coordinator | per verdict | Yes | agent |
@@ -139,7 +139,7 @@ and threshold as configuration in qrdb, so a ruling changes a value, not code.
 | SF-CI-02 | Tell a queue from a failure. A long pending run is queued behind batch runs, so do not re-push, re-run or cancel it | coordinator | per pending run | No | deterministic |
 | SF-CI-03 | Classify a red run. A cancelled run is not a code failure. Re-run only failed jobs, and only with a known infrastructure cause | coordinator | per red run | No for the known signatures | deterministic |
 | SF-CI-04 | Diagnose a code failure and answer the red PR within 1 hour, with a fix commit or a written cause | coordinator, lane agent | per red run | Yes | agent |
-| SF-CI-05 | Dispatch the batch suites on main after each merge (scheduled workflows are off) | coordinator | per merge | No | deterministic |
+| SF-CI-05 | Dispatch the batch suites the project names on main after each merge (scheduled workflows are off); a project that names none starts none | coordinator | per merge | No | deterministic |
 | SF-CI-06 | File one issue per real batch finding, deduplicated against the open issues | coordinator | per finding | No once classified | deterministic |
 
 ### Merge & release
