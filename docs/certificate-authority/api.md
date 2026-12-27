@@ -52,7 +52,9 @@ For a CRL or a revocation check over the network, use the go-xkms routes
 `POST /api/v1/xkms/ca/crl` and `GET /api/v1/xkms/ca/revoked/{serial}`.
 
 `IssueCertificate` returns the certificate and its private key. The server does
-not keep the key. A tenant lists and revokes only the certificates that were
+not keep the key. It uses the common name, the organization, the DNS and IP
+names, the validity, the usage and the key algorithm of the request; the key
+size and the other subject fields have no effect. A tenant lists and revokes only the certificates that were
 issued for it.
 
 `GetTLSConfig` returns a TLS 1.3 configuration only, so neither the request nor
@@ -142,9 +144,8 @@ Profiles, including `ipsec-vtep` and `x509-svid`, are go-xkms's.
 
 ### Service-kind SPIFFE identities
 
-`certs:generate` does not allow a caller to mint a workload identity. When a
-SPIFFE trust domain is configured, `POST /api/v1/xkms/ca/issue`,
+When a SPIFFE trust domain is configured, `POST /api/v1/xkms/ca/issue`,
 `POST /api/v1/xkms/ca/sign` and the MCP tools `xkms.ca.issueCert` and
-`xkms.ca.signCSR` refuse a request whose profile would stamp a service-kind
-(`svc`) SPIFFE ID, such as `server`, with 403 (MCP: forbidden). Client
-certificates still issue.
+`xkms.ca.signCSR` refuse a tenant's request whose profile would stamp a
+service-kind (`svc`) SPIFFE ID, such as `server`, with 403 (MCP: forbidden).
+Client certificates still issue.
