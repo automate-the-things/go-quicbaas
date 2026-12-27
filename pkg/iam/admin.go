@@ -752,6 +752,10 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	}, nil
 }
 
+// impersonationResourceType is the resource type an impersonation is checked
+// against: the target is a user, named by its ID.
+const impersonationResourceType = "user"
+
 // StartImpersonation starts an impersonation session. The acting admin is
 // the AUTHENTICATED principal bound into ctx by the transport auth
 // middleware (auth.SubjectFromContext) — never a caller-supplied value.
@@ -817,11 +821,14 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 	// Check permission BEFORE acquiring the write lock to avoid deadlock
 	// (CheckPermission acquires RLock internally). The decision is made
 	// about the AUTHENTICATED caller, not about whoever a request claimed
-	// to be.
+	// to be. The target is the resource, so an assignment limited to some
+	// users allows only those.
 	checkResp, err := m.CheckPermission(ctx, &AdminCheckRequest{
-		UserID:     actorUserID,
-		Permission: PermUserImpersonate,
-		TenantID:   opts.TenantID,
+		UserID:       actorUserID,
+		Permission:   PermUserImpersonate,
+		TenantID:     opts.TenantID,
+		ResourceType: impersonationResourceType,
+		ResourceID:   strconv.FormatUint(opts.TargetUserID, 10),
 	})
 	if err != nil {
 		return nil, api.NewOperationFailedError("check permission", err)

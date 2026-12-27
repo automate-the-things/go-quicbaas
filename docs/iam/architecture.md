@@ -340,6 +340,10 @@ Patterns support:
 - Prefix wildcard: `user:engineering-*`
 - Suffix wildcard: `*-admin`
 
+Impersonation is checked against the target user as resource type `user` and the
+target's user ID. An assignment with resource scopes allows it only when a `user`
+scope matches that ID, for example `user:50001` or `user:*`.
+
 #### Managing Assignments
 
 ```bash
