@@ -338,6 +338,18 @@ func PackageTenantKey(prefix string) string {
 	return tenantID
 }
 
+// FixedPackageTenant shares tenantID as PackageTenantKey does its minted ID:
+// provisioned once, on first use, and deleted when the package's tests end.
+// It is for a tenant the nodes are prepared for by name.
+func FixedPackageTenant(tenantID string) string {
+	sharedTenants.Lock()
+	defer sharedTenants.Unlock()
+	if _, ok := sharedTenants.tenants[tenantID]; !ok {
+		sharedTenants.tenants[tenantID] = &sharedTenant{tenantID: tenantID}
+	}
+	return tenantID
+}
+
 // lookupSharedTenant returns the shared tenant SharedTenantKey or
 // PackageTenantKey minted tenantID for, or nil.
 func lookupSharedTenant(tenantID string) *sharedTenant {
