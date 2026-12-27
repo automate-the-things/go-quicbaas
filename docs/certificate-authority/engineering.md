@@ -10,12 +10,11 @@ certificate on which listener. The CA is go-xkms's:
 - [Certificate types](https://github.com/automate-the-things/go-xkms/blob/main/docs/ca/certificate-types.md)
 - [CA configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/ca/configuration.md)
 
-The usage of an issue request names a go-xkms profile and adds none:
-`client` is the `client` profile, `server` the `server` profile, and `both`
-the `tls-peer` profile (server and client authentication). `both` never
-issues a server-only certificate. Where the pinned go-xkms release does not
-carry `tls-peer`, `both` is refused with a typed error until the pin does.
-An unknown usage is refused; it does not fall back to `server`.
+The usage of an issue request selects a go-xkms profile and adds none:
+`client` selects the `client` profile. Every other value, `server`, `both`, an
+empty and an unknown one included, selects the `server` profile. The exception is
+the Go SDK's `SignCSR` over gRPC and the Unix socket: it sends any value other
+than `client` and `server` as no profile, and the CA applies its default.
 
 Who creates a private key is in
 [Architecture — Key Custody](architecture.md#key-custody--who-creates-a-private-key-and-where).
@@ -47,8 +46,8 @@ configuration is refused when FIPS mode is not available on the system.
 **With no certificate configured**, the platform CA issues
 `<data_dir>/certs/server.crt` and `server.key` and writes its chain to
 `<data_dir>/certs/ca-chain.crt`. The certificate names `localhost`,
-`127.0.0.1`, `::1`, the configured host, the machine's host name and the
-additional SANs. It is issued again at start when a configured name is missing.
+`127.0.0.1`, `::1`, the configured host, the listeners' bind address when it is
+not a wildcard, the machine's host name and the additional SANs. It is issued again at start when a configured name is missing.
 It is valid for `ca.default_validity_days` (default 365).
 
 **With a certificate configured** that the server's own CA did not issue, the
