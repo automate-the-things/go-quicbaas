@@ -1142,7 +1142,9 @@ message UpdateAdminAssignmentRequest {
   repeated string denied_permissions = 5;
   repeated ResourceScope resource_scopes = 6;
   google.protobuf.Timestamp expires_at = 7;
-  bool active = 8;
+  // active is applied only when it is present: an update that leaves it out
+  // keeps the state the assignment has.
+  optional bool active = 8;
   map<string, string> metadata = 9;
 }
 

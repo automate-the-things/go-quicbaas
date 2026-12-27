@@ -15,6 +15,7 @@ package embedded
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -370,6 +371,178 @@ func TestHandleIAMAdminUpdateAssignment_StatusMapsToActive(t *testing.T) {
 	}
 	if !stored.Active {
 		t.Error("expected the stored assignment to be active again")
+	}
+}
+
+// updateStoredAssignment applies update to the assignment id names and
+// returns what is stored afterwards.
+func updateStoredAssignment(t *testing.T, svc *mockQuicBaaSWithAdmin, mgr *iam.AdminManager, id string, update *iamsdk.UpdateAdminAssignmentRequest) *iam.AdminAssignment {
+	t.Helper()
+	ctx := tenantctx.WithSystem(context.Background())
+	if _, err := handleIAMAdminUpdateAssignment(ctx, svc, &embeddedUpdateAssignmentEnvelope{AssignmentID: id, Update: update}); err != nil {
+		t.Fatalf("handleIAMAdminUpdateAssignment failed: %v", err)
+	}
+	stored, err := mgr.GetAssignment(ctx, id)
+	if err != nil {
+		t.Fatalf("GetAssignment failed: %v", err)
+	}
+	return stored
+}
+
+func TestUpdateAdminAssignment_KeepsActiveAndExpiry(t *testing.T) {
+	for _, status := range []iamsdk.AdminAssignmentStatus{
+		iamsdk.AdminAssignmentStatusActive, iamsdk.AdminAssignmentStatusSuspended,
+	} {
+		svc, mgr := newAdminTestService(t)
+		id := createSuperAdmin(t, svc, "30021", "t-1").ID
+		expiry := time.Now().Add(time.Hour).UTC()
+		before := updateStoredAssignment(t, svc, mgr, id, &iamsdk.UpdateAdminAssignmentRequest{Status: &status, ExpiresAt: expiry})
+
+		stored := updateStoredAssignment(t, svc, mgr, id, &iamsdk.UpdateAdminAssignmentRequest{
+			Permissions: []string{string(iam.PermUserRead)},
+		})
+		if want := status == iamsdk.AdminAssignmentStatusActive; before.Active != want || stored.Active != want {
+			t.Errorf("status %v: Active = %v then %v, want %v", status, before.Active, stored.Active, want)
+		}
+		if stored.ExpiresAt == nil || !stored.ExpiresAt.Equal(expiry) {
+			t.Errorf("ExpiresAt = %v, want %v", stored.ExpiresAt, expiry)
+		}
+		if len(stored.TenantIDs) != 1 || stored.TenantIDs[0] != "t-1" {
+			t.Errorf("TenantIDs = %v, want [t-1]", stored.TenantIDs)
+		}
+	}
+}
+
+func createTwoTenantAssignment(t *testing.T, svc *mockQuicBaaSWithAdmin, mgr *iam.AdminManager) *iam.AdminAssignment {
+	t.Helper()
+	ctx := tenantctx.WithSystem(context.Background())
+	out, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
+		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
+			AdminID: "30021", RoleID: string(iam.AdminRoleTenantAdmin), GrantedBy: "owner",
+			TenantID: "context", TenantIDs: []string{"t-1", "t-2"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("handleIAMAdminCreateAssignment failed: %v", err)
+	}
+	stored, err := mgr.GetAssignment(ctx, out.(*iamsdk.AdminAssignment).ID)
+	if err != nil {
+		t.Fatalf("GetAssignment failed: %v", err)
+	}
+	return stored
+}
+
+func TestUpdateAdminAssignment_NarrowsTenants(t *testing.T) {
+	svc, mgr := newAdminTestService(t)
+	created := createTwoTenantAssignment(t, svc, mgr)
+	if len(created.TenantIDs) != 2 || created.TenantIDs[0] != "t-1" || created.TenantIDs[1] != "t-2" {
+		t.Errorf("TenantIDs after create = %v, want [t-1 t-2]", created.TenantIDs)
+	}
+	stored := updateStoredAssignment(t, svc, mgr, created.ID, &iamsdk.UpdateAdminAssignmentRequest{TenantIDs: []string{"t-2"}})
+	if len(stored.TenantIDs) != 1 || stored.TenantIDs[0] != "t-2" {
+		t.Errorf("TenantIDs = %v, want [t-2]", stored.TenantIDs)
+	}
+	// An empty list is not a request for the system scope.
+	stored = updateStoredAssignment(t, svc, mgr, created.ID, &iamsdk.UpdateAdminAssignmentRequest{TenantIDs: []string{}})
+	if len(stored.TenantIDs) != 1 || stored.TenantIDs[0] != "t-2" {
+		t.Errorf("TenantIDs after an empty list = %v, want [t-2]", stored.TenantIDs)
+	}
+}
+
+// TestAdminAssignment_TenantIDsStayInTheSubjectsTenant: naming tenants grants
+// a tenant-scoped subject nothing outside its own tenant.
+func TestAdminAssignment_TenantIDsStayInTheSubjectsTenant(t *testing.T) {
+	for _, tenants := range [][]string{{"t-2"}, {"t-1", "t-2"}} {
+		_, err := adminTenantIDs(&iamsdk.CreateAdminAssignmentRequest{
+			TenantIDs: tenants, Scope: iamsdk.AdminScopeTenant, ScopeID: "t-1",
+		})
+		var denied *PermissionDeniedError
+		if !errors.As(err, &denied) {
+			t.Errorf("tenants %v with scope_id t-1: err = %v, want *PermissionDeniedError", tenants, err)
+		}
+	}
+
+	svc, mgr := newAdminTestService(t)
+	id := createSuperAdmin(t, svc, "30021", "t-1").ID
+	ctx := tenantctx.WithTenant(context.Background(), "t-1")
+	if _, err := mgr.UpdateAssignment(ctx, id, iam.UpdateAdminAssignmentOptions{TenantIDs: []string{"t-2"}}); err == nil {
+		t.Error("expected a tenant-scoped update to another tenant to be refused")
+	}
+}
+
+func TestCreateAdminAssignment_KeepsLimits(t *testing.T) {
+	svc, mgr := newAdminTestService(t)
+	ctx := tenantctx.WithSystem(context.Background())
+	expiry := time.Now().Add(time.Hour).UTC()
+	constraints := &iamsdk.AdminConstraints{
+		DeniedOperations: []string{string(iam.PermUserDelete)},
+		ResourceFilters:  []iamsdk.ResourceFilter{{Type: "user", Pattern: "user:eng-*"}},
+	}
+	assertLimits := func(t *testing.T, a *iam.AdminAssignment) {
+		t.Helper()
+		if len(a.DeniedPermissions) != 1 || a.DeniedPermissions[0] != iam.PermUserDelete {
+			t.Errorf("DeniedPermissions = %v", a.DeniedPermissions)
+		}
+		if want := (iam.ResourceScope{ResourceType: "user", ResourcePattern: "user:eng-*"}); len(a.ResourceScopes) != 1 || a.ResourceScopes[0] != want {
+			t.Errorf("ResourceScopes = %v", a.ResourceScopes)
+		}
+	}
+
+	out, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
+		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
+			AdminID: "30021", RoleID: string(iam.AdminRoleTenantAdmin), GrantedBy: "owner",
+			ExpiresAt: expiry, Constraints: constraints,
+		},
+	})
+	if err != nil {
+		t.Fatalf("handleIAMAdminCreateAssignment failed: %v", err)
+	}
+	stored, err := mgr.GetAssignment(ctx, out.(*iamsdk.AdminAssignment).ID)
+	if err != nil {
+		t.Fatalf("GetAssignment failed: %v", err)
+	}
+	if stored.ExpiresAt == nil || !stored.ExpiresAt.Equal(expiry) {
+		t.Errorf("ExpiresAt = %v, want %v", stored.ExpiresAt, expiry)
+	}
+	assertLimits(t, stored)
+
+	id := createSuperAdmin(t, svc, "30022", "t-1").ID
+	assertLimits(t, updateStoredAssignment(t, svc, mgr, id, &iamsdk.UpdateAdminAssignmentRequest{Constraints: constraints}))
+}
+
+// TestAdminAssignment_RefusesUnstoredLimits: a limit the server does not store
+// is refused by the SDK client, and an unstored constraint handed to the
+// handlers directly is refused there.
+func TestAdminAssignment_RefusesUnstoredLimits(t *testing.T) {
+	yes := true
+	ctx := tenantctx.WithSystem(context.Background())
+	admin := iamsdk.NewAdminClient(&Transport{})
+	_, createErr := admin.CreateAssignment(ctx, &iamsdk.CreateAdminAssignmentRequest{
+		AdminID: "1", RoleID: "tenant_admin", RequiresMFA: true, RequiresApproval: true,
+	})
+	_, updateErr := admin.UpdateAssignment(ctx, "a1", &iamsdk.UpdateAdminAssignmentRequest{RequiresMFA: &yes})
+	for call, err := range map[string]error{"create": createErr, "update": updateErr} {
+		if !errors.Is(err, iamsdk.ErrAdminAssignmentFieldNotStored) {
+			t.Errorf("%s: err = %v, want ErrAdminAssignmentFieldNotStored", call, err)
+		}
+	}
+
+	svc, _ := newAdminTestService(t)
+	id := createSuperAdmin(t, svc, "30021", "t-1").ID
+	unstored := &iamsdk.AdminConstraints{IPAllowlist: []string{"192.0.2.0/24"}}
+	_, createErr = handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
+		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
+			AdminID: "30022", RoleID: string(iam.AdminRoleReadOnly), GrantedBy: "owner", Constraints: unstored,
+		},
+	})
+	_, updateErr = handleIAMAdminUpdateAssignment(ctx, svc, &embeddedUpdateAssignmentEnvelope{
+		AssignmentID: id, Update: &iamsdk.UpdateAdminAssignmentRequest{Constraints: unstored},
+	})
+	for call, err := range map[string]error{"handler create": createErr, "handler update": updateErr} {
+		var refused *InvalidRequestTypeError
+		if !errors.As(err, &refused) {
+			t.Errorf("%s: err = %v, want *InvalidRequestTypeError", call, err)
+		}
 	}
 }
 

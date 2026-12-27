@@ -15,8 +15,10 @@ package iam
 
 import (
 	"strconv"
+	"strings"
 
 	iamcore "github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // TenantFieldNotStoredError is returned by TenantClient.Update, before any
@@ -28,6 +30,29 @@ type TenantFieldNotStoredError = iamcore.TenantFieldNotStoredError
 // ErrTenantFieldNotStored is the coded sentinel TenantFieldNotStoredError
 // unwraps to; match it with errors.Is.
 var ErrTenantFieldNotStored = iamcore.ErrTenantFieldNotStored
+
+// AdminAssignmentFieldNotStoredError is returned by AdminClient.CreateAssignment
+// and AdminClient.UpdateAssignment, before any transport call, when the request
+// sets a limit no server stores or enforces. Fields names the set ones.
+type AdminAssignmentFieldNotStoredError struct {
+	Fields []string
+}
+
+// Error implements the error interface.
+func (e *AdminAssignmentFieldNotStoredError) Error() string {
+	return "admin assignment does not store field(s): " + strings.Join(e.Fields, ", ")
+}
+
+// Unwrap returns ErrAdminAssignmentFieldNotStored so callers can match the
+// coded sentinel.
+func (e *AdminAssignmentFieldNotStoredError) Unwrap() error {
+	return ErrAdminAssignmentFieldNotStored
+}
+
+// ErrAdminAssignmentFieldNotStored is the coded sentinel
+// AdminAssignmentFieldNotStoredError unwraps to; match it with errors.Is.
+var ErrAdminAssignmentFieldNotStored = errors.NewInvalidInput("iam.admin",
+	"admin assignment request carries a field the assignment does not store")
 
 // UnknownEnumValueError is returned by an enum UnmarshalJSON when a string
 // value is not one of the enum's recognized names.

@@ -20,6 +20,8 @@ package mcp
 
 import (
 	"encoding/base64"
+	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -619,6 +621,50 @@ func TestIAMHandler_AdminAssignmentTenantIDsFromSDKRequest(t *testing.T) {
 		}
 		assertTenantIDs(t, args, "t2")
 	})
+}
+
+// TestIAMHandler_AdminAssignmentLimitsFromSDKRequest: the constraints of a
+// create and of an update reach the tool under the names it reads, and one no
+// server stores is refused.
+func TestIAMHandler_AdminAssignmentLimitsFromSDKRequest(t *testing.T) {
+	h := newIAMHandlerForTest(t)
+	request := func(method string, c *iam.AdminConstraints) interface{} {
+		if method == "CreateAssignment" {
+			return &iam.CreateAdminAssignmentRequest{AdminID: "u1", RoleID: "tenant_admin", Constraints: c}
+		}
+		return &struct {
+			AssignmentID string                            `json:"assignment_id"`
+			Update       *iam.UpdateAdminAssignmentRequest `json:"update"`
+		}{"a1", &iam.UpdateAdminAssignmentRequest{Constraints: c}}
+	}
+	for _, method := range []string{"CreateAssignment", "UpdateAssignment"} {
+		t.Run(method, func(t *testing.T) {
+			args, err := h.transformRequest("quicbaas.IAM.Admin", method, request(method, &iam.AdminConstraints{
+				DeniedOperations: []string{"user:delete"},
+				ResourceFilters:  []iam.ResourceFilter{{Type: "user", Pattern: "user:eng-*"}},
+			}))
+			if err != nil {
+				t.Fatalf("transformRequest: %v", err)
+			}
+			if want := []interface{}{"user:delete"}; !reflect.DeepEqual(args["denied_permissions"], want) {
+				t.Errorf("denied_permissions = %#v, want %#v", args["denied_permissions"], want)
+			}
+			want := []interface{}{map[string]interface{}{"resource_type": "user", "resource_pattern": "user:eng-*"}}
+			if !reflect.DeepEqual(args["resource_scopes"], want) {
+				t.Errorf("resource_scopes = %#v, want %#v", args["resource_scopes"], want)
+			}
+			for _, key := range []string{"constraints", "active", "expires_at"} {
+				if v, ok := args[key]; ok {
+					t.Errorf("%s = %v, want absent", key, v)
+				}
+			}
+
+			_, err = h.transformRequest("quicbaas.IAM.Admin", method, request(method, &iam.AdminConstraints{RequireTicket: true}))
+			if !errors.Is(err, iam.ErrAdminAssignmentFieldNotStored) {
+				t.Errorf("err = %v, want ErrAdminAssignmentFieldNotStored", err)
+			}
+		})
+	}
 }
 
 // TestTransformIAMToolArguments_UserCreate verifies the SDK->server field

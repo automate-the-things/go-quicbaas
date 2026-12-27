@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"time"
 
@@ -34,6 +35,79 @@ var adminRoleFromString = map[string]int{
 	"policy_admin": 5,
 	"audit_admin":  6,
 	"read_only":    7,
+}
+
+// assignmentLimits are the limits an admin assignment create and update share.
+// A nil field was not in the request.
+type assignmentLimits struct {
+	denied    []string
+	scopes    []*iampb.ResourceScope
+	expiresAt *timestamppb.Timestamp
+}
+
+// assignmentLimitsFromMap reads the constraints and the expiry of an admin
+// assignment request.
+func assignmentLimitsFromMap(op string, fields map[string]interface{}) (*assignmentLimits, error) {
+	expiresAt, err := assignmentExpiryFromMap(op, fields)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := iam.DecodeAdminLimits(op, fields["constraints"])
+	if err != nil {
+		return nil, err
+	}
+	limits := &assignmentLimits{denied: stored.DeniedPermissions, expiresAt: expiresAt}
+	if len(limits.denied) == 0 {
+		limits.denied, _ = getStringSlice(fields, "denied_permissions")
+	}
+	for _, scope := range stored.ResourceScopes {
+		limits.scopes = append(limits.scopes, &iampb.ResourceScope{
+			ResourceType:    scope.ResourceType,
+			ResourcePattern: scope.ResourcePattern,
+		})
+	}
+	return limits, nil
+}
+
+// assignmentExpiryFromMap reads expires_at. It returns nil when the field is
+// absent or the zero time, which is how the SDK encodes an expiry not set.
+func assignmentExpiryFromMap(op string, fields map[string]interface{}) (*timestamppb.Timestamp, error) {
+	var expiresAt time.Time
+	switch v := fields["expires_at"].(type) {
+	case nil:
+		return nil, nil
+	case time.Time:
+		expiresAt = v
+	case string:
+		if v == "" {
+			return nil, nil
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return nil, errors.NewInvalidInput(op, "expires_at is not an RFC 3339 time")
+		}
+		expiresAt = parsed
+	default:
+		return nil, errors.NewInvalidInput(op, "expires_at is not an RFC 3339 time")
+	}
+	if expiresAt.IsZero() {
+		return nil, nil
+	}
+	return timestamppb.New(expiresAt), nil
+}
+
+// assignmentActiveFromMap reads the state an update asks for: the SDK's status,
+// of which only active is an active assignment, or the server's own active. It
+// returns nil when the request has neither.
+func assignmentActiveFromMap(fields map[string]interface{}) *bool {
+	if status, ok := getInt(fields, "status"); ok {
+		active := iam.AdminAssignmentStatus(status) == iam.AdminAssignmentStatusActive
+		return &active
+	}
+	if active, ok := getBool(fields, "active"); ok {
+		return &active
+	}
+	return nil
 }
 
 // resolveAdminRole extracts the admin role from the request map, accepting
@@ -69,16 +143,21 @@ func (h *iamHandler) handleCreateAdminAssignment(ctx context.Context, client iam
 	adminRole := resolveAdminRole(reqMap)
 	tenantIDs, _ := getStringSlice(reqMap, "tenant_ids")
 	permissions, _ := getStringSlice(reqMap, "permissions")
-	deniedPermissions, _ := getStringSlice(reqMap, "denied_permissions")
 	grantedBy, _ := getString(reqMap, "granted_by")
 	metadata, _ := getStringMap(reqMap, "metadata")
+	limits, err := assignmentLimitsFromMap("handleCreateAdminAssignment", reqMap)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.CreateAdminAssignmentRequest{
 		UserId:            userID,
 		AdminRole:         iampb.AdminRole(adminRole),
 		TenantIds:         tenantIDs,
 		Permissions:       permissions,
-		DeniedPermissions: deniedPermissions,
+		DeniedPermissions: limits.denied,
+		ResourceScopes:    limits.scopes,
+		ExpiresAt:         limits.expiresAt,
 		GrantedBy:         grantedBy,
 		Metadata:          metadata,
 	}
@@ -126,24 +205,22 @@ func (h *iamHandler) handleUpdateAdminAssignment(ctx context.Context, client iam
 	if id == "" {
 		id, _ = getString(reqMap, "assignment_id")
 	}
-	adminRole, _ := getInt(reqMap, "admin_role")
-	tenantIDs, _ := getStringSlice(reqMap, "tenant_ids")
-	permissions, _ := getStringSlice(reqMap, "permissions")
-	deniedPermissions, _ := getStringSlice(reqMap, "denied_permissions")
-	active, _ := getBool(reqMap, "active")
-	metadata, _ := getStringMap(reqMap, "metadata")
+	// The SDK request nests its fields under "update"; other callers send them
+	// at the top level.
+	fields := reqMap
+	if update, ok := getMap(reqMap, "update"); ok {
+		fields = make(map[string]interface{}, len(reqMap)+len(update))
+		maps.Copy(fields, reqMap)
+		maps.Copy(fields, update)
+	}
 
-	// Check for nested "update" field from SDK request.
-	if updateMap, ok := getMap(reqMap, "update"); ok {
-		if tids, ok := getStringSlice(updateMap, "tenant_ids"); ok {
-			tenantIDs = tids
-		}
-		if p, ok := getStringSlice(updateMap, "permissions"); ok {
-			permissions = p
-		}
-		if m, ok := getStringMap(updateMap, "metadata"); ok {
-			metadata = m
-		}
+	adminRole, _ := getInt(fields, "admin_role")
+	tenantIDs, _ := getStringSlice(fields, "tenant_ids")
+	permissions, _ := getStringSlice(fields, "permissions")
+	metadata, _ := getStringMap(fields, "metadata")
+	limits, err := assignmentLimitsFromMap("handleUpdateAdminAssignment", fields)
+	if err != nil {
+		return nil, err
 	}
 
 	pbReq := &iampb.UpdateAdminAssignmentRequest{
@@ -151,8 +228,10 @@ func (h *iamHandler) handleUpdateAdminAssignment(ctx context.Context, client iam
 		AdminRole:         iampb.AdminRole(adminRole),
 		TenantIds:         tenantIDs,
 		Permissions:       permissions,
-		DeniedPermissions: deniedPermissions,
-		Active:            active,
+		DeniedPermissions: limits.denied,
+		ResourceScopes:    limits.scopes,
+		ExpiresAt:         limits.expiresAt,
+		Active:            assignmentActiveFromMap(fields),
 		Metadata:          metadata,
 	}
 

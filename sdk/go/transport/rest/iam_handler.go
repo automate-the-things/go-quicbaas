@@ -1163,7 +1163,11 @@ func (h *iamRESTHandler) handleAdminRequest(ctx context.Context, method string, 
 	switch method {
 	case "CreateAssignment":
 		// POST /api/v1/admin/assignments
-		return h.doRequest(ctx, http.MethodPost, "/api/v1/admin/assignments", mapAdminCreateAssignmentRequest(reqMap))
+		body := mapAdminCreateAssignmentRequest(reqMap)
+		if err := iam.ApplyAdminLimits("iamRESTHandler.handleAdminRequest", body); err != nil {
+			return nil, err
+		}
+		return h.doRequest(ctx, http.MethodPost, "/api/v1/admin/assignments", body)
 
 	case "GetAssignment":
 		// GET /api/v1/admin/assignments/{assignment_id}
@@ -1196,6 +1200,14 @@ func (h *iamRESTHandler) handleAdminRequest(ctx context.Context, method string, 
 				body["active"] = active
 			}
 			delete(body, "status")
+		}
+		// An expiry the caller did not set must not reach the server, which
+		// would store the zero time as one long past.
+		if isZeroTimeValue(body["expires_at"]) {
+			delete(body, "expires_at")
+		}
+		if err := iam.ApplyAdminLimits("iamRESTHandler.handleAdminRequest", body); err != nil {
+			return nil, err
 		}
 		return h.doRequest(ctx, http.MethodPut, "/api/v1/admin/assignments/"+assignmentID, body)
 
@@ -1850,10 +1862,13 @@ func mapAdminCreateAssignmentRequest(req map[string]interface{}) map[string]inte
 
 	// Copy expires_at, but skip zero time values that would cause
 	// assignments to be created with an immediate expiration.
-	if expiresAt, ok := req["expires_at"]; ok && expiresAt != nil {
-		if str, isStr := expiresAt.(string); !isStr || (str != "0001-01-01T00:00:00Z" && str != "0001-01-01T00:00:00.000Z") {
-			body["expires_at"] = expiresAt
-		}
+	if expiresAt, ok := req["expires_at"]; ok && expiresAt != nil && !isZeroTimeValue(expiresAt) {
+		body["expires_at"] = expiresAt
+	}
+
+	// Copy constraints; the caller replaces them with the server's fields.
+	if constraints, ok := req["constraints"]; ok && constraints != nil {
+		body["constraints"] = constraints
 	}
 
 	// Copy metadata directly.
@@ -1862,6 +1877,12 @@ func mapAdminCreateAssignmentRequest(req map[string]interface{}) map[string]inte
 	}
 
 	return body
+}
+
+// isZeroTimeValue reports whether v is the JSON form of the zero time.Time,
+// which is how the SDK encodes a time the caller did not set.
+func isZeroTimeValue(v interface{}) bool {
+	return v == "0001-01-01T00:00:00Z" || v == "0001-01-01T00:00:00.000Z"
 }
 
 // mapAppRegisterRequest maps SDK RegisterAppRequest fields to the format

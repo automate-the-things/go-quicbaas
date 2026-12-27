@@ -285,6 +285,11 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 				return nil, err
 			}
 		}
+		if toolName == "quicbaas_iam_admin_assignment_create" || toolName == "quicbaas_iam_admin_assignment_update" {
+			if err := iamsdk.ApplyAdminLimits("mcp.iam."+method, flatArgs); err != nil {
+				return nil, err
+			}
+		}
 		flatArgs = transformIAMToolArguments(toolName, flatArgs)
 	}
 
