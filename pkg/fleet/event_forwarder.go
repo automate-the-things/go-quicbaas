@@ -77,6 +77,8 @@ type EventForwarder struct {
 	stopped atomic.Bool
 	stopCh  chan struct{}
 	doneCh  chan struct{}
+	// cancelRun ends the context of the background goroutine. nil until Start.
+	cancelRun atomic.Pointer[context.CancelFunc]
 
 	// DialFn replaces grpc.NewClient for bufconn-backed tests. nil in
 	// production.
@@ -154,11 +156,17 @@ func (f *EventForwarder) Start(ctx context.Context) {
 	if !f.started.CompareAndSwap(false, true) {
 		return
 	}
-	go f.run(ctx)
+	runCtx, cancel := context.WithCancel(ctx)
+	f.cancelRun.Store(&cancel)
+	go f.run(runCtx)
 }
 
-// Stop signals the forwarder to drain + exit. Safe to call multiple times.
-// Blocks until the background goroutine exits or ctx is done.
+// Stop sends the events that are queued on the open stream, closes the
+// sending side and waits for the server to finish the stream. It does not
+// reconnect: events that cannot be sent on that stream are lost, and their
+// number is logged. When ctx ends first, Stop gives up: it cancels the
+// background goroutine and returns ctx.Err(). Only the first call has an
+// effect; later calls return nil at once.
 func (f *EventForwarder) Stop(ctx context.Context) error {
 	if !f.stopped.CompareAndSwap(false, true) {
 		return nil
@@ -168,7 +176,16 @@ func (f *EventForwarder) Stop(ctx context.Context) error {
 	case <-f.doneCh:
 		return nil
 	case <-ctx.Done():
+		f.cancelBackground()
 		return ctx.Err()
+	}
+}
+
+// cancelBackground cancels the context of the background goroutine, if Start
+// created one.
+func (f *EventForwarder) cancelBackground() {
+	if cancel := f.cancelRun.Load(); cancel != nil {
+		(*cancel)()
 	}
 }
 
@@ -248,9 +265,15 @@ func (f *EventForwarder) nextSequence(sessionID string) uint64 {
 // run is the forwarder's main goroutine. It maintains a persistent bidi
 // stream to the control plane; on disconnect, it backs off and re-dials. The
 // queue drains into the stream's Send; the stream's Recv updates
-// per-session ack watermarks.
+// per-session ack watermarks. After Stop it does not reconnect.
 func (f *EventForwarder) run(ctx context.Context) {
 	defer close(f.doneCh)
+	defer func() {
+		f.cancelBackground()
+		if unsent := len(f.queue); unsent > 0 && f.stopped.Load() {
+			f.logger.Warnf("event forwarder: stopped with %d events not sent", unsent)
+		}
+	}()
 
 	backoff := time.Second
 	for {
@@ -263,6 +286,12 @@ func (f *EventForwarder) run(ctx context.Context) {
 		}
 
 		if err := f.runOnce(ctx); err != nil {
+			select {
+			case <-f.stopCh:
+				f.logger.Warnf("event forwarder: stream error while stopping: %v", err)
+				return
+			default:
+			}
 			f.logger.Warnf("event forwarder: stream error: %v (reconnect in %s)", err, backoff)
 			select {
 			case <-f.stopCh:
@@ -323,8 +352,20 @@ func (f *EventForwarder) runOnce(ctx context.Context) error {
 	for {
 		select {
 		case <-f.stopCh:
+			if err := f.sendQueued(stream); err != nil {
+				return err
+			}
 			_ = stream.CloseSend()
-			return nil
+			// The server ends the stream once it has handled every event.
+			select {
+			case err := <-recvErrCh:
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return &OpError{Op: "recv", Cause: err}
+			case <-streamCtx.Done():
+				return streamCtx.Err()
+			}
 		case <-streamCtx.Done():
 			return streamCtx.Err()
 		case err := <-recvErrCh:
@@ -333,34 +374,59 @@ func (f *EventForwarder) runOnce(ctx context.Context) error {
 			}
 			return &OpError{Op: "recv", Cause: err}
 		case entry := <-f.queue:
-			// Skip events the control plane has already ack'd (duplicates after
-			// reconnect). Cheap guard; control plane is also idempotent.
-			if f.alreadyAcked(entry.event.SessionID, entry.event.Sequence) {
-				continue
-			}
-			payload, marshalErr := json.Marshal(entry.event)
-			if marshalErr != nil {
-				f.logger.Warnf("event forwarder: marshal event: %v", marshalErr)
-				continue
-			}
-			req := &pb.PushEventRequest{
-				SessionId:   entry.event.SessionID,
-				TenantId:    entry.event.TenantID,
-				Sequence:    entry.event.Sequence,
-				PayloadJson: payload,
-				EmittedAt:   timestamppb.New(entry.event.Timestamp),
-			}
-			if err := stream.Send(req); err != nil {
-				// Re-enqueue so the next connection picks it up.
-				select {
-				case f.queue <- entry:
-				default:
-					f.drops.Add(1)
-				}
-				return &OpError{Op: "send", Cause: err}
+			if err := f.sendEntry(stream, entry); err != nil {
+				return err
 			}
 		}
 	}
+}
+
+// sendQueued sends the entries that are in the queue now and returns the
+// first error.
+func (f *EventForwarder) sendQueued(stream pb.OrchestratorService_PushEventsClient) error {
+	for range len(f.queue) {
+		select {
+		case entry := <-f.queue:
+			if err := f.sendEntry(stream, entry); err != nil {
+				return err
+			}
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// sendEntry sends one queued event on the stream. An event that fails to send
+// goes back into the queue.
+func (f *EventForwarder) sendEntry(stream pb.OrchestratorService_PushEventsClient, entry *forwarderEntry) error {
+	// Skip events the control plane has already ack'd (duplicates after
+	// reconnect). Cheap guard; control plane is also idempotent.
+	if f.alreadyAcked(entry.event.SessionID, entry.event.Sequence) {
+		return nil
+	}
+	payload, marshalErr := json.Marshal(entry.event)
+	if marshalErr != nil {
+		f.logger.Warnf("event forwarder: marshal event: %v", marshalErr)
+		return nil
+	}
+	req := &pb.PushEventRequest{
+		SessionId:   entry.event.SessionID,
+		TenantId:    entry.event.TenantID,
+		Sequence:    entry.event.Sequence,
+		PayloadJson: payload,
+		EmittedAt:   timestamppb.New(entry.event.Timestamp),
+	}
+	if err := stream.Send(req); err != nil {
+		// Re-enqueue so the next connection picks it up.
+		select {
+		case f.queue <- entry:
+		default:
+			f.drops.Add(1)
+		}
+		return &OpError{Op: "send", Cause: err}
+	}
+	return nil
 }
 
 // dial opens a gRPC connection to the control plane. Honors DialFn for tests.
