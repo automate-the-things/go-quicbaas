@@ -1769,8 +1769,8 @@ func setupTenantClient(ctx context.Context, t *testing.T, protocol Protocol, clu
 }
 
 // tenantDataClient returns the client that reads and writes tenantID's own
-// data (its users and their MFA state). The system principal is refused a
-// tenant's data, so on REST and QUIC, whose client goes as the system admin,
+// data (its users, their MFA state and its roles). The system principal is
+// refused a tenant's data, so on REST and QUIC, whose client goes as the system admin,
 // it is a client as the tenant's admin; on the other protocols client already
 // acts in the tenant and is returned as is. Close the returned func when done.
 func tenantDataClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, client ProtocolClient, tenantID string) (ProtocolClient, func()) {
@@ -1993,15 +1993,19 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 			tenantID := fmt.Sprintf("tenant-role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
 			// Setup: Create tenant
-			_, err := client.CreateTenant(ctx, tenantID, "Role Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "Role Test Tenant")
+			defer endTenant()
+
+			// The roles are the tenant's own: roles:* counts only in the
+			// caller's own tenant, so every role call acts as its admin.
+			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
+			defer endAdmin()
 
 			roleID := fmt.Sprintf("role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
 			// The role RPCs carry no gRPC permission mapping on purpose.
 			if expectRefusedOnGRPC(t, protocol, func() error {
-				_, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				_, err := admin.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{dataplane.RolePermissionRead, dataplane.RolePermissionWrite})
 				return err
 			}) {
 				return
@@ -2009,23 +2013,23 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
-				role, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				role, err := admin.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{dataplane.RolePermissionRead, dataplane.RolePermissionWrite})
 				require.NoError(t, err, "Failed to create role via %s", protocol)
 				assert.Equal(t, roleID, role.ID)
 				assert.Equal(t, "Test Role", role.Name)
-				assert.Equal(t, []string{"kv:get", "kv:put"}, role.Permissions)
+				assert.Equal(t, []string{dataplane.RolePermissionRead, dataplane.RolePermissionWrite}, role.Permissions)
 			})
 
 			// Get
 			t.Run("Get", func(t *testing.T) {
-				role, err := client.GetRole(ctx, tenantID, roleID)
+				role, err := admin.GetRole(ctx, tenantID, roleID)
 				require.NoError(t, err, "Failed to get role via %s", protocol)
 				assert.Equal(t, roleID, role.ID)
 			})
 
 			// List
 			t.Run("List", func(t *testing.T) {
-				roles, err := client.ListRoles(ctx, tenantID)
+				roles, err := admin.ListRoles(ctx, tenantID)
 				require.NoError(t, err, "Failed to list roles via %s", protocol)
 
 				found := false
@@ -2040,19 +2044,19 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				role, err := client.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{"kv:get", "kv:put", "kv:delete"})
+				role, err := admin.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{dataplane.RolePermissionRead, dataplane.RolePermissionWrite, dataplane.RolePermissionDelete})
 				require.NoError(t, err, "Failed to update role via %s", protocol)
 				assert.Equal(t, "Updated Role", role.Name)
-				assert.Contains(t, role.Permissions, "kv:delete")
+				assert.Contains(t, role.Permissions, dataplane.RolePermissionDelete)
 			})
 
 			// Delete
 			t.Run("Delete", func(t *testing.T) {
-				err := client.DeleteRole(ctx, tenantID, roleID)
+				err := admin.DeleteRole(ctx, tenantID, roleID)
 				require.NoError(t, err, "Failed to delete role via %s", protocol)
 
 				// Verify deletion
-				_, err = client.GetRole(ctx, tenantID, roleID)
+				_, err = admin.GetRole(ctx, tenantID, roleID)
 				assert.Error(t, err, "Deleted role should not be found")
 			})
 		})

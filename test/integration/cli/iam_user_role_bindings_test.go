@@ -109,20 +109,18 @@ func countRoleBindings(bindings []map[string]interface{}, roleID, tenantID strin
 }
 
 // crossTenantRoleFixture provisions a tenant other than the runner's, deleted
-// when t ends, and creates a role in it through REST as the system admin. It
-// returns the tenant and the role ID.
+// when t ends, and creates a role in it through REST as that tenant's
+// admin. It returns the tenant and the role ID.
 func crossTenantRoleFixture(t *testing.T, runner *TestRunner) (string, string) {
 	t.Helper()
 	baseURL := helpers.GetRESTEndpoints()[0]
-	otherTenant := helpers.ProvisionTestTenant(t, baseURL, UniqueKey("rb-other")).TenantID
+	otherTenant := helpers.ProvisionTestTenant(t, baseURL, UniqueKey("rb-other"))
 	otherRole := UniqueKey("rb-other-role")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	bearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
-	require.NoError(t, err, "[%s] system admin login should succeed", runner.transport)
-	require.NoError(t, helpers.CreateTenantRole(ctx, baseURL, otherTenant, otherRole, roleBindingRoleName(otherRole), bearer),
+	require.NoError(t, helpers.CreateTenantRole(ctx, baseURL, otherTenant.TenantID, otherRole, roleBindingRoleName(otherRole), otherTenant.AdminBearer),
 		"[%s] the other tenant's role create through REST should succeed", runner.transport)
-	return otherTenant, otherRole
+	return otherTenant.TenantID, otherRole
 }
 
 // TestIAMUserRoleBindingLifecycle lists, adds, removes and re-lists a user's
@@ -143,12 +141,11 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 
 		var roleID string
 		if runner.transport == TransportMCP || runner.transport == TransportGRPC || runner.transport == TransportUnix {
-			// MCP's IAM tools confine tenant_id to the caller's own tenant,
-			// so the system admin cannot create a role in the test tenant
-			// over MCP; gRPC and unix map no grant for IAMService CreateRole
+			// gRPC and unix map no grant for IAMService CreateRole
 			// (pkg/api/grpc/authz_mapping.go), so there role create is
-			// refused for having no permission mapping. The fixture role is
-			// created through REST; every role-binding verb below still runs
+			// refused for having no permission mapping. On these and on MCP
+			// the fixture role is created through REST as the tenant's admin;
+			// every role-binding verb below still runs
 			// over the transport under test as the tenant admin (gRPC and
 			// unix map add and remove to roles:assign and roles:unassign).
 			expectGRPCUnmappedRefusal(t, runner, roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
@@ -156,8 +153,8 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			baseURL := helpers.GetRESTEndpoints()[0]
-			bearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
-			require.NoError(t, err, "[%s] system admin login should succeed", runner.transport)
+			bearer, err := runner.TenantAdminBearer(ctx)
+			require.NoError(t, err, "[%s] tenant admin login should succeed", runner.transport)
 			require.NoError(t, helpers.CreateTenantRole(ctx, baseURL, tenantID, roleID, roleBindingRoleName(roleID), bearer),
 				"[%s] fixture role create through REST should succeed", runner.transport)
 		} else {
