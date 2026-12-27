@@ -173,6 +173,7 @@ GET /api/v1/ollama/health
 GET /api/v1/ollama/models
 GET /api/v1/ollama/models/{model}
 GET /api/v1/fleet
+GET /api/v1/fleet/placement-actuations
 GET /api/v1/fleet/placement-consents
 GET /api/v1/fleet/placements
 GET /api/v1/fleet/placements/{name}

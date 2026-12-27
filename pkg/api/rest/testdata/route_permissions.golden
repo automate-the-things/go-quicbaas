@@ -170,6 +170,7 @@ GET /api/v1/ollama/health permission ollama:health
 GET /api/v1/ollama/models permission ollama:model_list
 GET /api/v1/ollama/models/{model} permission ollama:model_info
 GET /api/v1/fleet permission orchestrator:status
+GET /api/v1/fleet/placement-actuations permission placement:read
 GET /api/v1/fleet/placement-consents permission placement:read
 GET /api/v1/fleet/placements permission placement:read
 GET /api/v1/fleet/placements/{name} permission placement:read
