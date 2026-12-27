@@ -115,10 +115,12 @@ quicbaas object get docs/report.pdf -o report.pdf
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--permanent` | Bypass soft delete | `false` |
+| `--permanent` | Required. Confirms that the object is removed for good; permanent deletion is the only supported operation | `false` |
+
+The server keeps no soft-deleted copy. Without `--permanent` the command is
+refused and the object stays.
 
 ```bash
-quicbaas object delete docs/report.pdf
 quicbaas object delete docs/report.pdf --permanent
 ```
 
