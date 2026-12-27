@@ -81,8 +81,9 @@ Refusals map the same way on every transport:
 | not found | 404 | NotFound |
 | already exists | 409 | AlreadyExists |
 | in use | 409 | FailedPrecondition |
+| forbidden | 403 | PermissionDenied |
 | catalog unavailable | 503 | Unavailable |
-| pool exhausted | 503 | ResourceExhausted |
+| pool exhausted, a named Agent's spend window spent, or no fleet capacity | 503 | ResourceExhausted |
 
 ## Prompt sets
 
