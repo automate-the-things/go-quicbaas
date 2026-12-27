@@ -16,6 +16,7 @@ package sdlc
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,50 @@ func aiNativeBinding() *ProjectBinding {
 	b.Readiness.RequireAcceptanceCriteria = true
 	b.Readiness.SkipDependencies = false
 	return b
+}
+
+// TestProjectBinding_Validate_UnknownTierRefused refuses a tier nobody
+// defined, under both profiles, and admits each defined one and the empty one.
+func TestProjectBinding_Validate_UnknownTierRefused(t *testing.T) {
+	for _, profile := range []SDLCProfile{ProfileStandard, ProfileAINative} {
+		for _, tier := range []AutonomyTier{"", AutonomyReview, AutonomyMerge, AutonomyProduction} {
+			b := aiNativeBinding()
+			b.Profile = profile
+			b.Autonomy = tier
+			if err := b.Validate(); err != nil {
+				t.Errorf("profile %q, tier %q: %v", profile, tier, err)
+			}
+		}
+		for _, tier := range []AutonomyTier{"deploy", "Merge", " merge", "merge "} {
+			b := aiNativeBinding()
+			b.Profile = profile
+			b.Autonomy = tier
+			err := b.Validate()
+			var invalid *InvalidInputError
+			if !errors.As(err, &invalid) || invalid.Field != "autonomy" {
+				t.Errorf("profile %q, tier %q: %v, want an autonomy refusal", profile, tier, err)
+			}
+		}
+	}
+}
+
+// TestProjectBinding_AutonomyAbsentReadsAsBefore reads a record stored before
+// the field existed, and writes none for a binding without a tier.
+func TestProjectBinding_AutonomyAbsentReadsAsBefore(t *testing.T) {
+	raw, err := json.Marshal(aiNativeBinding())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "autonomy") {
+		t.Fatalf("a binding without a tier wrote one: %s", raw)
+	}
+	var stored ProjectBinding
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Autonomy != "" || stored.Validate() != nil {
+		t.Fatalf("autonomy = %q, validate = %v", stored.Autonomy, stored.Validate())
+	}
 }
 
 // allHooks is a HookConfig with every setting on.
