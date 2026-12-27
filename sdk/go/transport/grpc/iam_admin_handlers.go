@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
@@ -194,6 +195,30 @@ func (h *iamHandler) handleGetAdminAssignment(ctx context.Context, client iampb.
 	return convertProtoAdminAssignmentToSDK(resp), nil
 }
 
+// assignmentUpdateMask names the fields of req the caller set. Without the mask
+// a server reads an absent active as false and deactivates the assignment.
+func assignmentUpdateMask(req *iampb.UpdateAdminAssignmentRequest, activeSet bool) *fieldmaskpb.FieldMask {
+	mask := &fieldmaskpb.FieldMask{}
+	for _, field := range []struct {
+		path string
+		set  bool
+	}{
+		{"admin_role", req.AdminRole != iampb.AdminRole_ADMIN_ROLE_UNSPECIFIED},
+		{"tenant_ids", len(req.TenantIds) > 0},
+		{"permissions", len(req.Permissions) > 0},
+		{"denied_permissions", len(req.DeniedPermissions) > 0},
+		{"resource_scopes", len(req.ResourceScopes) > 0},
+		{"expires_at", req.ExpiresAt != nil},
+		{"active", activeSet},
+		{"metadata", len(req.Metadata) > 0},
+	} {
+		if field.set {
+			mask.Paths = append(mask.Paths, field.path)
+		}
+	}
+	return mask
+}
+
 // handleUpdateAdminAssignment handles UpdateAdminAssignment requests.
 func (h *iamHandler) handleUpdateAdminAssignment(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
 	reqMap, ok := toMap(req)
@@ -218,6 +243,7 @@ func (h *iamHandler) handleUpdateAdminAssignment(ctx context.Context, client iam
 	tenantIDs, _ := getStringSlice(fields, "tenant_ids")
 	permissions, _ := getStringSlice(fields, "permissions")
 	metadata, _ := getStringMap(fields, "metadata")
+	active := assignmentActiveFromMap(fields)
 	limits, err := assignmentLimitsFromMap("handleUpdateAdminAssignment", fields)
 	if err != nil {
 		return nil, err
@@ -231,9 +257,10 @@ func (h *iamHandler) handleUpdateAdminAssignment(ctx context.Context, client iam
 		DeniedPermissions: limits.denied,
 		ResourceScopes:    limits.scopes,
 		ExpiresAt:         limits.expiresAt,
-		Active:            assignmentActiveFromMap(fields),
+		Active:            active != nil && *active,
 		Metadata:          metadata,
 	}
+	pbReq.UpdateMask = assignmentUpdateMask(pbReq, active != nil)
 
 	resp, err := client.UpdateAdminAssignment(ctx, pbReq)
 	if err != nil {
