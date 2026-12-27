@@ -2199,19 +2199,21 @@ func TestMFABackupCodesGenerateCommand_FactoryError(t *testing.T) {
 	cleanup := testInitLogger(t)
 	defer cleanup()
 
-	origFactory := iamClientFactory
-	defer func() { iamClientFactory = origFactory }()
+	origFactory, origForce := iamClientFactory, iamForce
+	defer func() { iamClientFactory, iamForce = origFactory, origForce }()
 
+	factoryErr := errors.New(errors.ErrUnavailable, "test", "connection failed")
 	iamClientFactory = func() (iam.Client, error) {
-		return nil, errors.New(errors.ErrUnavailable, "test", "connection failed")
+		return nil, factoryErr
 	}
 
 	cmd := newMFABackupCodesGenerateCommand()
 	mfaUserID = "user_test123"
 	globalTenantID = "tenant_test"
+	iamForce = true // Skip confirmation
 
 	err := runMFABackupCodesGenerateCommand(cmd, []string{})
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, factoryErr)
 }
 
 // =============================================================================
