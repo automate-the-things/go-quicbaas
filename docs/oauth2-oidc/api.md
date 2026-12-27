@@ -58,7 +58,9 @@ Paths under `/api/v1/tenants/{tenant_id}` are written `…/`. `IAM()` is
 On gRPC, a provider request that sets automatic provisioning, account linking or
 default roles also needs `roles:assign`, and account linking also needs
 `federation_linking:manage`. The REST provider body has no field for these
-settings. The allowed email domains that linking requires can be set only in the
+settings. On REST and gRPC, deleting a provider that provisions, links or has linked
+accounts also needs `roles:assign`, and so does an update that points a provider
+which grants roles or has linked accounts at another identity source. The allowed email domains that linking requires can be set only in the
 embedded form.
 
 An authenticated MCP client does not see a tool marked `MISSING`: the server
@@ -178,7 +180,7 @@ curl -X POST https://quicbaas.example.com/oauth2/token \
 
 | Grant | Parameters | Behavior |
 |---|---|---|
-| `authorization_code` | `code`, `redirect_uri`, `code_verifier`, optional `resource` | `resource` must equal the one of the authorization request |
+| `authorization_code` | `code`, `code_verifier`, optional `redirect_uri`, `resource` | `redirect_uri` and `resource`, when sent, must equal those of the authorization request |
 | `client_credentials` | optional `scope`, `resource` | scopes come from the client's own grant; the whole grant when `scope` is left out; no refresh token |
 | `refresh_token` | `refresh_token`, optional `scope` | returns a new refresh token and consumes the old one; `scope` can only narrow |
 
@@ -197,7 +199,7 @@ the token to it through `cnf.x5t#S256`.
   another client.
 - **Introspect** is described in
   [`engineering.md`](engineering.md#1-introspection-endpoint-rfc-7662).
-- **User info** takes the access token in the `Authorization` header.
+- **User info** takes the access token in the `Authorization: Bearer` header.
 
 ## Discovery
 
@@ -261,7 +263,7 @@ OAuth endpoints answer with `error` and `error_description`.
 | `unauthorized_client` | The client may not use this grant |
 | `unsupported_grant_type` | The endpoint does not serve this grant |
 | `unsupported_response_type` | Not `code` |
-| `invalid_scope` | The scope is outside the grant |
+| `invalid_scope` | A permission scope (one with a `:`) is outside the grant |
 | `invalid_dpop_proof` | The DPoP proof did not verify |
 | `access_denied` | The request is refused |
 | `server_error`, `temporarily_unavailable` | The server could not complete the request |
