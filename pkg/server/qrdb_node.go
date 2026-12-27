@@ -346,9 +346,6 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// Multicast discovery parameters.
 	if method == "multicast" {
 		qcfg.Discovery.MulticastSecret = cfg.Discovery.Multicast.ClusterSecret
-		if cfg.Discovery.Multicast.Group != "" {
-			qcfg.Discovery.MulticastGroup = cfg.Discovery.Multicast.Group
-		}
 	}
 
 	// DNS discovery parameters.
