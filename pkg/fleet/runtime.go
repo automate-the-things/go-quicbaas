@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -698,14 +699,23 @@ func (r *Runtime) Prompt(ctx context.Context, backendName string, req *orchestra
 
 	// Install a callback that forwards every backend-emitted event to the
 	// control plane. Wrap any caller-supplied callback so both paths see events.
+	// textForwarded is set once the session's log gets assistant text this way:
+	// the control plane refuses an event that names no tenant, and files one
+	// that names another session elsewhere.
+	var textForwarded atomic.Bool
 	if r.eventForwarder != nil {
 		r.sessionTenantsMu.Lock()
 		tenantID := r.sessionTenants[req.SessionID]
 		r.sessionTenantsMu.Unlock()
 		forwardCB := r.eventForwarder.CallbackFor(tenantID, backendName)
 		existing := req.EventCallback
+		sessionID := req.SessionID
 		req.EventCallback = func(ev *orchestration.SessionEvent) {
 			forwardCB(ev)
+			if ev != nil && ev.TenantID != "" && ev.SessionID == sessionID &&
+				ev.AssistantChunk != nil && ev.AssistantChunk.Text != "" {
+				textForwarded.Store(true)
+			}
 			if existing != nil {
 				existing(ev)
 			}
@@ -715,6 +725,9 @@ func (r *Runtime) Prompt(ctx context.Context, backendName string, req *orchestra
 	resp, err := backend.Prompt(ctx, req)
 	if r.eventForwarder != nil && logged {
 		r.eventForwarder.Flush(ctx, req.SessionID)
+	}
+	if resp != nil {
+		resp.TextForwarded = textForwarded.Load()
 	}
 	return resp, err
 }

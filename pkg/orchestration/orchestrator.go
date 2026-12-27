@@ -2785,9 +2785,10 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 
 	// Append assistant output as a single aggregate AssistantChunk — but only
 	// when the backend streamed no chunks of its own during the turn. A
-	// streaming backend already put the answer on the log piece by piece;
-	// appending the aggregate too would show it twice.
-	if s.sessionLog != nil && sessionID != "" && streamedChunks.Load() == 0 {
+	// streaming backend already put the answer on the log piece by piece, and
+	// so did a fleet node that forwarded it; appending the aggregate too would
+	// show it twice.
+	if s.sessionLog != nil && sessionID != "" && streamedChunks.Load() == 0 && !resp.TextForwarded {
 		for _, block := range resp.Content {
 			if block.Type != "text" || block.Text == "" {
 				continue
