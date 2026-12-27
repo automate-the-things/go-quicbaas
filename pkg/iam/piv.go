@@ -24,6 +24,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // PIVActivatorDependencies contains required dependencies for PIVActivator.
@@ -201,7 +203,15 @@ func (a *PIVActivator) ActivateUser(ctx context.Context, tenantID, token string,
 		return 0, ErrUserNotPending
 	}
 
-	// Steps 5a-8 run in the order check -> claim -> redeem -> enroll ->
+	// 5a. Reject a certificate whose common name is another user's username
+	// in this tenant. Direct mTLS resolves a certificate by its common name,
+	// so a certificate naming user A must not be enrolled for user B. The
+	// check runs before anything is written, so the invite stays unspent.
+	if err := a.checkCertNameOwner(ctx, invite, cert); err != nil {
+		return 0, err
+	}
+
+	// Steps 5b-8 run in the order check -> claim -> redeem -> enroll ->
 	// update, chosen so a factor exists only for the one activation that won
 	// both the user and the invite:
 	//
@@ -235,13 +245,13 @@ func (a *PIVActivator) ActivateUser(ctx context.Context, tenantID, token string,
 	// A factor that existed before this call (the same certificate already
 	// enrolled for this user) is never revoked here: it is not this call's.
 
-	// 5a. Reject a certificate enrolled as another user's login factor while
+	// 5b. Reject a certificate enrolled as another user's login factor while
 	// the invite is still unspent. Enrollment re-checks it after the redeem.
 	if err := a.checkLoginFactorOwner(ctx, invite.TenantID, invite.UserID, cert); err != nil {
 		return 0, &PIVActivationLoginFactorError{UserID: invite.UserID, Cause: err}
 	}
 
-	// 5b. Claim the user before anything is written.
+	// 5c. Claim the user before anything is written.
 	claim, err := a.claims.Claim(ctx, invite.TenantID, invite.UserID, user.Updated)
 	if err != nil {
 		return 0, err
@@ -392,6 +402,33 @@ func (a *PIVActivator) checkLoginFactorOwner(ctx context.Context, tenantID strin
 	return a.loginFactors.CheckOwner(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, cert)
 }
 
+// checkCertNameOwner refuses a certificate whose subject common name is the
+// username of another user of the invite's tenant. An empty common name, or
+// one that no user of the tenant holds, is allowed: the certificate need not
+// name the invited user, it only must not name someone else. A store failure
+// refuses the activation rather than letting an unchecked name through.
+func (a *PIVActivator) checkCertNameOwner(ctx context.Context, invite *InviteRecord, cert *x509.Certificate) error {
+	cn := cert.Subject.CommonName
+	if cn == "" {
+		return nil
+	}
+	owner, err := a.userStorage.GetUserByUsername(ctx, invite.TenantID, cn)
+	if err != nil {
+		if IsUserNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if owner.ID == invite.UserID {
+		return nil
+	}
+	return &dberrors.QBError{
+		Code: dberrors.ErrAlreadyExists,
+		Op:   "iam.piv.activate",
+		Err:  &PIVCertNameTakenError{},
+	}
+}
+
 // enrollLoginFactor enrolls cert as userID's mtls login factor, recording the
 // tenant and the invite activation as its provenance. The factor store routes
 // by the context tenant, and the activation runs on a pre-authentication
@@ -474,6 +511,16 @@ type PIVCertDecodeError struct {
 // Error implements the error interface.
 func (e *PIVCertDecodeError) Error() string {
 	return "piv certificate decode error: " + e.Reason
+}
+
+// PIVCertNameTakenError is returned when a certificate presented for
+// activation names, in its subject common name, another user of the tenant.
+// It carries neither that user's ID nor any other attribute of that user.
+type PIVCertNameTakenError struct{}
+
+// Error implements the error interface.
+func (e *PIVCertNameTakenError) Error() string {
+	return "piv certificate common name belongs to another user of the tenant"
 }
 
 // PIVActivationUpdateError is returned when the user update fails after the

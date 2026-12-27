@@ -25,6 +25,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
@@ -1075,6 +1076,45 @@ func TestCreateUser_ConcurrentDuplicateEmailIsAConflictNotAnInternalError(t *tes
 	err := store.CreateUser(ctx, newTestUser())
 	if !errors.Is(err, iam.ErrEmailAlreadyExists) {
 		t.Fatalf("err = %v, want iam.ErrEmailAlreadyExists", err)
+	}
+}
+
+// TestCreateUser_DuplicateUsernameIsAConflict proves that a second user with
+// a username the tenant already holds is refused as the username conflict,
+// not as the email conflict and not as an internal error, and that the store
+// keeps one user with that username. errors.Is on a QBError compares only the
+// code, so the returned value is compared with each sentinel directly.
+func TestCreateUser_DuplicateUsernameIsAConflict(t *testing.T) {
+	svc := newFakeUserServicer()
+	store := newTestUserStorage(t, svc)
+	ctx := context.Background()
+
+	if err := store.CreateUser(ctx, newTestUser()); err != nil {
+		t.Fatalf("first CreateUser: %v", err)
+	}
+	second := newTestUser()
+	second.Email = "alice-two@acme.test"
+
+	err := store.CreateUser(ctx, second)
+	var qbErr *dberrors.QBError
+	if !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrAlreadyExists {
+		t.Fatalf("err = %v, want a QBError with ErrAlreadyExists", err)
+	}
+	if err != iam.ErrAlreadyExists {
+		t.Fatalf("err = %v, want iam.ErrAlreadyExists", err)
+	}
+	if err == iam.ErrEmailAlreadyExists {
+		t.Fatalf("err = %v, a username conflict reported as the email conflict", err)
+	}
+
+	holders := 0
+	for _, u := range svc.users {
+		if u.TenantID == testTenant && u.Username == "alice" {
+			holders++
+		}
+	}
+	if holders != 1 {
+		t.Fatalf("users with username alice = %d, want 1", holders)
 	}
 }
 

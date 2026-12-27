@@ -1366,3 +1366,116 @@ func TestPIVActivator_ActivateUserReportsInvitedUser(t *testing.T) {
 		rt.assertInviteUsed(t, false)
 	})
 }
+
+// pivTestCertName is the common name pivTestLeaf gives every certificate.
+const pivTestCertName = "PIV Test Client"
+
+// errPIVTestUsernameLookup is the store failure usernameLookupFailingStorage
+// returns.
+var errPIVTestUsernameLookup = errors.New("username lookup failed")
+
+// usernameLookupFailingStorage fails every username lookup, so a test can
+// prove that a store failure refuses the activation.
+type usernameLookupFailingStorage struct {
+	*mockUserStorage
+}
+
+func (s *usernameLookupFailingStorage) GetUserByUsername(ctx context.Context, tenantID, username string) (*User, error) {
+	return nil, errPIVTestUsernameLookup
+}
+
+// TestPIVActivator_CertNameOfAnotherUserIsRefused proves that a certificate
+// whose common name is another user's username in the tenant is refused as a
+// conflict, before anything is written: the user stays pending and the invite
+// stays unspent.
+func TestPIVActivator_CertNameOfAnotherUserIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := newMockUserStorage()
+	rt := newPIVRollbackTest(t, users, nil)
+	other := &User{ID: 2, TenantID: "t1", Username: pivTestCertName, Email: "other@example.com", Lifecycle: LifecycleActive, Created: time.Now(), Updated: time.Now()}
+	if err := users.CreateUser(ctx, other); err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	_, certPEM := rt.leaf(t)
+
+	_, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+	var qbErr *dberrors.QBError
+	if !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrAlreadyExists {
+		t.Fatalf("err = %T: %v, want a QBError with ErrAlreadyExists", err, err)
+	}
+	var nameErr *PIVCertNameTakenError
+	if !errors.As(err, &nameErr) {
+		t.Fatalf("err = %v, want a PIVCertNameTakenError", err)
+	}
+	if ids := rt.factors.activeFactorIDs(); len(ids) != 0 {
+		t.Fatalf("active factors = %v, want none", ids)
+	}
+	rt.assertNotActivated(t)
+	rt.assertInviteUsed(t, false)
+}
+
+// TestPIVActivator_CertNameOfInvitedUserActivates proves that the invited
+// user's own username is an allowed common name.
+func TestPIVActivator_CertNameOfInvitedUserActivates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := newMockUserStorage()
+	rt := newPIVRollbackTest(t, users, nil)
+	invited, err := users.GetUser(ctx, "t1", 1)
+	if err != nil {
+		t.Fatalf("GetUser: %v", err)
+	}
+	named := *invited
+	named.Username = pivTestCertName
+	if err := users.UpdateUser(ctx, &named); err != nil {
+		t.Fatalf("UpdateUser: %v", err)
+	}
+	_, certPEM := rt.leaf(t)
+
+	id, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+	if err != nil || id != 1 {
+		t.Fatalf("ActivateUser = %d, %v; want user 1 activated", id, err)
+	}
+	rt.assertInviteUsed(t, true)
+}
+
+// TestPIVActivator_CertNameInAnotherTenantActivates proves that a user of
+// another tenant holding the certificate's common name does not block it.
+func TestPIVActivator_CertNameInAnotherTenantActivates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := newMockUserStorage()
+	rt := newPIVRollbackTest(t, users, nil)
+	foreign := &User{ID: 2, TenantID: "t2", Username: pivTestCertName, Email: "foreign@example.com", Lifecycle: LifecycleActive, Created: time.Now(), Updated: time.Now()}
+	if err := users.CreateUser(ctx, foreign); err != nil {
+		t.Fatalf("create foreign user: %v", err)
+	}
+	_, certPEM := rt.leaf(t)
+
+	id, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+	if err != nil || id != 1 {
+		t.Fatalf("ActivateUser = %d, %v; want user 1 activated", id, err)
+	}
+	rt.assertInviteUsed(t, true)
+}
+
+// TestPIVActivator_CertNameLookupFailureRefuses proves that a store failure
+// while resolving the common name refuses the activation and leaves the
+// invite unspent.
+func TestPIVActivator_CertNameLookupFailureRefuses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := &usernameLookupFailingStorage{mockUserStorage: newMockUserStorage()}
+	rt := newPIVRollbackTest(t, users, nil)
+	_, certPEM := rt.leaf(t)
+
+	if _, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM); !errors.Is(err, errPIVTestUsernameLookup) {
+		t.Fatalf("err = %v, want the store failure", err)
+	}
+	if ids := rt.factors.activeFactorIDs(); len(ids) != 0 {
+		t.Fatalf("active factors = %v, want none", ids)
+	}
+	rt.assertNotActivated(t)
+	rt.assertInviteUsed(t, false)
+}
