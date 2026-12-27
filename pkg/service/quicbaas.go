@@ -693,10 +693,13 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	attestationStore := NewQRDBAttestationStore(func() (*qrdbsdk.Client, error) {
 		return svc.qrdbForShard(attestationShardID)
 	})
+	launchStore := NewLaunchStore(func() (*qrdbsdk.Client, error) {
+		return svc.qrdbForShard(launchShardID)
+	})
 	if err := b.checkAttestationVerifierWiring(); err != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: err}
 	}
-	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, logger)
+	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, launchStore, logger)
 	if attestorErr != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: attestorErr}
 	}
