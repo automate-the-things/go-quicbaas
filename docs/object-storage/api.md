@@ -76,22 +76,27 @@ A put sends the bytes as the body. An empty body is refused.
 | `X-Tenant-ID` | The caller's own tenant |
 | `X-Target-Backend` | Backend to use in place of the primary |
 | `X-Shard-ID` | Recorded with the object |
-| `X-Checksum-SHA256` | Hex checksum; a mismatch is refused |
+| `X-Checksum-SHA256` | Hex checksum; a mismatch is refused. A value that is not hex is ignored |
 
 Tags go in the `tags` query parameter as a JSON object. The reply is `201` with
 `ETag` (`"sha256hex"`), `X-Object-Version` and `X-Object-ID`. A put cannot set
 policies; use the policy endpoint.
 
 A get returns the bytes with `ETag`, `X-Object-Version` and `Last-Modified`.
-`?metadata=true` returns the metadata too. A head also returns
-`X-Object-Status`, `X-Replica-Count` and `X-Tenant-ID`.
+`?metadata=true` changes nothing in the reply: it carries no tags. A head also
+returns `X-Object-Status`, `X-Replica-Count` and `X-Tenant-ID`, and no tags
+either.
+
+The action is the last part of the path. A `GET` or `PUT` of a key that ends in
+`/policy` is therefore read as a policy request for the key before it.
 
 ### Request bodies and queries
 
 | Endpoint | Fields |
 |---|---|
 | `GET /objects/` | Query: `prefix`, `limit` (default 100), `cursor`, `include_tags` |
-| `GET /objects/by-tag` | Query: `name`, `value`, `limit`, `cursor` |
+| `GET /objects/by-tag` | Query: `name` (required), `value`, `limit` (default 100), `cursor` |
+| `GET /objects/by-tenant/{tenant}` | Query: `limit` (default 100), `cursor`, `include_tags` |
 | `copy` | `destination_key`, `tenant_id`, `overwrite_existing`, `target_backend`; replies `201` |
 | `replicate` | `targets`, `priority`, `synchronous` (always synchronous) |
 | `migrate` | `target_backend`, `delete_from_source` |
@@ -102,9 +107,22 @@ A get returns the bytes with `ETag`, `X-Object-Version` and `Last-Modified`.
 | `POST /objects/batch` | `objects`: list of `key`, `value`, `content_type`, `tags`, `target_backend` |
 | `POST /objects/batch/get` | `keys`, `include_metadata` |
 | `POST /objects/batch/delete` | `keys` |
+| `GET /object-backends` | Query: `health=true` adds the health, `type` filters |
+| `PUT /tenants/{tenant}/quotas` | `max_storage_bytes`, `max_object_size`, `max_object_count`; zero means no limit |
 
 `value` in a batch is a plain string, so use single puts for binary data. A
-batch always replies `200`: read `success`, `failed` and each result.
+batch that is not empty always replies `200`: read `success`, `failed` and each
+result.
+
+- `archive` with `delete_from_primary` deletes the primary copy, but the entry
+  still names it as the primary. A get, a restore, a replicate and a migrate of
+  that object then fail with 500.
+- `archive` does not check that the copy to `target_store` succeeded before it
+  marks the object archived and deletes the primary copy.
+- `migrate` with `delete_from_source` to the backend that already is the primary
+  deletes the object's bytes there.
+
+Call `replicate` first and read its `Results` before you delete a source copy.
 
 Policy fields:
 
@@ -124,7 +142,7 @@ shape is planned: see [SPEC](../SPEC.md).
 | `quicbaas_object_put` | `key`, `value`, `content_type`, `tenant_id`, `tags`, `target_backend` |
 | `quicbaas_object_get` | `key`, `tenant_id`, `include_metadata` |
 | `quicbaas_object_list` | `prefix`, `tenant_id`, `limit`, `cursor`, `include_tags` |
-| `quicbaas_object_list_by_tag` | `tag_name`, `tag_value`, `tenant_id` |
+| `quicbaas_object_list_by_tag` | `tag_name`, `tag_value`, `tenant_id`, `limit`, `cursor` |
 
 `tools/list` returns the schema of every tool.
 
@@ -149,7 +167,7 @@ is `objstore:admin`, and `objstore:read_stats` for statistics.
 |---|---|
 | Create | `name`, `type`, `tier` (required: `hot`, `warm` or `cold`), `config`, `enabled` |
 | Update | `config`, `tier` |
-| Delete | `migrate_to`, `force` |
+| Delete | `migrate_to`, `force`, in the body or the query |
 | Status | `enabled` |
 | Statistics | Query: `backends`, `tenants` |
 | Garbage collection | `backends`, `dry_run`, `aggressive`; replies `202` |
@@ -255,4 +273,6 @@ object transfer service is not available, and the gRPC service is not registered
 | Over a quota | `ErrResourceExhausted` | 429 |
 | Timed out | `ErrTimeout` | 504 |
 | Backend failure | `ErrStorage` | 500 |
+| The request's target backend is not registered, or the object is neither active nor archived | `ErrUnavailable` | 500 |
+| Archive without a target store | `ErrConfiguration` | 500 |
 | Object storage is off | — | 503 |
