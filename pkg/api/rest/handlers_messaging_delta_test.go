@@ -55,5 +55,8 @@ func TestHandleMessagingPublishDelta_NestedTypeChange(t *testing.T) {
 	var resp map[string]interface{}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, true, resp["published"])
-	assert.EqualValues(t, 1, svc.GetStats().MessagesPublished)
+
+	channel, err := svc.GetChannel(context.Background(), "orders")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), channel.MessagesPublished)
 }
