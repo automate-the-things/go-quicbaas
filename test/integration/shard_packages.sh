@@ -124,7 +124,7 @@ cli_files() {
 		;;
 	cli-6)
 		echo barrier_test.go ca_test.go ceremony_test.go \
-			dynamic_secrets_test.go registry_test.go
+			dynamic_secrets_test.go registry_test.go secrets_seal_test.go
 		;;
 	cli-7)
 		echo credential_test.go data_test.go rag_test.go
@@ -138,9 +138,10 @@ iam_files() {
 	case "$1" in
 	iam-1)
 		echo admin_assignment_retry_test.go audit_test.go cli_test.go \
-			dpop_test.go fixture_roles_test.go iam_register_self_test.go \
-			identity_test.go mfa_test.go multiprotocol_test.go \
-			pep_batch_mixed_test.go pep_test.go piv_invite_test.go policy_test.go \
+			dpop_test.go fixture_roles_test.go gdpr_by_id_tenant_test.go \
+			iam_register_self_test.go identity_test.go mfa_test.go \
+			multiprotocol_test.go pep_batch_mixed_test.go pep_test.go \
+			piv_invite_test.go policy_test.go \
 			session_refresh_test.go session_test.go user_suspend_test.go
 		;;
 	iam-2)
