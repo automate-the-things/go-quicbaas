@@ -375,6 +375,7 @@ func TestBarrierService_InitializePINs_RefusedUnlessFirstInit(t *testing.T) {
 		wantForward bool
 	}{
 		{name: "sealed and initialized is refused", statusResp: initialized, wantRefused: true},
+		{name: "sealed and initialized without a time is refused", statusResp: &transport.BarrierStatusResponse{Sealed: true, Initialized: true}, wantRefused: true},
 		{name: "SO PIN already set is refused", statusResp: neverInitialized, existingSO: true, wantRefused: true},
 		{name: "nil status response is refused", statusResp: nil, wantRefused: true},
 		{name: "status error is returned", statusErr: errBarrierBackend, wantErr: errBarrierBackend},
