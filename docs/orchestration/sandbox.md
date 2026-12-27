@@ -433,8 +433,9 @@ The spec directory is still swept like the session it belongs to:
   survives a restart — the agent's container sweep ends them — so each one is
   an orphan no `Close` will ever release.
 
-What an agent persists about a session (`<work-dir>/sessions/*.json`) is the
-workspace path and nothing more; the token is re-delivered by the control plane
+What an agent persists about a session (its record in the go-qrdb file store
+under `<work-dir>/sessions`, written through a `GenericDAO`) is the workspace
+path and nothing more; the token is re-delivered by the control plane
 on every spawn. The checkout stays for the job's next session.
 
 ### Workspace teardown

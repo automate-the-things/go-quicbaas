@@ -254,7 +254,7 @@ func TestGRPCAuthorizationInterceptors_InstallsQRDBAuthorizer(t *testing.T) {
 		client: newScopeResolvingRBAC(t, map[string][]qrdbsdk.Permission{role: {"kv:put", "watch:watch"}}),
 	})
 	seedSessionUser(t, users, "acme", "writer", []string{role})
-	token, _, err := issueSessionTokenForTest(t, provider, "acme", "writer")
+	token, _, err := issueSessionTokenForTest(t, provider, "acme", "writer@example.test")
 	require.NoError(t, err)
 	scp := scpClaimOf(t, provider, token)
 	require.Contains(t, scp, "kv:put")

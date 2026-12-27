@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/capabilities"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	sdkcapabilities "github.com/jeremyhahn/go-quicbaas/sdk/go/client/capabilities"
@@ -57,25 +58,45 @@ func WithDefaultTenant(tenantID string) Option {
 	}
 }
 
-// callTenant resolves the tenant an embedded call acts for from the go-qrdb
-// binding, the SDK's tenant metadata and the authenticated identity. An
-// identity that carries no tenant is refused, as is any pair of named tenants
-// that differ. An identity-only call acts for the identity's tenant; a call
-// with no source at all falls back to the transport's default tenant, before
-// inProcessTenant binds it.
+// callTenant resolves the tenant an embedded call acts for from its four
+// tenant carriers: the go-qrdb identity, the go-quicbaas subject, the go-qrdb
+// tenant binding and the SDK's tenant metadata (transport.ContextWithTenant).
+// An identity that carries no tenant is refused, and so is an authenticated
+// subject that carries none unless the call itself binds or names a tenant: neither the
+// transport's default tenant nor the platform delegation inProcessTenant
+// grants an unbound context stands in for it, and it is never run as the
+// system tenant. Any pair of carriers that name different tenants is refused
+// too (go-quicbaas#3107): the call is never bound to whichever carrier happens
+// to be read first. An identity-only or subject-only call acts for that
+// carrier's tenant; a call with no carrier at all falls back to the
+// transport's default tenant, before inProcessTenant binds it. The resolved
+// tenant is also bound as the SDK's tenant metadata, which the FIDO2 handlers
+// read, and under the orchestrator's key (bindResolvedTenant).
 func (t *Transport) callTenant(ctx context.Context, op string) (context.Context, error) {
 	bound, boundOK := tenantctx.Lookup(ctx)
 	named := transport.TenantFromContext(ctx)
 	identity := qrdbsdk.IdentityFromContext(ctx)
+	subjectTenant := ""
+	subject, subjectOK := auth.SubjectFromContext(ctx)
+	if subjectOK {
+		subjectTenant = subject.TenantID
+	}
 
-	if identity != nil && identity.TenantID == "" {
+	// An authenticated caller with no tenant is refused unless the call itself
+	// binds one: neither the transport's default tenant nor the platform
+	// delegation inProcessTenant grants an unbound context may stand in for
+	// the tenant its credential does not name.
+	if (identity != nil && identity.TenantID == "") || (subjectOK && subject.Authenticated && subjectTenant == "" && !boundOK && named == "") {
 		return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
 			Err: &tenantctx.MissingTenantError{Operation: op}}
 	}
 
-	sources := make([]string, 0, 3)
+	sources := make([]string, 0, 4)
 	if identity != nil {
 		sources = append(sources, identity.TenantID)
+	}
+	if subjectTenant != "" {
+		sources = append(sources, subjectTenant)
 	}
 	if bound != "" {
 		sources = append(sources, bound)
@@ -92,14 +113,56 @@ func (t *Transport) callTenant(ctx context.Context, op string) (context.Context,
 
 	switch {
 	case boundOK || named != "":
-		return ctx, nil
+		tenant := named
+		if boundOK {
+			tenant = bound
+		}
+		return bindResolvedTenant(ctx, op, tenant)
 	case identity != nil:
-		return tenantctx.WithTenant(ctx, identity.TenantID), nil
+		return bindResolvedTenant(tenantctx.WithTenant(ctx, identity.TenantID), op, identity.TenantID)
+	case subjectTenant != "":
+		return bindResolvedTenant(tenantctx.WithTenant(ctx, subjectTenant), op, subjectTenant)
 	case t.defaultTenant != "":
-		return transport.ContextWithTenant(ctx, t.defaultTenant), nil
+		return bindResolvedTenant(transport.ContextWithTenant(ctx, t.defaultTenant), op, t.defaultTenant)
 	default:
+		if subjectOK && subject.Authenticated && subjectTenant == "" {
+			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+				Err: &tenantctx.MissingTenantError{Operation: op}}
+		}
 		return ctx, nil
 	}
+}
+
+// bindOrchestrationTenant binds tenantID, the tenant callTenant resolved,
+// under the orchestrator's own key (orchestration.ContextWithTenant), which
+// its tenant guard and record scoping read, as the gRPC transport does. A
+// context already carrying a different orchestration tenant is refused like
+// any other pair of disagreeing carriers.
+// bindResolvedTenant binds tenantID, the tenant callTenant resolved, as the
+// SDK's tenant metadata (transport.ContextWithTenant) when the call carried
+// none, so a handler that reads only that metadata (the FIDO2 handlers) acts
+// for the same tenant as every other service, and under the orchestrator's
+// key (bindOrchestrationTenant). An empty tenantID (a system binding) binds
+// nothing new.
+func bindResolvedTenant(ctx context.Context, op, tenantID string) (context.Context, error) {
+	if tenantID == "" {
+		return ctx, nil
+	}
+	if transport.TenantFromContext(ctx) == "" {
+		ctx = transport.ContextWithTenant(ctx, tenantID)
+	}
+	return bindOrchestrationTenant(ctx, op, tenantID)
+}
+
+func bindOrchestrationTenant(ctx context.Context, op, tenantID string) (context.Context, error) {
+	if stamped := orchestration.TenantFromContext(ctx); stamped != "" {
+		if stamped != tenantID {
+			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+				Err: &tenantctx.CrossTenantError{Operation: op, CallerTenant: tenantID, TargetTenant: stamped}}
+		}
+		return ctx, nil
+	}
+	return orchestration.ContextWithTenant(ctx, tenantID), nil
 }
 
 // unaryHandlers maps service/method to handler functions for O(1) dispatch.
@@ -282,34 +345,6 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.KMS/ClearKeySafety":          handleKMSClearKeySafety,
 	"quicbaas.KMS/SafetyCheck":             handleKMSSafetyCheck,
 	"quicbaas.KMS/SafetyReport":            handleKMSSafetyReport,
-	"quicbaas.KMS/CreateDEK":               handleKMSCreateDEK,
-	"quicbaas.KMS/GetDEK":                  handleKMSGetDEK,
-	"quicbaas.KMS/ListDEKs":                handleKMSListDEKs,
-	"quicbaas.KMS/RotateDEK":               handleKMSRotateDEK,
-	"quicbaas.KMS/DeleteDEK":               handleKMSDeleteDEK,
-	"quicbaas.KMS/GetDEKStatus":            handleKMSGetDEKStatus,
-	"quicbaas.KMS/SetDefaultDEK":           handleKMSSetDefaultDEK,
-	"quicbaas.KMS/SetDEKSafety":            handleKMSSetDEKSafety,
-	"quicbaas.KMS/ClearDEKSafety":          handleKMSClearDEKSafety,
-	"quicbaas.KMS/StartReencryption":       handleKMSStartReencryption,
-	"quicbaas.KMS/GetReencryptionProgress": handleKMSGetReencryptionProgress,
-
-	// DEK operations — the dek/Client SDK package addresses operations
-	// at quicbaas.DEK/* whereas the historical KMS service hosted them
-	// under quicbaas.KMS/*. Dispatch both to the same handlers so
-	// SDK clients constructed via dek.NewClient / kms.NewClient both
-	// resolve correctly through embedded transport.
-	"quicbaas.DEK/CreateDEK":               handleKMSCreateDEK,
-	"quicbaas.DEK/GetDEK":                  handleKMSGetDEK,
-	"quicbaas.DEK/ListDEKs":                handleKMSListDEKs,
-	"quicbaas.DEK/RotateDEK":               handleKMSRotateDEK,
-	"quicbaas.DEK/DeleteDEK":               handleKMSDeleteDEK,
-	"quicbaas.DEK/GetDEKStatus":            handleKMSGetDEKStatus,
-	"quicbaas.DEK/SetDefaultDEK":           handleKMSSetDefaultDEK,
-	"quicbaas.DEK/SetDEKSafety":            handleKMSSetDEKSafety,
-	"quicbaas.DEK/ClearDEKSafety":          handleKMSClearDEKSafety,
-	"quicbaas.DEK/StartReencryption":       handleKMSStartReencryption,
-	"quicbaas.DEK/GetReencryptionProgress": handleKMSGetReencryptionProgress,
 
 	// Crypto operations
 	"quicbaas.Crypto/Encrypt":                handleCryptoEncrypt,
@@ -704,6 +739,10 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 	if keyAuthorizedServices[svcName] {
 		ctx = inProcessPrincipal(ctx)
 	}
+	req, err = orchestratorRequestTenant(ctx, svcName, key, req)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	resp, err := handler(ctx, t.service, req)
 	return resp, classifyServiceError(svcName, method, err)
 }
@@ -714,9 +753,12 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 // The embedded transport is the in-process path: there is no wire and no
 // authenticator, and the caller is the program that composed the service
 // facade. It acts for the tenant it named with transport.ContextWithTenant,
-// for a tenant it already bound, and otherwise for the platform itself — the
+// for a tenant it already bound, and for the tenant of the identity it
+// carries. Only a caller with none of these acts for the platform itself — the
 // reach it has always had, now stated as an explicit system binding because
 // the services no longer read an absent tenant as system (go-quicbaas#1150).
+// An identity-only caller never falls through to that system binding: a
+// tenant user would otherwise reach every tenant.
 func inProcessTenant(ctx context.Context) context.Context {
 	if _, ok := tenantctx.Lookup(ctx); ok {
 		return ctx
@@ -724,7 +766,40 @@ func inProcessTenant(ctx context.Context) context.Context {
 	if tenantID := transport.TenantFromContext(ctx); tenantID != "" {
 		return tenantctx.WithTenant(ctx, tenantID)
 	}
-	return tenantctx.WithSystem(ctx)
+	if subject, ok := auth.SubjectFromContext(ctx); ok {
+		if subject.TenantID == "" {
+			// An authenticated subject without a tenant is never the
+			// platform caller (callTenant refuses it first).
+			return ctx
+		}
+		return tenantctx.WithTenant(ctx, subject.TenantID)
+	}
+	// A caller that carries only a go-qrdb identity (qrdbsdk.WithIdentity)
+	// is bound to the identity's tenant, the same second source
+	// tenantctx.FromContext reads; it never falls through to system.
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil && identity.TenantID != "" {
+		return tenantctx.WithTenant(ctx, identity.TenantID)
+	}
+	return withPlatformCaller(tenantctx.WithSystem(ctx))
+}
+
+// platformCallerKey marks the context of the in-process platform caller: the
+// program that composed the service facade and called with no tenant, no
+// identity and no subject at all. It is set only by inProcessTenant's
+// fall-through, never from a request, so an authenticated system-tenant
+// caller (a bound system tenant, a system identity or a system subject) never
+// carries it.
+type platformCallerKey struct{}
+
+func withPlatformCaller(ctx context.Context) context.Context {
+	return context.WithValue(ctx, platformCallerKey{}, true)
+}
+
+// isPlatformCaller reports whether ctx is the in-process platform caller's,
+// the one trusted delegation a handler may honour a request-named tenant for.
+func isPlatformCaller(ctx context.Context) bool {
+	marked, _ := ctx.Value(platformCallerKey{}).(bool)
+	return marked
 }
 
 // inProcessPrincipalID names the trusted in-process caller to the services'
@@ -772,6 +847,10 @@ func (t *Transport) RequestStream(ctx context.Context, svcName, method string, r
 		return nil, classifyServiceError(svcName, method, err)
 	}
 	ctx = inProcessTenant(ctx)
+	req, err = orchestratorRequestTenant(ctx, svcName, key, req)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	s := newStream(ctx, 100)
 
 	go runStreamHandler(ctx, svcName, method, handler, t.service, req, s)

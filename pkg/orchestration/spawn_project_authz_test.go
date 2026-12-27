@@ -37,7 +37,7 @@ func spawnAuthzService(t *testing.T, project *Project, agents ...*FleetNode) (*a
 
 	projectStore := NewInMemoryProjectStore()
 	if project != nil {
-		if err := projectStore.Create(context.Background(), project); err != nil {
+		if err := projectStore.Create(asAPIWriter(context.Background()), project); err != nil {
 			t.Fatalf("seed project store: %v", err)
 		}
 	}

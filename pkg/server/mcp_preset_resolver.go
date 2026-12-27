@@ -231,9 +231,8 @@ func (r *AgentMCPPresetResolver) Resolve(ctx context.Context, sessionID, tenantI
 		TenantID: tenant,
 		Hostname: cn,
 		Subject: service.FleetNodeCertificateSubject{
-			CommonName:         cn,
-			Organization:       tenant,
-			OrganizationalUnit: service.DefaultFleetNodeCertOU,
+			CommonName:   cn,
+			Organization: tenant,
 		},
 		ValidityDays:      ephemeralAgentCertValidityDays,
 		SPIFFETrustDomain: r.spiffeTrustDomain,

@@ -51,6 +51,18 @@ quicbaas iam policy test --tenant <tenant-id> \
 point; `quicbaas iam pep check-batch -f requests.json` asks many at once. Both
 return go-qrdb's decision.
 
+An allow names the ABAC policy and rule that granted it in `matched_policy`
+and `matched_rule`, but only to a caller allowed to see them. Who may see
+them follows the authenticated caller, never the subject the check names: a
+caller sees the names of its own tenant's policies, and a system-tenant caller
+sees every name. When a system-tenant (platform-wide) policy grants the
+request to a tenant caller, `matched_policy` reads `(system tenant policy)`,
+`matched_rule` is empty and the reason names no policy; a grant by another
+tenant's policy reads `(another tenant's policy)` the same way. A request with
+no authenticated caller bound to a tenant sees only these labels. An RBAC grant
+leaves both fields empty. The rule is stated with the PEP in
+[IAM architecture](../iam/architecture.md).
+
 ## 4. Find why a request was denied
 
 The REST, QUIC, gRPC, Unix and MCP permission for every operation is listed in

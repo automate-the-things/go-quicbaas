@@ -24,8 +24,8 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // ProjectServer wraps the project service for gRPC endpoints.
@@ -511,7 +511,8 @@ func convertProjectError(err error) error {
 	var notFound *service.ProjectNotFoundError
 	var alreadyExists *service.ProjectAlreadyExistsError
 	var bound *service.ProjectBoundError
-	var deleting *sdlc.DeleteInProgressError
+	var deleting *service.ProjectDeleteInProgressError
+	var writerRefused *writerclass.RefusedError
 	var invalid *service.ProjectInvalidError
 	var accessDenied *service.ProjectAccessDeniedError
 	var unresolved *service.ProjectUnresolvedError
@@ -537,6 +538,10 @@ func convertProjectError(err error) error {
 	case stderrors.As(err, &deleting):
 		// Another delete of the project is in flight: retry once it settles.
 		return status.Error(codes.FailedPrecondition, err.Error())
+	case stderrors.As(err, &writerRefused):
+		// Another writer class manages the project: AlreadyExists is the code
+		// gRPC gives every ErrConflict.
+		return status.Error(codes.AlreadyExists, err.Error())
 	case stderrors.As(err, &invalid):
 		return status.Error(codes.InvalidArgument, err.Error())
 	default:

@@ -29,13 +29,12 @@ import (
 //
 // THE PROBES PROVE THE IMAGE; THE SMOKE PROVES THE PROMOTION. A CLI can print
 // its version and still refuse the model a binding names — which is the exact
-// failure this refresh exists to end (Claude Code 2.1.278 rejects
-// claude-opus-5-5). So every agent the promotion would put into the new image
-// is asked one question in it, the way a worker is: through the orchestrator's
-// own spawn path, sandboxed in the candidate, with the worker's own argv and
-// the tenant's POOLED credential (ApplyWorkerSpawnEnvironment). Nothing about
-// the session is special-cased for the gate, so what passes here is what a job
-// will run.
+// failure this refresh exists to end. So every agent the promotion would put
+// into the new image is asked one question in it, the way a worker is:
+// through the orchestrator's own spawn path, sandboxed in the candidate, with
+// the worker's own argv and the tenant's POOLED credential
+// (ApplyWorkerSpawnEnvironment). Nothing about the session is special-cased
+// for the gate, so what passes here is what a job will run.
 
 // SmokePrompt is the one question a smoke session is asked.
 const SmokePrompt = "This is an automated health check of a new worker image. " +

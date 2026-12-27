@@ -54,6 +54,68 @@ type CredentialGenerator interface {
 	Rotate(ctx context.Context, old *Credential, role *Role) (*Credential, error)
 }
 
+// reservedCredentialIDKey is the context key of a reserved credential ID.
+type reservedCredentialIDKey struct{}
+
+// WithReservedCredentialID asks the generator to mint its credential under
+// id. The dynamic-secrets service reserves the ID, and writes a cleanup
+// record naming it, before it calls Generate, so material minted by a
+// process that stops before the lease is written can still be found and
+// revoked.
+func WithReservedCredentialID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, reservedCredentialIDKey{}, id)
+}
+
+// ReservedCredentialID returns the credential ID reserved for this Generate
+// call, if there is one. A generator that mints its own IDs uses it.
+func ReservedCredentialID(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(reservedCredentialIDKey{}).(string)
+	return id, ok && id != ""
+}
+
+// MaterialKeeper is implemented by a generator that keeps the secret material
+// it generates in its own store. For such a generator the dynamic secrets
+// service hands Credential.Data to the caller once, in the generate response,
+// and never persists it: its stored record carries the IDs and times only.
+type MaterialKeeper interface {
+	// KeepsMaterial reports whether the generator keeps the material itself.
+	KeepsMaterial() bool
+}
+
+// MaterialIDKey is the Credential.Data key of a material keeper's
+// identifier of the store entry it minted: a non-secret digest the stored
+// record keeps, so a revoke from that record deletes the entry only while it
+// still holds the minted value, never a replacement stored under the same
+// name.
+const MaterialIDKey = "material_id"
+
+// DurableData returns the part of a material keeper's Credential.Data that
+// its stored record keeps: the MaterialIDKey entry only, or nil when data
+// has none. No secret value is ever in it.
+func DurableData(data map[string]string) map[string]string {
+	id := data[MaterialIDKey]
+	if id == "" {
+		return nil
+	}
+	return map[string]string{MaterialIDKey: id}
+}
+
+// PublicData returns the part of Credential.Data a caller is given: every
+// entry but MaterialIDKey, which is internal to teardown and stays on the
+// durable record only. data itself is not changed.
+func PublicData(data map[string]string) map[string]string {
+	if _, ok := data[MaterialIDKey]; !ok {
+		return data
+	}
+	out := make(map[string]string, len(data)-1)
+	for k, v := range data {
+		if k != MaterialIDKey {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // GeneratorRegistry manages registered credential generators.
 // It provides a central registry for looking up generators by type.
 type GeneratorRegistry struct {

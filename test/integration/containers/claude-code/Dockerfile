@@ -13,7 +13,11 @@ RUN apk add --no-cache \
     && npm --version
 
 # Install Claude Code CLI globally
-RUN npm install -g @anthropic-ai/claude-code@latest \
+# The npm cache, when the build passes it as the devcache_npm_registry secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -e; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
+    npm install -g @anthropic-ai/claude-code@latest \
     && claude --version
 
 # Create non-root agent user
@@ -48,4 +52,4 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 LABEL org.opencontainers.image.title="QuicBaaS Claude Code Agent" \
       org.opencontainers.image.description="Claude Code AI agent container for QuicBaaS integration testing" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

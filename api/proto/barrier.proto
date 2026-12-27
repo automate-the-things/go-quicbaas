@@ -53,12 +53,6 @@ service Barrier {
       option (qrdb.v1.permission) = "tenant_barrier:status";
   }
 
-  // BarrierShamirInitialize initializes the barrier with Shamir secret
-  // sharing, splitting the root key into threshold-of-total shares.
-  rpc BarrierShamirInitialize(BarrierShamirInitializeRequest) returns (BarrierShamirInitializeResponse) {
-      option (qrdb.v1.permission) = "seal:initialize_shamir";
-  }
-
   // BarrierShamirUnsealShare submits a single Shamir share toward the
   // unseal quorum and reports current progress.
   rpc BarrierShamirUnsealShare(BarrierShamirUnsealShareRequest) returns (BarrierShamirUnsealShareResponse) {
@@ -157,21 +151,7 @@ message BarrierStatusResponse {
   int32 shamir_total = 6;
 }
 
-// BarrierShamirInitializeRequest initialises the barrier with Shamir secret sharing.
-message BarrierShamirInitializeRequest {
-  // secret is the raw master-key material, carried as bytes end to end.
-  bytes secret = 1;
-  int32 threshold = 2;
-  int32 total_shares = 3;
-  // so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  // bytes so the handler can wipe it.
-  bytes so_pin = 4;
-  // user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  // bytes so the handler can wipe it.
-  bytes user_pin = 5;
-}
-
-// BarrierShamirInitializeResponse is go-qrdb's share-free answer: each share
+// BarrierShamirInitializeResponse is go-qrdb's share-free answer to rekey: each share
 // is sealed to an enrolled officer and claimed through the share-claim flow,
 // never returned here.
 message BarrierShamirInitializeResponse {

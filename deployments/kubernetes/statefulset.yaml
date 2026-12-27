@@ -202,11 +202,8 @@ spec:
                   name: quicbaas-identity
                   key: cluster-domain
                   optional: true
-            - name: QUICBAAS_SEAL_PASSPHRASE
-              valueFrom:
-                secretKeyRef:
-                  name: quicbaas-seal
-                  key: passphrase
+            # No seal credential reaches the node: it starts under
+            # seal.strategy auto, unsealed by its TPM or over the API.
           ports:
             - name: rest
               containerPort: 8080

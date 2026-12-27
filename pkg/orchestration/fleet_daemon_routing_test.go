@@ -31,10 +31,10 @@ func listModelsFailingWith(t *testing.T, err error) (*RemoteACPBackend, error) {
 	reg := newDaemonRegistration()
 	reg.Backend = "ollama"
 	backend, newErr := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      "ollama",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      reg,
+		Backend:           "ollama",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if newErr != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", newErr)

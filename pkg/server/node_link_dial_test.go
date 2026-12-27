@@ -180,7 +180,7 @@ func dialNodeSpawn(b *orchestration.RemoteACPBackend) error {
 // node-link client credential (nodeLinkClientTLS), and the spawn, prompt and
 // stop cross the link.
 func TestNodeLinkDial_SpawnPromptStopWithTheServerCredential(t *testing.T) {
-	srv := newClientCATestServer(t, true)
+	srv := newClientCATestServer(t, true, "")
 	node := startDialNode(t, srv, nil)
 	linkTLS := srv.nodeLinkClientTLS()
 	require.NotNil(t, linkTLS, "the node-link TLS is not available")
@@ -209,7 +209,7 @@ func TestNodeLinkDial_SpawnPromptStopWithTheServerCredential(t *testing.T) {
 // The server sends nothing to a node whose certificate does not name the
 // identity its registration records, or whose key is not the pinned one.
 func TestNodeLinkDial_IdentityAndKeyArePinned(t *testing.T) {
-	srv := newClientCATestServer(t, true)
+	srv := newClientCATestServer(t, true, "")
 	node := startDialNode(t, srv, nil)
 	linkTLS := srv.nodeLinkClientTLS()
 	require.NotNil(t, linkTLS)
@@ -234,7 +234,7 @@ func TestNodeLinkDial_IdentityAndKeyArePinned(t *testing.T) {
 // A caller without the server's node-link credential is refused by the node,
 // and a node that does not trust the server's CA refuses the server.
 func TestNodeLinkDial_ForeignCertificatesAreRefused(t *testing.T) {
-	srv := newClientCATestServer(t, true)
+	srv := newClientCATestServer(t, true, "")
 	node := startDialNode(t, srv, nil)
 	linkTLS := srv.nodeLinkClientTLS()
 	require.NotNil(t, linkTLS)

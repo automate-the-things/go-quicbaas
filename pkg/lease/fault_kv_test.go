@@ -15,6 +15,7 @@ package lease
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
@@ -30,6 +31,8 @@ type faultKV struct {
 	inner interfaces.KVStore
 
 	putErr    error
+	casErr    error
+	putOnly   error
 	getErr    error
 	deleteErr error
 	scanErr   error
@@ -46,7 +49,27 @@ func (f *faultKV) Put(ctx context.Context, key string, value []byte) error {
 	if f.putErr != nil {
 		return f.putErr
 	}
+	if f.putOnly != nil {
+		return f.putOnly
+	}
 	return f.inner.Put(ctx, key, value)
+}
+
+// CompareAndSwap fails with putErr when it is armed, as Put does, or with
+// casErr, which fails only the swap (putOnly fails only Put), and otherwise
+// delegates to the inner store's compare-and-swap.
+func (f *faultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if f.putErr != nil {
+		return false, f.putErr
+	}
+	if f.casErr != nil {
+		return false, f.casErr
+	}
+	cas, ok := f.inner.(casStore)
+	if !ok {
+		return false, errors.New("faultKV: inner store offers no compare-and-swap")
+	}
+	return cas.CompareAndSwap(ctx, key, expected, next)
 }
 
 func (f *faultKV) Get(ctx context.Context, key string) ([]byte, error) {

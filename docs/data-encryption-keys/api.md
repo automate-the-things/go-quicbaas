@@ -33,21 +33,34 @@ Every row below is derived from source, not from prose. The columns mean:
 
 ### `quicbaas.DEK` — SDK package `sdk/go/client/dek`
 
-Dedicated transport handlers: rest=yes, grpc=no, mcp=no; embedded routes registered: 11; MCP tools registered server-side: 0.
+The path-addressed DEK surface is retired (row #1653, R4, owner decision
+2026-12-09): the server registers no `/api/v1/kms/deks` route and no
+`quicbaas_dek_*` MCP tool, and the embedded transport registers none of
+the eleven methods under `quicbaas.DEK` or `quicbaas.KMS`, so every row
+below is **no**. `TestDEKPathAddressedSurfaceRetired` (`test/integration/cli`)
+proves it on REST, QUIC and MCP, and
+`TestDEKPathAddressedSurfaceRetired_Embedded` (`test/integration/transport`)
+on the embedded transport, where each method answers the transport's
+`*embedded.UnknownMethodError`. No transport advertises the `dek` family in
+its capabilities report. The SDK package goes next, with the SDK's
+`Security().DEK()`; the tenant keyring that replaces it is
+`Security().TenantDEK()` (`quicbaas dek tenant`).
+
+Dedicated transport handlers: rest=yes, grpc=no, mcp=no; embedded routes registered: 0; REST routes served: 0; MCP tools registered server-side: 0.
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
-| `ClearDEKSafety` | `DELETE /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `CreateDEK` | dedicated handler (path not statically recoverable) | ? | MISSING | MISSING | yes | — |
-| `DeleteDEK` | `DELETE /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `GetDEK` | `GET /api/v1/kms/deks/` | yes | MISSING | MISSING | yes | `keys:get` |
-| `GetDEKStatus` | `GET /api/v1/kms/deks/` | yes | MISSING | MISSING | yes | `keys:get` |
-| `GetReencryptionProgress` | `GET /api/v1/kms/deks/` | yes | MISSING | MISSING | yes | `keys:get` |
-| `ListDEKs` | `GET /api/v1/kms/deks` | **no** | MISSING | MISSING | yes | — |
-| `RotateDEK` | `POST /api/v1/kms/deks/` | yes | MISSING | MISSING | yes | `keys:create` |
-| `SetDEKSafety` | `PUT /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `SetDefaultDEK` | `POST /api/v1/kms/deks/` | yes | MISSING | MISSING | yes | `keys:create` |
-| `StartReencryption` | `POST /api/v1/kms/deks/` | yes | MISSING | MISSING | yes | `keys:create` |
+| `ClearDEKSafety` | `DELETE /api/v1/kms/deks/` | **no** | MISSING | MISSING | no | — |
+| `CreateDEK` | dedicated handler (path not statically recoverable) | **no** | MISSING | MISSING | no | — |
+| `DeleteDEK` | `DELETE /api/v1/kms/deks/` | **no** | MISSING | MISSING | no | — |
+| `GetDEK` | `GET /api/v1/kms/deks/` | **no** | MISSING | MISSING | no | — |
+| `GetDEKStatus` | `GET /api/v1/kms/deks/` | **no** | MISSING | MISSING | no | — |
+| `GetReencryptionProgress` | `GET /api/v1/kms/deks/` | **no** | MISSING | MISSING | no | — |
+| `ListDEKs` | `GET /api/v1/kms/deks` | **no** | MISSING | MISSING | no | — |
+| `RotateDEK` | `POST /api/v1/kms/deks/` | **no** | MISSING | MISSING | no | — |
+| `SetDEKSafety` | `PUT /api/v1/kms/deks/` | **no** | MISSING | MISSING | no | — |
+| `SetDefaultDEK` | `POST /api/v1/kms/deks/` | **no** | MISSING | MISSING | no | — |
+| `StartReencryption` | `POST /api/v1/kms/deks/` | **no** | MISSING | MISSING | no | — |
 
 
 

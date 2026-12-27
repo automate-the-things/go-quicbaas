@@ -140,6 +140,36 @@ func TestEncryptionManager_EncryptDecrypt(t *testing.T) {
 	}
 }
 
+// TestEncryptionManager_EncryptDrawsAFreshNonce pins the keyring's seal path:
+// Encrypt supplies no nonce, so go-xkms draws a fresh one per call, the mode
+// fips140=only approves (make test-fips-gate runs this under it). Two seals of
+// the same plaintext carry distinct nonces and ciphertexts, and both open.
+func TestEncryptionManager_EncryptDrawsAFreshNonce(t *testing.T) {
+	em, err := NewEncryptionManager(&EncryptionConfig{
+		Enabled:     true,
+		Algorithm:   AlgorithmAES256GCM,
+		KeyProvider: "local",
+	}, createTestLogger(t))
+	require.NoError(t, err)
+
+	plaintext := []byte("keyring at-rest record")
+	first, err := em.Encrypt(plaintext)
+	require.NoError(t, err)
+	second, err := em.Encrypt(plaintext)
+	require.NoError(t, err)
+
+	require.Greater(t, len(first), 1+NonceSize)
+	require.Greater(t, len(second), 1+NonceSize)
+	assert.NotEqual(t, first[1:1+NonceSize], second[1:1+NonceSize], "two seals reused a nonce")
+	assert.NotEqual(t, first, second)
+
+	for _, ct := range [][]byte{first, second} {
+		opened, err := em.Decrypt(ct)
+		require.NoError(t, err)
+		assert.Equal(t, plaintext, opened)
+	}
+}
+
 func TestEncryptionManager_EncryptDecryptDisabled(t *testing.T) {
 	log := createTestLogger(t)
 

@@ -15,12 +15,20 @@ package unix
 
 import (
 	"context"
+	"net"
+	"path/filepath"
 	"reflect"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	sdlcclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // unixSDLCClientVerbs lists every method of the SDLC SDK interface, sorted.
@@ -64,5 +72,97 @@ func TestUnixSDLCParity(t *testing.T) {
 
 	if err := request("NoSuchVerb"); err == nil || !refusedAsUnsupported(err) {
 		t.Fatalf("sdlc.NoSuchVerb was not refused as unsupported: %v", err)
+	}
+}
+
+// heldBindingServer keeps the last binding bound to it and returns it as it
+// came.
+type heldBindingServer struct {
+	pb.UnimplementedSDLCServiceServer
+	mu   sync.Mutex
+	held *pb.ProjectBinding
+}
+
+func (s *heldBindingServer) BindProject(_ context.Context, req *pb.BindProjectRequest) (*pb.BindProjectResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.held = req.GetBinding()
+	return &pb.BindProjectResponse{Binding: s.held}, nil
+}
+
+func (s *heldBindingServer) GetBinding(context.Context, *pb.GetBindingRequest) (*pb.GetBindingResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return &pb.GetBindingResponse{Binding: s.held}, nil
+}
+
+// TestSDLCParity_BindingHooksRoundTrip drives bind, read and rebind over the
+// Unix socket: the hook settings survive, and a bind without them clears them.
+func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+	serverTLS, clientTLS := unixTestTLS(t)
+	socket := filepath.Join(t.TempDir(), "quicbaas.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS)))
+	pb.RegisterSDLCServiceServer(server, &heldBindingServer{})
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	defer func() {
+		server.Stop()
+		if err := <-served; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+
+	tr, err := New(&transport.Config{Address: socket, Timeout: 5 * time.Second, TLSConfig: clientTLS})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() {
+		if err := tr.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	}()
+	ctx := context.Background()
+	want := sdlcclient.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make vet", "make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
+	}
+	bind := func(binding sdlcclient.ProjectBinding) *sdlcclient.ProjectBinding {
+		t.Helper()
+		bound, err := tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlcclient.BindRequest{TenantID: "t", ProjectID: "p1", Binding: binding})
+		if err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		return bound.(*sdlcclient.ProjectBinding)
+	}
+	read := func() *sdlcclient.ProjectBinding {
+		t.Helper()
+		binding, err := tr.Request(ctx, "quicbaas.SDLC", "Binding", &sdlcclient.GetBindingRequest{TenantID: "t", ProjectID: "p1"})
+		if err != nil {
+			t.Fatalf("Binding: %v", err)
+		}
+		return binding.(*sdlcclient.ProjectBinding)
+	}
+
+	bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Hooks: want})
+	first := read()
+	if !reflect.DeepEqual(first.Hooks, want) {
+		t.Fatalf("read back: %+v, want %+v", first.Hooks, want)
+	}
+	if got := bind(*first); !reflect.DeepEqual(got.Hooks, want) {
+		t.Fatalf("the rebind answered %+v, want %+v", got.Hooks, want)
+	}
+	if got := read(); !reflect.DeepEqual(got.Hooks, want) {
+		t.Fatalf("after a rebind: %+v, want %+v", got.Hooks, want)
+	}
+
+	bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3})
+	if got := read(); !reflect.DeepEqual(got.Hooks, sdlcclient.HookConfig{}) {
+		t.Fatalf("after a bind without hooks: %+v, want none", got.Hooks)
 	}
 }

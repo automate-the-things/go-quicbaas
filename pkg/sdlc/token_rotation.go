@@ -21,7 +21,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
-	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
 )
 
 // =============================================================================
@@ -240,7 +239,7 @@ func NewTokenRotator(lifecycle ForgeTokenLifecycle, store TokenSecretStore) (*To
 
 // lockPath returns the process-wide stripe lock for a secret path.
 func lockPath(path string) *sync.Mutex {
-	return &rotationPathLocks[id.HashString(path)%uint64(len(rotationPathLocks))]
+	return &rotationPathLocks[fnv64a(path)%uint64(len(rotationPathLocks))]
 }
 
 // Rotate replaces a forge token, and never destroys the old one on faith.

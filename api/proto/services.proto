@@ -125,4 +125,20 @@ message ServiceRecord {
 
   // ManifestJson is the verified manifest, JSON-encoded.
   bytes manifest_json = 11;
+
+  // Writer is the service's writer-class record: the class that manages
+  // it and, for class controller, its owner. A write from another class is
+  // refused with the writer-class refusal: a conflict naming both classes.
+  ServiceWriterRecord writer = 12;
+}
+
+// ServiceWriterRecord is the writer-class record stored with an object.
+message ServiceWriterRecord {
+  // Class is seed, api, descriptor or controller.
+  string class = 1;
+
+  // OwnerKind and OwnerName name the owner of an object a controller
+  // created; empty for every other class.
+  string owner_kind = 2;
+  string owner_name = 3;
 }

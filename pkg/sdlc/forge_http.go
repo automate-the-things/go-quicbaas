@@ -287,9 +287,30 @@ func (h *forgeHTTP) scrubCredentials(body []byte, secrets ...[]byte) []byte {
 	return scrubbed
 }
 
+// sameForgeOrigin refuses an endpoint override whose scheme or host differs
+// from the adapter's base URL. An empty endpoint is the base URL itself.
+func sameForgeOrigin(baseURL, endpoint string) error {
+	if endpoint == "" {
+		return nil
+	}
+	base, baseErr := url.Parse(baseURL)
+	target, targetErr := url.Parse(endpoint)
+	if baseErr != nil || targetErr != nil || target.Host == "" ||
+		!strings.EqualFold(base.Scheme, target.Scheme) || !strings.EqualFold(base.Host, target.Host) {
+		return &InvalidInputError{Field: "endpoint", Message: "is not on the forge's own origin; the token is sent only to the base URL's host"}
+	}
+	return nil
+}
+
 // send performs one attempt at an API call, bounded by deadline, and decodes
 // its response. do decides whether an unanswered attempt is sent again.
 func (h *forgeHTTP) send(ctx context.Context, req forgeRequest, deadline time.Duration) error {
+	// An endpoint override is refused off the adapter's own origin BEFORE a
+	// token is resolved or attached: the credential goes only where baseURL
+	// points.
+	if err := sameForgeOrigin(h.baseURL, req.endpoint); err != nil {
+		return err
+	}
 	if h.tokenFunc != nil {
 		// Resolve the token for this request, then send with a copy that
 		// carries it, so the Authorization header, the read bound and the

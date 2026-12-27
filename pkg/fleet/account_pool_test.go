@@ -532,7 +532,7 @@ func newTestAccountPool(t *testing.T, central *fakeCentral, tokens TokenSource) 
 		TenantID:   central.tenantID,
 		HTTPClient: central.server.Client(),
 		Tokens:     tokens,
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewAccountPool() error = %v", err)
@@ -553,7 +553,7 @@ func TestNewAccountPool_RefusesAnIncompleteConfiguration(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: http.DefaultClient,
 		Tokens:     &staticTokenSource{},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	}
 	cases := []struct {
 		name    string
@@ -826,13 +826,13 @@ func TestAccountPool_AResolutionReportsItsOwnGrantNotAConcurrentSpawns(t *testin
 	central.addAccount("acct-1", "claude", "", true).singleUse = true
 	client, err := NewAccountAPIClient(AccountAPIClientConfig{
 		ServerAddr: central.server.URL, TenantID: central.tenantID,
-		HTTPClient: central.server.Client(), Tokens: &staticTokenSource{}, Logger: &testLogger{t: t},
+		HTTPClient: central.server.Client(), Tokens: &staticTokenSource{}, Logger: newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cache := &accountCredentialCache{}
-	secrets := newMaterializingSecrets(client, cache, &testLogger{t: t})
+	secrets := newMaterializingSecrets(client, cache, newTestLogger(t))
 	reporter := newDeliveryGrantReporter(cache)
 	scope := orchestration.AccountLeaseScope{TenantID: "tenant-a", AccountID: "acct-1"}
 
@@ -866,13 +866,13 @@ func TestAccountPool_AGrantReportWithNoResolutionFallsBackToTheCache(t *testing.
 	central.addAccount("acct-1", "claude", "", true)
 	client, err := NewAccountAPIClient(AccountAPIClientConfig{
 		ServerAddr: central.server.URL, TenantID: central.tenantID,
-		HTTPClient: central.server.Client(), Tokens: &staticTokenSource{}, Logger: &testLogger{t: t},
+		HTTPClient: central.server.Client(), Tokens: &staticTokenSource{}, Logger: newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cache := &accountCredentialCache{}
-	secrets := newMaterializingSecrets(client, cache, &testLogger{t: t})
+	secrets := newMaterializingSecrets(client, cache, newTestLogger(t))
 	if _, err := secrets.resolve(context.Background(), "acct-1"); err != nil {
 		t.Fatal(err)
 	}

@@ -43,7 +43,6 @@ type fakeBarrierService struct {
 	initializeFn       func(ctx context.Context, secret []byte) error
 	unsealFn           func(ctx context.Context, secret []byte) error
 	sealFn             func(ctx context.Context, req *service.BarrierSealRequest) error
-	initShamirFn       func(ctx context.Context, secret []byte, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error)
 	unsealWithShareFn  func(ctx context.Context, share string) (*qrdbtransport.BarrierUnsealShareResponse, error)
 	unsealWithSharesFn func(ctx context.Context, shares []string) error
 	rekeyFn            func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierRekeyResponse, error)
@@ -57,7 +56,6 @@ type fakeBarrierService struct {
 	// Copies of the requests the facade received, so tests can assert the
 	// PINs and strategy were forwarded unchanged.
 	gotInit       qrdbtransport.BarrierInitializeRequest
-	gotInitShamir qrdbtransport.BarrierInitializeShamirRequest
 	gotRekey      qrdbtransport.BarrierRekeyRequest
 	gotGenRecover qrdbtransport.BarrierGenerateRecoveryKeysRequest
 }
@@ -89,14 +87,6 @@ func (f *fakeBarrierService) BarrierSeal(ctx context.Context, req *service.Barri
 		return f.sealFn(ctx, req)
 	}
 	return nil
-}
-
-func (f *fakeBarrierService) BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-	f.gotInitShamir = *req
-	if f.initShamirFn != nil {
-		return f.initShamirFn(ctx, req.Secret, req.Threshold, req.TotalShares)
-	}
-	return &qrdbtransport.BarrierInitializeShamirResponse{}, nil
 }
 
 func (f *fakeBarrierService) BarrierUnsealWithShare(ctx context.Context, share string) (*qrdbtransport.BarrierUnsealShareResponse, error) {
@@ -375,58 +365,29 @@ func TestHandleBarrierSeal_ServiceError(t *testing.T) {
 }
 
 // =============================================================================
-// Shamir initialize (validation + happy path)
+// Shamir initialize: removed (#1830)
 // =============================================================================
 
-func TestHandleBarrierShamirInitialize_OK(t *testing.T) {
-	svc := &fakeBarrierService{
-		initShamirFn: func(ctx context.Context, secret []byte, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-			return &qrdbtransport.BarrierInitializeShamirResponse{Threshold: threshold, TotalShares: total, ShareCount: total}, nil
-		},
-	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/shamir/initialize",
-		`{"secret":"eA==","threshold":2,"total_shares":3}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp["threshold"].(float64) != 2 || resp["total_shares"].(float64) != 3 || resp["share_count"].(float64) != 3 {
-		t.Fatalf("unexpected shamir init body: %v", resp)
-	}
-	// Share-free contract: raw shares must never appear in the response body.
-	if _, leaked := resp["shares"]; leaked {
-		t.Fatalf("shares leaked in shamir init body: %v", resp)
-	}
-}
-
-func TestHandleBarrierShamirInitialize_Validation(t *testing.T) {
-	svc := &fakeBarrierService{}
-	cases := []string{
-		`{"secret":"eA==","threshold":0,"total_shares":3}`,
-		`{"secret":"eA==","threshold":2,"total_shares":0}`,
-		`{"secret":"eA==","threshold":4,"total_shares":3}`,
-	}
-	for _, body := range cases {
-		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/shamir/initialize", body)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("body %s: expected 400, got %d", body, w.Code)
-		}
-	}
-}
-
-func TestHandleBarrierShamirInitialize_ServiceError(t *testing.T) {
-	svc := &fakeBarrierService{
-		initShamirFn: func(ctx context.Context, secret []byte, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-			return nil, errBarrierBoom
-		},
-	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/shamir/initialize",
-		`{"secret":"eA==","threshold":2,"total_shares":3}`)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
+// TestHandleBarrierShamirInitialize_Removed pins that go-quicbaas serves no
+// system init-shamir route on either barrier mount: the barrier is
+// initialized with `barrier init`, and Shamir custody begins with the
+// bootstrap ceremony (#1651). A well-formed body that the removed handler
+// accepted is now refused by the router, and the service is never reached.
+func TestHandleBarrierShamirInitialize_Removed(t *testing.T) {
+	for _, path := range []string{"/api/v1/barrier/shamir/initialize", "/v1/barrier/shamir/initialize"} {
+		t.Run(path, func(t *testing.T) {
+			svc := &fakeBarrierService{
+				initializeFn: func(context.Context, []byte) error {
+					t.Fatal("the removed route reached the barrier service")
+					return nil
+				},
+			}
+			w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, path,
+				`{"secret":"eA==","threshold":2,"total_shares":3}`)
+			if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("POST %s: expected 404 or 405, got %d: %s", path, w.Code, w.Body.String())
+			}
+		})
 	}
 }
 
@@ -582,18 +543,6 @@ func TestHandleBarrier_ForwardsPINs(t *testing.T) {
 		if svc.gotInit.SOPin != "so-1" || svc.gotInit.UserPin != "user-1" || svc.gotInit.BarrierStrategy != "software" {
 			t.Fatalf("initialize request not forwarded: so=%q user=%q strategy=%q",
 				svc.gotInit.SOPin, svc.gotInit.UserPin, svc.gotInit.BarrierStrategy)
-		}
-	})
-	t.Run("shamir initialize", func(t *testing.T) {
-		svc := &fakeBarrierService{}
-		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/shamir/initialize",
-			`{"secret":"eA==","threshold":2,"total_shares":3,"so_pin":"so-2","user_pin":"user-2"}`)
-		if w.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d", w.Code)
-		}
-		got := svc.gotInitShamir
-		if got.SOPin != "so-2" || got.UserPin != "user-2" || got.Threshold != 2 || got.TotalShares != 3 {
-			t.Fatalf("shamir request not forwarded: %+v", got)
 		}
 	})
 	t.Run("rekey", func(t *testing.T) {
