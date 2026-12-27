@@ -64,7 +64,7 @@ quicbaas project update "$PROJECT_ID" --autonomous
 
 What autonomy turns on, and how `--max-concurrency` and `--context-repo`
 bound it, is in
-[autonomy and dispatch](../orchestration/engineering.md#autonomous-projects).
+[autonomy and dispatch](../orchestration/autonomy-and-dispatch.md#the-dispatcher).
 
 ## Grant fleet nodes a role
 
@@ -73,11 +73,10 @@ quicbaas project grant-role "$PROJECT_ID" --node node-lead-01 --role lead
 quicbaas project grant-role "$PROJECT_ID" --node node-build-02 --role worker
 ```
 
-A project with no grants admits every fleet node as `lead`. **The first grant
-closes the project to every node you did not list**, so grant all the nodes
-that should work on it in one sitting. `revoke-role` writes `denied`, which
-also counts as a grant: revoking on an ungranted project closes it to every
-other node too. Roles are explained in
+**A project with no grants admits no fleet node**, and a node you did not grant
+is refused, so grant every node that should work on the project. `lead` and
+`worker` can both claim and receive tasks; `observer` and `denied` cannot.
+`revoke-role` writes `denied`. Roles are explained in
 [architecture.md](architecture.md#permission-matrix).
 
 ## Park and resume
@@ -112,9 +111,11 @@ quicbaas project update "$PROJECT_ID" \
   naming the current signing key, is refused. Retiring a key twice keeps the
   first retirement.
 
-A job escalated as `untrusted_signer` carries a commit no trusted key signed;
-add the signer to the history with the retirement flags, or replace the
-commit, then readmit it. Why the history is checked this way is in
+A job escalated as `untrusted_signer` carries a commit no trusted key signed,
+or a commit message with an AI attribution trailer; the block reason says
+which. For an untrusted key, add the signer to the history with the retirement
+flags, or replace the commit, then readmit it. A trailer needs the commit
+replaced. Why the history is checked this way is in
 [architecture.md](architecture.md#git-identity-and-signing-history).
 
 ## Session rotation
@@ -124,14 +125,14 @@ persistent worker session keeps when the runner replaces it for a reason that
 is not the work's:
 
 - the pooled provider account under it rotates its credential;
-- the provider refuses the account for a usage limit and the session moves to
-  another account;
+- the provider refuses the account, for a usage limit or a rejected login, and
+  the session moves to another account;
 - its container was released while its pull request was reviewed and the
   review asked for another round.
 
 | Value | The replacement session |
 | --- | --- |
-| `resume` (default) | continues the same conversation; the old transcript is carried into its first prompt |
+| `resume` (default) | continues the same conversation; the old transcript is carried into its first prompt; if it cannot be read, the session starts as `fresh` does |
 | `fresh` | starts a new conversation on the same branch, told only why it is new |
 
 ```bash
@@ -154,7 +155,7 @@ quicbaas project update "$PROJECT_ID" \
 
 `persistent` keeps the workspace between runs; `ephemeral` puts it on a tmpfs
 of the given size. What each tier costs and guarantees is in
-[storage tiers](../software-factory/architecture.md#workspace-storage-tiers).
+[storage tiers](../software-factory/storage-tiers.md#the-three-tiers).
 
 ## Look up a project by name
 
