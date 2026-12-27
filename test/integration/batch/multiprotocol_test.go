@@ -581,7 +581,6 @@ func (c *restBatchClient) BatchPut(ctx context.Context, requests []*service.PutR
 	type restPutResponse struct {
 		ID         uint64    `json:"id"`
 		EntityType string    `json:"entity_type"`
-		Created    bool      `json:"created"`
 		Timestamp  time.Time `json:"timestamp"`
 	}
 	type restBatchPutResponse struct {
@@ -640,7 +639,7 @@ func (c *restBatchClient) BatchPut(ctx context.Context, requests []*service.PutR
 		result.Results[i] = &PutResultItem{
 			EntityType: r.EntityType,
 			ID:         r.ID,
-			Success:    r.Created,
+			Success:    restResp.Success,
 		}
 	}
 

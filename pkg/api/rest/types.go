@@ -439,10 +439,23 @@ type BatchPutResponse struct {
 	Success bool `json:"success"`
 
 	// Responses is the list of individual operation responses
-	Responses []PutResponse `json:"responses"`
+	Responses []BatchPutItemResponse `json:"responses"`
 
 	// Timestamp is when the operation completed
 	Timestamp int64 `json:"timestamp"`
+}
+
+// BatchPutItemResponse represents one stored entity of a batch put. The store
+// does not report whether the entity was new, so the item does not say so.
+type BatchPutItemResponse struct {
+	// ID is the entity ID
+	ID uint64 `json:"id"`
+
+	// EntityType is the type of the entity
+	EntityType string `json:"entity_type"`
+
+	// Timestamp is when the operation completed
+	Timestamp time.Time `json:"timestamp"`
 }
 
 // BatchGetRequest represents a request to retrieve multiple entities in a single request.

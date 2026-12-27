@@ -17,10 +17,12 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,5 +56,48 @@ func TestHandleKVPut_BodyNotJSONAnswers400(t *testing.T) {
 			assert.Contains(t, rec.Body.String(), "body is not valid JSON")
 			assert.Zero(t, puts, "a refused body reached the store")
 		})
+	}
+}
+
+// TestHandleBatchPut_ReplyDoesNotClaimCreated puts one entity the store
+// already holds and one it does not. The store does not report which of them
+// is new, so no item of the reply carries the created field.
+func TestHandleBatchPut_ReplyDoesNotClaimCreated(t *testing.T) {
+	server, mockService, cleanup := setupMockServerWithFuncMock(t)
+	defer cleanup()
+
+	stored := map[uint64]string{1: `{"name":"old"}`}
+	wrote := time.Now()
+	mockService.BatchPutFunc = func(_ context.Context, req *service.BatchPutRequest) (*service.BatchPutResponse, error) {
+		resp := &service.BatchPutResponse{Timestamp: wrote.UnixNano()}
+		for _, put := range req.Requests {
+			stored[put.ID] = string(put.Data)
+			resp.Responses = append(resp.Responses, &service.PutResponse{ID: put.ID, Version: 1, Timestamp: wrote.UnixNano()})
+		}
+		return resp, nil
+	}
+
+	body := `{"operations":[{"entity_type":"users","id":1,"data":{"name":"new"}},{"entity_type":"users","id":2,"data":{"name":"Bob"}}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/batch/put", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	server.GetRouter().ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, map[uint64]string{1: `{"name":"new"}`, 2: `{"name":"Bob"}`}, stored)
+
+	var reply struct {
+		Success   bool                         `json:"success"`
+		Responses []map[string]json.RawMessage `json:"responses"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &reply))
+	assert.True(t, reply.Success)
+	require.Len(t, reply.Responses, 2)
+	for i, item := range reply.Responses {
+		assert.NotContains(t, item, "created")
+		assert.JSONEq(t, []string{"1", "2"}[i], string(item["id"]))
+		assert.JSONEq(t, `"users"`, string(item["entity_type"]))
+		var at time.Time
+		require.NoError(t, json.Unmarshal(item["timestamp"], &at))
+		assert.True(t, wrote.Equal(at), "item %d carries %s, the write was at %s", i, at, wrote)
 	}
 }

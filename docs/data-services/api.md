@@ -150,6 +150,9 @@ Dedicated transport handlers: rest=no, grpc=no, mcp=no; embedded routes register
 - `PUT` and `POST /api/v1/kv/{type}/{key}` take a JSON body: an object with a
   `value` field, or the value itself. A body that is not JSON is answered 400
   with the reason, and nothing is stored.
+- `POST /api/v1/batch/put` answers `success` once every entity is stored, and
+  one item per entity with `id`, `entity_type` and `timestamp`. An item has no
+  `created` field: the store does not report whether the entity was new.
 
 ## REST API
 
