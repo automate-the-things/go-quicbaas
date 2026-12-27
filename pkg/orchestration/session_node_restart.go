@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -436,6 +437,60 @@ func (s *agentServiceImpl) endResumedUnderClose(
 		return nil
 	}
 	return s.concludeBackend(ctx, mem, storageTenant, sessionID, backend)
+}
+
+// nodeSessionCheckTimeout bounds how long the caller of a prompt waits for the
+// session's node to say whether it can run the turn.
+const nodeSessionCheckTimeout = 5 * time.Second
+
+// admitNodeTurn refuses a turn on a fleet node that a restart of the node has
+// made impossible, while its caller still waits for an answer: the session was
+// closed, its node lost the process and has not reported it, or the node
+// cannot resume it. Nothing is written to the session's log for such a turn.
+//
+// A node that gives no answer refuses nothing. The turn is accepted, and its
+// own error says what is wrong with the node.
+func (s *agentServiceImpl) admitNodeTurn(ctx context.Context, plan *promptTurnPlan) error {
+	sessionID := plan.request.SessionID
+	mem, held := s.liveSessionRecord(sessionID)
+	remote, isRemote := plan.backend.(*RemoteACPBackend)
+	if !held || mem.BackendLocal || !isRemote {
+		return nil
+	}
+	record, err := s.store.GetSession(ctx, mem.TenantID, sessionID)
+	if err != nil {
+		s.logger.Warnf("orchestration: session %s: its record could not be read before a turn: %v", sessionID, err)
+		return nil
+	}
+	if record.Status == SessionStateClosed {
+		return sessionClosedError(sessionID)
+	}
+
+	// The mode a resume would run under. One the policies refuse is the
+	// resume's to report, which records why the session stopped.
+	mode, err := s.resolveSandboxMode(
+		relaunchContext(ctx, record), &SpawnSessionRequest{SandboxMode: record.SandboxMode}, true)
+	if err != nil {
+		mode = record.SandboxMode
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, nodeSessionCheckTimeout)
+	defer cancel()
+	missing, err := remote.checkResume(checkCtx, sessionID, &SpawnRequest{
+		ProjectID:   record.ProjectID,
+		Persistent:  record.Persistent,
+		SandboxMode: mode,
+		Sandboxed:   mode == SandboxModeRequired,
+	})
+	if record.AwaitsNodeResume() {
+		if errors.Is(err, ErrSessionResumeUnsupported) {
+			return err
+		}
+		return nil
+	}
+	if missing {
+		return &SessionProcessGoneError{SessionID: sessionID, Host: remote.ResolvedHost()}
+	}
+	return nil
 }
 
 // refreshNodeSessionResumable brings the live entry of a persistent session on

@@ -2929,6 +2929,12 @@ func (s *agentServiceImpl) PromptSessionAsync(ctx context.Context, req *PromptSe
 		}
 	}
 
+	// The caller hears of a node restart here or not at all: an accepted turn
+	// reports to the session's log.
+	if err := s.admitNodeTurn(plan.ctx, plan); err != nil {
+		return nil, err
+	}
+
 	// The turn's identity comes from the plan, not from a second mint here:
 	// the ack a client correlates on and the ledger entry the turn is charged
 	// to must be the same value, or a caller holding a turn id has no way to

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -36,7 +37,7 @@ import (
 // that is lost is made again at the next start.
 
 const (
-	// lostSessionReportTimeout bounds one connection's worth of reports.
+	// lostSessionReportTimeout bounds the reports of one stream.
 	lostSessionReportTimeout = 2 * time.Minute
 
 	// lostSessionReportBackoff is the first wait between two attempts, and
@@ -128,6 +129,9 @@ func (r *Runtime) forgetLostSession(sessionID string) {
 // cannot carry them: it numbers its events and drops the server's answer, and
 // a report is only done when the answer says it was taken.
 //
+// A report that is refused for good ends its stream. It is left out, and the
+// ones after it go on a new stream at once.
+//
 // It returns the sessions still to be reported: those the control plane asked
 // to have sent again and, with an error, those the stream did not reach.
 func (f *EventForwarder) reportLostSessions(
@@ -139,15 +143,45 @@ func (f *EventForwarder) reportLostSessions(
 	}
 	defer func() { _ = conn.Close() }()
 
+	var again []PersistedSession
+	for len(lost.sessions) > 0 {
+		remaining, err := f.reportOnStream(ctx, conn, lost, held, taken)
+		again = append(again, remaining.again...)
+		if err == nil {
+			return again, nil
+		}
+		if len(remaining.unreached) == 0 ||
+			!orchestration.IsNodeRestartReportRefused(err, remaining.unreached[0].SessionID) {
+			return append(again, remaining.unreached...), err
+		}
+		f.logger.Warnf("event forwarder: the control plane refused the report that session %s was lost to a "+
+			"restart; it is made again at the next start: %v", remaining.unreached[0].SessionID, err)
+		lost.sessions = remaining.unreached[1:]
+	}
+	return again, nil
+}
+
+// unreportedSessions is what one stream of reports left: the sessions the
+// control plane asked to have sent again, and those it gave no answer about,
+// of which the first is the one the stream failed at.
+type unreportedSessions struct {
+	again     []PersistedSession
+	unreached []PersistedSession
+}
+
+// reportOnStream sends the reports of lost on one stream.
+func (f *EventForwarder) reportOnStream(
+	ctx context.Context, conn grpc.ClientConnInterface, lost lostSessions, held func(string) bool, taken func(string),
+) (unreportedSessions, error) {
 	streamCtx, cancel := context.WithTimeout(ctx, lostSessionReportTimeout)
 	defer cancel()
-	streamCtx, err = f.attachAuth(streamCtx)
+	streamCtx, err := f.attachAuth(streamCtx)
 	if err != nil {
-		return lost.sessions, &OpError{Op: "attach auth", Cause: err}
+		return unreportedSessions{unreached: lost.sessions}, &OpError{Op: "attach auth", Cause: err}
 	}
 	stream, err := pb.NewOrchestratorServiceClient(conn).PushEvents(streamCtx)
 	if err != nil {
-		return lost.sessions, &OpError{Op: "open stream", Cause: err}
+		return unreportedSessions{unreached: lost.sessions}, &OpError{Op: "open stream", Cause: err}
 	}
 
 	var again []PersistedSession
@@ -158,18 +192,18 @@ func (f *EventForwarder) reportLostSessions(
 		}
 		req, err := lostSessionReport(lost.runID, session)
 		if err != nil {
-			return append(again, lost.sessions[i:]...), err
+			return unreportedSessions{again, lost.sessions[i:]}, err
 		}
 		if err := stream.Send(req); err != nil {
 			// The stream's own error is on Recv; Send reports io.EOF.
 			if _, recvErr := stream.Recv(); recvErr != nil {
 				err = recvErr
 			}
-			return append(again, lost.sessions[i:]...), &OpError{Op: "send session report", Cause: err}
+			return unreportedSessions{again, lost.sessions[i:]}, &OpError{Op: "send session report", Cause: err}
 		}
 		ack, err := stream.Recv()
 		if err != nil {
-			return append(again, lost.sessions[i:]...), &OpError{Op: "receive session report ack", Cause: err}
+			return unreportedSessions{again, lost.sessions[i:]}, &OpError{Op: "receive session report ack", Cause: err}
 		}
 		switch {
 		case ack.GetStatus() == orchestration.NodeRestartAckRetry:
@@ -185,7 +219,7 @@ func (f *EventForwarder) reportLostSessions(
 		}
 	}
 	_ = stream.CloseSend()
-	return again, nil
+	return unreportedSessions{again: again}, nil
 }
 
 // lostSessionReport builds the event that reports one session. It carries no

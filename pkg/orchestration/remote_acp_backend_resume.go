@@ -80,11 +80,54 @@ func (b *RemoteACPBackend) Resume(ctx context.Context, req *ResumeRequest) (*Res
 	}, nil
 }
 
+// resumeUnknownReason is why a node of an older version resumes nothing.
+const resumeUnknownReason = "it runs a version that does not know how to resume a session"
+
+// checkResume asks the session's node whether it has a process for the session
+// and, when it has none, whether it could resume it. It starts nothing.
+//
+// missing is true only when the node says it has none. A node that cannot
+// resume the session is a *SessionResumeUnsupportedError; any other error
+// means the node gave no answer about the session.
+func (b *RemoteACPBackend) checkResume(ctx context.Context, sessionID string, spawn *SpawnRequest) (missing bool, err error) {
+	release, err := b.beginOp()
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	client, err := b.client(ctx)
+	if err != nil {
+		return false, err
+	}
+	rpcCtx, err := b.authCtx(ctx)
+	if err != nil {
+		return false, err
+	}
+	resp, rpcErr := client.ResumeSession(rpcCtx, &proto.ResumeSessionRequest{
+		SessionId: sessionID,
+		Spawn:     b.spawnRequestToProto(spawn, nil, nil),
+		CheckOnly: true,
+	})
+	switch grpcstatus.Code(rpcErr) {
+	case codes.OK:
+	case codes.AlreadyExists:
+		return false, nil
+	case codes.Unimplemented:
+		return false, b.resumeUnsupported(sessionID, resumeUnknownReason)
+	default:
+		return false, &RemoteBackendRPCError{Op: "ResumeSession", Err: rpcErr}
+	}
+	if reason := resp.GetUnsupported(); reason != "" {
+		return true, b.resumeUnsupported(sessionID, reason)
+	}
+	return true, nil
+}
+
 // resumeError types the failure of a ResumeSession call.
 func (b *RemoteACPBackend) resumeError(ctx context.Context, req *ResumeRequest, rpcErr error) error {
 	switch grpcstatus.Code(rpcErr) {
 	case codes.Unimplemented:
-		return b.resumeUnsupported(req.SessionID, "it runs a version that does not know how to resume a session")
+		return b.resumeUnsupported(req.SessionID, resumeUnknownReason)
 	case codes.AlreadyExists:
 		return &SessionResumeError{
 			SessionID: req.SessionID, Cause: &SessionAlreadyLiveError{SessionID: req.SessionID}}

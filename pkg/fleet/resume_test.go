@@ -356,6 +356,85 @@ func TestResumeSession_RefusesWhatSpawnRefuses(t *testing.T) {
 	}
 }
 
+// checkedBackend is a resumingBackend that says beforehand what it cannot
+// resume.
+type checkedBackend struct {
+	*resumingBackend
+	refuse error
+}
+
+func (b *checkedBackend) CheckResume(context.Context, *orchestration.ResumeRequest) error { return b.refuse }
+
+// TestResumeSession_ACheckStartsNothing: a check gets the answer a resume
+// would get, and the backend is not asked to resume anything.
+func TestResumeSession_ACheckStartsNothing(t *testing.T) {
+	t.Parallel()
+	refusal := &orchestration.SessionResumeUnsupportedError{Backend: "acp", SessionID: "ses-1", Reason: "no transcript"}
+	owned := func(tenantID string) func(*Runtime) {
+		return func(rt *Runtime) { rt.recordSessionOwner(tenantID, "acp", "ses-1") }
+	}
+	for _, tc := range []struct {
+		name        string
+		backend     func(*resumingBackend) orchestration.AgentBackend
+		prepare     func(*Runtime)
+		asks        string
+		want        codes.Code
+		unsupported string
+	}{
+		{name: "it can"},
+		{name: "it says it can", backend: func(b *resumingBackend) orchestration.AgentBackend { return &checkedBackend{b, nil} }},
+		{name: "it says it cannot", unsupported: "no transcript",
+			backend: func(b *resumingBackend) orchestration.AgentBackend { return &checkedBackend{b, refusal} }},
+		{name: "no resume", unsupported: "does not implement session resume",
+			backend: func(b *resumingBackend) orchestration.AgentBackend { return b.spawnBackend }},
+		{name: "started in this run", prepare: owned("tenant-a"), want: codes.AlreadyExists},
+		{name: "started for another tenant", prepare: owned("tenant-b"), want: codes.NotFound},
+		{name: "another backend", asks: "other", want: codes.NotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resuming := &resumingBackend{spawnBackend: &spawnBackend{}}
+			var backend orchestration.AgentBackend = resuming
+			if tc.backend != nil {
+				backend = tc.backend(resuming)
+			}
+			rt, err := NewRuntime(RuntimeConfig{
+				Backends:      map[string]orchestration.AgentBackend{"acp": backend},
+				SandboxPolicy: orchestration.SandboxPolicyOptIn, MountPolicy: &orchestration.MountPolicy{},
+				Logger: newTestLogger(t),
+			})
+			if err != nil {
+				t.Fatalf("NewRuntime: %v", err)
+			}
+			if tc.prepare != nil {
+				tc.prepare(rt)
+			}
+			srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
+				Runtime: rt, BindAddr: "bufnet", Logger: newTestLogger(t), InProcessListener: bufconn.Listen(1024)})
+			if err != nil {
+				t.Fatalf("NewGRPCSpawnServer: %v", err)
+			}
+			srv.SetIdentity(newTestIdentity())
+			asks := tc.asks
+			if asks == "" {
+				asks = "acp"
+			}
+			resp, err := srv.ResumeSession(context.Background(), &proto.ResumeSessionRequest{
+				SessionId: "ses-1", CheckOnly: true,
+				Spawn: &proto.SpawnSessionRequest{Backend: asks, TenantId: "tenant-a", Persistent: true}})
+			if status.Code(err) != tc.want {
+				t.Fatalf("ResumeSession = %v, want %v", err, tc.want)
+			}
+			if got := resp.GetUnsupported(); (got == "") != (tc.unsupported == "") || !strings.Contains(got, tc.unsupported) {
+				t.Errorf("unsupported = %q, want %q", got, tc.unsupported)
+			}
+			if resp.GetSession() != nil || len(resuming.asked) != 0 {
+				t.Errorf("the check resumed the session: %+v after %d starts", resp.GetSession(), len(resuming.asked))
+			}
+		})
+	}
+}
+
 // TestResumeSession_AMountOutsideThePolicyStartsNothing: the node's own mount
 // policy decides for a resume as it does for a spawn.
 func TestResumeSession_AMountOutsideThePolicyStartsNothing(t *testing.T) {
