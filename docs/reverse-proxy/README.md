@@ -9,7 +9,7 @@ One reverse proxy for the HTTP routes a service declares, with a certificate for
 
 ## On main
 
-- The engine. It matches a request by exact host and then by the longest path prefix, balances over the backends of a pool in turn, and serves HTTP/1.1 and HTTP/2 over the TLS configuration it is given.
+- The engine. It matches a request by exact host and then by the longest path prefix (a path with a `.` or `..` segment has no route), balances over the backends of a pool in turn, and serves HTTP/1.1 and HTTP/2 over the TLS configuration it is given.
 - `Reload` replaces the routes and pools while it runs. A pool that did not change keeps its open connections; a refused configuration changes nothing. A changed listener takes effect at the next start.
 - No node runs the engine yet, so a declared route is not served.
 

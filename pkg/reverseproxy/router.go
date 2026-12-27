@@ -47,8 +47,12 @@ type routeTable struct {
 // match resolves the route for a request host and path. The host may carry a
 // port, which is stripped, and matching is case-insensitive. Exact-host
 // routes are consulted before wildcard routes. It returns nil when no route
-// matches.
+// matches, and for every path with a dot segment: a backend may resolve it to
+// a path of another route.
 func (t *routeTable) match(host, path string) *CompiledRoute {
+	if hasDotSegment(path) {
+		return nil
+	}
 	h := normalizeHost(host)
 	if hr, ok := t.hosts[h]; ok {
 		if cr := hr.match(path); cr != nil {
@@ -125,4 +129,19 @@ func matchPrefix(path, prefix string) bool {
 		return false
 	}
 	return len(path) == len(prefix) || prefix[len(prefix)-1] == '/' || path[len(prefix)] == '/'
+}
+
+// hasDotSegment reports whether a segment of path is "." or "..".
+func hasDotSegment(path string) bool {
+	for {
+		_, rest, found := strings.Cut(path, "/.")
+		if !found {
+			return false
+		}
+		after := strings.TrimPrefix(rest, ".")
+		if after == "" || after[0] == '/' {
+			return true
+		}
+		path = rest
+	}
 }

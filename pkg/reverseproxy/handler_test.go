@@ -125,6 +125,38 @@ func TestServeHTTPNoRoute(t *testing.T) {
 	}
 }
 
+// TestServeHTTPDotSegmentsHaveNoRoute verifies that a path with a "." or ".."
+// segment, encoded or not, matches no route, since the backend may resolve it
+// to a path of another route.
+func TestServeHTTPDotSegmentsHaveNoRoute(t *testing.T) {
+	e, sink := newPublicEngine(t, okBackend(t).URL)
+	tests := []struct {
+		path string
+		want int
+	}{
+		{"/public/../admin", http.StatusNotFound},
+		{"/public/%2e%2e/admin", http.StatusNotFound},
+		{"/public%2F..%2Fadmin", http.StatusNotFound},
+		{"/public/./x", http.StatusNotFound},
+		{"/public/..", http.StatusNotFound},
+		{"/public/.", http.StatusNotFound},
+		{"/.well-known/x", http.StatusOK},
+		{"/a/..b/.../c.", http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://svc.example.com"+tt.path, nil))
+			if rec.Code != tt.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.want)
+			}
+			if tt.want == http.StatusNotFound && sink.last(t).Decision != DecisionNoRoute {
+				t.Fatalf("decision = %q, want %q", sink.last(t).Decision, DecisionNoRoute)
+			}
+		})
+	}
+}
+
 func TestServeHTTPAuthAllow(t *testing.T) {
 	backend := okBackend(t)
 	auth := &fakeAuth{decision: &AuthDecision{
