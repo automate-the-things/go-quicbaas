@@ -103,7 +103,7 @@ func toolPerm(p qrdbsdk.Permission) qrdbToolResource {
 //   secrets: delete, list, read, write
 //   tenant_barrier: enable_encryption, init, seal, status, unseal
 //   tenants: delete, list, read, update
-//   timeseries: aggregate, delete_series, get_retention, list_metrics, query, set_retention, write
+//   timeseries: delete_series, get_retention, list_metrics, rich_query, set_retention, write_batch, write_point
 //   transaction: execute
 //   trust: write
 //   user_authfactors: add, get, list, login, relabel, remove, rotate
@@ -237,7 +237,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_cache_clear": toolPerm(quicbaaspermission.SharedStateManage),
 
 	// Aggregate / time-series
-	"quicbaas_aggregate": {"timeseries", "aggregate"},
+	"quicbaas_aggregate": {"kv", "range"},
 
 	// Auth (logout, introspection). Introspection carries the grant the gRPC
 	// IntrospectToken RPC declares.
@@ -1018,13 +1018,14 @@ var qrdbToolPrefixMapping = map[string]qrdbToolResource{
 	"quicbaas_trust_publish_dane":           {"trust", "write"},
 
 	// Timeseries
-	"quicbaas_timeseries_query":  {"timeseries", "query"},
-	"quicbaas_timeseries_write":  {"timeseries", "write"},
+	"quicbaas_timeseries_query":  {"timeseries", "rich_query"},
+	"quicbaas_timeseries_write":  {"timeseries", "write_point"},
 	"quicbaas_timeseries_delete": {"timeseries", "delete_series"},
-	"qrdb_ts_query":              {"timeseries", "query"},
+	"qrdb_ts_query":              {"timeseries", "rich_query"},
 	"qrdb_ts_list":               {"timeseries", "list_metrics"},
 	"qrdb_ts_get":                {"timeseries", "get_retention"},
-	"qrdb_ts_write":              {"timeseries", "write"},
+	"qrdb_ts_write_point":        {"timeseries", "write_point"},
+	"qrdb_ts_write_batch":        {"timeseries", "write_batch"},
 	"qrdb_ts_set":                {"timeseries", "set_retention"},
 	"qrdb_ts_delete":             {"timeseries", "delete_series"},
 

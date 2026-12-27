@@ -8701,7 +8701,7 @@ paths:
         default:
           description: Response of GET /api/v1/timeseries/metrics
       x-quicbaas-auth: permission
-      x-quicbaas-permission: timeseries:query
+      x-quicbaas-permission: timeseries:list_metrics
   /api/v1/timeseries/query:
     post:
       operationId: post_api_v1_timeseries_query
@@ -8713,7 +8713,7 @@ paths:
         default:
           description: Response of POST /api/v1/timeseries/query
       x-quicbaas-auth: permission
-      x-quicbaas-permission: timeseries:write
+      x-quicbaas-permission: timeseries:rich_query
   /api/v1/timeseries/retention/{metric}:
     get:
       operationId: get_api_v1_timeseries_retention_metric
@@ -8731,7 +8731,7 @@ paths:
         default:
           description: Response of GET /api/v1/timeseries/retention/{metric}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: timeseries:query
+      x-quicbaas-permission: timeseries:get_retention
     put:
       operationId: put_api_v1_timeseries_retention_metric
       tags:
@@ -8748,7 +8748,7 @@ paths:
         default:
           description: Response of PUT /api/v1/timeseries/retention/{metric}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: timeseries:write
+      x-quicbaas-permission: timeseries:set_retention
   /api/v1/timeseries/series:
     delete:
       operationId: delete_api_v1_timeseries_series
@@ -8772,7 +8772,7 @@ paths:
         default:
           description: Response of POST /api/v1/timeseries/write
       x-quicbaas-auth: permission
-      x-quicbaas-permission: timeseries:write
+      x-quicbaas-permission: timeseries:write_point
   /api/v1/timeseries/write-batch:
     post:
       operationId: post_api_v1_timeseries_write_batch
@@ -8784,7 +8784,7 @@ paths:
         default:
           description: Response of POST /api/v1/timeseries/write-batch
       x-quicbaas-auth: permission
-      x-quicbaas-permission: timeseries:write
+      x-quicbaas-permission: timeseries:write_batch
   /api/v1/transaction:
     post:
       operationId: post_api_v1_transaction

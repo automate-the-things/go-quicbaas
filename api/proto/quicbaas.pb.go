@@ -10312,7 +10312,7 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x0eEncryptionType\x12\x1f\n" +
 	"\x1bENCRYPTION_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14ENCRYPTION_TYPE_NONE\x10\x01\x12\x1a\n" +
-	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x9a,\n" +
+	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x8b,\n" +
 	"\bQuicBaaS\x12D\n" +
 	"\x03Put\x12\x17.quicbaas.v1.PutRequest\x1a\x18.quicbaas.v1.PutResponse\"\n" +
 	"\xc2\xf3\x18\x06kv:put\x12D\n" +
@@ -10330,12 +10330,12 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\aAddNode\x12\x1b.quicbaas.v1.AddNodeRequest\x1a\x1c.quicbaas.v1.AddNodeResponse\"\x14\xc2\xf3\x18\x10admin:add_member\x12f\n" +
 	"\n" +
 	"RemoveNode\x12\x1e.quicbaas.v1.RemoveNodeRequest\x1a\x1f.quicbaas.v1.RemoveNodeResponse\"\x17\xc2\xf3\x18\x13admin:remove_member\x12g\n" +
-	"\vCreateShard\x12\x1f.quicbaas.v1.CreateShardRequest\x1a .quicbaas.v1.CreateShardResponse\"\x15\xc2\xf3\x18\x11admin:start_shard\x12d\n" +
-	"\tAggregate\x12\x1d.quicbaas.v1.AggregateRequest\x1a\x1e.quicbaas.v1.AggregateResponse\"\x18\xc2\xf3\x18\x14timeseries:aggregate\x12t\n" +
-	"\x0fTimeSeriesQuery\x12#.quicbaas.v1.TimeSeriesQueryRequest\x1a$.quicbaas.v1.TimeSeriesQueryResponse\"\x14\xc2\xf3\x18\x10timeseries:query0\x01\x12o\n" +
+	"\vCreateShard\x12\x1f.quicbaas.v1.CreateShardRequest\x1a .quicbaas.v1.CreateShardResponse\"\x15\xc2\xf3\x18\x11admin:start_shard\x12X\n" +
+	"\tAggregate\x12\x1d.quicbaas.v1.AggregateRequest\x1a\x1e.quicbaas.v1.AggregateResponse\"\f\xc2\xf3\x18\bkv:range\x12l\n" +
+	"\x0fTimeSeriesQuery\x12#.quicbaas.v1.TimeSeriesQueryRequest\x1a$.quicbaas.v1.TimeSeriesQueryResponse\"\f\xc2\xf3\x18\bkv:range0\x01\x12o\n" +
 	"\fTSWritePoint\x12 .quicbaas.v1.TSWritePointRequest\x1a!.quicbaas.v1.TSWritePointResponse\"\x1a\xc2\xf3\x18\x16timeseries:write_point\x12o\n" +
-	"\fTSWriteBatch\x12 .quicbaas.v1.TSWriteBatchRequest\x1a!.quicbaas.v1.TSWriteBatchResponse\"\x1a\xc2\xf3\x18\x16timeseries:write_batch\x12Z\n" +
-	"\aTSQuery\x12\x1b.quicbaas.v1.TSQueryRequest\x1a\x1c.quicbaas.v1.TSQueryResponse\"\x14\xc2\xf3\x18\x10timeseries:query\x12w\n" +
+	"\fTSWriteBatch\x12 .quicbaas.v1.TSWriteBatchRequest\x1a!.quicbaas.v1.TSWriteBatchResponse\"\x1a\xc2\xf3\x18\x16timeseries:write_batch\x12_\n" +
+	"\aTSQuery\x12\x1b.quicbaas.v1.TSQueryRequest\x1a\x1c.quicbaas.v1.TSQueryResponse\"\x19\xc2\xf3\x18\x15timeseries:rich_query\x12w\n" +
 	"\x0eTSDeleteSeries\x12\".quicbaas.v1.TSDeleteSeriesRequest\x1a#.quicbaas.v1.TSDeleteSeriesResponse\"\x1c\xc2\xf3\x18\x18timeseries:delete_series\x12\x89\x01\n" +
 	"\x14TSGetRetentionPolicy\x12(.quicbaas.v1.TSGetRetentionPolicyRequest\x1a).quicbaas.v1.TSGetRetentionPolicyResponse\"\x1c\xc2\xf3\x18\x18timeseries:get_retention\x12\x89\x01\n" +
 	"\x14TSSetRetentionPolicy\x12(.quicbaas.v1.TSSetRetentionPolicyRequest\x1a).quicbaas.v1.TSSetRetentionPolicyResponse\"\x1c\xc2\xf3\x18\x18timeseries:set_retention\x12s\n" +

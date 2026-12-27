@@ -88,7 +88,7 @@ import (
 //   secrets: delete, list, read, write
 //   tenant_barrier: enable_encryption, init, seal, status, unseal
 //   tenants: delete, list, read
-//   timeseries: delete_series, query, write
+//   timeseries: delete_series, get_retention, list_metrics, rich_query, set_retention, write_batch, write_point
 //   transaction: execute
 //   trust: read, write
 //   user_authfactors: add, get
@@ -380,8 +380,8 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/":            {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant}/quotas":                                              {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/tenants/{tenant}/usage":                                               {auth: RouteAuthPermission, resource: "tenants", action: "read"},
-	"GET /api/v1/timeseries/metrics":                                                   {auth: RouteAuthPermission, resource: "timeseries", action: "query"},
-	"GET /api/v1/timeseries/retention/{metric}":                                        {auth: RouteAuthPermission, resource: "timeseries", action: "query"},
+	"GET /api/v1/timeseries/metrics":                                                   {auth: RouteAuthPermission, resource: "timeseries", action: "list_metrics"},
+	"GET /api/v1/timeseries/retention/{metric}":                                        {auth: RouteAuthPermission, resource: "timeseries", action: "get_retention"},
 	"GET /api/v1/trust/cross-signed-roots":                                             {auth: RouteAuthPermission, resource: "trust", action: "read"},
 	"GET /api/v1/vector/admin/compact/progress":                                        {auth: RouteAuthPermission, resource: "vector", action: "get_compaction_progress"},
 	"GET /api/v1/vector/admin/stats/global":                                            {auth: RouteAuthPermission, resource: "vector", action: "get_index_stats"},
@@ -668,9 +668,9 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings":                  {auth: RouteAuthPermission, resource: "roles", action: "assign"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles":                          {auth: RouteAuthPermission, resource: "roles", action: "assign"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/":                      {auth: RouteAuthPermission, resource: "users", action: "update"},
-	"POST /api/v1/timeseries/query":                                                   {auth: RouteAuthPermission, resource: "timeseries", action: "write"},
-	"POST /api/v1/timeseries/write":                                                   {auth: RouteAuthPermission, resource: "timeseries", action: "write"},
-	"POST /api/v1/timeseries/write-batch":                                             {auth: RouteAuthPermission, resource: "timeseries", action: "write"},
+	"POST /api/v1/timeseries/query":                                                   {auth: RouteAuthPermission, resource: "timeseries", action: "rich_query"},
+	"POST /api/v1/timeseries/write":                                                   {auth: RouteAuthPermission, resource: "timeseries", action: "write_point"},
+	"POST /api/v1/timeseries/write-batch":                                             {auth: RouteAuthPermission, resource: "timeseries", action: "write_batch"},
 	"POST /api/v1/transaction":                                                        {auth: RouteAuthPermission, resource: "transaction", action: "execute"},
 	"POST /api/v1/trust/auto-import-aia":                                              {auth: RouteAuthPermission, resource: "trust", action: "write"},
 	"POST /api/v1/trust/publish-dane":                                                 {auth: RouteAuthPermission, resource: "trust", action: "write"},
@@ -764,7 +764,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"PUT /api/v1/tenants/{tenant_id}/users/{user_id}":                                 {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"PUT /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw": {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"PUT /api/v1/tenants/{tenant}/quotas":                                             permEntry(qrdbsdk.PermissionTenantsCreate),
-	"PUT /api/v1/timeseries/retention/{metric}":                                       {auth: RouteAuthPermission, resource: "timeseries", action: "write"},
+	"PUT /api/v1/timeseries/retention/{metric}":                                       {auth: RouteAuthPermission, resource: "timeseries", action: "set_retention"},
 	"PUT /api/v1/vector/namespaces/{namespace}":                                       {auth: RouteAuthPermission, resource: "vector", action: "namespace_create"},
 	"PUT /api/v1/vector/namespaces/{namespace}/vectors/{id}":                          {auth: RouteAuthPermission, resource: "vector", action: "upsert"},
 	"PUT /api/v1/vector/namespaces/{namespace}/vectors/{id}/metadata":                 {auth: RouteAuthPermission, resource: "vector", action: "update_metadata"},
