@@ -1,6 +1,6 @@
 # Audit Logging — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > The audit verbs on every transport. Feature folder: `docs/audit-logging/`.
 
 A node has two audit APIs over one store: QuicBaaS's own (`IAM().Audit()`,
@@ -41,21 +41,25 @@ only in its own tenant: naming another tenant is refused with 403
   see [Query limits](architecture.md#query-limits).
 - The gRPC request takes lists of event types, categories and outcomes. A gRPC
   answer returns only those details whose value is a string.
-- The MCP query needs `tenant_id` and has no event type filter.
+- The MCP query has no event type filter. Its answer holds `events`, `total` and
+  `timestamp`.
+- The 1000 cap on `limit` is REST's. gRPC and MCP apply the default of 100 but no
+  cap.
 
 ### Record
 
-The body holds `tenant_id`, `event` and `async`. A synchronous call answers 201
+The body holds `event`, which is required, and optionally `tenant_id` (the
+caller's tenant by default) and `async`. A synchronous call answers 201
 with `event_id` once the event is stored. With `async: true` it answers 202
 with an empty `event_id`, and a write that fails is only logged.
 
 ### Delete
 
 The log is append-only, so a delete removes nothing and answers
-`deleted_count: 0`. `before` (RFC 3339) is required. `dry_run` and
-`event_types` are refused with 400. Besides the permission, the caller needs an
-admin role that grants `audit_events:delete`, which only the super admin role
-does.
+`deleted_count: 0` (`deleted: 0` on MCP). `before` (RFC 3339) is required. A dry
+run and `event_types` are refused, on REST with 400. Besides the route
+permission, the caller needs an admin assignment that grants
+`audit_events:delete`. Of the admin roles only super admin grants it.
 
 ### Which filters the Go SDK sends
 
@@ -69,15 +73,28 @@ that is not listed here is dropped without an error on the network transports.
 | MCP | tenant, actor, resource, start and end time, limit, offset |
 | Embedded | tenant, actor, resource, event types, outcome, start and end time, limit, offset |
 
-The embedded transport refuses the other fields of the filter, such as
-`action` or `severity`. Over gRPC and the Unix socket `Delete` answers an
+The embedded transport refuses other filters, such as `action` or `severity`,
+and ignores `order_by`, `order_desc` and `include_details`. Over gRPC and the Unix socket `Delete` answers an
 unimplemented error. The TypeScript SDK sends every REST filter.
+
+### Which fields the Go SDK returns
+
+The Go SDK does not fill every field of `AuditEvent` on every transport. An
+unfilled number is 0, which reads as `success` for `Outcome` and
+`authentication` for `EventType`.
+
+| Transport | Not filled |
+|---|---|
+| gRPC, Unix | `Outcome`, `EventType`; the resource ID is in `Target.ID`, not in `Resource` |
+| REST, QUIC, MCP | `Timestamp`, the actor's ID, `Resource`, and `TotalCount` of a query; `EventType` is derived from the category |
+
+A program that needs these fields reads the REST answer itself.
 
 ### Errors
 
 | REST status | Cause |
 |---|---|
-| 400 | Missing or malformed `before`, or an unsupported delete option |
+| 400 | Delete: missing or malformed `before`, an unsupported option, or a repeated parameter. Record: an invalid body or no `event` |
 | 403 | Missing permission, or another tenant's ID |
 | 404 | No such event among those a lookup examines |
 

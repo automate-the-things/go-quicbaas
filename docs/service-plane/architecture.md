@@ -41,7 +41,9 @@ agent's cgo build does not affect it, and `nsenter` links no crypto.
 Plan: [docs/plans/1682.md](../plans/1682.md).
 
 **One runtime.** `ExecContainerRuntime`, the Docker and Podman selector and
-every call to a host container command are removed.
+every call to a host container command are removed by the row
+`exec-runtime-removal`, once the agent runs units and sessions on this runtime
+and carries their connections (`unit-network`).
 
 **Sandbox first.** The runtime creates a sandbox, then containers that join
 it. A sandbox holds:

@@ -1,6 +1,6 @@
 # Secrets — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Design, component boundaries and data flow.
 
 ## Components
@@ -17,16 +17,23 @@
 
 ## Encryption
 
-`EncryptedBackend` (`pkg/secrets/encrypted_backend.go`) encrypts each version
+The server stores secrets through `KVBackend` (`pkg/secrets/kv_backend.go`) in
+the embedded node's platform shard. The node's seal barrier encrypts them at
+rest; `KVBackend` adds no encryption of its own. Without a configured seal
+the manager refuses to store, read or list a secret: see
+[engineering.md](engineering.md#the-seal-is-required).
+
+`EncryptedBackend` (`pkg/secrets/encrypted_backend.go`) is a library backend
+that the server does not use. It encrypts each version
 with an AEAD algorithm ([api.md](api.md#encryption-options)) under a key
 identifier that is either a data-encryption key ID (`dek:global`,
 `dek:tenant:<id>`, `dek:tenant:<id>:db:<name>`) or a go-xkms key ID. Key
 storage and backends are go-xkms's; see the
 [go-xkms docs](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md).
 
-Each stored entry is JSON with the fields `key_identifier`, `key_version`,
+Each entry `EncryptedBackend` stores is JSON with the fields `key_identifier`, `key_version`,
 `algorithm`, `nonce`, `ciphertext`, `tag`, `aad`, `encrypted_at`,
-`metadata`, `version` and `deleted`.
+`metadata`, `version` and `deleted`, among others.
 
 ## Versioning
 
@@ -73,8 +80,9 @@ both nodes then read the same history.
   secret references and dynamic secrets that resolve through them
   ([engineering.md](engineering.md), [dynamic-secrets.md](dynamic-secrets.md)).
 - **QuicBaaS's own encrypted secrets backend** (`pkg/secrets`:
-  `EncryptedBackend`, the encryptor and its data-encryption keys) does the
-  same job in parallel and works as this page describes. New secret
+  `EncryptedBackend`, the encryptor and its data-encryption keys) is not used
+  by the server, which stores secrets through `KVBackend` over the barrier.
+  New secret
   capabilities go to go-qrdb's side; changes to this backend are fixes.
 
 ## Security model
@@ -98,14 +106,14 @@ only its own tenant:
 | caller | `tenant_id` | result |
 |---|---|---|
 | tenant T | omitted | stored under T |
-| tenant T | `T` | stored under T, encrypted with T's DEK |
+| tenant T | `T` | stored under T |
 | tenant T | `U` | refused, `403` |
 | system | omitted | stored in the platform namespace |
 | system | any tenant | refused, `403` |
 
 
-`tenant_id` selects the tenant-keyed DEK **and** the storage namespace; the two
-are the same tenant by construction.
+`tenant_id` selects the storage namespace only. It does not change how the
+value is encrypted.
 
 **Permissions.** Every transport is authorized with go-qrdb's
 `secrets:read` / `secrets:write` / `secrets:delete` / `secrets:list`, which go-qrdb registers `ScopeTenantOnly` and already grants to the built-in Admin role. `ScopeTenantOnly` admits a request

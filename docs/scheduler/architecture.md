@@ -6,7 +6,7 @@
 ## Overview
 
 The scheduler runs jobs at a time, on a cron expression, or after a delay.
-Every server runs one `SchedulerEngine` (`pkg/scheduler`) over the replicated
+Every server with the scheduler enabled runs one `SchedulerEngine` (`pkg/scheduler`) over the replicated
 store. A job names a handler; the engine calls it when the job is due. The
 service layer (`pkg/service/scheduler_adapter.go`) applies tenancy before any
 engine call, and every transport calls that service. The same feature decides
@@ -23,7 +23,7 @@ stateDiagram-v2
     running --> failed: retry budget spent (one-shot, delayed)
     pending --> paused: pause
     paused --> pending: resume
-    paused --> running: trigger
+    pending --> failed: handler not registered, or refused
     pending --> canceled: cancel
     paused --> canceled: cancel
     failed --> canceled: cancel
@@ -85,10 +85,11 @@ The tenant is the one the request is authenticated for
 - A tenant caller's list shows its own jobs only.
 
 **Reserved handlers.** The API refuses, for every caller, to create a job with
-or move a job to a platform handler or `kms.grace_period`, and to trigger or
-reschedule a job that uses one. The list of platform handlers is
+or move a job to a platform handler, `kms.grace_period` or `service-job`, and to
+trigger or update a job that uses one. The list of platform handlers is
 `pkg/scheduler/platform_handlers.go`; the engine runs them only for a
-system-owned job.
+system-owned job. `secrets.rotation` is not on that list: its handler itself
+refuses every job but the reserved system job.
 
 ## Handlers
 
@@ -99,12 +100,16 @@ unknown handler fails when it fires.
 
 ## Retry Policy
 
-A failed run is retried until the job's `max_retries` is used up (0 means the
-server default, 3). The wait before retry *n* is *n* times the backoff (5
+The job's `max_retries` is the number of runs one firing may have, the first run
+included (0 means the server default, 3): with 3, a failed run is followed by at
+most two more. The wait before retry *n* is *n* times the backoff (5
 seconds in the server). When the budget is spent:
 
 - a one-shot or delayed job becomes `failed`;
 - a recurring job goes on to its next firing with a fresh budget.
+
+A job whose handler is not registered, or is a platform handler on a tenant's job,
+is not retried: it becomes `failed` before a run starts, a recurring job too.
 
 Each run ends at the job's timeout (server default 30 seconds).
 
@@ -372,7 +377,7 @@ compares the spec against where work actually runs, reports drift, and records
 every move it decides as an actuation. A `ci` or `review` move needs no
 consent; an `agent` move raises a consent request and stays report-only until
 per-host custody exists. The server does not run the comparison on its own yet:
-see [placement, drift and actuation](../agent-fleet/architecture.md#placement-drift-and-actuation),
+see [placement, drift and actuation](../agent-fleet/placement.md),
 the [placement API](../agent-fleet/api.md#placement-specs) and
 [`quicbaas fleet placement`](../agent-fleet/cli.md#fleet-placement).
 

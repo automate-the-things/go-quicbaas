@@ -53,19 +53,22 @@ embedded.
 `HandleFleetEnroll` (`pkg/api/rest/handlers_fleet_enroll.go`), a public-group
 route authenticated by mTLS. In order:
 
-1. Check the certificate: the ClientAuth and ServerAuth EKUs, its own CN as a
-   verified name, and a tenant in the subject `OU`.
-2. Read the body (at most 64 KiB) and compare its `tenant_id` and the
-   tenant-scoped SPIFFE SAN with the `OU`.
+1. Check the certificate: the ClientAuth and ServerAuth EKUs, and its own CN
+   as a verified name.
+2. Read the body (at most 64 KiB) and compare its `tenant_id` with the
+   subject `OU` and with the tenant-scoped SPIFFE SAN.
 3. Check that the control plane can dial the node's address
    (`fleetNodeDialAddress`).
 4. Reserve the certificate's names in the tenant.
-5. `RegisterAgentApp`: idempotent per tenant + CN. The `client_id` is stable
+5. Claim the enrollment of this node, for at most 60s, and read the
+   credentials it holds now. A claim held by another enrollment answers 503
+   `temporarily_unavailable`.
+6. `RegisterAgentAppRecorded`: idempotent per tenant + CN. The `client_id` is stable
    and the secret rotates.
-6. `enrollFleetNodeCertIdentity` and `registerMTLSApp`, which pins the
+7. `enrollFleetNodeCertIdentity` and `registerMTLSApp`, which pins the
    `self_signed_tls_client_auth` client and yields `mtls_client_id`. A failure
    of the certificate identity is fatal.
-7. Publish to the registry through `iam.FleetRegistrar.RegisterFleetNode`
+8. Publish to the registry through `iam.FleetRegistrar.RegisterFleetNode`
    with `NodeType "agent-runtime"` and `Kind "daemon"`; metadata carries
    `oauth2_client_id` and `mtls_client_id`. A refusal about *who* is
    registering (`fleetRegistrarRefusal`) answers 403 or 409. Any other fault
@@ -105,10 +108,10 @@ every `--heartbeat-interval` (30s).
 | Response | Daemon action |
 |---|---|
 | 2xx | done |
-| 5xx or network error | back off (up to 30s) and retry |
+| 5xx or network error | log a warning; the next heartbeat tick sends again |
 | 401 | invalidate the token source, retry once with a fresh JWT; a second 401 is handled as 404 or 403 |
 | 404, 403, or 401 after refresh | `Reregisterer`: clear credentials, enroll at `/api/v1/fleet/enroll`, persist, invalidate the token, retry once |
-| other 4xx | terminal |
+| other 4xx | the same as a 5xx: log a warning; the next tick sends again |
 
 Three consecutive `Reregisterer` failures (`maxConsecutiveReregisterFailures`)
 surface `ReregisterFailedError` (`ErrNodeReRegisterFailed`) and the process
@@ -198,7 +201,7 @@ a `--env-file`: mode 0600 in a 0700 per-launch directory. They are never
 `-e KEY=VALUE` arguments, which `/proc/<pid>/cmdline` would publish to local
 users. The file is released when the runtime process exits (detached launch)
 or when the session closes (ACP session, on its own cleanup slot). Logs show
-the argument vector with every value `[redacted]`. An entry the env-file
+the argument vector with every environment value `[redacted]`. An entry the env-file
 format cannot carry (a newline in a value, `=` or whitespace in a name, a
 leading `#`) is rejected at spec validation. Code:
 `pkg/orchestration/container_env_file.go`; capabilities and pids limit:
@@ -220,13 +223,13 @@ starts and serves unsandboxed sessions.
 
 | RPC | Scope |
 |---|---|
-| `Spawn` | `agent:runtime:spawn` |
+| `Spawn`, `ExecSession`, `RemoveWorkspace`, `SigningRelay` | `agent:runtime:spawn` |
 | `Prompt` | `agent:runtime:prompt` |
-| `Status`, `Close` | `agent:runtime:status` |
+| `Infer`, `ListModels` | `agent:runtime:prompt` or `agent:runtime:infer` |
+| `Status`, `Close`, `Heartbeat` | `agent:runtime:status` |
 
-Enrollment issues them. The daemon also rejects a request for a tenant other
-than its own with `PERMISSION_DENIED`, encrypts session state at rest, and
-audit-logs every RPC.
+Enrollment issues the `spawn`, `prompt` and `status` scopes. The daemon also rejects a request for a tenant other
+than its own with `PERMISSION_DENIED`.
 
 ## Host requirements
 
@@ -256,8 +259,11 @@ does not re-enroll.
 ## Security posture
 
 The daemon enforces tenant isolation, the sandbox policy, the mount
-allowlist, scope validation, encrypted session state and audit logging. The
-operator owns host hardening, firewall and network security, container
+allowlist and scope validation. The spawn server takes an optional audit sink
+(`GRPCSpawnServerDeps.Audit`); neither `fleet serve` nor the embedded node
+sets one, so the node writes no audit record of its RPCs.
+
+The operator owns host hardening, firewall and network security, container
 runtime options and image provenance, credential file permissions, resource
 quotas, and monitoring.
 
@@ -582,7 +588,8 @@ runs at start.
   `sdlc/registry/worker-image/token`, never the `tenant/<id>/` storage path. It
   is read only when a pass pushes, so rotating it needs no restart. The token
   goes on stdin to a private client configuration that is deleted after the
-  push. With none of the three set the push uses the engine's own login.
+  push. With none of the three set the push uses the engine's own login. The
+  removed `registry_token_file` key is refused at load.
 
 Store the token from a shell where it is typed and never echoed, with a
 certificate that holds `secrets:write` in the tenant:

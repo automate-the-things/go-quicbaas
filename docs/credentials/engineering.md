@@ -1,10 +1,10 @@
 # Credentials — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 
 This page is the Go SDK view of named credentials. The service behind it
 is go-qrdb's; its internals are in
-[go-qrdb's credentials engineering](https://github.com/automate-the-things/go-qrdb/blob/main/docs/credentials/engineering.md).
+[go-qrdb's credentials engineering](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/credentials/engineering.md).
 How a node serves it is in [Architecture](architecture.md); the wire
 surface and permissions are in [API](api.md).
 
@@ -37,22 +37,20 @@ configuration error.
 | Method | Request → response | Purpose |
 |---|---|---|
 | `CredentialStore(ctx, name, value)` | `[]byte` | Store a value under the barrier or in memory. |
-| `CredentialSubmit` | `{Name, Value}` | Submit a value. Under `manual`, a waiting retrieve receives it; under `barrier`, it is a store. |
+| `CredentialSubmit` | `{Name, Value}` | Submit a value. Under `manual`, a waiting retrieve receives it and a name that already has a value is refused; under `barrier`, it is a store. |
 | `CredentialRetrieve(ctx, name)` | → `[]byte` | Current value. Under `manual`, waits until a value is submitted or the context ends. |
 | `CredentialRetrieveVersion` | `{Name, Version}` → `{Value}` | Value of one version; `Version: 0` is the current one. |
 | `CredentialRotate` | `{Name, NewValue, GracePeriodSeconds}` → `{Name, PreviousVersion, NewVersion, GraceUntilUnix}` | Replace the current value and keep the previous one readable for the grace period. |
 | `CredentialListVersions` | `{Name}` → `{Name, Versions}` | Metadata of the current version and every unexpired grace version. |
 | `CredentialGCExpired` | `{Name}` → `{Reaped}` | Remove the versions whose grace period has elapsed. |
 | `CredentialList` | `{}` → `{Names}` | Names only. |
-| `CredentialDelete(ctx, name)` | | Remove the credential. |
+| `CredentialDelete(ctx, name)` | | Remove the credential. Under `barrier`, a version still in its grace period stays readable by number until the grace period ends. |
 | `CredentialStrategy(ctx)` | → `{Strategy}` | `manual` or `barrier`. |
 
 Values are `[]byte`. Each entry of `Versions` has `Version`, `IsCurrent`,
 `CreatedAtUnix` and `GraceUntilUnix`; it never carries a value.
-
-On the QuicBaaS MCP server `CredentialStore` and `CredentialRetrieve` have
-no tool; use `CredentialSubmit` and `CredentialRetrieveVersion` with
-`Version: 0` there.
+`CreatedAtUnix` is not set for the current version; for an earlier one it is
+the time of the rotation that replaced it.
 
 ## Rotation and grace
 
@@ -74,7 +72,7 @@ sequenceDiagram
     alt within grace
         Node-->>App: v1 value
     else after grace
-        Node-->>App: version expired
+        Node-->>App: not found
     end
     App->>Node: CredentialGCExpired(db-password)
     Node-->>App: Reaped=1
@@ -83,8 +81,8 @@ sequenceDiagram
 ## Generated credentials
 
 A credential that dynamic secrets generated, named `dynamic-<id>`, is
-readable through these methods only while its lease is active, and every
-submit, store, rotate or delete of it is refused. See
+readable through these methods only while its lease is active, and none of
+them changes it. See
 [Architecture](architecture.md#lease-guard-on-generated-credentials) and
 [Dynamic Secrets](../secrets/dynamic-secrets.md).
 
@@ -93,14 +91,17 @@ submit, store, rotate or delete of it is refused. See
 | Condition | What the SDK returns |
 |---|---|
 | Unknown name or version | not found (REST 404, gRPC `NOT_FOUND`) |
-| Version whose grace period has elapsed | `ErrVersionExpired` |
-| Strategy that cannot enumerate | `ErrEnumerationNotSupported` |
-| Barrier sealed under `barrier` | unavailable (REST 503, gRPC `UNAVAILABLE`) |
+| Version whose grace period has elapsed | not found, the same as an unknown version |
+| Empty name or value, or a negative grace | invalid argument (REST 400, gRPC `INVALID_ARGUMENT`) |
+| `CredentialSubmit` of a name that has a value, under `manual` | already exists (REST 409, gRPC `ALREADY_EXISTS`) |
+| Strategy that cannot enumerate | unimplemented (REST 501, gRPC `UNIMPLEMENTED`) |
+| Node sealed | unavailable (REST 503, gRPC `UNAVAILABLE`) |
 | No credential service on the node | unimplemented (REST 501, gRPC `UNIMPLEMENTED`) |
 | Missing `credentials:*` permission | permission denied (REST 403, gRPC `PERMISSION_DENIED`) |
 
-`ErrVersionExpired` and `ErrEnumerationNotSupported` are re-exported from
-go-qrdb by `sdk/go`.
+`sdk/go` re-exports no credential error of its own. go-qrdb's
+`ErrVersionExpired` and `ErrEnumerationNotSupported` are in go-qrdb's SDK
+package, `github.com/jeremyhahn/go-qrdb/sdk/go`.
 
 ## Example: rolling rotation
 

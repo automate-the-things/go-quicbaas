@@ -18,15 +18,16 @@
 | Verb | Flags |
 |------|-------|
 | `tenant create <id>` | `--name` (required), `--max-users` (0 = unlimited), `--mfa-required` |
-| `tenant provision <id>` | `--name` (defaults to the ID), `--isolation-type` (`prefix`, `barrier`, `volume` or `raft`; empty means `barrier`), `--admin-username` (defaults to `admin`), `--admin-enrollment` (`cert` or `invite`, default `cert`), `--admin-csr <path>`, `--admin-cert-out <path>` (cert enrollment), `--invite-expiry-hours` (0 = server default; invite enrollment) |
+| `tenant provision <id>` | `--name` (defaults to the ID), `--isolation-type` (required in practice: the server accepts only `prefix`; empty means `barrier`, and `barrier`, `volume` and `raft` are refused with `ProvisionBarrierIsolationError`), `--admin-username` (defaults to `admin`), `--admin-enrollment` (`cert` or `invite`, default `cert`), `--admin-csr <path>` (required for cert enrollment), `--admin-cert-out <path>` (cert enrollment), `--invite-expiry-hours` (0 = server default; invite enrollment) |
 | `tenant get <id>` | |
 | `tenant update <id>` | `--name`, `--max-users`, `--mfa-required`; at least one is required |
 | `tenant delete <id>` | Deletes the tenant and its resources |
 | `tenant list` | |
+| `tenant barrier status`, `init`, `unseal`, `unseal-share`, `seal`, `officer list`, `officer status` | The tenant's own barrier; flags in [Multi-tenancy CLI](../multi-tenancy/cli.md#quicbaas-iam-tenant-barrier) |
 
 ```bash
 quicbaas iam tenant create acme-corp --name "Acme Corp" --max-users 1000 --mfa-required
-quicbaas iam tenant provision acme-corp --admin-enrollment invite --invite-expiry-hours 48
+quicbaas iam tenant provision acme-corp --isolation-type prefix --admin-enrollment invite --invite-expiry-hours 48
 ```
 
 ## user
@@ -56,11 +57,13 @@ Users, roles and role bindings are go-qrdb's; see the
 [go-qrdb identity and RBAC CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/cli.md)
 and [go-qrdb roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md).
 
+<a id="role-management"></a>
+
 ## role
 
 | Verb | Flags |
 |------|-------|
-| `role create <id>` | `--name`, `--description` |
+| `role create <id>` | `--name` (required), `--description` |
 | `role get <id>`, `role delete <id>`, `role list` | |
 | `role update <id>` | `--name`, `--description`; at least one is required |
 | `role reconcile` | Reconcile the built-in roles onto this build's definitions |
@@ -93,7 +96,7 @@ see [Authorization (ABAC) and the PEP](architecture.md#authorization-abac-and-th
 | `policy get <name>`, `policy delete <name>`, `policy list` | |
 | `policy test` | `--subject <json>`, `--action`, `--resource` |
 | `pep check` | `--subject <json>`, `--action`, `--resource`, `--context <json>` (`POST /api/v1/iam/check`) |
-| `pep check-batch` | `-f, --file` holding `{"requests": [{"subject": {...}, "action": "...", "resource": "..."}]}` (`POST /api/v1/iam/check/batch`) |
+| `pep check-batch` | `-f, --file` holding `{"requests": [{"subject": {...}, "action": "...", "resource": "...", "context": {...}}]}` (`context` is optional) (`POST /api/v1/iam/check/batch`) |
 
 ```yaml
 apiVersion: iam.quicbaas.io/v1
@@ -159,16 +162,16 @@ TOTP MFA; the routes are in [API: MFA API](api.md#mfa-api). `--user` is required
 
 | Verb | Flags |
 |------|-------|
-| `provider create`, `provider operator` | `--provider` (preset: `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab`, `keycloak`), `--domain` (required for `okta`, `auth0`, `azure`, `keycloak`), `--provider-id`, `--name`, `--type`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--auto-provision`, `--allow-linking`, `--allowed-email-domains`, `--default-roles`. `operator` registers a system-tenant SSO provider |
+| `provider create`, `provider operator` | `--provider` (preset: `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab`, `keycloak`), `--domain` (required for `okta`, `auth0`, `azure`, `keycloak`), `--provider-id`, `--name`, `--type`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--auto-provision`, `--allow-linking` (needs `--allowed-email-domains`), `--allowed-email-domains`, `--default-roles`. `operator` registers a system-tenant SSO provider |
 | `provider get`, `provider delete` | `--provider-id` |
-| `provider update` | `--provider-id`, `--name`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--enabled` (default `true`), `--auto-provision`, `--allow-linking`, `--allowed-email-domains`, `--default-roles` |
+| `provider update` | `--provider-id`, `--name`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--enabled` (default `true`), `--auto-provision`, `--allow-linking`, `--allowed-email-domains`, `--default-roles`; at least one besides `--provider-id` is required |
 | `provider list` | |
 | `identity link` | `--user-id`, `--provider-id`, `--auth-code` |
 | `identity unlink` | `--user-id`, `--provider-id` |
 | `identity list` | `--user-id` |
 
 ```bash
-quicbaas iam provider create --tenant acme-corp --provider okta --domain acme.okta.com \
+quicbaas iam provider create --tenant acme-corp --provider okta --domain acme \
   --client-id <id> --client-secret <secret> --auto-provision
 ```
 
@@ -192,7 +195,7 @@ quicbaas iam provider create --tenant acme-corp --provider okta --domain acme.ok
 | `gdpr consent grant` | `--user-id`, `--purpose`, `--version` |
 | `gdpr consent withdraw`, `gdpr consent get` | `--user-id`, `--purpose` |
 | `gdpr consent list` | `--user-id` |
-| `gdpr export request` | `--user-id`, `--format` (default `json`) |
+| `gdpr export request` | `--user-id`, `--format` (`json`, `csv` or `xml`; default `json`) |
 | `gdpr export status` | `--export-id`, `--user-id` |
 | `gdpr deletion request` | `--user-id`, `--reason`, `--grace-period-days` (default 30) |
 | `gdpr deletion cancel`, `gdpr deletion status` | `--deletion-id`, `--user-id` |
@@ -313,10 +316,10 @@ quicbaas auth factor rotate <factor-id> --type fido2 --label "Replacement passke
 |------|------|
 | `NoFactorsAvailableError` | `login` auto-discovery finds no client cert, FIDO2 device or local PIV certificate |
 | `InvalidFactorTypeError` | `factor add` / `rotate` without `--type` or with an unknown type |
-| `MissingLabelError` | `factor add` / `rotate` without `--label` |
-| `MissingFactorIDError` | `factor remove` / `rotate` without a factor ID |
+| `MissingLabelError` | `factor add` / `rotate` / `relabel` without `--label` |
+| `MissingFactorIDError` | `factor remove` / `rotate` / `relabel` without a factor ID |
 | `InvalidPIVBackendError` | `--piv-backend` is not `file` / `pkcs11` / `tpm2` |
-| `PIVPINRequiredError` | `--method piv` on `pkcs11` without `--pin` or `QUICBAAS_USER_PIN` |
+| `PIVPINRequiredError` | The `pkcs11` PIV backend has no PIN: `login --method piv` without `--pin` or `QUICBAAS_USER_PIN`, `factor add` / `rotate` without `--pin` |
 
 Removing the last factor without `--force` is refused by go-qrdb
 (`LastFactorError`).

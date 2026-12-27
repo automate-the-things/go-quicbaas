@@ -41,10 +41,14 @@ through a queue, so the maps need no lock.
   a channel that does not exist is refused.
 - A channel that has `max_subscribers` subscribers refuses the next one.
 - **Slow subscribers are disconnected.** When a subscriber's buffer is full the
-  hub removes the subscriber instead of waiting for it. Its stream ends.
+  hub removes the subscriber instead of waiting for it. The subscriber is not
+  told: its stream stays open, sends what is already in the buffer and then
+  nothing more. The subscription still counts until it is removed with
+  `Unsubscribe`.
 - When the hub's own queue is full, the request is refused with "resource
   exhausted".
-- Deleting a channel drops its subscriptions.
+- Deleting a channel drops its subscriptions. Their open streams stay open and
+  silent too.
 
 ### Admission and Shutdown
 
@@ -55,7 +59,8 @@ for the next loop. An unregister that is refused still closes its client.
 `Stop` cancels the service, stops the hub and waits for its loop to end. The
 caller's context limits the wait only: after a timeout `Stop` still releases
 every subscription, and `IsRunning()` is false. Without a deadline the wait is
-at most five seconds. The service can be started again.
+at most five seconds. The service can be started again. The channels are gone
+then: create them again, or subscribe to them.
 
 ## Publishing
 
@@ -81,7 +86,18 @@ a subscriber received it.
 `PublishDelta` compares the old and the new state and publishes a
 `DeltaPayload`: `entity_id`, `entity_type`, `version`, `prev_version`,
 `timestamp` and `changes`. Each change has a `path`, an `op`, a `value` and an
-`old_value`. The operations are `set`, `delete`, `append` and `increment`.
+`old_value`. The built-in comparison writes the operations `set` and `delete`.
+`append` and `increment` appear only in a delta that a `Diffable` type or a
+`DeltaBuilder` makes.
+
+What the changes hold depends on how the states reach the service:
+
+| Transport | Changes |
+|-----------|---------|
+| REST, MCP | One for each field that differs |
+| gRPC, Unix socket | The states are compared as bytes: one `set` with an empty `path` and the whole new state, or none |
+
+For these transports `entity_id` is empty, and `version` and `prev_version` are 0.
 
 A type can supply its own comparison through the `Diffable` interface: `Diff`,
 `Apply` and `Version`. When the comparison fails, the service publishes the
@@ -122,7 +138,6 @@ that `watch.Manager`, so the bridge starts and stays silent. The same holds for
 - Channels, subscriptions and undelivered messages are lost at restart.
 - Each node has its own hub. A message reaches only the subscribers of the node
   it was published to.
-- Subscription IDs are `sub-1`, `sub-2` and so on for each server start.
 
 ## Related
 

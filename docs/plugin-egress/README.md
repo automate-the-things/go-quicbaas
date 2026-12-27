@@ -1,7 +1,7 @@
 # Plugin egress
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
-> Planned: nothing on this page is on main yet.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned: nothing on this page is on main yet. The `workload-network` policy document exists, without the peer form `host`.
 
 ## Scope
 

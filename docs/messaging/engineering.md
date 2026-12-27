@@ -54,7 +54,8 @@ delta := messaging.NewDeltaBuilder().
 `messaging.NewPushService(log, storage, opts...)` builds the service. The options
 are `WithServiceBufferSize`, `WithMaxSubscriptions`, `WithDedup`,
 `WithDedupWindow` and `WithDefaultCodec`. Without a storage there is no
-deduplication; the server passes none.
+deduplication; the server passes none. `WithMaxSubscriptions` is stored but
+nothing enforces it; the limit that counts is a channel's `max_subscribers`.
 
 | To change | Look in |
 |-----------|---------|

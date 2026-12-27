@@ -1,6 +1,6 @@
 # Errors: engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Why `errors.Is` on a coded sentinel matches more than it reads, and the rule.
 
 `pkg/errors.QBError` is a **type alias** for go-qrdb's `errors.QRDBError`, and
@@ -82,8 +82,8 @@ Two constraints on doing this:
 
 - **Every producer must return the sentinel.** `NewIAMError(ErrUserNotFound, …)`
   copies the code and replaces the inner error, so a caller constructing one that
-  way will not be recognised by the predicate. A store answers an absent user
-  with `ErrUserNotFound`, not with a bare `QBError`.
+  way will not be recognised by the predicate. A user lookup answers an absent
+  user with `ErrUserNotFound`, not with a bare `QBError`.
 - **Test positively.** Assert the narrow predicate accepts its own condition and
   refuses a *different* error carrying the *same code*. Written that way, a
   failure mode added later lands in the caller's default bucket rather than
@@ -99,7 +99,8 @@ Two constraints on doing this:
 
 Resolution is syntactic — no build tags, no module loading, no dependency — so it
 runs on a tree that does not compile. A sentinel is a package-level `var` whose
-initializer is a composite literal of a type named `QBError` or `QRDBError`, or a
+initializer is a composite literal of a type named `QBError` or `QRDBError`
+(`&QBError{…}` counts), or a
 `var` assigned from one. Targets are matched as `Name` or `pkg.Name`, keyed by
 package **clause** name, which errs toward reporting.
 

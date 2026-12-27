@@ -10,8 +10,9 @@ How to read the tables:
   has a method, Unix has it too.
 - **Embedded** is the `service/method` key the SDK's embedded transport accepts.
 - `MISSING` means the transport does not offer the capability.
-- A tenant's own principal reaches only its own tenant. A system principal with
-  the permission reaches any tenant, except where a row says otherwise.
+- Where a request names a tenant, a tenant's own principal may name only its own.
+  A system principal with the permission may name any tenant, except where this
+  page says otherwise.
 
 Request and response fields: [../iam/api.md](../iam/api.md#tenants).
 
@@ -25,7 +26,7 @@ The gRPC methods belong to `IAMService`. The SDK client is `TenantClient` in
 | List | `GET /api/v1/tenants/` | `ListTenants` | `quicbaas_iam_tenant_list` | `quicbaas.IAM.Tenant/List` | `tenants:list` |
 | Create | `POST /api/v1/tenants/` | `CreateTenant` | `quicbaas_iam_tenant_create` | `quicbaas.IAM.Tenant/Create` | `tenants:create` |
 | Read | `GET /api/v1/tenants/{tenant_id}` | `GetTenant` | `quicbaas_iam_tenant_get` | `quicbaas.IAM.Tenant/Get` | `tenants:read` |
-| Update | `PUT /api/v1/tenants/{tenant_id}` | `UpdateTenant` | `quicbaas_iam_tenant_update` | `quicbaas.IAM.Tenant/Update` | REST `tenants:create`; MCP `tenants:update` |
+| Update | `PUT /api/v1/tenants/{tenant_id}` | `UpdateTenant` | `quicbaas_iam_tenant_update` | `quicbaas.IAM.Tenant/Update` | REST and gRPC `tenants:create`; MCP `tenants:update` |
 | Delete | `DELETE /api/v1/tenants/{tenant_id}` | `DeleteTenant` | `quicbaas_iam_tenant_delete` | `quicbaas.IAM.Tenant/Delete` | `tenants:delete` |
 | Provision with a first admin | `POST /api/v1/tenants/{tenant_id}/provision` | `ProvisionTenant` | `quicbaas_iam_tenant_provision` | `quicbaas.IAM.Tenant/Provision` | `tenants:create` |
 
@@ -38,8 +39,9 @@ stores none of them.
 ## Quotas, entitlements and the tenant barrier
 
 The gRPC methods belong to `quicbaas.tenant.v1.TenantBarrier`. The embedded
-transport has no key for these capabilities; an embedding host sets engine
-quotas and entitlements when it creates the tenant.
+transport has no key for these capabilities. An embedding host sets engine
+quotas and entitlements when it creates the tenant, or uses the go-qrdb tenant
+client that `Client.TenantMgmt()` returns.
 
 | Capability | REST and QUIC, under `/api/v1/tenants/{tenant_id}` | gRPC and Unix | MCP | Embedded | Permission |
 |---|---|---|---|---|---|

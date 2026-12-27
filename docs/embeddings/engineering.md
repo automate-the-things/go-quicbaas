@@ -49,7 +49,7 @@ The server takes its default provider from one of two places:
 | Condition | Source |
 |---|---|
 | `rag.enabled` is true and `rag.embedding.provider` is set | `rag.embedding.*` |
-| Otherwise | `ollama` with the values of [`ollama.*`](../ollama/engineering.md#configuration) and width 768, also when `ollama.enabled` is false |
+| Otherwise | `ollama` with the values of [`ollama.*`](../ollama/engineering.md) and width 768, also when `ollama.enabled` is false |
 
 | Key under `rag.embedding` | Default | Notes |
 |---|---|---|
@@ -72,11 +72,13 @@ The server takes its default provider from one of two places:
 - These defaults are for embeddings only. RAG checks the same block more
   strictly; see [RAG's configuration](../rag/engineering.md#configuration).
 - The cache (10000 entries, one hour, compressed), the batch size (128) and the
-  retries (3, starting at 1000 ms) are fixed.
+  retries (3, starting at 1000 ms) are fixed. Without a `rag.embedding` provider,
+  the timeout and the retries are those of `ollama.*`.
 - An `additional` entry is read only when `rag.enabled` is true. A failure to
   register one is logged and skipped.
-- A failure of the default provider's setup is logged, and the server runs
-  without embeddings.
+- When the manager cannot be built, the server logs it and runs without
+  embeddings. When only the default provider cannot be registered, the server
+  logs it and serves the `additional` providers.
 - `SetDefaultProvider` and the provider status live in memory: they are per
   server and are lost at a restart.
 
@@ -93,15 +95,17 @@ The server takes its default provider from one of two places:
 
 `ProviderDisabledError` matches `ErrProviderUnavailable`.
 
-The tenant of a call comes from the request context. Its ID has at most 128
-letters, digits, hyphens and underscores; another value is `invalid_input`.
+A call that uses the configured default provider also checks the tenant in the
+request context: its ID has at most 128 letters, digits, hyphens and
+underscores, and another value is refused.
 
 ## Metrics
 
 All names start with `quicbaas_embeddings_`: `generated_total`,
 `batch_generated_total`, `cache_hits_total`, `cache_misses_total`,
 `operation_duration_seconds`, `operation_errors_total`, `provider_errors_total`
-and `tokens_processed_total`.
+and `tokens_processed_total`. The two cache counters count single texts only, and
+`tokens_processed_total` counts batches only.
 
 ## NPU embedding provider
 
@@ -113,7 +117,8 @@ side is `pkg/embedding/npu.go`, the sidecar is `sidecar/npu-embedding/`.
 
 An NPU of this class is about as fast as a CPU for this work. The reason to use
 it is that the CPU cores and the GPU stay free. Ingest is a steady background
-load, so moving it to an idle device pays even at equal speed.
+load, so moving it to an idle device pays even at equal speed. The measured
+figures are in [the sidecar's README](../../sidecar/npu-embedding/README.md).
 
 ### Why a sidecar and not cgo
 
@@ -387,7 +392,9 @@ cfg.Secrets = resolver
 provider, err := embedding.NewNPUProvider(ctx, cfg)
 ```
 
-The defaults are 384 dimensions, 512 tokens, a batch of 64 and 30 seconds.
+The defaults of `DefaultNPUConfig` are 384 dimensions, 512 tokens, a batch of 64
+and 30 seconds. A provider from the server's configuration has a batch of 128,
+and 120 seconds unless `timeout` is set.
 
 #### Current limitation: `npu` cannot be named in configuration
 

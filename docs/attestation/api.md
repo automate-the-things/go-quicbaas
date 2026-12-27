@@ -1,6 +1,6 @@
 # Attestation — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > The capability on every transport, with permissions. Feature folder: `docs/attestation/`.
 
 The SDK entry point is `client.Security().Attestation()`. Every verb below is on
@@ -33,12 +33,15 @@ transport and needs `attestation:verify`.
 The Admin role holds `attestation:provision` and `attestation:attest`; Admin and
 Operator hold `attestation:verify`. All three are self-scoped: every verb acts on the caller's own
 tenant. No request field names a tenant, so no caller, the system tenant
-included, reaches another tenant's endorsements or reference values. A request
-with no authenticated tenant is refused with 403 / `PermissionDenied`.
+included, reaches another tenant's endorsements or reference values. A Verifier
+verb called with no authenticated tenant is refused with 403 / `PermissionDenied`.
+The embedded transport serves an in-process caller that names no tenant as the
+system tenant.
 
 ## Bodies
 
-REST and the embedded transport use JSON with byte fields base64-encoded:
+REST uses JSON with byte fields base64-encoded. The embedded transport takes the Go
+types below.
 
 ```json
 // PUT /api/v1/attestation/endorsements/ak-ca
@@ -69,9 +72,22 @@ takes `chain_pem`, `format` and `options`. The options:
 | `verify_pcrs`, `expected_pcrs` | Compare PCR values |
 | `allow_self_signed` | Accept a chain with no trust anchor. For a lab or a simulator only |
 
-With no `options`, freshness is checked and an unanchored chain is refused. The
+With no `options`, freshness is checked and an unanchored chain is refused. With
+`options`, freshness is checked only when `check_freshness` is true. The
 answer reports `valid`, `chain_valid`, `signature_valid`, `freshness_valid`,
-`pcrs_valid` and, on failure, `reason`.
+`pcrs_valid` and, on failure, `reason`. `freshness_valid` and `pcrs_valid` are true
+only when that check was made and passed. `verify-chain` answers
+`valid` and `reason`.
+
+The MCP tools take a smaller, flat set of arguments:
+
+- `quicbaas_attestation_verify`: `chain_pem` is one PEM bundle, leaf first. There is
+  no `options` object: `check_freshness` and `allow_self_signed` are arguments, and
+  `nonce` is also the expected nonce. Freshness is checked only when
+  `check_freshness` is true. The tool takes no PCR values, extra trust anchors or
+  freshness window.
+- `quicbaas_attestation_verify_chain`: `chain_pem`, `format` and `allow_self_signed`.
+- `quicbaas_attestation_attest_container`: no `nonce`.
 
 ### Endorsement kinds
 
@@ -88,8 +104,14 @@ Send exactly one of the two. A certificate must be a CA certificate. A name has
 ### Launch log
 
 `appraise-quote` also reads `launch_log` (the node measurement log of a measured
-launch) and `pcr_bank` (the bank the PCRs were quoted in, such as `sha256`). The
-result then has a `launch-log` check. Both fields are optional. No CLI flag sends them.
+launch) and `pcr_bank` (the bank the PCRs were quoted in, such as `sha256`), on
+every transport. The result then has a `launch-log` check. Both fields are optional.
+No CLI flag sends them.
+
+`launch_log` is the `measurement_log` an attested launch returned, sent back
+unchanged (MCP: the same JSON keys, with `base` and `measurement` in base64). Leave
+it out when there is no log: a REST body with an explicit empty list still gets a
+`launch-log` check.
 
 ### Answers and errors
 
@@ -98,12 +120,6 @@ MCP carries PEM as text and binary fields as base64; `pcrs` is an object of inde
 result says `verified: false`; errors are reserved for unusable requests
 (400 / `INVALID_ARGUMENT`), missing records (404 / `NOT_FOUND`) and an
 unreachable store (503 / `UNAVAILABLE`).
-
-`pcr_bank` and `launch_log` are optional on `AppraiseQuote` on every transport
-(gRPC, REST, MCP and the Go SDK). `launch_log` is the `measurement_log` an
-attested launch returned, sent back unchanged (MCP: the same JSON keys, with
-`base` and `measurement` in base64); `pcr_bank` names the bank the PCRs were
-quoted in. An empty log is the same as none.
 
 ### `reference_values` on container specs
 
@@ -120,8 +136,9 @@ reference values first; see
  "reference_values": "golden"}
 ```
 
-In Go, a host the Verifier does not verify fails with an error that unwraps to
-`ErrHostNotVerified`, and to `ErrPCRMismatch` when a PCR diverged. With no attestor
+With the built-in runtime as the attestor, a host the Verifier does not verify makes
+the call fail with an internal error (500 / `INTERNAL`). In process, that error
+unwraps to `ErrHostNotVerified`, and to `ErrPCRMismatch` when a PCR diverged. With no attestor
 on the server, the call answers unavailable (503 / `UNAVAILABLE`).
 
 The response carries `measurement_log`, the log of every launch on the node, only
@@ -151,7 +168,7 @@ Types: `sdk/go/client/attestation` (`Endorsement`, `ReferenceValues`,
 |---|---|
 | `WithContainerAttestor` | Registers the attestor behind `AttestContainer` |
 | `WithMeasuredLaunch` | Fills the same seam with the measured-launch runtime. The server refuses to start with both |
-| `WithAttestationVerifier` | Delegates the eight Verifier verbs to the given verifier on every transport |
+| `WithAttestationVerifier` | Delegates the eight Verifier verbs to the given verifier on every transport. The server refuses to start with it and `WithMeasuredLaunch` |
 
 ## Attested peers
 

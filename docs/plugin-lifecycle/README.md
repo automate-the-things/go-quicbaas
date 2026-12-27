@@ -1,7 +1,7 @@
 # Plugin lifecycle
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
-> Planned: nothing on this page is on main yet.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned: nothing on this page is on main yet. The `Release` object (`pkg/serviceplane`) and a rollout controller (`pkg/serviceplane/rollout`) exist for services; no plugin uses them.
 
 ## Scope
 

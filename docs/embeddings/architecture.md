@@ -64,8 +64,6 @@ NPU provider refuses any model except the configured one.
   about where data may be, not about speed.
 - **API keys** are literal values in the server's configuration. The file must
   be readable by the server's user only.
-- **The cache is shared by all tenants.** A cache hit shows that some tenant
-  embedded the same text before. The vector itself is the same for everyone.
 - **A disabled provider is refused, never replaced.** Vectors of another model
   would spoil an index without any error.
 

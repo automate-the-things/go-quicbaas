@@ -65,9 +65,12 @@ and enforces the modes.
 | `isolation_type` | Barrier | Storage |
 |---|---|---|
 | `prefix` (the default) | The shared system barrier | Shared; separated by key prefix |
-| `barrier` | The tenant's own, over its IAM data | Shared; needs `storage.volume_pools` |
+| `barrier` | The tenant's own, over its IAM data | Shared |
 | `volume` | The tenant's own, over all its data | The tenant's own data directory and single-node Raft host |
 | `raft` | The tenant's own | A dedicated Raft group per database |
+
+A tenant with its own barrier needs a volume pool. A server with a data
+directory has one by default.
 
 ## Tenant entitlements
 
@@ -139,8 +142,8 @@ are go-qrdb's:
 
 Each key in QuicBaaS's KMS service can carry a policy of allowed principals and
 operations. It is stored under `kms:policy:<keyID>` and checked inside the
-service, and key use is audited by `KMSKeyUseAuditLogger`. The check belongs to
-that service and is not a go-qrdb authorization decision. The `kms` row of the
+service. Each key use is reported to a `KMSKeyUseAuditLogger` when the service
+is given one. The check belongs to that service and is not a go-qrdb authorization decision. The `kms` row of the
 [SPEC](../SPEC.md) plans the removal of the whole service; key management is
 go-xkms's:
 [key management](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/architecture.md).

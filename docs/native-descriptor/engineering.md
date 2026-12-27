@@ -1,6 +1,6 @@
 # Unit and native descriptor schema
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Planned. What a service manifest holds today is under [On main](#on-main). Plan: [3533](../plans/3533.md).
 
 The schema of the service manifest and of every other native descriptor. Rows
@@ -27,12 +27,14 @@ has no envelope, and its field names differ from §3 and §4.
 | Field | Holds |
 |---|---|
 | `tenant`, `name`, `namespace` | The service. `namespace` is `default` when empty |
-| `containers` | A list of `{name, role, image}`; the role is `main`, `init` or `sidecar`, and `image` is `{reference, digest, provenance}` |
+| `containers` | A list of `{name, role, image}`; the role is `main`, `init` or `sidecar`, and `image` is `{reference, digest, provenance}`, all three required. A `main` or `sidecar` container may have the probes of §4.1 |
+| `restartPolicy` | `Always`, `OnFailure` or `Never`; `Always` when empty |
 | `env` | A list of `{name, value}` or `{name, valueFrom}` |
 | `volumes` | A list of `{name, mount_path, size_bytes}`, or a volume filled from `secret` or `parameters` |
 | `policy` | `sandbox`, `mount` and `network`, each a policy name |
 | `resources` | `milli_cpu` and `memory_bytes` |
-| `ports`, `role`, `placement`, `scale`, `rollout` | As §3 |
+| `ports` | As §3, but `protocol` is `tcp` or `udp` in lower case, and required |
+| `role`, `placement`, `scale`, `rollout` | As §3 |
 | `class` | `standard` or `broker`: the `privilegeClass` of §4 |
 
 - The launcher runs the `init`, `main` and `sidecar` containers of a unit, and
@@ -41,6 +43,8 @@ has no envelope, and its field names differ from §3 and §4.
   only to a unit of one container, on a node that measures its launches. It
   refuses secret references in `env`, secret volumes, probes and a restart
   policy.
+- A change of a parameter marked `rollOnChange` rolls the service's current
+  release again, when the service was rolled out as a signed `Release`.
 - The plane serves one replica with `ab-switch` and refuses other values of
   `scale` and `rollout`.
 - A policy name is a built-in one: `default` for `sandbox`; `ro-root` or
@@ -299,7 +303,7 @@ has one container entry, whose fields change meaning as follows.
 | `binary.path` | Required: the absolute path of the binary in the node image or the node package |
 | `binary.digest` | Required: the digest of the binary, with its algorithm identifier; the launch is refused when the file does not match |
 | `command`, `args`, `env`, `workingDir`, `resources` | As for a container |
-| `securityContext` | The capabilities, seccomp profile, uid and gid come only from the unit's signed policy; a template that asks for more than the policy grants is refused at admission |
+| `securityContext` | The capabilities, seccomp profile, uid, gid and the paths the unit sees come only from the unit's signed policy; the unit's view of the file system holds its program and those paths, read-only unless the policy says otherwise; a template that asks for more than the policy grants is refused at admission |
 | `volumeMounts`, probes | Not set; readiness and watchdog use the supervisor's notify socket |
 
 A `process` unit has no sandbox network of its own unless its policy grants
@@ -317,6 +321,22 @@ Fields of the unit template read by the supervisor (row `unit-supervision`).
 | `supervision.restartBudget` | `{count, windowSeconds}` | set by the agent | A unit that restarts more than `count` times in the window is left down and reported |
 | `supervision.watchdogSeconds` | integer | absent | When set, a unit that does not report on the notify socket within the interval is restarted |
 | `supervision.after` | list of unit names | empty | Units of the same node that must be ready first; a cycle is refused |
+| `supervision.cleanup` | list of strings | absent | The arguments with which the unit's own program is run when the unit is left down |
+| `supervision.holdsProcesses` | boolean | false | The unit may hand the agent processes to hold; refused at admission unless the signed policy allows it |
+
+The clean-up step runs under the unit's policy, one at a time, and is repeated
+with the restart backoff until it exits with success or the unit starts again.
+For a unit stopped because its value is no longer listed, the agent runs the
+step of the newest release of the unit whose value the signed set lists; while
+there is none, the unit's status is down and not cleaned.
+
+A held process belongs to a unit and is no unit. The unit passes its pidfd on
+the notify socket with a name that is unique in the unit; the agent moves it to
+a control group leaf beside the unit's, writes the name, pid and start time to
+the unit's state file, and gives the unit the names and pidfds of its held
+processes at each start. The agent does not restart, measure or list a held
+process as a unit. It ends one when its unit asks, when its unit is removed, and
+at node shutdown, when the unit is given the time to end them first.
 
 Stop, start and restart act on one unit and never on another unit or on the
 agent.
@@ -386,7 +406,7 @@ refused with a typed error naming the field.
 | `service` | string | required | A service's full name in this tenant |
 | `address` | string | `cluster` | `cluster` (a stable address in the tenant's network), `headless` (names resolve to ready instances) or `loadBalancer` |
 | `ports` | list of `{name, port, targetPort}` | every port of the service | `targetPort` names a port of the service |
-| `routes` | list of `{host, path, port}` | empty | HTTP routes by host and path prefix; `port` names a port of the service |
+| `routes` | list of `{host, path, port}` | empty | HTTP routes by host and path prefix; `port` names a port of the service; `host` is one exact name. The proxy (row `reverse-proxy`) checks no caller on a route: a route that no `workload-network` document opens to a peer outside the tenant is refused |
 
 ## 7a. Static set
 
@@ -399,7 +419,7 @@ unit template of §4. There is no second manifest type for the bootstrap set.
 
 | In the package manifest | For a static set |
 |---|---|
-| identity | The node role the set is for; the publisher is the first-party publisher |
+| identity | The node role the set is for, as the plugin id of the set; the agent starts only the id its configuration names. The publisher is the first-party publisher |
 | units | Unit templates of class `process` or `container`; a container unit's image must be present in the node image, since no registry is reachable |
 | start order | The order of the unit list; `supervision.after` also applies |
 
@@ -408,14 +428,35 @@ Rules:
 - The manifest is signed by its publisher key as the plugin manifest contract
   says and verified against the publisher key pinned in the node's measured
   configuration. A manifest that fails verification starts nothing.
-- Each static unit is measured before it starts.
-- A static unit runs under the node's identity. It receives no tenant secret
-  and no service identity before the store and the Verifier are reachable.
+- On disk the package is a directory in the OCI image layout. It holds the
+  images of its container units; every blob is read by digest.
+- The agent's configuration names the set: `static_units.path`,
+  `static_units.id` and `static_units.trust`, which is one public key or the
+  two keys of a hybrid pair. Every key given must have signed.
+- The digest of the signed manifest and the digest of the pinned keys are one
+  entry of the measurement log, written before any unit starts. Each static
+  unit is measured before it starts.
+- One refused descriptor refuses the set. Refused in a static set: a secret or
+  parameter reference, a volume claim, an image or a policy the package does
+  not hold, and more than one instance on the node. An agent whose set is
+  refused enrols and reports the reason.
+- A static unit runs under the node's identity: the node answers for it in its
+  log and its report. The unit receives no key or certificate of the node, no
+  tenant secret and no service identity before the store and the Verifier are
+  reachable. It gets its own identity when it is adopted, with no restart.
 - Once the store is reachable the controller reconciles each static unit to
   its stored manifest: an equal unit is adopted without a restart, a
-  different one is rolled out as any release is.
+  different one is rolled out as any release is; one the store has stopped, or
+  gives no instance on this node, is stopped. A static unit with no stored
+  manifest keeps running and is reported; the node stores nothing.
+- The image signature, provenance and cluster manifest checks of a launch are
+  made when the unit is adopted; until then the set's signature is the
+  approval.
 - The last applied desired state of a static unit is kept on the node, so a
-  unit that the store's reachability depends on restarts without the store.
+  unit that the store's reachability depends on restarts without the store. It
+  is kept as the signed package it came from and verified again at each start.
+  A kept package older than the one in the node image is not started, and a
+  release the pinned publisher did not sign is not kept.
 
 ## 8. Release and instance records
 
@@ -476,8 +517,8 @@ registered name switches, and the previous generation is kept for rollback.
   a YAML date is the text that was written.
 - A namespace beginning `sys-` or `ext-` in a tenant's own descriptor is
   refused.
-- A signature failure is refused before validation, with the signing errors
-  of `pkg/provenance`.
+- A signature failure is refused before validation, with a
+  `SignatureError` of `pkg/descriptor`.
 
 ## 10. Fields that are Pod specification fields
 

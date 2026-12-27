@@ -1,6 +1,6 @@
 # Audit Logging — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Implementation contract: exported surface, invariants, errors, tests. Feature folder: `docs/audit-logging/`.
 
 ## Components
@@ -37,7 +37,7 @@ Invariants:
   and stops when `Log` fails. `LogAsync` cannot report a loss.
 - An event names its tenant. Secrets, tokens and passwords never go into
   `details`.
-- Nothing deletes or rewrites a record.
+- No API deletes or rewrites a record.
 - The API converts and delegates; it holds no audit logic of its own.
 
 ## Permissions
@@ -53,8 +53,9 @@ route is in [api.md](api.md).
 
 ## Configuration
 
-The server has no audit configuration: no key turns auditing on or off, forwards
-events to syslog or a SIEM, or signs them. Forwarding means shipping the log
+No key turns auditing on or off, forwards events to syslog or a SIEM, or signs
+them. The configuration accepts `security.authorization.audit.enabled`,
+`log_denied` and `log_allowed`, but no code reads them. Forwarding means shipping the log
 file: see [Keep events for longer](user.md#keep-events-for-longer).
 
 ## Signed audit logger
@@ -67,7 +68,8 @@ program that builds one gets signatures with `AuditConfig.SignLogs` and
   (`MinAuditSignKeyLen`). The logger keeps its own sealed copy and destroys it on
   `Close`.
 - A missing key fails with `AUDIT_SIGN_KEY_REQUIRED`, a short one with
-  `AUDIT_SIGN_KEY_TOO_SHORT`.
+  `AUDIT_SIGN_KEY_TOO_SHORT`, and one written inline instead of as a credential
+  reference with `AUDIT_SIGN_KEY_INLINE`.
 - The signature is an HMAC-SHA256 over every persisted field except `signature`,
   each length-prefixed, after the version tag `quicbaas-audit-sig-v2`. Records
   signed in an earlier format do not verify.
@@ -77,7 +79,7 @@ program that builds one gets signatures with `AuditConfig.SignLogs` and
 ## Key-use records
 
 `checkKeyAuthz` (`pkg/service/kms_authz.go`) reports each allow or deny decision
-to a KMS audit logger when one is set. The server sets none, so key use is not in
+to a `KMSKeyUseAuditLogger` when one is set. The server sets none, so key use is not in
 the audit log.
 
 ## Tests
@@ -92,4 +94,5 @@ the audit log.
 ```bash
 make test-unit GO_TEST_PKGS="./pkg/iam/... ./pkg/security/..."
 make integration-test-iam
+make integration-test QUICBAAS_TEST_FILTER="-run TestIAMAudit ./test/integration/cli/..."
 ```

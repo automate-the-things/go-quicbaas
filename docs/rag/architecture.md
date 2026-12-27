@@ -26,7 +26,7 @@ step 5, on results that the caller sends.
 | `pkg/rag/ragservice` | Query and context, for every transport |
 | `pkg/rag/context` | Templates, citations, token limit |
 | `pkg/api/mcp` | The tools that index files on the server |
-| `pkg/rag` (`System`) | A pipeline with BM25, rank fusion, a query cache and a circuit breaker, for Go programs that import the package |
+| `pkg/rag` (`System`) | A pipeline with BM25, rank fusion and a circuit breaker, for Go programs that import the package |
 | `pkg/rag/indexing`, `watcher`, `chunking` | A library that watches a folder and indexes it; the server does not start it |
 | go-qrdb | Vector storage, and a second RAG service that stores whole documents |
 

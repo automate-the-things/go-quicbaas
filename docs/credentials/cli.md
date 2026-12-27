@@ -1,6 +1,6 @@
 # Credentials — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Every verb and flag, with runnable examples. Feature folder: `docs/credentials/`.
 
 `quicbaas credential` manages named credentials. Every verb calls
@@ -15,12 +15,12 @@ Certificates are issued with `quicbaas ca`, not with this command; see
 
 | Verb | SDK call | Purpose |
 |------|----------|---------|
-| `submit <name> --value <v>` | `CredentialSubmit` | Set or replace a value, with no version history |
+| `submit <name> --value <v>` | `CredentialSubmit` | Set a value, with no version history |
 | `list [--output table\|json]` | `CredentialList` | List credential names; values are never shown |
 | `rotate <name> --value <v> [--grace <dur>] [--output table\|json]` | `CredentialRotate` | Replace the value and keep the previous version for a grace period |
 | `retrieve <name> [--version N]` | `CredentialRetrieveVersion` | Print the current value, or a version still in its grace period |
 | `versions <name> [--output table\|json]` | `CredentialListVersions` | Show the current version and every version still in its grace period |
-| `delete <name>` | `CredentialDelete` | Delete the credential and its historical versions |
+| `delete <name>` | `CredentialDelete` | Delete the credential |
 | `gc <name>` | `CredentialGCExpired` | Remove the versions whose grace period has elapsed |
 
 Store, plain retrieve and the active strategy (`CredentialStore`,
@@ -54,8 +54,9 @@ quicbaas credential submit my-key --value s3cr3t
 Output: `credential "my-key" submitted`.
 
 Under the `manual` strategy, submit releases any caller waiting to retrieve
-the name. Under the `barrier` strategy the value is stored through the
-barrier. Submit keeps no previous version; use `rotate` for that.
+the name, and a name that already has a value is refused. Under the
+`barrier` strategy the value is stored through the barrier and replaces the
+current one. Submit keeps no previous version; use `rotate` for that.
 
 ## list
 
@@ -119,9 +120,12 @@ Table output, metadata only:
 
 ```
 VERSION    CURRENT   CREATED                   GRACE-UNTIL
-2          yes       2026-05-25T14:32:11Z      -
-1          no        2026-05-24T09:14:22Z      2026-05-26T14:32:11Z
+2          yes       -                         -
+1          no        2026-05-25T14:32:11Z      2026-05-26T14:32:11Z
 ```
+
+The current version has no `CREATED` time. For an earlier version, `CREATED`
+is the time of the rotation that replaced it.
 
 An empty history prints `(no versions)`.
 
@@ -132,6 +136,11 @@ quicbaas credential delete my-key
 ```
 
 Output: `credential "my-key" deleted`.
+
+Under the `manual` strategy this removes the earlier versions too. Under the
+`barrier` strategy it removes the current value only: a version still in its
+grace period stays readable with `retrieve --version` until the grace period
+ends, and a later `rotate` of the name continues the version numbers.
 
 ## gc
 
@@ -150,7 +159,9 @@ An expired version cannot be read even before `gc` removes it.
 | `CredentialNameRequiredError` | `<name>` is empty or only spaces |
 | `CredentialValueRequiredError` | `submit` or `rotate` without `--value` |
 | Not found | The name, or the version, does not exist or its grace period has elapsed |
-| Unavailable | The barrier is sealed under the `barrier` strategy |
+| Already exists | `submit` of a name that already has a value, under the `manual` strategy |
+| Invalid argument | A negative `--grace` |
+| Unavailable | The node is sealed |
 | Permission denied | The caller lacks the verb's `credentials:*` permission ([api.md](api.md)) |
 
 ## Examples
@@ -164,8 +175,8 @@ quicbaas credential rotate db-password --value "$NEW_PASSWORD" --grace 24h
 quicbaas credential gc db-password
 ```
 
-Read a value into a pipeline:
+Read a value into a shell variable:
 
 ```bash
-quicbaas credential retrieve db-password | mysql -u service -p
+DB_PASSWORD=$(quicbaas credential retrieve db-password)
 ```

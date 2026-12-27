@@ -1,9 +1,16 @@
 # QuicBaaS Performance Benchmark Suite
 
 Go benchmarks for QuicBaaS operations. The cache comparison and the gRPC
-benchmarks run against a running server. The `bench_*_test.go` files use an
-in-memory stub with a fixed delay (`setupBenchmarkServer` in `helpers.go`), so
-their results do not describe a server.
+benchmarks run against a running server. The results of the `bench_*_test.go`
+files do not describe a server:
+
+- `bench_batch_test.go`, `bench_throughput_test.go` and
+  `bench_transactions_test.go` call an in-memory stub with a fixed delay
+  (`setupBenchmarkServer` in `helpers.go`).
+- `bench_single_key_test.go`, `bench_cache_test.go` and
+  `bench_concurrent_test.go` create the stub but call no operation on it. The
+  operations are still `TODO` in the code, so the results time the loop only,
+  and counts such as cache hits are made up from the key number.
 
 ## Quick Start
 
@@ -41,7 +48,7 @@ Without a build tag:
 | `bench_transactions_test.go` | `BenchmarkTransactionLatency`, `BenchmarkTransactionConflicts`, `BenchmarkTransactionThroughput` and others |
 | `bench_cache_test.go` | `BenchmarkCacheHitRate`, `BenchmarkCacheLatencyImpact`, `BenchmarkCacheEviction`, `BenchmarkCacheTTL` and others |
 | `bench_concurrent_test.go` | `BenchmarkConcurrentReads`, `BenchmarkConcurrentWrites`, `BenchmarkConcurrentMixed`, `BenchmarkScalability` and others |
-| `bench_vector_test.go` | `BenchmarkDistanceMetrics`. Most of the others, such as `BenchmarkVectorUpsert` and `BenchmarkVectorSearch`, skip: they need a vector state machine |
+| `bench_vector_test.go` | `BenchmarkDistanceMetrics`. All the others, such as `BenchmarkVectorUpsert` and `BenchmarkVectorSearch`, skip: they need a vector state machine |
 | `observability_bench_test.go` | `BenchmarkMetricsCollection`, `BenchmarkTracingOverhead`, `BenchmarkCachePerformance` and others |
 
 With a build tag:
@@ -53,9 +60,12 @@ With a build tag:
 
 ## Cache Benchmarks
 
-`cache_vs_redis_test.go` runs the same cache operations through the QuicBaaS Go
-SDK and against Redis. The backends are a standalone Redis, a Redis Cluster and
-QuicBaaS with stale and with consistent reads.
+`cache_vs_redis_test.go` runs the same set, get and delete operations against
+QuicBaaS and against Redis. On QuicBaaS they are key-value calls of the Go SDK
+(`KV().Put`, `KV().Get`, `KV().Delete`), without the TTL that Redis gets. The
+backends are a standalone Redis, a Redis Cluster and QuicBaaS with stale and
+with consistent reads. The `Sync`, `Async` and `Batch` part of a QuicBaaS
+backend name has no effect: the client does not pass it on.
 
 ### Running Cache Benchmarks
 
@@ -98,7 +108,11 @@ The addresses are fixed in `cache_vs_redis_test.go`:
 | Redis | `localhost:6379` |
 | Redis Cluster | `localhost:7001`, `localhost:7002`, `localhost:7003` |
 
-A cache benchmark skips when its server is absent.
+A cache benchmark skips when its server is absent. The Redis benchmarks run
+`FLUSHDB` on the server at these addresses, before and after each run.
+
+The benchmarks send no credentials, so a server that requires them refuses the
+key-value calls and the benchmark fails.
 
 The QuicBaaS client uses TLS 1.3. Set `QUICBAAS_CA_FILE` to the PEM file of the
 CA that issued the server certificate. Without it, only the system's
@@ -123,11 +137,6 @@ go test -bench=. -benchmem ./test/benchmark/ > baseline.txt
 ### Run Comparison
 ```bash
 go test -bench=. -benchmem ./test/benchmark/ > new.txt
-benchcmp baseline.txt new.txt
-```
-
-Or use benchstat:
-```bash
 go install golang.org/x/perf/cmd/benchstat@latest
 benchstat baseline.txt new.txt
 ```
@@ -135,6 +144,7 @@ benchstat baseline.txt new.txt
 ## CI/CD Integration
 
 ### GitHub Actions
+An example step. It needs `benchstat` and a stored `baseline.txt`:
 ```yaml
 - name: Run Benchmarks
   run: |
@@ -146,7 +156,8 @@ benchstat baseline.txt new.txt
 ```
 
 ### Performance Regression Detection
-The benchmark suite can detect performance regressions by comparing against baseline results.
+No benchmark fails because it is slow: a missed target is only logged as a
+`WARNING`. To find a regression, compare the results with a baseline.
 
 ## Interpreting Results
 

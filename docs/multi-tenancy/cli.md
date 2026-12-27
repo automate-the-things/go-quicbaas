@@ -32,8 +32,8 @@ requires at least one of them.
 | Flag | Default | Description |
 |---|---|---|
 | `--name` | — | Display name |
-| `--max-users` | `0` on `create` | Maximum number of users; `0` is unlimited |
-| `--mfa-required` | `false` | Require MFA for all users |
+| `--max-users` | `0` on `create` | Maximum number of users, `0` for unlimited. Recorded in the tenant's settings; creating a user does not check it |
+| `--mfa-required` | `false` | Records in the tenant's settings that MFA is required for all users |
 
 `create` has no isolation flag: its tenants share the system barrier
 (`prefix`). To choose another isolation type, use the
@@ -43,7 +43,7 @@ Inherited from the `iam` group:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--output` | string | `table` | `json` prints JSON from `create`, `get`, `list` and `provision`; `yaml`, `table` and `raw` print text; any other value is refused. `update` and `delete` ignore the flag |
+| `--output` | string | `table` | `json` and `yaml` print that format from `create`, `get`, `list`, `provision` and `update`; `table` and `raw` print text; any other value is refused. `delete` ignores the flag |
 | `--yes`, `-y` | bool | `false` | Skip the prompt of `delete` |
 
 Plus the root persistent flags — `--transport`, `--address`, `--tenant`,

@@ -41,7 +41,8 @@ It answers with `embedding`, `model`, `provider`, `dimensions`, `tokens`,
 `batch` takes `items`, `provider` and `cache_bypass`. Each item needs an `id`
 and a `text`, and may have `input_type`, `source`, `language` and `metadata`.
 It answers with `results`, `success_count`, `error_count`, `total_tokens`,
-`processing_time` and `timestamp`; a failed item has an `error` in its result.
+`processing_time` and `timestamp`. An item for which the provider gave no vector
+has an `error` in its result; an error of the provider fails the whole batch.
 
 `providers/default` takes `{"provider": "npu"}`. `providers/{name}/status`
 takes `{"enabled": false}`.
@@ -49,8 +50,14 @@ takes `{"enabled": false}`.
 Limits of the answers:
 
 - `tokens` is an estimate from the length of the text.
-- The model name in provider information is always `unknown`.
-- The cache figures always report 0 for capacity and evictions.
+- `model` is always `unknown`, and `provider` repeats the request: it is empty
+  when the request names none.
+- `cache_bypass` is accepted and has no effect. `input_type`, `source`,
+  `language` and `metadata` do not change the vector.
+- `cache_hit` is always false in a batch.
+- A provider that is turned off is still listed as available.
+- The cache figures always report 0 for capacity and evictions, and false for
+  compression.
 
 ## go-qrdb's embedding service
 

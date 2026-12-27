@@ -138,7 +138,7 @@ type.
 | Dynamic secrets | — | The caller's tenant is bound (`bindCallerTenant`) and selects the store |
 | Certificate | `certificate_tenant.go` | Each certificate is bound to the tenant it was issued for, and that tenant is checked |
 | Embedding | `embedding_tenant.go` | The context's tenant is validated; the cache is not separated by tenant |
-| Object storage | `objectstorage_tenant.go` | Catalog entries carry the tenant; `objectStorageTenant` (`tenantctx.Target`) resolves it |
+| Object storage | `objectstorage_tenant.go` | Catalog keys under `tenant/{tenantID}/`; `objectStorageTenant` (`tenantctx.Target`) resolves the tenant |
 | Account, agent catalog, cost settings, spend policy | `tenant_target.go` | `targetTenantContext` (`tenantctx.Target`) |
 | IAM | — | The transports check the tenant a request names (below) |
 
@@ -154,7 +154,7 @@ tenant and is refused on the account, agent catalog, cost and spend APIs for
 any other tenant.
 
 **gRPC.** The IAM (users, roles, policies, apps, consent, impersonation,
-WebAuthn credentials), federation, project and session servers check
+WebAuthn credentials), MFA, federation, project and session servers check
 `tenant_id` with `requireCallerTenant` before the service is reached. So do
 `SubscribeSessionEvents` and `GetSessionConversation`; an omitted `tenant_id`
 on the latter reads the caller's own conversation. `PushEvents`, the fleet
@@ -167,6 +167,7 @@ daemon's ingest stream for many tenants, is not checked this way.
 |--------|---------------|------------------------------------------|
 | `Server.urlTenant` (apps, federation providers, policies, roles) | Its own tenant only; otherwise `403` | Acts in that tenant, after `authorizeTenantLift` has checked the route's permission there |
 | `Server.urlTenantData` (users and their profile, roles, GDPR, MFA, sessions, WebAuthn credentials and federation links) | Its own tenant only; otherwise `403` | `GET` and `HEAD` are refused with `403`; writes behave as `urlTenant` |
+| `Server.urlTenantDataOut` (generate MFA backup codes, request a data export, create a session for a user) | Its own tenant only; otherwise `403` | Refused with `403` |
 
 `authorizeTenantLift` fails closed: `403` when the route carries no permission,
 `503` when no authorizer is configured, `401` without an identity.
@@ -189,11 +190,11 @@ for ids that exist elsewhere.
 
 | Verbs | Lookup | Transports |
 |-------|--------|------------|
-| App get, update, delete, rotate secret | `AppManager.*InTenant` (`pkg/iam/oidc_app.go`) | REST, gRPC, service layer, embedded (get, delete) |
-| MFA enrollment complete and cancel, challenge verify | `MFAManager` takes the user and tenant (`pkg/iam/mfa.go`) | REST, gRPC, MCP |
+| App get, update, delete, rotate secret | `AppManager.*InTenant` (`pkg/iam/oidc_app.go`) | REST, gRPC, service layer, embedded |
+| MFA enrollment complete and cancel, challenge verify | `MFAManager` takes the user and tenant (`pkg/iam/mfa.go`) | REST, gRPC, MCP; embedded (enrollment complete only) |
 
-REST binds an MFA record to both the URL's user and its tenant. The gRPC and
-MCP MFA requests carry no user id, so those transports bind the caller's
+REST binds an MFA record to both the URL's user and its tenant. The gRPC,
+MCP and embedded requests carry no user id, so those transports bind the caller's
 tenant only. The service layer's app verbs take the tenant from
 `tenantctx.Target`, and a context with no tenant is refused.
 
@@ -207,8 +208,9 @@ refused before the manager is reached, and the system tenant gets no lift.
 | Verbs | Check | Transports |
 |-------|-------|------------|
 | App register and list | `tenantctx.Target` | service layer (MCP, QUIC), embedded |
-| App get and delete | `tenantctx.Target`, then the `InTenant` lookup | embedded |
-| MFA begin enrollment, status, disable, begin challenge, backup codes | `tenantctx.Target` (MCP `mfaTenant`), `requireCallerTenant` (gRPC) | MCP, gRPC |
+| App get, update, delete, rotate secret | `tenantctx.Target`, then the `InTenant` lookup | embedded |
+| MFA begin enrollment, status, disable, backup codes | `tenantctx.Target` (MCP `mfaTenant`), `requireCallerTenant` (gRPC) | MCP, gRPC, embedded |
+| MFA begin challenge | The same | MCP, gRPC |
 
 gRPC `VerifyCode` takes the same check. The embedded transport resolves the
 tenant from the call's binding (`inProcessTenant`): a host that names a

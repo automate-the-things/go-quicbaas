@@ -3,8 +3,11 @@
 > **Status: REFERENCE** · Last verified: 2026-12-25
 > What the public release of this repository ships.
 
-This repository ships publicly: a module zip, a release tarball, two container
-images, and a web UI built from this tree and embedded in the binary. Everything
+This repository ships publicly: the Go module, the source archive of a tag, the
+`quicbaasd` and `quicbaas` binaries (with FIPS builds for Linux) and their
+checksums, the TypeScript SDK and protobuf archives, the `quicbaasd` and
+`quicbaas` container images, a software-factory worker image, and a web UI built
+from this tree and embedded in the binary. Everything
 tracked here is published except the private development workflow, which
 `.gitattributes` excludes (below). This page is the rule that keeps that true,
 and the gates that enforce it.
@@ -29,7 +32,18 @@ receives as the `RELEASABILITY_PATTERNS` secret: one `class<TAB>regex` line per
 rule, with an optional `/i` suffix on the class for a case-insensitive rule.
 The CI step "Releasability (private patterns)" greps the tracked tree with it,
 and `pkg/labstrings` reads the same variable when it is set. Without it,
-`TestTheTrackedTreeIsPubliclyReleasable` skips and says so.
+`TestTheTrackedTreeIsPubliclyReleasable` skips and says so; the CI step fails on
+a push to `main` and passes with a notice on any other run.
+
+The two readers differ:
+
+| | `pkg/labstrings` | CI step |
+|---|---|---|
+| Files | Published files, except binary files and files over 32 MiB | The whole tracked tree, agent files included |
+| Classes | All six | All but `owner-account`, which it refuses as an unknown class |
+| Case | Insensitive only with `/i` | Always insensitive |
+| Inline waiver | On the line or the line above | On the line only |
+| `DefaultAllowList` | Applied | Not read |
 
 The configuration of a private deployment belongs in a private repository, not
 here.
@@ -78,8 +92,8 @@ release commit) for the exclusion to hold there.
 
 ## The gate
 
-`pkg/labstrings` scans every published file (`PublishedFiles`) and reports each line
-carrying a value in one of those classes. It runs as
+`pkg/labstrings` scans the published files (`PublishedFiles`), skipping binary
+files and files over 32 MiB, and reports each line carrying a value in one of those classes. It runs as
 `TestTheTrackedTreeIsPubliclyReleasable`, so `make test` runs it whenever
 `RELEASABILITY_PATTERNS` is set — there is no target to remember and no target
 list it can fall off. Without the variable the test skips, and the CI step
@@ -88,7 +102,7 @@ it works on a tree that does not compile and covers Markdown, YAML, Dockerfiles,
 shell, Python and minified JavaScript as readily as Go.
 
 ```
-RELEASABILITY_PATTERNS="$(cat <private pattern file>)" go test ./pkg/labstrings/   # the gate, ~1s
+RELEASABILITY_PATTERNS="$(cat <private pattern file>)" go test ./pkg/labstrings/   # the gate
 ```
 
 A failure names the file, the line, the class and what to use instead, never
@@ -101,23 +115,24 @@ A waiver is for a line whose purpose is the value itself, such as the gate's
 own patterns. A line that merely mentions a fleet value is rewritten instead.
 
 Preferred — an **inline waiver**, in the file's own comment syntax, on the
-offending line or the line immediately above it:
+offending line or the line immediately above it. The CI step honours it only on
+the offending line, so put it there where the syntax allows:
 
 ```go
 Expr: regexp.MustCompile(`...`), // lab-string-ok: the pattern this gate matches on
 ```
 
 The reason is what makes it a waiver; `lab-string-ok:` with nothing after it is
-not one. This is the same mechanism `scripts/localkeygen` and
-`scripts/codedsentinel` use, and for the same reason: the justification belongs
+not one. `scripts/localkeygen` and `scripts/codedsentinel` use the same mechanism
+with their own markers (`local-keygen-ok:`, `coded-sentinel-ok:`), and for the same reason: the justification belongs
 next to the value it explains.
 
 Second — an entry in `DefaultAllowList` (`pkg/labstrings/allowlist.go`), for a
 whole tree or for a file that cannot carry a comment (minified bundle, captured
 log, JSON). Each entry names the classes it accepts and why; an entry with no
 reason fails the gate rather than widening it. The list is meant to shrink: what
-is in it today is the gate's own fixtures, the frontend test fixtures, or a file
-another change owns.
+is in it today is the gate's own tests, `scripts/e2e-remote-agent.sh` and
+`scripts/verify-api-shapes.sh`.
 
 ### Adding a fleet value to the rule set
 
@@ -127,9 +142,11 @@ package works out each rule's sieve literal from the regexp itself, and a rule
 with no literal every match must contain is run against every file, so a new
 rule never blinds itself.
 
-## Before tagging: assemble the changelog
+## Before tagging by hand: assemble the changelog
 
 Pull requests add `changelog.d/<issue>-<slug>.md` fragments and never edit
-`CHANGELOG.md`. Before tagging, run `make changelog VERSION=vX.Y.Z`, which folds
+`CHANGELOG.md`. The automatic `-alpha` tags that
+`.github/workflows/release-on-push.yml` puts on `main` do not assemble them.
+Before tagging a release by hand, run `make changelog VERSION=vX.Y.Z`, which folds
 every fragment into a new `## [X.Y.Z] - <date>` section and empties
 `changelog.d`, and commit the result; the tag goes on that commit.

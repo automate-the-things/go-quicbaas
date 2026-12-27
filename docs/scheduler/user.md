@@ -121,7 +121,7 @@ changed later.
 | Work was done twice | The run failed or was cut short by a server shutdown, and was repeated. Make the handler safe to run again. |
 | A one-shot job stays `running`, then fails | Its handler starts with `remote:` and no worker reported a result before the timeout. |
 | `job create` is denied for a handler name | The handler is one of the platform's own. |
-| `job get` says not found for a name you can see | You passed the job **name**; every verb after `create` takes the **id** from `job list`. |
+| `job get` says `invalid job ID format` | You passed the job **name**; every verb after `create` takes the **id** from `job list`. |
 | History is empty for a job that has clearly run | History is per job id. If the job was deleted and recreated, the new id has its own, empty, history. |
 | `--transport quic` cannot connect | HTTP/3 uses the REST port over UDP and needs TLS. See [the multi-protocol API](../multiprotocol-api/architecture.md). |
 
@@ -131,7 +131,8 @@ changed later.
   no shell and no container. Agent work runs through the
   [software factory](../software-factory/user.md).
 - **It is not a workflow engine.** No job waits for another. A
-  failed run is retried up to the job's `--max-retries`.
+  failed run is repeated until the firing has had `--max-retries` runs, the
+  first one included.
 
 ## Placing workloads
 

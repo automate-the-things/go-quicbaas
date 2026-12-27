@@ -1,6 +1,6 @@
 # Attestation — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Build, test and operate. Feature folder: `docs/attestation/`.
 
 ## Tests
@@ -22,7 +22,7 @@ double. `attestationtest.MemoryStore` is the in-memory `AttestationStore`.
 | SDK transports (what the server received) | `sdk/go/transport/{grpc,rest,mcp,unix}/…verifier…_test.go` |
 | CLI (real SDK client, embedded transport, real Verifier) | `cmd/quicbaas/attestation_test.go` |
 | Integration, every transport, live server | `test/integration/cli/attestation_verifier_test.go` |
-| Integration, measured launch | `test/integration/cli/attestation_measured_launch_test.go` |
+| Integration, launch-signer endorsements and golden-values import | `test/integration/cli/attestation_measured_launch_test.go` |
 | Attested-peer aliases | `sdk/go/xkms/peer_reexport_test.go`, `peer_devid_reexport_test.go` |
 
 ```bash
@@ -34,9 +34,10 @@ make integration-test-attestation   # devcontainer
 
 ## Operating notes
 
-- Install the `ak-root` endorsement for the CA that issues attestation-key
-  certificates and a `reference-signer` for each reference-value provider
-  before publishing reference values; until then `PutReferenceValues` refuses.
+- Store a `reference-signer` endorsement for each reference-value provider before
+  publishing its reference values; until then `PutReferenceValues` refuses. Store the
+  `ak-root` endorsement for the CA that issues attestation-key certificates before
+  appraising; until then the `ak-certificate` check reports `absent`.
 - Reference values are checked against the current endorsements at every
   appraisal: rotating a provider's CA means storing the new endorsement before
   deleting the old one.

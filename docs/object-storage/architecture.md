@@ -82,8 +82,8 @@ A health check lists a prefix that does not exist, with a 5 second limit.
 ### Put
 
 1. Bind the tenant and scope the key.
-2. Choose the backend: the request's target backend, else the primary backend.
-3. Check the tenant's quotas.
+2. Check the tenant's quotas.
+3. Choose the backend: the request's target backend, else the primary backend.
 4. Compute the SHA-256 checksum and compare it with the client's, if given.
 5. Write the bytes to the backend under a generated reference.
 6. Write the catalog entry. If that fails and certainly did not commit, the
@@ -115,8 +115,8 @@ These run inside the request, whatever the request says about being synchronous.
 |---|---|
 | Replicate | Copies to each target that lacks the object. Status is `completed`, or `partial` when a target failed |
 | Migrate | Replicates to one backend, makes it primary, and deletes the source copy when asked |
-| Archive | Copies to `target_store`, marks the object archived, and deletes the primary copy when asked. The target store is required in practice: no default can be configured |
-| Restore | Copies to the target or the primary backend and marks the object active |
+| Archive | Copies to `target_store`, marks the object archived, and deletes the primary copy when asked. The entry keeps the deleted copy as its primary, so the object can then be neither read nor restored. The result of the copy is not checked first. The target store is required in practice: no default can be configured |
+| Restore | Copies from the entry's primary store to the target or the primary backend and marks the object active. Refused when the object is not archived |
 | Verify | Reads every copy and compares size and checksum. It reports a mismatch and never repairs it; use the admin repair operation |
 
 ## Policies

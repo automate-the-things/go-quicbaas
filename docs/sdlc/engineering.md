@@ -575,6 +575,10 @@ The same map also refuses the removed
 | `sdlc.agent_config_dir` | `orchestration.agent_config_dir` — the ONE knob; the engine puts it on every session it spawns (`JobLifecyclePolicy.AgentConfigDir`) |
 | `sdlc.worktree_root`, `sdlc.companions` | nothing; the daemon does no clone, copy or worktree. The worker's container clones the project and the project's `context_repos` itself — see [Autonomous projects](../orchestration/engineering.md#autonomous-projects) |
 
+The binding's retired `merge_train` setting is not refused: a stored binding or
+a client that still carries it is read without error, and the field is dropped
+on the next write.
+
 ### The worker image
 
 The worker's [Agent](../software-factory/engineering.md#agents) names the container image the job's one worker
@@ -1192,7 +1196,7 @@ Triage decides which open issues are ready to be worked and marks them. The
 
 The charter is `pkg/sdlc/prompts/triage.md`; `triage_prompt_append` adds a
 project's own text after it. How a job runner works is in
-[the job runners](../orchestration/engineering.md).
+[the job runners](../orchestration/engineering.md#job-runners).
 
 ### The verdicts
 

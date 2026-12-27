@@ -29,7 +29,7 @@ Hop guards:
   Encrypt, decrypt, rewrap, rotate and retire also carry the secret-hop
   guard: their only allowed hop is the configured https origin, and no
   redirect is followed. A refusal is a non-retryable `CodeForbidden` error,
-  and nothing reaches the network.
+  and nothing is sent on the refused hop.
 - **MCP** (`sdk/go/transport/mcp/qrdb_dek_client.go`): every verb sends the
   platform bearer, on the session's initialize too, so every verb refuses a
   non-https endpoint before the session starts, and every hop of its
@@ -49,8 +49,9 @@ sends eleven methods to the service `quicbaas.DEK`. No transport serves them
 transport's `quicbaas.DEK/*` and `quicbaas.KMS/*DEK` routes are retired, and no
 capabilities report advertises the `dek` family (see [api.md](api.md)). Over the
 embedded transport the client answers unknown method. `Security().DEK()` is
-retired next. The store itself, in `pkg/service/kms.go`, stays until the owner
-decides to remove it.
+retired next. The store itself, in `pkg/service/kms.go`, stays until go-qrdb
+serves the safety interlock too; its removal is approved for then
+([SPEC.md](../SPEC.md)).
 
 | Method | Purpose |
 |---|---|
@@ -78,7 +79,7 @@ tracker (`pkg/service/aead_safety.go`); `ClearDEKSafety` drops the per-DEK
 bound back to the default.
 
 - Each use counted against the DEK (`RecordDEKEncrypt`) counts against the
-  bound. Past the warning percentage a warning is logged; the use that
+  bound. From the warning percentage on, each use logs a warning; the use that
   reaches the bound is refused with an AEAD safety limit error, and every
   later use is refused too.
 - **Rotation is the remedy, not one of the guarded uses.** `RotateDEK` gives a

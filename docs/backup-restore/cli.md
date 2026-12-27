@@ -24,10 +24,9 @@ quicbaas backup status <backup-id>
 The global `--transport` flag (default `unix`; also `grpc`, `rest`, `quic`,
 `mcp`, `embedded`) picks how the verbs reach the node.
 
-| Verb | `grpc` | `rest`, `quic` | `unix` (default) | `mcp` |
-|---|---|---|---|---|
-| `create`, `list`, `restore` | placeholder | yes | yes | yes |
-| `delete`, `verify`, `status` | placeholder | yes | yes | yes |
+| Verb | `grpc` | `rest`, `quic` | `unix` (default) | `mcp` | `embedded` |
+|---|---|---|---|---|---|
+| `create`, `list`, `restore`, `delete`, `verify`, `status` | placeholder | yes | yes | yes | yes |
 
 On `grpc` every verb returns a placeholder answer and sends nothing to the node.
 No backup is made.
@@ -82,8 +81,11 @@ quicbaas backup create <name> [flags]
 The CLI rejects an unknown compression or encryption name, and `aes256`
 without a 32-byte `--encrypt-key`. The node then creates the backup with its
 configured compression and encryption, not the flags. Only `mcp` sends
-`--incremental`, and the node ignores it (`MISSING`): over `mcp`, `rest`, `quic`
-and `unix` the node creates a full backup. Over `grpc` it creates none.
+`--incremental`, and the node ignores it (`MISSING`). Over `mcp`, `rest`, `quic`
+and `embedded` the node reads the type from the backup name: the name
+`incremental` labels the backup incremental, any other name makes it full. Over
+`unix` every backup is full. The content is the whole store in each case. The
+name itself is not stored. Over `grpc` no backup is created.
 
 ```bash
 quicbaas backup create nightly
@@ -98,7 +100,7 @@ quicbaas backup list [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--limit` | int | `100` | Maximum number of backups to list |
+| `--limit` | int | `100` | Maximum number of backups to list; only `mcp` and `embedded` send it, the other transports list up to 100 |
 | `--storage-path` | string | `/var/lib/quicbaas/backups` | Shown in the output |
 
 ### backup restore
@@ -149,7 +151,8 @@ quicbaas backup status [backup-id] [flags]
 ```
 
 With a backup ID, the CLI verifies that backup and prints its details. Without
-one, it lists up to ten backups and prints the first one as completed.
+one, it lists the backups and prints the first one as completed. The list is in order
+of backup ID, not of time, so the first one need not be the newest.
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -158,18 +161,18 @@ one, it lists up to ten backups and prints the first one as completed.
 ## Server configuration
 
 The node's `backup` section sets how backups are written. Every key except
-`timeout` can also be set with `QUICBAAS_BACKUP_<KEY>`, for example
+`encryption_key` can also be set with `QUICBAAS_BACKUP_<KEY>`, for example
 `QUICBAAS_BACKUP_ENABLED`.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `backup.enabled` | `false` | Set `true` to start the backup manager. With `false`, every backup call fails. |
-| `backup.storage_backend` | `local` | Backup store backend (`local`, `s3`, `gcs`, `azure`, `minio`) |
+| `backup.storage_backend` | `local` | Backup store backend (`local`, `s3`, `gcs`, `azure`, `minio`). The section has no key for a bucket, container, region, endpoint or credential, and the node passes only a path and the prefix `backups` to the store. |
 | `backup.default_compression` | `zstd` | `none`, `gzip` or `zstd`; any other value means `zstd` |
 | `backup.default_encryption` | `aes-256-gcm` | `none` or `aes-256-gcm`. With no `encryption_key`, the node logs a warning and writes unencrypted backups. |
 | `backup.encryption_key` | — | 32-byte key, base64 or raw. With `aes-256-gcm` and a key of another length, the server does not start. |
-| `backup.work_dir` | `<storage.data_dir>/backups` and `<storage.data_dir>/backup-work` | Backup store path and work directory |
-| `backup.timeout` | `30m` | Timeout of one backup operation |
+| `backup.work_dir` | — | Backup store path and work directory. When it is not set, the store path is `<storage.data_dir>/backups` and the work directory `<storage.data_dir>/backup-work`. |
+| `backup.timeout` | `30m` | Timeout of a scheduled backup. The node runs none, so the key has no effect. |
 
 The node has no scheduled-backup configuration. To take backups on a
 schedule, run `quicbaas backup create` from cron or another scheduler.

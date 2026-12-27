@@ -14,17 +14,18 @@ REST, gRPC and MCP handlers call. `BarrierService` implements it over go-qrdb's
 
 go-quicbaas has no `pkg/seal` and no `pkg/barrier`. Key hierarchy, share
 handling and storage encryption are in go-qrdb's
-[seal documentation](https://github.com/automate-the-things/go-qrdb/blob/main/docs/seal/README.md).
+[seal documentation](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/seal/README.md).
 
 ## Invariants
 
-- Two concurrent initialise calls on one node cannot both pass the first-use
-  checks: they are serialised.
+- Two concurrent initialise calls through the facade cannot both pass its
+  first-use checks on one node: they are serialised.
 - Checks that need the barrier status fail closed when there is none.
-- A handler registers the wipe of a credential before it decodes the body, so a
+- A QuicBaaS REST handler registers the wipe of a credential before it decodes the body, so a
   later decode error does not leave the credential behind.
 - `UnaryBarrierSealSOPINInterceptor` (`pkg/api/grpc`) applies the seal PIN check
-  to go-qrdb's own `BarrierSeal` method, with the same function the facade uses
+  to go-qrdb's own `BarrierSeal`, `BarrierRekey` and `BarrierRecoveryGenerate`
+  methods, with the same function the facade uses
   (`service.VerifyBarrierSealSOPIN`).
 - The go-xkms module's barrier and init routes are excluded from the shared REST
   router (`apimodule.XKMSRouteExclusions`).
@@ -45,11 +46,11 @@ handling and storage encryption are in go-qrdb's
 
 | Key | Default | Meaning |
 |---|---|---|
-| `seal.enabled` | `false` | Encrypt at rest |
+| `seal.enabled` | `false` | Encrypt at rest. A strategy other than `none` that `quicbaasd init` recorded also turns it on, unless `seal.strategy` is set |
 | `seal.strategy` | `passphrase` | See below |
 | `seal.threshold` | `2` | Shamir shares needed |
 | `seal.total_shares` | `3` | Shamir shares made |
-| `seal.barrier_dir` | `barrier` in the data directory | Where the barrier state is kept |
+| `seal.barrier_dir` | | Used only when `storage.data_dir` is empty: the embedded node's data directory is then taken from it |
 | `seal.awskms`, `seal.gcpkms`, `seal.azurekv`, `seal.vault`, `seal.tpm2`, `seal.pkcs11` | | Settings of one backend (`pkg/config/seal_backends.go`) |
 | `server.sealed_bind_host` | `127.0.0.1` | Address of the listeners while sealed |
 
@@ -87,16 +88,19 @@ where each subsystem's keys are *stored* — the seal protects the root key, the
 | `shamir` | Shamir M-of-N split of the root key. |
 | `tpm2` | Root key sealed under the TPM SRK hierarchy (provisions at boot when named explicitly). |
 | `pkcs11` / `awskms` / `gcpkms` / `azurekv` / `vault` | HSM- / cloud-KMS-backed seal. |
-| `auto` | **Sentinel**: hardware-prefer. Uses a TPM2 seal **only** when a provisioned, seal-capable TPM is reachable; otherwise falls back to the software `passphrase` strategy. With the TPM the node initialises and unseals with no person; without it a daemon starts sealed and is unsealed over the API. A strategy that `quicbaasd init` recorded wins over the detection. Never provisions, never stalls boot. |
+| `auto` | **Sentinel**: hardware-prefer. Uses a TPM2 seal **only** when a provisioned, seal-capable TPM is reachable; otherwise falls back to the software `passphrase` strategy. With the TPM the node initialises and unseals with no person; without it a daemon starts sealed and is unsealed over the API. Never provisions, never stalls boot. |
 
 ```yaml
 seal:
   strategy: auto   # passphrase | none | shamir | tpm2 | pkcs11 | awskms | gcpkms | azurekv | vault | auto
 ```
 
-The `auto` decision is made by the same `BackendResolver` /
-`buildHardwareSealStrategies` hardware probe that backs the `crypto:` block
-(`pkg/server/seal_autodetect.go`): the TPM is opened **exactly once**, non-
+A `seal.strategy` in the configuration file or the environment, `auto` included,
+wins over the strategy that `quicbaasd init` recorded in the data directory.
+With the key unset the recorded strategy applies (`pkg/server/init_marker.go`).
+
+The `auto` decision is made in `buildHardwareSealStrategies` with go-xkms's
+`BuildBestSealStrategy` (`pkg/server/seal_autodetect.go`): the TPM is opened **exactly once**, non-
 provisioning and time-bounded (3s); a fresh, inaccessible, or non-seal-capable
 TPM falls back to software cleanly. The empty string and `passphrase` are returned
 unchanged — only the explicit `auto` sentinel triggers detection, so the default
@@ -114,7 +118,9 @@ build tag of the same name.
 
 A daemon that is sealed at start, with nothing to unseal itself, serves only the
 allowlist: barrier status, initialise and unseal, the share and recovery unseal
-calls, root token, the init ceremony and health. Anything else gets
+calls, root token, officer registration and share claims, the init ceremony,
+the trust bootstrap routes (`/v1/bootstrap/`), the cluster secret route and
+health. Anything else gets
 `503 {"error":"barrier sealed","code":"SEALED"}` on REST, `Unavailable` on gRPC
 and an error on MCP. After an unseal the boot completes. A seal later narrows
 every transport to the same allowlist, without a restart.
@@ -160,8 +166,9 @@ them from one derivation:
      ceremony state.
    - `ScopePreOperational` — the ceremony claim handshakes
      (`claim-cert/begin|complete`, `officer-share/begin|complete`,
-     `claim-share/begin|complete`) and the read-only `ceremony/status` probe.
-     These authenticate the caller against material submitted at enrollment (a
+     `claim-share/begin|complete`), the registration of officers and recovery
+     officers, and the read-only `ceremony/status` probe.
+     The handshakes authenticate the caller against material submitted at enrollment (a
      nonce signed by the key in the officer's CSR, or the mTLS thumbprint
      recorded for that officer) rather than against an account that does not
      exist yet — which is why they may skip ACCOUNT authentication at all, but
@@ -223,7 +230,7 @@ the embedded node, for the system barrier or for one tenant's. `mechanism` is
 | `awskms`, `vault` | `TestAWSKMSSealRoundTrip`, `TestVaultSealRoundTrip` | `make integration-test-seal` |
 | `tpm2`, `pkcs11` | `TestTPM2SealRoundTrip`, `TestPKCS11SealRoundTrip` | `make integration-test-seal-hardware` |
 | Tenant barrier | `test/integration/tenantbarrier` | `make integration-test-tenantbarrier` |
-| CLI verbs | `test/integration/cli/barrier_test.go` | |
+| CLI verbs | `test/integration/cli/barrier_test.go` | `make integration-test-barrier` |
 
 `gcpkms` and `azurekv` have no integration test. The REST wire format is tested
 in `pkg/api/rest/handlers_barrier_wire_test.go`.

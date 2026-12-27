@@ -37,8 +37,11 @@ addresses. The SDK `RemoveNode` request names no shard, so the client sends
 shard 0, which the server refuses; call the REST, gRPC or MCP form with a shard
 ID instead.
 
-`GET /api/v1/cluster/leader` returns the leader without a shard ID in the path.
-`POST /api/v1/cluster/secret` (`admin:add_member`) is REST only.
+`GET /api/v1/cluster/leader` (`admin:status`) takes no shard ID: it returns one
+node that leads a shard, or 503 when no node does.
+`POST /api/v1/cluster/secret` (`admin:add_member`) is REST only, and is served
+only when the cluster CA key strategy delivers material after enrollment
+(`tpm-kek`).
 
 ### Operations — `sdk/go/client/operations`
 
@@ -51,8 +54,8 @@ ID instead.
 | Upgrade node | `POST /api/v1/cluster/upgrade/` | `UpgradeNode` | as REST | `quicbaas_upgrade_node` | `UpgradeNode` | `admin:drain` |
 | Upgrade status | `GET /api/v1/cluster/upgrade/status` | `GetUpgradeStatus` | as REST | MISSING | `GetUpgradeStatus` | `admin:status` |
 
-The SDK `Operations` client works over gRPC, Unix and embedded. Its REST
-transport builds `/api/v1/operations/...` paths, which the server does not
+The SDK `Operations` client works over gRPC, Unix and embedded. Its REST and
+QUIC transports build `/api/v1/operations/...` paths, which the server does not
 serve, and its MCP transport calls tool names the server does not have, such as
 `quicbaas_migratedata` for `quicbaas_migrate_data`.
 
@@ -67,8 +70,9 @@ serve, and its MCP transport calls tool names the server does not have, such as
 | Create shard | Checks the request, then answers not implemented. |
 | Start rebalance | Returns an operation ID. No data moves. |
 | Rebalance plan | Returns the present shard count as the target. Computes no moves. |
-| Rebalance status | Over REST without an operation ID: `not_running`. With an operation ID: not found. |
-| Migrate, upgrade over REST | Check the request and answer 202 `started`. Nothing runs, and the status routes report no operation. |
+| Rebalance status | With an operation ID: not found. Without one: `not_running` over REST, refused on the other transports. |
+| Migrate, upgrade over REST | Check the request and answer 202 `started`. Nothing runs: the migration status is always `not_found`, the upgrade status always `not_running`. |
+| Cancel migration | Answers `cancelled: true` for any operation ID. Nothing was running. |
 | Migrate, upgrade on other transports | Record an in-memory job with status `initiated` that never advances and is lost on restart. |
 
 ## Member identity
@@ -86,7 +90,7 @@ route takes `replacement_node_id`, `replacement_address` and
 These accessors return go-qrdb's own clients over the lazily built qrdb
 sub-client, the one `SealStore` and `TenantMgmt` use. QuicBaaS adds no logic
 between the caller and go-qrdb. The types are aliases declared in
-`sdk/go/qrdb_cluster.go`.
+`sdk/go/qrdb_cluster.go`, `sdk/go/qrdb.go` and `sdk/go/qrdbcluster`.
 
 | Accessor | go-qrdb type | REST / QUIC / MCP | gRPC / Unix | Embedded (`WithEmbeddedQRDB`) |
 |---|---|---|---|---|
@@ -106,8 +110,6 @@ between the caller and go-qrdb. The types are aliases declared in
   process, so `WithAuthToken` neither rides them nor causes a refusal.
 - `TransportEmbedded` without `WithEmbeddedQRDB` fails all three accessors with
   an InvalidInput error.
-- Membership managers are built over a network transport, or on the node
-  itself.
 
 ## Route ownership on a composed node
 

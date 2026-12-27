@@ -1,12 +1,23 @@
 # Secrets — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Configuration, config-value resolution, invariants and errors of the secrets
 > engine.
 
 ## Configuration
 
-The `secrets` block (`pkg/config/secrets.go`). The server does not apply
+### The seal is required
+
+The secrets manager refuses to store, read or list a secret unless the node has
+a barrier and `seal.strategy` is neither empty nor `none`. Set
+`seal.enabled: true` and a real strategy, for example the ones in the go-qrdb
+seal documentation; there is no switch to turn the check off. The server logs a
+warning at start when secrets will be refused. The error and the calls that
+still work are in [api.md](api.md#errors).
+
+### The `secrets` block
+
+The block is `SecretsConfig` in `pkg/config/secrets.go`. The server does not apply
 `DefaultSecretsConfig`; the defaults that it loads are in
 `pkg/config/defaults.go`. An example with every key set:
 
@@ -31,14 +42,12 @@ secrets:
 | `secrets.versioning.max_versions` | `0` | The manager prunes each secret to this many versions; 0 or a negative value keeps every version. It applies whatever `versioning.enabled` says, because every write is versioned. |
 | `secrets.enabled` | `true` | None: the engine runs whenever it is compiled into the binary. |
 | `secrets.raft.shard_id`, `secrets.raft.replica_count` | `0`, `0` | None: secrets live on the embedded go-qrdb node. |
-| `secrets.encryption.default_key_id` | (empty) | None found. |
+| `secrets.encryption.default_key_id` | (empty) | None. |
 | `secrets.versioning.enabled` | `true` | None. |
-| `secrets.soft_delete.enabled`, `secrets.soft_delete.retention_days` | `true`, `0` | None found. |
+| `secrets.soft_delete.enabled`, `secrets.soft_delete.retention_days` | `true`, `0` | None: a soft-deleted secret is kept until it is destroyed. |
 
-DISAGREEMENT: `pkg/config/secrets.go` declares `enabled`, `raft`,
-`encryption.default_key_id`, `versioning.enabled` and `soft_delete`, but the
-server reads only `versioning.max_versions` (`secretsMaxVersions` in
-`pkg/server/lifecycle.go`).
+Of this block the server reads only `versioning.max_versions`
+(`secretsMaxVersions` in `pkg/server/lifecycle.go`).
 
 No environment variable is specific to secrets. A key the config file names
 can be overridden with `QUICBAAS_` and the key in capitals, with `.` written
@@ -61,11 +70,11 @@ registers these schemes:
 
 | Scheme | Resolver | Resolves from |
 |---|---|---|
-| `credential://` | go-qrdb `NewCredentialResolver` | go-qrdb's credential store |
+| `credential://` | go-qrdb `NewCredentialResolver` | go-qrdb's credential store: the caller's tenant's, or the system store for a system caller. Registered when the node has a credential service |
 | `kms://path/to/secret` | `LocalKMSResolver` | this server's secrets store |
 | `remote-kms://host:port/path` | `RemoteKMSResolver` | another QuicBaaS server; timeout `DefaultRemoteKMSTimeout` (30s), set with `WithTimeout` |
 
-DISAGREEMENT: the server registers `RemoteKMSResolver` with a nil client
+The server registers `RemoteKMSResolver` without a client
 (`pkg/server/secret_registry.go`), so every `remote-kms://` value in the
 server's config fails with "remote secrets client is nil".
 
@@ -109,7 +118,8 @@ reading a secret that does not exist yet.
   `spec_encoding` in its metadata and keeps the value under the data key
   `value`.
 - A request whose spec differs from the stored one fails with
-  `ErrSecretSpecMismatch`, and the stored value is not returned.
+  `ErrSecretSpecMismatch`, and the stored value is not returned. A path that
+  holds a secret Ensure did not generate is refused too.
 - Of concurrent callers, exactly one gets `generated: true`; all get the same
   bytes.
 - `MaxSpecLength` (4096) bounds the length used when a generated secret is
@@ -126,16 +136,16 @@ init container or sidecar (flags in [cli.md](cli.md#quicbaas-secrets)):
 initContainers:
   - name: fetch-secrets
     command: ["quicbaas", "secrets", "fetch", "apps/myapp/", "--output-dir", "/secrets"]
-    env:
-      - name: QUICBAAS_TOKEN
-        valueFrom:
-          secretKeyRef: {name: quicbaas-credentials, key: token}
     volumeMounts:
       - {name: secrets, mountPath: /secrets}
 volumes:
   - name: secrets
     emptyDir: {medium: Memory}
 ```
+
+The container also needs the server's address (`--transport` and `--address`)
+and a stored `quicbaas auth login` session; the command reads no token from the
+environment.
 
 ## Tests
 

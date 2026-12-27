@@ -211,9 +211,10 @@ exposes it. Its place in the design is in
 
 **Certificate enrollment, not a bootstrap token.** A pre-shared token must be
 generated, transported, stored on the node and revoked; each step is a
-secret in a place it should not be. The deploy already holds the CA, so it
-has the CA sign a CSR for a key generated on the CLI host and ships the
-identity over the SSH session that installs the node. There is no shared-secret bootstrap at any stage.
+secret in a place it should not be. The deploy creates the node's key on the
+machine that runs the CLI, sends a signing request to the server's CA, and
+ships the identity over the SSH session that installs the node. There is no
+shared-secret bootstrap at any stage.
 
 **No attempt budget on enrollment.** A daemon that gave up after N attempts
 would be restarted by systemd straight back into the same wait with the

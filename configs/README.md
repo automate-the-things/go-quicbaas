@@ -2,31 +2,32 @@
 
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 
-This directory holds example configuration files for `quicbaasd`. Every key a file may set, with its type, default and environment variable, is in the [configuration reference](../docs/deployment/configuration.md).
+This directory holds example configuration files for `quicbaasd`. The [annotated example configuration](../.quicbaas.example.yaml) explains the keys.
 
 ## Files
 
-| File | `storage.backend` | Starts as shipped | Use |
+| File | `storage.backend` | Starts as shipped | Written for |
 |---|---|---|---|
-| `memory.yaml` | `memory` | Yes | Tests; nothing is kept |
-| `file-local.yaml` | `file` | Yes | Development; one file per key |
-| `pebble-local.yaml` | `pebble` | Yes | One node with PebbleDB |
+| `memory.yaml` | `memory` | No | Tests |
+| `file-local.yaml` | `file` | No | Development |
+| `pebble-local.yaml` | `pebble` | No | One node with PebbleDB |
 | `raft-single-node.yaml` | `raft` | No | One Raft node |
 | `raft-3-node/node1.yaml` … `node3.yaml` | `raft` | No | Three Raft nodes |
 
-`raft` is not a storage backend. `quicbaasd` validates the configuration at start and refuses `storage.backend: raft` with: `storage backend 'raft' is no longer valid; use server.mode='cluster' or 'devcluster' for Raft consensus with any storage backend (memory, file, pebble)`. To run Raft from one of the `raft-*` files, set `storage.backend` to `memory`, `file` or `pebble` and `server.mode` to `cluster`.
+Every file sets `security.tls_enabled: false` and enables REST, gRPC or MCP. `quicbaasd` validates the configuration at start and refuses that pair with `network serving requires TLS`. Set `security.tls_enabled: true` before you use a file.
+
+The command picks the server mode and the storage backend: `start`, `node` and `cluster` each store in PebbleDB, whatever `server.mode` and `storage.backend` say. `raft` is not a storage backend.
 
 The files also carry blocks that are not keys of the configuration (`server.quic`, and `cluster` and `membership` in the 3-node files). The loader ignores them.
 
 ## Start a node
 
 ```bash
-quicbaasd --config configs/memory.yaml
-quicbaasd --config configs/file-local.yaml
-quicbaasd --config configs/pebble-local.yaml
+quicbaasd start --config configs/pebble-local.yaml        # one node, no Raft
+quicbaasd cluster --config configs/raft-single-node.yaml   # one Raft node
 ```
 
-Without `--config`, `quicbaasd` looks for `quicbaas.yaml` or `config.yaml` in `/etc/quicbaas`, `$HOME/.quicbaas` and `.`, and uses its defaults when it finds none.
+`quicbaasd` without a command starts no node. Without `--config`, `quicbaasd` looks for `quicbaas.yaml` or `config.yaml` in `/etc/quicbaas`, `$HOME/.quicbaas` and `.`, and uses its defaults when it finds none.
 
 ## Docker Compose files
 
@@ -37,7 +38,7 @@ The files in `configs/docker/` set the node through `QUICBAAS_*` environment var
 | `docker-compose.memory.yaml` | 8443, 9443 | `QUICBAAS_STORAGE_BACKEND=memory` |
 | `docker-compose.file-local.yaml` | 8443, 9443 | `file` backend |
 | `docker-compose.pebble-local.yaml` | 8443, 9443 | `pebble` backend |
-| `docker-compose.raft-single-node.yaml` | 8443, 9443; Raft 63000 | Sets `QUICBAAS_STORAGE_BACKEND=raft`, which is refused |
+| `docker-compose.raft-single-node.yaml` | 8443, 9443; Raft 63000 | Sets `QUICBAAS_STORAGE_BACKEND=raft`, which has no effect |
 | `docker-compose.raft-3-node.yaml` | node1 8444, 9444; node2 8445, 9445; node3 8446, 9446 | Maps to container ports 8443 and 9443 |
 
 ```bash
@@ -58,16 +59,13 @@ The 3-node Compose file maps host ports to container ports 8443 and 9443, while 
 
 ## Settings to change first
 
-- `storage.backend`: `memory`, `file` or `pebble` (default `pebble`).
-- `server.mode`: `standalone`, `cluster` or `devcluster`.
 - `server.rest.port`, `server.grpc.port`, `server.mcp.port`: listener ports.
-- `storage.data_dir`: data directory (default `/var/lib/quicbaas`); `storage.wal_dir` follows it as `<data_dir>/wal` unless set.
+- `storage.data_dir`: data directory (`--data-dir` sets it too); when it is set and `storage.wal_dir` is not, the write-ahead log goes to `<data_dir>/wal`.
 - `storage.cache_size`: cache size in bytes (default 256 MiB).
 - `logging.level`: `debug`, `info`, `warn` or `error`.
-- `security.*`: TLS files, client authentication and authorization. TLS cannot be turned off.
+- `security.*`: TLS files, client authentication and authorization. A server with a network listener does not start with TLS off.
 
 ## See also
 
-- [Configuration reference](../docs/deployment/configuration.md)
 - [Cluster guide](../docs/cluster/user.md)
 - [Annotated example configuration](../.quicbaas.example.yaml)

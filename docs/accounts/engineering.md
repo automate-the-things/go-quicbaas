@@ -325,29 +325,24 @@ tests on every transport with `make integration-test-account`.
 
 ## Known gaps
 
-Each item is a defect or limitation in the code, recorded here rather than
-fixed in a docs change.
+What the code does not do today:
 
-1. **Two code comments cite a missing document.** `account.proto` and
-   `pkg/permission/permission.go` point at
-   `docs/agent-orchestration/accounts.md`, which does not exist. The page is
-   now [architecture.md](architecture.md#the-release-verb).
-2. **The reservation table is per control-plane node.** It lives in process
+1. **The reservation table is per control-plane node.** It lives in process
    memory, so `max_concurrent_sessions` holds per node in a deployment with
    more than one control-plane node.
-3. **No inbox reason for an exhausted pool.** Exhaustion is audited, counted
+2. **No inbox reason for an exhausted pool.** Exhaustion is audited, counted
    and logged, but the attention inbox has no `account_pool_exhausted` reason.
-4. **Usage needs orchestration.** `GetAccountUsage` answers 503
+3. **Usage needs orchestration.** `GetAccountUsage` answers 503
    (`AccountUsageTrackerNotConfiguredError`) when orchestration is disabled,
    although the account CRUD verbs work.
-5. **Limit detection falls back to a text heuristic** when the CLI emits no
+4. **Limit detection falls back to a text heuristic** when the CLI emits no
    structured signal. QuicBaaS does not sit between the CLI and the provider.
-6. **No interactive OAuth enrollment, and no vendor endpoint or client id is
+5. **No interactive OAuth enrollment, and no vendor endpoint or client id is
    shipped.** `oauth2` renewal needs both values supplied by the operator.
-7. **Telemetry retention is not enforced by the engine.** The retention policy
+6. **Telemetry retention is not enforced by the engine.** The retention policy
    is set on every `fleet.device.*` series, but the time-series engine stores
    it without expiring points.
-8. **TypeScript SDK gaps.** `AccountsClient` (`accounts.ts`) has no
+7. **TypeScript SDK gaps.** `AccountsClient` (`accounts.ts`) has no
    materialize, reserve or release. The gRPC-Web, QUIC and Unix-socket
    TypeScript transports do not implement rotate-account, the spend report,
    the spend policy and cost settings. The Wails transport does not implement

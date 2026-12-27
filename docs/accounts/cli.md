@@ -33,7 +33,7 @@ The design is in [architecture.md](architecture.md) and the wire surface in
 
 | Flag | Meaning |
 | --- | --- |
-| `--provider` | `claude`, `codex` or `opencode`. Required. |
+| `--provider` | `claude`, `codex`, `opencode`, or a name the server defines under `orchestration.account_providers`. Required. |
 | `--display-name` | Operator-chosen label |
 | `--project` | Scope the account to one project. Empty means tenant-wide. |
 | `--default` | Import as the scope's default, displacing the current one. The first account of a scope becomes the default without it. |

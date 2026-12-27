@@ -86,8 +86,9 @@ go-qrdb (`pkg/dek`, at the pinned tag) keeps the keyring as one record in
 the tenant's own store, so it has the tenant's at-rest protection and
 replication with no second mechanism: a dedicated-isolation tenant's record
 is under the tenant's own barrier, a prefix tenant's under the system
-barrier, a sealed tenant's keyring is unreachable, and a deleted tenant's is
-destroyed with it. The keyring's keys are independent random keys, not the
+barrier, a sealed tenant's keyring is unreachable, and so is a deleted
+tenant's. A barrier configured with protection `none` stores the record in
+plaintext. The keyring's keys are independent random keys, not the
 barrier's epochs. It holds no key material between calls, so a rotation or
 retirement on one node is in force on every node at the next call.
 
@@ -101,8 +102,9 @@ retirement on one node is in force on every node at the next call.
 4. **AAD binding**: AAD given to encrypt must be given unchanged to decrypt
    and rewrap.
 5. **Bearer hops**: the REST and MCP clients never send the platform bearer
-   over a non-https hop or across a redirect to another origin; the data
-   verbs follow no redirect at all ([engineering.md](engineering.md)).
+   over a non-https hop or across a redirect to another host; the data
+   verbs, and rotate and retire on REST, follow no redirect at all
+   ([engineering.md](engineering.md)).
 
 ## See Also
 

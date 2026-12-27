@@ -1,6 +1,6 @@
 # Dynamic secrets and credential leases
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > The lease subsystem behind `Security().DynamicSecrets()`: where its state
 > lives, and what a lease does and does not enforce. Verbs and permissions are
 > in [api.md](api.md#dynamic-secrets).
@@ -46,7 +46,8 @@ which `GenerateCredential` writes there.
 | Lease has no `credential_id` (for example an account credential delivery grant) | The lease is revoked; nothing else is done. |
 | Credential record already gone | The lease is revoked. |
 | Generator no longer registered | The lease is revoked, the credential record is kept, and a warning is logged. |
-| Lease does not exist | Nothing is done. |
+| Lease does not exist, or is already revoked | Nothing is done. |
+| Another teardown of the same credential is running | The call fails with a conflict and the lease stays active; retry it. |
 | Generator refuses the teardown | The call fails and the lease stays active. |
 
 ## Expiry tears down the credential
@@ -54,10 +55,10 @@ which `GenerateCredential` writes there.
 `NewDynamicSecretsHandler` sets the lease manager's expire hook
 (`lease.Manager.SetExpireHook`). `ReapExpired` calls it for each expired lease
 before it writes the tombstone. The hook runs the same teardown as
-`RevokeLease`, in the tenant the lease was issued in: `GenerateCredential`
-records that tenant in the lease metadata as `tenant_id`, because the reaper
-runs with no request context. A failed teardown leaves the lease `active`, and
-the next pass retries it.
+`RevokeLease`, in the tenant the pass runs for. `GenerateCredential` records the
+tenant in the lease metadata as `tenant_id`, and the hook refuses a lease that
+names another tenant than the pass. A failed teardown leaves the lease in place,
+not revoked, and the next pass retries it.
 
 ## Enforcement
 
@@ -70,6 +71,10 @@ Expiry is decided from the record's own `ExpiresAt`, not by the sweep: a lease
 that has lapsed is refused even before a sweep has visited it. `ReapExpired`
 (run on a ticker by `StartExpirationLoop`) turns lapsed leases into tombstones
 and purges old tombstones. `ReapExpired` is exported and synchronous.
+
+`StartExpirationLoop` runs with no tenant and so covers the system store. The
+server runs a second loop (`runTenantLeaseReaper`) that makes one pass for each
+tenant. Both run every `DefaultExpirationCheckInterval` (10s).
 
 ## Wiring
 
@@ -119,8 +124,10 @@ generator is a `credentials.MaterialKeeper`), never put in a lease, and never
 logged.
 
 A consumer resolves it as `credential://dynamic-<credential_id>` through the
-server's secret registry, in the tenant it was generated in. Revoking or
-expiring the lease deletes it from the credential store.
+server's secret registry, in the tenant it was generated in. Every read checks
+the lease, so the value cannot be read once the lease has expired or is revoked.
+Revoking or expiring the lease also deletes it from the credential store, unless
+a different value has since been stored under that name.
 
 ## Related
 

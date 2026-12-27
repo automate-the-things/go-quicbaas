@@ -39,7 +39,7 @@ quicbaas backup create nightly
 ```
 
 The node chooses compression and encryption from its configuration, and every
-backup is a full backup.
+backup holds the whole keyspace. The name is not stored: keep the backup ID.
 
 ### Check a backup
 
@@ -84,7 +84,7 @@ profiles:
       access_key: ${AWS_ACCESS_KEY_ID}
       secret_key: ${AWS_SECRET_ACCESS_KEY}
     config:
-      endpoint: https://kms.example.com
+      endpoint: https://s3.example.com
 ```
 
 - Each profile has `type`, `bucket`, `container`, `region`, `credentials` and
@@ -106,7 +106,7 @@ Keep the file private: `chmod 600 ~/.quicbaas/backup-credentials.yaml`.
 | Symptom | Cause and fix |
 |---|---|
 | `backup store unavailable: no qrdb node is running` | The node's qrdb node is not up. Start it and retry; nothing was changed. |
-| A backup call fails with a "backup manager" not configured error | `backup.enabled` is `false` on the node. |
+| A backup call fails because the `backup manager` service is not configured | `backup.enabled` is `false` on the node. |
 | `encryption key must be exactly 32 bytes for AES-256` | `--encrypt-key` is not 32 bytes long. |
 | A restore left keys that were not in the backup | A restore overwrites the keys in the backup and does not delete other keys. |
 | `--skip-existing` or `--point-in-time` had no effect | The node does not take these options; it restores every key in the backup. |

@@ -17,7 +17,8 @@ barrier. A tenant's own barrier is in
 
 ## Prerequisites
 
-- A server with `seal.enabled: true` in its configuration.
+- A server with `seal.enabled: true` in its configuration, or one prepared with
+  `quicbaasd init --barrier-strategy` and no `seal.strategy` of its own.
 - The credential of its strategy: a passphrase, or enough Shamir shares held by
   different people.
 - For Shamir, enrolled Security Officers; see
@@ -98,7 +99,7 @@ quicbaas barrier recovery recover --shares-file /run/secrets/recovery-keys
 quicbaas barrier root-token --shares-file /run/secrets/shares
 ```
 
-The token is shown once. Use it for one incident, then revoke it.
+The token is shown once.
 
 ### Encrypt a server that started without encryption
 
@@ -113,8 +114,8 @@ quicbaas barrier enable-encryption --strategy passphrase --passphrase-stdin < /r
 | Every data request fails after a restart | The barrier is sealed. Run `status`, then unseal |
 | Unseal with the right passphrase fails | The strategy is Shamir. Check `status` and collect the shares |
 | Shares submitted, still sealed | Fewer shares than the threshold |
-| `init` is refused as already initialised | You gave PINs, and the barrier exists. Use `unseal` |
-| `init` reports a strategy mismatch | The server is configured with another strategy |
+| `init --transport mcp` is refused as already initialised | You gave PINs, and the barrier exists. Use `unseal` |
+| `init` reports a strategy mismatch | The server is configured with another strategy. The default `unix` transport does not check this; see [cli.md](cli.md) |
 | `init` succeeds but the old passphrase still applies | The barrier existed; `init` changed nothing |
 | `seal` is refused | The server needs the Security Officer PIN |
 | `quicbaas barrier` has no tenant option for a verb | Use `quicbaas iam tenant barrier` |

@@ -1,11 +1,16 @@
 # Unit health
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
-> Planned: nothing on this page is on main yet. Plan: [3536](../plans/3536.md).
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned. Only the part under [On main](#on-main) exists. Plan: [3536](../plans/3536.md).
 
 ## Scope
 
 Probes and restart policy for unit containers. Readiness gates registration in the service registry and membership of the service address; liveness and startup probes drive restart or replacement by the rollout controller.
+
+## On main
+
+- The manifest of `pkg/serviceplane` carries `livenessProbe`, `readinessProbe` and `startupProbe` on a `main` or `sidecar` container, and `restartPolicy` (`Always`, `OnFailure` or `Never`) on the unit. A wrong probe is refused with a `ProbeError`.
+- No probe runs yet: the node's launcher refuses a manifest that has a probe or names a `restartPolicy`, and the deploy is refused before anything is stored.
 
 ## Acceptance
 

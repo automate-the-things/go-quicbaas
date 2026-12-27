@@ -1,13 +1,13 @@
 # Credentials — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > The capability on every transport, with permissions. Feature folder: `docs/credentials/`.
 
 Named credentials are go-qrdb's credential service. QuicBaaS adds no
 credential route, method or tool of its own: it serves go-qrdb's surface on
 its listeners and reaches it from `sdk/go` through `Security().Credentials()`.
 The schemas and the service behaviour are documented by go-qrdb:
-[go-qrdb credentials API](https://github.com/automate-the-things/go-qrdb/blob/main/docs/credentials/api.md).
+[go-qrdb credentials API](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/credentials/api.md).
 
 Certificates are not part of this feature. Issuing, signing, revoking and
 verifying certificates, and `GetTLSConfig` (TLS 1.3 only; a request that names
@@ -18,9 +18,9 @@ verifying certificates, and `GetTLSConfig` (TLS 1.3 only; a request that names
 
 | Capability | REST | gRPC (`qrdb.v1.QRDBService`) | QUIC | MCP tool | Unix socket | Embedded SDK (`CredentialClient`) | Permission |
 |---|---|---|---|---|---|---|---|
-| Store a value | `POST /v1/credentials/store` | `CredentialStore` | REST route over HTTP/3 | `qrdb_credential_store` ¹ | `CredentialStore` | `CredentialStore` | `credentials:store` |
+| Store a value | `POST /v1/credentials/store` | `CredentialStore` | REST route over HTTP/3 | `qrdb_credential_store` | `CredentialStore` | `CredentialStore` | `credentials:store` |
 | Submit a value | `POST /v1/credentials/submit` | `CredentialSubmit` | REST route over HTTP/3 | `qrdb_credential_submit` | `CredentialSubmit` | `CredentialSubmit` | `credentials:submit` |
-| Retrieve the current value | `GET /v1/credentials/{name}/value` | `CredentialRetrieve` | REST route over HTTP/3 | `qrdb_credential_retrieve` ¹ | `CredentialRetrieve` | `CredentialRetrieve` | `credentials:retrieve` |
+| Retrieve the current value | `GET /v1/credentials/{name}/value` | `CredentialRetrieve` | REST route over HTTP/3 | `qrdb_credential_retrieve` | `CredentialRetrieve` | `CredentialRetrieve` | `credentials:retrieve` |
 | Retrieve a version | `GET /v1/credentials/{name}/versions/{version}` | `CredentialRetrieveVersion` | REST route over HTTP/3 | `qrdb_credential_retrieve_version` | `CredentialRetrieveVersion` | `CredentialRetrieveVersion` | `credentials:retrieve_version` |
 | List versions | `GET /v1/credentials/{name}/versions` | `CredentialListVersions` | REST route over HTTP/3 | `qrdb_credential_list_versions` | `CredentialListVersions` | `CredentialListVersions` | `credentials:list_versions` |
 | Rotate | `POST /v1/credentials/{name}/rotate` | `CredentialRotate` | REST route over HTTP/3 | `qrdb_credential_rotate` | `CredentialRotate` | `CredentialRotate` | `credentials:rotate` |
@@ -29,23 +29,17 @@ verifying certificates, and `GetTLSConfig` (TLS 1.3 only; a request that names
 | List names | `GET /v1/credentials` | `CredentialList` | REST route over HTTP/3 | `qrdb_credential_list` | `CredentialList` | `CredentialList` | `credentials:list` |
 | Active strategy | `GET /v1/credentials/strategy` | `CredentialStrategy` | REST route over HTTP/3 | `qrdb_credential_strategy` | `CredentialStrategy` | `CredentialStrategy` | `credentials:strategy` |
 
-¹ Served by go-qrdb's own MCP tools on a node that mounts go-qrdb. The
-QuicBaaS MCP server registers the other eight `qrdb_credential_*` tools and
-not these two: on that server they are **MISSING**.
-
 How each column is reached:
 
 - **REST** — go-qrdb's REST server serves `/v1/credentials` on the QuicBaaS
   REST listener. QuicBaaS mounts no handler of its own for these paths.
-- **gRPC** — `quicbaasd` registers go-qrdb's `qrdb.v1.QRDBService` on its
-  gRPC server. The permission of each method is in the gRPC authorization
-  table.
+- **gRPC** — go-qrdb's `qrdb.v1.QRDBService` on the node's gRPC listener.
 - **QUIC** — the SDK's QUIC transport sends the REST route over HTTP/3.
   HTTP/3 is served by go-qrdb's REST server; see
   [multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md#quic-sdk-client-only).
 - **Unix socket** — the same gRPC methods over the Unix socket
   (`server.unix.socket`).
-- **MCP** — `qrdb_credential_*` tools, with the value carried as base64 in
+- **MCP** — go-qrdb's own `qrdb_credential_*` tools, with the value carried as base64 in
   the JSON arguments.
 - **Embedded** — `Security().Credentials()` on an SDK client built with
   `WithEmbeddedQRDB` calls the node's credential service in process.
@@ -53,8 +47,8 @@ How each column is reached:
 ## Values
 
 A credential value is bytes (`[]byte` in Go). Over REST and MCP, JSON carries
-it as base64; over gRPC, QUIC and the Unix socket it is a protobuf `bytes`
-field.
+it as base64, and so does QUIC, which sends the REST route; over gRPC and the
+Unix socket it is a protobuf `bytes` field.
 
 Rotate takes `new_value` and `grace_period_seconds`. A grace of `0` wipes the
 previous version at once; a negative grace is refused. The response carries
@@ -65,7 +59,9 @@ version 1.
 A version of `0` means the current version. List and list-versions return
 names and metadata only, never values.
 
-Strategy answers `manual` or `barrier`.
+Strategy answers `manual` or `barrier`. Under `manual` a submit of a name that
+already has a value is refused; store replaces the value. Under `barrier`
+submit and store do the same thing.
 
 ## Errors
 
@@ -73,7 +69,9 @@ Strategy answers `manual` or `barrier`.
 |---|---|---|
 | Credential or version not found | 404 | `NOT_FOUND` |
 | Version whose grace period has elapsed | 404 | `NOT_FOUND` |
-| Barrier sealed under the `barrier` strategy | 503 | `UNAVAILABLE` |
+| Empty name or value, or a negative grace | 400 | `INVALID_ARGUMENT` |
+| Submit of a name that already has a value, under `manual` | 409 | `ALREADY_EXISTS` |
+| Node sealed | 503 | `UNAVAILABLE` |
 | No credential service on the node | 501 | `UNIMPLEMENTED` |
 | Strategy that cannot enumerate | 501 | `UNIMPLEMENTED` |
 | Missing permission | 403 | `PERMISSION_DENIED` |
@@ -81,6 +79,5 @@ Strategy answers `manual` or `barrier`.
 Under the `manual` strategy a retrieve of a name with no value waits until a
 value is submitted or the request's deadline ends.
 
-In `sdk/go` an expired version is `ErrVersionExpired` and a strategy that
-cannot enumerate is `ErrEnumerationNotSupported`; both are re-exported from
-go-qrdb.
+An expired version and an unknown version have the same status, so a remote
+caller cannot tell them apart by it.

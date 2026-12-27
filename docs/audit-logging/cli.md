@@ -1,6 +1,6 @@
 # Audit Logging — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > `quicbaas iam audit`. Feature folder: `docs/audit-logging/`.
 
 | Verb | Does | Permission |
@@ -58,6 +58,15 @@ quicbaas iam audit get "$EVENT_ID" --output json
 The table has the columns EVENT ID, TIMESTAMP, ACTION, OUTCOME, ACTOR and
 RESOURCE and ends with `Showing N of TOTAL events (offset: O)`. An empty answer
 prints `No audit events found`.
+
+Some columns do not show the recorded value, depending on the transport:
+
+| Transport | What the output shows |
+|---|---|
+| `unix`, `grpc` | OUTCOME is `success` for every event, failed and denied ones included; RESOURCE is empty; `get` shows the event type `authentication` for every event |
+| `rest`, `quic`, `mcp` | TIMESTAMP is `0001-01-01 00:00:00`; ACTOR and RESOURCE are empty; TOTAL is 0 |
+
+To see the outcome, use `--transport rest` or the REST API.
 
 In JSON output, `event_type` and `outcome` are numbers. For `outcome`, 0 is
 success, 1 is failure, 2 is denied, 3 is error and 4 is pending.

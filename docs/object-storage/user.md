@@ -69,8 +69,9 @@ curl -X POST "$API/objects/docs/report.pdf/verify" \
 ```
 
 `migrate` moves the object to another backend. `archive` copies it to the
-backend you name in `target_store` and marks it archived; `restore` brings it
-back. Verify reports a damaged copy but does not repair it; an administrator
+backend you name in `target_store` and marks it archived; `restore` makes it
+active again. Do not set `delete_from_primary` on an archive: the object can
+then be neither read nor restored. Verify reports a damaged copy but does not repair it; an administrator
 repairs it.
 
 A read uses a copy only when the primary backend is not registered on the

@@ -19,27 +19,22 @@ The build writes the client to `dist`.
 ```javascript
 import { QuicBaaS } from '@quicbaas/client';
 
-// Create a client
-const db = new QuicBaaS('https://localhost:8080');
+// Create a client for the REST port of the server
+const db = new QuicBaaS('https://localhost:8443');
 
-// Authenticate
-await db.auth().login(username, password);
+// Authenticate every request with an access token
+db.setAuthToken(accessToken);
 
 // Key-Value operations
 await db.kv().put('users', 'user1', { name: 'John', email: 'john@example.com' });
 const user = await db.kv().get('users', 'user1');
 console.log(user.value); // { name: 'John', email: 'john@example.com' }
-
-// Batch operations
-await db.batch().batchPut([
-  { entityType: 'users', key: 'user2', value: { name: 'Jane' } },
-  { entityType: 'users', key: 'user3', value: { name: 'Bob' } },
-]);
 ```
 
 ## Features
 
-The SDK provides access to all QuicBaaS services:
+The SDK has a client for each group below. Not every method of a client has a
+route on the server: see [Methods without a server route](#methods-without-a-server-route).
 
 ### Core Data Operations
 - **KV** - Key-value CRUD operations with consistency levels
@@ -53,8 +48,7 @@ The SDK provides access to all QuicBaaS services:
 - **Operations** - Data migration, node replacement/upgrade
 
 ### Security
-- **Auth** - Authentication (login, logout, token refresh)
-- **Seal** - Database seal/unseal operations
+- **Auth** - Token refresh, token validation and logout
 
 ### Cryptographic Services
 - **KMS** - Key management (generate, rotate, revoke)
@@ -87,6 +81,8 @@ const { events } = await iam.getAuditLog('acme', { actorId: user.id });
 
 ### Storage
 - **ObjectStorage** - Object storage with replication and archival
+- **ObjectStorageAdmin** - Storage backends, statistics, garbage collection and repair
+- **ObjectTransfer** - Object fetches between shards
 - **ParameterStore** - Hierarchical parameter management
 
 ### AI/ML Services
@@ -96,92 +92,61 @@ const { events } = await iam.getAuditLog('acme', { actorId: user.id });
 ### Cache Management
 - **Cache** - Cache statistics and configuration
 
+### Messaging and Scheduling
+- **Messaging** - Channels, publishing and subscriptions
+- **Scheduler** - Jobs: create, trigger, pause, resume, cancel and history
+
+### Methods without a server route
+
+The server has no route for the address these methods call, so they fail
+against it:
+
+| Client | Methods |
+|--------|---------|
+| `auth()` | `login`, `getCurrentUser` |
+| `query()` | all |
+| `operations()` | all |
+| `backup()` | all |
+| `dynamicSecrets()` | all |
+| `objectStorageAdmin()` | all |
+| `objectTransfer()` | all |
+| `objectStorage()` | `headObject`, `listBackends`, `getBackendHealth`, `getTenantUsage`, `getTenantQuotas` |
+| `parameterStore()` | `searchByTags` |
+| `secrets()` | `updateSecretStatus`, `watchSecretsByPrefix` |
+| `embedding()` | `setDefaultProvider`, `clearCache` |
+| `cluster()` | `getLeader`, `addNode`, `removeNode`, `createShard`, `getRebalanceProgress` |
+| `crypto()` | `encrypt`, `decrypt`, `sign`, `verify`, `hmac`, `deriveKey` |
+| `certificate()` | `signCSR` |
+| `kms()` | `updateKeyMetadata` |
+| `vector()` | every method on vectors, searches and index rebuilds; only the namespace methods have a route |
+| `timeSeries()` | `writeBatch`, `aggregate` |
+| `messaging()` | `publish`, `publishDelta`, `unsubscribe`, `getDedupStats` |
+| `ollama()` | `isAvailable`, `getDefaultModel`, `getBaseURL` |
+
+These methods reach a route that expects another request:
+
+- `batch()` (all methods), `transaction().transaction()`,
+  `vector().createNamespace()` and `timeSeries().query()` send a body whose
+  fields the server does not read, and the server refuses it.
+- `secrets().storeSecret()` and `secrets().setRotationPolicy()` send `PUT`,
+  which on a secret only changes its status; the server answers 404.
+- `secrets().listSecretVersions()`, `rollbackSecret()`, `rotateSecret()`,
+  `getRotationPolicy()` and `getSecretsByPrefix()` add a word to the path that
+  the server takes as part of the secret's name.
+
+Call the REST API for these; the [OpenAPI document](../../api/openapi/README.md)
+has the routes and bodies.
+
 ## Usage Examples
-
-### Vector Similarity Search
-
-```javascript
-// Create a vector namespace
-await db.vector().createNamespace('embeddings', 1536, {
-  distanceMetric: 'COSINE',
-  indexType: 'HNSW',
-});
-
-// Upsert vectors
-await db.vector().upsertVector('embeddings', 'doc1', embedding, {
-  metadata: { title: 'Document 1', category: 'tech' },
-});
-
-// Search similar vectors
-const results = await db.vector().searchSimilar('embeddings', queryEmbedding, {
-  k: 10,
-  filter: { category: 'tech' },
-  includeMetadata: true,
-});
-```
 
 ### Time-Series Data
 
 ```javascript
-// Write data points
+// Write a data point
 await db.timeSeries().writePoint('temperature', 72.5, new Date(), {
   location: 'office',
   sensor: 'sensor-1',
 });
-
-// Query with aggregation
-const data = await db.timeSeries().query({
-  metric: 'temperature',
-  start: new Date(Date.now() - 3600000), // 1 hour ago
-  end: new Date(),
-  aggregation: 'AVG',
-  interval: 'MINUTE',
-  tags: { location: 'office' },
-});
-```
-
-### Secrets Management
-
-```javascript
-// Store a secret
-await db.secrets().storeSecret('/app/db/password', 'super-secret', {
-  description: 'Database password',
-  tags: { env: 'production' },
-});
-
-// Retrieve a secret
-const secret = await db.secrets().getSecret('/app/db/password');
-console.log(secret.value);
-
-// Set rotation policy
-await db.secrets().setRotationPolicy('/app/db/password', {
-  enabled: true,
-  interval: 'MONTHLY',
-});
-```
-
-### Transactions
-
-```javascript
-import { TransactionClient } from '@quicbaas/client';
-
-const txn = db.transaction();
-
-// Atomic compare-and-swap
-const result = await txn.transaction({
-  conditions: [
-    txn.compare('accounts', 'account1', 5), // Check revision
-  ],
-  success: [
-    txn.putOp('accounts', 'account1', { balance: 100 }),
-    txn.putOp('audit', 'txn-123', { action: 'debit', amount: 50 }),
-  ],
-  failure: [
-    txn.putOp('errors', 'txn-123', { error: 'Concurrent modification' }),
-  ],
-});
-
-console.log(result.succeeded); // true if conditions passed
 ```
 
 ### IAM Role Assignment

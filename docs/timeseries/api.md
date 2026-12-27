@@ -9,21 +9,43 @@ The SDK column names the methods of `quicbaas.TimeSeries`
 (`sdk/go/client/timeseries`). `MISSING` means that the transport has no such
 operation. All REST paths start with `/api/v1/timeseries`.
 
-| Capability | SDK method | REST | gRPC and Unix socket | MCP tool | Embedded key | Permission |
-|---|---|---|---|---|---|---|
-| Write a point | `Write` | `POST /write` | `TSWritePoint` | `qrdb_ts_write_point` | `quicbaas.TimeSeries/Write`, `/WritePoint` | `timeseries:write` |
-| Write a batch | MISSING | `POST /write-batch` | `TSWriteBatch` | `qrdb_ts_write_batch` | `quicbaas.TimeSeries/WriteBatch` | `timeseries:write` |
-| Query a range | `Query` | `POST /query` | `TSQuery` | `qrdb_ts_query` | `quicbaas.TimeSeries/Query`, `/Aggregate` | `timeseries:write` |
-| Set the retention policy | `SetRetention` | `PUT /retention/{metric}` | `TSSetRetentionPolicy` | `qrdb_ts_set_retention_policy` | `quicbaas.TimeSeries/SetRetention`, `/SetRetentionPolicy` | `timeseries:write` |
-| Read the retention policy | `GetRetention` | `GET /retention/{metric}` | `TSGetRetentionPolicy` | `qrdb_ts_get_retention_policy` | `quicbaas.TimeSeries/GetRetention`, `/GetRetentionPolicy` | `timeseries:query` |
-| Delete a series | MISSING | `DELETE /series` | `TSDeleteSeries` | `qrdb_ts_delete_series` | `quicbaas.TimeSeries/DeleteSeries` | `timeseries:delete_series` |
-| List metrics | MISSING | `GET /metrics` | `TSListMetrics` | `qrdb_ts_list_metrics` | `quicbaas.TimeSeries/ListMetrics` | `timeseries:query` |
+| Capability | SDK method | REST | gRPC and Unix socket | MCP tool | Embedded key |
+|---|---|---|---|---|---|
+| Write a point | `Write` | `POST /write` | `TSWritePoint` | `qrdb_ts_write_point` | `quicbaas.TimeSeries/Write`, `/WritePoint` |
+| Write a batch | MISSING | `POST /write-batch` | `TSWriteBatch` | `qrdb_ts_write_batch` | `quicbaas.TimeSeries/WriteBatch` |
+| Query a range | `Query` | `POST /query` | `TSQuery` | `qrdb_ts_query` | `quicbaas.TimeSeries/Query`, `/Aggregate` |
+| Set the retention policy | `SetRetention` | `PUT /retention/{metric}` | `TSSetRetentionPolicy` | `qrdb_ts_set_retention_policy` | `quicbaas.TimeSeries/SetRetention`, `/SetRetentionPolicy` |
+| Read the retention policy | `GetRetention` | `GET /retention/{metric}` | `TSGetRetentionPolicy` | `qrdb_ts_get_retention_policy` | `quicbaas.TimeSeries/GetRetention`, `/GetRetentionPolicy` |
+| Delete a series | MISSING | `DELETE /series` | `TSDeleteSeries` | `qrdb_ts_delete_series` | `quicbaas.TimeSeries/DeleteSeries` |
+| List metrics | MISSING | `GET /metrics` | `TSListMetrics` | `qrdb_ts_list_metrics` | `quicbaas.TimeSeries/ListMetrics` |
 
 - The Unix socket carries gRPC.
 - QUIC is the REST row over HTTP/3, on the REST port; see
   [the multiprotocol page](../multiprotocol-api/architecture.md).
-- The permission column is the REST permission. `POST /query` needs
-  `timeseries:write` although it only reads.
+- `GET /metrics` returns at most 100 metrics and has no parameter to change
+  that. No transport returns a cursor for a next page, and the `tags` and
+  `cursor` of a list request have no effect.
+- A write without a timestamp is refused on REST and by the SDK's `Write`. MCP
+  uses the server's current time. gRPC takes the missing value as
+  1970-01-01T00:00:00Z.
+- An empty batch is refused on REST, gRPC and MCP.
+- A delete removes points only when the request has both a start and an end
+  time.
+
+## Permissions
+
+The permission names differ between the transports. All start with
+`timeseries:`. QUIC uses the REST column, the Unix socket the gRPC column.
+
+| Capability | REST | gRPC | MCP |
+|---|---|---|---|
+| Write a point | `write` | `write_point` | `write` |
+| Write a batch | `write` | `write_batch` | `write` |
+| Query a range | `write` | `query` | `query` |
+| Set the retention policy | `write` | `set_retention` | `set_retention` |
+| Read the retention policy | `query` | `get_retention` | `get_retention` |
+| Delete a series | `delete_series` | `delete_series` | `delete_series` |
+| List metrics | `query` | `list_metrics` | `list_metrics` |
 
 ## Retention values
 
@@ -40,5 +62,6 @@ go-qrdb's `transport.TimeSeriesClient` (`sdk/go/qrdb.go`). It speaks to the
 go-qrdb API, not to the routes above, and has `TSWrite`, `TSWriteBatch`,
 `TSWritePoint`, `TSQuery`, `TSRichQuery`, `TSAggregate`, `TSDeleteSeries`,
 `TSGetRetention`, `TSSetRetention` and `TSListMetrics`. It uses the transport
-and credential of the QuicBaaS client. A selection without an authenticated
-adapter is an error; the client never dials unauthenticated.
+and credential of the QuicBaaS client; a client made with `WithEmbeddedQRDB`
+calls go-qrdb in the same process. A transport without a time-series adapter
+is an invalid-input error, which the first call returns.

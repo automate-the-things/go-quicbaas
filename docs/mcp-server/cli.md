@@ -20,9 +20,9 @@ server:
 ```
 
 Point `--address` at this host and port, never at the REST port and never at
-the Unix socket. A wrong port and a node with `server.mcp.enabled: false`
-give the same symptom: the first request gets `404`. See
-[troubleshooting a 404](#troubleshooting-a-404).
+the Unix socket. The REST port answers `404`; a node with
+`server.mcp.enabled: false` has nothing listening on the MCP port, so the
+connection is refused. See [troubleshooting a 404](#troubleshooting-a-404).
 
 ## Why a bridge
 
@@ -49,11 +49,11 @@ server and sees the server's real tools.
 |------|------------|---------|---------|
 | `--stdio` | `serve` | | Serve JSON-RPC over stdin and stdout; required |
 | `--args` | `call` | no arguments | Tool arguments as a JSON object |
-| `--address` | all | | MCP endpoint, `host:port` |
+| `--address` | all | the CLI's Unix socket, which this group refuses | MCP endpoint, `host:port`; `QUICBAAS_CLIENT_ADDRESS` or `client.address` in the configuration file sets it too |
 | `--transport` | all | `mcp` for this group | Transport; `grpc`, `rest`, `quic`, `unix`, `mcp` or `embedded` |
 | `--timeout` | all | `30s` | Timeout for each request |
-| `--tls` | all | | Use TLS |
-| `--tls-ca` | all | found in the data directory | CA certificate that signs the server certificate |
+| `--tls` | all | `false` | No effect in this group: a `host:port` address is always dialled over HTTPS |
+| `--tls-ca` | all | `certs/ca-chain.crt` in the data directory if it exists, else the system roots | CA certificate that signs the server certificate |
 | `--tls-cert`, `--tls-key` | all | | Client certificate and key for mTLS |
 | `--log-file` | all | stderr | Append logs to this file |
 
@@ -113,6 +113,7 @@ Behaviour:
 ## quicbaas mcp tools / call
 
 ```bash
+export QUICBAAS_CLIENT_ADDRESS=quicbaas.example.com:11443
 quicbaas mcp tools
 quicbaas mcp call quicbaas_readiness
 quicbaas mcp call quicbaas_kv_get --args '{"entityType":"user","id":1}'
@@ -131,21 +132,24 @@ JSON; a result that is not JSON is printed as it is.
 | `MCP initialize failed: ...` | The session could not be opened; often the wrong port or MCP is off (see below) |
 | `the mcp commands need an MCP HTTP endpoint, but --address is the Unix socket ...` | `--address` starts with `/` or ends in `.sock`; pass `--address host:port` |
 | `--args must be a JSON object: ...` | `--args` is not a JSON object |
-| A transport error | `--transport` names a transport that cannot carry MCP |
+| `the mcp commands require the MCP transport, but --transport is ...` | `--transport` names a transport that cannot carry MCP |
 
 ## Troubleshooting a 404
 
 A `404` has two causes:
 
-- **MCP is not served at this address.** The port is wrong (for example the
-  REST port), or `server.mcp.enabled` is `false`. Every request, including
+- **MCP is not served at this address.** The port belongs to another HTTP
+  listener, for example REST. Every request, including
   `initialize`, gets `404 page not found`. `tools` and `call` print it as
   `MCP initialize failed: ...`. The bridge returns it as the JSON-RPC error
   for the host's `initialize`.
 - **No live session.** A request other than `initialize` without a valid
   `Mcp-Session-Id`. The CLI verbs and the bridge handle this themselves.
 
-Tell them apart by sending `initialize` directly:
+With `server.mcp.enabled: false` there is no `404`: nothing listens on the
+MCP port and the connection is refused.
+
+Tell the two causes apart by sending `initialize` directly:
 
 ```bash
 curl -sS -i --cacert server-ca.crt --cert agent.crt --key agent.key \
@@ -156,8 +160,9 @@ curl -sS -i --cacert server-ca.crt --cert agent.crt --key agent.key \
 ```
 
 A `200` with an `Mcp-Session-Id` header means the endpoint is correct. A
-`404 page not found` means MCP is not served there: check
-`server.mcp.enabled` and `server.mcp.port`.
+`404 page not found` means another listener answered: check the port against
+`server.mcp.port`. A refused connection means no listener: check
+`server.mcp.enabled`.
 
 ## Related
 

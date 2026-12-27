@@ -1,19 +1,20 @@
 # Secrets — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Each secrets capability on every transport, with the permission it needs.
 
 ## Transports
 
-- **REST**: routes in `pkg/api/rest/routes.go`. Every secrets route runs the
-  request in the tenant named by `X-Tenant-ID` when the header names the
-  caller's own tenant, and answers `403` when it names another.
+- **REST**: routes in `pkg/api/rest/routes.go`. A static-secrets
+  route runs the request in the tenant named by `X-Tenant-ID` when the header
+  names the caller's own tenant, and answers `403` when it names another.
 - **gRPC**: service `quicbaas.kms.v1.SecretsManagement` (`api/proto/kms.proto`)
   and `quicbaas.dynamicsecrets.v1.DynamicSecretsService`
   (`api/proto/dynamic_secrets.proto`).
 - **QUIC**: the SDK QUIC transport (`sdk/go/transport/quic`) and the CLI's
-  `--transport quic` send the REST request over HTTP/3. This repository has no
-  HTTP/3 listener, so the QUIC column is `MISSING` on the server side.
+  `--transport quic` send REST requests over HTTP/3 to the REST port, which
+  the embedded go-qrdb node serves. A row marked "as REST" has the REST route
+  on QUIC too. The CLI does not reach every one of them; see [cli.md](cli.md).
 - **MCP**: tools in `pkg/api/mcp/tools_secrets.go`,
   `pkg/api/mcp/tools_secrets_ensure.go` and
   `pkg/api/mcp/dynamic_secrets_tools.go`.
@@ -36,30 +37,30 @@
 
 | Capability | REST | gRPC / Unix (`SecretsManagement`) | QUIC | MCP tool | SDK method | Permission |
 |---|---|---|---|---|---|---|
-| Store | `POST /api/v1/secrets/{path}` | `StoreSecret` | MISSING | `quicbaas_secrets_store` | `Store` | `secrets:write` |
-| Ensure (generate on first use) | `POST /api/v1/secrets/{path}/ensure` | `EnsureSecret` | MISSING | `quicbaas_secrets_ensure` | `Ensure` | `secrets:write` |
-| Get | `GET /api/v1/secrets/{path}` | `GetSecret` | MISSING | `quicbaas_secrets_get` | `Get`, `GetWithBytes` | `secrets:read` |
-| Get one version | `GET /api/v1/secrets/{path}?version={n}` | `GetSecretVersion` | MISSING | `quicbaas_secrets_get` with `version` | `GetVersion` (MISSING on REST and MCP, see below) | `secrets:read` |
-| List | `GET /api/v1/secrets/` | `ListSecrets` | MISSING | `quicbaas_secrets_list` | `List` | `secrets:list` |
-| Get by prefix | `GET /api/v1/secrets-prefix/{prefix}` | `GetSecretsByPrefix` | MISSING | `quicbaas_secrets_get_prefix` | MISSING | `secrets:read` |
-| Watch a prefix | `GET /api/v1/secrets-watch/{prefix}` (SSE) | `WatchSecretsByPrefix` (server stream) | MISSING | `quicbaas_secrets_watch` | MISSING | `secrets:read` |
-| Delete | `DELETE /api/v1/secrets/{path}` | `DeleteSecret` | MISSING | `quicbaas_secrets_delete` | `Delete` | `secrets:delete` |
-| Destroy (permanent delete) | `DELETE /api/v1/secrets/{path}?permanent=true` (or `?destroy=true`); `POST /api/v1/secrets/{path}?action=destroy` | `DeleteSecret` with `permanently_delete` | MISSING | `quicbaas_secrets_delete` with `permanently_delete` | MISSING | `secrets:delete` (DELETE), `secrets:write` (POST) |
-| List versions | `GET /api/v1/secrets/{path}?versions=true`; `GET /api/v1/secrets-versions/{path}` | `ListSecretVersions` | MISSING | `quicbaas_secrets_versions` | `ListVersions` (MISSING on MCP, see below) | `secrets:read` |
-| Rollback | `POST /api/v1/secrets/{path}?action=rollback` | `RollbackSecret` | MISSING | `quicbaas_secrets_rollback` | `Rollback` | `secrets:write` |
-| Rotate | `POST /api/v1/secrets/{path}?action=rotate` | `RotateSecret` | MISSING | `quicbaas_secrets_rotate` | `Rotate` | `secrets:write` |
-| Enable / disable | `PUT /api/v1/secrets/{path}/status`; `POST /api/v1/secrets/{path}/enable`; `POST /api/v1/secrets/{path}/disable` | `UpdateSecretStatus` | MISSING | `quicbaas_secrets_update_status` | `UpdateStatus` | `secrets:write` |
-| Set rotation policy | MISSING | `SetRotationPolicy` | MISSING | `quicbaas_secrets_set_rotation_policy` | `SetRotationPolicy` (MISSING on REST) | `secrets:write` |
-| Get rotation policy | MISSING | `GetRotationPolicy` | MISSING | `quicbaas_secrets_get_rotation_policy` | `GetRotationPolicy` (MISSING on REST) | `secrets:read` |
+| Store | `POST /api/v1/secrets/{path}` | `StoreSecret` | as REST | `quicbaas_secrets_store` | `Store` | `secrets:write` |
+| Ensure (generate on first use) | `POST /api/v1/secrets/{path}/ensure` | `EnsureSecret` | as REST | `quicbaas_secrets_ensure` | `Ensure` | `secrets:write` |
+| Get | `GET /api/v1/secrets/{path}` | `GetSecret` | as REST | `quicbaas_secrets_get` | `Get`, `GetWithBytes` | `secrets:read` |
+| Get one version | `GET /api/v1/secrets/{path}?version={n}` | `GetSecretVersion` | as REST | `quicbaas_secrets_get` with `version` | `GetVersion` (not on REST, QUIC or MCP, see below) | `secrets:read` |
+| List | `GET /api/v1/secrets/` | `ListSecrets` | as REST | `quicbaas_secrets_list` | `List` | `secrets:list` |
+| Get by prefix | `GET /api/v1/secrets-prefix/{prefix}` | `GetSecretsByPrefix` | as REST | `quicbaas_secrets_get_prefix` | none | `secrets:read` |
+| Watch a prefix | `GET /api/v1/secrets-watch/{prefix}` (SSE) | `WatchSecretsByPrefix` (server stream) | as REST | `quicbaas_secrets_watch` | none | `secrets:read` |
+| Delete | `DELETE /api/v1/secrets/{path}` | `DeleteSecret` | as REST | `quicbaas_secrets_delete` | `Delete` | `secrets:delete` |
+| Destroy (permanent delete) | `DELETE /api/v1/secrets/{path}?permanent=true` (or `?destroy=true`) | `DeleteSecret` with `permanently_delete` | as REST | `quicbaas_secrets_delete` with `permanently_delete` | none | `secrets:delete` |
+| List versions | `GET /api/v1/secrets/{path}?versions=true`; `GET /api/v1/secrets-versions/{path}` | `ListSecretVersions` | as REST | `quicbaas_secrets_versions` | `ListVersions` (not on MCP, see below) | `secrets:read` |
+| Rollback | `POST /api/v1/secrets/{path}?action=rollback` | `RollbackSecret` | as REST | `quicbaas_secrets_rollback` | `Rollback` | `secrets:write` |
+| Rotate | `POST /api/v1/secrets/{path}?action=rotate` | `RotateSecret` | as REST | `quicbaas_secrets_rotate` | `Rotate` | `secrets:write` |
+| Enable / disable | `PUT /api/v1/secrets/{path}/status`; `POST /api/v1/secrets/{path}/enable`; `POST /api/v1/secrets/{path}/disable` | `UpdateSecretStatus` | as REST | `quicbaas_secrets_update_status` | `UpdateStatus` | `secrets:write` |
+| Set rotation policy | none | `SetRotationPolicy` | none | `quicbaas_secrets_set_rotation_policy` | `SetRotationPolicy` (not on REST or QUIC) | `secrets:write` |
+| Get rotation policy | none | `GetRotationPolicy` | none | `quicbaas_secrets_get_rotation_policy` | `GetRotationPolicy` (not on REST or QUIC) | `secrets:read` |
 
 SDK gaps on a transport:
 
-- On REST, the SDK sends `GetVersion`, `SetRotationPolicy` and
+- On REST and QUIC, the SDK sends `GetVersion`, `SetRotationPolicy` and
   `GetRotationPolicy` through its generic path, and the server has no route
   for them.
 - On MCP, the SDK derives the tool names `quicbaas_secrets_get_version` and
   `quicbaas_secrets_list_versions` for `GetVersion` and `ListVersions`; the
-  server registers neither.
+  server registers neither. `GetWithBytes` is refused as unimplemented.
 
 ## Dynamic secrets
 
@@ -67,14 +68,14 @@ The lease rules are in [dynamic-secrets.md](dynamic-secrets.md).
 
 | Capability | REST | gRPC / Unix (`DynamicSecretsService`) | QUIC | MCP tool | SDK method | Permission |
 |---|---|---|---|---|---|---|
-| Create role | `POST /api/v1/secrets/dynamic/roles` | `CreateRole` | MISSING | `quicbaas_dynamic_secrets_create_role` | `CreateRole` | `dynamic_secrets:role_create` |
-| Get role | `GET /api/v1/secrets/dynamic/roles/{name}` | `GetRole` | MISSING | `quicbaas_dynamic_secrets_get_role` | `GetRole` | `dynamic_secrets:role_read` |
-| List roles | `GET /api/v1/secrets/dynamic/roles?prefix=` | `ListRoles` | MISSING | `quicbaas_dynamic_secrets_list_roles` | `ListRoles` | `dynamic_secrets:role_list` |
-| Delete role | `DELETE /api/v1/secrets/dynamic/roles/{name}` | `DeleteRole` | MISSING | `quicbaas_dynamic_secrets_delete_role` | `DeleteRole` | `dynamic_secrets:role_delete` |
-| Generate credential | `POST /api/v1/secrets/dynamic/credentials/{role}` | `GenerateCredential` | MISSING | `quicbaas_dynamic_secrets_generate` | `GenerateCredential` | `dynamic_secrets:generate` |
-| Renew lease | `POST /api/v1/secrets/dynamic/leases/{id}/renew` | `RenewLease` | MISSING | `quicbaas_dynamic_secrets_renew_lease` | `RenewLease` | `dynamic_secrets:lease_renew` |
-| Revoke lease | `DELETE /api/v1/secrets/dynamic/leases/{id}` | `RevokeLease` | MISSING | `quicbaas_dynamic_secrets_revoke_lease` | `RevokeLease` | `dynamic_secrets:lease_revoke` |
-| List leases | `GET /api/v1/secrets/dynamic/leases?prefix=` | `ListLeases` | MISSING | `quicbaas_dynamic_secrets_list_leases` | `ListLeases` | `dynamic_secrets:lease_list` |
+| Create role | `POST /api/v1/secrets/dynamic/roles` | `CreateRole` | as REST | `quicbaas_dynamic_secrets_create_role` | `CreateRole` | `dynamic_secrets:role_create` |
+| Get role | `GET /api/v1/secrets/dynamic/roles/{name}` | `GetRole` | as REST | `quicbaas_dynamic_secrets_get_role` | `GetRole` | `dynamic_secrets:role_read` |
+| List roles | `GET /api/v1/secrets/dynamic/roles?prefix=` | `ListRoles` | as REST | `quicbaas_dynamic_secrets_list_roles` | `ListRoles` | `dynamic_secrets:role_list` |
+| Delete role | `DELETE /api/v1/secrets/dynamic/roles/{name}` | `DeleteRole` | as REST | `quicbaas_dynamic_secrets_delete_role` | `DeleteRole` | `dynamic_secrets:role_delete` |
+| Generate credential | `POST /api/v1/secrets/dynamic/credentials/{role}` | `GenerateCredential` | as REST | `quicbaas_dynamic_secrets_generate` | `GenerateCredential` | `dynamic_secrets:generate` |
+| Renew lease | `POST /api/v1/secrets/dynamic/leases/{id}/renew` | `RenewLease` | as REST | `quicbaas_dynamic_secrets_renew_lease` | `RenewLease` | `dynamic_secrets:lease_renew` |
+| Revoke lease | `DELETE /api/v1/secrets/dynamic/leases/{id}` | `RevokeLease` | as REST | `quicbaas_dynamic_secrets_revoke_lease` | `RevokeLease` | `dynamic_secrets:lease_revoke` |
+| List leases | `GET /api/v1/secrets/dynamic/leases?prefix=` | `ListLeases` | as REST | `quicbaas_dynamic_secrets_list_leases` | `ListLeases` | `dynamic_secrets:lease_list` |
 
 ## REST requests and responses
 
@@ -90,8 +91,8 @@ names are the JSON names of the types in `pkg/service/kms_types.go`.
 | `data` | yes | A JSON string is base64-decoded; a JSON object is stored as its JSON text. |
 | `description` | no | Free text. |
 | `metadata` | no | String map. |
-| `algorithm` | no | One of the algorithms below, matched without regard to case. |
-| `key_id` | no | go-xkms key to encrypt with. |
+| `algorithm` | no | One of the algorithms below, matched without regard to case. Recorded with the secret. |
+| `key_id` | no | Recorded with the secret; see [Encryption options](#encryption-options). |
 | `tenant_id` | no | Must be the caller's own tenant, or the call is refused as cross-tenant access. It never chooses another tenant's namespace. |
 
 Response: `secret_id`, `version`, `timestamp`.
@@ -117,20 +118,24 @@ encoding differs from the request is refused, and its value is not returned.
 - `GET /api/v1/secrets/{path}` takes `version` (0 or absent for the latest).
   Response: `secret_id`, `version`, `data`, `metadata`, `created_at`,
   `timestamp`, `algorithm`, `key_identifier`.
-- `GET /api/v1/secrets/` takes `prefix`, `cursor` and `limit` (default 100,
-  1 to 1000; another value is ignored). Response: `secrets`, `next_cursor`,
-  `has_more`, `total_count`, `timestamp`.
+- `GET /api/v1/secrets/` takes `limit` (default 100, 1 to 1000; another
+  value is ignored). Response: `secrets`, `next_cursor`, `has_more`,
+  `total_count`, `timestamp`. `prefix` and `cursor` have no effect,
+  `next_cursor` is empty, and `has_more` says that the limit cut the list. To
+  select by prefix, use the next route.
 - `GET /api/v1/secrets-prefix/{prefix}` takes `include_data` (default true;
-  `false` leaves the data out), `limit` and `cursor`.
-- `GET /api/v1/secrets-versions/{path}` takes `limit` and `cursor`.
-  Response: `versions`, `next_cursor`, `has_more`, `timestamp`.
+  `false` leaves the data out) and `limit` (as above). `cursor` has no
+  effect. A disabled secret, and one that cannot be read, is left out.
+- `GET /api/v1/secrets-versions/{path}` returns every version that is still
+  kept; `limit` and `cursor` have no effect. Response: `versions`, `next_cursor`, `has_more`, `timestamp`.
 
 ### Watch
 
 `GET /api/v1/secrets-watch/{prefix}` answers a Server-Sent Events stream. It
 takes `start_version`. Each event is a `SecretChange`: `path`, `change_type`
 (`created`, `updated` or `deleted`), `data`, `metadata`, `version`,
-`timestamp`.
+`timestamp`. The server compares the prefix once a second, so changes closer
+together than that can arrive as one event.
 
 ### Change a secret
 
@@ -142,8 +147,8 @@ takes `start_version`. Each event is a `SecretChange`: `path`, `change_type`
 | `POST /api/v1/secrets/{path}/enable`, `.../disable` | none | as for `PUT .../status` |
 | `DELETE /api/v1/secrets/{path}` | none; `permanent=true` or `destroy=true` deletes permanently | `secret_id`, `deleted`, `timestamp` |
 
-A `POST /api/v1/secrets/{path}` with no `action`, or an `action` other than
-`rotate`, `rollback` or `destroy`, is a Store.
+A `POST /api/v1/secrets/{path}` with no `action`, or with an `action` the
+server does not know, is a Store.
 
 ### Dynamic secrets
 
@@ -171,9 +176,13 @@ A dynamic-secrets route answers `503` when the capability is not configured.
 
 Any other `algorithm` is refused with `400`.
 
+`algorithm` and `key_id` are recorded with the secret and returned as
+`algorithm` and `key_identifier`. They do not change how the server stores the
+value: at rest, the node's seal barrier encrypts it.
+
 Data-encryption key identifiers (`pkg/secrets/dekid.go`): `dek:global`,
-`dek:tenant:{tenant-id}`, and `dek:tenant:{tenant-id}:db:{db-name}`. A
-`key_id` names a go-xkms key; its format is documented in
+`dek:tenant:{tenant-id}`, and `dek:tenant:{tenant-id}:db:{db-name}`. The
+format of a go-xkms key identifier is documented in
 [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md).
 
 ## Errors
@@ -184,10 +193,20 @@ REST errors use the flat body described in
 | Status | When |
 |---|---|
 | `400` | Missing path, empty or invalid data, invalid algorithm, invalid `version`, invalid Ensure spec |
-| `403` | Permission denied, or a tenant other than the caller's in `X-Tenant-ID` or `tenant_id` |
+| `403` | Permission denied, or a tenant other than the caller's in `X-Tenant-ID` or `tenant_id`; reading a disabled secret, whichever version |
 | `404` | Secret, version, role or lease not found; an unknown `PUT` sub-resource |
+| `409` | A rotate or a status change that kept losing to concurrent writes |
+| `412` | Secrets require a configured seal: `seal.enabled` is not `true`, or `seal.strategy` is empty or `none` |
 | `500` | The secrets service is not available, or an internal error |
-| `503` | The dynamic-secrets capability is not configured |
+| `503` | The dynamic-secrets capability is not configured, or the store cannot be read |
+
+Without a configured seal, every static-secrets request that reads a value,
+lists secrets or writes one is refused with `412`. Delete, permanent delete and
+listing the versions of one secret still work.
+
+`SetRotationPolicy` (gRPC, Unix and MCP) also fails its precondition when it
+enables a policy and the server has no scheduler, or the secret has no recorded
+generation spec.
 
 ## See also
 
