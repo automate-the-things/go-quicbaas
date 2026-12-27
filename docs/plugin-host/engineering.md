@@ -182,6 +182,12 @@ Identity:
   leaves it. The host writes no key into the sandbox. The node agent obtains
   the instance's certificate for that key (`unit-identity`, go-xkms
   `attested-workload-identity`); it lives one hour.
+- The instance asks for it on the channel, under the TLS server name
+  `identity`: the host on the node takes the certificate request, answers
+  with the certificate and the trust bundle, and serves nothing else there.
+  It asks for no client certificate; the kernel's report of who connected
+  decides whose request it is. The other two names, `node` and `platform`,
+  need the instance's certificate. The message is part of `plugin.v1`.
 - On an attested node the certificate is issued only when the node's
   attestation is good and its measurement log holds that instance's launch,
   and host and instance serve each other only across a connection bound to
