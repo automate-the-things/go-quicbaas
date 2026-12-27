@@ -1,6 +1,6 @@
 # Unit and native descriptor schema
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Planned. What a service manifest holds today is under [On main](#on-main). Plan: [3533](../plans/3533.md).
 
 The schema of the service manifest and of every other native descriptor. Rows
@@ -27,12 +27,14 @@ has no envelope, and its field names differ from §3 and §4.
 | Field | Holds |
 |---|---|
 | `tenant`, `name`, `namespace` | The service. `namespace` is `default` when empty |
-| `containers` | A list of `{name, role, image}`; the role is `main`, `init` or `sidecar`, and `image` is `{reference, digest, provenance}` |
+| `containers` | A list of `{name, role, image}`; the role is `main`, `init` or `sidecar`, and `image` is `{reference, digest, provenance}`, all three required. A `main` or `sidecar` container may have the probes of §4.1 |
+| `restartPolicy` | `Always`, `OnFailure` or `Never`; `Always` when empty |
 | `env` | A list of `{name, value}` or `{name, valueFrom}` |
 | `volumes` | A list of `{name, mount_path, size_bytes}`, or a volume filled from `secret` or `parameters` |
 | `policy` | `sandbox`, `mount` and `network`, each a policy name |
 | `resources` | `milli_cpu` and `memory_bytes` |
-| `ports`, `role`, `placement`, `scale`, `rollout` | As §3 |
+| `ports` | As §3, but `protocol` is `tcp` or `udp` in lower case, and required |
+| `role`, `placement`, `scale`, `rollout` | As §3 |
 | `class` | `standard` or `broker`: the `privilegeClass` of §4 |
 
 - The launcher runs the `init`, `main` and `sidecar` containers of a unit, and
@@ -41,6 +43,8 @@ has no envelope, and its field names differ from §3 and §4.
   only to a unit of one container, on a node that measures its launches. It
   refuses secret references in `env`, secret volumes, probes and a restart
   policy.
+- A change of a parameter marked `rollOnChange` rolls the service's current
+  release again, when the service was rolled out as a signed `Release`.
 - The plane serves one replica with `ab-switch` and refuses other values of
   `scale` and `rollout`.
 - A policy name is a built-in one: `default` for `sandbox`; `ro-root` or
@@ -492,8 +496,8 @@ registered name switches, and the previous generation is kept for rollback.
   a YAML date is the text that was written.
 - A namespace beginning `sys-` or `ext-` in a tenant's own descriptor is
   refused.
-- A signature failure is refused before validation, with the signing errors
-  of `pkg/provenance`.
+- A signature failure is refused before validation, with a
+  `SignatureError` of `pkg/descriptor`.
 
 ## 10. Fields that are Pod specification fields
 
