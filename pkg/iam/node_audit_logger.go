@@ -383,12 +383,13 @@ func fromNodeAuditEvent(ne *qrdbsdk.NodeAuditEvent) *AuditEvent {
 		}
 	}
 
+	eventType, category := nodeAuditEventType(ne)
 	return &AuditEvent{
 		ID:                     id,
 		TenantID:               ne.TenantID,
 		Timestamp:              ne.Timestamp,
-		EventType:              AuditEventType(attrStr("iam_event_type")),
-		Category:               AuditCategory(attrStr("iam_category")),
+		EventType:              eventType,
+		Category:               category,
 		Actor:                  actor,
 		Resource:               resource,
 		Action:                 ne.Action,
@@ -399,6 +400,38 @@ func fromNodeAuditEvent(ne *qrdbsdk.NodeAuditEvent) *AuditEvent {
 		ImpersonationSessionID: attrStr("impersonation_session_id"),
 		CorrelationID:          ne.RequestID,
 	}
+}
+
+// Actions go-qrdb gives the records of its permission decisions. The resource
+// of such a record is the permission that was asked for ("user:read"), so its
+// type reads like the record of a change to that resource.
+const (
+	nodeAuditActionAuthorize       = "auth.authorize"
+	nodeAuditActionPeerAttestation = "auth.peer_attestation"
+)
+
+// nodeAuditEventType names the type and category of a record. A record this
+// package wrote carries both as attributes, and they win. go-qrdb writes its
+// own records without them, so theirs follow from the resource the record is
+// about; whatever is not a change to a role, a user or a tenant is a
+// permission decision.
+func nodeAuditEventType(ne *qrdbsdk.NodeAuditEvent) (AuditEventType, AuditCategory) {
+	category, _ := ne.Attributes["iam_category"].(string)
+	if stamped, _ := ne.Attributes["iam_event_type"].(string); stamped != "" {
+		return AuditEventType(stamped), AuditCategory(category)
+	}
+	if ne.Action != nodeAuditActionAuthorize && ne.Action != nodeAuditActionPeerAttestation {
+		resourceType, _, _ := strings.Cut(ne.Resource, ":")
+		switch resourceType {
+		case "role":
+			return AuditEventRoleManagement, AuditCategoryAdministration
+		case "user", "authfactor", "cert":
+			return AuditEventUserManagement, AuditCategoryAdministration
+		case "tenant":
+			return AuditEventTenantEvent, AuditCategoryAdministration
+		}
+	}
+	return AuditEventAuthorization, AuditCategoryAuthorization
 }
 
 // nodeAuditContentID derives the ID of a chain event that carries neither an
