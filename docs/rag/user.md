@@ -55,6 +55,6 @@ Embed the texts and the questions with the same model.
 | No results | Lower `--min-score`, or set it to 0. The default 0.7 is strict, most of all in a namespace with L2 distance |
 | Results without text | The vectors have no `content` in their metadata. Files loaded by the MCP index tools have none |
 | Results that do not fit the question | Check that texts and questions use the same model |
-| Ollama is not configured | See [Ollama](../ollama/user.md#troubleshooting) |
+| Ollama is not configured | See [Ollama](../ollama/user.md#1-configure-ollama) |
 | The dimension is refused | Create the namespace with the vector length of your model |
 | An index tool is refused | Set `rag.ingest_root` on the server to the folder that it may read, and restart |
