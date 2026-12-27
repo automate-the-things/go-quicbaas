@@ -542,11 +542,10 @@ func TestTaskDispatcher_NeverDispatchesForANonAutonomousProject(t *testing.T) {
 	}
 }
 
-// TestTaskDispatcher_ExplainsAutonomyOffOnceOnTheWaitingTask is the silent
-// skip on the burn-in node (go-objstore 54cf680b, 2026-09-28): a task
-// readmitted in a project whose autonomy is off sat pending with no
-// dispatch_reason, so nothing said why it never ran. The sweep now says so on
-// the task, written once and warned once, exactly as a park refusal is.
+// TestTaskDispatcher_ExplainsAutonomyOffOnceOnTheWaitingTask: a task readmitted
+// in a project whose autonomy is off waits, and without a dispatch_reason nothing
+// says why it never runs. The sweep says so on the task, written once and warned
+// once, exactly as a park refusal is.
 func TestTaskDispatcher_ExplainsAutonomyOffOnceOnTheWaitingTask(t *testing.T) {
 	t.Parallel()
 	waiting := &Task{
@@ -1272,10 +1271,10 @@ func TestSetTaskDispatchReason_Rules(t *testing.T) {
 	})
 }
 
-// TestTaskDispatcher_DispatchesSystemTenantTask locks the owner ruling
-// (2026-09-09, issue #658): the system tenant has parity with regular tenants,
-// so a system-tenant project's pending task must adopt and dispatch through the
-// exact same sweep path — the dispatcher must NOT refuse the system tenant.
+// TestTaskDispatcher_DispatchesSystemTenantTask: the system tenant has parity
+// with regular tenants (issue #658), so a system-tenant project's pending task
+// must adopt and dispatch through the exact same sweep path — the dispatcher
+// must NOT refuse the system tenant.
 // The spawner is mocked (the forge/worker is out of scope here); this proves
 // the dispatch stage carries the system tenant end to end as far as the sweep.
 func TestTaskDispatcher_DispatchesSystemTenantTask(t *testing.T) {

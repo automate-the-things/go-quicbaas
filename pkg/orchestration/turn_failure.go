@@ -25,9 +25,8 @@ import (
 // A TURN THAT NEVER REACHED THE MODEL IS NOT A FAILED ATTEMPT AT THE WORK, AND
 // THE CLI SAYS SO IN STRUCTURED FIELDS.
 //
-// Measured 2026-08-30 against Claude Code 2.1.251, spawned with an empty
-// CLAUDE_CONFIG_DIR — the SDLC module's own directory #218 introduced, before it
-// has a credential of its own:
+// Claude Code 2.1.251, spawned with an empty CLAUDE_CONFIG_DIR — the SDLC
+// module's own directory before it has a credential of its own — reports:
 //
 //	{"type":"result","subtype":"success","is_error":true,"num_turns":1,
 //	 "terminal_reason":"api_error","result":"Not logged in · Please run /login",
@@ -62,22 +61,20 @@ import (
 // package renders it into error strings that reach the daemon log, the SDLC
 // finish record, and a public comment on a forge issue.
 //
-// This was first written as a SHAPE test — `^[a-z][a-z0-9_]{0,63}$` — on the
-// reasoning that the CLI's vocabulary is lowercase identifiers and a shape
-// check would still surface a reason the CLI adds tomorrow. Hosted review of
-// #235 rejected that, correctly: a great many credential fragments are also
-// lowercase identifiers under 64 characters. `sk_live_9f2a1c` passes that
-// regexp. So does a bare hex token. A field whose CONTENT decides whether it is
-// rendered has no protection at all against content chosen to pass the test,
-// and it would have escaped the redaction deliberately applied one field over
-// on Result/Stderr.
+// A SHAPE test — `^[a-z][a-z0-9_]{0,63}$` — is not enough, although the CLI's
+// vocabulary is lowercase identifiers and a shape check would surface a reason
+// the CLI adds tomorrow: a great many credential fragments are also lowercase
+// identifiers under 64 characters. `sk_live_9f2a1c` passes that regexp. So does a
+// bare hex token. A field whose CONTENT decides whether it is rendered has no
+// protection at all against content chosen to pass the test, and it would escape
+// the redaction deliberately applied one field over on Result/Stderr (#235).
 //
 // SO THE RENDERED BYTES ARE COMPILED INTO THIS FILE. The wire value is used
-// only as a map KEY, for exact equality against the enum measured below; what
+// only as a map KEY, for exact equality against the enum declared below; what
 // is rendered is the constant that lookup returns. Nothing an agent CLI writes
 // can appear in an error string, whatever shape it takes.
 //
-// The cost is the one the shape test was trying to avoid: a reason a future CLI
+// The cost is the one a shape test would avoid: a reason a future CLI
 // adds is not named until this list is updated. It is still NAMED — as
 // TerminalReasonUnclassified, which says truthfully that the CLI reported
 // something this build does not know, instead of echoing it — but it is
@@ -120,23 +117,22 @@ const (
 // environmentalTerminalReasons are the reasons that mean the ENVIRONMENT failed,
 // not the work — the only ones a zero-usage turn is refunded for.
 //
-// SPLITTING THE SET IS THE POINT, and #235's review is the measurement that
-// says so. "No model turn ran" was treated as sufficient on its own, which is
-// wrong in one direction that matters: `prompt_too_long` also consumes no
-// input tokens, and it is a DETERMINISTIC consequence of the prompt the SDLC module
-// built from this work item. Refunding it means the item is parked, relabelled
-// by a human, dispatched again into the identical failure, refunded again —
-// the attempt budget, which exists precisely to stop that loop, bypassed.
+// SPLITTING THE SET IS THE POINT (#235). "No model turn ran" is not sufficient on
+// its own: `prompt_too_long` also consumes no input tokens, and it is a
+// DETERMINISTIC consequence of the prompt the SDLC module built from this work
+// item. Refunding it would mean the item is parked, relabelled by a human,
+// dispatched again into the identical failure, refunded again — the attempt
+// budget, which exists precisely to stop that loop, bypassed.
 //
 // So the question is not "did a turn run" alone but "would a different
 // environment have changed the answer". These two say yes:
 //
 //	api_error             the request never reached the API — no credential,
-//	                      no network, a transport refusal. #235's measured case.
+//	                      no network, a transport refusal (#235).
 //	turn_setup_failed     the CLI could not set the turn up at all.
 //
-// `blocking_limit` and `rapid_refill_breaker` were listed here too, read as
-// provider-side capacity. They are not; see contextExhaustedTerminalReasons.
+// `blocking_limit` and `rapid_refill_breaker` read like provider-side capacity.
+// They are not; see contextExhaustedTerminalReasons.
 //
 // EVERYTHING ELSE IS CHARGED, including reasons this build does not recognise.
 // A new reason from a newer CLI is charged and its class surfaced, so an
@@ -152,19 +148,16 @@ var environmentalTerminalReasons = map[string]bool{
 // CONTEXT WINDOW IS FULL: the conversation can no longer take another prompt,
 // whatever the prompt says.
 //
-// MEASURED, NOT GUESSED. `blocking_limit` and `rapid_refill_breaker` were
-// first judged environmental — "the provider refused the request outright",
-// "the provider's own breaker tripped" — on the strength of their names. The
-// 2.1.278 CLI's own dispatch says otherwise: it routes all three of
-// `blocking_limit`, `prompt_too_long` and `rapid_refill_breaker` to one
-// outcome, `{kind: "stop", cause: "context_limit"}`, and emits
-// `blocking_limit` from the same code path that surfaces "prompt too long"
-// when the auto-compact window reports `blocked`. On the burn-in fleet
-// (go-quicbaas #51 and #965, 2026-09-21) both arrived exactly there: a
-// 20–25 minute delivery turn, verification, and then the round-1 re-prompt
-// refused after three minutes with no text and no usage.
+// THE CLI'S DISPATCH DECIDES THIS, NOT THE NAMES. `blocking_limit` and
+// `rapid_refill_breaker` sound like the provider refusing the request or
+// tripping its own breaker. The 2.1.278 CLI says otherwise: it routes all three
+// of `blocking_limit`, `prompt_too_long` and `rapid_refill_breaker` to one
+// outcome, `{kind: "stop", cause: "context_limit"}`, and emits `blocking_limit`
+// from the same code path that surfaces "prompt too long" when the auto-compact
+// window reports `blocked`. A long delivery turn that fills the window meets it
+// on the next prompt, which is refused with no text and no usage.
 //
-// Refunding them was wrong twice over. The attempt WAS spent — the turn ran
+// Refunding them would be wrong twice over. The attempt WAS spent — the turn ran
 // and its work was pushed — and a redispatch re-runs the whole turn into a
 // fresh session that fills the same way. What a full context calls for is a
 // fresh SESSION on the same branch, which is the SDLC runner's decision to
@@ -269,11 +262,10 @@ type TurnFailureEvidence struct {
 	// TerminalReason is the CLI's own name for why its query loop terminated,
 	// verbatim. Empty when the CLI reported none.
 	//
-	// IT IS NEVER RENDERED AS IT ARRIVES. #235's third defect was that the
-	// burn-in's operator saw "(34 bytes of result withheld)" and nothing else,
-	// so an authentication failure was indistinguishable from the work item
-	// being hard; the answer is to render the constant this value MATCHES, not
-	// the value. See ReasonClass and the file comment above it.
+	// IT IS NEVER RENDERED AS IT ARRIVES. Withholding it altogether would make
+	// an authentication failure indistinguishable from the work item being
+	// hard; the answer is to render the constant this value MATCHES, not the
+	// value. See ReasonClass and the file comment above it.
 	TerminalReason string
 
 	// NumTurns is the CLI's own turn count for the run. Diagnostic only — see
@@ -307,9 +299,9 @@ type TurnFailureEvidence struct {
 // usageProvesNoTurn reports whether the CLI's token accounting says, in its own
 // numbers, that no request reached the model.
 //
-// EVERY DIMENSION MUST BE EXACTLY ZERO — not the sum. This was first written as
-// Total() == 0, which hosted review of #235 rejected: the counts come from a
-// subprocess's JSON, int64 decodes a negative literal without complaint, and
+// EVERY DIMENSION MUST BE EXACTLY ZERO — not the sum. Total() == 0 is not
+// enough: the counts come from a subprocess's JSON, int64 decodes a negative
+// literal without complaint, and
 // {"input_tokens":1,"output_tokens":-1} sums to zero. A turn that really did
 // reach the model would then be refunded its attempt and parked as a
 // configuration fault, on accounting that is self-evidently malformed.
@@ -326,13 +318,12 @@ type TurnFailureEvidence struct {
 // ordinary failures. A value inside int64 but absurdly large is simply not
 // zero.
 //
-// THE MALFORMED CHECK IS WHAT KEEPS THE ABOVE TRUE AFTER #242. Negative counts
-// are now clamped to zero at the decode boundary, so {"input_tokens":-5} — which
-// this test used to reject because -5 is not 0 — arrives here as four zeroes and
-// would read as proof that no request reached the model. The evidence would be
-// manufactured by the repair: the very record #235 refused to trust would start
-// refunding attempts. Asking whether the record was repaired restores the
-// reading the dimension test used to give, on a value that no longer carries it.
+// THE MALFORMED CHECK IS WHAT KEEPS THE ABOVE TRUE. Negative counts are clamped
+// to zero at the decode boundary (#242), so {"input_tokens":-5} arrives here as
+// four zeroes and would read as proof that no request reached the model. The
+// evidence would be manufactured by the repair, and a record that cannot be
+// trusted would refund attempts. Asking whether the record was repaired restores
+// the answer the dimension test gives for a negative that is still visible.
 //
 // This is the coupling to watch when changing either: #235 depends on a
 // negative SURVIVING to prove malformedness, and #242 exists to stop negatives

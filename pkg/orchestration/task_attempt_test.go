@@ -823,14 +823,12 @@ func TestParkAwaitsAnAnswer_OnlyNeedsInfo(t *testing.T) {
 	}
 }
 
-// TestChargedAttempts_RefundsQuestionsSeparately is the accounting property the
-// whole change exists for.
+// TestChargedAttempts_RefundsQuestionsSeparately is the accounting property of
+// the question refund: a question spends no attempt.
 //
-// Measured on the burn-in fleet (2026-09-14): three go-luks2 tasks sat at SEVEN
-// charged attempts against a default budget of three, having spent them asking
-// the owner rulings nobody had answered yet. A needs_info park never retries on
-// its own, so the budget bounds nothing there — all charging it achieved was
-// that answering the question would meet a task with no allowance left.
+// A needs_info park never retries on its own, so the budget bounds nothing
+// there — all charging it would achieve is that answering the question meets a
+// task with no allowance left.
 func TestChargedAttempts_RefundsQuestionsSeparately(t *testing.T) {
 	task := &Task{Attempts: 9, EnvironmentFaults: 2, QuestionAttempts: 5}
 	if got := task.ChargedAttempts(); got != 2 {

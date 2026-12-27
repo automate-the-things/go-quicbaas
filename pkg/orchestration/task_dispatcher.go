@@ -415,9 +415,9 @@ func (d *TaskDispatcher) sweepProject(ctx context.Context, project *Project, pla
 //
 // IT DISPATCHES NOTHING AND DECIDES NOTHING. Autonomy off means the engine
 // starts no work for the project; this only stops that being silent. Without
-// it a task readmitted into such a project (go-objstore 54cf680b, 2026-09-28)
-// sat pending with no reason, and "why is this not running?" had no answer on
-// the record. Only the dispatcher's own queue is explained — a task that is
+// it a task readmitted into such a project sits pending with no reason, and
+// "why is this not running?" has no answer on the
+// record. Only the dispatcher's own queue is explained — a task that is
 // not auto-spawned, is bound to a job, or is not pending waits for something
 // else.
 func (d *TaskDispatcher) explainAutonomyOff(ctx context.Context, project *Project) {
@@ -555,16 +555,13 @@ func holdUnstartedWhileParked(project *Project, ready []*Task) ([]*Task, []heldT
 // repairStrandedBindings frees the tasks whose named job no longer exists, and
 // returns the ones it made dispatchable in this sweep.
 //
-// THE REAPER CANNOT DO THIS, AND THE CODE USED TO CLAIM IT COULD. ClaimTaskSpawn's
-// own comment says a claim held by a spawner that died leaves "a task naming a
-// job with no live lease, which is the state the reaper already exists to
-// resolve". It does not: JobReaper.Sweep LISTS LEASES and examines the
-// unreleased ones, so a task whose lease was never acquired — the process died
-// between the claim and Acquire — or whose lease was correctly released has no
-// lease for the reaper to find. Nothing then looks at the task again. It stays
-// pending, is skipped by the binding guard above, and is never dispatched and
-// never explained: pending=4 inflight=0 slots=0 dispatched=0 with not one
-// refusal line, measured on the burn-in node.
+// THE REAPER CANNOT DO THIS. A claim held by a spawner that died leaves a task
+// naming a job with no live lease, and JobReaper.Sweep LISTS LEASES and examines
+// the unreleased ones, so a task whose lease was never acquired — the process
+// died between the claim and Acquire — or whose lease was correctly released has
+// no lease for the reaper to find. Nothing else looks at the task again. It
+// would stay pending, be skipped by the binding guard above, and be neither
+// dispatched nor explained: not one refusal line would name it.
 //
 // THE GRACE PERIOD IS THE LEASE TTL, and it is what makes this safe. The claim
 // is deliberately written BEFORE the job starts, so a task legitimately names a
@@ -777,8 +774,8 @@ func SetTaskDispatchReason(ctx context.Context, store TaskDispatchReasonStore, t
 // only path that takes one and then cannot start its job releases it
 // (ReleaseTaskSpawnClaim). What that leaves — a claim held by a spawner whose
 // process died between the claim and the run — is a task naming a job with no
-// live lease, which is the state the reaper already exists to resolve, rather
-// than a new kind of stuck.
+// live lease, which the dispatcher's own sweep frees once the claim is older
+// than the lease TTL (repairStrandedBindings).
 
 // TaskSpawnClaim is the answer to "may I be this task's open attempt?".
 //
@@ -808,10 +805,10 @@ type TaskSpawnClaim struct {
 //
 // IT ALSO TAKES THE TASK OFF THE QUEUE, and that is the same decision again. A
 // job the engine dispatches itself claims nothing through ClaimTask — that path
-// exists for an agent taking work — so the task used to stay `pending` from the
-// dispatch until the conclusion, and every reader of Task.Status called a
-// running delivery queued (go-quicbaas#966; see taskTransitions for the
-// measurement). The claim is the one place that decides whose attempt this is,
+// exists for an agent taking work — so without this the task would stay
+// `pending` from the dispatch until the conclusion, and every reader of
+// Task.Status would call a running delivery queued (go-quicbaas#966; see
+// taskTransitions). The claim is the one place that decides whose attempt this is,
 // so it is the one place the status belongs: pending -> in_progress through the
 // same transition table every other edge is checked against, in the same
 // version-checked write that records the job. THE ENGINE DISPATCHES OUT OF THE

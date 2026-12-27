@@ -249,11 +249,11 @@ type completedTurn struct {
 // disagreeing about a turn: there is one place a turn becomes cost data, and
 // it either records everywhere or nowhere.
 //
-// AN UNPOOLED TURN IS LEDGERED TOO (go-quicbaas#1058). The owner's 2026-09-23
-// request is that every model the factory runs is tracked, local inference
-// included. Such a turn carries no account and the ledger keeps it off the
-// account quota plane (see ConsumptionEntry.AccountID); it is attributed,
-// priced and reported like any other.
+// AN UNPOOLED TURN IS LEDGERED TOO (go-quicbaas#1058). Every model the factory
+// runs is tracked, local inference included. Such a turn carries no account and
+// the ledger keeps it off the account quota plane (see
+// ConsumptionEntry.AccountID); it is attributed, priced and reported like any
+// other.
 //
 // THE PRICE IS STAMPED HERE, once, from the price book in force when the turn
 // ran; see PriceBook.Stamp.

@@ -24,12 +24,11 @@ import (
 // An operator fault is not an attempt at the work
 // =============================================================================
 //
-// go-quicbaas#908, measured: task 729e87c6 was dispatched twice, once against an
-// empty worktree and once against a workspace missing a repository nobody had
-// mounted. Both were parked correctly and both were CHARGED, so a task with a
-// budget of three had one attempt left for the first real difficulty after the
-// repair — and the log said "charged as a failure of the work" on the line after
-// the one that said an operator had to fix it.
+// A dispatch against an empty worktree, or against a workspace missing a
+// repository nobody mounted, is parked and REFUNDED (go-quicbaas#908). Charging
+// it would leave the task short of attempts for the first real difficulty after
+// the repair, and the log would call it a failure of the work right after saying
+// an operator had to fix it.
 //
 // THE HARD DIRECTION IS THE OTHER ONE, and it is tested hardest below: a
 // genuine failure read as infrastructure would be refunded, requeued, refunded
@@ -100,15 +99,12 @@ func TestApplyConclusion_AnOperatorFaultParkRefundsTheAttempt(t *testing.T) {
 // must not regress: a park recording a judgement about the work spends its
 // attempt.
 //
-// NEEDS_INFO WAS REMOVED FROM THIS SET (owner decision, 2026-09-14), reversing
-// the rule this test previously stated. The original reasoning — "a worker's
-// question is a judgement about the work" — does not survive one observation:
-// a needs_info park NEVER RETRIES. It is terminal until a person acts, so the
-// attempt budget bounds nothing there, and the only effect of charging it is
-// that when the answer finally arrives the readmission meets a task with no
-// allowance left and needs a second manual step. Measured on the burn-in
-// fleet: three go-luks2 tasks at seven charged attempts against a budget of
-// three, spent entirely on unanswered questions.
+// NEEDS_INFO IS NOT IN THIS SET, although a worker's question looks like a
+// judgement about the work, because a needs_info park NEVER RETRIES. It is
+// terminal until a person acts, so the attempt budget bounds nothing there, and
+// the only effect of charging it would be that when the answer finally arrives
+// the readmission meets a task with no allowance left and needs a second manual
+// step.
 //
 // Escalated and blocked stay charged and are still covered here.
 func TestApplyConclusion_AParkAboutTheWorkIsStillCharged(t *testing.T) {
@@ -344,11 +340,11 @@ func TestJobRun_ParkStillRefusesAnUnknownKind(t *testing.T) {
 // What the log says
 // =============================================================================
 
-// TestLogAttribution_SaysWhoseFaultItWas: the burn-in's log printed
-// "charged as a failure of the work" on the line AFTER the one saying an
-// operator had to repair it (go-quicbaas#908). The line is what a person greps
-// when the accounting looks wrong, so a line that contradicts the accounting
-// sends the reader after a bug in the wrong half.
+// TestLogAttribution_SaysWhoseFaultItWas: the log must not say "charged as a
+// failure of the work" about a fault an operator has to repair
+// (go-quicbaas#908). The line is what a person greps when the accounting looks
+// wrong, so a line that contradicts the accounting sends the reader after a bug
+// in the wrong half.
 func TestLogAttribution_SaysWhoseFaultItWas(t *testing.T) {
 	t.Parallel()
 
