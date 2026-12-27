@@ -87,6 +87,11 @@ func (m *svcEmbManager) Embed(_ context.Context, _ string) ([]float32, error) {
 	return []float32{0.1, 0.2}, nil
 }
 
+func (m *svcEmbManager) EmbedWithCacheStatus(ctx context.Context, text string) ([]float32, bool, error) {
+	vec, err := m.Embed(ctx, text)
+	return vec, false, err
+}
+
 func (m *svcEmbManager) EmbedBatch(_ context.Context, texts []string) ([][]float32, error) {
 	if m.embedBatchErr != nil {
 		return nil, m.embedBatchErr

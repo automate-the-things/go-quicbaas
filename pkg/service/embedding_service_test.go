@@ -1294,7 +1294,7 @@ func TestEmbeddingSvc_GenerateEmbedding_Success(t *testing.T) {
 		CacheHits:   0,
 		CacheMisses: 1,
 	})
-	mockManager.On("Embed", ctx, "test text").Return(expectedEmbedding, nil)
+	mockManager.On("EmbedWithCacheStatus", ctx, "test text").Return(expectedEmbedding, false, nil)
 	mockManager.On("Dimensions").Return(3, nil)
 
 	req := &GenerateEmbeddingRequest{
@@ -1341,7 +1341,7 @@ func TestEmbeddingSvc_GenerateEmbedding_ProviderError(t *testing.T) {
 		CacheHits:   0,
 		CacheMisses: 0,
 	})
-	mockManager.On("Embed", ctx, "test text").Return(nil, embedding.ErrProviderNotFound)
+	mockManager.On("EmbedWithCacheStatus", ctx, "test text").Return(nil, false, embedding.ErrProviderNotFound)
 
 	req := &GenerateEmbeddingRequest{
 		Text: "test text",
@@ -1887,19 +1887,7 @@ func TestEmbeddingSvc_GenerateEmbedding_CacheHit(t *testing.T) {
 	ctx := systemTenantCtx()
 	expectedEmbedding := []float32{0.1, 0.2, 0.3}
 
-	// First call setup - simulate cache miss
-	firstStatsCall := mockManager.On("GetStats").Return(interfaces.EmbeddingStats{
-		CacheHits:   0,
-		CacheMisses: 0,
-	}).Once()
-
-	// After embed call - simulate cache hit (stats increased)
-	mockManager.On("GetStats").Return(interfaces.EmbeddingStats{
-		CacheHits:   1,
-		CacheMisses: 0,
-	}).NotBefore(firstStatsCall)
-
-	mockManager.On("Embed", ctx, "test text").Return(expectedEmbedding, nil)
+	mockManager.On("EmbedWithCacheStatus", ctx, "test text").Return(expectedEmbedding, true, nil)
 	mockManager.On("Dimensions").Return(3, nil)
 
 	req := &GenerateEmbeddingRequest{
@@ -1962,7 +1950,7 @@ func TestEmbeddingSvc_GenerateEmbedding_DefaultProvider(t *testing.T) {
 		CacheHits:   0,
 		CacheMisses: 1,
 	})
-	mockManager.On("Embed", ctx, "test text").Return(expectedEmbedding, nil)
+	mockManager.On("EmbedWithCacheStatus", ctx, "test text").Return(expectedEmbedding, false, nil)
 	mockManager.On("Dimensions").Return(3, nil)
 
 	// Provider is empty, so default should be used

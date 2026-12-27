@@ -526,6 +526,9 @@ func (m *covMockEmbeddingManager) Embed(_ context.Context, _ string) ([]float32,
 	return nil, nil
 }
 
+func (m *covMockEmbeddingManager) EmbedWithCacheStatus(_ context.Context, _ string) ([]float32, bool, error) {
+	return nil, false, nil
+}
 func (m *covMockEmbeddingManager) EmbedBatch(_ context.Context, _ []string) ([][]float32, error) {
 	return nil, nil
 }

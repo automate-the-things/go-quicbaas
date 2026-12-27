@@ -40,6 +40,15 @@ func (a *EmbeddingManagerAdapter) Embed(ctx context.Context, text string) ([]flo
 	return a.manager.Embed(ctx, text)
 }
 
+// EmbedWithCacheStatus generates an embedding for a single text and reports
+// whether this call was answered from the cache.
+func (a *EmbeddingManagerAdapter) EmbedWithCacheStatus(ctx context.Context, text string) ([]float32, bool, error) {
+	if _, err := prepareEmbeddingTenantContext(ctx); err != nil {
+		return nil, false, err
+	}
+	return a.manager.EmbedWithCacheStatus(ctx, text)
+}
+
 // EmbedBatch generates embeddings for multiple texts.
 func (a *EmbeddingManagerAdapter) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	if _, err := prepareEmbeddingTenantContext(ctx); err != nil {

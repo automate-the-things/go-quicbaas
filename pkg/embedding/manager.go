@@ -26,6 +26,7 @@ import (
 // This is kept local to avoid circular imports with pkg/interfaces.
 type EmbeddingManagerInterface interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
+	EmbedWithCacheStatus(ctx context.Context, text string) ([]float32, bool, error)
 	EmbedBatch(ctx context.Context, texts []string) ([][]float32, error)
 	Dimensions() (int, error)
 	GetProvider(name string) (Provider, error)
@@ -89,6 +90,36 @@ func (m *Manager) Embed(ctx context.Context, text string) ([]float32, error) {
 		return nil, mapQRDBError(err)
 	}
 	return result, nil
+}
+
+// EmbedWithCacheStatus generates an embedding for a single text as Embed does
+// and reports whether this call was answered from the cache. The answer comes
+// from the call itself, so calls that run at the same time do not change it: it
+// is a hit when the engine returned a vector without reaching the provider.
+//
+// A provider that was not registered through RegisterProvider cannot tell that
+// it was reached, so its calls are never reported as hits.
+func (m *Manager) EmbedWithCacheStatus(ctx context.Context, text string) ([]float32, bool, error) {
+	if m.inner == nil {
+		return nil, false, ErrProviderNotFound
+	}
+	ctx, call := withProviderCall(ctx)
+	vec, err := m.Embed(ctx, text)
+	if err != nil {
+		return nil, false, err
+	}
+	return vec, m.defaultProviderMarksCalls() && !call.reached.Load(), nil
+}
+
+// defaultProviderMarksCalls reports whether the default provider is one that
+// marks the calls that reach it.
+func (m *Manager) defaultProviderMarksCalls() bool {
+	qp, err := m.inner.GetProvider(m.provider)
+	if err != nil {
+		return false
+	}
+	_, ok := qp.(*providerBridgeOut)
+	return ok
 }
 
 // EmbedBatch generates embeddings for multiple texts.

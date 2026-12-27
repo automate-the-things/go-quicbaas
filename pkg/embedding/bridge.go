@@ -17,9 +17,33 @@ package embedding
 
 import (
 	"context"
+	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
+
+// providerCall records whether one embedding call reached the provider. The
+// engine hands the caller's context to the provider, so a mark carried by that
+// context belongs to this call alone.
+type providerCall struct {
+	reached atomic.Bool
+}
+
+// providerCallKey is the context key of the providerCall of a call.
+type providerCallKey struct{}
+
+// withProviderCall returns a context that carries a new providerCall.
+func withProviderCall(ctx context.Context) (context.Context, *providerCall) {
+	call := &providerCall{}
+	return context.WithValue(ctx, providerCallKey{}, call), call
+}
+
+// markProviderReached marks the call that ctx belongs to, if it carries a mark.
+func markProviderReached(ctx context.Context) {
+	if call, ok := ctx.Value(providerCallKey{}).(*providerCall); ok {
+		call.reached.Store(true)
+	}
+}
 
 // providerBridgeIn adapts a qrdbsdk.EmbeddingProvider (batch-first, with model param)
 // to the go-quicbaas Provider interface (single-text, no model param).
@@ -61,6 +85,8 @@ type providerBridgeOut struct {
 }
 
 func (p *providerBridgeOut) Embed(ctx context.Context, texts []string, _ string) (*qrdbsdk.EmbeddingResult, error) {
+	markProviderReached(ctx)
+
 	// For a single text use Embed (preserves test hooks keyed on embedFunc).
 	// For multiple texts use EmbedBatch (preserves test hooks keyed on embedBatchFunc).
 	if len(texts) == 1 {

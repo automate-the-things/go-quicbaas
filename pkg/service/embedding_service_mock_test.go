@@ -410,8 +410,19 @@ func TestEmbeddingServiceMock_GenerateEmbedding_Success(t *testing.T) {
 
 func TestEmbeddingServiceMock_GenerateEmbedding_CacheHitDetected(t *testing.T) {
 	mgr := newMockEmbeddingManager()
-	// Report a higher CacheHits count on the second GetStats call so the
-	// service classifies the result as a cache hit.
+	// The manager reports that this call was answered from the cache.
+	mgr.cacheHit = true
+	svc := newMockServiceWithManager(mgr)
+
+	resp, err := svc.GenerateEmbedding(context.Background(), &GenerateEmbeddingRequest{Text: "cached"})
+	require.NoError(t, err)
+	require.NotNil(t, resp.Metadata)
+	assert.True(t, resp.Metadata.CacheHit)
+}
+
+func TestEmbeddingServiceMock_GenerateEmbedding_ServerCountersAreNoHit(t *testing.T) {
+	mgr := newMockEmbeddingManager()
+	// The counters of the server rise with every call that anyone makes.
 	calls := 0
 	mgr.getStatsFunc = func() interfaces.EmbeddingStats {
 		calls++
@@ -419,10 +430,10 @@ func TestEmbeddingServiceMock_GenerateEmbedding_CacheHitDetected(t *testing.T) {
 	}
 	svc := newMockServiceWithManager(mgr)
 
-	resp, err := svc.GenerateEmbedding(context.Background(), &GenerateEmbeddingRequest{Text: "cached"})
+	resp, err := svc.GenerateEmbedding(context.Background(), &GenerateEmbeddingRequest{Text: "new"})
 	require.NoError(t, err)
 	require.NotNil(t, resp.Metadata)
-	assert.True(t, resp.Metadata.CacheHit)
+	assert.False(t, resp.Metadata.CacheHit)
 }
 
 func TestEmbeddingServiceMock_GenerateEmbedding_ValidationError(t *testing.T) {
