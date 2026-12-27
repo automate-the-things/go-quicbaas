@@ -88,8 +88,10 @@ Flags:
   `<agent-id>`, `agent:<id>` or `pool:<id>`. The default is the project's
   default lead.
 - `--project <id>` - Project ID to scope the job
-- `--workflow <name>` - Use a built-in workflow by name (e.g., software-dev)
-- `--workflow-file <path>` - Path to a custom workflow YAML file
+- `--workflow <name>` - Use a workflow registered on the server, by name (e.g.,
+  software-dev)
+- `--workflow-file <path>` - Register this workflow YAML file on the server and
+  use it. A name already registered with a different definition is refused.
 - `--max-iterations <int>` - Maximum re-delegation iterations (default: 10)
 - `--poll-interval <duration>` - Interval between status reads (default: 5s)
 - `--runner <name>` - Job runner driving the job's states (default:
@@ -132,7 +134,8 @@ Flags (plus the [paging flags](#paging-sorting-and-search)):
 
 ### orchestrator job events
 
-Follow the events of a running job.
+Print the job's recorded audit trail and exit. It does not follow a running
+job; `orchestrator run` does.
 
 ```bash
 quicbaas orchestrator job events job_abc123
@@ -142,8 +145,8 @@ quicbaas orchestrator job events job_abc123 --verbosity debug
 Flags:
 - `--verbosity <level>` - `info`, `verbose` (default) or `debug`
 
-With `--output json` or `yaml` the command prints the job's status instead of
-its events.
+With `--output json` or `yaml` the command prints the job's status record, its
+events included.
 
 ### orchestrator job cancel
 
