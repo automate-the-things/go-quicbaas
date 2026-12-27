@@ -87,8 +87,8 @@ default are returned unchanged — only explicit `auto` triggers detection.
 This selects the **root-key seal** only. The two barriers in a `quicbaasd` process
 (the embedded qrdb node barrier and the quicbaas data-plane barrier) both seal
 their root key via the configured strategy, but their per-epoch bulk AEAD stays
-**software AES-256-GCM** by design (the `crypto.subsystems.barrier_aead` resolver
-returns nil for both `software` and `tpm2`). The hardware boundary is the seal,
+**software AES-256-GCM** by design; no configuration key moves it to hardware.
+The hardware boundary is the seal,
 not the per-block crypto — the envelope-encryption model. See
 [Crypto Backend Selection](../composition/engineering.md) and
 [Seal/Unseal](engineering.md).

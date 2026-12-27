@@ -43,6 +43,14 @@ type mockCeremonyService struct {
 	completeShareFn  func(ctx context.Context, username, nonceHex string, signature []byte) (*service.CeremonyClaimShareResult, error)
 	signCSRFn        func(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error)
 	enrollExternalFn func(ctx context.Context, req *service.CeremonyEnrollExternalOfficerRequest) (*service.CeremonyEnrollExternalOfficerResponse, error)
+	listOfficersFn   func(ctx context.Context) ([]service.CeremonyOfficerInfo, error)
+}
+
+func (m *mockCeremonyService) CeremonyListOfficers(ctx context.Context) ([]service.CeremonyOfficerInfo, error) {
+	if m.listOfficersFn != nil {
+		return m.listOfficersFn(ctx)
+	}
+	return nil, nil
 }
 
 var _ service.CeremonyServicer = (*mockCeremonyService)(nil)
@@ -486,6 +494,43 @@ func TestCeremonyListOfficers_EmptyRosterWhenWired(t *testing.T) {
 	}
 	if len(resp.GetOfficers()) != 0 {
 		t.Fatalf("expected empty roster, got %d entries", len(resp.GetOfficers()))
+	}
+}
+
+func TestCeremonyListOfficers_ReturnsEnrolledOfficers(t *testing.T) {
+	srv := newTestCeremonyServer(&mockCeremonyService{
+		listOfficersFn: func(context.Context) ([]service.CeremonyOfficerInfo, error) {
+			return []service.CeremonyOfficerInfo{{Username: "alice", AuthFactor: "piv", ShareIndex: 2}}, nil
+		},
+	})
+	resp, err := srv.CeremonyListOfficers(context.Background(), &emptypb.Empty{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp.GetOfficers()) != 1 {
+		t.Fatalf("expected one officer, got %d", len(resp.GetOfficers()))
+	}
+	got := resp.GetOfficers()[0]
+	if got.GetUsername() != "alice" || got.GetAuthFactor() != "piv" || got.GetShareIndex() != 2 {
+		t.Fatalf("unexpected officer: %v", got)
+	}
+}
+
+func TestCeremonyListOfficers_ErrorIsNotAnEmptyRoster(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want codes.Code
+	}{
+		"roster not wired": {&service.CeremonyServiceMissingError{}, codes.Unavailable},
+		"roster failure":   {stderrors.New("boom"), codes.Internal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newTestCeremonyServer(&mockCeremonyService{
+				listOfficersFn: func(context.Context) ([]service.CeremonyOfficerInfo, error) { return nil, tc.err },
+			})
+			_, err := srv.CeremonyListOfficers(context.Background(), &emptypb.Empty{})
+			assertGRPCCode(t, err, tc.want)
+		})
 	}
 }
 

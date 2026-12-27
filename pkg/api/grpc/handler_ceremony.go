@@ -284,19 +284,29 @@ func (s *CeremonyServer) CeremonySignCSR(ctx context.Context, req *pb.CeremonySi
 	return &pb.CeremonySignCSRResponse{CertPem: string(result.CertPEM)}, nil
 }
 
-// CeremonyListOfficers returns the persisted officer roster.
-//
-// The CeremonyServicer facade does not (yet) expose a typed ListOfficers
-// method — the persistent ceremony-registry surface is still in flight.
-// To keep the front-end placeholder logic identical with REST, we return
-// an empty roster when the facade is wired but the registry has not been
-// surfaced. When the facade itself is unwired, the canonical
-// codes.Unavailable status is returned via requireCeremonyService.
+// CeremonyListOfficers returns the officers enrolled into the ceremony. The
+// list is empty when no officer has been enrolled.
 func (s *CeremonyServer) CeremonyListOfficers(ctx context.Context, _ *emptypb.Empty) (*pb.CeremonyListOfficersResponse, error) {
 	if err := s.requireCeremonyService(); err != nil {
 		return nil, err
 	}
-	return &pb.CeremonyListOfficersResponse{Officers: nil}, nil
+	enrolled, err := s.ceremonySvc.CeremonyListOfficers(ctx)
+	if err != nil {
+		return nil, mapCeremonyError(err)
+	}
+	officers := make([]*pb.CeremonyOfficerInfo, 0, len(enrolled))
+	for _, o := range enrolled {
+		shareIndex, err := responseInt32("share_index", o.ShareIndex)
+		if err != nil {
+			return nil, err
+		}
+		officers = append(officers, &pb.CeremonyOfficerInfo{
+			Username:   o.Username,
+			AuthFactor: o.AuthFactor,
+			ShareIndex: shareIndex,
+		})
+	}
+	return &pb.CeremonyListOfficersResponse{Officers: officers}, nil
 }
 
 // CeremonyEnrollExternalOfficer enrols an officer whose key material

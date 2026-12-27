@@ -609,6 +609,29 @@ func BarrierRecoveryRecoverCommand(shares []string) CommandDef {
 	}
 }
 
+// BarrierRecoveryStatusCommand builds `barrier recovery status --output json`,
+// which prints whether recovery keys exist and no key material.
+func BarrierRecoveryStatusCommand() CommandDef {
+	return CommandDef{
+		Name:           "barrier recovery status --output json",
+		Args:           []string{"barrier", "recovery", "status", "--output", "json"},
+		ExpectSuccess:  true,
+		Timeout:        30 * time.Second,
+		SkipTransports: barrierTransportsToSkip,
+	}
+}
+
+// BarrierRecoveryDeleteCommand builds `barrier recovery delete --assume-yes`.
+func BarrierRecoveryDeleteCommand() CommandDef {
+	return CommandDef{
+		Name:           "barrier recovery delete --assume-yes",
+		Args:           []string{"barrier", "recovery", "delete", "--assume-yes"},
+		ExpectSuccess:  true,
+		Timeout:        30 * time.Second,
+		SkipTransports: barrierTransportsToSkip,
+	}
+}
+
 // BarrierRecoveryRecoverNoSharesCommand asserts the "at least one share
 // required" rule.
 func BarrierRecoveryRecoverNoSharesCommand() CommandDef {

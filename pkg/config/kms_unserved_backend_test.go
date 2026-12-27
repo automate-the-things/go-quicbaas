@@ -64,7 +64,6 @@ func TestCryptoConfig_UnservedBackendRefused(t *testing.T) {
 			{"kms", CryptoConfig{Subsystems: CryptoSubsystemsConfig{KMS: BackendSpec{Backend: bt}}}, "crypto.subsystems.kms.backend"},
 			{"ca", CryptoConfig{Subsystems: CryptoSubsystemsConfig{CA: BackendSpec{Backend: bt}}}, "crypto.subsystems.ca.backend"},
 			{"pin", CryptoConfig{Subsystems: CryptoSubsystemsConfig{PIN: BackendSpec{Backend: bt}}}, "crypto.subsystems.pin.backend"},
-			{"barrier_aead", CryptoConfig{Subsystems: CryptoSubsystemsConfig{BarrierAEAD: BackendSpec{Backend: bt}}}, "crypto.subsystems.barrier_aead.backend"},
 		}
 		for _, tc := range cases {
 			t.Run(string(bt)+"/"+tc.name, func(t *testing.T) {

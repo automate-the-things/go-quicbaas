@@ -457,7 +457,7 @@ func formatCeremonyInitializeResponse(
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Shares are held in memory and released ONCE, to each officer:")
 		fmt.Fprintln(w, "  quicbaas init claim-cert   --username <name> --csr-key <key> --output <cert>")
-		fmt.Fprintln(w, "  quicbaas init claim-share  --username <name> --cert <cert> --key <key>")
+		fmt.Fprintln(w, "  quicbaas init claim-share  --username <name> --tls-cert <cert> --tls-key <key> --output <share>")
 	}
 	return nil
 }
