@@ -793,6 +793,12 @@ func (s *GRPCSpawnServer) Prompt(req *proto.PromptSessionRequest, stream grpc.Se
 		s.logger.Warnf("agent: turn usage for session %s could not be encoded; the turn will not be charged: %s",
 			req.GetSessionId(), usageErr.Error())
 	}
+	if resp.TextForwarded {
+		if headerErr := stream.SetHeader(orchestration.AssistantTextForwardedHeader()); headerErr != nil {
+			s.logger.Warnf("agent: session %s: the answer does not say that its text was forwarded: %v",
+				req.GetSessionId(), headerErr)
+		}
+	}
 	if sendErr := stream.Send(&proto.PromptSessionResponse{
 		SessionId:  resp.SessionID,
 		Content:    runtimeContentBlocksToProto(resp.Content),

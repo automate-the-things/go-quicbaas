@@ -135,12 +135,14 @@ func attachRestartedNode(ctx context.Context, t *testing.T, control restartedCon
 	require.NoError(t, control.LoadPersistedSessions(ctx))
 }
 
-// TestAttach_ShowsTheToolEventsOfASessionResumedAfterANodeRestart: the node's
-// new process numbers the session's events after the ones the log holds, so
-// attach shows the tool event of the first and of the next turn, and each
-// prompt once.
-func TestAttach_ShowsTheToolEventsOfASessionResumedAfterANodeRestart(t *testing.T) {
-	ctx := orchestration.ContextWithTenant(tenantctx.WithTenant(context.Background(), restartedTenant), restartedTenant)
+// startRestartedNode starts a control plane whose log holds six events of the
+// session, and the node after its restart: a new runtime, which runs backend,
+// and a new forwarder. The node reaches the event stream once eventsOpen is
+// closed, or at once when it is nil. options configure the server of that
+// stream.
+func startRestartedNode(ctx context.Context, t *testing.T, backend orchestration.AgentBackend, eventsOpen <-chan struct{},
+	options ...grpc.ServerOption) (restartedControl, *OrchestratorServer) {
+	t.Helper()
 	serverLogger := createOrchestratorGRPCTestLogger()
 	logger := quiclogger.NewAdapter(serverLogger)
 	kv := kvstore.NewMemory()
@@ -160,24 +162,44 @@ func TestAttach_ShowsTheToolEventsOfASessionResumedAfterANodeRestart(t *testing.
 	server := NewOrchestratorServer(control, serverLogger)
 
 	events := bufconn.Listen(1 << 20)
-	eventServer := grpc.NewServer()
+	eventServer := grpc.NewServer(options...)
 	pb.RegisterOrchestratorServiceServer(eventServer, server)
 	go func() { _ = eventServer.Serve(events) }()
 	t.Cleanup(eventServer.Stop)
 
-	// The node after its restart: a new runtime and a new forwarder.
 	forwarder, err := fleet.NewEventForwarder(fleet.EventForwarderConfig{ServerAddr: "passthrough:///events", Logger: logger})
 	require.NoError(t, err)
-	forwarder.DialFn = func(_ context.Context, target string) (*grpc.ClientConn, error) {
+	forwarder.DialFn = func(dialCtx context.Context, target string) (*grpc.ClientConn, error) {
+		if eventsOpen != nil {
+			select {
+			case <-eventsOpen:
+			case <-dialCtx.Done():
+				return nil, dialCtx.Err()
+			}
+		}
 		return grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()),
 			grpc.WithContextDialer(func(dialCtx context.Context, _ string) (net.Conn, error) { return events.DialContext(dialCtx) }))
 	}
-	forwarder.Start(context.Background())
-	t.Cleanup(func() { _ = forwarder.Stop(context.Background()) })
-	attachRestartedNode(ctx, t, control, toolBackend{}, forwarder, nil)
+	runCtx, cancel := context.WithCancel(context.Background())
+	forwarder.Start(runCtx)
+	t.Cleanup(func() {
+		cancel()
+		_ = forwarder.Stop(context.Background())
+	})
+	attachRestartedNode(ctx, t, control, backend, forwarder, nil)
+	return control, server
+}
+
+// TestAttach_ShowsTheToolEventsOfASessionResumedAfterANodeRestart: the node's
+// new process numbers the session's events after the ones the log holds, so
+// attach shows the tool event of the first and of the next turn, and each
+// prompt once.
+func TestAttach_ShowsTheToolEventsOfASessionResumedAfterANodeRestart(t *testing.T) {
+	ctx := orchestration.ContextWithTenant(tenantctx.WithTenant(context.Background(), restartedTenant), restartedTenant)
+	control, server := startRestartedNode(ctx, t, toolBackend{}, nil)
 
 	for _, prompt := range []string{"first", "second"} {
-		_, err = control.PromptSession(ctx, &orchestration.PromptSessionRequest{SessionID: restartedSession, Prompt: prompt})
+		_, err := control.PromptSession(ctx, &orchestration.PromptSessionRequest{SessionID: restartedSession, Prompt: prompt})
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			tools, prompts := attachedTurn(ctx, t, server, prompt)
@@ -190,12 +212,7 @@ func TestAttach_ShowsTheToolEventsOfASessionResumedAfterANodeRestart(t *testing.
 // delivers.
 func attachedTurn(ctx context.Context, t *testing.T, server *OrchestratorServer, prompt string) (tools, prompts int) {
 	t.Helper()
-	stream := &fakeSubscribeStream{ctx: ctx}
-	require.NoError(t, server.SubscribeSessionEvents(
-		&pb.SubscribeSessionRequest{TenantId: restartedTenant, SessionId: restartedSession}, stream))
-	for _, envelope := range stream.sent {
-		var event orchestration.SessionEvent
-		require.NoError(t, json.Unmarshal(envelope.PayloadJson, &event))
+	for _, event := range attachedEvents(ctx, t, server) {
 		switch {
 		case event.ToolInvocation != nil && event.ToolInvocation.InvocationID == prompt:
 			tools++
@@ -204,4 +221,17 @@ func attachedTurn(ctx context.Context, t *testing.T, server *OrchestratorServer,
 		}
 	}
 	return tools, prompts
+}
+
+// attachedEvents returns the events of the session that attach delivers.
+func attachedEvents(ctx context.Context, t *testing.T, server *OrchestratorServer) []orchestration.SessionEvent {
+	t.Helper()
+	stream := &fakeSubscribeStream{ctx: ctx}
+	require.NoError(t, server.SubscribeSessionEvents(
+		&pb.SubscribeSessionRequest{TenantId: restartedTenant, SessionId: restartedSession}, stream))
+	events := make([]orchestration.SessionEvent, len(stream.sent))
+	for i, envelope := range stream.sent {
+		require.NoError(t, json.Unmarshal(envelope.PayloadJson, &events[i]))
+	}
+	return events
 }

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -897,6 +898,9 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 			// early.
 			return nil, b.promptError(ctx, req.SessionID, recvErr)
 		}
+		if !gotFrame {
+			out.TextForwarded = assistantTextForwarded(stream)
+		}
 		gotFrame = true
 		if frame.GetSessionId() != "" {
 			out.SessionID = frame.GetSessionId()
@@ -923,7 +927,9 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 		// The wire frame carries no tool census, so out.ToolUse stays nil: a
 		// remote turn does not report its tool use.
 		out.Content = append(out.Content, protoContentBlocksToRuntime(frame.GetContent())...)
-		if req.EventCallback != nil {
+		// The node's own events carry the text already when it says so; the
+		// text of the answer is for a node that forwarded none.
+		if req.EventCallback != nil && !out.TextForwarded {
 			for _, block := range frame.GetContent() {
 				// Only words are assistant chunks: a tool block carries no
 				// payload to stream.
@@ -946,6 +952,23 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 		return nil, ErrRemoteBackendEmptyStream
 	}
 	return out, nil
+}
+
+// assistantTextForwardedKey is the response header by which a fleet node says
+// that the events of the turn carried its assistant text.
+const assistantTextForwardedKey = "x-quicbaas-assistant-text-forwarded"
+
+// AssistantTextForwardedHeader is the response header a fleet node sends with
+// the answer of a turn whose assistant text it has forwarded as events.
+func AssistantTextForwardedHeader() metadata.MD {
+	return metadata.Pairs(assistantTextForwardedKey, "true")
+}
+
+// assistantTextForwarded reports whether the node said so on stream. A node
+// that says nothing, as one of an older version, has not.
+func assistantTextForwarded(stream grpc.ClientStream) bool {
+	header, err := stream.Header()
+	return err == nil && slices.Contains(header.Get(assistantTextForwardedKey), "true")
 }
 
 // promptError wraps a failed Prompt RPC for the caller.
