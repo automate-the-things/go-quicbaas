@@ -43,9 +43,9 @@ admission (`Quotas.MaxConcurrency`), the SDLC module (binding, workspace,
 publish), and the worker runtime (storage tier, context repositories, session
 rotation). Their mechanics are documented with them:
 [orchestration](../orchestration/),
-[autonomy and dispatch](../orchestration/engineering.md#autonomous-projects),
+[autonomy and dispatch](../orchestration/autonomy-and-dispatch.md#the-dispatcher),
 [SDLC](../sdlc/architecture.md), [agent fleet](../agent-fleet/architecture.md),
-[storage tiers](../software-factory/architecture.md#workspace-storage-tiers),
+[storage tiers](../software-factory/storage-tiers.md#the-three-tiers),
 [job admission](../accounts/architecture.md#the-lease) and
 [cost enforcement](../accounts/architecture.md#spend-limits).
 
@@ -127,15 +127,18 @@ conflict (`409`), or the fence read's error; a withdrawal that itself fails is
 logged and returned as `sdlc.BindWithdrawError`. Each side writes its own mark
 and then reads the other's, so at least one of them sees the other: a delete
 and a bind can both refuse, and a retry settles it, but they never both
-succeed. A fence a crashed delete leaves behind stops holding after
-`sdlc.DeleteFenceTTL` (10 minutes) and the next delete replaces it. A fence
+succeed. A delete renews its fence while it works. A fence a crashed delete
+leaves behind stops holding `sdlc.DeleteFenceTTL` (10 minutes) after it was last
+renewed, and the next delete replaces it. The exception is a fence marked
+unsettled, which a delete does right before it deletes the record: that fence
+never goes stale. A fence
 that cannot be written refuses the delete with `ProjectBindingCheckError`.
 No live fence is not proof the project stands: a bind that finds none re-reads
 the project after its write and, if the project is gone, withdraws its write
 and returns `sdlc.ProjectDeletingError` as it would behind a fence. A delete
 whose tombstone cannot be written returns `service.ProjectDeleteUnsettledError`
-(`500`) with the project already deleted; its fence goes stale, and the late
-bind's project re-read still keeps a binding off the deleted project.
+(`500`) with the project already deleted; its unsettled fence stays held, so a
+late bind still withdraws.
 
 A binding write whose response is lost has an unknown outcome: it may have
 landed, or may still land after the bind has returned. The bind settles it
@@ -241,7 +244,9 @@ is not started.
 | Running jobs, containers, fleet slots, pull requests, branches, labels | Untouched. Parking writes nothing to the forge. |
 
 The single gate is `admitIntake` in `pkg/orchestration/project_park.go`, called
-on the agent service's dispatch paths. The sweeps that list projects read
+on the agent service's dispatch paths. The server reaches it through the
+admission policy gate (`pkg/policy/admission`), which never opens a parked
+project. The sweeps that list projects read
 `Project.Parked` only to skip a question whose answer is known.
 
 `Parked` and `Autonomous` are independent: parking does not turn autonomy off
@@ -255,18 +260,18 @@ original stamp.
 `Permissions.FleetNodeRoles` (`agent_roles` on every wire) maps a fleet node id
 to a role:
 
-| Role | Claim worker tasks | Receive dispatched work | Spawn child jobs |
-| --- | --- | --- | --- |
-| `lead` | yes | yes | yes |
-| `worker` | yes | yes | no |
-| `observer` | no | no | no |
-| `denied` | no | no | no |
+| Role | Claim tasks | Receive dispatched work |
+| --- | --- | --- |
+| `lead` | yes | yes |
+| `worker` | yes | yes |
+| `observer` | no | no |
+| `denied` | no | no |
 
 Roles are ordered `denied < observer < worker < lead` (`RoleAtLeast`); an
-unrecognized role counts as `denied`. An **empty** matrix admits every fleet
-node as `lead`. **Once the matrix has any entry, a node it does not list is
-denied** — so the first grant on a project closes it to every node not
-granted.
+unrecognized role counts as `denied`. **A node the matrix does not list is
+denied**, so an empty matrix admits no node: a project needs at least one
+`worker` or `lead` entry before a fleet node can work on it. Both checks below
+ask for `worker`; no check asks for `lead`.
 
 Two writes hand a fleet node a project's work, and both consult the matrix
 through `ProjectAuthz`, so they cannot drift apart:
@@ -285,9 +290,7 @@ never answer "allowed".
 The matrix is keyed on a fleet node id, so it applies only where a write names
 one. `DeleteTask`, `BlockTask`, `ReadmitTask` and `CompleteTask` carry no node
 principal and are gated by tenant RBAC alone. Revoking a node's role writes
-`denied` rather than removing the entry, so a revoke on a project with an
-empty matrix also makes the matrix non-empty and closes the project to every
-unlisted node.
+`denied` rather than removing the entry; both refuse the node.
 
 ## Git identity and signing history
 
