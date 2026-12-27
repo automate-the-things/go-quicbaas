@@ -73,6 +73,7 @@ const (
 	labelReviewing    = "Reviewing"
 	labelRedelegating = "Re-delegating"
 	labelCompleting   = "Completing"
+	labelProduction   = "Awaiting production authorization"
 	labelCleanup      = "Cleanup"
 	labelEscalating   = "Escalating"
 )
@@ -113,6 +114,11 @@ type RunnerConfig struct {
 	// admitted.
 	SocketsRoot string
 
+	// Rulers are the node-configured logins whose comment authorizes a merged
+	// commit for production, beside the repository's owner and the binding's
+	// own rulers. The zero value takes DefaultRulers.
+	Rulers RulerPolicy
+
 	// Now is the clock ONE WORKER TURN IS MEASURED AGAINST: the elapsed time
 	// the sdlc:agent_turn event reports, and with it the NonAnswerTurnBound
 	// decision that reads the same number. Nil takes time.Now.
@@ -133,6 +139,9 @@ type Runner struct {
 	// the three from authenticating differently (go-quicbaas#929).
 	access forgeAccess
 
+	// rulers answers who may authorize a merged commit for production.
+	rulers RulerPolicy
+
 	// now is the clock a turn's elapsed time is read from, never nil.
 	now func() time.Time
 }
@@ -147,6 +156,9 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if cfg.Hooks == nil {
 		return nil, &InvalidInputError{Field: "hooks", Message: "the runner drives the module's own lifecycle moments"}
 	}
+	if err := cfg.Rulers.Validate(); err != nil {
+		return nil, err
+	}
 	access, err := newForgeAccess(cfg.Tokens, cfg.Signing, cfg.Guard, cfg.CheckoutRoot, cfg.SocketsRoot)
 	if err != nil {
 		return nil, err
@@ -155,7 +167,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Runner{hooks: cfg.Hooks, access: access, now: now}, nil
+	return &Runner{hooks: cfg.Hooks, access: access, rulers: cfg.Rulers, now: now}, nil
 }
 
 // SocketSweep reports what preparing the sockets root removed: the signing
@@ -219,8 +231,8 @@ func (*Runner) States() []orchestration.JobStateSpec { return RunnerStates() }
 // true because ANOTHER runner made it is not this runner's answer, and it
 // would go silently false the day that runner changed (go-quicbaas#668).
 //
-// REVIEWING, CLEANUP AND ESCALATING ARE OFF THE PROJECT BUDGET; THE OTHERS
-// SPEND A SLOT. The owner's ruling on go-quicbaas#978 (2026-09-22): the
+// REVIEWING, PRODUCTION, CLEANUP AND ESCALATING ARE OFF THE PROJECT BUDGET; THE
+// OTHERS SPEND A SLOT. The owner's ruling on go-quicbaas#978 (2026-09-22): the
 // project's MaxConcurrency bounds the states that bear a worker — initializing,
 // executing, validating, re-delegating and completing — and nothing else. A
 // job in reviewing waits on a CI pipeline and a reviewer for up to an hour
@@ -230,9 +242,10 @@ func (*Runner) States() []orchestration.JobStateSpec { return RunnerStates() }
 // to re-delegating, and WAITS there while the project is full. Cleanup and
 // escalating are the run's teardown and its park, entered from a state that
 // already held a slot and leading only to a terminal one, so they give the
-// slot back rather than hold it through work no worker does.
+// slot back rather than hold it through work no worker does. Production waits
+// on a person with no worker at all.
 //
-// THE SAME THREE STATES HOLD NO WORKER ON ANY AXIS. The engine marks the lease
+// THE SAME FOUR STATES HOLD NO WORKER ON ANY AXIS. The engine marks the lease
 // dormant in them (orchestration.JobLease.Dormant), so the fleet and backend
 // checks stop counting the job too (go-quicbaas#1036), and reviewing closes
 // the container so the slot it frees is real.
@@ -256,6 +269,9 @@ func RunnerStates() []orchestration.JobStateSpec {
 		{State: orchestration.JobStateReviewing, Label: labelReviewing, IdleThreshold: 4 * time.Hour, OffProjectBudget: true},
 		{State: orchestration.JobStateRedelegating, Label: labelRedelegating, IdleThreshold: 10 * time.Minute},
 		{State: orchestration.JobStateCompleting, Label: labelCompleting, IdleThreshold: 10 * time.Minute},
+		// The wait is a person's, so its bound is days. It is reported past the
+		// bound and never ended: the state is not session-backed.
+		{State: JobStateProduction, Label: labelProduction, IdleThreshold: 7 * 24 * time.Hour, OffProjectBudget: true},
 		{State: orchestration.JobStateCleanup, Label: labelCleanup, IdleThreshold: 10 * time.Minute, OffProjectBudget: true},
 		{State: orchestration.JobStateEscalating, Label: labelEscalating, IdleThreshold: 10 * time.Minute, OffProjectBudget: true},
 	}
@@ -309,6 +325,9 @@ func ValidateRunnerConfig(cfg *orchestration.JobConfig) error {
 //     approved and is idempotent — a pull request already merged is recorded,
 //     not merged twice — so finishing the merge is both safe and the only way
 //     the task ever concludes.
+//   - production resumes THERE. The merge is done and the request for the
+//     authorization is on the Delivery, so the wait goes on for the same
+//     answer without asking again.
 //   - cleanup resumes THERE. The merge and the strategy's post-merge steps
 //     are done by the time the state is persisted; all that remains is a
 //     teardown that needs no session.
@@ -335,6 +354,7 @@ var runnerResumeStates = map[orchestration.JobState]orchestration.JobState{
 	orchestration.JobStateReviewing:    orchestration.JobStateReviewing,
 	orchestration.JobStateRedelegating: orchestration.JobStateInitializing,
 	orchestration.JobStateCompleting:   orchestration.JobStateCompleting,
+	JobStateProduction:                 JobStateProduction,
 	orchestration.JobStateCleanup:      orchestration.JobStateCleanup,
 	orchestration.JobStateEscalating:   orchestration.JobStateEscalating,
 }
@@ -369,6 +389,10 @@ type runnerRun struct {
 	// resumeReview does not send the job back to a review of the head the
 	// gate just rejected. See nextRound.
 	roundRequested bool
+
+	// productionRequest is a posted request for a production authorization
+	// that is not recorded on the Delivery yet. See requestProduction.
+	productionRequest *ProductionRecord
 
 	runner *Runner
 	job    *orchestration.JobRun
@@ -476,6 +500,7 @@ func (s *runnerRun) drive(ctx context.Context) (err error) {
 		orchestration.JobStateReviewing:    s.review,
 		orchestration.JobStateRedelegating: s.redelegate,
 		orchestration.JobStateCompleting:   s.complete,
+		JobStateProduction:                 s.production,
 		orchestration.JobStateCleanup:      s.cleanup,
 		orchestration.JobStateEscalating:   s.escalate,
 	}
@@ -3034,6 +3059,9 @@ func (s *runnerRun) complete(ctx context.Context) (orchestration.JobState, error
 	}
 	if err := s.runPostMerge(ctx); err != nil {
 		return "", err
+	}
+	if s.delivery.RequiresPullRequest && s.attempt.binding.Autonomy == AutonomyProduction {
+		return JobStateProduction, nil
 	}
 	return orchestration.JobStateCleanup, nil
 }

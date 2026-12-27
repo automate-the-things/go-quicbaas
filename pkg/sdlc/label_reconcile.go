@@ -1071,6 +1071,19 @@ func (p *labelPass) pullRequestOpen(ctx context.Context, task *orchestration.Tas
 	return pr != nil && !pr.Merged && !strings.EqualFold(pr.State, "closed"), nil
 }
 
+// landed reports whether the task's current attempt records its merge. An
+// earlier attempt's record says nothing about the one that is running.
+func (p *labelPass) landed(ctx context.Context, task *orchestration.Task) (bool, error) {
+	delivery, err := p.reconciler.hooks.deliveries.GetDelivery(ctx, p.tenantID, task.ID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return delivery.Attempt == task.Attempts && delivery.PullRequest.State == PullRequestMerged, nil
+}
+
 // surfaceOrphan settles a claiming issue with no task record at all.
 //
 // THE TASK IS GONE AND THE ISSUE STILL SAYS IT IS RUNNING. Whatever removed the
@@ -1215,6 +1228,19 @@ func (p *labelPass) restoreHandover(ctx context.Context, number int, task *orche
 		return finding
 	}
 	finding = p.finding(number, fresh)
+
+	// A LIVE TASK WHOSE PULL REQUEST HAS LANDED CLAIMS NOTHING. Its issue says
+	// merged and is right: the job is past the merge, and under the production
+	// tier it may wait there for days.
+	merged, err := p.landed(ctx, fresh)
+	if err != nil {
+		return p.deferFinding(finding, err)
+	}
+	if merged {
+		finding.Verdict = LabelReconcileConsistent
+		finding.Evidence = "the task's pull request has merged and its job is past the merge; no hand-over was lost"
+		return finding
+	}
 
 	if err := p.reconciler.pacer.Pace(ctx); err != nil {
 		return p.deferFinding(finding, err)
