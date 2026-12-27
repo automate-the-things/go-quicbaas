@@ -144,6 +144,7 @@ var (
 	ErrOPANotConfigured             = reverseproxy.ErrOPANotConfigured
 	ErrZoneEnforcementNotConfigured = reverseproxy.ErrZoneEnforcementNotConfigured
 	ErrTokenModeRequired            = reverseproxy.ErrTokenModeRequired
+	ErrPublicRouteChecks            = reverseproxy.ErrPublicRouteChecks
 	ErrIDevIDRequiresMTLS           = reverseproxy.ErrIDevIDRequiresMTLS
 )
 

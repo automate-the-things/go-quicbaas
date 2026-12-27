@@ -74,6 +74,26 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
+// TestConfigValidateRefusesChecksOnAPublicRoute verifies that a public route
+// which also asks for a check of the caller is refused: nothing would make it.
+func TestConfigValidateRefusesChecksOnAPublicRoute(t *testing.T) {
+	for name, mutate := range map[string]func(*AuthRequirements){
+		"idevid":        func(a *AuthRequirements) { a.RequireIDevID = true },
+		"attestation":   func(a *AuthRequirements) { a.RequireAttestation = true },
+		"allowed zones": func(a *AuthRequirements) { a.AllowedZones = []string{"control-plane"} },
+		"opa policy":    func(a *AuthRequirements) { a.OPAPolicy = "proxy_authz" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := validConfig()
+			mutate(&cfg.Routes[1].Auth)
+			var ce *ConfigError
+			if err := cfg.Validate(); !errors.Is(err, ErrPublicRouteChecks) || !errors.As(err, &ce) || ce.ID != "web" {
+				t.Fatalf("Validate() = %v, want ErrPublicRouteChecks of route web", err)
+			}
+		})
+	}
+}
+
 func TestConfigValidateNormalizesHosts(t *testing.T) {
 	cfg := validConfig()
 	if err := cfg.Validate(); err != nil {

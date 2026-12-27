@@ -281,6 +281,9 @@ func validateRoutes(routes []RouteConfig, poolIDs map[string]struct{}) error {
 		if !hasTokenPath && (r.Auth.TokenZone != "" || len(r.Auth.RequiredScopes) > 0) {
 			return &ConfigError{Kind: "route", ID: r.ID, Err: ErrTokenModeRequired}
 		}
+		if r.Auth.Mode == AuthModePublic && (r.Auth.RequireIDevID || r.Auth.RequireAttestation || len(r.Auth.AllowedZones) > 0 || r.Auth.OPAPolicy != "") {
+			return &ConfigError{Kind: "route", ID: r.ID, Err: ErrPublicRouteChecks}
+		}
 		if r.Auth.Mode == AuthModeToken && r.Auth.RequireIDevID {
 			return &ConfigError{Kind: "route", ID: r.ID, Err: ErrIDevIDRequiresMTLS}
 		}

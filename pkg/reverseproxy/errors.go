@@ -188,6 +188,11 @@ var (
 	// configuration keeps them from silently never being enforced.
 	ErrTokenModeRequired = errors.New("reverseproxy: token-zone and required-scopes need a token auth mode")
 
+	// ErrPublicRouteChecks is returned by Validate when a public route sets
+	// RequireIDevID, RequireAttestation, AllowedZones or OPAPolicy. The caller
+	// of a public route is not checked, so none of them would be enforced.
+	ErrPublicRouteChecks = errors.New("reverseproxy: a public route cannot ask for a check of its caller")
+
 	// ErrIDevIDRequiresMTLS is returned by Validate when a pure token-mode
 	// route sets RequireIDevID. An IDevID is carried in the client
 	// certificate, which a token-only route never presents, so the route

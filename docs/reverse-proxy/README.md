@@ -19,7 +19,7 @@ The engine imports no other package of this repository or of the platform. A hos
 
 | Field | What it does | Without it |
 |---|---|---|
-| `Auth` | Checks the caller of a route whose `auth.mode` is not `public`. It may report the checks it can make (`CapabilityReporter`) | A configuration with such a route is refused; so is a route that asks for a check the chain does not report |
+| `Auth` | Checks the caller of a route whose `auth.mode` is not `public`. It may report the checks it can make (`CapabilityReporter`) | A configuration with such a route is refused; so is a route that asks for a check the chain does not report, and a public route that asks for any |
 | `Trust` | Supplies the TLS configuration for the backends of a pool that names a trust class | A configuration with such a pool is refused, also when `Trust` returns no TLS configuration for the class |
 | `ServerTLS` | Ends TLS on the listeners | Only public routes are accepted, and they are served without TLS |
 | `Meter` | Counts the traffic of a listener that names a tenant | A configuration with such a listener is refused |
