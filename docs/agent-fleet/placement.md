@@ -6,8 +6,10 @@
 > work (go-quicbaas#761) onto today's fleet code. P0 to P4 (the spec, its
 > store, the host inventory, the drift report, their verbs on every transport
 > and the consent ledger) are built, and so is the core of P5 (the actuator,
-> the actuation ledger, the admission adapter and the sweep). The server does
-> not host the sweep yet, so nothing moves work; see slice P5. Where a question needs the owner or the CA it is listed
+> the actuation ledger, the admission adapter, the relocator and the sweep the
+> server runs; how it works is in
+> [architecture.md](architecture.md#the-sweep-and-the-move)). Agent sessions are
+> reported and not moved. Where a question needs the owner or the CA it is listed
 > under [Open questions](#open-questions), not decided.
 
 Placement says **where a class of work may run**, reports where it actually
@@ -26,7 +28,7 @@ A `PlacementSpec` places a workload class onto **hosts**:
 | `role` | What it places (see [classes](#actuation)); the archive's `workload_class` |
 | `hosts` | The admissible hosts; empty means any host that passes the capability check |
 | `required_capabilities` | All must be present on a host. A hard match, never a score |
-| `profile` | An optional `FleetJobProfile` for the role. It is stored and validated; admission does not read it |
+| `profile` | An optional `FleetJobProfile` for the role. Admission sizes a move by it |
 | `actuate` | False: report drift only. True: the actuator may move work |
 | `generation` | Orders edits. A put that read generation N writes N+1 by compare-and-swap, so two racing edits cannot lose one silently. A withdraw leaves a tombstone, so a recreated spec continues the name's generations and never matches an old client's edit or an old grant |
 
@@ -84,11 +86,12 @@ operator action. No runner configuration is edited by hand.
 
 **Resource profiles are measured, not assumed.** Each role carries a
 `FleetJobProfile` (`CPUCores`, `MemoryBytes`, `pkg/orchestration/fleet_admission.go`)
-that admission divides a host's measured room by. Today there is one profile
-for every job: it starts as `DefaultFleetJobProfile` (1 core and 2 GiB) and
-`FleetAdmission.Recalibrate` replaces it with what the fleet measured. Under
-this design there is one per role, recalibrated from the role's own run samples
-through `SetProfile`. The POC's measured starting points (handbook
+that admission divides a host's measured room by. A spec's `profile` is the
+role's. A spec without one uses the fleet's profile, which starts as
+`DefaultFleetJobProfile` (1 core and 2 GiB) and which
+`FleetAdmission.Recalibrate` replaces with what the fleet measured. Under this
+design a role's profile is also recalibrated from the role's own run samples;
+that is not built. The POC's measured starting points (handbook
 `software/docs/20-sdlc-automation-reference.md` §8 cost models) are about
 0.02 core and 3.4 GiB for an agent session and 3 to 4 cores for a CI run. A
 role with no samples yet uses its seed profile and says so in the drift
@@ -314,7 +317,7 @@ Each slice is one lane (≤ ~150 turns), lands green and leaves main shippable.
 | P3a | **Landed.** `FleetPlacementService` (declare/get/list/withdraw/drift), `placement:read`/`manage` contributions, REST + gRPC + embedded + SDK client | Service tests with error paths. Authz table tests (denied without the permission, cross-tenant refused). `make test-service`, `test-api-rest`, `test-api-grpc` and the SDK client's package target |
 | P3b | **Landed.** The same verbs on QUIC, MCP, Unix and the CLI. Docs in `api.md` / `cli.md` | Per-transport handler tests. Parity test across transports. A new `integration-test-fleet-placement` E2E over every transport (CI runs it, since it needs Docker) |
 | P4 | **Landed.** `ConsentLedger` (raise/answer/get), `placement:consent`, list/answer verbs on all transports | Guarded-create race (one request, answer survives a re-raise). Generation change voids a grant. Unreadable ledger refuses. `By` taken from the subject |
-| P5 | **Core landed** (`placement_actuation.go`: the guarded `ActuationLedger`, one record per ordered move and outcome; `placement_actuator.go`: the `PlacementActuator` over a drift report with the `Relocator` and `PlacementAdmission` ports; a move that needs consent raises a request and is never relocated, even when granted, until open question 8 lands). **Wiring core landed**: `placement_admission.go`, the `FleetPlacementAdmission` adapter that admits a destination when one of the tenant's registered nodes on it passes `FleetAdmission` at that node's live load, matching the node by host identity without its port (a registry error, an unknown host or another tenant's node is a refusal); `placement_sweep.go`, the `PlacementSweep` that, on the scheduler leader only, runs drift then `Actuate` over one tenant's specs declared with `actuate` (the drift of any other spec is recorded report-only), skipping unobserved roles and collecting per-spec errors while the rest run. Owner ruling R15 settled open questions 3 and 6 and the custody question: agent placement stays report-only until per-host custody exists, close and re-spawn happen only between turns, and the scheduler leader runs the sweep. **Ledger read landed**: `ListFleetPlacementActuations` (`placement:read`, optional `spec`) on REST (`GET /api/v1/fleet/placement-actuations`), gRPC, MCP (`quicbaas_fleet_placement_actuation_list`), QUIC, Unix, embedded, the SDK and the CLI (`quicbaas fleet placement actuations [spec]`). What remains: hosting the sweep in the server (and tenant enumeration, behind open question 4) and the strict-affinity `Relocator`, which must first settle how a review session is re-spawned while its job runner holds the old session id. | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
+| P5 | **Core landed** (`placement_actuation.go`: the guarded `ActuationLedger`, one record per ordered move and outcome; `placement_actuator.go`: the `PlacementActuator` over a drift report with the `Relocator` and `PlacementAdmission` ports; a move that needs consent raises a request and is never relocated, even when granted, until open question 8 lands). **Wiring core landed**: `placement_admission.go`, the `FleetPlacementAdmission` adapter that admits a destination when one of the tenant's registered nodes on it passes `FleetAdmission` at that node's live load, matching the node by host identity without its port (a registry error, an unknown host or another tenant's node is a refusal); `placement_sweep.go`, the `PlacementSweep` that, on the scheduler leader only, runs drift then `Actuate` over one tenant's specs declared with `actuate` (the drift of any other spec is recorded report-only), skipping unobserved roles and collecting per-spec errors while the rest run. Owner ruling R15 settled open questions 3 and 6 and the custody question: agent placement stays report-only until per-host custody exists, close and re-spawn happen only between turns, and the scheduler leader runs the sweep. **Ledger read landed**: `ListFleetPlacementActuations` (`placement:read`, optional `spec`) on REST (`GET /api/v1/fleet/placement-actuations`), gRPC, MCP (`quicbaas_fleet_placement_actuation_list`), QUIC, Unix, embedded, the SDK and the CLI (`quicbaas fleet placement actuations [spec]`). **Hosting landed**: `placement_relocation.go`, the `OrderRelocator` whose durable order the review job itself takes before its first prompt; `job_run_relocation.go`, the close and strict-affinity re-spawn with its fallback to the origin; `pkg/server/fleet_placement_sweep.go`, the sweep over every tenant on the scheduler leader. A move of an `agent` session waits for open question 8. | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
 
 ## Attested capabilities
 
@@ -350,16 +353,20 @@ For the owner or the CA. None is decided here.
 3. **Relocating a custody session.** Is "close, then re-spawn with strict
    affinity" an acceptable move for a persistent agent session, or does a
    consented move need workspace and session hand-off (like the account
-   rotation's resume)? This may need its own design.
+   rotation's resume)? This may need its own design. **Answered**: close and
+   re-spawn, and only between turns.
 4. **Tenant scope of hosts.** Registry records are per tenant. Is a spec
    per tenant, with hosts shared across tenants, or system-scoped? This
-   decides whether the inventory sweeps one tenant or all of them.
+   decides whether the inventory sweeps one tenant or all of them. **As
+   built**: a spec is per tenant, sees that tenant's registry records only, and
+   the sweep visits every tenant.
 5. **Permissions.** Are `placement:read`/`write`/`consent` the right names?
    Which built-in roles hold them? Which duty does `placement:consent` belong
    to (governance, or undeclared)?
 6. **Who hosts the actuator sweep**, at what interval, and is it
    leader-elected (scheduler leader) or run by every control-plane replica
-   (which the derived request ids would tolerate)?
+   (which the derived request ids would tolerate)? **Answered**: the server
+   hosts it and the scheduler leader runs it, by default every 30 seconds.
 7. **Issue note correction.** The issue says 3f7eb214 is already reflected in
    `control_loop.go`. It is not (see the mapping). Confirm that P0 goes ahead
    as a prerequisite. **Answered:** P0 went ahead first and has landed.
