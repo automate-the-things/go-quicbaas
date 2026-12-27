@@ -25,7 +25,7 @@ violations, because the tenant has no barrier. `iam tenant create` and
 
 **Dedicated barrier.** The tenant has its own barrier, under its own seal
 strategy and credentials. An infrastructure operator holding neither the
-passphrase nor a Shamir quorum can unseal it, and while it is sealed the
+passphrase nor a Shamir quorum cannot unseal it, and while it is sealed the
 tenant's data is unreadable. Sealing it touches no other tenant.
 
 Use the first when all tenants are yours. Use the second when an operator must
