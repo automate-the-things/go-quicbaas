@@ -375,9 +375,10 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 
 	err := s.resumeSession(ctx, backend, sessionID, mem)
 	if err != nil {
-		// A node that cannot resume says nothing about the conversation: the
-		// session keeps its record and stays resumable.
-		if !remote || !errors.Is(err, ErrSessionResumeUnsupported) {
+		// A node that cannot resume, or that did not answer, says nothing
+		// about the conversation: the session keeps its record and stays
+		// resumable.
+		if !remote || !(errors.Is(err, ErrSessionResumeUnsupported) || resumeUnanswered(err)) {
 			s.recordResumeFailure(ctx, mem, sessionID, err)
 		}
 		return err
@@ -398,7 +399,7 @@ func (s *agentServiceImpl) resumeSession(
 		reason := "the backend does not implement session resume"
 		if !mem.BackendLocal {
 			reason = "the node the session ran on (" + mem.HostAffinity +
-				") restarted, and a session on a fleet node cannot be resumed yet"
+				") restarted, and its backend does not implement session resume"
 		}
 		return &SessionResumeUnsupportedError{
 			Backend:   mem.Backend,
@@ -443,11 +444,26 @@ func (s *agentServiceImpl) resumeSession(
 		Spawn:      spawn,
 		Transcript: transcript,
 	})
+	// A node that already runs the session took an earlier resume whose answer
+	// did not arrive. The process is there, so the prompt goes to it.
+	var live *SessionAlreadyLiveError
+	if !mem.BackendLocal && errors.As(err, &live) {
+		result, err = &ResumeResult{}, nil
+	}
 	if err != nil {
 		return err
 	}
 
 	mem.resumable.Store(false)
+	if result.Session != nil {
+		// The credential was delivered again, under a grant the session's
+		// ending has to withdraw with the ones before it.
+		mem.AddCredentialLease(result.Session.CredentialLeaseID)
+		record.AddCredentialLease(result.Session.CredentialLeaseID)
+		if result.Session.ContainerID != "" {
+			record.ContainerID = result.Session.ContainerID
+		}
+	}
 	s.markSessionResumed(ctx, record, result)
 	return nil
 }
@@ -502,6 +518,9 @@ func (s *agentServiceImpl) markSessionResumed(ctx context.Context, record *Sessi
 		record.SessionID, result.Mode, result.ReplayedTurns, result.OmittedTurns)
 
 	message := "session resumed (" + string(result.Mode) + ")"
+	if result.Mode == ResumeModeNone {
+		message = "session resumed: its node already ran it"
+	}
 	if result.Mode == ResumeModeReplay {
 		message += ": replayed " + strconv.Itoa(result.ReplayedTurns) + " prior turn(s)"
 		if result.OmittedTurns > 0 {

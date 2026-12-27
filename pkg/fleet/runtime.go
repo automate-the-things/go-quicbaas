@@ -59,6 +59,9 @@ type Runtime struct {
 	// with. The workspace itself stays for the job's next session.
 	sessionWorkspaces sync.Map
 
+	// resuming holds the ID of each session a Resume is working on.
+	resuming sync.Map
+
 	// sessionContainers tracks {sessionID -> sessionContainer}: the container
 	// each session this daemon spawned runs in, and the tenant it belongs to.
 	// It is what ExecSession resolves a session to — the control plane names
@@ -358,6 +361,21 @@ func (r *Runtime) forgetSessionBackend(sessionID string) {
 // Spawn dispatches to the named backend after resolving the SandboxMode
 // against the active policy and the tenant override.
 func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *orchestration.SandboxPolicy, backendName string, req *orchestration.SpawnRequest) (*orchestration.Session, error) {
+	return r.startSession(ctx, tenantID, tenantOverride, backendName, req,
+		func(ctx context.Context, backend orchestration.AgentBackend) (*orchestration.Session, error) {
+			return backend.Spawn(ctx, req)
+		})
+}
+
+// startSession runs start, which puts a session's agent process up on the
+// named backend, between the checks and the bookkeeping every session of this
+// daemon has: its sandbox, workspace, signing relay, mounts and image before,
+// and its records after. Spawn and Resume differ in start alone.
+func (r *Runtime) startSession(
+	ctx context.Context, tenantID string, tenantOverride *orchestration.SandboxPolicy, backendName string,
+	req *orchestration.SpawnRequest,
+	start func(context.Context, orchestration.AgentBackend) (*orchestration.Session, error),
+) (*orchestration.Session, error) {
 	if req == nil {
 		return nil, &orchestration.InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
@@ -436,7 +454,7 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 	// the daemon knows the tenant, but only as an argument.
 	ctx = orchestration.ContextWithTenant(ctx, tenantID)
 
-	sess, spawnErr := backend.Spawn(ctx, req)
+	sess, spawnErr := start(ctx, backend)
 	if spawnErr != nil {
 		return nil, spawnErr
 	}

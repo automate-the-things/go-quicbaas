@@ -387,7 +387,31 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		return nil, err
 	}
 
-	spawnReq := &orchestration.SpawnRequest{
+	spawnReq := spawnRequestFromProto(req)
+
+	session, err := s.runtime.Spawn(ctx, identity.TenantID, nil, req.GetBackend(), spawnReq)
+	if err != nil {
+		// A CONFIGURATION FAULT TRAVELS AS SUCH (#235). The pooled account is
+		// resolved before the process is started, so "no account for this
+		// tenant" means nothing was created and the SDLC module must park the item
+		// rather than charge it. That decision is made from the resolver's
+		// TYPED error, which does not survive a gRPC status — so the class is
+		// attached here and mapped back to the same sentinel on the other
+		// side. A failure that is not one of those classes is untouched.
+		mapped := orchestration.AttachSpawnFaultEvidence(mapRuntimeError(err), err)
+		s.auditRPC(ctx, "spawn", identity.TenantID, identity.AgentID, "", mapped)
+		observeRPC("spawn", mapped, begin)
+		return nil, mapped
+	}
+
+	s.auditRPC(ctx, "spawn", identity.TenantID, identity.AgentID, session.ID, nil)
+	observeRPC("spawn", nil, begin)
+	return spawnResponse(req.GetBackend(), spawnReq, session), nil
+}
+
+// spawnRequestFromProto is the spawn configuration req carries.
+func spawnRequestFromProto(req *proto.SpawnSessionRequest) *orchestration.SpawnRequest {
+	return &orchestration.SpawnRequest{
 		ProjectID:      req.GetProjectId(),
 		WorkDir:        req.GetWorkDir(),
 		Model:          req.GetModel(),
@@ -461,27 +485,15 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		// forwards over the SigningRelay stream the control plane opens next.
 		SigningRelay: protoSigningRelayToRuntime(req.GetSigningRelay()),
 	}
+}
 
-	session, err := s.runtime.Spawn(ctx, identity.TenantID, nil, req.GetBackend(), spawnReq)
-	if err != nil {
-		// A CONFIGURATION FAULT TRAVELS AS SUCH (#235). The pooled account is
-		// resolved before the process is started, so "no account for this
-		// tenant" means nothing was created and the SDLC module must park the item
-		// rather than charge it. That decision is made from the resolver's
-		// TYPED error, which does not survive a gRPC status — so the class is
-		// attached here and mapped back to the same sentinel on the other
-		// side. A failure that is not one of those classes is untouched.
-		mapped := orchestration.AttachSpawnFaultEvidence(mapRuntimeError(err), err)
-		s.auditRPC(ctx, "spawn", identity.TenantID, identity.AgentID, "", mapped)
-		observeRPC("spawn", mapped, begin)
-		return nil, mapped
-	}
-
-	s.auditRPC(ctx, "spawn", identity.TenantID, identity.AgentID, session.ID, nil)
-	observeRPC("spawn", nil, begin)
+// spawnResponse describes the session this daemon started for spawnReq on the
+// named backend.
+func spawnResponse(
+	backend string, spawnReq *orchestration.SpawnRequest, session *orchestration.Session) *proto.SpawnSessionResponse {
 	return &proto.SpawnSessionResponse{
 		SessionId: session.ID,
-		Backend:   req.GetBackend(),
+		Backend:   backend,
 		Model:     session.Model,
 		Timestamp: timestamppb.New(time.Unix(0, session.CreatedAt)),
 
@@ -541,7 +553,7 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		// the session and pins the job's later sessions to it. Empty when the
 		// spawn named none.
 		WorkDir: spawnedWorkDir(spawnReq, session),
-	}, nil
+	}
 }
 
 // ExecSession runs one command in the container of a session this daemon

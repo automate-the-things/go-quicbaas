@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -240,5 +241,143 @@ func TestTakeNodeRestartReport_RefusesACallerTheSessionIsNotBoundTo(t *testing.T
 		if closed := closedEvents(t, h, sessionID); len(closed) != 0 {
 			t.Errorf("persistent=%v: %d endings on the log, want none", persistent, len(closed))
 		}
+	}
+}
+
+// TestPromptSession_AResumeTheNodeDidNotAnswerIsTriedAgain: a node that is not
+// reached costs the session nothing. The next prompt resumes it.
+func TestPromptSession_AResumeTheNodeDidNotAnswerIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
+	for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded} {
+		h.backend.resumeErr = &SessionResumeError{SessionID: sessionID, Cause: &RemoteBackendRPCError{
+			Op: "ResumeSession", Err: wrapRemoteSpawnFault("ResumeSession", grpcstatus.Error(code, "no answer"))}}
+		if err := promptSession(h, sessionID); !errors.Is(err, ErrSessionResumeFailed) {
+			t.Fatalf("%v: prompt = %v, want ErrSessionResumeFailed", code, err)
+		}
+		if status := storedSession(t, h, sessionID).Status; status != SessionStateResumable {
+			t.Fatalf("%v: session is %v, want resumable", code, status)
+		}
+	}
+	h.backend.resumeErr = nil
+	if err := promptSession(h, sessionID); err != nil {
+		t.Fatalf("prompt once the node answers: %v", err)
+	}
+	if status := storedSession(t, h, sessionID).Status; status != SessionStateIdle {
+		t.Fatalf("session is %v, want idle", status)
+	}
+}
+
+// TestPromptSession_AFailedNodeResumeIsTriedAgain: a resume the node refused
+// is recorded as the failure it is, and the next prompt asks for it again
+// instead of prompting a process that is not there.
+func TestPromptSession_AFailedNodeResumeIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
+	h.backend.resumeErr = &SessionResumeError{SessionID: sessionID, Cause: errors.New("no image")}
+	if err := promptSession(h, sessionID); !errors.Is(err, ErrSessionResumeFailed) {
+		t.Fatalf("prompt = %v, want ErrSessionResumeFailed", err)
+	}
+	if status := storedSession(t, h, sessionID).Status; status != SessionStateError {
+		t.Fatalf("session is %v, want error", status)
+	}
+	h.backend.resumeErr = nil
+	if err := promptSession(h, sessionID); err != nil {
+		t.Fatalf("second prompt: %v", err)
+	}
+	if len(h.backend.resumeCalls) != 2 {
+		t.Fatalf("the node was asked for %d resumes, want 2", len(h.backend.resumeCalls))
+	}
+}
+
+// TestPromptSession_ASessionTheNodeAlreadyRunsIsPrompted: the answer to an
+// earlier resume was lost, so the node refuses the second as already live. The
+// prompt goes to the process that is there.
+func TestPromptSession_ASessionTheNodeAlreadyRunsIsPrompted(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
+	h.backend.liveSessions = map[string]bool{sessionID: true}
+	h.backend.resumeErr = &SessionResumeError{
+		SessionID: sessionID, Cause: &SessionAlreadyLiveError{SessionID: sessionID}}
+	for range 2 {
+		if err := promptSession(h, sessionID); err != nil {
+			t.Fatalf("prompt: %v", err)
+		}
+	}
+	if len(h.backend.resumeCalls) != 1 {
+		t.Fatalf("the node was asked for %d resumes, want 1", len(h.backend.resumeCalls))
+	}
+	if status := storedSession(t, h, sessionID).Status; status != SessionStateIdle {
+		t.Fatalf("session is %v, want idle", status)
+	}
+}
+
+// TestPromptSession_APolicyRefusalStartsNothingOnTheNode: the tenant's current
+// policy is asked before the node is.
+func TestPromptSession_APolicyRefusalStartsNothingOnTheNode(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	recordContainerSandbox(t, h.service, restartTenant, sessionID)
+	h.service.SetTenantPolicyProvider(&networkLookupPolicies{
+		decision: &SandboxNetworkDecision{Reason: "the default network is not kept"}})
+	takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
+	var denied *TenantSandboxNetworkDeniedError
+	if err := promptSession(h, sessionID); !errors.As(err, &denied) {
+		t.Fatalf("prompt = %v, want *TenantSandboxNetworkDeniedError", err)
+	}
+	if len(h.backend.resumeCalls) != 0 {
+		t.Fatalf("the node was asked for %d resumes after the refusal", len(h.backend.resumeCalls))
+	}
+}
+
+// TestResumeSession_RecordsTheNewGrantAndContainer: the resume delivered
+// the credential again, and the session's ending has to find that grant.
+func TestResumeSession_RecordsTheNewGrantAndContainer(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	h.service.SetRemoteBackendResolver(func(context.Context, string, string) (AgentBackend, bool) {
+		return grantingBackend{h.backend}, true
+	})
+	takeReport(t, h, reportFrom(restartNode, sessionID, "run-1"))
+	if err := promptSession(h, sessionID); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	record := storedSession(t, h, sessionID)
+	if !slices.Contains(record.CredentialLeaseIDs, "lease-2") || record.ContainerID != "ctr-2" {
+		t.Errorf("record has grants %v and container %q, want lease-2 and ctr-2",
+			record.CredentialLeaseIDs, record.ContainerID)
+	}
+	mem, ok := h.service.liveSessionRecord(sessionID)
+	if !ok || !slices.Contains(mem.CredentialLeaseIDs(), "lease-2") {
+		t.Error("the live session does not name the grant lease-2")
+	}
+}
+
+// grantingBackend resumes a session under a new grant in a new container.
+type grantingBackend struct{ *recordingResumeBackend }
+
+func (b grantingBackend) Resume(ctx context.Context, req *ResumeRequest) (*ResumeResult, error) {
+	result, err := b.recordingResumeBackend.Resume(ctx, req)
+	if err == nil {
+		result.Session.CredentialLeaseID, result.Session.ContainerID = "lease-2", "ctr-2"
+	}
+	return result, err
+}
+
+// TestRotateByResume_LeavesASessionOnAFleetNodeAlone: a node of an older
+// version could refuse the resume only after the close, so nothing is closed.
+func TestRotateByResume_LeavesASessionOnAFleetNodeAlone(t *testing.T) {
+	t.Parallel()
+	h, sessionID := nodeSession(t, true)
+	h.backend.liveSessions = map[string]bool{sessionID: true}
+	record := storedSession(t, h, sessionID)
+	_, err := h.service.rotateByResume(ContextWithTenant(context.Background(), restartTenant),
+		h.backend, record, spawnRequestFromRecord(record))
+	if !errors.Is(err, ErrSessionResumeUnsupported) || !h.backend.liveSessions[sessionID] {
+		t.Fatalf("rotateByResume = %v, live = %v; want it refused with the session live",
+			err, h.backend.liveSessions[sessionID])
 	}
 }

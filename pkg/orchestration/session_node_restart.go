@@ -281,6 +281,8 @@ func (s *agentServiceImpl) refreshNodeSessionResumable(ctx context.Context, sess
 	if err != nil {
 		return &SessionResumeError{SessionID: sessionID, Cause: err}
 	}
-	mem.resumable.Store(record.Resumable())
+	// A resume that failed is tried again by the next prompt, as a local one is.
+	retry := record.Status == SessionStateError && mem.resumable.Load()
+	mem.resumable.Store(record.Resumable() || retry)
 	return nil
 }
