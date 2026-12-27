@@ -368,15 +368,16 @@ func (n *node) serveEveryTransport(t *testing.T) {
 // barrierStatus is what `quicbaas barrier status --output json` prints.
 type barrierStatus struct {
 	Sealed         bool   `json:"sealed"`
+	Initialized    bool   `json:"initialized"`
 	Strategy       string `json:"strategy"`
 	HardwareBacked bool   `json:"hardware_backed"`
 	InitializedAt  string `json:"initialized_at"`
 }
 
-// initialized reports whether the barrier was ever initialised: an
-// uninitialised one reports no time or the zero time.
+// initialized reports whether the barrier was ever initialised: the flag says
+// so, also while the barrier is sealed, or a time other than the zero time does.
 func (st barrierStatus) initialized() bool {
-	return st.InitializedAt != "" && !strings.HasPrefix(st.InitializedAt, "0001-01-01")
+	return st.Initialized || (st.InitializedAt != "" && !strings.HasPrefix(st.InitializedAt, "0001-01-01"))
 }
 
 // barrierStatus reads the node's system barrier status over transport.
@@ -462,8 +463,9 @@ func TestNodePackage_NoHardwareStartsSealed(t *testing.T) {
 
 	// A restart: the node holds no seal credential, so it comes back sealed.
 	n.restart(t)
-	if st := n.barrierStatus(t, anonymous, "rest"); !st.Sealed || st.Strategy != "passphrase" {
-		t.Fatalf("after a restart the barrier is %+v; want sealed under passphrase", st)
+	// While sealed it says that it is initialised and does not name its strategy.
+	if st := n.barrierStatus(t, anonymous, "rest"); !st.Sealed || !st.initialized() || st.Strategy != "" {
+		t.Fatalf("after a restart the barrier is %+v; want sealed, initialised and no strategy", st)
 	}
 	if out, err := n.cli(t, anonymous, "rest", "barrier", "unseal", "--passphrase", "not-the-passphrase"); err == nil {
 		t.Fatalf("unseal with a wrong passphrase succeeded:\n%s", out)
@@ -472,6 +474,12 @@ func TestNodePackage_NoHardwareStartsSealed(t *testing.T) {
 		t.Fatalf("barrier unseal over REST: %v\noutput:\n%s", err, out)
 	}
 	n.serveEveryTransport(t)
+
+	// Unsealed, the barrier names its strategy to the administrator, who is
+	// logged in by now.
+	if st := n.barrierStatus(t, n.admin(), "rest"); st.Sealed || !st.initialized() || st.Strategy != "passphrase" {
+		t.Fatalf("after the unseal the barrier is %+v; want unsealed under passphrase", st)
+	}
 }
 
 // TestNodePackage_RefusedWithoutClientCert: a first-started node refuses a
