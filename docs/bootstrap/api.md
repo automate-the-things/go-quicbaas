@@ -16,8 +16,8 @@
 | Enroll an external officer | `POST /api/v1/init/enroll-external-officer` | `CeremonyEnrollExternalOfficer` | `qrdb_ceremony_enroll_external_officer` | gRPC over the socket | `Security().Ceremony()` | `ceremony:enroll_custodian` |
 
 QUIC has no column: it carries the REST routes over HTTP/3 on the REST port, once
-the server is unsealed. The gRPC operations are on `quicbaas.ceremony.v1.Ceremony`. All except
-`CeremonyListOfficers` are also on go-qrdb's `qrdb.v1.QRDBService`. go-qrdb's
+the server is unsealed. The gRPC operations are on
+`quicbaas.ceremony.v1.Ceremony`. All except `CeremonyListOfficers` are also on go-qrdb's `qrdb.v1.QRDBService`. go-qrdb's
 REST paths under `/v1/ceremony/` serve the same operations; external enrolment is
 at `/v1/init/enroll-external-officer`.
 
@@ -54,7 +54,8 @@ from the caller's own machine instead.
 
 The response has `method`, `bundle_pem`, `certificates` and `content_type`. After
 `auto`, `method` is `auto`; the method that succeeded is not reported. An unknown
-suite, or a missing or malformed Noise key, answers `400`. A server without the trust service answers `503`.
+suite, or a missing or malformed Noise key, answers `400`. A server
+without the trust service answers `503`.
 
 ## The sealed window
 
@@ -76,7 +77,8 @@ window.** While the server is sealed they are refused on every transport (`503`
 on REST). After unseal they need a caller with the permission in the table.
 
 A daemon that starts sealed runs only its REST listener, its gRPC listener and the
-Unix socket; MCP starts after the unseal. The REST and gRPC listeners bind to `server.sealed_bind_host`
+Unix socket; MCP starts after the unseal. The REST and gRPC listeners bind to
+`server.sealed_bind_host`
 (`QUICBAAS_SERVER_SEALED_BIND_HOST`), default `127.0.0.1`. Set a routable address
 only when remote officers must reach the server before it is unsealed.
 
