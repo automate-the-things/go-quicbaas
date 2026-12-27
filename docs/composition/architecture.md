@@ -149,7 +149,7 @@ depends on the mode:
 - An embedded server (`server.embedded`) refuses to start with
   `EmbeddedSealedBootError`.
 
-See [Barrier](../barrier/engineering.md#sealed-window).
+See [Barrier](../barrier/engineering.md#sealed-window-boot).
 
 With the seal disabled, the ceremony and credential services use an in-memory
 stack (`buildBootstrapCeremonyServices`). Its state is lost at restart. The
