@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -139,6 +140,30 @@ func TestServeHTTPAllowWithoutIdentitySkipsInjection(t *testing.T) {
 	}
 	if got := backend.header().Get(headerTPAttested); got != "" {
 		t.Errorf("X-TP-Attested = %q, want unset without identity", got)
+	}
+}
+
+// TestServeHTTPConnectionHeaderKeepsIdentity verifies the identity headers
+// reach the backend whatever header names the client lists in Connection.
+func TestServeHTTPConnectionHeaderKeepsIdentity(t *testing.T) {
+	backend := newCaptureBackend(t)
+	e, _ := newInjectionEngine(t, backend.srv.URL, fullIdentity(), nil)
+	req := httptest.NewRequest(http.MethodGet, "http://svc.example.com/secure", nil)
+	req.Header.Set("Connection", strings.Join([]string{headerTPClientID, headerTPAttested, headerForwardedClientCert}, ", "))
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	h := backend.header()
+	if got := h.Get(headerTPClientID); got != "client-1" {
+		t.Errorf("%s = %q, want client-1", headerTPClientID, got)
+	}
+	if got := h.Get(headerTPAttested); got != "false" {
+		t.Errorf("%s = %q, want false", headerTPAttested, got)
+	}
+	if h.Get(headerForwardedClientCert) == "" {
+		t.Errorf("%s is missing", headerForwardedClientCert)
 	}
 }
 

@@ -1,6 +1,7 @@
 package reverseproxy
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,10 @@ const headerForwardedClientCert = "X-Forwarded-Client-Cert"
 // identityHeaderPrefix marks the platform identity headers stripped from
 // every inbound request; injectIdentity sets trusted values after auth.
 const identityHeaderPrefix = "X-TP-"
+
+// identityKey is the context key of the caller's identity between the check of
+// the caller and the rewrite of the request.
+type identityKey struct{}
 
 // errorResponse is the JSON body written for engine-generated errors.
 type errorResponse struct {
@@ -70,7 +75,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// the caller's identity from the trusted X-TP-* headers.
 		r.Header.Del(headerAuthorization)
 		if identity != nil {
-			injectIdentity(r.Header, identity)
+			r = r.WithContext(context.WithValue(r.Context(), identityKey{}, identity))
 		}
 	}
 	cw := &countingResponseWriter{ResponseWriter: w, bytes: &route.metrics.bytesOut}
@@ -90,6 +95,11 @@ func newReverseProxy(rcfg *RouteConfig, pool *compiledPool, m *routeMetrics, dep
 			}
 			pr.SetURL(b.url)
 			pr.SetXForwarded()
+			// The identity is set here, after the proxy has removed the
+			// headers the client named in Connection.
+			if id, ok := pr.In.Context().Value(identityKey{}).(*ClientIdentity); ok {
+				injectIdentity(pr.Out.Header, id)
+			}
 			if rcfg.PreserveHost {
 				pr.Out.Host = pr.In.Host
 			}
