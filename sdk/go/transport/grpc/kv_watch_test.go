@@ -199,6 +199,53 @@ func TestKVWatch_ServerRefusalIsTyped(t *testing.T) {
 	assert.True(t, sdkerrors.IsForbidden(err), "got %v", err)
 }
 
+// TestKVWatch_EndClosesTheEvents proves no watcher is left behind: whichever
+// side ends the watch, the event channel closes, which the watcher's receive
+// goroutine does as it returns, and Err reports a refusal or a cancellation.
+func TestKVWatch_EndClosesTheEvents(t *testing.T) {
+	t.Run("the caller's context is canceled", func(t *testing.T) {
+		srv := newWatchServer()
+		srv.hold = true
+		tr := startWatchServer(t, srv)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		w, err := kv.NewClient(tr).Watch(ctx, "k")
+		require.NoError(t, err)
+		waitFor(t, srv.got, "the server's request")
+
+		cancel()
+		assert.Nil(t, waitFor(t, w.Events(), "the end of the watch"))
+		assert.Equal(t, sdkerrors.CodeCanceled, sdkerrors.Code(w.Err()), "got %v", w.Err())
+		waitFor(t, srv.left, "the server to see the watcher leave")
+		assert.NoError(t, w.Close())
+	})
+
+	t.Run("the watcher is closed", func(t *testing.T) {
+		srv := newWatchServer()
+		srv.hold = true
+		tr := startWatchServer(t, srv)
+		w, err := kv.NewClient(tr).Watch(context.Background(), "k")
+		require.NoError(t, err)
+		waitFor(t, srv.got, "the server's request")
+
+		require.NoError(t, w.Close())
+		assert.Nil(t, waitFor(t, w.Events(), "the end of the watch"))
+		waitFor(t, srv.left, "the server to see the watcher leave")
+	})
+
+	t.Run("the server refuses", func(t *testing.T) {
+		srv := newWatchServer()
+		srv.end = status.Error(codes.PermissionDenied, "no")
+		tr := startWatchServer(t, srv)
+		w, err := kv.NewClient(tr).Watch(context.Background(), "k")
+		require.NoError(t, err)
+
+		assert.Nil(t, waitFor(t, w.Events(), "the end of the watch"))
+		assert.True(t, sdkerrors.IsForbidden(w.Err()), "got %v", w.Err())
+		assert.NoError(t, w.Close())
+	})
+}
+
 func TestKVWatch_RefusedBeforeAStream(t *testing.T) {
 	srv := newWatchServer()
 	tr := startWatchServer(t, srv)
