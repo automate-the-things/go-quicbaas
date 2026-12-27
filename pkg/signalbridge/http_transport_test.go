@@ -444,19 +444,42 @@ func TestHTTPTransport_SendEnvelope_RateLimited(t *testing.T) {
 	}
 }
 
-// TestHTTPTransport_AckInbound deletes the envelope by id.
+// TestHTTPTransport_AckInbound deletes the envelope by its server GUID.
 func TestHTTPTransport_AckInbound(t *testing.T) {
+	var calls atomic.Int32
 	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		if r.Method != http.MethodDelete {
 			t.Errorf("want DELETE, got %s", r.Method)
 		}
-		if !strings.Contains(r.URL.Path, "/v1/messages/uuid/77") {
+		if r.URL.Path != "/v1/messages/uuid/"+testServerGUID {
 			t.Errorf("path = %s", r.URL.Path)
 		}
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusNoContent)
 	}))
-	if err := tr.AckInbound(context.Background(), SignalAccount{ACI: "a", Password: "p"}, 77); err != nil {
+	if err := tr.AckInbound(context.Background(), SignalAccount{ACI: "a", Password: "p"}, testServerGUID); err != nil {
 		t.Fatalf("ack: %v", err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("server got %d requests, want 1", n)
+	}
+}
+
+// TestHTTPTransport_AckInbound_RefusesBadGUID: an empty or malformed GUID is
+// refused before any request.
+func TestHTTPTransport_AckInbound_RefusesBadGUID(t *testing.T) {
+	var calls atomic.Int32
+	tr, _ := newTransport(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	for _, guid := range []string{
+		"", "77", "../../keys", testServerGUID + "/x", testServerGUID + "?a=b", "{" + testServerGUID + "}",
+		"urn:uuid:" + testServerGUID, strings.ReplaceAll(testServerGUID, "-", ""), strings.Replace(testServerGUID, "-", "/", 1),
+	} {
+		if err := tr.AckInbound(context.Background(), SignalAccount{ACI: "a"}, guid); !IsKind(err, ErrKindInvalidInput) {
+			t.Errorf("AckInbound(%q) = %v, want invalid_input", guid, err)
+		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("server got %d requests, want none", n)
 	}
 }
 
@@ -464,7 +487,7 @@ func TestHTTPTransport_AckInbound_Error(t *testing.T) {
 	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no", http.StatusInternalServerError)
 	}))
-	if err := tr.AckInbound(context.Background(), SignalAccount{ACI: "a"}, 1); !IsKind(err, ErrKindTransport) {
+	if err := tr.AckInbound(context.Background(), SignalAccount{ACI: "a"}, testServerGUID); !IsKind(err, ErrKindTransport) {
 		t.Fatalf("want transport, got %v", err)
 	}
 }

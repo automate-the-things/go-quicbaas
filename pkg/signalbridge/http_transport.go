@@ -440,10 +440,12 @@ func isServerGUID(guid string) bool {
 }
 
 // AckInbound implements ServerTransport.
-func (h *HTTPTransport) AckInbound(ctx context.Context, account SignalAccount, envelopeID uint64) error {
+func (h *HTTPTransport) AckInbound(ctx context.Context, account SignalAccount, serverGUID string) error {
 	const op = "signalbridge.HTTPTransport.AckInbound"
-	path := fmt.Sprintf("/v1/messages/uuid/%d", envelopeID)
-	if err := h.do(ctx, http.MethodDelete, path, h.authHeaders(account), nil, nil); err != nil {
+	if !isServerGUID(serverGUID) {
+		return newError(op, ErrKindInvalidInput, "server GUID is empty or malformed")
+	}
+	if err := h.do(ctx, http.MethodDelete, "/v1/messages/uuid/"+url.PathEscape(serverGUID), h.authHeaders(account), nil, nil); err != nil {
 		return wrapError(op, ErrKindTransport, err, "ack inbound")
 	}
 	return nil

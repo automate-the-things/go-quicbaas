@@ -311,10 +311,10 @@ func (c *SignalClient) inboundLoop(ctx context.Context, account SignalAccount, e
 					)
 				}
 				// Ack so the server drops the undecryptable envelope.
-				_ = c.transport.AckInbound(ctx, account, e.ID)
+				_ = c.transport.AckInbound(ctx, account, e.ServerGUID)
 				continue
 			}
-			if err := c.transport.AckInbound(ctx, account, e.ID); err != nil {
+			if err := c.transport.AckInbound(ctx, account, e.ServerGUID); err != nil {
 				c.logger.WithError(err).Warn("signalbridge: ack inbound failed",
 					"envelope_id", e.ID,
 				)
