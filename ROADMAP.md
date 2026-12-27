@@ -62,6 +62,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **multiprotocol-api** — go-qrdb's tenant and auth chain inherited on every transport — DC: [#1150](../../issues/1150), [#1141](../../issues/1141) — blocked: see issue
 - **object-storage** — objects, buckets and multipart served through go-qrdb `tenant-object-storage` over go-objstore `object-catalog`; `pkg/catalog` removed; the Object storage navigation item after Dev complete — DC: [#1673](../../issues/1673) — blocked: go-qrdb `tenant-object-storage` (go-qrdb#2745) and go-objstore `object-catalog` (go-objstore#342) in the pinned tags
 - **object-storage** — create-only writes, versioning and a retention floor per bucket for tenants, through go-qrdb `tenant-object-storage` — DC: [#4093](../../issues/4093) — blocked: go-qrdb `tenant-object-storage`, go-objstore `object-versioning`
+- **object-storage** — go-objstore's replication policies on every transport, in the CLI and in `sdk/go` — DC: [#4371](../../issues/4371) — open
 - **projects** — the project record serves the Software Factory on QuicBaaS — [milestone 2](../../milestone/2) — done
 - **rag** — re-export go-qrdb's RAG service; the own pipeline is removed — [#1321](../../pulls/1321) — blocked: held for approval
 - **ssh** — re-export the go-xkms SSH service; the own facade and key store are removed — [#1321](../../pulls/1321) — blocked: held for approval
