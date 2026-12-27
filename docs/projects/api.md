@@ -180,14 +180,14 @@ authorization map is
 | `project_create` | `tenant_id`, `name` | the flat create keys except `agent_roles` and `metadata`; grant roles with `project_grant_fleet_node` |
 | `project_get` | `tenant_id`, `project_id` | |
 | `project_list` | `tenant_id` | `limit` (default 25, max 100), `offset`, `sort`, `q` (matches id and name); newest first |
-| `project_update` | `tenant_id`, `project_id` | the flat update keys, including `parked` and the retirement keys |
+| `project_update` | `tenant_id`, `project_id` | the flat update keys, including `parked`, the `clear_*` flags and the retirement keys; a non-empty `description` together with `clear_description` is refused |
 | `project_delete` | `tenant_id`, `project_id` | |
 | `project_grant_fleet_node` | `tenant_id`, `project_id`, `node_id`, `role` | `role` ∈ `lead`, `worker`, `observer`, `denied` |
 | `project_revoke_fleet_node` | `tenant_id`, `project_id`, `node_id` | sets `denied` |
 
-The update handler reads more keys than its input schema advertises (for
-example `gpu_minutes`, `max_concurrency`, `spend`, `host_affinity`,
-`agent_roles`); a client driven by the schema alone will not offer them.
+The input schema of `project_update` advertises every key of the REST update
+body. An empty `description` leaves the stored one; `clear_description`
+removes it.
 There is no get-by-name tool, and the SDK's MCP transport answers
 `GetByName` with `Unimplemented`.
 
