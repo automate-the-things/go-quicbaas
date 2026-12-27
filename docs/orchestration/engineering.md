@@ -1727,6 +1727,29 @@ event in the session's log. The node numbers the events of the turn after it,
 so a node that restarted goes on where the log ends, and it answers once the
 control plane has acknowledged them, or after two seconds.
 
+That number is the node's own. The control plane numbers an event when it
+stores it, because its own events go to the same log: a second prompt that is
+accepted while a turn runs takes the numbers after the one the node was given.
+Each event of a node carries an event ID, and the log stores an event ID once:
+
+| Situation | What happens |
+| --- | --- |
+| The event stream breaks before an event is acknowledged | The node keeps the event and sends it again on the next stream, before newer ones and in the same order |
+| The event was stored and only its acknowledgment was lost | The log keeps one copy, and the node gets the acknowledgment of the first |
+| The control plane cannot store an event | It ends the stream with `UNAVAILABLE`, and the node sends the event again |
+| The control plane refuses an event, for example because the session is closed | The node logs a warning and does not send it again |
+| The node cannot reach the control plane for long | It holds up to 1024 events that are sent and not acknowledged and 1024 that are not sent. With both full, each new event drops the oldest unsent one |
+| An event is larger than 10 MiB | The node drops it, because the control plane cannot read it |
+
+The events a node holds are in memory: the ones that are not acknowledged when
+the node's process ends are lost.
+
+The assistant text of a turn is in the log once. When the node's events carried
+it, the node says so in the header of its answer
+(`x-quicbaas-assistant-text-forwarded`), and the control plane does not store
+the text of the answer. Without the header, as from a node of an older version,
+it stores that text.
+
 A session in a workspace its node provisioned by name is resumed by that name:
 the node takes the workspace's hold again and writes its specification files,
 and a node that provisions none has the new process ended and the resume

@@ -6,6 +6,9 @@
 ### Fixed
 
 - The events of a session on a fleet node reach its log after the node restarts. The node numbered them from 1 again, and the control plane took them for events it already held (#1677).
+- An event of a fleet node is no longer lost when the control plane writes to the session's log at the same time, or when the event stream breaks. The control plane numbers the event when it stores it, and the node sends each event that is not acknowledged again, in order. An event that arrives twice is stored once (#1677).
+- The answer of a turn on a fleet node is in the session's log once. It was there twice when the node had sent the text as events and returned it too (#1677).
+- The control plane no longer stops with `send on closed channel` when a client detaches from a session while an event is stored (#1677).
 - A session that is not persistent is closed with the reason `node_restart` when its fleet node restarts. It stayed `active`, and a prompt answered "session not found" (#1677).
 - A fleet node resumes a session once. A second request waits for the first, and one that is sent again after a lost answer gets the first answer, so the session keeps the container and the credential grant it was given (#1677).
 - Closing a session on a fleet node ends its process and withdraws its credential grants on every cluster member, also when another member resumed it. A node's report never reopens a closed session, and a failed resume is tried again on every member (#1677).
