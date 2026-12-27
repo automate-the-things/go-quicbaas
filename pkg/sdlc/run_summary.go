@@ -54,6 +54,10 @@ const (
 
 	// auditRunSummary is the audit event of a summary that was not recorded.
 	auditRunSummary = "sdlc:run_summary"
+
+	// auditPublish is the audit event of a git command of the publication
+	// that a run failed on: the command, its exit code and what it said.
+	auditPublish = "sdlc:publish"
 )
 
 // RunOutcome is how a run ended.
@@ -154,6 +158,7 @@ func summarizeRun(in runSummaryInput) RunSummary {
 	case errors.As(in.Err, &publish):
 		s.Cause, s.Stage = "publish_failed", StagePullRequest
 		s.Git = &RunSummaryGit{ExitCode: publish.ExitCode, WithheldBytes: len(publish.Output)}
+		s.AuditRecord = auditPublish
 	case s.Outcome == RunOutcomeParked:
 		s.Cause = string(in.ParkKind)
 		if s.Cause == "" {
@@ -194,6 +199,38 @@ func summarizeRun(in runSummaryInput) RunSummary {
 }
 
 // runStages maps the state a run last handled to the stage it names.
+// auditGitFailure puts the git command a run failed on, its exit code and the
+// scrubbed tail of what it said on the job's audit trail, under the event the
+// run's summary names. The checkout records its own commands as they run
+// (containerCheckout.Make), so only the merge and the publication are recorded
+// here. The failed checks the summary counts are named with it, because the
+// summary points to one record.
+func auditGitFailure(job *orchestration.JobRun, err error, failed []orchestration.ValidationResult) {
+	var (
+		conflict *MergeResultConflictError
+		publish  *PublishCommandError
+	)
+	event, command, exitCode, output := "", "", 0, ""
+	switch {
+	case errors.As(err, &conflict):
+		event, command = auditMergeConflict, "merge --no-commit --no-ff "+conflict.Base
+		exitCode, output = conflict.ExitCode, conflict.Output
+	case errors.As(err, &publish):
+		event, command = auditPublish, publish.Command
+		exitCode, output = publish.ExitCode, publish.Output
+	default:
+		return
+	}
+	details := "command=git " + redactSecrets(command) + " exit_code=" + strconv.Itoa(exitCode)
+	for i, result := range failed {
+		details += "\ncheck=" + strconv.Itoa(i+1) + " command=" + redactSecrets(result.Name)
+	}
+	if tail := diagnosticTail(output); tail != "" {
+		details += "\n" + tail
+	}
+	job.Audit(event, details)
+}
+
 var runStages = map[orchestration.JobState]ArtifactStage{
 	orchestration.JobStateInitializing: StageBranch,
 	orchestration.JobStateExecuting:    StageCommit,
@@ -345,7 +382,7 @@ var runSummaryCauses = map[string]struct{}{
 
 // runSummaryAuditRecords are the audit records a summary may point to.
 var runSummaryAuditRecords = map[string]struct{}{
-	"": {}, auditCheckout: {}, auditMergeConflict: {}, auditVerification: {},
+	"": {}, auditCheckout: {}, auditMergeConflict: {}, auditPublish: {}, auditVerification: {},
 }
 
 // validateRunSummary refuses a summary the runner could not have built: an
