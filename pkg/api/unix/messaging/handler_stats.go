@@ -24,7 +24,10 @@ import (
 
 // handleGetStats handles the GetStats operation.
 func (h *Handler) handleGetStats(ctx context.Context, _ []byte) ([]byte, error) {
-	stats := h.service.GetStats()
+	stats, err := h.service.GetStats(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	resp := &GetStatsResponse{
 		Stats: statsToInfo(stats),
@@ -47,12 +50,11 @@ func (h *Handler) handleDedupStats(ctx context.Context, reqData []byte) ([]byte,
 			"unix.messaging.handleDedupStats", "dedup stats")
 	}
 
-	dedupStore := msgService.GetDedupStore()
-	if dedupStore == nil {
+	if msgService.GetDedupStore() == nil {
 		return nil, api.NewComponentUnavailableError("deduplication")
 	}
 
-	stats, err := dedupStore.GetStats(ctx, req.Channel)
+	stats, err := msgService.GetDedupStats(ctx, req.Channel)
 	if err != nil {
 		return nil, err
 	}

@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // MessagingServer wraps the messaging service for gRPC endpoints.
@@ -263,17 +264,21 @@ func (s *MessagingServer) StreamNotifications(req *pb.MessagingStreamNotificatio
 		return status.Error(codes.Internal, "messaging service does not support streaming")
 	}
 
-	client, found := pushSvc.GetSubscriptionClient(req.SubscriptionId)
-	if !found {
-		return status.Error(codes.NotFound, "subscription not found")
-	}
-
-	subscription, found := pushSvc.GetSubscription(req.SubscriptionId)
-	if !found {
-		return status.Error(codes.NotFound, "subscription not found")
-	}
-
 	ctx := stream.Context()
+	if _, err := tenantctx.FromContext(ctx, "grpc.MessagingServer.StreamNotifications"); err != nil {
+		return convertMessagingError(err)
+	}
+
+	client, found := pushSvc.GetSubscriptionClient(ctx, req.SubscriptionId)
+	if !found {
+		return status.Error(codes.NotFound, "subscription not found")
+	}
+
+	subscription, found := pushSvc.GetSubscription(ctx, req.SubscriptionId)
+	if !found {
+		return status.Error(codes.NotFound, "subscription not found")
+	}
+
 	var sequenceNumber atomic.Uint64
 
 	// Stream messages from the client's message channel
@@ -322,10 +327,13 @@ func (s *MessagingServer) WatchChannel(ctx context.Context, req *pb.MessagingWat
 }
 
 // GetStats retrieves messaging service statistics.
-func (s *MessagingServer) GetStats(_ context.Context, _ *pb.MessagingGetStatsRequest) (*pb.MessagingGetStatsResponse, error) {
+func (s *MessagingServer) GetStats(ctx context.Context, _ *pb.MessagingGetStatsRequest) (*pb.MessagingGetStatsResponse, error) {
 	s.logger.Debug("Processing GetStats request")
 
-	stats := s.messagingSvc.GetStats()
+	stats, err := s.messagingSvc.GetStats(ctx)
+	if err != nil {
+		return nil, convertMessagingError(err)
+	}
 	isRunning := s.messagingSvc.IsRunning()
 
 	return &pb.MessagingGetStatsResponse{
@@ -355,8 +363,7 @@ func (s *MessagingServer) GetDedupStats(ctx context.Context, req *pb.MessagingGe
 		return nil, status.Error(codes.Unimplemented, "messaging service does not support dedup stats")
 	}
 
-	dedupStore := pushSvc.GetDedupStore()
-	if dedupStore == nil {
+	if pushSvc.GetDedupStore() == nil {
 		return &pb.MessagingGetDedupStatsResponse{
 			Stats: &pb.DedupStats{
 				Channel:         req.Channel,
@@ -368,7 +375,7 @@ func (s *MessagingServer) GetDedupStats(ctx context.Context, req *pb.MessagingGe
 	}
 
 	// Retrieve actual dedup stats from the store
-	stats, statsErr := dedupStore.GetStats(ctx, req.Channel)
+	stats, statsErr := pushSvc.GetDedupStats(ctx, req.Channel)
 	if statsErr != nil {
 		return nil, status.Errorf(codes.Internal, "failed to retrieve dedup stats: %v", statsErr)
 	}

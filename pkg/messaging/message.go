@@ -85,6 +85,18 @@ type Message struct {
 	// This is populated when deduplication is enabled and provides
 	// information about whether the message was a duplicate.
 	Dedup *DedupInfo `json:"dedup,omitempty"`
+
+	// hubKey is the hub key of the channel the message goes to. Channel holds
+	// the name alone, which is what a subscriber is shown.
+	hubKey string
+}
+
+// routingKey returns the key of the hub channel that receives the message.
+func (m *Message) routingKey() string {
+	if m.hubKey != "" {
+		return m.hubKey
+	}
+	return m.Channel
 }
 
 // Marshal serializes the message to JSON bytes.

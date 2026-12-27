@@ -750,7 +750,11 @@ func (s *Server) HandleMessagingStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stats := messagingService.GetStats()
+	stats, err := messagingService.GetStats(r.Context())
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
 
 	resp := &MessagingStatsRESTResponse{
 		TotalChannels:      stats.TotalChannels,
@@ -835,13 +839,12 @@ func (s *Server) HandleMessagingDedupStats(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	dedupStore := msgServiceImpl.GetDedupStore()
-	if dedupStore == nil {
+	if msgServiceImpl.GetDedupStore() == nil {
 		RespondBadRequest(w, r, "deduplication is not enabled")
 		return
 	}
 
-	stats, err := dedupStore.GetStats(ctx, channelName)
+	stats, err := msgServiceImpl.GetDedupStats(ctx, channelName)
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return

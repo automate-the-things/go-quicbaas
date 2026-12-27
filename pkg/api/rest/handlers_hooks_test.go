@@ -262,7 +262,9 @@ func (s *hookMessagingStub) WatchChannel(_ context.Context, _ string, _ ...messa
 func (s *hookMessagingStub) Start(_ context.Context) error { return nil }
 func (s *hookMessagingStub) Stop(_ context.Context) error  { return nil }
 func (s *hookMessagingStub) IsRunning() bool               { return true }
-func (s *hookMessagingStub) GetStats() *messaging.Stats    { return &messaging.Stats{} }
+func (s *hookMessagingStub) GetStats(_ context.Context) (*messaging.Stats, error) {
+	return &messaging.Stats{}, nil
+}
 
 // =============================================================================
 // Mock QuicBaaS with Hook Dependencies

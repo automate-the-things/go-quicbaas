@@ -134,7 +134,9 @@ func WithTTL(ttl time.Duration) ChannelOption {
 
 // HubChannel represents a named notification channel in the hub.
 type HubChannel struct {
-	// Name is the channel name.
+	// Tenant is the tenant the channel belongs to.
+	Tenant string
+	// Name is the channel name, unique within the tenant.
 	Name string
 	// Options contains the channel configuration.
 	Options *channelOptions
@@ -237,7 +239,7 @@ type listChannelsRequest struct {
 type NotificationHub struct {
 	logger        *logger.Logger
 	clients       map[*Client]bool            // Active subscribers
-	channels      map[string]map[*Client]bool // channel -> subscribers
+	channels      map[string]map[*Client]bool // channel key -> subscribers
 	broadcast     chan *Message               // Inbound messages
 	register      chan *Client                // New client registrations
 	unregister    chan *Client                // Client removal
@@ -859,6 +861,21 @@ func (h *NotificationHub) listChannelsE() ([]*HubChannel, error) {
 	return channels, nil
 }
 
+// listTenantChannelsE is listChannelsE for the channels of one tenant.
+func (h *NotificationHub) listTenantChannelsE(tenant string) ([]*HubChannel, error) {
+	channels, err := h.listChannelsE()
+	if err != nil {
+		return nil, err
+	}
+	own := make([]*HubChannel, 0, len(channels))
+	for _, channel := range channels {
+		if channel.Tenant == tenant {
+			own = append(own, channel)
+		}
+	}
+	return own, nil
+}
+
 // ClientCount returns the number of connected clients.
 func (h *NotificationHub) ClientCount() int {
 	return int(h.clientCount.Load())
@@ -1150,8 +1167,10 @@ func (h *NotificationHub) handleSubscribe(req *SubscribeRequest) {
 
 	// Auto-create channel if it doesn't exist
 	if _, exists := h.channelInfo[req.Channel]; !exists {
+		key := parseHubKey(req.Channel)
 		h.channelInfo[req.Channel] = &HubChannel{
-			Name:      req.Channel,
+			Tenant:    key.tenant,
+			Name:      key.name,
 			Options:   defaultChannelOptions(),
 			CreatedAt: time.Now(),
 		}
@@ -1180,7 +1199,7 @@ func (h *NotificationHub) handleSubscribe(req *SubscribeRequest) {
 
 	h.logger.WithFields(map[string]interface{}{
 		"client_id": req.Client.ID,
-		"channel":   req.Channel,
+		"channel":   parseHubKey(req.Channel).name,
 	}).Debug("client subscribed to channel")
 
 	req.Response <- nil
@@ -1222,7 +1241,7 @@ func (h *NotificationHub) handleUnsubscribe(req *UnsubscribeRequest) {
 
 	h.logger.WithFields(map[string]interface{}{
 		"client_id": req.Client.ID,
-		"channel":   req.Channel,
+		"channel":   parseHubKey(req.Channel).name,
 	}).Debug("client unsubscribed from channel")
 
 	req.Response <- nil
@@ -1245,8 +1264,10 @@ func (h *NotificationHub) handleCreateChannel(req *CreateChannelRequest) {
 	}
 
 	// Create the channel
+	key := parseHubKey(req.Name)
 	channel := &HubChannel{
-		Name:      req.Name,
+		Tenant:    key.tenant,
+		Name:      key.name,
 		Options:   req.Options,
 		CreatedAt: time.Now(),
 	}
@@ -1255,7 +1276,7 @@ func (h *NotificationHub) handleCreateChannel(req *CreateChannelRequest) {
 	h.channels[req.Name] = make(map[*Client]bool)
 	h.channelCount.Add(1)
 
-	h.logger.WithField("channel", req.Name).Debug("channel created")
+	h.logger.WithField("channel", parseHubKey(req.Name).name).Debug("channel created")
 
 	req.Response <- &CreateChannelResponse{
 		Channel: channel,
@@ -1287,7 +1308,7 @@ func (h *NotificationHub) handleDeleteChannel(req *DeleteChannelRequest) {
 	delete(h.channelInfo, req.Name)
 	h.channelCount.Add(-1)
 
-	h.logger.WithField("channel", req.Name).Debug("channel deleted")
+	h.logger.WithField("channel", parseHubKey(req.Name).name).Debug("channel deleted")
 
 	req.Response <- nil
 }
@@ -1306,6 +1327,7 @@ func (h *NotificationHub) handleGetChannel(req *getChannelRequest) {
 
 	// Return a copy to prevent external modification
 	channelCopy := &HubChannel{
+		Tenant:            channel.Tenant,
 		Name:              channel.Name,
 		Options:           channel.Options,
 		CreatedAt:         channel.CreatedAt,
@@ -1327,6 +1349,7 @@ func (h *NotificationHub) handleListChannels(req *listChannelsRequest) {
 	for _, channel := range h.channelInfo {
 		// Return copies to prevent external modification
 		channelCopy := &HubChannel{
+			Tenant:            channel.Tenant,
 			Name:              channel.Name,
 			Options:           channel.Options,
 			CreatedAt:         channel.CreatedAt,
@@ -1343,16 +1366,16 @@ func (h *NotificationHub) handleListChannels(req *listChannelsRequest) {
 func (h *NotificationHub) handleBroadcast(msg *Message) {
 	var targets map[*Client]bool
 
-	if msg.Channel != "" {
+	if key := msg.routingKey(); key != "" {
 		// Send to specific channel subscribers
-		subscribers, exists := h.channels[msg.Channel]
+		subscribers, exists := h.channels[key]
 		if !exists {
 			h.logger.WithField("channel", msg.Channel).Debug("broadcast to non-existent channel")
 			return
 		}
 		targets = subscribers
 		// Track per-channel publish count
-		if info, ok := h.channelInfo[msg.Channel]; ok {
+		if info, ok := h.channelInfo[key]; ok {
 			info.messagesPublished++
 		}
 	} else {

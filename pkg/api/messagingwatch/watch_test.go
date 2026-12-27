@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // newRunningService starts an in-memory messaging service for one test.
@@ -50,7 +51,7 @@ func TestWatch_PassesEveryOption(t *testing.T) {
 		KeyPrefix:  "orders/eu/",
 	}
 
-	sub, err := Watch(context.Background(), svc, Request{
+	sub, err := Watch(tenantctx.WithTenant(context.Background(), "tenant-a"), svc, Request{
 		KeyPrefix:  "orders/",
 		SessionID:  "sess-1",
 		Filter:     filter,
@@ -70,7 +71,7 @@ func TestWatch_PassesEveryOption(t *testing.T) {
 func TestWatch_DefaultsFilterToKeyPrefix(t *testing.T) {
 	svc := newRunningService(t)
 
-	sub, err := Watch(context.Background(), svc, Request{KeyPrefix: "orders/"})
+	sub, err := Watch(tenantctx.WithTenant(context.Background(), "tenant-a"), svc, Request{KeyPrefix: "orders/"})
 	require.NoError(t, err)
 	require.NotNil(t, sub.Filters)
 	assert.Equal(t, "orders/", sub.Filters.KeyPrefix)
