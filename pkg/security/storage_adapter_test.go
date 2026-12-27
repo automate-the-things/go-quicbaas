@@ -20,111 +20,48 @@ import (
 	"io"
 	"testing"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
-// mockObjStore is a mock implementation of common.Storage for testing.
+// mockObjStore is a mock implementation of objectstore.Store for testing.
 type mockObjStore struct {
 	getFunc        func(key string) (io.ReadCloser, error)
 	putFunc        func(key string, data io.Reader) error
 	deleteFunc     func(key string) error
 	listFunc       func(prefix string) ([]string, error)
-	existsFunc     func(ctx context.Context, key string) (bool, error)
 	closeFunc      func() error
 	implementClose bool
 }
 
-func (m *mockObjStore) Configure(settings map[string]string) error {
-	return nil
-}
-
-func (m *mockObjStore) Put(key string, data io.Reader) error {
+func (m *mockObjStore) PutWithContext(ctx context.Context, key string, data io.Reader) error {
 	if m.putFunc != nil {
 		return m.putFunc(key, data)
 	}
 	return nil
 }
 
-func (m *mockObjStore) PutWithContext(ctx context.Context, key string, data io.Reader) error {
-	return m.Put(key, data)
-}
-
-func (m *mockObjStore) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	return m.Put(key, data)
-}
-
-func (m *mockObjStore) Get(key string) (io.ReadCloser, error) {
+func (m *mockObjStore) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
 	if m.getFunc != nil {
 		return m.getFunc(key)
 	}
 	return nil, errors.New("not implemented")
 }
 
-func (m *mockObjStore) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
-	return m.Get(key)
-}
-
-func (m *mockObjStore) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	return nil, nil
-}
-
-func (m *mockObjStore) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	return nil
-}
-
-func (m *mockObjStore) Delete(key string) error {
+func (m *mockObjStore) DeleteWithContext(ctx context.Context, key string) error {
 	if m.deleteFunc != nil {
 		return m.deleteFunc(key)
 	}
 	return nil
 }
 
-func (m *mockObjStore) DeleteWithContext(ctx context.Context, key string) error {
-	return m.Delete(key)
-}
-
-func (m *mockObjStore) Exists(ctx context.Context, key string) (bool, error) {
-	if m.existsFunc != nil {
-		return m.existsFunc(ctx, key)
-	}
-	return false, nil
-}
-
-func (m *mockObjStore) List(prefix string) ([]string, error) {
+func (m *mockObjStore) ListWithContext(ctx context.Context, prefix string) ([]string, error) {
 	if m.listFunc != nil {
 		return m.listFunc(prefix)
 	}
-	return nil, nil
-}
-
-func (m *mockObjStore) ListWithContext(ctx context.Context, prefix string) ([]string, error) {
-	return m.List(prefix)
-}
-
-func (m *mockObjStore) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	_, err := m.List(opts.Prefix)
-	if err != nil {
-		return nil, err
-	}
-	return &common.ListResult{Objects: nil}, err
-}
-
-func (m *mockObjStore) Archive(key string, destination common.Archiver) error {
-	return nil
-}
-
-// LifecycleManager methods
-func (m *mockObjStore) AddPolicy(policy common.LifecyclePolicy) error {
-	return nil
-}
-
-func (m *mockObjStore) RemovePolicy(id string) error {
-	return nil
-}
-
-func (m *mockObjStore) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return nil, nil
 }
 
@@ -361,8 +298,8 @@ func TestObjStoreAdapter_List_EmptyResult(t *testing.T) {
 func TestObjStoreAdapter_Exists_True(t *testing.T) {
 	ctx := context.Background()
 	mock := &mockObjStore{
-		existsFunc: func(ctx context.Context, key string) (bool, error) {
-			return true, nil
+		getFunc: func(key string) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader([]byte("data"))), nil
 		},
 	}
 
@@ -376,8 +313,8 @@ func TestObjStoreAdapter_Exists_True(t *testing.T) {
 func TestObjStoreAdapter_Exists_False(t *testing.T) {
 	ctx := context.Background()
 	mock := &mockObjStore{
-		existsFunc: func(ctx context.Context, key string) (bool, error) {
-			return false, nil
+		getFunc: func(key string) (io.ReadCloser, error) {
+			return nil, api.NewNotFoundError("key", key)
 		},
 	}
 
@@ -388,12 +325,60 @@ func TestObjStoreAdapter_Exists_False(t *testing.T) {
 	assert.False(t, exists)
 }
 
+func TestObjStoreAdapter_Exists_StorageKeyNotFound(t *testing.T) {
+	ctx := context.Background()
+	puts := 0
+	mock := &mockObjStore{
+		getFunc: func(key string) (io.ReadCloser, error) {
+			return nil, api.NewStorageKeyNotFoundError("test", key)
+		},
+		putFunc: func(key string, data io.Reader) error {
+			puts++
+			return nil
+		},
+	}
+
+	adapter := NewObjStoreAdapter(mock)
+	exists, err := adapter.Exists(ctx, "missing-key")
+	require.NoError(t, err)
+	assert.False(t, exists)
+
+	stored, err := adapter.PutIfAbsent(ctx, "missing-key", []byte("v"))
+	require.NoError(t, err)
+	assert.True(t, stored)
+	assert.Equal(t, 1, puts)
+}
+
+func TestObjStoreAdapter_PutIfAbsent_LocalProvider(t *testing.T) {
+	ctx := context.Background()
+	store, err := objectstore.New("local", map[string]string{"path": t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	adapter := NewObjStoreAdapter(store)
+	stored, err := adapter.PutIfAbsent(ctx, "new-key", []byte("first"))
+	require.NoError(t, err)
+	assert.True(t, stored)
+
+	got, err := adapter.Get(ctx, "new-key")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("first"), got)
+
+	stored, err = adapter.PutIfAbsent(ctx, "new-key", []byte("second"))
+	require.NoError(t, err)
+	assert.False(t, stored)
+
+	got, err = adapter.Get(ctx, "new-key")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("first"), got)
+}
+
 func TestObjStoreAdapter_Exists_Error(t *testing.T) {
 	ctx := context.Background()
 	expectedErr := errors.New("exists error")
 	mock := &mockObjStore{
-		existsFunc: func(ctx context.Context, key string) (bool, error) {
-			return false, expectedErr
+		getFunc: func(key string) (io.ReadCloser, error) {
+			return nil, expectedErr
 		},
 	}
 
@@ -403,6 +388,25 @@ func TestObjStoreAdapter_Exists_Error(t *testing.T) {
 	assert.Error(t, err)
 	assert.False(t, exists)
 	assert.Equal(t, expectedErr, err)
+}
+
+func TestObjStoreAdapter_Exists_MemoryStore(t *testing.T) {
+	ctx := context.Background()
+	store, err := objectstore.New("memory", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	adapter := NewObjStoreAdapter(store)
+
+	exists, err := adapter.Exists(ctx, "missing-key")
+	require.NoError(t, err)
+	assert.False(t, exists)
+
+	require.NoError(t, store.PutWithContext(ctx, "present-key", bytes.NewReader([]byte("value"))))
+
+	exists, err = adapter.Exists(ctx, "present-key")
+	require.NoError(t, err)
+	assert.True(t, exists)
 }
 
 func TestObjStoreAdapter_Close_WithCloser(t *testing.T) {
@@ -469,13 +473,9 @@ func TestObjStoreAdapter_Integration(t *testing.T) {
 		getFunc: func(key string) (io.ReadCloser, error) {
 			data, ok := store[key]
 			if !ok {
-				return nil, errors.New("key not found")
+				return nil, api.NewNotFoundError("key", key)
 			}
 			return &closableReader{Reader: bytes.NewReader(data)}, nil
-		},
-		existsFunc: func(ctx context.Context, key string) (bool, error) {
-			_, exists := store[key]
-			return exists, nil
 		},
 		deleteFunc: func(key string) error {
 			delete(store, key)
@@ -580,7 +580,7 @@ func TestObjStoreAdapter_Close_StorageWithoutCloseMethod(t *testing.T) {
 // storageWithoutCloser is a minimal storage implementation without Close
 // We use an interface to hide the Close method
 type storageWithoutCloser interface {
-	common.Storage
+	objectstore.Store
 }
 
 type minimalStorage struct {
@@ -589,55 +589,27 @@ type minimalStorage struct {
 	deleteFunc func(key string) error
 }
 
-func (m *minimalStorage) Configure(settings map[string]string) error { return nil }
-func (m *minimalStorage) Put(key string, data io.Reader) error {
+func (m *minimalStorage) PutWithContext(ctx context.Context, key string, data io.Reader) error {
 	if m.putFunc != nil {
 		return m.putFunc(key, data)
 	}
 	return nil
 }
-func (m *minimalStorage) PutWithContext(ctx context.Context, key string, data io.Reader) error {
-	return m.Put(key, data)
-}
-func (m *minimalStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	return m.Put(key, data)
-}
-func (m *minimalStorage) Get(key string) (io.ReadCloser, error) {
+func (m *minimalStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
 	if m.getFunc != nil {
 		return m.getFunc(key)
 	}
 	return nil, errors.New("not implemented")
 }
-func (m *minimalStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
-	return m.Get(key)
-}
-func (m *minimalStorage) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	return nil, nil
-}
-func (m *minimalStorage) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	return nil
-}
-func (m *minimalStorage) Delete(key string) error {
+func (m *minimalStorage) DeleteWithContext(ctx context.Context, key string) error {
 	if m.deleteFunc != nil {
 		return m.deleteFunc(key)
 	}
 	return nil
 }
-func (m *minimalStorage) DeleteWithContext(ctx context.Context, key string) error {
-	return m.Delete(key)
-}
-func (m *minimalStorage) Exists(ctx context.Context, key string) (bool, error) { return false, nil }
-func (m *minimalStorage) List(prefix string) ([]string, error)                 { return nil, nil }
 func (m *minimalStorage) ListWithContext(ctx context.Context, prefix string) ([]string, error) {
-	return m.List(prefix)
+	return nil, nil
 }
-func (m *minimalStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	return &common.ListResult{}, nil
-}
-func (m *minimalStorage) Archive(key string, destination common.Archiver) error { return nil }
-func (m *minimalStorage) AddPolicy(policy common.LifecyclePolicy) error         { return nil }
-func (m *minimalStorage) RemovePolicy(id string) error                          { return nil }
-func (m *minimalStorage) GetPolicies() ([]common.LifecyclePolicy, error)        { return nil, nil }
 
 // Note: No Close() method
 

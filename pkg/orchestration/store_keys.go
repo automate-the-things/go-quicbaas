@@ -279,6 +279,10 @@ const (
 	// was at capacity. The event's ResourceID names the Agent passed over and
 	// the reason (agentFailoverResourceID).
 	AuditActionAgentFailover = "agent_failover"
+
+	// AuditActionClearOrphan is an operator clearing a record whose holding
+	// node is gone.
+	AuditActionClearOrphan = "clear_orphan"
 )
 
 // Resource types reported on store audit events.
@@ -304,6 +308,9 @@ const (
 
 	// AuditResourceAgentPool identifies an AgentPool record.
 	AuditResourceAgentPool = "orchestration_agent_pool"
+
+	// AuditResourceTurnAdmission is an account's turn admission record.
+	AuditResourceTurnAdmission = "orchestration_turn_admission"
 )
 
 // StoreAuditEvent describes a single mutation of a durable orchestration
@@ -324,6 +331,10 @@ type StoreAuditEvent struct {
 
 	// Success reports whether the mutation was applied.
 	Success bool
+
+	// Actor names the principal that asked for the mutation when the store
+	// knows it; empty leaves the actor to the request context.
+	Actor string
 }
 
 // StoreAuditor receives store mutation events. The orchestration package
@@ -358,6 +369,9 @@ type storeConfig struct {
 	spend       SpendAuthority
 	grantor     AccountDeliveryGrantor
 	sessions    AccountSessionReserver
+	// controlPlaneNames lists the names on the control plane's certificate,
+	// which no fleet node's registering certificate may carry.
+	controlPlaneNames func() ([]string, error)
 }
 
 // StoreOption configures a durable orchestration store.
@@ -366,6 +380,13 @@ type StoreOption func(*storeConfig)
 // WithStoreAuditor routes create/update/delete events to auditor.
 func WithStoreAuditor(auditor StoreAuditor) StoreOption {
 	return func(c *storeConfig) { c.auditor = auditor }
+}
+
+// WithFleetControlPlaneNames gives the fleet registry the names on the control
+// plane's certificate: a registration whose certificate carries one is
+// refused (FleetNodeNameTakenError). Only NewFleetRegistry reads it.
+func WithFleetControlPlaneNames(names func() ([]string, error)) StoreOption {
+	return func(c *storeConfig) { c.controlPlaneNames = names }
 }
 
 // WithStoreLogger installs the logger a store component reports a non-fatal

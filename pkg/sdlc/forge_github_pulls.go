@@ -15,10 +15,12 @@ package sdlc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -517,6 +519,499 @@ func (g *GitHubBackend) MergePullRequest(ctx context.Context, repo RepoRef, numb
 		}
 	}
 	return deleteMergedSource(ctx, g, repo, merged, spec)
+}
+
+// =============================================================================
+// ArmMerge and DisarmMerge: GitHub's merge queue and auto-merge (plan #2364 S3)
+// =============================================================================
+//
+// REST v3 has no route to either, so both go through GraphQL beside REST on
+// the same token. Every mutation pins the head with expectedHeadOid, so
+// GitHub refuses one that has moved; nothing is armed unpinned.
+
+// githubGraphQLEndpoint is GitHub's GraphQL route for a REST root: a GitHub
+// Enterprise root ".../api/v3" maps to the same host's ".../api/graphql",
+// and https://api.github.com to https://api.github.com/graphql.
+func githubGraphQLEndpoint(baseURL string) string {
+	base := strings.TrimRight(baseURL, "/")
+	if strings.HasSuffix(base, "/api/v3") {
+		return strings.TrimSuffix(base, "/v3") + "/graphql"
+	}
+	return base + "/graphql"
+}
+
+// githubGraphQLError is a GraphQL answer that carried errors: HTTP 200 with
+// an "errors" array. It names GitHub's messages and never the credential.
+type githubGraphQLError struct {
+	Operation string
+	Messages  []string
+	// Types are GitHub's error types ("NOT_FOUND", "FORBIDDEN", ...), one
+	// per error that carried one.
+	Types []string
+}
+
+// notFound reports whether GitHub said the object does not exist.
+func (e *githubGraphQLError) notFound() bool {
+	return slices.Contains(e.Types, "NOT_FOUND")
+}
+
+// Error implements the error interface.
+func (e *githubGraphQLError) Error() string {
+	return "sdlc: github GraphQL " + e.Operation + ": " + strings.Join(e.Messages, "; ")
+}
+
+// githubGraphQL posts one GraphQL document and decodes its data into out.
+// operation is "github.GraphQLRead" for a read and the verb's name for a
+// mutation; each keys its own write policy, so a read replays and a
+// mutation that goes unanswered is never repeated.
+//
+// field is the top-level data field the document asks for. An answer
+// without it, or with it null, is an IncompleteResponseError: an empty
+// body, an empty object or null data never counts as a mutation GitHub
+// confirmed, nor as a read that found nothing.
+//
+// The answer is read from the forge layer's SCRUBBED copy of the body:
+// GitHub answers application errors with HTTP 200, and a message that
+// echoes the credential this request resolved must not reach an error.
+func (g *GitHubBackend) githubGraphQL(ctx context.Context, operation, query string, vars map[string]any, field string, out any) error {
+	var answer struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+		} `json:"errors"`
+	}
+	endpoint := githubGraphQLEndpoint(g.baseURL)
+	payload := map[string]any{"query": query, "variables": vars}
+	// A mutation keys its own write policy by its verb's name, and a read by
+	// github.GraphQLRead, which replays. Each request names its operation
+	// literally so the write-policy table can be checked against every
+	// request. Any other name is refused before anything is sent: a new
+	// mutation must add its own case and policy, never fall back to the
+	// replayable read policy.
+	var body []byte
+	var req forgeRequest
+	switch operation {
+	case "ArmMerge":
+		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, raw: &body, operation: "ArmMerge"}
+	case "DisarmMerge":
+		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, raw: &body, operation: "DisarmMerge"}
+	case "github.GraphQLRead":
+		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, raw: &body, operation: "github.GraphQLRead"}
+	default:
+		return &InvalidInputError{Field: "operation", Message: "GraphQL operation " + strconv.Quote(operation) + " has no write policy"}
+	}
+	if err := g.do(ctx, req); err != nil {
+		return err
+	}
+	if len(body) == 0 {
+		return &IncompleteResponseError{Op: req.operation, Missing: "GraphQL answer"}
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return &IncompleteResponseError{Op: req.operation, Missing: "GraphQL answer it could decode"}
+	}
+	if len(answer.Errors) > 0 {
+		gqlErr := &githubGraphQLError{Operation: req.operation}
+		for _, e := range answer.Errors {
+			gqlErr.Messages = append(gqlErr.Messages, e.Message)
+			if e.Type != "" {
+				gqlErr.Types = append(gqlErr.Types, e.Type)
+			}
+		}
+		return gqlErr
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(answer.Data, &fields); err != nil || fields == nil {
+		return &IncompleteResponseError{Op: req.operation, Missing: "GraphQL data"}
+	}
+	if raw, ok := fields[field]; !ok || len(raw) == 0 || string(raw) == "null" {
+		return &IncompleteResponseError{Op: req.operation, Missing: "GraphQL data." + field}
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(answer.Data, out); err != nil {
+		return &IncompleteResponseError{Op: req.operation, Missing: "GraphQL data"}
+	}
+	return nil
+}
+
+// githubArmPull is what ArmMerge and DisarmMerge read of a pull request.
+type githubArmPull struct {
+	ID               string `json:"id"`
+	State            string `json:"state"`
+	HeadRefOid       string `json:"headRefOid"`
+	BaseRefName      string `json:"baseRefName"`
+	AutoMergeRequest *struct {
+		EnabledAt   string       `json:"enabledAt"`
+		MergeMethod string       `json:"mergeMethod"`
+		EnabledBy   *githubActor `json:"enabledBy"`
+	} `json:"autoMergeRequest"`
+	MergeQueueEntry *struct {
+		ID       string       `json:"id"`
+		Enqueuer *githubActor `json:"enqueuer"`
+	} `json:"mergeQueueEntry"`
+
+	// viewer is the login of the identity the token acts as, read beside
+	// the pull request.
+	viewer  string
+	BaseRef *struct {
+		BranchProtectionRule *struct {
+			RequiresApprovingReviews     bool `json:"requiresApprovingReviews"`
+			RequiredApprovingReviewCount int  `json:"requiredApprovingReviewCount"`
+			DismissesStaleReviews        bool `json:"dismissesStaleReviews"`
+			RequireLastPushApproval      bool `json:"requireLastPushApproval"`
+			IsAdminEnforced              bool `json:"isAdminEnforced"`
+			BypassPullRequestAllowances  *struct {
+				TotalCount int `json:"totalCount"`
+			} `json:"bypassPullRequestAllowances"`
+		} `json:"branchProtectionRule"`
+		Rules *struct {
+			Nodes []struct {
+				Type       string `json:"type"`
+				Parameters *struct {
+					RequiredApprovingReviewCount int  `json:"requiredApprovingReviewCount"`
+					DismissStaleReviewsOnPush    bool `json:"dismissStaleReviewsOnPush"`
+					RequireLastPushApproval      bool `json:"requireLastPushApproval"`
+				} `json:"parameters"`
+				RepositoryRuleset *struct {
+					Enforcement  string `json:"enforcement"`
+					BypassActors *struct {
+						TotalCount int `json:"totalCount"`
+					} `json:"bypassActors"`
+				} `json:"repositoryRuleset"`
+			} `json:"nodes"`
+		} `json:"rules"`
+	} `json:"baseRef"`
+}
+
+// withdrawsStaleApproval reports whether the base branch's protection, a
+// classic rule or a ruleset, requires an approval and withdraws it when a
+// commit is pushed: by dismissing stale reviews or by requiring approval of
+// the latest push. Only then does an armed auto-merge wait for a review of
+// whatever head it would land.
+//
+// A rule nobody may bypass is the only guard. A classic rule counts only
+// when it is enforced on administrators and grants no pull-request bypass
+// allowance; a ruleset rule only when its ruleset is actively enforced (not
+// evaluate-only or disabled) and lists no bypass actor. Any actor who may
+// bypass the rule, the factory's own identity included, could land a head
+// nobody reviewed, so the base then counts as unguarded.
+func (p *githubArmPull) withdrawsStaleApproval() bool {
+	if p.BaseRef == nil {
+		return false
+	}
+	if r := p.BaseRef.BranchProtectionRule; r != nil && r.RequiresApprovingReviews && r.RequiredApprovingReviewCount > 0 &&
+		(r.DismissesStaleReviews || r.RequireLastPushApproval) &&
+		r.IsAdminEnforced && r.BypassPullRequestAllowances != nil && r.BypassPullRequestAllowances.TotalCount == 0 {
+		return true
+	}
+	if p.BaseRef.Rules == nil {
+		return false
+	}
+	for _, rule := range p.BaseRef.Rules.Nodes {
+		if rule.Type != "PULL_REQUEST" || rule.Parameters == nil {
+			continue
+		}
+		set := rule.RepositoryRuleset
+		if set == nil || set.Enforcement != "ACTIVE" || set.BypassActors == nil || set.BypassActors.TotalCount != 0 {
+			continue
+		}
+		if rule.Parameters.RequiredApprovingReviewCount > 0 &&
+			(rule.Parameters.DismissStaleReviewsOnPush || rule.Parameters.RequireLastPushApproval) {
+			return true
+		}
+	}
+	return false
+}
+
+// githubActor is a GraphQL Actor: its concrete type and its login.
+type githubActor struct {
+	Typename string `json:"__typename"`
+	Login    string `json:"login"`
+}
+
+// isViewer reports whether actor is the identity the token acts as. GraphQL
+// names a GitHub App's bot user without the "[bot]" suffix as an actor and
+// with it as the viewer, so the suffix is not compared; the actor's type is,
+// so a person whose login is the App's slug is never the App. A viewer
+// whose login ends in "[bot]" is matched only by a Bot actor, and any other
+// viewer only by a User actor.
+func (p *githubArmPull) isViewer(actor *githubActor) bool {
+	if actor == nil || actor.Login == "" || p.viewer == "" {
+		return false
+	}
+	viewer := strings.ToLower(p.viewer)
+	wantType := "User"
+	if strings.HasSuffix(viewer, "[bot]") {
+		wantType = "Bot"
+	}
+	return actor.Typename == wantType &&
+		strings.TrimSuffix(strings.ToLower(actor.Login), "[bot]") == strings.TrimSuffix(viewer, "[bot]")
+}
+
+// armedBy reports whether the pull request's auto-merge was enabled by the
+// token's own identity with the given GraphQL merge method.
+func (p *githubArmPull) armedBy(method string) bool {
+	a := p.AutoMergeRequest
+	return a != nil && a.MergeMethod == method && p.isViewer(a.EnabledBy)
+}
+
+const githubArmPullQuery = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id state headRefOid baseRefName
+      autoMergeRequest { enabledAt mergeMethod enabledBy { __typename login } }
+      mergeQueueEntry { id enqueuer { __typename login } }
+      baseRef {
+        branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount dismissesStaleReviews requireLastPushApproval isAdminEnforced bypassPullRequestAllowances(first: 1) { totalCount } }
+        rules(first: 100) { nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount dismissStaleReviewsOnPush requireLastPushApproval } } repositoryRuleset { enforcement bypassActors(first: 1) { totalCount } } } }
+      }
+    }
+  }
+}`
+
+const githubMergeQueueQuery = `query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    mergeQueue(branch: $branch) { id configuration { mergeMethod } }
+  }
+}`
+
+const githubEnqueueMutation = `mutation($input: EnqueuePullRequestInput!) {
+  enqueuePullRequest(input: $input) { clientMutationId }
+}`
+
+const githubEnableAutoMergeMutation = `mutation($input: EnablePullRequestAutoMergeInput!) {
+  enablePullRequestAutoMerge(input: $input) { clientMutationId }
+}`
+
+const githubDequeueMutation = `mutation($input: DequeuePullRequestInput!) {
+  dequeuePullRequest(input: $input) { clientMutationId }
+}`
+
+const githubDisableAutoMergeMutation = `mutation($input: DisablePullRequestAutoMergeInput!) {
+  disablePullRequestAutoMerge(input: $input) { clientMutationId }
+}`
+
+// armPull reads the pull request over GraphQL; a pull request GitHub does
+// not report, or reports as a NOT_FOUND error, is NotFoundError.
+func (g *GitHubBackend) armPull(ctx context.Context, repo RepoRef, number int) (*githubArmPull, error) {
+	var data struct {
+		Viewer *struct {
+			Login string `json:"login"`
+		} `json:"viewer"`
+		Repository *struct {
+			PullRequest *githubArmPull `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	vars := map[string]any{"owner": repo.Owner, "name": repo.Repo, "number": number}
+	if err := g.githubGraphQL(ctx, "github.GraphQLRead", githubArmPullQuery, vars, "repository", &data); err != nil {
+		var gqlErr *githubGraphQLError
+		if errors.As(err, &gqlErr) && gqlErr.notFound() {
+			return nil, &NotFoundError{Entity: "pull request", ID: repo.String() + "#" + strconv.Itoa(number)}
+		}
+		return nil, err
+	}
+	if data.Repository == nil || data.Repository.PullRequest == nil || data.Repository.PullRequest.ID == "" {
+		return nil, &NotFoundError{Entity: "pull request", ID: repo.String() + "#" + strconv.Itoa(number)}
+	}
+	pull := data.Repository.PullRequest
+	// Ownership of an arming is judged against the viewer and the actor of
+	// each arming. An answer without them cannot say whose arming is there,
+	// so it is incomplete, never "nothing of ours is armed".
+	if data.Viewer == nil || strings.TrimSpace(data.Viewer.Login) == "" {
+		return nil, &IncompleteResponseError{Op: "github.GraphQLRead", Missing: "viewer login"}
+	}
+	pull.viewer = data.Viewer.Login
+	if pull.AutoMergeRequest != nil && (pull.AutoMergeRequest.EnabledBy == nil || pull.AutoMergeRequest.EnabledBy.Login == "") {
+		return nil, &IncompleteResponseError{Op: "github.GraphQLRead", Missing: "autoMergeRequest.enabledBy"}
+	}
+	if pull.MergeQueueEntry != nil && (pull.MergeQueueEntry.Enqueuer == nil || pull.MergeQueueEntry.Enqueuer.Login == "") {
+		return nil, &IncompleteResponseError{Op: "github.GraphQLRead", Missing: "mergeQueueEntry.enqueuer"}
+	}
+	return pull, nil
+}
+
+// ArmMerge enqueues the pull request where its base has a merge queue and
+// enables auto-merge otherwise, both pinned to expectedHead. It never merges
+// and never deletes the branch. A queue that would land the pull request by
+// another method than spec.Method is refused rather than joined.
+func (g *GitHubBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error {
+	method, ok := githubMergeMethods[strings.ToLower(strings.TrimSpace(spec.Method))]
+	if !ok {
+		return &ForgeUnsupportedError{Type: ForgeGitHub, Capability: "merge method " + spec.Method}
+	}
+	if expectedHead == "" {
+		return &InvalidInputError{
+			Field:   "expected_head",
+			Message: "arming a merge must name the tree that was approved, or a later commit lands on an older review",
+		}
+	}
+	subject := repo.String() + "#" + strconv.Itoa(number)
+	pull, err := g.armPull(ctx, repo, number)
+	if err != nil {
+		return err
+	}
+	switch pull.State {
+	case "MERGED":
+		return nil
+	case "CLOSED":
+		return &InvalidInputError{Field: "number", Message: subject + " is closed; a closed pull request is not armed"}
+	}
+	if pull.HeadRefOid != expectedHead {
+		return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(pull.HeadRefOid)}
+	}
+	if !pull.withdrawsStaleApproval() {
+		return staleApprovalUnguarded(ForgeGitHub, pull.BaseRefName)
+	}
+
+	var queue struct {
+		Repository *struct {
+			MergeQueue *struct {
+				ID            string `json:"id"`
+				Configuration *struct {
+					MergeMethod string `json:"mergeMethod"`
+				} `json:"configuration"`
+			} `json:"mergeQueue"`
+		} `json:"repository"`
+	}
+	vars := map[string]any{"owner": repo.Owner, "name": repo.Repo, "branch": pull.BaseRefName}
+	if err := g.githubGraphQL(ctx, "github.GraphQLRead", githubMergeQueueQuery, vars, "repository", &queue); err != nil {
+		return err
+	}
+	graphMethod := strings.ToUpper(method)
+
+	var mutation, field string
+	var queued bool
+	var input map[string]any
+	if queue.Repository != nil && queue.Repository.MergeQueue != nil {
+		mq := queue.Repository.MergeQueue
+		if mq.Configuration != nil && mq.Configuration.MergeMethod != "" && mq.Configuration.MergeMethod != graphMethod {
+			return &ForgeUnsupportedError{
+				Type:       ForgeGitHub,
+				Capability: "merge method " + spec.Method + " on a merge queue that merges by " + strings.ToLower(mq.Configuration.MergeMethod),
+			}
+		}
+		if pull.MergeQueueEntry != nil {
+			// An entry this identity queued is this arming: the head is
+			// still the reviewed one, and GitHub drops an entry whose head
+			// moves. One someone else queued is theirs: it is not counted as
+			// armed, so it is never later dequeued as the factory's.
+			if pull.isViewer(pull.MergeQueueEntry.Enqueuer) {
+				return nil
+			}
+			return &ForgeUnsupportedError{
+				Type:       ForgeGitHub,
+				Capability: "arming " + subject + ", whose merge queue entry another actor holds",
+			}
+		}
+		mutation, field, queued = githubEnqueueMutation, "enqueuePullRequest", true
+		input = map[string]any{"pullRequestId": pull.ID, "expectedHeadOid": expectedHead}
+	} else {
+		if pull.AutoMergeRequest != nil {
+			// GitHub refuses a second enable. An auto-merge this identity
+			// enabled by this method was pinned to the head it then had;
+			// the head is still the reviewed one and the base withdraws a
+			// stale approval, so it is this arming. One someone else
+			// enabled, or by another method, is theirs: it is not taken
+			// over, disabled or counted as armed.
+			if pull.armedBy(graphMethod) {
+				return nil
+			}
+			return &ForgeUnsupportedError{
+				Type:       ForgeGitHub,
+				Capability: "arming " + subject + ", whose auto-merge another actor or merge method already holds",
+			}
+		}
+		mutation, field = githubEnableAutoMergeMutation, "enablePullRequestAutoMerge"
+		input = map[string]any{"pullRequestId": pull.ID, "expectedHeadOid": expectedHead, "mergeMethod": graphMethod}
+		if spec.CommitTitle != "" {
+			input["commitHeadline"] = spec.CommitTitle
+		}
+		if spec.CommitMessage != "" {
+			input["commitBody"] = spec.CommitMessage
+		}
+	}
+	err = g.githubGraphQL(ctx, "ArmMerge", mutation, map[string]any{"input": input}, field, nil)
+	if githubWriteUncertain(err) {
+		// Armed only if the pull request now reads as this identity's
+		// arming; otherwise the caller records nothing.
+		return g.reconcileUncertainWrite(ctx, repo, number, err, func(p *githubArmPull) bool {
+			if queued {
+				return p.MergeQueueEntry != nil && p.isViewer(p.MergeQueueEntry.Enqueuer)
+			}
+			return p.HeadRefOid == expectedHead && p.armedBy(graphMethod)
+		})
+	}
+	var gqlErr *githubGraphQLError
+	if errors.As(err, &gqlErr) {
+		// GitHub refuses a pinned mutation whose head has moved; say so when
+		// the head did move, and otherwise report GitHub's own words.
+		if current, rerr := g.GetPullRequest(ctx, repo, number); rerr == nil && current.HeadSHA != expectedHead {
+			return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(current.HeadSHA)}
+		}
+	}
+	return err
+}
+
+// DisarmMerge dequeues the pull request or disables its auto-merge, where
+// this identity armed it. A merge queue entry or auto-merge another actor
+// holds is theirs and is left alone, so a stale factory record never
+// cancels a maintainer's arming; with nothing of the factory's left, a
+// second call is a no-op. Each one is read again just before it is
+// cancelled, and a cancel GitHub did not confirm is reconciled by reading
+// the pull request again.
+func (g *GitHubBackend) DisarmMerge(ctx context.Context, repo RepoRef, number int) error {
+	pull, err := g.armPull(ctx, repo, number)
+	if err != nil {
+		return err
+	}
+	queuedByViewer := func(p *githubArmPull) bool {
+		return p.MergeQueueEntry != nil && p.isViewer(p.MergeQueueEntry.Enqueuer)
+	}
+	autoMergeByViewer := func(p *githubArmPull) bool {
+		return p.AutoMergeRequest != nil && p.isViewer(p.AutoMergeRequest.EnabledBy)
+	}
+	if queuedByViewer(pull) {
+		vars := map[string]any{"input": map[string]any{"id": pull.ID}}
+		err := g.githubGraphQL(ctx, "DisarmMerge", githubDequeueMutation, vars, "dequeuePullRequest", nil)
+		if githubWriteUncertain(err) {
+			err = g.reconcileUncertainWrite(ctx, repo, number, err, func(p *githubArmPull) bool { return !queuedByViewer(p) })
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if autoMergeByViewer(pull) {
+		vars := map[string]any{"input": map[string]any{"pullRequestId": pull.ID}}
+		err := g.githubGraphQL(ctx, "DisarmMerge", githubDisableAutoMergeMutation, vars, "disablePullRequestAutoMerge", nil)
+		if githubWriteUncertain(err) {
+			err = g.reconcileUncertainWrite(ctx, repo, number, err, func(p *githubArmPull) bool { return !autoMergeByViewer(p) })
+		}
+		return err
+	}
+	return nil
+}
+
+// githubWriteUncertain reports a mutation whose outcome is unknown: GitHub
+// did not answer it, or answered without the field that confirms it.
+func githubWriteUncertain(err error) bool {
+	return errors.Is(err, ErrForgeWriteUnconfirmed) || errors.Is(err, ErrIncompleteResponse)
+}
+
+// reconcileUncertainWrite reads the pull request again after a mutation
+// whose outcome is unknown: nil when it reads as done, and otherwise the
+// mutation's error, joined with the read's when the read failed too.
+func (g *GitHubBackend) reconcileUncertainWrite(ctx context.Context, repo RepoRef, number int, writeErr error, done func(*githubArmPull) bool) error {
+	pull, err := g.armPull(ctx, repo, number)
+	if err != nil {
+		return errors.Join(writeErr, fmt.Errorf("sdlc: github reconcile %s#%d: %w", repo.String(), number, err))
+	}
+	if done(pull) {
+		return nil
+	}
+	return writeErr
 }
 
 // githubMaxPullFiles is the most files GitHub's pull request files listing

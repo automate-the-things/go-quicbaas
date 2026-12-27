@@ -35,6 +35,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -408,6 +409,7 @@ var deployOwnedNodeFields = []struct {
 	{"node_cert_file", "data_dir", func(c *fleet.Config) bool { return c.NodeCertFile != "" }},
 	{"node_key_file", "data_dir", func(c *fleet.Config) bool { return c.NodeKeyFile != "" }},
 	{"server_ca_file", "data_dir", func(c *fleet.Config) bool { return c.ServerCAFile != "" }},
+	{"member_ca_file", "data_dir", func(c *fleet.Config) bool { return c.MemberCAFile != "" }},
 	{"mcp_endpoint", "mcp_endpoint", func(c *fleet.Config) bool { return c.MCPEndpoint != "" }},
 }
 
@@ -527,6 +529,7 @@ func (s *Spec) DaemonConfig(l Layout) *fleet.Config {
 	cfg.NodeCertFile = l.CertFile
 	cfg.NodeKeyFile = l.KeyFile
 	cfg.ServerCAFile = l.ServerCAFile
+	cfg.MemberCAFile = path.Join(l.DataDir, fleetnodecert.MemberCAFilename)
 	cfg.MCPEndpoint = strings.TrimSpace(s.MCPEndpoint)
 	return &cfg
 }

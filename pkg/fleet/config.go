@@ -45,6 +45,14 @@ const (
 	ContainerRuntimeNone   ContainerRuntimeSelector = "none"
 )
 
+// PluginHostConfig switches the host for sandboxed plugins on.
+type PluginHostConfig struct {
+	// Enabled switches the plugin host on. A build without the build tag
+	// quicbaas_plugin_host refuses to start with it set.
+	// Default: false
+	Enabled bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+}
+
 // Config captures everything needed to start a daemon. Validate() must be
 // called before use. Fields are JSON/YAML serializable for config-file use.
 type Config struct {
@@ -87,6 +95,9 @@ type Config struct {
 	// workloads that declare them. Unset (no provider) means the node attaches
 	// none and refuses a spec that claims one.
 	Volumes VolumeConfig `json:"volumes,omitempty" yaml:"volumes,omitempty"`
+
+	// PluginHost switches the host for sandboxed plugins on. Off by default.
+	PluginHost PluginHostConfig `json:"plugin_host,omitempty" yaml:"plugin_host,omitempty"`
 
 	// ImageMap maps backend name ("claude-code", "codex", "opencode") to
 	// the fully qualified image reference the daemon spawns for
@@ -148,6 +159,13 @@ type Config struct {
 	// self-signed or private-CA deployments (typical for on-prem
 	// quicbaasd installations).
 	ServerCAFile string `json:"server_ca_file" yaml:"server_ca_file"`
+
+	// MemberCAFile is the path to a PEM-encoded bundle of the CA
+	// certificates of the cluster members that may dial this node's runtime
+	// link. The node verifies a runtime caller's client certificate against
+	// this bundle alone; the ServerCAFile roots are never consulted for it.
+	// Required to serve the runtime link.
+	MemberCAFile string `json:"member_ca_file,omitempty" yaml:"member_ca_file,omitempty"`
 
 	// HeartbeatInterval is how often the daemon heartbeats into the control plane
 	// fleet registry. Zero means 30 seconds.
@@ -310,6 +328,22 @@ type Config struct {
 	// (current behavior, no regression).
 	MCPEndpoint string `json:"mcp_endpoint,omitempty" yaml:"mcp_endpoint,omitempty"`
 
+	// MCPCertFile and MCPKeyFile are the PEM-encoded client certificate and
+	// private key spawned agents present to MCPEndpoint. They are the
+	// workers' own credential, issued for client authentication only, never
+	// the node's enrollment certificate and key (NodeCertFile, NodeKeyFile),
+	// which also serve the node link. Without them the "quicbaas" preset is
+	// left unresolved.
+	MCPCertFile string `json:"mcp_cert_file,omitempty" yaml:"mcp_cert_file,omitempty"`
+	MCPKeyFile  string `json:"mcp_key_file,omitempty" yaml:"mcp_key_file,omitempty"`
+
+	// CRIEndpoint is the Unix socket this agent serves the Kubernetes CRI on:
+	// an absolute path, or unix:///path as a kubelet's containerRuntimeEndpoint
+	// writes it. Empty serves none. An agent built without the kubernetes
+	// build tag refuses to start with one set. Whoever can dial the socket
+	// controls this node's containers, so keep it outside every mount root.
+	CRIEndpoint string `json:"cri_endpoint,omitempty" yaml:"cri_endpoint,omitempty"`
+
 	// LegacyContainerOwners are owner label values an earlier quicbaasd on
 	// this host stamped on the sandbox containers it ran itself: its
 	// orchestration service's "orchestrator:<absolute storage.data_dir>" and
@@ -350,6 +384,9 @@ func (c *Config) Validate() error {
 		return &SentinelDetailError{Sentinel: ErrConfigFieldRequired, Detail: "server_ca_file"}
 	}
 	if err := c.validateBackends(); err != nil {
+		return err
+	}
+	if _, err := c.CRISocketPath(); err != nil {
 		return err
 	}
 	switch c.ContainerRuntime {
@@ -674,6 +711,28 @@ var (
 	// control plane could never dial.
 	ErrConfigInvalidAdvertiseAddr = errors.New("agent: advertise address must be a dialable host:port")
 )
+
+// ErrConfigInvalidCRIEndpoint reports a cri_endpoint that does not name a Unix
+// socket this agent can bind.
+var ErrConfigInvalidCRIEndpoint = errors.New("agent: CRI endpoint must be an absolute unix socket path")
+
+// maxUnixSocketPath is the longest socket path linux binds (sun_path, less its
+// terminator).
+const maxUnixSocketPath = 107
+
+// CRISocketPath is the path of the Unix socket CRIEndpoint names, or empty
+// when no CRI endpoint is configured.
+func (c *Config) CRISocketPath() (string, error) {
+	endpoint := strings.TrimSpace(c.CRIEndpoint)
+	if endpoint == "" {
+		return "", nil
+	}
+	path := filepath.Clean(strings.TrimPrefix(endpoint, "unix://"))
+	if !filepath.IsAbs(path) || path == "/" || len(path) > maxUnixSocketPath {
+		return "", &SentinelDetailError{Sentinel: ErrConfigInvalidCRIEndpoint, Detail: fmt.Sprintf("cri_endpoint: %q", c.CRIEndpoint)}
+	}
+	return path, nil
+}
 
 // validateAdvertiseAddr refuses an advertised address the control plane could
 // never dial. An empty one is fine: the control plane derives the address.

@@ -15,6 +15,7 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -33,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 )
 
 // =============================================================================
@@ -77,10 +79,14 @@ var (
 	serveNodeCertFile     string
 	serveNodeKeyFile      string
 	serveServerCAFile     string
+	serveMemberCAFile     string
 	serveHeartbeatEvery   time.Duration
 	serveShutdownGrace    time.Duration
 	serveMaxJobs          int
 	serveMCPEndpoint      string
+	serveMCPCertFile      string
+	serveMCPKeyFile       string
+	serveCRIEndpoint      string
 	serveEnrollRetry      time.Duration
 	serveEnrollRetryMax   time.Duration
 	serveConfigFile       string
@@ -156,12 +162,16 @@ Examples:
 	cmd.Flags().StringVar(&serveNodeCertFile, "node-cert", "", "Path to the daemon's PEM-encoded mTLS client certificate (required)")
 	cmd.Flags().StringVar(&serveNodeKeyFile, "node-key", "", "Path to the daemon's PEM-encoded mTLS private key (required)")
 	cmd.Flags().StringVar(&serveServerCAFile, "server-ca", "", "Path to the PEM-encoded CA bundle the daemon trusts when dialing --server (required)")
+	cmd.Flags().StringVar(&serveMemberCAFile, "member-ca", "", "Path to the PEM-encoded CA bundle of the cluster members that may dial this node's runtime link; a runtime caller's client certificate is verified against this bundle alone (required to serve the runtime link)")
 	cmd.Flags().DurationVar(&serveHeartbeatEvery, "heartbeat-interval", 30*time.Second, "How often to heartbeat into the fleet registry")
 	cmd.Flags().DurationVar(&serveShutdownGrace, "shutdown-grace", 30*time.Second, "How long to wait for in-flight sessions to drain on shutdown")
 	cmd.Flags().DurationVar(&serveEnrollRetry, "enroll-retry-base", time.Second, "First backoff wait before retrying an enrollment that failed because the server was unreachable. Doubles per attempt up to --enroll-retry-max. Rejections (bad credentials, untrusted certificate) are never retried.")
 	cmd.Flags().DurationVar(&serveEnrollRetryMax, "enroll-retry-max", time.Minute, "Upper bound on a single enrollment backoff wait")
 	cmd.Flags().StringSliceVar(&serveAllowedMounts, "allowed-mount-root", nil, "Absolute host directory a sandboxed spawn may bind-mount from; repeatable. Every requested work_dir and extra mount must resolve under one of these. Omitting the flag denies all host mounts.")
 	cmd.Flags().StringVar(&serveMCPEndpoint, "mcp-endpoint", "", "Fully-qualified https://host:port/mcp address spawned agents dial for the \"quicbaas\" MCP preset. Empty leaves the preset unresolved.")
+	cmd.Flags().StringVar(&serveMCPCertFile, "mcp-cert", "", "Path to the PEM-encoded client certificate spawned agents present to --mcp-endpoint: a client-auth-only certificate of their own, never the node certificate")
+	cmd.Flags().StringVar(&serveMCPKeyFile, "mcp-key", "", "Path to the PEM-encoded private key of --mcp-cert")
+	cmd.Flags().StringVar(&serveCRIEndpoint, "cri-endpoint", "", "Unix socket this agent serves the Kubernetes CRI (runtime.v1) on, as an absolute path or unix:///path; a kubelet's containerRuntimeEndpoint names it. Whoever can dial it controls this node's containers: keep it outside every mount root. Needs an agent built with -tags kubernetes. Empty serves none.")
 
 	for _, flag := range serveRequiredFlags {
 		if err := cmd.MarkFlagRequired(flag); err != nil {
@@ -194,6 +204,13 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 
 	logger := cliLoggerForFleetServe()
 
+	if cfg.PluginHost.Enabled {
+		if err := pluginhost.Require(); err != nil {
+			return formatError(fmt.Errorf("plugin_host.enabled: %w", err))
+		}
+		logger.Warnf("plugin_host.enabled is set, but this build serves no plugin channel yet")
+	}
+
 	// The work dir is the owner label the runtime stamps on its containers
 	// and sweeps by, so a second runtime on it would reap this one's
 	// containers. Hold it exclusively for the life of the process, taken
@@ -217,6 +234,14 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	if rtErr != nil {
 		return formatError(rtErr)
 	}
+
+	// Before enrollment: a kubelet needs its runtime while the control plane is
+	// still unreachable. Stopped before the work dir is released.
+	stopCRI, criErr := startCRIEndpoint(cfg, logger)
+	if criErr != nil {
+		return formatError(criErr)
+	}
+	defer stopCRI()
 
 	httpClient, hcErr := buildFleetHTTPClient(cfg)
 	if hcErr != nil {
@@ -293,10 +318,15 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 		return formatError(hbErr)
 	}
 
+	linkTLS, linkErr := buildNodeLinkServerTLS(cfg)
+	if linkErr != nil {
+		return formatError(linkErr)
+	}
 	spawnServer, ssErr := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:  runtime,
-		BindAddr: cfg.BindAddr,
-		Logger:   logger,
+		Runtime:         runtime,
+		BindAddr:        cfg.BindAddr,
+		Logger:          logger,
+		ServerTLSConfig: linkTLS,
 	})
 	if ssErr != nil {
 		return formatError(ssErr)
@@ -363,7 +393,8 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 	// server did not advertise one, event forwarding is disabled and a
 	// clear warning is logged so operators can tell forwarding-off from
 	// forwarding-failed.
-	if err := startEventForwarder(ctx, enroller, cfg, runtime, tokens, logger); err != nil {
+	stopForwarder, err := startEventForwarder(ctx, enroller, cfg, runtime, tokens, logger)
+	if err != nil {
 		return formatError(err)
 	}
 
@@ -371,7 +402,8 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 		cfg.TenantID, cfg.ServerAddr, spawnServer.Addr(),
 		strings.Join(runtime.Backends(), ","))
 
-	return waitForSignalAndStop(daemon)
+	return stopAgent(func() error { return waitForSignalAndStop(daemon) },
+		stopForwarder, eventForwarderStopGrace, logger)
 }
 
 // inProcessRuntimeDirName is the in-process container runtime's state
@@ -465,21 +497,62 @@ func buildFleetRuntime(cfg *fleet.Config, backends map[string]orchestration.Agen
 // buildFleetServeMCPResolver constructs the QuicBaaS MCP preset resolver for a
 // remotely deployed fleet node daemon, or returns nil when no MCP endpoint was
 // configured (cfg.MCPEndpoint empty) so the preset stays unresolved and current
-// behavior is preserved. The resolver reuses the long-lived fleet node.crt/agent.key/
-// server-ca.crt the deploy flow already uploaded — it mints nothing. A
+// behavior is preserved. Spawned agents present the workers' own client-only
+// credential (cfg.MCPCertFile, cfg.MCPKeyFile, checked by
+// checkWorkerMCPCredential), never the node's enrollment key; without one the
+// preset stays unresolved. The resolver mints nothing. A
 // construction failure is logged and degrades to nil rather than aborting the
 // daemon, matching the embedded fleet node's graceful behavior.
 func buildFleetServeMCPResolver(cfg *fleet.Config, logger interfaces.Logger) orchestration.MCPPresetResolver {
 	if strings.TrimSpace(cfg.MCPEndpoint) == "" {
 		return nil
 	}
-	resolver, err := fleet.NewFileMCPPresetResolver(cfg.MCPEndpoint, cfg.NodeCertFile, cfg.NodeKeyFile, cfg.ServerCAFile)
+	if err := checkWorkerMCPCredential(cfg); err != nil {
+		logger.Warnf("fleet node daemon: quicbaas MCP preset resolver disabled: %v", err)
+		return nil
+	}
+	resolver, err := fleet.NewFileMCPPresetResolver(cfg.MCPEndpoint, cfg.MCPCertFile, cfg.MCPKeyFile, cfg.ServerCAFile)
 	if err != nil {
 		logger.Warnf("fleet node daemon: quicbaas MCP preset resolver disabled: %v", err)
 		return nil
 	}
 	logger.Infof("fleet node daemon: quicbaas MCP preset resolver wired; endpoint=%s", cfg.MCPEndpoint)
 	return resolver
+}
+
+// checkWorkerMCPCredential accepts the credential spawned agents present to
+// the MCP endpoint (cfg.MCPCertFile, cfg.MCPKeyFile) only when it is the
+// workers' own and for client authentication only: its certificate's sole
+// extended key usage is clientAuth, and its key is not the node's enrollment
+// key, which also serves the node link.
+func checkWorkerMCPCredential(cfg *fleet.Config) error {
+	if strings.TrimSpace(cfg.MCPCertFile) == "" || strings.TrimSpace(cfg.MCPKeyFile) == "" {
+		return errors.New("no worker MCP credential is configured (--mcp-cert, --mcp-key)")
+	}
+	worker, err := tls.LoadX509KeyPair(cfg.MCPCertFile, cfg.MCPKeyFile)
+	if err != nil {
+		return fmt.Errorf("load the worker MCP credential: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(worker.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("parse the worker MCP certificate: %w", err)
+	}
+	if len(leaf.ExtKeyUsage) != 1 || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || len(leaf.UnknownExtKeyUsage) != 0 {
+		return fmt.Errorf("the worker MCP certificate %q is not for client authentication only", leaf.Subject.CommonName)
+	}
+	node, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	if err != nil {
+		return fmt.Errorf("load the node certificate to compare keys: %w", err)
+	}
+	nodeLeaf, err := x509.ParseCertificate(node.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("parse the node certificate: %w", err)
+	}
+	type comparableKey interface{ Equal(crypto.PublicKey) bool }
+	if k, ok := leaf.PublicKey.(comparableKey); !ok || k.Equal(nodeLeaf.PublicKey) {
+		return errors.New("the worker MCP credential holds the node's key")
+	}
+	return nil
 }
 
 // cliLoggerForFleetServe returns a minimal interfaces.Logger writing to the
@@ -494,9 +567,13 @@ func cliLoggerForFleetServe() interfaces.Logger {
 // from credentials.json (set by the server in the register response
 // under event_ingest_addr). When the server did not advertise an
 // ingest address — older daemon, REST-only deployment — the function
-// logs a clear warning and returns nil so the daemon proceeds without
+// logs a clear warning and returns no error so the daemon proceeds without
 // event forwarding rather than dialing the wrong port and emitting
 // an endless stream of ALPN handshake errors.
+//
+// The returned function stops the forwarder: it sends the queued events and
+// is bounded by its context. It does nothing when forwarding is disabled, and
+// is nil when an error is returned.
 func startEventForwarder(
 	ctx context.Context,
 	enroller *fleet.ProductionEnroller,
@@ -504,29 +581,57 @@ func startEventForwarder(
 	runtime *fleet.Runtime,
 	tokens fleet.TokenSource,
 	logger interfaces.Logger,
-) error {
+) (func(context.Context) error, error) {
 	ingestURL, err := enroller.EventIngestAddrFromDisk(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	addr := stripURLScheme(ingestURL)
 	if addr == "" {
 		logger.Warnf("daemon did not advertise event ingest address; event forwarding disabled")
-		return nil
+		return func(context.Context) error { return nil }, nil
+	}
+	tlsCfg, err := buildFleetTLSConfig(cfg)
+	if err != nil {
+		return nil, err
 	}
 	forwarder, fwErr := fleet.NewEventForwarder(fleet.EventForwarderConfig{
 		ServerAddr:  addr,
 		TokenSource: &oauth2TokenAdapter{src: tokens},
-		TLSConfig:   buildFleetTLSConfig(cfg),
+		TLSConfig:   tlsCfg,
 		Logger:      logger,
 	})
 	if fwErr != nil {
-		return fwErr
+		return nil, fwErr
 	}
 	forwarder.Start(ctx)
 	runtime.SetEventForwarder(forwarder)
 	logger.Infof("event forwarder started; ingest=%s", addr)
-	return nil
+	return forwarder.Stop, nil
+}
+
+// eventForwarderStopGrace bounds how long a stopping agent waits for its
+// queued session events to reach the server.
+const eventForwarderStopGrace = 5 * time.Second
+
+// stopAgent stops the daemon and then the event forwarder, because the
+// daemon's drain still produces session events. The forwarder is stopped, for
+// at most grace, also when the daemon's stop failed. Events that cannot be
+// delivered in time are a warning: only the error of stopDaemon is returned.
+func stopAgent(
+	stopDaemon func() error,
+	stopForwarder func(context.Context) error,
+	grace time.Duration,
+	logger interfaces.Logger,
+) error {
+	stopErr := stopDaemon()
+
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if err := stopForwarder(ctx); err != nil {
+		logger.Warnf("event forwarder did not stop cleanly: %v", err)
+	}
+	return stopErr
 }
 
 // stripURLScheme converts a "https://host:port" URL into the
@@ -540,28 +645,59 @@ func stripURLScheme(u string) string {
 	return strings.TrimSuffix(u, "/")
 }
 
-// buildFleetTLSConfig returns the TLS config the forwarder uses when
-// dialing the server. It loads the mTLS client identity so outbound
-// gRPC streams authenticate the same way as the HTTP enrollment POST.
-func buildFleetTLSConfig(cfg *fleet.Config) *tls.Config {
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+// buildFleetTLSConfig returns the mutual TLS the node dials the server with:
+// its enrollment certificate, the server CA bundle from ServerCAFile, and TLS
+// 1.3 only. A certificate, key or CA file it cannot use is an error, so a dial
+// never goes out without the client certificate.
+func buildFleetTLSConfig(cfg *fleet.Config) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	if err != nil {
+		return nil, &OpError{Op: "agent serve: load agent key pair", Cause: err}
+	}
+
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
 	if cfg.ServerCAFile != "" {
 		pemBytes, err := os.ReadFile(cfg.ServerCAFile)
-		if err == nil {
-			pool, perr := x509.SystemCertPool()
-			if perr != nil || pool == nil {
-				pool = x509.NewCertPool()
-			}
-			pool.AppendCertsFromPEM(pemBytes)
-			tlsCfg.RootCAs = pool
+		if err != nil {
+			return nil, &OpError{Op: "agent serve: read server CA", Cause: err}
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, &MessageError{Message: fmt.Sprintf("agent serve: no PEM certificates parsed from %s", cfg.ServerCAFile)}
 		}
 	}
-	if cfg.NodeCertFile != "" && cfg.NodeKeyFile != "" {
-		if cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile); err == nil {
-			tlsCfg.Certificates = []tls.Certificate{cert}
-		}
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      pool,
+		MinVersion:   tls.VersionTLS13,
+	}, nil
+}
+
+// buildNodeLinkServerTLS returns the TLS the node serves its runtime link
+// with: its enrollment certificate and key, and client certificates verified
+// against the cluster members' CAs in MemberCAFile (--member-ca) alone, never
+// the ServerCAFile roots. The spawn server accepts
+// only a member's node-link client credential among those certificates. A
+// file that cannot be read is an error; the link has no plain-text fallback.
+func buildNodeLinkServerTLS(cfg *fleet.Config) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("fleet serve: load the node certificate for the node link: %w", err)
 	}
-	return tlsCfg
+	if strings.TrimSpace(cfg.MemberCAFile) == "" {
+		return nil, fmt.Errorf("fleet serve: the node link needs --member-ca, the CA bundle of the cluster members that may dial it")
+	}
+	pemBytes, err := os.ReadFile(cfg.MemberCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("fleet serve: read the --member-ca bundle for the node link: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		return nil, fmt.Errorf("fleet serve: the --member-ca file %s holds no certificate", cfg.MemberCAFile)
+	}
+	return fleet.NodeLinkServerTLSConfig(cert, pool), nil
 }
 
 // oauth2TokenAdapter bridges pkg/fleet.TokenSource to
@@ -590,23 +726,9 @@ type oauth2Token = oauthpkg.Token
 // daemon's client certificate on the TLS handshake and trusts the server
 // CA bundle from ServerCAFile.
 func buildFleetHTTPClient(cfg *fleet.Config) (*http.Client, error) {
-	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	tlsCfg, err := buildFleetTLSConfig(cfg)
 	if err != nil {
-		return nil, &OpError{Op: "agent serve: load agent key pair", Cause: err}
-	}
-
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-	if cfg.ServerCAFile != "" {
-		pemBytes, err := os.ReadFile(cfg.ServerCAFile)
-		if err != nil {
-			return nil, &OpError{Op: "agent serve: read server CA", Cause: err}
-		}
-		if !pool.AppendCertsFromPEM(pemBytes) {
-			return nil, &MessageError{Message: fmt.Sprintf("agent serve: no PEM certificates parsed from %s", cfg.ServerCAFile)}
-		}
+		return nil, err
 	}
 
 	base, ok := http.DefaultTransport.(*http.Transport)
@@ -614,11 +736,7 @@ func buildFleetHTTPClient(cfg *fleet.Config) (*http.Client, error) {
 		return nil, &MessageError{Message: "agent serve: http.DefaultTransport is not an *http.Transport"}
 	}
 	transport := base.Clone()
-	transport.TLSClientConfig = &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      pool,
-		MinVersion:   tls.VersionTLS12,
-	}
+	transport.TLSClientConfig = tlsCfg
 	return &http.Client{
 		Transport: transport,
 		Timeout:   30 * time.Second,
@@ -676,12 +794,16 @@ func buildServeConfig() (*fleet.Config, error) {
 		NodeCertFile:             serveNodeCertFile,
 		NodeKeyFile:              serveNodeKeyFile,
 		ServerCAFile:             serveServerCAFile,
+		MemberCAFile:             serveMemberCAFile,
 		HeartbeatInterval:        serveHeartbeatEvery,
 		ShutdownGrace:            serveShutdownGrace,
 		MaxConcurrentJobs:        serveMaxJobs,
 		EnrollRetryBase:          serveEnrollRetry,
 		EnrollRetryMax:           serveEnrollRetryMax,
 		MCPEndpoint:              serveMCPEndpoint,
+		MCPCertFile:              serveMCPCertFile,
+		MCPKeyFile:               serveMCPKeyFile,
+		CRIEndpoint:              serveCRIEndpoint,
 	}
 	return cfg, nil
 }

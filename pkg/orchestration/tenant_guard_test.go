@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -273,6 +275,23 @@ func TestTenantFromContext_NotSet(t *testing.T) {
 	got := TenantFromContext(context.Background())
 	if got != "" {
 		t.Errorf("TenantFromContext = %q, want empty", got)
+	}
+}
+
+// TestContextWithTenant_BindsCoresRoutingTenant pins the seam core's tenant
+// routing store relies on: the tenant this package stamps is core's routing
+// tenant, read without importing this package, and it never binds the
+// request's authenticated tenant.
+func TestContextWithTenant_BindsCoresRoutingTenant(t *testing.T) {
+	ctx := ContextWithTenant(context.Background(), "tenant-abc")
+	if got := tenantctx.RoutingTenant(ctx); got != "tenant-abc" {
+		t.Errorf("tenantctx.RoutingTenant = %q, want %q", got, "tenant-abc")
+	}
+	if tenantID, ok := tenantctx.Lookup(ctx); ok {
+		t.Errorf("tenantctx.Lookup = (%q, true), want no request tenant bound", tenantID)
+	}
+	if got := TenantFromContext(tenantctx.WithRoutingTenant(context.Background(), "tenant-xyz")); got != "tenant-xyz" {
+		t.Errorf("TenantFromContext of core's routing tenant = %q, want %q", got, "tenant-xyz")
 	}
 }
 

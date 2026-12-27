@@ -21,8 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cifault"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault"
 )
 
 // =============================================================================
@@ -550,17 +550,31 @@ func checkStatusFor(check ForgeCheckRun) CheckStatus {
 	return CheckPending
 }
 
-// checkRecordsFor converts the latest run per check context on one head.
+// checkRecordsFor converts the latest run per check context on one head. A
+// finished run the forge reports with no completion time is stamped now, the
+// poll's time. The response deadlines read reportedCheckRecordsFor instead:
+// the stamp moves on every poll and would hide a red whose age is unknown.
 func checkRecordsFor(checks []ForgeCheckRun, headSHA string, now time.Time) []CheckRecord {
+	records := reportedCheckRecordsFor(checks, headSHA)
+	for i := range records {
+		if records[i].Status.Finished() && records[i].FinishedAt.IsZero() {
+			records[i].FinishedAt = now
+		}
+	}
+	return records
+}
+
+// reportedCheckRecordsFor converts the latest run per check context on one
+// head as the forge reported it: a finished run with no completion time keeps
+// a zero FinishedAt, which EvaluateResponseDeadlines reads as a red of unknown
+// age.
+func reportedCheckRecordsFor(checks []ForgeCheckRun, headSHA string) []CheckRecord {
 	latest := latestCheckPerContext(checks)
 	records := make([]CheckRecord, 0, len(latest))
 	for _, check := range latest {
 		record := CheckRecord{Name: check.Name, HeadSHA: headSHA, Status: checkStatusFor(check), ForgeRunID: check.ID}
 		if record.Status.Finished() {
 			record.FinishedAt = check.Completed.UTC()
-			if check.Completed.IsZero() {
-				record.FinishedAt = now
-			}
 		}
 		records = append(records, record)
 	}

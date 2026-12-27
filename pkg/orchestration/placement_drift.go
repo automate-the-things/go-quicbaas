@@ -171,8 +171,8 @@ type PlacementWorkSource interface {
 }
 
 // SessionRoleFunc names the role a session's work belongs to, or "" for
-// none. A SessionRecord carries no role yet (open question 2 of the design
-// note), so the caller supplies the classification.
+// none. SessionRecord.Role holds the role the session was spawned with; the
+// caller maps it to a placement role.
 type SessionRoleFunc func(*SessionRecord) string
 
 // tenantSessionObserver is a store that can list a tenant's session records

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // stopOnDenyDeniedError is the denial the counting authorizer returns.
@@ -75,7 +76,7 @@ func TestExecutePEPCheckBatch_StopOnDeny(t *testing.T) {
 				args["stop_on_deny"] = tc.stopOnDeny
 			}
 
-			result, err := reg.executePEPCheckBatch(context.Background(), args)
+			result, err := reg.executePEPCheckBatch(tenantctx.WithTenant(context.Background(), "t1"), args)
 			require.NoError(t, err)
 
 			resultMap, ok := result.(map[string]interface{})

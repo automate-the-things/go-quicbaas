@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -164,20 +165,25 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 		return nil, err
 	}
 
-	// A job run by a reserved handler (a platform handler, or a KMS grace
-	// job) is written only by the service that owns the handler: its handler and payload are not
-	// user-editable, and no job is turned into one.
+	// A job run by a reserved handler (a KMS grace job, or a platform
+	// handler) is written only by the service that owns the handler: its
+	// handler and payload are not user-editable, and no job is turned into
+	// one.
 	if err := schedulerRefuseReservedHandler("UpdateJob", req.Handler); err != nil {
 		return nil, err
 	}
-	if req.Handler != "" || req.Payload != nil {
-		current, err := a.scheduler.GetJobWithTenant(ctx, req.JobID, tenantID)
-		if err != nil {
-			return nil, err
-		}
-		if err := schedulerTenantEnforceAccess(tenantID, current.TargetTenantID, "UpdateJob"); err != nil {
-			return nil, err
-		}
+	// Every update reads the current job first and refuses one the caller's
+	// tenant does not own, before the engine writes anything.
+	current, err := a.scheduler.GetJobWithTenant(ctx, req.JobID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := schedulerTenantEnforceAccess(tenantID, current.TargetTenantID, "UpdateJob"); err != nil {
+		return nil, err
+	}
+	// An internal job is not reschedulable either: moving its ExecuteAt or
+	// Schedule would run it early. Other fields (the name) stay editable.
+	if req.Handler != "" || req.Payload != nil || !req.ExecuteAt.IsZero() || req.Schedule != "" {
 		if err := schedulerRefuseReservedHandler("UpdateJob", current.Handler); err != nil {
 			return nil, err
 		}
@@ -319,6 +325,13 @@ func (a *SchedulerAdapter) TriggerJob(ctx context.Context, req *TriggerScheduler
 
 	// Enforce tenant access on the returned job
 	if err := schedulerTenantEnforceAccess(tenantID, job.TargetTenantID, "TriggerJob"); err != nil {
+		return nil, err
+	}
+
+	// A job run by a reserved handler (a KMS grace job, or a platform
+	// handler) runs only when its owner scheduled it: scheduler permissions
+	// cannot run it early.
+	if err := schedulerRefuseReservedHandler("TriggerJob", job.Handler); err != nil {
 		return nil, err
 	}
 
@@ -541,11 +554,13 @@ const schedulerServiceInternalHandler = "kms.grace_period"
 // schedulerRefuseReservedHandler refuses a scheduler API write that names, or
 // would edit a job of, a reserved handler: a platform-owned handler
 // (scheduler.IsPlatformHandler), which acts across every tenant and is
-// scheduled only by its owning service's internal registration, or the
-// service-internal kms.grace_period. It applies to every caller, the system
+// scheduled only by its owning service's internal registration, the
+// service-internal kms.grace_period, or the service plane's service-job,
+// whose jobs DeployJob files from a signed manifest. It applies to every caller, the system
 // tenant included.
 func schedulerRefuseReservedHandler(operation, handler string) error {
-	if handler != schedulerServiceInternalHandler && !scheduler.IsPlatformHandler(handler) {
+	if handler != schedulerServiceInternalHandler && handler != serviceplane.ServiceJobHandler &&
+		!scheduler.IsPlatformHandler(handler) {
 		return nil
 	}
 	return NewError(errors.ErrForbidden, "scheduler."+operation,

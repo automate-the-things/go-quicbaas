@@ -16,12 +16,16 @@ package config
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // TestGetStorageBackend tests the GetStorageBackend function.
@@ -151,6 +155,49 @@ func TestCreateStorageBackend(t *testing.T) {
 }
 
 // TestCreateStorageBackendByType tests the CreateStorageBackendByType function.
+// cloudBackendErr is the error CreateStorageBackendByType returns for a cloud
+// provider given no settings: an unsupported backend when the provider's
+// storage tag is not compiled into this build, else a failed creation.
+func cloudBackendErr(t *testing.T, provider string) string {
+	t.Helper()
+	engine, err := qrdbsdk.NewObjStoreStorage(provider, nil)
+	if err == nil {
+		_ = engine.Close()
+		t.Fatalf("%s with no settings opened a store", provider)
+	}
+	var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError
+	if errors.As(err, &unsupported) {
+		return "unsupported storage backend"
+	}
+	return "create storage backend failed"
+}
+
+// A local backend built by CreateStorageBackendByType is go-qrdb's object
+// store and round-trips a key.
+func TestCreateStorageBackendByType_LocalRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store, err := CreateStorageBackendByType("local", map[string]string{"path": t.TempDir()})
+	require.NoError(t, err)
+	require.IsType(t, &objectstore.QrdbStore{}, store)
+	defer store.(*objectstore.QrdbStore).Close()
+
+	require.NoError(t, store.PutWithContext(ctx, "dir/key", bytes.NewReader([]byte("value"))))
+	rc, err := store.GetWithContext(ctx, "dir/key")
+	require.NoError(t, err)
+	got, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	require.NoError(t, rc.Close())
+	assert.Equal(t, "value", string(got))
+
+	keys, err := store.ListWithContext(ctx, "dir/")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"dir/key"}, keys)
+
+	require.NoError(t, store.DeleteWithContext(ctx, "dir/key"))
+	_, err = store.GetWithContext(ctx, "dir/key")
+	assert.Error(t, err)
+}
+
 func TestCreateStorageBackendByType(t *testing.T) {
 	tempDir := t.TempDir()
 
@@ -198,28 +245,28 @@ func TestCreateStorageBackendByType(t *testing.T) {
 			backendType: "s3",
 			config:      nil,
 			wantErr:     true,
-			errContains: "create storage backend failed",
+			errContains: cloudBackendErr(t, "s3"),
 		},
 		{
 			name:        "gcs backend - invalid without credentials",
 			backendType: "gcs",
 			config:      nil,
 			wantErr:     true,
-			errContains: "create storage backend failed",
+			errContains: cloudBackendErr(t, "gcs"),
 		},
 		{
 			name:        "azure backend - invalid without credentials",
 			backendType: "azure",
 			config:      nil,
 			wantErr:     true,
-			errContains: "create storage backend failed",
+			errContains: cloudBackendErr(t, "azure"),
 		},
 		{
 			name:        "minio backend - invalid without credentials",
 			backendType: "minio",
 			config:      nil,
 			wantErr:     true,
-			errContains: "create storage backend failed",
+			errContains: cloudBackendErr(t, "minio"),
 		},
 	}
 
@@ -315,7 +362,6 @@ func TestNewMemoryStorage(t *testing.T) {
 	storage := NewMemoryStorage()
 	require.NotNil(t, storage)
 	assert.NotNil(t, storage.data)
-	assert.NotNil(t, storage.metadata)
 	storage.Close()
 }
 
@@ -386,89 +432,6 @@ func TestMemoryStorage_PutWithContext(t *testing.T) {
 	_, err = buf.ReadFrom(reader)
 	require.NoError(t, err)
 	assert.Equal(t, string(testData), buf.String())
-}
-
-// TestMemoryStorage_PutWithMetadata tests put with metadata.
-func TestMemoryStorage_PutWithMetadata(t *testing.T) {
-	storage := NewMemoryStorage()
-	defer storage.Close()
-
-	testData := []byte("metadata test")
-	key := "meta-key"
-	metadata := &common.Metadata{
-		ContentType: "text/plain",
-		Size:        int64(len(testData)),
-	}
-
-	ctx := context.Background()
-	err := storage.PutWithMetadata(ctx, key, bytes.NewReader(testData), metadata)
-	require.NoError(t, err)
-
-	// Verify metadata
-	retrievedMeta, err := storage.GetMetadata(ctx, key)
-	require.NoError(t, err)
-	require.NotNil(t, retrievedMeta)
-	assert.Equal(t, metadata.ContentType, retrievedMeta.ContentType)
-	assert.Equal(t, metadata.Size, retrievedMeta.Size)
-}
-
-// TestMemoryStorage_GetMetadata tests metadata retrieval.
-func TestMemoryStorage_GetMetadata(t *testing.T) {
-	storage := NewMemoryStorage()
-	defer storage.Close()
-
-	ctx := context.Background()
-
-	// Test for non-existent key
-	_, err := storage.GetMetadata(ctx, "non-existent")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "key not found")
-
-	// Test for key without metadata
-	err = storage.Put("no-meta", strings.NewReader("data"))
-	require.NoError(t, err)
-
-	meta, err := storage.GetMetadata(ctx, "no-meta")
-	require.NoError(t, err)
-	assert.NotNil(t, meta)
-}
-
-// TestMemoryStorage_UpdateMetadata tests metadata update.
-func TestMemoryStorage_UpdateMetadata(t *testing.T) {
-	storage := NewMemoryStorage()
-	defer storage.Close()
-
-	ctx := context.Background()
-	key := "update-meta-key"
-
-	// First put some data
-	err := storage.Put(key, strings.NewReader("data"))
-	require.NoError(t, err)
-
-	// Update metadata
-	newMeta := &common.Metadata{
-		ContentType: "application/json",
-		Size:        100,
-	}
-	err = storage.UpdateMetadata(ctx, key, newMeta)
-	require.NoError(t, err)
-
-	// Verify updated metadata
-	retrievedMeta, err := storage.GetMetadata(ctx, key)
-	require.NoError(t, err)
-	assert.Equal(t, newMeta.ContentType, retrievedMeta.ContentType)
-	assert.Equal(t, newMeta.Size, retrievedMeta.Size)
-}
-
-// TestMemoryStorage_UpdateMetadataNonExistent tests updating metadata for non-existent key.
-func TestMemoryStorage_UpdateMetadataNonExistent(t *testing.T) {
-	storage := NewMemoryStorage()
-	defer storage.Close()
-
-	ctx := context.Background()
-	err := storage.UpdateMetadata(ctx, "non-existent", &common.Metadata{})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "key not found")
 }
 
 // TestMemoryStorage_Delete tests delete operation.
@@ -588,90 +551,6 @@ func TestMemoryStorage_ListWithContext(t *testing.T) {
 	assert.Len(t, keys, 2)
 }
 
-// TestMemoryStorage_ListWithOptions tests list with options.
-func TestMemoryStorage_ListWithOptions(t *testing.T) {
-	storage := NewMemoryStorage()
-	defer storage.Close()
-
-	ctx := context.Background()
-
-	// Put data with metadata
-	testData := map[string]string{
-		"opt/key1": "data1",
-		"opt/key2": "data2",
-		"other":    "data3",
-	}
-
-	for key, data := range testData {
-		meta := &common.Metadata{
-			ContentType: "text/plain",
-			Size:        int64(len(data)),
-		}
-		err := storage.PutWithMetadata(ctx, key, strings.NewReader(data), meta)
-		require.NoError(t, err)
-	}
-
-	// List with options
-	opts := &common.ListOptions{
-		Prefix: "opt/",
-	}
-
-	result, err := storage.ListWithOptions(ctx, opts)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.Len(t, result.Objects, 2)
-	assert.False(t, result.Truncated)
-
-	// Verify objects have metadata
-	for _, obj := range result.Objects {
-		assert.NotNil(t, obj.Metadata)
-		assert.Equal(t, "text/plain", obj.Metadata.ContentType)
-	}
-
-	// Test with nil options
-	result, err = storage.ListWithOptions(ctx, nil)
-	require.NoError(t, err)
-	assert.Len(t, result.Objects, 3)
-}
-
-// TestMemoryStorage_Archive tests archive operation (should error).
-func TestMemoryStorage_Archive(t *testing.T) {
-	storage := NewMemoryStorage()
-	defer storage.Close()
-
-	err := storage.Archive("key", nil)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "archive not supported")
-}
-
-// TestMemoryStorage_AddPolicy tests add policy (no-op).
-func TestMemoryStorage_AddPolicy(t *testing.T) {
-	storage := NewMemoryStorage()
-	defer storage.Close()
-
-	err := storage.AddPolicy(common.LifecyclePolicy{})
-	assert.NoError(t, err)
-}
-
-// TestMemoryStorage_RemovePolicy tests remove policy (no-op).
-func TestMemoryStorage_RemovePolicy(t *testing.T) {
-	storage := NewMemoryStorage()
-	defer storage.Close()
-
-	err := storage.RemovePolicy("policy-id")
-	assert.NoError(t, err)
-}
-
-// TestMemoryStorage_GetPolicies tests get policies.
-func TestMemoryStorage_GetPolicies(t *testing.T) {
-	storage := NewMemoryStorage()
-	defer storage.Close()
-
-	policies, err := storage.GetPolicies()
-	assert.NoError(t, err)
-	assert.Nil(t, policies)
-}
-
 // TestMemoryStorage_Close tests close operation.
 func TestMemoryStorage_Close(t *testing.T) {
 	storage := NewMemoryStorage()
@@ -684,9 +563,8 @@ func TestMemoryStorage_Close(t *testing.T) {
 	err = storage.Close()
 	assert.NoError(t, err)
 
-	// Verify data and metadata are cleared
+	// Verify data is cleared
 	assert.Nil(t, storage.data)
-	assert.Nil(t, storage.metadata)
 }
 
 // TestMemoryStorage_CompleteWorkflow tests a complete workflow.
@@ -696,15 +574,11 @@ func TestMemoryStorage_CompleteWorkflow(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. Put data with metadata
+	// 1. Put data
 	key := "workflow/test"
 	data := []byte("workflow test data")
-	meta := &common.Metadata{
-		ContentType: "application/octet-stream",
-		Size:        int64(len(data)),
-	}
 
-	err := storage.PutWithMetadata(ctx, key, bytes.NewReader(data), meta)
+	err := storage.PutWithContext(ctx, key, bytes.NewReader(data))
 	require.NoError(t, err)
 
 	// 2. Verify exists
@@ -722,34 +596,25 @@ func TestMemoryStorage_CompleteWorkflow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(data), buf.String())
 
-	// 4. Get metadata
-	retrievedMeta, err := storage.GetMetadata(ctx, key)
+	// 4. Get the same key again: a read does not consume the object
+	again, err := storage.Get(key)
 	require.NoError(t, err)
-	assert.Equal(t, meta.ContentType, retrievedMeta.ContentType)
-
-	// 5. Update metadata
-	newMeta := &common.Metadata{
-		ContentType: "text/plain",
-		Size:        int64(len(data)),
-	}
-	err = storage.UpdateMetadata(ctx, key, newMeta)
+	defer again.Close()
+	buf.Reset()
+	_, err = buf.ReadFrom(again)
 	require.NoError(t, err)
+	assert.Equal(t, string(data), buf.String())
 
-	// 6. Verify updated metadata
-	retrievedMeta, err = storage.GetMetadata(ctx, key)
-	require.NoError(t, err)
-	assert.Equal(t, "text/plain", retrievedMeta.ContentType)
-
-	// 7. List keys
+	// 5. List keys
 	keys, err := storage.ListWithContext(ctx, "workflow/")
 	require.NoError(t, err)
 	assert.Contains(t, keys, key)
 
-	// 8. Delete
+	// 6. Delete
 	err = storage.DeleteWithContext(ctx, key)
 	require.NoError(t, err)
 
-	// 9. Verify deleted
+	// 7. Verify deleted
 	exists, err = storage.Exists(ctx, key)
 	require.NoError(t, err)
 	assert.False(t, exists)

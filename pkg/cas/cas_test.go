@@ -167,6 +167,32 @@ func TestSwap_RefusesAgainstBytesThatMoved(t *testing.T) {
 	}
 }
 
+func TestDelete_WinsOnlyOnTheHeldValue(t *testing.T) {
+	w := writer(t)
+	ctx := context.Background()
+	key := uniqueKey("delete")
+
+	if _, err := w.Create(ctx, key, []byte("v1")); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	if _, err := w.Swap(ctx, key, []byte("v1"), []byte("v2")); err != nil {
+		t.Fatalf("swap: %v", err)
+	}
+	// "v1" is what a stale holder would still be holding.
+	won, err := w.Delete(ctx, key, []byte("v1"))
+	if err != nil || won {
+		t.Fatalf("delete on stale bytes: won=%v err=%v", won, err)
+	}
+	won, err = w.Delete(ctx, key, []byte("v2"))
+	if err != nil || !won {
+		t.Fatalf("delete on the held value: won=%v err=%v", won, err)
+	}
+	// The key is gone: a Create wins again.
+	if won, err := w.Create(ctx, key, []byte("v3")); err != nil || !won {
+		t.Fatalf("create after delete: won=%v err=%v", won, err)
+	}
+}
+
 // =============================================================================
 // Handover
 // =============================================================================

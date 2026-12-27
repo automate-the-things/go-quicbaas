@@ -15,8 +15,11 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // =============================================================================
@@ -53,6 +56,7 @@ func storeRefreshToken(t *testing.T, storage *BackendStorage, tenantID, jti, sec
 // login context must still resolve — for a barrier-isolated tenant, a
 // logical-prefix tenant, and the system tenant alike.
 func TestGetTokenByValue_ResolvesWithNoTenantInContext(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		tenantID string
@@ -63,6 +67,7 @@ func TestGetTokenByValue_ResolvesWithNoTenantInContext(t *testing.T) {
 		{"system tenant", "system", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			kv := newRoutingTestKV()
 			if tc.barrier {
 				kv.barrierTenant(tc.tenantID)
@@ -91,6 +96,7 @@ func TestGetTokenByValue_ResolvesWithNoTenantInContext(t *testing.T) {
 // not merge two tenants' token state: each secret resolves only its own
 // tenant's record.
 func TestGetTokenByValue_KeepsRecordsTenantIsolated(t *testing.T) {
+	t.Parallel()
 	kv := newRoutingTestKV()
 	kv.barrierTenant("alpha")
 	kv.barrierTenant("beta")
@@ -121,6 +127,7 @@ func TestGetTokenByValue_KeepsRecordsTenantIsolated(t *testing.T) {
 // otherwise anyone able to write the shared index could aim their own secret at
 // a victim's refresh JTI.
 func TestGetTokenByValue_RejectsAPointerToAnotherRecord(t *testing.T) {
+	t.Parallel()
 	kv := newRoutingTestKV()
 	kv.barrierTenant("victim")
 	storage := NewBackendStorage(kv)
@@ -149,6 +156,7 @@ func TestGetTokenByValue_RejectsAPointerToAnotherRecord(t *testing.T) {
 // endpoint — which scopes its context from the client id — read it from there
 // successfully. Those tokens must keep working after the index moves.
 func TestGetTokenByValue_ReadsTheLegacyTenantScopedIndex(t *testing.T) {
+	t.Parallel()
 	kv := newRoutingTestKV()
 	kv.barrierTenant("acme")
 	storage := NewBackendStorage(kv)
@@ -183,6 +191,7 @@ func TestGetTokenByValue_ReadsTheLegacyTenantScopedIndex(t *testing.T) {
 // become a way around a sealed barrier: the pointer resolves, then the record
 // read routes into the sealed tenant and fails.
 func TestGetTokenByValue_SealedTenantFailsClosed(t *testing.T) {
+	t.Parallel()
 	kv := newRoutingTestKV()
 	kv.barrierTenant("burnin")
 	storage := NewBackendStorage(kv)
@@ -199,6 +208,7 @@ func TestGetTokenByValue_SealedTenantFailsClosed(t *testing.T) {
 // TestStoreToken_IndexWriteFailureIsFatal proves an unwritable index fails the
 // issuance instead of handing back a credential that is already dead.
 func TestStoreToken_IndexWriteFailureIsFatal(t *testing.T) {
+	t.Parallel()
 	kv := newRoutingTestKV()
 	kv.barrierTenant("burnin")
 	// The index is written untenanted, so sealing the SYSTEM tenant is what
@@ -225,6 +235,7 @@ func TestStoreToken_IndexWriteFailureIsFatal(t *testing.T) {
 // tenant-routed store — a key that is never written — and so leaked one entry
 // per expired token.
 func TestDeleteExpiredTokens_RemovesTheValueIndex(t *testing.T) {
+	t.Parallel()
 	kv := newRoutingTestKV()
 	kv.barrierTenant("burnin")
 	storage := NewBackendStorage(kv)
@@ -271,5 +282,106 @@ func TestDeleteExpiredTokens_RemovesTheValueIndex(t *testing.T) {
 	}
 	if _, err := storage.GetTokenByValue(context.Background(), secret); err == nil {
 		t.Fatal("the expired credential still resolves")
+	}
+}
+
+// TestGetTokenByValue_IndexOutageDoesNotFallBack proves an outage of the
+// shared index fails closed: the tenant-scoped copy is read on not-found
+// only, never when the shared store itself cannot answer.
+func TestGetTokenByValue_IndexOutageDoesNotFallBack(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	storage := NewBackendStorage(kv)
+	const secret = "opaque-refresh-secret"
+	storeRefreshToken(t, storage, "acme", "jti-1", secret)
+
+	kv.sealTenant("")
+
+	_, err := storage.GetTokenByValue(withTokenTenant(context.Background(), "acme"), secret)
+	if err == nil {
+		t.Fatal("a shared-index outage resolved the tenant-scoped copy; it must fail closed")
+	}
+	if dberrors.IsNotFound(err) {
+		t.Fatalf("a shared-index outage read as not-found: %v", err)
+	}
+}
+
+// faultingGetKV fails the read of one key with a store fault and delegates
+// every other call to the routing double.
+type faultingGetKV struct {
+	*routingTestKV
+	failKey string
+}
+
+func (f *faultingGetKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == f.failKey {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "test"}
+	}
+	return f.routingTestKV.Get(ctx, key)
+}
+
+// TestGetToken_ScopedReadFaultDoesNotReadLegacy proves a store fault on the
+// tenant-scoped token key is returned instead of resolving the legacy copy.
+func TestGetToken_ScopedReadFaultDoesNotReadLegacy(t *testing.T) {
+	kv := &faultingGetKV{routingTestKV: newRoutingTestKV(), failKey: tokenKey("acme", "jti-1")}
+	storage := NewBackendStorage(kv)
+	storeRefreshToken(t, storage, "acme", "jti-1", "opaque-refresh-secret")
+
+	_, err := storage.GetToken(withTokenTenant(context.Background(), "acme"), "jti-1")
+	if err == nil {
+		t.Fatal("a scoped-key fault resolved the legacy token record; it must fail closed")
+	}
+	if !dberrors.Is(err, dberrors.ErrInternal) {
+		t.Fatalf("GetToken error = %v, want the store fault", err)
+	}
+}
+
+// TestGetApp_ScopedReadFaultDoesNotReadLegacy proves a store fault on the
+// client id's tenant-scoped key is returned instead of resolving a stale
+// legacy client record.
+func TestGetApp_ScopedReadFaultDoesNotReadLegacy(t *testing.T) {
+	kv := &faultingGetKV{routingTestKV: newRoutingTestKV(), failKey: appKey("acme", "app_acme_x")}
+	storage := NewBackendStorage(kv)
+	stale, err := json.Marshal(Application{ClientID: "app_acme_x", TenantID: "acme"})
+	if err != nil {
+		t.Fatalf("marshal stale app: %v", err)
+	}
+	if err := kv.Put(context.Background(), legacyAppKey("app_acme_x"), stale); err != nil {
+		t.Fatalf("seed legacy app: %v", err)
+	}
+
+	_, err = storage.GetApp(context.Background(), "app_acme_x")
+	if err == nil {
+		t.Fatal("a scoped-key fault resolved the legacy client record; it must fail closed")
+	}
+	if !dberrors.Is(err, dberrors.ErrInternal) {
+		t.Fatalf("GetApp error = %v, want the store fault", err)
+	}
+}
+
+// TestBackendStorage_RevokeTokenIfLive_SecondCallLoses proves the conditional
+// revocation spends a credential once: the first call revokes, the second
+// reports it already spent.
+func TestBackendStorage_RevokeTokenIfLive_SecondCallLoses(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	storage := NewBackendStorage(kv)
+	storeRefreshToken(t, storage, "acme", "jti-1", "opaque-refresh-secret")
+	ctx := withTokenTenant(context.Background(), "acme")
+
+	first, err := storage.RevokeTokenIfLive(ctx, "jti-1")
+	if err != nil || !first {
+		t.Fatalf("first RevokeTokenIfLive = %v, %v; want true, nil", first, err)
+	}
+	second, err := storage.RevokeTokenIfLive(ctx, "jti-1")
+	if err != nil || second {
+		t.Fatalf("second RevokeTokenIfLive = %v, %v; want false, nil", second, err)
+	}
+	token, err := storage.GetToken(ctx, "jti-1")
+	if err != nil {
+		t.Fatalf("GetToken: %v", err)
+	}
+	if !token.Revoked {
+		t.Fatal("the spent credential is not marked revoked")
 	}
 }

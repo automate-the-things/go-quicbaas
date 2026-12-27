@@ -19,8 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -62,7 +61,12 @@ type strictMockRegistry struct {
 func (m *strictMockRegistry) RegisterFleetNode(context.Context, *orchestration.FleetNode) error {
 	return nil
 }
-func (m *strictMockRegistry) GetFleetNode(context.Context, string, string) (*orchestration.FleetNode, error) {
+func (m *strictMockRegistry) GetFleetNode(_ context.Context, _ string, nodeID string) (*orchestration.FleetNode, error) {
+	for _, a := range m.agents {
+		if a.ID == nodeID {
+			return a, nil
+		}
+	}
 	return nil, nil
 }
 func (m *strictMockRegistry) ListFleetNodes(_ context.Context, _ string, filter *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
@@ -112,6 +116,7 @@ func newStrictTestPool(operatorMode string, agents ...*orchestration.FleetNode) 
 		hostAffinityCfg: config.SchedulerHostAffinityConfig{Mode: operatorMode},
 		logger:          strictNoopLogger{},
 		entries:         map[string]*pooledDaemon{},
+		nodeLinkTLS:     constructionNodeLinkTLS,
 	}
 }
 
@@ -303,12 +308,11 @@ func TestBackendFor_EmbeddedDialer_SkipsTokenSource(t *testing.T) {
 
 	registry := NewEmbeddedDialerRegistry()
 
-	// Register a dialer that always returns an error — we're testing
-	// backend construction, not actual gRPC calls.
-	registry.Register("agent-02", func(ctx context.Context, _ string) (*grpc.ClientConn, error) {
-		return grpc.NewClient("passthrough:///noop",
-			grpc.WithTransportCredentials(insecure.NewCredentials()))
-	})
+	// Register an in-memory listener — we're testing backend construction,
+	// not actual gRPC calls.
+	lis := bufconn.Listen(1024 * 1024)
+	t.Cleanup(func() { _ = lis.Close() })
+	registry.Register("agent-02", lis)
 
 	embedded := &orchestration.FleetNode{
 		ID:      "embedded-host-abc",
@@ -361,6 +365,7 @@ func TestBackendFor_RemoteDaemon_UsesTokenSource(t *testing.T) {
 		tokenURL:    "https://127.0.0.1:19999/oauth2/token", // unreachable — construction only
 		logger:      strictNoopLogger{},
 		entries:     map[string]*pooledDaemon{},
+		nodeLinkTLS: constructionNodeLinkTLS,
 		// No embeddedDialers: this is the remote path.
 	}
 

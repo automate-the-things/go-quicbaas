@@ -71,7 +71,7 @@ func TestNudgeProject_AParkedProjectDrainsItsQueueAndRefusesIntake(t *testing.T)
 	projects := orchestration.NewInMemoryProjectStore()
 	project := &orchestration.Project{ID: parkNudgeProject, TenantID: parkNudgeTenant, Name: "parked", Autonomous: true}
 	project.Park("ops", time.Now())
-	if err := projects.Create(ctx, project); err != nil {
+	if err := projects.Create(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
 	tasks := orchestration.NewInMemoryTaskStore()
@@ -137,13 +137,12 @@ func (parkNudgeSource) Poll(context.Context, *orchestration.Project) ([]orchestr
 	}}, nil
 }
 
-// TestSDLCForwarders_DeclareWhichJobsFinishStartedWork: review and merge train
-// serve pull requests already open, so a parked project still runs them;
-// triage takes in new work, so it does not declare itself.
+// TestSDLCForwarders_DeclareWhichJobsFinishStartedWork: review serves pull
+// requests already open, so a parked project still runs it; triage takes in
+// new work, so it does not declare itself.
 func TestSDLCForwarders_DeclareWhichJobsFinishStartedWork(t *testing.T) {
 	for name, runner := range map[string]orchestration.JobRunner{
-		"review":      sdlcReviewRunnerForwarder{},
-		"merge train": sdlcTrainForwarder{},
+		"review": sdlcReviewRunnerForwarder{},
 	} {
 		finisher, ok := runner.(orchestration.StartedWorkRunner)
 		if !ok || !finisher.FinishesStartedWork() {

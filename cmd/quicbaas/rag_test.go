@@ -16,6 +16,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -98,6 +101,7 @@ func (m *mockRAGSDKClient) DataStore() (quicbaas.QRDBKVStore, error) { return ni
 
 func (m *mockRAGSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService  { return nil }
 func (m *mockRAGSDKClient) TenantMgmtService() quicbaas.TenantService             { return nil }
+func (m *mockRAGSDKClient) Compute() quicbaas.ComputeService                      { return nil }
 func (m *mockRAGSDKClient) Barrier() (quicbaas.QRDBBarrierClient, error)          { return nil, nil }
 func (m *mockRAGSDKClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error) { return nil, nil }
 func (m *mockRAGSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error)      { return nil, nil }
@@ -105,7 +109,10 @@ func (m *mockRAGSDKClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)      
 func (m *mockRAGSDKClient) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) {
 	return nil, nil
 }
-func (m *mockRAGSDKClient) Share() (quicbaas.QRDBShareClient, error) { return nil, nil }
+func (m *mockRAGSDKClient) Share() (quicbaas.QRDBShareClient, error)               { return nil, nil }
+func (m *mockRAGSDKClient) QRDBCluster() (*quicbaas.QRDBClusterClient, error)      { return nil, nil }
+func (m *mockRAGSDKClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error) { return nil, nil }
+func (m *mockRAGSDKClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error)   { return nil, nil }
 
 func (m *mockRAGSDKClient) RAG() quicbaas.RAGClient {
 	if m.ragClient != nil {
@@ -118,11 +125,12 @@ func (m *mockRAGSDKClient) Close() error {
 	return nil
 }
 
-func (m *mockRAGSDKClient) Project() quicbaas.ProjectClient { return nil }
-func (m *mockRAGSDKClient) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *mockRAGSDKClient) Prompts() quicbaas.PromptsClient { return nil }
-func (m *mockRAGSDKClient) Agents() quicbaas.AgentsClient   { return nil }
-func (m *mockRAGSDKClient) Account() quicbaas.AccountClient { return nil }
+func (m *mockRAGSDKClient) Project() quicbaas.ProjectClient                 { return nil }
+func (m *mockRAGSDKClient) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *mockRAGSDKClient) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *mockRAGSDKClient) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *mockRAGSDKClient) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *mockRAGSDKClient) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *mockRAGSDKClient) Orchestrator() quicbaas.OrchestratorClient { return nil }
 
@@ -279,6 +287,86 @@ func TestRunRAGQueryCommand_Success(t *testing.T) {
 	assert.Equal(t, "test query", capturedReq.Query)
 	assert.Equal(t, "test-namespace", capturedReq.Namespace)
 	assert.Equal(t, 10, capturedReq.TopK)
+}
+
+// TestRunRAGQueryCommand_MinScoreFlag checks that an explicit --min-score 0
+// is sent as set, so the server disables the similarity filter instead of
+// applying its default, and that an unset flag is not marked as set.
+func TestRunRAGQueryCommand_MinScoreFlag(t *testing.T) {
+	restore := saveAndRestoreRAGState(t)
+	defer restore()
+
+	var capturedReq *rag.QueryRequest
+	mockRAG := &mockRAGClient{
+		QueryFunc: func(ctx context.Context, req *rag.QueryRequest) (*rag.QueryResponse, error) {
+			capturedReq = req
+			return &rag.QueryResponse{Context: "ctx"}, nil
+		},
+	}
+	sdkClientFactory = func() (quicbaas.Client, error) {
+		return &mockRAGSDKClient{ragClient: mockRAG}, nil
+	}
+	globalTimeout = 30 * time.Second
+	outputFormat = "json"
+
+	cmd := newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, cmd.Flags().Set("min-score", "0"))
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"test query"}))
+	require.NotNil(t, capturedReq)
+	assert.Equal(t, float32(0), capturedReq.MinScore)
+	assert.True(t, capturedReq.MinScoreSet, "an explicit --min-score 0 is sent")
+
+	capturedReq = nil
+	cmd = newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"test query"}))
+	require.NotNil(t, capturedReq)
+	assert.False(t, capturedReq.MinScoreSet, "an unset --min-score keeps the server default")
+	assert.Zero(t, capturedReq.MinScore, "an unset --min-score sends no threshold")
+}
+
+// TestRunRAGQueryCommand_MinScoreOnTheWire drives the query command through
+// the SDK's REST transport and checks the request body: an omitted
+// --min-score sends no min_score at all, an explicit 0 sends 0.
+func TestRunRAGQueryCommand_MinScoreOnTheWire(t *testing.T) {
+	restore := saveAndRestoreRAGState(t)
+	defer restore()
+
+	var bodies []map[string]json.RawMessage
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		var raw map[string]json.RawMessage
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.NoError(t, json.Unmarshal(body, &raw))
+		bodies = append(bodies, raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"context":"","tokens":0,"truncated":false,"result_count":0}`))
+	}))
+	defer server.Close()
+
+	sdkClientFactory = func() (quicbaas.Client, error) {
+		return quicbaas.NewClient(server.URL, quicbaas.WithREST())
+	}
+	globalTimeout = 30 * time.Second
+	outputFormat = "json"
+
+	cmd := newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"omitted"}))
+
+	cmd = newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, cmd.Flags().Set("min-score", "0"))
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"explicit zero"}))
+
+	require.Len(t, bodies, 2)
+	_, sent := bodies[0]["min_score"]
+	assert.False(t, sent, "an omitted --min-score sends no min_score: %v", bodies[0])
+	zero, sent := bodies[1]["min_score"]
+	require.True(t, sent, "an explicit --min-score 0 is sent")
+	assert.JSONEq(t, "0", string(zero))
 }
 
 func TestRunRAGQueryCommand_EmptyQuery(t *testing.T) {

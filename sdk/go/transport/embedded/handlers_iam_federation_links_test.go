@@ -48,7 +48,7 @@ func TestEmbeddedFederationDeleteLinkedProvider(t *testing.T) {
 	}))
 
 	client, _ := newFederationClient(t, mgr)
-	require.NoError(t, client.DeleteProvider(tenantA(), "tenant-a", "okta"))
+	require.NoError(t, client.DeleteProvider(hostGranted(tenantA()), "tenant-a", "okta"))
 
 	_, err = providers.GetProvider(ctx, "tenant-a", "okta")
 	assert.Error(t, err, "the provider is deleted")
@@ -64,9 +64,22 @@ func TestEmbeddedFederationDeleteHoldsFurtherGrants(t *testing.T) {
 	probe.providers["tenant-a/okta"] = &iam.ExternalProvider{ID: "okta", TenantID: "tenant-a"}
 	client, _ := newFederationClient(t, probe)
 
+	// With no decider bound by the host, the delete holds no roles:assign.
 	require.NoError(t, client.DeleteProvider(tenantA(), "tenant-a", "okta"))
 	require.True(t, probe.asked)
+	assert.Error(t, probe.grantErr, "an embedded call without a decider holds no further grant")
+
+	// A decider the host binds decides.
+	probe.providers["tenant-a/okta"] = &iam.ExternalProvider{ID: "okta", TenantID: "tenant-a"}
+	probe.asked = false
+	require.NoError(t, client.DeleteProvider(hostGranted(tenantA()), "tenant-a", "okta"))
+	require.True(t, probe.asked)
 	assert.NoError(t, probe.grantErr)
+}
+
+// hostGranted binds the decider a host that grants its own calls binds.
+func hostGranted(ctx context.Context) context.Context {
+	return iam.WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return nil })
 }
 
 // A delete that carries a bound subject decides the further grant with that

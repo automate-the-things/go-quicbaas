@@ -28,7 +28,7 @@ import (
 // WHY THE RUNNER MEASURES THEM. The charter's first check is "is it already
 // done?", and the honest way to answer it is to look at the checkout. A
 // frontier model does; a small one does not. Measured on the NPU
-// (2026-09-21): on a short prompt qwen3-8b called the run_command tool, on the
+// (2026-09-21): on a short prompt an 8B model called the run_command tool, on the
 // real ~7k-token triage prompt it never once did — tool_uses=0 on every turn
 // of the day — and wrote "I have examined the code" regardless. Its verdicts
 // were ungrounded by construction. Asking harder does not change that; the

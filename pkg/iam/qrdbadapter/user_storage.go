@@ -19,6 +19,7 @@ import (
 	"hash/maphash"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -288,6 +289,13 @@ func (s *QRDBUserStorage) UpdateUser(ctx context.Context, u *iam.User) error {
 		return iam.ErrUserNotFound
 	}
 
+	// A full replacement always writes the role list and the bindings, so it
+	// holds the user's stripe: a swap's read, compare and write cannot
+	// interleave with it.
+	mu := roleSwapLock(u.TenantID, core.ID)
+	mu.Lock()
+	defer mu.Unlock()
+
 	tctx := qrdbsdk.ContextWithTenant(ctx, u.TenantID)
 	if _, err := svc.UpdateUser(tctx, &qrdbsdk.UpdateUserRequest{
 		ID:           core.ID,
@@ -312,8 +320,21 @@ func (s *QRDBUserStorage) UpdateUser(ctx context.Context, u *iam.User) error {
 // every field left out keeps the value the store holds: a role revoked or an
 // account disabled since u was read is not written back. LastAuth is never
 // sent from here. It returns the record qrdb committed, or u when qrdb
-// returns none.
+// returns none. A write that names the role list or the bindings holds the
+// user's stripe (see roleSwapLocks), so it cannot land between a swap's
+// compare and its write.
 func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fields iam.UserFields) (*iam.User, error) {
+	if fields&(iam.UserFieldRoles|iam.UserFieldRoleBindings) != 0 {
+		mu := roleSwapLock(u.TenantID, u.ID)
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	return s.updateUserFields(ctx, u, fields)
+}
+
+// updateUserFields is UpdateUserFields without the stripe: the swaps call it
+// while they already hold the user's stripe.
+func (s *QRDBUserStorage) updateUserFields(ctx context.Context, u *iam.User, fields iam.UserFields) (*iam.User, error) {
 	svc, err := s.servicer(ctx)
 	if err != nil {
 		return nil, err
@@ -366,11 +387,14 @@ func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fie
 	return ToIAMUser(*updated), nil
 }
 
-// roleSwapLocks serialises SwapUserRoles per user. The qrdb UpdateUser request
-// carries no precondition, so the compare and the write are made atomic here:
-// the servicer is in-process (see UserServicerResolver), and every role-list
-// write that goes through SwapUserRoles in this process holds the user's
-// stripe for its read, compare and write. The locks are package-level so two
+// roleSwapLocks serialises role-list and binding writes per user. The qrdb
+// UpdateUser request carries no precondition, so within this process the
+// compare and the write are made atomic here: every in-process write of a
+// user's role list or bindings (SwapUserRoles, SwapUserRoleBindings,
+// UpdateUserFields naming either field, and the full replacement UpdateUser)
+// holds the user's stripe, so a swap's read, compare and write cannot
+// interleave with one. Across server processes the store needs a conditional
+// update, which the pinned go-qrdb does not offer. The locks are package-level so two
 // adapters over the same servicer share them; a fixed stripe count keeps the
 // memory bounded however many users are touched.
 var (
@@ -381,7 +405,7 @@ var (
 func roleSwapLock(tenantID string, userID uint64) *sync.Mutex {
 	var h maphash.Hash
 	h.SetSeed(roleSwapSeed)
-	_, _ = h.WriteString(tenantID)
+	_, _ = h.WriteString(strings.ToLower(tenantID))
 	_ = h.WriteByte(0)
 	_, _ = h.WriteString(strconv.FormatUint(userID, 10))
 	return &roleSwapLocks[h.Sum64()%uint64(len(roleSwapLocks))]
@@ -406,7 +430,35 @@ func (s *QRDBUserStorage) SwapUserRoles(ctx context.Context, tenantID string, us
 		return false, nil
 	}
 	cur.Roles = slices.Clone(next)
-	if _, err := s.UpdateUserFields(ctx, cur, iam.UserFieldRoles); err != nil {
+	if _, err := s.updateUserFields(ctx, cur, iam.UserFieldRoles); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+var _ iam.UserRoleBindingsSwapper = (*QRDBUserStorage)(nil)
+
+// SwapUserRoleBindings implements iam.UserRoleBindingsSwapper: it writes next
+// as the user's role bindings only when the stored bindings still equal prev,
+// reading and writing under the same lock stripe as SwapUserRoles so two
+// swaps cannot both pass the compare.
+func (s *QRDBUserStorage) SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (bool, error) {
+	if userID == 0 {
+		return false, ErrInvalidUserID
+	}
+	mu := roleSwapLock(tenantID, userID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	cur, err := s.GetUser(ctx, tenantID, userID)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Equal(cur.RoleBindings, prev) {
+		return false, nil
+	}
+	cur.RoleBindings = slices.Clone(next)
+	if _, err := s.updateUserFields(ctx, cur, iam.UserFieldRoleBindings); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -463,7 +515,16 @@ func (s *QRDBUserStorage) DeleteUser(ctx context.Context, tenantID string, userI
 // the tenant is a user this listing returns. qrdb lists by page/pageSize, so
 // iam.OffsetWindow reads the page or two that hold the exact offset/limit
 // window.
+//
+// opts.Filter may carry "email" and "role" (string values). They are applied
+// before the offset/limit window, so the window counts matching users only.
+// qrdb cannot filter a listing, so the email filter reads the tenant's email
+// index and the role filter scans the tenant's pages. Any other filter key or
+// value type is refused as invalid input rather than ignored.
 func (s *QRDBUserStorage) ListUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	if len(opts.Filter) > 0 {
+		return s.listFilteredUsers(ctx, tenantID, opts)
+	}
 	svc, err := s.servicer(ctx)
 	if err != nil {
 		return nil, err
@@ -487,6 +548,116 @@ func (s *QRDBUserStorage) ListUsers(ctx context.Context, tenantID string, opts i
 		if core == nil {
 			continue
 		}
+		out = append(out, ToIAMUser(*core))
+	}
+	return out, nil
+}
+
+// userListFilterScanPageSize is the page size the role filter reads the
+// tenant's listing with.
+const userListFilterScanPageSize = 256
+
+// userListFilter is a parsed ListOptions.Filter.
+type userListFilter struct {
+	email    string
+	hasEmail bool
+	role     string
+	hasRole  bool
+}
+
+// parseUserListFilter accepts only the string-valued "email" and "role" keys.
+func parseUserListFilter(filter map[string]interface{}) (userListFilter, error) {
+	var f userListFilter
+	for key, value := range filter {
+		s, ok := value.(string)
+		if !ok {
+			return f, errUnsupportedUserListFilter()
+		}
+		switch key {
+		case "email":
+			f.email, f.hasEmail = s, true
+		case "role":
+			f.role, f.hasRole = s, true
+		default:
+			return f, errUnsupportedUserListFilter()
+		}
+	}
+	return f, nil
+}
+
+func errUnsupportedUserListFilter() error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.user.qrdb.list",
+		Err:  &iam.IAMMessageError{Message: "unsupported user list filter"},
+	}
+}
+
+// keep reports whether a tenant record passes the filter's role condition.
+func (f userListFilter) keep(core *qrdbsdk.User) bool {
+	if core == nil {
+		return false
+	}
+	return !f.hasRole || slices.Contains(core.RoleIDs, f.role)
+}
+
+// listFilteredUsers collects the tenant's records that match the filter, in
+// listing order, and then applies the offset/limit window to the matches.
+func (s *QRDBUserStorage) listFilteredUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	f, err := parseUserListFilter(opts.Filter)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := s.servicer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matches []*qrdbsdk.User
+	if f.hasEmail {
+		normalized := qrdbsdk.NormalizeEmail(f.email)
+		if normalized == "" || tenantID == "" {
+			return []*iam.User{}, nil
+		}
+		core, err := svc.GetUserByEmail(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, normalized)
+		if err != nil {
+			if isQRDBUserNotFound(err) {
+				return []*iam.User{}, nil
+			}
+			return nil, mapQRDBUserError("list", err)
+		}
+		if core != nil && core.TenantID == tenantID && f.keep(core) {
+			matches = append(matches, core)
+		}
+	} else {
+		for page := 1; ; page++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			resp, err := svc.ListUsers(ctx, &qrdbsdk.ListUsersRequest{
+				TenantID: tenantID,
+				Page:     page,
+				PageSize: userListFilterScanPageSize,
+			})
+			if err != nil {
+				return nil, mapQRDBUserError("list", err)
+			}
+			for _, core := range resp.Users {
+				if f.keep(core) {
+					matches = append(matches, core)
+				}
+			}
+			if len(resp.Users) < userListFilterScanPageSize {
+				break
+			}
+		}
+	}
+	start := min(max(opts.Offset, 0), len(matches))
+	end := len(matches)
+	if opts.Limit > 0 {
+		end = min(start+opts.Limit, len(matches))
+	}
+	out := make([]*iam.User, 0, end-start)
+	for _, core := range matches[start:end] {
 		out = append(out, ToIAMUser(*core))
 	}
 	return out, nil

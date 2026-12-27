@@ -22,6 +22,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,14 +37,30 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // RESTClient implements the QuicBaaS SDK client interfaces using REST API.
 type RESTClient struct {
-	baseURL    string
+	baseURL string
+	// httpClient is the client the options built or supplied, without the
+	// credential guard. Requests go out through guardedClient; Close needs
+	// this one to reach the transport's idle connections.
 	httpClient *http.Client
-	logger     *logger.Logger
+	// guardedClient is a copy of httpClient that sends a credential neither
+	// in clear text nor across a redirect to another address.
+	guardedClient *http.Client
+	logger        *logger.Logger
+	// namedTenant is sent as X-Tenant-ID on every request (WithNamedTenant).
+	namedTenant string
+	// authToken is sent as a bearer in Authorization on every request
+	// (WithAuthToken). It is never logged.
+	authToken string
 }
+
+// errPlaintextToken refuses a request that would carry a credential, such as
+// the session token, over anything but https.
+var errPlaintextToken = stderrors.New("rest client: refusing to send a credential over a connection that is not https")
 
 // ClientOption configures the REST client.
 type ClientOption func(*RESTClient) error
@@ -72,8 +89,31 @@ func NewRESTClient(baseURL string, log *logger.Logger, opts ...ClientOption) (*R
 			return nil, api.NewConfigurationError("rest.NewRESTClient", "apply client option", err)
 		}
 	}
+	client.guardedClient = guardCredentials(client.httpClient)
 
 	return client, nil
+}
+
+// guardCredentials returns a copy of c with the SDK's shared credential
+// policy: a request that carries a credential is refused over anything but
+// https, and follows no redirect to another address. c is not changed.
+func guardCredentials(c *http.Client) *http.Client {
+	guarded := *c
+	guarded.Transport = transport.PlaintextCredentialGuard(unguardedTransport{c}, errPlaintextToken)
+	guarded.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
+	return &guarded
+}
+
+// unguardedTransport sends requests through client's transport, or
+// http.DefaultTransport when it has none.
+type unguardedTransport struct{ client *http.Client }
+
+// RoundTrip implements http.RoundTripper.
+func (u unguardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if u.client.Transport == nil {
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	return u.client.Transport.RoundTrip(req)
 }
 
 // WithTimeout sets the HTTP client timeout.
@@ -117,6 +157,41 @@ func WithHTTPClient(client *http.Client) ClientOption {
 	}
 }
 
+// WithNamedTenant names tenantID in X-Tenant-ID on every request. The server
+// runs the request in the caller's own tenant when it names that tenant and
+// refuses any other; naming a tenant grants nothing. An empty tenantID names
+// no tenant.
+func WithNamedTenant(tenantID string) ClientOption {
+	return func(c *RESTClient) error {
+		c.namedTenant = tenantID
+		return nil
+	}
+}
+
+// setNamedTenant names the client's tenant (WithNamedTenant) in X-Tenant-ID.
+func (c *RESTClient) setNamedTenant(req *http.Request) {
+	if c.namedTenant != "" {
+		req.Header.Set("X-Tenant-ID", c.namedTenant)
+	}
+}
+
+// WithAuthToken sends token as "Authorization: Bearer <token>" on every
+// request, so the server authenticates the caller's session. An empty token
+// sends no Authorization header.
+func WithAuthToken(token string) ClientOption {
+	return func(c *RESTClient) error {
+		c.authToken = token
+		return nil
+	}
+}
+
+// setAuthToken sends the client's session token (WithAuthToken) as a bearer.
+func (c *RESTClient) setAuthToken(req *http.Request) {
+	if c.authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.authToken)
+	}
+}
+
 // WithTLS configures TLS with optional client certificates.
 func WithTLS(certFile, keyFile, caFile string) ClientOption {
 	return func(c *RESTClient) error {
@@ -154,7 +229,8 @@ func WithTLS(certFile, keyFile, caFile string) ClientOption {
 	}
 }
 
-// Close closes the REST client.
+// Close closes the REST client's idle connections. The guard in front of the
+// transport does not forward that call, so it goes to the unguarded client.
 func (c *RESTClient) Close() error {
 	c.httpClient.CloseIdleConnections()
 	return nil
@@ -385,170 +461,6 @@ func (c *RESTClient) KMSUpdateKeyStatus(ctx context.Context, keyID string, req *
 
 	var resp UpdateKeyStatusRESTResponse
 	if err := c.doRequest(ctx, http.MethodPut, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSCreateDEK creates a new Data Encryption Key.
-func (c *RESTClient) KMSCreateDEK(ctx context.Context, req *service.CreateDEKRequest) (*service.CreateDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSCreateDEK", "request")
-	}
-
-	endpoint := "/api/v1/kms/deks"
-
-	var resp service.CreateDEKResponse
-	if err := c.doRequest(ctx, http.MethodPost, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSGetDEK retrieves a DEK by path.
-func (c *RESTClient) KMSGetDEK(ctx context.Context, req *service.GetDEKRequest) (*service.GetDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSGetDEK", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s", url.PathEscape(req.Path))
-
-	var resp service.GetDEKResponse
-	if err := c.doRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSListDEKs lists all DEKs matching optional filters.
-func (c *RESTClient) KMSListDEKs(ctx context.Context, req *service.ListDEKsRequest) (*service.ListDEKsResponse, error) {
-	if req == nil {
-		req = &service.ListDEKsRequest{}
-	}
-
-	endpoint := "/api/v1/kms/deks"
-	params := url.Values{}
-	if req.Prefix != "" {
-		params.Add("prefix", req.Prefix)
-	}
-	if req.Recursive {
-		params.Add("recursive", "true")
-	}
-	if len(params) > 0 {
-		endpoint += "?" + params.Encode()
-	}
-
-	var resp service.ListDEKsResponse
-	if err := c.doRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSRotateDEK rotates a DEK to a new version.
-func (c *RESTClient) KMSRotateDEK(ctx context.Context, req *service.RotateDEKRequest) (*service.RotateDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSRotateDEK", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/rotate", url.PathEscape(req.Path))
-
-	var resp service.RotateDEKResponse
-	if err := c.doRequest(ctx, http.MethodPost, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSDeleteDEK deletes a DEK.
-func (c *RESTClient) KMSDeleteDEK(ctx context.Context, req *service.DeleteDEKRequest) (*service.DeleteDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSDeleteDEK", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s", url.PathEscape(req.Path))
-	params := url.Values{}
-	if req.Force {
-		params.Add("force", "true")
-	}
-	if req.MigrateTo != "" {
-		params.Add("migrate_to", req.MigrateTo)
-	}
-	if len(params) > 0 {
-		endpoint += "?" + params.Encode()
-	}
-
-	var resp service.DeleteDEKResponse
-	if err := c.doRequest(ctx, http.MethodDelete, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSGetDEKStatus retrieves detailed DEK status.
-func (c *RESTClient) KMSGetDEKStatus(ctx context.Context, req *service.GetDEKStatusRequest) (*service.GetDEKStatusResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSGetDEKStatus", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/status", url.PathEscape(req.Path))
-
-	var resp service.GetDEKStatusResponse
-	if err := c.doRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSSetDefaultDEK sets a DEK as the default for its path.
-func (c *RESTClient) KMSSetDefaultDEK(ctx context.Context, req *service.SetDefaultDEKRequest) (*service.SetDefaultDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSSetDefaultDEK", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/set-default", url.PathEscape(req.Path))
-
-	var resp service.SetDefaultDEKResponse
-	if err := c.doRequest(ctx, http.MethodPost, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSSetDEKSafety sets AEAD safety limits for a DEK.
-func (c *RESTClient) KMSSetDEKSafety(ctx context.Context, req *service.SetDEKSafetyRequest) (*service.SetDEKSafetyResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSSetDEKSafety", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/safety", url.PathEscape(req.Path))
-
-	var resp service.SetDEKSafetyResponse
-	if err := c.doRequest(ctx, http.MethodPut, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSClearDEKSafety clears AEAD safety limits for a DEK.
-func (c *RESTClient) KMSClearDEKSafety(ctx context.Context, req *service.ClearDEKSafetyRequest) (*service.ClearDEKSafetyResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSClearDEKSafety", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/safety", url.PathEscape(req.Path))
-
-	var resp service.ClearDEKSafetyResponse
-	if err := c.doRequest(ctx, http.MethodDelete, endpoint, nil, &resp); err != nil {
 		return nil, err
 	}
 
@@ -859,9 +771,11 @@ func (c *RESTClient) WatchSecretsByPrefix(ctx context.Context, req *service.Watc
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("Cache-Control", "no-cache")
 	httpReq.Header.Set("Connection", "keep-alive")
+	c.setNamedTenant(httpReq)
+	c.setAuthToken(httpReq)
 
 	// Execute request
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.guardedClient.Do(httpReq)
 	if err != nil {
 		return nil, api.NewOperationFailedError("HTTP request", err)
 	}
@@ -887,7 +801,7 @@ func watchStatusError(resp *http.Response) error {
 	if err != nil {
 		detail = []byte(err.Error())
 	}
-	return api.NewHTTPStatusError("RESTClient.WatchSecretsByPrefix", errors.ErrInternal, resp.StatusCode, string(detail))
+	return api.NewHTTPStatusError("RESTClient.WatchSecretsByPrefix", errorCodeForStatus(resp.StatusCode), resp.StatusCode, string(detail))
 }
 
 // readSecretChanges sends each "change" event of the SSE stream in body to
@@ -1397,9 +1311,11 @@ func (c *RESTClient) doRequest(ctx context.Context, method, path string, reqBody
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	c.setNamedTenant(req)
+	c.setAuthToken(req)
 
 	// Execute request
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.guardedClient.Do(req)
 	if err != nil {
 		return api.NewOperationFailedError("HTTP request", err)
 	}
@@ -1420,7 +1336,7 @@ func (c *RESTClient) doRequest(ctx context.Context, method, path string, reqBody
 		}
 
 		// Fallback to generic error
-		return api.NewHTTPStatusError("RESTClient.doRequest", errors.ErrInternal, resp.StatusCode, string(respData))
+		return api.NewHTTPStatusError("RESTClient.doRequest", errorCodeForStatus(resp.StatusCode), resp.StatusCode, string(respData))
 	}
 
 	// Unmarshal response body if output is provided
@@ -1435,32 +1351,35 @@ func (c *RESTClient) doRequest(ctx context.Context, method, path string, reqBody
 
 // convertErrorResponse converts REST error to QBError.
 func (c *RESTClient) convertErrorResponse(errResp *ErrorResponse, statusCode int) error {
-	var code errors.ErrorCode
+	return api.NewRemoteError("RESTClient", errorCodeForStatus(statusCode), errResp.Error)
+}
 
+// errorCodeForStatus returns the error code of an HTTP error status.
+func errorCodeForStatus(statusCode int) errors.ErrorCode {
 	switch statusCode {
 	case http.StatusBadRequest:
-		code = errors.ErrInvalidInput
+		return errors.ErrInvalidInput
 	case http.StatusUnauthorized:
-		code = errors.ErrUnauthorized
+		return errors.ErrUnauthorized
 	case http.StatusForbidden:
-		code = errors.ErrForbidden
+		return errors.ErrForbidden
 	case http.StatusNotFound:
-		code = errors.ErrNotFound
+		return errors.ErrNotFound
 	case http.StatusConflict:
-		code = errors.ErrAlreadyExists
+		return errors.ErrAlreadyExists
+	case http.StatusPreconditionFailed:
+		return errors.ErrPreconditionFailed
 	case http.StatusRequestTimeout:
-		code = errors.ErrTimeout
+		return errors.ErrTimeout
 	case http.StatusTooManyRequests:
-		code = errors.ErrResourceExhausted
+		return errors.ErrResourceExhausted
 	case http.StatusServiceUnavailable:
-		code = errors.ErrLeaderNotAvailable
+		return errors.ErrLeaderNotAvailable
 	case http.StatusNotImplemented:
-		code = errors.ErrNotImplemented
+		return errors.ErrNotImplemented
 	default:
-		code = errors.ErrInternal
+		return errors.ErrInternal
 	}
-
-	return api.NewRemoteError("RESTClient", code, errResp.Error)
 }
 
 // TSWritePoint writes a single time series data point.

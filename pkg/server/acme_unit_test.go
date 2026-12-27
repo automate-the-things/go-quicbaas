@@ -79,7 +79,7 @@ func TestAcmeBaseURI_UsesSharedBindHost(t *testing.T) {
 func TestBuildACMEService_NotConfigured(t *testing.T) {
 	t.Run("nil ca adapter", func(t *testing.T) {
 		s := &Server{config: &config.Config{}}
-		svc, err := s.buildACMEService(nil)
+		svc, err := s.buildACMEService(nil, nil)
 		if err != nil || svc != nil {
 			t.Fatalf("want (nil, nil), got (%v, %v)", svc, err)
 		}
@@ -90,7 +90,7 @@ func TestBuildACMEService_NotConfigured(t *testing.T) {
 		adapter, _ := newCAServiceAdapter(ca)
 		s := &Server{config: &config.Config{}}
 		// xkmsCA and qrdbClient are nil, so the early guard returns (nil, nil).
-		svc, err := s.buildACMEService(adapter)
+		svc, err := s.buildACMEService(nil, adapter)
 		if err != nil || svc != nil {
 			t.Fatalf("want (nil, nil), got (%v, %v)", svc, err)
 		}

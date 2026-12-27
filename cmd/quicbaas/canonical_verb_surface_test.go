@@ -58,7 +58,6 @@ var canonicalInitOfficerVerbs = []string{"register", "list", "status"}
 var canonicalBarrierVerbs = []string{
 	"status",
 	"init",
-	"init-shamir",
 	"unseal",
 	"unseal-shares",
 	"seal",

@@ -21,6 +21,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // TestAdminManager_CheckPermission_LegacyDeniedNameStillDenies pins that an
@@ -29,7 +31,7 @@ import (
 // the old name never grants the renamed permission.
 func TestAdminManager_CheckPermission_LegacyDeniedNameStillDenies(t *testing.T) {
 	manager, _ := createTestAdminManager(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	// A stored record from before the rename, as it loads from storage.
 	var stored AdminAssignment
@@ -120,7 +122,7 @@ func TestAdminManager_CheckPermission_DenialWinsAcrossAssignments(t *testing.T) 
 				TargetResolver:       allowAllTargetResolver{},
 			})
 			require.NoError(t, err)
-			ctx := context.Background()
+			ctx := tenantctx.WithSystem(context.Background())
 			const user uint64 = 41010
 
 			_, err = manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{

@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
@@ -79,8 +79,8 @@ func testGRPCGracePeriodWorkflow(t *testing.T, ctx context.Context) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "Grace period integration test key",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		Tags: map[string]string{
@@ -199,8 +199,8 @@ func testRESTGracePeriodWorkflow(t *testing.T, ctx context.Context) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "REST grace period integration test key",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -289,8 +289,8 @@ func TestGracePeriodJobCancellation(t *testing.T) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "Grace period cancellation test key",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		Tags: map[string]string{
@@ -390,8 +390,8 @@ func TestMultipleGracePeriodRotations(t *testing.T) {
 	keyName := generateUniqueKeyName("multi-rotate-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -501,8 +501,8 @@ func TestGracePeriodWithEncryption(t *testing.T) {
 	keyName := generateUniqueKeyName("encrypt-grace-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}

@@ -116,7 +116,7 @@ func TestPolicyDocuments_StatusMapping(t *testing.T) {
 	}{
 		{documents.ErrUnavailable, http.StatusServiceUnavailable},
 		{fmt.Errorf("%w: admission/x", policy.ErrNotFound), http.StatusNotFound},
-		{policy.ErrStaleVersion, http.StatusConflict},
+		{policy.ErrStaleVersion, http.StatusPreconditionFailed},
 		{policy.ErrWrongTenant, http.StatusForbidden},
 		{policy.ErrTenantRequired, http.StatusBadRequest},
 		{policy.ErrUnknownKind, http.StatusBadRequest},
@@ -168,7 +168,12 @@ func TestPolicyDocuments_BadBody(t *testing.T) {
 	s := &Server{}
 	s.SetPolicyDocumentService(fake)
 	h := policyDocsRouter(s)
-	for _, body := range []string{`{"version":1,"spec":{},"bogus":1}`, `not json`, `{"spec":` + strings.Repeat(" ", policyDocumentMaxBody) + `{}}`} {
+	for _, body := range []string{`{"version":1,"spec":{},"bogus":1}`, `not json`, `{"spec":` + strings.Repeat(" ", policyDocumentMaxBody) + `{}}`,
+		// One valid value followed by anything is refused, not stored.
+		`{"version":1,"spec":{}}{"version":2,"spec":{}}`,
+		`{"version":1,"spec":{}} garbage`,
+		`{"version":1,"spec":{}}` + strings.Repeat(" ", policyDocumentMaxBody),
+	} {
 		rec := policyDocsDo(t, h, "acme", http.MethodPut, "/api/v1/policy-documents/admission/x", body)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	}

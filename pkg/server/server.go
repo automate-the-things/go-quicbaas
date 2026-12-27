@@ -27,6 +27,7 @@ import (
 	"time"
 
 	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -38,6 +39,7 @@ import (
 	dane "github.com/jeremyhahn/go-xkms/sdk/go/dane"
 	xkmsspiffe "github.com/jeremyhahn/go-xkms/sdk/go/spiffe"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
@@ -60,7 +62,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
+	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
@@ -113,10 +117,19 @@ type serverOptions struct {
 	// the factory's signed provenance of every image it pushes.
 	factoryProvenance *workerimage.Provenance
 
+	// servicePlane is the application-supplied launcher, grants and
+	// manifest keyring of the service plane (WithServicePlane). The node
+	// supplies the store.
+	servicePlane *service.ServicePlaneRuntime
+
 	// attestationTrustAnchors are the root certificates every attestation
 	// verification is anchored against. When empty, only the per-request
 	// anchors supplied in the verify options apply.
 	attestationTrustAnchors []*x509.Certificate
+
+	// attestationVerifier, when set, answers the attestation Verifier verbs
+	// (endorsements, reference values, AppraiseQuote) on every transport.
+	attestationVerifier service.AttestationVerifier
 
 	// hostModules are capability modules a downstream host (e.g.
 	// go-trusted-platform) mounts via WithModule. They are appended to the
@@ -124,6 +137,10 @@ type serverOptions struct {
 	// go-xkms's, so one node serves all three across gRPC, unix, REST and
 	// MCP under a single authorizer. See module_host.go.
 	hostModules []qrdbsdk.ServiceModule
+
+	// profiles are the engine profiles this server is composed with, in
+	// registration order. See WithProfile.
+	profiles []profile.Profile
 
 	// spiffeTrustDomain, when set by WithSPIFFETrustDomain, overrides
 	// iam.spiffe_trust_domain for this node.
@@ -222,6 +239,16 @@ func WithContainerAttestor(attestor service.ContainerAttestor) ServerOption {
 	return func(o *serverOptions) { o.containerAttestor = attestor }
 }
 
+// WithServicePlane supplies the service plane's launcher, its grants (one per
+// grant kind, or none for the node to build the five from its own CA, secrets,
+// registry and IAM) and the keyring that verifies service manifests. The node
+// keeps the services in the platform shard of go-qrdb, every write arbitrated
+// by cas.Writer. Until this is set, every Services() verb answers
+// service.ErrServicePlaneNotConfigured on every transport.
+func WithServicePlane(rt service.ServicePlaneRuntime) ServerOption {
+	return func(o *serverOptions) { o.servicePlane = &rt }
+}
+
 // WithMeasuredLaunch returns a ServerOption that fills the container
 // attestor seam with QuicBaaS's measured-launch runtime
 // (service.NewMeasuredLaunchRuntime): each launch is measured into the node
@@ -230,7 +257,9 @@ func WithContainerAttestor(attestor service.ContainerAttestor) ServerOption {
 // default deny — a verified image signature, verified provenance and a
 // listing in the signed cluster manifest, or an audited allow-unsigned
 // grant. The Verifier's appraisal, endorsements and cluster manifest are
-// read from the server's own attestation store. It and
+// read from the server's own attestation store. A composed service plane
+// (WithServicePlane) then starts every service container as a measured
+// launch. It and
 // WithContainerAttestor are exclusive: the server refuses to start with
 // both.
 func WithMeasuredLaunch(cfg service.MeasuredLaunchConfig) ServerOption {
@@ -255,6 +284,17 @@ func WithFactoryProvenance(p workerimage.Provenance) ServerOption {
 // verify options; these are the deployment-wide defaults.
 func WithAttestationTrustAnchors(anchors []*x509.Certificate) ServerOption {
 	return func(o *serverOptions) { o.attestationTrustAnchors = anchors }
+}
+
+// WithAttestationVerifier returns a ServerOption that registers the
+// attestation Verifier: endorsement and reference-values CRUD and quote
+// appraisal. The go-xkms Verifier is supplied through it.
+//
+// Once a verifier is registered, the Verifier verbs of
+// Security().Attestation() delegate to it on every transport. Until then,
+// or when v is nil, the in-tree appraisal answers.
+func WithAttestationVerifier(v service.AttestationVerifier) ServerOption {
+	return func(o *serverOptions) { o.attestationVerifier = v }
 }
 
 // WithBeforeJobRecovery sets a hook Start runs immediately before it
@@ -324,6 +364,9 @@ type Server struct {
 	// Embedding manager - provides vector embedding generation via configurable providers
 	embeddingManager *embedding.Manager
 	qrdbEmbeddingSvc qrdbservice.EmbeddingServicer
+	// go-qrdb RAG service composed over qrdbEmbeddingSvc and the node's
+	// per-(tenant, database) registry; nil when no embedding upstream resolves
+	qrdbRAGSvc qrdbservice.RAGServicer
 
 	// Ollama service - provides LLM embedding and model management via Ollama
 	ollamaService service.OllamaService
@@ -337,8 +380,15 @@ type Server struct {
 
 	// Object storage catalog components
 	catalogManager catalog.CatalogManager
-	backendManager catalog.BackendManager
-	workerManager  *catalog.WorkerManager
+	// catalogKV is the KV catalogManager's storage runs on. The state
+	// backend keeps its locks in it (lifecycle_statebackend.go), so that a
+	// state write's catalog transaction can be conditional on its lock.
+	catalogKV catalog.KV
+	// stateBackendGate admits state backend requests until
+	// stopCatalogManager closes it.
+	stateBackendGate stateBackendGate
+	backendManager   catalog.BackendManager
+	workerManager    *catalog.WorkerManager
 
 	// Certificate Authority - manages TLS certificate issuance
 	xkmsCA xkmssdk.TrustedCA
@@ -347,6 +397,10 @@ type Server struct {
 	// at startService() time. Keeping a reference allows UpdateCA() to swap
 	// the backing CA post-start without rebuilding the service.
 	caAdapter *caServiceAdapter
+	// serviceGrantIssuers keeps, by issuer ID, every CA the service plane's
+	// grants signed with, so a revoke after UpdateCA reaches the issuer.
+	serviceGrantIssuers     *serviceGrantIssuers
+	serviceGrantIssuersOnce sync.Once
 	// caWired is set once startService passes caAdapter to the service
 	// builder with WithCAService. UpdateCA reads it: an adapter that was
 	// never wired serves no certificate operation, so swapping its CA would
@@ -401,6 +455,9 @@ type Server struct {
 	// the inbox's ListByTenant) for the account_error alert — a pooled
 	// credential whose last refresh failed.
 	orchAccountStore orchestration.AccountStore
+
+	// startedProfiles is the engine profiles whose start was tried, in order.
+	startedProfiles []profile.Profile
 
 	// orchAgentDirectory is the tenant AI agent catalog startOrchestration
 	// built: every slot's Agent or pool resolves against it. Nil when
@@ -474,9 +531,23 @@ type Server struct {
 	// started by startOrchestration and stopped at shutdown.
 	orchSweeps *orchestrationSweeps
 
+	// orchSweepStarting, when set, is called with the sweeper just before
+	// its goroutine starts. Tests set it to see what the first sweep sees.
+	orchSweepStarting func(sweeper jobSweeper)
+
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
+	// servicePlaneRecovery settles abandoned service claims, stopped at
+	// shutdown.
+	servicePlaneRecovery *orchestrationSweeps
+	// serviceVolumes releases the locks of the node launcher's volume
+	// runtime, closed at shutdown; nil when the launcher attaches no volumes.
+	serviceVolumes io.Closer
+
+	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
+	// requests whose grace window has ended, stopped at shutdown.
+	gdprDeletionSweep *orchestrationSweeps
 
 	// sdlcLabelSweeps is the SDLC module's forge-label reconciliation
 	// goroutine, started by startSDLC and stopped before the module detaches.
@@ -555,6 +626,16 @@ type Server struct {
 	// operatorListenerCAFile is the CA file the operator configured for that
 	// certificate, empty when none.
 	operatorListenerCAFile string
+
+	// clientTrustAnchors is the operator's security.tls_ca_file set, loaded
+	// once by initializeCA. The handshake and the client-certificate
+	// authenticators share it; nil when no tls_ca_file is configured.
+	clientTrustAnchors *clientTrustAnchors
+
+	// tlsCAFileDefaulted is true once initializeCA filled an empty
+	// security.tls_ca_file with defaultTLSCAFile(). Only then is that file the
+	// server's own chain; an operator may configure the same path.
+	tlsCAFileDefaulted bool
 
 	// dataPlaneBarrier is the concrete StorageBarrier used to encrypt the
 	// data-plane stores (KV, time-series, vector). Set during startService()
@@ -768,6 +849,15 @@ type Server struct {
 	// revocable by the same RevokeLease. Nil until startDynamicSecrets runs.
 	leaseManager lease.LeaseManager
 
+	// stopTenantLeaseReaper stops the per-tenant lease expiry pass that
+	// startDynamicSecrets runs beside the lease manager's own loop.
+	stopTenantLeaseReaper func()
+
+	// dynamicCredentialLeases checks a generated credential's lease on every
+	// credential:// read of it. Nil until startDynamicSecrets runs, and a
+	// dynamic credential read is refused while it is nil.
+	dynamicCredentialLeases service.DynamicCredentialLeaseValidator
+
 	// generatorRegistry holds the dynamic secrets credential generators.
 	// Nil until startDynamicSecrets runs.
 	generatorRegistry *credentials.GeneratorRegistry
@@ -804,8 +894,11 @@ type Server struct {
 	// serving that failure until restart.
 	moduleREST   *restapi.Server
 	moduleRESTMu sync.Mutex
-	moduleMCP    *mcpapi.Server
-	moduleMCPMu  sync.Mutex
+	// restCAMu serialises installing the CA on the REST servers
+	// (syncRESTCA).
+	restCAMu    sync.Mutex
+	moduleMCP   *mcpapi.Server
+	moduleMCPMu sync.Mutex
 
 	// Health checking
 	health *HealthChecker
@@ -818,6 +911,14 @@ type Server struct {
 	// Each shard gets its own embedded-transport SDK client on first access.
 	qrdbClient *ShardedClient
 
+	// clusterClientCAs caches the cluster members' published platform CA
+	// bundles the listeners trust as client CAs (cluster_client_cas.go).
+	clusterClientCAs clusterClientCACache
+
+	// nodeLinkCredential caches the client credential this server dials a
+	// fleet node's runtime link with (node_link_credential.go).
+	nodeLinkCredential nodeLinkCredentialCache
+
 	// Embedded agent state — non-nil when the in-process agent runtime is
 	// running. Initialized by startEmbeddedFleetNode; cleaned up by
 	// stopEmbeddedFleetNode during graceful shutdown.
@@ -829,14 +930,14 @@ type Server struct {
 	// are the ones the concluded-workspace sweep consults.
 	sessionWorkspaces *orchestration.WorkspaceManager
 
-	// embeddedDialerRegistry maps FleetNode.Host → bufconn dialer
+	// embeddedDialerRegistry maps FleetNode.Host → in-memory listener
 	// for embedded agents. The remote backend pool consults this registry
 	// before attempting a real TCP dial.
 	embeddedDialerRegistry *EmbeddedDialerRegistry
 
-	// embeddedBackendDialers caches per-agent ConnDialer closures keyed by
+	// embeddedBackendDialers caches per-agent in-memory listeners keyed by
 	// agentID. Used internally by installEmbeddedBackendDialer.
-	embeddedBackendDialers map[string]func(context.Context, string) (*ggrpc.ClientConn, error)
+	embeddedBackendDialers map[string]*bufconn.Listener
 
 	// Shutdown coordination
 	shutdownChan chan struct{}
@@ -897,10 +998,45 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	// list of contributed permissions.
 	quicbaaspermission.Register()
 
+	// The bootstrap guard runs here, not only in the daemon's start-up
+	// validation: a host that loads a config and builds the server directly
+	// must not reach first boot with a configured seed that is refused
+	// (#3736). The block is empty unless the operator configured it.
+	if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust); err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.NewServer",
+			Err:  err,
+		}
+	}
+
+	// The switch is checked here for the same reason: a host that builds the
+	// server directly is refused too when this build has no plugin host.
+	if cfg.PluginHost.Enabled {
+		if err := pluginhost.Require(); err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "server.NewServer",
+				Err:  fmt.Errorf("plugin_host.enabled: %w", err),
+			}
+		}
+	}
+
 	// Apply functional options
 	var options serverOptions
 	for _, opt := range opts {
 		opt(&options)
+	}
+
+	if err := profile.Validate(options.profiles); err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.NewServer",
+			Err:  err,
+		}
+	}
+	for _, p := range options.profiles {
+		options.hostModules = append(options.hostModules, p.Modules()...)
 	}
 
 	// Validate host-supplied capability modules (WithModule) before anything
@@ -953,6 +1089,9 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	log.Info("Initializing QuicBaaS server")
 	log.Infof("Version: %s", version.Short())
 	log.Infof("Node ID: %d", cfg.Raft.NodeID)
+	if cfg.PluginHost.Enabled {
+		log.Warn("plugin_host.enabled is set, but this build serves no plugin channel yet")
+	}
 
 	// Validate FIPS mode if enabled
 	if cfg.Security.FIPSMode {
@@ -1072,6 +1211,18 @@ func (s *Server) validateServerMode() error {
 // All components are started synchronously in the following order:
 // Storage -> Barrier -> TimeSeriesStorage -> Indexes -> KMS -> Secrets -> Vector -> TimeSeries -> RAG -> Embedding -> Catalog -> Backup -> Service -> Messaging -> gRPC -> REST -> MCP.
 func (s *Server) initialize() error {
+	// The effective bootstrap block is checked again here, before storage
+	// or first boot: NewServer checked the block it was given, but the
+	// config stays mutable through GetConfig, so a seed a host set after
+	// construction must be refused too.
+	if err := seedguard.CheckStartup(s.config.Bootstrap.Seed, s.config.Bootstrap.SeedTrust); err != nil {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.initialize",
+			Err:  err,
+		}
+	}
+
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()
@@ -1201,10 +1352,8 @@ func (s *Server) initialize() error {
 		return err
 	}
 
-	// Initialize Secrets if enabled
-	if err := s.startSecrets(); err != nil {
-		return err
-	}
+	// The secrets manager starts inside startService, once the node's client
+	// exists: secrets live only on the node.
 
 	// Initialize Vector service (uses pre-created storage)
 	if err := s.startVector(); err != nil {
@@ -1429,6 +1578,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the SDLC module first, so its registered seams answer
 		// unavailable before the stores beneath them go away.
 		s.stopSDLC()
+		s.stopProfiles()
 
 		// The task-source poller creates tasks through the facade and the
 		// dispatcher starts jobs through it; stop both before the facade and
@@ -1440,6 +1590,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// from go away.
 		s.stopOrchestrationSweeps()
 		s.stopWorkspaceSweep()
+		s.stopGDPRDeletionSweep()
+		s.stopServicePlaneRecovery()
+		if err := s.closeServiceVolumes(); err != nil {
+			errs = append(errs, err)
+			s.logger.WithError(err).Error("Failed to close the service volume runtime")
+		}
 
 		// Nothing starts new jobs from here on, so the running ones can be
 		// drained: they get a bounded window to conclude while the stores
@@ -2089,6 +2245,13 @@ func (s *Server) takeQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 	return sink
 }
 
+// GetQRDBRAGServicer returns the go-qrdb RAG service the node serves, built
+// over its go-qrdb embedding service, or nil when vector support is not
+// compiled or no embedding upstream resolves.
+func (s *Server) GetQRDBRAGServicer() qrdbservice.RAGServicer {
+	return s.qrdbRAGSvc
+}
+
 // GetWatchBridge returns the WatchBridge (nil if not enabled).
 func (s *Server) GetWatchBridge() *watchbridge.WatchBridge {
 	return s.watchBridge
@@ -2101,12 +2264,12 @@ func (s *Server) GetBackupManager() *backup.BackupManager {
 
 // CA returns the Certificate Authority (nil if TLS is disabled).
 func (s *Server) CA() xkmssdk.TrustedCA {
-	return s.xkmsCA
+	return s.clientCASnapshot().ca
 }
 
 // GetCertificateAuthority returns the CA (nil if TLS is disabled).
 func (s *Server) GetCertificateAuthority() xkmssdk.TrustedCA {
-	return s.xkmsCA
+	return s.clientCASnapshot().ca
 }
 
 // UpdateCA replaces the Certificate Authority used by the QuicBaaS
@@ -2115,6 +2278,16 @@ func (s *Server) GetCertificateAuthority() xkmssdk.TrustedCA {
 // takes effect. Returns UpdateCANotReadyError until startService has wired the
 // CA adapter into the certificate service, which it never does for a server
 // with TLS disabled and no external CA. Passing nil is a no-op.
+//
+// In cluster mode it returns once the replicated store holds the new CA's
+// bundle as this member's, so no peer reads the replaced CA after it
+// returns; when the store does not take it in time the CA stays adopted,
+// the write goes on in the background and an error is returned.
+//
+// On a node whose service plane grants are built, a CA whose key the grants
+// cannot verify (ML-DSA) is refused here with *ServiceGrantCAKeyError and the
+// current CA kept, so no grant fails later for it. A node whose grants were
+// never built adopts any CA.
 func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 	if ca == nil {
 		return nil
@@ -2122,9 +2295,25 @@ func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 	if s.caAdapter == nil || !s.caWired.Load() {
 		return UpdateCANotReadyError{}
 	}
+	// The set is read through its sync.Once: a bare read of the field would
+	// race with the plane building its grants. An empty set is inert.
+	if s.serviceGrantIssuerSet().attached() {
+		if err := serviceGrantKeySupported(ca.Public()); err != nil {
+			return err
+		}
+	}
 	s.adoptCA(ca)
-	return nil
+	// Node links verified only under the replaced CA are closed now.
+	s.notifyNodeLinkTrustChange()
+	if resyncRESTCA != nil {
+		resyncRESTCA(s)
+	}
+	return s.publishAdoptedCA()
 }
+
+// resyncRESTCA, set in builds with the REST server, installs the current CA
+// on the REST servers the node holds (syncRESTCA). Nil without REST.
+var resyncRESTCA func(*Server)
 
 // GetQRDBClient returns the sharded qrdb client (nil if not initialized).
 // Use ForShard(shardID) on the returned client to obtain a per-shard SDK client.
@@ -2368,6 +2557,10 @@ const (
 	startupBeforeRecoverJobs = "before_recover_jobs"
 	startupRecoverJobs       = "recover_jobs"
 	startupTaskDispatcher    = "task_dispatcher"
+
+	// The two profile steps carry the profile's name after a colon.
+	startupRegisterProfile = "register_profile"
+	startupProfile         = "profile"
 )
 
 // orchestrationStartup is the orchestration plane's startup, in order.
@@ -2386,6 +2579,8 @@ const (
 //   - The SDLC module's RUNTIME follows the engine, because its hooks and
 //     runner are built over the engine's services, and its backstop sweepers
 //     dispatch jobs — so it follows the embedded agent too.
+//   - An engine profile (WithProfile) registers and starts at the same two
+//     points as the SDLC module, for the same reasons.
 //   - Interrupted jobs are recovered once every module's hooks and every
 //     executing host are in place. The WithBeforeJobRecovery hook runs just
 //     before, so an embedder's agent backends are registered before a
@@ -2405,9 +2600,16 @@ func (s *Server) orchestrationStartup() []startupStep {
 		}
 	}
 	add(s.config.SDLC.Enabled, startupRegisterSDLC, registerSDLCModule)
+	profiles := s.enabledProfiles()
+	for _, p := range profiles {
+		add(true, startupRegisterProfile+":"+p.Name(), func() error { return profile.Register(p.Name(), p.Registrations()) })
+	}
 	add(s.config.Orchestration.Enabled, startupOrchestration, s.startOrchestration)
 	add(s.config.Server.EmbeddedFleetNode.Enabled, startupEmbeddedFleetNode, s.startEmbeddedFleetNode)
 	add(s.config.SDLC.Enabled, startupSDLC, s.startSDLC)
+	for _, p := range profiles {
+		add(true, startupProfile+":"+p.Name(), func() error { return s.startProfile(context.Background(), p) })
+	}
 	add(s.config.Orchestration.Enabled && s.opts.beforeJobRecovery != nil, startupBeforeRecoverJobs, func() error {
 		return s.opts.beforeJobRecovery(s)
 	})

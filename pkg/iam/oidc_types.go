@@ -455,12 +455,18 @@ type Claims struct {
 	// AuthMethod is the authentication method used
 	AuthMethod string `json:"auth_method,omitempty"`
 
-	// AMR is the Authentication Methods References (RFC 8176).
-	// Examples: ["webauthn","hwk"], ["smartcard","mfa"]
+	// AMR is the Authentication Methods References (RFC 8176) an access
+	// token carries. Only the access token of an mTLS service-account login
+	// (TokenService.IssueServiceAccountTokens) sets it, to the
+	// ServiceAccountAMR value, since that grant issues no ID token; every
+	// other access token, renewed ones included, leaves it empty and omits
+	// it. It is kept here so ValidateAccessToken decodes that evidence.
 	AMR []string `json:"amr,omitempty"`
 
-	// ACR is the Authentication Context Class Reference.
-	// For hardware-attested logins: "urn:quicbaas:auth:hardware-attested"
+	// ACR is the Authentication Context Class Reference. No access token
+	// carries it: it is set only on a hardware-attested login's ID token
+	// (IDTokenClaims.ACR). It is kept so existing consumers still compile,
+	// and decodes empty.
 	ACR string `json:"acr,omitempty"`
 
 	// AttestAAGUID is the hex-encoded FIDO2 authenticator model identifier of
@@ -488,6 +494,11 @@ type Claims struct {
 	// proof-of-possession key (DPoP jkt or mTLS x5t#S256). When set, the token
 	// is sender-constrained: a presenter must prove possession of the bound key.
 	Confirmation *ConfirmationClaim `json:"cnf,omitempty"`
+
+	// RevocationGeneration, when set, is the account revocation generation
+	// the stored token record is stamped with (see Token.RevocationGeneration).
+	// It is never a JWT claim; nil lets the token service read the current one.
+	RevocationGeneration *uint64 `json:"-"`
 }
 
 // IDTokenClaims represents OpenID Connect ID token claims.
@@ -539,10 +550,22 @@ type IDTokenClaims struct {
 
 	// AMR is the Authentication Methods References (RFC 8176).
 	// Examples: ["webauthn","hwk"], ["smartcard","mfa"]
+	// It is set on the ID token of every login TokenService.IssueHardwareTokens
+	// issues (the PIV/mTLS and passkey logins), attested or not, and names
+	// what was proven: an unattested PIV login the operator admitted through
+	// iam.piv_login.allow_unattested reports ["mtls"], an attested one
+	// ["smartcard","mfa"]. Every other ID token omits it (omitempty). The
+	// access token of an mTLS service-account login
+	// (TokenService.IssueServiceAccountTokens) carries the ServiceAccountAMR
+	// value, since that grant issues no ID token; every other access token,
+	// renewed ones included, omits it.
 	AMR []string `json:"amr,omitempty"`
 
 	// ACR is the Authentication Context Class Reference.
-	// For hardware-attested logins: "urn:quicbaas:auth:hardware-attested"
+	// It is set only on the ID token of a hardware-attested login
+	// (TokenService.IssueHardwareTokens), where it is ACRHardwareAttested
+	// ("urn:quicbaas:auth:hardware-attested"). Every other ID token omits it
+	// (omitempty), and no access token carries it, renewed ones included.
 	ACR string `json:"acr,omitempty"`
 
 	// AttestAAGUID is the FIDO2 authenticator AAGUID in hex string form (WebAuthn logins only).

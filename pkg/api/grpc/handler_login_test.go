@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -46,6 +47,7 @@ type fakeLoginClient struct {
 	finishReq     qrdbtransport.FinishLoginRequest
 	finishResp    *qrdbtransport.FinishLoginResponse
 	finishInvoked bool
+	finishTLS     *tls.ConnectionState
 }
 
 func (f *fakeLoginClient) ResolveIdentity(_ context.Context, _ string) (*qrdbtransport.Identity, error) {
@@ -56,9 +58,10 @@ func (f *fakeLoginClient) BeginLogin(_ context.Context, _ qrdbtransport.BeginLog
 	return &qrdbtransport.BeginLoginResponse{SessionID: "s1", ExpiresAt: time.Now().Add(time.Minute)}, nil
 }
 
-func (f *fakeLoginClient) FinishLogin(_ context.Context, req qrdbtransport.FinishLoginRequest) (*qrdbtransport.FinishLoginResponse, error) {
+func (f *fakeLoginClient) FinishLogin(ctx context.Context, req qrdbtransport.FinishLoginRequest) (*qrdbtransport.FinishLoginResponse, error) {
 	f.finishInvoked = true
 	f.finishReq = req
+	f.finishTLS = qrdbauth.TLSStateFromContext(ctx)
 	return f.finishResp, nil
 }
 
@@ -168,6 +171,36 @@ func TestLoginServer_FinishLogin_MTLS_PeerCertWins(t *testing.T) {
 	}
 	if resp.GetBearer() != "ok" || resp.GetIdentity().GetSubject() != "grpc-user" {
 		t.Fatalf("unexpected response: %+v", resp)
+	}
+}
+
+// TestLoginServer_FinishLogin_MTLS_BindsVerifiedTLSState asserts the gRPC
+// handler binds the verified TLS connection state into the context the login
+// client sees, so the node can check the handshake itself.
+func TestLoginServer_FinishLogin_MTLS_BindsVerifiedTLSState(t *testing.T) {
+	cert := grpcTestCert(t)
+
+	fake := &fakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{
+		Bearer:    "ok",
+		Identity:  &qrdbtransport.Identity{Subject: "grpc-user", TenantID: "t1"},
+		ExpiresAt: time.Now().Add(time.Minute),
+	}}
+	srv := newGRPCLoginServer(fake)
+
+	if _, err := srv.FinishLogin(mtlsPeerContext(cert), &pb.FinishLoginRequest{
+		Type: string(qrdbtransport.FactorTypeMTLS),
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !fake.finishInvoked {
+		t.Fatal("login client was not reached")
+	}
+	if fake.finishTLS == nil {
+		t.Fatal("verified TLS state must be bound for an mtls login")
+	}
+	if len(fake.finishTLS.VerifiedChains) == 0 || len(fake.finishTLS.VerifiedChains[0]) == 0 ||
+		fake.finishTLS.VerifiedChains[0][0] != cert {
+		t.Fatalf("bound TLS state does not carry the verified chain: %+v", fake.finishTLS.VerifiedChains)
 	}
 }
 

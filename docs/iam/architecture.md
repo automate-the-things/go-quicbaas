@@ -95,10 +95,10 @@ user is bound to.
 ### WebAuthn/FIDO2
 
 The relying party, its ceremonies and credential stores are go-xkms's:
-[WebAuthn Relying Party — Architecture](../../../go-xkms/docs/webauthn/architecture.md).
+[WebAuthn Relying Party — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md).
 QuicBaaS mounts it per tenant (each tenant has its own RP id and origins) and
 records each registered credential as a factor in go-qrdb's auth-factor store
-([Authentication Factors — Architecture](../../../go-qrdb/docs/auth-factors/architecture.md)).
+([Authentication Factors — Architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth-factors/architecture.md)).
 
 ### OAuth2/OIDC
 
@@ -148,8 +148,8 @@ Authorization is go-qrdb's. Every decision goes to the embedded node's
 `node.RBAC().Authorize` (`pkg/server/pep_rbac_authorizer.go`), and ABAC
 policies are installed through go-qrdb's live-reload seam. The tenant is the
 subject's OU. For the decision model, tenant scoping and the policy schema, see
-[ABAC Authorization Decorator](../../../go-qrdb/docs/auth/abac.md) and
-[Identity and RBAC — Architecture](../../../go-qrdb/docs/identity-rbac/architecture.md).
+[ABAC Authorization Decorator](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md) and
+[Identity and RBAC — Architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/architecture.md).
 
 **Departures.** QuicBaaS still owns two parts of this path. The policy store
 is being removed with the rest of QuicBaaS's own policy storage (SPEC `iam`
@@ -164,6 +164,15 @@ row); policy distribution through the PEP has no clean-up row yet.
   `pkg/api/grpc/server_pep.go`): `Check` and `CheckBatch` forward to the
   authorizer above; `Subscribe` streams a snapshot plus polled changes from
   the QuicBaaS policy store to external enforcement points.
+- **Allow attribution.** An allow from `Check` names the ABAC policy and rule
+  that granted it (`matched_policy`, `matched_rule`). The caller is the
+  authenticated identity of the request, never the subject the check names.
+  A caller sees the names only of its own tenant's policies; a system-tenant
+  caller sees every name. A grant by a policy of another tenant, the system
+  tenant's platform-wide policies included, is reported as
+  `(system tenant policy)` or `(another tenant's policy)` with no rule name,
+  and the reason names no policy; so is every grant when the request carries
+  no authenticated caller bound to a tenant. An RBAC grant names no policy.
 
 Policy simulation (`pkg/server/abac_simulator.go`) runs a candidate policy
 through go-qrdb's ABAC decorator over a deny-all base.
@@ -480,7 +489,6 @@ Admin operations are available via all protocols:
 |----------|---------------|
 | REST API | `pkg/api/rest/iam_admin.go` |
 | gRPC | `pkg/api/grpc/server_iam.go` |
-| QUIC | `pkg/api/quic/handler_iam_admin.go` |
 | MCP | `pkg/api/mcp/tools_iam_admin.go` |
 | CLI | `cmd/quicbaas/iam_admin.go` |
 
@@ -542,8 +550,8 @@ behind. A node with no invite store refuses pending creates as unavailable.
 in-process, or when the issuer is an IP literal.
 
 The tenant and the user of an invitation come from the authenticated
-principal and the invite record, never from a request body (owner ruling 133,
-go-quicbaas#1832, #1836). The invite is created in the tenant the caller is
+principal and the invite record, never from a request body (#1832,
+#1836). The invite is created in the tenant the caller is
 authenticated in. Over gRPC, a `tenant_id` field that names another tenant is
 refused. Over REST, the URL tenant must be the caller's own (the system
 administrator's IAM routes act in the tenant the URL names), and a
@@ -619,26 +627,35 @@ Service accounts (non-human identities) authenticate via **mTLS with a bound acc
 
 #### Register a Service Account with Self-Signed TLS
 
+Registration does not accept a certificate. Register the client first:
+
 ```bash
-quicbaas oauth2 client register \
-  --client-name "my-app" \
-  --auth-method self_signed_tls_client_auth \
-  --cert-pem /path/to/client.crt \
-  --key-pem /path/to/client.key
+quicbaas oauth2 client register --tenant acme --name "my-app"
 ```
 
-Returns:
+Then compute the thumbprint of the certificate, and set the authentication
+method and the thumbprint in one update:
+
+```bash
+THUMBPRINT=$(openssl x509 -in /path/to/client.crt -outform DER \
+  | openssl dgst -sha256 -binary | basenc --base64url | tr -d '=')
+
+curl -X PUT https://quicbaas.example.com/api/v1/tenants/acme/apps/app_acme_ABC123 \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"token_endpoint_auth_method\": \"self_signed_tls_client_auth\", \"mtls_cert_thumbprint\": \"$THUMBPRINT\"}"
+```
+
+The response is the application. It contains:
 ```json
 {
-  "client_id": "svc_abc123xyz",
-  "auth_method": "self_signed_tls_client_auth",
-  "cnf": {
-    "x5t#S256": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
-  }
+  "client_id": "app_acme_ABC123",
+  "token_endpoint_auth_method": "self_signed_tls_client_auth",
+  "mtls_cert_thumbprint": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
 }
 ```
 
-The `cnf.x5t#S256` is the SHA-256 thumbprint of the certificate (RFC 8705 §3.1). Every mTLS connection must present this certificate.
+`mtls_cert_thumbprint` is the unpadded base64url SHA-256 thumbprint of the certificate. Access tokens carry it as `cnf.x5t#S256` (RFC 8705 §3.1). Every mTLS connection must present this certificate.
 
 #### Known limits
 
@@ -656,11 +673,11 @@ The `cnf.x5t#S256` is the SHA-256 thumbprint of the certificate (RFC 8705 §3.1)
 The client application establishes a TLS connection and requests a token:
 
 ```bash
-curl -X POST https://quicbaas.example.com/oauth2/token \
+curl -X POST https://quicbaas.example.com/oauth2/token-mtls \
   --cert /path/to/client.crt \
   --key /path/to/client.key \
   --cacert /path/to/ca.crt \
-  -d "grant_type=client_credentials&client_id=svc_abc123xyz"
+  -d "grant_type=client_credentials&client_id=app_acme_ABC123"
 ```
 
 The server validates:
@@ -673,10 +690,7 @@ Returns:
 {
   "access_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEiLCJ...",
   "token_type": "Bearer",
-  "expires_in": 3600,
-  "cnf": {
-    "x5t#S256": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
-  }
+  "expires_in": 3600
 }
 ```
 
@@ -687,8 +701,8 @@ The token's `cnf` claim is bound to the certificate. Token theft is useless with
 #### FIDO2 / WebAuthn Attestation
 
 Attestation formats, trust paths and the verification rules are go-xkms's:
-[WebAuthn — Engineering](../../../go-xkms/docs/webauthn/engineering.md),
-[Attestation Verifier — Architecture](../../../go-xkms/docs/attestation-verifier/architecture.md).
+[WebAuthn — Engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md),
+[Attestation Verifier — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-verifier/architecture.md).
 QuicBaaS sets the policy with `iam.webauthn.attestation_preference` and
 `iam.webauthn.attestation_roots_file`, and admits authenticator models with
 `iam.aaguid.mode` (`enforce`, the default, or `log_only`) and
@@ -709,8 +723,8 @@ to bind.) Both writes are required and serve different lookups:
 | PIV cert thumbprint | user-side thumbprint index | the REST PIV login handler's user resolution |
 
 The mtls factor, its credential key and the SPKI thumbprint are go-qrdb's:
-[Firstboot — Architecture](../../../go-qrdb/docs/firstboot/architecture.md#admin-credential-paths),
-[Identity and RBAC — Architecture](../../../go-qrdb/docs/identity-rbac/architecture.md#the-canonical-login-key).
+[Firstboot — Architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/firstboot/architecture.md#admin-credential-paths),
+[Identity and RBAC — Architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/architecture.md#the-canonical-login-key).
 
 The enrollment happens **before** the binding is persisted. A failure to enroll
 therefore leaves nothing written and the operator sees a clean no-op, rather than
@@ -723,13 +737,17 @@ is already enrolled to a *different* user fails closed.
 A service account's client certificate is classified by the root it chains to:
 `iam.mtls.tpm_ek_roots_file` (TPM Endorsement Key roots; the token gets
 `amr: ["mtls","hwk"]` and `attest_method: "tpm"`) or `iam.mtls.xkey_roots_file`
-(xkey-issued roots; `attest_method: "xkey"`). `iam.mtls.tls_client_auth_ca_file`
-is the CA pool for `tls_client_auth` clients (RFC 8705 §2.1). TPM evidence
-itself is go-xkms's: [TPM 2.0 — Architecture](../../../go-xkms/docs/tpm2/architecture.md).
+(xkey-issued roots; `attest_method: "xkey"`). `tls_client_auth` clients
+(RFC 8705 §2.1) chain to `security.tls_ca_file`, the same anchor set the TLS
+handshake verifies against. TPM evidence
+itself is go-xkms's: [TPM 2.0 — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/architecture.md).
 
 ### id_token Claims
 
-When a user authenticates, QuicBaaS issues an `id_token` (JWT) with the following claims:
+When a user authenticates, QuicBaaS issues an `id_token` (JWT). The example
+below is the ID token of a hardware-attested login. An unattested PIV login
+(`iam.piv_login.allow_unattested`) reports `amr: ["mtls"]` and no `acr`; other
+ID tokens omit `acr`, `amr` and the attestation claims.
 
 ```json
 {
@@ -738,7 +756,7 @@ When a user authenticates, QuicBaaS issues an `id_token` (JWT) with the followin
   "aud": "client_id_xyz",
   "iat": 1234567890,
   "exp": 1234571490,
-  "acr": "urn:mace:incommon:iap:silver",
+  "acr": "urn:quicbaas:auth:hardware-attested",
   "amr": ["webauthn", "hwk"],
   "attest_method": "webauthn",
   "attest_aaguid": "00000000-0000-0000-0000-000000000000"
@@ -747,7 +765,7 @@ When a user authenticates, QuicBaaS issues an `id_token` (JWT) with the followin
 
 | Claim | Meaning |
 |---|---|
-| `acr` | Authentication Context Class Reference (NIST AAL level) |
+| `acr` | Authentication Context Class Reference; `urn:quicbaas:auth:hardware-attested` on a hardware-attested login, otherwise absent |
 | `amr` | Authentication Methods References: `webauthn`, `smartcard`, `mtls`, `hwk` (hardware key), `mfa` (multi-factor) |
 | `attest_method` | `webauthn`, `tpm`, `xkey`, or `manual` |
 | `attest_aaguid` | FIDO2 authenticator GUID (for WebAuthn only) |
@@ -817,12 +835,10 @@ iam:
     mode: enforce                 # enforce | log_only
     allowlist_file: /etc/quicbaas/aaguid-allowlist.json
   piv_login:
-    enabled: false
-    ca_file: ""
+    enabled: false                # certs chain to security.tls_ca_file
     attestation_ca_file: ""       # vendor PIV attestation root
     allow_unattested: false
-  mtls:
-    tls_client_auth_ca_file: ""
+  mtls:                           # tls_client_auth trusts security.tls_ca_file
     tpm_ek_roots_file: ""
     xkey_roots_file: ""
 ```
@@ -838,16 +854,25 @@ The WebAuthn ceremony policy keys (`assurance`, `resident_key_requirement`,
 > `Origin` header). In the stock dev setup (`server.host: 127.0.0.1`, REST port
 > 18080) this yields `rp_id: localhost` and `rp_origins: [https://localhost:18080]`
 > — loopback IPs are canonicalised to `localhost` because a WebAuthn RP ID must
-> be a domain, not an IP literal. If `server.host` is an explicit routable IP
-> literal and no explicit `rp_id` is set, WebAuthn initialisation fails closed
-> with a clear validation error. Explicit `rp_id` / `rp_origins` always win.
+> be a domain, not an IP literal.
+>
+> **A node reached by IP address needs an explicit `rp_id`.** If `server.host`
+> is a routable IP literal (an address such as `192.0.2.50`, or an IPv6
+> address other than `::` / `::1`) and `iam.webauthn.rp_id` is not set,
+> configuration validation refuses the configuration at load, before any
+> listener starts, with an error on `iam.webauthn.rp_id`. A browser rejects
+> an IP address as an RP ID, so the derived default could only fail at
+> login. Set `rp_id` to the domain name clients use to reach the node, and
+> `rp_origins` to its origin (for example `rp_id: pilot.example.lan`,
+> `rp_origins: ["https://pilot.example.lan:18080"]`), or set `server.host`
+> to a hostname. Explicit `rp_id` / `rp_origins` always win.
 
 ### Troubleshooting
 
 | Issue | Cause | Solution |
 |---|---|---|
 | "Authenticator not allowed" | AAGUID is not in allowlist | Add the device AAGUID to the file named by `iam.aaguid.allowlist_file` |
-| "Certificate verification failed" | mTLS client cert not enrolled | Re-register the service account with `quicbaas oauth2 client register` |
+| "Certificate verification failed" | mTLS client cert not enrolled | Pin the certificate with `quicbaas oauth2 client pin-cert <client-id> --cert-pem <file>` |
 | "Token bound to wrong credential" | `cnf.x5t#S256` mismatch | Ensure client always presents the enrolled certificate; check cert renewal |
 | "Challenge expired" | WebAuthn ceremony took >60s | Increase `iam.webauthn.timeout` or prompt user to retry |
 | `auth login` returns bare `UNAUTHORIZED` at begin | Login sent no tenant scope; the per-tenant WebAuthn relying party fails closed | Pass `--tenant <id>` (defaults to `system`) |
@@ -888,7 +913,7 @@ func keysHandler(w http.ResponseWriter, r *http.Request) {
 
 The guard reads the token from `Authorization: Bearer` or `Authorization: DPoP`. It verifies the signature against the issuer's JWKS and checks `iss`, `aud`, `exp` and the `at+jwt` type. It then verifies the DPoP proof of a DPoP-bound token against the request's method and URL and, through its ath claim, against the presented access token (RFC 9449 §4.3), requires the client certificate an mTLS-bound token names (`cnf` `x5t#S256`, RFC 8705, the binding a PIV or device-certificate login carries), and requires the route's permission among the token's granted scopes. It then runs the liveness check the validator's mode asks for, and last asks go-qrdb for the permission in the token's tenant: first `Options.RBAC`, go-qrdb's undecorated RBAC authorizer, then `Options.Authorizer`, that RBAC with its ABAC policies. Both see the token's complete principal: its subject, tenant, roles, scope and authentication claims (`auth_method`, `attest_method`, `attest_level`, `attest_aaguid`, `amr`, as `Identity.Metadata`). Admission needs both, so an ABAC policy that denies the request refuses it even when the scope was granted, and an ABAC allow cannot lift RBAC's SO deny-list for cryptographic operations or its tenant scope rules (in go-qrdb a matched ABAC allow never reaches the inner RBAC, which is why the guard asks RBAC directly). An ABAC condition on a claim's absence (`notexists`) or an `unless` exemption is judged on the claims the token carries. This holds for a token that carries no authentication claim at all, such as a `client_credentials` token. The guard always adds its own `auth_source` = `platform_token` mark to both `Identity.Metadata` and `Identity.Attributes` (the user-attribute namespace, `subject.user_attrs`), so go-qrdb never sees an empty attribute set, which it would treat as holding every attribute, and a condition on a missing user attribute is judged absent too. The token's scope bounds every grant: the guard refuses a permission outside it with 403 `insufficient_scope` before it asks the authorizer, so neither a role's store-resolved permissions nor a role-selected ABAC allow admits more than the token was issued for. The tenant and the user the daemon acts for are the token's; a tenant or user named in the request is never read. A refusal is 401 with a `Bearer` challenge (no or bad credential, or a binding not met), 403 `insufficient_scope` or `access_denied`, or 503 when the guard cannot decide (no JWKS, no liveness authority, or no authorizer or RBAC for a permission route). A router without net/http middleware calls `v.AuthorizeRequest(r, permission)` instead.
 
-The permission check is the scope match in `platformtoken/authz.go`, a local matcher that SPEC departures D5 and D8 list for replacement by go-qrdb's permission matcher once it is re-exported. The guard makes that decision in one place, `AuthorizeRequest`, so the daemon's code does not change when the matcher does. Login through the SDK for a non-system tenant waits on go-quicbaas#1816. As of main 341881c0de, #1816's work (the `sdk/go/xkms` re-export of the go-xkms signer store) is on the go-sdk row and not yet on main, so this row records the wait and does not provide that login.
+The permission check is the scope match in `platformtoken/authz.go`, a local matcher that SPEC departures D5 and D8 list for replacement by go-qrdb's permission matcher once it is re-exported. The guard makes that decision in one place, `AuthorizeRequest`, so the daemon's code does not change when the matcher does. Login through the SDK for a user of a tenant other than the system tenant is proven by slice `tenant-login-through-sdk` of [plans/2370.md](../plans/2370.md).
 
 ### References
 

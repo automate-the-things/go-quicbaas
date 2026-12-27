@@ -42,29 +42,6 @@ func TestFormatBarrierStatusResponse_JSONAndRawAndInvalid(t *testing.T) {
 	assert.Error(t, formatBarrierStatusResponse(resp, "not-a-format", &badBuf))
 }
 
-func TestFormatBarrierShamirResult_JSONAndRawAndInvalid(t *testing.T) {
-	resp := &qrdbtransport.BarrierInitializeShamirResponse{
-		Threshold:   2,
-		TotalShares: 3,
-		ShareCount:  3,
-	}
-
-	var jsonBuf bytes.Buffer
-	require.NoError(t, formatBarrierShamirResult(resp, "json", &jsonBuf))
-	assert.Contains(t, jsonBuf.String(), `"threshold": 2`)
-	assert.Contains(t, jsonBuf.String(), `"total_shares": 3`)
-	assert.Contains(t, jsonBuf.String(), `"share_count": 3`)
-	// Share-free contract: raw shares must never appear in CLI output.
-	assert.NotContains(t, jsonBuf.String(), `"shares"`)
-
-	var rawBuf bytes.Buffer
-	require.NoError(t, formatBarrierShamirResult(resp, "raw", &rawBuf))
-	assert.Contains(t, rawBuf.String(), "Threshold: 2 of 3")
-	assert.Contains(t, rawBuf.String(), "Shares sealed to officers: 3")
-
-	assert.Error(t, formatBarrierShamirResult(resp, "bogus", &bytes.Buffer{}))
-}
-
 func TestFormatBarrierRekeyResult_JSONAndRawAndInvalid(t *testing.T) {
 	resp := &qrdbtransport.BarrierRekeyResponse{
 		Threshold:   2,

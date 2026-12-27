@@ -73,6 +73,11 @@ func (s *fleetDeployService) preflight(ctx context.Context, spec *deploy.Spec) (
 	report := &deploy.PreflightReport{Host: spec.Host}
 
 	caPEM, caErr := s.caBundle(ctx, spec)
+	if caErr == nil && s.nodeLinkTrust != nil {
+		// The roots the deploy installs as server-ca.crt: the issuer's
+		// bundle and every control-plane member's CA.
+		caPEM = MergeCertificatePEM(caPEM, s.nodeLinkTrust())
+	}
 
 	sess, err := s.dial(ctx, spec)
 	if err != nil {

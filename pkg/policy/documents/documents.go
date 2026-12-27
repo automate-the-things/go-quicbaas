@@ -5,6 +5,7 @@ package documents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
@@ -71,6 +72,9 @@ func (s *Service) Put(ctx context.Context, tenant string, doc policy.Document) (
 	if doc.Tenant != tenant {
 		return policy.SignedDocument{}, policy.ErrWrongTenant
 	}
+	if err := checkSpecObject(doc.Spec); err != nil {
+		return policy.SignedDocument{}, err
+	}
 	if err := s.keys.EnsureKey(ctx, tenant); err != nil {
 		return policy.SignedDocument{}, err
 	}
@@ -84,6 +88,14 @@ func (s *Service) Put(ctx context.Context, tenant string, doc policy.Document) (
 	return sd, nil
 }
 
+// checkSpecObject refuses a spec whose top level is not a JSON object (null,
+// an array, a scalar, or no spec at all), before any key is provisioned or
+// anything is signed: a null spec would decode into a zero-valued policy
+// that meters or restricts nothing.
+func checkSpecObject(spec json.RawMessage) error {
+	return policy.CheckSpecObject(spec)
+}
+
 // Get reads tenant's document kind/name, verified by the store.
 func (s *Service) Get(ctx context.Context, tenant string, kind policy.Kind, name string) (policy.Document, error) {
 	if tenant == "" {
@@ -94,4 +106,11 @@ func (s *Service) Get(ctx context.Context, tenant string, kind policy.Kind, name
 		return policy.Document{}, err
 	}
 	return l.Document(), nil
+}
+
+// Evaluate decides input against tenant's document kind/name: the document
+// is read from the store, verified, and run by the engine's evaluator for its
+// kind. An absent document is policy.ErrNotFound.
+func (s *Service) Evaluate(ctx context.Context, tenant string, kind policy.Kind, name string, input any) (policy.Decision, error) {
+	return s.store.Evaluate(ctx, tenant, kind, name, input)
 }

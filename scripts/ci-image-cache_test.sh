@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# ci-image-cache_test.sh (#2503, v5 for ci-template v1.77): drives
-# scripts/ci-image-cache.sh v5 against stub make, docker and curl binaries on
+# ci-image-cache_test.sh (#2503, v6 for ci-template v1.85.0): drives
+# scripts/ci-image-cache.sh v6 against stub make, docker and curl binaries on
 # PATH, so no daemon, registry or network is needed. It proves the github.com
 # path (ghcr.io pull by digest, publish refusals), the forge path and the
 # no-forge no-op, that `push` is a usage error, and that ci.yml carries the
@@ -35,17 +35,18 @@ printf '%s\n' '#!/usr/bin/env bash' \
   'esac; done' \
   'exit 2' > "$bin/curl"
 # docker: logs its argv (never stdin); `image inspect` of the local tag hits
-# only with STUB_HAS_LOCAL=1; login reads its stdin; pull succeeds unless
+# only with STUB_HAS_LOCAL=1 (with -f it prints the held image id, v6); login reads its stdin; pull succeeds unless
 # STUB_PULL=fail.
 printf '%s\n' '#!/usr/bin/env bash' \
   'echo "$*" >> "$STUB_LOG.docker"' \
   'case "$1 ${2:-}" in' \
   '  "image inspect")' \
   '    case "$*" in *--format*) echo "unknown"; exit 0 ;; esac' \
-  '    [ "${STUB_HAS_LOCAL:-}" = 1 ] && exit 0; exit 1 ;;' \
+  '    [ "${STUB_HAS_LOCAL:-}" = 1 ] || exit 1' \
+  '    case "$*" in *" -f "*) echo "sha256:local" ;; esac; exit 0 ;;' \
   '  "manifest inspect") exit 1 ;;' \
   '  "login "*) cat > /dev/null; exit 0 ;;' \
-  '  "pull "*) [ "${STUB_PULL:-ok}" = ok ] && exit 0; exit 1 ;;' \
+  '  "pull "*) [ "${STUB_PULL:-ok}" = ok ] && exit 0; echo "pull access denied: stub" >&2; exit 1 ;;' \
   'esac' \
   'exit 0' > "$bin/docker"
 chmod +x "$bin/make" "$bin/docker" "$bin/curl"
@@ -63,7 +64,7 @@ newcase() {
   export STUB_LOG="$work/log-$1"
   : > "$STUB_LOG.make"; : > "$STUB_LOG.docker"; : > "$STUB_LOG.curl"
   unset STUB_HAS_LOCAL STUB_PULL STUB_TOKEN STUB_MANIFEST GITHUB_SERVER_URL GITHUB_REPOSITORY \
-    GHCR_TOKEN CI_IMAGE_NAMESPACE CI_IMAGE_REGISTRY RELEASE_REGISTRY RELEASE_REGISTRY_USER \
+    GHCR_TOKEN CI_CACHE_CLASS CI_IMAGE_NAMESPACE CI_IMAGE_REGISTRY RELEASE_REGISTRY RELEASE_REGISTRY_USER \
     RELEASE_REGISTRY_TOKEN
   export STUB_DIGEST="$digest" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 }
@@ -114,9 +115,10 @@ for t in make docker curl; do
 done
 passed+=(a)
 
-# (b) github.com, the daemon holds the tag: no pull, no curl.
+# (b) github.com, a pr-class job whose daemon holds the tag: no pull, no curl
+# (v6: only a pr job uses a held tag; main and mq jobs take main's digest).
 github b
-export STUB_HAS_LOCAL=1 GHCR_TOKEN=secret-tok
+export STUB_HAS_LOCAL=1 GHCR_TOKEN=secret-tok CI_CACHE_CLASS=pr
 run pull
 [ "$rc" = 0 ] || fail "(b) pull exited $rc"
 [[ $out == *"no pull"* ]] || fail "(b) pull printed '$out'"
@@ -177,12 +179,13 @@ for c in "pull_request refs/heads/main tok" "push refs/heads/other tok" "push re
 done
 passed+=(f)
 
-# (g) v5 has no push verb: a usage error on github.com and on the forge path.
+# (g) there is no push verb: a usage error on github.com (v6's verbs) and on
+# the forge path.
 usage="ci-image-cache: usage: ci-image-cache.sh pull | publish [make args]"
 github g
 run push
 [ "$rc" = 1 ] || fail "(g github.com) push exited $rc, not 1"
-[[ $out == *"$usage"* ]] || fail "(g github.com) push printed '$out'"
+[[ $out == *"ci-image-cache: usage: ci-image-cache.sh resolve|pull [toolchain|it] | save toolchain|it <file> | publish [toolchain|it] [make args]"* ]] || fail "(g github.com) push printed '$out'"
 newcase g
 export GITHUB_SERVER_URL=https://forge.example:3000 CI_IMAGE_NAMESPACE=ns
 run push
@@ -199,13 +202,19 @@ has "$STUB_LOG.docker" "pull -q forge.example:3000/ns/go-quicbaas-toolchain:abc1
   || fail "(h) did not pull forge.example:3000/ns/go-quicbaas-toolchain:abc123-main"
 [ ! -s "$STUB_LOG.curl" ] || fail "(h) curl was called"
 newcase h
+export GITHUB_SERVER_URL=https://forge.example:3000 CI_IMAGE_NAMESPACE=ns STUB_PULL=fail
+run pull
+[ "$rc" = 1 ] || fail "(h failed pull) pull exited $rc, not 1"
+[[ $out == *"pull access denied: stub"* ]] || fail "(h failed pull) docker's error is not in '$out'"
+newcase h
 export GITHUB_SERVER_URL=https://forge.example:3000
 run pull
 [ "$rc" = 1 ] || fail "(h no namespace) pull exited $rc, not 1"
 passed+=(h)
 
-# (i) ci.yml: eight pull steps, one in each job that builds the toolchain image
-# (lint, lint-secure-analyzer, lint-vet, image, lint-gates, unit, coverage, unit-pass;
+# (i) ci.yml: nine pull steps, one in each job that builds the toolchain image
+# (lint, lint-secure-analyzer, lint-vet, image, lint-gates, unit, coverage, unit-pass,
+# integration-shards (#3518);
 # registryPullSteps in test/buildgates/ci_image_registry_test.go), and no push step.
 ci="$root/.github/workflows/ci.yml"
 pulls=0 pushes=0 pushverb=0
@@ -215,10 +224,21 @@ while IFS= read -r l; do
   [[ $l != *"Push the toolchain image"* ]] || pushes=$((pushes + 1))
   [[ $l != *"ci-image-cache.sh push"* ]] || pushverb=$((pushverb + 1))
 done < "$ci"
-[ "$pulls" = 8 ] || fail "(i) ci.yml has $pulls 'Pull the toolchain image from the registry cache' steps, not 8"
+[ "$pulls" = 9 ] || fail "(i) ci.yml has $pulls 'Pull the toolchain image from the registry cache' steps, not 9"
 [ "$pushes" = 0 ] || fail "(i) ci.yml has $pushes 'Push the toolchain image' lines, not 0"
 [ "$pushverb" = 0 ] || fail "(i) ci.yml has $pushverb 'ci-image-cache.sh push' lines, not 0"
 passed+=(i)
+
+# (j) github.com, the pull by digest fails: exit 1, and the log names the
+# reference and carries docker's own error (v9).
+github j
+export GHCR_TOKEN=secret-tok STUB_PULL=fail
+run pull
+[ "$rc" = 1 ] || fail "(j) pull exited $rc, not 1"
+[[ $out == *"ghcr.io/owner/repo/toolchain@"* ]] || fail "(j) the reference is not in '$out'"
+[[ $out == *"pull access denied: stub"* ]] || fail "(j) docker's error is not in '$out'"
+[[ $out != *secret-tok* ]] || fail "(j) the token is in the output"
+passed+=(j)
 
 if [ "$fails" != 0 ]; then
   echo "ci-image-cache_test: $fails failure(s)" >&2

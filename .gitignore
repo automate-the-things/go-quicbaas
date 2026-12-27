@@ -137,13 +137,6 @@ tpm2-keys/
 # Staged local dependencies for Docker builds
 .deps/
 
-# Dockerized e2e artifacts
-/test/e2e/.docker-results/
-
-# Playwright run state and artifacts. .last-run.json records the status of the
-# LAST run, so every `playwright test` rewrites it — a result, not source.
-test-results/
-
 # compiled binaries and node_modules never enter the module tree
 /quicbaas
 /quicbaasd

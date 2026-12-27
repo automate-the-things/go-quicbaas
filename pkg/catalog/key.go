@@ -18,6 +18,8 @@ package catalog
 import (
 	"strings"
 	"unicode"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 )
 
 // Key format constants.
@@ -49,6 +51,10 @@ const (
 
 	// PrefixIndex is the prefix for secondary indexes.
 	PrefixIndex = "idx:"
+
+	// PrefixPendingDeletion is the prefix of the records of backend objects
+	// whose deletion is pending: no catalog entry references them.
+	PrefixPendingDeletion = "pend:"
 
 	// IndexTypeStore is the index type for objects by backend store.
 	IndexTypeStore = "store"
@@ -179,6 +185,15 @@ func (k *ObjectKey) Validate() error {
 func IsValidNamespace(ns string) bool {
 	if ns == "" {
 		return false
+	}
+	// The OCI registry's namespace and the OpenTofu state namespace are the
+	// names allowed to start with an underscore. Every other namespace starts
+	// with a letter or digit, so no ordinary object could ever be stored
+	// under them; the object service refuses the registry's to every caller
+	// but the registry, and writes to the state namespace to every caller
+	// but the state backend.
+	if ns == objectscope.RegistryScope || ns == objectscope.StateNamespace {
+		return true
 	}
 
 	for i, r := range ns {

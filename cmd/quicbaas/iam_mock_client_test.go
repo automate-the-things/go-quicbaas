@@ -860,6 +860,8 @@ type testMockIAMClient struct {
 	policyClient  *testMockPolicyClient
 	inviteClient  *testMockInviteClient
 
+	userRoleBindingClient *testMockUserRoleBindingClient
+
 	// Federation methods
 	CreateProviderFunc     func(ctx context.Context, opts *cli.CreateProviderOptions) (*cli.Provider, error)
 	GetProviderFunc        func(ctx context.Context, tenantID, providerID string) (*cli.Provider, error)
@@ -884,8 +886,11 @@ type testMockIAMClient struct {
 	DeleteWebAuthnCredentialsFunc func(ctx context.Context, tenantID, userID string) (int, error)
 }
 
-func (m *testMockIAMClient) Tenant() iam.TenantClient   { return m.tenantClient }
-func (m *testMockIAMClient) User() iam.UserClient       { return m.userClient }
+func (m *testMockIAMClient) Tenant() iam.TenantClient { return m.tenantClient }
+func (m *testMockIAMClient) User() iam.UserClient     { return m.userClient }
+func (m *testMockIAMClient) UserRoleBindings() iam.UserRoleBindingClient {
+	return m.userRoleBindingClient
+}
 func (m *testMockIAMClient) Role() iam.RoleClient       { return m.roleClient }
 func (m *testMockIAMClient) Policy() iam.PolicyClient   { return m.policyClient }
 func (m *testMockIAMClient) PEP() iam.PEPClient         { return m.pepClient }
@@ -1031,5 +1036,36 @@ func newTestMockIAMClient() *testMockIAMClient {
 		pepClient:     &testMockPEPClient{},
 		policyClient:  &testMockPolicyClient{},
 		inviteClient:  &testMockInviteClient{},
+
+		userRoleBindingClient: &testMockUserRoleBindingClient{},
 	}
+}
+
+// testMockUserRoleBindingClient implements iam.UserRoleBindingClient for
+// testing. A nil func returns zero values.
+type testMockUserRoleBindingClient struct {
+	ListFunc   func(ctx context.Context, tenantID, userID string) ([]iam.RoleBinding, error)
+	AddFunc    func(ctx context.Context, tenantID, userID string, b iam.RoleBinding) error
+	RemoveFunc func(ctx context.Context, tenantID, userID string, b iam.RoleBinding) error
+}
+
+func (m *testMockUserRoleBindingClient) List(ctx context.Context, tenantID, userID string) ([]iam.RoleBinding, error) {
+	if m.ListFunc != nil {
+		return m.ListFunc(ctx, tenantID, userID)
+	}
+	return nil, nil
+}
+
+func (m *testMockUserRoleBindingClient) Add(ctx context.Context, tenantID, userID string, b iam.RoleBinding) error {
+	if m.AddFunc != nil {
+		return m.AddFunc(ctx, tenantID, userID, b)
+	}
+	return nil
+}
+
+func (m *testMockUserRoleBindingClient) Remove(ctx context.Context, tenantID, userID string, b iam.RoleBinding) error {
+	if m.RemoveFunc != nil {
+		return m.RemoveFunc(ctx, tenantID, userID, b)
+	}
+	return nil
 }

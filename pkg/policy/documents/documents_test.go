@@ -14,6 +14,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/workloadnetwork"
 )
 
 type memResolver struct {
@@ -71,7 +72,9 @@ func (f *fakeKeys) EnsureKey(_ context.Context, tenant string) error {
 	return f.err
 }
 
-var testKeys = hmacKeys{"acme": []byte("acme-key"), "other": []byte("other-key")}
+// testKeys are 32 bytes each: an HMAC key under 14 bytes (112 bits) panics
+// under GODEBUG=fips140=only, and the scoped FIPS gate runs this package.
+var testKeys = hmacKeys{"acme": []byte("acme-policy-key-0123456789abcdef"), "other": []byte("other-policy-key-0123456789abcde")}
 
 func newService(t *testing.T, keys KeyProvisioner) *Service {
 	t.Helper()
@@ -91,7 +94,7 @@ func newService(t *testing.T, keys KeyProvisioner) *Service {
 }
 
 func admission(version uint64) policy.Document {
-	return policy.Document{Kind: policy.KindAdmission, Name: "default", Version: version, Spec: json.RawMessage(`{"intake":"open"}`)}
+	return policy.Document{Kind: policy.KindIntake, Name: "default", Version: version, Spec: json.RawMessage(`{"intake":"open"}`)}
 }
 
 func TestNewRefusesNil(t *testing.T) {
@@ -138,19 +141,80 @@ func TestPutThenGetRoundTrip(t *testing.T) {
 	if len(keys.calls) != 1 || keys.calls[0] != "acme" {
 		t.Fatalf("EnsureKey calls = %v, want [acme]", keys.calls)
 	}
-	got, err := svc.Get(ctx, "acme", policy.KindAdmission, "default")
+	got, err := svc.Get(ctx, "acme", policy.KindIntake, "default")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.Tenant != "acme" || got.Version != 1 || got.Kind != policy.KindAdmission || got.Name != "default" {
+	if got.Tenant != "acme" || got.Version != 1 || got.Kind != policy.KindIntake || got.Name != "default" {
 		t.Fatalf("Get = %+v", got)
 	}
 	var spec bytes.Buffer
 	if err := json.Compact(&spec, got.Spec); err != nil || spec.String() != `{"intake":"open"}` {
 		t.Fatalf("Get spec = %s (%v)", got.Spec, err)
 	}
-	if _, err := svc.Get(ctx, "other", policy.KindAdmission, "default"); !errors.Is(err, policy.ErrNotFound) {
+	if _, err := svc.Get(ctx, "other", policy.KindIntake, "default"); !errors.Is(err, policy.ErrNotFound) {
 		t.Fatalf("other tenant Get = %v, want ErrNotFound", err)
+	}
+}
+
+// A spec whose top level is not a JSON object is refused before a key is
+// provisioned or anything is signed: a null spend spec would otherwise be
+// signed as an unmetered policy.
+func TestPutRefusesNonObjectSpecBeforeKeys(t *testing.T) {
+	for _, spec := range []string{``, `null`, ` null `, `[]`, `5`, `"open"`, `{`} {
+		t.Run(spec, func(t *testing.T) {
+			keys := &fakeKeys{}
+			svc := newService(t, keys)
+			d := policy.Document{Kind: policy.KindSpend, Name: "cap", Version: 1, Spec: json.RawMessage(spec)}
+			if _, err := svc.Put(context.Background(), "acme", d); !errors.Is(err, policy.ErrInvalidDoc) {
+				t.Fatalf("Put spec %q = %v, want ErrInvalidDoc", spec, err)
+			}
+			if len(keys.calls) != 0 {
+				t.Fatalf("EnsureKey called %v for a refused spec", keys.calls)
+			}
+			if _, err := svc.Get(context.Background(), "acme", policy.KindSpend, "cap"); !errors.Is(err, policy.ErrNotFound) {
+				t.Fatalf("Get after a refused Put = %v, want ErrNotFound", err)
+			}
+		})
+	}
+}
+
+// TestWorkloadNetworkPresenceAndTenantThroughTheService pins, through the
+// document service, that a workload-network spec whose optional fields are
+// present but null, empty or zero is refused and nothing is stored, and that
+// a stored document decides only for units of its own tenant.
+func TestWorkloadNetworkPresenceAndTenantThroughTheService(t *testing.T) {
+	ctx := context.Background()
+	svc := newService(t, &fakeKeys{})
+	for name, spec := range map[string]string{
+		"null ports":       `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":null}]}`,
+		"null matchLabels": `{"selector":{"matchLabels":null}}`,
+		"endPort zero":     `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":80,"endPort":0}]}]}`,
+	} {
+		d := policy.Document{Kind: policy.KindWorkloadNetwork, Name: "net", Version: 1, Spec: json.RawMessage(spec)}
+		if _, err := svc.Put(ctx, "acme", d); !errors.Is(err, policy.ErrInvalidSpec) {
+			t.Fatalf("%s: Put = %v, want ErrInvalidSpec", name, err)
+		}
+		if _, err := svc.Get(ctx, "acme", policy.KindWorkloadNetwork, "net"); !errors.Is(err, policy.ErrNotFound) {
+			t.Fatalf("%s: Get after a refused Put = %v, want ErrNotFound", name, err)
+		}
+	}
+	spec := `{"selector":{"matchLabels":{"app":"api"}},"ingress":[{"peers":[{"selector":{"matchLabels":{"app":"web"}}}],"ports":[{"port":8443}]}]}`
+	d := policy.Document{Kind: policy.KindWorkloadNetwork, Name: "net", Version: 1, Spec: json.RawMessage(spec)}
+	if _, err := svc.Put(ctx, "acme", d); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	api := workloadnetwork.Unit{Tenant: "acme", Labels: map[string]string{"app": "api"}}
+	web := workloadnetwork.Unit{Tenant: "acme", Labels: map[string]string{"app": "web"}}
+	foreignWeb := web
+	foreignWeb.Tenant = "globex"
+	got, err := svc.Evaluate(ctx, "acme", policy.KindWorkloadNetwork, "net", workloadnetwork.Flow{Direction: workloadnetwork.Ingress, Unit: api, Peer: web, Port: 8443})
+	if err != nil || !got.Allow {
+		t.Fatalf("same-tenant flow = %+v, %v; want allow", got, err)
+	}
+	got, err = svc.Evaluate(ctx, "acme", policy.KindWorkloadNetwork, "net", workloadnetwork.Flow{Direction: workloadnetwork.Ingress, Unit: api, Peer: foreignWeb, Port: 8443})
+	if err != nil || got.Allow {
+		t.Fatalf("cross-tenant flow = %+v, %v; want deny", got, err)
 	}
 }
 
@@ -168,7 +232,7 @@ func TestPutAndGetRefusals(t *testing.T) {
 		{name: "tenant required", tenant: "", doc: admission(1), want: policy.ErrTenantRequired},
 		{name: "iam kind", tenant: "acme", doc: policy.Document{Kind: "iam", Name: "x", Version: 1, Spec: json.RawMessage(`{}`)}, want: policy.ErrIAMKind},
 		{name: "unknown kind", tenant: "acme", doc: policy.Document{Kind: "no-such-kind", Name: "x", Version: 1, Spec: json.RawMessage(`{}`)}, want: policy.ErrUnknownKind},
-		{name: "invalid spec", tenant: "acme", doc: policy.Document{Kind: policy.KindAdmission, Name: "x", Version: 1, Spec: json.RawMessage(`{"bogus":1}`)}, want: policy.ErrInvalidSpec},
+		{name: "invalid spec", tenant: "acme", doc: policy.Document{Kind: policy.KindIntake, Name: "x", Version: 1, Spec: json.RawMessage(`{"bogus":1}`)}, want: policy.ErrInvalidSpec},
 		{name: "stale version", tenant: "acme", doc: admission(1), seed: func() *policy.Document { d := admission(2); return &d }(), want: policy.ErrStaleVersion},
 		{name: "ensure key error unchanged", tenant: "acme", doc: admission(1), keysErr: errEnsure, want: errEnsure},
 	}
@@ -210,8 +274,8 @@ func TestGetRefusals(t *testing.T) {
 		kind   policy.Kind
 		want   error
 	}{
-		{"not found", "acme", policy.KindAdmission, policy.ErrNotFound},
-		{"tenant required", "", policy.KindAdmission, policy.ErrTenantRequired},
+		{"not found", "acme", policy.KindIntake, policy.ErrNotFound},
+		{"tenant required", "", policy.KindIntake, policy.ErrTenantRequired},
 		{"iam kind", "acme", "iam", policy.ErrIAMKind},
 	}
 	for _, tc := range cases {

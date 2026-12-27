@@ -77,8 +77,6 @@ import type {
   BarrierRekeyRequest,
   BarrierRekeyResponse,
   BarrierRootTokenResponse,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
@@ -351,7 +349,6 @@ export class GrpcWebBarrierClient implements BarrierClient {
   async initialize(_req: BarrierInitRequest): Promise<void> { return notImpl('barrier.initialize'); }
   async unseal(_req: BarrierUnsealRequest): Promise<void> { return notImpl('barrier.unseal'); }
   async seal(_req?: BarrierSealRequest): Promise<void> { return notImpl('barrier.seal'); }
-  async initializeShamir(_req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> { return notImpl('barrier.initializeShamir'); }
   async unsealWithShare(_req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> { return notImpl('barrier.unsealWithShare'); }
   async unsealWithShares(_req: BarrierUnsealSharesRequest): Promise<void> { return notImpl('barrier.unsealWithShares'); }
   async rekey(_req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> { return notImpl('barrier.rekey'); }
@@ -405,6 +402,19 @@ export class GrpcWebClient implements Client {
   readonly trust = grpcWebNotImplementedClient<TrustClient>('trust');
   readonly crypto = grpcWebNotImplementedClient<CryptoClient>('crypto');
   readonly dek = grpcWebNotImplementedClient<DEKClient>('dek');
+  readonly entities = grpcWebNotImplementedClient<Client['entities']>('entities');
+  readonly attestation = grpcWebNotImplementedClient<Client['attestation']>('attestation');
+  readonly xkmsKeys = grpcWebNotImplementedClient<Client['xkmsKeys']>('xkmsKeys');
+  readonly piv = grpcWebNotImplementedClient<Client['piv']>('piv');
+  readonly xkms = grpcWebNotImplementedClient<Client['xkms']>('xkms');
+  readonly clusterNodes = grpcWebNotImplementedClient<Client['clusterNodes']>('clusterNodes');
+  readonly kmsAdmin = grpcWebNotImplementedClient<Client['kmsAdmin']>('kmsAdmin');
+  readonly objectStorageAdmin = grpcWebNotImplementedClient<Client['objectStorageAdmin']>('objectStorageAdmin');
+  readonly parameters = grpcWebNotImplementedClient<Client['parameters']>('parameters');
+  readonly vectorAdmin = grpcWebNotImplementedClient<Client['vectorAdmin']>('vectorAdmin');
+  readonly xkmsFido2 = grpcWebNotImplementedClient<Client['xkmsFido2']>('xkmsFido2');
+  readonly registry = grpcWebNotImplementedClient<Client['registry']>('registry');
+  readonly cache = grpcWebNotImplementedClient<Client['cache']>('cache');
   readonly dynamicSecrets = grpcWebNotImplementedClient<DynamicSecretsClient>('dynamicSecrets');
   readonly barrier: BarrierClient;
   readonly tenantBarrier = grpcWebNotImplementedClient<TenantBarrierClient>('tenantBarrier');

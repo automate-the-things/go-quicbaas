@@ -2619,6 +2619,7 @@ func (m *mockSDKClientForClusterCovPlusTest) BarrierCeremonyMgmt() quicbaas.Barr
 	return nil
 }
 func (m *mockSDKClientForClusterCovPlusTest) TenantMgmtService() quicbaas.TenantService { return nil }
+func (m *mockSDKClientForClusterCovPlusTest) Compute() quicbaas.ComputeService          { return nil }
 func (m *mockSDKClientForClusterCovPlusTest) Barrier() (quicbaas.QRDBBarrierClient, error) {
 	return nil, nil
 }
@@ -2637,6 +2638,15 @@ func (m *mockSDKClientForClusterCovPlusTest) CustodianGroup() (quicbaas.QRDBCust
 func (m *mockSDKClientForClusterCovPlusTest) Share() (quicbaas.QRDBShareClient, error) {
 	return nil, nil
 }
+func (m *mockSDKClientForClusterCovPlusTest) QRDBCluster() (*quicbaas.QRDBClusterClient, error) {
+	return nil, nil
+}
+func (m *mockSDKClientForClusterCovPlusTest) QRDBMembership() (quicbaas.QRDBMembershipClient, error) {
+	return nil, nil
+}
+func (m *mockSDKClientForClusterCovPlusTest) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error) {
+	return nil, nil
+}
 func (m *mockSDKClientForClusterCovPlusTest) Close() error {
 	if m.closeFunc != nil {
 		return m.closeFunc()
@@ -2648,6 +2658,9 @@ func (m *mockSDKClientForClusterCovPlusTest) Project() quicbaas.ProjectClient { 
 func (m *mockSDKClientForClusterCovPlusTest) SDLC() quicbaas.SDLCClient       { return nil }
 func (m *mockSDKClientForClusterCovPlusTest) Prompts() quicbaas.PromptsClient { return nil }
 func (m *mockSDKClientForClusterCovPlusTest) Agents() quicbaas.AgentsClient   { return nil }
+func (m *mockSDKClientForClusterCovPlusTest) PolicyDocuments() quicbaas.PolicyDocumentsClient {
+	return nil
+}
 func (m *mockSDKClientForClusterCovPlusTest) Account() quicbaas.AccountClient { return nil }
 
 func (m *mockSDKClientForClusterCovPlusTest) Orchestrator() quicbaas.OrchestratorClient {

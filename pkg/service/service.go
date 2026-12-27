@@ -35,6 +35,8 @@ import (
 	"crypto/x509"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
@@ -44,7 +46,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 )
 
@@ -129,6 +130,11 @@ type QuicBaaS interface {
 	// endpoints (register, renew, deregister, resolve, watch). It is always
 	// configured; a store that cannot be reached is reported per call.
 	Registry() RegistryService
+
+	// Services returns the service plane: signed service manifests and the
+	// seven lifecycle verbs. It is always non-nil; a node with no
+	// ServicePlaneRuntime answers ErrServicePlaneNotConfigured per call.
+	Services() ServicesService
 
 	// PIV returns the backend-scoped PIV composition service surfaced
 	// under Security().Auth().PIV(). Always configured: every verb
@@ -247,10 +253,11 @@ type QuicBaaS interface {
 	// the prompt store is mounted.
 	SetPromptService(svc *PromptService)
 
-	// SetProjectBindingReader attaches the SDLC binding store a project
-	// delete is checked against. Called by the server on every node whose
-	// qrdb node has a tenant store resolver, with or without the SDLC module.
-	SetProjectBindingReader(bindings sdlc.BindingReader)
+	// SetProjectBindingReader attaches the project-in-use checker a project
+	// delete is checked against (the SDLC's binding store). Called by the
+	// server on every node whose qrdb node has a tenant store resolver, with
+	// or without the SDLC module.
+	SetProjectBindingReader(checker ProjectInUseChecker)
 
 	// SetDatabaseService sets the Database lifecycle management service.
 	// This is called after the database manager is initialized.
@@ -423,7 +430,9 @@ type TransactionService interface {
 	//   - ctx: Request context with timeout and metadata
 	//   - req: Transaction request with compare conditions and operations
 	// Returns:
-	//   - TransactionResponse: Contains succeeded flag and operation responses
+	//   - TransactionResponse: Contains succeeded flag, the commit revision and
+	//     operation responses; a committed put's response carries the key's
+	//     stored version at that revision
 	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
 	Transaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error)
 }
@@ -1773,6 +1782,16 @@ type ServiceBuilder interface {
 	// returns a typed not-configured error.
 	WithContainerAttestor(attestor ContainerAttestor) ServiceBuilder
 
+	// WithServicePlane sets the resolver of the node's service plane. When
+	// unset, every Services() verb answers ErrServicePlaneNotConfigured.
+	WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder
+
+	// WithSchedulerHandler registers a handler on the node's scheduler
+	// engine before the engine starts, so a job already due when the node
+	// boots finds it. It has no effect when the scheduler is not enabled;
+	// Build fails when the name is already registered.
+	WithSchedulerHandler(name string, handler scheduler.JobHandler) ServiceBuilder
+
 	// WithMeasuredLaunch fills the container attestor seam with the
 	// measured-launch runtime (NewMeasuredLaunchRuntime) over the
 	// Verifier's own store, extending through the host's HostTPM. It and
@@ -1783,6 +1802,10 @@ type ServiceBuilder interface {
 	// attestation verification is anchored against. When unset, only the
 	// per-request anchors supplied in the verify options apply.
 	WithAttestationTrustAnchors(anchors []*x509.Certificate) ServiceBuilder
+
+	// WithAttestationVerifier sets the Verifier the attestation service's
+	// Verifier verbs delegate to. When nil, the in-tree appraisal answers.
+	WithAttestationVerifier(v AttestationVerifier) ServiceBuilder
 
 	// WithACMEService sets the composed ACME (RFC 8555) servicer that backs
 	// Security().ACME(). The servicer is built in pkg/server where the CA,
@@ -1795,6 +1818,11 @@ type ServiceBuilder interface {
 
 	// WithBackendManager sets the backend manager for object storage
 	WithBackendManager(backendManager catalog.BackendManager) ServiceBuilder
+
+	// WithSecretReadAuthorizer sets the authorizer that decides whether a
+	// caller may have a secret read for it, as for a backend's credential
+	// references.
+	WithSecretReadAuthorizer(authz qrdbsdk.Authorizer) ServiceBuilder
 
 	// WithObjectStoreConfigResolver sets the config resolver for object storage
 	WithObjectStoreConfigResolver(resolver config.ObjectStoreConfigResolver) ServiceBuilder
@@ -1862,11 +1890,15 @@ type serviceBuilder struct {
 	caService                 interface{}
 	danePublisher             DANEPublisher
 	containerAttestor         ContainerAttestor
+	servicePlane              ServicePlaneResolver
+	schedulerHandlers         []schedulerHandler
 	measuredLaunch            *MeasuredLaunchConfig
 	attestationTrustAnchors   []*x509.Certificate
+	attestationVerifier       AttestationVerifier
 	acmeService               ACMEServicer
 	catalogManager            catalog.CatalogManager
 	backendManager            catalog.BackendManager
+	secretReadAuthorizer      qrdbsdk.Authorizer
 	objectStoreConfigResolver config.ObjectStoreConfigResolver
 	workerManager             *catalog.WorkerManager
 	vectorService             VectorService
@@ -1875,6 +1907,12 @@ type serviceBuilder struct {
 	qrdbClient                interface{}
 	ollamaService             OllamaService
 	sshClient                 xkmsssh.Client
+
+	// secretsRotationScanInterval is how often the secrets rotation system
+	// job runs. It is internal, not a ServiceConfig setting: zero (every
+	// production build) selects handlers.DefaultSecretsRotationScanInterval;
+	// tests shorten it.
+	secretsRotationScanInterval time.Duration
 }
 
 func (b *serviceBuilder) WithRaftNode(raftNode interface{}) ServiceBuilder {
@@ -1967,6 +2005,22 @@ func (b *serviceBuilder) WithDANEPublisher(publisher DANEPublisher) ServiceBuild
 	return b
 }
 
+func (b *serviceBuilder) WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder {
+	b.servicePlane = resolve
+	return b
+}
+
+// schedulerHandler is a handler WithSchedulerHandler adds.
+type schedulerHandler struct {
+	name    string
+	handler scheduler.JobHandler
+}
+
+func (b *serviceBuilder) WithSchedulerHandler(name string, handler scheduler.JobHandler) ServiceBuilder {
+	b.schedulerHandlers = append(b.schedulerHandlers, schedulerHandler{name: name, handler: handler})
+	return b
+}
+
 func (b *serviceBuilder) WithContainerAttestor(attestor ContainerAttestor) ServiceBuilder {
 	b.containerAttestor = attestor
 	return b
@@ -1982,6 +2036,11 @@ func (b *serviceBuilder) WithAttestationTrustAnchors(anchors []*x509.Certificate
 	return b
 }
 
+func (b *serviceBuilder) WithAttestationVerifier(v AttestationVerifier) ServiceBuilder {
+	b.attestationVerifier = v
+	return b
+}
+
 func (b *serviceBuilder) WithACMEService(acmeService ACMEServicer) ServiceBuilder {
 	b.acmeService = acmeService
 	return b
@@ -1994,6 +2053,11 @@ func (b *serviceBuilder) WithCatalogManager(catalogManager catalog.CatalogManage
 
 func (b *serviceBuilder) WithBackendManager(backendManager catalog.BackendManager) ServiceBuilder {
 	b.backendManager = backendManager
+	return b
+}
+
+func (b *serviceBuilder) WithSecretReadAuthorizer(authz qrdbsdk.Authorizer) ServiceBuilder {
+	b.secretReadAuthorizer = authz
 	return b
 }
 

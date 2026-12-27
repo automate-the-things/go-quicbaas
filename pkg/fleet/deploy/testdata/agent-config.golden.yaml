@@ -18,6 +18,7 @@ projects_root: /srv/quicbaas/projects
 node_cert_file: /home/agent/.quicbaas/agent/agent.crt
 node_key_file: /home/agent/.quicbaas/agent/agent.key
 server_ca_file: /home/agent/.quicbaas/agent/server-ca.crt
+member_ca_file: /home/agent/.quicbaas/agent/member-ca.crt
 heartbeat_interval: 15s
 max_concurrent_jobs: 4
 sandbox_network: bridge

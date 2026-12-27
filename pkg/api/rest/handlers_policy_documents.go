@@ -18,6 +18,7 @@ package rest
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -86,6 +87,13 @@ func (s *Server) HandlePutPolicyDocument(w http.ResponseWriter, r *http.Request)
 		RespondError(w, r, http.StatusBadRequest, errPolicyDocumentBody)
 		return
 	}
+	// The body is one JSON value and nothing after it: trailing data, a
+	// second value or a body past the limit is refused before the document
+	// is signed or stored.
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		RespondError(w, r, http.StatusBadRequest, errPolicyDocumentBody)
+		return
+	}
 	sd, err := svc.Put(ctx, tenantID, policy.Document{
 		Kind:    policy.Kind(chi.URLParam(r, "kind")),
 		Name:    chi.URLParam(r, "name"),
@@ -139,7 +147,7 @@ var policyDocumentStatuses = []struct {
 }{
 	{documents.ErrUnavailable, http.StatusServiceUnavailable},
 	{policy.ErrNotFound, http.StatusNotFound},
-	{policy.ErrStaleVersion, http.StatusConflict},
+	{policy.ErrStaleVersion, http.StatusPreconditionFailed},
 	{policy.ErrWrongTenant, http.StatusForbidden},
 	{policy.ErrTenantRequired, http.StatusBadRequest},
 	{policy.ErrUnknownKind, http.StatusBadRequest},

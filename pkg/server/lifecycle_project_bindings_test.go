@@ -17,7 +17,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -31,11 +30,11 @@ import (
 // server hands it. Every other facade method is unused by wireProjectBindings.
 type bindingReaderRecorder struct {
 	service.QuicBaaS
-	reader sdlc.BindingReader
+	reader service.ProjectInUseChecker
 	calls  int
 }
 
-func (r *bindingReaderRecorder) SetProjectBindingReader(bindings sdlc.BindingReader) {
+func (r *bindingReaderRecorder) SetProjectBindingReader(bindings service.ProjectInUseChecker) {
 	r.reader = bindings
 	r.calls++
 }
@@ -69,9 +68,9 @@ func TestWireProjectBindings_BindsWithSDLCDisabled(t *testing.T) {
 	if _, ok := facade.reader.(*sdlc.Store); !ok {
 		t.Fatalf("binding reader = %T, want *sdlc.Store", facade.reader)
 	}
-	_, err := facade.reader.GetBinding(context.Background(), "tenant-a", "project-a")
-	if !errors.Is(err, sdlc.ErrNotFound) {
-		t.Fatalf("GetBinding on an empty tenant keyspace = %v, want sdlc.ErrNotFound", err)
+	inUse, err := facade.reader.ProjectInUse(context.Background(), "tenant-a", "project-a")
+	if err != nil || inUse {
+		t.Fatalf("ProjectInUse on an empty tenant keyspace = %v, %v; want false, nil", inUse, err)
 	}
 }
 

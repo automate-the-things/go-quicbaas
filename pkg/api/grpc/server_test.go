@@ -1427,16 +1427,6 @@ func TestGRPCRemaining91_Client_KMS_NilRequests(t *testing.T) {
 		{"KMSUnwrapKey", func() error { _, err := client.KMSUnwrapKey(ctx, nil); return err }},
 		{"KMSSetKeySafety", func() error { _, err := client.KMSSetKeySafety(ctx, nil); return err }},
 		{"KMSClearKeySafety", func() error { _, err := client.KMSClearKeySafety(ctx, nil); return err }},
-		{"KMSCreateDEK", func() error { _, err := client.KMSCreateDEK(ctx, nil); return err }},
-		{"KMSGetDEK", func() error { _, err := client.KMSGetDEK(ctx, nil); return err }},
-		{"KMSRotateDEK", func() error { _, err := client.KMSRotateDEK(ctx, nil); return err }},
-		{"KMSDeleteDEK", func() error { _, err := client.KMSDeleteDEK(ctx, nil); return err }},
-		{"KMSGetDEKStatus", func() error { _, err := client.KMSGetDEKStatus(ctx, nil); return err }},
-		{"KMSSetDefaultDEK", func() error { _, err := client.KMSSetDefaultDEK(ctx, nil); return err }},
-		{"KMSSetDEKSafety", func() error { _, err := client.KMSSetDEKSafety(ctx, nil); return err }},
-		{"KMSClearDEKSafety", func() error { _, err := client.KMSClearDEKSafety(ctx, nil); return err }},
-		{"KMSStartReencryption", func() error { _, err := client.KMSStartReencryption(ctx, nil); return err }},
-		{"KMSGetReencryptionProgress", func() error { _, err := client.KMSGetReencryptionProgress(ctx, nil); return err }},
 	}
 
 	for _, tt := range tests {
@@ -1491,8 +1481,6 @@ func TestGRPCRemaining91_ClientKMS_ConvertProto_NilInput(t *testing.T) {
 		{"KeyHandle", func() (any, error) { return convertProtoKeyHandle(nil), nil }},
 		{"KeyMetadata", func() (any, error) { return convertProtoKeyMetadata(nil), nil }},
 		{"KeyVersionInfo", func() (any, error) { return convertProtoKeyVersionInfo("key-1", nil), nil }},
-		{"DEKMetadata", func() (any, error) { return convertProtoDEKMetadata(nil), nil }},
-		{"ReencryptionProgress", func() (any, error) { return convertProtoReencryptionProgress(nil) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1527,35 +1515,6 @@ func TestGRPCRemaining91_ClientKMS_ConvertProtoKeyVersionInfo_WithDisabledAt(t *
 	result := convertProtoKeyVersionInfo("key-1", v)
 	assert.NotNil(t, result)
 	assert.NotNil(t, result.DisabledAt)
-}
-
-func TestGRPCRemaining91_ClientKMS_ConvertProtoDEKMetadata_WithRotatedAt(t *testing.T) {
-	pm := &pb.DEKMetadata{
-		Path:      "/test/dek",
-		RotatedAt: time.Now().Unix(),
-		CreatedAt: time.Now().Unix(),
-	}
-	result := convertProtoDEKMetadata(pm)
-	assert.NotNil(t, result)
-	assert.NotNil(t, result.RotatedAt)
-}
-
-func TestGRPCRemaining91_ClientKMS_ConvertProtoReencryptionProgress_Full(t *testing.T) {
-	pm := &pb.ReencryptionProgress{
-		InProgress:          true,
-		TotalKeys:           100,
-		ProcessedKeys:       50,
-		FailedKeys:          2,
-		StartedAt:           time.Now().Unix(),
-		EstimatedCompletion: time.Now().Add(time.Hour).Unix(),
-	}
-	result, err := convertProtoReencryptionProgress(pm)
-	require.NoError(t, err)
-	assert.NotNil(t, result)
-	assert.True(t, result.InProgress)
-	assert.NotNil(t, result.StartedAt)
-	assert.NotNil(t, result.EstimatedCompletion)
-	assert.InDelta(t, 50.0, result.PercentComplete, 0.1)
 }
 
 // =============================================================================
@@ -1602,28 +1561,6 @@ func TestGRPCRemaining91_ClientKMS_KeyAlgorithmConversions(t *testing.T) {
 		proto := convertServiceToProtoKeyAlgorithm(alg)
 		if alg != "unknown" {
 			assert.NotEqual(t, pb.KeyAlgorithm_KEY_ALG_UNSPECIFIED, proto, "algorithm: %s", alg)
-		}
-	}
-}
-
-func TestGRPCRemaining91_ClientKMS_ServiceKeyAlgorithmToProto(t *testing.T) {
-	algos := []service.KeyAlgorithm{
-		service.KeyAlgAES128GCM, service.KeyAlgAES192GCM, service.KeyAlgAES256GCM,
-		service.KeyAlgChaCha20Poly1305, service.KeyAlgXChaCha20Poly1305,
-		service.KeyAlgRSA2048, service.KeyAlgRSA3072, service.KeyAlgRSA4096,
-		service.KeyAlgECDSAP256, service.KeyAlgECDSAP384, service.KeyAlgECDSAP521,
-		service.KeyAlgEd25519, service.KeyAlgEd448,
-		service.KeyAlgX25519, service.KeyAlgX448,
-		service.KeyAlgHMACSHA256, service.KeyAlgHMACSHA384, service.KeyAlgHMACSHA512,
-		service.KeyAlgorithm("unknown"),
-	}
-	for _, alg := range algos {
-		proto := convertServiceKeyAlgorithmToProto(alg)
-		back := convertProtoToServiceKeyAlgorithm(proto)
-		if alg == "unknown" {
-			assert.Empty(t, back)
-		} else {
-			assert.Equal(t, alg, back)
 		}
 	}
 }

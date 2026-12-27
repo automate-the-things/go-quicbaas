@@ -177,7 +177,6 @@ export class GrpcWebBarrierClient {
     async initialize(_req) { return notImpl('barrier.initialize'); }
     async unseal(_req) { return notImpl('barrier.unseal'); }
     async seal(_req) { return notImpl('barrier.seal'); }
-    async initializeShamir(_req) { return notImpl('barrier.initializeShamir'); }
     async unsealWithShare(_req) { return notImpl('barrier.unsealWithShare'); }
     async unsealWithShares(_req) { return notImpl('barrier.unsealWithShares'); }
     async rekey(_req) { return notImpl('barrier.rekey'); }
@@ -229,13 +228,25 @@ export class GrpcWebClient {
     trust = grpcWebNotImplementedClient('trust');
     crypto = grpcWebNotImplementedClient('crypto');
     dek = grpcWebNotImplementedClient('dek');
+    entities = grpcWebNotImplementedClient('entities');
+    attestation = grpcWebNotImplementedClient('attestation');
+    xkmsKeys = grpcWebNotImplementedClient('xkmsKeys');
+    piv = grpcWebNotImplementedClient('piv');
+    xkms = grpcWebNotImplementedClient('xkms');
+    clusterNodes = grpcWebNotImplementedClient('clusterNodes');
+    kmsAdmin = grpcWebNotImplementedClient('kmsAdmin');
+    objectStorageAdmin = grpcWebNotImplementedClient('objectStorageAdmin');
+    parameters = grpcWebNotImplementedClient('parameters');
+    vectorAdmin = grpcWebNotImplementedClient('vectorAdmin');
+    xkmsFido2 = grpcWebNotImplementedClient('xkmsFido2');
+    registry = grpcWebNotImplementedClient('registry');
+    cache = grpcWebNotImplementedClient('cache');
     dynamicSecrets = grpcWebNotImplementedClient('dynamicSecrets');
     barrier;
     tenantBarrier = grpcWebNotImplementedClient('tenantBarrier');
     ceremony;
     cluster = grpcWebNotImplementedClient('cluster');
     backups = grpcWebNotImplementedClient('backups');
-    seal = grpcWebNotImplementedClient('seal');
     sshKeys = grpcWebNotImplementedClient('sshKeys');
     ssh = {
         keys: this.sshKeys,

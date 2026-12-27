@@ -23,8 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -93,7 +93,7 @@ func TestXKMSBackend_NativeSystemKeyNeverResolvesAsTenantKey(t *testing.T) {
 	require.NoError(t, err)
 	const planted = "qbx.dGVuYW50L2FjbWUvaw"
 	require.Equal(t, "tenant/acme/k", keyIDFromXKMSName(planted))
-	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(ctx, &xkmstransport.GenerateKeyRequest{
 		KeyID: planted, Backend: "software", KeyType: "signing", Algorithm: "ed25519",
 	})
 	require.NoError(t, err)
@@ -143,7 +143,7 @@ func TestXKMSBackend_NativeSystemKeyNeverResolvesAsTenantKey(t *testing.T) {
 	// Delete releases the name: a later native key under it is not the
 	// deleted tenant key.
 	require.NoError(t, kb2.DeleteKey(ctx, "tenant/beta/k"))
-	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(ctx, &xkmstransport.GenerateKeyRequest{
 		KeyID: xkmsKeyName("tenant/beta/k"), Backend: "software", KeyType: "signing", Algorithm: "ed25519",
 	})
 	require.NoError(t, err)
@@ -1020,7 +1020,7 @@ func TestXKMSBackend_VerifyRefusesNativeSigningKey(t *testing.T) {
 
 	svc, err := xkmssdk.Get()
 	require.NoError(t, err)
-	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(ctx, &xkmstransport.GenerateKeyRequest{
 		KeyID: xkmsKeyName(id), Backend: "software", KeyType: "signing", Algorithm: "ed25519",
 	})
 	require.NoError(t, err)
