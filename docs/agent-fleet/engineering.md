@@ -201,7 +201,7 @@ a `--env-file`: mode 0600 in a 0700 per-launch directory. They are never
 `-e KEY=VALUE` arguments, which `/proc/<pid>/cmdline` would publish to local
 users. The file is released when the runtime process exits (detached launch)
 or when the session closes (ACP session, on its own cleanup slot). Logs show
-the argument vector with every value `[redacted]`. An entry the env-file
+the argument vector with every environment value `[redacted]`. An entry the env-file
 format cannot carry (a newline in a value, `=` or whitespace in a name, a
 leading `#`) is rejected at spec validation. Code:
 `pkg/orchestration/container_env_file.go`; capabilities and pids limit:
@@ -223,13 +223,13 @@ starts and serves unsandboxed sessions.
 
 | RPC | Scope |
 |---|---|
-| `Spawn` | `agent:runtime:spawn` |
+| `Spawn`, `ExecSession`, `RemoveWorkspace`, `SigningRelay` | `agent:runtime:spawn` |
 | `Prompt` | `agent:runtime:prompt` |
-| `Status`, `Close` | `agent:runtime:status` |
+| `Infer`, `ListModels` | `agent:runtime:prompt` or `agent:runtime:infer` |
+| `Status`, `Close`, `Heartbeat` | `agent:runtime:status` |
 
-Enrollment issues them. The daemon also rejects a request for a tenant other
-than its own with `PERMISSION_DENIED`, encrypts session state at rest, and
-audit-logs every RPC.
+Enrollment issues the `spawn`, `prompt` and `status` scopes. The daemon also rejects a request for a tenant other
+than its own with `PERMISSION_DENIED`.
 
 ## Host requirements
 
@@ -259,8 +259,11 @@ does not re-enroll.
 ## Security posture
 
 The daemon enforces tenant isolation, the sandbox policy, the mount
-allowlist, scope validation, encrypted session state and audit logging. The
-operator owns host hardening, firewall and network security, container
+allowlist and scope validation. The spawn server takes an optional audit sink
+(`GRPCSpawnServerDeps.Audit`); neither `fleet serve` nor the embedded node
+sets one, so the node writes no audit record of its RPCs.
+
+The operator owns host hardening, firewall and network security, container
 runtime options and image provenance, credential file permissions, resource
 quotas, and monitoring.
 
