@@ -136,7 +136,7 @@ func (h *IAMHandler) BeginMFAEnrollment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// Enrolling another account's second factor hands out its TOTP secret:
-	// that keeps the tenant-admin grant (owner ruling 361c).
+	// that keeps the tenant-admin grant.
 	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
 		return
 	}
@@ -205,8 +205,7 @@ func (h *IAMHandler) CompleteMFAEnrollment(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	// Completing another account's enrollment keeps the tenant-admin grant
-	// (owner ruling 361c).
+	// Completing another account's enrollment keeps the tenant-admin grant.
 	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "create") {
 		return
 	}
@@ -508,11 +507,11 @@ func (h *IAMHandler) GenerateBackupCodes(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Generating another account's backup codes replaces its recovery codes
-	// and hands the new set to the caller: that keeps the tenant-admin grant
-	// (owner ruling 361c), so a users:update profile editor cannot reach it.
-	// The grant is tenants:delete, the one the tenant's own admin holds in its
-	// tenant: tenants:create is cross-scope, held by no tenant identity. A
-	// user acting on their own account needs only the route's users:update.
+	// and hands the new set to the caller: that keeps the tenant-admin grant, so a
+	// users:update profile editor cannot reach it. The grant is tenants:delete,
+	// the one the tenant's own admin holds in its tenant: tenants:create is
+	// cross-scope, held by no tenant identity. A user acting on their own account
+	// needs only the route's users:update.
 	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
 		return
 	}
