@@ -19,7 +19,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/transparency/transparencytest"
 )
 
 // appraisal is an Appraiser that answers err.
@@ -45,24 +45,11 @@ type planeRig struct {
 	c     *Controller
 }
 
-// memLog is a transparency log that accepts every append with a receipt.
-type memLog struct {
-	mu      sync.Mutex
-	records []Record
-}
-
-func (l *memLog) Append(_ context.Context, rec Record) (Receipt, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.records = append(l.records, rec)
-	return Receipt{ID: fmt.Sprintf("entry-%d", len(l.records))}, nil
-}
-
 // loggedPlaneStrategy is NewPlaneStrategy with a transparency log, which a
 // switch requires.
 func loggedPlaneStrategy(plane *serviceplane.Plane, appraiser Appraiser) ABSwitch {
 	s := NewPlaneStrategy(plane, appraiser)
-	s.Log = &memLog{}
+	s.Log = &transparencytest.Log{}
 	return s
 }
 

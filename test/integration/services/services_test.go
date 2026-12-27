@@ -26,11 +26,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	stderrors "errors"
-	"fmt"
 	"net"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/transparency/transparencytest"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -62,7 +61,7 @@ func startNode(t *testing.T, rt *serviceplanetest.Runtime, withPlane bool) quicb
 	if withPlane {
 		plane = &service.ServicePlaneRuntime{
 			Launcher: rt.Launcher, Grants: rt.Grants, Verifier: rt.Verifier,
-			Appraiser: passingAppraiser{}, TransparencyLog: &receiptLog{},
+			Appraiser: passingAppraiser{}, TransparencyLog: &transparencytest.Log{},
 		}
 	}
 	client, _ := startNodeWith(t, plane)
@@ -115,15 +114,6 @@ func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime, configure ...f
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	return client, svc
-}
-
-// receiptLog is a transparency log that answers a receipt for each append,
-// so a rollout's switch can record its records.
-type receiptLog struct{ n atomic.Int64 }
-
-func (l *receiptLog) Append(context.Context, rollout.Record) (rollout.Receipt, error) {
-	n := l.n.Add(1)
-	return rollout.Receipt{ID: fmt.Sprintf("receipt-%d", n)}, nil
 }
 
 // freePort returns a TCP port on the loopback that was free a moment ago.
@@ -197,7 +187,7 @@ func startRealGrantsNode(t *testing.T) (quicbaas.Client, service.QuicBaaS, *serv
 	rt := serviceplanetest.NewRuntime(t)
 	client, svc := startNodeWith(t, &service.ServicePlaneRuntime{
 		Launcher: rt.Launcher, Verifier: rt.Verifier, Domain: "svc.example.test",
-		TransparencyLog: &receiptLog{},
+		TransparencyLog: &transparencytest.Log{},
 	}, func(cfg *config.Config) {
 		// The real grants need the node's ACME service, which the node
 		// composes only when REST listens on a port.
