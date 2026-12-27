@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -811,21 +812,27 @@ func TestCacheRegistry_UpdateEntityConfigConcurrent(t *testing.T) {
 	// Update config while operations are ongoing
 	var wg sync.WaitGroup
 	wg.Add(2)
+	reading := make(chan struct{}) // closed once reads are under way
+	var updated atomic.Bool        // set once the update has returned
 
-	// Goroutine performing reads
+	// Goroutine performing reads: at least 100, and until the update is done,
+	// so the update always overlaps them.
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 100; i++ {
+		for i := 0; i < 100 || !updated.Load(); i++ {
+			if i == 20 {
+				close(reading)
+			}
 			key := fmt.Sprintf("user:%d", i%50)
 			registry.Get(ctx, "user", key)
-			time.Sleep(1 * time.Millisecond)
 		}
 	}()
 
 	// Goroutine updating config
 	go func() {
 		defer wg.Done()
-		time.Sleep(20 * time.Millisecond)
+		defer updated.Store(true)
+		<-reading
 		newCfg := config.EntityCacheConfig{
 			Enabled: true,
 			TTL:     20 * time.Minute,

@@ -26,16 +26,63 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
-// Integration tests for cache manager - these tests use time.Sleep
-// and test timing-dependent behavior like TTL expiration and cleanup.
+// Integration tests for cache manager: TTL expiration, background cleanup
+// and concurrency. Expiry is driven by moving an entry's expiry (expireNow),
+// not by sleeping past a short TTL, so a slow runner cannot change a verdict.
+
+// waitLimit bounds each wait for background work. It is only reached when the
+// awaited state never comes.
+const waitLimit = 10 * time.Second
+
+// moveExpiry sets key's L1 expiry to fromNow after now. The replacement goes
+// through LRUCache.Add, under the cache's lock, so the cleanup goroutine never
+// sees a torn entry.
+func moveExpiry(t *testing.T, cm *CacheManager, key string, fromNow time.Duration) {
+	t.Helper()
+	entry, ok := cm.l1Cache.Peek(key)
+	require.True(t, ok, "%s is not in L1", key)
+	cm.l1Cache.Add(key, &Entry{
+		Value:     entry.Value,
+		CachedAt:  entry.CachedAt,
+		ExpiresAt: time.Now().Add(fromNow),
+	})
+}
+
+// expireNow first checks that key's L1 entry expires the configured L1TTL
+// after it was cached, then moves its expiry into the past.
+func expireNow(t *testing.T, cm *CacheManager, key string) {
+	t.Helper()
+	entry, ok := cm.l1Cache.Peek(key)
+	require.True(t, ok, "%s is not in L1", key)
+	ttl := cm.GetConfig().L1TTL
+	require.Positive(t, ttl, "%s: the manager has no L1 TTL", key)
+	require.False(t, entry.ExpiresAt.Before(entry.CachedAt.Add(ttl)),
+		"%s expires at %v, before the configured TTL %v after it was cached at %v",
+		key, entry.ExpiresAt, ttl, entry.CachedAt)
+	require.False(t, entry.ExpiresAt.After(time.Now().Add(ttl)),
+		"%s expires at %v, outliving the configured TTL %v", key, entry.ExpiresAt, ttl)
+	moveExpiry(t, cm, key, -time.Second)
+}
+
+// waitCleaned waits until the background cleanup has removed key and counted
+// more than expiredBefore expired entries. The cleanup removes an entry first
+// and counts it after its sweep, so the wait covers both.
+func waitCleaned(t *testing.T, cm *CacheManager, key string, expiredBefore int64) {
+	t.Helper()
+	poll.Until(t, waitLimit, func() bool {
+		return !cm.l1Cache.Contains(key) &&
+			cm.GetMetrics().Get("l1_expired") > expiredBefore
+	}, "the cleanup goroutine never removed and counted %s", key)
+}
 
 func TestCacheManager_TTLExpiration(t *testing.T) {
 	config := Config{
 		L1Size:          10,
-		L1TTL:           100 * time.Millisecond,
-		CleanupInterval: 50 * time.Millisecond,
+		L1TTL:           time.Hour,
+		CleanupInterval: 10 * time.Millisecond,
 	}
 
 	cm, err := NewManager(config, testLogger(t))
@@ -56,20 +103,22 @@ func TestCacheManager_TTLExpiration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, value, got)
 
-	// Wait for expiration
-	time.Sleep(150 * time.Millisecond)
-
-	// Should be expired
+	// Past its TTL, Get reports it missing
+	expireNow(t, cm, key)
 	_, err = cm.Get(ctx, key)
 	assert.Error(t, err)
 	assert.True(t, errors.IsNotFound(err))
 
-	// Wait for cleanup
-	time.Sleep(100 * time.Millisecond)
-
-	// Verify cleanup ran
-	metrics := cm.GetMetrics()
-	assert.Greater(t, metrics.Get("l1_expired"), int64(0))
+	// An expired entry nobody reads is removed and counted by the cleanup.
+	// The cleanup may still be counting the first key, so wait for that count
+	// before taking it as the base.
+	poll.Until(t, waitLimit, func() bool {
+		return cm.GetMetrics().Get("l1_expired") > 0
+	}, "the expired entry was never counted")
+	require.NoError(t, cm.Set(ctx, "cleanup-key", []byte("v")))
+	expiredBefore := cm.GetMetrics().Get("l1_expired")
+	expireNow(t, cm, "cleanup-key")
+	waitCleaned(t, cm, "cleanup-key", expiredBefore)
 }
 
 func TestCacheManager_ConcurrentStress(t *testing.T) {
@@ -168,8 +217,12 @@ func TestCacheManager_TTLBoundaryConditions(t *testing.T) {
 		err = cm.Set(ctx, "key", []byte("value"))
 		require.NoError(t, err)
 
-		// Wait a bit
-		time.Sleep(100 * time.Millisecond)
+		// No TTL: the entry carries no expiry and no cleanup goroutine runs,
+		// so no amount of elapsed time removes it.
+		entry, ok := cm.l1Cache.Peek("key")
+		require.True(t, ok)
+		assert.True(t, entry.ExpiresAt.IsZero(), "an entry without TTL got an expiry")
+		requireNoCleanup(t, cm)
 
 		// Should still be accessible
 		val, err := cm.Get(ctx, "key")
@@ -194,20 +247,19 @@ func TestCacheManager_TTLBoundaryConditions(t *testing.T) {
 		err = cm.Set(ctx, "key", []byte("value"))
 		require.NoError(t, err)
 
-		// Wait for expiration
-		time.Sleep(5 * time.Millisecond)
-
-		// Should be expired
-		_, err = cm.Get(ctx, "key")
-		assert.Error(t, err)
+		// Once the clock passes the TTL, Get reports the key missing
+		poll.Until(t, waitLimit, func() bool {
+			_, err = cm.Get(ctx, "key")
+			return err != nil
+		}, "key never expired")
 		assert.True(t, errors.IsNotFound(err))
 	})
 
 	t.Run("expiration exactly at boundary", func(t *testing.T) {
 		config := Config{
 			L1Size:          10,
-			L1TTL:           50 * time.Millisecond,
-			CleanupInterval: 10 * time.Millisecond,
+			L1TTL:           time.Hour,
+			CleanupInterval: time.Hour, // only Get may remove the entry
 		}
 
 		cm, err := NewManager(config, testLogger(t))
@@ -220,26 +272,26 @@ func TestCacheManager_TTLBoundaryConditions(t *testing.T) {
 		err = cm.Set(ctx, "key", []byte("value"))
 		require.NoError(t, err)
 
-		// Wait just before expiration
-		time.Sleep(40 * time.Millisecond)
+		// Before its expiry
+		moveExpiry(t, cm, "key", time.Minute)
 
 		// Should still be accessible
 		_, err = cm.Get(ctx, "key")
 		assert.NoError(t, err)
 
-		// Wait past expiration
-		time.Sleep(20 * time.Millisecond)
+		// Just past its expiry
+		moveExpiry(t, cm, "key", -time.Nanosecond)
 
 		// Should be expired
 		_, err = cm.Get(ctx, "key")
-		assert.Error(t, err)
+		assert.True(t, errors.IsNotFound(err), "key is past its expiry: %v", err)
 	})
 
 	t.Run("multiple entries with different expiration times", func(t *testing.T) {
 		config := Config{
 			L1Size:          10,
-			L1TTL:           100 * time.Millisecond,
-			CleanupInterval: 20 * time.Millisecond,
+			L1TTL:           time.Hour,
+			CleanupInterval: 10 * time.Millisecond,
 		}
 
 		cm, err := NewManager(config, testLogger(t))
@@ -248,21 +300,15 @@ func TestCacheManager_TTLBoundaryConditions(t *testing.T) {
 
 		ctx := context.Background()
 
-		// Set first entry
-		cm.Set(ctx, "key1", []byte("value1"))
+		require.NoError(t, cm.Set(ctx, "key1", []byte("value1")))
+		require.NoError(t, cm.Set(ctx, "key2", []byte("value2")))
 
-		// Wait a bit
-		time.Sleep(60 * time.Millisecond)
-
-		// Set second entry (will expire later)
-		cm.Set(ctx, "key2", []byte("value2"))
-
-		// Wait for first to expire but not second
-		time.Sleep(60 * time.Millisecond)
+		// Each entry carries its own expiry: only key1 passes its own
+		expireNow(t, cm, "key1")
 
 		// key1 should be expired
 		_, err = cm.Get(ctx, "key1")
-		assert.Error(t, err)
+		assert.True(t, errors.IsNotFound(err), "key1 is past its TTL: %v", err)
 
 		// key2 should still exist
 		_, err = cm.Get(ctx, "key2")
@@ -270,12 +316,22 @@ func TestCacheManager_TTLBoundaryConditions(t *testing.T) {
 	})
 }
 
+// requireNoCleanup fails the test while cm's cleanup goroutine is live.
+func requireNoCleanup(t *testing.T, cm *CacheManager) {
+	t.Helper()
+	select {
+	case <-cm.Done():
+	default:
+		t.Fatal("the manager has a live cleanup goroutine")
+	}
+}
+
 func TestCacheManager_CleanupLifecycle(t *testing.T) {
 	t.Run("cleanup goroutine starts with TTL", func(t *testing.T) {
 		config := Config{
 			L1Size:          10,
-			L1TTL:           100 * time.Millisecond,
-			CleanupInterval: 50 * time.Millisecond,
+			L1TTL:           time.Hour,
+			CleanupInterval: 10 * time.Millisecond,
 		}
 
 		cm, err := NewManager(config, testLogger(t))
@@ -283,16 +339,12 @@ func TestCacheManager_CleanupLifecycle(t *testing.T) {
 
 		ctx := context.Background()
 
-		// Add expired entries
-		cm.Set(ctx, "key1", []byte("value1"))
-		time.Sleep(150 * time.Millisecond)
+		// Add an expired entry
+		require.NoError(t, cm.Set(ctx, "key1", []byte("value1")))
+		expireNow(t, cm, "key1")
 
-		// Wait for cleanup to run
-		time.Sleep(100 * time.Millisecond)
-
-		// Verify cleanup happened
-		metrics := cm.GetMetrics()
-		assert.Greater(t, metrics.Get("l1_expired"), int64(0))
+		// Nobody reads it, so only the cleanup can remove and count it
+		waitCleaned(t, cm, "key1", 0)
 
 		cm.Close()
 	})
@@ -310,10 +362,10 @@ func TestCacheManager_CleanupLifecycle(t *testing.T) {
 		ctx := context.Background()
 
 		// Add entries
-		cm.Set(ctx, "key1", []byte("value1"))
+		require.NoError(t, cm.Set(ctx, "key1", []byte("value1")))
 
-		// Wait a bit
-		time.Sleep(100 * time.Millisecond)
+		// No goroutine runs that could remove it later
+		requireNoCleanup(t, cm)
 
 		// Entry should still exist
 		_, err = cm.Get(ctx, "key1")
@@ -330,19 +382,25 @@ func TestCacheManager_CleanupLifecycle(t *testing.T) {
 		cm, err := NewManager(config, testLogger(t))
 		require.NoError(t, err)
 
+		select {
+		case <-cm.Done():
+			t.Fatal("the cleanup goroutine is not running before Close")
+		default:
+		}
+
 		// Close immediately
 		err = cm.Close()
 		assert.NoError(t, err)
 
-		// Wait to ensure cleanup goroutine has stopped
-		time.Sleep(200 * time.Millisecond)
+		// Close returns only after the cleanup goroutine has stopped
+		requireNoCleanup(t, cm)
 	})
 
 	t.Run("multiple cleanup cycles", func(t *testing.T) {
 		config := Config{
 			L1Size:          10,
-			L1TTL:           50 * time.Millisecond,
-			CleanupInterval: 30 * time.Millisecond,
+			L1TTL:           time.Hour,
+			CleanupInterval: 10 * time.Millisecond,
 		}
 
 		cm, err := NewManager(config, testLogger(t))
@@ -351,27 +409,26 @@ func TestCacheManager_CleanupLifecycle(t *testing.T) {
 
 		ctx := context.Background()
 
-		// Add entries at different times
+		// Each entry is added after the one before it was cleaned up, so each
+		// needs a cleanup cycle of its own
 		for i := 0; i < 5; i++ {
 			key := fmt.Sprintf("key-%d", i)
-			cm.Set(ctx, key, []byte(fmt.Sprintf("value-%d", i)))
-			time.Sleep(20 * time.Millisecond)
+			require.NoError(t, cm.Set(ctx, key, []byte(fmt.Sprintf("value-%d", i))))
+			expireNow(t, cm, key)
+			waitCleaned(t, cm, key, int64(i))
 		}
 
-		// Wait for all to expire and multiple cleanup cycles
-		time.Sleep(200 * time.Millisecond)
-
 		// All should be cleaned up
-		metrics := cm.GetMetrics()
-		assert.Greater(t, metrics.Get("l1_expired"), int64(0))
+		assert.Equal(t, 0, cm.l1Cache.Len())
+		assert.Equal(t, int64(5), cm.GetMetrics().Get("l1_expired"))
 	})
 }
 
 func TestCacheManager_CleanupTickerReplacement(t *testing.T) {
 	config := Config{
 		L1Size:          10,
-		L1TTL:           50 * time.Millisecond,
-		CleanupInterval: 30 * time.Millisecond,
+		L1TTL:           time.Hour,
+		CleanupInterval: 10 * time.Millisecond,
 	}
 
 	cm, err := NewManager(config, testLogger(t))
@@ -380,25 +437,36 @@ func TestCacheManager_CleanupTickerReplacement(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Add an entry
-	cm.Set(ctx, "key1", []byte("value1"))
+	currentTicker := func() *time.Ticker {
+		cm.mu.RLock()
+		defer cm.mu.RUnlock()
+		return cm.cleanupTicker
+	}
 
-	// Wait for first cleanup cycle
-	time.Sleep(40 * time.Millisecond)
+	// Add an entry and wait for the cleanup cycle that removes it
+	require.NoError(t, cm.Set(ctx, "key1", []byte("value1")))
+	expireNow(t, cm, "key1")
+	waitCleaned(t, cm, "key1", 0)
+	oldTicker := currentTicker()
+	require.NotNil(t, oldTicker)
 
 	// Update config to trigger ticker replacement
 	newConfig := &Config{
 		L1Size:          10,
-		L1TTL:           100 * time.Millisecond,
+		L1TTL:           2 * time.Hour,
 		CleanupInterval: 20 * time.Millisecond, // Changed interval
 	}
 
 	err = cm.UpdateConfig(newConfig)
 	assert.NoError(t, err)
 
-	// Wait for cleanup with new interval
-	time.Sleep(100 * time.Millisecond)
+	// UpdateConfig replaces the ticker before it returns. This does not check
+	// that the cleanup goroutine goes on with the new ticker.
+	assert.NotSame(t, oldTicker, currentTicker(), "the cleanup ticker was not replaced")
 
-	// Verify cleanup ran with new config
-	assert.NotNil(t, cm.GetConfig())
+	// Verify the new config is in force
+	got := cm.GetConfig()
+	require.NotNil(t, got)
+	assert.Equal(t, newConfig.L1TTL, got.L1TTL)
+	assert.Equal(t, newConfig.CleanupInterval, got.CleanupInterval)
 }
