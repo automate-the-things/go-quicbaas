@@ -26,6 +26,9 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -389,6 +392,56 @@ func TestTransport_ObjectNotPermanentDeleteKeepsObject(t *testing.T) {
 	_, err = objectstorage.NewClient(tr).DeleteObject(context.Background(), &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme"})
 	assert.True(t, sdkerrors.IsInvalidInput(err), "want an invalid-input refusal, got %v", err)
 	assert.True(t, kept.Load(), "the refused delete removed the object")
+}
+
+// A key with a dot segment reaches the object another transport stored under
+// it, on every object verb: the path names the key as it is, not the one its
+// segments resolve to.
+func TestTransport_ObjectKeyWithDotSegment(t *testing.T) {
+	const key = "docs:reports/./final"
+	var mu sync.Mutex
+	stored := map[string]string{key: "dotted", "docs:reports/final": "resolved"}
+	addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		// An escaped path is what the server routes on and decodes the key from.
+		name, err := url.PathUnescape(strings.TrimPrefix(r.URL.EscapedPath(), "/api/v1/objects/"))
+		if err != nil || strings.Contains(r.URL.EscapedPath(), "/./") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body, ok := stored[name]
+		switch {
+		case !ok:
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodDelete:
+			delete(stored, name)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"permanent":true}`))
+		default:
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			_, _ = w.Write([]byte(body))
+		}
+	}))
+	defer shutdown()
+	tr, err := New(testTransportConfig(t, addr))
+	require.NoError(t, err)
+	defer tr.Close()
+	client := objectstorage.NewClient(tr)
+	ctx := context.Background()
+
+	got, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key, TenantID: "acme"})
+	require.NoError(t, err)
+	assert.Equal(t, "dotted", string(got.Value))
+	head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: key, TenantID: "acme"})
+	require.NoError(t, err)
+	assert.True(t, head.Exists)
+	_, err = client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: key, TenantID: "acme", Permanent: true})
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, map[string]string{"docs:reports/final": "resolved"}, stored)
 }
 
 func TestTransport_SOPINUnboundPassesThrough(t *testing.T) {
