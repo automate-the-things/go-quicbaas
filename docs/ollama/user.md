@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 
 Ollama runs language models on your own computers. QuicBaaS uses it to embed
-texts and to answer [RAG](../rag/user.md) queries, and it can show which models
+texts and [RAG](../rag/user.md) queries, and it can show which models
 an Ollama server has.
 
 ## Prerequisites
@@ -36,22 +36,29 @@ an Ollama server has.
 3. Check it:
 
    ```bash
-   quicbaas ollama health --transport grpc --address kms.example.com:9443 --tls
+   curl https://kms.example.com/api/v1/ollama/health \
+     -H "Authorization: Bearer $TOKEN"
    ```
+
+   `"available": true` means that the server reaches Ollama.
 
 Texts go to the address in `base_url`, and Ollama has no login. Use a host and a
 network that you trust.
 
 ## Common tasks
 
-Add `--transport grpc --address <server> --tls` to each command.
+Send each request with a bearer token, as above. [The API page](api.md) lists the
+fields.
 
-| Task | Command |
+| Task | Request |
 |---|---|
-| See the models | `quicbaas ollama models` |
-| Read one model | `quicbaas ollama model nomic-embed-text` |
-| Embed a text | `quicbaas ollama embed "Hello, world"` |
-| Embed some texts | `quicbaas ollama embed-batch --texts '["one", "two"]'` |
+| See the models | `GET /api/v1/ollama/models` |
+| Read one model | `GET /api/v1/ollama/models/nomic-embed-text` |
+| Embed a text | `POST /api/v1/ollama/embed` with `{"text": "Hello, world"}` |
+| Embed some texts | `POST /api/v1/ollama/embed/batch` with `{"texts": ["one", "two"]}` |
+
+The `quicbaas ollama` commands do the same, but a server with default settings
+refuses them; see [the CLI page](cli.md).
 
 To pull or delete models, use Ollama itself.
 
@@ -59,8 +66,8 @@ To pull or delete models, use Ollama itself.
 
 | What you see | Do this |
 |---|---|
-| The transport is refused | Add `--transport grpc` and the server's gRPC address |
+| A `quicbaas ollama` command says `authentication required` | Use the REST route; see [the CLI page](cli.md) |
 | Ollama is not configured | Set `ollama.enabled: true`, look for a warning about Ollama in the server's log, and restart |
-| `Status: unavailable` | Start Ollama and check `base_url` from the server's host |
+| `"available": false` with an address in `base_url` | Start Ollama and check `base_url` from the server's host |
 | The model is not found | Pull it on the Ollama host |
-| A large batch runs out of time | Raise `ollama.timeout` on the server and `--timeout` on the command |
+| A large batch runs out of time | Raise `ollama.timeout` on the server, or send fewer texts |
