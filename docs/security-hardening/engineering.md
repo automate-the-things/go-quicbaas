@@ -21,66 +21,53 @@ This guide provides actionable recommendations for hardening QuicBaaS deployment
 
 ### Binding to Specific Interfaces
 
-By default, QuicBaaS binds only to Unix sockets for maximum security. Explicitly control network exposure:
+Each listener is enabled and bound by its own block under `server`.
+`server.host` is `127.0.0.1` by default, so nothing is reachable from another
+machine until the configuration says so:
 
 ```yaml
-# .quicbaas.yaml - Minimal network exposure (recommended)
 server:
-  host: "127.0.0.1"           # Bind to localhost only
+  host: "127.0.0.1"              # Default: loopback only
   sealed_bind_host: "127.0.0.1"  # Sealed-window (pre-unseal) listeners; loopback default
-  port: 8080                   # REST API port
-  grpc_port: 9090              # gRPC port
-  unix_socket: "/var/run/quicbaas/quicbaas.sock"  # Default transport
-
-  # Explicitly enable only required transports
-  enable_tcp: false            # Disable TCP by default
-  enable_rest: false           # Disable REST by default
-  enable_quic: false           # Disable QUIC by default
-  enable_mcp: false            # Disable MCP by default
+  rest:
+    enabled: true
+    port: 8443
+  grpc:
+    enabled: true
+    port: 9090
+  mcp:
+    enabled: false
+  unix:
+    enabled: true
+    socket: "/var/run/quicbaas/quicbaas.sock"   # Default: quicbaas.sock in the home directory
+  max_connections: 1000          # Default
 ```
 
-**Production configuration with controlled TCP exposure:**
+To serve one internal network, set `server.host` to the address of that
+interface. A `bind_address` inside a listener's block sets the address of that
+listener.
 
-```yaml
-server:
-  host: "192.0.2.10"           # Bind to internal network interface only
-  port: 8080
-  grpc_port: 9090
-  unix_socket: "/var/run/quicbaas/quicbaas.sock"
-  enable_tcp: true             # Enable TCP for authorized clients
-  enable_rest: true            # Enable REST API
-  max_connections: 1000        # Limit concurrent connections
-```
-
-**For Kubernetes deployments:**
-
-```yaml
-server:
-  host: "0.0.0.0"              # Required for pod networking
-  # Sealed-window (pre-unseal ceremony/unseal) listeners stay on loopback by
-  # default; set sealed_bind_host: "0.0.0.0" only if remote Shamir officers
-  # must reach the sealed surface from outside the pod.
-  # sealed_bind_host: "127.0.0.1"
-  port: 8080
-  grpc_port: 9090
-  enable_tcp: true
-  enable_rest: true
-```
+In Kubernetes the pod network needs `host: "0.0.0.0"`. The sealed-window
+listeners stay on loopback; set `sealed_bind_host: "0.0.0.0"` only if remote
+Shamir officers must reach the sealed surface from outside the pod.
 
 ### Firewall Configuration
+
+The rules below use the ports of the example above and the default Raft port,
+63000. Use the ports your configuration sets.
 
 **Linux iptables rules:**
 
 ```bash
 # Allow internal network access to QuicBaaS ports
-iptables -A INPUT -p tcp -s 192.0.2.0/24 --dport 8080 -j ACCEPT
+iptables -A INPUT -p tcp -s 192.0.2.0/24 --dport 8443 -j ACCEPT
 iptables -A INPUT -p tcp -s 192.0.2.0/24 --dport 9090 -j ACCEPT
 
 # Allow Raft cluster communication between nodes
 iptables -A INPUT -p tcp -s 198.51.100.0/24 --dport 63000 -j ACCEPT
 
 # Drop all other traffic to QuicBaaS ports
-iptables -A INPUT -p tcp --dport 8080 -j DROP
+iptables -A INPUT -p tcp --dport 8443 -j DROP
 iptables -A INPUT -p tcp --dport 9090 -j DROP
 iptables -A INPUT -p tcp --dport 63000 -j DROP
 ```
@@ -89,12 +76,12 @@ iptables -A INPUT -p tcp --dport 63000 -j DROP
 
 ```bash
 # Allow from specific subnets
-ufw allow from 198.51.100.0/24 to any port 8080 proto tcp
+ufw allow from 198.51.100.0/24 to any port 8443 proto tcp
 ufw allow from 198.51.100.0/24 to any port 9090 proto tcp
 ufw allow from 198.51.100.0/24 to any port 63000 proto tcp
 
 # Deny from everywhere else
-ufw deny 8080/tcp
+ufw deny 8443/tcp
 ufw deny 9090/tcp
 ufw deny 63000/tcp
 ```
@@ -125,7 +112,7 @@ spec:
               access: quicbaas
       ports:
         - protocol: TCP
-          port: 8080
+          port: 8443
         - protocol: TCP
           port: 9090
     # Allow Raft cluster communication
@@ -173,8 +160,9 @@ Unix sockets provide stronger security than TCP for local communication:
 
 ```yaml
 server:
-  unix_socket: "/var/run/quicbaas/quicbaas.sock"
-  enable_tcp: false
+  unix:
+    enabled: true
+    socket: "/var/run/quicbaas/quicbaas.sock"
 ```
 
 ```bash
@@ -196,7 +184,7 @@ restorecon -Rv /var/run/quicbaas
 
 ### gRPC Peer Credentials (SO_PEERCRED)
 
-QuicBaaS provides kernel-verified authentication for Unix socket connections using `SO_PEERCRED`. This extracts the UID, GID, and PID of the connecting process directly from the kernel, making it impossible to spoof.
+`pkg/api/grpc` has transport credentials, verifiers and interceptors that read the UID, GID and PID of the process on the other end of a Unix socket from the kernel (`SO_PEERCRED`). They are a library for a gRPC server you build yourself: the daemon does not install them on its own Unix listener, and no configuration key turns them on. Protect that socket with file permissions.
 
 **Benefits:**
 - **Zero-trust local auth**: Verify client identity without passwords or tokens
@@ -204,7 +192,7 @@ QuicBaaS provides kernel-verified authentication for Unix socket connections usi
 - **No spoofing**: Client cannot fake UID/GID/PID
 - **Audit trail**: Log which processes access the database
 
-**Server configuration with peer credential verification:**
+**Choosing a verifier:**
 
 ```go
 import grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
@@ -266,144 +254,77 @@ if creds != nil {
 
 ## Authentication Hardening
 
-### Disabling Anonymous Access
-
-Disable anonymous access for all non-health endpoints:
+### Requiring Authentication and Authorization
 
 ```yaml
+auth:
+  enabled: true                 # Default: false
+  max_login_attempts: 5         # Failed logins before lockout; 0 turns lockout off
+  login_lockout_duration: 15m   # Default
+
 security:
-  authorization:
-    rbac:
-      enabled: true
-      allow_anonymous: false    # Disable anonymous access
-      default_role: ""          # No default role (deny unauthenticated)
+  require_authz: true           # Default
+  authz_mode: "hybrid"          # Default
 ```
 
-**CLI verification:**
-
-```bash
-# This should return 401 Unauthorized
-curl -X GET http://localhost:8080/api/v1/keys/test
-# {"error":"authentication required"}
-```
+`security.authorization` is accepted in the file but nothing reads it. Leave
+`insecure_dev_mode` unset under both `auth` and `security` in production.
 
 ### Token Expiration Settings
 
-Configure short-lived access tokens with longer refresh tokens:
-
 ```yaml
-security:
-  auth:
-    enabled: true
-    token_ttl: 15m                   # Short-lived access tokens (15 minutes)
-    refresh_token_ttl: 24h           # Refresh tokens valid for 24 hours
-    max_refresh_count: 48            # Maximum refreshes before re-authentication
+auth:
+  token_ttl: 1h                 # Default
+  access_token_ttl: 15m         # Default; between 5m and 15m
+  id_token_ttl: 1h              # Default
+  refresh_token_ttl: 24h        # Default: 168h
+  auth_code_ttl: 10m            # Default
 ```
 
 Tokens are signed with the ES256 key auto-generated in the xkms keystore at first boot; there is no JWT secret to configure.
 
-**Programmatic token configuration:**
-
-```go
-authConfig := &auth.AuthConfig{
-    Enabled:             true,
-    JWTSigningKeyID:     "quicbaas-jwt-signing", // xkms-backed ES256 signing key
-    TokenTTL:            15 * time.Minute,       // Access token
-    RefreshTokenTTL:     24 * time.Hour,         // Refresh token
-}
-```
-
-**Token validation best practices:**
-
-```go
-// Validate token on every request
-token, err := authManager.ValidateToken(ctx, accessToken)
-if err != nil {
-    // Handle expired or invalid token
-    return nil, errors.ErrTokenExpired
-}
-
-// Check token claims
-if token.ExpiresAt.Before(time.Now()) {
-    return nil, errors.ErrTokenExpired
-}
-```
-
 ### WebAuthn/FIDO2 Setup
 
-QuicBaaS supports WebAuthn/FIDO2 for passwordless authentication via the IAM module:
+WebAuthn is part of the IAM module, which is always compiled in. It is
+configured under the top-level `iam` block:
 
 ```yaml
-# Enable IAM with WebAuthn support (IAM is always compiled)
-
-security:
-  iam:
-    enabled: true
-    webauthn:
-      enabled: true
-      rp_display_name: "QuicBaaS"
-      rp_id: "quicbaas.example.com"
-      rp_origins:
-        - "https://quicbaas.example.com"
-      attestation_preference: "direct"        # Request attestation
-      authenticator_selection:
-        authenticator_attachment: "platform"  # Platform authenticator preferred
-        resident_key: "required"              # Discoverable credentials
-        user_verification: "required"         # Require biometric/PIN
+iam:
+  webauthn:
+    rp_id: "quicbaas.example.com"
+    rp_display_name: "QuicBaaS"               # Default
+    rp_origins:
+      - "https://quicbaas.example.com"
+    user_verification: "required"             # Default: preferred
+    assurance: "hardware"                     # Default; or any, insecure-allow-software-administrators
+    attestation_roots_file: "/etc/quicbaas/attestation-roots.pem"
+    resident_key_requirement: "required"
+    authenticator_attachment: "cross-platform"
 ```
 
-**WebAuthn registration flow:**
+With `assurance: hardware` the attestation preference is raised to `direct`,
+and enrolling a hardware key needs `attestation_roots_file`. `iam.aaguid.mode`
+and `iam.aaguid.allowlist_file` restrict which authenticator models may
+register.
 
-```go
-// Begin registration
-options, session, err := webauthn.BeginRegistration(user)
+In Go, `iam.XKMSWebAuthnManager` runs the ceremony: `BeginRegistration(ctx,
+tenantID, userID)` returns the creation options and `FinishRegistration(ctx,
+tenantID, userID, credential)` returns the attestation result.
 
-// Client performs registration ceremony
-// ...
+### MFA
 
-// Complete registration
-credential, err := webauthn.FinishRegistration(user, session, response)
-```
-
-### MFA Enforcement
-
-Enforce multi-factor authentication for all users or specific roles:
-
-```yaml
-security:
-  iam:
-    mfa:
-      enabled: true
-      required: true                    # Require MFA for all users
-      methods:
-        - totp                          # Time-based OTP (Google Authenticator)
-        - webauthn                       # Security keys
-      totp:
-        issuer: "QuicBaaS"
-        digits: 6
-        period: 30
-      grace_period: 7d                  # Allow 7 days to enroll MFA
-```
-
-**Per-tenant MFA enforcement:**
-
-```yaml
-tenant:
-  settings:
-    mfa_required: true                   # Enforce MFA for this tenant
-    allowed_mfa_methods:
-      - totp
-      - webauthn
-```
-
-**CLI MFA management:**
+No configuration key controls MFA. A tenant carries an `mfa_required` setting,
+and users enroll with the CLI; `totp` is the only method it enrolls:
 
 ```bash
-# Enroll user in MFA
+# Set the tenant's mfa_required setting
+quicbaas iam tenant update <tenant-id> --mfa-required
+
+# Enroll a user
 quicbaas iam mfa enroll --tenant production --user alice --method totp
 
-# Complete enrollment with verification code
-quicbaas iam mfa verify --enrollment-id enr-xxx --code 123456
+# Complete enrollment with a code from the authenticator app
+quicbaas iam mfa verify <enrollment-id> --user alice --code 123456
 
 # Check MFA status
 quicbaas iam mfa status --tenant production --user alice
@@ -422,8 +343,8 @@ derives TOTP codes with HMAC-SHA256 instead.
 | | Normal build | FIPS mode |
 |---|---|---|
 | Default algorithm for new enrollments | SHA1 | SHA256 |
-| Enrollment with `mfa.algorithm: SHA256` / `SHA512` | supported | supported |
-| Enrollment with `mfa.algorithm: SHA1` | supported | refused — `TOTP algorithm SHA1 is not FIPS 140-3 approved` |
+| Enrollment with `MFAConfig.Algorithm` `SHA256` / `SHA512` | supported | supported |
+| Enrollment with `MFAConfig.Algorithm` `SHA1` | supported | refused — `TOTP algorithm SHA1 is not FIPS 140-3 approved` |
 | Verifying a secret enrolled as SHA1 | supported, using the algorithm the secret was provisioned with | refused — the user must re-enroll |
 
 Each secret records the algorithm it was provisioned with (`MFASecret.Algorithm`)
@@ -505,198 +426,34 @@ go-qrdb's to provide, and the MFA store moves to it once it exists.
 
 ### Least Privilege Principles
 
-Follow the principle of least privilege when assigning roles:
+Roles, permissions and the decision are go-qrdb's. The built-in roles are
+`Admin`, `Operator`, `User`, `Auditor`, `Custodian` and `SO`. Give each user
+and service the narrowest one that does the job, and keep `Admin` and `SO` for
+people who need them.
 
-```yaml
-# Create minimal roles for specific tasks
-security:
-  authorization:
-    provider: "rbac"
-    rbac:
-      enabled: true
-      default_role: ""            # No default permissions
-      allow_anonymous: false      # No anonymous access
+```bash
+quicbaas iam role list --tenant <tenant-id>
+quicbaas iam role create <role-id> --name "Key manager" --tenant <tenant-id>
+quicbaas iam role assign <user-id> <role-id> --tenant <tenant-id>
 ```
 
-**Application-specific role example:**
+Design roles by job function, not by person.
 
-```go
-// Read-only application role
-appRole := &auth.Role{
-    Name:        "app-readonly",
-    Description: "Read-only access for application service",
-    Permissions: []*auth.Permission{
-        {Resource: "keys", Actions: []string{"read"}},
-        {Resource: "health", Actions: []string{"read"}},
-    },
-}
+### ABAC Policies
 
-// Write-only ingest role
-ingestRole := &auth.Role{
-    Name:        "data-ingest",
-    Description: "Write access for data ingestion service",
-    Permissions: []*auth.Permission{
-        {Resource: "keys", Actions: []string{"write"}},
-    },
-}
+A tenant's ABAC policies are stored on the server; no directory of policy files
+is read. Validate and apply a policy file with the CLI:
+
+```bash
+quicbaas iam policy validate -f policy.yaml
+quicbaas iam policy apply -f policy.yaml
 ```
 
-### RBAC Role Design
-
-Design roles based on job functions, not individual users:
-
-```go
-// Built-in roles
-// admin:     Full administrative access (use sparingly)
-// readwrite: Application data access
-// readonly:  Read-only monitoring access
-
-// Custom roles for specific functions
-roles := map[string]*auth.Role{
-    "monitoring": {
-        Name:        "monitoring",
-        Description: "Monitoring and observability access",
-        Permissions: []*auth.Permission{
-            {Resource: "metrics", Actions: []string{"read"}},
-            {Resource: "health", Actions: []string{"read"}},
-        },
-    },
-    "backup-operator": {
-        Name:        "backup-operator",
-        Description: "Backup and restore operations",
-        Permissions: []*auth.Permission{
-            {Resource: "backups", Actions: []string{"read", "write"}},
-            {Resource: "keys", Actions: []string{"read"}},
-        },
-    },
-    "security-auditor": {
-        Name:        "security-auditor",
-        Description: "Security audit access",
-        Permissions: []*auth.Permission{
-            {Resource: "users", Actions: []string{"read"}},
-            {Resource: "roles", Actions: []string{"read"}},
-            {Resource: "metrics", Actions: []string{"read"}},
-        },
-    },
-    "key-manager": {
-        Name:        "key-manager",
-        Description: "KMS key management",
-        Permissions: []*auth.Permission{
-            {Resource: "kms", Actions: []string{"read", "write"}},
-            {Resource: "crypto", Actions: []string{"read", "write"}},
-        },
-    },
-}
-```
-
-### ABAC Policy Examples
-
-For complex authorization requirements, use Attribute-Based Access Control:
-
-```yaml
-# IAM/ABAC is always compiled; no build tag is required.
-
-security:
-  authorization:
-    provider: "abac"
-    abac:
-      enabled: true
-      policy_dir: "/etc/quicbaas/policies"
-      cache_ttl: "5m"
-```
-
-**Time-based access policy:**
-
-```yaml
-# /etc/quicbaas/policies/time-based-access.yaml
-# Allow write access only during business hours
-apiVersion: abac.quicbaas.io/v1
-kind: Policy
-metadata:
-  name: business-hours-only
-  tenant: production
-spec:
-  subjects:
-    roles: [readwrite]
-  rules:
-    - name: business-hours-writes
-      effect: allow
-      actions: [write, delete]
-      resources:
-        - keys/**
-      when:
-        - expression: 'time.hour >= 9 && time.hour < 17'
-        - expression: 'time.weekday in ["monday", "tuesday", "wednesday", "thursday", "friday"]'
-```
-
-**IP-based access policy:**
-
-```yaml
-# /etc/quicbaas/policies/ip-restriction.yaml
-# Restrict admin access to internal network
-apiVersion: abac.quicbaas.io/v1
-kind: Policy
-metadata:
-  name: internal-network-only
-  tenant: production
-spec:
-  subjects:
-    roles: [admin]
-  rules:
-    - name: internal-admin
-      effect: allow
-      actions: ["*"]
-      resources:
-        - "**"
-      when:
-        # Flat conditions only: nested and/or/not is refused at write time.
-        - expression: 'context.source_ip in_cidr "192.0.2.0/24"'
-```
-
-**Resource ownership policy:**
-
-```yaml
-# /etc/quicbaas/policies/resource-ownership.yaml
-# Users can only access their own resources
-apiVersion: abac.quicbaas.io/v1
-kind: Policy
-metadata:
-  name: owner-access
-  tenant: production
-spec:
-  subjects:
-    authenticated: true
-  rules:
-    - name: own-resources
-      effect: allow
-      actions: [read, write, delete]
-      resources:
-        - keys/users/${subject.id}/**
-        - secrets/users/${subject.id}/**
-```
-
-**Multi-tenant isolation policy:**
-
-```yaml
-# /etc/quicbaas/policies/tenant-isolation.yaml
-# Enforce tenant data isolation
-apiVersion: abac.quicbaas.io/v1
-kind: Policy
-metadata:
-  name: tenant-isolation
-spec:
-  subjects:
-    authenticated: true
-  rules:
-    - name: cross-tenant-deny
-      effect: deny
-      priority: 1000  # High priority
-      actions: ["*"]
-      resources:
-        - "**"
-      unless:
-        - expression: 'resource.tenant == subject.tenant'
-```
+A condition sees only the subject: its ID, tenant, roles and string-valued
+attributes. Source address and time of day are not passed, so a condition on
+them never matches; restrict by network with the firewall instead. Writing and
+testing a policy is in the
+[authorization user guide](../authorization/user.md#2-write-a-tenant-abac-policy).
 
 ---
 
@@ -705,405 +462,125 @@ spec:
 ### Data at Rest Encryption (KMS)
 
 At-rest encryption is provided by the embedded qrdb seal/barrier subsystem;
-there is no standalone key-file toggle. Configure the Key Management Service
-for application-level key operations:
+there is no standalone key-file toggle. The KMS serves application-level key
+operations:
 
 ```yaml
 kms:
-  enabled: true
-  backend: software                  # Or: awskms, gcpkms, azurekv, vault
-  auto_generate_key: true            # Generate default DEK on startup
+  enabled: true                # Default: false
   cache:
-    enabled: true
+    enabled: true              # Default
 
-  # Software backend configuration
-  software:
-    key_store_path: /var/lib/quicbaas/keys
+crypto:
+  subsystems:
+    kms:
+      backend: software        # Or tpm2, pkcs11, awskms, gcpkms, azurekv, vault
 ```
 
-**Cloud KMS backend (AWS):**
+`crypto.subsystems.kms.backend` comes first, then `crypto.backend`, then
+`kms.backend`. `pkcs11`, `awskms`, `gcpkms`, `azurekv` and `vault` each need a
+build with the tag of the same name; a backend that is not compiled in fails
+the start. The keys and the precedence are in
+[KMS engineering](../kms/engineering.md#backend-selection-the-crypto-block).
+
+The KMS backend connects with the settings of the matching `seal` block, not
+with the per-backend blocks under `kms`:
 
 ```yaml
-kms:
-  enabled: true
-  backend: awskms
-
-  aws:
+seal:
+  awskms:
     region: us-east-1
-    key_id: "alias/quicbaas-master"    # KMS key alias or ARN
-    # Credentials from environment or IAM role
-```
-
-**Cloud KMS backend (GCP):**
-
-```yaml
-kms:
-  enabled: true
-  backend: gcpkms
-
-  gcp:
-    project_id: my-project
-    location: global
-    key_ring: quicbaas
-    key_name: master-key
-```
-
-**HashiCorp Vault backend:**
-
-```yaml
-kms:
-  enabled: true
-  backend: vault
-
+    key_id: "alias/quicbaas-master"
   vault:
     address: "https://vault.example.com:8200"
-    token: "${VAULT_TOKEN}"             # From environment
-    mount_path: transit
+    transit_path: transit
     key_name: quicbaas-master
     tls_skip_verify: false
 ```
 
+The daemon does not expand `${VAR}` in its configuration file.
+
 ### Key Rotation Procedures
 
-**Automatic key rotation:**
-
-```yaml
-kms:
-  rotation:
-    enabled: true
-    interval: 90d                       # Rotate every 90 days
-    retain_versions: 3                  # Keep 3 old versions
-```
-
-**Manual key rotation:**
+Rotation is an operator's action:
 
 ```bash
-# Rotate a specific key
-quicbaas kms rotate my-encryption-key
+# Rotate a key; --grace-period is optional
+quicbaas kms key rotate my-encryption-key
 
-# Verify new key version
-quicbaas kms get my-encryption-key
-# Output: Version: 2, Status: Active, Created: 2025-01-07T10:00:00Z
+# Look at the key and its versions
+quicbaas kms key get my-encryption-key
+quicbaas kms key versions my-encryption-key
 
-# List key versions
-quicbaas kms versions my-encryption-key
-```
-
-**Re-encryption after rotation:**
-
-```bash
-# Re-wrap existing data with new key version
-quicbaas crypto rewrap my-encryption-key --all-data
-
-# Or programmatically
-rewrapResp, err := cryptoService.Rewrap(ctx, &service.RewrapRequest{
-    KeyID:      "my-encryption-key",
-    Ciphertext: existingCiphertext,
-})
+# Re-wrap one ciphertext, given as hex, with the current version
+quicbaas crypto rewrap my-encryption-key --data <hex>
 ```
 
 ### TPM/HSM Integration
 
-For hardware-backed key protection:
-
 ```yaml
-# PKCS#11 HSM integration (requires pkcs11 build tag)
-# Build with: go build -tags pkcs11 ./cmd/quicbaasd
-
-kms:
-  enabled: true
-  backend: pkcs11
-
+# PKCS#11 needs: go build -tags pkcs11 ./cmd/quicbaasd
+seal:
   pkcs11:
     library: "/usr/lib/softhsm/libsofthsm2.so"
     slot: 0
-    pin: "${HSM_PIN}"                   # From environment
     key_label: "quicbaas-master"
+
+# TPM 2.0 is always compiled in
+  tpm2:
+    device: "/dev/tpmrm0"      # Default
 ```
 
-**TPM 2.0 integration:**
-
-QuicBaaS reaches TPM 2.0 through go-xkms; the configuration key below selects
-it. TPM behaviour, PCR binding and TPM policies are documented in go-xkms:
+TPM behaviour, PCR binding and TPM policies are documented in go-xkms:
 [TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md) and
 [TPM Policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/user.md).
-
-```yaml
-kms:
-  enabled: true
-  backend: tpm2
-
-  tpm2:
-    device: "/dev/tpmrm0"
-    hierarchy: "owner"
-    key_handle: 0x81000001
-```
 
 ---
 
 ## Audit Logging
 
-### Enabling Comprehensive Audit Logs
+### The Server's Audit Trail
 
-Enable full audit logging for compliance:
-
-```yaml
-security:
-  audit:
-    enabled: true
-    file: "/var/log/quicbaas/audit.log"
-    max_size: 100                       # MB before rotation
-    max_backups: 10                     # Number of backup files
-    buffer_size: 1024                   # Event buffer size
-    flush_interval: "5s"                # Auto-flush interval
-
-  authorization:
-    audit:
-      enabled: true
-      log_denied: true                  # Always log denied requests
-      log_allowed: true                 # Log allowed requests (verbose)
-```
-
-**IAM audit configuration:**
-
-```yaml
-# When using IAM module
-iam:
-  audit:
-    enabled: true
-    async_buffer_size: 5000
-    retention_days: 90
-    log_auth_events: true
-    log_admin_events: true
-    log_policy_checks: true
-```
-
-### Log Compression
-
-Enable gzip compression for rotated audit logs to save storage:
-
-```yaml
-security:
-  audit:
-    enabled: true
-    file: "/var/log/quicbaas/audit.log"
-    compress: true
-    compression_level: 6               # 1-9, or -1 for default, -2 for Huffman only
-```
-
-Compression levels:
-
-| Level | Description | Use Case |
-|-------|-------------|----------|
-| -2 | Huffman only | Fastest, minimal compression |
-| -1 | Default | Balanced speed/compression |
-| 1 | Best speed | Fast compression |
-| 6 | Default value | Good balance |
-| 9 | Best compression | Maximum compression, slower |
-
-### Native Syslog Integration
-
-QuicBaaS includes native syslog integration supporting local and remote syslog with RFC 5424 compliance:
-
-**Local syslog:**
-
-```yaml
-security:
-  audit:
-    enabled: true
-    syslog_enabled: true
-    syslog_network: ""                  # Empty for local syslog
-    syslog_facility: 16                 # LOCAL0 = 16
-    syslog_tag: "quicbaas"
-```
-
-**Remote syslog (UDP):**
-
-```yaml
-security:
-  audit:
-    enabled: true
-    syslog_enabled: true
-    syslog_network: "udp"
-    syslog_address: "syslog.example.com:514"
-    syslog_facility: 16                 # LOCAL0
-    syslog_tag: "quicbaas"
-    syslog_hostname: "quicbaas-node-1"  # Optional
-```
-
-**Remote syslog (TCP with TLS):**
-
-```yaml
-security:
-  audit:
-    enabled: true
-    syslog_enabled: true
-    syslog_network: "tcp"
-    syslog_address: "syslog.example.com:6514"
-    syslog_facility: 16
-    syslog_tag: "quicbaas"
-```
-
-Syslog facilities:
-
-| Value | Facility | Description |
-|-------|----------|-------------|
-| 4 | auth | Security/auth messages |
-| 10 | authpriv | Security/auth (private) |
-| 16 | local0 | Local use 0 (default) |
-| 17-23 | local1-7 | Local use 1-7 |
-
-### Native SIEM Integration
-
-QuicBaaS supports direct SIEM integration via HTTP with CEF, LEEF, and JSON formats:
-
-**CEF format (ArcSight):**
-
-```yaml
-security:
-  audit:
-    enabled: true
-    siem:
-      enabled: true
-      endpoint: "https://arcsight.example.com/api/events"
-      format: "cef"
-      batch_size: 100
-      flush_interval: "10s"
-      timeout: "30s"
-      max_retries: 3
-      cef_vendor: "QuicBaaS"
-      cef_product: "QuicBaaS"
-      cef_version: "1.0"
-      headers:
-        Authorization: "Bearer ${SIEM_TOKEN}"
-```
-
-**LEEF format (QRadar):**
-
-```yaml
-security:
-  audit:
-    enabled: true
-    siem:
-      enabled: true
-      endpoint: "https://qradar.example.com/api/events"
-      format: "leef"
-      leef_vendor: "QuicBaaS"
-      leef_product: "QuicBaaS"
-      leef_version: "1.0"
-```
-
-**JSON format (Splunk, Elasticsearch):**
-
-```yaml
-security:
-  audit:
-    enabled: true
-    siem:
-      enabled: true
-      endpoint: "https://splunk.example.com:8088/services/collector"
-      format: "json"
-      batch_size: 100
-      flush_interval: "10s"
-      headers:
-        Authorization: "Splunk ${SPLUNK_HEC_TOKEN}"
-```
-
-### External Log Forwarding
-
-**Systemd journal integration:**
+The server records IAM audit events in the node's audit store. Read them with
+the CLI:
 
 ```bash
-# Configure systemd service for journal logging
+quicbaas iam audit query --tenant production --outcome failure \
+  --start-time 2026-01-07T00:00:00Z
+quicbaas iam audit get <event-id>
+```
+
+Events, routes and permissions are in
+[audit logging architecture](../audit-logging/architecture.md), and an
+investigation step by step in the
+[audit logging user guide](../audit-logging/user.md).
+
+### The `pkg/security` Audit Logger
+
+`security.NewAuditLogger` is a Go library for programs that write their own
+audit file. The daemon does not create one, and no configuration section turns
+it on. Its `security.AuditConfig` covers:
+
+- a file with rotation (`max_size` in MB, `max_backups`) and gzip compression;
+- syslog, local or remote over UDP, TCP or a Unix socket; there is no TLS setting;
+- HTTP delivery to a SIEM in CEF, LEEF or JSON;
+- HMAC-SHA256 signatures (`sign_logs`, `sign_key`).
+
+The signing key must be at least 14 bytes (112 bits) per FIPS 140-3
+(SP 800-107); the logger refuses to start with a shorter key. It holds the key
+only in protected memory (#23). `AuditLogger.VerifySignature(event)` checks an
+event; the CLI has no verifier.
+
+### Process Logs
+
+The daemon's own log lines can go to the systemd journal:
+
+```ini
 [Service]
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=quicbaas
 ```
-
-**Filebeat for Elasticsearch:**
-
-```yaml
-# Filebeat configuration for Elasticsearch
-filebeat.inputs:
-  - type: log
-    enabled: true
-    paths:
-      - /var/log/quicbaas/audit.log
-    json.keys_under_root: true
-    json.add_error_key: true
-
-output.elasticsearch:
-  hosts: ["elasticsearch.example.com:9200"]
-  index: "quicbaas-audit-%{+yyyy.MM.dd}"
-  username: "elastic"
-  password: "${ES_PASSWORD}"
-```
-
-**Vector for Splunk:**
-
-```toml
-[sources.quicbaas_logs]
-type = "file"
-include = ["/var/log/quicbaas/*.log"]
-read_from = "beginning"
-
-[transforms.parse_json]
-type = "remap"
-inputs = ["quicbaas_logs"]
-source = '''
-. = parse_json!(.message)
-'''
-
-[sinks.splunk]
-type = "splunk_hec"
-inputs = ["parse_json"]
-endpoint = "https://splunk.example.com:8088"
-token = "${SPLUNK_HEC_TOKEN}"
-compression = "gzip"
-```
-
-### Log Tamper Protection (HMAC Signatures)
-
-Enable cryptographic signatures for audit log integrity:
-
-```yaml
-security:
-  audit:
-    enabled: true
-    sign_logs: true
-    sign_key: "kms://config/audit/sign-key"  # HMAC-SHA256 key, by reference
-```
-
-The signing key must be at least 14 bytes (112 bits) per FIPS 140-3
-(SP 800-107); the audit logger refuses to start with a shorter key. Generate
-one with `openssl rand -base64 32` and store it behind the reference.
-`sign_key` is resolved into a sealed enclave (`secret.SecretValue`), and the
-logger holds the key only in protected memory: never as a Go string or heap
-slice (#23).
-
-**Audit log entry format with HMAC:**
-
-```json
-{
-  "event_id": "evt-1704634800000000000",
-  "timestamp": "2025-01-07T10:30:00.000Z",
-  "action": "write",
-  "resource": "keys",
-  "result": "denied",
-  "user_id": "user-123",
-  "username": "alice",
-  "ip_address": "192.0.2.50",
-  "error_msg": "insufficient permissions",
-  "signature": "a1b2c3d4e5f6..."
-}
-```
-
-**Verify audit log integrity:** the CLI has no audit verifier. Check each
-event's `signature` in Go with `AuditLogger.VerifySignature(event)` from
-`pkg/security`; with `sign_logs` on, an event with no signature reports
-unverified. To read the IAM audit trail, use
-`quicbaas iam audit query --start-time 2025-01-07T00:00:00Z --outcome failure`.
 
 ---
 
@@ -1111,73 +588,37 @@ unverified. To read the IAM audit trail, use
 
 ### Enabling FIPS Mode
 
-QuicBaaS leverages Go 1.24+'s native FIPS 140-3 support. Algorithm validation is handled automatically by the Go runtime.
-
-**Build with FIPS support:**
+QuicBaaS uses Go's native FIPS 140-3 module.
 
 ```bash
-# Build FIPS-compliant binary with Go 1.24+
+# Builds bin/quicbaasd-fips and bin/quicbaas-fips with GOFIPS140=latest
 make build-fips
-
-# Or manually:
-GOFIPS140=v1.0.0 go build -o bin/quicbaas-fips ./cmd/quicbaas
 ```
-
-**Runtime configuration:**
 
 ```yaml
 security:
   fips_mode: true
-  encryption_algorithm: "aes256"        # FIPS-approved algorithm
-
-  # Every connection is TLS 1.3; no setting selects a version
-  tls_enabled: true
-
-kms:
-  enabled: true
-  # Only FIPS-approved algorithms available in FIPS mode
 ```
+
+The daemon refuses `fips_mode: true` at startup unless the kernel is in FIPS
+mode (below). Every connection is TLS 1.3, in FIPS mode and outside it; no
+setting selects a version.
 
 **Enable kernel FIPS mode:**
 
 ```bash
-# Ubuntu/Debian
-sudo apt-get install fips-initramfs
-sudo update-initramfs -u
-# Add fips=1 to GRUB_CMDLINE_LINUX in /etc/default/grub
-sudo update-grub
+# RHEL
+sudo fips-mode-setup --enable
 sudo reboot
 
-# RHEL/CentOS
-sudo yum install dracut-fips
-sudo dracut -f
-sudo grubby --update-kernel=ALL --args="fips=1"
-sudo reboot
-
-# Verify FIPS mode
+# Verify
 cat /proc/sys/crypto/fips_enabled
 # Output: 1
 ```
 
-### gRPC FIPS Validation
-
-QuicBaaS includes gRPC interceptors that validate FIPS compliance for every request:
-
-- TLS version must be 1.3
-- Cipher suite must be FIPS-approved
-- Non-compliant connections are rejected with FailedPrecondition error
-
-```go
-// Enable FIPS interceptor in gRPC server
-unaryInterceptor := grpc.InterceptorChain(
-    grpc.UnaryRecoveryInterceptor(logger),
-    grpc.UnaryFIPSInterceptor(true, logger),  // FIPS validation enabled
-)
-```
-
 ### Approved Algorithms
 
-When FIPS mode is enabled, the Go runtime automatically enforces FIPS-approved algorithms. Non-approved operations will fail.
+The table lists the common approved algorithms. The Go module refuses an unapproved operation only when the process runs with `GODEBUG=fips140=only`; the refusals QuicBaaS makes itself are in the sections below.
 
 | Category | Algorithm | Key Size | Notes |
 |----------|-----------|----------|-------|
@@ -1287,14 +728,15 @@ TOTP surface is deliberately outside this pass: it carries protocol-mandated
 HMAC-SHA1, which has its own FIPS treatment documented under *TOTP in FIPS
 Mode* above.
 
-**The AES-128 field path carries one `#nosec G407`.**
+**Four AES-GCM call sites carry `#nosec G407`:** in `pkg/storage/encryption`,
+`pkg/catalog`, `pkg/backup` and `pkg/secrets`.
 `cipher.NewGCMWithRandomNonce`'s `Seal` takes a nil nonce by contract — it
 panics on a non-empty one and draws the nonce from the module DRBG itself —
 but gosec matches the literal argument, not the constructor, and reads it as a
-hardcoded IV. The annotation sits on that single line with the reason written
+hardcoded IV. The annotation sits on each of those lines with the reason written
 out, which is what `GOSEC_EXCLUDE` in the Makefile prescribes: G407 is
-deliberately absent from the repo-wide exclude list, so the one site that can
-raise it is answered where a reviewer reads the code rather than silenced for
+deliberately absent from the repo-wide exclude list, so each site that
+raises it is answered where a reviewer reads the code rather than silenced for
 every future site as well.
 
 `test-fips-conformance` is the curated, fast subset. The scoped gate below runs
@@ -1400,11 +842,11 @@ cat /proc/cmdline | grep fips
 # Should contain fips=1
 
 # 4. Verify TLS configuration
-openssl s_client -connect localhost:8080 -tls1_3 < /dev/null
+openssl s_client -connect localhost:8443 -tls1_3 < /dev/null
 # Should connect with TLS_AES_128_GCM_SHA256 or TLS_AES_256_GCM_SHA384
 
 # 5. Verify that TLS 1.2 is refused
-openssl s_client -connect localhost:8080 -tls1_2 < /dev/null
+openssl s_client -connect localhost:8443 -tls1_2 < /dev/null
 # Should fail with "alert protocol version"
 ```
 
@@ -1416,110 +858,36 @@ openssl s_client -connect localhost:8080 -tls1_2 < /dev/null
 
 **JWT signing keys are not managed secrets.** There is no `jwt_secret` — no JWT key material can be configured at all. The ES256 token-signing key is generated inside the configured xkms backend at first boot and never leaves the keystore. The hardening decision is backend choice: select a hardware-backed xkms backend (TPM 2.0 or PKCS#11) so the signing key is hardware-protected.
 
-**Never store the remaining secrets (backup keys, provider credentials) in configuration files:**
-
-```yaml
-# BAD - Secret in config file
-backup:
-  encryption_key: "my-super-secret-key"        # NEVER do this!
-
-# GOOD - Secret from environment
-backup:
-  encryption_key: "${BACKUP_ENCRYPTION_KEY}"   # From environment variable
-```
-
-**Environment variable management:**
-
-```bash
-# Set secrets via environment (not in shell history)
-read -s BACKUP_ENCRYPTION_KEY && export BACKUP_ENCRYPTION_KEY
-
-# Or use a secrets manager
-export BACKUP_ENCRYPTION_KEY=$(vault kv get -field=backup_encryption_key secret/quicbaas)
-export KMS_MASTER_KEY=$(aws secretsmanager get-secret-value --secret-id quicbaas/kms --query SecretString --output text)
-```
-
-**Kubernetes secrets:**
-
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: quicbaas-secrets
-  namespace: quicbaas
-type: Opaque
-data:
-  backup-encryption-key: <base64-encoded-secret>
-  kms-master-key: <base64-encoded-key>
----
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: quicbaas
-spec:
-  template:
-    spec:
-      containers:
-        - name: quicbaas
-          env:
-            - name: BACKUP_ENCRYPTION_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: quicbaas-secrets
-                  key: backup-encryption-key
-```
-
-**HashiCorp Vault integration:**
-
-```bash
-# Store secrets in Vault
-vault kv put secret/quicbaas \
-  backup_encryption_key="$(openssl rand -base64 32)" \
-  kms_master_key="$(openssl rand -base64 32)"
-
-# Retrieve at runtime
-export BACKUP_ENCRYPTION_KEY=$(vault kv get -field=backup_encryption_key secret/quicbaas)
-```
+**The daemon does not expand `${VAR}` in its configuration file.** A value such as `"${BACKUP_ENCRYPTION_KEY}"` is taken as those characters. A configuration file that holds a secret is itself a secret: keep it out of version control, set its mode to 600, and in Kubernetes mount the whole file from a `Secret`.
 
 ### Backup Encryption
 
-Always encrypt backups:
-
 ```yaml
 backup:
-  enabled: true
+  enabled: true                        # Default: false
   storage_backend: "s3"
-  default_compression: "zstd"
-  default_encryption: "aes-256-gcm"
-  encryption_key: "${BACKUP_ENCRYPTION_KEY}"   # From environment
-  work_dir: "/tmp/quicbaas-backup"
-  timeout: "30m"
-
-object_storage:
-  backends:
-    s3:
-      type: "s3"
-      config:
-        bucket: "quicbaas-backups"
-        region: "us-east-1"
-        server_side_encryption: "aws:kms"
-        kms_key_id: "alias/quicbaas-backup"
+  default_compression: "zstd"          # Default
+  default_encryption: "aes-256-gcm"    # Or "none"
+  encryption_key: "<32-byte key, base64 or raw>"
+  timeout: "30m"                       # Default
 ```
 
-**CLI backup with encryption:**
+Without `encryption_key` the server logs a warning and writes unencrypted
+backups, so check the log after the first start.
+
+The CLI encrypts with a 32-byte key of its own, under a different algorithm
+name:
 
 ```bash
-# Create encrypted backup
-quicbaas backup create \
+quicbaas backup create nightly \
   --compression zstd \
-  --encryption aes-256-gcm \
-  --key-id backup-encryption-key \
-  --output s3://quicbaas-backups/backup-$(date +%Y%m%d).enc
+  --encryption aes256 \
+  --encrypt-key "$BACKUP_KEY" \
+  --storage-type s3 --bucket quicbaas-backups --region us-east-1
 
-# Restore encrypted backup
-quicbaas backup restore \
-  --key-id backup-encryption-key \
-  --input s3://quicbaas-backups/backup-20250107.enc
+quicbaas backup restore <backup-id> \
+  --encrypt-key "$BACKUP_KEY" \
+  --storage-type s3 --bucket quicbaas-backups --region us-east-1
 ```
 
 ### Secure Configuration Storage
@@ -1549,12 +917,12 @@ chown quicbaas:adm /var/log/quicbaas
 ```
 #include <tunables/global>
 
-profile quicbaas /usr/bin/quicbaas {
+profile quicbaasd /usr/bin/quicbaasd {
   #include <abstractions/base>
   #include <abstractions/nameservice>
 
   # Binary
-  /usr/bin/quicbaas mr,
+  /usr/bin/quicbaasd mr,
 
   # Configuration
   /etc/quicbaas/** r,
@@ -1633,16 +1001,14 @@ Use this checklist to verify your hardening implementation:
 - [ ] Firewall rules configured
 - [ ] NetworkPolicy applied (Kubernetes)
 - [ ] Unix socket preferred for local access
-- [ ] TCP disabled when not needed
-- [ ] mTLS enabled for Raft cluster communication
+- [ ] Listeners that are not needed disabled
 
 ### Authentication
-- [ ] Anonymous access disabled
-- [ ] Short access token TTL (15-30 minutes)
+- [ ] `auth.enabled: true` and `security.require_authz: true`
+- [ ] Short access token TTL (5-15 minutes)
 - [ ] Refresh token TTL configured
-- [ ] MFA required for privileged users
+- [ ] Privileged users enrolled in MFA
 - [ ] WebAuthn/FIDO2 enabled (optional)
-- [ ] Strong JWT secret (32+ characters)
 
 ### Authorization
 - [ ] Least privilege roles assigned
@@ -1657,26 +1023,19 @@ Use this checklist to verify your hardening implementation:
 - [ ] Key rotation scheduled
 - [ ] Backup encryption enabled
 - [ ] TLS for all network traffic
-- [ ] mTLS for cluster communication
 
 ### Audit Logging
-- [ ] Comprehensive audit logging enabled
-- [ ] Syslog integration configured
-- [ ] SIEM integration configured (CEF/LEEF/JSON)
-- [ ] Log compression enabled
-- [ ] Log tamper protection enabled
-- [ ] Retention policy defined
+- [ ] IAM audit trail readable by the auditors (`quicbaas iam audit query`)
 - [ ] Regular log reviews scheduled
 
 ### FIPS Compliance (if required)
-- [ ] Go 1.24+ with GOFIPS140 build
+- [ ] Binaries built with `make build-fips`
 - [ ] Kernel FIPS mode enabled
 - [ ] Kernel cmdline contains fips=1
 - [ ] TLS 1.3 on every connection
-- [ ] gRPC FIPS interceptor enabled
 
 ### Operational Security
-- [ ] Secrets in environment variables
+- [ ] Configuration files that hold secrets have mode 600
 - [ ] Restrictive file permissions
 - [ ] AppArmor/SELinux configured
 - [ ] Backup encryption enabled
@@ -1686,18 +1045,10 @@ Use this checklist to verify your hardening implementation:
 
 ## See Also
 
-- Security Overview - Security architecture overview
-- Audit Logging - Detailed audit logging configuration
-- FIPS 140-3 - Federal compliance mode
-- REST Security - HTTP security headers
-- Authentication - Authentication configuration
-- Authorization - Authorization configuration
-- RBAC - Role-Based Access Control
-- KMS - Key Management Service
-- Raft mTLS - Cluster communication security
-- Seal/Unseal - Master key protection
-- TLS Setup - TLS configuration guide
-
+- [Architecture](architecture.md) · [API](api.md) · [CLI](cli.md) · [User guide](user.md)
+- [Audit logging](../audit-logging/architecture.md)
+- [Authorization](../authorization/user.md)
+- [KMS](../kms/engineering.md)
 
 ---
 
@@ -1709,12 +1060,9 @@ QuicBaaS supports FIPS 140-3 compliance mode for deployments requiring federal c
 
 QuicBaaS leverages Go 1.24+'s native FIPS 140-3 support via the `crypto/fips140` package. When FIPS mode is enabled:
 
-- The Go crypto library automatically restricts to FIPS 140-3 approved algorithms
-- Non-approved cryptographic operations will fail at runtime
+- The Go crypto library uses the Go Cryptographic Module
+- Under `GODEBUG=fips140=only`, non-approved cryptographic operations fail at runtime
 - TLS automatically uses only approved cipher suites
-- Key sizes are validated automatically
-
-**Note:** Algorithm validation is handled automatically by the Go runtime - no manual validation is required in application code.
 
 ### Configuration
 
@@ -1722,21 +1070,14 @@ QuicBaaS leverages Go 1.24+'s native FIPS 140-3 support via the `crypto/fips140`
 
 ```yaml
 security:
-  fips_mode: true
-  encryption_algorithm: "aes256"    # FIPS-approved
-
-  # Every connection is TLS 1.3; no setting selects a version
-  tls_enabled: true
+  fips_mode: true    # Refused at startup unless the kernel is in FIPS mode
 ```
 
 #### Build with FIPS Support
 
 ```bash
-# Build FIPS-compliant binary with Go 1.24+
+# Builds bin/quicbaasd-fips and bin/quicbaas-fips
 make build-fips
-
-# Manual build:
-GOFIPS140=v1.0.0 go build -o bin/quicbaas-fips ./cmd/quicbaas
 ```
 
 #### Check FIPS Status
@@ -1762,7 +1103,7 @@ fips.LogStatus()
 
 ### Approved Algorithms
 
-When Go FIPS mode is enabled, only these algorithms are available. Non-approved algorithms will fail automatically.
+These are the common approved algorithms. Others fail only under `GODEBUG=fips140=only`.
 
 #### Symmetric Encryption
 
@@ -1835,6 +1176,7 @@ certificate from its CA (`pkg/server/server_cert_sans.go`). Its SANs are:
 
 - `localhost`, `127.0.0.1` and `::1`;
 - `server.host`, unless it is empty or `0.0.0.0`;
+- the host the listeners bind, unless it is a wildcard;
 - the machine hostname;
 - `server.additional_san_dns` and `server.additional_san_ips`.
 
@@ -1876,23 +1218,7 @@ certificate comes from. There are four outcomes:
   error names both configured paths and says which key is absent or unset.
   The server writes no certificate or key file.
 
-### gRPC FIPS Validation
 
-QuicBaaS includes gRPC interceptors that validate FIPS compliance for every request.
-
-#### Validation Checks
-
-The FIPS interceptor validates:
-
-1. **TLS Enabled**: Connection must use TLS encryption
-2. **TLS Version**: Must be TLS 1.3
-3. **Cipher Suite**: Must use a FIPS-approved cipher suite
-
-Non-compliant connections receive:
-
-```
-rpc error: code = FailedPrecondition desc = FIPS compliance validation failed: insufficient TLS version
-```
 
 ### Linux Kernel FIPS Mode
 
@@ -1929,7 +1255,7 @@ sudo reboot
 
 #### Automatic Detection
 
-QuicBaaS reports kernel FIPS status in the status output:
+`fips.LogStatus()` logs this block; the daemon does not call it:
 
 ```
 === FIPS 140-3 Status ===
@@ -1948,8 +1274,8 @@ Go 1.24+ includes native FIPS 140-3 support. Build with GOFIPS140 to enable.
 
 ```bash
 # Requires Go 1.24+
-export GOFIPS140=v1.0.0
-go build ./cmd/quicbaas
+export GOFIPS140=latest
+go build ./cmd/quicbaasd
 ```
 
 #### Verify FIPS Mode
@@ -1983,8 +1309,6 @@ if status.Enabled {
 
 - [ ] FIPS mode enabled at startup
 - [ ] Kernel FIPS mode enabled (if applicable)
-- [ ] gRPC FIPS interceptor enabled
-- [ ] Non-approved algorithms rejected automatically
 
 #### Monitoring
 
@@ -1997,11 +1321,7 @@ if status.Enabled {
 |-------|-------|------------|
 | crypto operation failed | Using non-approved algorithm | Use only FIPS-approved algorithms |
 | TLS version below minimum | TLS 1.2 or lower | Enable TLS 1.3 on the peer |
-| cipher suite not FIPS-approved | Non-approved cipher | Configure approved cipher suite |
 
 ### See Also
 
-- Security README - Security overview
-- TLS Setup - TLS configuration guide
-- Hardening Guide - Production hardening
 - [Go FIPS Documentation](https://go.dev/doc/fips) - Official Go FIPS docs
