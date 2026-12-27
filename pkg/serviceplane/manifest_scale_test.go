@@ -15,7 +15,7 @@ func TestManifest_ScaleDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(payload[len(manifestDomain):], &fields); err != nil {
+	if err := json.Unmarshal(payload[len(ManifestDomain):], &fields); err != nil {
 		t.Fatal(err)
 	}
 	for _, k := range []string{"scale", "rollout"} {
