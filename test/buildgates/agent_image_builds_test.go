@@ -750,20 +750,25 @@ func TestAgentEntrypointsSuperviseFleetNode(t *testing.T) {
 }
 
 // TestAgentEntrypointsRefuseBadConfiguration runs each entrypoint with a
-// QuicBaaS setting it must refuse. It exits 1 and names the setting, before it
+// setting it must refuse. It exits 1 and names the setting, before it
 // calls the MCP listener or the fleet registry and before it starts the agent.
 func TestAgentEntrypointsRefuseBadConfiguration(t *testing.T) {
 	cases := []struct {
 		name string
+		only string // the one agent the case applies to, or "" for all
 		env  map[string]string
 		want string
 	}{
-		{"no address", map[string]string{"QUICBAAS_ADDRESS": ""}, "ERROR: QUICBAAS_ADDRESS is required"},
-		{"MCP address without TLS", map[string]string{"QUICBAAS_MCP_ADDRESS": "http://127.0.0.1:11443/mcp"}, "http://127.0.0.1:11443/mcp is not an https:// URL"},
-		{"missing CA bundle", map[string]string{"QUICBAAS_CA_CERT": "/nonexistent/ca.crt"}, "ERROR: QUICBAAS_CA_CERT /nonexistent/ca.crt is not readable"},
+		{"no API key", "opencode", map[string]string{"OPENAI_API_KEY": ""}, "ERROR: OPENAI_API_KEY is required"},
+		{"no address", "", map[string]string{"QUICBAAS_ADDRESS": ""}, "ERROR: QUICBAAS_ADDRESS is required"},
+		{"MCP address without TLS", "", map[string]string{"QUICBAAS_MCP_ADDRESS": "http://127.0.0.1:11443/mcp"}, "http://127.0.0.1:11443/mcp is not an https:// URL"},
+		{"missing CA bundle", "", map[string]string{"QUICBAAS_CA_CERT": "/nonexistent/ca.crt"}, "ERROR: QUICBAAS_CA_CERT /nonexistent/ca.crt is not readable"},
 	}
 	for _, agent := range agentImageNames {
 		for _, c := range cases {
+			if c.only != "" && c.only != agent {
+				continue
+			}
 			t.Run(agent+"/"+c.name, func(t *testing.T) {
 				root := agentScratch(t)
 				fakes := map[string]string{
