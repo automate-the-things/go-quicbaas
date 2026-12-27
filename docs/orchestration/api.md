@@ -172,10 +172,11 @@ page.facets?.['state']?.['failed'];
 | Verb | Params | Endpoint |
 |---|---|---|
 | `orchestrator.listJobsPage(tenantID, page?)` | `JobPageParams` (`task_id`, `runner`, `project_id`, `agent_id`, `statuses[]`, `job_ids[]`) | jobs |
-| `orchestrator.listTasksPage(tenantID, page?)` | `TaskPageParams` (`status`, `statuses[]`, `project_id`, `agent_id`, `job_id`, `team_name`, `assigned_to`, `created_by`, `auto_spawn`) | tasks |
+| `orchestrator.listTasksPage(tenantID, page?)` | `TaskPageParams` (`status`, `statuses[]`, `project_id`, `agent_id`, `job_id`, `team_name`, `assigned_to`, `created_by`, `auto_spawn`, `source_kind`, `source_ref`) | tasks |
 | `orchestrator.listSessionsPage(tenantID, page?)` | `SessionPageParams` (`backend`, `status`, `project_id`, `job_id`, `runner`, `agent_id`) | sessions |
 | `orchestrator.listFleetNodesPage(tenantID, page?)` | `FleetNodePageParams` (`host`, `status`, `node_type`, `backend`, `model`) | nodes |
 | `orchestrator.listWorkflowsPage(tenantID, page?)` | `WorkflowPageParams` (`project_id`, `mode`) | workflows |
+| `orchestrator.listAttention(tenantID, page?)` | `AttentionPageParams` (`project_id`, `kind`) | attention |
 | `projects.listProjectsPage(tenantID, page?)` | `ProjectPageParams` (`autonomous`) | projects |
 | `accounts.listAccountsPage({tenant_id, …})` | `AccountPageParams` (`provider`, `status`, `project_id`) | accounts |
 
