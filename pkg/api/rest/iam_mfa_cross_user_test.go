@@ -133,7 +133,7 @@ func newCrossUserFixture(t *testing.T, deny bool) *crossUserFixture {
 	t.Cleanup(func() { server.Close() })
 	authz := &scopeAuthorizerStub{}
 	if deny {
-		authz.err = &ForbiddenError{Reason: "tenants:create denied"}
+		authz.err = &ForbiddenError{Reason: "tenants:delete denied"}
 	}
 	server.SetBarrierScopeAuthorizer(authz)
 	return &crossUserFixture{handler: &IAMHandler{server: server}, svc: svc, authz: authz}
@@ -171,7 +171,7 @@ func asAccountOwner(req *http.Request) *http.Request {
 	return req.WithContext(ctx)
 }
 
-// asTenantAdmin wires an authorizer that grants tenants:create and
+// asTenantAdmin wires an authorizer that grants tenants:delete and
 // authenticates the request, so a handler test reaches the code behind the
 // tenant-admin gate.
 func asTenantAdmin(h *IAMHandler, req *http.Request) *http.Request {
@@ -180,58 +180,95 @@ func asTenantAdmin(h *IAMHandler, req *http.Request) *http.Request {
 	return req.WithContext(ctx)
 }
 
-func TestBeginMFAEnrollment_CrossUserWithoutTenantsCreateIsForbidden(t *testing.T) {
-	f := newCrossUserFixture(t, true)
-	w := httptest.NewRecorder()
-	f.handler.BeginMFAEnrollment(w, f.request(crossUserTargetID, ""))
+// grantListAuthorizer admits exactly the permissions in grants, whatever
+// their tenancy scope, and records each decision in the embedded stub.
+type grantListAuthorizer struct {
+	*scopeAuthorizerStub
+	grants map[string]bool
+}
 
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a refused caller")
-	assert.NotContains(t, w.Body.String(), "secret")
+func (a *grantListAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	if err := a.scopeAuthorizerStub.Authorize(ctx, identity, resource, action); err != nil {
+		return err
+	}
+	if perm := resource + ":" + action; !a.grants[perm] {
+		return &ForbiddenError{Reason: perm + " not granted"}
+	}
+	return nil
+}
+
+// eachRefusedCaller runs check for each caller that may not act on another
+// account's second factor: a profile editor, and a holder of tenants:create
+// without tenants:delete.
+func eachRefusedCaller(t *testing.T, check func(t *testing.T, f *crossUserFixture)) {
+	t.Helper()
+	for name, grants := range map[string]map[string]bool{
+		"users:update only":                     {"users:update": true},
+		"tenants:create without tenants:delete": {"users:update": true, "tenants:create": true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCrossUserFixture(t, false)
+			f.handler.server.SetBarrierScopeAuthorizer(&grantListAuthorizer{scopeAuthorizerStub: f.authz, grants: grants})
+			check(t, f)
+		})
+	}
+}
+
+func TestBeginMFAEnrollment_CrossUserWithoutTenantsDeleteIsForbidden(t *testing.T) {
+	eachRefusedCaller(t, func(t *testing.T, f *crossUserFixture) {
+		w := httptest.NewRecorder()
+		f.handler.BeginMFAEnrollment(w, f.request(crossUserTargetID, ""))
+
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a refused caller")
+		assert.NotContains(t, w.Body.String(), "secret")
+	})
 }
 
 // TestBeginMFAEnrollment_NumericUsernameIsNotSelf: a caller whose username is
-// "105" is account 7, not the user with ID 105, so it needs tenants:create.
+// "105" is account 7, not the user with ID 105, so it needs tenants:delete.
 func TestBeginMFAEnrollment_NumericUsernameIsNotSelf(t *testing.T) {
-	f := newCrossUserFixture(t, true)
-	req := f.request("105", "")
-	req = req.WithContext(auth.SubjectIntoContext(req.Context(), interfaces.Subject{
-		ID:            "105",
-		Username:      "105",
-		IDKind:        interfaces.SubjectIDUsername,
-		UserID:        7,
-		Authenticated: true,
-	}))
-	w := httptest.NewRecorder()
-	f.handler.BeginMFAEnrollment(w, req)
+	eachRefusedCaller(t, func(t *testing.T, f *crossUserFixture) {
+		req := f.request("105", "")
+		req = req.WithContext(auth.SubjectIntoContext(req.Context(), interfaces.Subject{
+			ID:            "105",
+			Username:      "105",
+			IDKind:        interfaces.SubjectIDUsername,
+			UserID:        7,
+			Authenticated: true,
+		}))
+		w := httptest.NewRecorder()
+		f.handler.BeginMFAEnrollment(w, req)
 
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a username that only looks like the target ID")
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a username that only looks like the target ID")
+	})
 }
 
 // TestBeginMFAEnrollment_ServiceTokenNamedLikeAUserIsNotSelf pins that a
 // service token (a token subject with no bound user) whose subject resolves
 // to a user's account never takes the self exemption.
 func TestBeginMFAEnrollment_ServiceTokenNamedLikeAUserIsNotSelf(t *testing.T) {
-	f := newCrossUserFixture(t, true)
-	f.svc.resolveAs = 42
-	req := f.request("42", "")
-	ctx := qrdbsdk.WithIdentity(req.Context(), auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "svc-client", TenantID: "acme"}, 0))
-	ctx = auth.SubjectIntoContext(ctx, interfaces.Subject{
-		ID:            "svc-client",
-		Username:      "svc-client",
-		IDKind:        interfaces.SubjectIDUsername,
-		Authenticated: true,
-	})
-	req = req.WithContext(ctx)
-	w := httptest.NewRecorder()
-	f.handler.BeginMFAEnrollment(w, req)
+	eachRefusedCaller(t, func(t *testing.T, f *crossUserFixture) {
+		f.svc.resolveAs = 42
+		req := f.request("42", "")
+		ctx := qrdbsdk.WithIdentity(req.Context(), auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "svc-client", TenantID: "acme"}, 0))
+		ctx = auth.SubjectIntoContext(ctx, interfaces.Subject{
+			ID:            "svc-client",
+			Username:      "svc-client",
+			IDKind:        interfaces.SubjectIDUsername,
+			Authenticated: true,
+		})
+		req = req.WithContext(ctx)
+		w := httptest.NewRecorder()
+		f.handler.BeginMFAEnrollment(w, req)
 
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a service token named like the target user")
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a service token named like the target user")
+	})
 }
 
-func TestBeginMFAEnrollment_CrossUserWithTenantsCreatePasses(t *testing.T) {
+func TestBeginMFAEnrollment_CrossUserWithTenantsDeletePasses(t *testing.T) {
 	f := newCrossUserFixture(t, false)
 	w := httptest.NewRecorder()
 	f.handler.BeginMFAEnrollment(w, f.request(crossUserTargetID, ""))
@@ -240,7 +277,7 @@ func TestBeginMFAEnrollment_CrossUserWithTenantsCreatePasses(t *testing.T) {
 	assert.Equal(t, 1, f.svc.mfa.begun)
 }
 
-func TestBeginMFAEnrollment_SelfPassesWithoutTenantsCreate(t *testing.T) {
+func TestBeginMFAEnrollment_SelfPassesWithoutTenantsDelete(t *testing.T) {
 	f := newCrossUserFixture(t, true)
 	w := httptest.NewRecorder()
 	f.handler.BeginMFAEnrollment(w, f.request(selfUserID(), ""))
@@ -251,16 +288,17 @@ func TestBeginMFAEnrollment_SelfPassesWithoutTenantsCreate(t *testing.T) {
 
 const crossUserCompleteBody = `{"enrollment_id":"enr","code":"123456"}`
 
-func TestCompleteMFAEnrollment_CrossUserWithoutTenantsCreateIsForbidden(t *testing.T) {
-	f := newCrossUserFixture(t, true)
-	w := httptest.NewRecorder()
-	f.handler.CompleteMFAEnrollment(w, f.request(crossUserTargetID, crossUserCompleteBody))
+func TestCompleteMFAEnrollment_CrossUserWithoutTenantsDeleteIsForbidden(t *testing.T) {
+	eachRefusedCaller(t, func(t *testing.T, f *crossUserFixture) {
+		w := httptest.NewRecorder()
+		f.handler.CompleteMFAEnrollment(w, f.request(crossUserTargetID, crossUserCompleteBody))
 
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	assert.Zero(t, f.svc.mfa.completed)
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Zero(t, f.svc.mfa.completed)
+	})
 }
 
-func TestCompleteMFAEnrollment_CrossUserWithTenantsCreatePasses(t *testing.T) {
+func TestCompleteMFAEnrollment_CrossUserWithTenantsDeletePasses(t *testing.T) {
 	f := newCrossUserFixture(t, false)
 	w := httptest.NewRecorder()
 	f.handler.CompleteMFAEnrollment(w, f.request(crossUserTargetID, crossUserCompleteBody))
@@ -269,7 +307,7 @@ func TestCompleteMFAEnrollment_CrossUserWithTenantsCreatePasses(t *testing.T) {
 	assert.Equal(t, 1, f.svc.mfa.completed)
 }
 
-func TestCompleteMFAEnrollment_SelfPassesWithoutTenantsCreate(t *testing.T) {
+func TestCompleteMFAEnrollment_SelfPassesWithoutTenantsDelete(t *testing.T) {
 	f := newCrossUserFixture(t, true)
 	w := httptest.NewRecorder()
 	f.handler.CompleteMFAEnrollment(w, f.request(selfUserID(), crossUserCompleteBody))
@@ -374,9 +412,9 @@ func (a *scopeRuleAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.I
 }
 
 // The tenant's own administrator, holding every tenants:* and users:* grant
-// under qrdb's real scopes, generates another account's backup codes and
-// creates a session in its tenant; a profile editor (users:read,
-// users:update) is refused both (#3864).
+// under qrdb's real scopes, generates another account's backup codes, creates
+// a session and begins an MFA enrollment and a challenge in its tenant; a
+// profile editor (users:read, users:update) is refused each (#3864, #2833).
 func TestTenantAdmin_ReachesItsTenantsDataOutUnderRealScopes(t *testing.T) {
 	admin := map[string]bool{"tenants:create": true, "tenants:delete": true, "tenants:update": true,
 		"users:read": true, "users:update": true, "users:delete": true}
@@ -390,6 +428,14 @@ func TestTenantAdmin_ReachesItsTenantsDataOutUnderRealScopes(t *testing.T) {
 	w = httptest.NewRecorder()
 	f.handler.GenerateBackupCodes(w, f.request(crossUserTargetID, ""))
 	assert.Equal(t, http.StatusOK, w.Code, "tenant admin backup codes: %s", w.Body.String())
+	w = httptest.NewRecorder()
+	f.handler.BeginMFAEnrollment(w, f.request(crossUserTargetID, ""))
+	assert.Equal(t, http.StatusOK, w.Code, "tenant admin enrollment: %s", w.Body.String())
+	w = httptest.NewRecorder()
+	f.handler.BeginMFAChallenge(w, f.request(crossUserTargetID, crossUserChallengeBody))
+	assert.Equal(t, http.StatusOK, w.Code, "tenant admin challenge: %s", w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.begun)
+	assert.Equal(t, 1, f.svc.mfa.started)
 
 	f = newCrossUserFixture(t, false)
 	f.handler.server.SetBarrierScopeAuthorizer(&scopeRuleAuthorizer{t: t, grants: editor})
@@ -399,11 +445,19 @@ func TestTenantAdmin_ReachesItsTenantsDataOutUnderRealScopes(t *testing.T) {
 	w = httptest.NewRecorder()
 	f.handler.GenerateBackupCodes(w, f.request(crossUserTargetID, ""))
 	assert.Equal(t, http.StatusForbidden, w.Code, "profile editor backup codes: %s", w.Body.String())
+	w = httptest.NewRecorder()
+	f.handler.BeginMFAEnrollment(w, f.request(crossUserTargetID, ""))
+	assert.Equal(t, http.StatusForbidden, w.Code, "profile editor enrollment: %s", w.Body.String())
+	w = httptest.NewRecorder()
+	f.handler.BeginMFAChallenge(w, f.request(crossUserTargetID, crossUserChallengeBody))
+	assert.Equal(t, http.StatusForbidden, w.Code, "profile editor challenge: %s", w.Body.String())
 	assert.Empty(t, f.svc.sessions.created)
 	assert.Zero(t, f.svc.mfa.generated)
+	assert.Zero(t, f.svc.mfa.begun)
+	assert.Zero(t, f.svc.mfa.started)
 }
 
-func TestGenerateBackupCodes_SelfPassesWithoutTenantsCreate(t *testing.T) {
+func TestGenerateBackupCodes_SelfPassesWithoutTenantsDelete(t *testing.T) {
 	f := newCrossUserFixture(t, true)
 	w := httptest.NewRecorder()
 	f.handler.GenerateBackupCodes(w, f.request(selfUserID(), ""))
@@ -503,17 +557,18 @@ func TestCancelMFAEnrollment_SelfPassesWithoutTenantsDelete(t *testing.T) {
 	assert.Equal(t, 1, f.svc.mfa.cancelled)
 }
 
-func TestBeginMFAChallenge_CrossUserWithoutTenantsCreateIsForbidden(t *testing.T) {
-	f := newCrossUserFixture(t, true)
-	w := httptest.NewRecorder()
-	f.handler.BeginMFAChallenge(w, f.request(crossUserTargetID, crossUserChallengeBody))
+func TestBeginMFAChallenge_CrossUserWithoutTenantsDeleteIsForbidden(t *testing.T) {
+	eachRefusedCaller(t, func(t *testing.T, f *crossUserFixture) {
+		w := httptest.NewRecorder()
+		f.handler.BeginMFAChallenge(w, f.request(crossUserTargetID, crossUserChallengeBody))
 
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	assert.Zero(t, f.svc.mfa.started, "BeginChallenge must not run for a refused caller")
-	requireDecision(t, f, "tenants", "create")
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Zero(t, f.svc.mfa.started, "BeginChallenge must not run for a refused caller")
+		requireDecision(t, f, "tenants", "delete")
+	})
 }
 
-func TestBeginMFAChallenge_CrossUserWithTenantsCreatePasses(t *testing.T) {
+func TestBeginMFAChallenge_CrossUserWithTenantsDeletePasses(t *testing.T) {
 	f := newCrossUserFixture(t, false)
 	w := httptest.NewRecorder()
 	f.handler.BeginMFAChallenge(w, f.request(crossUserTargetID, crossUserChallengeBody))
@@ -522,7 +577,7 @@ func TestBeginMFAChallenge_CrossUserWithTenantsCreatePasses(t *testing.T) {
 	assert.Equal(t, 1, f.svc.mfa.started)
 }
 
-func TestBeginMFAChallenge_SelfPassesWithoutTenantsCreate(t *testing.T) {
+func TestBeginMFAChallenge_SelfPassesWithoutTenantsDelete(t *testing.T) {
 	f := newCrossUserFixture(t, true)
 	w := httptest.NewRecorder()
 	f.handler.BeginMFAChallenge(w, f.request(selfUserID(), crossUserChallengeBody))
@@ -531,17 +586,18 @@ func TestBeginMFAChallenge_SelfPassesWithoutTenantsCreate(t *testing.T) {
 	assert.Equal(t, 1, f.svc.mfa.started)
 }
 
-func TestVerifyMFAChallenge_CrossUserWithoutTenantsCreateIsForbidden(t *testing.T) {
-	f := newCrossUserFixture(t, true)
-	w := httptest.NewRecorder()
-	f.handler.VerifyMFAChallenge(w, f.request(crossUserTargetID, crossUserVerifyBody))
+func TestVerifyMFAChallenge_CrossUserWithoutTenantsDeleteIsForbidden(t *testing.T) {
+	eachRefusedCaller(t, func(t *testing.T, f *crossUserFixture) {
+		w := httptest.NewRecorder()
+		f.handler.VerifyMFAChallenge(w, f.request(crossUserTargetID, crossUserVerifyBody))
 
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	assert.Zero(t, f.svc.mfa.verified, "VerifyChallenge must not run for a refused caller")
-	requireDecision(t, f, "tenants", "create")
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Zero(t, f.svc.mfa.verified, "VerifyChallenge must not run for a refused caller")
+		requireDecision(t, f, "tenants", "delete")
+	})
 }
 
-func TestVerifyMFAChallenge_CrossUserWithTenantsCreatePasses(t *testing.T) {
+func TestVerifyMFAChallenge_CrossUserWithTenantsDeletePasses(t *testing.T) {
 	f := newCrossUserFixture(t, false)
 	w := httptest.NewRecorder()
 	f.handler.VerifyMFAChallenge(w, f.request(crossUserTargetID, crossUserVerifyBody))
@@ -550,7 +606,7 @@ func TestVerifyMFAChallenge_CrossUserWithTenantsCreatePasses(t *testing.T) {
 	assert.Equal(t, 1, f.svc.mfa.verified)
 }
 
-func TestVerifyMFAChallenge_SelfPassesWithoutTenantsCreate(t *testing.T) {
+func TestVerifyMFAChallenge_SelfPassesWithoutTenantsDelete(t *testing.T) {
 	f := newCrossUserFixture(t, true)
 	w := httptest.NewRecorder()
 	f.handler.VerifyMFAChallenge(w, f.request(selfUserID(), crossUserVerifyBody))
