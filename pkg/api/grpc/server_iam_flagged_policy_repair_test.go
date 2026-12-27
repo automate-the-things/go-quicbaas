@@ -25,7 +25,7 @@ import (
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // repairDocument is a corrected document for the flagged record t1/p1.
-var repairDocument = []byte(`apiVersion: iam.quicbaas.io/v1
+var repairDocument = []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: p1

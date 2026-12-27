@@ -10,10 +10,10 @@ import (
 // serverPolicyListJSON is the server's REST policy list with one flagged
 // record and one healthy record.
 const serverPolicyListJSON = `{"policies":[
-	{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy",
+	{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy",
 	 "metadata":{"name":"flagged","tenant":"t1"},"spec":{},
 	 "load_error":{"reason":"json: unknown field \"bogus\"","unknown_keys":["spec.rules[0].bogus"]}},
-	{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy",
+	{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy",
 	 "metadata":{"name":"healthy","tenant":"t1","description":"applied"},"spec":{}}
 ],"limit":100,"offset":0}`
 

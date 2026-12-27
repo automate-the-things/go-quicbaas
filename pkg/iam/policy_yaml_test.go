@@ -46,7 +46,7 @@ func TestParsePolicyYAML_SpecOnly(t *testing.T) {
 
 func TestParsePolicyYAML_FullDocument(t *testing.T) {
 	t.Parallel()
-	data := []byte(`apiVersion: iam.quicbaas.io/v1
+	data := []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: from-doc
@@ -110,8 +110,8 @@ func TestParsePolicyYAML_UnknownKeysRefused(t *testing.T) {
 		"none beside expression":  []byte("rules:\n  - name: r1\n    effect: allow\n    when:\n      - expression: a == 1\n        none: [b == 2]\n"),
 		"rule key typo":           []byte("rules:\n  - name: r1\n    effect: allow\n    condition: a == 1\n"),
 		"spec key typo":           []byte("subject:\n  roles: [admin]\nrules: []\n"),
-		"full document typo":      []byte("apiVersion: iam.quicbaas.io/v1\nkind: Policy\nspec:\n  rule: []\n"),
-		"apiVersion without kind": []byte("apiVersion: iam.quicbaas.io/v1\nrules: []\n"),
+		"full document typo":      []byte("apiVersion: iam.quicbaas.automatethethings.com/v1\nkind: Policy\nspec:\n  rule: []\n"),
+		"apiVersion without kind": []byte("apiVersion: iam.quicbaas.automatethethings.com/v1\nrules: []\n"),
 		"bare string condition":   []byte("rules:\n  - name: r1\n    effect: allow\n    when:\n      - a == 1\n"),
 	} {
 		t.Run(name, func(t *testing.T) {

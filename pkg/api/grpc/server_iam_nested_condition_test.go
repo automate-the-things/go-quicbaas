@@ -86,7 +86,7 @@ func TestIAMServiceAdapter_UpdatePolicy_NestedCondition(t *testing.T) {
 
 	update := func(when iam.Condition) *iam.Policy {
 		return &iam.Policy{
-			APIVersion: "iam.quicbaas.io/v1",
+			APIVersion: "iam.quicbaas.automatethethings.com/v1",
 			Kind:       "Policy",
 			Metadata:   iam.PolicyMetadata{Name: "p1", Tenant: "t1"},
 			Spec: iam.PolicySpec{Rules: []iam.Rule{{

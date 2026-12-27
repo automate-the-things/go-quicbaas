@@ -305,7 +305,7 @@ func TestBackendStorage_PolicyCRUD(t *testing.T) {
 	storage := NewBackendStorage(kv)
 
 	policy := &Policy{
-		APIVersion: "quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:        "test-policy",

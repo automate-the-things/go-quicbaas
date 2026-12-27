@@ -17,10 +17,10 @@ import (
 )
 
 const (
-	nestedConditionPolicyBody = `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy","metadata":{"name":"p1"},
+	nestedConditionPolicyBody = `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","metadata":{"name":"p1"},
 		"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"],
 		"when":[{"not":{"expression":"subject.dept == 'eng'"}}]}]}}`
-	flatConditionPolicyBody = `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy","metadata":{"name":"p1"},
+	flatConditionPolicyBody = `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","metadata":{"name":"p1"},
 		"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"],
 		"when":[{"expression":"subject.dept == 'eng'"}]}]}}`
 )

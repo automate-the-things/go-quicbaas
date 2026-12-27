@@ -237,7 +237,7 @@ func TestHandleIAMPolicyValidate_RuleWithoutActions(t *testing.T) {
 
 // namedPolicyDoc is a full policy document whose metadata.name is name.
 func namedPolicyDoc(name string) []byte {
-	return []byte(`apiVersion: v1
+	return []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + name + `

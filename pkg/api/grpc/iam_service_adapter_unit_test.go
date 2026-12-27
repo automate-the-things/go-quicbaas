@@ -1411,7 +1411,7 @@ func TestAdapter91_AppMethods(t *testing.T) {
 
 func makeTestPolicy91(name, tenantID string) *iam.Policy {
 	return &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: iam.PolicyMetadata{
 			Name:   name,

@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	pkgiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -72,7 +73,7 @@ func newIAMPolicyApplyCommand() *cobra.Command {
 The policy file must conform to the QuicBaaS policy schema.
 
 Example policy file (policy.yaml):
-  apiVersion: abac.quicbaas.io/v1
+  apiVersion: ` + pkgiam.PolicyYAMLAPIVersion + `
   kind: Policy
   metadata:
     name: order-access
@@ -131,6 +132,9 @@ func runIAMPolicyApplyCommand(cmd *cobra.Command, args []string) error {
 	if !ok || tenantID == "" {
 		return errors.Newf(errors.ErrInvalidInput, "iam.policy.apply", "policy must have metadata.tenant")
 	}
+	if err := checkPolicyFileAPIVersion("iam.policy.apply", policyData); err != nil {
+		return err
+	}
 
 	// Create IAM client with token
 	iamClient, err := createIAMClient()
@@ -179,6 +183,19 @@ func runIAMPolicyApplyCommand(cmd *cobra.Command, args []string) error {
 // spec_yaml only. The server parses the YAML, and the gRPC and MCP transports
 // refuse structured rules rather than drop them
 // (sdk/go/transport/internal/policyfields), so the CLI never sets Rules.
+// checkPolicyFileAPIVersion refuses a policy file with an apiVersion the
+// server would refuse, before anything is sent.
+func checkPolicyFileAPIVersion(op string, policyData map[string]interface{}) error {
+	declared := policyData["apiVersion"]
+	if declared == nil {
+		return nil
+	}
+	if err := pkgiam.CheckPolicyAPIVersion(fmt.Sprint(declared)); err != nil {
+		return errors.Wrapf(err, errors.ErrInvalidInput, op, "%v", err)
+	}
+	return nil
+}
+
 func buildPolicyRequest(policyData map[string]interface{}, name string, rawYAML []byte) *iam.CreatePolicyRequest {
 	req := &iam.CreatePolicyRequest{
 		Name:     name,
@@ -240,6 +257,9 @@ func runIAMPolicyUpdateCommand(cmd *cobra.Command, args []string) error {
 	tenantID, ok := metadata["tenant"].(string)
 	if !ok || tenantID == "" {
 		return errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "policy must have metadata.tenant")
+	}
+	if err := checkPolicyFileAPIVersion("iam.policy.update", policyData); err != nil {
+		return err
 	}
 	updateReq, err := buildPolicyUpdateRequest(metadata, data)
 	if err != nil {
@@ -595,6 +615,9 @@ func runIAMPolicyValidateCommand(cmd *cobra.Command, args []string) error {
 	tenantID, ok := metadata["tenant"].(string)
 	if !ok || tenantID == "" {
 		return errors.Newf(errors.ErrInvalidInput, "iam.policy.validate", "policy must have metadata.tenant")
+	}
+	if err := checkPolicyFileAPIVersion("iam.policy.validate", policyData); err != nil {
+		return err
 	}
 
 	// Create IAM client with token

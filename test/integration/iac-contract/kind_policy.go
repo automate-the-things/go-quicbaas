@@ -147,7 +147,7 @@ func writePolicyFile(t *testing.T, tenant string, req *iam.CreatePolicyRequest) 
 		})
 	}
 	doc := map[string]any{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]any{
 			"name": req.Name, "tenant": tenant, "description": req.Description,

@@ -1323,7 +1323,7 @@ func (s *IAMServer) CreatePolicy(ctx context.Context, req *iampb.CreatePolicyReq
 			return nil, err
 		}
 		policy = &iam.Policy{
-			APIVersion: "v1",
+			APIVersion: iam.PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata: iam.PolicyMetadata{
 				Name:        req.Name,

@@ -158,7 +158,7 @@ func (m *mockPolicyStorage) ListPolicies(ctx context.Context, tenantID string, o
 
 func createTestPolicy(tenantID, name string) *Policy {
 	return &Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:        name,
@@ -301,7 +301,7 @@ func TestPolicyEngine_CreatePolicy(t *testing.T) {
 			name:     "policy with empty tenant - sets from parameter",
 			tenantID: "tenant1",
 			policy: &Policy{
-				APIVersion: "iam.quicbaas.io/v1",
+				APIVersion: "iam.quicbaas.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "policy1",
@@ -792,7 +792,7 @@ func TestPolicyEngine_ValidatePolicy(t *testing.T) {
 		{
 			name: "invalid policy - no rules",
 			policy: &Policy{
-				APIVersion: "iam.quicbaas.io/v1",
+				APIVersion: "iam.quicbaas.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "policy1",

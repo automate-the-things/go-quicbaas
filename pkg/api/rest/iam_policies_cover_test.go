@@ -119,7 +119,7 @@ func setupPolicyHandlerWithEngine(t *testing.T, engine *iam.PolicyEngine) (*IAMH
 
 func validPolicyDoc(name string) *iam.Policy {
 	return &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: iam.PolicyMetadata{
 			Name:     name,
@@ -317,7 +317,7 @@ func TestUpdatePolicy_ResponseMatchesFollowingGet(t *testing.T) {
 // a matching name is accepted.
 func TestUpdatePolicy_DocumentName(t *testing.T) {
 	sdkBody := func(docName string) map[string]interface{} {
-		return map[string]interface{}{"name": "p1", "spec_yaml": []byte(`apiVersion: iam.quicbaas.io/v1
+		return map[string]interface{}{"name": "p1", "spec_yaml": []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + docName + `
@@ -383,7 +383,7 @@ spec:
 // matching document and a bare spec are stored under the body's name.
 func TestCreatePolicy_DocumentName(t *testing.T) {
 	fullSpec := func(docName string) []byte {
-		return []byte(`apiVersion: iam.quicbaas.io/v1
+		return []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + docName + `
@@ -482,7 +482,7 @@ func TestValidatePolicy_ValidAndInvalid(t *testing.T) {
 	assert.Equal(t, true, resp["valid"])
 
 	// Invalid (missing rules etc.)
-	invalid := &iam.Policy{APIVersion: "iam.quicbaas.io/v1", Kind: "Policy",
+	invalid := &iam.Policy{APIVersion: "iam.quicbaas.automatethethings.com/v1", Kind: "Policy",
 		Metadata: iam.PolicyMetadata{Name: "v2", Tenant: policyTenant}}
 	w = httptest.NewRecorder()
 	handler.ValidatePolicy(w, policyRequest(t, http.MethodPost, "/x", invalid, params))
@@ -530,7 +530,7 @@ func TestValidatePolicy_SDKBodyDocumentName(t *testing.T) {
 	defer cleanup()
 	params := map[string]string{"tenant_id": policyTenant}
 
-	specYAML := []byte(`apiVersion: iam.quicbaas.io/v1
+	specYAML := []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: other
@@ -656,7 +656,7 @@ func TestParsePolicyFromBody(t *testing.T) {
 	assert.Equal(t, policyTenant, p.Metadata.Tenant)
 
 	// SDK CreatePolicyRequest with spec_yaml (full policy document).
-	specYAML := []byte("apiVersion: iam.quicbaas.io/v1\nkind: Policy\nspec:\n  subjects:\n    authenticated: true\n  rules:\n    - name: r\n      effect: allow\n      actions: [read]\n      resources: ['/x']\n")
+	specYAML := []byte("apiVersion: iam.quicbaas.automatethethings.com/v1\nkind: Policy\nspec:\n  subjects:\n    authenticated: true\n  rules:\n    - name: r\n      effect: allow\n      actions: [read]\n      resources: ['/x']\n")
 	req := map[string]interface{}{"name": "from-yaml", "spec_yaml": specYAML}
 	body, err := json.Marshal(req)
 	require.NoError(t, err)
@@ -679,7 +679,7 @@ func TestParsePolicyFromBody_SpecOnlyAndFallback(t *testing.T) {
 	p, err := parsePolicyFromBody(body, policyTenant)
 	require.NoError(t, err)
 	assert.Equal(t, "spec-only", p.Metadata.Name)
-	assert.Equal(t, "iam.quicbaas.io/v1", p.APIVersion)
+	assert.Equal(t, "iam.quicbaas.automatethethings.com/v1", p.APIVersion)
 
 	// invalid spec_yaml -> error.
 	badBody, err := json.Marshal(map[string]interface{}{"name": "bad", "spec_yaml": []byte("{not: [valid")})

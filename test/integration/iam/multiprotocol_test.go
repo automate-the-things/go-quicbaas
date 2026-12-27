@@ -248,7 +248,7 @@ func (c *RESTClient) ListRoles(ctx context.Context, tenantID string) ([]iam.Role
 
 func (c *RESTClient) CreatePolicy(ctx context.Context, tenantID, name, description string) (*iam.Policy, error) {
 	req := &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: iam.PolicyMetadata{
 			Name:        name,
@@ -579,7 +579,7 @@ func (c *GRPCClient) ListRoles(ctx context.Context, tenantID string) ([]iam.Role
 func (c *GRPCClient) CreatePolicy(ctx context.Context, tenantID, name, description string) (*iam.Policy, error) {
 	// Create policy structure for gRPC
 	policy := &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: iam.PolicyMetadata{
 			Name:        name,
@@ -779,7 +779,7 @@ func convertProtoToRole(pb *iampb.Role) *iam.Role {
 
 func convertProtoToPolicy(pb *iampb.Policy, tenantID string) *iam.Policy {
 	p := &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: iam.PolicyMetadata{
 			Name:        pb.Name,
@@ -1129,7 +1129,7 @@ func (c *QUICClient) ListRoles(ctx context.Context, tenantID string) ([]iam.Role
 func (c *QUICClient) CreatePolicy(ctx context.Context, tenantID, name, description string) (*iam.Policy, error) {
 	// Build a full policy structure matching what server expects (camelCase JSON keys)
 	policySpec := map[string]interface{}{
-		"apiVersion": "iam.quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":        name,
@@ -1541,7 +1541,7 @@ func mapToPolicy(data map[string]interface{}, tenantID string) (*iam.Policy, err
 	}
 
 	policy := &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: iam.PolicyMetadata{
 			Tenant: tenantID,
