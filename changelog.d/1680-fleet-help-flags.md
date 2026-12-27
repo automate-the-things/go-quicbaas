@@ -11,3 +11,4 @@
 - The help of `--image-map`, `--image-registry` and `--auto-pull`, and the
   fleet node's sample environment, say which key the map takes, which images
   get the registry prefix and which images are pulled at startup (#1680).
+- The `fleet serve` flag table in the fleet CLI guide says the same (#1680).

@@ -87,16 +87,16 @@ quicbaas fleet serve \
 | `--sandbox-ulimit` | `memlock` 4 GiB | Resource limits of a sandbox, as `name=soft[:hard]`; repeatable. |
 | `--ollama-url` | `http://localhost:11434` | Ollama base URL; also `OLLAMA_URL`. |
 | `--ollama-agent-model`, `--ollama-agent-context-tokens` | | Model and context size of the `ollama-agent` backend. |
-| `--openvino-url`, `--openvino-model`, `--openvino-context-tokens` | | The OpenVINO server, without `/v3`; an empty URL leaves the backend off. |
-| `--vllm-url`, `--vllm-model`, `--vllm-context-tokens` | | The vLLM server, without `/v1`; an empty URL leaves the backend off. |
+| `--openvino-url`, `--openvino-model`, `--openvino-context-tokens` | | The OpenVINO server, without `/v3`. `--backends` selects the backend: an empty URL leaves it out of `acp`, and naming `openvino` without a URL is refused. |
+| `--vllm-url`, `--vllm-model`, `--vllm-context-tokens` | | The vLLM server, without `/v1`. `--backends` selects the backend: an empty URL leaves it out of `acp`, and naming `vllm` without a URL is refused. |
 | `--codex-reasoning-effort` | `medium` | `minimal`, `low`, `medium` or `high`. |
-| `--image-map`, `--image-registry` | | Worker image selection. |
-| `--auto-pull` | `false` | Pull an image the host does not hold before a spawn. |
+| `--image-map`, `--image-registry` | | Worker images as `backend=image`, keyed by the name `--backends` takes, and the registry prefix of the mapped images that contain no slash. |
+| `--auto-pull` | `false` | Pull every `--image-map` image at startup, and an image a spawn names before it starts when the host does not hold it. |
 | `--work-dir` | `/var/lib/quicbaas-agent` | Daemon state. |
 | `--projects-root` | `<work-dir>/projects` | Job workspaces (`<root>/<tenant>/<project>/workspace/<key>`); must persist across restarts. |
 | `--go-cache-dir` | `<work-dir>/cache/go` | Shared per-tenant Go module and build caches. |
 | `--sockets-root` | `$XDG_RUNTIME_DIR/quicbaas/<instance>`, else `<work-dir>/s` | Relayed signing sockets. |
-| `--allowed-mount-root` | | Extra bind-mount root; repeatable. |
+| `--allowed-mount-root` | | Extra bind-mount root; repeatable. Without it only the tenant's own workspaces and the relayed signing sockets are admitted ([engineering.md](engineering.md#bind-mount-allowlist)). |
 | `--heartbeat-interval` | `30s` | Heartbeat period. |
 | `--shutdown-grace` | `30s` | Time to drain on SIGTERM. |
 | `--max-concurrent-jobs` | `0` (undeclared) | Declared capacity; required by `fleet deploy`. |
