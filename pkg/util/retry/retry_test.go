@@ -353,34 +353,31 @@ func assertStoppedOnContext(t *testing.T, err error, callCount int, opName strin
 
 func TestDo_ContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	cfg := &Config{
 		MaxAttempts: 10,
+		// Far longer than the test may run: only the cancellation can end
+		// the wait.
 		Backoff: &ConstantBackoff{
-			Delay:  100 * time.Millisecond,
+			Delay:  time.Hour,
 			Jitter: 0,
 		},
+		// Do calls OnRetry when it is about to wait for the backoff, so the
+		// cancellation never comes before the first attempt has failed.
+		OnRetry: func(int, error, time.Duration) { go cancel() },
 	}
 
 	callCount := 0
 	op := func(ctx context.Context) error {
 		callCount++
-		if callCount == 1 {
-			// Cancel context in a goroutine during first backoff
-			go func() {
-				time.Sleep(10 * time.Millisecond)
-				cancel()
-			}()
-		}
 		return dberrors.New(dberrors.ErrTimeout, "test.op", "timeout")
 	}
 
 	err := Do(ctx, cfg, op)
 	require.Error(t, err)
-	// The same contract as TestDo_ContextTimeout, asserted the same way. This
-	// one is not known to flake — it cancels 10ms into a 100ms backoff, so it
-	// has ten times the slack — but its old `<= 2` was equally silent about
-	// WHY the loop stopped, and would have passed a loop that ignored
-	// cancellation and merely happened to be slow.
+	// The same contract as TestDo_ContextTimeout, asserted the same way: the
+	// count alone is silent about WHY the loop stopped.
 	assert.Less(t, callCount, cfg.MaxAttempts,
 		"should stop retrying once the context was cancelled, not run out of attempts")
 	assertStoppedOnContext(t, err, callCount, "test.op")
@@ -729,30 +726,27 @@ func TestDo_ContextCanceledDuringBackoff(t *testing.T) {
 
 	cfg := &Config{
 		MaxAttempts: 10,
+		// Far longer than the test may run: only the cancellation can end
+		// the wait.
 		Backoff: &ConstantBackoff{
-			Delay:  50 * time.Millisecond,
+			Delay:  time.Hour,
 			Jitter: 0,
 		},
+		// Do calls OnRetry when it is about to wait for the backoff, so the
+		// cancellation never comes before the first attempt has failed.
+		OnRetry: func(int, error, time.Duration) { go cancel() },
 	}
 
 	callCount := 0
 	op := func(ctx context.Context) error {
 		callCount++
-		if callCount == 1 {
-			// Cancel after first attempt, during backoff
-			go func() {
-				time.Sleep(10 * time.Millisecond)
-				cancel()
-			}()
-		}
 		return dberrors.New(dberrors.ErrTimeout, "test.op", "timeout")
 	}
 
 	err := Do(ctx, cfg, op)
 	assert.Error(t, err)
-	// Should have attempted once before cancellation
-	assert.GreaterOrEqual(t, callCount, 1)
-	assert.LessOrEqual(t, callCount, 2)
+	// One attempt before the backoff, and none after the cancellation.
+	assert.Equal(t, 1, callCount)
 }
 
 func TestDo_NilBackoff(t *testing.T) {

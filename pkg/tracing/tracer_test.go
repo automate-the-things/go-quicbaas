@@ -205,9 +205,6 @@ func TestTracer_TraceRequest(t *testing.T) {
 			// Context should always be returned
 			assert.NotNil(t, newCtx)
 
-			// Simulate work
-			time.Sleep(1 * time.Millisecond)
-
 			// End span
 			finish()
 

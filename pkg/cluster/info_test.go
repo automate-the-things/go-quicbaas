@@ -825,14 +825,13 @@ func TestClusterInfo_LastSeenUpdated(t *testing.T) {
 
 	ci := NewClusterInfo(nil, config)
 
-	// Get local node and record LastSeen
+	// Backdate LastSeen on the node itself, so that the update shows without
+	// waiting for the clock to move.
 	node1 := ci.LocalNode()
+	node1.LastSeen = node1.LastSeen.Add(-time.Hour)
 	lastSeen1 := node1.LastSeen
-
-	// Wait a tiny bit
-	time.Sleep(time.Millisecond)
 
 	// Get it again - LastSeen should be updated
 	node2 := ci.LocalNode()
-	assert.True(t, node2.LastSeen.After(lastSeen1) || node2.LastSeen.Equal(lastSeen1))
+	assert.True(t, node2.LastSeen.After(lastSeen1), "LastSeen was not updated")
 }

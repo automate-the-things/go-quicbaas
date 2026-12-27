@@ -29,6 +29,7 @@ import (
 	"github.com/coder/websocket"
 
 	ws "github.com/jeremyhahn/go-quicbaas/pkg/api/websocket"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 func TestNewSTOMPHandler(t *testing.T) {
@@ -625,6 +626,37 @@ func buildSTOMPFrame(command string, headers map[string]string, body string) []b
 	}
 	buf.WriteByte(0x00)
 	return buf.Bytes()
+}
+
+// readSTOMPFrame reads from conn until a frame of the given command arrives.
+// The other frames it reads are lost.
+func readSTOMPFrame(ctx context.Context, t *testing.T, conn *websocket.Conn, command string) []byte {
+	t.Helper()
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("no %s frame arrived: %v", command, err)
+		}
+		if bytes.HasPrefix(data, []byte(command+"\n")) {
+			return data
+		}
+	}
+}
+
+// readSTOMPMessage returns the next MESSAGE frame that conn receives.
+func readSTOMPMessage(ctx context.Context, t *testing.T, conn *websocket.Conn) []byte {
+	t.Helper()
+	return readSTOMPFrame(ctx, t, conn, STOMPFrameMessage)
+}
+
+// awaitSTOMPReceipt waits for the RECEIPT that names receipt. The server
+// sends it after it has handled the frame that asked for it.
+func awaitSTOMPReceipt(ctx context.Context, t *testing.T, conn *websocket.Conn, receipt string) {
+	t.Helper()
+	data := readSTOMPFrame(ctx, t, conn, STOMPFrameReceipt)
+	if !bytes.Contains(data, []byte(HeaderReceiptID+":"+receipt+"\n")) {
+		t.Fatalf("got the receipt %q, want one for %q", data, receipt)
+	}
 }
 
 func TestSTOMPHandler_HandleConnection_ConnectDisconnect(t *testing.T) {
@@ -1286,6 +1318,7 @@ func TestSTOMPHandler_HandleConnection_NormalClosure(t *testing.T) {
 func TestSTOMPHandler_HandleConnection_ContextCancel(t *testing.T) {
 	handler := NewSTOMPHandler(nil)
 	handlerDone := make(chan struct{})
+	sessions := make(chan *ws.Session, 1)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -1295,20 +1328,15 @@ func TestSTOMPHandler_HandleConnection_ContextCancel(t *testing.T) {
 
 		session := ws.NewSession("test-session", "stomp", conn)
 
-		go func() {
-			_ = handler.HandleConnection(session.Context(), conn, session)
-			close(handlerDone)
-		}()
-
-		// Close session after brief delay
-		time.Sleep(50 * time.Millisecond)
-		session.Close()
+		sessions <- session
+		_ = handler.HandleConnection(session.Context(), conn, session)
+		close(handlerDone)
 	}))
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	conn, resp, err := websocket.Dial(ctx, wsURL, nil)
@@ -1320,11 +1348,17 @@ func TestSTOMPHandler_HandleConnection_ContextCancel(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "test complete")
 
+	// Close the session once the handler serves the connection.
+	poll.Until(t, 10*time.Second, func() bool { return handler.ClientCount() == 1 },
+		"the handler never registered the client")
+	session := <-sessions
+	go session.Close()
+
 	// Wait for handler to complete
 	select {
 	case <-handlerDone:
 		// Handler completed
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Error("Handler did not complete after context cancel")
 	}
 }
@@ -1623,7 +1657,6 @@ func TestSTOMPHandler_TransactionCommands(t *testing.T) {
 
 func TestSTOMPHandler_TransactionSendCommit(t *testing.T) {
 	handler := NewSTOMPHandler(nil)
-	messageReceived := make(chan []byte, 1)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -1639,7 +1672,7 @@ func TestSTOMPHandler_TransactionSendCommit(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Connect subscriber
@@ -1669,26 +1702,14 @@ func TestSTOMPHandler_TransactionSendCommit(t *testing.T) {
 		"id":          "sub-1",
 		"destination": "/queue/tx-test",
 		"ack":         "auto",
+		"receipt":     "sub-1-registered",
 	}, ""))
 	if err != nil {
 		t.Fatalf("Subscriber write SUBSCRIBE failed: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
-
-	// Start reading messages in goroutine
-	go func() {
-		for {
-			_, data, err := subscriber.Read(ctx)
-			if err != nil {
-				return
-			}
-			if bytes.HasPrefix(data, []byte("MESSAGE")) {
-				messageReceived <- data
-				return
-			}
-		}
-	}()
+	// The server sends the RECEIPT after it has registered the subscription.
+	awaitSTOMPReceipt(ctx, t, subscriber, "sub-1-registered")
 
 	// Connect publisher
 	publisher, resp, err := websocket.Dial(ctx, wsURL, nil)
@@ -1730,12 +1751,19 @@ func TestSTOMPHandler_TransactionSendCommit(t *testing.T) {
 		t.Fatalf("Publisher write SEND failed: %v", err)
 	}
 
-	// Message should not be delivered yet (transaction not committed)
-	select {
-	case <-messageReceived:
-		t.Error("Message should not be delivered before commit")
-	case <-time.After(100 * time.Millisecond):
-		// Expected - no message yet
+	// A message outside the transaction, sent after it on the same connection.
+	err = publisher.Write(ctx, websocket.MessageText, buildSTOMPFrame("SEND", map[string]string{
+		"destination": "/queue/tx-test",
+	}, "Plain message"))
+	if err != nil {
+		t.Fatalf("Publisher write plain SEND failed: %v", err)
+	}
+
+	// The server handles the frames of one connection in order, and delivers
+	// in the order it publishes: were the transaction message delivered before
+	// the commit, it would come first.
+	if msg := readSTOMPMessage(ctx, t, subscriber); !bytes.Contains(msg, []byte("Plain message")) {
+		t.Fatalf("Message should not be delivered before commit, got %q", msg)
 	}
 
 	// Commit transaction
@@ -1747,19 +1775,13 @@ func TestSTOMPHandler_TransactionSendCommit(t *testing.T) {
 	}
 
 	// Message should now be delivered
-	select {
-	case msgData := <-messageReceived:
-		if !bytes.Contains(msgData, []byte("Transaction message")) {
-			t.Error("Message should contain body")
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("Message not delivered after commit")
+	if msg := readSTOMPMessage(ctx, t, subscriber); !bytes.Contains(msg, []byte("Transaction message")) {
+		t.Errorf("Message should contain body, got %q", msg)
 	}
 }
 
 func TestSTOMPHandler_TransactionAbortNoDelivery(t *testing.T) {
 	handler := NewSTOMPHandler(nil)
-	messageReceived := make(chan []byte, 1)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -1775,7 +1797,7 @@ func TestSTOMPHandler_TransactionAbortNoDelivery(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Connect subscriber
@@ -1805,26 +1827,14 @@ func TestSTOMPHandler_TransactionAbortNoDelivery(t *testing.T) {
 		"id":          "sub-1",
 		"destination": "/queue/abort-test",
 		"ack":         "auto",
+		"receipt":     "sub-1-registered",
 	}, ""))
 	if err != nil {
 		t.Fatalf("Subscriber write SUBSCRIBE failed: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
-
-	// Start reading messages in goroutine
-	go func() {
-		for {
-			_, data, err := subscriber.Read(ctx)
-			if err != nil {
-				return
-			}
-			if bytes.HasPrefix(data, []byte("MESSAGE")) {
-				messageReceived <- data
-				return
-			}
-		}
-	}()
+	// The server sends the RECEIPT after it has registered the subscription.
+	awaitSTOMPReceipt(ctx, t, subscriber, "sub-1-registered")
 
 	// Connect publisher
 	publisher, resp, err := websocket.Dial(ctx, wsURL, nil)
@@ -1874,18 +1884,24 @@ func TestSTOMPHandler_TransactionAbortNoDelivery(t *testing.T) {
 		t.Fatalf("Publisher write ABORT failed: %v", err)
 	}
 
-	// Message should never be delivered
-	select {
-	case <-messageReceived:
-		t.Error("Message should not be delivered after abort")
-	case <-time.After(500 * time.Millisecond):
-		// Expected - no message
+	// A message outside the transaction, sent after it on the same connection.
+	err = publisher.Write(ctx, websocket.MessageText, buildSTOMPFrame("SEND", map[string]string{
+		"destination": "/queue/abort-test",
+	}, "Plain message"))
+	if err != nil {
+		t.Fatalf("Publisher write plain SEND failed: %v", err)
+	}
+
+	// The server handles the frames of one connection in order, and delivers
+	// in the order it publishes: were the aborted message delivered, it would
+	// come first.
+	if msg := readSTOMPMessage(ctx, t, subscriber); !bytes.Contains(msg, []byte("Plain message")) {
+		t.Errorf("Message should not be delivered after abort, got %q", msg)
 	}
 }
 
 func TestSTOMPHandler_MessageDeliveryBetweenClients(t *testing.T) {
 	handler := NewSTOMPHandler(nil)
-	messageReceived := make(chan []byte, 1)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -1902,7 +1918,7 @@ func TestSTOMPHandler_MessageDeliveryBetweenClients(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Connect subscriber
@@ -1933,27 +1949,14 @@ func TestSTOMPHandler_MessageDeliveryBetweenClients(t *testing.T) {
 		"id":          "sub-1",
 		"destination": "/queue/test",
 		"ack":         "auto",
+		"receipt":     "sub-1-registered",
 	}, ""))
 	if err != nil {
 		t.Fatalf("Subscriber write SUBSCRIBE failed: %v", err)
 	}
 
-	// Give subscription time to register
-	time.Sleep(50 * time.Millisecond)
-
-	// Start reading messages in goroutine
-	go func() {
-		for {
-			_, data, err := subscriber.Read(ctx)
-			if err != nil {
-				return
-			}
-			if bytes.HasPrefix(data, []byte("MESSAGE")) {
-				messageReceived <- data
-				return
-			}
-		}
-	}()
+	// The server sends the RECEIPT after it has registered the subscription.
+	awaitSTOMPReceipt(ctx, t, subscriber, "sub-1-registered")
 
 	// Connect publisher (separate connection)
 	publisher, resp, err := websocket.Dial(ctx, wsURL, nil)
@@ -1988,19 +1991,15 @@ func TestSTOMPHandler_MessageDeliveryBetweenClients(t *testing.T) {
 	}
 
 	// Wait for message delivery
-	select {
-	case msgData := <-messageReceived:
-		if !bytes.Contains(msgData, []byte("destination:/queue/test")) {
-			t.Error("Message should contain destination header")
-		}
-		if !bytes.Contains(msgData, []byte("subscription:sub-1")) {
-			t.Error("Message should contain subscription header")
-		}
-		if !bytes.Contains(msgData, []byte("Hello STOMP")) {
-			t.Error("Message should contain body")
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("Message not delivered within timeout")
+	msgData := readSTOMPMessage(ctx, t, subscriber)
+	if !bytes.Contains(msgData, []byte("destination:/queue/test")) {
+		t.Error("Message should contain destination header")
+	}
+	if !bytes.Contains(msgData, []byte("subscription:sub-1")) {
+		t.Error("Message should contain subscription header")
+	}
+	if !bytes.Contains(msgData, []byte("Hello STOMP")) {
+		t.Error("Message should contain body")
 	}
 }
 
