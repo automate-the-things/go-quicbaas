@@ -1,6 +1,6 @@
 # Cache — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > The cache capability on every transport, with permissions. Feature folder: `docs/cache/`.
 
 ## Transport matrix
@@ -59,7 +59,7 @@ The response has `enabled` (always `true`), `l1_size`, `l1_ttl_seconds` and `cle
 | Field | Type | Effect |
 |---|---|---|
 | `l1_size` | integer | New capacity in entries; must be above 0 |
-| `l1_ttl_seconds` | integer | New time to live in seconds |
+| `l1_ttl_seconds` | integer | New time to live in seconds, for entries stored after the change; 0 means they do not expire, and a negative value is refused |
 
 ```bash
 curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -71,7 +71,7 @@ The response has `success` and `message`. A body that is not valid JSON answers 
 
 ## gRPC
 
-The messages mirror the REST fields. In `UpdateCacheConfigRequest`, a zero `l1_size` or `l1_ttl_seconds` means "no change", and the server ignores `enabled`.
+The messages mirror the REST fields. In `UpdateCacheConfigRequest`, an `l1_size` or `l1_ttl_seconds` of 0 or less means "no change", and the server ignores `enabled`.
 
 ## Go SDK client
 
@@ -80,11 +80,19 @@ The messages mirror the REST fields. In `UpdateCacheConfigRequest`, a zero `l1_s
 | Client transport | State |
 |---|---|
 | Embedded | Works, with the cleanup interval in `UpdateCacheConfig` |
-| gRPC and Unix | Works. An entity type, or a cleanup interval in an update, is refused with an "unimplemented" error |
-| REST | Works. An entity type, or a cleanup interval in an update, is refused with an "unimplemented" error. A size that does not fit 32 bits, or a TTL that is not a whole number of seconds, is refused as invalid input. The reply to an update holds no configuration, so `NewConfig` is nil |
+| gRPC and Unix | Works, with the limits below. The size must be from 1 to 2147483647 and the TTL above 0 |
+| REST | Works, with the limits below. The size must fit 32 bits |
 | MCP | `ClearCache` works; an entity type is refused with an "unimplemented" error. `GetCacheStats`, `GetCacheConfig` and `UpdateCacheConfig` are `MISSING`: the client calls tool names the server does not have |
 
-The TypeScript and JavaScript SDKs call the REST routes above.
+Over gRPC, Unix and REST, an entity type, or a cleanup interval in an update, is refused with an "unimplemented" error. A size outside the range, or a TTL that is not a whole number of seconds, is refused as invalid input. The reply to an update holds no configuration, so `NewConfig` is nil.
+
+On every transport `ClearCache` needs an entity type or `All`.
+
+## TypeScript and JavaScript SDKs
+
+The TypeScript SDK calls the REST routes above with the same field names.
+
+The JavaScript SDK calls the same routes with other field names. `clearCache` clears the cache but reports 0 entries. `getCacheStats` and `getCacheConfig` return 0 for every number. `updateCacheConfig` changes nothing.
 
 ## See also
 
