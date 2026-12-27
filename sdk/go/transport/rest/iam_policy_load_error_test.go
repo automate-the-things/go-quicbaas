@@ -82,6 +82,17 @@ func TestMapServerPolicyListToSDK_CarriesSpecYAML(t *testing.T) {
 	}
 }
 
+// A spec_yaml that is not a string reaches the policy client, which refuses
+// it; dropped here, the policy would read as one without a document.
+func TestMapServerPolicyToSDK_KeepsMalformedSpecYAML(t *testing.T) {
+	got, ok := mapServerPolicyToSDK(map[string]interface{}{
+		"apiVersion": "v1", "metadata": map[string]interface{}{"name": "p1"}, "spec_yaml": float64(5),
+	}).(map[string]interface{})
+	if !ok || got["name"] != "p1" || got["spec_yaml"] != float64(5) {
+		t.Errorf("mapped policy = %v, want p1 with spec_yaml 5", got)
+	}
+}
+
 func TestMapServerPolicyToSDK_LoadErrorRequiresServerShape(t *testing.T) {
 	// A response that is not a server-format policy passes through as is.
 	sdkShape := map[string]interface{}{"name": "p1", "load_error": "unexpected"}

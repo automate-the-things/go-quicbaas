@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"strings"
 	"testing"
 	"time"
@@ -675,7 +676,7 @@ func TestPolicyClient_List(t *testing.T) {
 // of a map reply, and refuse a reply whose spec_yaml does not decode instead
 // of returning a policy without its document or a list without the policy.
 func TestPolicyClient_SpecYAMLFromMap(t *testing.T) {
-	read := func(specYAML string) (*Policy, error, *ListPoliciesResponse, error) {
+	read := func(specYAML interface{}) (*Policy, error, *ListPoliciesResponse, error) {
 		entry := map[string]interface{}{"name": "p1", "tenant_id": "t1", "spec_yaml": specYAML}
 		client := NewPolicyClient(&mockPolicyTransport{
 			requestFunc: func(_ context.Context, _, method string, _ interface{}) (interface{}, error) {
@@ -701,12 +702,20 @@ func TestPolicyClient_SpecYAMLFromMap(t *testing.T) {
 		t.Errorf("list = %+v", list.Policies)
 	}
 
-	_, getErr, _, listErr = read("not base64!")
-	if getErr == nil {
-		t.Error("get accepted a spec_yaml that does not decode")
-	}
-	if listErr == nil {
-		t.Error("list accepted a spec_yaml that does not decode")
+	// A refusal is an internal error that names the policy and says why.
+	for _, tc := range []struct {
+		specYAML interface{}
+		want     string
+	}{
+		{"not base64!", `spec_yaml of policy "p1": illegal base64`},
+		{float64(5), `spec_yaml of policy "p1" is a float64`},
+	} {
+		_, getErr, _, listErr = read(tc.specYAML)
+		for op, err := range map[string]error{"get": getErr, "list": listErr} {
+			if !stderrors.Is(err, errors.NewInternal("", "")) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s with spec_yaml %v: error = %v, want an internal error with %q", op, tc.specYAML, err, tc.want)
+			}
+		}
 	}
 }
 

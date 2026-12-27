@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -818,20 +819,19 @@ type EffectivePermission struct {
 
 // convertToPolicy converts a response to a Policy type.
 // It handles both *Policy pointers and map[string]interface{} (from REST/gRPC transports).
-func convertToPolicy(resp interface{}) (*Policy, bool) {
-	if resp == nil {
-		return nil, false
-	}
+// The error says why a response is refused and, where it names one, of which
+// policy.
+func convertToPolicy(resp interface{}) (*Policy, error) {
 
 	// If already a *Policy, return it directly.
 	if policy, ok := resp.(*Policy); ok {
-		return policy, true
+		return policy, nil
 	}
 
 	// If it's a map, try to convert it.
 	respMap, ok := resp.(map[string]interface{})
 	if !ok {
-		return nil, false
+		return nil, fmt.Errorf("a policy cannot be read from %T", resp)
 	}
 
 	// Check for nested policy field (server response format: {policy: {...}, timestamp: "..."})
@@ -917,14 +917,17 @@ func convertToPolicy(resp interface{}) (*Policy, bool) {
 	// refuses the policy: without it a caller would edit and store a policy
 	// that lost its conditions.
 	switch v := respMap["spec_yaml"].(type) {
+	case nil:
 	case []byte:
 		policy.SpecYAML = v
 	case string:
 		specYAML, err := base64.StdEncoding.DecodeString(v)
 		if err != nil {
-			return nil, false
+			return nil, fmt.Errorf("spec_yaml of policy %q: %w", policy.Name, err)
 		}
 		policy.SpecYAML = specYAML
+	default:
+		return nil, fmt.Errorf("spec_yaml of policy %q is a %T, not a string", policy.Name, v)
 	}
 
 	// Handle effect
@@ -1009,7 +1012,7 @@ func convertToPolicy(resp interface{}) (*Policy, bool) {
 		}
 	}
 
-	return policy, true
+	return policy, nil
 }
 
 // convertServerRulesToSDK converts server-format rules (string actions/resources, string effect)
@@ -1145,9 +1148,9 @@ func (c *policyClient) Create(ctx context.Context, tenantID string, req *CreateP
 		return nil, errors.NewInternal("iam.Policy.Create", "nil response from server")
 	}
 
-	policy, ok := convertToPolicy(resp)
-	if !ok {
-		return nil, errors.NewInternal("iam.Policy.Create", "invalid response type")
+	policy, err := convertToPolicy(resp)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, "iam.Policy.Create", "invalid policy in response")
 	}
 
 	return policy, nil
@@ -1180,9 +1183,9 @@ func (c *policyClient) Get(ctx context.Context, tenantID, policyName string) (*P
 		return nil, errors.NewNotFound("iam.Policy.Get", "policy not found")
 	}
 
-	policy, ok := convertToPolicy(resp)
-	if !ok {
-		return nil, errors.NewInternal("iam.Policy.Get", "invalid response type")
+	policy, err := convertToPolicy(resp)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, "iam.Policy.Get", "invalid policy in response")
 	}
 
 	return policy, nil
@@ -1222,9 +1225,9 @@ func (c *policyClient) Update(ctx context.Context, tenantID, policyName string, 
 		return nil, errors.NewInternal("iam.Policy.Update", "nil response from server")
 	}
 
-	policy, ok := convertToPolicy(resp)
-	if !ok {
-		return nil, errors.NewInternal("iam.Policy.Update", "invalid response type")
+	policy, err := convertToPolicy(resp)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, "iam.Policy.Update", "invalid policy in response")
 	}
 
 	return policy, nil
@@ -1317,9 +1320,9 @@ func (c *policyClient) List(ctx context.Context, tenantID string, req *ListPolic
 		switch policies := policiesRaw.(type) {
 		case []interface{}:
 			for _, p := range policies {
-				policy, ok := convertToPolicy(p)
-				if !ok {
-					return nil, errors.NewInternal("iam.Policy.List", "invalid policy in response")
+				policy, err := convertToPolicy(p)
+				if err != nil {
+					return nil, errors.Wrap(err, errors.CodeInternal, "iam.Policy.List", "invalid policy in response")
 				}
 				result.Policies = append(result.Policies, *policy)
 			}
