@@ -37,6 +37,7 @@ func serveWorkDirCommand(t *testing.T, workDir string) *cobra.Command {
 		"--node-cert", "node.crt",
 		"--node-key", "node.key",
 		"--server-ca", "ca.crt",
+		"--member-ca", "member-ca.crt",
 		"--container-runtime", "none",
 	)
 }
