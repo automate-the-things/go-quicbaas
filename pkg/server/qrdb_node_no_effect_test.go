@@ -79,6 +79,35 @@ func TestBuildQRDBConfig_RaftKeysWithoutEffectAreRefused(t *testing.T) {
 	})
 }
 
+func TestBuildQRDBConfig_DiscoveryKeysWithoutEffectAreRefused(t *testing.T) {
+	requireNoEffectKeysRefused(t, []noEffectCase{
+		{"discovery.namespace", func(c *config.Config) { c.Discovery.Namespace = "quicbaas" }},
+		{"discovery.label_selector", func(c *config.Config) { c.Discovery.LabelSelector = "app=quicbaas" }},
+		{"discovery.update_interval", func(c *config.Config) { c.Discovery.UpdateInterval = time.Minute }},
+		{"discovery.kube_config", func(c *config.Config) { c.Discovery.KubeConfig = "/etc/quicbaas/kubeconfig" }},
+		{"discovery.consul_token", func(c *config.Config) { c.Discovery.ConsulToken = "example" }},
+		{"discovery.multicast.group", func(c *config.Config) { c.Discovery.Multicast.Group = "239.255.77.78" }},
+		{"discovery.multicast.port", func(c *config.Config) { c.Discovery.Multicast.Port = 63778 }},
+		{"discovery.multicast.interface", func(c *config.Config) { c.Discovery.Multicast.Interface = "eth0" }},
+		{"discovery.multicast.broadcast_interval", func(c *config.Config) { c.Discovery.Multicast.BroadcastInterval = time.Second }},
+		{"discovery.multicast.peer_ttl", func(c *config.Config) { c.Discovery.Multicast.PeerTTL = time.Minute }},
+		{"discovery.dns_interval", func(c *config.Config) { c.Discovery.DNSInterval = time.Minute }},
+	})
+}
+
+// TestBuildQRDBConfig_DocumentedMulticastDefaultsAreAccepted proves that a
+// configuration that spells out the documented multicast defaults, which the
+// loaded defaults leave unset, builds a cluster node configuration.
+func TestBuildQRDBConfig_DocumentedMulticastDefaultsAreAccepted(t *testing.T) {
+	cfg := clusterTestConfig()
+	cfg.Discovery.Multicast.Group = "239.255.77.77"
+	cfg.Discovery.Multicast.Port = 63777
+	cfg.Discovery.Multicast.BroadcastInterval = 2 * time.Second
+	cfg.Discovery.Multicast.PeerTTL = 10 * time.Second
+
+	mustBuildQRDBConfig(t, cfg, true)
+}
+
 // TestBuildQRDBConfig_NoEffectKeysAreNamedTogether proves that one failed
 // start names every such key, so the operator removes them in one edit.
 func TestBuildQRDBConfig_NoEffectKeysAreNamedTogether(t *testing.T) {

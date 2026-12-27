@@ -97,6 +97,13 @@ such key; remove them from the configuration.
   `raft.batch_flush_interval`, `raft.notify_commit`
 - Others: `raft.mutual_tls` (a multi-node Raft transport always uses mutual
   TLS), `raft.enable_metrics`, `raft.min_nodes`
+- Discovery: `discovery.namespace`, `discovery.label_selector`,
+  `discovery.update_interval`, `discovery.kube_config`,
+  `discovery.consul_token`, `discovery.dns_interval`
+- Multicast discovery: `discovery.multicast.group` (default `239.255.77.77`),
+  `discovery.multicast.port` (63777), `discovery.multicast.interface`,
+  `discovery.multicast.broadcast_interval` (2s), `discovery.multicast.peer_ttl`
+  (10s)
 
 `raft.enable_bootstrap` has no effect either, but is accepted with any value.
 

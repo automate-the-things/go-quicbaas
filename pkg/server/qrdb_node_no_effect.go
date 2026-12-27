@@ -15,8 +15,18 @@ package server
 
 import (
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+)
+
+// The documented multicast defaults. The loaded default configuration leaves
+// these keys unset, so a file that spells one out is not at the loaded default.
+const (
+	defaultMulticastGroup             = "239.255.77.77"
+	defaultMulticastPort              = 63777
+	defaultMulticastBroadcastInterval = 2 * time.Second
+	defaultMulticastPeerTTL           = 10 * time.Second
 )
 
 // NoEffectKeysError reports cluster configuration keys that are set although
@@ -48,7 +58,7 @@ func changed[T comparable](v, def T) bool {
 // the embedded node cannot honour and that is not at its default.
 func checkNoEffectKeys(cfg *config.Config) error {
 	var keys []string
-	for _, k := range noEffectRaftKeys(&cfg.Raft) {
+	for _, k := range append(noEffectRaftKeys(&cfg.Raft), noEffectDiscoveryKeys(&cfg.Discovery)...) {
 		if k.set {
 			keys = append(keys, k.key)
 		}
@@ -82,5 +92,27 @@ func noEffectRaftKeys(c *config.RaftConfig) []keyUse {
 		{"raft.leader_wait_timeout", changed(c.LeaderWaitTimeout, def.LeaderWaitTimeout)},
 		{"raft.join_timeout", changed(c.JoinTimeout, def.JoinTimeout)},
 		{"raft.min_nodes", changed(c.MinNodes, def.MinNodes)},
+	}
+}
+
+// noEffectDiscoveryKeys lists the discovery keys nothing reads. The embedded
+// node takes its members from raft.join_addresses and runs no discovery of its
+// own, so neither the multicast address nor the token of a discovery service
+// reaches anything.
+func noEffectDiscoveryKeys(c *config.DiscoveryConfig) []keyUse {
+	def := config.DefaultDiscoveryConfig()
+	m := &c.Multicast
+	return []keyUse{
+		{"discovery.namespace", changed(c.Namespace, def.Namespace)},
+		{"discovery.label_selector", changed(c.LabelSelector, def.LabelSelector)},
+		{"discovery.update_interval", changed(c.UpdateInterval, def.UpdateInterval)},
+		{"discovery.kube_config", changed(c.KubeConfig, def.KubeConfig)},
+		{"discovery.consul_token", changed(c.ConsulToken, def.ConsulToken)},
+		{"discovery.multicast.group", changed(m.Group, defaultMulticastGroup)},
+		{"discovery.multicast.port", changed(m.Port, defaultMulticastPort)},
+		{"discovery.multicast.interface", changed(m.Interface, def.Multicast.Interface)},
+		{"discovery.multicast.broadcast_interval", changed(m.BroadcastInterval, defaultMulticastBroadcastInterval)},
+		{"discovery.multicast.peer_ttl", changed(m.PeerTTL, defaultMulticastPeerTTL)},
+		{"discovery.dns_interval", changed(c.DNSInterval, def.DNSInterval)},
 	}
 }
