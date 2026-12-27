@@ -53,19 +53,22 @@ embedded.
 `HandleFleetEnroll` (`pkg/api/rest/handlers_fleet_enroll.go`), a public-group
 route authenticated by mTLS. In order:
 
-1. Check the certificate: the ClientAuth and ServerAuth EKUs, its own CN as a
-   verified name, and a tenant in the subject `OU`.
-2. Read the body (at most 64 KiB) and compare its `tenant_id` and the
-   tenant-scoped SPIFFE SAN with the `OU`.
+1. Check the certificate: the ClientAuth and ServerAuth EKUs, and its own CN
+   as a verified name.
+2. Read the body (at most 64 KiB) and compare its `tenant_id` with the
+   subject `OU` and with the tenant-scoped SPIFFE SAN.
 3. Check that the control plane can dial the node's address
    (`fleetNodeDialAddress`).
 4. Reserve the certificate's names in the tenant.
-5. `RegisterAgentApp`: idempotent per tenant + CN. The `client_id` is stable
+5. Claim the enrollment of this node, for at most 60s, and read the
+   credentials it holds now. A claim held by another enrollment answers 503
+   `temporarily_unavailable`.
+6. `RegisterAgentAppRecorded`: idempotent per tenant + CN. The `client_id` is stable
    and the secret rotates.
-6. `enrollFleetNodeCertIdentity` and `registerMTLSApp`, which pins the
+7. `enrollFleetNodeCertIdentity` and `registerMTLSApp`, which pins the
    `self_signed_tls_client_auth` client and yields `mtls_client_id`. A failure
    of the certificate identity is fatal.
-7. Publish to the registry through `iam.FleetRegistrar.RegisterFleetNode`
+8. Publish to the registry through `iam.FleetRegistrar.RegisterFleetNode`
    with `NodeType "agent-runtime"` and `Kind "daemon"`; metadata carries
    `oauth2_client_id` and `mtls_client_id`. A refusal about *who* is
    registering (`fleetRegistrarRefusal`) answers 403 or 409. Any other fault
@@ -105,10 +108,10 @@ every `--heartbeat-interval` (30s).
 | Response | Daemon action |
 |---|---|
 | 2xx | done |
-| 5xx or network error | back off (up to 30s) and retry |
+| 5xx or network error | log a warning; the next heartbeat tick sends again |
 | 401 | invalidate the token source, retry once with a fresh JWT; a second 401 is handled as 404 or 403 |
 | 404, 403, or 401 after refresh | `Reregisterer`: clear credentials, enroll at `/api/v1/fleet/enroll`, persist, invalidate the token, retry once |
-| other 4xx | terminal |
+| other 4xx | the same as a 5xx: log a warning; the next tick sends again |
 
 Three consecutive `Reregisterer` failures (`maxConsecutiveReregisterFailures`)
 surface `ReregisterFailedError` (`ErrNodeReRegisterFailed`) and the process
@@ -130,7 +133,7 @@ cost ([accounts](../accounts/architecture.md#measured-energy-from-fleet-telemetr
 
 `--sandbox-policy` decides how the daemon resolves sandbox modes. How a
 resolved mode becomes a container is in
-[sandbox](../orchestration/architecture.md#sandboxed-agent-execution).
+[sandbox](../orchestration/sandbox.md).
 
 | Policy | `DEFAULT` resolves to | `REQUIRED` allowed | `NONE` allowed | Use |
 |---|---|---|---|---|
@@ -420,7 +423,7 @@ committed `.pb.go` files must regenerate them in the new image.
 | **Build** | The *embedded* Dockerfile, with the repository's toolchain pins and the newer CLIs, `--pull` so the base image's updates come too. A candidate already built under the same tag with the right labels is reused. The built image's labels are checked against what was asked for. |
 | **Gate** | (1) The [probes](#the-gates-probes), against exactly the built image ID. (2) A **smoke**: one real session per distinct agent (backend and model) the promotion would put in the image, plus the default one (`smoke_backend`, `smoke_model`). Each is spawned through the orchestrator's own path, sandboxed in the candidate, with the tenant's pooled credential, pinned to the fleet node registered from this node (or `smoke_host`), and asked to answer `READY`. (3) The candidate tag must still name the gated build. |
 | **Publish** | With `registry` set: tag, push and record the manifest digest. The reference Agents get is `<registry>:<tag>@sha256:<digest>`. Without a registry (**local mode**) it is the local tag ([Local mode and the fleet](#local-mode-and-the-fleet)). With `Config.Provenance` set (`server.WithFactoryProvenance`), every released push signs the image's SLSA provenance with the factory key and publishes it as a referrer of the pushed digest (`sdlc.PublishImageProvenance`); a failed publish fails the push, so no Agent is pointed at an image a [measured launch](../service-plane/architecture.md) would refuse. |
-| **Promote** | Every [Agent](../software-factory/engineering.md#agents) that a binding slot (worker, reviewer or triage) references, and whose image is a stale managed image, is repointed through the agent catalog (`AgentCatalogService.ReplaceAgentImage`). Bindings name Agents and are not rewritten. Each Agent gets one audit entry. |
+| **Promote** | Every [Agent](../software-factory/agents.md) that a binding slot (worker, reviewer or triage) references, and whose image is a stale managed image, is repointed through the agent catalog (`AgentCatalogService.ReplaceAgentImage`). Bindings name Agents and are not rewritten. Each Agent gets one audit entry. |
 
 With a registry, a pass also **publishes what is already bound**: an Agent that
 names a *current* image by a local tag of `repository` has that image pushed
@@ -582,7 +585,8 @@ runs at start.
   `sdlc/registry/worker-image/token`, never the `tenant/<id>/` storage path. It
   is read only when a pass pushes, so rotating it needs no restart. The token
   goes on stdin to a private client configuration that is deleted after the
-  push. With none of the three set the push uses the engine's own login.
+  push. With none of the three set the push uses the engine's own login. The
+  removed `registry_token_file` key is refused at load.
 
 Store the token from a shell where it is typed and never echoed, with a
 certificate that holds `secrets:write` in the tenant:
