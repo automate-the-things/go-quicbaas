@@ -376,10 +376,10 @@ func (r *reviewRig) redCheck(head, name, log string) {
 	r.forge.logs[name] = log
 }
 
-// TestReviewValidator_VoidRedIsRerunAndNeverReachesTheAgent is the change this
-// issue exists for. A runner that died holding the job used to be returned
-// decisive, sending the job to re-delegation and paying a coding agent to
-// author another attempt at a change whose tests never ran.
+// TestReviewValidator_VoidRedIsRerunAndNeverReachesTheAgent pins that a runner
+// that died holding the job is not decisive. A decisive answer would send the
+// job to re-delegation and pay a coding agent to author another attempt at a
+// change whose tests never ran.
 func TestReviewValidator_VoidRedIsRerunAndNeverReachesTheAgent(t *testing.T) {
 	rig := newReviewRig(t)
 	rig.approveBy("codex", "h1", 1)
@@ -729,17 +729,16 @@ func TestReviewValidator_ACancelledCheckIsReRunRatherThanWaitedOut(t *testing.T)
 	}
 }
 
-// forgeRejected is the forge answer that ended four review waits at once on
-// 2026-09-28 (20:03:18 EDT): a single 401 on a poll's GetPullRequest, with
-// the same credential reading fine before and after.
+// forgeRejected is a transient refusal of a poll's GetPullRequest: a 401 for a
+// credential that reads fine before and after.
 func forgeRejected() error {
 	return backendError("GetPullRequest", &ForgeAPIError{Type: ForgeGitea, Status: 401, Operation: "GetPullRequest", Message: "invalid username, password or token"})
 }
 
 // TestReviewValidator_AFailedReadIsPolledAgain pins that a review wait
 // survives forge reads that fail and then recover. The wait is a poll, and
-// the next tick is a free retry: go-blockstore#74's delivery had waited
-// 8h52m when one failed read ended it and charged the task an attempt.
+// the next tick is a free retry: one failed read must not end a long wait and
+// charge the task an attempt.
 func TestReviewValidator_AFailedReadIsPolledAgain(t *testing.T) {
 	rig := newReviewRig(t)
 	rig.approveBy("codex", "h1", 1)

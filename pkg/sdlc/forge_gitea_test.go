@@ -205,11 +205,10 @@ func TestListIssues_ExcludesPullRequests(t *testing.T) {
 
 // TestListIssues_CarriesTheFilterIntoTheQuery covers state and labels.
 //
-// Limit is NOT asserted here any more, and that is the point of the change it
-// documents: it used to be handed straight to Gitea as a page size, so a caller
-// that set nothing received one page and believed it had everything. It now
-// bounds the TOTAL across pages — see TestListIssues_StopsAtTheCallersLimit —
-// and the query always carries the adapter's own page size.
+// Limit is NOT asserted here. It bounds the TOTAL across pages — see
+// TestListIssues_StopsAtTheCallersLimit — and the query always carries the
+// adapter's own page size: handed to Gitea as a page size, an unset limit
+// would return one page to a caller that believes it has everything.
 func TestListIssues_CarriesTheFilterIntoTheQuery(t *testing.T) {
 	backend, fixture := newGiteaFixture(t)
 	fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/issues", http.StatusOK, []map[string]any{})
@@ -947,9 +946,9 @@ func TestListIssueComments_ReturnsTheThreadWithItsAuthors(t *testing.T) {
 //
 // THE WINDOW IS NOT A PAGE. This route takes `since` and `before`; `page` and
 // `limit` belong to the repo-level /issues/comments route and are ignored here.
-// The stub now behaves that way, which is what makes this test able to fail: a
-// stub that honoured `page` passed against an adapter that could only ever read
-// the first window (go-luks2#3, 2026-09-14).
+// The stub behaves that way too, which is what makes this test able to fail: a
+// stub that honoured `page` would pass against an adapter that can only ever
+// read the first window.
 func TestListIssueComments_ReadsPastTheServersWindow(t *testing.T) {
 	backend, fixture := newGiteaFixture(t)
 	const total = giteaDefaultPageSize + 2
@@ -1956,8 +1955,8 @@ func TestListCheckRuns_SeparatesRunningFromFinished(t *testing.T) {
 		t.Error("an unrecognised state was assumed finished; a live run could stop being tracked")
 	}
 	// A job the pipeline skipped is finished with its own conclusion — not a
-	// run still consuming capacity, which is what blocked every review of a
-	// pull request whose Docker job is skipped (go-quicbaas PR #970).
+	// run still consuming capacity, which would block every review of a pull
+	// request whose Docker job is skipped.
 	if byName["docker"].Status != "completed" || byName["docker"].Conclusion != "skipped" {
 		t.Errorf("a skipped run reported as %+v", byName["docker"])
 	}
@@ -2284,8 +2283,6 @@ func TestGitea_NotReadyIsRetryableNotAFailure(t *testing.T) {
 // (models/issues/pull.go). So the adapter correctly reports each merge as not
 // ready, and it decodes the `mergeable` field faithfully. The settled read
 // after the bound is what turns an answer that never changes into a conflict.
-// The measured case is go-truststrap#64 (2026-09-22): `mergeable: false`, head
-// cf56c2ef, base main.
 func TestGitea_MergeConflictIsTheSettledNotMergeable(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -2371,7 +2368,7 @@ func TestGitea_AGenuine405IsStillAFailure(t *testing.T) {
 // Accepting any superset would call a failed REMOVAL a success: a hook left
 // carrying `push` after an update that should have dropped it keeps delivering
 // events outside the spec. Gitea's own family expansions are still accepted,
-// because those are the server's doing and were measured.
+// because those are the server's doing.
 func TestEnsureWebhook_RejectsASubscriptionNobodyAskedFor(t *testing.T) {
 	backend, fixture := newGiteaFixture(t)
 	fixture.handlers["GET /api/v1/repos/jeremyhahn/go-quicbaas/hooks"] = func(w http.ResponseWriter, _ *http.Request) {
@@ -2395,9 +2392,9 @@ func TestEnsureWebhook_RejectsASubscriptionNobodyAskedFor(t *testing.T) {
 
 // TestEnsureWebhook_AcceptsGiteaSOwnFamilyExpansion pins the other side.
 //
-// Asking for "issues" yields five events on a real server. Measured, not
-// guessed — and a read-back that reported that as a failed write would be
-// switched off, which costs more than having none.
+// Asking for "issues" yields five events on a real server. A read-back that
+// reported that as a failed write would be switched off, which costs more than
+// having none.
 func TestEnsureWebhook_AcceptsGiteaSOwnFamilyExpansion(t *testing.T) {
 	backend, fixture := newGiteaFixture(t)
 	fixture.handlers["GET /api/v1/repos/jeremyhahn/go-quicbaas/hooks"] = func(w http.ResponseWriter, _ *http.Request) {
