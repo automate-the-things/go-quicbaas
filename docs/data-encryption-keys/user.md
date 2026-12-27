@@ -86,7 +86,7 @@ tenant's keyring.
 |---|---|
 | Every keyring command fails | The server is sealed. Check with `quicbaas barrier status`. |
 | `encrypt` or `rewrap` refused on the embedded transport | Expected: by default the CLI's embedded node discards its keyring when the command exits, so the ciphertext could never be opened. The refusal holds also with `--data-dir`. Use a server transport. |
-| A data verb refused over REST or QUIC before anything is sent | The address is not `https`, or the server answered with a redirect. `encrypt`, `decrypt`, `rewrap`, `rotate` and `retire` need the configured `https` address and follow no redirect. |
+| A verb refused over REST because of its address or a redirect | `encrypt`, `decrypt`, `rewrap`, `rotate` and `retire` need an `https` address and follow no redirect. `status` with a login token is refused on an address that is not `https`. |
 | Every verb refused over MCP before anything is sent | The MCP address is not `https`: the session sends your credentials from its first request. |
 | `decrypt` refused | The `--aad` differs from the one used to encrypt, or the ciphertext's version was retired. |
 | `retire` refused | The version is the current one. Rotate first. |
