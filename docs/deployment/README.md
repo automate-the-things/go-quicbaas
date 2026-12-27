@@ -28,6 +28,6 @@ Kept, and changed only as the product changes:
 | The manifest and guide tests | `cmd/quicbaasd/kubernetes_config_test.go`; `test/buildgates/kubernetes_test.go`; `TestHealthPath_KubernetesProbesHitServedRoutes` in `pkg/api/rest/health_paths_test.go` |
 | The `kubernetes` discovery value | The `--discovery` flag of `quicbaasd`; `discoveryMethodMap` in `pkg/server/qrdb_node.go` |
 | The `KubeConfig` configuration field | `pkg/config/config.go` (`kube_config`) |
-| Make targets | `integration-test-minikube`, `integration-test-minikube-cleanup`, `integration-test-minikube-full-cleanup`; `deploy-dev`, `deploy-staging` and `deploy-prod` |
+| Make targets | `integration-test-minikube`, `integration-test-minikube-cleanup`, `integration-test-minikube-full-cleanup` |
 
 Also kept: the 3-node formation, smoke and failover proof (`test/integration/cluster/deployment_proof_test.go`, `test/integration/docker-compose.cluster.yml`), the production-checklist gate, and the `--auth k8s` mode of `quicbaas secrets`, which authenticates a client that runs in a Kubernetes cluster.
