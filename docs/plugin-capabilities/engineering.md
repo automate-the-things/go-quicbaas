@@ -1,7 +1,7 @@
 # Capability grant
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
-> Planned: nothing on this page is on main yet.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned: no plugin is granted anything on main yet. What the contract builds on is under [On main](#on-main).
 
 What a plugin may ask for, who approves it, how the approval is bound, and the
 isolation a publisher class needs. Rows `plugin-capabilities`,
@@ -13,12 +13,20 @@ Related contracts: the plugin manifest
 extension host and call context
 ([plugin-host/engineering.md](../plugin-host/engineering.md)); the policy
 model ([service-policy/engineering.md](../service-policy/engineering.md)); the
-cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)).
+cryptographic agility contract (planned in [go-xkms](https://github.com/jeremyhahn/go-xkms)).
 
-The policy documents this contract binds to exist (`pkg/policy`), without the
-kinds `plugin-admission` and `plugin-grant`. The container runtime of the
-`container` class exists too (`internal/containerruntime`), and starts no
-plugin.
+## On main
+
+- `pkg/policy` stores and verifies signed policy documents, the kinds
+  `workload-network`, `mount` and `admission` of §4 among them. It has no kind
+  `plugin-admission`, `plugin-grant` or `inspection`.
+- `pkg/pluginingress/approval` opens a port on the host's listener only when a
+  signed `workload-network` document of the system tenant lists it. The server
+  does not use it yet.
+- `pkg/systemunits` derives the role `ext.quicbaas.<name>` of each first-party
+  unit and can store it. The server does not call it yet.
+- The container runtime of the `container` class exists
+  (`internal/containerruntime`) and starts no plugin.
 
 ## 1. Model
 
