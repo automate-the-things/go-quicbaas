@@ -2268,7 +2268,7 @@ func TestRotate_RefusesAMintResponseNothingCanTrust(t *testing.T) {
 		// independently of the equality below, so the check can never hold
 		// vacuously.
 		"empty_name": func(l *fakeLifecycle) { l.mintEmptyName = true },
-		// ruled 2026-08-23: a DIVERGENT name is a contract violation, not
+		// A DIVERGENT name is a contract violation, not
 		// an input — RotationTokenName is deterministic so every party can
 		// recompute it, and absorbing a rename silently would change the
 		// recovery identity model. Refused, with the returned token revoked

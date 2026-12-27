@@ -27,26 +27,23 @@ import (
 // A reply that never read the prompt — go-quicbaas#62
 // =============================================================================
 //
-// The defect these cover, measured on the burn-in fleet at 2026-09-22 01:14:
-// Codex requested changes on PR #970, the round prompt was sent to the
-// worker's persistent session, and the session answered a background-task
-// notification it had queued two turns earlier instead — 451ms, one text
-// block, no tool use, nothing changed. The runner took the "claimed work on
-// an unchanged tree" path: the job failed, the attempt was charged, and the
-// task lost its pull-request adoption state and a review round to a reply
-// that never addressed the prompt.
+// A persistent worker session can answer a background-task notification it had
+// queued earlier instead of the round prompt it was just sent: one text block,
+// no tool use, nothing changed, back in under a second. Read as "claimed work
+// on an unchanged tree", that reply would fail the job, charge the attempt and
+// cost the task a review round for a prompt nobody addressed.
 //
-// The turn's own measurements are the evidence, and the sdlc:agent_turn event
-// already carried both of them.
+// The turn's own elapsed time and tool use are the evidence, and the
+// sdlc:agent_turn event carries both of them.
 
 // missedPrompt is what the session said when it answered its own queued
-// notification instead of the round, shortened from the daemon log.
+// notification instead of the round.
 const missedPrompt = "The expired monitor was watching the first-round sweep logs (/tmp/race.log), " +
 	"which the earlier pass already consumed."
 
-// nonAnswerOn scripts the worker to answer in 451ms — the measured
-// non-answer — on the given turns, and to work for defaultTurnElapsed on
-// every other one.
+// nonAnswerOn scripts the worker to answer in 451ms — well inside
+// NonAnswerTurnBound — on the given turns, and to work for defaultTurnElapsed
+// on every other one.
 func nonAnswerOn(agents *fakeAgents, turns ...int) {
 	fast := make(map[int]bool, len(turns))
 	for _, turn := range turns {

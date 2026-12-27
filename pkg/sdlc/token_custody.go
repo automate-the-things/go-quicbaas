@@ -96,8 +96,7 @@ type MintedToken struct {
 	// Name is the name it was minted under.
 	Name string
 
-	// Secret is the token itself, held in the STACK-OWNED SECURE BUFFER
-	// (go-quicbaas#97 rotation-surface slice, owner-ruled 2026-08-24):
+	// Secret is the token itself, held in the STACK-OWNED SECURE BUFFER:
 	// mlocked, guard-paged, canary-checked, zero-wiped on Destroy — never a
 	// Go string, never a plain heap slice. The adapter constructs it at its
 	// decode boundary (NewBufferFromBytes moves AND wipes the extracted
@@ -105,8 +104,8 @@ type MintedToken struct {
 	// it, which defers Destroy so the enclave dies with the rotation on
 	// every path. Bytes() hands out borrowed views INTO the enclave — the
 	// no-retain contracts on VerifyToken and the store write govern those.
-	// The irreducible transport-decode residue inside the adapter stays
-	// documented at that site as #97's remaining floor.
+	// The irreducible transport-decode residue inside the adapter is
+	// documented at that site.
 	Secret *secure.Buffer
 }
 

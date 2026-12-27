@@ -48,17 +48,16 @@ func openDelivery(number int, head string) *Delivery {
 	}
 }
 
-// TestResumeReview_ResumesInsteadOfWorkingAgain is the fix for three pull
-// requests stranded on the burn-in fleet.
+// TestResumeReview_ResumesInsteadOfWorkingAgain: an attempt whose task already
+// has an open pull request resumes its review instead of running the worker.
 //
-// THE SEQUENCE IT BREAKS. An attempt opened a pull request, then ended for a
-// reason that was not the work's fault. The next attempt was handed a
-// workspace with that branch checked out, the worker read the tree, found the
-// change already present and reported `satisfied` — correctly, by its own
-// contract — and the conclusion seam completed the task as `already_satisfied`
-// on the premise that there was "nothing to merge". The pull request that
-// attempt had opened was still open, and completing the task left it with
-// nobody to merge it, ever.
+// THE SEQUENCE IT PREVENTS. An attempt opens a pull request, then ends for a
+// reason that is not the work's fault. The next attempt is handed a workspace
+// with that branch checked out, the worker reads the tree, finds the change
+// already present and reports `satisfied` — correctly, by its own contract —
+// and the task is completed as `already_satisfied` on the premise that there
+// is nothing to merge. The pull request is still open, and nobody is left to
+// merge it.
 func TestResumeReview_ResumesInsteadOfWorkingAgain(t *testing.T) {
 	run := resumeRun(t, openDelivery(197, "e2de05246bd1"),
 		&ForgePullRequest{Number: 197, State: "open", HeadSHA: "e2de05246bd1"})
@@ -191,12 +190,11 @@ func TestResumeReview_ARequestedRoundOutranksTheResume(t *testing.T) {
 }
 
 // TestExecute_ARoundSpawnsAWorkerTheRunNeverHad: a fresh job whose task
-// already had an open pull request never spawned a worker — resumeReview
-// sent it straight to the gate — and when the gate asks for a round it must
-// get one through Initializing, exactly as a resumed run does. Refusing it as
-// "no worker session to prompt" killed go-quicbaas#53's CI-red round the
-// moment the gate began reporting a red pipeline ahead of a missing approval
-// (2026-09-21).
+// already has an open pull request goes straight to the gate and spawns no
+// worker. When the gate then asks for a round, for example because CI is red,
+// the run must get a worker through Initializing, exactly as a resumed run
+// does; refusing it as "no worker session to prompt" would end the task on a
+// round nobody worked.
 func TestExecute_ARoundSpawnsAWorkerTheRunNeverHad(t *testing.T) {
 	run := resumeRun(t, openDelivery(971, "4b334a47e960"),
 		&ForgePullRequest{Number: 971, State: "open", HeadSHA: "4b334a47e960"})
@@ -229,13 +227,10 @@ func TestExecute_NoSessionAndNoRoundIsStillRefused(t *testing.T) {
 // task ended is adopted again as a NEW task with a FRESH delivery that knows
 // nothing of the pull request the old one opened. The branch name is planned
 // from the ISSUE, so it is the same name; the remote branch still carries the
-// old commits; and the new attempt cuts its branch from the base instead.
-//
-// Measured on go-truststrap#51 (2026-09-15): every push was refused with
-// "! [rejected] (non-fast-forward)", and each refusal was charged to the WORK,
-// so the task spent its whole budget failing at something the work had nothing
-// to do with. Re-labelling an orphaned issue was not merely useless but
-// harmful.
+// old commits; and an attempt that cut its branch from the base instead would
+// have every push refused as a non-fast-forward. Each refusal is charged to
+// the WORK, so the task would spend its whole budget failing at something the
+// work has nothing to do with.
 func TestAdoptBranchPullRequest_BindsAReAdoptedIssueToItsOpenPullRequest(t *testing.T) {
 	rig := newRunnerRig(t)
 	ctx := context.Background()
