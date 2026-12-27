@@ -28,8 +28,8 @@ no Helm chart.
 - A default StorageClass that provisions `ReadWriteOnce` volumes. Each replica
   claims 20Gi.
 - A CNI that enforces NetworkPolicy, if you rely on `networkpolicy.yaml`.
-- The `quicbaasd` image under the name the manifests use,
-  `ghcr.io/jeremyhahn/quicbaasd`, or a changed image name: see
+- Access to the `quicbaasd` image under the name the manifests use,
+  `ghcr.io/automate-the-things/go-quicbaas/quicbaasd`: see
   [One release tag](#one-release-tag).
 - A container runtime that gives each container an `RLIMIT_MEMLOCK` of at
   least 3 MiB. The daemon locks its secrets in memory and sizes that budget as
@@ -132,15 +132,10 @@ same build.
 The shipped `newTag` is a placeholder that names no image. Before the first
 apply, set it to a release whose image serves REST, because the probes and
 clients use it: edit the `newTag` line, or run
-`kustomize edit set image ghcr.io/jeremyhahn/quicbaasd:<release>` in
+`kustomize edit set image ghcr.io/automate-the-things/go-quicbaas/quicbaasd:<release>` in
 `deployments/kubernetes`. The images of 0.16.0-alpha and 0.16.1-alpha register
 no REST routes and never pass a probe, so the build gate refuses them. An image
 built from the default `BUILD_TAGS` of the repository's `Dockerfile` includes `rest`.
-
-The release workflow publishes the image as
-`ghcr.io/<owner>/<repository>/quicbaasd:<version>`, not under the name the
-manifests carry. Copy the release image to the manifests' name, or add
-`newName` with the published name to the entry under `images:`.
 
 `test/buildgates/image_tags_test.go` fails when a published Dockerfile's
 default tags exclude the probe routes. `test/buildgates/kubernetes_test.go`
