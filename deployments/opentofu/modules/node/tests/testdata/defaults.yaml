@@ -1,0 +1,25 @@
+# Rendered by the OpenTofu module deployments/opentofu/modules/node.
+# The image sets the data directory and the Unix socket.
+server:
+  host: "0.0.0.0"
+  sealed_bind_host: "127.0.0.1"
+  rest:
+    enabled: true
+    port: 8080
+  grpc:
+    enabled: true
+    port: 9090
+  unix:
+    enabled: true
+  mcp:
+    enabled: true
+    port: 8888
+storage:
+  backend: pebble
+seal:
+  enabled: true
+  strategy: auto
+iam:
+  spiffe_trust_domain: "example.org"
+logging:
+  level: "info"
