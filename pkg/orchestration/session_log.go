@@ -558,19 +558,16 @@ func matchesFilter(meta *SessionMeta, filter *SessionFilter) bool {
 // issue a Range to catch up. This keeps the append path non-blocking on
 // pathological consumers.
 type sessionLogFanout struct {
+	// mu is also held while an event is sent to a subscriber's channel and
+	// while that channel is closed, so no event is sent on a closed one.
 	mu   sync.Mutex
 	subs map[string]map[*fanoutSubscriber]struct{} // key: tenant+session
-
-	// Generation counter so stale publishes after unsubscribe don't cause
-	// a panic on a closed channel. Each subscriber captures the generation
-	// at registration time.
-	_ uint64
 }
 
 type fanoutSubscriber struct {
 	ch      chan *SessionEvent
 	ctx     context.Context
-	dropped uint64 // read lockless; writes only from publish()
+	dropped uint64 // written by publish, under the fanout's mu
 }
 
 // newSessionLogFanout constructs an empty fanout hub.
@@ -599,13 +596,13 @@ func (f *sessionLogFanout) subscribe(tenantID, sessionID string) (<-chan *Sessio
 	unsubscribe := func() {
 		unsubOnce.Do(func() {
 			f.mu.Lock()
+			defer f.mu.Unlock()
 			if set, ok := f.subs[key]; ok {
 				delete(set, sub)
 				if len(set) == 0 {
 					delete(f.subs, key)
 				}
 			}
-			f.mu.Unlock()
 			close(sub.ch)
 		})
 	}
@@ -618,15 +615,8 @@ func (f *sessionLogFanout) publish(tenantID, sessionID string, event *SessionEve
 	key := memKey(tenantID, sessionID)
 
 	f.mu.Lock()
-	set := f.subs[key]
-	// Snapshot so we can release the lock before sending on channels.
-	snapshot := make([]*fanoutSubscriber, 0, len(set))
-	for s := range set {
-		snapshot = append(snapshot, s)
-	}
-	f.mu.Unlock()
-
-	for _, s := range snapshot {
+	defer f.mu.Unlock()
+	for s := range f.subs[key] {
 		select {
 		case s.ch <- event:
 		default:
