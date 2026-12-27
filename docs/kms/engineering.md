@@ -20,13 +20,16 @@ From `KMSConfig` (`pkg/config/kms.go`):
 | Key | Meaning |
 |---|---|
 | `enabled` | Start the KMS service |
-| `backend` | Default backend for new keys (see the precedence below) |
-| `enabled_backends` | Every backend the service may register; an unknown name is refused when the configuration is validated |
-| `defaults.algorithm`, `defaults.rotation_period` | Defaults for new keys |
-| `safety.usage_warning`, `safety.auto_rotate`, `safety.check_interval` | AEAD usage thresholds (percent) and scan interval |
-| `cache.enabled`, `cache.ttl`, `cache.max_keys` | In-memory key cache |
-| `raft.*` | Replication settings for the key store |
-| `software`, `tpm2`, `pkcs11`, `aws_kms`, `azure_kv`, `gcp_kms`, `avr` | Per-backend settings; each backend's fields are go-xkms's ([Backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md)) |
+| `backend` | The KMS backend when no `crypto.*` backend is set (see the precedence below). Default `software`; it must name a backend, so `auto` and an empty value are refused |
+| `enabled_backends` | Filter on the backends go-xkms holds: only the listed ones are registered with the KMS. Empty means all. Listing a backend does not construct it. An unknown name is refused when the configuration is validated |
+| `defaults.algorithm`, `defaults.rotation_period` | Validated only: an algorithm FIPS mode does not approve is refused. No code applies them to a new key |
+| `safety.usage_warning`, `safety.auto_rotate`, `safety.check_interval` | Validated only: both percentages are 0 to 100 and `auto_rotate` is not below `usage_warning`. No code applies them; limits are set per key with `SetKeySafety` |
+| `cache.enabled` | In-memory key cache (default on) |
+| `cache.ttl`, `cache.max_keys` | Not read; the cache keeps its built-in lifetime of five minutes |
+| `raft.shard_id` | The Raft shard of the key store. The other `raft.*` keys are not read |
+| `avr` | The trusted-firmware device: `device` (required), `baud`, `key_cn`, `request_timeout` |
+| `tpm2`, `pkcs11`, `aws_kms`, `azure_kv`, `gcp_kms` | Validated when `backend` names them. The backend itself is built from the `seal:` block of the same backend; only `pkcs11.library` is also read, by the hardware probe |
+| `software` | Not read |
 
 Data encryption keys have no configuration key
 ([`../data-encryption-keys/engineering.md`](../data-encryption-keys/engineering.md)).
@@ -41,12 +44,12 @@ central `BackendResolver` (`pkg/server/backend_resolver.go`). `startKMS`
 (highest first):
 
 1. `crypto.subsystems.kms.backend` — per-subsystem override
-2. `crypto.backend` — process-wide crypto default (applied when the KMS spec is unset/`auto`)
-3. `kms.backend` — the singular default-backend field, honored only when **no** `crypto.*` backend is configured at all
-4. `auto` — hardware-prefer (TPM2 if present, else software)
+2. `crypto.backend` — process-wide crypto default (applied when the KMS override is unset or `auto`)
+3. `kms.backend` — honored only when **no** `crypto.*` backend is configured at all
 
-An unset chain leaves the spec at `auto`, which resolves to software on a host
-with no TPM. A configured-but-not-compiled backend (e.g. `awskms` without
+`auto` prefers hardware: TPM2 if present, else software. It applies only when a
+`crypto.*` key says `auto`. With nothing configured the KMS uses software, the
+default of `kms.backend`. A configured-but-not-compiled backend (e.g. `awskms` without
 `-tags awskms`) is a **typed `BackendNotCompiledError` that fails daemon
 start** — it is never silently downgraded to software. Build tags are in
 [architecture.md](architecture.md#build-tags).
@@ -71,7 +74,13 @@ backend that keeps such a record, and otherwise answers from the backend's key
 metadata. The quicbaas `ExportKey` asks it and refuses a key that is not
 exportable with `ErrForbidden`; it refuses with `ErrForbidden` too when the
 record cannot be read. The `Exportable` flag in the cached quicbaas key metadata
-does not decide export: it can be stale or rebuilt without the flag.
+does not decide export: it can be stale or rebuilt without the flag. A key with
+no record, written before the record existed, is answered from go-xkms's key
+listing.
+
+`ExportKey` does not return the source key's own material. It generates a random
+32-byte data key under the source key, encrypts that under the wrapping key and
+returns the result as the wrapped key.
 
 Every path that creates a key therefore passes the flag to the backend:
 
@@ -81,8 +90,9 @@ Every path that creates a key therefore passes the flag to the backend:
 | `ImportKey` | `ImportKeyRequest.KeyAttributes.Exportable` | `KMSManager.ImportKey(..., exportable)` → backend option `exportable` → `XKMSBackend.ImportKey` records it before the go-xkms import |
 | `UnwrapKey` | `UnwrapKeyRequest.KeyAttributes.Exportable` (absent means not exportable) | the same import path as `ImportKey` |
 
-The REST, gRPC and MCP import handlers that call `KMSManager.ImportKey`
-directly pass the request's flag the same way. Imported and unwrapped
+The REST, gRPC and MCP import handlers call the KMS service. The MCP handler
+calls `KMSManager.ImportKey` directly, with the same flag, only when no KMS
+service is composed. Imported and unwrapped
 symmetric keys are stored as `KeyTypeEncryption`, the type `DefaultKeyType`
 gives generated symmetric keys, so they encrypt and decrypt like generated
 keys. The key type does not decide export: the quicbaas `ExportKey` refuses a
@@ -118,7 +128,8 @@ go-xkms error.
 present if `seal.pkcs11.library`, or else `kms.pkcs11.library`, names a file
 that exists.
 
-**Build tags.** `software`, `tpm2` and `quantum` are always compiled in.
+**Build tags.** `software`, `tpm2`, `quantum` and `avr` are always compiled in.
+`avr` needs a serial transport, which only the `quicbaasd` daemon composes.
 `pkcs11`, `awskms`, `gcpkms`, `azurekv` and `vault` each register their factory
 from `backend_resolver_<tag>.go` only when built with the tag of the same name.
 
@@ -127,7 +138,7 @@ from `backend_resolver_<tag>.go` only when built with the tag of the same name.
 | Subsystem | Code | Spec |
 |---|---|---|
 | KMS | `startKMS` → `buildKMSServiceBackendFn` → `ServiceBackendWithStore` (`lifecycle.go`) | see [Backend selection](#backend-selection-the-crypto-block) |
-| CA signing key | `resolveCASigningSpec`, `caBackendForStore` → `ServiceBackend`, `resolveCAStoreType` → `StoreType` (`lifecycle.go`) | `crypto.subsystems.ca`, else `ca.keystore_type`; the TLS server key stays software |
+| CA signing key | `resolveCASigningSpec`, `caBackendForStore` → `ServiceBackend`, `resolveCAStoreType` → `StoreType` (`lifecycle.go`) | `crypto.subsystems.ca`, else `crypto.backend`, else `ca.keystore_type`; empty or `auto` means software. The TLS server key stays software |
 | Raft cluster TLS on hardware | `provisionRaftClusterTLSHardware` → `ServiceBackend` (`qrdb_node_cluster_hw.go`) | the enrolment's key backend |
 
 Outside the resolver:
@@ -151,5 +162,6 @@ Outside the resolver:
 - `crypto.subsystems.barrier_aead` is validated but never read, and
   `AEADProvider` has no production caller.
 - Direct go-xkms constructions bypass the resolver:
-  `NewSoftwareBackend` in `lifecycle.go` and `pkg/crypto/memory_manager.go`,
+  `NewSoftwareBackend` in `lifecycle.go`, `oidc_signing_store.go` and
+  `pkg/crypto/memory_manager.go`,
   and every `seal_factory*.go` / `seal_factories.go` backend.
