@@ -433,9 +433,6 @@ func WithAttestationVerifier(v AttestationVerifier) AttestationOption {
 	return func(s *attestationService) { s.appraiser = v }
 }
 
-// attestationVerifierSet reports whether v is a usable verifier: neither a
-// nil interface nor an interface holding a nil pointer (or other nil-able
-// value), which would otherwise panic on the first delegated call.
 // NewAttestationService creates an AttestationService.
 //
 // trustAnchors are the roots every verification is anchored against; callers
