@@ -166,24 +166,18 @@ quicbaas embedding cache stats --output json
 
 ### cache clear
 
-Clear the embedding cache.
+Clearing the embedding cache is **not supported yet**: the embedding engine has
+no way to clear it. The command fails with a "not supported" error (HTTP 501,
+gRPC `Unimplemented`) and removes no entry. An entry leaves the cache when it
+expires (`CacheTTL`) or when the cache is full (`CacheSize`). To have a text
+embedded again, use `--cache-bypass` with `generate` or `batch`.
 
 ```bash
 quicbaas embedding cache clear
 ```
 
 #### Flags
-- `--provider string`: Clear cache only for this provider (clears all if not specified)
-
-#### Examples
-
-```bash
-# Clear entire cache
-quicbaas embedding cache clear
-
-# Clear cache for specific provider
-quicbaas embedding cache clear --provider voyage
-```
+- `--provider string`: Clear cache only for this provider (refused in the same way)
 
 ## Notes
 

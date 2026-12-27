@@ -605,9 +605,9 @@ func (s *embeddingService) GetCacheStats(ctx context.Context, req *GetEmbeddingC
 	}, nil
 }
 
-// ClearCache invalidates all or specific embedding cache entries.
-// This can be scoped to a specific provider or clear the entire cache.
-func (s *embeddingService) ClearCache(ctx context.Context, req *ClearEmbeddingCacheRequest) (*ClearEmbeddingCacheResponse, error) {
+// ClearCache refuses: the embedding engine has no way to clear its cache, whole
+// or for one provider, so no entry is removed and none is reported as removed.
+func (s *embeddingService) ClearCache(_ context.Context, req *ClearEmbeddingCacheRequest) (*ClearEmbeddingCacheResponse, error) {
 	start := time.Now()
 	defer func() {
 		if s.metrics != nil {
@@ -625,28 +625,11 @@ func (s *embeddingService) ClearCache(ctx context.Context, req *ClearEmbeddingCa
 		s.logger.WithFields(map[string]interface{}{
 			"provider": req.Provider,
 			"all":      req.All,
-		}).Debug("Clearing embedding cache")
+		}).Debug("Refusing to clear the embedding cache: not supported")
 	}
 
-	// Get current cache size for reporting
-	stats := s.manager.GetStats()
-	entriesCleared := stats.CacheSize
-
-	// Manager doesn't currently expose cache clearing per provider
-	// This would require enhancement to the manager API
-
-	// Log success
-	if s.logger != nil {
-		s.logger.WithFields(map[string]interface{}{
-			"entries_cleared": entriesCleared,
-		}).Info("Cache cleared successfully")
-	}
-
-	return &ClearEmbeddingCacheResponse{
-		EntriesCleared: entriesCleared,
-		Provider:       req.Provider,
-		Timestamp:      time.Now(),
-	}, nil
+	return nil, NewError(quicbaasErrors.ErrUnimplemented, "embeddings.clear_cache",
+		"clearing the embedding cache is not supported, no entry was removed")
 }
 
 // =============================================================================

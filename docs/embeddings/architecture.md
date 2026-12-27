@@ -142,9 +142,10 @@ Provider implementation             ollama.go | openai.go | voyage.go | lmstudio
 caller stores it via the vector service, or ranks with it in RAG
 ```
 
-Nothing here is persisted. The embedding cache that `GetCacheStats` and
-`ClearCache` report on is a request-level cache in front of the provider, not a
-store of record — losing it costs latency, never data.
+Nothing here is persisted. The embedding cache that `GetCacheStats` reports on is
+a request-level cache in front of the provider, not a store of record — losing it
+costs latency, never data. The engine cannot clear it: `ClearCache` is refused as
+not supported and removes no entry.
 
 ## Trust boundaries
 

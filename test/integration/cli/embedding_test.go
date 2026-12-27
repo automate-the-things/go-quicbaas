@@ -506,12 +506,14 @@ func EmbeddingCacheStatsTableCommand() CommandDef {
 // Embedding Cache Clear Command Definitions
 // =============================================================================
 
-// EmbeddingCacheClearCommand returns a command to clear the entire cache.
+// EmbeddingCacheClearCommand returns a command to clear the entire cache. The
+// engine cannot clear its cache, so every form of the command is refused.
 func EmbeddingCacheClearCommand() CommandDef {
 	return CommandDef{
 		Name:           "embedding cache clear",
 		Args:           []string{"embedding", "cache", "clear"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
@@ -523,7 +525,8 @@ func EmbeddingCacheClearProviderCommand(provider string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("embedding cache clear provider=%s", provider),
 		Args:           []string{"embedding", "cache", "clear", "--provider", provider},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
@@ -535,7 +538,8 @@ func EmbeddingCacheClearJSONCommand() CommandDef {
 	return CommandDef{
 		Name:           "embedding cache clear output=json",
 		Args:           []string{"embedding", "cache", "clear", "--output", "json"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
@@ -547,7 +551,8 @@ func EmbeddingCacheClearYAMLCommand() CommandDef {
 	return CommandDef{
 		Name:           "embedding cache clear output=yaml",
 		Args:           []string{"embedding", "cache", "clear", "--output", "yaml"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
@@ -559,7 +564,8 @@ func EmbeddingCacheClearTableCommand() CommandDef {
 	return CommandDef{
 		Name:           "embedding cache clear output=table",
 		Args:           []string{"embedding", "cache", "clear", "--output", "table"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
@@ -1293,32 +1299,35 @@ func TestEmbeddingCacheStatsOutputFormats(t *testing.T) {
 	})
 }
 
-// TestEmbeddingCacheClear tests cache clear command.
+// requireCacheClearRefused runs a cache clear and asserts that it is refused as
+// not supported and reports no removed entries.
+func requireCacheClearRefused(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	stdout, stderr, err := runner.Run(cmd)
+	if runner.IsSkipped(cmd) {
+		return
+	}
+	require.Error(t, err)
+	assert.Contains(t, stderr, "not supported")
+	assert.NotContains(t, stdout, "entries removed")
+	assert.NotContains(t, stdout, "entries_cleared")
+	assert.NotContains(t, stdout, "entriescleared")
+}
+
+// TestEmbeddingCacheClear tests that the cache clear command is refused.
 func TestEmbeddingCacheClear(t *testing.T) {
 	RunForAllTransports(t, "CacheClearAll", func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearCommand()
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
-			return
-		}
-		require.NoError(t, err)
-		assert.NotEmpty(t, stdout)
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearCommand())
 	})
 
 	RunForAllTransports(t, "CacheClearProvider", func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearProviderCommand("voyage")
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
-			return
-		}
-		// May succeed or fail depending on provider availability
-		t.Logf("Cache clear provider result: stdout=%s, err=%v", stdout, err)
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearProviderCommand("voyage"))
 	})
 }
 
@@ -1328,42 +1337,21 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearJSONCommand()
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
-			return
-		}
-		require.NoError(t, err)
-
-		var resp map[string]interface{}
-		err = json.Unmarshal([]byte(stdout), &resp)
-		require.NoError(t, err, "Output should be valid JSON")
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearJSONCommand())
 	})
 
 	RunForAllTransports(t, "CacheClearYAML", func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearYAMLCommand()
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
-			return
-		}
-		require.NoError(t, err)
-		assert.NotEmpty(t, stdout)
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearYAMLCommand())
 	})
 
 	RunForAllTransports(t, "CacheClearTable", func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearTableCommand()
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
-			return
-		}
-		require.NoError(t, err)
-		assert.NotEmpty(t, stdout)
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearTableCommand())
 	})
 }
 
@@ -1454,11 +1442,8 @@ func TestEmbeddingLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		t.Logf("Cache stats after: %s", stdout)
 
-		// 7. Clear cache
-		clearCmd := EmbeddingCacheClearCommand()
-		stdout, _, err = runner.Run(clearCmd)
-		require.NoError(t, err)
-		t.Logf("Cache cleared: %s", stdout)
+		// 7. Clearing the cache is refused
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearCommand())
 	})
 }
 

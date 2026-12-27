@@ -849,7 +849,7 @@ func TestEmbeddingService_GetCacheStats_NoCache(t *testing.T) {
 // ClearCache Tests
 // =============================================================================
 
-func TestEmbeddingService_ClearCache_Success(t *testing.T) {
+func TestEmbeddingService_ClearCache_Refused(t *testing.T) {
 	mgr, _ := createTestManager(t, "openai")
 	logger := newMockEmbeddingLogger()
 	svc := NewEmbeddingService(mgr, logger)
@@ -867,10 +867,8 @@ func TestEmbeddingService_ClearCache_Success(t *testing.T) {
 
 	resp, err := svc.ClearCache(systemTenantCtx(), req)
 
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.GreaterOrEqual(t, resp.EntriesCleared, 0)
-	assert.False(t, resp.Timestamp.IsZero())
+	requireCacheClearRefused(t, resp, err)
+	assert.Equal(t, 2, mgr.GetStats().CacheSize, "a refused clear leaves the cache as it was")
 }
 
 func TestEmbeddingService_ClearCache_NilRequest(t *testing.T) {
@@ -880,8 +878,7 @@ func TestEmbeddingService_ClearCache_NilRequest(t *testing.T) {
 
 	resp, err := svc.ClearCache(systemTenantCtx(), nil)
 
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
+	requireCacheClearRefused(t, resp, err)
 }
 
 func TestEmbeddingService_ClearCache_ByProvider(t *testing.T) {
@@ -895,9 +892,7 @@ func TestEmbeddingService_ClearCache_ByProvider(t *testing.T) {
 
 	resp, err := svc.ClearCache(systemTenantCtx(), req)
 
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Equal(t, EmbeddingProviderOpenAI, resp.Provider)
+	requireCacheClearRefused(t, resp, err)
 }
 
 // =============================================================================
@@ -1708,7 +1703,7 @@ func TestEmbeddingSvc_GetCacheStats_ZeroHitsMisses(t *testing.T) {
 	assert.Equal(t, 0.0, resp.HitRate)
 }
 
-func TestEmbeddingSvc_ClearCache_Success(t *testing.T) {
+func TestEmbeddingSvc_ClearCache_Refused(t *testing.T) {
 	mockManager := newCoverageEmbeddingManager()
 	logger := newCoverageEmbeddingLogger()
 	svc := NewEmbeddingService(mockManager, logger)
@@ -1726,9 +1721,7 @@ func TestEmbeddingSvc_ClearCache_Success(t *testing.T) {
 
 	resp, err := svc.ClearCache(ctx, req)
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, 50, resp.EntriesCleared)
+	requireCacheClearRefused(t, resp, err)
 }
 
 func TestEmbeddingSvc_ClearCache_NilRequest(t *testing.T) {
@@ -1745,8 +1738,7 @@ func TestEmbeddingSvc_ClearCache_NilRequest(t *testing.T) {
 
 	resp, err := svc.ClearCache(ctx, nil)
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
+	requireCacheClearRefused(t, resp, err)
 }
 
 func TestEmbeddingSvc_ClearCache_SpecificProvider(t *testing.T) {
@@ -1768,9 +1760,7 @@ func TestEmbeddingSvc_ClearCache_SpecificProvider(t *testing.T) {
 
 	resp, err := svc.ClearCache(ctx, req)
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, EmbeddingProvider("openai"), resp.Provider)
+	requireCacheClearRefused(t, resp, err)
 }
 
 func TestHandleEmbeddingError_CoverageProviderNotFound(t *testing.T) {

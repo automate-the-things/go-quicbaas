@@ -91,14 +91,14 @@ type EmbeddingService interface {
 	//   - error: ErrTimeout
 	GetCacheStats(ctx context.Context, req *GetEmbeddingCacheStatsRequest) (*GetEmbeddingCacheStatsResponse, error)
 
-	// ClearCache invalidates all or specific embedding cache entries.
-	// This can be scoped to a specific provider or clear the entire cache.
+	// ClearCache is refused: the embedding engine has no way to clear its cache,
+	// whole or for one provider. No entry is removed.
 	// Parameters:
 	//   - ctx: Request context with timeout and metadata
 	//   - req: Clear cache request with optional provider filter
 	// Returns:
-	//   - ClearEmbeddingCacheResponse: Contains number of entries cleared
-	//   - error: ErrTimeout
+	//   - ClearEmbeddingCacheResponse: Always nil
+	//   - error: ErrUnimplemented
 	ClearCache(ctx context.Context, req *ClearEmbeddingCacheRequest) (*ClearEmbeddingCacheResponse, error)
 
 	// SetProviderStatus enables or disables an embedding provider.
