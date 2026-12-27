@@ -114,6 +114,9 @@ type (
 	// ObjectStorageService provides object storage operations.
 	ObjectStorageService = pkgservice.ObjectStorageService
 
+	// ObjectStorageOption configures the object storage service.
+	ObjectStorageOption = pkgservice.ObjectStorageOption
+
 	// ObjectStorageAdminService provides object storage admin operations.
 	ObjectStorageAdminService = pkgservice.ObjectStorageAdminService
 
@@ -1339,6 +1342,13 @@ var (
 
 	// NewQRDBAttestationStore stores Verifier records in qrdb KV.
 	NewQRDBAttestationStore = pkgservice.NewQRDBAttestationStore
+)
+
+// Object storage options.
+var (
+	// WithObjectOverwriteAuthorizer sets the authorizer that decides whether a
+	// caller may replace an existing object.
+	WithObjectOverwriteAuthorizer = pkgservice.WithObjectOverwriteAuthorizer
 )
 
 // NewAttestationService creates the attestation service over the supplied
