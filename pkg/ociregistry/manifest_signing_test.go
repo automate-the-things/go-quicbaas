@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,6 +114,48 @@ func TestRegistryPush_SignatureCoversAnnotations(t *testing.T) {
 	stored.Annotations[title] = "attacker"
 	if manifestSignatureVerifies(t, sdkKMS, ref, stored) {
 		t.Fatal("the signature does not cover the manifest annotations")
+	}
+}
+
+// The annotation names are public: they are spelled out here, and a manifest
+// signed under other names is refused with the annotation it needs.
+func TestRegistrySignatureAnnotationNames(t *testing.T) {
+	reg, sdkKMS := newSigningTestRegistry(t)
+	WithVerifier(ecdsaTestVerifier{t: t, sdkKMS: sdkKMS})(reg)
+	ctx := context.Background()
+	const ref = "apps/web:v1"
+	const prefix = "com.automatethethings.quicbaas.registry."
+	names := []string{"signed", "signing-key-id", "signature-algorithm", "signature"}
+
+	if err := reg.Push(ctx, ref, signTestImage(nil, []byte("layer")), PushOptions{SignImage: true}); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	stored, err := reg.storage.GetManifest(ctx, ref)
+	if err != nil {
+		t.Fatalf("GetManifest: %v", err)
+	}
+	if len(stored.Annotations) != len(names) {
+		t.Errorf("annotations = %v, want the four signature annotations", stored.Annotations)
+	}
+	renamed := *stored
+	renamed.Annotations = make(map[string]string, len(names))
+	for _, name := range names {
+		value := stored.Annotations[prefix+name]
+		if value == "" {
+			t.Errorf("annotation %s is not set", prefix+name)
+		}
+		renamed.Annotations["org.letstrust.registry."+name] = value
+	}
+	if err := reg.verifyManifest(ctx, ref, stored, ""); err != nil {
+		t.Fatalf("verifyManifest: %v", err)
+	}
+
+	err = reg.verifyManifest(ctx, ref, &renamed, "")
+	if !errors.As(err, &SignatureVerificationFailedError{}) {
+		t.Fatalf("verifyManifest error = %v, want SignatureVerificationFailedError", err)
+	}
+	if !strings.Contains(err.Error(), prefix+"signed") {
+		t.Errorf("verifyManifest error = %q, want it to name %s", err, prefix+"signed")
 	}
 }
 

@@ -1401,7 +1401,7 @@ func TestIAMServer_CreatePolicy_Success(t *testing.T) {
 			TenantId:    "t1",
 			Name:        "test-policy",
 			Description: "A test policy",
-			SpecYaml: []byte(`apiVersion: iam.quicbaas.io/v1
+			SpecYaml: []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: test-policy
@@ -1430,7 +1430,7 @@ spec:
 			srv, svc := newTestIAMServer(t)
 			svc.On("CreatePolicy", mock.Anything, mock.AnythingOfType("*iam.Policy")).
 				Return(&iam.Policy{
-					APIVersion: "iam.quicbaas.io/v1",
+					APIVersion: "iam.quicbaas.automatethethings.com/v1",
 					Kind:       "Policy",
 					Metadata:   iam.PolicyMetadata{Name: "test-policy", Tenant: "t1"},
 				}, nil)
@@ -1461,7 +1461,7 @@ func TestIAMServer_UpdatePolicy_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
 	stored := &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata:   iam.PolicyMetadata{Name: "my-policy", Tenant: "t1"},
 		Spec: iam.PolicySpec{Rules: []iam.Rule{{

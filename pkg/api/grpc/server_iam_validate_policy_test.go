@@ -11,7 +11,7 @@ import (
 )
 
 // validatePolicyFullYAML is a full policy document CreatePolicy accepts.
-const validatePolicyFullYAML = `apiVersion: iam.quicbaas.io/v1
+const validatePolicyFullYAML = `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: p1

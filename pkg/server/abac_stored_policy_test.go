@@ -17,7 +17,7 @@ import (
 // encoding of an iam.Policy put straight into the store, never through the
 // strict YAML parse.
 const storedPolicyJSON = `{
-  "apiVersion": "iam.quicbaas.io/v1",
+  "apiVersion": "iam.quicbaas.automatethethings.com/v1",
   "kind": "Policy",
   "metadata": {"name": "stored-eng", "tenant": "t-stored", "created": "2026-01-02T03:04:05Z"},
   "spec": {
@@ -60,7 +60,7 @@ func TestStoredPolicy_LoadsAndEvaluates(t *testing.T) {
 	// this literal does, so any difference is the load path's doing. go-qrdb
 	// resolves custom subject attributes only under subject.attributes.<key>.
 	literal := &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata:   iam.PolicyMetadata{Name: "stored-eng", Tenant: "t-stored"},
 		Spec: iam.PolicySpec{

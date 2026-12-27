@@ -48,7 +48,7 @@ func newEnginePolicyService() (*mockIAMService, iam.PolicyStorage) {
 func nestedConditionPolicyArg(t *testing.T, when iam.Condition) map[string]interface{} {
 	t.Helper()
 	policy := &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata:   iam.PolicyMetadata{Name: "p1", Tenant: "t1", Priority: 100},
 		Spec: iam.PolicySpec{

@@ -99,7 +99,7 @@ see [Authorization (ABAC) and the PEP](architecture.md#authorization-abac-and-th
 | `pep check-batch` | `-f, --file` holding `{"requests": [{"subject": {...}, "action": "...", "resource": "...", "context": {...}}]}` (`context` is optional) (`POST /api/v1/iam/check/batch`) |
 
 ```yaml
-apiVersion: iam.quicbaas.io/v1
+apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: order-access

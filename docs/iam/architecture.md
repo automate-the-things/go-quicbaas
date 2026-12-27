@@ -157,7 +157,7 @@ row); policy distribution through the PEP has no clean-up row yet.
 
 - **Policy documents.** Policies live in QuicBaaS's own per-tenant
   `PolicyStorage` (`__iam:tenant:{tenant_id}:policy:{policy_id}`) under its own
-  `abac.quicbaas.io/v1` schema (`pkg/iam/policy.go`). On every write,
+  `abac.quicbaas.automatethethings.com/v1` schema (`pkg/iam/policy.go`). On every write,
   `pkg/server/abac_sync.go` converts the whole set to `qrdbsdk.ABACPolicy` and
   reloads it into the node.
 - **PEP gRPC service.** `PEPService` (`api/proto/iam/iam.proto`,

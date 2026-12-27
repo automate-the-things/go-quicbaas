@@ -16,14 +16,36 @@ package iam
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 
 	"gopkg.in/yaml.v3"
 )
 
-// PolicyYAMLAPIVersion is the apiVersion given to a policy built from a
-// spec-only YAML document.
-const PolicyYAMLAPIVersion = "iam.quicbaas.io/v1"
+// The apiVersion names a policy document may carry; any other is refused.
+const (
+	// PolicyYAMLAPIVersion is the apiVersion given to a policy built from a
+	// request without a full document.
+	PolicyYAMLAPIVersion = "iam.quicbaas.automatethethings.com/v1"
+	// PolicyABACAPIVersion is the apiVersion of a policy document written
+	// against the ABAC schema. It is read the same as PolicyYAMLAPIVersion.
+	PolicyABACAPIVersion = "abac.quicbaas.automatethethings.com/v1"
+)
+
+// checkPolicyAPIVersion refuses an apiVersion that is not one of the policy
+// names, with the names it accepts.
+func checkPolicyAPIVersion(apiVersion string) error {
+	switch apiVersion {
+	case PolicyYAMLAPIVersion, PolicyABACAPIVersion:
+		return nil
+	case "":
+		return NewIAMError(ErrPolicyInvalid, "iam.policy.validate", "policy apiVersion is required", nil)
+	default:
+		return NewIAMError(ErrPolicyInvalid, "iam.policy.validate",
+			fmt.Sprintf("policy apiVersion %q is not supported: it must be %q or %q",
+				apiVersion, PolicyYAMLAPIVersion, PolicyABACAPIVersion), nil)
+	}
+}
 
 // PolicyYAMLError reports a policy YAML document that does not parse.
 type PolicyYAMLError struct {
@@ -46,7 +68,8 @@ func (e *PolicyYAMLError) Unwrap() error {
 // meta override the document's metadata; for a spec only, meta is the
 // metadata. The tenant always comes from meta, never from the document.
 //
-// A document that does not parse, or that sets a key the policy schema does
+// A full policy whose apiVersion is not a policy name is refused with the
+// names it may carry. A document that does not parse, or that sets a key the policy schema does
 // not define, returns an ErrPolicyInvalid-coded error wrapping
 // *PolicyYAMLError.
 func ParsePolicyYAML(data []byte, meta PolicyMetadata) (*Policy, error) {
@@ -58,6 +81,9 @@ func ParsePolicyYAML(data []byte, meta PolicyMetadata) (*Policy, error) {
 		return nil, newPolicyYAMLError(err)
 	}
 	if header.APIVersion != "" && header.Kind != "" {
+		if err := checkPolicyAPIVersion(header.APIVersion); err != nil {
+			return nil, err
+		}
 		var full Policy
 		if err := decodePolicyYAML(data, &full); err != nil {
 			return nil, err

@@ -48,7 +48,7 @@ func TestPEPBatchCheck_MixedItems_AllProtocols(t *testing.T) {
 	resolver := cluster.asResolver(t, tenantID)
 
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "batch-mixed-policy",

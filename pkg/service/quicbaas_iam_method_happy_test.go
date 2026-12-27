@@ -48,7 +48,7 @@ func newHappyPolicyProvider() (*mockIAMServiceProvider, *iam.PolicyEngine) {
 
 func happyPolicy(tenantID, name string) *iam.Policy {
 	return &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: iam.PolicyMetadata{
 			Name:        name,
