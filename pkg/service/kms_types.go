@@ -1447,9 +1447,16 @@ type GenerateDataKeyRequest struct {
 	// KeyAttributes specifies the data key attributes from go-xkms
 	KeyAttributes *kctypes.KeyAttributes `json:"key_attributes"`
 
+	// KeySizeBytes is the data key length, 1 to MaxDataKeyBytes. Zero takes
+	// the length from KeyAttributes.
+	KeySizeBytes int `json:"key_size_bytes,omitempty"`
+
 	// Context is optional additional authenticated data
 	Context []byte `json:"context,omitempty"`
 }
+
+// MaxDataKeyBytes is the longest data key GenerateDataKey makes.
+const MaxDataKeyBytes = 256
 
 // GenerateDataKeyResponse returns a data key.
 type GenerateDataKeyResponse struct {
