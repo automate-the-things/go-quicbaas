@@ -1,12 +1,12 @@
 # WebSocket — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Design, component boundaries and data flow. Feature folder: `docs/websocket/`.
 
 ## State
 
-`pkg/api/websocket` is a library package. No other package imports it, no
-listener mounts `Server.HandleHTTP`, and there is no WebSocket route. A running
+`pkg/api/websocket` is a library package. Only its own `subprotocol` package
+imports it, no listener mounts `Server.HandleHTTP`, and there is no WebSocket route. A running
 `quicbaasd` accepts no WebSocket connection. This page describes the package.
 
 ## Components
@@ -16,7 +16,7 @@ listener mounts `Server.HandleHTTP`, and there is no WebSocket route. A running
 | `Server` | `pkg/api/websocket/server.go` | Upgrade, subprotocol negotiation, broadcast |
 | `SessionManager` | `session_manager.go` | Sessions in 256 shards, each with its own lock |
 | `Session`, `ServerConfig`, `SubprotocolHandler`, `Authenticator` | `types.go` | Types and interfaces |
-| Typed errors | `errors.go` | Error types with `New…` constructors and `Is…` helpers |
+| Typed errors | `errors.go` | Error types with `New…` constructors, and `Is…` helpers for most of them |
 | Subprotocol handlers | `subprotocol/` | `echo`, `mqtt`, `amqp`, `stomp`; `PubSubHub` |
 
 The WebSocket implementation is `github.com/coder/websocket`.
