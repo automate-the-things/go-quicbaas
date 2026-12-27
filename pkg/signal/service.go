@@ -24,6 +24,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"strings"
 	"sync"
 
 	"github.com/google/uuid"
@@ -45,6 +46,10 @@ const (
 
 	// tenantConfigKeySuffix is appended after the tenant ID.
 	tenantConfigKeySuffix = "/config"
+
+	// accountKeyPrefix is the KV key prefix under which go-signal stores the
+	// accounts of a tenant and, nested below it, their indexes.
+	accountKeyPrefix = "signal/accounts/"
 )
 
 // SignalService defines the multi-tenant Signal messaging service interface.
@@ -505,21 +510,27 @@ func (s *signalService) countAccounts(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	accountKeys, err := tenantKV.List(ctx, "signal/accounts/")
+	accountKeys, err := tenantKV.List(ctx, accountKeyPrefix)
 	if err != nil {
 		return 0, err
 	}
 
-	// Filter out index keys (by-number/) to count only primary account entries.
 	count := 0
 	for _, k := range accountKeys {
-		if len(k) > len("signal/accounts/by-number/") &&
-			k[:len("signal/accounts/by-number/")] == "signal/accounts/by-number/" {
-			continue
+		if isAccountKey(k) {
+			count++
 		}
-		count++
 	}
 	return count, nil
+}
+
+// isAccountKey reports whether key holds an account itself, not an index entry
+// that points to one. go-signal nests every index one level below the accounts
+// ("by-number/", "by-pni/"), and an account UUID has no slash; go-signal's own
+// KVAccountStore.ListAll tells the two apart by the same rule.
+func isAccountKey(key string) bool {
+	id, ok := strings.CutPrefix(key, accountKeyPrefix)
+	return ok && id != "" && !strings.Contains(id, "/")
 }
 
 // extractTenantID parses the tenant ID from a tenant config KV key of the
