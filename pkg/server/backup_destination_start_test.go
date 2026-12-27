@@ -14,6 +14,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -66,6 +67,42 @@ func TestStartBackupManager_MissingCloudSettingStopsTheStart(t *testing.T) {
 
 			require.ErrorContains(t, err, tt.wantKey)
 			require.NotContains(t, err.Error(), backupTestCredential)
+			require.Nil(t, srv.backupManager)
+		})
+	}
+}
+
+// TestStartBackupManager_DefaultEncryptionValues proves the daemon starts
+// only with an encryption it knows: any other value is refused with the list
+// of valid ones, and an empty value is none.
+func TestStartBackupManager_DefaultEncryptionValues(t *testing.T) {
+	tests := []struct {
+		value string
+		valid bool
+	}{
+		{"", true},
+		{"none", true},
+		{"aes-256-gcm", true},
+		{"AES-256-GCM", false},
+		{"aes256", false},
+		{"chacha20", false},
+	}
+	for _, tt := range tests {
+		t.Run("value "+tt.value, func(t *testing.T) {
+			srv := newBackupDestinationServer(t)
+			srv.config.Backup.DefaultEncryption = tt.value
+			srv.config.Backup.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+			err := srv.startBackupManager()
+			t.Cleanup(func() { _ = srv.stopBackupManager() })
+
+			if tt.valid {
+				require.NoError(t, err)
+				require.NotNil(t, srv.backupManager)
+				return
+			}
+			require.ErrorContains(t, err,
+				"unsupported backup.default_encryption: "+tt.value+" (supported: none, aes-256-gcm)")
 			require.Nil(t, srv.backupManager)
 		})
 	}

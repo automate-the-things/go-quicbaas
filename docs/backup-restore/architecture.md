@@ -67,6 +67,9 @@ missing. The error names the key, for example
 `access_key_id` and `secret_access_key` are accepted for `access_key` and
 `secret_key`. `prefix` is optional for every type and defaults to `backups`.
 
+`backup.default_encryption` is `none` or `aes-256-gcm`; an empty value is
+`none`. Any other value stops the start, and the error lists the valid ones.
+
 The daemon does not expand `${NAME}` in the configuration file. In the
 examples below it stands for a value your deployment tooling writes into the
 file; keep that file readable only by the daemon.

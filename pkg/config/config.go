@@ -2205,7 +2205,8 @@ type BackupConfig struct {
 	DefaultCompression string `mapstructure:"default_compression"`
 
 	// DefaultEncryption specifies default encryption algorithm
-	// Supported: "none", "aes-256-gcm"
+	// Supported: "none", "aes-256-gcm". Any other value stops the start;
+	// empty means "none".
 	DefaultEncryption string `mapstructure:"default_encryption"`
 
 	// EncryptionKey is the backup encryption key (32 bytes for AES-256)
