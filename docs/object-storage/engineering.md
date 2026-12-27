@@ -894,6 +894,10 @@ curl -X PUT https://quicbaas:8080/api/v1/objects/tenant-acme/public/readme.txt \
 - All encrypted data is stored as ciphertext in backends
 - Backend-native encryption can be used in addition (defense in depth)
 - Encryption metadata stored separately from ciphertext
+- The CLI's persistent embedded store is always encrypted, whatever the
+  configuration says (`encryptingStore` in `pkg/catalog/encrypting_store.go`).
+  There the encryption metadata precedes the ciphertext in the stored object.
+  See [cli.md](cli.md#embedded-store).
 
 #### In-Transit Encryption
 

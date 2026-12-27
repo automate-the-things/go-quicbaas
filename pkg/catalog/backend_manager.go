@@ -67,6 +67,20 @@ type BackendConfig struct {
 	// only while the backend's store is opened, and are never kept by the
 	// manager nor returned with the configuration.
 	OpenSettings map[string]string `json:"-"`
+
+	// Encryption, when set, encrypts every object before it reaches the
+	// backend. ReplaceBackend keeps the registered backend's encryption when
+	// the new configuration has none.
+	Encryption *BackendEncryption `json:"-"`
+}
+
+// BackendEncryption says how a backend's objects are encrypted at rest.
+type BackendEncryption struct {
+	// Manager encrypts and decrypts the objects.
+	Manager EncryptionManager
+
+	// KeyID names the KMS key that wraps each object's data key.
+	KeyID string
 }
 
 // Clone creates a deep copy of the backend configuration.
@@ -89,6 +103,11 @@ func (c *BackendConfig) Clone() *BackendConfig {
 		SecretTenant:  c.SecretTenant,
 	}
 
+	if c.Encryption != nil {
+		encryption := *c.Encryption
+		clone.Encryption = &encryption
+	}
+
 	if c.Settings != nil {
 		clone.Settings = make(map[string]string, len(c.Settings))
 		for k, v := range c.Settings {
@@ -97,6 +116,14 @@ func (c *BackendConfig) Clone() *BackendConfig {
 	}
 
 	return clone
+}
+
+// withEncryption returns a shallow copy of the configuration that encrypts
+// with encryption. Unlike Clone it keeps OpenSettings.
+func (c *BackendConfig) withEncryption(encryption *BackendEncryption) *BackendConfig {
+	next := *c
+	next.Encryption = encryption
+	return &next
 }
 
 // Validate validates the backend configuration.
@@ -112,6 +139,14 @@ func (c *BackendConfig) Validate() error {
 	}
 	if c.MaxObjectSize < 0 {
 		return ErrInvalidMaxObjectSize
+	}
+	if c.Encryption != nil {
+		if c.Encryption.Manager == nil {
+			return ErrEncryptionManagerNil
+		}
+		if c.Encryption.KeyID == "" {
+			return ErrKeyIDEmpty
+		}
 	}
 	return nil
 }
@@ -383,6 +418,9 @@ func (m *backendManager) openEntry(name string, cfg *BackendConfig) (*backendEnt
 	if err != nil {
 		return nil, NewBackendCreationError(name, err)
 	}
+	if cfg.Encryption != nil {
+		storage = &encryptingStore{inner: storage, manager: cfg.Encryption.Manager, keyID: cfg.Encryption.KeyID}
+	}
 
 	entry := &backendEntry{
 		storage: storage,
@@ -423,8 +461,13 @@ func (m *backendManager) ReplaceBackend(name string, cfg *BackendConfig) error {
 		return err
 	}
 	// Refuse an unknown name before anything is opened for it.
-	if _, err := m.GetBackendConfig(name); err != nil {
+	registered, err := m.GetBackendConfig(name)
+	if err != nil {
 		return err
+	}
+	// A replacement never turns the encryption of a backend's objects off.
+	if cfg.Encryption == nil && registered.Encryption != nil {
+		cfg = cfg.withEncryption(registered.Encryption)
 	}
 
 	// Opened outside the lock, so the registered store keeps serving.

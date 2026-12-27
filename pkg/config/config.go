@@ -2226,7 +2226,20 @@ type StorageBackendConfig struct {
 
 	// Description is an optional human-readable description of this backend.
 	Description string `mapstructure:"description"`
+
+	// encryptionKey names the KMS key the backend's objects are encrypted
+	// with. It is unexported so that no config file can set or clear it.
+	encryptionKey string
 }
+
+// SetEncryptionKey makes the node encrypt the backend's objects with the KMS
+// key keyID, which it creates at start when the KMS does not have it. The node
+// refuses to start when it cannot.
+func (c *StorageBackendConfig) SetEncryptionKey(keyID string) { c.encryptionKey = keyID }
+
+// EncryptionKey returns the KMS key the backend's objects are encrypted with,
+// or "" when the node does not encrypt them.
+func (c *StorageBackendConfig) EncryptionKey() string { return c.encryptionKey }
 
 // BackupConfig contains backup and restore configuration.
 type BackupConfig struct {

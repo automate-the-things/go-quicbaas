@@ -14,6 +14,7 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -100,6 +101,32 @@ func TestObjectCLI_EmbeddedPutThenGet(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
 	assert.DirExists(t, filepath.Join(stateDir, "objects"), "the objects live under the data directory")
+}
+
+// The objects an embedded store keeps on disk are encrypted: no file under
+// objects/ holds the content that was put, and a get returns it, also from a
+// node started afresh over the same store.
+func TestObjectCLI_EmbeddedObjectsEncryptedOnDisk(t *testing.T) {
+	stateDir := useEmbeddedObjectCLI(t)
+	const content = "plaintext-marker-the-disk-must-not-hold"
+	putEmbeddedObject(t, "docs/secret.txt", content)
+
+	files := 0
+	require.NoError(t, filepath.WalkDir(filepath.Join(stateDir, "objects"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files++
+		assert.NotContains(t, string(raw), content, "%s holds the plaintext", path)
+		return nil
+	}))
+	assert.Positive(t, files, "the object is a file under objects/")
+
+	assert.Equal(t, content, getEmbeddedObject(t, "docs/secret.txt"))
 }
 
 // P1: the embedded node keeps its objects under the configured

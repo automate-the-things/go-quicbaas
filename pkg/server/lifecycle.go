@@ -1487,7 +1487,19 @@ func (s *Server) startCatalogManager() error {
 			Enabled:  true,
 			Settings: backendConfig.Config,
 		}
+		// A backend that must encrypt is never left out with a warning: the
+		// start is refused.
+		keyID := backendConfig.EncryptionKey()
+		if keyID != "" {
+			cfg.Encryption, err = s.objectStoreEncryption(context.Background(), keyID, logAdapter)
+			if err != nil {
+				return errors.Join(api.NewOperationFailedError("prepare encryption of storage backend "+name, err), backendMgr.Close())
+			}
+		}
 		if err := backendMgr.RegisterBackend(name, cfg); err != nil {
+			if keyID != "" {
+				return errors.Join(api.NewOperationFailedError("register encrypted storage backend "+name, err), backendMgr.Close())
+			}
 			s.logger.WithFields(map[string]interface{}{
 				"backend": name,
 				"type":    backendConfig.Type,
