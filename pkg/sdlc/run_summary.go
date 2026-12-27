@@ -23,10 +23,11 @@ package sdlc
 // Deliberately left out: the forge base URL, host, clone URL and pull
 // request URL; token and secret refs; the tenant ID; the worker agent, model
 // and account; node and host names; the host work dir and the container dir;
-// command lines and their arguments; raw Output, Message and Details; the
-// worker's reply; conflicting path names; park reason text; and any error
-// string. The output a summary withholds is counted, and named by the audit
-// record of the job that holds it.
+// command lines, the name of a check's program and the git subcommand; raw
+// Output, Message and Details; the worker's reply; conflicting path names;
+// park reason text; and any error string. The output a summary withholds is
+// counted, and the job's audit record that audit_record names holds it with
+// the program and the subcommand.
 
 import (
 	"context"
@@ -87,21 +88,19 @@ type RunSummary struct {
 	AuditRecord   string            `json:"audit_record,omitempty"`
 }
 
-// RunSummaryCheck is one failed verification check: its position, its
-// program's base name, its exit code and how much output it withheld.
+// RunSummaryCheck is one failed verification check: its position, its exit
+// code and how much output it withheld.
 type RunSummaryCheck struct {
-	Index         int    `json:"index"`
-	Program       string `json:"program"`
-	ExitCode      int    `json:"exit_code"`
-	WithheldBytes int    `json:"withheld_bytes"`
+	Index         int `json:"index"`
+	ExitCode      int `json:"exit_code"`
+	WithheldBytes int `json:"withheld_bytes"`
 }
 
-// RunSummaryGit is the git command a run failed on: an allowlisted
-// subcommand, its exit code and how much output it withheld.
+// RunSummaryGit is the git command a run failed on: its exit code and how
+// much output it withheld.
 type RunSummaryGit struct {
-	Subcommand    string `json:"subcommand"`
-	ExitCode      int    `json:"exit_code"`
-	WithheldBytes int    `json:"withheld_bytes"`
+	ExitCode      int `json:"exit_code"`
+	WithheldBytes int `json:"withheld_bytes"`
 }
 
 // runSummaryInput is the typed state a summary is built from.
@@ -143,18 +142,18 @@ func summarizeRun(in runSummaryInput) RunSummary {
 	switch {
 	case errors.As(in.Err, &checkout):
 		s.Cause, s.Stage = "checkout_failed", StageBranch
-		s.Git = &RunSummaryGit{Subcommand: gitSubcommand(checkout.Command), ExitCode: checkout.ExitCode, WithheldBytes: len(checkout.Output)}
+		s.Git = &RunSummaryGit{ExitCode: checkout.ExitCode, WithheldBytes: len(checkout.Output)}
 		s.AuditRecord = auditCheckout
 	case errors.As(in.Err, &noChange):
 		s.Cause, s.Stage = "no_changes", StageCommit
 	case errors.As(in.Err, &conflict):
 		s.Cause, s.Stage = "merge_conflict", StageVerification
 		s.ConflictCount = len(conflict.Paths)
-		s.Git = &RunSummaryGit{Subcommand: "merge", ExitCode: conflict.ExitCode, WithheldBytes: len(conflict.Output)}
+		s.Git = &RunSummaryGit{ExitCode: conflict.ExitCode, WithheldBytes: len(conflict.Output)}
 		s.AuditRecord = auditMergeConflict
 	case errors.As(in.Err, &publish):
 		s.Cause, s.Stage = "publish_failed", StagePullRequest
-		s.Git = &RunSummaryGit{Subcommand: gitSubcommand(publish.Command), ExitCode: publish.ExitCode, WithheldBytes: len(publish.Output)}
+		s.Git = &RunSummaryGit{ExitCode: publish.ExitCode, WithheldBytes: len(publish.Output)}
 	case s.Outcome == RunOutcomeParked:
 		s.Cause = string(in.ParkKind)
 		if s.Cause == "" {
@@ -174,7 +173,6 @@ func summarizeRun(in runSummaryInput) RunSummary {
 		}
 		s.Checks = append(s.Checks, RunSummaryCheck{
 			Index:         i + 1,
-			Program:       checkProgram(result.Name),
 			ExitCode:      result.ExitCode,
 			WithheldBytes: withheldOutputBytes(result),
 		})
@@ -216,7 +214,7 @@ var (
 	// envAssignmentName is the name of a leading VAR=value token.
 	envAssignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-	// programName is a base name a summary may publish.
+	// programName is a base name a public text may carry.
 	programName = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 )
 
@@ -233,27 +231,6 @@ func checkProgram(command string) string {
 		return "command"
 	}
 	return "command"
-}
-
-// gitSubcommands are the git subcommands a summary may name.
-var gitSubcommands = map[string]struct{}{
-	"clone": {}, "fetch": {}, "checkout": {}, "switch": {}, "branch": {},
-	"merge": {}, "push": {}, "commit": {}, "rev-parse": {}, "log": {},
-	"diff": {}, "status": {}, "worktree": {}, "remote": {}, "config": {},
-	"reset": {}, "ls-remote": {}, "init": {}, "add": {},
-}
-
-// gitSubcommand reduces a git command to its allowlisted subcommand, or to
-// "git" when it names none.
-func gitSubcommand(command string) string {
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
-		return "git"
-	}
-	if _, ok := gitSubcommands[fields[0]]; ok {
-		return fields[0]
-	}
-	return "git"
 }
 
 // Render renders the summary as the Markdown list an outcome comment quotes.
@@ -281,14 +258,14 @@ func (s RunSummary) Render() string {
 		if check.ExitCode == 0 {
 			status = "failed"
 		}
-		lines = append(lines, "- check "+strconv.Itoa(check.Index)+": `"+check.Program+"` "+status+", "+
+		lines = append(lines, "- check "+strconv.Itoa(check.Index)+" "+status+", "+
 			strconv.Itoa(check.WithheldBytes)+" bytes of output withheld")
 	}
 	if s.ChecksOmitted > 0 {
 		lines = append(lines, "- and "+strconv.Itoa(s.ChecksOmitted)+" more failed check(s)")
 	}
 	if s.Git != nil {
-		lines = append(lines, "- git `"+s.Git.Subcommand+"` exited "+strconv.Itoa(s.Git.ExitCode)+", "+
+		lines = append(lines, "- git exited "+strconv.Itoa(s.Git.ExitCode)+", "+
 			strconv.Itoa(s.Git.WithheldBytes)+" bytes of output withheld")
 	}
 	if s.ConflictCount > 0 {
@@ -372,9 +349,8 @@ var runSummaryAuditRecords = map[string]struct{}{
 }
 
 // validateRunSummary refuses a summary the runner could not have built: an
-// unknown version, outcome, cause, stage, audit record, fault class or git
-// subcommand, or a check whose program is not a plain base name. A summary
-// that fails it is never published.
+// unknown version, outcome, cause, stage, audit record or fault class, or more
+// checks than it lists. A summary that fails it is never published.
 func validateRunSummary(s RunSummary) error {
 	invalid := func(field string) error {
 		return fmt.Errorf("%w: run summary %s is not one the runner records", ErrInvalidInput, field)
@@ -410,16 +386,6 @@ func validateRunSummary(s RunSummary) error {
 	}
 	if len(s.Checks) > runSummaryMaxChecks || s.ChecksOmitted < 0 {
 		return invalid("checks")
-	}
-	for _, check := range s.Checks {
-		if check.Program != "command" && !programName.MatchString(check.Program) {
-			return invalid("check program")
-		}
-	}
-	if s.Git != nil && s.Git.Subcommand != "git" {
-		if _, ok := gitSubcommands[s.Git.Subcommand]; !ok {
-			return invalid("git subcommand")
-		}
 	}
 	return nil
 }
