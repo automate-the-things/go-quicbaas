@@ -1144,10 +1144,13 @@ naming a failure (`--- FAIL`, `FAIL\t`, `panic:`, `error:`, `Error `,
 `make: *** `) from ahead of the tail, then the last
 `VerificationSummaryTailLines` lines of each stream, each line cut at
 `VerificationSummaryLineBytes`. When verification failing spends the round budget, the
-escalation carries the same lines under a head naming the command and its
-exit status (`` `make lint` exited 2: ``), sized to the 1200 bytes the posted
-comment keeps, failing lines first. The output is redacted whole before any
-of it is selected or cut.
+escalation carries none of those lines and does not name the command or its
+program. It gives each failed check's number, exit status and count of withheld
+bytes (`check 1 exited 2; 1052 bytes of output withheld from publication`) and
+names the job whose `sdlc:verification` records hold the rest. Check n is the
+nth failed command of that round's records. The list is sized to the 1200 bytes
+the posted comment keeps, and the checks that do not fit are counted. For the
+record, the output is redacted whole before any of it is selected or cut.
 
 The next prompt does not carry the whole output of a failed command. It
 carries the lines that name the failure (`--- FAIL`, `FAIL`,
