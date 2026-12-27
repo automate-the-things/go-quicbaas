@@ -350,6 +350,30 @@ func TestChannelInitialize_ProtocolForm(t *testing.T) {
 	})
 }
 
+func TestChannelNotification_GetsNoReply(t *testing.T) {
+	for _, method := range []string{
+		"notifications/initialized",
+		"notifications/cancelled",
+		"nonexistent",
+		"ping",
+		"initialize",
+	} {
+		t.Run(method, func(t *testing.T) {
+			assert.Nil(t, channelReply(t, `{"jsonrpc":"2.0","method":"`+method+`"}`))
+		})
+	}
+
+	t.Run("RequestWithUnknownMethodStillFails", func(t *testing.T) {
+		reply := channelReply(t, `{"jsonrpc":"2.0","id":9,"method":"notifications/initialized"}`)
+		require.NotNil(t, reply)
+		assert.Equal(t, "9", string(reply["id"]))
+
+		var rpcErr channelRPCError
+		require.NoError(t, json.Unmarshal(reply["error"], &rpcErr))
+		assert.Equal(t, mcp.METHOD_NOT_FOUND, rpcErr.Code)
+	})
+}
+
 func TestChannelAddressRequiredError(t *testing.T) {
 	t.Run("Error", func(t *testing.T) {
 		err := &ChannelAddressRequiredError{}
