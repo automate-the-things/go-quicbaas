@@ -171,21 +171,23 @@ writes go through a `Guard` (go-qrdb's `cas.Writer`), and the `Plane`.
 **On deploy, the platform grants the service** five things, in this order.
 `pkg/serviceplane/grants` implements them, and `grants.All` builds them.
 
-1. **Identity.** An x509-svid (`ProfileNameX509SVID`) for
+1. **Secrets.** The secrets under `services/<name>/` are bound to the identity.
+   This grant comes first, so the namespace is reserved before a credential is
+   written into it.
+2. **Identity.** An x509-svid (`ProfileNameX509SVID`) for
    `spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>`, issued by
    go-xkms from a fresh P-256 key. The trust domain is the deployment's
    `iam.spiffe_trust_domain`. The namespace is `default` when the manifest
    names none; a tenant's own manifest may not use one that begins `sys-` or
    `ext-`.
-2. **Certificate.** An ACME leaf for `<name>.<tenant>.<domain>`. The domain is
+3. **Certificate.** An ACME leaf for `<name>.<tenant>.<domain>`. The domain is
    `ServicePlaneRuntime.Domain`, by default the trust domain.
-3. **Name.** A lease in `pkg/registry`.
-4. **RBAC.** `iam.WorkloadRoleBinder` makes the SPIFFE ID a machine principal
+4. **Name.** A lease in `pkg/registry`.
+5. **RBAC.** `iam.WorkloadRoleBinder` makes the SPIFFE ID a machine principal
    that logs in by mTLS only, holding the tenant's stored role the manifest's
    `role` names. A role the tenant has not stored refuses the deploy, and so
    does the Security Officer role. It never widens an account that is not
    mTLS-only.
-5. **Secrets.** The secrets under `services/<name>/` are bound to the identity.
 
 Certificate and key are kept as one PEM bundle under `services/<name>/svid` and
 `services/<name>/tls`, in the tenant's scope, so two tenants' services of one
@@ -197,7 +199,8 @@ under another name.
 
 A redeploy keeps every grant that still fits the manifest. An SVID under
 another ID is reissued and the old one revoked. Undeploy revokes the
-certificates, removes the role and destroys what was stored.
+certificates, removes the role and destroys what was stored. A certificate whose
+issuer the node cannot reach is left to expire.
 
 *Planned:* secrets released only against the instance's launch measurement
 (`unit-identity`), the rest of unit composition (`unit-composition`: the node's
@@ -254,8 +257,9 @@ The node builds the controller only when its `ServicePlaneRuntime` supplies an
 redeploy is refused. Without a `TransparencyLog` the switch is refused
 (`ErrNoReceipt`).
 
-*Planned:* a release redeploy on the transports, and staged node upgrades by
-releases of kind `node`.
+`redeploy` takes a signed release on every transport that serves the verbs.
+
+*Planned:* staged node upgrades by releases of kind `node`.
 
 ### Boot node, NBD and the deployer
 
@@ -318,8 +322,8 @@ go-trusted-platform, which implements it on its nodes.
 signed CoRIM reference values. Attestation results are kept in go-qrdb
 (`NewQRDBAttestationStore`).
 
-**Cluster manifest.** A signed list of every release in the cluster, held in
-the attestation store (`service.ClusterManifests`).
+**Cluster manifest.** A signed list of the releases a tenant may run, one current
+list per tenant, held in the attestation store (`service.ClusterManifests`).
 
 **Provenance.** The software factory signs SLSA provenance and stores it as a
 DSSE referrer of the image (`pkg/provenance`, `sdlc.PublishImageProvenance`). A
