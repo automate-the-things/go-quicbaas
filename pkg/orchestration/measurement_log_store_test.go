@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -256,6 +257,40 @@ func TestMeasurementLogStore_FailedSaveRefusesTheLaunch(t *testing.T) {
 	}
 	// The first runtime's log still matches the unchanged PCR.
 	replaysTPM(t, rt.log.Entries(), tpm)
+}
+
+// TestMeasuredLaunch_AmbiguousEntryExtendsNothing: an entry the replay would
+// refuse is refused before the extend, which cannot be undone: the register,
+// the log and the stored log stay as they were, no container starts, and the
+// next launch is measured.
+func TestMeasuredLaunch_AmbiguousEntryExtendsNothing(t *testing.T) {
+	ctx := context.Background()
+	tpm := newFakeHostTPM()
+	store := &memoryLogStore{}
+	rt, base := newStoredLogRuntime(t, tpm, store)
+
+	refused := func(label string, sequence uint64) {
+		t.Helper()
+		extends, saves, entries, runs := tpm.extendCalls, store.saves, len(rt.log.Entries()), len(base.runSpecs)
+		_, err := rt.Run(ctx, measuredTestSpec(label))
+		var logErr *MeasurementLogError
+		if !errors.As(err, &logErr) {
+			t.Fatalf("Run with label %q: expected *MeasurementLogError, got %v", label, err)
+		}
+		if logErr.Sequence != sequence || !strings.Contains(logErr.Reason, "trust_label") {
+			t.Fatalf("refusal %q of entry %d must name trust_label of entry %d", logErr.Reason, logErr.Sequence, sequence)
+		}
+		if tpm.extendCalls != extends || store.saves != saves || len(rt.log.Entries()) != entries || len(base.runSpecs) != runs {
+			t.Fatalf("a refused entry must extend, log, store and start nothing")
+		}
+	}
+
+	refused("app\x00other", 1)
+	if _, err := rt.Run(ctx, measuredTestSpec("app")); err != nil {
+		t.Fatalf("Run after a refused entry: %v", err)
+	}
+	refused("app\nother", 2)
+	replaysTPM(t, store.stored(t), tpm)
 }
 
 func TestMeasurementLogStore_TamperedLogIsDropped(t *testing.T) {
