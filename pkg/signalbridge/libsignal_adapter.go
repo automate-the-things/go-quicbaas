@@ -340,19 +340,14 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 		a.serializer,
 	)
 
-	if len(bundle.IdentityKey) != 32 {
-		return newError(op, ErrKindProtocol, "bundle identity key must be 32 bytes")
+	theirIdentity, err := decodePublicKey(op, "identity key", bundle.IdentityKey)
+	if err != nil {
+		return err
 	}
-	var idkBytes [32]byte
-	copy(idkBytes[:], bundle.IdentityKey)
-	theirIdentity := identity.NewKeyFromBytes(idkBytes, 0)
-
-	if len(bundle.SignedPreKeyPub) != 32 {
-		return newError(op, ErrKindProtocol, "signed prekey public must be 32 bytes")
+	theirSigned, err := decodePublicKey(op, "signed prekey", bundle.SignedPreKeyPub)
+	if err != nil {
+		return err
 	}
-	var spkBytes [32]byte
-	copy(spkBytes[:], bundle.SignedPreKeyPub)
-	theirSigned := ecc.NewDjbECPublicKey(spkBytes)
 
 	var spkSig [64]byte
 	if len(bundle.SignedPreKeySig) != 64 {
@@ -362,10 +357,12 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 
 	var preKeyID *optional.Uint32
 	var theirOneTime ecc.ECPublicKeyable
-	if len(bundle.PreKeyPub) == 32 {
-		var otBytes [32]byte
-		copy(otBytes[:], bundle.PreKeyPub)
-		theirOneTime = ecc.NewDjbECPublicKey(otBytes)
+	// A recipient that has run out of one-time pre-keys sends none.
+	if len(bundle.PreKeyPub) > 0 {
+		theirOneTime, err = decodePublicKey(op, "one-time prekey", bundle.PreKeyPub)
+		if err != nil {
+			return err
+		}
 		preKeyID = &optional.Uint32{Value: bundle.PreKeyID}
 	}
 
@@ -389,7 +386,7 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 		theirOneTime,
 		theirSigned,
 		spkSig,
-		identity.NewKey(theirIdentity.PublicKey()),
+		identity.NewKey(theirIdentity),
 		&optional.Uint32{Value: bundle.KyberPreKeyID},
 		kyberPub,
 		bundle.KyberPreKeySig,
@@ -398,6 +395,20 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 		return wrapError(op, ErrKindProtocol, err, "process bundle")
 	}
 	return nil
+}
+
+// decodePublicKey decodes a serialized Curve25519 public key: the type byte
+// (ecc.DjbType) and the 32 key bytes. name is the key's name in the error.
+func decodePublicKey(op, name string, serialized []byte) (ecc.ECPublicKeyable, error) {
+	// ecc.DecodePoint ignores bytes after the key, so the length is checked here.
+	if len(serialized) != ecc.KeySize {
+		return nil, newError(op, ErrKindProtocol, fmt.Sprintf("%s must be %d bytes, got %d", name, ecc.KeySize, len(serialized)))
+	}
+	key, err := ecc.DecodePoint(serialized, 0)
+	if err != nil {
+		return nil, wrapError(op, ErrKindProtocol, err, "decode "+name)
+	}
+	return key, nil
 }
 
 // Decrypt implements ProtocolAdapter.
