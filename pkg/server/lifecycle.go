@@ -1491,7 +1491,7 @@ func (s *Server) startCatalogManager() error {
 		// start is refused.
 		keyID := backendConfig.EncryptionKey()
 		if keyID != "" {
-			cfg.Encryption, err = s.objectStoreEncryption(context.Background(), keyID, logAdapter)
+			cfg.Encryption, err = s.objectStoreEncryption(context.Background(), catalogKV, name, backendConfig, logAdapter)
 			if err != nil {
 				return errors.Join(api.NewOperationFailedError("prepare encryption of storage backend "+name, err), backendMgr.Close())
 			}

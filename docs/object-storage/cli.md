@@ -62,8 +62,10 @@ refused, as a server refuses it.
 
 Every object in that store is encrypted (AES-256-GCM) before it is written under
 `objects/`. Each object has its own data key, which the KMS key
-`embedded-object-store` wraps. The node creates that key when its KMS reports it
-missing. On any other KMS error it does not start.
+`embedded-object-store` wraps. The node creates that key for a new store only. A
+store that was used before and whose key is missing, as after a restore that left
+the key out, refuses the start: restore the `data/` directory from the backup
+`objects/` belongs to. On any other KMS error the node does not start either.
 
 - The KMS key is kept under the store's own `data/` directory. Copy or back up
   the whole store: `objects/` cannot be read without it. The encryption protects

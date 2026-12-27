@@ -16,11 +16,14 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 )
@@ -42,11 +45,112 @@ func TestEnsureObjectStoreKey(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.ErrorIs(t, ensureObjectStoreKey(context.Background(), tt.kms, "k"), tt.want)
+			history := &fakeKeyHistory{}
+			assert.ErrorIs(t, ensureObjectStoreKey(context.Background(), tt.kms, "hot", "k", history), tt.want)
 			assert.Equal(t, tt.gens, tt.kms.gens)
+			assert.Equal(t, tt.want == nil, history.recorded, "the key is recorded once it exists")
 		})
 	}
 }
+
+// fakeKeyHistory is an objectStoreKeyHistory that keeps its answers in memory.
+type fakeKeyHistory struct {
+	recorded bool
+	usedErr  error
+}
+
+func (h *fakeKeyHistory) used(context.Context) (bool, error) { return h.recorded, h.usedErr }
+
+func (h *fakeKeyHistory) record(context.Context) error {
+	h.recorded = true
+	return nil
+}
+
+func TestEnsureObjectStoreKey_HistoryDecidesACreation(t *testing.T) {
+	miss := func() *fakePolicyKMS { return &fakePolicyKMS{getErrs: []error{kms.ErrKeyNotFound}} }
+
+	used := miss()
+	var missing *ObjectStoreKeyMissingError
+	require.ErrorAs(t, ensureObjectStoreKey(context.Background(), used, "hot", "k", &fakeKeyHistory{recorded: true}), &missing)
+	assert.Equal(t, ObjectStoreKeyMissingError{Backend: "hot", KeyID: "k"}, *missing)
+	assert.Contains(t, missing.Error(), "restore the node's KMS keys")
+	assert.Empty(t, used.gens, "no second key is created")
+
+	errUsed := errors.New("test: history unavailable")
+	unknown := miss()
+	require.ErrorIs(t, ensureObjectStoreKey(context.Background(), unknown, "hot", "k", &fakeKeyHistory{usedErr: errUsed}), errUsed)
+	assert.Empty(t, unknown.gens)
+}
+
+// A node restored without its KMS keys has a store that was used before, seen
+// in the catalog's KV or in the backend's own objects. It refuses the start
+// instead of creating a key that opens none of them.
+func TestStartCatalogManager_MissingKeyOfAUsedBackendRefusesTheStart(t *testing.T) {
+	ctx := context.Background()
+	const keyID = "k"
+	start := func(t *testing.T, kv catalog.KV, manager *kms.KMSService, dir string) (*Server, error) {
+		t.Helper()
+		original := newCatalogKV
+		newCatalogKV = func(*Server) (catalog.KV, error) { return unclosedKV{kv}, nil }
+		t.Cleanup(func() { newCatalogKV = original })
+		srv := newPrimaryBackendTestServer(t, "hot", "hot")
+		srv.kmsManager = manager
+		srv.config.ObjectStorage.Backends["hot"].Type = "local"
+		srv.config.ObjectStorage.Backends["hot"].Config = map[string]string{"path": dir}
+		srv.config.ObjectStorage.Backends["hot"].SetEncryptionKey(keyID)
+		return srv, srv.startCatalogManager()
+	}
+	kmsServer := newPrimaryBackendTestServer(t, "hot", "hot")
+	kmsServer.config.KMS.Enabled = true
+	require.NoError(t, kmsServer.startKMS())
+	keys := kmsServer.kmsManager
+	t.Cleanup(func() { assert.NoError(t, keys.Close()) })
+
+	kv, dir := catalog.NewMemoryKV(), t.TempDir()
+	srv, err := start(t, kv, keys, dir)
+	require.NoError(t, err, "a new backend gets its key")
+	store, err := srv.backendManager.GetBackend("hot")
+	require.NoError(t, err)
+	require.NoError(t, store.PutWithContext(ctx, "o", strings.NewReader("kept")))
+	stopCatalogComponents(t, srv)
+
+	srv, err = start(t, kv, keys, dir)
+	require.NoError(t, err, "with its key the used store opens again")
+	store, err = srv.backendManager.GetBackend("hot")
+	require.NoError(t, err)
+	r, err := store.GetWithContext(ctx, "o")
+	require.NoError(t, err)
+	got, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	assert.Equal(t, "kept", string(got))
+	stopCatalogComponents(t, srv)
+
+	require.NoError(t, keys.DeleteKey(ctx, keyID))
+	for name, restored := range map[string]struct {
+		kv  catalog.KV
+		dir string
+	}{
+		"catalog and objects": {kv, dir},
+		"objects alone":       {catalog.NewMemoryKV(), dir},
+		"catalog alone":       {kv, t.TempDir()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, err := start(t, restored.kv, keys, restored.dir)
+			var missing *ObjectStoreKeyMissingError
+			require.ErrorAs(t, err, &missing)
+			require.NoError(t, srv.stopCatalogManager())
+			_, err = keys.GetKey(ctx, keyID)
+			assert.Error(t, err, "the refused start created no key")
+		})
+	}
+}
+
+// unclosedKV is a KV that outlives the server that uses it, as the node's
+// data does.
+type unclosedKV struct{ catalog.KV }
+
+func (unclosedKV) Close() error { return nil }
 
 // A backend that must encrypt refuses the start when it cannot, where one
 // without encryption is left out with a warning.
