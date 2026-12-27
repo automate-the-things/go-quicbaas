@@ -13,6 +13,7 @@
 package sdlc
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tls12peer"
@@ -20,7 +21,7 @@ import (
 
 // TestForgeHTTP_DefaultClientRefusesTLS12 proves the default client refuses a forge without TLS 1.3.
 func TestForgeHTTP_DefaultClientRefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	h, err := newForgeHTTP(ForgeGitHub, githubDialect, forgeHTTPConfig{baseURL: peer.URL, token: "t"})
 	if err != nil {
 		t.Fatal(err)

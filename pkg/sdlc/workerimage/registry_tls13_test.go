@@ -13,6 +13,7 @@
 package workerimage
 
 import (
+	"crypto/tls"
 	"net/http"
 	"testing"
 
@@ -21,7 +22,7 @@ import (
 
 // TestNewNPMRegistry_RefusesTLS12 proves a nil client, and a client without a transport, refuse a registry without TLS 1.3.
 func TestNewNPMRegistry_RefusesTLS12(t *testing.T) {
-	peer := tls12peer.Start(t)
+	peer := tls12peer.Start(t, &tls.Config{MaxVersion: tls.VersionTLS12})
 	for _, client := range []*http.Client{nil, {}} {
 		r, err := NewNPMRegistry(peer.URL, client)
 		if err != nil {
