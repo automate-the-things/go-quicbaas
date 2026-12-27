@@ -67,6 +67,24 @@ func TestSessionEventEnvelope_Event(t *testing.T) {
 		}
 	})
 
+	t.Run("session process gone", func(t *testing.T) {
+		env := &SessionEventEnvelope{PayloadJSON: []byte(`{"session_id":"s1","tenant_id":"t1","kind":"session_process_gone",` +
+			`"node_restart":{"run_id":"run-1"}}`)}
+		evt, err := env.Event()
+		if err != nil {
+			t.Fatalf("Event: %v", err)
+		}
+		if evt.Kind != KindSessionProcessGone {
+			t.Errorf("Kind = %q", evt.Kind)
+		}
+		if evt.NodeRestart == nil {
+			t.Fatal("NodeRestart is nil")
+		}
+		if evt.NodeRestart.RunID != "run-1" {
+			t.Errorf("RunID = %q", evt.NodeRestart.RunID)
+		}
+	})
+
 	t.Run("unknown kind", func(t *testing.T) {
 		env := &SessionEventEnvelope{PayloadJSON: []byte(`{"sequence":3,"kind":"from_the_future"}`)}
 		evt, err := env.Event()

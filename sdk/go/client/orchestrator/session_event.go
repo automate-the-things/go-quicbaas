@@ -55,6 +55,10 @@ const (
 	// KindSessionClosed records session termination.
 	KindSessionClosed SessionEventKind = "session_closed"
 
+	// KindSessionProcessGone is a node's report that a restart took a session's
+	// process. It is never part of a session's event log.
+	KindSessionProcessGone SessionEventKind = "session_process_gone"
+
 	// KindSessionResumed records a session reattach after a restart.
 	KindSessionResumed SessionEventKind = "session_resumed"
 
@@ -182,6 +186,8 @@ type SessionEvent struct {
 	TurnCompleted *TurnCompletedPayload `json:"turn_completed,omitempty"`
 	// TurnFailed is the payload of KindTurnFailed.
 	TurnFailed *TurnFailedPayload `json:"turn_failed,omitempty"`
+	// NodeRestart is the payload of KindSessionProcessGone.
+	NodeRestart *NodeRestartPayload `json:"node_restart,omitempty"`
 }
 
 // PromptSubmittedPayload is the payload for KindPromptSubmitted.
@@ -321,6 +327,12 @@ type SessionClosedPayload struct {
 type SessionResumedPayload struct {
 	// ResumedBy identifies what triggered the resume.
 	ResumedBy string `json:"resumed_by"`
+}
+
+// NodeRestartPayload is the payload for KindSessionProcessGone.
+type NodeRestartPayload struct {
+	// RunID names the daemon run that made the report.
+	RunID string `json:"run_id"`
 }
 
 // Event decodes the envelope's payload into a SessionEvent. An unknown kind is
