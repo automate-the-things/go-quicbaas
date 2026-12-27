@@ -225,6 +225,9 @@ func (a *SchedulerAdapter) DeleteJob(ctx context.Context, req *DeleteSchedulerJo
 	if err != nil {
 		return nil, err
 	}
+	if err := a.refuseTenantInternalJob(ctx, "DeleteJob", req.JobID, tenantID); err != nil {
+		return nil, err
+	}
 
 	if err := a.scheduler.DeleteJob(ctx, req.JobID, tenantID, req.Force); err != nil {
 		return nil, err
@@ -353,6 +356,9 @@ func (a *SchedulerAdapter) PauseJob(ctx context.Context, req *PauseSchedulerJobR
 	if err != nil {
 		return nil, err
 	}
+	if err := a.refuseTenantInternalJob(ctx, "PauseJob", req.JobID, tenantID); err != nil {
+		return nil, err
+	}
 
 	oldStatus, err := a.scheduler.PauseJobWithStatus(ctx, req.JobID, tenantID)
 	if err != nil {
@@ -373,6 +379,9 @@ func (a *SchedulerAdapter) ResumeJob(ctx context.Context, req *ResumeSchedulerJo
 	if err != nil {
 		return nil, err
 	}
+	if err := a.refuseTenantInternalJob(ctx, "ResumeJob", req.JobID, tenantID); err != nil {
+		return nil, err
+	}
 
 	oldStatus, err := a.scheduler.ResumeJobWithStatus(ctx, req.JobID, tenantID)
 	if err != nil {
@@ -391,6 +400,9 @@ func (a *SchedulerAdapter) ResumeJob(ctx context.Context, req *ResumeSchedulerJo
 func (a *SchedulerAdapter) CancelJob(ctx context.Context, req *CancelSchedulerJobRequest) (*CancelSchedulerJobResponse, error) {
 	tenantID, err := schedulerTenantResolveID(ctx, "CancelJob", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.refuseTenantInternalJob(ctx, "CancelJob", req.JobID, tenantID); err != nil {
 		return nil, err
 	}
 
@@ -565,6 +577,25 @@ func schedulerRefuseReservedHandler(operation, handler string) error {
 	}
 	return NewError(errors.ErrForbidden, "scheduler."+operation,
 		"jobs of handler "+handler+" are written only by the service that owns it")
+}
+
+// refuseTenantInternalJob refuses a tenant caller a change of a job run by a
+// reserved handler (see schedulerRefuseReservedHandler): the service that
+// filed the job in the tenant's namespace is the only one that pauses,
+// resumes, cancels or deletes it, and it does so on the engine. The system
+// caller (an empty tenantID) operates the platform's jobs and passes.
+func (a *SchedulerAdapter) refuseTenantInternalJob(ctx context.Context, operation string, jobID uint64, tenantID string) error {
+	if tenantID == "" {
+		return nil
+	}
+	job, err := a.scheduler.GetJobWithTenant(ctx, jobID, tenantID)
+	if err != nil {
+		return err
+	}
+	if err := schedulerTenantEnforceAccess(tenantID, job.TargetTenantID, operation); err != nil {
+		return err
+	}
+	return schedulerRefuseReservedHandler(operation, job.Handler)
 }
 
 // maxGracePeriodVersionPages bounds the pages GetCompletedGracePeriodVersions
