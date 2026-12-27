@@ -572,10 +572,14 @@ func TestRunner_ACheckoutThatFailsEndsTheAttemptWithItsEvidence(t *testing.T) {
 	if parked == nil || parked.FaultClass != orchestration.FaultWorkspaceUnfit {
 		t.Fatalf("parked = %+v, want the workspace fault class", parked)
 	}
-	// The park names the failed git command, never git's output: that can
-	// carry anything the remote printed, and it stays on the audit trail.
-	if !strings.Contains(parked.Message, "git clone") || !strings.Contains(parked.Message, "exited 128") {
-		t.Fatalf("the park does not name the failed git command: %q", parked.Message)
+	// The park gives the exit status only (decision 4 of docs/plans/1688.md).
+	// The command and git's output, which can carry anything the remote
+	// printed, stay on the audit trail.
+	if !strings.Contains(parked.Message, "exited 128") {
+		t.Fatalf("the park does not give the exit status: %q", parked.Message)
+	}
+	if strings.Contains(parked.Message, "git clone") {
+		t.Fatalf("the park names the failed git command: %q", parked.Message)
 	}
 	if strings.Contains(parked.Message, "repository not found") {
 		t.Fatalf("the park carries git's output: %q", parked.Message)
@@ -592,6 +596,25 @@ func TestRunner_ACheckoutThatFailsEndsTheAttemptWithItsEvidence(t *testing.T) {
 	if !sawEvidence {
 		t.Error("the failed checkout left no evidence on the job")
 	}
+	if command := rig.checkoutCommandThatSaid("repository not found"); !strings.Contains(command, " clone --origin ") {
+		t.Errorf("the audit record names %q as the failed command, want the clone", command)
+	}
+}
+
+// checkoutCommandThatSaid is the command line the checkout's audit record holds
+// directly above the output line that contains output, or "" when there is none.
+func (r *runnerRig) checkoutCommandThatSaid(output string) string {
+	for _, details := range r.auditDetails(auditCheckout) {
+		command := ""
+		for line := range strings.Lines(details) {
+			if strings.HasPrefix(line, "$ ") {
+				command = strings.TrimSpace(line)
+			} else if strings.Contains(line, output) {
+				return command
+			}
+		}
+	}
+	return ""
 }
 
 // TestRunner_AFailedCheckoutPublishesNoGitOutput: what git printed can carry a
@@ -614,8 +637,11 @@ func TestRunner_AFailedCheckoutPublishesNoGitOutput(t *testing.T) {
 	if strings.Contains(parked.Message, "zq81x") {
 		t.Errorf("the park carries git's output: %q", parked.Message)
 	}
-	if !strings.Contains(parked.Message, "git clone") || !strings.Contains(parked.Message, "128") {
-		t.Errorf("the park does not name the failed git command and its exit: %q", parked.Message)
+	if !strings.Contains(parked.Message, "exited 128") {
+		t.Errorf("the park does not give the exit status: %q", parked.Message)
+	}
+	if strings.Contains(parked.Message, "git clone") {
+		t.Errorf("the park names the failed git command: %q", parked.Message)
 	}
 	comments := rig.forge.commentsOn(25)
 	if len(comments) == 0 {
@@ -634,6 +660,9 @@ func TestRunner_AFailedCheckoutPublishesNoGitOutput(t *testing.T) {
 	}
 	if !sawEvidence {
 		t.Error("git's output is not on the job's audit trail")
+	}
+	if command := rig.checkoutCommandThatSaid("zq81x"); !strings.Contains(command, " clone --origin ") {
+		t.Errorf("the audit record names %q as the failed command, want the clone", command)
 	}
 }
 
