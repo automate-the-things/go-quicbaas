@@ -1159,6 +1159,12 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 		return nil, err
 	}
 
+	if err := refusePolicySigningKey(scopedKeyID, "crypto.Sign"); err != nil {
+		t.metrics.signOperationsTotal.With(req.KeyID, "authz_denied").Inc()
+		t.metrics.errorsByType.With("authz_error").Inc()
+		return nil, err
+	}
+
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "sign"); err != nil {
 		t.metrics.signOperationsTotal.With(req.KeyID, "authz_denied").Inc()

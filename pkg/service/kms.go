@@ -705,6 +705,9 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 
 	// Use the provided name as the key ID, scoped by tenant if applicable
 	keyID := tenantScopedKeyID(tenantID, req.Name)
+	if err := refusePolicySigningKey(keyID, "kms.ImportKey"); err != nil {
+		return nil, err
+	}
 
 	// Get algorithm string from attributes
 	algorithm := attrsToAlgorithm(req.KeyAttributes)

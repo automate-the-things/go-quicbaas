@@ -376,6 +376,63 @@ func TestLookupStoreErrorRefuses(t *testing.T) {
 	}
 }
 
+// TestLookupSpendLimits pins the spend kind's caller: a stored document's
+// limits are returned only once verified, none stored is no limit, and every
+// document that cannot be read or verified is an error.
+func TestLookupSpendLimits(t *testing.T) {
+	const spec = `{"windows":[{"name":"daily","size":86400000000000,"max_tokens":1000}]}`
+	ctx := context.Background()
+	p, store, r := newProvider(t)
+	unverified, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	for name, lookup := range map[string]*Provider{"verified": p, "unverified": unverified} {
+		if limits, err := lookup.LookupSpendLimits(ctx, "acme"); limits != nil || err != nil {
+			t.Fatalf("%s LookupSpendLimits with none stored = %v, %v; want nil, nil", name, limits, err)
+		}
+	}
+
+	putSigned(t, store, policy.KindSpend, spec)
+	limits, err := p.LookupSpendLimits(ctx, "acme")
+	if err != nil || limits == nil {
+		t.Fatalf("LookupSpendLimits = %v, %v; want the signed limits", limits, err)
+	}
+	if len(limits.Windows) != 1 || limits.Windows[0].Name != "daily" || limits.Windows[0].MaxTokens != 1000 {
+		t.Fatalf("LookupSpendLimits = %+v, want the daily window", limits)
+	}
+	if limits, err := unverified.LookupSpendLimits(ctx, "acme"); limits != nil || !errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("unverified LookupSpendLimits = %v, %v; want ErrUnverifiable", limits, err)
+	}
+
+	kv, err := r.Resolve(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	raw, err := json.Marshal(policy.SignedDocument{
+		Document: policy.Document{
+			Kind: policy.KindSpend, Name: DocumentName, Tenant: "acme", Version: 1, Spec: json.RawMessage(spec),
+		},
+		KeyID:     "test",
+		Signature: []byte("forged"),
+	})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if err := kv.Put(ctx, "policy/"+string(policy.KindSpend)+"/"+DocumentName, raw); err != nil {
+		t.Fatalf("kv.Put: %v", err)
+	}
+	if limits, err := p.LookupSpendLimits(ctx, "acme"); limits != nil || err == nil {
+		t.Fatalf("LookupSpendLimits of a forged document = %v, %v; want nil and an error", limits, err)
+	}
+
+	sentinel := errors.New("store unavailable")
+	r.err = sentinel
+	if _, err := p.LookupSpendLimits(ctx, "acme"); !errors.Is(err, sentinel) {
+		t.Fatalf("LookupSpendLimits error = %v, want the resolver's", err)
+	}
+}
+
 // TestDecideCommandThroughTheEngine pins the lifecycle kind's caller: the
 // tenant's signed document keeps a subset of the daemon's allowlist, and a
 // command the daemon allows but the document does not is refused.
