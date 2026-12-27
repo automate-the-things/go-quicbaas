@@ -114,8 +114,10 @@ func (e *BarrierInitializePINRefusedError) Error() string {
 }
 
 // refuseInitializePINs refuses an initialize that carries a PIN unless the
-// barrier was never initialized and no SO PIN is set. It fails closed: a nil
-// status response is a refusal, and a status error is returned.
+// barrier was never initialized and no SO PIN is set. The initialized flag or a
+// time means initialized: a sealed barrier reports the flag without the time.
+// It fails closed: a nil status response is a refusal, and a status error is
+// returned.
 func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPIN transport.Secret) error {
 	if len(soPIN) == 0 && len(userPIN) == 0 {
 		return nil
@@ -128,7 +130,7 @@ func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPI
 	if err != nil {
 		return err
 	}
-	if status == nil || status.InitializedAt != "" {
+	if status == nil || status.Initialized || status.InitializedAt != "" {
 		return refused
 	}
 	return nil
@@ -158,8 +160,8 @@ func (s *BarrierService) refuseStrategyMismatch(ctx context.Context, requested s
 	if err != nil {
 		return err
 	}
-	// A fresh barrier reports no strategy yet; the node's configured
-	// strategy is the one its first Initialize must match.
+	// A fresh or sealed barrier reports no strategy; the node's configured
+	// strategy is the one an Initialize must match.
 	configured := s.configuredStrategy
 	if status != nil && status.Strategy != "" {
 		configured = status.Strategy
@@ -191,7 +193,7 @@ type BarrierService struct {
 
 	// configuredStrategy is the node's configured barrier strategy.
 	// Initialize checks a request against it while the barrier reports no
-	// strategy yet (a fresh barrier). Empty leaves that check to the status.
+	// strategy (a fresh or sealed barrier). Empty leaves that check to the status.
 	configuredStrategy string
 
 	// initMu serializes the first-init checks (refuseInitializePINs,
