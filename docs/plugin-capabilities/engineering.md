@@ -97,8 +97,10 @@ of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
 | Egress, the ports the host listens on, mounts, devices, isolation class | Signed policy documents of the kinds `workload-network`, `mount` and `admission`, and the unit template's isolation class; default deny | the policy engine (`service-policy`), at its enforcement points |
 
 - A plugin has no call that writes a role, a grant or a delegation.
-- The plugin's permissions are ordinary permissions with the ordinary rate
-  limits and audit. Platform authorization is not a policy kind, and there is
+- The plugin's permissions are decided and audited as every other permission
+  is, with the ordinary rate limits. A role holds one only by a grant that
+  names its resource; a wildcard over every resource does not cover it
+  (go-qrdb `permission-namespaces`). Platform authorization is not a policy kind, and there is
   no second authorization engine.
 - An in-process plugin calls under its own service principal and is held to
   its grant in the same way.

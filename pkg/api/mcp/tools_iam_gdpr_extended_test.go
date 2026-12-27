@@ -128,7 +128,7 @@ func TestExecuteIAMGDPRExportStatus_Success(t *testing.T) {
 	require.True(t, ok)
 
 	// Check status
-	result, err := reg.executeIAMGDPRExportStatus(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMGDPRExportStatus(gdprCallerContext(50100), map[string]interface{}{
 		"export_id": exportID,
 	})
 	require.NoError(t, err)
@@ -273,7 +273,7 @@ func TestExecuteIAMGDPRDeletionStatus_Success(t *testing.T) {
 	require.True(t, ok)
 
 	// Check status
-	result, statusErr := reg.executeIAMGDPRDeletionStatus(context.Background(), map[string]interface{}{
+	result, statusErr := reg.executeIAMGDPRDeletionStatus(gdprCallerContext(50100), map[string]interface{}{
 		"deletion_id": delID,
 	})
 	require.NoError(t, statusErr)
