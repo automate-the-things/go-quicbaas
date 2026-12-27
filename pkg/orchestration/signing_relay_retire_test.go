@@ -67,7 +67,7 @@ func TestRemoteACPBackend_RetireKeepsAnAttachedSigningRelay(t *testing.T) {
 	reg := newDaemonRegistration()
 	reg.Capabilities = []string{"acp", fleetregistry.FleetNodeTraitSigningRelay}
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg, Backend: "acp", Logger: &agentTestLogger{}, ConnDialer: daemon.dialer(),
+		Registration: reg, Backend: "acp", Logger: &agentTestLogger{}, InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatal(err)
