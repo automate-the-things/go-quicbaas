@@ -17,6 +17,7 @@ package ha
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,273 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
+
+// mockRaftNode implements the RaftNode interface for testing.
+type mockRaftNode struct {
+	mu            sync.RWMutex
+	leaders       map[uint64]uint64 // shardID -> leaderID
+	nodeInfo      *interfaces.NodeHostInfo
+	closed        bool
+	addedNodes    map[uint64]map[uint64]string // shardID -> (nodeID -> address)
+	removedNodes  map[uint64]map[uint64]bool   // shardID -> (nodeID -> removed)
+	startedGroups map[uint64]bool
+	stoppedGroups map[uint64]bool
+	proposals     [][]byte
+	reads         []interface{}
+}
+
+func newMockRaftNode() *mockRaftNode {
+	return &mockRaftNode{
+		leaders:       make(map[uint64]uint64),
+		addedNodes:    make(map[uint64]map[uint64]string),
+		removedNodes:  make(map[uint64]map[uint64]bool),
+		startedGroups: make(map[uint64]bool),
+		stoppedGroups: make(map[uint64]bool),
+		proposals:     make([][]byte, 0),
+		reads:         make([]interface{}, 0),
+	}
+}
+
+func (m *mockRaftNode) GetLeaderID(shardID uint64) (uint64, bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	leaderID, ok := m.leaders[shardID]
+	if !ok {
+		return 0, false, errors.Newf(errors.ErrNotFound, "mockRaftNode.GetLeaderID", "shard %d not found", shardID)
+	}
+
+	return leaderID, leaderID != 0, nil
+}
+
+func (m *mockRaftNode) GetShardRaftState(shardID uint64) (uint64, uint64, error) {
+	return 0, 0, nil
+}
+
+func (m *mockRaftNode) setLeader(shardID, leaderID uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.leaders[shardID] = leaderID
+}
+
+func (m *mockRaftNode) SyncPropose(ctx context.Context, shardID uint64, data []byte) (interfaces.Result, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.closed {
+		return interfaces.Result{}, errors.Internal("mockRaftNode.SyncPropose", "node is closed")
+	}
+
+	m.proposals = append(m.proposals, data)
+	return interfaces.Result{}, nil
+}
+
+func (m *mockRaftNode) SyncRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.closed {
+		return nil, errors.Internal("mockRaftNode.SyncRead", "node is closed")
+	}
+
+	m.reads = append(m.reads, query)
+	return query, nil
+}
+
+func (m *mockRaftNode) GetNodeHostInfo(_ interfaces.NodeHostInfoOption) *interfaces.NodeHostInfo {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.nodeInfo
+}
+
+func (m *mockRaftNode) RequestAddNode(_ context.Context, shardID, nodeID uint64, address string, _ uint64) (interfaces.RequestState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.addedNodes[shardID] == nil {
+		m.addedNodes[shardID] = make(map[uint64]string)
+	}
+	m.addedNodes[shardID][nodeID] = address
+	return nil, nil
+}
+
+func (m *mockRaftNode) RequestRemoveNode(_ context.Context, shardID, nodeID uint64, _ uint64) (interfaces.RequestState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.removedNodes[shardID] == nil {
+		m.removedNodes[shardID] = make(map[uint64]bool)
+	}
+	m.removedNodes[shardID][nodeID] = true
+	return nil, nil
+}
+
+func (m *mockRaftNode) StartShard(_ map[uint64]string, _ bool, _ interfaces.CreateFunc, cfg interfaces.ShardConfig) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.startedGroups[cfg.ShardID] = true
+	return nil
+}
+
+func (m *mockRaftNode) StopShard(shardID uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stoppedGroups[shardID] = true
+	return nil
+}
+
+func (m *mockRaftNode) ReadWithConsistency(ctx context.Context, shardID uint64, query interface{}, opts interfaces.ReadOptions) (interface{}, error) {
+	return m.SyncRead(ctx, shardID, query)
+}
+
+func (m *mockRaftNode) ID() string          { return "mock-ha" }
+func (m *mockRaftNode) RaftAddress() string { return "" }
+func (m *mockRaftNode) ShardCount() int     { return 0 }
+func (m *mockRaftNode) HealthCheck() *interfaces.HealthStatus {
+	return &interfaces.HealthStatus{Status: "ok"}
+}
+func (m *mockRaftNode) Drain() error     { return nil }
+func (m *mockRaftNode) IsDraining() bool { return false }
+
+func (m *mockRaftNode) ProposeWithMode(ctx context.Context, shardID uint64, data []byte, _ interfaces.WriteMode) (interfaces.Result, error) {
+	return m.SyncPropose(ctx, shardID, data)
+}
+
+func (m *mockRaftNode) StaleRead(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+	return m.SyncRead(ctx, shardID, query)
+}
+
+func (m *mockRaftNode) RequestSnapshot(_ context.Context, _ uint64) (interfaces.RequestState, error) {
+	return nil, nil
+}
+
+func (m *mockRaftNode) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.closed = true
+	return nil
+}
+
+// mockLogger implements the Logger interface for testing.
+// The mutex is a pointer so it can be shared across derived loggers
+// created by WithField, WithFields, and WithError to prevent data races.
+type mockLogger struct {
+	mu     *sync.Mutex
+	logs   []string
+	fields map[string]interface{}
+	errors []error
+}
+
+func newMockLogger() *mockLogger {
+	return &mockLogger{
+		mu:     &sync.Mutex{},
+		logs:   make([]string, 0),
+		fields: make(map[string]interface{}),
+		errors: make([]error, 0),
+	}
+}
+
+func (m *mockLogger) Debug(msg string, args ...any) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs = append(m.logs, fmt.Sprintf("DEBUG: %s", msg))
+}
+
+func (m *mockLogger) Debugf(format string, args ...interface{}) {
+	m.Debug(fmt.Sprintf(format, args...))
+}
+
+func (m *mockLogger) Info(msg string, args ...any) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs = append(m.logs, fmt.Sprintf("INFO: %s", msg))
+}
+
+func (m *mockLogger) Infof(format string, args ...interface{}) {
+	m.Info(fmt.Sprintf(format, args...))
+}
+
+func (m *mockLogger) Warn(msg string, args ...any) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs = append(m.logs, fmt.Sprintf("WARN: %s", msg))
+}
+
+func (m *mockLogger) Warnf(format string, args ...interface{}) {
+	m.Warn(fmt.Sprintf(format, args...))
+}
+
+func (m *mockLogger) Error(msg string, args ...any) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs = append(m.logs, fmt.Sprintf("ERROR: %s", msg))
+}
+
+func (m *mockLogger) Errorf(format string, args ...interface{}) {
+	m.Error(fmt.Sprintf(format, args...))
+}
+
+func (m *mockLogger) Fatal(msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs = append(m.logs, fmt.Sprintf("FATAL: %s", msg))
+}
+
+func (m *mockLogger) Fatalf(format string, args ...interface{}) {
+	m.Fatal(fmt.Sprintf(format, args...))
+}
+
+func (m *mockLogger) WithField(key string, value interface{}) interfaces.Logger {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	newLogger := &mockLogger{
+		mu:     m.mu,
+		logs:   m.logs,
+		fields: make(map[string]interface{}),
+		errors: m.errors,
+	}
+	for k, v := range m.fields {
+		newLogger.fields[k] = v
+	}
+	newLogger.fields[key] = value
+	return newLogger
+}
+
+func (m *mockLogger) WithFields(fields map[string]interface{}) interfaces.Logger {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	newLogger := &mockLogger{
+		mu:     m.mu,
+		logs:   m.logs,
+		fields: make(map[string]interface{}),
+		errors: m.errors,
+	}
+	for k, v := range m.fields {
+		newLogger.fields[k] = v
+	}
+	for k, v := range fields {
+		newLogger.fields[k] = v
+	}
+	return newLogger
+}
+
+func (m *mockLogger) WithError(err error) interfaces.Logger {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	newLogger := &mockLogger{
+		mu:     m.mu,
+		logs:   m.logs,
+		fields: make(map[string]interface{}),
+		errors: append([]error{}, m.errors...),
+	}
+	for k, v := range m.fields {
+		newLogger.fields[k] = v
+	}
+	newLogger.errors = append(newLogger.errors, err)
+	return newLogger
+}
 
 // TestNewMultiDCManager tests the constructor with various configurations.
 func TestNewMultiDCManager(t *testing.T) {
