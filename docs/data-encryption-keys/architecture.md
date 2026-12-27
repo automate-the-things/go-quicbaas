@@ -5,18 +5,16 @@
 
 Encryption key management for data at rest.
 
-## Status
+## One served surface
 
-In progress (SPEC row `data-encryption-keys`, #1653). One DEK surface
-is served; the second implementation stays in the tree, reached by no
-transport and no Go SDK client, until the owner's word removes it:
+go-qrdb's keyring is the only DEK surface served. The path-addressed store
+stays in the tree, reached by no transport and no Go SDK client.
 
 - **go-qrdb's per-tenant keyring**, re-exported. go-qrdb owns it: key
-  generation, versions, wrapping under the barrier, tenant isolation and the
-  permission check.
-- **QuicBaaS's own path-addressed DEK store** (`pkg/service/kms.go`), a
-  parallel implementation held in process memory, with no persistence. It
-  is not described here; see [engineering.md](engineering.md).
+  generation, versions, wrapping, tenant isolation and the permission check.
+  See [go-qrdb's tenant DEK architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/tenant-dek/architecture.md).
+- **The path-addressed DEK store** (`pkg/service/kms.go`), held in process
+  memory with no persistence. See [engineering.md](engineering.md).
 
 ## Architecture
 
@@ -31,7 +29,8 @@ go-quicbaas
   │     ├── gRPC, Unix: the go-qrdb SDK client's DEK(), with the caller's bearer
   │     ├── embedded: the node's DEK servicer, bound to the caller's tenant
   │     └── REST, QUIC, MCP: a hop to go-qrdb's DEK service on the server
-  ├── pkg/server: serves go-qrdb's DEK servicer; refuses every call while sealed
+  ├── pkg/server: QRDBDEKServicer serves go-qrdb's DEK servicer and checks
+  │     the seal on every call
   └── cmd/quicbaas: quicbaas dek tenant status|rotate|retire|encrypt|decrypt|rewrap
 ```
 
@@ -89,8 +88,9 @@ go-qrdb (`pkg/dek`, at the pinned tag) keeps the keyring as one record in
 the tenant's own store, so it has the tenant's at-rest protection and
 replication with no second mechanism: a dedicated-isolation tenant's record
 is under the tenant's own barrier, a prefix tenant's under the system
-barrier, a sealed tenant's keyring is unreachable, and a deleted tenant's is
-destroyed with it. The keyring's keys are independent random keys, not the
+barrier, a sealed tenant's keyring is unreachable, and so is a deleted
+tenant's. A barrier configured with protection `none` stores the record in
+plaintext. The keyring's keys are independent random keys, not the
 barrier's epochs. It holds no key material between calls, so a rotation or
 retirement on one node is in force on every node at the next call.
 
@@ -104,13 +104,15 @@ retirement on one node is in force on every node at the next call.
 4. **AAD binding**: AAD given to encrypt must be given unchanged to decrypt
    and rewrap.
 5. **Bearer hops**: the REST and MCP clients never send the platform bearer
-   over a non-https hop or across a redirect to another origin; the data
-   verbs follow no redirect at all ([engineering.md](engineering.md)).
+   over a non-https hop or across a redirect to another host; the data
+   verbs, and rotate and retire on REST, follow no redirect at all
+   ([engineering.md](engineering.md)).
 
 ## See Also
 
 - [engineering.md](engineering.md) - the exported surface and the
   path-addressed store's contract
+- [api.md](api.md) - every capability on every transport
 - [user.md](user.md) - operator guide
 - [cli.md](cli.md) - `quicbaas dek` and `quicbaas dek tenant`
 - [go-sdk api.md](../go-sdk/api.md) - `DEKClient`

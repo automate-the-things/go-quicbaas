@@ -17,8 +17,15 @@ package transport
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"time"
 )
+
+// ErrStreamClosed reports that the server finished and closed the stream.
+// A subscription that receives it has ended cleanly. It is deliberately not
+// io.EOF: a reader that must see an explicit last chunk, such as an object
+// download, still treats a stream closed early as truncated.
+var ErrStreamClosed = errors.New("the server finished and closed the stream")
 
 // Transport is the interface for protocol-specific communication.
 type Transport interface {
