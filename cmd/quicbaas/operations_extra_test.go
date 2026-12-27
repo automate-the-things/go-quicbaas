@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 )
@@ -91,73 +92,127 @@ func TestInitializeCacheWarmerDependencies_Success(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// grpcBackupAdapter tests (all 5 methods at 0% coverage)
+// grpcBackupAdapter: each method calls a node (fakeBackupNode, in
+// factories_grpc_backup_test.go) and reports the node's answer.
 // --------------------------------------------------------------------------
 
 func TestGRPCBackupAdapter_CreateBackup(t *testing.T) {
-	adapter := &grpcBackupAdapter{client: nil}
+	ts := time.Date(2026, 12, 2, 8, 30, 0, 0, time.UTC)
+	node := &fakeBackupNode{createResp: &pb.CreateBackupResponse{
+		BackupId: "node-bk-1", Size: 4096, Duration: int64(2 * time.Second), Timestamp: ts.UnixNano(),
+	}}
+	client := startFakeBackupNode(t, node)
 	req := &BackupCreateRequest{
 		Name:       "test-backup",
 		BackupType: "full",
+		Tags:       map[string]string{"env": "test"},
 	}
 
-	resp, err := adapter.CreateBackup(context.Background(), req)
-	assert.NoError(t, err)
+	resp, err := client.CreateBackup(context.Background(), req)
+	require.NoError(t, err)
 	require.NotNil(t, resp)
+
+	reqs := node.created()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, pb.BackupType_BACKUP_TYPE_FULL, reqs[0].GetBackupType())
+	assert.Equal(t, pb.CompressionType_COMPRESSION_TYPE_UNSPECIFIED, reqs[0].GetCompression())
+	assert.Equal(t, pb.EncryptionType_ENCRYPTION_TYPE_UNSPECIFIED, reqs[0].GetEncryption())
+	assert.Equal(t, map[string]string{"env": "test"}, reqs[0].GetTags())
+
 	assert.True(t, resp.Success)
-	assert.Equal(t, "full", resp.Type)
+	assert.Equal(t, "node-bk-1", resp.BackupID)
+	assert.Equal(t, int64(4096), resp.Size)
+	assert.Equal(t, 2*time.Second, resp.Duration)
+	assert.True(t, ts.Equal(resp.Timestamp), "timestamp is the node's: %v", resp.Timestamp)
+	assert.Empty(t, resp.Compression, "the create response carries no compression")
+	assert.Empty(t, resp.Encryption, "the create response carries no encryption")
 }
 
 func TestGRPCBackupAdapter_ListBackups(t *testing.T) {
-	adapter := &grpcBackupAdapter{client: nil}
+	node := &fakeBackupNode{listResp: &pb.ListBackupsResponse{Backups: []*pb.BackupInfo{
+		{BackupId: "node-bk-2", BackupType: pb.BackupType_BACKUP_TYPE_FULL, Size: 99, NumShards: 3},
+	}}}
+	client := startFakeBackupNode(t, node)
 	req := &BackupListRequest{
+		Limit:       10,
 		StoragePath: "/tmp/backups",
 	}
 
-	resp, err := adapter.ListBackups(context.Background(), req)
+	resp, err := client.ListBackups(context.Background(), req)
 	assert.NoError(t, err)
 	require.NotNil(t, resp)
+	reqs := node.listed()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, int32(10), reqs[0].GetLimit())
 	assert.Equal(t, "/tmp/backups", resp.StoragePath)
-	assert.Equal(t, 0, resp.TotalCount)
+	assert.Equal(t, 1, resp.TotalCount)
+	require.Len(t, resp.Backups, 1)
+	assert.Equal(t, "node-bk-2", resp.Backups[0].ID)
+	assert.Equal(t, int64(99), resp.Backups[0].Size)
+	assert.Equal(t, 3, resp.Backups[0].NumShards)
 }
 
 func TestGRPCBackupAdapter_RestoreBackup(t *testing.T) {
-	adapter := &grpcBackupAdapter{client: nil}
+	ts := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	node := &fakeBackupNode{restoreResp: &pb.RestoreBackupResponse{
+		BackupId: "backup-123", KeysRestored: 42, Duration: int64(3 * time.Second), Timestamp: ts.UnixNano(),
+	}}
+	client := startFakeBackupNode(t, node)
 	req := &BackupRestoreRequest{
-		BackupID: "backup-123",
+		BackupID:       "backup-123",
+		VerifyChecksum: true,
 	}
 
-	resp, err := adapter.RestoreBackup(context.Background(), req)
+	resp, err := client.RestoreBackup(context.Background(), req)
 	assert.NoError(t, err)
 	require.NotNil(t, resp)
+	reqs := node.restored()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "backup-123", reqs[0].GetBackupId())
+	assert.True(t, reqs[0].GetVerifyChecksum())
+	assert.False(t, reqs[0].GetSkipExisting())
 	assert.True(t, resp.Success)
 	assert.Equal(t, "backup-123", resp.BackupID)
+	assert.Equal(t, int64(42), resp.KeysRestored)
+	assert.Equal(t, 3*time.Second, resp.Duration)
+	assert.True(t, ts.Equal(resp.Timestamp), "timestamp is the node's: %v", resp.Timestamp)
 }
 
 func TestGRPCBackupAdapter_DeleteBackup(t *testing.T) {
-	adapter := &grpcBackupAdapter{client: nil}
+	node := &fakeBackupNode{deleteResp: &pb.DeleteBackupResponse{Success: false}}
+	client := startFakeBackupNode(t, node)
 	req := &BackupDeleteRequest{
 		BackupID: "backup-456",
 	}
 
-	resp, err := adapter.DeleteBackup(context.Background(), req)
+	resp, err := client.DeleteBackup(context.Background(), req)
 	assert.NoError(t, err)
 	require.NotNil(t, resp)
-	assert.True(t, resp.Deleted)
+	reqs := node.deleted()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "backup-456", reqs[0].GetBackupId())
+	assert.False(t, resp.Deleted, "the node did not delete the backup")
 	assert.Equal(t, "backup-456", resp.BackupID)
 }
 
 func TestGRPCBackupAdapter_VerifyBackup(t *testing.T) {
-	adapter := &grpcBackupAdapter{client: nil}
+	node := &fakeBackupNode{verifyResp: &pb.VerifyBackupResponse{
+		Valid: false, ChecksumValid: false, Message: "checksum mismatch in shard 2",
+	}}
+	client := startFakeBackupNode(t, node)
 	req := &BackupVerifyRequest{
 		BackupID: "backup-789",
 	}
 
-	resp, err := adapter.VerifyBackup(context.Background(), req)
+	resp, err := client.VerifyBackup(context.Background(), req)
 	assert.NoError(t, err)
 	require.NotNil(t, resp)
-	assert.True(t, resp.Valid)
-	assert.True(t, resp.ChecksumValid)
+	reqs := node.verified()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "backup-789", reqs[0].GetBackupId())
+	assert.False(t, resp.Valid)
+	assert.False(t, resp.ChecksumValid)
+	assert.Equal(t, []string{"checksum mismatch in shard 2"}, resp.Issues)
 	assert.Equal(t, "backup-789", resp.BackupID)
 }
 

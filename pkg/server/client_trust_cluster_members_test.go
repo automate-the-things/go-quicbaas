@@ -37,9 +37,9 @@ func TestApplicationClientTrustPool_TrustsTheCurrentClusterMemberCAs(t *testing.
 	s, fake := nodeLinkTrustTestServer(t, config.ServerModeCluster)
 	fake.bundlePEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: local.cert.Raw})
 
-	// The cache counts as checked for the whole test, however slowly it runs,
-	// so reading the pool starts no refresh in the background: the only refresh
-	// is the one this test runs.
+	// Building the pool starts a background refresh when none ran within the
+	// refresh interval. The cache counts as checked for the whole test, however
+	// slowly it runs, so the only refresh is the one this test runs.
 	s.clusterClientCAs.mu.Lock()
 	s.clusterClientCAs.checked = time.Now().Add(time.Hour)
 	s.clusterClientCAs.mu.Unlock()
