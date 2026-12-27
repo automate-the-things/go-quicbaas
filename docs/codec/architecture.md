@@ -27,7 +27,7 @@ client ──(transport encoding)──▶ go-quicbaas API ──(Go values)─�
 
 ## What go-quicbaas does not have
 
-- No codec service, SDK client or CLI command (`api.md`, `cli.md`).
+- No codec service, SDK client or CLI command (`api.md`).
 - No `codec:` configuration block: `config.Config` has no `Codec` field and
   `sdk/go` exports no `CodecConfig`.
 - No codec negotiation on REST: no `Accept`-driven codec selection, no

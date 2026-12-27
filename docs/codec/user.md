@@ -23,7 +23,12 @@ Pick the transport, not a codec:
 ## Rendering CLI output
 
 `--output json` or `--output yaml` on a command selects how the CLI prints a
-result (`cli.md`). It does not change how anything is stored.
+result. It does not change how anything is stored. There is no `codec` command:
+
+```bash
+quicbaas data get users user1 --output json
+quicbaas iam user list --output yaml
+```
 
 ## Messaging payloads
 
