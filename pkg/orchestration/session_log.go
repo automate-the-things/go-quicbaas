@@ -436,6 +436,47 @@ func (m *MemorySessionEventLog) PutMeta(ctx context.Context, meta *SessionMeta) 
 	return nil
 }
 
+// sessionMetaUpdater is a SessionEventLog that changes a session's metadata in
+// one step with the read that decides the change.
+type sessionMetaUpdater interface {
+	// UpdateMeta stores what apply makes of the metadata, or nothing when
+	// apply answers false. It may ask apply more than once.
+	UpdateMeta(ctx context.Context, tenantID, sessionID string, apply func(*SessionMeta) bool) error
+}
+
+// updateSessionMeta changes a session's metadata, in one step on a log that
+// can. ErrSessionLogNotFound means the session has none.
+func updateSessionMeta(
+	ctx context.Context, log SessionEventLog, tenantID, sessionID string, apply func(*SessionMeta) bool) error {
+	if updater, ok := log.(sessionMetaUpdater); ok {
+		return updater.UpdateMeta(ctx, tenantID, sessionID, apply)
+	}
+	meta, err := log.GetMeta(ctx, tenantID, sessionID)
+	if err != nil {
+		return err
+	}
+	if !apply(meta) {
+		return nil
+	}
+	return log.PutMeta(ctx, meta)
+}
+
+// UpdateMeta implements sessionMetaUpdater.
+func (m *MemorySessionEventLog) UpdateMeta(
+	_ context.Context, tenantID, sessionID string, apply func(*SessionMeta) bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	meta, ok := m.meta[memKey(tenantID, sessionID)]
+	if !ok {
+		return ErrSessionLogNotFound
+	}
+	clone := *meta
+	if apply(&clone) {
+		m.meta[memKey(tenantID, sessionID)] = &clone
+	}
+	return nil
+}
+
 // GetMeta implements SessionEventLog.
 func (m *MemorySessionEventLog) GetMeta(ctx context.Context, tenantID, sessionID string) (*SessionMeta, error) {
 	m.mu.RLock()

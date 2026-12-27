@@ -540,6 +540,35 @@ func (l *KVSessionEventLog) PutMeta(ctx context.Context, meta *SessionMeta) erro
 	return l.kv.Put(ctx, l.metaKey(meta.TenantID, meta.SessionID), raw)
 }
 
+// UpdateMeta implements sessionMetaUpdater. Where the store can
+// compare-and-swap, the metadata is replaced only while it is still what apply
+// was asked about; on a loss it is read again and apply decides again.
+func (l *KVSessionEventLog) UpdateMeta(
+	ctx context.Context, tenantID, sessionID string, apply func(*SessionMeta) bool) error {
+	swapper, guarded := l.kv.(guardedSwapper)
+	for attempt := 0; attempt < maxMetaRollAttempts; attempt++ {
+		raw, meta, err := l.readMeta(ctx, tenantID, sessionID)
+		if err != nil {
+			return err
+		}
+		if !apply(meta) {
+			return nil
+		}
+		if !guarded {
+			return l.PutMeta(ctx, meta)
+		}
+		next, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		swapped, err := swapper.CompareAndSwap(ctx, l.metaKey(tenantID, sessionID), raw, next)
+		if err != nil || swapped {
+			return err
+		}
+	}
+	return &SessionLogError{Op: "update meta " + sessionID, Cause: ErrSessionLogGap}
+}
+
 // GetMeta implements SessionEventLog.
 func (l *KVSessionEventLog) GetMeta(ctx context.Context, tenantID, sessionID string) (*SessionMeta, error) {
 	raw, err := l.kv.Get(ctx, l.metaKey(tenantID, sessionID))
