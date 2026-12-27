@@ -33,7 +33,11 @@ errors, the symmetric algorithms and rotation per algorithm.
 | REST | HTTPS requests |
 | gRPC | The gRPC client of `pkg/api/grpc`, over TLS |
 | Unix socket | The same gRPC client over the socket of node 1 |
-| Embedded | In-process, only when `QUICBAAS_EMBEDDED_ENABLED` is `true` |
+
+With `QUICBAAS_EMBEDDED_ENABLED` set to `true` and the in-process server of
+`TestMain` up, an Embedded subtest is added. Its client has no implementation:
+the setup returns an error and the subtest fails. `make integration-test-kms`
+does not set the variable.
 
 The suite has no MCP test.
 
@@ -62,7 +66,7 @@ go test -v -tags 'integration quic' -run TestCLIKMS ./test/integration/kms/
 | `QUICBAAS_NODE2_URL` | `https://test-node2:8080` |
 | `QUICBAAS_NODE3_URL` | `https://test-node3:8080` |
 | `QUICBAAS_NODE1_UNIX` | `/var/run/quicbaas/node1.sock` |
-| `QUICBAAS_BINARY` | The `quicbaas` binary; without it the CLI tests look in the usual places |
+| `QUICBAAS_BINARY` | None: the CLI tests look in fixed places, then in `PATH`. A value that is not an executable file fails them |
 
 ## Adding an operation
 
