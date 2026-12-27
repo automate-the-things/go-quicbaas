@@ -27,10 +27,9 @@ import (
 // from wherever the code actually lives — here, the forge. `go build` in a
 // fresh container asks the public proxy for github.com/<owner>/<repo>, is told
 // it does not exist, and the whole verification fails before one line of the
-// worker's change compiles. Measured on go-quicbaas#53 (2026-09-21): three
-// review rounds of an identical dependency-resolution failure, escalated as if
-// the work were at fault. The first two factory projects never hit it because
-// neither depends on a private module.
+// worker's change compiles. Every review round then repeats the same
+// dependency-resolution failure, and the task escalates as if the work were at
+// fault.
 //
 // THE MECHANISM IS THE ONE THE HANDBOOK PRESCRIBES for containers
 // (dependency-resolution.md §6): GOPRIVATE for the owner's modules, so the

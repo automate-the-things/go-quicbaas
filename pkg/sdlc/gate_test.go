@@ -66,7 +66,7 @@ func TestEvaluateReviewGate_EveryRefusalInOrder(t *testing.T) {
 			Reviews: []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h1", 1)}}, GateBlockedInsufficientApprovals},
 		// A settled red outranks a missing approval: no reviewer is
 		// dispatched to a red head, so reporting the approval first would
-		// wait for a review that cannot come (go-quicbaas PR #971).
+		// wait for a review that cannot come.
 		"red pipeline before missing approvals": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Checks: []CheckRecord{green("build", "h"), {Name: "test", HeadSHA: "h", Status: CheckFailure}}}, GateBlockedChecksFailed},
 		"unfinished pipeline waits behind missing approvals": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
@@ -378,8 +378,8 @@ func TestChecksGreenForReview_ClearsOnlyOnAFinishedGreenPipeline(t *testing.T) {
 		"every check green": {[]ForgeCheckRun{done}, GateClear},
 		// A job the pipeline skipped is passed over: it neither blocks a
 		// green head nor stands in for one. go-quicbaas's Docker job is
-		// skipped on every pull request; read as unfinished, it held PR #970
-		// green and unreviewed for an hour (2026-09-21).
+		// skipped on every pull request; read as unfinished, it would hold
+		// a green one unreviewed.
 		"green and a skipped one": {[]ForgeCheckRun{done, skipped}, GateClear},
 		"only a skipped one":      {[]ForgeCheckRun{skipped}, GateBlockedNoChecks},
 		"skipped and a red one":   {[]ForgeCheckRun{skipped, failed}, GateBlockedChecksFailed},

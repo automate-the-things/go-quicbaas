@@ -29,13 +29,11 @@ import (
 //
 // EVERY WAY A TASK CAN STOP REACHES THE ISSUE THE SAME WAY.
 //
-// Until go-quicbaas#788 only the RUN's escalation did: the Blocked lifecycle
-// moment posted "This task needs the owner" and moved the label, and every
-// other ending — the attempt budget spent, three environment faults in a row,
-// a node that died with nothing left to try, an operator's own park — wrote
-// nothing at all. The measured cost was a forge issue carrying
-// `factory:in-progress` and no comment two hours after the engine had given
-// up on it, which reads from the owner's side as work in progress.
+// An ending that wrote nothing — the attempt budget spent, repeated environment
+// faults, a node that died with nothing left to try, an operator's own park —
+// would leave the forge issue carrying `factory:in-progress` and no comment
+// after the engine had given up on it, which reads from the owner's side as
+// work in progress (go-quicbaas#788).
 //
 // So there is ONE table. It names every member of orchestration's closed
 // conclusion vocabulary, the comment each posts, the label each leaves and
@@ -207,10 +205,9 @@ var outcomeSpecs = map[OutcomeKind]outcomeSpec{
 		// THE TRIGGER, NOT NOTHING. A readmitted task is queued work, and the
 		// trigger label is the display state of queued work: it says the
 		// factory owns the issue, and triage never re-judges a triggered one.
-		// This row used to clear every owned label, so a ruling that handed
-		// the trigger back (AttentionService.handBack) had it stripped again
-		// the same second, and a queued task's issue carried no state label
-		// at all until dispatch (X11, go-luks2#211, 2026-09-25). The next
+		// Clearing every owned label here would strip the trigger that a ruling
+		// has just handed back (AttentionService.handBack), and a queued task's
+		// issue would carry no state label at all until dispatch. The next
 		// attempt's Prepare moves it to in progress, exactly as first ingest.
 		labelKey:  TriggerLabelKey,
 		terminal:  false,
@@ -502,8 +499,8 @@ var _ orchestration.TaskConclusionObserver = (*Hooks)(nil)
 //
 // IT IS NOT A LIFECYCLE MOMENT. The moments belong to a job and need a live
 // JobContext; this fires after the run has returned, and on the reaper's
-// goroutine when the node that held the run is gone — the two places
-// go-quicbaas#788 measured a task stopping with nothing written to the forge.
+// goroutine when the node that held the run is gone. In both places a task
+// would otherwise stop with nothing written to the forge (go-quicbaas#788).
 //
 // A TASK THIS MODULE DID NOT ADOPT IS NOT ITS BUSINESS, and the cheap,
 // definitive test is the task's own provenance: no forge_issue source, nothing
