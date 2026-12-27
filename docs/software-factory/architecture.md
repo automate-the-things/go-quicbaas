@@ -67,7 +67,8 @@ above it.
 The provider axis reads each pooled account's sliding windows
 ([spend limits](../accounts/architecture.md#spend-limits)) and the
 `AvailableAt` cooldown a provider refusal wrote. A project whose whole pool is
-spent is **deferred** with a `RetryAt`.
+spent is **deferred** with a `RetryAt`. When the pool's accounts limit their
+sessions, the free session slots also cap what the project may start.
 
 The spend axis (`admission_spend.go`) reads the tenant's windows first, because
 they stop every project the tenant owns, then the project's. A spent window
@@ -205,7 +206,7 @@ first. The first one that fails decides:
 |---|---|
 | open, and carrying the trigger label | `not_triggered`: skip |
 | not held by the `task:blocked` label | `held`: skip |
-| acceptance criteria present (opt-in) | `no_acceptance_criteria`: refuse |
+| acceptance criteria present (opt-in) | `no_acceptance_criteria`: not adopted |
 | not already owned by a live session | `owned`: skip |
 | not already closed by a pull request | `closed_by_pull_request`: skip |
 | declared dependencies satisfied | `park` or `refuse` |
@@ -266,8 +267,9 @@ A dependency-blocked issue is adopted **as a parked Task**, created blocked in
 one write (`TaskSourceSpec.Park` → `CreateTaskRequest.Park`). It holds no
 session, no container and no lease. `UnblockSweeper` examines its typed
 `UnblockCondition` at boot and every `sdlc.unblock_sweep_interval` (default
-`10m`), and readmits the Task when the condition clears, which also removes the
-issue's `factory:blocked` label.
+`10m`), and readmits the Task when the condition clears, unless the Task has
+spent its attempt budget or the issue carries the `task:blocked` hold.
+Readmission also removes the issue's `factory:blocked` label.
 
 A park whose reason carries **no** `unblock[kind=…]` condition is readmitted by
 the sweep only when it is a `needs_info` or `escalated` park and an owner has
@@ -279,8 +281,8 @@ condition the sweep cannot decide is left where it is.
 The dependency walk keeps the current path, which detects a cycle, and a
 **visited set**, so an issue that two others depend on is read once and is not
 refused as a cycle. A **depth bound** (`max_dependency_depth`) refuses a longer
-chain instead of calling it satisfied. A cycle and a chain that is too long both
-refuse the issue with `TaskBlockKindNeedsInfo`, because a person must edit an
+chain instead of calling it satisfied. A cycle, a chain that is too long and a
+malformed declaration all refuse the issue with `TaskBlockKindNeedsInfo`, because a person must edit an
 issue to clear it.
 
 ## Workspace storage tiers
