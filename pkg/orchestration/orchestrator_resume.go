@@ -452,8 +452,8 @@ func (s *agentServiceImpl) resumeSession(
 		Spawn:      spawn,
 		Transcript: transcript,
 	})
-	// A node that already runs the session took an earlier resume whose answer
-	// did not arrive. The process is there, so the prompt goes to it.
+	// A node that already runs the session and has no resume to answer with
+	// never lost it. The process is there, so the prompt goes to it.
 	var live *SessionAlreadyLiveError
 	if !mem.BackendLocal && errors.As(err, &live) {
 		result, err = &ResumeResult{}, nil

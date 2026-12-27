@@ -292,9 +292,9 @@ func TestPromptSession_AFailedNodeResumeIsTriedAgain(t *testing.T) {
 	}
 }
 
-// TestPromptSession_ASessionTheNodeAlreadyRunsIsPrompted: the answer to an
-// earlier resume was lost, so the node refuses the second as already live. The
-// prompt goes to the process that is there.
+// TestPromptSession_ASessionTheNodeAlreadyRunsIsPrompted: a node that holds
+// the session and resumed nothing refuses a resume as already live. The prompt
+// goes to the process that is there.
 func TestPromptSession_ASessionTheNodeAlreadyRunsIsPrompted(t *testing.T) {
 	t.Parallel()
 	h, sessionID := nodeSession(t, true)

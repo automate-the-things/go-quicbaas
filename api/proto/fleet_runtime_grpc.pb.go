@@ -109,8 +109,10 @@ type FleetRuntimeClient interface {
 	// ResumeSession starts a new agent process for a persistent session whose
 	// process a restart of this daemon ended, under the ID the session already
 	// has. The caller is authorized as for Spawn, and the spawn configuration
-	// passes every check a new session's does. The daemon refuses a session it
-	// still holds with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
+	// passes every check a new session's does. One resume of a session runs at
+	// a time: a second call waits for it, and a repeated call gets the same
+	// answer. The daemon refuses a session it holds without having resumed it
+	// with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
 	// A daemon that predates this call answers UNIMPLEMENTED.
 	ResumeSession(ctx context.Context, in *ResumeSessionRequest, opts ...grpc.CallOption) (*ResumeSessionResponse, error)
 }
@@ -333,8 +335,10 @@ type FleetRuntimeServer interface {
 	// ResumeSession starts a new agent process for a persistent session whose
 	// process a restart of this daemon ended, under the ID the session already
 	// has. The caller is authorized as for Spawn, and the spawn configuration
-	// passes every check a new session's does. The daemon refuses a session it
-	// still holds with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
+	// passes every check a new session's does. One resume of a session runs at
+	// a time: a second call waits for it, and a repeated call gets the same
+	// answer. The daemon refuses a session it holds without having resumed it
+	// with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
 	// A daemon that predates this call answers UNIMPLEMENTED.
 	ResumeSession(context.Context, *ResumeSessionRequest) (*ResumeSessionResponse, error)
 }

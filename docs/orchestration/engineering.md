@@ -1689,7 +1689,9 @@ spawned with; a prompt that names another one is refused as invalid.
 | --- | --- |
 | The node's backend cannot resume, or the node runs a version without the call | `ErrSessionResumeUnsupported`, with a message that names the restart. The session stays `resumable`, so an upgraded node resumes it |
 | The node is not reached, is draining or does not answer in time | `ErrSessionResumeFailed`. The session stays `resumable` |
-| The node already runs the session, because an earlier answer was lost | The prompt goes to the running process |
+| Another resume of the session is at work on the node | The second waits for it and gets the same answer |
+| The node resumed the session, but its answer was lost | The next prompt gets the first answer again, with the container and the credential grant, and goes to the running process |
+| The node still runs the session and never resumed it | The prompt goes to the running process |
 | The node refuses or fails the resume | `ErrSessionResumeFailed`, recorded as for a local session. The next prompt tries again |
 
 Each prompt the control plane sends to a node carries the sequence of the last

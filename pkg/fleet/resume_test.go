@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -118,13 +119,119 @@ func TestResumeSession_CrossesTheRemoteBoundary(t *testing.T) {
 		t.Errorf("session = %+v, want what the node reported", session)
 	}
 
-	// The node runs the session now, so a second resume starts nothing.
-	_, err = remote.Resume(context.Background(), request)
-	var live *orchestration.SessionAlreadyLiveError
-	if !errors.As(err, &live) || len(backend.asked) != 1 {
-		t.Errorf("second resume = %v after %d starts, want *SessionAlreadyLiveError and 1", err, len(backend.asked))
+	// The node runs the session now, so a second resume starts nothing and
+	// gets what the first one got.
+	again, err := remote.Resume(context.Background(), request)
+	if err != nil || len(backend.asked) != 1 {
+		t.Fatalf("second resume = %v after %d starts, want the first result and 1", err, len(backend.asked))
+	}
+	if again.Mode != result.Mode || again.ReplayedTurns != 2 || again.OmittedTurns != 3 ||
+		!reflect.DeepEqual(again.Session, result.Session) {
+		t.Errorf("second resume = %+v (session %+v), want %+v (session %+v)",
+			again, again.Session, result, result.Session)
 	}
 }
+
+// slowResumingBackend holds each resume until release closes, and says when
+// one arrived.
+type slowResumingBackend struct {
+	*resumingBackend
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (b *slowResumingBackend) Resume(
+	ctx context.Context, req *orchestration.ResumeRequest) (*orchestration.ResumeResult, error) {
+	b.arrived <- struct{}{}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return b.resumingBackend.Resume(ctx, req)
+}
+
+func slowResumeRuntime(t *testing.T) (*Runtime, *slowResumingBackend) {
+	t.Helper()
+	backend := &slowResumingBackend{resumingBackend: &resumingBackend{spawnBackend: &spawnBackend{}},
+		arrived: make(chan struct{}, 4), release: make(chan struct{})}
+	rt, err := NewRuntime(RuntimeConfig{
+		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
+		SandboxPolicy: orchestration.SandboxPolicyOptIn, MountPolicy: &orchestration.MountPolicy{},
+		Logger: newTestLogger(t),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	return rt, backend
+}
+
+type resumeAnswer struct {
+	result *orchestration.ResumeResult
+	err    error
+}
+
+func resumeInBackground(ctx context.Context, rt *Runtime, tenantID string) <-chan resumeAnswer {
+	out := make(chan resumeAnswer, 1)
+	go func() {
+		result, err := rt.Resume(ctx, tenantID, "acp", &orchestration.ResumeRequest{
+			SessionID: "ses-1", Spawn: &orchestration.SpawnRequest{Persistent: true}, Transcript: resumeTranscript()})
+		out <- resumeAnswer{result, err}
+	}()
+	return out
+}
+
+// TestResume_ASecondCallerGetsTheResultOfTheFirst: a resume that arrives while
+// one is at work waits for it, starts nothing and gets the same result. One of
+// another tenant learns nothing of it, and one whose time ends first says so.
+func TestResume_ASecondCallerGetsTheResultOfTheFirst(t *testing.T) {
+	t.Parallel()
+	rt, backend := slowResumeRuntime(t)
+	first := resumeInBackground(context.Background(), rt, "tenant-a")
+	<-backend.arrived
+
+	var notFound *orchestration.SessionNotFoundError
+	if other := <-resumeInBackground(context.Background(), rt, "tenant-b"); !errors.As(other.err, &notFound) {
+		t.Errorf("resume by another tenant = %v, want *SessionNotFoundError", other.err)
+	}
+	short, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if late := <-resumeInBackground(short, rt, "tenant-a"); !errors.Is(late.err, context.DeadlineExceeded) {
+		t.Errorf("resume that ran out of time = %v, want context.DeadlineExceeded", late.err)
+	}
+
+	second := resumeInBackground(context.Background(), rt, "tenant-a")
+	select {
+	case early := <-second:
+		t.Fatalf("the second resume answered %+v while the first was at work", early)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(backend.release)
+	one, two := <-first, <-second
+	if one.err != nil || two.err != nil || two.result != one.result || len(backend.asked) != 1 {
+		t.Fatalf("first = %+v, second = %+v after %d starts, want one result and one start", one, two, len(backend.asked))
+	}
+}
+
+// TestResume_ASecondCallerTriesWhenTheFirstFailed: a first caller that goes
+// away does not take the second one's resume with it.
+func TestResume_ASecondCallerTriesWhenTheFirstFailed(t *testing.T) {
+	t.Parallel()
+	rt, backend := slowResumeRuntime(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	first := resumeInBackground(ctx, rt, "tenant-a")
+	<-backend.arrived
+	second := resumeInBackground(context.Background(), rt, "tenant-a")
+	cancel()
+	if gone := <-first; !errors.Is(gone.err, context.Canceled) {
+		t.Fatalf("first resume = %v, want context.Canceled", gone.err)
+	}
+	close(backend.release)
+	if two := <-second; two.err != nil || two.result == nil || two.result.Session.CredentialLeaseID != "lease-2" {
+		t.Fatalf("second resume = %+v, want its own result", two)
+	}
+}
+
 
 // TestResumeSession_ABackendThatCannotIsUnsupported: the typed error carries
 // the reason, whether the backend has no Resume or refuses this session.
