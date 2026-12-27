@@ -2863,11 +2863,7 @@ func (c *clusterService) ClusterStatus(ctx context.Context, req *ClusterStatusRe
 	}
 	topology, err := client.Admin().GetTopology(ctx)
 	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.ClusterStatus",
-			Err:  err,
-		}
+		return nil, qrdbFailure("service.ClusterStatus", err)
 	}
 
 	if topology != nil {
@@ -2931,11 +2927,7 @@ func (c *clusterService) GetLeader(ctx context.Context, req *GetLeaderRequest) (
 	}
 	state, err := client.Admin().GetShardState(ctx, req.ShardID)
 	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.GetLeader",
-			Err:  err,
-		}
+		return nil, qrdbFailure("service.GetLeader", err)
 	}
 	return &GetLeaderResponse{
 		ShardID:  req.ShardID,
