@@ -220,9 +220,15 @@ type ConversationState struct {
 	OperatorTenant    string           `json:"operator_tenant,omitempty"`
 	Verbosity         VerbosityPrefs   `json:"verbosity"`
 	// LastDeliveredSeq is the highest session-event sequence number that
-	// has been successfully forwarded to this conversation. Used for
-	// exactly-once delivery on restart.
+	// has been successfully forwarded to this conversation, counted in the
+	// session LastDeliveredSessionID. Used for exactly-once delivery on
+	// restart and when the session is attached again.
 	LastDeliveredSeq uint64 `json:"last_delivered_seq"`
+	// LastDeliveredSessionID is the session LastDeliveredSeq belongs to: each
+	// session numbers its events from the start. Empty in records written
+	// before the field existed; the sequence then belongs to the attached
+	// session.
+	LastDeliveredSessionID string `json:"last_delivered_session_id,omitempty"`
 	// RollingMsgTimestamp is the Signal timestamp of the in-progress
 	// assistant message being coalesced via Edit. Zero means no rolling
 	// message active.

@@ -490,7 +490,7 @@ func (b *OrchestratorBot) forwardLoop(ctx context.Context, sessionID string, ch 
 					)
 					continue
 				}
-				if err := b.manager.AdvanceWatermark(conv.ConversationID, env.Sequence); err != nil {
+				if err := b.manager.advanceSessionWatermark(conv.ConversationID, sessionID, env.Sequence); err != nil {
 					b.logger.WithError(err).Warn("signalbridge: watermark advance failed",
 						"conversation_id", conv.ConversationID,
 					)
