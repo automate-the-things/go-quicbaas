@@ -217,11 +217,14 @@ Shamir init, rekey and recovery-key generation return counts only. Each share is
 
 **Barrier status fields:**
 - `sealed` - Whether the barrier is currently sealed
+- `initialized` - Whether the barrier was ever initialized; also given while it is sealed
 - `strategy` - The sealing strategy protecting the root key (for example `shamir`, `software`, `tpm2`, `pkcs11`)
 - `hardware_backed` - Whether the strategy uses dedicated cryptographic hardware
 - `initialized_at` - When the barrier was first initialized
 - `shamir_threshold` - Shares required to unseal (Shamir strategy only, otherwise omitted)
 - `shamir_total` - Shares minted at initialization or the last rekey (Shamir strategy only, otherwise omitted)
+
+While the barrier is sealed the answer gives only `sealed` and `initialized`. `strategy` is empty, `hardware_backed` is `false`, and `initialized_at` and the share counts are left out until it is unsealed.
 
 ---
 

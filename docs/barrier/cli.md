@@ -33,8 +33,6 @@ quicbaas barrier init           --barrier-strategy <none|passphrase|shamir>
                                 [--user-pin-file <path>|-]    (optional; both PINs or neither)
 quicbaas barrier unseal         --passphrase-stdin | --passphrase <pp>
                                                               (passphrase / single-secret only)
-quicbaas barrier unseal-shares  --share <s1> [--share <s2> ...]
-                                | --shares-file <path>        ('-' = stdin)
 quicbaas barrier seal           [--so-pin-stdin]              (SO PIN; required with a PIN backend -- #946)
                                 [-y | --assume-yes]           (pair with --so-pin-stdin)
 quicbaas barrier rekey          --threshold N --total M       (paired; required by the server;
@@ -47,6 +45,10 @@ quicbaas barrier recovery recover
                                 --share <s1> [--share <s2> ...]
                                 | --shares-file <path>        ('-' = stdin)
 ```
+
+**Shamir unseal.** No verb takes the shares of a Shamir barrier. Each holder
+submits their own share with `POST /v1/barrier/quorum/begin` and
+`POST /v1/barrier/quorum/submit` (see [api.md](api.md#holder-quorum)).
 
 > **Enable-encryption.** Migrating an unencrypted barrier to a keyed strategy
 > after the fact is exposed over the REST/gRPC/QUIC/MCP transports (system
@@ -166,12 +168,12 @@ CLI-side validation lives in `runBarrierInitCmd` / `runBarrierRekeyCmd` ([`cmd/q
 | `--so-pin` or `--user-pin` (a PIN on argv) | every barrier verb | `unknown flag` (#226) |
 | `--threshold` / `--total` not paired | `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
 | `--threshold < 2` or `--total < --threshold` | `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
-| One of `--share` / `--shares-file` not supplied | `unseal-shares`, `root-token`, `recovery recover` | `BarrierShareInputError` |
-| Both `--share` and `--shares-file` supplied | `unseal-shares`, `root-token`, `recovery recover` | `BarrierShareInputError` |
-| `--shares-file` unreadable | `unseal-shares`, `root-token`, `recovery recover` | `BarrierSharesFileError` |
-| `--shares-file` empty | `unseal-shares`, `root-token`, `recovery recover` | `BarrierSharesFileEmptyError` |
+| One of `--share` / `--shares-file` not supplied | `root-token`, `recovery recover` | `BarrierShareInputError` |
+| Both `--share` and `--shares-file` supplied | `root-token`, `recovery recover` | `BarrierShareInputError` |
+| `--shares-file` unreadable | `root-token`, `recovery recover` | `BarrierSharesFileError` |
+| `--shares-file` empty | `root-token`, `recovery recover` | `BarrierSharesFileEmptyError` |
 
-All four carry an `Op` naming the verb the operator actually ran. The three
+All four carry an `Op` naming the verb the operator actually ran. The two
 quorum verbs share `resolveUnsealShares` / `readSharesFile`, so an error that
 hard-coded one verb's name would send an operator off to debug a command they
 had not invoked ([#227](https://github.com/jeremyhahn/go-quicbaas/issues/227)).
@@ -271,8 +273,8 @@ MCP, and holds for the CLI's own handling of the passphrase in every case.
 
 **Still on argv.** `--share` remains argv-capable and carries the same
 exposure, and shares are still held as plain Go strings ([#237](https://github.com/jeremyhahn/go-quicbaas/issues/237)).
-All three verbs that collect a share **quorum** — `barrier unseal-shares`,
-`barrier root-token` and `barrier recovery recover` — offer `--shares-file -`
+Both verbs that collect a share **quorum** — `barrier root-token` and
+`barrier recovery recover` — offer `--shares-file -`
 as the way off argv; `recovery recover` was the odd one out until
 [#227](https://github.com/jeremyhahn/go-quicbaas/issues/227). Since
 [#226](https://github.com/jeremyhahn/go-quicbaas/issues/226) every verb that
@@ -318,14 +320,13 @@ quicbaasd init --data-dir /var/lib/quicbaas \
 
 # Share-free: shares are sealed to enrolled Security Officers; each
 # officer claims their share via the share-claim flow. No share
-# material is printed or crosses the wire. Later:
-
-quicbaas barrier unseal-shares --share aaa --share bbb --share ccc
-# or
-quicbaas barrier unseal-shares --shares-file /etc/quicbaas/shares.txt
-# or
-cat shares.txt | quicbaas barrier unseal-shares --shares-file -
+# material is printed or crosses the wire.
 ```
+
+To unseal later, each officer asks for a challenge with
+`POST /v1/barrier/quorum/begin` and submits their share with
+`POST /v1/barrier/quorum/submit`, both with `op` set to `unseal`. The barrier
+opens when the threshold is met.
 
 ### None strategy (dev / test only)
 
@@ -455,7 +456,7 @@ consistent with every other quicbaas verb.
 
 | Transport | Endpoint / RPC family |
 |-----------|----------------------|
-| REST | `POST /api/v1/barrier/{status,init,unseal,unseal-shares,seal,rekey,recovery-generate,recovery-recover}` |
+| REST | `POST /api/v1/barrier/{status,init,unseal,seal,rekey,recovery-generate,recovery-recover}`; a holder's share: `POST /v1/barrier/quorum/{begin,submit}` |
 | gRPC | `quicbaas.v1.BarrierService` |
 | QUIC | Native quicbaas barrier handler |
 | MCP | `quicbaas.barrier.*` tools |
@@ -493,7 +494,7 @@ maps each former `seal` verb to its `barrier` verb in
 |------------------------|--------------------------|
 | `quicbaas seal status` | `quicbaas barrier status` |
 | `quicbaas seal init --shares N --threshold M` | `quicbaas barrier init` (single passphrase) or `quicbaasd init --barrier-strategy shamir --shares N --threshold M` (the `barrier init-shamir` verb was removed, #1830) |
-| `quicbaas seal unseal --share <s>` | `quicbaas barrier unseal --share <s>` (or `--secret` for password-based) |
+| `quicbaas seal unseal --share <s>` | `POST /v1/barrier/quorum/begin` and `POST /v1/barrier/quorum/submit`, per holder (no CLI verb); `quicbaas barrier unseal --passphrase-stdin` for a passphrase barrier |
 | `quicbaas seal seal` | `quicbaas barrier seal` |
 | `quicbaas seal rekey --shares N --threshold M` | `quicbaas barrier rekey --total N --threshold M` |
 
