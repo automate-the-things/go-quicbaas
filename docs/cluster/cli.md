@@ -1,319 +1,122 @@
 # Cluster — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/cluster/`.
 
-Cluster management commands for monitoring QuicBaaS cluster nodes.
+The verbs `quicbaas cluster`, `node`, `rebalance` and `upgrade`. All use the
+global connection flags: `--address`, `--transport` (`grpc`, `rest`, `quic`,
+`unix`, `mcp`, `embedded`), `--timeout` (default `30s`), `--tls`, `--tls-ca`,
+`--tls-cert`, `--tls-key`.
 
-## Commands
+| Verb | What it does today |
+|---|---|
+| `cluster status` | Reads one shard's members and leader from the server. |
+| `node add`, `remove`, `replace`, `list` | Work on an empty list inside the CLI process. They never contact a server and change no cluster. |
+| `rebalance start` | Plans a rebalance and runs the plan through go-qrdb. |
+| `rebalance plan` | Shows the plan. Nothing moves. |
+| `rebalance status` | Shows how evenly the shards are spread. |
+| `upgrade start`, `status` | Record and read a job. No node is upgraded. |
 
-### status
+To change Raft membership, use the REST, gRPC, MCP or SDK call: see
+[user.md](user.md).
 
-Show cluster status and node information.
+## quicbaas cluster status
+
+Shows the members and the leader of one shard.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--shard` | uint64 | `1` | The shard to read; `1` is the system shard. |
+| `--output` | string | `table` | `table` or `json`. |
+
+The table shows the shard, its leader, and each replica's ID, address and role.
+Node health is not reported. The JSON fields are `shard_id`, `shard_present`,
+`leader_id`, `has_leader` and `members` (`replica_id`, `address`, `leader`).
+
+A node without Raft (`quicbaasd start`) has no system shard: the command says so,
+sets `shard_present` to `false` and exits 0. Any other shard the node does not
+have is an error.
 
 ```bash
-quicbaas cluster status
+quicbaas cluster status --address kms.example.com:9443
+quicbaas cluster status --address kms.example.com:9443 --shard 2 --output json --timeout 10s
 ```
-
-#### Flags
-- `--address string`: QuicBaaS server address (default: "localhost:50051")
-- `--timeout duration`: Request timeout (default: 10s)
-- `--output string`: Output format (json, table) (default: "table")
-- `--shard uint`: Shard to show (default: 1, the system shard)
-
-#### Examples
-
-```bash
-# Show cluster status
-quicbaas cluster status
-
-# Show cluster status for specific server
-quicbaas cluster status --address localhost:50051
-
-# Show status as JSON
-quicbaas cluster status --output json
-
-# Show status with custom timeout
-quicbaas cluster status --timeout 30s
-
-# Show another shard as JSON
-quicbaas cluster status --shard 2 --output json
-```
-
-## Output
-
-The command shows one shard: its number, its leader (or none), and each
-replica's ID, address and role (leader or follower).
-
-With `--output json` the fields are `shard_id`, `shard_present`, `leader_id`,
-`has_leader` and `members`; each member has `replica_id`, `address` and
-`leader`.
-
-A node that runs without Raft (`quicbaasd start`) has no system shard. The
-command then exits 0, says that the shard is absent, and lists no leader and
-no replicas; in JSON, `shard_present` is false. Any other shard the node does
-not have is an error.
-
-The command does not report health.
-
-
----
 
 ## quicbaas node
 
-Node management operations for cluster nodes.
+These verbs keep their nodes in the memory of one CLI process, so nothing
+survives from one command to the next.
 
-### Overview
+| Command | Result |
+|---|---|
+| `quicbaas node add <node-id> <address>` | Prints success; no cluster changes. |
+| `quicbaas node remove <node-id>` | Fails: the node is not found. |
+| `quicbaas node replace <old-id> <new-id> <address>` | Prints success; no cluster changes. |
+| `quicbaas node list` | Prints an empty list. |
 
-Commands for managing cluster nodes with automatic data evacuation and health checking.
-
-### Commands
-
-#### add
-
-Add a new node to the cluster.
-
-```bash
-quicbaas node add <node-id> <address>
-```
-
-##### Flags
-- `--health-check-interval duration`: Health check interval (default: 30s)
-- `--health-check-timeout duration`: Health check timeout (default: 5s)
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
+| Flag | Verbs | Type | Default |
+|---|---|---|---|
+| `--health-check-interval` | `add` | duration | `30s` |
+| `--health-check-timeout` | `add` | duration | `5s` |
+| `--evacuation-timeout` | `remove`, `replace` | duration | `30m` |
+| `--verify-data` | `remove`, `replace` | bool | `true` |
+| `--auto-replace` | `replace` | bool | `false` |
+| `--output` | all | string | `table` (`table` or `json`) |
 
 ```bash
-# Add a new node
-quicbaas node add node-4 10.0.0.4:50051
-
-# Add node with custom health check settings
-quicbaas node add node-4 10.0.0.4:50051 \
-  --health-check-interval 30s \
-  --health-check-timeout 10s
-```
-
-#### remove
-
-Remove a node from the cluster safely with data evacuation.
-
-```bash
-quicbaas node remove <node-id>
-```
-
-##### Flags
-- `--evacuation-timeout duration`: Evacuation timeout (default: 30m)
-- `--verify-data`: Verify data after evacuation (default: true)
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
-
-```bash
-# Remove a node
-quicbaas node remove node-3
-
-# Remove node without data verification
-quicbaas node remove node-3 --verify-data=false
-
-# Remove node with custom evacuation timeout
-quicbaas node remove node-3 --evacuation-timeout 60m
-```
-
-#### replace
-
-Replace a failed or degraded node with a new node.
-
-```bash
-quicbaas node replace <old-id> <new-id> <address>
-```
-
-##### Flags
-- `--evacuation-timeout duration`: Evacuation timeout (default: 30m)
-- `--verify-data`: Verify data after evacuation (default: true)
-- `--auto-replace`: Enable automatic replacement on future failures
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
-
-```bash
-# Replace a failed node
-quicbaas node replace node-2 node-5 10.0.0.5:50051
-
-# Replace node with custom settings
-quicbaas node replace node-2 node-5 10.0.0.5:50051 \
-  --verify-data \
-  --evacuation-timeout 45m
-
-# Replace node with auto-replacement enabled
-quicbaas node replace node-2 node-5 10.0.0.5:50051 \
-  --auto-replace
-```
-
-#### list
-
-List all nodes in the cluster with their current status.
-
-```bash
-quicbaas node list
-```
-
-##### Flags
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
-
-```bash
-# List all nodes
-quicbaas node list
-
-# List nodes with JSON output
 quicbaas node list --output json
 ```
 
-### Node Replacement Process
-
-1. **Add New Node**: New node joins the cluster
-2. **Health Check**: Wait for new node to become healthy
-3. **Data Evacuation**: Move data from old node (if accessible)
-4. **Verification**: Verify data integrity (if enabled)
-5. **Remove Old Node**: Remove old node from cluster
-6. **Completion**: Generate replacement report
-
-### Node States
-
-- **Healthy**: Node is operational and responding to health checks
-- **Degraded**: Node is experiencing issues but still functional
-- **Failed**: Node is not responding to health checks
-- **Evacuating**: Node is being drained of data
-- **Removed**: Node has been removed from the cluster
-
-### Notes
-
-- Node removal is graceful and ensures no data loss
-- Data evacuation moves all data to other healthy nodes
-- Health checks verify node responsiveness
-- Failed nodes can be replaced without data loss
-- Node addresses should be in format: `host:port`
-- Auto-replacement can automatically replace failed nodes
-
-
----
-
 ## quicbaas rebalance
 
-Cluster rebalancing operations for QuicBaaS.
+The three verbs call go-qrdb's rebalance service. A `--target-imbalance` outside
+0 to 1, or a negative `--max-moves`, is refused before the server is contacted.
 
-### Overview
+### rebalance start
 
-Commands for managing cluster data rebalancing. They report load imbalance and plan and execute shard moves across nodes through go-qrdb's rebalance service.
+Makes a plan, prints its moves, runs it, and prints the moves completed and
+failed, the duration and the imbalance after it. The command waits for the
+result; there is no operation ID.
 
-### Commands
-
-#### start
-
-Plan a rebalance and execute it. The command calls go-qrdb's rebalance
-service: `CreateRebalancePlan`, then `ExecuteRebalance` on that plan. It prints
-the planned moves, then the moves completed and failed, the duration and the
-final imbalance. The plan runs within the call; there is no operation ID to
-follow.
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--target-imbalance` | float | `0.1` | Tolerated imbalance, as a fraction from 0 to 1. |
+| `--max-moves` | int | `0` | Most shard moves in the plan; `0` is no limit. |
+| `--dry-run` | bool | `false` | Print the plan without running it. |
+| `--output` | string | `table` | `table` or `json`. |
 
 ```bash
-quicbaas rebalance start
+quicbaas rebalance start --address kms.example.com:9443 --max-moves 5
 ```
 
-##### Flags
-- `--address string`: QuicBaaS server address (global)
-- `--timeout duration`: Request timeout (global, default: 30s)
-- `--target-imbalance float`: Tolerated imbalance as a fraction 0..1 (0.1 = 10%) (default: 0.1)
-- `--max-moves int`: Most shard moves in the plan (default: 0, no limit)
-- `--dry-run`: Plan without executing
-- `--output string`: Output format (json, table) (default: "table")
+### rebalance status
 
-##### Examples
+Prints the balance report: for each node its shard count, leader count, keys and
+bytes, then the imbalance and the hotspots.
 
-```bash
-# Start rebalancing with default settings
-quicbaas rebalance start
-
-# A tighter imbalance target and at most 4 moves
-quicbaas rebalance start --target-imbalance 0.05 --max-moves 4
-
-# Dry run to see the rebalance plan without executing it
-quicbaas rebalance start --dry-run
-```
-
-#### status
-
-Check the cluster's load balance (`GetImbalanceReport`). For each node it
-shows the shard count, leader count, total keys and total bytes, then the
-imbalance score and the hotspot nodes.
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--output` | string | `table` | `table` or `json`. |
 
 ```bash
-quicbaas rebalance status
-```
-
-##### Flags
-- `--address string`: QuicBaaS server address (global)
-- `--timeout duration`: Request timeout (global, default: 30s)
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
-
-```bash
-# Check the cluster's balance
-quicbaas rebalance status
-
-# Check the cluster's balance with JSON output
 quicbaas rebalance status --output json
 ```
 
-#### plan
+### rebalance plan
 
-Show the rebalance plan without executing it, as `start --dry-run` does.
+Prints the plan that `rebalance start` would run, as `rebalance start --dry-run`
+does: the present imbalance, the estimated duration, and each move with its
+shard, source, target and estimated bytes.
 
-```bash
-quicbaas rebalance plan
-```
-
-##### Flags
-- `--address string`: QuicBaaS server address (global)
-- `--timeout duration`: Request timeout (global, default: 30s)
-- `--target-imbalance float`: Tolerated imbalance as a fraction 0..1 (0.1 = 10%) (default: 0.1)
-- `--max-moves int`: Most shard moves in the plan (default: 0, no limit)
-- `--output string`: Output format (json, table) (default: "table")
-
-##### Examples
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--target-imbalance` | float | `0.1` | Tolerated imbalance, as a fraction from 0 to 1. |
+| `--max-moves` | int | `0` | Most shard moves in the plan; `0` is no limit. |
+| `--output` | string | `table` | `table` or `json`. |
 
 ```bash
-# Show rebalance plan
-quicbaas rebalance plan
-
-# Show plan with JSON output
-quicbaas rebalance plan --output json
-
-# Show plan with custom target imbalance and at most 4 moves
-quicbaas rebalance plan --target-imbalance 0.05 --max-moves 4
+quicbaas rebalance plan --target-imbalance 0.05
 ```
-
-### Target Imbalance
-
-`--target-imbalance` is the tolerated imbalance as a fraction; the CLI sends it
-to go-qrdb as a percentage. A value outside 0..1, or a negative `--max-moves`,
-is refused before the server is contacted.
-
-- **0.1**: 10% (default)
-- **0.05**: stricter balance, more moves
-- **0.15**: more relaxed balance, fewer moves
-
-### Plan Output
-
-The rebalance plan lists:
-- the current imbalance and the estimated duration
-- for each move: the shard, source node, target node and estimated bytes
-
-
----
 
 ## quicbaas upgrade
 
@@ -328,9 +131,9 @@ never moves past `initiated`. `current_version` is the fixed placeholder
 its binary or image and restarting it; this verb does not do that for you.
 
 Both verbs use the active SDK transport (global `--transport`, `--address`).
-The Operations API is served on gRPC and embedded only: the REST routes are
-not served and there is no MCP tool (see [api.md](api.md)), so on those
-transports the call fails. There is no `--local` mode.
+They work over gRPC, Unix and embedded. The SDK's REST and MCP transports do not
+reach the server's upgrade calls (see [api.md](api.md)), so there the command
+fails.
 
 ### upgrade start
 
@@ -367,7 +170,7 @@ Refusals:
   error. Because the job stays `initiated`, `--follow` always ends this way.
 
 ```bash
-quicbaas upgrade start v2.0.0 --transport grpc --address kms.example.com:50051 \
+quicbaas upgrade start v2.0.0 --transport grpc --address kms.example.com:9443 \
   --tls-cert client.pem --tls-key client-key.pem --tls-ca ca.pem
 quicbaas upgrade start v2.0.0 --node-id 2 --output json
 ```

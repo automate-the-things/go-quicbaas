@@ -110,7 +110,7 @@ func checksumUploads(t *testing.T, jobs map[string]artifactJob, version string) 
 	t.Helper()
 	const fipsSuffix = "${{ matrix.variant == 'fips' && '-fips' || '' }}"
 	var files []string
-	for _, name := range []string{"build-binaries", "build-darwin-binaries", "build-sdk"} {
+	for _, name := range []string{"build-binaries", "build-darwin-binaries", "build-sdk", "build-protos"} {
 		job, ok := jobs[name]
 		if !ok {
 			t.Fatalf("release.yml has no job %s", name)
@@ -240,8 +240,8 @@ func checksumLine(name string) string {
 func TestReleaseChecksumManifestIsCompleteOrFails(t *testing.T) {
 	version := strings.TrimPrefix(releaseAlphaTag, "v")
 	names := checksumUploads(t, artifactJobs(t), version)
-	if len(names) != 13 {
-		t.Fatalf("the build jobs upload %d checksum files, want 13: %v", len(names), names)
+	if len(names) != 14 {
+		t.Fatalf("the build jobs upload %d checksum files, want 14: %v", len(names), names)
 	}
 
 	t.Run("complete", func(t *testing.T) {

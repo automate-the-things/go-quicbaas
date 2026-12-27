@@ -28,10 +28,10 @@ func remoteWorkspaceSpawn(t *testing.T, ws *SessionWorkspace, resp *proto.SpawnS
 	server := &fakeDaemonServer{spawnResp: resp}
 	daemon := startBufconnDaemon(t, server)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
