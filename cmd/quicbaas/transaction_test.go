@@ -16,12 +16,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -71,8 +77,50 @@ func TestTransactionCommandFlags(t *testing.T) {
 	require.NotNil(t, rootTimeout)
 	assert.Equal(t, "30s", rootTimeout.DefValue)
 
-	tlsFlag := flags.Lookup("tls")
-	require.NotNil(t, tlsFlag)
+	// --tls is the root's persistent flag too.
+	assert.Nil(t, flags.Lookup("tls"),
+		"the transaction group must not shadow the root --tls")
+	require.NotNil(t, rootCmd.PersistentFlags().Lookup("tls"))
+}
+
+// The global --tls selects https for a --rest given as host:port, before or
+// after the group's name.
+func TestExecuteCommand_GlobalTLSFlagSelectsHTTPS(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"succeeded":true,"timestamp":"2006-01-02T15:04:05Z","message":"done"}`))
+	}))
+	defer server.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+
+	origTLS, origCA, origREST, origTimeout := tlsEnabled, tlsCA, restAddress, globalTimeout
+	t.Cleanup(func() {
+		tlsEnabled, tlsCA, restAddress, globalTimeout = origTLS, origCA, origREST, origTimeout
+		resetTxnState()
+	})
+	globalTimeout = 10 * time.Second
+	hostPort := server.Listener.Addr().String()
+
+	run := func(args ...string) error {
+		root := &cobra.Command{Use: "cli", SilenceUsage: true, SilenceErrors: true}
+		// The global flags as main registers them.
+		root.PersistentFlags().AddFlag(rootCmd.PersistentFlags().Lookup("tls"))
+		root.AddCommand(newTransactionCommand())
+		tlsEnabled, tlsCA = false, ca
+		txnSuccess = []rest.TransactionOp{{Type: rest.TxnOpGet, EntityType: "user", ID: 1}}
+		root.SetArgs(args)
+		return root.Execute()
+	}
+
+	require.NoError(t, run("--tls", "txn", "--rest", hostPort, "execute"))
+	require.NoError(t, run("txn", "execute", "--rest", hostPort, "--tls"))
+	assert.Equal(t, int32(2), requests.Load())
+
+	require.Error(t, run("txn", "--rest", hostPort, "execute"), "without --tls a host:port is plain http")
+	assert.Equal(t, int32(2), requests.Load())
 }
 
 // TestCompareCommand tests the compare subcommand.

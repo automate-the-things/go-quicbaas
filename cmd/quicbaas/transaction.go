@@ -45,7 +45,6 @@ var (
 
 	// Transaction flags.
 	restAddress string
-	restTLS     bool
 )
 
 // newTransactionCommand creates the transaction command group.
@@ -91,9 +90,9 @@ Examples:
 		},
 	}
 
-	// Add persistent flags
-	cmd.PersistentFlags().StringVar(&restAddress, "rest", defaultTransactionRESTAddress, "REST API address (URL or host:port)")
-	cmd.PersistentFlags().BoolVar(&restTLS, "tls", false, "Use HTTPS")
+	// Add persistent flags. --tls is the root's: it selects https for a
+	// --rest given as host:port.
+	cmd.PersistentFlags().StringVar(&restAddress, "rest", defaultTransactionRESTAddress, "REST API address (URL, or host:port with --tls for https)")
 
 	// Add subcommands
 	cmd.AddCommand(newTxnCompareCommand())
@@ -415,7 +414,7 @@ func runTxnExecuteCommand(cmd *cobra.Command, args []string) error {
 
 	// Build REST URL
 	scheme := "http"
-	if restTLS {
+	if tlsEnabled {
 		scheme = "https"
 	}
 	url := fmt.Sprintf("%s/v1/transaction", strings.TrimSuffix(restAddress, "/"))
