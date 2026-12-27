@@ -2,7 +2,8 @@
 
 End-to-end integration tests for the cloud- and hardware-backed barrier
 sealing strategies that go-xkms supplies and quicbaas composes through the
-seal factories (`pkg/server/seal_factory_<backend>.go`).
+seal factories (`pkg/server/seal_factory_<backend>.go`; for tpm2
+`pkg/server/seal_factories.go`).
 
 Each test boots a fresh `quicbaasd` configured with one strategy pointed at an
 emulator, then drives the barrier lifecycle through the CLI over gRPC:
@@ -13,7 +14,8 @@ barrier init  ->  barrier status  ->  barrier seal  ->  barrier unseal
 
 and asserts that the barrier comes back unsealed. The daemon binary under test
 must be built with the seal build tag of the backend, so that the factory is
-compiled in; the make targets below do this.
+compiled in; the make targets below do this. Only the tpm2 factory is in every
+build.
 
 ## How a strategy is selected at runtime
 
@@ -79,20 +81,25 @@ Compose service: `swtpm1`, built from
 **Cloud KMS** `Encrypt`/`Decrypt` operations the gcpkms seal backend invokes.
 To try the backend against Google Cloud:
 
-1. Create a key ring and a symmetric crypto key in Cloud KMS.
-2. Provide credentials (`GOOGLE_APPLICATION_CREDENTIALS` names a service
-   account JSON file) that may encrypt and decrypt with the key.
+1. Create a key ring and a symmetric crypto key in Cloud KMS. The daemon looks
+   the key up when it starts and creates it if it is not there.
+2. Provide credentials (`GOOGLE_APPLICATION_CREDENTIALS` or
+   `seal.gcpkms.credentials_file` names a service account JSON file) that may
+   read the key, and encrypt and decrypt with it.
 3. Set `seal.gcpkms.{project_id, location_id, key_ring_id, key_id}` and use a
    daemon built with `-tags gcpkms`.
 
 ### azurekv: needs real Azure
 
-Azurite emulates Azure **Blob/Queue/Table storage** only, not **Key Vault**
-key-wrap operations. To try the backend against Azure Key Vault:
+Azurite emulates Azure **Blob/Queue/Table storage** only, not **Key Vault**.
+The backend keeps its AES-256 wrapping key as a Key Vault **secret**, not as a
+Key Vault key. To try the backend against Azure Key Vault:
 
-1. Create a Key Vault and a key.
+1. Create a Key Vault. The daemon looks the secret for `key_name` up when it
+   starts and creates it if it is not there.
 2. Provide a service principal (`AZURE_TENANT_ID`/`AZURE_CLIENT_ID`/
-   `AZURE_CLIENT_SECRET`) or a managed identity with `wrapKey`/`unwrapKey`.
+   `AZURE_CLIENT_SECRET`, or `seal.azurekv.{tenant_id, client_id,
+   client_secret}`) or a managed identity that may read and set secrets.
 3. Set `seal.azurekv.{vault_url, key_name}` and use a daemon built with
    `-tags azurekv`.
 
