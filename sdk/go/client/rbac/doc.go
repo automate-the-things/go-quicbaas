@@ -13,24 +13,16 @@
 
 // Package rbac provides the RBAC (Role-Based Access Control) client for the QuicBaaS SDK.
 //
-// The RBAC client supports user management, role management, and role assignment
-// operations for QuicBaaS's internal authentication system.
+// The RBAC client creates, deletes and lists roles, and assigns them to and
+// revokes them from existing users. It does not manage users themselves: they
+// are administered through Client.Identity().IAM().User().
 //
 // # Basic Usage
 //
 //	client := rbac.NewClient(transport)
 //
-//	// Create a user
-//	resp, err := client.CreateUser(ctx, &rbac.CreateUserRequest{
-//	    Username: "alice",
-//	    Password: "secret123",
-//	    Roles:    []string{"admin"},
-//	})
-//
-//	// List all users
-//	listResp, err := client.ListUsers(ctx, &rbac.ListUsersRequest{
-//	    Limit: 100,
-//	})
+//	// List the roles
+//	listResp, err := client.ListRoles(ctx, &rbac.ListRolesRequest{})
 //
 // # Role Management
 //
@@ -56,15 +48,10 @@
 //
 // # Available Operations
 //
-// User management:
-//   - CreateUser: Create a new user with initial roles
-//   - DeleteUser: Remove a user from the system
-//   - ListUsers: List all users with pagination
-//
 // Role management:
 //   - CreateRole: Create a new role with permissions
 //   - DeleteRole: Remove a role from the system
-//   - ListRoles: List all roles with pagination
+//   - ListRoles: List roles; the MCP transport refuses a limit or an offset
 //
 // Role assignment:
 //   - AssignRole: Assign a role to a user
