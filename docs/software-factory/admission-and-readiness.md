@@ -365,7 +365,7 @@ The properties proved, with the tests that prove them:
 
 ## See also
 
-- [autonomy-and-dispatch.md](../orchestration/autonomy-and-dispatch.md) — the autonomy switch and the two sweeps
+- [autonomous projects](../orchestration/engineering.md#autonomous-projects) — the autonomy switch and the two sweeps
 - [../accounts/architecture.md](../accounts/architecture.md#job-admission) — job leases, stall detection, supersession
 - [../accounts/architecture.md](../accounts/architecture.md#the-consumption-ledger) — the consumption ledger and account quotas
 - [../sdlc/architecture.md](../sdlc/architecture.md) — the delivery runner and the park the pre-flight uses

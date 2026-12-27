@@ -19,7 +19,7 @@ apart is what keeps the engine generic:
 
 | Piece | Package | Documented in |
 |---|---|---|
-| **The engine** — sessions, the job envelope and its runners, workflows, tasks and autonomy, fleet, inference backends, container trust and sandboxing | `pkg/orchestration` | [../orchestration/architecture.md](../orchestration/architecture.md), plus [job-runners.md](../orchestration/job-runners.md), [../accounts/architecture.md](../accounts/architecture.md#job-admission), [autonomy-and-dispatch.md](../orchestration/autonomy-and-dispatch.md), [sandbox.md](../orchestration/sandbox.md), [agent-fleet](../agent-fleet/user.md) |
+| **The engine** — sessions, the job envelope and its runners, workflows, tasks and autonomy, fleet, inference backends, container trust and sandboxing | `pkg/orchestration` | [../orchestration/architecture.md](../orchestration/architecture.md), plus [job runners](../orchestration/engineering.md#job-runners), [../accounts/architecture.md](../accounts/architecture.md#job-admission), [autonomous projects](../orchestration/engineering.md#autonomous-projects), [sandboxed agent execution](../orchestration/architecture.md#sandboxed-agent-execution), [agent-fleet](../agent-fleet/user.md) |
 | **Projects** — the tenant-scoped record that binds a workspace, a repository, per-agent roles and quotas | `pkg/orchestration/project.go`, `pkg/service/project_service.go` | [projects/](../projects/architecture.md) |
 | **Pooled provider accounts** — a tenant's pool of provider logins a spawn can be bound to instead of the host identity | `pkg/orchestration/account_*.go` | [../accounts/](../accounts/) |
 | **The SDLC module** — git delivery against a forge: a labelled issue becomes a branch, a pull request, a review and a merge | `pkg/sdlc` | [../sdlc/architecture.md](../sdlc/architecture.md) |
@@ -52,7 +52,7 @@ The Software Factory deliberately does **not**:
   container clones the project and its context repositories.
 - **model a delivery pipeline as a Workflow.** A Workflow is a lead agent
   decomposing work into a DAG; an issue is not a DAG. The distinction is the
-  `JobRunner` seam ([job-runners.md](../orchestration/job-runners.md)).
+  `JobRunner` seam ([job runners](../orchestration/engineering.md#job-runners)).
 - **carry a second forge abstraction.** Only an adapter this build compiles in
   can be bound, and `NewForgeBackend` is fail-closed.
 

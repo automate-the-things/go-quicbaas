@@ -123,7 +123,7 @@ cost ([accounts](../accounts/architecture.md#measured-energy-from-fleet-telemetr
 
 `--sandbox-policy` decides how the daemon resolves sandbox modes. How a
 resolved mode becomes a container is in
-[sandbox](../orchestration/sandbox.md).
+[sandbox](../orchestration/architecture.md#sandboxed-agent-execution).
 
 | Policy | `DEFAULT` resolves to | `REQUIRED` allowed | `NONE` allowed | Use |
 |---|---|---|---|---|

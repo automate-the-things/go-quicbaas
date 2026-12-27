@@ -44,7 +44,7 @@ publish), and the worker runtime (storage tier, context repositories, session
 rotation). Their mechanics are documented with them:
 [orchestration](../orchestration/), [SDLC](../sdlc/architecture.md),
 [agent fleet](../agent-fleet/architecture.md), and in the software factory's
-[autonomy and dispatch](../orchestration/autonomy-and-dispatch.md) and
+[autonomy and dispatch](../orchestration/engineering.md#autonomous-projects) and
 [storage tiers](../software-factory/storage-tiers.md), and in the accounts
 folder's [job admission](../accounts/architecture.md#the-lease) and
 [cost enforcement](../accounts/architecture.md#spend-limits).

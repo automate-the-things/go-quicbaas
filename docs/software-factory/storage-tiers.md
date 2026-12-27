@@ -211,7 +211,7 @@ quicbaas orchestrator job events <job-id> | grep -E 'agent_turn|turn:push_failed
 
 ## See also
 
-- [Sandboxed Agent Execution](../orchestration/sandbox.md) — how a spawn becomes a container
+- [Sandboxed Agent Execution](../orchestration/architecture.md#sandboxed-agent-execution) — how a spawn becomes a container
 - [Container Trust](../orchestration/architecture.md#container-trust) — the measurement the
   resource limits are folded into
 - [Projects](../projects/architecture.md) — the project record
