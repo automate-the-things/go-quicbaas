@@ -512,6 +512,7 @@ type Config struct {
 	RAG           RAGConfig           `mapstructure:"rag"`
 	Scheduler     SchedulerConfig     `mapstructure:"scheduler"`
 	Messaging     MessagingConfig     `mapstructure:"messaging"`
+	PluginHost    PluginHostConfig    `mapstructure:"plugin_host"`
 	Orchestration OrchestrationConfig `mapstructure:"orchestration"`
 	SDLC          SDLCConfig          `mapstructure:"sdlc"`
 	Seal          SealConfig          `mapstructure:"seal"`
@@ -732,6 +733,14 @@ type SchedulerConfig struct {
 	// MaxConcurrentJobs limits parallel job execution.
 	// Default: 10
 	MaxConcurrentJobs int `mapstructure:"max_concurrent_jobs"`
+}
+
+// PluginHostConfig switches the host for sandboxed plugins on.
+type PluginHostConfig struct {
+	// Enabled switches the plugin host on. A build without the build tag
+	// quicbaas_plugin_host refuses to start with it set.
+	// Default: false
+	Enabled bool `mapstructure:"enabled"`
 }
 
 // MessagingConfig contains messaging and watch bridge configuration.
@@ -1003,46 +1012,51 @@ type SDLCConfig struct {
 }
 
 // SDLCInference is the factory's inference configuration (sdlc.Inference).
+//
+// A LIST SET BY THE CONFIGURATION FILE REPLACES THE SHIPPED ONE WHOLE
+// (Loader.Load): merged element by element, a provider the file names would
+// inherit the shipped provider's fields at its index. Each field carries its
+// yaml key too, so SaveToFile writes the keys Load reads back.
 type SDLCInference struct {
 	// Providers are the inference providers the factory's agents run on. At
 	// least one when the module is enabled.
-	Providers []SDLCInferenceProvider `mapstructure:"providers"`
+	Providers []SDLCInferenceProvider `mapstructure:"providers" yaml:"providers"`
 
 	// Families are the model families the independence rule is decided on.
-	Families []SDLCModelFamily `mapstructure:"families"`
+	Families []SDLCModelFamily `mapstructure:"families" yaml:"families"`
 }
 
 // SDLCInferenceProvider is one inference provider (sdlc.InferenceProvider).
 type SDLCInferenceProvider struct {
 	// ID is the provider prefix a model reference names: "<id>/<model>".
-	ID string `mapstructure:"id"`
+	ID string `mapstructure:"id" yaml:"id"`
 
 	// Local marks a provider whose models run on a model server the fleet
 	// operates; a review seat on one is handed the seat's endpoint.
-	Local bool `mapstructure:"local"`
+	Local bool `mapstructure:"local" yaml:"local"`
 
 	// ReviewerBackend is the CLI a reviewer on this local provider runs on.
 	// Required when Local, refused otherwise.
-	ReviewerBackend string `mapstructure:"reviewer_backend"`
+	ReviewerBackend string `mapstructure:"reviewer_backend" yaml:"reviewer_backend"`
 
 	// DisplayName is what the reviewer's CLI shows for the endpoint. Empty
 	// takes ID.
-	DisplayName string `mapstructure:"display_name"`
+	DisplayName string `mapstructure:"display_name" yaml:"display_name"`
 }
 
 // SDLCModelFamily is one model family (sdlc.ModelFamilyRule).
 type SDLCModelFamily struct {
 	// Name is the family.
-	Name string `mapstructure:"name"`
+	Name string `mapstructure:"name" yaml:"name"`
 
 	// Backends are the backend names whose sessions are always this family.
-	Backends []string `mapstructure:"backends"`
+	Backends []string `mapstructure:"backends" yaml:"backends"`
 
 	// Prefixes are the model-name prefixes of this family.
-	Prefixes []string `mapstructure:"prefixes"`
+	Prefixes []string `mapstructure:"prefixes" yaml:"prefixes"`
 
 	// RefusesReview marks a family that reviews nothing in this fleet.
-	RefusesReview bool `mapstructure:"refuses_review"`
+	RefusesReview bool `mapstructure:"refuses_review" yaml:"refuses_review"`
 }
 
 // SDLCWorkerImage configures the worker image refresh: how often it looks for
@@ -3191,6 +3205,7 @@ func (c *Config) Clone() *Config {
 		Scheduler:  c.Scheduler,
 		TimeSeries: c.TimeSeries,
 		Messaging:  c.Messaging,
+		PluginHost: c.PluginHost,
 		Seal:       c.Seal,
 		CA:         c.CA,
 		Crypto:     c.Crypto,
