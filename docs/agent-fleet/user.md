@@ -116,6 +116,21 @@ containers labelled with those owners once at startup, through its own engine:
 only the same docker or podman, as the same user, reaches them. Each value is
 matched exactly, and a sweep that fails is logged rather than failing startup.
 
+**Units that start before the store.** Three settings in `node:` name the
+node's static set, the signed package of units in the node's own image that
+the node starts before it can reach the store:
+
+| Setting | Value |
+|---|---|
+| `static_units.path` | The absolute path of the package, a directory in the OCI image layout |
+| `static_units.id` | The plugin id of the set made for this node's role |
+| `static_units.trust` | The publisher's public key in PEM, or the two keys of a hybrid pair, one after the other. A private key is refused |
+
+Set all three or none; a missing or unusable one is refused
+(`StaticUnitsConfigError`, naming the setting). This build does not start
+static units yet: `fleet serve` refuses a configured set at start-up
+(`ErrStaticUnitsNotServed`), so leave the three settings out for now.
+
 **Backends are selected one by one.** `backends` (and `fleet serve
 --backends`) names each backend the node serves: `claude`, `codex`,
 `opencode`, `openvino`, `ollama-agent`, `vllm`, `ollama`. `acp` is the group
