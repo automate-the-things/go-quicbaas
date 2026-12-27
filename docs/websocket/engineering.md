@@ -45,7 +45,8 @@ Connection, Channel, Exchange, Queue, Basic and Tx methods are handled. Limits:
   the messages whose routing key is its queue name.
 - Nothing is stored in a queue, so `Basic.Get` always answers `Get-Empty`.
 - `Connection.Close` ends the connection without a `Close-Ok`.
-- `Tx.Commit` and `Tx.Rollback` only answer Ok; nothing is queued.
+- After `Tx.Select`, `Tx.Commit` and `Tx.Rollback` only answer Ok; nothing is
+  queued. Without it they answer `Channel.Close` with code 406.
 - `Basic.Reject` ignores `requeue`; `Basic.Recover` redelivers nothing.
 
 ## STOMP
@@ -60,8 +61,8 @@ Client commands: `CONNECT`/`STOMP`, `SEND`, `SUBSCRIBE`, `UNSUBSCRIBE`,
 - A destination is matched literally: a subscription with a wildcard receives
   nothing sent to a topic it covers.
 - In `client` mode an `ACK` clears every pending message of the subscription;
-  in `client-individual` mode, or inside a transaction, it clears one. `NACK` does the same and does not
-  requeue.
+  in `client-individual` mode, or inside a transaction, it clears one.
+  `NACK` does the same and does not requeue.
 
 ## Errors
 
@@ -86,4 +87,4 @@ Module refuses under `GODEBUG=fips140=only`. `NewServer` checks
 
 Unit tests sit beside the code in `pkg/api/websocket` and
 `pkg/api/websocket/subprotocol`; the stubs are covered by `stubs_test.go`,
-which compiles only without all three build tags.
+which compiles only when none of the three build tags is set.
