@@ -253,6 +253,9 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// Cluster mode: populate Raft address, shard/replica IDs, deployment
 	// ID, and peer list from the quicbaas Raft config.
 	// ------------------------------------------------------------------ //
+	if err := checkRaftTLSPaths(&cfg.Raft); err != nil {
+		return nil, err
+	}
 	qcfg.Raft.RaftAddress = cfg.Raft.RaftAddress
 	// The bind address comes from configuration: raft.listen_address when any
 	// layer set it, otherwise raft.listen_host on the advertised port.
