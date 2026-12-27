@@ -198,8 +198,12 @@ iam:
 # Backup configuration
 backup:
   enabled: false
-  # References a named backend from object_storage.backends
+  # References a named backend from object_storage.backends, or names a type
+  # (local, s3, minio, gcs, azure) whose settings are in storage_config
   storage_backend: "primary"
+  # storage_config:            # Only with a type; may hold credentials
+  #   bucket: "quicbaas-backups"
+  #   region: "us-east-1"
   default_compression: "zstd"  # Options: none, gzip, zstd
   default_encryption: "none"   # Options: none, aes-256-gcm
   encryption_key: ""           # Base64 encoded key or path to key file

@@ -1744,20 +1744,10 @@ func (s *Server) startBackupManager() error {
 
 	s.logger.Info("Initializing backup manager...")
 
-	// Determine the storage backend for backups
-	storageBackend := s.config.Backup.StorageBackend
-	if storageBackend == "" {
-		storageBackend = "local"
-	}
-
-	// Build storage config from backup config
-	storageConfig := make(map[string]string)
-	if s.config.Backup.WorkDir != "" {
-		storageConfig["path"] = s.config.Backup.WorkDir
-		storageConfig["prefix"] = "backups"
-	} else {
-		storageConfig["path"] = filepath.Join(s.config.Storage.DataDir, "backups")
-		storageConfig["prefix"] = "backups"
+	// Determine where backups go, with every setting the store reads
+	storageBackend, storageConfig, err := backupDestination(s.config)
+	if err != nil {
+		return err
 	}
 
 	// Determine compression type
