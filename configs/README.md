@@ -39,11 +39,50 @@ The files in `configs/docker/` set the node through `QUICBAAS_*` environment var
 | `docker-compose.file-local.yaml` | 8443, 9443 | `file` backend |
 | `docker-compose.pebble-local.yaml` | 8443, 9443 | `pebble` backend |
 | `docker-compose.raft-single-node.yaml` | 8443, 9443; Raft 63000 | Sets `QUICBAAS_STORAGE_BACKEND=raft`, which has no effect |
-| `docker-compose.raft-3-node.yaml` | node1 8444, 9444; node2 8445, 9445; node3 8446, 9446 | Maps to container ports 8443 and 9443 |
+| `docker-compose.raft-3-node.yaml` | node1 8444, 9444; node2 8445, 9445; node3 8446, 9446 | Three `quicbaasd node` members; needs certificates, see below |
 
 ```bash
 docker compose -f configs/docker/docker-compose.memory.yaml up
 ```
+
+### The 3-node cluster
+
+The nodes admit each other by certificate. Make one CA and one certificate for each node before the first start, outside the repository:
+
+```bash
+mkdir -p ~/quicbaas-raft && cd ~/quicbaas-raft
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
+  -subj "/CN=quicbaas raft CA" -addext basicConstraints=critical,CA:TRUE \
+  -addext keyUsage=critical,keyCertSign,cRLSign -keyout ca.key -out ca.crt
+for n in 1 2 3; do
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+    -subj "/CN=node$n" -keyout "node$n.key" -out "node$n.csr"
+  printf 'subjectAltName=DNS:node%s\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=digitalSignature\n' "$n" > "node$n.ext"
+  openssl x509 -req -in "node$n.csr" -CA ca.crt -CAkey ca.key -CAcreateserial \
+    -days 365 -extfile "node$n.ext" -out "node$n.crt"
+done
+```
+
+The container runs as user 1000, which must be able to read the `nodeN.key` files. Then give Compose the directory and the identity of each node, the SHA-256 of its public key, and start from the repository root:
+
+```bash
+spki() { openssl x509 -in "$1" -noout -pubkey |
+  openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1; }
+export QUICBAAS_RAFT_CERTS="$HOME/quicbaas-raft"
+export QUICBAAS_NODE1_SPKI="$(spki "$QUICBAAS_RAFT_CERTS/node1.crt")"
+export QUICBAAS_NODE2_SPKI="$(spki "$QUICBAAS_RAFT_CERTS/node2.crt")"
+export QUICBAAS_NODE3_SPKI="$(spki "$QUICBAAS_RAFT_CERTS/node3.crt")"
+docker compose -f configs/docker/docker-compose.raft-3-node.yaml up -d
+```
+
+Without a TPM each node starts sealed. Unseal every node, here node 1. `$PP` holds the passphrase you choose:
+
+```bash
+printf '%s' "$PP" | docker exec -i quicbaas-node1 quicbaas --address /var/run/quicbaas/quicbaas.sock \
+  --data-dir /data barrier init --barrier-strategy passphrase --passphrase-stdin
+```
+
+After a restart, run `barrier unseal --passphrase-stdin` the same way.
 
 ## Ports
 
@@ -55,7 +94,7 @@ docker compose -f configs/docker/docker-compose.memory.yaml up
 | Unix socket | `server.unix.socket` | `$HOME/quicbaas.sock` | `/var/run/quicbaas.sock` | `/var/run/quicbaas-nodeN.sock` |
 | Raft | `raft.raft_address` | `127.0.0.1:63000` | `127.0.0.1:63000` | `nodeN:63000` |
 
-The 3-node Compose file maps host ports to container ports 8443 and 9443, while the node files set REST 808N and gRPC 909N; the published ports reach no listener until the two agree.
+The 3-node Compose file sets REST 8443 and gRPC 9443 in every container, over the ports of the node files.
 
 ## Settings to change first
 
