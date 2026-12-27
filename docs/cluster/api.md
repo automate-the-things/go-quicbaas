@@ -42,7 +42,7 @@ Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes regis
 | `Nodes` | `POST /api/v1/cluster/nodes` *(default branch)* | **no** | yes | yes | MISSING | — |
 | `Rebalance` | `POST /api/v1/cluster/rebalance` | **no** | yes | yes | yes | — |
 | `RemoveNode` | `DELETE /api/v1/cluster/nodes/{nodeId}` | yes | yes | yes | yes | `admin:remove_member` |
-| `Status` | `GET /api/v1/cluster/status` | yes | yes | yes | yes | `admin:status` |
+| `Status` | `GET /api/v1/cluster/status` | yes | yes | yes | yes | `admin:topology` |
 
 `AddNode` takes the shard, the new replica's node ID and Raft address, and its
 Raft member `identity` (`spki:<sha256-hex>`, as `qrdbd node-identity --cert`
