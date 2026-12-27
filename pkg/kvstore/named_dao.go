@@ -24,9 +24,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
-// namedPageSize is the smallest page NamedDAO.List reads with.
-const namedPageSize = 100
-
 // listAttempts is how often NamedDAO.List counts again before it reports the
 // records its count held and its read did not as unreadable: a record another
 // process deletes between the two looks the same once, not every time.
@@ -169,26 +166,28 @@ func (d *NamedDAO[E]) Delete(ctx context.Context, name string) error {
 func (d *NamedDAO[E]) List(ctx context.Context) ([]E, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	// One page that holds every record is read, because a store may scan in a
-	// different order each time and pages of it would repeat and miss records.
-	size := namedPageSize
-	for attempt := 1; ; {
-		page, err := d.dao.Page(ctx, qrdbsdk.PageQuery{Page: 1, PageSize: size})
+	// One scan reads every record. Pages would not do: a store may scan in a
+	// different order each time, so they would repeat and miss records, and a
+	// DAO may give smaller pages than it was asked for.
+	for attempt := 1; ; attempt++ {
+		total, err := d.dao.Count(ctx)
 		if err != nil {
 			return nil, &OpError{Op: "list", Key: d.dao.EntityType(), Cause: err}
 		}
-		if page.HasMore {
-			size = max(size, page.Total) + namedPageSize
-			continue
+		entities, err := d.dao.Find(ctx).Execute()
+		if err != nil {
+			return nil, &OpError{Op: "list", Key: d.dao.EntityType(), Cause: err}
 		}
-		missing := page.Total - len(page.Entities)
+		if entities == nil {
+			entities = []E{}
+		}
+		missing := total - len(entities)
 		if missing <= 0 {
-			return page.Entities, nil
+			return entities, nil
 		}
 		if attempt == listAttempts {
-			cause := fmt.Errorf("%w: %d of %d", ErrRecordsUnreadable, missing, page.Total)
-			return page.Entities, &OpError{Op: "list", Key: d.dao.EntityType(), Cause: cause}
+			cause := fmt.Errorf("%w: %d of %d", ErrRecordsUnreadable, missing, total)
+			return entities, &OpError{Op: "list", Key: d.dao.EntityType(), Cause: cause}
 		}
-		attempt++
 	}
 }
