@@ -144,9 +144,9 @@ func TestAllocPortBundle_QUICRowIsTheRESTPort(t *testing.T) {
 
 // TestNewSDKClient_MCPPresentsAdminToken pins the credential the matrices'
 // MCP liveness carries. go-qrdb's MCP server refuses an uncredentialed
-// initialize (CA ruling 571), so an MCP client dialled without the
-// administrator's session is refused on every backend; the client
-// newSDKClient builds must present the token on initialize.
+// initialize, so an MCP client dialled without the administrator's session is
+// refused on every backend; the client newSDKClient builds must present the
+// token on initialize.
 func TestNewSDKClient_MCPPresentsAdminToken(t *testing.T) {
 	adminToken := testSecret(t, "admin-")
 
