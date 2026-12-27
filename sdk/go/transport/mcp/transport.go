@@ -402,6 +402,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestDerived(ctx, d, service, method, reqBody)
 	}
 
+	// These Crypto verbs decode into the service types the client accepts; a
+	// map or nil body and the other verbs keep the generic path below.
+	if decode, ok := cryptoReplyVerbs[method]; ok && isCryptoReplyService(service) && isCryptoReplyRequest(reqBody) {
+		return t.requestCryptoReply(ctx, method, toolName, decode, reqBody)
+	}
+
 	// The parameter store is served on the tools the node derives from its
 	// gRPC methods; a method with no tool fails fast.
 	if isMCPParameterStoreService(service) {
