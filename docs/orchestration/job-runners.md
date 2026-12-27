@@ -65,7 +65,7 @@ duplicate trigger runs a second job that does the same work and writes a
 competing answer. The `review` runner answers `review:<projectID>:#<number>`;
 the `triage` runner answers `triage:<projectID>`, because a project's triage
 pass is about the project and not about one issue — see
-[triage.md](../sdlc/triage.md).
+[sdlc/engineering.md](../sdlc/engineering.md#triage).
 
 `OffProjectBudget` says the job does not spend a worker slot. It is carried
 on the record as `JobLease.OffBudget`, because the budget has three readers —
@@ -236,7 +236,7 @@ conclusion, stall membership, and `JobContext.TaskID`/`Attempt`.
 |---|---|---|
 | `workflow` (`ControlLoop`, registered by the engine's `init`) | a lead agent decomposes a description into a DAG of work items executed by workers | the engine's eleven non-terminal states, unchanged (thirteen with `completed`/`failed`) |
 | `sdlc` (`pkg/sdlc/runner.go`, registered by the module) | one issue, one branch, one worker; no lead, no decomposition | `initializing → executing → validating → reviewing → (re-delegating → executing \| completing) → cleanup`, plus `escalating`, and `production` between `completing` and `cleanup` under that autonomy tier. Its recovery answers per state (`runnerResumeStates`); `escalating` resumes at `escalating` so the park is delivered before the job fails |
-| `triage` (`pkg/sdlc/triage_runner.go`, registered by the module) | the front half of the loop: which issues are ready to be worked, and marks them. Per **project**, not per task; one session for however many issues it judges | `initializing → executing → cleanup`. See [triage.md](../sdlc/triage.md) |
+| `triage` (`pkg/sdlc/triage_runner.go`, registered by the module) | the front half of the loop: which issues are ready to be worked, and marks them. Per **project**, not per task; one session for however many issues it judges | `initializing → executing → cleanup`. See [sdlc/engineering.md](../sdlc/engineering.md#triage) |
 | `review` (`pkg/sdlc/review_runner.go`, registered by the module) | one pull request, one head, one verdict; a reviewer that writes no code | `initializing → executing → completing → cleanup`. Every interrupted review resumes at `initializing`: the forge is the record, and the first step asks it whether this head already carries this reviewer's verdict |
 
 `ControlLoop` does **not** itself implement `JobRunner` — its
