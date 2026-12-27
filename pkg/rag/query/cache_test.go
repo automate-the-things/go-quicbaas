@@ -24,6 +24,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -78,23 +79,46 @@ func TestCache_Miss(t *testing.T) {
 }
 
 func TestCache_TTL(t *testing.T) {
+	const ttl = 50 * time.Millisecond
 	cache := NewCache(10)
 
-	response := &Response{Query: "test"}
-	cache.Set("key1", response, 50*time.Millisecond)
-
-	// Should hit immediately
-	got, ok := cache.Get("key1")
+	// An entry whose TTL has not passed is a hit.
+	cache.Set("live", &Response{Query: "live"}, time.Minute)
+	got, ok := cache.Get("live")
 	require.True(t, ok)
-	assert.Equal(t, "test", got.Query)
+	assert.Equal(t, "live", got.Query)
 
-	// Wait for expiration
-	time.Sleep(100 * time.Millisecond)
-
-	// Should miss after expiration
-	got, ok = cache.Get("key1")
-	assert.False(t, ok)
+	// An entry stays a hit until its TTL has passed, and is a miss after it.
+	set := time.Now()
+	cache.Set("key1", &Response{Query: "test"}, ttl)
+	poll.Until(t, cacheWait, func() bool {
+		got, ok = cache.Get("key1")
+		if ok {
+			assert.Equal(t, "test", got.Query)
+		}
+		return !ok
+	}, "key1 never expired")
+	assert.GreaterOrEqual(t, time.Since(set), ttl, "key1 expired before its TTL")
 	assert.Nil(t, got)
+
+	_, ok = cache.Get("live")
+	assert.True(t, ok, "an entry with a longer TTL must not expire with key1")
+}
+
+// cacheWait bounds each wait for a cache state.
+const cacheWait = 10 * time.Second
+
+// awaitExpired waits until the TTL of the entry under key has passed. It does
+// not use Get, which would remove the entry.
+func awaitExpired(t *testing.T, c *lruCache, key string) {
+	t.Helper()
+	c.mu.RLock()
+	elem, ok := c.items[key]
+	c.mu.RUnlock()
+	require.True(t, ok, "no entry %q", key)
+	expireAt := elem.Value.(*cacheEntry).expireAt
+	poll.Until(t, cacheWait, func() bool { return time.Now().After(expireAt) },
+		"the TTL of %q never passed", key)
 }
 
 func TestCache_LRUEviction(t *testing.T) {
@@ -202,8 +226,7 @@ func TestCache_CleanExpired(t *testing.T) {
 	stats := cache.Stats()
 	assert.Equal(t, 2, stats.Size)
 
-	// Wait for short TTL to expire
-	time.Sleep(100 * time.Millisecond)
+	awaitExpired(t, lruCache, "key1")
 
 	// Clean expired
 	removed := lruCache.CleanExpired()
@@ -327,8 +350,8 @@ func TestCache_ExpiredMultiple(t *testing.T) {
 	// Add one with long TTL
 	cache.Set("key-long", &Response{Query: "long"}, 1*time.Minute)
 
-	// Wait for short TTLs to expire
-	time.Sleep(100 * time.Millisecond)
+	// key5 was set last, so the other short TTLs have passed when its has.
+	awaitExpired(t, lruCache, "key5")
 
 	// Clean expired
 	removed := lruCache.CleanExpired()
@@ -494,23 +517,44 @@ func TestHandler_buildContext_NonStringSource(t *testing.T) {
 
 // TestHandler_cleanupLoop tests the cleanup loop goroutine.
 func TestHandler_cleanupLoop(t *testing.T) {
-	embedder := newMockEmbedder()
-	searcher := newMockSearcher()
 	config := DefaultConfig()
-	config.CleanupInterval = 10 * time.Millisecond // Short interval for testing
+	config.CleanupInterval = time.Millisecond
 
-	h, err := NewHandler(embedder, searcher, config)
-	require.NoError(t, err)
+	t.Run("removes an expired entry once released", func(t *testing.T) {
+		// Built without NewHandler so the loop does not run until the test
+		// starts it: the expired entry is asserted present before cleanup can
+		// see it.
+		h := &handler{
+			embedder:    newMockEmbedder(),
+			searcher:    newMockSearcher(),
+			cache:       NewCache(config.CacheSize),
+			config:      config,
+			stopCleanup: make(chan struct{}),
+		}
+		t.Cleanup(func() { assert.NoError(t, h.Close()) })
 
-	// Let cleanup run a few times
-	time.Sleep(50 * time.Millisecond)
+		h.cache.Set("expired", &Response{Query: "expired"}, -time.Minute)
+		require.Equal(t, 1, h.cache.Stats().Size)
 
-	// Close handler - should stop cleanup loop
-	err = h.Close()
-	assert.NoError(t, err)
+		h.wg.Add(1)
+		go h.cleanupLoop()
 
-	// Give time for cleanup to stop
-	time.Sleep(20 * time.Millisecond)
+		poll.Until(t, cacheWait, func() bool { return h.cache.Stats().Size == 0 },
+			"cleanup loop never removed the expired entry")
+	})
+
+	t.Run("NewHandler starts the loop", func(t *testing.T) {
+		h, err := NewHandler(newMockEmbedder(), newMockSearcher(), config)
+		require.NoError(t, err)
+		// Close waits for the loop to return.
+		t.Cleanup(func() { assert.NoError(t, h.Close()) })
+
+		cache := h.(*handler).cache
+		cache.Set("expired", &Response{Query: "expired"}, -time.Minute)
+
+		poll.Until(t, cacheWait, func() bool { return cache.Stats().Size == 0 },
+			"cleanup loop never removed the expired entry")
+	})
 }
 
 // TestHandler_cleanupLoop_WithoutCache tests cleanup loop when cache is disabled.
@@ -743,13 +787,19 @@ func TestHandler_cleanupLoop_CacheExpiry(t *testing.T) {
 	_, err = h.Query(ctx, "test query", DefaultOptions())
 	require.NoError(t, err)
 
-	// Verify it's cached
-	response2, err := h.Query(ctx, "test query", DefaultOptions())
-	require.NoError(t, err)
-	assert.True(t, response2.CacheHit)
+	// Verify it's cached. A miss caches the response again, so a run delayed
+	// past the TTL here only takes another query.
+	poll.Until(t, cacheWait, func() bool {
+		response2, err := h.Query(ctx, "test query", DefaultOptions())
+		require.NoError(t, err)
+		return response2.CacheHit
+	}, "the query was never served from the cache")
 
-	// Wait for TTL to expire and cleanup to run
-	time.Sleep(100 * time.Millisecond)
+	// Reading the size removes nothing, so only the cleanup loop can empty
+	// the cache.
+	cache := h.(*handler).cache
+	poll.Until(t, cacheWait, func() bool { return cache.Stats().Size == 0 },
+		"cleanup loop never removed the expired response")
 
 	// Query again - should be cache miss now
 	response3, err := h.Query(ctx, "test query", DefaultOptions())
