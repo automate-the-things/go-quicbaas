@@ -25,7 +25,10 @@
   `lifecycle get`.
 - With `--transport embedded` the object verbs keep their objects in the store
   that `--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names, else under
-  `embedded` in the configured `storage.data_dir`.
+  `embedded` in the configured `storage.data_dir`. The objects are encrypted
+  on disk with a key of the node's own KMS. A store whose key cannot be used
+  does not open, and an object an earlier build stored unencrypted is refused
+  on read: put it again.
 - The SDK's object `ListByTenant` lists the tenant bound to the context when
   the request names none, and refuses a request that names another one.
 - The SDK's REST and MCP object transports refuse a redirect that leaves the

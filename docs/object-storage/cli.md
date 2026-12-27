@@ -50,6 +50,26 @@ Persistent on `object` and every subcommand:
 Global options that apply: `--transport` (default `unix`), `--address`,
 `--tenant`, `--timeout` (default `30s`).
 
+## Embedded store
+
+With `--transport embedded` the verbs keep their objects in the store that
+`--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names, else under `embedded` in the
+configured `storage.data_dir`.
+
+Every object in that store is encrypted (AES-256-GCM) before it is written under
+`objects/`. Each object has its own data key, which the KMS key
+`embedded-object-store` wraps. The node creates that key when its KMS reports it
+missing. On any other KMS error it does not start.
+
+- The KMS key is kept under the store's own `data/` directory. Copy or back up
+  the whole store: `objects/` cannot be read without it. The encryption protects
+  a copy of `objects/` alone, not one of the whole store.
+- Object sizes are not hidden, and the catalog under `data/`, which holds object
+  keys and tags, is not part of this encryption.
+- A put without a usable key fails and writes nothing.
+- An object that is not encrypted, was altered, or was moved to another key is
+  refused on read.
+
 ## Object Commands
 
 ### object put

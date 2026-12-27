@@ -296,19 +296,27 @@ func setEmbeddedStateDir(dir string) {
 	embeddedStateDir = dir
 }
 
+// embeddedObjectStoreKey is the KMS key that encrypts the objects of a
+// persistent embedded store. Objects already stored name it, so it must not
+// change.
+const embeddedObjectStoreKey = "embedded-object-store"
+
 // persistEmbeddedObjectStorage gives the embedded node an object store that
 // outlives it: a local backend under dataDir/objects as the primary, beside
 // the catalog the node keeps in dataDir/data. Every persistent store gets it,
 // whichever verb starts the node. Without it the node would create a memory
 // backend and an object put by one invocation would be gone in the next.
+//
+// The objects are encrypted with a key the node's KMS keeps, like the store,
+// under the data directory.
 func persistEmbeddedObjectStorage(cfg *config.Config, dataDir string) {
-	cfg.ObjectStorage.Backends = map[string]*config.StorageBackendConfig{
-		"primary": {
-			Type:        "local",
-			Config:      map[string]string{"path": filepath.Join(dataDir, "objects")},
-			Description: "embedded CLI object store",
-		},
+	primary := &config.StorageBackendConfig{
+		Type:        "local",
+		Config:      map[string]string{"path": filepath.Join(dataDir, "objects")},
+		Description: "embedded CLI object store",
 	}
+	primary.SetEncryptionKey(embeddedObjectStoreKey)
+	cfg.ObjectStorage.Backends = map[string]*config.StorageBackendConfig{"primary": primary}
 	cfg.ObjectStorage.PrimaryBackend = "primary"
 }
 
