@@ -151,3 +151,18 @@ func TestObjectStorageREST_ContextTenant(t *testing.T) {
 		t.Errorf("refused requests reached the server: %v", store.tenants)
 	}
 }
+
+// A delete without Permanent is refused before anything is sent, so the
+// object stays in the store.
+func TestObjectStorageREST_NotPermanentDeleteKeepsObject(t *testing.T) {
+	const path = objectStorageObjectsPath + "docs:a"
+	store := &tenantObjectStore{objects: map[string]bool{"tenant-a|" + path: true}}
+	client := newObjectStorageRESTClient(t, store.handler)
+	_, err := client.DeleteObject(context.Background(), &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "tenant-a"})
+	if !sdkerrors.IsInvalidInput(err) {
+		t.Errorf("got %v, want an invalid-input refusal", err)
+	}
+	if !store.has("tenant-a", path) {
+		t.Error("the refused delete removed the object")
+	}
+}

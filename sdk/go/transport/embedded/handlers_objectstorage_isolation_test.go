@@ -124,7 +124,7 @@ func TestEmbedded_ObjectStorage_TenantIsolation(t *testing.T) {
 	_, err = ca.ListByTenant(ctx, &objclient.ListByTenantRequest{TenantID: "tenant-b"})
 	wantCode(t, "tenant-a ListByTenant tenant-b", err, errors.CodeForbidden)
 
-	_, err = ca.DeleteObject(ctx, &objclient.DeleteObjectRequest{Key: key})
+	_, err = ca.DeleteObject(ctx, &objclient.DeleteObjectRequest{Key: key, Permanent: true})
 	wantCode(t, "tenant-a DeleteObject", err, errors.CodeNotFound)
 
 	crossCtx := transport.ContextWithTenant(tenantctx.WithTenant(ctx, "tenant-a"), "tenant-b")
@@ -137,5 +137,29 @@ func TestEmbedded_ObjectStorage_TenantIsolation(t *testing.T) {
 	}
 	if string(got.Value) != "tenant-b data" {
 		t.Fatalf("tenant-b GetObject: got %q, want %q", got.Value, "tenant-b data")
+	}
+}
+
+// A delete without Permanent is refused and the object can still be read.
+func TestEmbedded_ObjectStorage_NotPermanentDeleteKeepsObject(t *testing.T) {
+	tr, err := New(&mockQuicBaaS{objectStorageService: newIsolationObjectStorageEmbedded(t)}, WithDefaultTenant("tenant-a"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	client, ctx := objclient.NewClient(tr), context.Background()
+	const key = "docs:kept"
+	if _, err := client.PutObject(ctx, &objclient.PutObjectRequest{Key: key, Value: []byte("kept")}); err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	if _, err := client.DeleteObject(ctx, &objclient.DeleteObjectRequest{Key: key}); !errors.IsInvalidInput(err) {
+		t.Errorf("DeleteObject: got %v, want an invalid-input refusal", err)
+	}
+	if _, err := client.BatchDeleteObjects(ctx, &objclient.BatchDeleteObjectsRequest{Keys: []string{key}}); !errors.IsInvalidInput(err) {
+		t.Errorf("BatchDeleteObjects: got %v, want an invalid-input refusal", err)
+	}
+	got, err := client.GetObject(ctx, &objclient.GetObjectRequest{Key: key})
+	if err != nil || string(got.Value) != "kept" {
+		t.Fatalf("GetObject after the refusals: %v, %v", got, err)
 	}
 }

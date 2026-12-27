@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -366,6 +367,28 @@ func TestTransport_ObjectPutRefusesForeignRedirect(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A delete without Permanent is refused before anything is sent, so the
+// object stays in the store.
+func TestTransport_ObjectNotPermanentDeleteKeepsObject(t *testing.T) {
+	var kept atomic.Bool
+	kept.Store(true)
+	addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			kept.Store(false)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"key":"docs:a","success":true,"permanent":true}`))
+	}))
+	defer shutdown()
+	tr, err := New(testTransportConfig(t, addr))
+	require.NoError(t, err)
+	defer tr.Close()
+
+	_, err = objectstorage.NewClient(tr).DeleteObject(context.Background(), &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme"})
+	assert.True(t, sdkerrors.IsInvalidInput(err), "want an invalid-input refusal, got %v", err)
+	assert.True(t, kept.Load(), "the refused delete removed the object")
 }
 
 func TestTransport_SOPINUnboundPassesThrough(t *testing.T) {
