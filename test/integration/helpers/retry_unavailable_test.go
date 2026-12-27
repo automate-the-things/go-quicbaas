@@ -200,3 +200,122 @@ func TestProvisionTenant_AlwaysUnavailableStopsAtTheDefaultDeadline(t *testing.T
 		t.Errorf("ProvisionTenant returned after %v, want close to %v", elapsed, bound)
 	}
 }
+
+// TestDeleteTenant_RetriesUnavailable pins that deleting a fixture tenant
+// retries a 503 that names no leader election, which LeaderRetryTransport
+// does not resend, and never retries any other failure.
+func TestDeleteTenant_RetriesUnavailable(t *testing.T) {
+	// serve starts a TLS server (NewHTTPClient speaks HTTPS only) that answers
+	// the nth DELETE with status(n), and returns its URL and the DELETE count.
+	serve := func(t *testing.T, status func(n int32) int) (string, *atomic.Int32) {
+		t.Helper()
+		requests := new(atomic.Int32)
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodDelete {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			code := status(requests.Add(1))
+			w.WriteHeader(code)
+			if code == http.StatusServiceUnavailable {
+				_, _ = w.Write([]byte(`{"error":"identity store unavailable"}`))
+			}
+		}))
+		t.Cleanup(srv.Close)
+		trustOnlyForTest(t, srv.Certificate())
+		return srv.URL, requests
+	}
+
+	t.Run("503 twice then 204", func(t *testing.T) {
+		baseURL, requests := serve(t, func(n int32) int {
+			if n <= 2 {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusNoContent
+		})
+		var lines []string
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		ctx = withRetryLog(ctx, func(format string, args ...any) {
+			lines = append(lines, fmt.Sprintf(format, args...))
+		})
+		if err := DeleteTenant(ctx, baseURL, "t-retry", "bearer"); err != nil {
+			t.Fatalf("DeleteTenant = %v, want nil", err)
+		}
+		if got := requests.Load(); got != 3 {
+			t.Errorf("server saw %d DELETE requests, want 3", got)
+		}
+		if len(lines) != 2 {
+			t.Fatalf("logged %d lines, want 2: %q", len(lines), lines)
+		}
+		for i, line := range lines {
+			for _, want := range []string{"delete tenant", "503"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("line %d = %q, want it to contain %q", i, line, want)
+				}
+			}
+		}
+	})
+
+	t.Run("503 then 404", func(t *testing.T) {
+		baseURL, requests := serve(t, func(n int32) int {
+			if n == 1 {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusNotFound
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := DeleteTenant(ctx, baseURL, "t-retry", "bearer"); err != nil {
+			t.Fatalf("DeleteTenant = %v, want nil", err)
+		}
+		if got := requests.Load(); got != 2 {
+			t.Errorf("server saw %d DELETE requests, want 2", got)
+		}
+	})
+
+	t.Run("500 is not retried", func(t *testing.T) {
+		baseURL, requests := serve(t, func(int32) int { return http.StatusInternalServerError })
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err := DeleteTenant(ctx, baseURL, "t-retry", "bearer")
+		var derr *TenantDeleteError
+		if !errors.As(err, &derr) {
+			t.Fatalf("DeleteTenant = %v, want a *TenantDeleteError", err)
+		}
+		var bad *AuthBadStatusError
+		if !errors.As(derr, &bad) || bad.Status != http.StatusInternalServerError {
+			t.Errorf("DeleteTenant = %v, want it to wrap an *AuthBadStatusError with status 500", err)
+		}
+		if got := requests.Load(); got != 1 {
+			t.Errorf("server saw %d DELETE requests, want 1", got)
+		}
+	})
+
+	t.Run("always 503 stops at the default deadline", func(t *testing.T) {
+		baseURL, requests := serve(t, func(int32) int { return http.StatusServiceUnavailable })
+
+		const bound = 500 * time.Millisecond
+		old := tenantProvisionRetryTimeout
+		tenantProvisionRetryTimeout = bound
+		t.Cleanup(func() { tenantProvisionRetryTimeout = old })
+
+		start := time.Now()
+		err := DeleteTenant(context.Background(), baseURL, "t-retry", "bearer")
+		elapsed := time.Since(start)
+		var derr *TenantDeleteError
+		if !errors.As(err, &derr) {
+			t.Fatalf("DeleteTenant = %v, want a *TenantDeleteError", err)
+		}
+		var bad *AuthBadStatusError
+		if !errors.As(derr, &bad) || bad.Status != http.StatusServiceUnavailable {
+			t.Errorf("DeleteTenant = %v, want it to wrap the last 503", err)
+		}
+		if got := requests.Load(); got <= 1 {
+			t.Errorf("server saw %d DELETE requests, want more than 1", got)
+		}
+		if elapsed > bound+5*time.Second {
+			t.Errorf("DeleteTenant returned after %v, want close to %v", elapsed, bound)
+		}
+	})
+}
