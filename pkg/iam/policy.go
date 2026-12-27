@@ -80,6 +80,17 @@ type ABACSync interface {
 	Sync(ctx context.Context) error
 }
 
+// PolicyChecker is implemented by an ABACSync that can compile one policy
+// alone. CreatePolicy and UpdatePolicy consult it before the store, so a
+// policy the authorizer cannot apply is the caller's error and is never
+// written.
+type PolicyChecker interface {
+	// CheckPolicy returns an ErrPolicyInvalid error that wraps an
+	// *InvalidPolicyError when policy does not compile. It reads no other
+	// policy.
+	CheckPolicy(ctx context.Context, policy *Policy) error
+}
+
 // PolicySimulator is the seam PolicyEngine.SimulatePolicy delegates to for
 // evaluating a single draft policy against a check request in isolation,
 // without persisting the policy or mutating the live enforcement state
@@ -131,7 +142,8 @@ func NewPolicyEngine(opts PolicyEngineOptions) *PolicyEngine {
 }
 
 // CreatePolicy creates a new policy, then synchronizes qrdb's live ABAC
-// decorator with the full current policy store. A failed sync rejects the
+// decorator with the full current policy store. A policy that does not
+// compile is refused before the store. A failed sync rejects the
 // write: the just-created policy is deleted from storage (best-effort
 // compensation) and the sync error is returned, leaving both storage and
 // live enforcement in their pre-call state.
@@ -154,6 +166,10 @@ func (e *PolicyEngine) CreatePolicy(ctx context.Context, tenantID string, policy
 		return &InvalidPolicyError{
 			Reason: "policy tenant does not match request tenant",
 		}
+	}
+
+	if err := e.checkCompiles(ctx, policy); err != nil {
+		return err
 	}
 
 	// The tenant's write gate: its policy limit, and the fence of an
@@ -215,6 +231,15 @@ func (e *PolicyEngine) CreatePolicy(ctx context.Context, tenantID string, policy
 	return nil
 }
 
+// checkCompiles refuses a policy the live authorizer could not load. An
+// ABACSync that is no PolicyChecker leaves that to its Sync.
+func (e *PolicyEngine) checkCompiles(ctx context.Context, policy *Policy) error {
+	if checker, ok := e.opts.ABACSync.(PolicyChecker); ok {
+		return checker.CheckPolicy(ctx, policy)
+	}
+	return nil
+}
+
 // PolicyRollbackError reports that undoing a failed policy creation itself
 // failed, so the stored policy may survive. A caller must treat it as
 // terminal: replaying the creation can meet the leftover policy. Unwrap
@@ -267,9 +292,10 @@ func (e *PolicyEngine) GetPolicy(ctx context.Context, tenantID, name string) (*P
 }
 
 // UpdatePolicy updates an existing policy, then synchronizes qrdb's live
-// ABAC decorator with the full current policy store. A failed sync rejects
-// the write: the previous policy value is restored in storage (best-effort
-// compensation) and the sync error is returned.
+// ABAC decorator with the full current policy store. A policy that does not
+// compile is refused before the store. A failed sync rejects the write: the
+// previous policy value is restored in storage (best-effort compensation)
+// and the sync error is returned.
 func (e *PolicyEngine) UpdatePolicy(ctx context.Context, tenantID string, policy *Policy) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -290,6 +316,10 @@ func (e *PolicyEngine) UpdatePolicy(ctx context.Context, tenantID string, policy
 		return &InvalidPolicyError{
 			Reason: "policy tenant does not match request tenant",
 		}
+	}
+
+	if err := e.checkCompiles(ctx, policy); err != nil {
+		return err
 	}
 
 	// Check if policy exists
