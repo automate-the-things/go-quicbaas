@@ -746,7 +746,7 @@ ID tokens omit `acr`, `amr` and the attestation claims.
 
 ```json
 {
-  "sub": "user_abc123",
+  "sub": "7301234567890123456",
   "iss": "https://quicbaas.example.com",
   "aud": "client_id_xyz",
   "iat": 1234567890,
@@ -760,6 +760,7 @@ ID tokens omit `acr`, `amr` and the attestation claims.
 
 | Claim | Meaning |
 |---|---|
+| `sub` | The user ID in decimal |
 | `acr` | Authentication Context Class Reference; `urn:quicbaas:auth:hardware-attested` on a hardware-attested login, otherwise absent |
 | `amr` | Authentication Methods References: `webauthn`, `smartcard`, `mtls`, `hwk` (hardware key), `mfa` (multi-factor) |
 | `attest_method` | `webauthn`, `tpm`, `xkey`, or `manual` |

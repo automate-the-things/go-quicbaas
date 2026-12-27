@@ -18,7 +18,8 @@ The platform access token is a single-issuer, ES256-signed JWT. DPoP adds the `c
 |-------|------|-------|
 | `iss` | string | Single trust anchor. Must equal the validator's configured issuer. |
 | `aud` | array | Audience-scoped per call, e.g. `api://app`. Must contain the service id. |
-| `sub` | string | Stable principal id (qrdb user / client). |
+| `sub` | string | The user ID in a token of the authorization-code flow, the client ID for a client, the username in the bearer of a unified login. |
+| `uid` | string | The user ID in decimal, in a user's access token from either flow. Use it, not `sub`, to identify the account. |
 | `tenant_id` | string | Downstream row-level-security tenant. |
 | `scp` | array | Authoritative scope set for RBAC. Emitted alongside `scope` for OIDC compat. |
 | `roles` | array | Optional supplemental RBAC input. |

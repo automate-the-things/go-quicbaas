@@ -129,7 +129,8 @@ QuicBaaS issues this; downstream services validate it.
 |-------|------|---------|
 | `iss` | string | The broker issuer. **Per-tenant issuer with global fallback** (§6) — but a *single trust anchor per deployment* for validators (one JWKS root). |
 | `aud` | string/array | Target service resource, e.g. `api://app` (audience-scoped per call) |
-| `sub` | string | Stable user id (qrdb uint64 user id, or federated `sub`) |
+| `sub` | string | The user ID (qrdb uint64) in a token of the authorization-code flow; the username in the bearer of a unified login |
+| `uid` | string | The user ID (qrdb uint64, in decimal) in a user's access token, from either flow; it does not change when the account is renamed |
 | `tenant_id` | string | Drives downstream RLS / tenant isolation |
 | `scp` | array | Granted scopes (e.g. `app.read`, `app.admin`) → downstream RBAC |
 | `roles` | array | Optional supplemental RBAC input |

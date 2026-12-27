@@ -319,7 +319,7 @@ Authorization: Bearer <access_token>
 Response:
 ```json
 {
-  "sub": "user_abc123",
+  "sub": "alice",
   "name": "Alice Smith",
   "email": "alice@acme.com",
   "email_verified": true,
@@ -328,6 +328,9 @@ Response:
   "groups": ["Developers", "Team Leads"]
 }
 ```
+
+`sub` is the `sub` claim of the presented token: the username for the bearer of
+a unified login, the user ID for a token of the authorization-code flow.
 
 `roles` carries the IDs of the roles the user is bound to; `groups` carries
 those roles' names. An account holds no group list of its own.
