@@ -652,7 +652,7 @@ var (
 	}
 
 	// ErrAdminGrantOutcomeUnconfirmed is returned when the store of an
-	// admin assignment or impersonation session failed and whether the
+	// admin assignment (its update or delete too) or impersonation session failed and whether the
 	// grant was nevertheless persisted could not be confirmed. The trail
 	// keeps the grant's pending record, uncorrected: the outcome is
 	// indeterminate, and the record says no more than is known.
@@ -662,7 +662,7 @@ var (
 		Err:  &IAMMessageError{Message: "grant store failed and its persisted state could not be confirmed"},
 	}
 
-	// ErrAdminGrantOutcomeUnrecorded is returned when a grant was stored
+	// ErrAdminGrantOutcomeUnrecorded is returned when a grant was stored or updated
 	// but the record of its confirmed outcome could not be written. The
 	// grant's pending record names it, so it is never unaudited.
 	ErrAdminGrantOutcomeUnrecorded = &dberrors.QBError{
