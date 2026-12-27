@@ -25,9 +25,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // =============================================================================
@@ -59,12 +59,12 @@ import (
 type DeviceSampler interface {
 	// Sample returns one sample per readable device. Nil when the host has
 	// no device any source recognises.
-	Sample(ctx context.Context) []orchestration.DeviceSample
+	Sample(ctx context.Context) []fleetregistry.DeviceSample
 }
 
 // deviceSource is one family of devices.
 type deviceSource interface {
-	sample(ctx context.Context, now time.Time) []orchestration.DeviceSample
+	sample(ctx context.Context, now time.Time) []fleetregistry.DeviceSample
 }
 
 // commandRunner runs a command and returns its standard output. It is the
@@ -108,9 +108,9 @@ func NewHostDeviceSampler(logger interfaces.Logger) (DeviceSampler, error) {
 }
 
 // Sample implements DeviceSampler.
-func (h *hostDeviceSampler) Sample(ctx context.Context) []orchestration.DeviceSample {
+func (h *hostDeviceSampler) Sample(ctx context.Context) []fleetregistry.DeviceSample {
 	now := h.now()
-	var out []orchestration.DeviceSample
+	var out []fleetregistry.DeviceSample
 	for _, source := range h.sources {
 		out = append(out, source.sample(ctx, now)...)
 	}
@@ -152,7 +152,7 @@ func newNVIDIASource(runner commandRunner, path string, logger interfaces.Logger
 
 // sample runs one query. A failed run reports no GPUs this heartbeat: the
 // devices exist, but nothing about them was read.
-func (n *nvidiaSource) sample(ctx context.Context, _ time.Time) []orchestration.DeviceSample {
+func (n *nvidiaSource) sample(ctx context.Context, _ time.Time) []fleetregistry.DeviceSample {
 	ctx, cancel := context.WithTimeout(ctx, nvidiaQueryTimeout)
 	defer cancel()
 	out, err := n.runner.Output(ctx, n.path,
@@ -172,8 +172,8 @@ func (n *nvidiaSource) sample(ctx context.Context, _ time.Time) []orchestration.
 // parseNVIDIAQuery parses nvidia-smi's CSV, one GPU per line. A line with the
 // wrong number of columns is skipped; a column nvidia-smi could not read
 // ("[N/A]", "[Not Supported]") is unread.
-func parseNVIDIAQuery(out string) []orchestration.DeviceSample {
-	var samples []orchestration.DeviceSample
+func parseNVIDIAQuery(out string) []fleetregistry.DeviceSample {
+	var samples []fleetregistry.DeviceSample
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		cols := strings.Split(line, ",")
 		if len(cols) != 6 {
@@ -186,8 +186,8 @@ func parseNVIDIAQuery(out string) []orchestration.DeviceSample {
 			continue
 		}
 		utilization := measuredColumn(cols[3], 0.01)
-		samples = append(samples, orchestration.DeviceSample{
-			Kind:             orchestration.DeviceGPU,
+		samples = append(samples, fleetregistry.DeviceSample{
+			Kind:             fleetregistry.DeviceGPU,
 			ID:               cols[0],
 			Name:             cols[1],
 			PowerWatts:       measuredColumn(cols[2], 1),
@@ -236,14 +236,14 @@ func newNPUSource(sysfs fs.FS) *npuSource {
 }
 
 // sample reads every accel device that exposes npu_busy_time_us.
-func (n *npuSource) sample(_ context.Context, now time.Time) []orchestration.DeviceSample {
+func (n *npuSource) sample(_ context.Context, now time.Time) []fleetregistry.DeviceSample {
 	entries, err := fs.ReadDir(n.sysfs, accelClassDir)
 	if err != nil {
 		return nil
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	var samples []orchestration.DeviceSample
+	var samples []fleetregistry.DeviceSample
 	for _, entry := range entries {
 		device := accelClassDir + "/" + entry.Name() + "/device/"
 		busy, err := readUint(n.sysfs, device+"npu_busy_time_us")
@@ -251,8 +251,8 @@ func (n *npuSource) sample(_ context.Context, now time.Time) []orchestration.Dev
 			// Not an NPU this source knows how to read.
 			continue
 		}
-		sample := orchestration.DeviceSample{
-			Kind:        orchestration.DeviceNPU,
+		sample := fleetregistry.DeviceSample{
+			Kind:        fleetregistry.DeviceNPU,
 			ID:          entry.Name(),
 			Name:        "Intel NPU",
 			Utilization: n.busyFraction(entry.Name(), counterReading{value: busy, at: now}),
@@ -315,14 +315,14 @@ func newRAPLSource(sysfs fs.FS, logger interfaces.Logger) *raplSource {
 }
 
 // sample reads every top-level package zone.
-func (r *raplSource) sample(_ context.Context, now time.Time) []orchestration.DeviceSample {
+func (r *raplSource) sample(_ context.Context, now time.Time) []fleetregistry.DeviceSample {
 	entries, err := fs.ReadDir(r.sysfs, powercapClassDir)
 	if err != nil {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var samples []orchestration.DeviceSample
+	var samples []fleetregistry.DeviceSample
 	for _, entry := range entries {
 		zone := entry.Name()
 		if !strings.HasPrefix(zone, raplZonePrefix) || strings.Count(zone, ":") != 1 {
@@ -334,7 +334,7 @@ func (r *raplSource) sample(_ context.Context, now time.Time) []orchestration.De
 			continue
 		}
 		id := strings.TrimSpace(string(name))
-		sample := orchestration.DeviceSample{Kind: orchestration.DeviceCPU, ID: id, Name: "CPU " + id}
+		sample := fleetregistry.DeviceSample{Kind: fleetregistry.DeviceCPU, ID: id, Name: "CPU " + id}
 		energy, err := readUint(r.sysfs, dir+"energy_uj")
 		if err != nil {
 			if !r.unreadable.Swap(true) {

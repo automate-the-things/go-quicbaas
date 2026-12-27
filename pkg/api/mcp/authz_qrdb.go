@@ -62,7 +62,8 @@ import (
 
 // qrdbToolResource is a qrdb-canonical (resource, action) tuple. An entry
 // guarded by a registered permission is written with toolPerm, so its resource
-// and action come from the constant.
+// and action come from the constant. A pair with no constant stays a literal
+// and is listed in the seam block below.
 type qrdbToolResource struct {
 	resource string
 	action   string
@@ -86,6 +87,40 @@ func iamOpPerm(op authzmap.Operation) qrdbToolResource {
 	}
 	return qrdbToolResource{resource: p.Resource, action: p.Action}
 }
+
+// seam: permissions go-qrdb defines and sdk/go exports no constant for.
+//   admin: capabilities
+//   audit: query, read
+//   backends: list, read
+//   batch: execute
+//   ceremony: claim_cert, claim_share_begin, claim_share_complete, status
+//   certs: generate, list, read, revoke
+//   dynamic_secrets: generate, lease_list, lease_renew, lease_revoke, role_create, role_delete, role_list, role_read
+//   embedding: embed, list_models
+//   index: scan
+//   keys: create, decrypt, delete, derive, encrypt, export, get, import, list, rotate, sign, unwrap, verify, wrap
+//   kv: delete, get, list, put, range
+//   messaging: channel_create, channel_delete, channel_list, channel_read, publish, stats, subscribe, unsubscribe, watch
+//   objstore: admin, archive, batch, copy, delete, get, head, list, migrate, put, read_backend, read_policy, read_stats, replicate, restore, tenant_quota_read, tenant_quota_write, tenant_usage, verify, write_policy
+//   ollama: embed, health, model_info, model_list
+//   orchestrator: agent_heartbeat, agent_list, agent_read, agent_register, agent_remove, artifact_read, artifact_submit, backend_list, broadcast, cache_read, cache_write, close, discover, health, inference, job_cancel, job_list, job_read, job_start, list, prompt, spawn, status, task_block, task_claim, task_complete, task_create, task_decompose, task_list, task_read, task_readmit, workflow_read, workflow_write
+//   parameters: delete, list, read, search, write
+//   permissions: resolve
+//   pin: read, write
+//   piv: delete, read, use, write
+//   project: create, delete, grant, list, read, revoke, update
+//   rag: ingest, query
+//   roles: assign, create, delete, list, read, unassign, update
+//   scheduler: cancel, create, delete, history, list, pause, read, resume, status, trigger, update
+//   seal: status
+//   secrets: delete, list, read, write
+//   tenant_barrier: enable_encryption, init, seal, status, unseal
+//   tenants: delete, list, read, update
+//   timeseries: aggregate, delete_series, get_retention, list_metrics, query, set_retention, write
+//   transaction: execute
+//   user_authfactors: add, get, list, login, relabel, remove, rotate
+//   users: create, delete, disable, enable, get_by_cert_thumbprint, list, read, update
+//   vector: batch_delete, batch_upsert, compact, delete, get, get_compaction_progress, get_index_stats, get_rebuild_progress, list, namespace_create, namespace_delete, namespace_info, namespace_list, rebuild_index, search_by_id, search_similar, update_metadata, upsert
 
 // qrdbToolExactMapping maps exact MCP tool names to the qrdb permission they
 // require. Every value is a registered qrdb permission.
@@ -867,7 +902,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_federation_getprovider":    iamOpPerm(authzmap.ProviderRead),
 	"quicbaas_iam_federation_listproviders":  iamOpPerm(authzmap.ProviderList),
 	"quicbaas_iam_federation_deleteprovider": iamOpPerm(authzmap.ProviderDelete),
-	"quicbaas_iam_federation_linkaccount":    {"tenants", "create"},
+	"quicbaas_iam_federation_linkaccount":    toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_federation_getuserlinks":   {"users", "read"},
 	"quicbaas_iam_federation_unlinkaccount":  {"users", "update"},
 	"quicbaas_iam_gdpr_consent_grant":        {"users", "update"},
@@ -897,7 +932,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_impersonation_list":      {"users", "read"},
 	"quicbaas_iam_audit_query":             {"audit", "query"},
 	"quicbaas_iam_audit_get":               {"audit", "read"},
-	"quicbaas_iam_audit_delete":            {"audit_events", "delete"},
+	"quicbaas_iam_audit_delete":            toolPerm(quicbaaspermission.AuditDelete),
 	"quicbaas_iam_admin_assignment_create": {"roles", "assign"},
 	"quicbaas_iam_admin_assignment_update": {"roles", "assign"},
 	"quicbaas_iam_admin_assignment_delete": {"roles", "unassign"},
