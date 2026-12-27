@@ -4,24 +4,41 @@ This devcontainer provides a complete development environment for QuicBaaS with 
 
 ## Features
 
-- Go 1.25 development environment
+- Go 1.27.5 development environment
 - All Go development tools (golangci-lint, delve, gopls, etc.); golangci-lint,
   protoc-gen-go and protoc-gen-go-grpc at the pins in `pkg/version/toolchain.mk`.
   The image's protoc is Alpine's; run `make install-proto-tools` for the pinned
   one before `make proto-gen`
 - Docker-in-Docker support for integration tests
-- QuicBaaS server auto-starts with all services enabled
+- A script that starts the QuicBaaS server (see [Automatically Started Services](#automatically-started-services))
 - Port forwarding for all services
 
 ## Automatically Started Services
 
-When the devcontainer starts, the QuicBaaS server is automatically launched with ALL services enabled:
+When the devcontainer starts, `start-quicbaas.sh` builds the server and starts it.
+The first start needs a SPIFFE trust domain, which the script's configuration
+does not set. Without it the server stops, and the log names
+`iam.spiffe_trust_domain`. Add the key to the `iam:` section in the script and
+run the script again:
+
+```yaml
+iam:
+  spiffe_trust_domain: "quicbaas.example.test"
+```
+
+TLS is always on. `tls_enabled: false` in the script has no effect: the server
+issues its own certificate at the first start. The script's own health check
+uses an `http` address and does not reach the REST API; it then waits for the
+Unix socket.
+
+The running server listens here:
 
 | Service | Port/Path | Description |
 |---------|-----------|-------------|
-| REST API | http://localhost:8080 | HTTP REST API |
-| gRPC TCP | localhost:9090 | gRPC over TCP |
-| QUIC | localhost:4433 | QUIC protocol |
+| REST API | https://localhost:8443 | REST over HTTPS |
+| gRPC TCP | localhost:9090 | gRPC over TLS |
+| HTTP/3 | localhost:8443 (UDP) | REST over HTTP/3 |
+| MCP | https://localhost:11443 | Model Context Protocol |
 | Unix Socket | /tmp/quicbaas.sock | Unix domain socket |
 | Raft | localhost:63000 | Raft consensus |
 
@@ -30,16 +47,13 @@ When the devcontainer starts, the QuicBaaS server is automatically launched with
 1. Open this repository in VS Code
 2. Click "Reopen in Container" when prompted
 3. Wait for the container to build and start
-4. The QuicBaaS server starts automatically!
+4. Set the trust domain and run `start-quicbaas.sh`
 
 ## Testing the Server
 
 ```bash
-# Health check
-curl http://localhost:8080/health
-
-# Metrics
-curl http://localhost:8080/metrics
+# Health check (-k: the server's own CA issued the certificate)
+curl -k https://localhost:8443/health
 
 # View server logs
 tail -f /var/log/quicbaas/server.log
@@ -93,12 +107,12 @@ grep -i error /var/log/quicbaas/server.log
 
 ### Building
 ```bash
-# Build with IAM support
+# Build all binaries
 make build
 
 # Build specific components
-go build -tags 'iam' ./cmd/quicbaasd
-go build -tags 'iam' ./cmd/quicbaas
+go build ./cmd/quicbaasd
+go build ./cmd/quicbaas
 ```
 
 ### Testing
@@ -110,10 +124,10 @@ make test
 make integration-test
 
 # Run specific package tests
-go test -v -tags 'iam' ./pkg/api/rest/...
+go test -v ./pkg/api/rest/...
 
 # Run benchmarks
-make bench
+make benchmark
 ```
 
 ### Code Quality
@@ -183,9 +197,9 @@ tail -n 100 /var/log/quicbaas/server.log
 
 Stop any conflicting processes:
 ```bash
-sudo lsof -i :8080
+sudo lsof -i :8443
 sudo lsof -i :9090
-sudo lsof -i :4433
+sudo lsof -i :11443
 ```
 
 ### Container rebuild
@@ -194,44 +208,33 @@ If you encounter issues, rebuild the container:
 ```bash
 # From VS Code Command Palette
 Dev Containers: Rebuild Container
-
-# Or from command line
-docker compose -f .devcontainer/docker-compose.yml build --no-cache
 ```
 
 ### Reset everything
 
 ```bash
-# Stop container
-docker compose -f .devcontainer/docker-compose.yml down
-
-# Remove volumes
 docker volume rm quicbaas-data quicbaas-gomod-cache quicbaas-gobuild-cache
-
-# Rebuild
-docker compose -f .devcontainer/docker-compose.yml up --build
 ```
 
 ## VS Code Integration
 
 ### Recommended Extensions
 
-All required extensions are automatically installed:
+These extensions are installed automatically:
 - Go (official)
 - Docker
+- Code Spell Checker
 - GitLens
+- Markdown All in One
 - YAML
 - Protocol Buffers
 - Error Lens
+- Todo Tree
 
 ### Debugging
 
-Launch configurations are available for:
-- Running the server with debugger attached
-- Debugging tests
-- Remote debugging
-
-Press F5 to start debugging.
+The repository has no launch configuration. The image has `dlv`, and port 2345
+is forwarded for remote debugging.
 
 ## Performance
 
@@ -244,7 +247,6 @@ The devcontainer is configured with:
 ## Security
 
 Development mode has security features disabled for convenience:
-- No TLS
 - No encryption at rest
 - No FIPS mode
 - Local authentication only
@@ -255,6 +257,6 @@ For production configuration, see `.quicbaas.example.yaml` in the repository roo
 
 - [QuicBaaS Documentation](../docs/)
 - [Cache Documentation](../docs/cache/)
-- [Security Documentation](../docs/security/)
+- [Security Documentation](../docs/security-hardening/)
 - [KMS Documentation](../docs/kms/)
 - [IAM Documentation](../docs/iam/)
