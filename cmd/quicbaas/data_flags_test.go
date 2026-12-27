@@ -16,11 +16,22 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -126,4 +137,92 @@ func TestDataList_FlagsReachTheRequest(t *testing.T) {
 	assert.Equal(t, uint64(5), svc.lists[1].PageSize)
 	assert.Equal(t, "next", svc.lists[1].PageToken)
 	assert.Equal(t, service.ConsistencyLevelEventual, svc.lists[1].Consistency)
+}
+
+// unavailableGRPC serves gRPC that answers every call with Unavailable and
+// counts the calls. It points --tls-ca at the server's certificate.
+func unavailableGRPC(t *testing.T, attempts *atomic.Int32) string {
+	t.Helper()
+	// The certificate of httptest names 127.0.0.1.
+	certs := httptest.NewTLSServer(nil)
+	t.Cleanup(certs.Close)
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certs.Certificate().Raw}), 0o600))
+	origCA := tlsCA
+	tlsCA = ca
+	t.Cleanup(func() { tlsCA = origCA })
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := grpc.NewServer(
+		grpc.Creds(credentials.NewServerTLSFromCert(&certs.TLS.Certificates[0])),
+		grpc.UnknownServiceHandler(func(any, grpc.ServerStream) error {
+			attempts.Add(1)
+			return status.Error(codes.Unavailable, "unavailable")
+		}))
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	return lis.Addr().String()
+}
+
+// unavailableREST serves HTTP that answers every request with 503 and counts
+// the requests.
+func unavailableREST(t *testing.T, attempts *atomic.Int32) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// --max-retries bounds the attempts and --retry-backoff is the wait before
+// the first retry, against a server that stays unavailable.
+func TestDataCommands_RetryFlagsReachTheClient(t *testing.T) {
+	tests := []struct {
+		transport string
+		serve     func(*testing.T, *atomic.Int32) string
+		args      []string
+	}{
+		{"grpc", unavailableGRPC, []string{"get", "user", "7"}},
+		{"rest", unavailableREST, []string{"query", "user", "--index", "email", "--value", "a@example.com"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.transport, func(t *testing.T) {
+			var attempts atomic.Int32
+			origFactory, origTimeout := sdkClientFactory, globalTimeout
+			origTransport, origAddress := transport, address
+			t.Cleanup(func() {
+				sdkClientFactory, globalTimeout = origFactory, origTimeout
+				transport, address = origTransport, origAddress
+			})
+			restoreDataFlags(t)
+			transport, address, globalTimeout = tt.transport, tt.serve(t, &attempts), 30*time.Second
+			sdkClientFactory = createSDKClient
+			run := func(flags ...string) error {
+				attempts.Store(0)
+				// Each CLI process builds its own client.
+				resetSDKClient()
+				defer func() { require.NoError(t, closeSDKClient()) }()
+				return runData(append(append([]string{}, tt.args...), flags...)...)
+			}
+
+			require.Error(t, run("--max-retries", "1", "--retry-backoff", "1ms"))
+			assert.Equal(t, int32(2), attempts.Load(), "one attempt and one retry")
+
+			require.Error(t, run("--max-retries", "5", "--retry-backoff", "1ms"))
+			assert.Equal(t, int32(6), attempts.Load(), "one attempt and five retries")
+
+			const backoff = 700 * time.Millisecond // well over the 100ms default
+			start := time.Now()
+			require.Error(t, run("--max-retries", "1", "--retry-backoff", backoff.String()))
+			assert.GreaterOrEqual(t, time.Since(start), backoff)
+
+			err := run("--max-retries", "-1")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "maxRetries cannot be negative")
+			assert.Zero(t, attempts.Load())
+		})
+	}
 }
