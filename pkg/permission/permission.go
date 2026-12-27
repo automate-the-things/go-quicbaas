@@ -392,21 +392,11 @@ const (
 	ServicesControl qrdbsdk.Permission = "services:control"
 )
 
-// duty states which of FIPS 140-3 AS10.03's separated duties a contributed
-// permission belongs to. It is a distinct type from qrdbsdk.PermissionDuty for
-// one reason: qrdb's zero value, PermissionDutyUndeclared, is a legitimate
-// OUTCOME ("no part of the Security Officer's duties"), so a bare
-// qrdbsdk.PermissionDuty field could not tell an author who decided that apart
-// from an author who decided nothing. Here the zero value is dutyUnstated,
-// which is never a valid contribution, so a missing duty fails
-// TestContributions_DeclareARolePlacementAndADuty exactly as an empty roles
-// list does.
 // In-tenant IAM permissions with no qrdb resource. pkg/authzmap, the one
 // table REST routes and gRPC methods both read, names these for registered
-// applications, policies, federation identity providers, GDPR consent and
-// GDPR deletion and export requests. Each acts inside the caller's own
-// tenant, so each is self-scoped and granted by default to the tenant
-// administrator role only.
+// applications, policies and federation identity providers. Each acts inside
+// the caller's own tenant, so each is self-scoped and granted by default to
+// the tenant administrator role only.
 const (
 	AppsCreate qrdbsdk.Permission = "apps:create"
 	AppsRead   qrdbsdk.Permission = "apps:read"
@@ -428,17 +418,17 @@ const (
 	IdentityProvidersList   qrdbsdk.Permission = "identity_providers:list"
 	IdentityProvidersUpdate qrdbsdk.Permission = "identity_providers:update"
 	IdentityProvidersDelete qrdbsdk.Permission = "identity_providers:delete"
-
-	ConsentsGrant    qrdbsdk.Permission = "consents:grant"
-	ConsentsWithdraw qrdbsdk.Permission = "consents:withdraw"
-	ConsentsRead     qrdbsdk.Permission = "consents:read"
-
-	GDPRRequestDeletion qrdbsdk.Permission = "gdpr:request_deletion"
-	GDPRCancelDeletion  qrdbsdk.Permission = "gdpr:cancel_deletion"
-	GDPRRequestExport   qrdbsdk.Permission = "gdpr:request_export"
-	GDPRRead            qrdbsdk.Permission = "gdpr:read"
 )
 
+// duty states which of FIPS 140-3 AS10.03's separated duties a contributed
+// permission belongs to. It is a distinct type from qrdbsdk.PermissionDuty for
+// one reason: qrdb's zero value, PermissionDutyUndeclared, is a legitimate
+// OUTCOME ("no part of the Security Officer's duties"), so a bare
+// qrdbsdk.PermissionDuty field could not tell an author who decided that apart
+// from an author who decided nothing. Here the zero value is dutyUnstated,
+// which is never a valid contribution, so a missing duty fails
+// TestContributions_DeclareARolePlacementAndADuty exactly as an empty roles
+// list does.
 type duty int
 
 const (
@@ -925,13 +915,6 @@ var contributions = []contribution{
 	{permission: IdentityProvidersList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: IdentityProvidersUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: IdentityProvidersDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: ConsentsGrant, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: ConsentsWithdraw, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: ConsentsRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: GDPRRequestDeletion, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: GDPRCancelDeletion, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: GDPRRequestExport, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: GDPRRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	// Enabling federated account linking lets an external identity attach
 	// to an existing local account, so it is Admin's alone, like
 	// placement:manage. It touches no key material or module governance.
