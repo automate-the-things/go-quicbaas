@@ -325,8 +325,9 @@ err := svc.DeprovisionTenant(ctx, "tenant-abc")
 Each tenant has a configurable maximum number of accounts (`MaxAccounts`,
 default 10000). During `RegisterAccount`, the service counts existing accounts
 under the tenant namespace by listing keys with prefix `signal/accounts/`
-(excluding index keys like `by-number/`). If the count meets or exceeds the
-quota, `AccountQuotaExceededError` is returned.
+(excluding the index keys nested below it, `by-number/` and `by-pni/`), so an
+account counts once. If the count meets or exceeds the quota,
+`AccountQuotaExceededError` is returned.
 
 Device limits are enforced per-account via `MaxDevices` (default 6), which
 is passed to the go-signal `AccountsManager`.

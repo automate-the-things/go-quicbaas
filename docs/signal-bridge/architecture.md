@@ -106,6 +106,7 @@ Concrete prefixes used by go-signal managers:
 |--------------------------|--------------------|
 | `signal/accounts/`       | Account records    |
 | `signal/accounts/by-number/` | Phone number index |
+| `signal/accounts/by-pni/` | Phone Number Identity index |
 | `signal/messages/`       | Message envelopes  |
 | `signal/keys/`           | Pre-key bundles    |
 | `signal/profiles/`       | User profiles      |
