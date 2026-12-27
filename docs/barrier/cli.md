@@ -18,7 +18,7 @@ its own group, `quicbaas iam tenant barrier`; see
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--output` | string | `table` | `table`, `json` or `yaml`. For `yaml`, `status`, `rekey` and `recovery generate` print plain text, and `root-token` prints the table |
+| `--output` | string | `table` | `table`, `json` or `yaml`. For `yaml`, `status`, `rekey` and `recovery generate` print plain text, and `root-token` and `enable-encryption` print the table |
 | `--transport` | string | `unix` | `unix`, `grpc`, `rest`, `mcp`, `quic` or `embedded` |
 | `--address` | string | per transport | Server address |
 | `--timeout` | duration | `30s` | Also bounds the wait for a passphrase on standard input |
@@ -103,14 +103,16 @@ quicbaas barrier init --passphrase-stdin \
   --so-pin-file /run/secrets/so-pin --user-pin-file /run/secrets/user-pin < /run/secrets/passphrase
 ```
 
-The server refuses a strategy other than the one it is configured with. On an
-initialised barrier, `init` without PINs changes nothing and succeeds; with
-PINs it is refused. `none` stores data in clear text. `shamir` here takes one
-passphrase and seals no share to an officer.
+The barrier takes the strategy the server is configured with, whatever
+`--barrier-strategy` names. Only a call that carries the strategy to QuicBaaS's
+own handler is refused when the two differ: `mcp`, and `rest` on a node that
+started sealed. `unix` and `grpc` do not send it. On an initialised barrier,
+`init` without PINs changes nothing and succeeds. `none` stores data in clear
+text. `shamir` here takes one passphrase and seals no share to an officer.
 
 The split between officers is chosen on the server host, before the first start,
 with `quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3`; see
-[the Shamir flow](../bootstrap/cli.md#shamir-flow). The `barrier init-shamir`
+[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow). The `barrier init-shamir`
 verb was removed (#1830).
 
 ### unseal
