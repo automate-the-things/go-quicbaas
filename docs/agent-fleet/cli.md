@@ -97,6 +97,7 @@ quicbaas fleet serve \
 | `--go-cache-dir` | `<work-dir>/cache/go` | Shared per-tenant Go module and build caches. |
 | `--sockets-root` | `$XDG_RUNTIME_DIR/quicbaas/<instance>`, else `<work-dir>/s` | Relayed signing sockets. |
 | `--allowed-mount-root` | | Extra bind-mount root; repeatable. Without it only the tenant's own workspaces and the relayed signing sockets are admitted ([engineering.md](engineering.md#bind-mount-allowlist)). |
+| `--cri-endpoint` | | Unix socket the agent serves the Kubernetes CRI on (absolute path or `unix:///path`). The agent keeps an empty lock file, `<path>.lock`, beside it. Needs an agent built with `-tags kubernetes`; any other build refuses to start with it set. |
 | `--heartbeat-interval` | `30s` | Heartbeat period. |
 | `--shutdown-grace` | `30s` | Time to drain on SIGTERM. |
 | `--max-concurrent-jobs` | `0` (undeclared) | Declared capacity; required by `fleet deploy`. |
@@ -199,7 +200,10 @@ under `/bin/sh` and files are staged beside their destination and renamed into
 place, as the sftp upload does. Everything else is the ssh deploy's own: the
 same preflight, the same rendered unit or nohup launcher, the same
 `--systemd auto|yes|no`. The preflight skips only the ssh, host-key and
-deploy-key checks.
+deploy-key checks. The names of the node certificate are checked against the
+CA's fleet-node profile. A build without that profile, the CLI-only build,
+leaves that check to the CA when it signs; its `--local --preflight` runs the
+other checks and then ends with `LocalNamesUncheckedError`.
 
 `--local` is refused with `LocalSSHConflictError` alongside `--ssh`, a spec
 that names a `host`, or any ssh setting (`ssh_user`, `ssh_key_name`,
