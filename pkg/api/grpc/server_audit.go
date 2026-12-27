@@ -26,6 +26,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 )
 
+// maxAuditQueryLimit is the largest page QueryAuditEvents accepts, the same
+// maximum REST applies to its limit parameter.
+const maxAuditQueryLimit = 1000
+
 // AuditServer implements the Audit gRPC service.
 type AuditServer struct {
 	iampb.UnimplementedAuditServiceServer
@@ -59,11 +63,22 @@ func NewAuditServer(auditService AuditService, log *logger.Logger) *AuditServer 
 // system-tenant principal included — is rejected PermissionDenied before
 // ever reaching storage, so a rejected query leaks no events
 // (iam.ResolveRequestTenant states the full rule).
+//
+// An offset below zero, a limit below zero and a limit above
+// maxAuditQueryLimit answer InvalidArgument. A limit of zero is unset and
+// reads the default page.
 func (s *AuditServer) QueryAuditEvents(ctx context.Context, req *iampb.QueryAuditEventsRequest) (*iampb.QueryAuditEventsResponse, error) {
 	tenantID, err := iam.ResolveRequestTenant(ctx, req.TenantId)
 	if err != nil {
 		s.logger.WithError(err).Warn("Rejected cross-tenant audit query request")
 		return nil, status.Error(codes.PermissionDenied, err.Error())
+	}
+
+	if req.Offset < 0 {
+		return nil, status.Error(codes.InvalidArgument, "offset must not be negative")
+	}
+	if req.Limit < 0 || req.Limit > maxAuditQueryLimit {
+		return nil, status.Errorf(codes.InvalidArgument, "limit must be between 0 and %d", maxAuditQueryLimit)
 	}
 
 	filter := &iam.AuditFilter{
@@ -279,7 +294,7 @@ func NewAuditServiceAdapter(auditLogger iam.AuditLogger) *AuditServiceAdapter {
 
 // QueryAuditEvents queries audit events by delegating to the underlying
 // iam.AuditLogger's Query — the node-backed audit chain in production
-// (NodeAuditLogger, pkg/server/node_audit_logger.go), tenant-filtered. A
+// (NodeAuditLogger, pkg/iam/node_audit_logger.go), tenant-filtered. A
 // nil auditLogger (no adapter constructed in production reaches this;
 // defensive only) answers an empty result rather than panicking.
 func (a *AuditServiceAdapter) QueryAuditEvents(ctx context.Context, tenantID string, filter *iam.AuditFilter) ([]*iam.AuditEvent, int, error) {
@@ -310,7 +325,7 @@ func (a *AuditServiceAdapter) GetAuditEvent(ctx context.Context, tenantID, event
 // RecordAuditEvent records event by delegating to the underlying
 // iam.AuditLogger's Log (async=false) or LogAsync (async=true) — the
 // node-backed audit chain in production (NodeAuditLogger,
-// pkg/server/node_audit_logger.go). tenantID is stamped onto event
+// pkg/iam/node_audit_logger.go). tenantID is stamped onto event
 // (the caller already resolved and authorized it, RecordAuditEvent above).
 func (a *AuditServiceAdapter) RecordAuditEvent(ctx context.Context, tenantID string, event *iam.AuditEvent, async bool) (string, error) {
 	if a.auditLogger == nil {
