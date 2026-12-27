@@ -1,24 +1,25 @@
 # Multiprotocol API — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Every verb and flag, with runnable examples. Feature folder: `docs/multiprotocol-api/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> The `quicbaas` client: commands, global flags and transport selection, and how to start the `quicbaasd` daemon. Feature folder: `docs/multiprotocol-api/`.
 
 Command-line interface for QuicBaaS administration and data operations.
 
 ## Installation
 
-Install from source:
+Build from source:
 ```bash
 git clone https://github.com/jeremyhahn/go-quicbaas.git
 cd go-quicbaas
 make build
-sudo cp ./bin/quicbaas /usr/local/bin/
+sudo cp ./bin/quicbaas ./bin/quicbaasd /usr/local/bin/
 ```
 
-Or using Go:
-```bash
-go install github.com/jeremyhahn/go-quicbaas/cmd/quicbaas@latest
-```
+`make build` puts `quicbaasd` (the daemon), `quicbaas` (the client) and
+`quicbaas-git-sign` in `bin/`. The client includes the desktop GUI, so its
+build needs CGO and the development packages `libgtk-3-dev` and
+`libwebkit2gtk-4.1-dev`. Run without a subcommand, `quicbaas` opens the GUI
+when a display is present.
 
 ## Quick Start
 
@@ -34,87 +35,105 @@ quicbaas data delete user john --yes
 
 ## Command Reference
 
+`quicbaas <command> --help` lists the flags and examples of every command.
+
 ### Core Operations
 
-| Command | Description | Documentation |
-|---------|-------------|---------------|
-| server | Start and manage QuicBaaS server | Server startup, configuration, lifecycle |
-| data | Data operations (put, get, delete, list, query) | CRUD operations with consistency levels |
-| cluster | Cluster management and monitoring | Status, health, node information |
-| version | Display version information | Version and build details |
+| Command | What it does | Subcommands |
+|---------|--------------|-------------|
+| `data` | Entity operations with a consistency level | `delete`, `get`, `list`, `put`, `query` |
+| `txn` | Compare-and-swap transactions | `compare`, `execute`, `failure`, `reset`, `show`, `success` |
+| `cluster` | Cluster status and monitoring | `status` |
+| `node` | Cluster node management | `add`, `list`, `remove`, `replace` |
+| `rebalance` | Shard rebalancing | `plan`, `start`, `status` |
+| `upgrade` | Rolling upgrades | `start`, `status` |
+| `version` | Version of this binary | - |
+| `completion` | Shell completion scripts | - |
 
 ### Security & Access Control
 
-| Command | Description | Documentation |
-|---------|-------------|---------------|
-| auth | Authentication + N-factor management | Passwordless login, factor list/add/remove/rotate/relabel |
-| barrier | Cryptographic barrier management (canonical) | status / init / unseal / unseal-shares / seal / rekey |
-| ceremony | Initialisation ceremony state machine | status / claim-cert / claim-share (begin+complete handshake) / sign-csr / enroll-external-officer |
-| bootstrap | Trust-bootstrap the CA bundle | auto / dane / noise / spki / direct |
-| ca | Certificate Authority operations | info / bundle / list / issue / revoke / export-bundle |
-| acme | ACME operations (being removed; see [certificate-authority/cli.md](../certificate-authority/cli.md)) | register-challenge / issue / new-order / finalize-order / renew |
-| trust | Trust artifacts | publish-dane / cross-signed-roots / auto-import-aia |
-| credential | Named credential service (versioned rotation) | submit / list / rotate / retrieve / versions / delete / gc |
-| init | `quicbaasd init` daemon-side ceremony | First-boot bootstrap with persisted state |
-| seal | _Deprecated alias_ — forwards to `barrier` | Migration guide only |
-| [user](user.md) | User management | Create, delete, list, update users |
-| role | RBAC role management | Roles, permissions, assignments |
+| Command | What it does | Subcommands |
+|---------|--------------|-------------|
+| `auth` | Login, logout, session status and authentication factors | `factor`, `login`, `login-info`, `logout`, `status` |
+| `barrier` | The cryptographic barrier that protects the data encryption key | `enable-encryption`, `init`, `recovery`, `rekey`, `root-token`, `seal`, `status`, `unseal`, `unseal-shares` |
+| `init` | Bootstrap-time ceremony | `claim-cert`, `claim-share`, `enroll-external-officer`, `initialize`, `officer`, `sign-csr`, `status` |
+| `ceremony` | Ceremony state machine | `claim-cert`, `claim-share`, `enroll-external-officer`, `sign-csr`, `status` |
+| `bootstrap` | Fetch the CA bundle before the CA is trusted | `auto`, `dane`, `direct`, `noise`, `spki` |
+| `ca` | Certificate Authority operations | `bundle`, `export-bundle`, `info`, `issue`, `list`, `revoke` |
+| `acme` | ACME operations (being removed; see [certificate-authority/cli.md](../certificate-authority/cli.md)) | `finalize-order`, `issue`, `new-order`, `register-challenge`, `renew` |
+| `trust` | Trust artifacts | `auto-import-aia`, `cross-signed-roots`, `publish-dane` |
+| `attestation` | What the attestation verifier trusts, and TPM quote appraisal | `appraise-quote`, `endorsement`, `reference-values` |
+| `credential` | Named, versioned credentials | `delete`, `gc`, `list`, `retrieve`, `rotate`, `submit`, `versions` |
+| `policy` | Signed policy documents | `get`, `put` |
+
+Users and roles are managed with `iam user` and `iam role`.
 
 ### Cryptography & Secrets
 
-| Command | Description | Documentation |
-|---------|-------------|---------------|
-| kms | Key Management System | Generate, rotate, encrypt, decrypt |
-| secrets | Secrets management | Versioned, encrypted secret storage |
-| crypto | Encryption-as-a-service | Transit encryption operations |
-| dek | Data Encryption Key management | tenant status / rotate / retire / encrypt / decrypt / rewrap |
-| dynamic-secrets | Dynamic credential roles and leases | role create/get/list/delete, generate, lease renew/revoke/list |
+| Command | What it does | Subcommands |
+|---------|--------------|-------------|
+| `kms` | Cryptographic keys, encryption and decryption | `backend`, `decrypt`, `encrypt`, `key`, `safety` |
+| `secrets` | Versioned, encrypted secrets | `delete`, `destroy`, `disable`, `enable`, `fetch`, `get`, `get-prefix`, `list`, `put`, `rollback`, `rotate`, `versions`, `watch` |
+| `crypto` | Encryption as a service | `datakey`, `decrypt`, `encrypt`, `hash`, `random`, `rewrap`, `sign`, `verify` |
+| `dek tenant` | The caller's tenant data encryption key | `decrypt`, `encrypt`, `retire`, `rewrap`, `rotate`, `status` |
+| `dynamic-secrets` | Credential roles, generated credentials and leases (alias `dynsec`) | `generate`, `lease`, `role` |
+
+Per-tenant DEKs live in the go-qrdb tenant keyring. Every `dek tenant` verb
+goes through `Security().TenantDEK()` on the active SDK transport and acts
+only on the caller's own tenant.
 
 ### Data Management
 
-| Command | Description | Documentation |
-|---------|-------------|---------------|
-| backup | Backup and restore | Full/incremental backups, verification |
-| migrate | Data migration | Move data between storage systems |
-| transaction | Atomic operations | Compare-and-swap transactions |
-| cache | Cache management | Cache statistics and control |
+| Command | What it does | Subcommands |
+|---------|--------------|-------------|
+| `backup` | Backup and restore | `create`, `delete`, `list`, `restore`, `status`, `verify` |
+| `cache` | Cache statistics and control | `clear`, `config`, `disable`, `enable`, `stats`, `warm` |
+| `object` | Object storage | `archive`, `copy`, `delete`, `get`, `head`, `lifecycle`, `list`, `list-by-tag`, `list-by-tenant`, `metadata`, `migrate`, `put`, `replicate`, `restore`, `stats`, `verify` |
+| `timeseries` | Time series data; needs a client built with the `timeseries` tag, which `make build` sets | see `--help` |
+| `image` | The node's OCI distribution registry | `blob`, `catalog`, `manifest`, `referrers`, `tags` |
 
-### Real-Time & Messaging
+### Messaging & Scheduling
 
-| Command | Description | Documentation |
-|---------|-------------|---------------|
-| msg | Messaging and notifications | See [Messaging CLI Reference](../messaging/cli.md) |
-| scheduler | Job scheduling | See [Scheduler CLI Reference](../scheduler/cli.md) |
+| Command | What it does | Subcommands |
+|---------|--------------|-------------|
+| `msg` | Notification channels; see the [Messaging CLI reference](../messaging/cli.md) | `channel-info`, `create-channel`, `dedup-stats`, `delete-channel`, `list-channels`, `list-subscriptions`, `publish`, `publish-delta`, `subscribe`, `unsubscribe`, `watch` |
+| `scheduler` | Jobs and workload placement; see the [Scheduler CLI reference](../scheduler/cli.md) | `job`, `node`, `placement`, `status` |
 
-### Advanced Features
+### Vector, Embedding & RAG
 
-| Command | Description | Documentation |
-|---------|-------------|---------------|
-| vector | Vector similarity search | Embeddings, namespaces, search |
-| embedding | Embedding generation | Multi-provider embedding generation |
-| ollama | Ollama integration | Local embedding models via Ollama |
-| rag | Retrieval-Augmented Generation | RAG queries and context building |
-| objectstorage | Object storage | Binary blob and file storage |
-| timeseries | Time series data | Time series operations |
-| node | Node management | Add, remove, replace nodes |
-| rebalance | Cluster rebalancing | Rebalance shard distribution |
+| Command | What it does | Subcommands |
+|---------|--------------|-------------|
+| `vector` | Vector storage and similarity search | `admin`, `batch-delete`, `batch-upsert`, `delete`, `get`, `index`, `list`, `namespace`, `search`, `update-metadata`, `upsert` |
+| `embedding` | Embedding generation | `batch`, `cache`, `generate`, `provider`, `providers` |
+| `ollama` | Ollama embedding models | `embed`, `embed-batch`, `health`, `model`, `models` |
+| `rag` | Retrieval-augmented generation | `context`, `query` |
 
 ### Identity & Access Management
 
-| Command | Description | Documentation |
-|---------|-------------|---------------|
-| iam | Identity and Access Management | Multi-tenant IAM, RBAC, ABAC, OAuth |
-| oauth2 | OAuth2 client lifecycle | create / list / show / update / rotate-secret / delete / pin-cert |
-| ssh | xkms-backed SSH key store + known-hosts pinning | Generate, import, export-public, list, scopes |
+| Command | What it does | Subcommands |
+|---------|--------------|-------------|
+| `iam` | Tenants, users, roles, applications and policies | `admin`, `app`, `audit`, `gdpr`, `identity`, `invite`, `mfa`, `pep`, `policy`, `provider`, `role`, `session`, `tenant`, `user`, `webauthn` |
+| `oauth2` | OAuth2 clients and tokens | `client` |
+| `ssh` | SSH keys, host keys and authorized keys | `agent`, `authorized`, `keys`, `known-hosts` |
 
 ### Orchestration & Fleet
 
-| Command | Description | Documentation |
-|---------|-------------|---------------|
-| orchestrator | Sessions, prompts, jobs, workflows, **stateless inference** | All transports, streaming, host affinity |
-| agent | Fleet node management (deploy, list, inspect, update) | mTLS bootstrap, gRPC event ingest |
-| project | Agentic project CRUD + per-agent roles and quotas | Workspace, git, quotas, `grant-role` / `revoke-role` |
-| mcp | Model Context Protocol client | `serve --stdio` bridge for MCP hosts, `tools`, `call` |
+| Command | What it does | Subcommands |
+|---------|--------------|-------------|
+| `orchestrator` | Agent sessions, jobs, workflows and stateless inference | `attach`, `backends`, `close`, `cost`, `cost-settings`, `decompose`, `health`, `inference`, `job`, `prompt`, `rotate-account`, `run`, `sessions`, `spawn`, `spend-policy`, `status`, `task`, `workflow` |
+| `project` | Agentic projects, their quotas and role grants | `create`, `delete`, `get`, `grant-role`, `list`, `park`, `resume`, `revoke-role`, `update` |
+| `agents` | The tenant's agents: backend, model, provider endpoint and image | `create`, `delete`, `get`, `list`, `pools`, `update`, `used-by` |
+| `account` | The tenant's pool of provider accounts | `create`, `delete`, `get`, `list`, `revoke`, `rotate`, `set-default`, `setup`, `update`, `usage` |
+| `prompts` | Prompt sets of the worker, the reviewer and the lead | `diff`, `effective`, `get`, `history`, `list`, `put`, `reset`, `rollback` |
+| `sdlc` | Forge repositories bound to a project, and their review policy | `adopt`, `bind`, `binding`, `collaborators`, `conformance`, `delivery`, `issue`, `onboard`, `open-work`, `project`, `reviewer`, `unbind`, `worker-image` |
+| `fleet` | Fleet nodes | `deploy`, `heartbeat`, `list`, `placement`, `register`, `remove`, `serve`, `start`, `status`, `stop`, `undeploy` |
+| `registry` | Service instances registered under a lease | `deregister`, `register`, `renew`, `resolve`, `watch` |
+| `services` | Signed service manifests | `deploy`, `redeploy`, `restart`, `resume`, `start`, `stop`, `undeploy` |
+| `mcp` | Speak MCP to a server; `serve --stdio` bridges an MCP host | `call`, `serve`, `tools` |
+| `channel` | MCP channel server that pushes events into an agent session | `serve` |
+
+The `signalbridge` command exists only in a client built with the
+`quicbaas_signal` tag.
 
 ## Global Flags
 
@@ -134,7 +153,7 @@ them. Flags such as `--output`, `--consistency`, `--max-retries` and
 | `--tls-cert` | TLS client certificate file (mTLS) | - |
 | `--tls-key` | TLS client key file (mTLS) | - |
 | `--config` | Config file | `$HOME/.quicbaas.yaml` |
-| `--data-dir` | Data directory path | `./data` |
+| `--data-dir` | Data directory path. With `--transport embedded`, only a value given on the command line is used: the in-process server keeps its data there | `./data`; a temporary directory with `--transport embedded` |
 | `--log-level` | Log level (`trace`, `debug`, `info`, `warn`, `error`, `fatal`, `panic`) | `info` |
 | `--log-file` | Log file path, appended to when set | stderr |
 | `--fips` | Enable FIPS 140-3 mode | `false` |
@@ -148,12 +167,17 @@ them. Flags such as `--output`, `--consistency`, `--max-retries` and
 `--transport` selects the protocol. When it is not passed, the CLI picks
 the transport from `--address`:
 
-- An `http://` or `https://` URL selects `rest`.
-- Anything else, a socket path included, selects `unix`, the default.
+| `--address` | Transport |
+|-------------|-----------|
+| A path (starts with `/` or ends in `.sock`), or the default | `unix` |
+| `http://` or `https://` URL | `rest` |
+| `quic://host:port` | `quic`, dialling `host:port` |
+| `mcp://host:port` | `mcp`, dialling `host:port` |
+| Anything else (`host:port`) | `grpc` over TLS |
 
-A `host:port` address therefore needs an explicit `--transport`, and an
-explicit `--transport` always wins over the address. Every command, the
-scheduler commands included, applies this one rule.
+An explicit `--transport` wins over the address, with one exception:
+`--transport grpc` with an address that ends in `.sock` uses `unix`, because
+the Unix transport is gRPC over that socket.
 
 | `--transport` | `--address` |
 |---------------|-------------|
@@ -161,15 +185,8 @@ scheduler commands included, applies this one rule.
 | `grpc` | `host:port` |
 | `rest` | `https://host:port` |
 | `quic` | `host:port` |
-| `mcp` | `host:port` (JSON-RPC over WSS) |
-| `embedded` | not dialled; the CLI starts an in-process server |
-
-Two further switches apply under an explicit `--transport grpc`:
-
-- The CLI uses `unix` when `--address` ends in `.sock`: the Unix transport
-  is gRPC over that socket.
-- The SDK client switches to REST when `--address` starts with
-  `http://` or `https://`.
+| `mcp` | `host:port` (Streamable HTTP over TLS) |
+| `embedded` | not dialled; the CLI starts an in-process server. Its data is deleted when the command ends, unless `--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names a directory to keep it in |
 
 ```bash
 quicbaas data get user john                         # unix, $HOME/quicbaas.sock
@@ -177,13 +194,25 @@ quicbaas --address https://quicbaas.example.com:8443 \
   --tls-ca /etc/quicbaas/ca.pem data get user john  # rest, from the URL
 quicbaas --transport grpc --address /run/quicbaas.sock \
   data get user john                                # unix
-quicbaas --transport grpc --address quicbaas.example.com:9090 \
-  --tls --tls-ca /etc/quicbaas/ca.pem data get user john   # gRPC over TLS
+quicbaas --address quicbaas.example.com:9443 \
+  --tls-ca /etc/quicbaas/ca.pem data get user john  # gRPC over TLS
 ```
 
-Every CLI subcommand
-works on every transport — see the [multi-protocol parity guide](architecture.md)
-and the integration tests under `test/integration/cli/`.
+Most commands go through the SDK client and run on the transport selected
+here. These do not run on every transport:
+
+- `acme`: ACME is HTTP-native. The verbs travel over REST or the embedded
+  transport; with any other `--transport` the SDK opens a REST connection to
+  the same address, and the verb fails when no REST address can be derived
+  from it.
+- `txn` takes its REST address from `--rest`, not from `--address`.
+- `dek tenant encrypt` and `dek tenant rewrap` refuse the embedded transport,
+  whose keyring does not outlive the process.
+- `iam invite`: MCP serves no invite tools, so both verbs fail on
+  `--transport mcp`.
+
+See the [architecture page](architecture.md) for the transports themselves.
+The CLI integration tests are in `test/integration/cli/`.
 
 ## Configuration
 
@@ -203,12 +232,12 @@ file > default:
 
 ```yaml
 client:
-  address: quicbaas.example.com:9090
+  address: quicbaas.example.com:9443
   transaction_rest: https://quicbaas.example.com:8443
 ```
 
 ```bash
-export QUICBAAS_CLIENT_ADDRESS=quicbaas.example.com:9090
+export QUICBAAS_CLIENT_ADDRESS=quicbaas.example.com:9443
 ```
 
 `client.address` must be a Unix socket path (starts with `/` or ends in
@@ -243,7 +272,6 @@ quicbaas completion fish > ~/.config/fish/completions/quicbaas.fish
 - [Messaging](../messaging/architecture.md) - Real-time messaging system
 - [WebSocket](../websocket/architecture.md) - WebSocket server and subprotocols
 
-
 ---
 
 ## Starting the server: quicbaasd
@@ -263,11 +291,12 @@ Global: `--config`, `--log-level` (default `info`), `--log-file`, `--fips`,
 `--data-dir` (default `./data`).
 
 All three modes:
-- `--unix-socket string`: Unix socket for local gRPC
-- `--http-port int`: REST API port (default `0`, disabled)
+- `--unix-socket string`: Unix socket for local gRPC (default `$HOME/quicbaas.sock`)
+- `--http-port int`: REST API port; `0` turns REST off (default from config, or `8443`)
 - `--http-address string`: REST bind address (default from config, or `127.0.0.1`)
-- `--grpc-port int`: gRPC TCP port (default `0`, Unix socket only)
+- `--grpc-port int`: gRPC TCP port; `0` serves gRPC on the Unix socket only (default from config, or `9443`)
 - `--embedded-fleet-node` and its `--embedded-fleet-node-*` options
+- the `--sdlc-*` options; `quicbaasd start --help` lists them
 
 Address keys, all three modes. Each is also settable in the config file and
 the environment; precedence is flag > env > file > defaults.
@@ -287,8 +316,10 @@ fails validation and the daemon refuses to start. `--http-address`, applied
 after the other layers, still overrides `--host`.
 
 `cluster` and `node` only:
-- `--raft-port int`: Raft port (default `63000`)
-- `--raft-address string`: Raft address (default `<hostname>:<raft-port>`)
+- `--raft-port int`: Raft port (default `63000`); ignored with `--raft-address`
+- `--raft-address string`: address advertised to peers, `host:port`; with only `--raft-port` it is `<hostname>:<raft-port>`
+- `--raft-listen-host string`: interface the Raft transport binds (default: the advertised host)
+- `--raft-listen-address string`: Raft bind address, `host:port`, for example behind NAT
 - `--node-id uint64`: Raft node ID (default `1`)
 
 `node` only:
@@ -301,7 +332,7 @@ after the other layers, still overrides `--host`.
 # Single node with defaults
 quicbaasd start
 
-# Enable REST and gRPC over TCP
+# Choose the REST and gRPC ports
 quicbaasd start --http-port 8080 --grpc-port 9090
 
 # FIPS mode with debug logging
@@ -315,786 +346,87 @@ quicbaasd node --node-id 2 --raft-address 203.0.113.2:63000 \
   --discovery static --join-addresses 203.0.113.1:63000,203.0.113.3:63000
 ```
 
-### Server Features
-
-#### HTTP REST API
-- RESTful API for data operations
-- OpenAPI/Swagger documentation
-- JSON request/response format
-- CORS support for browser clients
-
-#### gRPC API
-- High-performance RPC interface
-- Protocol Buffers serialization
-- Streaming support
-- Native language bindings
-
-#### Raft Consensus
-- Multi-Raft for horizontal scalability
-- Strong consistency guarantees
-- Automatic leader election
-- Log replication and snapshotting
-
-#### Storage Engine
-- PebbleDB (RocksDB fork) backend
-- LSM-tree architecture
-- Automatic compaction
-- Write-ahead logging (WAL)
-
-#### Security
-- TLS/mTLS support
-- RBAC authorization
-- Encryption at rest
-- Audit logging
-
 ### Configuration File
 
-The configuration file supports YAML format with sections for:
-- Server settings (ports, timeouts, limits)
-- Raft cluster configuration
-- Storage settings (data directory, cache size)
-- Security settings (TLS, encryption, FIPS)
-- Logging configuration
+`--config` names the file. Without it the daemon looks for `quicbaas.yaml`,
+then `config.yaml`, in `/etc/quicbaas`, `$HOME/.quicbaas` and the current
+directory. No file is needed: the defaults apply. A file that is found but
+cannot be read or parsed stops the daemon.
 
-Example configuration:
 ```yaml
 server:
-  port: 8080
-  grpc_port: 9090
+  rest:
+    port: 8443
+  grpc:
+    port: 9443
+  mcp:
+    port: 11443
   shutdown_timeout: 30s
 
 raft:
   node_id: 1
   raft_address: "localhost:63000"
-  data_dir: "/var/lib/quicbaas/raft"
 
 storage:
   data_dir: "/var/lib/quicbaas/data"
-  cache_size: 512MB
+  cache_size: 536870912   # bytes
 
 security:
-  tls_enabled: true
-  tls_cert: "/etc/quicbaas/server.crt"
-  tls_key: "/etc/quicbaas/server.key"
-  tls_ca: "/etc/quicbaas/ca.crt"
+  tls_cert_file: "/etc/quicbaas/server.crt"
+  tls_key_file: "/etc/quicbaas/server.key"
+  tls_ca_file: "/etc/quicbaas/ca.crt"
+
+logging:
+  level: info
 ```
 
-### Startup Process
-
-1. **Configuration**: Load config from file and CLI flags
-2. **Data Directory**: Create/verify data directory
-3. **Server Instance**: Create server with config
-4. **Raft Initialization**: Initialize Raft node
-5. **Storage**: Initialize storage engine
-6. **API Servers**: Start HTTP and gRPC servers
-7. **Ready**: Server ready to accept requests
-
-### Graceful Shutdown
-
-The server handles shutdown signals (SIGTERM, SIGINT) gracefully:
-1. Stop accepting new requests
-2. Complete in-flight requests
-3. Flush pending writes
-4. Close Raft connections
-5. Shutdown storage engine
+There is no key that turns TLS off: every network listener uses it.
 
 ### Environment Variables
 
-- `QUICBAAS_CONFIG`: Path to configuration file
-- `QUICBAAS_DATA_DIR`: Data directory
-- `QUICBAAS_LOG_LEVEL`: Log level
-- `QUICBAAS_FIPS`: Enable FIPS mode (true/false)
+A configuration key maps to `QUICBAAS_` plus the key in upper case with each
+`.` replaced by `_`:
+
+| Variable | Config key |
+|----------|------------|
+| `QUICBAAS_SERVER_REST_PORT` | `server.rest.port` |
+| `QUICBAAS_SERVER_GRPC_PORT` | `server.grpc.port` |
+| `QUICBAAS_SERVER_MCP_PORT` | `server.mcp.port` |
+| `QUICBAAS_SERVER_UNIX_SOCKET` | `server.unix.socket` |
+| `QUICBAAS_STORAGE_DATA_DIR` | `storage.data_dir` |
+| `QUICBAAS_LOGGING_LEVEL` | `logging.level` |
+| `QUICBAAS_SECURITY_FIPS_MODE` | `security.fips_mode` |
+| `QUICBAAS_RAFT_NODE_ID` | `raft.node_id` |
+
+### Shutdown
+
+On SIGINT or SIGTERM the daemon shuts down and gives that
+`server.shutdown_timeout` (default 30 seconds). It works while the node is
+still sealed.
 
 ### Notes
 
-- Server requires write access to data directory
-- Default data directory: `/var/lib/quicbaas` or `./data`
-- HTTP and gRPC servers run concurrently
-- Raft address must be reachable by other cluster nodes
-- Node ID must be unique within the cluster
-- FIPS mode enforces cryptographic standards
-
+- The daemon needs write access to the data directory, `./data` by default.
+- The Raft address must be reachable by the other cluster nodes, and the node
+  ID must be unique within the cluster.
 
 ---
 
 ## quicbaas version
 
-Display version information for QuicBaaS.
-
-### Command
-
-#### version
-
-Display detailed version information.
-
 ```bash
-quicbaas version
+quicbaas version           # full version information
+quicbaas version --short   # version number only; -s is the short form
 ```
 
-##### Flags
-- `-s, --short`: Print only the version number
-
-##### Examples
-
-```bash
-# Display full version information
-quicbaas version
-
-# Display only version number
-quicbaas version --short
-
-# Display version number (short flag)
-quicbaas version -s
+```
+QuicBaaS Version Information:
+  Version:    1.0.0
+  Git Commit: a1b2c3d4e5f6
+  Build Time: 2026-12-19T10:30:00Z
+  Go Version: go1.27.5
+  Platform:   linux/amd64
 ```
 
-### Output
-
-#### Full Version (default)
-
-```
-QuicBaaS Version: 1.0.0
-Git Commit: a1b2c3d4e5f6
-Build Timestamp: 2025-12-19T10:30:00Z
-Go Version: go1.21.5
-Platform: linux/amd64
-```
-
-#### Short Version
-
-```
-1.0.0
-```
-
-### Version Information
-
-The version command displays:
-- **Version Number**: Semantic version (e.g., 1.0.0)
-- **Git Commit**: Git commit hash from build
-- **Build Timestamp**: When the binary was built
-- **Go Version**: Go compiler version used
-- **Platform**: Operating system and architecture
-
-### Notes
-
-- Version information is embedded at build time
-- Useful for bug reports and compatibility checking
-- Short flag is useful for scripting and automation
-- Platform shows OS (linux, darwin, windows) and architecture (amd64, arm64)
-
-
----
-
-## QuicBaaS Command Coverage Matrix
-
-This document provides a comprehensive overview of all CLI commands in QuicBaaS, their protocol support, and test coverage status.
-
-### Summary
-
-| Metric | Count |
-|--------|-------|
-| Total CLI Commands | 308 |
-| QUIC Protocol Operations | 150+ |
-| REST API Endpoints | 180+ |
-| MCP Tools | 270+ |
-| Unix Socket Operations | 35+ |
-
-### Protocol Legend
-
-| Symbol | Meaning |
-|--------|---------|
-| Y | Full support |
-| P | Partial support |
-| - | Not implemented |
-| N/A | Not applicable |
-
-### Test Coverage Legend
-
-| Symbol | Meaning |
-|--------|---------|
-| U | Unit tests |
-| I | Integration tests |
-| B | Both unit and integration |
-| - | No tests |
-
----
-
-### Auth Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `auth login` | Y | Y | Y | - | Y | B | Complete |
-| `auth logout` | Y | Y | Y | - | Y | B | Complete |
-| `auth status` | Y | Y | Y | - | Y | B | Complete |
-
-### Backup Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `backup create` | Y | Y | Y | - | Y | B | Complete |
-| `backup list` | Y | Y | Y | - | Y | B | Complete |
-| `backup restore` | Y | Y | Y | - | Y | B | Complete |
-| `backup delete` | Y | Y | Y | - | Y | B | Complete |
-| `backup verify` | Y | Y | Y | - | Y | B | Complete |
-| `backup status` | Y | Y | Y | - | Y | B | Complete |
-
-### Cache Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `cache stats` | Y | Y | Y | - | Y | B | Complete |
-| `cache clear` | Y | Y | Y | - | Y | B | Complete |
-| `cache config` | Y | Y | Y | - | Y | B | Complete |
-| `cache enable` | Y | Y | Y | - | Y | U | Complete |
-| `cache disable` | Y | Y | Y | - | Y | U | Complete |
-| `cache warm` | Y | Y | Y | - | Y | U | Complete |
-
-### Cluster Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `cluster status` | Y | Y | Y | - | Y | B | Complete |
-
-### Crypto Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `crypto encrypt` | Y | Y | Y | - | Y | B | Complete |
-| `crypto decrypt` | Y | Y | Y | - | Y | B | Complete |
-| `crypto rewrap` | Y | Y | Y | - | Y | B | Complete |
-| `crypto sign` | Y | Y | Y | - | Y | B | Complete |
-| `crypto verify` | Y | Y | Y | - | Y | B | Complete |
-| `crypto hash` | Y | Y | Y | - | Y | B | Complete |
-| `crypto random` | Y | Y | Y | - | Y | B | Complete |
-| `crypto datakey` | Y | Y | Y | - | Y | B | Complete |
-
-### Data Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `data put` | Y | Y | Y | - | Y | B | Complete |
-| `data get` | Y | Y | Y | - | Y | B | Complete |
-| `data delete` | Y | Y | Y | - | Y | B | Complete |
-| `data list` | Y | Y | Y | - | Y | B | Complete |
-| `data query` | Y | Y | Y | - | Y | B | Complete |
-
-### Embedding Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `embedding generate` | Y | Y | Y | - | Y | B | Complete |
-| `embedding batch` | Y | Y | Y | - | Y | B | Complete |
-| `embedding providers` | Y | Y | Y | - | Y | B | Complete |
-| `embedding provider info` | Y | Y | Y | - | Y | B | Complete |
-| `embedding provider set-default` | Y | Y | Y | - | Y | U | Complete |
-| `embedding cache stats` | Y | Y | Y | - | Y | B | Complete |
-| `embedding cache clear` | Y | Y | Y | - | Y | B | Complete |
-
-### IAM Module
-
-#### IAM Admin
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam admin assignment create` | Y | Y | Y | - | Y | B | Complete |
-| `iam admin assignment get` | Y | Y | Y | - | Y | B | Complete |
-| `iam admin assignment update` | Y | Y | Y | - | Y | B | Complete |
-| `iam admin assignment delete` | Y | Y | Y | - | Y | B | Complete |
-| `iam admin assignment list` | Y | Y | Y | - | Y | B | Complete |
-| `iam admin check-permission` | Y | Y | Y | - | Y | B | Complete |
-| `iam admin impersonate start` | Y | Y | Y | - | Y | U | Complete |
-| `iam admin impersonate end` | Y | Y | Y | - | Y | U | Complete |
-| `iam admin impersonate list` | Y | Y | Y | - | Y | U | Complete |
-
-#### IAM App
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam app register` | Y | Y | Y | - | Y | B | Complete |
-| `iam app get` | Y | Y | Y | - | Y | B | Complete |
-| `iam app update` | Y | Y | Y | - | Y | B | Complete |
-| `iam app delete` | Y | Y | Y | - | Y | B | Complete |
-| `iam app list` | Y | Y | Y | - | Y | B | Complete |
-| `iam app rotate-secret` | Y | Y | Y | - | Y | U | Complete |
-
-#### IAM Audit
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam audit query` | Y | Y | Y | - | Y | U | Complete |
-| `iam audit get` | Y | Y | Y | - | Y | U | Complete |
-
-#### IAM Federation
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam federation provider create` | Y | Y | Y | - | Y | B | Complete |
-| `iam federation provider get` | Y | Y | Y | - | Y | B | Complete |
-| `iam federation provider update` | Y | Y | Y | - | Y | B | Complete |
-| `iam federation provider delete` | Y | Y | Y | - | Y | B | Complete |
-| `iam federation provider list` | Y | Y | Y | - | Y | B | Complete |
-| `iam federation identity link` | Y | Y | Y | - | Y | U | Complete |
-| `iam federation identity unlink` | Y | Y | Y | - | Y | U | Complete |
-| `iam federation identity list` | Y | Y | Y | - | Y | U | Complete |
-
-#### IAM GDPR
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam gdpr consent grant` | Y | Y | Y | - | Y | B | Complete |
-| `iam gdpr consent withdraw` | Y | Y | Y | - | Y | B | Complete |
-| `iam gdpr consent get` | Y | Y | Y | - | Y | B | Complete |
-| `iam gdpr consent list` | Y | Y | Y | - | Y | B | Complete |
-| `iam gdpr export request` | Y | Y | Y | - | Y | B | Complete |
-| `iam gdpr export status` | Y | Y | Y | - | Y | B | Complete |
-| `iam gdpr deletion request` | Y | Y | Y | - | Y | B | Complete |
-| `iam gdpr deletion cancel` | Y | Y | Y | - | Y | B | Complete |
-| `iam gdpr deletion status` | Y | Y | Y | - | Y | B | Complete |
-
-#### IAM MFA
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam mfa status` | Y | Y | Y | - | Y | B | Complete |
-| `iam mfa enroll` | Y | Y | Y | - | Y | B | Complete |
-| `iam mfa verify` | Y | Y | Y | - | Y | B | Complete |
-| `iam mfa disable` | Y | Y | Y | - | Y | U | Complete |
-| `iam mfa backup-codes status` | Y | Y | Y | - | Y | U | Complete |
-| `iam mfa backup-codes generate` | Y | Y | Y | - | Y | U | Complete |
-
-#### IAM PEP (Policy Enforcement Point)
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam pep check` | Y | Y | Y | - | Y | B | Complete |
-| `iam pep check-batch` | Y | Y | Y | - | Y | B | Complete |
-
-#### IAM Policy
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam policy apply` | Y | Y | Y | - | Y | B | Complete |
-| `iam policy update` | Y | Y | - | - | Y | B | Complete |
-| `iam policy get` | Y | Y | Y | - | Y | B | Complete |
-| `iam policy delete` | Y | Y | Y | - | Y | B | Complete |
-| `iam policy list` | Y | Y | Y | - | Y | B | Complete |
-| `iam policy validate` | Y | Y | Y | - | Y | U | Complete |
-| `iam policy test` | Y | Y | Y | - | Y | U | Complete |
-
-#### IAM Role
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam role create` | Y | Y | Y | - | Y | B | Complete |
-| `iam role get` | Y | Y | Y | - | Y | B | Complete |
-| `iam role update` | Y | Y | Y | - | Y | B | Complete |
-| `iam role delete` | Y | Y | Y | - | Y | B | Complete |
-| `iam role list` | Y | Y | Y | - | Y | B | Complete |
-| `iam role assign` | Y | Y | Y | - | Y | B | Complete |
-| `iam role revoke` | Y | Y | Y | - | Y | B | Complete |
-| `iam role reconcile` | Y | Y | Y | Y | Y | B | Complete |
-
-The Unix column reads `Y` for `reconcile` and `-` for its siblings because
-`reconcile` was verified over every transport when it was added
-(go-quicbaas#573). The Unix transport is the gRPC transport over a socket
-(`sdk/go/transport/unix`), so the sibling verbs are very likely reachable there
-too and their `-` is stale — but that is an unverified claim, and this table
-records what has been exercised, not what ought to work.
-
-#### IAM Session
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam session list` | Y | Y | Y | - | Y | U | Complete |
-| `iam session get` | Y | Y | Y | - | Y | U | Complete |
-| `iam session revoke` | Y | Y | Y | - | Y | U | Complete |
-| `iam session revoke-all` | Y | Y | Y | - | Y | U | Complete |
-
-#### IAM Tenant
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam tenant create` | Y | Y | Y | - | Y | B | Complete |
-| `iam tenant provision` | Y | Y | - | Y | - | U | Complete |
-| `iam tenant get` | Y | Y | Y | - | Y | B | Complete |
-| `iam tenant update` | Y | Y | Y | - | Y | B | Complete |
-| `iam tenant delete` | Y | Y | Y | - | Y | B | Complete |
-| `iam tenant list` | Y | Y | Y | - | Y | B | Complete |
-
-#### IAM Invite
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam invite show` | Y | Y | Y | Y | - | U | Complete |
-| `iam invite activate-piv` | Y | Y | Y | Y | - | U | Complete |
-
-MCP serves no invite tools pending a decision, so on `--transport mcp`
-both verbs fail with the SDK's error. This is a known gap, not an oversight
-(go-quicbaas#358). The CLI integration rows
-(`test/integration/cli/iam_invite_test.go`) skip MCP and the transports the
-IAM suite already skips.
-
-#### IAM User
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `iam user create` | Y | Y | Y | - | Y | B | Complete |
-| `iam user get` | Y | Y | Y | - | Y | B | Complete |
-| `iam user update` | Y | Y | Y | - | Y | B | Complete |
-| `iam user delete` | Y | Y | Y | - | Y | B | Complete |
-| `iam user list` | Y | Y | Y | - | Y | B | Complete |
-| `iam user role assign` | Y | Y | Y | - | Y | B | Complete |
-| `iam user role revoke` | Y | Y | Y | - | Y | B | Complete |
-
-### KMS Module
-
-#### KMS Key Management
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `kms key generate` | Y | Y | Y | - | Y | B | Complete |
-| `kms key get` | Y | Y | Y | - | Y | B | Complete |
-| `kms key list` | Y | Y | Y | - | Y | B | Complete |
-| `kms key rotate` | Y | Y | Y | - | Y | B | Complete |
-| `kms key delete` | Y | Y | Y | - | Y | B | Complete |
-| `kms key import` | Y | Y | Y | - | Y | B | Complete |
-| `kms key enable` | Y | Y | Y | - | Y | B | Complete |
-| `kms key disable` | Y | Y | Y | - | Y | B | Complete |
-| `kms key versions` | Y | Y | Y | - | Y | B | Complete |
-| `kms key export` | Y | Y | Y | - | Y | B | Complete |
-| `kms key unwrap` | Y | Y | Y | - | Y | B | Complete |
-| `kms key set-safety` | Y | Y | Y | - | Y | B | Complete |
-| `kms encrypt` | Y | Y | Y | - | Y | B | Complete |
-| `kms decrypt` | Y | Y | Y | - | Y | B | Complete |
-
-#### DEK Management (`dek tenant` tree)
-
-Per-tenant DEKs live in the go-qrdb tenant keyring; every verb routes through
-`Security().TenantDEK()` on the active SDK transport and acts only on the
-caller's own tenant. `encrypt` and `rewrap` refuse the embedded transport,
-whose keyring does not outlive the process. The path-addressed `dek` verbs and
-the `kms dek` alias were retired.
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `dek tenant status` | Y | Y | Y | Y | Y | U | Complete |
-| `dek tenant rotate` | Y | Y | Y | Y | Y | U | Complete |
-| `dek tenant retire` | Y | Y | Y | Y | Y | U | Complete |
-| `dek tenant encrypt` | Y | Y | Y | Y | Y | U | Complete |
-| `dek tenant decrypt` | Y | Y | Y | Y | Y | U | Complete |
-| `dek tenant rewrap` | Y | Y | Y | Y | Y | U | Complete |
-
-#### KMS Backend
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `kms backend status` | Y | Y | Y | - | Y | B | Complete |
-| `kms backend test` | Y | Y | Y | - | Y | B | Complete |
-
-#### KMS Safety
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `kms safety check` | Y | Y | Y | - | Y | U | Complete |
-| `kms safety report` | Y | Y | Y | - | Y | U | Complete |
-
-### Node Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `node add` | Y | Y | Y | - | Y | B | Complete |
-| `node remove` | Y | Y | Y | - | Y | B | Complete |
-| `node replace` | Y | Y | Y | - | Y | B | Complete |
-| `node list` | Y | Y | Y | - | Y | B | Complete |
-
-### Object Storage Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `object put` | Y | Y | Y | Y | Y | B | Complete |
-| `object get` | Y | Y | Y | Y | Y | B | Complete |
-| `object delete` | Y | Y | Y | Y | Y | B | Complete |
-| `object head` | Y | Y | Y | Y | Y | B | Complete |
-| `object list` | Y | Y | Y | Y | Y | B | Complete |
-| `object list-by-tag` | Y | Y | Y | Y | Y | B | Complete |
-| `object list-by-tenant` | Y | Y | Y | Y | Y | B | Complete |
-| `object copy` | Y | Y | Y | Y | Y | B | Complete |
-| `object archive` | Y | Y | Y | Y | Y | U | Complete |
-| `object restore` | Y | Y | Y | Y | Y | U | Complete |
-| `object verify` | Y | Y | Y | Y | Y | U | Complete |
-| `object replicate` | Y | Y | Y | Y | Y | U | Complete |
-| `object migrate` | Y | Y | Y | Y | Y | U | Complete |
-| `object metadata get` | Y | Y | Y | Y | Y | B | Complete |
-| `object metadata update` | Y | Y | Y | Y | Y | B | Complete |
-| `object stats` | Y | Y | Y | Y | Y | U | Complete |
-| `object lifecycle set` | Y | Y | Y | Y | Y | U | Complete |
-| `object lifecycle get` | Y | Y | Y | Y | Y | U | Complete |
-
-### Ollama Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `ollama health` | Y | Y | Y | - | Y | B | Complete |
-| `ollama models` | Y | Y | Y | - | Y | B | Complete |
-| `ollama model info` | Y | Y | Y | - | Y | B | Complete |
-| `ollama embed` | Y | Y | Y | - | Y | B | Complete |
-| `ollama embed-batch` | Y | Y | Y | - | Y | B | Complete |
-
-### RAG Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `rag query` | Y | Y | Y | - | Y | B | Complete |
-| `rag context` | Y | Y | Y | - | Y | B | Complete |
-
-### Rebalance Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `rebalance start` | Y | Y | Y | - | Y | B | Complete |
-| `rebalance status` | Y | Y | Y | - | Y | B | Complete |
-| `rebalance plan` | Y | Y | Y | - | Y | U | Complete |
-
-### Role Module (Legacy)
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `role create` | Y | Y | Y | - | Y | B | Complete |
-| `role delete` | Y | Y | Y | - | Y | B | Complete |
-| `role list` | Y | Y | Y | - | Y | B | Complete |
-| `role show` | Y | Y | Y | - | Y | U | Complete |
-| `role assign` | Y | Y | Y | - | Y | B | Complete |
-| `role unassign` | Y | Y | Y | - | Y | U | Complete |
-| `role permissions` | Y | Y | Y | - | Y | U | Complete |
-| `role grant` | Y | Y | Y | - | Y | U | Complete |
-| `role revoke` | Y | Y | Y | - | Y | U | Complete |
-| `role list-permissions` | Y | Y | Y | - | Y | U | Complete |
-
-### Scheduler Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `scheduler create` | Y | Y | Y | Y | Y | B | Complete |
-| `scheduler list` | Y | Y | Y | Y | Y | B | Complete |
-| `scheduler get` | Y | Y | Y | Y | Y | B | Complete |
-| `scheduler delete` | Y | Y | Y | Y | Y | B | Complete |
-| `scheduler trigger` | Y | Y | Y | Y | Y | B | Complete |
-| `scheduler pause` | Y | Y | Y | Y | Y | B | Complete |
-| `scheduler resume` | Y | Y | Y | Y | Y | B | Complete |
-| `scheduler cancel` | Y | Y | Y | Y | Y | B | Complete |
-| `scheduler history` | Y | Y | Y | Y | Y | U | Complete |
-| `scheduler status` | Y | Y | Y | Y | Y | B | Complete |
-
-### Seal Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `seal status` | Y | Y | Y | - | Y | B | Complete |
-| `seal init` | Y | Y | Y | - | Y | B | Complete |
-| `seal unseal` | Y | Y | Y | - | Y | B | Complete |
-| `seal seal` | Y | Y | Y | - | Y | B | Complete |
-| `seal rekey` | Y | Y | Y | - | Y | B | Complete |
-
-### Secrets Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `secrets put` | Y | Y | Y | - | Y | B | Complete |
-| `secrets get` | Y | Y | Y | - | Y | B | Complete |
-| `secrets list` | Y | Y | Y | - | Y | B | Complete |
-| `secrets delete` | Y | Y | Y | - | Y | B | Complete |
-| `secrets destroy` | Y | Y | Y | - | Y | U | Complete |
-| `secrets versions` | Y | Y | Y | - | Y | B | Complete |
-| `secrets rollback` | Y | Y | Y | - | Y | U | Complete |
-| `secrets rotate` | Y | Y | Y | - | Y | U | Complete |
-| `secrets enable` | Y | Y | Y | - | Y | U | Complete |
-| `secrets disable` | Y | Y | Y | - | Y | U | Complete |
-| `secrets get-prefix` | Y | Y | Y | - | Y | B | Complete |
-| `secrets watch` | Y | Y | Y | - | Y | U | Complete |
-| `secrets fetch` | Y | Y | Y | - | Y | U | Complete |
-
-### Dynamic Secrets Module
-
-Alias: `quicbaas dynsec`. All eight verbs route through
-`Security().DynamicSecrets()`; Unix delegates to the gRPC handler verbatim.
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `dynamic-secrets role create` | Y | Y | Y | Y | Y | U | Complete |
-| `dynamic-secrets role get` | Y | Y | Y | Y | Y | U | Complete |
-| `dynamic-secrets role list` | Y | Y | Y | Y | Y | U | Complete |
-| `dynamic-secrets role delete` | Y | Y | Y | Y | Y | U | Complete |
-| `dynamic-secrets generate` | Y | Y | Y | Y | Y | U | Complete |
-| `dynamic-secrets lease renew` | Y | Y | Y | Y | Y | U | Complete |
-| `dynamic-secrets lease revoke` | Y | Y | Y | Y | Y | U | Complete |
-| `dynamic-secrets lease list` | Y | Y | Y | Y | Y | U | Complete |
-
-### Time Series Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `timeseries write` | Y | Y | Y | - | Y | B | Complete |
-| `timeseries write-batch` | Y | Y | Y | - | Y | B | Complete |
-| `timeseries query` | Y | Y | Y | - | Y | B | Complete |
-| `timeseries delete` | Y | Y | Y | - | Y | U | Complete |
-| `timeseries get-retention` | Y | Y | Y | - | Y | U | Complete |
-| `timeseries set-retention` | Y | Y | Y | - | Y | U | Complete |
-| `timeseries list-metrics` | Y | Y | Y | - | Y | U | Complete |
-
-### Transaction Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `txn compare` | Y | Y | Y | - | Y | B | Complete |
-| `txn success` | Y | Y | Y | - | Y | B | Complete |
-| `txn failure` | Y | Y | Y | - | Y | B | Complete |
-| `txn execute` | Y | Y | Y | - | Y | B | Complete |
-| `txn reset` | Y | Y | Y | - | Y | U | Complete |
-| `txn show` | Y | Y | Y | - | Y | U | Complete |
-
-### Upgrade Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `upgrade start` | Y | Y | Y | - | Y | U | Complete |
-| `upgrade status` | Y | Y | Y | - | Y | U | Complete |
-
-### User Module (Legacy)
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `user create` | Y | Y | Y | - | Y | B | Complete |
-| `user delete` | Y | Y | Y | - | Y | B | Complete |
-| `user list` | Y | Y | Y | - | Y | B | Complete |
-| `user show` | Y | Y | Y | - | Y | U | Complete |
-| `user update` | Y | Y | Y | - | Y | U | Complete |
-
-### Vector Module
-
-#### Vector Namespace
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `vector namespace create` | Y | Y | Y | - | Y | B | Complete |
-| `vector namespace delete` | Y | Y | Y | - | Y | B | Complete |
-| `vector namespace list` | Y | Y | Y | - | Y | B | Complete |
-| `vector namespace info` | Y | Y | Y | - | Y | B | Complete |
-
-#### Vector Index
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `vector index upsert` | Y | Y | Y | - | Y | B | Complete |
-| `vector index batch-upsert` | Y | Y | Y | - | Y | B | Complete |
-| `vector index get` | Y | Y | Y | - | Y | B | Complete |
-| `vector index delete` | Y | Y | Y | - | Y | B | Complete |
-| `vector index batch-delete` | Y | Y | Y | - | Y | B | Complete |
-| `vector index list` | Y | Y | Y | - | Y | B | Complete |
-| `vector index update-metadata` | Y | Y | Y | - | Y | U | Complete |
-
-#### Vector Search
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `vector search similar` | Y | Y | Y | - | Y | B | Complete |
-| `vector search by-id` | Y | Y | Y | - | Y | B | Complete |
-| `vector search hybrid` | Y | Y | Y | - | Y | B | Complete |
-| `vector search by-metadata` | Y | Y | Y | - | Y | B | Complete |
-
-#### Vector Admin
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `vector admin rebuild` | Y | Y | Y | - | Y | B | Complete |
-| `vector admin progress` | Y | Y | Y | - | Y | U | Complete |
-| `vector admin stats` | Y | Y | Y | - | Y | B | Complete |
-| `vector admin export` | Y | Y | Y | - | Y | U | Complete |
-| `vector admin import` | Y | Y | Y | - | Y | U | Complete |
-| `vector admin compact` | Y | Y | Y | - | Y | U | Complete |
-
-### Version Command
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `version` | N/A | N/A | N/A | N/A | N/A | U | Complete |
-
----
-
-### Protocol Support Summary by Module
-
-| Module | gRPC | REST | QUIC | Unix | MCP |
-|--------|------|------|------|------|-----|
-| Auth | 100% | 100% | 100% | - | 100% |
-| Backup | 100% | 100% | 100% | - | 100% |
-| Cache | 100% | 100% | 100% | - | 100% |
-| Cluster | 100% | 100% | 100% | - | 100% |
-| Crypto | 100% | 100% | 100% | - | 100% |
-| Data | 100% | 100% | 100% | - | 100% |
-| Embedding | 100% | 100% | 100% | - | 100% |
-| IAM | 100% | 100% | 100% | - | 100% |
-| KMS | 100% | 100% | 100% | - | 100% |
-| Migrate | 100% | 100% | 100% | - | 100% |
-| Node | 100% | 100% | 100% | - | 100% |
-| Object Storage | 100% | 100% | 100% | 100% | 100% |
-| Ollama | 100% | 100% | 100% | - | 100% |
-| RAG | 100% | 100% | 100% | - | 100% |
-| Rebalance | 100% | 100% | 100% | - | 100% |
-| Role | 100% | 100% | 100% | - | 100% |
-| Scheduler | 100% | 100% | 100% | 100% | 100% |
-| Seal | 100% | 100% | 100% | - | 100% |
-| Secrets | 100% | 100% | 100% | - | 100% |
-| Time Series | 100% | 100% | 100% | - | 100% |
-| Transaction | 100% | 100% | 100% | - | 100% |
-| Upgrade | 100% | 100% | 100% | - | 100% |
-| User | 100% | 100% | 100% | - | 100% |
-| Vector | 100% | 100% | 100% | - | 100% |
-
-### Test Coverage Summary
-
-| Category | Unit Tests | Integration Tests |
-|----------|-----------|-------------------|
-| CLI Commands | 308/308 | 250+ |
-| gRPC Client | 100% | 100% |
-| REST Handlers | 100% | 100% |
-| QUIC Protocol | 100% | 100% |
-| MCP Tools | 100% | 100% |
-| Unix Socket | 100% | 100% |
-
-### Integration Test Locations
-
-| Module | Test Directory |
-|--------|---------------|
-| API (gRPC) | `test/integration/api/grpc/` |
-| API (REST) | `test/integration/api/rest/` |
-| API (QUIC) | `test/integration/api/quic/` |
-| CLI | `test/integration/cli/` |
-| Auth | `test/integration/auth/` |
-| Backup | `test/integration/backup/` |
-| Batch | `test/integration/batch/` |
-| Cache | `test/integration/cache/` |
-| Cluster | `test/integration/cluster/` |
-| DAO | `test/integration/dao/` |
-| IAM | `test/integration/iam/` |
-| KMS | `test/integration/kms/` |
-| MCP | `test/integration/mcp/` |
-| Object Store | `test/integration/objectstore/` |
-| Parameter Store | `test/integration/parameter_store/` |
-| Raft | `test/integration/raft/` |
-| RAG | `test/integration/rag/` |
-| Scheduler | `test/integration/scheduler/` |
-| Seal | `test/integration/seal/` |
-| Secrets | `test/integration/secrets/` |
-| Time Series | `test/integration/timeseries/` |
-| Transactions | `test/integration/transactions/` |
-| Vector | `test/integration/vector/` |
-
-### Notes
-
-1. **Unix Socket Support**: Currently implemented for Object Storage and Scheduler modules. These use high-performance binary protocols for inter-node communication.
-
-2. **MCP (Model Context Protocol)**: Full tool support for AI agent integration. All commands are available as MCP tools with proper input validation and JSON responses.
-
-3. **QUIC Protocol**: Uses binary opcodes for high-performance communication. All 150+ operations are implemented with full feature parity.
-
-4. **REST API**: Complete OpenAPI documentation available at `/docs/openapi.yaml`. Supports both JSON and protocol buffer encoding.
-
-5. **gRPC**: Default protocol for CLI communication. Supports Unix socket, TCP, and TLS connections.
+The commit and the build time are set at build time; a binary built without
+them shows `unknown`.
