@@ -47,8 +47,8 @@ authenticate under another.
 | `--passkey-device` | — | — | FIDO2 device for the administrator |
 | `--init-data-dir` | — | — | Data directory for this run |
 
-The data directory is `--init-data-dir`, else `storage.data_dir`, else the global
-`--data-dir`.
+The data directory is `--init-data-dir`, else the global `--data-dir` when it is
+given, else `storage.data_dir`, else `./data`.
 
 ### Barrier strategies
 
@@ -107,6 +107,7 @@ quicbaasd init --config test.yaml --init-data-dir ./test-data \
 | `ErrInvalidCredentialStrategy` | `--credential-strategy` is not `manual` or `barrier` |
 | `InvalidAdminFactorError` | Unknown `--admin-factor` |
 | `InitAlreadyDoneError` | The directory already has a marker |
+| `ErrSeedBlank` | `bootstrap.seed` is present but blank |
 | `ErrSeedWithoutTrust` | `bootstrap.seed` is set without `bootstrap.seed_trust` |
 | `ErrSeedTrustNotPublicKey` | `bootstrap.seed_trust` is not a public key |
 | `ErrSeedNotApplied` | Both seed keys are valid; this build does not apply a seed |
@@ -153,8 +154,9 @@ before the unseal: a sealed server refuses them. The
 
 `quicbaas ceremony` has `status`, `claim-cert`, `claim-share`, `sign-csr` and
 `enroll-external-officer` with the same flags. `--output table|json|yaml` sets the
-format; for `status`, `yaml` prints the same text as `table`. On `claim-cert`,
-`claim-share` and `officer register`, `--output` is a file path.
+format. `yaml` does not print YAML: for `status` it prints the text of `table`
+without the heading, for the other verbs the same text as `table`. On
+`claim-cert`, `claim-share` and `officer register`, `--output` is a file path.
 
 | Verb | Flags | While sealed |
 |---|---|---|
@@ -162,7 +164,7 @@ format; for `status`, `yaml` prints the same text as `table`. On `claim-cert`,
 | `officer register` | `--username`, `--csr` (required), `--output`, `--auth-factor mtls\|webauthn\|piv`, `--auth-ref` | Yes |
 | `officer status` | — | Yes |
 | `officer list` | — | No |
-| `claim-cert` | `--username`, `--csr-key`, `--output` (required), `--spki-pin` (recorded for audit only) | Yes |
+| `claim-cert` | `--username`, `--csr-key`, `--output` (required), `--spki-pin` (has no effect) | Yes |
 | `claim-share` | `--username`, `--tls-cert`, `--tls-key`, `--output` (required) | Yes |
 | `initialize` | `--so-pin`, `--user-pin`, `--threshold`, `--so user:/path.csr` (repeatable), `--hostname`, `--sans`, `--credential-seal-strategy manual\|barrier` | No |
 | `sign-csr` | `--username`, `--csr`, `--role`, `--so-pin`; writes the certificate to standard output | No |
@@ -171,8 +173,10 @@ format; for `status`, `yaml` prints the same text as `table`. On `claim-cert`,
 Use the global `--address` and `--transport` to choose the server. Most verbs
 also accept `--server`, which has no effect; `sign-csr` does not accept it.
 
-PINs can come from `--so-pin-file`, `--user-pin-file`, `QUICBAAS_SO_PIN` or
-`QUICBAAS_USER_PIN`. An `initialize` threshold below 2 means a single
+PINs can also come from `--so-pin-file` and `--user-pin-file`, or from
+`QUICBAAS_SO_PIN` (then `QUICBAAS_BARRIER_SO_PIN`) and `QUICBAAS_USER_PIN`. The
+file wins over the environment, and the environment over `--so-pin` and
+`--user-pin`. An `initialize` threshold below 2 means a single
 administrator.
 
 The states are `awaiting_init`, `enrolling` and `operational`. The server keeps the
@@ -203,7 +207,7 @@ makes no QuicBaaS API call.
 | `--noise-suite` | Noise | `noise_nk` or `p256_aesgcm`; empty selects by policy |
 | `--spki-pin` | SPKI | SHA-256 pin of the server's public key, hex |
 | `--method` | `auto` only | Use one method: `auto`, `dane`, `noise`, `spki` or `direct` |
-| `--output` | all | `json` or `table` (default); `yaml` prints the same text as `table` |
+| `--output` | all | `json` or `table` (default); `yaml` prints the text of `table` without the heading |
 
 A pinned suite needs its own key. A FIPS client needs the P-256 key. The global
 `--timeout` limits each method, and the whole command.
@@ -220,7 +224,8 @@ quicbaas bootstrap spki --server-url https://quicbaas.example.com:8443 \
 ```
 
 JSON output has `ca_bundle_pem`, `method` and, for the SPKI method, `spki_pin`.
-After `auto` the method is not reported.
+When `auto` chooses the method itself, the method is not reported; with
+`auto --method spki`, for example, it is.
 
 | Error | Cause |
 |---|---|
