@@ -145,6 +145,12 @@ Dedicated transport handlers: rest=no, grpc=no, mcp=no; embedded routes register
 | `Execute` | `POST /api/v1/query/execute` *(default branch)* | **no** | MISSING | MISSING | yes | — |
 
 
+## REST replies of the KV routes
+
+- `PUT` and `POST /api/v1/kv/{type}/{key}` take a JSON body: an object with a
+  `value` field, or the value itself. A body that is not JSON is answered 400
+  with the reason, and nothing is stored.
+
 ## REST API
 
 Base URL: `/v1/databases`
