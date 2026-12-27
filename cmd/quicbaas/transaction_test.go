@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -939,6 +940,60 @@ func TestExecuteCommandNoOperations(t *testing.T) {
 	assert.Contains(t, err.Error(), "no operations")
 
 	resetTxnState()
+}
+
+// The help of the group and of each command, and the error of an execute with
+// no operations, say that nothing is kept between two shell commands and name
+// the route that runs a transaction.
+func TestTransactionCommands_SayNothingIsKept(t *testing.T) {
+	resetTxnState()
+	t.Cleanup(resetTxnState)
+
+	help := func(t *testing.T, args ...string) string {
+		t.Helper()
+		var buf bytes.Buffer
+		cmd := newTransactionCommand()
+		cmd.SetOut(&buf)
+		cmd.SetArgs(append(args, "--help"))
+		require.NoError(t, cmd.Execute())
+		return buf.String()
+	}
+
+	for _, args := range [][]string{
+		{}, {"compare"}, {"success"}, {"failure"}, {"execute"}, {"reset"}, {"show"},
+	} {
+		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			output := help(t, args...)
+			assert.Contains(t, output, "Nothing is kept between two shell commands")
+			assert.Contains(t, output, "POST /api/v1/transaction")
+		})
+	}
+
+	cmd := newTxnExecuteCommand()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "transaction has no operations")
+	assert.Contains(t, err.Error(), "nothing is kept between two shell commands")
+	assert.Contains(t, err.Error(), "POST /api/v1/transaction")
+}
+
+// The request body in the group's help is one the route accepts.
+func TestTransactionCommandHelp_ExampleRequestIsValid(t *testing.T) {
+	long := newTransactionCommand().Long
+	start := strings.Index(long, `{"compare"`)
+	require.GreaterOrEqual(t, start, 0)
+	body := strings.TrimSuffix(long[start:], "'")
+
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.DisallowUnknownFields()
+	var req rest.TransactionRequest
+	require.NoError(t, dec.Decode(&req))
+	require.NoError(t, req.Validate())
+	assert.Len(t, req.Compare, 1)
+	assert.Len(t, req.Success, 1)
+	assert.Len(t, req.Failure, 1)
 }
 
 // Test transaction builder workflow.

@@ -37,8 +37,16 @@ import (
 // TLS only, so the scheme is https.
 var defaultTransactionRESTAddress = "https://localhost:" + strconv.Itoa(config.DefaultRESTPort)
 
+// txnNotKeptNote is the part of the help every txn command shares: what the
+// commands do not do, and what runs a transaction today.
+const txnNotKeptNote = `Nothing is kept between two shell commands: a condition or an operation given
+to one command is gone when that command ends, and 'quicbaas txn execute' does
+not see it. To run a transaction, send all of it in one request to the REST
+route POST /api/v1/transaction; 'quicbaas txn --help' has an example.`
+
 var (
-	// Transaction builder state (persists across subcommands).
+	// Transaction builder state. It lives in this process only: the next
+	// shell command starts with none of it.
 	txnCompare []rest.CompareCondition
 	txnSuccess []rest.TransactionOp
 	txnFailure []rest.TransactionOp
@@ -52,30 +60,28 @@ func newTransactionCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "txn",
 		Short: "Transaction commands (compare-and-swap operations)",
-		Long: `Transaction commands for performing atomic compare-and-swap operations.
+		Long: `Check the parts of an atomic compare-and-swap transaction.
 
-Transactions in QuicBaaS allow you to:
-  1. Specify compare conditions (predicates)
-  2. Define success operations (executed if all comparisons succeed)
-  3. Define failure operations (executed if any comparison fails)
-  4. Execute the transaction atomically
+A transaction has compare conditions, success operations (executed if all
+comparisons succeed) and failure operations (executed if any comparison fails).
+
+` + txnNotKeptNote + `
+
+So 'compare', 'success' and 'failure' only check their arguments, 'show' and
+'reset' find an empty transaction, and 'execute' reports that the transaction
+has no operations. There are no 'commit' and 'rollback' commands.
 
 Examples:
-  # Check if user exists, update if so, create if not
-  quicbaas txn compare user 123 exists equal
-  quicbaas txn success put user 123 '{"name":"John Updated"}'
-  quicbaas txn failure put user 123 '{"name":"John New"}'
-  quicbaas txn execute
-
-  # Conditional update based on version
+  # Check the arguments of a condition and of an operation
   quicbaas txn compare user 123 version equal 1
   quicbaas txn success put user 123 '{"name":"Updated"}'
-  quicbaas txn execute
 
-  # Read-modify-write pattern
-  quicbaas txn success get user 123
-  quicbaas txn success put user 123 '{"name":"Modified","updated_at":"2025-10-12"}'
-  quicbaas txn execute`,
+  # Run a transaction: update user 123 if its version is 1, else read it
+  curl --cacert ca.crt -X POST ` + defaultTransactionRESTAddress + `/api/v1/transaction \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -d '{"compare":[{"entity_type":"user","id":123,"target":"version","operator":"equal","version":1}],
+         "success":[{"type":"put","entity_type":"user","id":123,"data":{"name":"Updated"}}],
+         "failure":[{"type":"get","entity_type":"user","id":123}]}'`,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			// This hook replaces the root's, so run the root initialisation
 			// that resolves --rest from flag, env and config file.
@@ -116,8 +122,10 @@ func resetTransaction() {
 func newTxnCompareCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "compare <entity-type> <id> <target> <operator> [value]",
-		Short: "Add a comparison condition to the transaction",
-		Long: `Add a comparison condition to the transaction.
+		Short: "Check a comparison condition of a transaction",
+		Long: `Check the arguments of a comparison condition.
+
+` + txnNotKeptNote + `
 
 Targets:
   version - Compare entity version number
@@ -211,8 +219,10 @@ func runTxnCompareCommand(cmd *cobra.Command, args []string) error {
 func newTxnSuccessCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "success <operation> <entity-type> <id> [data]",
-		Short: "Add a success operation to the transaction",
-		Long: `Add an operation to execute if all comparisons succeed.
+		Short: "Check a success operation of a transaction",
+		Long: `Check the arguments of an operation to execute if all comparisons succeed.
+
+` + txnNotKeptNote + `
 
 Operations:
   put    - Create or update entity (requires JSON data argument)
@@ -220,13 +230,13 @@ Operations:
   get    - Retrieve entity
 
 Examples:
-  # Add a put operation
+  # Check a put operation
   quicbaas txn success put user 123 '{"name":"John Updated"}'
 
-  # Add a delete operation
+  # Check a delete operation
   quicbaas txn success delete user 123
 
-  # Add a get operation
+  # Check a get operation
   quicbaas txn success get user 123`,
 		Args: cobra.RangeArgs(3, 4),
 		RunE: runTxnSuccessCommand,
@@ -287,8 +297,10 @@ func runTxnSuccessCommand(cmd *cobra.Command, args []string) error {
 func newTxnFailureCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "failure <operation> <entity-type> <id> [data]",
-		Short: "Add a failure operation to the transaction",
-		Long: `Add an operation to execute if any comparison fails.
+		Short: "Check a failure operation of a transaction",
+		Long: `Check the arguments of an operation to execute if any comparison fails.
+
+` + txnNotKeptNote + `
 
 Operations:
   put    - Create or update entity (requires JSON data argument)
@@ -296,13 +308,13 @@ Operations:
   get    - Retrieve entity
 
 Examples:
-  # Add a put operation
+  # Check a put operation
   quicbaas txn failure put user 123 '{"name":"John New"}'
 
-  # Add a delete operation
+  # Check a delete operation
   quicbaas txn failure delete user 123
 
-  # Add a get operation
+  # Check a get operation
   quicbaas txn failure get user 123`,
 		Args: cobra.RangeArgs(3, 4),
 		RunE: runTxnFailureCommand,
@@ -363,23 +375,13 @@ func runTxnFailureCommand(cmd *cobra.Command, args []string) error {
 func newTxnExecuteCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "execute",
-		Short: "Execute the transaction",
-		Long: `Execute the transaction with all configured comparisons and operations.
+		Short: "Execute the transaction (always empty in a shell command)",
+		Long: `Execute the transaction of this process.
 
-The transaction will:
-  1. Evaluate all comparison conditions
-  2. If all comparisons succeed, execute success operations
-  3. If any comparison fails, execute failure operations
-  4. Return the results
+` + txnNotKeptNote + `
 
-After execution, the transaction state is automatically reset.
-
-Examples:
-  # Execute the configured transaction
-  quicbaas txn execute
-
-  # Execute with JSON output
-  quicbaas txn execute --output json`,
+Run from a shell, the transaction therefore has no operations and the command
+fails with that error.`,
 		Args: cobra.NoArgs,
 		RunE: runTxnExecuteCommand,
 	}
@@ -391,7 +393,7 @@ Examples:
 func runTxnExecuteCommand(cmd *cobra.Command, args []string) error {
 	// Validate transaction has operations
 	if len(txnSuccess) == 0 && len(txnFailure) == 0 {
-		return errors.Newf(errors.ErrInvalidInput, "txn execute", "transaction has no operations. Use 'quicbaas txn success' or 'quicbaas txn failure' to add operations.")
+		return errors.Newf(errors.ErrInvalidInput, "txn execute", "transaction has no operations: nothing is kept between two shell commands, so what 'quicbaas txn success' or 'quicbaas txn failure' was given is not here. Send the whole transaction in one request to POST /api/v1/transaction; 'quicbaas txn --help' has an example.")
 	}
 
 	// Build transaction request
@@ -491,9 +493,11 @@ func newTxnResetCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reset",
 		Short: "Reset the transaction (clear all conditions and operations)",
-		Long: `Reset the transaction, clearing all comparison conditions and operations.
+		Long: `Reset the transaction of this process, clearing all conditions and operations.
 
-This is useful if you want to start over without executing the current transaction.
+` + txnNotKeptNote + `
+
+Run from a shell, there is therefore nothing to clear.
 
 Examples:
   # Reset the transaction
@@ -514,7 +518,11 @@ func newTxnShowCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "show",
 		Short: "Show the current transaction state",
-		Long: `Display the current transaction state, including all comparison conditions and operations.
+		Long: `Show the transaction of this process: its conditions and operations.
+
+` + txnNotKeptNote + `
+
+Run from a shell, the transaction is therefore empty.
 
 Examples:
   # Show current transaction
