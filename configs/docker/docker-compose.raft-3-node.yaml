@@ -1,4 +1,9 @@
 # QuicBaaS 3-node Raft cluster; tolerates one node failure.
+#
+# Each node runs `quicbaasd node` with configs/raft-3-node/nodeN.yaml and the
+# settings below. The nodes know each other by certificate: before the first
+# start, make one certificate per node and set QUICBAAS_RAFT_CERTS and
+# QUICBAAS_NODE{1,2,3}_SPKI as configs/README.md shows.
 
 services:
   node1:
@@ -11,17 +16,43 @@ services:
       - "8444:8443"   # REST API
       - "9444:9443"   # gRPC
     volumes:
-      - node1-data:/data/quicbaas
+      - node1-data:/data
       - ../raft-3-node/node1.yaml:/etc/quicbaas/config.yaml:ro
-    command: ["quicbaasd", "--config", "/etc/quicbaas/config.yaml"]
+      - type: bind
+        source: ${QUICBAAS_RAFT_CERTS:?see configs/README.md}/ca.crt
+        target: /etc/quicbaas/raft/ca.crt
+        read_only: true
+      - type: bind
+        source: ${QUICBAAS_RAFT_CERTS:?see configs/README.md}/node1.crt
+        target: /etc/quicbaas/raft/node.crt
+        read_only: true
+      - type: bind
+        source: ${QUICBAAS_RAFT_CERTS:?see configs/README.md}/node1.key
+        target: /etc/quicbaas/raft/node.key
+        read_only: true
+    command: ["node", "--config", "/etc/quicbaas/config.yaml"]
     environment:
-      # Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+      # These settings win over the mounted node file.
+      - QUICBAAS_SECURITY_TLS_ENABLED=true
+      - QUICBAAS_SERVER_REST_PORT=8443
+      - QUICBAAS_SERVER_GRPC_PORT=9443
+      - QUICBAAS_BACKUP_STORAGE_BACKEND=local
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.local
+      # The same member list on every node, and the identities of the other two.
+      - QUICBAAS_RAFT_DEPLOYMENT_ID=1
+      - QUICBAAS_RAFT_JOIN_ADDRESSES=1=node1:63000,2=node2:63000,3=node3:63000
+      - QUICBAAS_RAFT_MEMBER_IDENTITIES=2=spki:${QUICBAAS_NODE2_SPKI:?see configs/README.md},3=spki:${QUICBAAS_NODE3_SPKI:?see configs/README.md}
+      - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/raft/ca.crt
+      - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/raft/node.crt
+      - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/raft/node.key
+      # Secrets require a seal. A node without a TPM starts sealed: unseal each node with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
     networks:
       - quicbaas-cluster
     healthcheck:
-      test: ["CMD", "quicbaas", "health"]
+      # The probe asks the node itself over loopback, so it does not check the certificate.
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8443/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -41,17 +72,43 @@ services:
       - "8445:8443"   # REST API
       - "9445:9443"   # gRPC
     volumes:
-      - node2-data:/data/quicbaas
+      - node2-data:/data
       - ../raft-3-node/node2.yaml:/etc/quicbaas/config.yaml:ro
-    command: ["quicbaasd", "--config", "/etc/quicbaas/config.yaml"]
+      - type: bind
+        source: ${QUICBAAS_RAFT_CERTS:?see configs/README.md}/ca.crt
+        target: /etc/quicbaas/raft/ca.crt
+        read_only: true
+      - type: bind
+        source: ${QUICBAAS_RAFT_CERTS:?see configs/README.md}/node2.crt
+        target: /etc/quicbaas/raft/node.crt
+        read_only: true
+      - type: bind
+        source: ${QUICBAAS_RAFT_CERTS:?see configs/README.md}/node2.key
+        target: /etc/quicbaas/raft/node.key
+        read_only: true
+    command: ["node", "--config", "/etc/quicbaas/config.yaml"]
     environment:
-      # Secrets require a seal.
+      # These settings win over the mounted node file.
+      - QUICBAAS_SECURITY_TLS_ENABLED=true
+      - QUICBAAS_SERVER_REST_PORT=8443
+      - QUICBAAS_SERVER_GRPC_PORT=9443
+      - QUICBAAS_BACKUP_STORAGE_BACKEND=local
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.local
+      # The same member list on every node, and the identities of the other two.
+      - QUICBAAS_RAFT_DEPLOYMENT_ID=1
+      - QUICBAAS_RAFT_JOIN_ADDRESSES=1=node1:63000,2=node2:63000,3=node3:63000
+      - QUICBAAS_RAFT_MEMBER_IDENTITIES=1=spki:${QUICBAAS_NODE1_SPKI:?see configs/README.md},3=spki:${QUICBAAS_NODE3_SPKI:?see configs/README.md}
+      - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/raft/ca.crt
+      - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/raft/node.crt
+      - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/raft/node.key
+      # Secrets require a seal. A node without a TPM starts sealed: unseal each node with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
     networks:
       - quicbaas-cluster
     healthcheck:
-      test: ["CMD", "quicbaas", "health"]
+      # The probe asks the node itself over loopback, so it does not check the certificate.
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8443/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -68,17 +125,43 @@ services:
       - "8446:8443"   # REST API
       - "9446:9443"   # gRPC
     volumes:
-      - node3-data:/data/quicbaas
+      - node3-data:/data
       - ../raft-3-node/node3.yaml:/etc/quicbaas/config.yaml:ro
-    command: ["quicbaasd", "--config", "/etc/quicbaas/config.yaml"]
+      - type: bind
+        source: ${QUICBAAS_RAFT_CERTS:?see configs/README.md}/ca.crt
+        target: /etc/quicbaas/raft/ca.crt
+        read_only: true
+      - type: bind
+        source: ${QUICBAAS_RAFT_CERTS:?see configs/README.md}/node3.crt
+        target: /etc/quicbaas/raft/node.crt
+        read_only: true
+      - type: bind
+        source: ${QUICBAAS_RAFT_CERTS:?see configs/README.md}/node3.key
+        target: /etc/quicbaas/raft/node.key
+        read_only: true
+    command: ["node", "--config", "/etc/quicbaas/config.yaml"]
     environment:
-      # Secrets require a seal.
+      # These settings win over the mounted node file.
+      - QUICBAAS_SECURITY_TLS_ENABLED=true
+      - QUICBAAS_SERVER_REST_PORT=8443
+      - QUICBAAS_SERVER_GRPC_PORT=9443
+      - QUICBAAS_BACKUP_STORAGE_BACKEND=local
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.local
+      # The same member list on every node, and the identities of the other two.
+      - QUICBAAS_RAFT_DEPLOYMENT_ID=1
+      - QUICBAAS_RAFT_JOIN_ADDRESSES=1=node1:63000,2=node2:63000,3=node3:63000
+      - QUICBAAS_RAFT_MEMBER_IDENTITIES=1=spki:${QUICBAAS_NODE1_SPKI:?see configs/README.md},2=spki:${QUICBAAS_NODE2_SPKI:?see configs/README.md}
+      - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/raft/ca.crt
+      - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/raft/node.crt
+      - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/raft/node.key
+      # Secrets require a seal. A node without a TPM starts sealed: unseal each node with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
       - QUICBAAS_SEAL_ENABLED=true
       - QUICBAAS_SEAL_STRATEGY=auto
     networks:
       - quicbaas-cluster
     healthcheck:
-      test: ["CMD", "quicbaas", "health"]
+      # The probe asks the node itself over loopback, so it does not check the certificate.
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8443/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 5
