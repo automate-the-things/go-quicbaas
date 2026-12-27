@@ -664,10 +664,3 @@ func calculateRecall(expected, actual []int) float64 {
 
 	return float64(matches) / float64(len(expected))
 }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
