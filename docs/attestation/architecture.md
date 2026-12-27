@@ -1,6 +1,6 @@
 # Attestation — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Design, component boundaries and data flow. Feature folder: `docs/attestation/`.
 
 ## Roles (RFC 9334)
@@ -30,7 +30,7 @@ replay and signed CoRIM verification.
    replaced Verifier.
 
 The evidence primitives the Verifier calls (`evidence.VerifyAKCertificate`,
-`evidence.VerifyQuote`, `evidence.VerifyEventLog`, `refvalue.VerifySigned`) are
+`evidence.VerifyQuote`, `evidence.VerifyEventLog`, `evidence.VerifySignedCoRIM`) are
 documented once, in go-xkms:
 [Attestation Evidence — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-evidence/architecture.md)
 and [API](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-evidence/api.md). This feature
@@ -53,7 +53,7 @@ Trust anchors, stored per tenant:
 
 A reference-value provider publishes a **COSE_Sign1 signed CoRIM**. The
 Verifier stores it only if it verifies against a stored `reference-signer`
-(`refvalue.VerifySigned`). **There is no trust on first use**: a device's own
+(`evidence.VerifySignedCoRIM`). **There is no trust on first use**: a device's own
 report never becomes its baseline. The signature is checked again
 at every appraisal, so deleting an endorsement withdraws every baseline it
 signed.
@@ -62,17 +62,19 @@ signed.
 
 | Step | Primitive | Outcome on failure |
 |---|---|---|
-| AK certificate chains to an `ak-root` and carries tcg-cap-verifiedTPMRestricted | `evidence.VerifyAKCertificate` | forged (absent with no `ak-root`) |
+| AK certificate chains to an `ak-root` and carries tcg-cap-verifiedTPMRestricted | `evidence.VerifyAKCertificate` | forged (absent with no `ak-root` stored or no certificate sent) |
 | Quote: TPM-generated, signature under the AK, nonce in `extraData`, reported PCRs hash to the signed digest | `evidence.VerifyQuote` | forged (absent if not evaluable) |
-| Event log (optional) replays to the quoted PCRs | `evidence.VerifyEventLog` | forged; skipped when not sent |
-| Proven PCRs equal the signed reference values (any listed digest per register) | Verifier comparison over `Manifest.PCRDigests` | forged on divergence; absent on a set mismatch or no baseline |
+| Event log (optional) replays to the quoted PCRs | `evidence.VerifyEventLog` | forged; absent when the quote did not verify; skipped when not sent or when every quoted register is a launch register |
+| Proven PCRs equal the signed reference values (any listed digest per register; launch registers as described under Tier 1) | Verifier comparison over `Manifest.PCRDigests` | forged on divergence; absent on a set mismatch or no baseline |
 | Launch log (only when sent) replays to the quoted launch registers | `ReplayMeasurementLog` | forged |
 
 The **attestation result** reports each check (`pass`, `forged`, `absent`,
-`skipped`), `verified` (every check passed), `cryptographic_failure` (some
+`skipped`), `verified` (no check is forged or absent; a skipped check does not
+prevent it), `cryptographic_failure` (some
 evidence was present and wrong — grounds for quarantine, as opposed to missing
 evidence, which is grounds only for denying service), the baseline's identity
-(`reference_values`, `manifest_id`, `signer`) and `baseline_source: signed`.
+(`reference_values`, `manifest_id`, `signer`) and `baseline_source: signed`. The
+last three are set only when the stored reference values verify.
 
 ### Tier 1 host appraisal
 
