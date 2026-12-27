@@ -1478,7 +1478,12 @@ func (t *Transport) mapRAGMethod(method string) (string, string) {
 	}
 }
 
-// parseErrorResponse parses an error response from the server.
+// sealedCode is the code in the body of a sealed node's 503.
+const sealedCode = "SEALED"
+
+// parseErrorResponse parses an error response from the server. The refusal of
+// a sealed node, a 503 whose body carries the code SEALED, satisfies go-qrdb's
+// transport.IsBarrierSealed.
 func (t *Transport) parseErrorResponse(statusCode int, body []byte) error {
 	// Try to parse as JSON error response
 	var errResp struct {
@@ -1489,6 +1494,12 @@ func (t *Transport) parseErrorResponse(statusCode int, body []byte) error {
 
 	if err := json.Unmarshal(body, &errResp); err == nil && errResp.Error != "" {
 		code := t.statusCodeToErrorCode(statusCode)
+		if statusCode == http.StatusServiceUnavailable && errResp.Code == sealedCode {
+			// The other transports return a sealed node's refusal as
+			// *BarrierSealedError; carry the same type inside this one.
+			return errors.Wrap(&qrdbtransport.BarrierSealedError{Message: errResp.Error},
+				code, "rest.parseErrorResponse", errResp.Error)
+		}
 		return errors.New(code, "rest.parseErrorResponse", errResp.Error)
 	}
 

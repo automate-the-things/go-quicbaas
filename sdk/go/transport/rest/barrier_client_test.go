@@ -375,6 +375,67 @@ func TestBarrierClient_ErrorKeepsVerbAndStatus(t *testing.T) {
 	})
 }
 
+// TestTransport_SealedNodeIsBarrierSealed pins the answer of a sealed node: a
+// 503 with the code SEALED is *BarrierSealedError for a barrier verb and for
+// any other call, and a 503 without that code is not.
+func TestTransport_SealedNodeIsBarrierSealed(t *testing.T) {
+	ctx := context.Background()
+
+	answering := func(t *testing.T, status int, code string) *Transport {
+		t.Helper()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "barrier sealed", "code": code})
+		}))
+		t.Cleanup(srv.Close)
+
+		tr, err := New(&transport.Config{Address: srv.URL, TLSConfig: trustServer(srv), MaxRetries: 0})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		return tr
+	}
+	calls := map[string]func(tr *Transport) error{
+		"BarrierStatus": func(tr *Transport) error {
+			_, err := tr.Barrier().BarrierStatus(ctx)
+			return err
+		},
+		"Liveness": func(tr *Transport) error {
+			_, err := tr.Request(ctx, "quicbaas.Health", "Liveness", struct{}{})
+			return err
+		},
+	}
+	answers := []struct {
+		name   string
+		status int
+		code   string
+		sealed bool
+	}{
+		{"503 SEALED", http.StatusServiceUnavailable, "SEALED", true},
+		{"503 without a code", http.StatusServiceUnavailable, "", false},
+		{"503 UNAVAILABLE", http.StatusServiceUnavailable, "UNAVAILABLE", false},
+		{"401 SEALED", http.StatusUnauthorized, "SEALED", false},
+	}
+	for name, call := range calls {
+		for _, answer := range answers {
+			t.Run(name+"/"+answer.name, func(t *testing.T) {
+				err := call(answering(t, answer.status, answer.code))
+				if err == nil {
+					t.Fatal("the refusal came back as success")
+				}
+				if got := qrdbtransport.IsBarrierSealed(err); got != answer.sealed {
+					t.Fatalf("IsBarrierSealed(%v) = %t, want %t", err, got, answer.sealed)
+				}
+				if !strings.Contains(err.Error(), "barrier sealed") {
+					t.Fatalf("error %q does not carry the server's message", err)
+				}
+			})
+		}
+	}
+}
+
 // statusServer answers every non-health request with status and an optional
 // JSON error body; it never sets a Location header.
 func statusServer(t *testing.T, status int, body string) *BarrierClient {
