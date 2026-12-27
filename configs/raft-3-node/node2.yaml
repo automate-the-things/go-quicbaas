@@ -7,6 +7,7 @@
 #   docker compose -f configs/docker/docker-compose.raft-3-node.yaml up
 
 server:
+  mode: "cluster"
   host: "0.0.0.0"
   # Bind host for the sealed-window (pre-unseal ceremony/unseal) listeners;
   # loopback by default — set to 0.0.0.0 only when remote Shamir officers
@@ -45,34 +46,24 @@ raft:
   rtt_millisecond: 200
   raft_address: "node2:63000"
   listen_address: "0.0.0.0:63000"
+  # The members of the cluster, the same list on every node. Before the first
+  # start every node also needs its Raft certificate files (tls_ca_file,
+  # tls_cert_file, tls_key_file) and the other two founders in
+  # member_identities: see docs/deployment/production-checklist.md, the section
+  # that shows member_identities.
+  join_addresses:
+    - "1=node1:63000"
+    - "2=node2:63000"
+    - "3=node3:63000"
   mutual_tls: false
   max_in_mem_log_size: 67108864  # 64MB
   max_send_queue_size: 1024
   max_receive_queue_size: 1024
   enable_metrics: true
 
-# Static peer discovery
-discovery:
-  enabled: true
-  type: "static"
-  static:
-    peers:
-      - "1:node1:63000"
-      - "2:node2:63000"
-      - "3:node3:63000"
-
-# Cluster membership settings
-cluster:
-  min_quorum: 2
-
-membership:
-  lease_ttl: 10s
-  keep_alive_interval: 5s
-  health_check_interval: 15s
-
 # PebbleDB storage configuration
 storage:
-  backend: "raft"
+  backend: "pebble"
   data_dir: "/data/quicbaas"
   wal_dir: "/data/quicbaas/wal"
   cache_size: 134217728  # 128MB

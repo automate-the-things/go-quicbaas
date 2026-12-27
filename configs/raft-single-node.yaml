@@ -8,6 +8,7 @@
 #   docker compose -f configs/docker/docker-compose.raft-single-node.yaml up
 
 server:
+  mode: "cluster"
   host: "127.0.0.1"
   # Bind host for the sealed-window (pre-unseal ceremony/unseal) listeners;
   # loopback by default — set to 0.0.0.0 only when remote Shamir officers
@@ -54,7 +55,7 @@ raft:
 
 # PebbleDB storage configuration
 storage:
-  backend: "raft"
+  backend: "pebble"
   data_dir: "./data"
   wal_dir: "./data/wal"
   cache_size: 134217728  # 128MB

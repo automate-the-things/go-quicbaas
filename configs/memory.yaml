@@ -78,11 +78,10 @@ logging:
   output: "stdout"
 
 # Trust resolver configuration (outbound TLS trust strategy chain).
-# Remove tofu from strategies once DANE is published for this deployment.
-# tofu must NEVER be an implicit fallback — only explicit listing enables it.
+# tofu is not listed, because the server configures no pin store and refuses it.
 trust:
   scopes:
     default:
-      strategies: [dane, noise, spki, tofu]
+      strategies: [dane, noise, spki]
       server-url: ""
       per-method-timeout: 5s
