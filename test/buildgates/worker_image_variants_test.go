@@ -20,8 +20,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // variantsWorkflowPath is the workflow that builds, scans and publishes the
@@ -519,5 +522,65 @@ func TestWorkerImageVariantsStepOrder(t *testing.T) {
 				t.Fatalf("order %q passed the check, want an error", c.names)
 			}
 		})
+	}
+}
+
+// TestWorkerImageVariantsFollowEveryBaseRunOnMain proves every successful
+// worker-image run on main, scheduled or dispatched, rebuilds one variant per
+// variants/*.Dockerfile, and that a run on another branch or a fork, whose
+// base this repository did not publish from main, rebuilds none.
+func TestWorkerImageVariantsFollowEveryBaseRunOnMain(t *testing.T) {
+	body := []byte(readFile(t, variantsWorkflowPath))
+	list := func(what string, n *yaml.Node) []string {
+		t.Helper()
+		if n == nil || n.Kind != yaml.SequenceNode {
+			t.Fatalf("%s: %s is not a list", variantsWorkflowPath, what)
+		}
+		var values []string
+		for _, item := range n.Content {
+			values = append(values, item.Value)
+		}
+		return values
+	}
+	job := ciJobNode(body, "variant")
+
+	const wantIf = "${{ github.event_name == 'workflow_dispatch' || " +
+		"(github.event.workflow_run.conclusion == 'success' && " +
+		"github.event.workflow_run.head_branch == 'main' && " +
+		"github.event.workflow_run.head_repository.full_name == github.repository && " +
+		"(github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')) }}"
+	if n := mapValue(job, "if"); n == nil {
+		t.Error("the variant job has no `if:`")
+	} else if n.Value != wantIf {
+		t.Errorf("the variant job's if is\n%s\nwant\n%s", n.Value, wantIf)
+	}
+
+	matrix := list("the variant matrix", mapValue(mapValue(mapValue(job, "strategy"), "matrix"), "variant"))
+	if want := []string{"go-xkms", "go-trusted-platform", "trusted-firmware", "xkey-android"}; !slices.Equal(matrix, want) {
+		t.Errorf("the variant matrix is %q, want %q", matrix, want)
+	}
+	paths, err := filepath.Glob(filepath.Join(repoRoot, "deployments", "agents", "software-factory-worker", "variants", "*.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, path := range paths {
+		files = append(files, strings.TrimSuffix(filepath.Base(path), ".Dockerfile"))
+	}
+	slices.Sort(files)
+	if sorted := slices.Sorted(slices.Values(matrix)); !slices.Equal(sorted, files) {
+		t.Errorf("the variant matrix builds %q, but the variant Dockerfiles are %q", sorted, files)
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(body, &doc); err != nil || len(doc.Content) == 0 {
+		t.Fatalf("parse %s: %v", variantsWorkflowPath, err)
+	}
+	run := mapValue(mapValue(doc.Content[0], "on"), "workflow_run")
+	if got := list("on.workflow_run.workflows", mapValue(run, "workflows")); !slices.Equal(got, []string{"worker-image"}) {
+		t.Errorf("on.workflow_run.workflows = %q, want [worker-image]", got)
+	}
+	if got := list("on.workflow_run.types", mapValue(run, "types")); !slices.Equal(got, []string{"completed"}) {
+		t.Errorf("on.workflow_run.types = %q, want [completed]", got)
 	}
 }

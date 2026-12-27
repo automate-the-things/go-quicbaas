@@ -18,13 +18,14 @@ permissions:
 jobs:
   variant:
     name: Build, scan and publish ${{ matrix.variant }}
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'schedule') }}
+    # After every successful worker-image run on main, scheduled or dispatched; a run on another branch or a fork publishes no variant.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        variant: [go-xkms, trusted-firmware]
+        variant: [go-xkms, go-trusted-platform, trusted-firmware, xkey-android]
     permissions:
       contents: read
       packages: write
