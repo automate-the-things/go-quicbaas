@@ -5,7 +5,7 @@
 
 The barrier is go-qrdb's. QuicBaaS runs it in its embedded node, authorises and
 audits each call, and forwards it. The barrier model is described in go-qrdb's
-[seal documentation](https://github.com/automate-the-things/go-qrdb/blob/main/docs/seal/README.md) and [sealed window](https://github.com/automate-the-things/go-qrdb/blob/main/docs/seal/sealed-window.md).
+[seal documentation](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/seal/README.md) and [sealed window](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/seal/sealed-window.md).
 This page covers what QuicBaaS adds.
 
 ## Components
@@ -16,7 +16,7 @@ This page covers what QuicBaaS adds.
 | gRPC handlers | `pkg/api/grpc/handler_barrier.go`, `handler_tenant_barrier.go` | Also serve the Unix socket |
 | MCP tools | `pkg/api/mcp` | `qrdb_barrier_*` and `qrdb_tenant_barrier_*` |
 | Service facade | `pkg/service/barrier_service.go` | One facade for REST, gRPC and MCP |
-| go-qrdb's own gRPC service | `pkg/server/qrdb_barrier_servicer_proxy.go` | Serves `qrdb.v1.QRDBService` to the Go SDK |
+| go-qrdb's own gRPC service | `pkg/server/qrdb_barrier_servicer_proxy.go`, `grpc_qrdb_service.go` | Serves `qrdb.v1.QRDBService` to the Go SDK |
 | Seal strategies | `pkg/server/seal_*.go` | Build go-xkms strategies from `seal.*` |
 | Sealed window | `pkg/server/sealed_window.go`, `pkg/api/sealedwindow` | What is served while sealed |
 | CLI | `cmd/quicbaas/barrier.go` | Uses `Security().Barrier()` |
@@ -36,6 +36,10 @@ The facade forwards to go-qrdb's `BarrierClient`, and adds these checks:
 Enable-encryption goes to the embedded node's `EncryptionMigrator`, not to the
 `BarrierClient`.
 
+go-qrdb's own surface, `qrdb.v1.QRDBService` and `/v1/barrier` on a booted node,
+does not go through the facade. An initialise there names no strategy that the
+server checks, and it also succeeds without a change when the barrier exists.
+
 ## Boot
 
 1. The strategy is an explicit `seal.strategy`, else the one `quicbaasd init`
@@ -47,7 +51,12 @@ Enable-encryption goes to the embedded node's `EncryptionMigrator`, not to the
    (default `127.0.0.1`) and serves only the sealed window. After an unseal on
    any transport it completes the boot on the normal addresses.
 
-With `seal.enabled: false` there is no encryption at rest and no sealed window.
+With `seal.enabled: false` there is no encryption at rest and no sealed window
+at boot. The barrier verbs then work on a separate barrier under
+`<storage.data_dir>/seal`; once that one is initialised and sealed, every
+transport serves only the sealed window until it is unsealed. A strategy other
+than `none` that `quicbaasd init` recorded switches the seal on, unless
+`seal.strategy` is set explicitly.
 Configuration keys are in [engineering.md](engineering.md#configuration).
 
 ## Per-tenant barrier
@@ -89,7 +98,10 @@ Rejected alternatives:
 ## Authorization
 
 Each transport maps each operation to one permission and denies an operation
-with no mapping. The permissions are the same on all of them:
+with no mapping. The permissions are the same on `/api/v1`, on the QuicBaaS gRPC
+services and on MCP. go-qrdb's own `/v1/barrier` routes and
+`qrdb.v1.QRDBService` name `seal:*` permissions for status, initialize, unseal
+and seal; see [api.md](api.md#transport-matrix).
 
 | Operation | Permission |
 |-----------|------------|

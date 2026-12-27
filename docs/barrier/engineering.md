@@ -14,7 +14,7 @@ REST, gRPC and MCP handlers call. `BarrierService` implements it over go-qrdb's
 
 go-quicbaas has no `pkg/seal` and no `pkg/barrier`. Key hierarchy, share
 handling and storage encryption are in go-qrdb's
-[seal documentation](https://github.com/automate-the-things/go-qrdb/blob/main/docs/seal/README.md).
+[seal documentation](https://github.com/jeremyhahn/go-qrdb/blob/main/docs/seal/README.md).
 
 ## Invariants
 
