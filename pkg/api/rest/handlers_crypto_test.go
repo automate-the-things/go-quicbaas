@@ -26,12 +26,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
-
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -799,11 +798,13 @@ func TestHandleCryptoDataKey(t *testing.T) {
 				},
 			},
 			setupMock: func(m *testutil.MockQuicBaaS) {
-				mockKMSMgr := &MockKMSManager{}
-				mockKMSMgr.On("GenerateDataKey", mock.Anything, mock.MatchedBy(func(attrs *xkmssdk.KeyAttributes) bool {
-					return attrs.CN == "test-key"
-				}), 32).Return([]byte("plaintext-key"), []byte("wrapped-key"), nil).Once()
-				m.On("KMSManager").Return(mockKMSMgr)
+				m.On("GenerateDataKey", mock.Anything, &service.GenerateDataKeyRequest{KeyID: "test-key", KeySizeBytes: 32}).
+					Return(&service.GenerateDataKeyResponse{
+						KeyID:          "test-key",
+						Plaintext:      []byte("plaintext-key"),
+						CiphertextBlob: []byte("wrapped-key"),
+						Timestamp:      time.Now(),
+					}, nil).Once()
 			},
 			expectedStatus: http.StatusOK,
 		},
@@ -826,13 +827,11 @@ func TestHandleCryptoDataKey(t *testing.T) {
 			keyName: "test-key",
 			body:    map[string]interface{}{},
 			setupMock: func(m *testutil.MockQuicBaaS) {
-				mockKMSMgr := &MockKMSManager{}
-				mockKMSMgr.On("GenerateDataKey", mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, &errors.QBError{
+				m.On("GenerateDataKey", mock.Anything, mock.Anything).Return(nil, &errors.QBError{
 					Code: errors.ErrInternal,
 					Op:   "GenerateDataKey",
 					Err:  assert.AnError,
 				}).Once()
-				m.On("KMSManager").Return(mockKMSMgr)
 			},
 			expectedStatus: http.StatusInternalServerError,
 		},
