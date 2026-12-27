@@ -130,7 +130,8 @@ func verifySDKLivenessOverTransport(t *testing.T, transport string, ports PortBu
 // reaches the daemon over transport through Security().Barrier(), and the
 // daemon answers barrier status either with go-qrdb's sealed refusal
 // (*BarrierSealedError, which v0.58.7 returns for every call but unseal on a
-// sealed node) or with a status reporting the barrier initialized and sealed.
+// sealed node) or with a status reporting the barrier sealed and not
+// initialized: the Shamir ceremony, which creates the barrier, has not run.
 // A sealed node serves no health verb, so this is the cheapest SDK call that
 // proves the transport stack lines up with its listener; an unsealed answer
 // or any other error fails.
@@ -167,8 +168,8 @@ func verifySDKSealedBarrierOverTransport(t *testing.T, transport string, ports P
 	if status == nil {
 		t.Fatalf("BarrierStatus over %q: nil response", transport)
 	}
-	if !status.Sealed || !status.Initialized {
-		t.Fatalf("BarrierStatus over %q: sealed=%t initialized=%t, want a sealed, initialized barrier before the ceremony",
+	if !status.Sealed || status.Initialized {
+		t.Fatalf("BarrierStatus over %q: sealed=%t initialized=%t, want a sealed barrier that is not initialized before the ceremony",
 			transport, status.Sealed, status.Initialized)
 	}
 }
