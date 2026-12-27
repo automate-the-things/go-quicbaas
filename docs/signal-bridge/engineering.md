@@ -368,7 +368,7 @@ Run a Signal bot backed by your QuicBaaS orchestrator. Operators chat with a nor
 
 ### Deployment
 
-1. Run a `go-signal` server (or use an existing one). The bridge needs a reachable base URL.
+1. Run a `go-signal` server (or use an existing one). The bridge needs a reachable `https://` base URL. The server must speak TLS 1.3 and present a certificate the host's system roots trust; `quicbaasCA` does not apply to it.
 2. Build the CLI with the bridge included. The `signalbridge` verb exists only
    in builds tagged `quicbaas_signal`:
    ```bash
