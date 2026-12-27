@@ -256,104 +256,104 @@ type KMSRaftConfig struct {
 // KMSDefaultsConfig contains default settings for key operations.
 type KMSDefaultsConfig struct {
 	// Algorithm is the default encryption algorithm.
-	Algorithm string `yaml:"algorithm" json:"algorithm"`
+	Algorithm string `yaml:"algorithm" json:"algorithm" mapstructure:"algorithm"`
 	// RotationPeriod is the automatic rotation period for keys.
-	RotationPeriod time.Duration `yaml:"rotation_period" json:"rotation_period"`
+	RotationPeriod time.Duration `yaml:"rotation_period" json:"rotation_period" mapstructure:"rotation_period"`
 }
 
 // KMSSafetyConfig contains AEAD safety threshold settings.
 type KMSSafetyConfig struct {
 	// UsageWarning is the percentage of AEAD limit to trigger warning.
-	UsageWarning int `yaml:"usage_warning" json:"usage_warning"`
+	UsageWarning int `yaml:"usage_warning" json:"usage_warning" mapstructure:"usage_warning"`
 	// AutoRotate is the percentage to trigger automatic rotation.
-	AutoRotate int `yaml:"auto_rotate" json:"auto_rotate"`
+	AutoRotate int `yaml:"auto_rotate" json:"auto_rotate" mapstructure:"auto_rotate"`
 	// CheckInterval is how often to check usage thresholds.
-	CheckInterval time.Duration `yaml:"check_interval" json:"check_interval"`
+	CheckInterval time.Duration `yaml:"check_interval" json:"check_interval" mapstructure:"check_interval"`
 }
 
 // KMSCacheConfig contains key caching settings.
 type KMSCacheConfig struct {
 	// Enabled controls whether key caching is enabled.
-	Enabled bool `yaml:"enabled" json:"enabled"`
+	Enabled bool `yaml:"enabled" json:"enabled" mapstructure:"enabled"`
 	// TTL is the time-to-live for cached keys.
-	TTL time.Duration `yaml:"ttl" json:"ttl"`
+	TTL time.Duration `yaml:"ttl" json:"ttl" mapstructure:"ttl"`
 	// MaxKeys is the maximum number of keys to cache.
-	MaxKeys int `yaml:"max_keys" json:"max_keys"`
+	MaxKeys int `yaml:"max_keys" json:"max_keys" mapstructure:"max_keys"`
 }
 
 // SoftwareBackendConfig contains configuration for the software backend.
 type SoftwareBackendConfig struct {
 	// KeyDir is the key storage directory (for file-based storage).
 	// If empty, uses KVStore for persistence.
-	KeyDir string `yaml:"key_dir" json:"key_dir"`
+	KeyDir string `yaml:"key_dir" json:"key_dir" mapstructure:"key_dir"`
 	// KeyPerms is the file permissions for stored keys.
-	KeyPerms int `yaml:"key_perms" json:"key_perms"`
+	KeyPerms int `yaml:"key_perms" json:"key_perms" mapstructure:"key_perms"`
 	// Encryption is the encryption algorithm for stored keys.
-	Encryption string `yaml:"encryption" json:"encryption"`
+	Encryption string `yaml:"encryption" json:"encryption" mapstructure:"encryption"`
 }
 
 // TPM2BackendConfig contains configuration for the TPM 2.0 backend.
 type TPM2BackendConfig struct {
 	// Device is the TPM device path.
-	Device string `yaml:"device" json:"device"`
+	Device string `yaml:"device" json:"device" mapstructure:"device"`
 	// PCRBanks are the PCR banks for sealing.
-	PCRBanks []int `yaml:"pcr_banks" json:"pcr_banks"`
+	PCRBanks []int `yaml:"pcr_banks" json:"pcr_banks" mapstructure:"pcr_banks"`
 	// OwnerAuth is the owner authorization password.
-	OwnerAuth string `yaml:"owner_auth" json:"owner_auth"`
+	OwnerAuth string `yaml:"owner_auth" json:"owner_auth" mapstructure:"owner_auth"`
 	// SRKHandle is the Storage Root Key handle.
-	SRKHandle uint32 `yaml:"srk_handle" json:"srk_handle"`
+	SRKHandle uint32 `yaml:"srk_handle" json:"srk_handle" mapstructure:"srk_handle"`
 }
 
 // PKCS11BackendConfig contains configuration for the PKCS#11 backend.
 type PKCS11BackendConfig struct {
 	// Library is the PKCS#11 library path.
-	Library string `yaml:"library" json:"library"`
+	Library string `yaml:"library" json:"library" mapstructure:"library"`
 	// TokenLabel is the token label.
-	TokenLabel string `yaml:"token_label" json:"token_label"`
+	TokenLabel string `yaml:"token_label" json:"token_label" mapstructure:"token_label"`
 	// SlotID is the slot ID (alternative to label).
-	SlotID int `yaml:"slot_id" json:"slot_id"`
+	SlotID int `yaml:"slot_id" json:"slot_id" mapstructure:"slot_id"`
 	// PIN is the token PIN.
-	PIN string `yaml:"pin" json:"pin"`
+	PIN string `yaml:"pin" json:"pin" mapstructure:"pin"`
 	// KeyLabelPrefix is the key label prefix.
-	KeyLabelPrefix string `yaml:"key_label_prefix" json:"key_label_prefix"`
+	KeyLabelPrefix string `yaml:"key_label_prefix" json:"key_label_prefix" mapstructure:"key_label_prefix"`
 }
 
 // AWSKMSBackendConfig contains configuration for AWS KMS.
 type AWSKMSBackendConfig struct {
 	// Region is the AWS region.
-	Region string `yaml:"region" json:"region"`
+	Region string `yaml:"region" json:"region" mapstructure:"region"`
 	// KeyID is the KMS key ID or ARN.
-	KeyID string `yaml:"key_id" json:"key_id"`
+	KeyID string `yaml:"key_id" json:"key_id" mapstructure:"key_id"`
 	// RoleARN is the role to assume (optional).
-	RoleARN string `yaml:"role_arn" json:"role_arn"`
+	RoleARN string `yaml:"role_arn" json:"role_arn" mapstructure:"role_arn"`
 	// Endpoint is the endpoint override (for Floci and other emulators).
-	Endpoint string `yaml:"endpoint" json:"endpoint"`
+	Endpoint string `yaml:"endpoint" json:"endpoint" mapstructure:"endpoint"`
 }
 
 // AzureKVBackendConfig contains configuration for Azure Key Vault.
 type AzureKVBackendConfig struct {
 	// VaultURL is the Key Vault URL.
-	VaultURL string `yaml:"vault_url" json:"vault_url"`
+	VaultURL string `yaml:"vault_url" json:"vault_url" mapstructure:"vault_url"`
 	// KeyName is the key name for sealing.
-	KeyName string `yaml:"key_name" json:"key_name"`
+	KeyName string `yaml:"key_name" json:"key_name" mapstructure:"key_name"`
 	// KeyVersion is the key version (empty = latest).
-	KeyVersion string `yaml:"key_version" json:"key_version"`
+	KeyVersion string `yaml:"key_version" json:"key_version" mapstructure:"key_version"`
 	// ClientID is the managed identity client ID (optional).
-	ClientID string `yaml:"client_id" json:"client_id"`
+	ClientID string `yaml:"client_id" json:"client_id" mapstructure:"client_id"`
 }
 
 // GCPKMSBackendConfig contains configuration for GCP Cloud KMS.
 type GCPKMSBackendConfig struct {
 	// ProjectID is the GCP project ID.
-	ProjectID string `yaml:"project_id" json:"project_id"`
+	ProjectID string `yaml:"project_id" json:"project_id" mapstructure:"project_id"`
 	// Location is the GCP location.
-	Location string `yaml:"location" json:"location"`
+	Location string `yaml:"location" json:"location" mapstructure:"location"`
 	// KeyRing is the key ring name.
-	KeyRing string `yaml:"key_ring" json:"key_ring"`
+	KeyRing string `yaml:"key_ring" json:"key_ring" mapstructure:"key_ring"`
 	// CryptoKey is the crypto key name for sealing.
-	CryptoKey string `yaml:"crypto_key" json:"crypto_key"`
+	CryptoKey string `yaml:"crypto_key" json:"crypto_key" mapstructure:"crypto_key"`
 	// KeyVersion is the key version (optional).
-	KeyVersion int `yaml:"key_version" json:"key_version"`
+	KeyVersion int `yaml:"key_version" json:"key_version" mapstructure:"key_version"`
 }
 
 // DefaultKMSConfig returns the default KMS configuration.
