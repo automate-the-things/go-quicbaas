@@ -101,9 +101,16 @@ func newDurableSessionRecord(
 // conversation is billed to, while an operator (or a detected provider limit)
 // deliberately moving the session must.
 func spawnRequestFromRecord(record *SessionRecord) *SpawnRequest {
+	// A named workspace replaces the work directory, which the node that
+	// provisions it reports.
+	workspace, workDir := record.namedWorkspace(), record.WorkDir
+	if workspace != nil {
+		workDir = ""
+	}
 	return &SpawnRequest{
+		Workspace:      workspace,
 		ProjectID:      record.ProjectID,
-		WorkDir:        record.WorkDir,
+		WorkDir:        workDir,
 		Model:          record.Model,
 		MCPServers:     append([]MCPServerConfig(nil), record.MCPServers...),
 		SystemPrompt:   record.EffectiveSystemPrompt(),
@@ -430,7 +437,7 @@ func (s *agentServiceImpl) resumeSession(
 	// recorded level is what the session was admitted at, but a floor the
 	// operator has raised since must apply to the process being started NOW.
 	spawn := spawnRequestFromRecord(record)
-	trustLevel, trustErr := s.resolveTrustLevel(ctx, spawn.TrustLevel, backend)
+	trustLevel, trustErr := s.resolveTrustLevel(relaunchContext(ctx, record), spawn.TrustLevel, backend)
 	if trustErr != nil {
 		return trustErr
 	}
@@ -455,6 +462,13 @@ func (s *agentServiceImpl) resumeSession(
 		return err
 	}
 
+	if spawn.Workspace != nil && result.Session != nil {
+		if wsErr := requireAgentWorkspace(result.Session, mem.HostAffinity); wsErr != nil {
+			s.unwindSpawnedProcess(ctx, backend, sessionID, "the node provisioned no workspace")
+			return wsErr
+		}
+	}
+
 	mem.resumable.Store(false)
 	if result.Session != nil {
 		// The credential was delivered again, under a grant the session's
@@ -469,22 +483,42 @@ func (s *agentServiceImpl) resumeSession(
 	return nil
 }
 
-// authorizeRelaunch authorizes a replacement container as a spawn's is, on the
-// mounts and network it is launched with: a mount or network the tenant's
-// policy has stopped admitting since the session started is refused here
-// rather than bound again. Every path that relaunches a recorded session —
-// resumeSession and account rotation's rotateByResume — runs it before any
-// side effect. An untenanted caller relaunches under the record's tenant.
-func (s *agentServiceImpl) authorizeRelaunch(ctx context.Context, backend AgentBackend, record *SessionRecord, spawn *SpawnRequest) error {
-	launchCtx := ctx
+// relaunchContext is ctx under the tenant whose policies decide a relaunch of
+// record: the caller's, or the record's own for an untenanted caller.
+func relaunchContext(ctx context.Context, record *SessionRecord) context.Context {
 	if TenantFromContext(ctx) == "" && record.TenantID != SystemTenantID {
-		launchCtx = ContextWithTenant(ctx, record.TenantID)
+		return ContextWithTenant(ctx, record.TenantID)
 	}
-	_, err := s.authorizeSandboxLaunch(launchCtx, backend, sandboxLaunch{
+	return ctx
+}
+
+// authorizeRelaunch decides a replacement process as SpawnSession decides the
+// first one, against the policies in force now: the sandbox mode, the mounts
+// and network of the container, and the project's workspace storage. What the
+// session was admitted with is the request, not the answer, so a mode, mount
+// or network that has stopped being admitted since is refused here. The
+// resolved mode and storage plan are written to spawn. Every path that
+// relaunches a recorded session — resumeSession and account rotation's
+// rotateByResume — runs it before any side effect.
+func (s *agentServiceImpl) authorizeRelaunch(ctx context.Context, backend AgentBackend, record *SessionRecord, spawn *SpawnRequest) error {
+	launchCtx := relaunchContext(ctx, record)
+	acpBackend, isACP := backend.(*ACPBackend)
+	backendHandlesContainers := !record.BackendLocal || (isACP && acpBackend.containerRuntime != nil)
+	mode, err := s.resolveSandboxMode(
+		launchCtx, &SpawnSessionRequest{SandboxMode: record.SandboxMode}, backendHandlesContainers)
+	if err != nil {
+		return err
+	}
+	spawn.SandboxMode = mode
+	spawn.Sandboxed = mode == SandboxModeRequired
+	if _, err = s.authorizeSandboxLaunch(launchCtx, backend, sandboxLaunch{
 		extraMounts: spawn.ExtraMounts,
 		workDir:     spawn.WorkDir,
 		mode:        spawn.SandboxMode,
-	})
+	}); err != nil {
+		return err
+	}
+	spawn.Storage, err = s.resolveWorkspaceStorage(launchCtx, record.ProjectID)
 	return err
 }
 

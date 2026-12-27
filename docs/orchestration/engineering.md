@@ -1675,11 +1675,15 @@ certificate, and only once per start of the node:
 | Not persistent | `closed` with the reason `node_restart` |
 | Already `closed` | unchanged |
 
-The resume takes the path of a local session: the tenant's current policies
-are asked first, then the node is called (`FleetRuntime.ResumeSession`) with
-the session's recorded configuration and its transcript. The node applies the
+The resume takes the path of a local session: the server's and the tenant's
+current policies are asked first, as for a spawn: the sandbox mode, the trust
+level, the mounts and the network. A session that ran without a container is
+refused once a sandbox is required. Then the node is called
+(`FleetRuntime.ResumeSession`) with the session's recorded configuration, the
+storage plan its project has now, and its transcript. The node applies the
 checks of a spawn, its own mount policy included, and runs its backend's
-`Resume`.
+`Resume`. A persistent session is prompted and resumed on the backend it was
+spawned with; a prompt that names another one is refused as invalid.
 
 | Situation | Result |
 | --- | --- |
@@ -1688,12 +1692,12 @@ checks of a spawn, its own mount policy included, and runs its backend's
 | The node already runs the session, because an earlier answer was lost | The prompt goes to the running process |
 | The node refuses or fails the resume | `ErrSessionResumeFailed`, recorded as for a local session. The next prompt tries again |
 
-Two limits hold for a session in a workspace its node provisioned by name. The
-control plane checks the recorded working directory, a path on the node,
-against its own mount policy, and refuses a sandboxed session whose path is
-outside its allowed roots. The git credential of such a workspace is never
-recorded, so the resumed session comes back without it. Account rotation does
-not resume a session on a fleet node.
+A session in a workspace its node provisioned by name is resumed by that name:
+the node takes the workspace's hold again and writes its specification files,
+and a node that provisions none has the new process ended and the resume
+refused. The credentials of such a workspace are never recorded, so the resumed
+session comes back without them. Account rotation does not resume a session on
+a fleet node.
 
 ### Related
 

@@ -194,6 +194,16 @@ type SessionRecord struct {
 	// against the mount policy in force at spawn time.
 	ExtraMounts []ContainerMount `json:"extra_mounts,omitempty"`
 
+	// Workspace names the workspace a fleet node provisioned for the session,
+	// pinned to where it is, nil when the spawn named none or this daemon
+	// provisioned it. A resume names it again, so the node holds it for the
+	// new process as it did for the first.
+	Workspace *SessionWorkspace `json:"workspace,omitempty"`
+
+	// WorkspaceSpecFiles is the content of that workspace's spec directory by
+	// file name. It holds no credential (see WorkspaceSpecFiles.Files).
+	WorkspaceSpecFiles map[string][]byte `json:"workspace_spec_files,omitempty"`
+
 	// ContainerID is the container the session was launched in, when the
 	// orchestrator (rather than the backend) owns the container lifecycle.
 	ContainerID string `json:"container_id,omitempty"`
@@ -570,6 +580,8 @@ func (r *SessionRecord) Clone() *SessionRecord {
 	if r.ExtraMounts != nil {
 		out.ExtraMounts = append([]ContainerMount(nil), r.ExtraMounts...)
 	}
+	out.Workspace = r.Workspace.clone()
+	out.WorkspaceSpecFiles = cloneSpecFiles(r.WorkspaceSpecFiles)
 	if r.AccountAllow != nil {
 		out.AccountAllow = append([]string(nil), r.AccountAllow...)
 	}

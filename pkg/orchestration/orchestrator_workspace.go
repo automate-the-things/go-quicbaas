@@ -170,3 +170,38 @@ func workspacePlacement(ws *SessionWorkspace, backend, agentHost, dir string) *W
 	}
 	return &WorkspacePlacement{AgentHost: agentHost, Backend: backend, Key: ws.Key, Dir: dir}
 }
+
+// recordWorkspace keeps the workspace a fleet node provisions for the session.
+// The spec's bytes are copied, because the spawn wipes its own.
+func (r *SessionRecord) recordWorkspace(ws *SessionWorkspace) {
+	if ws == nil {
+		return
+	}
+	r.Workspace = ws.clone()
+	r.Workspace.Spec = nil
+	if ws.Spec != nil {
+		r.WorkspaceSpecFiles = cloneSpecFiles(ws.Spec.Files)
+	}
+}
+
+// namedWorkspace is the recorded workspace as a spawn names it, with a spec of
+// its own to wipe; nil for a session without one.
+func (r *SessionRecord) namedWorkspace() *SessionWorkspace {
+	ws := r.Workspace.clone()
+	if ws != nil && len(r.WorkspaceSpecFiles) > 0 {
+		ws.Spec = &WorkspaceSpecFiles{Files: cloneSpecFiles(r.WorkspaceSpecFiles)}
+	}
+	return ws
+}
+
+// cloneSpecFiles copies a spec directory's content, nil for none.
+func cloneSpecFiles(files map[string][]byte) map[string][]byte {
+	if files == nil {
+		return nil
+	}
+	out := make(map[string][]byte, len(files))
+	for name, content := range files {
+		out[name] = append([]byte(nil), content...)
+	}
+	return out
+}
