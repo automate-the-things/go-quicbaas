@@ -1,13 +1,15 @@
 # Plugin front ends
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned: nothing on this page is on main yet.
 
 ## Scope
 
 How a plugin's screens reach a user. The plugin ships a web application in its package; the host serves it from the plugin's own origin and a console frames it. The bridge, the design tokens and the optional kit make it look and navigate like the console; the origin, the sandbox and the token keep it apart.
 
 ## Acceptance
+
+This feature is done when all of the following hold.
 
 A plugin's front end is its own web application, built with anything, carried in its signed package and served by the host from an origin of the plugin's own. A console shows it in a sandboxed frame and exchanges only the fixed bridge messages with it: hello, theme, size, title, route, navigate. Our own plugins and an outside publisher's take the same path; no plugin script runs in a console's origin
 
