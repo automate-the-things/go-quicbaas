@@ -404,3 +404,46 @@ func TestObjectStorageRESTKeysThatNameOtherRoutesReachTheObject(t *testing.T) {
 		t.Errorf("DeleteObject docs:a/policy: server saw %+v", seen[before:])
 	}
 }
+
+// An object read takes the body, and HEAD reports the object, only from a
+// success: with a client that hands a redirect back instead of following it,
+// the redirect's own body is not the object.
+func TestObjectStorageRESTRefusesARedirectAsTheObject(t *testing.T) {
+	for _, code := range []int{http.StatusFound, http.StatusNotModified, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", "/elsewhere")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(code)
+				if code != http.StatusNotModified && r.Method != http.MethodHead {
+					_, _ = w.Write([]byte(`{"key":"docs:a","success":true}`))
+				}
+			}))
+			t.Cleanup(server.Close)
+			tr := newTestTransport(t, server)
+			t.Cleanup(func() { _ = tr.Close() })
+			tr.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client := objectstorage.NewClient(tr)
+			ctx := context.Background()
+
+			if got, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a"}); err == nil {
+				t.Errorf("GetObject returned %q as the object", got.Value)
+			}
+			if head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:a"}); err == nil {
+				t.Errorf("HeadObject returned Exists %v", head.Exists)
+			}
+			if _, err := client.PutObject(ctx, &objectstorage.PutObjectRequest{Key: "docs:a", Value: []byte("x")}); err == nil {
+				t.Error("PutObject reported success")
+			}
+			if _, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a", Permanent: true}); err == nil {
+				t.Error("DeleteObject reported success")
+			}
+			if _, err := client.ListObjects(ctx, &objectstorage.ListObjectsRequest{}); err == nil {
+				t.Error("ListObjects reported success")
+			}
+			if _, err := client.ListByTenant(ctx, &objectstorage.ListByTenantRequest{TenantID: "acme"}); err == nil {
+				t.Error("ListByTenant reported success")
+			}
+		})
+	}
+}

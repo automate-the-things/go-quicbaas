@@ -38,12 +38,15 @@
   `embedded` in the configured `storage.data_dir`. The objects are encrypted
   on disk with a key of the node's own KMS. A store whose key cannot be used
   does not open; one that was used before and has lost its key names the key to
-  restore. A directory another user owns or can write to is refused. An object an earlier build stored unencrypted is refused
-  on read: put it again.
+  restore. A directory another user owns or can write to is refused. An object
+  an earlier build stored unencrypted is refused on read: put it again.
 - The SDK's object `ListByTenant` lists the tenant bound to the context when
   the request names none, and refuses a request that names another one.
 - The SDK's REST and MCP object transports refuse a redirect that leaves the
   configured server.
+- The SDK's REST and QUIC object calls accept a key with a `.` or `..` segment
+  after its namespace, and take no redirect answer for an object: a client that
+  does not follow redirects gets an error.
 - The REST `GET /api/v1/objects/by-tenant/{tenant}` route needs `objstore:list` instead of
   `objstore:get`.
 - GetObject and HeadObject carry the tenant, the times, the backend and the

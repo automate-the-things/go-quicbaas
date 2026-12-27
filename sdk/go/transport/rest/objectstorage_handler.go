@@ -229,6 +229,49 @@ func objectStoragePagingQuery(q url.Values, limit int, cursor string, includeTag
 	return ""
 }
 
+// doObjectRequest sends an object request and returns the answer only when it
+// is a success.
+func (t *Transport) doObjectRequest(ctx context.Context, op, method, endpoint string, body []byte, headers map[string]string) (*rawResponse, error) {
+	raw, err := t.doRawRequestAnyStatus(ctx, method, endpoint, body, headers)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.requireObjectSuccess(op, raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// doObjectJSONRequest is doObjectRequest without a body, with the answer
+// decoded into result.
+func (t *Transport) doObjectJSONRequest(ctx context.Context, op, method, endpoint string, result interface{}, headers map[string]string) error {
+	raw, err := t.doObjectRequest(ctx, op, method, endpoint, nil, headers)
+	if err != nil {
+		return err
+	}
+	if len(raw.Body) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw.Body, result); err != nil {
+		return errors.Wrap(err, errors.CodeInternal, "rest.objectstorage."+op, "failed to decode response")
+	}
+	return nil
+}
+
+// requireObjectSuccess refuses an answer that is no success, a redirect
+// included: a client whose redirect policy hands it back has not reached the
+// object, and the redirect's body is not the object's.
+func (t *Transport) requireObjectSuccess(op string, raw *rawResponse) error {
+	switch {
+	case raw.StatusCode >= http.StatusBadRequest:
+		return t.parseErrorResponse(raw.StatusCode, raw.Body)
+	case raw.StatusCode < http.StatusOK || raw.StatusCode >= http.StatusMultipleChoices:
+		return errors.New(errors.CodeUnknown, "rest.objectstorage."+op,
+			"HTTP "+strconv.Itoa(raw.StatusCode)+" is not an answer about the object")
+	}
+	return nil
+}
+
 func handleObjectStoragePutObject(t *Transport, ctx context.Context, req interface{}) (interface{}, error) {
 	r, ok := req.(*objectstorage.PutObjectRequest)
 	if !ok || r == nil {
@@ -269,7 +312,7 @@ func handleObjectStoragePutObject(t *Transport, ctx context.Context, req interfa
 		endpoint += "?" + url.Values{"tags": {string(tags)}}.Encode()
 	}
 
-	raw, err := t.doRawRequest(ctx, http.MethodPut, endpoint, r.Value, headers)
+	raw, err := t.doObjectRequest(ctx, "PutObject", http.MethodPut, endpoint, r.Value, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +340,7 @@ func handleObjectStorageGetObject(t *Transport, ctx context.Context, req interfa
 		return nil, err
 	}
 	headers["Accept"] = "*/*"
-	raw, err := t.doRawRequest(ctx, http.MethodGet, endpoint, nil, headers)
+	raw, err := t.doObjectRequest(ctx, "GetObject", http.MethodGet, endpoint, nil, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +377,7 @@ func handleObjectStorageDeleteObject(t *Transport, ctx context.Context, req inte
 		return nil, err
 	}
 	var resp objectstorage.DeleteObjectResponse
-	if err := t.doJSONRequestWithHeaders(ctx, http.MethodDelete, endpoint, nil, &resp, headers); err != nil {
+	if err := t.doObjectJSONRequest(ctx, "DeleteObject", http.MethodDelete, endpoint, &resp, headers); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -362,8 +405,8 @@ func handleObjectStorageHeadObject(t *Transport, ctx context.Context, req interf
 	if raw.StatusCode == http.StatusNotFound {
 		return &objectstorage.HeadObjectResponse{Key: r.Key, Exists: false}, nil
 	}
-	if raw.StatusCode >= http.StatusBadRequest {
-		return nil, t.parseErrorResponse(raw.StatusCode, raw.Body)
+	if err := t.requireObjectSuccess("HeadObject", raw); err != nil {
+		return nil, err
 	}
 	tags, err := objectStorageTags("HeadObject", raw.Header)
 	if err != nil {
@@ -404,7 +447,7 @@ func handleObjectStorageListObjects(t *Transport, ctx context.Context, req inter
 		return nil, err
 	}
 	var resp objectstorage.ListObjectsResponse
-	if err := t.doJSONRequestWithHeaders(ctx, http.MethodGet, endpoint, nil, &resp, headers); err != nil {
+	if err := t.doObjectJSONRequest(ctx, "ListObjects", http.MethodGet, endpoint, &resp, headers); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -428,7 +471,7 @@ func handleObjectStorageListByTenant(t *Transport, ctx context.Context, req inte
 	endpoint := objectStorageByTenantPath + url.PathEscape(tenantID) +
 		objectStoragePagingQuery(url.Values{}, r.Limit, r.Cursor, r.IncludeTags)
 	var resp objectstorage.ListByTenantResponse
-	if err := t.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
+	if err := t.doObjectJSONRequest(ctx, "ListByTenant", http.MethodGet, endpoint, &resp, nil); err != nil {
 		return nil, err
 	}
 	return &resp, nil
