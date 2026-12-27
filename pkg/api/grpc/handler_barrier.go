@@ -111,15 +111,12 @@ func mapBarrierError(err error) error {
 // qrdb.v1 gRPC barrier surface — which quicbaas's unix and gRPC transports
 // reach through the platform-shard servicer adapter — already renders
 // InitializedAt at nanosecond precision. Rendering the same instant at
-// second precision here made `barrier status` answer
-// "2026-08-25T04:40:05Z" over REST/MCP and "2026-08-25T04:40:05.727835519Z"
-// over unix/gRPC for one barrier: not a contradiction, but not
-// byte-comparable either, and go-quicbaas#405 requires an operator
-// diffing two transports to get the same answer.
+// second precision here would make `barrier status` answer differently over
+// REST/MCP and over unix/gRPC for one barrier: not a contradiction, but not
+// byte-comparable either, and an operator diffing two transports must get
+// the same answer (go-quicbaas#405).
 const barrierTimeFormat = time.RFC3339Nano
 
-// formatTime renders a time as RFC3339Nano (UTC) or returns the empty string
-// when the value is zero. The REST handler uses the same encoding.
 // wipeShares zeroes every Shamir share or recovery key a barrier request
 // carried, once the handler is done with them.
 func wipeShares(in [][]byte) {
@@ -140,6 +137,8 @@ func shareStrings(in [][]byte) []string {
 	return out
 }
 
+// formatTime renders a time as RFC3339Nano (UTC) or returns the empty string
+// when the value is zero. The REST handler uses the same encoding.
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
