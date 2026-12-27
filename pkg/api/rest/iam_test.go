@@ -566,7 +566,7 @@ func TestDeep_RegisterApp_ManagerError(t *testing.T) {
 func TestDeep_CreatePolicy_NilEngine(t *testing.T) {
 	h, cl := setupDeepHandler(t, &mockServiceWithPolicies{QuicBaaS: testutil.NewMockQuicBaaS()})
 	defer cl()
-	r := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader(`{"apiVersion":"v1","kind":"Policy","metadata":{"name":"p1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`))
+	r := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader(`{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","metadata":{"name":"p1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.CreatePolicy(w, r)
@@ -576,7 +576,7 @@ func TestDeep_CreatePolicy_NilEngine(t *testing.T) {
 func TestDeep_CreatePolicy_EngineError(t *testing.T) {
 	h, cl := setupDeepHandler(t, &mockServiceWithPolicies{QuicBaaS: testutil.NewMockQuicBaaS(), engineErr: errDeepFail})
 	defer cl()
-	r := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader(`{"apiVersion":"v1","kind":"Policy","metadata":{"name":"p1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`))
+	r := httptest.NewRequest(http.MethodPost, "/p", strings.NewReader(`{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","metadata":{"name":"p1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.CreatePolicy(w, r)
@@ -606,7 +606,7 @@ func TestDeep_GetPolicy_EngineError(t *testing.T) {
 func TestDeep_UpdatePolicy_NilEngine(t *testing.T) {
 	h, cl := setupDeepHandler(t, &mockServiceWithPolicies{QuicBaaS: testutil.NewMockQuicBaaS()})
 	defer cl()
-	r := httptest.NewRequest(http.MethodPut, "/p/1", strings.NewReader(`{"apiVersion":"v1","kind":"Policy","spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`))
+	r := httptest.NewRequest(http.MethodPut, "/p/1", strings.NewReader(`{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "policy_name": "p1"})
 	w := httptest.NewRecorder()
 	h.UpdatePolicy(w, r)
@@ -616,7 +616,7 @@ func TestDeep_UpdatePolicy_NilEngine(t *testing.T) {
 func TestDeep_UpdatePolicy_EngineError(t *testing.T) {
 	h, cl := setupDeepHandler(t, &mockServiceWithPolicies{QuicBaaS: testutil.NewMockQuicBaaS(), engineErr: errDeepFail})
 	defer cl()
-	r := httptest.NewRequest(http.MethodPut, "/p/1", strings.NewReader(`{"apiVersion":"v1","kind":"Policy","spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`))
+	r := httptest.NewRequest(http.MethodPut, "/p/1", strings.NewReader(`{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "policy_name": "p1"})
 	w := httptest.NewRecorder()
 	h.UpdatePolicy(w, r)
@@ -726,7 +726,7 @@ func TestDeep_BatchCheckAccess_EngineError(t *testing.T) {
 func TestDeep_SimulatePolicy_NilEngine(t *testing.T) {
 	h, cl := setupDeepHandler(t, &mockServiceWithPolicies{QuicBaaS: testutil.NewMockQuicBaaS()})
 	defer cl()
-	r := httptest.NewRequest(http.MethodPost, "/p/simulate", strings.NewReader(`{"policy":{"apiVersion":"v1","kind":"Policy","metadata":{"name":"p1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}},"check_request":{"subject":{"id":"u1"},"action":"read","resource":"doc"}}`))
+	r := httptest.NewRequest(http.MethodPost, "/p/simulate", strings.NewReader(`{"policy":{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","metadata":{"name":"p1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}},"check_request":{"subject":{"id":"u1"},"action":"read","resource":"doc"}}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.SimulatePolicy(w, r)
@@ -736,7 +736,7 @@ func TestDeep_SimulatePolicy_NilEngine(t *testing.T) {
 func TestDeep_SimulatePolicy_EngineError(t *testing.T) {
 	h, cl := setupDeepHandler(t, &mockServiceWithPolicies{QuicBaaS: testutil.NewMockQuicBaaS(), engineErr: errDeepFail})
 	defer cl()
-	r := httptest.NewRequest(http.MethodPost, "/p/simulate", strings.NewReader(`{"policy":{"apiVersion":"v1","kind":"Policy","metadata":{"name":"p1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}},"check_request":{"subject":{"id":"u1"},"action":"read","resource":"doc"}}`))
+	r := httptest.NewRequest(http.MethodPost, "/p/simulate", strings.NewReader(`{"policy":{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","metadata":{"name":"p1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}},"check_request":{"subject":{"id":"u1"},"action":"read","resource":"doc"}}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.SimulatePolicy(w, r)

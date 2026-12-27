@@ -28,7 +28,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
-const updatePolicyYAML = `apiVersion: abac.quicbaas.io/v1
+const updatePolicyYAML = `apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: update-policy
@@ -206,7 +206,7 @@ func TestIAMPolicyUpdate_BadOutputFormat(t *testing.T) {
 // policy's description, labels and priority from the update request's
 // fields, so a file's metadata must reach those fields as well as the spec.
 func TestBuildPolicyUpdateRequest_CarriesMetadata(t *testing.T) {
-	raw := []byte(`apiVersion: abac.quicbaas.io/v1
+	raw := []byte(`apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: p1

@@ -111,6 +111,24 @@ rules:
 	assert.Equal(t, storedPB.Description, resp.Description)
 }
 
+// The document an update sends supplies the stored apiVersion, so a record
+// stored under a retired name is corrected by sending its document again.
+func TestGRPC_UpdatePolicyDocumentSuppliesTheAPIVersion(t *testing.T) {
+	t.Parallel()
+	server := newPolicyGRPCStack(t, "header-update")
+
+	_, err := server.UpdatePolicy(callerContext(updatePolicyTenant), &iampb.UpdatePolicyRequest{
+		TenantId:   updatePolicyTenant,
+		PolicyName: "header-update",
+		SpecYaml: []byte("apiVersion: " + iam.PolicyABACAPIVersion + "\nkind: Policy\nmetadata:\n  name: header-update\nspec:\n  rules:\n" +
+			"    - {name: r, effect: deny, actions: [read], resources: [\"/*\"]}\n"),
+	})
+	require.NoError(t, err)
+
+	_, stored := storedPolicy(t, server, "header-update")
+	assert.Equal(t, iam.PolicyABACAPIVersion, stored.APIVersion)
+}
+
 func TestGRPC_UpdatePolicyMetadataOnlyKeepsTheRules(t *testing.T) {
 	t.Parallel()
 	server := newPolicyGRPCStack(t, "metadata-update")
@@ -141,6 +159,7 @@ func TestGRPC_UpdatePolicyRefusesBadYAMLAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	tests := map[string]string{
 		"malformed":    "rules: [unclosed",
+		"old name":     "apiVersion: iam.quicbaas.io/v1\nkind: Policy\nspec:\n  rules:\n    - {name: r, effect: deny, actions: [read], resources: [\"/*\"]}\n",
 		"no rules":     "subjects:\n  users: [\"*\"]\n",
 		"invalid rule": "rules:\n  - name: broken\n    effect: maybe\n    actions: [\"read\"]\n    resources: [\"/*\"]\n",
 	}
@@ -167,7 +186,7 @@ func TestGRPC_UpdatePolicyRefusesBadYAMLAndStoresNothing(t *testing.T) {
 
 // namedPolicyDocument is a full policy document declaring metadata.name.
 func namedPolicyDocument(name string) []byte {
-	return []byte(`apiVersion: iam.quicbaas.io/v1
+	return []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + name + `

@@ -525,7 +525,7 @@ func (bp *IAMBatchProcessor) processPolicies(ctx context.Context, op *BatchOpera
 				policy = item.Policy
 			} else {
 				policy = &Policy{
-					APIVersion: "v1",
+					APIVersion: PolicyYAMLAPIVersion,
 					Kind:       "Policy",
 					Metadata: PolicyMetadata{
 						Name:        item.Name,

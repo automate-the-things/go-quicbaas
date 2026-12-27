@@ -3448,7 +3448,7 @@ func TestIAM91_CreatePolicy_NilEngine(t *testing.T) {
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
-	body := `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy","metadata":{"name":"test-policy","version":"1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`
+	body := `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","metadata":{"name":"test-policy","version":"1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`
 	req := systemRequest(http.MethodPost, "/policies", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
@@ -3473,7 +3473,7 @@ func TestIAM91_UpdatePolicy_NilEngine(t *testing.T) {
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
-	body := `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy","metadata":{"name":"test-policy","version":"1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`
+	body := `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","metadata":{"name":"test-policy","version":"1"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}}`
 	req := systemRequest(http.MethodPut, "/policies/test-policy", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "policy_name": "test-policy"})
 	w := httptest.NewRecorder()
@@ -3548,7 +3548,7 @@ func TestIAM91_SimulatePolicy_NilEngine(t *testing.T) {
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
-	body := `{"policy":{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy","metadata":{"name":"test"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}},"check_request":{"subject":{"id":"u1"},"action":"read","resource":"doc"}}`
+	body := `{"policy":{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy","metadata":{"name":"test"},"spec":{"rules":[{"name":"r1","effect":"allow","actions":["read"],"resources":["*"]}]}},"check_request":{"subject":{"id":"u1"},"action":"read","resource":"doc"}}`
 	req := systemRequest(http.MethodPost, "/policies/simulate", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()

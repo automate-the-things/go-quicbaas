@@ -853,7 +853,7 @@ Create policies for your application's resources:
 ```yaml
 # policies/order-service.yaml
 
-apiVersion: abac.quicbaas.io/v1
+apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: order-service-access

@@ -222,7 +222,7 @@ func TestIAMMappersAdminAssignmentTenantIDsFromSDKRequest(t *testing.T) {
 // server-format policy from Create and List.
 func TestIAMMappersPolicyServerFormat(t *testing.T) {
 	serverPolicy := `{
-		"apiVersion": "iam/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind": "Policy",
 		"metadata": {"name":"p1","tenant":"t1","description":"d","priority":5,"created":"2025-01-01T00:00:00Z","updated":"2025-01-02T00:00:00Z"},
 		"spec": {

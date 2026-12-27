@@ -777,7 +777,7 @@ The embedded transport serves no policy Update or Validate verb.
 A policy document (`pkg/iam/types.go` `Policy`):
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: abac.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: order-access
