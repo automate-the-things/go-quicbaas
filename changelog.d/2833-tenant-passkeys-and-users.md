@@ -12,3 +12,4 @@
 - A certificate login finds the certificate's holder before anyone is signed in (#2833).
 - Passkey registration and login calls that no signed-in user is behind run in the relying party's tenant, no longer as the platform's service principal, which go-qrdb refuses outside the system tenant. A call made by a signed-in user is still checked as that user (#2833).
 - A signed-in user without a role lists their own passkeys. Adding and deleting a passkey need calls that go-qrdb refuses such a user (#2833).
+- The login factor of a passkey is written in the tenant the relying party belongs to. A self registration, which nobody is signed in for, wrote it in whatever tenant the call carried, or in none (#2833).
