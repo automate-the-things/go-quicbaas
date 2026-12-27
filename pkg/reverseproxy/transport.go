@@ -125,6 +125,9 @@ func buildTransport(pc *BackendPoolConfig, backends []*backend, deps Deps) (*htt
 	if pc.TLS.TrustClass != "" {
 		endpoint := backends[0].url.Host
 		tlsCfg, err := deps.Trust.ClientTLSConfig(context.Background(), pc.TLS.TrustClass, endpoint)
+		if err == nil && tlsCfg == nil {
+			err = ErrTrustNotResolved
+		}
 		if err != nil {
 			return nil, &TrustResolveError{PoolID: pc.ID, TrustClass: pc.TLS.TrustClass, Err: err}
 		}

@@ -100,6 +100,19 @@ func TestBuildTransportTrustResolveError(t *testing.T) {
 	}
 }
 
+// TestNewRefusesTrustClassWithoutConfiguration verifies that a trust class the
+// resolver answers with no configuration is refused, not served with the
+// default trust.
+func TestNewRefusesTrustClassWithoutConfiguration(t *testing.T) {
+	cfg := publicConfig("https://192.0.2.1:8443")
+	cfg.Pools[0].TLS.TrustClass = "internal"
+	_, err := New(cfg, Deps{Logger: testLogger(), Trust: &fakeTrust{}})
+	var terr *TrustResolveError
+	if !errors.As(err, &terr) || terr.PoolID != "pool" || !errors.Is(err, ErrTrustNotResolved) {
+		t.Fatalf("New = %v, want ErrTrustNotResolved of the pool", err)
+	}
+}
+
 func TestParseBackendsInvalidURL(t *testing.T) {
 	pc := BackendPoolConfig{ID: "p", Backends: []BackendConfig{{URL: "://bad"}}}
 	if _, err := parseBackends(&pc); !errors.Is(err, ErrInvalidBackendURL) {

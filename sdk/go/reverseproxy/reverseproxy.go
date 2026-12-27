@@ -134,6 +134,7 @@ var (
 	ErrUnknownBalancer              = reverseproxy.ErrUnknownBalancer
 	ErrAuthChainRequired            = reverseproxy.ErrAuthChainRequired
 	ErrTrustResolverRequired        = reverseproxy.ErrTrustResolverRequired
+	ErrTrustNotResolved             = reverseproxy.ErrTrustNotResolved
 	ErrTLSRequiredForAuth           = reverseproxy.ErrTLSRequiredForAuth
 	ErrEngineStarted                = reverseproxy.ErrEngineStarted
 	ErrMTLSAuthNotConfigured        = reverseproxy.ErrMTLSAuthNotConfigured

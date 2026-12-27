@@ -86,6 +86,11 @@ var (
 	// TLS trust class but no TrustResolver was injected.
 	ErrTrustResolverRequired = errors.New("reverseproxy: trust resolver required for pools with a trust class")
 
+	// ErrTrustNotResolved is returned, in a TrustResolveError, when the
+	// TrustResolver returns neither a TLS configuration nor an error. The
+	// default trust never stands in for a trust class.
+	ErrTrustNotResolved = errors.New("reverseproxy: trust resolver returned no tls configuration")
+
 	// ErrTLSRequiredForAuth is returned by New or Reload when any route requires
 	// authentication but no server TLS configuration was injected. Plain
 	// listeners are permitted only when every route is public.
