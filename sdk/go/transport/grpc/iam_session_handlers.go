@@ -168,24 +168,26 @@ func (h *iamHandler) handleQueryAuditEvents(ctx context.Context, client iampb.Au
 		reqMap = nested
 	}
 
-	tenantID, _ := getString(reqMap, "tenant_id")
-	eventTypes, _ := getStringSlice(reqMap, "event_types")
-	categories, _ := getStringSlice(reqMap, "categories")
-	outcomes, _ := getStringSlice(reqMap, "outcomes")
-	actorID, _ := getString(reqMap, "actor_id")
-	resourceID, _ := getString(reqMap, "resource_id")
-	limit, _ := getInt(reqMap, "limit")
-	offset, _ := getInt(reqMap, "offset")
+	query, err := iam.NewAuditQuery("gRPC", reqMap)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.QueryAuditEventsRequest{
-		TenantId:   tenantID,
-		EventTypes: eventTypes,
-		Categories: categories,
-		Outcomes:   outcomes,
-		ActorId:    actorID,
-		ResourceId: resourceID,
-		Limit:      int32(limit),
-		Offset:     int32(offset),
+		TenantId:   query.TenantID,
+		EventTypes: query.EventTypes,
+		Categories: query.Categories,
+		Outcomes:   query.Outcomes,
+		ActorId:    query.ActorID,
+		ResourceId: query.ResourceID,
+		Limit:      int32(query.Limit),
+		Offset:     int32(query.Offset),
+	}
+	if query.StartTime != nil {
+		pbReq.StartTime = timestamppb.New(*query.StartTime)
+	}
+	if query.EndTime != nil {
+		pbReq.EndTime = timestamppb.New(*query.EndTime)
 	}
 
 	resp, err := client.QueryAuditEvents(ctx, pbReq)

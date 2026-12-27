@@ -20,8 +20,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
@@ -29,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
 // auditStore is an audit logger that holds events and keeps each filter it
@@ -81,6 +84,34 @@ func serveAuditStore(t *testing.T, store *auditStore) *httptest.Server {
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// The server reads back the filter the client was given.
+func TestAuditFilterReadByServer(t *testing.T) {
+	store := &auditStore{}
+	client := iam.NewAuditClient(newTestTransport(t, serveAuditStore(t, store)))
+	at := time.Date(2026, 3, 4, 5, 6, 7, 89000000, time.UTC)
+	denied := iam.AuditOutcomeDenied
+
+	_, err := client.Query(context.Background(), &iam.AuditFilter{TenantID: auditTestTenant})
+	require.NoError(t, err)
+	_, err = client.Query(context.Background(), &iam.AuditFilter{
+		TenantID: auditTestTenant, ActorID: "a+b&c=d #e", ResourceID: "r%1",
+		EventType: iam.AuditEventTypeSession, Outcome: &denied,
+		StartTime: at, EndTime: at.Add(time.Hour), Limit: 7, Offset: 9,
+	})
+	require.NoError(t, err)
+
+	end := at.Add(time.Hour)
+	assert.Equal(t, []*serveriam.AuditFilter{
+		{TenantID: auditTestTenant, Limit: 100},
+		{
+			TenantID: auditTestTenant, ActorID: "a+b&c=d #e", ResourceID: "r%1",
+			EventTypes: []serveriam.AuditEventType{serveriam.AuditEventSessionEvent},
+			Outcomes:   []serveriam.AuditOutcome{serveriam.AuditOutcomeDenied},
+			StartTime:  &at, EndTime: &end, Limit: 7, Offset: 9,
+		},
+	}, store.filters)
 }
 
 func TestAuditEventReturnedAsStoredByServer(t *testing.T) {
