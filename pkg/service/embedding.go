@@ -395,23 +395,20 @@ func (s *embeddingService) ListProviders(ctx context.Context, req *ListProviders
 	providers := make([]*ProviderInfo, 0, len(stats.ProviderNames))
 	for _, name := range stats.ProviderNames {
 		provider, err := s.manager.GetProvider(name)
-		if err != nil {
-			if !req.IncludeUnavailable {
-				continue
-			}
+		if !req.IncludeUnavailable && (err != nil || s.providerDisabled(name)) {
+			continue
 		}
 
 		info := &ProviderInfo{
-			Name:   name,
-			Type:   EmbeddingProvider(name),
-			Status: EmbeddingStatusAvailable,
+			Name: name,
+			Type: EmbeddingProvider(name),
 		}
+		info.Status, info.LastError = s.providerState(name)
 
 		if provider != nil {
 			info.Model = "unknown"
 			info.Dimensions = provider.Dimensions()
 			info.MaxTokens = provider.MaxTokens()
-			info.Status = EmbeddingStatusAvailable
 		} else {
 			info.Status = EmbeddingStatusUnavailable
 		}
@@ -424,6 +421,20 @@ func (s *embeddingService) ListProviders(ctx context.Context, req *ListProviders
 		DefaultProvider: s.reportedDefaultProvider(stats.DefaultProvider),
 		Timestamp:       time.Now(),
 	}, nil
+}
+
+// providerDisabledReason is the reason a provider reply gives for a provider
+// that SetProviderStatus has disabled.
+const providerDisabledReason = "disabled"
+
+// providerState returns the status a registered provider is reported with, and
+// the reason when it cannot serve. A disabled provider is refused by every
+// request, so it is unavailable.
+func (s *embeddingService) providerState(name string) (EmbeddingStatus, string) {
+	if s.providerDisabled(name) {
+		return EmbeddingStatusUnavailable, providerDisabledReason
+	}
+	return EmbeddingStatusAvailable, ""
 }
 
 // GetProviderInfo returns detailed information about a specific provider.
@@ -473,8 +484,8 @@ func (s *embeddingService) GetProviderInfo(ctx context.Context, req *GetProvider
 		Model:      "unknown",
 		Dimensions: provider.Dimensions(),
 		MaxTokens:  provider.MaxTokens(),
-		Status:     EmbeddingStatusAvailable,
 	}
+	info.Status, info.LastError = s.providerState(info.Name)
 
 	return &GetProviderInfoResponse{
 		Info:      info,

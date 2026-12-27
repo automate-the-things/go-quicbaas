@@ -105,7 +105,9 @@ quicbaas embedding providers
 ```
 
 #### Flags
-- `--include-unavailable`: Include unavailable providers in listing
+- `--include-unavailable`: Include unavailable providers in listing. A disabled
+  provider is unavailable: it is listed only with this flag, with the status
+  `unavailable` and, where the output shows it, the last error `disabled`
 
 #### Examples
 
