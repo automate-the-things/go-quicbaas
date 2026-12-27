@@ -188,7 +188,11 @@ func (r *ToolRegistry) executeRAGIndexFile(ctx context.Context, args map[string]
 				"file_path":   filePath,
 				"language":    language,
 				"chunk_index": i,
-				"chunk_text":  truncateText(chunk, 500),
+				// content is the canonical passage field the shared query
+				// service (ragservice) reads; chunk_text keeps the short
+				// preview earlier records carry.
+				"content":    chunk,
+				"chunk_text": truncateText(chunk, 500),
 			},
 		})
 		if upsertErr != nil {
@@ -312,7 +316,10 @@ func (r *ToolRegistry) executeRAGIndexProject(ctx context.Context, args map[stri
 					"file_path":   filePath,
 					"language":    language,
 					"chunk_index": i,
-					"chunk_text":  truncateText(chunk, 500),
+					// content is the canonical passage field (see
+					// executeRAGIndexFile); chunk_text is the preview.
+					"content":    chunk,
+					"chunk_text": truncateText(chunk, 500),
 				},
 			})
 			if upsertErr != nil {
