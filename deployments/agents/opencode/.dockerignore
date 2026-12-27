@@ -1,3 +1,4 @@
 # Exclude everything not needed for the OpenCode agent image build
 *
 !entrypoint.sh
+!configure.sh
