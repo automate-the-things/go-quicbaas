@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -44,14 +45,97 @@ func newQRDBABACSync(s *Server, tenantManager iam.TenantManager, storage iam.Pol
 	return &qrdbABACSync{server: s, tenantManager: tenantManager, storage: storage}
 }
 
-// Compile-time interface check.
-var _ iam.ABACSync = (*qrdbABACSync)(nil)
+// Compile-time interface checks.
+var (
+	_ iam.ABACSync       = (*qrdbABACSync)(nil)
+	_ iam.PolicyChecker  = (*qrdbABACSync)(nil)
+	_ iam.OperatorDetail = (*ABACReloadError)(nil)
+)
+
+// CheckPolicy compiles policy alone, on a decorator that is thrown away, and
+// returns an ErrPolicyInvalid error saying why it does not compile. For a
+// condition that does not parse, the reason gives its byte offset.
+func (a *qrdbABACSync) CheckPolicy(_ context.Context, policy *iam.Policy) error {
+	err := compileAlone(policy)
+	if err == nil {
+		return nil
+	}
+	var nested *iam.NestedConditionError
+	if errors.As(err, &nested) {
+		return err
+	}
+	return iam.NewIAMError(iam.ErrPolicyInvalid, "iam.policy.compile", "policy does not compile",
+		&iam.InvalidPolicyError{
+			TenantID: policy.Metadata.Tenant,
+			Name:     policy.Metadata.Name,
+			Reason:   compileReason(err),
+		})
+}
+
+// compileAlone returns the error that keeps policy from being loaded, or nil.
+func compileAlone(policy *iam.Policy) error {
+	converted, err := policyToABAC(policy)
+	if err != nil {
+		return err
+	}
+	_, err = qrdbsdk.DecorateAuthorizer(denyAllAuthorizer{},
+		qrdbsdk.ABACWithPolicies([]*qrdbsdk.ABACPolicy{converted}))
+	return err
+}
+
+// compileReason says why a policy does not compile.
+func compileReason(err error) string {
+	var parse *qrdbsdk.ABACConditionParseError
+	if errors.As(err, &parse) {
+		return "condition " + strconv.Quote(parse.Expression) + " does not parse at byte " +
+			strconv.Itoa(parse.Offset) + ": " + parse.Reason
+	}
+	return err.Error()
+}
+
+// ABACReloadError reports that the stored policy set could not be loaded into
+// the live authorizer. The policy that prevents it can be another tenant's,
+// so Error does not name it and the cause is not unwrapped: only
+// OperatorDetail, which goes to the server log, has it.
+type ABACReloadError struct {
+	detail string
+}
+
+// Error implements the error interface.
+func (e *ABACReloadError) Error() string {
+	return "the stored policies could not be loaded"
+}
+
+// OperatorDetail names the policy to repair or delete, and why.
+func (e *ABACReloadError) OperatorDetail() string { return e.detail }
+
+// reloadFailed returns the internal error for a policy set that was not
+// loaded because of cause, and logs the first policy that does not compile.
+func reloadFailed(policies []*iam.Policy, cause error, logger iamStorageLogger) error {
+	detail := "abac sync: the stored policies were not loaded: " + cause.Error()
+	for _, p := range policies {
+		if p.LoadError != nil {
+			continue
+		}
+		if err := compileAlone(p); err != nil {
+			detail = "abac sync: the stored policies were not loaded, because policy " +
+				p.Metadata.Tenant + "/" + p.Metadata.Name + " does not compile: " + compileReason(err)
+			break
+		}
+	}
+	if logger != nil {
+		logger.Warnf("%s", detail)
+	}
+	return iam.NewIAMError(iam.ErrPolicySyncFailed, "iam.policy.sync", "policy sync failed",
+		&ABACReloadError{detail: detail})
+}
 
 // Sync lists every tenant's policies (plus the system tenant's
 // platform-wide policies), converts them to qrdb's abac.Policy wire shape,
 // and atomically reloads the node's live ABAC decorator. Reload is
 // all-or-nothing on the qrdb side: an invalid policy set is rejected and
-// leaves the previously active set fully in force. A tenant whose barrier is
+// leaves the previously active set fully in force, and Sync returns an
+// *ABACReloadError. A tenant whose barrier is
 // sealed does not fail the reload: its unreadable policies are replaced by
 // sealedTenantDenyPolicy until it is unsealed.
 func (a *qrdbABACSync) Sync(ctx context.Context) error {
@@ -78,7 +162,7 @@ func (a *qrdbABACSync) Sync(ctx context.Context) error {
 	}
 	converted, err := policiesToABAC(policies, logger)
 	if err != nil {
-		return err
+		return reloadFailed(policies, err, logger)
 	}
 	for _, tenantID := range sealed {
 		if logger != nil {
@@ -94,7 +178,7 @@ func (a *qrdbABACSync) Sync(ctx context.Context) error {
 	a.server.abacPolicyMu.Lock()
 	defer a.server.abacPolicyMu.Unlock()
 	if err := reloader.Reload(converted); err != nil {
-		return err
+		return reloadFailed(policies, err, logger)
 	}
 	a.server.abacAllowAttribution.Store(attribution)
 	return nil
