@@ -241,7 +241,7 @@ The watch system provides real-time change notifications. A KV watch needs the g
 
 ### mTLS Authentication
 
-The SDK authenticates with mutual TLS, or with a bearer token set by `WithAuthToken` (every network transport) or, for MCP only, by `WithMCPAuthToken` or `WithMCPCredentials`. `WithInsecure` is refused.
+The SDK authenticates with mutual TLS, or with a bearer token set by `WithAuthToken` (every network transport) or, for MCP only, by `WithMCPAuthToken`. MCP serves no password login, so `WithMCPCredentials` does not authenticate: a request that needs authentication is refused before anything is sent. `WithInsecure` is refused.
 
 ```
 ┌─────────────┐                           ┌─────────────┐
