@@ -38,7 +38,7 @@ node that is not up refuses with `QRDBNodeClientUnavailableError`; a user
 record that cannot be read refuses with `GRPCUserAttributesUnavailableError`
 (gRPC `Unavailable`). An unmapped method is denied.
 
-Generating MFA backup codes, requesting a GDPR data export and creating a session belong to the tenant, and the system administrator naming another tenant is refused on every transport before any decision is rendered there (go-quicbaas#2945). On REST a user's own backup codes take `users:update` and their own export request `users:read`; another account's codes or export, and every admin-created session, keep the tenant-admin grant, `tenants:delete` in the URL tenant (owner ruling 361c, go-quicbaas#3864): `tenants:create` is cross-scope in go-qrdb, so no tenant identity holds it. gRPC and MCP leave the three unmapped, so they refuse every caller.
+Generating MFA backup codes, requesting a GDPR data export and creating a session belong to the tenant, and the system administrator naming another tenant is refused on every transport before any decision is rendered there (go-quicbaas#2945). On REST a user's own backup codes take `users:update` and their own export request `users:read`; another account's codes or export, and every admin-created session, keep the tenant-admin grant, `tenants:delete` in the URL tenant (go-quicbaas#3864): `tenants:create` is cross-scope in go-qrdb, so no tenant identity holds it. gRPC and MCP leave the three unmapped, so they refuse every caller.
 
 How each is audited:
 
@@ -50,10 +50,22 @@ How each is audited:
 
 ## How go-quicbaas's own code reaches the node
 
+Shipped today: a service takes its tenant from the request context
+(`tenantctx.FromContext`, `pkg/tenantctx/tenantctx.go`) and refuses a call with
+none; platform work binds the system tenant with `tenantctx.WithSystem`. On the
+embedded transport a call that carries no tenant, no identity and no subject
+acts for the platform: `inProcessTenant`
+(`sdk/go/transport/embedded/transport.go`) binds the system tenant.
+
+The rest of this section is the decided rule, and not all of it is shipped.
+go-quicbaas's own stores already resolve through
+`qrdbsdk.TenantStoreResolver`; no code binds a service principal yet (row
+`service-principals`, planned).
+
 go-qrdb checks every call on the embedded client against the identity in its
 context. The node's service handles and a tenant's store check nobody: the
 embedding program is their admission control
-([go-qrdb embedding](../../../go-qrdb/docs/embedding.md#trust-model)). Which of
+([go-qrdb embedding](https://github.com/automate-the-things/go-qrdb/blob/main/docs/embedding.md#trust-model)). Which of
 them a piece of go-quicbaas uses follows from whose data it touches:
 
 | Data | Path | Who decides |
@@ -70,7 +82,7 @@ them a piece of go-quicbaas uses follows from whose data it touches:
 - That rule has no exception on the embedded client, and none for secrets. A
   call there with no identity, with no tenant, or with only the system tenant
   bound is refused for a secret as it is for a parameter; no missing identity
-  is read as the platform (company ruling 2042). That the embedded transport is
+  is read as the platform. That the embedded transport is
   no authorization boundary means that the embedding program chooses the
   identity it binds, never that a call without one is the platform's own.
   Start-up code, a test and an embedding application bind the service
@@ -93,13 +105,16 @@ keeps them and pushes the full set into go-qrdb's live decorator:
 |---|---|---|
 | `iam.PolicyEngine` | `pkg/iam/policy.go` | policy CRUD, validation, test, simulate, effective permissions |
 | `iam.PolicyStorage` | `pkg/iam/storage.go`, `BackendStorage` in `storage_backend.go` | policies persisted per tenant in the IAM store |
-| `qrdbABACSync` | `pkg/server/abac_sync.go` | after every create, update and delete, and once at startup, reloads go-qrdb's decorator with every tenant's policies plus the system tenant's |
+| `qrdbABACSync` | `pkg/server/abac_sync.go` | after every create, update and delete, once at startup, and each time a tenant's barrier opens, reloads go-qrdb's decorator with every tenant's policies plus the system tenant's |
 | `policyToABAC` | `pkg/server/abac_sync.go` | field-for-field copy of `iam.Policy` onto go-qrdb's ABAC policy |
 | `qrdbPolicySimulator` | `pkg/server/abac_simulator.go` | evaluates one draft policy in a scratch decorator; nothing is stored |
 | `qrdbPEPRBACAuthorizer` | `pkg/server/pep_rbac_authorizer.go` | `PolicyEngine.Evaluate` and `TestPolicy` ask the embedded node's authorizer, and name the policy and rule that allowed a request |
 
 `server.initializeIAMComponents` (`pkg/server/iam_init.go`) wires the engine
-and runs the initial `SyncABAC` after unseal, before the first request. A
+and runs the initial `SyncABAC` after unseal, before the first request; if that
+sync fails, the server logs a WARN and starts. A tenant whose barrier is sealed
+stands in the live set as one deny policy (`tenant-sealed`): every request in it
+is denied except those on `tenant_barrier`, until the tenant is unsealed. A
 reload go-qrdb rejects leaves the previous policy set in force
 ([live reload](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md#live-reload)).
 
@@ -116,34 +131,27 @@ and the string-valued subject attributes. No request context (IP, time,
 protocol, resource attributes) is passed, so policy conditions on request
 context have nothing to match.
 
-## What the service principal holds
+## What the service principal will hold
 
-The service principal (`quicbaas`, in the system tenant) holds exactly the
-permissions its named platform tasks use. Each is listed with its task where
-the grant is declared (`pkg/server/qrdb_service_principal.go`), and
-`TestPrincipalGrantsPinned` holds the list. A permission no platform task uses
-is removed; one that only a caller's request uses is never added, because that
-request runs as its caller. Among them:
-
-| Permission, in the system tenant | Task |
-|---|---|
-| `admin:peers` | Reading the members, to trust a certificate another member signed (`pkg/server/cluster_client_cas.go`) |
-| `admin:capabilities` | The service registry's check that the node serves leases, versions and watch (`pkg/registry/backend.go`) |
-| `timeseries:list_metrics`, `timeseries:set_retention` | The retention of the fleet telemetry series, at start and at a tenant's first write (`pkg/server/fleet_telemetry_series.go`) |
-
-Row `service-principals` moves this list out of the code and into the release's
-signed declaration.
+Not shipped: go-quicbaas has no service principal and no grant list in this
+release. Row `service-principals` (planned) gives its own service a principal
+record and a role, created from the signed release's declaration. The role
+holds exactly the permissions its named platform tasks use. A permission no
+platform task uses is removed; one that only a caller's request uses is never
+added, because that request runs as its caller.
 
 ## A system administrator and another tenant's record
 
-A system administrator reads, updates or deletes another tenant's record
-through go-quicbaas exactly when go-qrdb allows it (`tenants:read:cross`,
-`tenants:update:cross`, `tenants:delete:cross`). go-quicbaas adds no rule and
-gives no role a new permission. go-qrdb `lifecycle-principal` reserves deleting
-a tenant and changing its status to its own service principal; from the pin that
-carries it go-qrdb refuses both to a person, and a request goes through its
-lifecycle verb. Nothing here opens a tenant's data (row
-`system-administrator-tenant-writes`).
+On the IAM administration operations a system-tenant caller that names a tenant
+acts in that tenant (`tenantctx.AdminTarget`). The operation's own permission
+still applies: over REST `tenants:read` to read a tenant record,
+`tenants:create` to update it and `tenants:delete` to delete it. On operations
+that read or write the tenant's own data the same caller is refused with
+`CrossTenantError` (`tenantctx.DataTarget`). Every other caller names only its
+own tenant.
+
+Row `system-administrator-tenant-writes` (planned) moves suspending, resuming
+and deleting a tenant to the system tenant's service principal, on request.
 
 ## Agent access control
 
