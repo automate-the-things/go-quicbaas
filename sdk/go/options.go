@@ -377,9 +377,11 @@ func WithMCP() Option {
 	}
 }
 
-// WithMCPCredentials sets the credentials for MCP transport authentication.
-// The transport will automatically authenticate using the quicbaas_login tool
-// before making requests that require authentication.
+// WithMCPCredentials sets a username and password for the MCP transport. MCP
+// serves no password login, so a request that needs authentication is refused,
+// before anything is sent, with an error errors.IsPasswordLoginUnsupported
+// recognizes. Log in over the gRPC or REST transport and use WithMCPAuthToken
+// instead.
 func WithMCPCredentials(username, password string) Option {
 	return func(o *clientOptions) error {
 		o.mcpUsername = username

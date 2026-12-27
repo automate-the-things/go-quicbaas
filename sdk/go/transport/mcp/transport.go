@@ -380,20 +380,25 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return nil, newTPMPolicyUnsupportedError(method)
 	}
 
-	// Ensure MCP session is initialized
-	if err := t.ensureInitialized(ctx); err != nil {
-		return nil, err
-	}
-
 	// Map service/method to MCP tool name
 	toolName := t.mapToToolName(service, method)
 
+	// Refuse a login before any round trip.
+	if toolName == "quicbaas_login" {
+		return nil, newLoginUnsupportedError()
+	}
+
 	// Ensure authenticated for non-public tools
-	// Public tools: quicbaas_login, qrdb_health, quicbaas_liveness, quicbaas_readiness
+	// Public tools: qrdb_health, quicbaas_liveness, quicbaas_readiness
 	if !t.isPublicTool(toolName) {
 		if err := t.ensureAuthenticated(ctx); err != nil {
 			return nil, err
 		}
+	}
+
+	// Ensure MCP session is initialized
+	if err := t.ensureInitialized(ctx); err != nil {
+		return nil, err
 	}
 
 	// The Agents catalog is a closed set of tools with typed answers.
@@ -908,8 +913,8 @@ func (t *Transport) ensureInitialized(ctx context.Context) error {
 	return nil
 }
 
-// ensureAuthenticated ensures the transport is authenticated.
-// This is called automatically when credentials are provided.
+// ensureAuthenticated refuses a transport that has a user name or password but
+// no token, because MCP serves no password login. It sends no request.
 func (t *Transport) ensureAuthenticated(ctx context.Context) error {
 	if t.authenticated.Load() {
 		return nil
@@ -935,86 +940,16 @@ func (t *Transport) ensureAuthenticated(ctx context.Context) error {
 		return nil
 	}
 
-	if err := t.authenticate(ctx); err != nil {
-		return err
-	}
-
-	t.authenticated.Store(true)
-	return nil
+	return newLoginUnsupportedError()
 }
 
-// authenticate performs authentication using the quicbaas_login tool.
-// This tool is public and doesn't require authentication itself.
-func (t *Transport) authenticate(ctx context.Context) error {
-	password := ""
-	if t.password != nil {
-		opened, err := t.password.Open()
-		if err != nil {
-			return errors.Wrap(err, errors.CodeUnauthorized, "mcp.authenticate",
-				"failed to open protected password")
-		}
-		defer opened.Destroy()
-		//secure:unwiped injected-interface MCP login arguments are JSON strings at the wire boundary.
-		password = string(opened.Bytes()) //secure:unborrowed injected-interface the protected password is opened only for the login call.
-	}
-	result, err := t.callTool(ctx, "quicbaas_login", map[string]interface{}{
-		"username": t.username,
-		"password": password,
-	})
-	password = ""
-	if err != nil {
-		if stderrors.Is(err, transport.ErrInsecureRedirect) || stderrors.Is(err, ErrPlaintextBearer) {
-			return errors.Wrap(err, errors.CodeForbidden, "mcp.authenticate",
-				"refused to send the login credentials")
-		}
-		// Only a refused login reads as wrong credentials: a login that never
-		// got its answer, or that was forbidden, keeps that cause.
-		code := errors.CodeUnauthorized
-		switch cause := errors.Code(err); cause {
-		case errors.CodeCanceled, errors.CodeTimeout, errors.CodeUnavailable,
-			errors.CodeConnection, errors.CodeForbidden:
-			code = cause
-		}
-		return errors.Wrap(err, code, "mcp.authenticate",
-			"failed to authenticate")
-	}
-
-	// Extract token from response
-	token, err := t.extractAccessToken(result)
-	if err != nil {
-		return err
-	}
-
-	// Store token and set Authorization header
-	t.accessToken = token
-	t.mu.Lock()
-	t.headers["Authorization"] = "Bearer " + token
-	t.mu.Unlock()
-
-	return nil
-}
-
-// extractAccessToken extracts the access token from the (already JSON-decoded)
-// quicbaas_login tool result.
-func (t *Transport) extractAccessToken(result interface{}) (string, error) {
-	loginResp, ok := result.(map[string]interface{})
-	if !ok {
-		return "", errors.New(errors.CodeInternal, "mcp.extractAccessToken",
-			"unexpected login response shape")
-	}
-
-	// Try PascalCase first (Go struct marshaling without JSON tags)
-	if token, ok := loginResp["AccessToken"].(string); ok && token != "" {
-		return token, nil
-	}
-
-	// Try snake_case as fallback
-	if token, ok := loginResp["access_token"].(string); ok && token != "" {
-		return token, nil
-	}
-
-	return "", errors.New(errors.CodeInternal, "mcp.extractAccessToken",
-		"access token not found in login response")
+// newLoginUnsupportedError is the answer to every password login over MCP: the
+// server registers no such tool, so nothing is sent.
+func newLoginUnsupportedError() error {
+	return errors.Wrap(errors.NewPasswordLoginUnsupported("mcp.authenticate"),
+		errors.CodeUnimplemented, "mcp.authenticate",
+		"login is not supported by the MCP transport; log in over the gRPC or REST transport "+
+			"and give the MCP client the token (WithMCPAuthToken)")
 }
 
 // isPublicTool returns true if the tool doesn't require authentication.

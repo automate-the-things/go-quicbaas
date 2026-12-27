@@ -468,7 +468,7 @@ The rules:
 | `WithREST` | (none) | Use REST transport |
 | `WithQUIC` | (none) | Use QUIC transport |
 | `WithMCP` | (none) | Use MCP transport |
-| `WithMCPCredentials` | `username, password string` | Set MCP auto-authentication credentials |
+| `WithMCPCredentials` | `username, password string` | Not supported: MCP serves no password login; use `WithMCPAuthToken` |
 | `WithMCPAuthToken` | `token string` | Set pre-existing MCP Bearer token |
 | `WithEmbedded` | `svc interface{}` | Use embedded in-process transport |
 
