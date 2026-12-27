@@ -1324,8 +1324,8 @@ func (r *ToolRegistry) executeIAMTenantCreate(ctx context.Context, args map[stri
 		if parseErr := parseJSONObject(convertedSettings, settings); parseErr == nil {
 			req.Settings = settings
 		}
-		// max_users from settings is an engine-level quota owned by qrdb; ignore it here.
-		_ = settingsRaw
+		// settings.max_users is the tenant's user limit: it is stored with the
+		// settings, and pkg/iam enforces it when a user is created.
 	}
 	if quotasRaw, ok := args["quotas"].(map[string]interface{}); ok {
 		quotas := &iam.TenantQuotas{}
@@ -1363,8 +1363,8 @@ func (r *ToolRegistry) executeIAMTenantCreate(ctx context.Context, args map[stri
 	if present {
 		req.EngineEntitlements = entitlements
 	}
-	// max_users is an engine-level quota owned by qrdb TenantServicer; it is
-	// not settable via the BaaS IAM quota surface.
+	// quotas has no max_users: the tenant's user limit is settings.max_users,
+	// and the engine's own user quota is engine_quotas.max_users.
 
 	resp, err := iamSvc.CreateTenant(ctx, req)
 	if err != nil {
@@ -1414,8 +1414,8 @@ func (r *ToolRegistry) executeIAMTenantUpdate(ctx context.Context, args map[stri
 		if parseErr := parseJSONObject(convertedSettings, settings); parseErr == nil {
 			req.Settings = settings
 		}
-		// max_users from settings is an engine-level quota owned by qrdb; ignore it here.
-		_ = settingsRaw
+		// settings.max_users is the tenant's user limit: it is stored with the
+		// settings, and pkg/iam enforces it when a user is created.
 	}
 	if quotasRaw, ok := args["quotas"].(map[string]interface{}); ok {
 		quotas := &iam.TenantQuotas{}
@@ -1423,7 +1423,7 @@ func (r *ToolRegistry) executeIAMTenantUpdate(ctx context.Context, args map[stri
 			req.Quotas = quotas
 		}
 	}
-	// max_users is an engine-level quota owned by qrdb TenantServicer.
+	// quotas has no max_users: the tenant's user limit is settings.max_users.
 
 	if displayName, ok := args["display_name"].(string); ok {
 		settings, settingsErr := tenantSettingsForUpdate(ctx, iamSvc, req)
