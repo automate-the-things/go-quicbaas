@@ -1020,6 +1020,20 @@ func kvCacheKey(shardID uint64, key []byte) string {
 	return strconv.FormatUint(shardID, 10) + "|" + string(key)
 }
 
+// dropCached removes the cached value of every key ops wrote on a shard, so
+// the next eventually consistent read takes the value from the store. It is
+// also called for a write that failed: the caller cannot tell whether that
+// write was committed, and dropping a value that is still current costs one
+// read.
+func (d *quicBaaS) dropCached(shardID uint64, ops []qrdbtransport.Op) {
+	if d.cacheManager == nil {
+		return
+	}
+	for _, op := range ops {
+		_ = d.cacheManager.Delete(context.Background(), kvCacheKey(shardID, op.Key))
+	}
+}
+
 func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, error) {
 	start := time.Now()
 	if k.svc.metrics != nil {
@@ -1980,7 +1994,9 @@ func (b *batchService) BatchPut(ctx context.Context, req *BatchPutRequest) (*Bat
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if _, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut"); err != nil {
+		_, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut")
+		b.svc.dropCached(shardID, shardOps[shardID])
+		if err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchPut", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -2180,7 +2196,9 @@ func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest)
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if _, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete"); err != nil {
+		_, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete")
+		b.svc.dropCached(shardID, shardOps[shardID])
+		if err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchDelete", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -2239,16 +2257,9 @@ func (b *batchService) BatchExecute(ctx context.Context, req *BatchExecuteReques
 		return nil, b.batchExecuteFailure(err)
 	}
 	result, err := client.Batch().ExecuteBatch(ctx, ops)
+	b.svc.dropCached(shardID, ops)
 	if err != nil {
 		return nil, b.batchExecuteFailure(err)
-	}
-
-	// The batch committed atomically: drop every key it wrote or deleted
-	// from the cache, as kvService.Put and Delete do.
-	if b.svc.cacheManager != nil {
-		for _, op := range ops {
-			_ = b.svc.cacheManager.Delete(context.Background(), kvCacheKey(shardID, op.Key))
-		}
 	}
 
 	if b.svc.metrics != nil {
