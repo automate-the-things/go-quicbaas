@@ -72,6 +72,24 @@ func TestRouteTableMatchNoMatch(t *testing.T) {
 	}
 }
 
+// TestRouteTablePrefixWithTrailingSlash verifies that a prefix written with a
+// trailing slash covers every path below it.
+func TestRouteTablePrefixWithTrailingSlash(t *testing.T) {
+	table := buildRouteTable([]*CompiledRoute{
+		makeRoute("root", nil, "/"),
+		makeRoute("admin", nil, "/admin/"),
+	})
+	for path, want := range map[string]string{
+		"/admin/":       "admin",
+		"/admin/users":  "admin",
+		"/administrate": "root",
+	} {
+		if cr := table.match("svc.example.com", path); cr == nil || cr.cfg.ID != want {
+			t.Errorf("match(%q) = %+v, want %s", path, cr, want)
+		}
+	}
+}
+
 func TestNormalizeHost(t *testing.T) {
 	tests := []struct {
 		in   string

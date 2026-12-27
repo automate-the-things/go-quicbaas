@@ -115,7 +115,8 @@ func normalizeHost(host string) string {
 }
 
 // matchPrefix reports whether path falls under prefix on a path-segment
-// boundary: "/api" matches "/api" and "/api/v1" but not "/apiary".
+// boundary: "/api" matches "/api" and "/api/v1" but not "/apiary". A prefix
+// that ends in "/" matches every path below it.
 func matchPrefix(path, prefix string) bool {
 	if prefix == "/" {
 		return true
@@ -123,5 +124,5 @@ func matchPrefix(path, prefix string) bool {
 	if !strings.HasPrefix(path, prefix) {
 		return false
 	}
-	return len(path) == len(prefix) || path[len(prefix)] == '/'
+	return len(path) == len(prefix) || prefix[len(prefix)-1] == '/' || path[len(prefix)] == '/'
 }
