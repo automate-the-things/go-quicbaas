@@ -120,8 +120,17 @@ func TestRunner_ADeclaredContextRepositoryTheForgeWillNotServeIsRefusedBeforeAny
 	if parked == nil || parked.FaultClass != orchestration.FaultWorkspaceUnfit {
 		t.Fatalf("parked = %+v, want the workspace fault class", parked)
 	}
-	if !strings.Contains(parked.Message, "git clone") {
-		t.Fatalf("the refusal does not name the git subcommand that failed: %q", parked.Message)
+	// The refusal gives the exit status only (decision 4 of
+	// docs/plans/1688.md); the job's audit record names the clone that failed.
+	if !strings.Contains(parked.Message, "exited 128") {
+		t.Fatalf("the refusal does not give the exit status: %q", parked.Message)
+	}
+	if strings.Contains(parked.Message, "git clone") {
+		t.Fatalf("the refusal names the git command that failed: %q", parked.Message)
+	}
+	command := rig.checkoutCommandThatSaid("repository does not exist")
+	if !strings.Contains(command, " clone --origin ") || !strings.Contains(command, theCompanyRepo.RepoURL) {
+		t.Fatalf("the audit record names %q as the failed command, want the clone of %s", command, theCompanyRepo.RepoURL)
 	}
 	// The public park is a structured summary (docs/SPEC.md): a context
 	// repository's URL or name would publish a private remote's host and path
