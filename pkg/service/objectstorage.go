@@ -776,7 +776,9 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	// Get primary backend. The object is read by the reference of the
 	// location actually selected: a replica holds its copy under its own
 	// ObjectRef, not the primary's.
+	// The response reports servedStore, the store the bytes come from.
 	objectRef := entry.PrimaryStore.ObjectRef
+	servedStore := entry.PrimaryStore.Store
 	backend, err := s.backendMgr.GetBackend(entry.PrimaryStore.Store)
 	if err != nil {
 		// Try replicas if primary is unavailable
@@ -785,6 +787,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 				backend, err = s.backendMgr.GetBackend(replica.Store)
 				if err == nil {
 					objectRef = replica.ObjectRef
+					servedStore = replica.Store
 					break
 				}
 			}
@@ -850,7 +853,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 		TenantID:    entry.TenantID,
 		CreatedAt:   entry.CreatedAt,
 		ModifiedAt:  entry.ModifiedAt,
-		Backend:     entry.PrimaryStore.Store,
+		Backend:     servedStore,
 	}
 
 	if req.IncludeMetadata {
@@ -939,10 +942,12 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	}
 
 	// Delete from all backends
+	permanent := true
 	allLocations := entry.GetAllLocations()
 	for _, loc := range allLocations {
 		backend, err := s.backendMgr.GetBackend(loc.Store)
 		if err != nil {
+			permanent = false
 			s.logger.WithFields(map[string]interface{}{
 				"key":   req.Key,
 				"store": loc.Store,
@@ -952,6 +957,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		}
 
 		if err := backend.DeleteWithContext(ctx, loc.ObjectRef); err != nil {
+			permanent = false
 			s.logger.WithFields(map[string]interface{}{
 				"key":   req.Key,
 				"store": loc.Store,
@@ -975,6 +981,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		Success:   true,
 		Size:      size,
 		Timestamp: time.Now().UnixNano(),
+		Permanent: permanent,
 	}, nil
 }
 

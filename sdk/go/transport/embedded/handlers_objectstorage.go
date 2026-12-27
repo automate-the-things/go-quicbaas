@@ -15,6 +15,7 @@ package embedded
 
 import (
 	"context"
+	"reflect"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -1064,7 +1065,18 @@ func convertSvcDeleteObjectResponse(r *service.DeleteObjectResponse) *objclient.
 		Success:   r.Success,
 		Size:      r.Size,
 		Timestamp: r.Timestamp,
+		Permanent: svcDeletePermanent(r),
 	}
+}
+
+// svcDeletePermanent reads the service's Permanent delete outcome by name.
+// The field is newer than the root release sdk/go/go.mod requires, and a
+// consumer module builds against that release, not this repository's replace
+// directive: a direct field access would not compile there. Without the field
+// the outcome reads false, the claim that a backend copy may remain.
+func svcDeletePermanent(r *service.DeleteObjectResponse) bool {
+	f := reflect.ValueOf(r).Elem().FieldByName("Permanent")
+	return f.IsValid() && f.Kind() == reflect.Bool && f.Bool()
 }
 
 // convertSvcHeadObjectResponse converts a service HeadObjectResponse to an SDK HeadObjectResponse.
