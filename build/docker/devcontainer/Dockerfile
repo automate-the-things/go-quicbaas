@@ -118,8 +118,8 @@ RUN set -eu; \
         [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
         printf '%s' "$v"; }; \
     case "$(uname -m)" in \
-        x86_64) arch=X86_64; shellcheck_arch=x86_64 ;; \
-        aarch64) arch=AARCH64; shellcheck_arch=aarch64 ;; \
+        x86_64) arch=X86_64; shellcheck_arch=x86_64; tofu_arch=amd64 ;; \
+        aarch64) arch=AARCH64; shellcheck_arch=aarch64; tofu_arch=arm64 ;; \
         *) echo "no tool pins for $(uname -m)" >&2; exit 1 ;; \
     esac; \
     shellcheck_version="$(pin SHELLCHECK_VERSION)"; \
@@ -129,7 +129,14 @@ RUN set -eu; \
     tar -xJf "/tmp/${shellcheck_tarball}" -C /tmp; \
     install -m 0755 "/tmp/shellcheck-${shellcheck_version}/shellcheck" "${GOBIN}/shellcheck"; \
     rm -rf /tmp/*.tar.* "/tmp/shellcheck-${shellcheck_version}"; \
-    "${GOBIN}/shellcheck" --version
+    "${GOBIN}/shellcheck" --version; \
+    tofu_version="$(pin OPENTOFU_VERSION)"; \
+    tofu_tarball="tofu_${tofu_version#v}_linux_${tofu_arch}.tar.gz"; \
+    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${tofu_tarball}" "https://github.com/opentofu/opentofu/releases/download/${tofu_version}/${tofu_tarball}"; \
+    echo "$(pin OPENTOFU_SHA256_${arch})  /tmp/${tofu_tarball}" | sha256sum -c -; \
+    tar -xzf "/tmp/${tofu_tarball}" -C "${GOBIN}" tofu; \
+    rm "/tmp/${tofu_tarball}"; \
+    "${GOBIN}/tofu" version
 
 FROM base AS toolchain
 
