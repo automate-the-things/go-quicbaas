@@ -354,7 +354,7 @@ func (f *roleAssignFixture) storedUser(t *testing.T, userID uint64) *iam.User {
 	return user
 }
 
-func TestUpdateUser_CrossUserAuthMethodsWithoutTenantsCreateIsForbidden(t *testing.T) {
+func TestUpdateUser_CrossUserAuthMethodsWithoutTenantsDeleteIsForbidden(t *testing.T) {
 	f := newRoleAssignFixture(t, true)
 	victim := f.createVictim(t)
 
@@ -363,7 +363,7 @@ func TestUpdateUser_CrossUserAuthMethodsWithoutTenantsCreateIsForbidden(t *testi
 	assert.Equal(t, []string{"piv"}, f.storedUser(t, victim.ID).AuthMethods)
 }
 
-func TestUpdateUser_CrossUserEmailWithoutTenantsCreateIsForbidden(t *testing.T) {
+func TestUpdateUser_CrossUserEmailWithoutTenantsDeleteIsForbidden(t *testing.T) {
 	f := newRoleAssignFixture(t, true)
 	victim := f.createVictim(t)
 
@@ -372,7 +372,7 @@ func TestUpdateUser_CrossUserEmailWithoutTenantsCreateIsForbidden(t *testing.T) 
 	assert.Equal(t, "victim@acme.com", f.storedUser(t, victim.ID).Email)
 }
 
-func TestUpdateUser_CrossUserAuthMethodsWithTenantsCreatePasses(t *testing.T) {
+func TestUpdateUser_CrossUserAuthMethodsWithTenantsDeletePasses(t *testing.T) {
 	f := newRoleAssignFixture(t, false)
 	victim := f.createVictim(t)
 
@@ -381,7 +381,7 @@ func TestUpdateUser_CrossUserAuthMethodsWithTenantsCreatePasses(t *testing.T) {
 	assert.Equal(t, []string{"webauthn"}, f.storedUser(t, victim.ID).AuthMethods)
 }
 
-func TestUpdateUser_SelfEmailPassesWithoutTenantsCreate(t *testing.T) {
+func TestUpdateUser_SelfEmailPassesWithoutTenantsDelete(t *testing.T) {
 	f := newRoleAssignFixture(t, true)
 
 	w := f.updateUserID(f.user.ID, `{"email":"mallory2@acme.com"}`)
@@ -390,7 +390,7 @@ func TestUpdateUser_SelfEmailPassesWithoutTenantsCreate(t *testing.T) {
 	assert.Empty(t, f.authz.made(), "a self email change consulted the authorizer")
 }
 
-func TestUpdateUser_CrossUserNameNeedsNoTenantsCreate(t *testing.T) {
+func TestUpdateUser_CrossUserNameNeedsNoTenantsDelete(t *testing.T) {
 	f := newRoleAssignFixture(t, true)
 	victim := f.createVictim(t)
 

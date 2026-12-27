@@ -426,7 +426,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// AssignRole and RevokeRole stay unmapped pending the owner's ruling on
 	// their grant. UpdateUser is mapped below; requireUserUpdateArguments
 	// adds roles:assign/unassign for a role list, users:enable/disable for a
-	// lifecycle and tenants:create for an email or auth-method change.
+	// lifecycle and tenants:delete for an email, username or auth-method
+	// change.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
 	// User create and update take the grants their REST twins require

@@ -70,7 +70,7 @@ func putUser(t *testing.T, handler *IAMHandler, tenantID, userID, body string) *
 
 // putUserAsTenantAdmin is putUser as a tenant-admin service token of the
 // tenant (no bound user, so never self) whose authorizer grants
-// tenants:create, for an update that changes a credential field.
+// tenants:delete, for an update that changes a credential field.
 func putUserAsTenantAdmin(t *testing.T, handler *IAMHandler, tenantID, userID, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	handler.server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})

@@ -474,10 +474,11 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	// Changing another user's email, username or sign-in methods is a
 	// credential change (the username is the password-login handle and a
-	// caller-resolution key), which needs the tenant admin grant; a user may
-	// change their own.
+	// caller-resolution key), which needs the tenant admin grant,
+	// tenants:delete: tenants:create is cross-scope, held by no tenant
+	// identity. A user may change their own.
 	if (req.Email != nil || req.Username != nil || req.AuthMethods != nil) &&
-		!h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+		!h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
 		return
 	}
 

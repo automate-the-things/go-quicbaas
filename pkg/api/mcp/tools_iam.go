@@ -1737,12 +1737,12 @@ func (r *ToolRegistry) setIAMUserDecision(ctx context.Context, args map[string]i
 //   - an email, username or auth_methods change, even an empty auth_methods
 //     list, rebinds how the user signs in (the username is the
 //     password-login handle and a caller-resolution key), a credential
-//     change that asks the tenant-admin grant (tenants:create). MCP has no
+//     change that asks the tenant-admin grant (tenants:delete). MCP has no
 //     verified-self exemption, as gRPC has none: the tool names the user by
 //     a caller-supplied ID.
 func (r *ToolRegistry) authorizeUserUpdateArguments(ctx context.Context, req *service.IAMUpdateUserRequest) error {
 	if req.Email != nil || req.Username != nil || req.AuthMethods != nil {
-		if err := r.authorizeUserWrite(ctx, req.TenantID, "tenants", "create"); err != nil {
+		if err := r.authorizeUserWrite(ctx, req.TenantID, "tenants", "delete"); err != nil {
 			return err
 		}
 	}
