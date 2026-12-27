@@ -1758,12 +1758,19 @@ func TestPolicyCache_EnforceMaxSize_MultipleCycles(t *testing.T) {
 		BloomFilterHashes: 3,
 	}
 	cache := NewPolicyCache(config)
+	base := time.Now()
 
 	// Add more policies than max size
 	for i := 0; i < 5; i++ {
 		policy := &Policy{Metadata: PolicyMetadata{Name: stringFromInt(i)}}
 		cache.Set("tenant-1", policy)
-		time.Sleep(10 * time.Millisecond) // Different timestamps for eviction order
+
+		// Different timestamps for eviction order
+		value, ok := cache.policies.Load(cache.makeKey("tenant-1", policy.Metadata.Name))
+		if !ok {
+			t.Fatalf("policy %d is not in the cache", i)
+		}
+		value.(*cacheEntry).cachedAt = base.Add(time.Duration(i) * time.Second)
 	}
 
 	// Enforce max size
@@ -1772,6 +1779,14 @@ func TestPolicyCache_EnforceMaxSize_MultipleCycles(t *testing.T) {
 	// Should have at most MaxSize items
 	if cache.Size() > 3 {
 		t.Errorf("expected size <= 3, got %d", cache.Size())
+	}
+
+	// The two oldest policies are the ones evicted
+	for i := 0; i < 5; i++ {
+		_, found := cache.Get("tenant-1", stringFromInt(i))
+		if want := i >= 2; found != want {
+			t.Errorf("policy %d in cache = %v, want %v", i, found, want)
+		}
 	}
 }
 
@@ -1969,9 +1984,7 @@ func TestBatchProcessor_ImportPolicies_NoPolicyObject(t *testing.T) {
 		t.Fatalf("ImportPolicies failed: %v", err)
 	}
 
-	time.Sleep(300 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Succeeded != 1 {
 		t.Errorf("expected 1 successful import, got %d (failed: %d)", saved.Progress.Succeeded, saved.Progress.Failed)
 	}
@@ -2006,9 +2019,7 @@ func TestBatchProcessor_ImportPolicies_ContinueOnErrorBreak(t *testing.T) {
 		t.Fatalf("ImportPolicies failed: %v", err)
 	}
 
-	time.Sleep(300 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	// Should stop after first error
 	if saved.Progress.Failed != 1 {
 		t.Errorf("expected 1 failed (break on error), got %d", saved.Progress.Failed)
