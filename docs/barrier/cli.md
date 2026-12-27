@@ -199,7 +199,7 @@ Moves an unencrypted (`none`) barrier to a keyed strategy.
 |---|---|---|
 | `--strategy` | | Required: `passphrase`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` or `vault` |
 | `--tenant` | | Tenant whose barrier to migrate; empty is the system barrier |
-| `--mechanism` | server: `swap` | `swap` or `inplace` |
+| `--mechanism` | server: `swap` | `swap` or `in-place` |
 | `--availability` | server: `online` | `online` keeps taking writes, `quiesced` blocks them |
 | passphrase flags | | For a passphrase target |
 | `--threshold`, `--total` | `0` | For a Shamir target: at least 2, and at least the threshold |

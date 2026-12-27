@@ -215,8 +215,8 @@ func TestBarrierWire_EnableEncryptionTenantScope(t *testing.T) {
 	resp, err := client.BarrierEnableEncryption(context.Background(), &qrdbtransport.BarrierEnableEncryptionRequest{
 		TenantID:        "acme",
 		Strategy:        "shamir",
-		Mechanism:       "inplace",
-		Availability:    "quiesced",
+		Mechanism:       string(qrdbsdk.MechanismInPlace),
+		Availability:    string(qrdbsdk.AvailabilityQuiesced),
 		ShamirThreshold: 2,
 		ShamirTotal:     3,
 	})
@@ -229,9 +229,10 @@ func TestBarrierWire_EnableEncryptionTenantScope(t *testing.T) {
 	if got.opts.TargetStrategy != qrdbsdk.StrategyID("shamir") {
 		t.Errorf("strategy = %q, want shamir", got.opts.TargetStrategy)
 	}
-	if got.opts.Mechanism != qrdbsdk.MigrationMechanism("inplace") ||
-		got.opts.Availability != qrdbsdk.MigrationAvailability("quiesced") {
-		t.Errorf("mechanism/availability = %q/%q, want inplace/quiesced", got.opts.Mechanism, got.opts.Availability)
+	if got.opts.Mechanism != qrdbsdk.MechanismInPlace ||
+		got.opts.Availability != qrdbsdk.AvailabilityQuiesced {
+		t.Errorf("mechanism/availability = %q/%q, want %q/%q", got.opts.Mechanism, got.opts.Availability,
+			qrdbsdk.MechanismInPlace, qrdbsdk.AvailabilityQuiesced)
 	}
 	if got.opts.ShamirThreshold != 2 || got.opts.ShamirTotal != 3 {
 		t.Errorf("quorum = %d-of-%d, want 2-of-3", got.opts.ShamirThreshold, got.opts.ShamirTotal)
