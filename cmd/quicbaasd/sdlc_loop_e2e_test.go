@@ -39,6 +39,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -1465,7 +1466,7 @@ func defineFactoryWorker(t *testing.T, ctx context.Context, agents orchestration
 
 func registerFactoryProject(t *testing.T, srv *server.Server, backend *e2eAgentBackend, repo string) string {
 	t.Helper()
-	ctx := tenantctx.WithTenant(context.Background(), loopE2ETenant)
+	ctx := factoryUserCtx()
 	orchCtx := orchestration.ContextWithTenant(ctx, loopE2ETenant)
 	ensureFactoryTenant(t, srv)
 	secrets := srv.Service().Secrets()
@@ -1583,9 +1584,21 @@ func startSeededFactory(t *testing.T, seed func()) *factoryRig {
 	return &factoryRig{srv: srv, backend: backend, runtime: backend.runtime, projectID: projectID, dataDir: dataDir, repo: repo}
 }
 
-// orchCtx is the tenant-scoped context the engine's services are called with.
+// factoryUserCtx is the context of a user of the factory's tenant, bound to
+// that tenant. The user holds the tenant's built-in admin role. The services
+// refuse a call that names a tenant and carries no caller, so the fixture calls
+// them as this user, never as the node or the system tenant.
+func factoryUserCtx() context.Context {
+	return tenantctx.WithTenant(qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{
+		Subject:  "sdlc-e2e-user",
+		TenantID: loopE2ETenant,
+		Roles:    []string{qrdbsdk.SystemRoleID(loopE2ETenant, qrdbsdk.RoleNameAdmin)},
+	}), loopE2ETenant)
+}
+
+// factoryCtx is factoryUserCtx with the tenant the engine's services read.
 func factoryCtx() context.Context {
-	return orchestration.ContextWithTenant(tenantctx.WithTenant(context.Background(), loopE2ETenant), loopE2ETenant)
+	return orchestration.ContextWithTenant(factoryUserCtx(), loopE2ETenant)
 }
 
 // awaitJob waits for the delivery job, the one the sdlc runner drives, to
@@ -1883,7 +1896,7 @@ func TestSDLCRunner_ChangesRequestedRunsAnotherRoundOnTheSameBranch(t *testing.T
 // its own signed branch; what the carve-out removes is the review round.
 func TestSDLCRunner_TrunkBasedCarveOutLandsWithoutAPullRequest(t *testing.T) {
 	rig := startFactory(t, 73, "task:ready", "docs")
-	ctx := tenantctx.WithTenant(context.Background(), loopE2ETenant)
+	ctx := factoryUserCtx()
 	binding, err := rig.srv.SDLCService().Binding(ctx, loopE2ETenant, rig.projectID)
 	require.NoError(t, err)
 	binding.Strategy = sdlc.TrunkBasedName
@@ -1927,7 +1940,7 @@ func branchHeadOrEmpty(t *testing.T, repoDir, branch string) string {
 func TestSDLCRunner_GitflowFeatureAndHotfixTakeDifferentRefs(t *testing.T) {
 	rig := startFactory(t, 74, "task:ready", "hotfix")
 	seedBranch(t, rig.repo, "develop")
-	ctx := tenantctx.WithTenant(context.Background(), loopE2ETenant)
+	ctx := factoryUserCtx()
 	binding, err := rig.srv.SDLCService().Binding(ctx, loopE2ETenant, rig.projectID)
 	require.NoError(t, err)
 	binding.Strategy = sdlc.GitFlowName
@@ -2214,10 +2227,9 @@ func TestSDLCRunner_TheContainerRunsTheVerificationCommands(t *testing.T) {
 // with, from the node's own KMS-backed SSH store.
 func tenantSigningPublicKey(t *testing.T, srv *server.Server) string {
 	t.Helper()
-	ctx := tenantctx.WithTenant(context.Background(), loopE2ETenant)
 	sshClient := srv.Service().SSHClient()
 	require.NotNil(t, sshClient)
-	pub, err := sshClient.Keys().ExportPublic(ctx, xkmsssh.ExportRequest{
+	pub, err := sshClient.Keys().ExportPublic(factoryUserCtx(), xkmsssh.ExportRequest{
 		Scope: loopE2EKeyScope, Owner: loopE2EKeyOwner, Name: loopE2EKeyName,
 	})
 	require.NoError(t, err, "exporting the tenant signing key")
