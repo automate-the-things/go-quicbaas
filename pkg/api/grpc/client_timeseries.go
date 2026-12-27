@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // TSWritePoint writes a single data point to time series storage.
@@ -248,8 +249,14 @@ func (c *Client) TSQuery(ctx context.Context, req *cli.TSQueryRequest) (*cli.TSQ
 	return result, nil
 }
 
-// TSDeleteSeries deletes a time series or specific data points.
+// TSDeleteSeries deletes a time series or specific data points. A request with
+// only one end of the time range is refused as invalid input, and nothing is
+// sent.
 func (c *Client) TSDeleteSeries(ctx context.Context, req *cli.TSDeleteRequest) (*cli.TSDeleteResponse, error) {
+	if (req.StartTime == nil) != (req.EndTime == nil) {
+		return nil, errors.Newf(errors.ErrInvalidInput, "grpc.Client.TSDeleteSeries", "start and end time must be given together")
+	}
+
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, err
 	}
