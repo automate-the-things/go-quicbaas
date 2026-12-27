@@ -76,6 +76,7 @@ All commands and flags are on [the CLI page](cli.md).
 |---|---|
 | The dimension of a vector is refused | Send vectors of the length given to `namespace create`. If you changed the embedding model, create a new namespace and load the vectors again |
 | A search returns nothing | Check the namespace name with `namespace list`. Remove `--min-score`: it drops everything farther than its value |
+| A search on one node of a cluster misses new vectors | They were written through another node. Run `index rebuild` for the namespace on the node that you search |
 | A hybrid search returns fewer results than `--k` | The filter is applied after the search. Raise `--k` |
 | `unsupported Vector method` on export or import | Use `--transport grpc` or the Unix socket |
 | A progress call does not find the operation | The server was restarted, or another node ran the job. Start it again |
