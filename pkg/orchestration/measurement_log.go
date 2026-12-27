@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // =============================================================================
@@ -193,13 +195,25 @@ func chainDigest(prev []byte, e *MeasurementLogEntry) []byte {
 // must be the reset value (all zero), which is appended as an anchor ahead
 // of the launch. A register that is not at reset, with no log that replays
 // to it, refuses the launch with ErrMeasurementRegisterNotReset before any
-// extend.
+// extend. An entry that replay would refuse is refused here first, with the
+// position it would have had: an extend cannot be undone, and such an entry
+// would fail every later replay.
 func (l *MeasurementLog) record(entry MeasurementLogEntry, readBase func() ([]byte, error), extend func() error) (MeasurementLogEntry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	entry.Kind = MeasurementLogLaunch
+	entry.Sequence = uint64(len(l.entries))
+	firstUse := !l.usesRegister(entry.PCR, entry.Bank)
+	if firstUse {
+		entry.Sequence++ // the anchor comes first
+	}
+	if err := checkLaunchEntry(&entry); err != nil {
+		return MeasurementLogEntry{}, err
+	}
+
 	var anchor *MeasurementLogEntry
-	if !l.usesRegister(entry.PCR, entry.Bank) {
+	if firstUse {
 		base, err := readBase()
 		if err != nil {
 			return MeasurementLogEntry{}, err
@@ -220,7 +234,6 @@ func (l *MeasurementLog) record(entry MeasurementLogEntry, readBase func() ([]by
 	if anchor != nil {
 		l.appendLocked(*anchor)
 	}
-	entry.Kind = MeasurementLogLaunch
 	entry.Measurement = append([]byte(nil), entry.Measurement...)
 	return l.appendLocked(entry), nil
 }
@@ -316,16 +329,58 @@ func pcrBankHash(bank string) (func() hash.Hash, error) {
 // matching its PolicyDigest against these; a new measured tier is added here.
 var measuredTrustLevels = []TrustLevel{TrustLevelMeasured}
 
+// canonicalDigest reports whether d is a digest in its one accepted spelling:
+// "sha256:", "sha384:" or "sha512:" and exactly that algorithm's number of
+// digits, 0 to 9 and lowercase a to f.
+func canonicalDigest(d string) bool {
+	algorithm, digits, _ := strings.Cut(d, ":")
+	var size int
+	switch algorithm {
+	case "sha256":
+		size = sha256.Size
+	case "sha384":
+		size = sha512.Size384
+	case "sha512":
+		size = sha512.Size
+	default:
+		return false
+	}
+	if len(digits) != hex.EncodedLen(size) {
+		return false
+	}
+	for _, c := range []byte(digits) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // checkLaunchEntry rebuilds a launch entry's policy digest and measurement
 // from its fields, so a producer cannot change what an entry says (an image,
 // a configuration, an allow-unsigned grant) and re-chain it: the hash chain
 // is public, the measurement is what the PCR covers.
+//
+// The measurement joins the fields with zero bytes, so each field has one
+// spelling and none can hold a separator: the digests are canonical, and the
+// trust label has no control character. Two different launches therefore never
+// have the same measurement. The one check runs before a launch extends the
+// register and again in replay.
 func checkLaunchEntry(e *MeasurementLogEntry) error {
 	if e.ImageDigest == "" {
 		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry has no image_digest"}
 	}
 	if e.ConfigDigest == "" {
 		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry has no config_digest"}
+	}
+	if !canonicalDigest(e.ImageDigest) {
+		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry image_digest is not a lowercase sha256, sha384 or sha512 digest"}
+	}
+	if !canonicalDigest(e.ConfigDigest) {
+		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry config_digest is not a lowercase sha256, sha384 or sha512 digest"}
+	}
+	if strings.ContainsFunc(e.TrustLabel, unicode.IsControl) {
+		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry trust_label has a control character"}
 	}
 	policyMatches := false
 	for _, level := range measuredTrustLevels {

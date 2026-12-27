@@ -607,6 +607,7 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 		Measurement:   measurement,
 	}
 	readBase := func() ([]byte, error) { return r.readRegister(pcr, bank) }
+	// record checks the entry as replay does before it extends the register.
 	if err := r.restoreMeasurementLog(ctx); err != nil {
 		return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
 	}
