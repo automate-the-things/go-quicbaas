@@ -26,6 +26,7 @@ import (
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/adminlimits"
 )
 
 // adminRoleFromString maps CLI role name strings to proto AdminRole enum values.
@@ -46,21 +47,18 @@ type assignmentLimits struct {
 	expiresAt *timestamppb.Timestamp
 }
 
-// assignmentLimitsFromMap reads the constraints and the expiry of an admin
+// assignmentLimitsFromMap reads the limits and the expiry of an admin
 // assignment request.
 func assignmentLimitsFromMap(op string, fields map[string]interface{}) (*assignmentLimits, error) {
 	expiresAt, err := assignmentExpiryFromMap(op, fields)
 	if err != nil {
 		return nil, err
 	}
-	stored, err := iam.DecodeAdminLimits(op, fields["constraints"])
+	stored, err := adminlimits.FromRequest(op, fields)
 	if err != nil {
 		return nil, err
 	}
 	limits := &assignmentLimits{denied: stored.DeniedPermissions, expiresAt: expiresAt}
-	if len(limits.denied) == 0 {
-		limits.denied, _ = getStringSlice(fields, "denied_permissions")
-	}
 	for _, scope := range stored.ResourceScopes {
 		limits.scopes = append(limits.scopes, &iampb.ResourceScope{
 			ResourceType:    scope.ResourceType,
@@ -512,6 +510,22 @@ func (h *iamHandler) handleGetActiveImpersonations(ctx context.Context, client i
 	}, nil
 }
 
+// assignmentConstraintsFromProto returns the stored limits of a as SDK
+// constraints, nil when it has none.
+func assignmentConstraintsFromProto(a *iampb.AdminAssignment) *iam.AdminConstraints {
+	if len(a.DeniedPermissions) == 0 && len(a.ResourceScopes) == 0 {
+		return nil
+	}
+	constraints := &iam.AdminConstraints{DeniedOperations: a.DeniedPermissions}
+	for _, scope := range a.ResourceScopes {
+		constraints.ResourceFilters = append(constraints.ResourceFilters, iam.ResourceFilter{
+			Type:    scope.GetResourceType(),
+			Pattern: scope.GetResourcePattern(),
+		})
+	}
+	return constraints
+}
+
 // convertProtoAdminAssignmentToSDK converts a protobuf AdminAssignment to SDK AdminAssignment.
 func convertProtoAdminAssignmentToSDK(a *iampb.AdminAssignment) *iam.AdminAssignment {
 	if a == nil {
@@ -530,6 +544,7 @@ func convertProtoAdminAssignmentToSDK(a *iampb.AdminAssignment) *iam.AdminAssign
 		RequiresMFA: false,
 		CreatedBy:   a.GrantedBy,
 		Metadata:    a.Metadata,
+		Constraints: assignmentConstraintsFromProto(a),
 	}
 
 	// Set tenant ID from tenant IDs list if available.

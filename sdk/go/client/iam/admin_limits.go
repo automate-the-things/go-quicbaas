@@ -142,13 +142,16 @@ func ApplyAdminLimits(op string, body map[string]interface{}) error {
 // checkAdminAssignmentFieldsStored refuses an admin assignment create or
 // update that asks for a limit no server stores. It returns nil when there is
 // none, and otherwise an AdminAssignmentFieldNotStoredError naming the fields.
-func checkAdminAssignmentFieldsStored(requiresMFA, requiresApproval bool, c *AdminConstraints) error {
+func checkAdminAssignmentFieldsStored(requiresMFA, requiresApproval bool, approverIDs []string, c *AdminConstraints) error {
 	var fields []string
 	if requiresMFA {
 		fields = append(fields, "requires_mfa")
 	}
 	if requiresApproval {
 		fields = append(fields, "requires_approval")
+	}
+	if len(approverIDs) > 0 {
+		fields = append(fields, "approver_ids")
 	}
 	fields = append(fields, c.unstoredFields()...)
 	if len(fields) == 0 {
