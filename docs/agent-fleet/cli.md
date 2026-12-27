@@ -114,6 +114,10 @@ their values as flags.
 Credentials earned by enrollment persist as `credentials.json` under
 `--work-dir`.
 
+When the agent stops, it drains first and then sends its queued session events
+to the control plane, for at most 5 seconds. Events it cannot deliver in that
+time are lost, and the agent logs a warning.
+
 ## fleet deploy
 
 ```sh

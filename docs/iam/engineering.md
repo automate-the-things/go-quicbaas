@@ -2486,10 +2486,9 @@ QuicBaaS supports the following consent purposes:
 
 ```bash
 # REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/consent \
+curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent \
   -H "Authorization: Bearer $TOKEN" \
   -d '{
-    "user_id": "user_123",
     "purpose": "marketing",
     "version": "1.0",
     "expires_at": "2026-01-01T00:00:00Z"
@@ -2497,31 +2496,30 @@ curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/consent \
 
 # CLI
 quicbaas iam gdpr consent grant --tenant acme-corp \
-  --user-id user_123 --purpose marketing --version 1.0
+  --user-id 123 --purpose marketing --version 1.0
 ```
 
 ##### Withdraw Consent
 
 ```bash
 # REST API
-curl -X DELETE https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/consent \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{"user_id": "user_123", "purpose": "marketing"}'
+curl -X DELETE https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/marketing \
+  -H "Authorization: Bearer $TOKEN"
 
 # CLI
 quicbaas iam gdpr consent withdraw --tenant acme-corp \
-  --user-id user_123 --purpose marketing
+  --user-id 123 --purpose marketing
 ```
 
 ##### List User Consents
 
 ```bash
 # REST API
-curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/consents \
+curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents \
   -H "Authorization: Bearer $TOKEN"
 
 # CLI
-quicbaas iam gdpr consent list --tenant acme-corp --user-id user_123
+quicbaas iam gdpr consent list --tenant acme-corp --user-id 123
 ```
 
 ### Data Export (Right to Access)
@@ -2533,8 +2531,8 @@ Users can request an export of all their personal data stored in QuicBaaS.
 | Format | Description |
 |--------|-------------|
 | `json` | JSON format (default) |
-| `csv` | CSV format |
-| `xml` | XML format |
+
+Any other format is refused as invalid input.
 
 #### Data Categories
 
@@ -2563,39 +2561,36 @@ Exports can include or exclude specific data categories:
 
 ```bash
 # REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/export \
+curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export \
   -H "Authorization: Bearer $TOKEN" \
   -d '{
-    "user_id": "user_123",
     "format": "json",
     "include_categories": ["profile", "sessions", "consents"]
   }'
 
 # CLI
 quicbaas iam gdpr export request --tenant acme-corp \
-  --user-id user_123 --format json
+  --user-id 123 --format json
 ```
 
 ##### Check Export Status
 
 ```bash
 # REST API
-curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/export/{export_id} \
+curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} \
   -H "Authorization: Bearer $TOKEN"
 
 # CLI
-quicbaas iam gdpr export status --tenant acme-corp --export-id exp_abc123
+quicbaas iam gdpr export status --tenant acme-corp --user-id 123 --export-id exp_abc123
 ```
 
-##### Generate Export
+##### Download Export
+
+REST only. An export that is not completed answers `409`.
 
 ```bash
-# REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/export/{export_id}/generate \
+curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download \
   -H "Authorization: Bearer $TOKEN"
-
-# CLI
-quicbaas iam gdpr export generate --tenant acme-corp --export-id exp_abc123
 ```
 
 ### Data Deletion (Right to Erasure)
@@ -2623,10 +2618,9 @@ Users can selectively delete or preserve specific data categories:
 
 ```bash
 # REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion \
+curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion \
   -H "Authorization: Bearer $TOKEN" \
   -d '{
-    "user_id": "user_123",
     "reason": "User requested account deletion",
     "grace_period_days": 30,
     "preserve_categories": ["audit_logs"]
@@ -2634,43 +2628,33 @@ curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion \
 
 # CLI
 quicbaas iam gdpr deletion request --tenant acme-corp \
-  --user-id user_123 --reason "Account closure" --grace-period 30
+  --user-id 123 --reason "Account closure" --grace-period-days 30
 ```
 
 ##### Cancel Deletion
 
 ```bash
 # REST API
-curl -X DELETE https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion/{deletion_id} \
+curl -X DELETE https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} \
   -H "Authorization: Bearer $TOKEN"
 
 # CLI
-quicbaas iam gdpr deletion cancel --tenant acme-corp --deletion-id del_abc123
+quicbaas iam gdpr deletion cancel --tenant acme-corp --user-id 123 --deletion-id del_abc123
 ```
 
 ##### Check Deletion Status
 
 ```bash
 # REST API
-curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion/{deletion_id} \
+curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} \
   -H "Authorization: Bearer $TOKEN"
 
 # CLI
-quicbaas iam gdpr deletion status --tenant acme-corp --deletion-id del_abc123
+quicbaas iam gdpr deletion status --tenant acme-corp --user-id 123 --deletion-id del_abc123
 ```
 
-##### Process Deletion (Admin)
-
-After grace period expires:
-
-```bash
-# REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion/{deletion_id}/process \
-  -H "Authorization: Bearer $TOKEN"
-
-# CLI
-quicbaas iam gdpr deletion process --tenant acme-corp --deletion-id del_abc123
-```
+No call processes a deletion: the server does it after the grace period, and the
+gRPC and MCP process calls are refused.
 
 #### Deletion Summary
 
@@ -2716,7 +2700,14 @@ All GDPR operations are logged to the audit system:
 
 ### Protocol Support
 
-GDPR operations are available via all protocols:
+An export-status, deletion-status or deletion-cancel call finds only records of
+the caller's tenant, on every transport: the ID of another tenant's record
+answers not found, as an unknown ID does. gRPC, the Unix socket and MCP serve
+these three under the grants of their REST routes: `tenants:read`, `users:read`
+and `users:delete`. gRPC and MCP refuse requesting an export, generating one and
+processing a deletion for every caller.
+
+The code of each protocol:
 
 | Protocol | Implementation |
 |----------|---------------|

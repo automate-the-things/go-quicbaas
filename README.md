@@ -394,11 +394,16 @@ make benchmark         # Go benchmarks
 
 ```bash
 make image-build RUN_ID=local    # tags quicbaas:latest-local
-docker run -p 8080:8080 -p 9090:9090 quicbaas:latest-local
+docker run -p 8080:8080 -p 9090:9090 \
+  -v "$PWD/config.yaml:/etc/quicbaas/config.yaml:ro" -v quicbaas-data:/data \
+  quicbaas:latest-local
 ```
 
-The image runs `quicbaasd --config /data/config.yaml` and exposes ports 8080,
-9090 and 63001-63010. `make image-build-fips` builds the FIPS image.
+The image runs `quicbaasd node --config /etc/quicbaas/config.yaml` and keeps its
+state in `/data`; an empty `/data` needs no init step. For the published ports
+to answer, the file sets `server.host: 0.0.0.0`, `server.rest.port: 8080` and
+`server.grpc.port: 9090`. The image exposes ports 8080, 9090 and 63001-63010.
+`make image-build-fips` builds the FIPS image, which starts the same way.
 
 ### Kubernetes
 
