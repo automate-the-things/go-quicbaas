@@ -50,8 +50,7 @@ type fakeOrchestrator struct {
 	// failRecv, when set, makes the first Recv return an error so the
 	// forwarder's reconnect path is exercised.
 	failRecv bool
-	// dropAck, when set, suppresses acks so alreadyAcked never short
-	// circuits.
+	// dropAck, when set, suppresses acks.
 	dropAck bool
 }
 
@@ -428,29 +427,6 @@ func TestObserveEvent_DropsOldestWhenFull(t *testing.T) {
 	f.ObserveEvent(&orchestration.SessionEvent{SessionID: "s", Sequence: 2})
 	if f.Drops() == 0 {
 		t.Fatal("expected at least one drop")
-	}
-}
-
-// -----------------------------------------------------------------------------
-// recordAck / alreadyAcked
-// -----------------------------------------------------------------------------
-
-func TestRecordAck_And_AlreadyAcked(t *testing.T) {
-	f := newTestForwarder(t, EventForwarderConfig{})
-	if f.alreadyAcked("s", 1) {
-		t.Fatal("unseen session should not be acked")
-	}
-	f.recordAck("s", 5)
-	// A lower ack must not lower the watermark.
-	f.recordAck("s", 3)
-	if !f.alreadyAcked("s", 5) {
-		t.Fatal("seq 5 should be acked")
-	}
-	if !f.alreadyAcked("s", 3) {
-		t.Fatal("seq 3 below watermark should be acked")
-	}
-	if f.alreadyAcked("s", 6) {
-		t.Fatal("seq 6 above watermark should not be acked")
 	}
 }
 
