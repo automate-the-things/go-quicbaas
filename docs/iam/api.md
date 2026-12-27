@@ -417,6 +417,10 @@ The same three fields travel on every transport: `isolation_type` /
 names on the `quicbaas_iam_tenant_create` MCP tool, and the corresponding
 fields on the SDK's `iam.CreateTenantRequest` for the embedded transport.
 
+A tenant does not store a description, metadata or a status. A create or an
+update that sets one is refused whole, with `400` over REST and the matching
+invalid-input error on every other transport, and the error names the fields.
+
 **Get Tenant**
 ```
 GET /api/v1/tenants/{tenant_id}

@@ -228,7 +228,6 @@ iamc := client.Identity().IAM()
 tenant, err := iamc.Tenant().Create(ctx, &iam.CreateTenantRequest{
     Name:          "acme-corp",
     DisplayName:   "Acme Corporation",
-    Description:   "Example tenant",
     IsolationType: iam.TenantIsolationBarrier,
 })
 
