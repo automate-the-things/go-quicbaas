@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -79,4 +80,34 @@ func TestRunBootstrapSystem_ProtectionFailureIsFatal(t *testing.T) {
 
 	assert.Nil(t, s.bootstrapSealPassphrase,
 		"the operator's passphrase copy must be released even on the failure path")
+}
+
+// TestRunBootstrapSystem_HardwareSealedBarrierIsRefused proves first-boot
+// never runs over a system barrier a hardware strategy left sealed: it is
+// refused with ErrHardwareBarrierSealed, and the barrier stays sealed.
+func TestRunBootstrapSystem_HardwareSealedBarrierIsRefused(t *testing.T) {
+	cfg := config.Default()
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "passphrase"
+	cfg.Storage.DataDir = t.TempDir()
+
+	_, barrier, _, closer, err := buildDataPlaneBarrierService(cfg, nil)
+	require.NoError(t, err)
+	require.NotNil(t, barrier)
+	defer func() { assert.NoError(t, closer.Close()) }()
+	require.True(t, barrier.IsSealed(), "the test needs a barrier nobody unsealed")
+
+	// The node resolves a hardware strategy over that sealed barrier.
+	cfg.Seal.Strategy = string(xkmssdk.StrategyTPM2)
+	s := &Server{config: cfg}
+	s.dataPlaneBarrier.Store(barrier)
+
+	result, err := s.runBootstrapSystem(t.Context(), &qrdbsdk.FirstBootDependencies{})
+
+	require.Error(t, err)
+	assert.Nil(t, result)
+	var typed *FirstBootBootstrapError
+	require.ErrorAs(t, err, &typed)
+	assert.Same(t, ErrHardwareBarrierSealed, typed.Cause)
+	assert.True(t, barrier.IsSealed(), "a refused first-boot must leave the barrier sealed")
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -40,8 +41,8 @@ func seenAgo(name, host string, ago time.Duration, capabilities ...string) *orch
 
 // roomyHostMetrics is a healthy host sample collected at at: 16 cores at 25%
 // and 48 of 64 GiB available, room for 10 jobs at the seed job profile.
-func roomyHostMetrics(at time.Time) *orchestration.HostMetrics {
-	return &orchestration.HostMetrics{
+func roomyHostMetrics(at time.Time) *fleetregistry.HostMetrics {
+	return &fleetregistry.HostMetrics{
 		CollectedAt:        at,
 		CPUUtilization:     measure.Derived(0.25),
 		CPUCount:           measure.Measured(16),

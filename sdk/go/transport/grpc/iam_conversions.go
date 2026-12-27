@@ -411,6 +411,14 @@ func (h *iamHandler) handleCreateTenant(ctx context.Context, client iampb.IAMSer
 		return nil, errors.NewInvalidInput("handleCreateTenant", "invalid request type")
 	}
 
+	// The gRPC wire has no description or metadata: refuse them rather
+	// than drop them silently (#3524).
+	description, _ := getString(reqMap, "description")
+	metadata, _ := getMap(reqMap, "metadata")
+	if err := iamcore.CheckTenantFieldsStored(description != "", len(metadata) > 0, false); err != nil {
+		return nil, err
+	}
+
 	id, _ := getString(reqMap, "id")
 	name, _ := getString(reqMap, "name")
 	settings, _ := getStringMap(reqMap, "settings")

@@ -26,10 +26,10 @@ func remoteBackendWith(t *testing.T, resp *proto.PromptSessionResponse) *RemoteA
 	t.Helper()
 	daemon := startBufconnDaemon(t, &fakeDaemonServer{promptResp: resp})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -93,7 +93,7 @@ func TestRemoteACPBackend_SpawnCarriesTheDaemonsReservation(t *testing.T) {
 		SessionId: "daemon-sess-1", Backend: "acp", AccountId: "claude2", ReservationId: "res-7",
 	}})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(), Backend: "acp", Logger: &agentTestLogger{}, ConnDialer: daemon.dialer(),
+		Registration: newDaemonRegistration(), Backend: "acp", Logger: &agentTestLogger{}, InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
