@@ -86,6 +86,7 @@ func TestBarrierEnableEncryption_EncodesQRDBToolArguments(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+				opts:     []Option{WithInsecurePlaintextCredentials()}, // the tool's arguments carry a secret (#3153)
 				wantTool: tc.wantTool,
 				assertArgs: func(t *testing.T, args map[string]interface{}) {
 					for key, want := range tc.wantArgs {
@@ -116,6 +117,7 @@ func TestBarrierEnableEncryption_EncodesQRDBToolArguments(t *testing.T) {
 
 func TestBarrierEnableEncryption_ServerRefusalIsTyped(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		opts:          []Option{WithInsecurePlaintextCredentials()}, // the tool's arguments carry a secret (#3153)
 		wantTool:      "qrdb_barrier_enable_encryption",
 		result:        map[string]interface{}{"error": "migration provider unavailable"},
 		toolError:     true,
@@ -134,6 +136,7 @@ func TestBarrierEnableEncryption_ServerRefusalIsTyped(t *testing.T) {
 
 func TestBarrierEnableEncryption_UndecodableResponseIsInternal(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		opts:     []Option{WithInsecurePlaintextCredentials()}, // the tool's arguments carry a secret (#3153)
 		wantTool: "qrdb_barrier_enable_encryption",
 		result:   map[string]interface{}{"status": 7},
 	})

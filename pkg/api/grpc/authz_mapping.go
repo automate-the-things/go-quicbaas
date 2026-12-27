@@ -173,12 +173,9 @@ var iamServiceRefusedMethods = map[string]string{
 	// CheckAdminPermission, the parallel admin-assignment engine's check.
 	"/quicbaas.iam.v1.IAMService/CheckAdminPermission": "the parallel admin-assignment engine, which the authorization row removes",
 
-	// Lookups by ID with no tenant check.
-	"/quicbaas.iam.v1.IAMService/EndImpersonation":        "the handler looks the record up by ID with no tenant check",
-	"/quicbaas.iam.v1.IAMService/GetActiveImpersonations": "the handler looks the record up by ID with no tenant check",
-	"/quicbaas.iam.v1.IAMService/GetExportStatus":         "the handler looks the record up by ID with no tenant check",
-	"/quicbaas.iam.v1.IAMService/CancelDeletion":          "the handler looks the record up by ID with no tenant check",
-	"/quicbaas.iam.v1.IAMService/GetDeletionStatus":       "the handler looks the record up by ID with no tenant check",
+	// Impersonation end and list.
+	"/quicbaas.iam.v1.IAMService/EndImpersonation":        "the manager confines the session to the caller's tenant; the grant awaits an owner decision",
+	"/quicbaas.iam.v1.IAMService/GetActiveImpersonations": "the manager confines the session to the caller's tenant; the grant awaits an owner decision",
 
 	// Refused on every transport.
 	"/quicbaas.iam.v1.IAMService/RequestExport":   "refused on every transport by owner decision",
@@ -362,9 +359,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.v1.QuicBaaS/GetUpgradeStatus":     {"admin", "status"},
 
 	// ---- quicbaas.v1.QuicBaaS: cache (admin capabilities) ----
-	"/quicbaas.v1.QuicBaaS/GetCacheStats":     {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/GetCacheConfig":    {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/ClearCache":        {"admin", "capabilities"},
+	"/quicbaas.v1.QuicBaaS/GetCacheStats":  {"admin", "status"},
+	"/quicbaas.v1.QuicBaaS/GetCacheConfig": {"admin", "status"},
+	// The cache is one store every tenant shares, so its flush is a
+	// cross-tenant operation on shared state: the Security Officer's alone
+	// (permission.SharedStateManage, #1656).
+	"/quicbaas.v1.QuicBaaS/ClearCache":        {"shared_state", "manage"},
 	"/quicbaas.v1.QuicBaaS/UpdateCacheConfig": {"admin", "capabilities"},
 
 	// ---- quicbaas.v1.QuicBaaS: backup ----
@@ -414,11 +414,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// generation and erasure processing are refused on every transport.
 	// RequestExport stays unmapped with them: the request starts export
 	// generation in the background with no further check.
-	// CheckAdminPermission, EndImpersonation, GetActiveImpersonations,
-	// GetExportStatus, CancelDeletion and GetDeletionStatus stay unmapped as
-	// well: each handler
-	// looks its object up by ID with no tenant check, so a grant would let a
-	// caller reach another tenant's record.
+	// CheckAdminPermission, EndImpersonation and GetActiveImpersonations stay
+	// unmapped pending an owner decision.
 	// AssignRole and RevokeRole stay unmapped pending the owner's ruling on
 	// their grant. UpdateUser is mapped below; requireUserUpdateArguments
 	// adds roles:assign/unassign for a role list, users:enable/disable for a
@@ -544,6 +541,15 @@ var grpcMethodPermissions = map[string]methodPermission{
 
 	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (users:delete).
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
+
+	// Mirrors REST GET .../users/{user_id}/gdpr/export/{export_id} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"tenants", "read"},
+
+	// Mirrors REST DELETE .../users/{user_id}/gdpr/deletion/{deletion_id} (users:delete).
+	"/quicbaas.iam.v1.IAMService/CancelDeletion": {"users", "delete"},
+
+	// Mirrors REST GET .../users/{user_id}/gdpr/deletion/{deletion_id} (users:read).
+	"/quicbaas.iam.v1.IAMService/GetDeletionStatus": {"users", "read"},
 
 	// ---- quicbaas.iam.v1.FederationService: providers and account links ----
 	//
@@ -854,7 +860,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryGenerate":   {"seal", "generate_recovery"},
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryRecover":    {"seal", "recover_with_keys"},
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryDelete":     {"seal", "generate_recovery"},
-	"/quicbaas.barrier.v1.Barrier/BarrierShamirInitialize":   {"seal", "initialize_shamir"},
 	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShare":  {"barrier", "unseal-share"},
 	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShares": {"barrier", "unseal-share"},
 	"/quicbaas.barrier.v1.Barrier/BarrierEnableEncryption":   {"seal", "enable_encryption"},
@@ -1350,11 +1355,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/TenantDEKRewrap":  {"dek", "rewrap"},
 
 	// ---- qrdb.v1.QRDBService: system barrier lifecycle ----
+	// BarrierShamirInitialize stays unmapped, so it is default-denied: the
+	// system init-shamir verb is removed from every transport (#1830).
+	// Shamir initialisation runs in-process during
+	// `quicbaasd init --barrier-strategy shamir`.
 	"/qrdb.v1.QRDBService/BarrierInitialize":        {"seal", "bootstrap"},
 	"/qrdb.v1.QRDBService/BarrierUnseal":            {"seal", "unseal"},
 	"/qrdb.v1.QRDBService/BarrierSeal":              {"seal", "seal"},
 	"/qrdb.v1.QRDBService/BarrierStatus":            {"seal", "status"},
-	"/qrdb.v1.QRDBService/BarrierShamirInitialize":  {"seal", "initialize_shamir"},
 	"/qrdb.v1.QRDBService/BarrierShamirUnsealShare": {"barrier", "unseal-share"},
 	// UnsealShares (plural) submits a batch of shares toward the same quorum.
 	"/qrdb.v1.QRDBService/BarrierShamirUnsealShares": {"barrier", "unseal-share"},

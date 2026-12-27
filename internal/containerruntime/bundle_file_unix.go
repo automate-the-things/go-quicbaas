@@ -25,7 +25,9 @@ import (
 
 // openNoFollow opens path with flag without following a symbolic link in its
 // last element and without blocking on a FIFO or device: O_NONBLOCK has no
-// effect on the regular file openBundleFile keeps.
+// effect on the regular file openBundleFile keeps. Only openContainerLog,
+// which creates and appends, opens through it; a read goes through
+// openRegularNoFollow.
 func openNoFollow(path string, flag int, perm fs.FileMode) (*os.File, error) {
 	file, err := os.OpenFile(path, flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, perm) // #nosec G304 -- callers pass a file in the runtime's own bundle directory.
 	if errors.Is(err, syscall.ELOOP) {

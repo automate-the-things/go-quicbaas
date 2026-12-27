@@ -14,14 +14,18 @@
 package transport
 
 import (
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // TestCredentialRedirectPolicy is the one table of the shared redirect rule:
@@ -34,6 +38,9 @@ func TestCredentialRedirectPolicy(t *testing.T) {
 		value  string
 		next   string
 		refuse bool
+		// bodySecret marks the first hop's context as carrying a secret in
+		// its body or URL (bodysecret.With).
+		bodySecret bool
 	}
 	cases := []tc{
 		{name: "same host https", first: "https://api.example/a", header: "Authorization", value: "Bearer t", next: "https://api.example/b"},
@@ -46,6 +53,10 @@ func TestCredentialRedirectPolicy(t *testing.T) {
 		{name: "empty credential value still counts", first: "https://api.example/a", header: "Authorization", value: "", next: "https://evil.example/b", refuse: true},
 		{name: "no credential other host", first: "https://api.example/a", next: "https://evil.example/b"},
 		{name: "no credential https to http", first: "https://api.example/a", next: "http://api.example/b"},
+		{name: "body secret https to http", first: "https://api.example/a", bodySecret: true, next: "http://api.example/b", refuse: true},
+		{name: "body secret other host", first: "https://api.example/a", bodySecret: true, next: "https://evil.example/b", refuse: true},
+		{name: "body secret other port", first: "https://api.example:8443/a", bodySecret: true, next: "https://api.example:9443/b", refuse: true},
+		{name: "body secret same host https", first: "https://api.example/a", bodySecret: true, next: "https://api.example/b"},
 	}
 	for _, h := range credentialHeaders {
 		for _, name := range []string{h, strings.ToLower(h)} {
@@ -58,7 +69,11 @@ func TestCredentialRedirectPolicy(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			first, err := http.NewRequest(http.MethodGet, c.first, nil)
+			ctx := context.Background()
+			if c.bodySecret {
+				ctx = bodysecret.With(ctx)
+			}
+			first, err := http.NewRequestWithContext(ctx, http.MethodGet, c.first, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,6 +127,88 @@ func TestCredentialRedirectPolicy_PrevErrorAndDefaultLimit(t *testing.T) {
 	if err := policy(req, via[:1]); err != nil {
 		t.Fatalf("one redirect: %v", err)
 	}
+}
+
+// TestCredentialRedirectPolicy_CheckedAfterPrev pins that the rule holds for
+// the URL the caller's callback leaves in the request, whatever the callback
+// does to the chain's first request, and that a chain without a credential
+// is the caller's own.
+func TestCredentialRedirectPolicy_CheckedAfterPrev(t *testing.T) {
+	setURL := func(raw string) func(*http.Request, []*http.Request) error {
+		return func(req *http.Request, _ []*http.Request) error {
+			u, err := url.Parse(raw)
+			req.URL = u
+			return err
+		}
+	}
+	// editHost rewrites the host in place, in the redirect and in via.
+	editHost := func(req *http.Request, via []*http.Request) error {
+		req.URL.Host = "other.example"
+		via[0].URL.Host = "other.example"
+		via[0].Header = http.Header{}
+		return nil
+	}
+	chains := []struct {
+		name         string
+		ctx          context.Context
+		header       string
+		credentialed bool
+	}{
+		{name: "credential header", ctx: context.Background(), header: "Authorization", credentialed: true},
+		{name: "marked request", ctx: bodysecret.With(context.Background()), credentialed: true},
+		{name: "no credential", ctx: context.Background()},
+	}
+	rewrites := []struct {
+		name    string
+		prev    func(*http.Request, []*http.Request) error
+		allowed bool
+	}{
+		{name: "another https host", prev: setURL("https://other.example/b")},
+		{name: "http", prev: setURL("http://api.example/b")},
+		{name: "another port", prev: setURL("https://api.example:9443/b")},
+		{name: "another host, via edited too", prev: editHost},
+		{name: "another path", prev: setURL("https://api.example/c"), allowed: true},
+	}
+	for _, chain := range chains {
+		for _, rw := range rewrites {
+			t.Run(chain.name+" to "+rw.name, func(t *testing.T) {
+				first, err := http.NewRequestWithContext(chain.ctx, http.MethodPost, "https://api.example/a", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if chain.header != "" {
+					first.Header.Set(chain.header, "v")
+				}
+				next, err := http.NewRequestWithContext(chain.ctx, http.MethodPost, "https://api.example/b", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = CredentialRedirectPolicy(rw.prev)(next, []*http.Request{first})
+				if chain.credentialed && !rw.allowed {
+					if !errors.Is(err, ErrInsecureRedirect) {
+						t.Fatalf("err = %v, want ErrInsecureRedirect", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("err = %v, want the redirect followed", err)
+				}
+			})
+		}
+	}
+
+	t.Run("ErrUseLastResponse is returned as is", func(t *testing.T) {
+		first, _ := http.NewRequest(http.MethodGet, "https://api.example/a", nil)
+		first.Header.Set("Authorization", "v")
+		next, _ := http.NewRequest(http.MethodGet, "https://api.example/b", nil)
+		prev := func(req *http.Request, _ []*http.Request) error {
+			req.URL.Host = "other.example"
+			return http.ErrUseLastResponse
+		}
+		if err := CredentialRedirectPolicy(prev)(next, []*http.Request{first}); err != http.ErrUseLastResponse {
+			t.Fatalf("err = %v, want http.ErrUseLastResponse itself", err)
+		}
+	})
 }
 
 // TestCredentialRedirectFile_ExportedAPI pins what credential_redirect.go
@@ -193,6 +290,10 @@ func TestPlaintextCredentialGuard(t *testing.T) {
 		marked  bool
 		opts    []CredentialPolicyOption
 		refused bool
+		// bodySecret marks the request's context as carrying a secret in
+		// its body or URL (bodysecret.With); unrelated to marked, the
+		// RefusePlaintextWhen marker.
+		bodySecret bool
 	}{
 		{name: "plaintext with credential refused by default", url: "http://h/", header: "Authorization", refused: true},
 		{name: "https with credential passes", url: "https://h/", header: "Authorization"},
@@ -203,6 +304,10 @@ func TestPlaintextCredentialGuard(t *testing.T) {
 		{name: "unmarked hop with opt-in and marker passes", url: "http://h/", header: "X-QuicBaaS-BasicAuth-Pass", opts: []CredentialPolicyOption{AllowPlaintextCredentials(true), RefusePlaintextWhen(markHeader)}},
 		{name: "marked https hop passes", url: "https://h/", header: "Authorization", marked: true, opts: []CredentialPolicyOption{AllowPlaintextCredentials(true), RefusePlaintextWhen(markHeader)}},
 		{name: "marked hop without credential passes", url: "http://h/", marked: true, opts: []CredentialPolicyOption{RefusePlaintextWhen(markHeader)}},
+		{name: "body secret plaintext refused by default", url: "http://h/", bodySecret: true, refused: true},
+		{name: "body secret plaintext with opt-in passes", url: "http://h/", bodySecret: true, opts: []CredentialPolicyOption{AllowPlaintextCredentials(true)}},
+		{name: "body secret plaintext with opt-in and marker refused", url: "http://h/", bodySecret: true, marked: true, opts: []CredentialPolicyOption{AllowPlaintextCredentials(true), RefusePlaintextWhen(markHeader)}, refused: true},
+		{name: "body secret https passes", url: "https://h/", bodySecret: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -212,7 +317,11 @@ func TestPlaintextCredentialGuard(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			}), refusal, tc.opts...)
 			body := &closeRecorder{Reader: *strings.NewReader("payload")}
-			req, _ := http.NewRequest(http.MethodPost, tc.url, body)
+			ctx := context.Background()
+			if tc.bodySecret {
+				ctx = bodysecret.With(ctx)
+			}
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, tc.url, body)
 			if tc.header != "" {
 				req.Header.Set(tc.header, "v")
 			}

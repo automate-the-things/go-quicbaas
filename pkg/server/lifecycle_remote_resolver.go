@@ -36,11 +36,12 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/oauth2"
-	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -398,7 +399,7 @@ type remoteBackendPool struct {
 	// embeddedMetrics samples this host for the embedded agent, which
 	// heartbeats nothing. Nil leaves the embedded agent unmeasured, which
 	// admission refuses.
-	embeddedMetrics func(context.Context) *orchestration.HostMetrics
+	embeddedMetrics func(context.Context) *fleetregistry.HostMetrics
 
 	// placeMu guards placements and admission.
 	placeMu sync.Mutex
@@ -952,7 +953,7 @@ func (p *remoteBackendPool) measureEmbedded(ctx context.Context, regs []*orchest
 		return regs
 	}
 	measured := make([]*orchestration.FleetNode, len(regs))
-	var sample *orchestration.HostMetrics
+	var sample *fleetregistry.HostMetrics
 	for i, r := range regs {
 		measured[i] = r
 		if r == nil || r.EffectiveKind() != orchestration.FleetNodeKindEmbedded {
@@ -1368,16 +1369,17 @@ func (p *remoteBackendPool) buildBackend(
 	reg *orchestration.FleetNode,
 	backend string,
 ) (*orchestration.RemoteACPBackend, error) {
-	// For embedded agents, use the bufconn dialer so RPCs stay in-process.
-	// The dialer is keyed by Host, which is the logical agent name set at
-	// registration time (e.g. the hostname or host-affinity tag) — the backend
-	// axis of the cache key above does not reach this lookup, so an embedded
-	// daemon serving several backends resolves the same dialer for each.
-	var connDialer func(ctx context.Context, target string) (*grpc.ClientConn, error)
+	// For embedded agents, use the in-memory listener so RPCs stay
+	// in-process. The listener is keyed by Host, which is the logical agent
+	// name set at registration time (e.g. the hostname or host-affinity tag) —
+	// the backend axis of the cache key above does not reach this lookup, so
+	// an embedded daemon serving several backends resolves the same listener
+	// for each.
+	var inProcess *bufconn.Listener
 	isEmbedded := false
 	if p.embeddedDialers != nil {
-		if d, ok := p.embeddedDialers.Lookup(reg.Host); ok {
-			connDialer = d
+		if lis, ok := p.embeddedDialers.Lookup(reg.Host); ok && lis != nil {
+			inProcess = lis
 			isEmbedded = true
 		}
 	}
@@ -1410,11 +1412,12 @@ func (p *remoteBackendPool) buildBackend(
 		TokenSource:     tokenSource,
 		ClientTLSConfig: linkTLS,
 		ClientRootCAs:   rootsNow,
-		ConnDialer:      connDialer,
 		Logger:          p.logger,
 		Auditor:         p.auditor,
 		SigningTrait:    p.localSigningTrait,
 		SigningAudit:    p.signingAudit,
+
+		InProcessListener: inProcess,
 	})
 	if err != nil {
 		return nil, err

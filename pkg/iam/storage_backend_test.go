@@ -3321,7 +3321,7 @@ func (f *failPutKV) CompareAndSwap(ctx context.Context, key string, expected, ne
 
 // TestBackendStorage_StoreToken_WritesNoGlobalCopy pins that a token lives
 // only under its tenant-scoped key (no "__iam:token:<jti>" copy), and that
-// RevokeToken and ConsumeRefreshToken return the error of the scoped write
+// RevokeToken and RevokeTokenIfLive return the error of the scoped write
 // rather than dropping it.
 func TestBackendStorage_StoreToken_WritesNoGlobalCopy(t *testing.T) {
 	ctx := context.Background()
@@ -3361,7 +3361,7 @@ func TestBackendStorage_StoreToken_WritesNoGlobalCopy(t *testing.T) {
 		data, err := json.Marshal(newToken("jti-refresh", TokenTypeRefresh))
 		require.NoError(t, err)
 		inner.data[tokenKey("", "jti-refresh")] = data
-		consumed, err := storage.ConsumeRefreshToken(ctx, "jti-refresh")
+		consumed, err := storage.RevokeTokenIfLive(ctx, "jti-refresh")
 		require.ErrorIs(t, err, errPut)
 		assert.False(t, consumed)
 	})
@@ -3375,7 +3375,7 @@ func TestBackendStorage_StoreToken_WritesNoGlobalCopy(t *testing.T) {
 		data, err := json.Marshal(newToken("jti-legacy", TokenTypeRefresh))
 		require.NoError(t, err)
 		inner.data[legacyTokenKey("jti-legacy")] = data
-		consumed, err := storage.ConsumeRefreshToken(withTokenTenant(ctx, "acme"), "jti-legacy")
+		consumed, err := storage.RevokeTokenIfLive(withTokenTenant(ctx, "acme"), "jti-legacy")
 		require.NoError(t, err)
 		assert.False(t, consumed)
 		assert.Equal(t, data, inner.data[legacyTokenKey("jti-legacy")], "the legacy record must be left as it was")

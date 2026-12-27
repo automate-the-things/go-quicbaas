@@ -104,7 +104,7 @@ func TestHTTPHeartbeatSender_SuccessfulPost(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     &staticToken{tokens: []string{"tok-1"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewHTTPHeartbeatSender: %v", err)
@@ -163,7 +163,7 @@ func TestHTTPHeartbeatSender_401RefreshesAndRetries(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     tokens,
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 
 	if err := sender.SendHeartbeat(context.Background(), captureIdentity("agent-1", "tenant-a"), HeartbeatStatus{}); err != nil {
@@ -190,7 +190,7 @@ func TestHTTPHeartbeatSender_Persistent401Surfaces(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     tokens,
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 
 	err := sender.SendHeartbeat(context.Background(), captureIdentity("agent-1", "tenant-a"), HeartbeatStatus{})
@@ -215,7 +215,7 @@ func TestHTTPHeartbeatSender_5xxReturnsSendError(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     &staticToken{tokens: []string{"tok-1"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 
 	err := sender.SendHeartbeat(context.Background(), captureIdentity("agent-1", "tenant-a"), HeartbeatStatus{})
@@ -236,7 +236,7 @@ func TestHTTPHeartbeatSender_TransportError(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     &staticToken{tokens: []string{"tok-1"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	err := sender.SendHeartbeat(context.Background(), captureIdentity("agent-1", "tenant-a"), HeartbeatStatus{})
 	var se *HeartbeatSendError
@@ -252,7 +252,7 @@ func TestHTTPHeartbeatSender_ConstructorValidation(t *testing.T) {
 		TenantID:   "t",
 		HTTPClient: &http.Client{},
 		Tokens:     &staticToken{tokens: []string{"t"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	}
 	cases := []struct {
 		name   string
@@ -283,7 +283,7 @@ func TestHTTPHeartbeatSender_EmptyIdentity(t *testing.T) {
 		TenantID:   "t",
 		HTTPClient: &http.Client{},
 		Tokens:     &staticToken{tokens: []string{"t"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err := sender.SendHeartbeat(context.Background(), nil, HeartbeatStatus{}); !errors.Is(err, ErrHeartbeatNoIdentity) {
 		t.Errorf("got %v", err)
@@ -397,7 +397,7 @@ func TestHTTPHeartbeatSender_404TriggersReRegister(t *testing.T) {
 		TenantID:     "tenant-a",
 		HTTPClient:   tlsClientFromServer(srv),
 		Tokens:       tokens,
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 		Reregisterer: rereg,
 	})
 	if err != nil {
@@ -436,7 +436,7 @@ func TestHTTPHeartbeatSender_404WithoutReregistererSurfaces(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     &staticToken{tokens: []string{"tok-1"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 
 	err := sender.SendHeartbeat(context.Background(), captureIdentity("agent-1", "tenant-a"), HeartbeatStatus{})
@@ -466,7 +466,7 @@ func TestHTTPHeartbeatSender_404ReregisterBudgetExhausted(t *testing.T) {
 		TenantID:     "tenant-a",
 		HTTPClient:   tlsClientFromServer(srv),
 		Tokens:       &staticToken{tokens: []string{"tok-1"}},
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 		Reregisterer: rereg,
 	})
 
@@ -516,7 +516,7 @@ func TestHTTPHeartbeatSender_404ReregisterFailureCounterResets(t *testing.T) {
 		TenantID:     "tenant-a",
 		HTTPClient:   tlsClientFromServer(srv),
 		Tokens:       &staticToken{tokens: []string{"tok-1", "tok-2", "tok-3"}},
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 		Reregisterer: rereg,
 	})
 
@@ -559,7 +559,7 @@ func TestHTTPHeartbeatSender_BodyIncludesBindAddr(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     &staticToken{tokens: []string{"tok-1"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewHTTPHeartbeatSender: %v", err)
@@ -599,7 +599,7 @@ func TestHTTPHeartbeatSender_BodyOmitsEmptyBindAddrValue(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: tlsClientFromServer(srv),
 		Tokens:     &staticToken{tokens: []string{"tok-1"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 
 	if err := sender.SendHeartbeat(context.Background(), captureIdentity("agent-1", "tenant-a"), HeartbeatStatus{}); err != nil {
@@ -632,7 +632,7 @@ func TestHTTPHeartbeatSender_Repeated401ReEnrolls(t *testing.T) {
 		TenantID:     "tenant-a",
 		HTTPClient:   tlsClientFromServer(srv),
 		Tokens:       tokens,
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 		Reregisterer: rereg,
 	})
 	if err != nil {
@@ -673,7 +673,7 @@ func TestHTTPHeartbeatSender_401ClearedByRefreshDoesNotReEnroll(t *testing.T) {
 		TenantID:     "tenant-a",
 		HTTPClient:   tlsClientFromServer(srv),
 		Tokens:       &staticToken{tokens: []string{"tok-1", "tok-2"}},
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 		Reregisterer: rereg,
 	})
 	if err != nil {
@@ -708,7 +708,7 @@ func TestHTTPHeartbeatSender_Persistent401AfterReEnrollSurfaces(t *testing.T) {
 		TenantID:     "tenant-a",
 		HTTPClient:   tlsClientFromServer(srv),
 		Tokens:       &staticToken{tokens: []string{"tok-1", "tok-2", "tok-3"}},
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 		Reregisterer: rereg,
 	})
 	if err != nil {
