@@ -251,7 +251,7 @@ spec never carries a password.
 |---|---|---|
 | `fleet stop` | | Stop the daemon, then deregister. |
 | `fleet start` | `--wait-online` | Start the installed daemon and wait for it online. |
-| `fleet undeploy` | `--purge-workspaces` | Remove the install and the registration; the purge refuses `/`, the home directory or an ancestor of it (`PurgeRefusedError`). |
+| `fleet undeploy` | `--purge-workspaces` | Remove the install, the enrollment record, an earlier release's `credentials.json` and the registration; workspaces stay without the flag. A `projects_root` that is, holds or lies under `<work-dir>/credentials` is refused before anything is stopped or removed (`ProjectsRootOverlapError`). The purge refuses `/`, the home directory or an ancestor of it (`PurgeRefusedError`). |
 
 The node's registry ID is derived from the certificate read from the node.
 Each takes the deploy's target flags, `--local` included: a node installed

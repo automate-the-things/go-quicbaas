@@ -247,8 +247,17 @@ than its own with `PERMISSION_DENIED`.
 
 ## Upgrade
 
-Replace the binary and restart; `<work-dir>/credentials/` survives and the daemon
-does not re-enroll.
+Replace the binary and restart. A node that has its enrollment record under
+`<work-dir>/credentials/` keeps it and does not enroll again.
+
+A node of an earlier release has `<work-dir>/credentials.json` instead. The
+daemon does not read that file: at its first start it finds no record, enrolls
+again with its node certificate and stores the new credentials under
+`<work-dir>/credentials/`. The enrollment endpoint of the control plane must
+be reachable for that start; until it is, the daemon retries and serves no
+work. The old file holds a client secret and stays on the node until
+`quicbaas fleet undeploy` removes it. Delete it by hand once the node is
+online.
 
 1. `quicbaas fleet stop --spec <file>` (stops the daemon, then deregisters
    it), or `systemctl --user stop quicbaas-agent`. On SIGTERM the daemon
