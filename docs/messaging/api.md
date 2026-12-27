@@ -49,7 +49,7 @@ It answers `201`:
     "created_at": 1768473000,
     "subscribers": 0,
     "persistent": false,
-    "max_history": 100,
+    "max_history": 0,
     "buffer_size": 256,
     "ttl_seconds": 0
   },
@@ -63,7 +63,7 @@ It answers `201`:
 
 `POST /publish/{channel}` takes `payload` (required), `message_id`, `dedup_key`,
 `codec` and `metadata`. `POST /publish-delta/{channel}` takes `old` and `new` in
-place of `payload`. Publishing answers:
+place of `payload`; both are required. Publishing answers:
 
 ```json
 {
@@ -77,6 +77,11 @@ place of `payload`. Publishing answers:
 The channel must exist. The server does not detect duplicates, so `is_duplicate`
 is never true, and a false value is left out of the answer.
 
+REST and MCP compare the two states field by field. Over gRPC the two states are
+compared as bytes, so the subscriber gets one change that holds the whole new
+state, or no change when the bytes are equal. The `delta` field of the gRPC
+answer is never filled.
+
 ### Subscribe and Watch
 
 `POST /subscribe` takes `channel` (required), `session_id`, `buffer_size`,
@@ -87,7 +92,7 @@ Only `buffer_size` changes delivery. It answers `201`:
 ```json
 {
   "subscription": {
-    "id": "sub-1",
+    "id": "<subscription id>",
     "channel": "orders",
     "client_id": "session-7",
     "created_at": 1768473000
@@ -104,11 +109,12 @@ server publishes no key changes to that channel today.
 ## Receiving
 
 Call `StreamNotifications` with `subscription_id`. The server sends
-`MessagingNotification` messages until the client leaves:
+`MessagingNotification` messages until the client leaves. The stream does not end
+when the subscription ends; it stays open and sends nothing more:
 
 | Field | Meaning |
 |-------|---------|
-| `message` | `id`, `type`, `channel`, `payload`, `timestamp`, `source`, `metadata`, `dedup` |
+| `message` | `id`, `type`, `channel`, `payload`, `timestamp`, `metadata`; `source` and `dedup` are always empty |
 | `subscription_id` | The subscription |
 | `sequence_number` | Counts from 1 for each stream |
 
@@ -130,7 +136,6 @@ gRPC, and REST answers `400`, because the server does not detect duplicates.
 | The channel exists already | `AlreadyExists` |
 | The channel name is not valid | `InvalidArgument` |
 | The service is not running | `Unavailable` |
-| The server's queue is full, or the subscription limit is reached | `ResourceExhausted` |
-| The subscription was closed while its stream was open | `Aborted` |
+| The server's queue is full, or the channel has `max_subscribers` subscribers | `ResourceExhausted` |
 
 REST answers `501` when messaging is off.
