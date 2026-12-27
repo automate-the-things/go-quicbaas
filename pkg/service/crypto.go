@@ -84,7 +84,14 @@ func newCryptoService(cryptoManager interfaces.CryptoManager, kmsManager interfa
 // checkKeyAuthz gates a crypto operation behind per-key authorization and
 // emits a key-use audit event.  When kmsSvc is nil or authzEnabled is false
 // the check is skipped (backward-compatible with existing deployments).
+// Every operation but "verify" refuses the policy signing key by name,
+// whether or not per-key authorization is enabled.
 func (t *cryptoService) checkKeyAuthz(ctx context.Context, keyID, operation string) error {
+	if operation != "verify" {
+		if err := refusePolicySigningKey(keyID, "crypto."+operation); err != nil {
+			return err
+		}
+	}
 	if !t.authzEnabled || t.kmsSvc == nil {
 		return nil
 	}
@@ -1156,12 +1163,6 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 
 	scopedKeyID, err := scopeKeyID(ctx, req.KeyID)
 	if err != nil {
-		return nil, err
-	}
-
-	if err := refusePolicySigningKey(scopedKeyID, "crypto.Sign"); err != nil {
-		t.metrics.signOperationsTotal.With(req.KeyID, "authz_denied").Inc()
-		t.metrics.errorsByType.With("authz_error").Inc()
 		return nil, err
 	}
 

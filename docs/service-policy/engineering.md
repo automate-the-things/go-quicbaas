@@ -37,7 +37,8 @@ tenant key's rotation. The signed bytes are
 `Document.Payload()`: the document as JSON with `spec` compacted. The tenant's
 key signs through go-xkms (`policy.Signer`) and go-xkms verifies
 (`policy.Verifier`). The document service signs with that key; the key and
-crypto services refuse it by name. `Engine.Load` verifies the signature and validates the
+crypto services refuse it by name, except to read it, verify with it, rotate it or retire a rotated-out
+generation. `Engine.Load` verifies the signature and validates the
 spec; only a loaded document can be evaluated (`ErrNotLoaded`).
 
 In a native descriptor a policy is the policy kind of the

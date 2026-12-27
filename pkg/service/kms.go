@@ -527,6 +527,9 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 	// Use the provided name as the key ID, scoped by tenant if applicable
 	// The name must be unique within the KMS/tenant namespace
 	keyID := tenantScopedKeyID(tenantID, req.Name)
+	if err := refusePolicySigningKey(keyID, "kms.GenerateKey"); err != nil {
+		return nil, err
+	}
 	if _, exists := k.keyNames.Load(keyID); exists {
 		return nil, NewError(errors.ErrAlreadyExists, "kms.GenerateKey", "key with name '"+req.Name+"' already exists")
 	}
@@ -1412,6 +1415,9 @@ func (k *kmsServiceImpl) RevokeKey(ctx context.Context, req *RevokeKeyRequest) (
 		return nil, err
 	}
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
+	if err := refusePolicySigningKey(scopedKeyID, "kms.RevokeKey"); err != nil {
+		return nil, err
+	}
 
 	// Call KMS manager to revoke key
 	err = k.kmsManager.RevokeKey(ctx, scopedKeyID)
@@ -1466,6 +1472,9 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 
 	// Scope the key ID with tenant prefix for storage lookup
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
+	if err := refusePolicySigningKey(scopedKeyID, "kms.DeleteKey"); err != nil {
+		return nil, err
+	}
 
 	// Call KMS manager to delete key
 	err = k.kmsManager.DeleteKey(ctx, scopedKeyID)
@@ -2894,6 +2903,13 @@ func (k *kmsServiceImpl) UpdateKeyStatus(ctx context.Context, req *UpdateKeyStat
 		return nil, err
 	}
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
+	// The policy signing key as a whole stays enabled; one generation of it
+	// can still be retired after a rotation.
+	if req.Version == 0 && req.Status != KeyStatusEnabled {
+		if err := refusePolicySigningKey(scopedKeyID, "kms.UpdateKeyStatus"); err != nil {
+			return nil, err
+		}
+	}
 
 	// Verify key exists
 	keyData, err := k.kmsManager.GetKey(ctx, scopedKeyID)
