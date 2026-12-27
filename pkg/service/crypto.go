@@ -975,8 +975,12 @@ func (t *cryptoService) GenerateDataKey(ctx context.Context, req *GenerateDataKe
 		return nil, err
 	}
 
-	// Determine key size from KeyAttributes (default to 32 bytes for AES-256)
-	keyBytes := keySizeFromAttributes(req.KeyAttributes)
+	// An explicit size wins; otherwise KeyAttributes decide (default 32 bytes
+	// for AES-256).
+	keyBytes := req.KeySizeBytes
+	if keyBytes == 0 {
+		keyBytes = keySizeFromAttributes(req.KeyAttributes)
+	}
 
 	// Check, count and generate the data key under one key version. The
 	// wrapped DEK is what gets encrypted with the KEK; KeyAttributes.CN
@@ -1787,6 +1791,10 @@ func (t *cryptoService) validateGenerateDataKeyRequest(req *GenerateDataKeyReque
 			Op:   "crypto.validateGenerateDataKeyRequest",
 			Err:  &api.RequiredFieldError{Field: "key_id"},
 		}
+	}
+	if req.KeySizeBytes < 0 || req.KeySizeBytes > MaxDataKeyBytes {
+		return NewError(errors.ErrInvalidInput, "crypto.validateGenerateDataKeyRequest",
+			fmt.Sprintf("key_size_bytes must be between 1 and %d", MaxDataKeyBytes))
 	}
 	return nil
 }
