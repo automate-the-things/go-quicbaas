@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-libsignal/pkg/state/store"
 	"github.com/jeremyhahn/go-libsignal/pkg/util/keyhelper"
 	"github.com/jeremyhahn/go-libsignal/pkg/util/optional"
+	"github.com/jeremyhahn/go-signal/pkg/messages"
 )
 
 // LibSignalAdapter is the production ProtocolAdapter. It wraps
@@ -457,7 +458,9 @@ func (a *LibSignalAdapter) Decrypt(ctx context.Context, account SignalAccount, e
 			return InboundMessage{}, wrapError(op, ErrKindProtocol, err, "decrypt prekey message")
 		}
 		plaintext = pt
-	case int32(protocol.WHISPER_TYPE):
+	// The server's envelope numbers a session message differently from the
+	// library, and Encrypt sends the library's number.
+	case int32(messages.EnvelopeTypeCiphertext), int32(protocol.WHISPER_TYPE):
 		msg, err := protocol.NewSignalMessageFromBytes(env.Content, a.serializer.SignalMessage)
 		if err != nil {
 			return InboundMessage{}, wrapError(op, ErrKindProtocol, err, "decode signal message")
