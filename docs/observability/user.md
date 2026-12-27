@@ -1,99 +1,109 @@
 # Observability — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented guide to knowing what a running deployment is doing. Feature
-> folder: `docs/observability/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> How to see what a running server is doing.
 
 ## Prerequisites
 
-- A running server you can reach.
-- For metrics, a Prometheus-compatible scraper.
-- Nothing for health: the probes are unauthenticated by design.
+- A running server you can reach. The examples use its REST port, 8443 by
+  default.
+- For metrics, a Prometheus-compatible scraper and an access token.
+- Nothing more for health: the probes need no login.
 
-## First run — wire the probes correctly
-
-This is the one decision that causes real outages, so do it before anything
-else.
+## First run: wire the probes
 
 ```bash
-# Liveness: "is this process wedged?" -> restart on failure.
-curl -fsS https://quicbaas.example.com:18080/api/v1/health/live
+# Liveness: restart the process when this fails.
+curl -fsS https://quicbaas.example.com:8443/api/v1/health/live
 
-# Readiness: "should traffic come here?" -> remove from the pool on failure.
-curl -fsS https://quicbaas.example.com:18080/api/v1/health/ready
+# Readiness: stop sending traffic when this fails.
+curl -fsS https://quicbaas.example.com:8443/api/v1/health/ready
 ```
 
-**Point your supervisor at liveness and your load balancer at readiness.** A
-server that is sealed, still bootstrapping, or waiting on a Raft quorum is alive
-and not ready. Wire readiness into the restart policy and you get a restart loop
-during exactly the conditions you needed to observe.
+Point your supervisor at liveness and your load balancer at readiness. A node
+that waits for its cluster is alive and not ready; a supervisor that watches
+readiness would restart it again and again.
 
 ## Common tasks
 
-### Find out why a node is not taking traffic
+### Find out why a node does not serve
 
 ```bash
-curl -fsS https://quicbaas.example.com:18080/api/v1/health/ready
+curl -sS https://quicbaas.example.com:8443/api/v1/health/ready
 quicbaas cluster status
 quicbaas barrier status
 ```
 
-Readiness tells you *that* it is not ready. The next two tell you *why*: no
-quorum, or a sealed barrier.
+The readiness answer has the reason in `checks.service.message`. It does not
+say whether the server is sealed; `barrier status` does.
 
-### Turn up detail on one command
+### Scrape metrics
 
-```bash
-quicbaas --log-level debug iam user list
+```yaml
+scrape_configs:
+  - job_name: quicbaas
+    scheme: https
+    metrics_path: /api/v1/metrics/
+    authorization:
+      credentials_file: /etc/prometheus/quicbaas-token
+    static_configs:
+      - targets: ["quicbaas.example.com:8443"]
 ```
 
-Prefer this to raising the server's level: it scopes the noise to the thing you
-are investigating.
+The route refuses a caller without a valid token. Replace the token in the
+file before it expires.
 
-### Capture server logs to a file
+The Prometheus files in `deployments/prometheus` do not match the server: they
+use another port and path and send no token, and most of the alert rules name
+metrics that the server does not have. The same is true of most panels in the
+Grafana dashboard. Start from the example above and the list in
+[engineering.md](engineering.md).
+
+### Get more detail from one command
+
+```bash
+quicbaas --log-level debug cluster status
+```
+
+### Write server logs to a file
 
 ```bash
 quicbaasd start --log-file /var/log/quicbaas/quicbaasd.log
 tail -f /var/log/quicbaas/quicbaasd.log
 ```
 
-The file is appended to, not truncated, so a restart does not lose the run that
-preceded it.
+The server appends to the file and never rotates it.
 
-### Check a subsystem rather than the whole process
+### Check one subsystem
+
+Vector search, Ollama, the orchestrator, the key service and each object
+backend have their own health route. These need a token and a permission; see
+[api.md](api.md).
 
 ```bash
-curl -fsS https://quicbaas.example.com:18080/api/v1/vector/health
-curl -fsS https://quicbaas.example.com:18080/api/v1/ollama/health
-curl -fsS https://quicbaas.example.com:18080/api/v1/orchestrator/health
-curl -fsS https://quicbaas.example.com:18080/api/v1/xkms/health
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  https://quicbaas.example.com:8443/api/v1/vector/health
 ```
 
-Subsystems report separately on purpose. A degraded embedding provider should
-not take the process out of the pool.
+## Before you expose the server
 
-## Before you expose this
-
-The health endpoints are **unauthenticated**, and they disclose whether the
-server is sealed or bootstrapping. That is information about your security
-posture. The per-protocol `bind_address` settings exist so the probe surface can
-be bound somewhere narrower than the API — use them rather than accepting a
-network-wide probe surface as the price of a health check.
+Health is public on the same port as the API and cannot be bound to another
+address. If outsiders must not see it, block `/api/v1/health` in your proxy.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
-| Restart loop after a restart | Liveness and readiness are swapped in the supervisor config. |
-| Health returns 200 while requests fail | You are probing liveness. Probe readiness. |
-| No traces anywhere, and no error | The binary was built without the OpenTelemetry tag; `tracing_no_otel.go` compiles a no-op. This is a build-time choice, not a flag. |
-| `--log-file` produces nothing | The path is not writable by the server's user. The flag does not fall back to stderr silently for the daemon. |
-| Metrics cardinality explodes | A label is carrying an unbounded value — a tenant id, a key name. See `engineering.md` for which labels are bounded. |
+| Restart loop while the cluster forms | The supervisor watches readiness instead of liveness. |
+| Ready, but requests fail | The server is sealed, or a cluster node that runs Raft itself has a shard without a leader. Check `barrier status` and `cluster status`. |
+| The metrics scrape answers 401 | No token, or an expired one. |
+| A metric is missing | Its component has not been used since the start, or the server does not serve it. |
+| The performance summary shows zeros | It always does. Use `/api/v1/metrics/`. |
+| The server refuses to start after you set `logging.output: file` | The server takes the path only from `--log-file`. Use the flag. |
+| No traces | The server exports none. The command line tool exports them only when built with the `otel` tag. |
 
-## What to use instead of this feature
+## What to use instead
 
-- **For a security record**, not diagnostics: `../audit-logging/`. Logs are not
-  evidence; the audit trail is.
-- **For retained time series**: `../timeseries/`. Nothing here stores history.
-- **For alerting**: whatever scrapes the metrics. This feature has no rules
-  engine and no notification path.
+- For a security record: [audit logging](../audit-logging/).
+- For stored time series: [time series](../timeseries/).
+- For alerts: the tool that scrapes the metrics.

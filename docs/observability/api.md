@@ -1,45 +1,75 @@
 # Observability — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> The capability on every transport, with permissions. Feature folder: `docs/observability/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Every health and metrics call on every transport, with its permission.
 
+Unix is gRPC over a Unix socket, so its column equals gRPC. QUIC is the
+REST route over HTTP/3 on the REST port, served when TLS is configured; see
+[multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only).
 
-## Transport matrix
+| Capability | REST | gRPC | QUIC | MCP | Unix | Embedded | Permission |
+|---|---|---|---|---|---|---|---|
+| Overall health | `GET /api/v1/health` | `quicbaas.v1.QuicBaaS/Health` | as REST | `qrdb_health` | as gRPC | `quicbaas.Health/Check` | public |
+| Liveness | `GET /api/v1/health/live` | `MISSING` | as REST | `quicbaas_liveness` | as gRPC | `quicbaas.Health/Liveness` | public |
+| Readiness | `GET /api/v1/health/ready` | `MISSING` | as REST | `quicbaas_readiness` | as gRPC | `quicbaas.Health/Readiness` | public |
+| Ping | `MISSING` | `MISSING` | `MISSING` | `MISSING` | as gRPC | `quicbaas.Health/Ping` | public |
+| Metrics | `GET /api/v1/metrics/` | `MISSING` | as REST | `MISSING` | as gRPC | `MISSING` | any signed-in caller |
+| Performance summary | `GET /api/v1/metrics/performance` | `MISSING` | as REST | `MISSING` | as gRPC | `MISSING` | any signed-in caller |
+| Shard of an entity | `GET /api/v1/debug/route/{type}/{id}` | `MISSING` | as REST | `MISSING` | as gRPC | `MISSING` | `admin:status` |
 
-Every row below is derived from source, not from prose. The columns mean:
+The shard route exists only when the server runs with
+`QUICBAAS_ENABLE_DEBUG_ROUTES=1`. It answers the shard number as plain text.
 
-- **SDK method** — the method name `sdk/go/client/<pkg>` passes to
-  `transport.Request(ctx, serviceName, "<method>", req)`.
-- **REST route (transport)** — where `sdk/go/transport/rest` sends it.
-- **Served?** — whether that exact method+path pair is registered in the
-  server's route table (`pkg/api/rest/*.go`). A **no** is a live SDK-to-server
-  mismatch, not a documentation gap.
-- **gRPC** — whether `sdk/go/transport/grpc` routes the service through a typed
-  handler. **Unix inherits this column exactly**: the Unix transport is gRPC
-  over `AF_UNIX` and delegates every `Request` to it
-  (`sdk/go/transport/unix/transport.go:114`).
-- **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
-  `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
-  (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
-- **MCP** — whether the SDK routes the service to an MCP tool; the registered
-  server-side tool names are listed above the table.
-- **Embedded** — the `service/method` key registered in
-  `sdk/go/transport/embedded/transport.go`.
-- **Permission** — `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go`.
+## Health answers
 
-### `quicbaas.Health` — SDK package `sdk/go/client/health`
+The three REST calls answer the same JSON shape:
 
-Dedicated transport handlers: rest=no, grpc=yes, mcp=no; embedded routes registered: 4; MCP tools registered server-side: 0.
+```json
+{
+  "status": "healthy",
+  "checks": {"service": {"status": "pass", "message": "service is ready"}},
+  "timestamp": "...",
+  "uptime": "..."
+}
+```
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `Liveness` | `GET /health/live` | **no** | yes | MISSING | yes | — |
-| `Ping` | `GET /health/ping` *(default branch)* | **no** | yes | MISSING | yes | — |
-| `Readiness` | `GET /health/ready` | **no** | yes | MISSING | yes | — |
+| Route | Answer |
+|---|---|
+| `/api/v1/health` | 200, or 503 when the status is `unhealthy`. The check is named `raft`. |
+| `/api/v1/health/live` | 200 while the process answers. The check is named `server`. |
+| `/api/v1/health/ready` | 200, or 503 with the reason in the check `service`. |
 
+The gRPC `Health` call answers `status`, `node_id`, `version` and
+`uptime_seconds`, and `details` when the request sets `include_details`. The
+MCP tool `qrdb_health` takes the same choice as `includeDetails`.
 
+## Go client
 
+`Client.ClusterMgmt().Health()` has `Ping`, `Liveness` and `Readiness`.
+
+- **gRPC and Unix**: all three call the one `Health` RPC, so each reports the
+  overall health.
+- **MCP**: `Liveness` and `Readiness` call the tools above. `Ping` has no tool.
+- **REST**: the client asks for `/health/live`, `/health/ready` and
+  `/health/ping`. The server does not serve these paths. Call the REST routes
+  in the table with an HTTP client instead.
+
+## Health of one subsystem
+
+These are REST routes of other features. Each needs a signed-in caller with
+the permission.
+
+| Route | Permission |
+|---|---|
+| `GET /api/v1/ollama/health` | `ollama:health` |
+| `GET /api/v1/orchestrator/health` | `orchestrator:health` |
+| `GET /api/v1/vector/health` | `vector:namespace_list` |
+| `GET /api/v1/xkms/health` | `admin:health` |
+| `GET /api/v1/object-backends/{name}/health` | `objstore:read_backend` |
+
+## Performance summary
+
+`/api/v1/metrics/performance` answers JSON with `throughput`, `latency`,
+`storage` and `pool`, and `"status": "beta"`. Its throughput and latency come
+from a metric the server does not record, so they are always zero. Use
+`/api/v1/metrics/`.
