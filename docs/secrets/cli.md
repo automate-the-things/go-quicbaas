@@ -1,6 +1,6 @@
 # Secrets — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > The `quicbaas secrets` and `quicbaas dynamic-secrets` commands, their flags
 > and the transports each one works on.
 
@@ -14,14 +14,21 @@ Every command inherits these root flags (`cmd/quicbaas/main.go`).
 | `--transport` | `unix` | `grpc`, `rest`, `quic`, `unix`, `mcp` or `embedded` |
 | `--address` | `$HOME/quicbaas.sock`, or `QUICBAAS_CLIENT_ADDRESS` | Server address or socket path |
 | `--timeout` | `30s` | Request timeout |
-| `--tenant` | the system tenant | Tenant to act in |
+| `--tenant` | the caller's own tenant | Tenant to act in |
 | `--tls`, `--tls-ca`, `--tls-cert`, `--tls-key` | off | Client TLS |
 | `--log-level` | `info` | Log level |
-| `--log-file` | none | Log file |
+| `--log-file` | stderr | Log file |
 | `--data-dir` | `./data` | Data directory |
 | `--fips` | off | FIPS mode |
+| `--tracing-enabled` | off | Trace the command |
+| `--tracing-exporter`, `--otlp-endpoint`, `--tracing-service-name` | see `--help` | Where traces go |
 
-The bearer token is the session token that `quicbaas auth login` stores.
+The bearer token is the session token that `quicbaas auth login` stores. The
+CLI does not read a token from `QUICBAAS_TOKEN`.
+
+On a server without a configured seal, every verb that reads or writes a secret
+fails with "secrets require a configured seal" ([api.md](api.md#errors)).
+`delete`, `destroy` and `versions` still work.
 
 ## quicbaas secrets
 
@@ -31,9 +38,9 @@ The bearer token is the session token that `quicbaas auth login` stores.
 |---|---|---|
 | `put <path>` | `--data KEY=VALUE` (repeatable), `--from-stdin`, `--from-file <file>`, `--ttl <duration>` | Stores a new version. Give exactly one of `--data`, `--from-stdin` or `--from-file`; an empty value is refused. `--data` pairs are stored as one JSON object; the other two store the raw bytes. `--from-stdin` reads one hidden line from a terminal. |
 | `get <path>` | `--version <n>` (0 = latest) | Prints a secret |
-| `get-prefix <prefix>` | `--include-data` (default true), `--limit` (default 100) | Prints every secret under a prefix |
-| `list` | `--prefix`, `--limit` (default 100) | Lists secret paths |
-| `delete <path>` | `--permanent`, `--all-versions` | Deletes a secret; without `--permanent` it can be recovered |
+| `get-prefix <prefix>` | `--include-data` (default true), `--limit` (default 100) | Prints the secrets under a prefix, up to the limit |
+| `list` | `--prefix`, `--limit` (default 100) | Lists secret paths. `--prefix` does not filter the result; use `get-prefix` for one prefix |
+| `delete <path>` | `--permanent`, `--all-versions` | Deletes a secret; without `--permanent`, `rollback` can bring it back |
 | `destroy <path>` | none | Deletes permanently |
 | `versions <path>` | none | Lists versions |
 | `rollback <path>` | `--version <n>` (required) | Makes an old version current as a new version |
@@ -60,11 +67,14 @@ secrets.
 The CLI has no verb for Ensure or for rotation policies; use the API
 ([api.md](api.md)).
 
-DISAGREEMENT: `secrets` also declares `--tls`, `--cert`, `--key`, `--ca` and
-`--auth` (default `token`). No verb reads them, and `--tls` hides the root
-`--tls` under `secrets`. Use the root `--tls-ca`, `--tls-cert` and `--tls-key`.
+`secrets` also declares `--tls`, `--cert`, `--key`, `--ca` and `--auth` (default
+`token`). No verb reads them, and `--tls` hides the root `--tls` under
+`secrets`. Use the root `--tls-ca`, `--tls-cert` and `--tls-key`.
 
 ### Transports for `secrets`
+
+`secrets` picks the transport from `--transport` only; an `https://` or
+`quic://` address does not change it.
 
 | `--transport` | How the verbs reach the server | Verbs refused |
 |---|---|---|
@@ -73,11 +83,12 @@ DISAGREEMENT: `secrets` also declares `--tls`, `--cert`, `--key`, `--ca` and
 | `mcp` | MCP tool calls | `watch` |
 | `quic` | REST over HTTP/3 | see the note below |
 
-DISAGREEMENT: with `--transport quic`, `versions`, `rollback`, `rotate`,
-`get-prefix` and `watch` use paths (`/secrets/{path}/versions`, `/rollback`,
-`/rotate`, `/secrets/prefix/`, `/secrets/watch/`) that are not the server's
-routes. `enable` and `disable` use `PUT /secrets/{path}/status`, which is a
-server route.
+With `--transport quic`, `put`, `get`, `list`, `delete`, `destroy`, `enable` and
+`disable` work. `versions`, `rollback`, `rotate`, `get-prefix`, `fetch` and
+`watch` fail: they call paths the server does not serve.
+
+With `--transport rest`, `list` ignores `--limit`. With `--transport mcp`,
+`delete` ignores `--all-versions`; use `--permanent`.
 
 ### Examples
 
@@ -86,7 +97,7 @@ quicbaas secrets put database/prod --data username=admin --data password=s3cret
 quicbaas secrets put tls/ca --from-file ca.pem
 quicbaas secrets get database/prod --output json
 quicbaas secrets get database/prod --version 2
-quicbaas secrets list --prefix database/
+quicbaas secrets get-prefix database/ --include-data=false
 quicbaas secrets rollback database/prod --version 2
 quicbaas secrets watch apps/ --timeout 60s
 quicbaas secrets fetch apps/myapp/ --output-dir /secrets --format env
