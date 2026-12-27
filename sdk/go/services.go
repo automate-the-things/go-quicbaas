@@ -85,7 +85,6 @@ type SecurityService interface {
 	Crypto() CryptoClient
 	Certificate() CertificateClient
 	CertificateExt() CertificateExtensions
-	DEK() DEKClient
 	DynamicSecrets() DynamicSecretsClient
 	RBAC() RBACClient
 	SealStore() (QRDBSealStoreClient, error)
@@ -312,7 +311,6 @@ func (s *securityService) KMS() KMSClient                       { return s.c.kms
 func (s *securityService) Secrets() SecretsClient               { return s.c.secrets() }
 func (s *securityService) Crypto() CryptoClient                 { return s.c.crypto() }
 func (s *securityService) Certificate() CertificateClient       { return s.c.certificate() }
-func (s *securityService) DEK() DEKClient                       { return s.c.dek() }
 func (s *securityService) DynamicSecrets() DynamicSecretsClient { return s.c.dynamicSecrets() }
 func (s *securityService) RBAC() RBACClient                     { return s.c.rbac() }
 

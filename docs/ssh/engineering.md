@@ -39,7 +39,6 @@ graph TD
     SecuritySvc --> Trust[Trust: TrustService]
     SecuritySvc --> SSH[SSH: SSHService]
     SecuritySvc --> TenantDEK[TenantDEK: QRDBDEKClient]
-    SecuritySvc --> DEK[DEK: DEKClient]
     SecuritySvc --> DynamicSecrets[DynamicSecrets: DynamicSecretsClient]
     SecuritySvc --> RBAC[RBAC: RBACClient]
 
@@ -77,7 +76,6 @@ type SecurityService interface {
     Crypto() CryptoClient
     Certificate() CertificateClient
     CertificateExt() CertificateExtensions
-    DEK() DEKClient
     TenantDEK() (QRDBDEKClient, error)
     DynamicSecrets() DynamicSecretsClient
     RBAC() RBACClient
@@ -621,7 +619,6 @@ the operations matrix and the per-protocol routes.
 | Accessor | Purpose |
 |----------|---------|
 | `Security().TenantDEK()` | go-qrdb's per-tenant DEK keyring, re-exported as `QRDBDEKClient`: status, rotate, retire, encrypt, decrypt, rewrap. |
-| `Security().DEK()` | QuicBaaS's own path-addressed DEK store, a parallel implementation removed on the owner's word. |
 
 There is no cluster-wide DEK. Background:
 [`docs/data-encryption-keys/`](../data-encryption-keys/architecture.md).
