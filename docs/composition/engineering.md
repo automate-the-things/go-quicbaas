@@ -58,7 +58,7 @@ resource name, or an Azure or Vault key name. Empty means the backend's default.
 | `kms` | Keys of the KMS service | any |
 | `ca` | The CA signing key. The TLS server key always stays in software | `software`, `tpm2`, `pkcs11` |
 | `pin` | The PINs that protect the barrier | `software`, `tpm2` |
-| `barrier_aead` | Checked but not used: the barrier always encrypts data in software | `software`, `tpm2` |
+| `barrier_aead` | Not used: the barrier always encrypts data in software. The config check only refuses an unknown name | any, without effect |
 
 ### Which value wins
 
@@ -70,14 +70,14 @@ The first value that is set is used.
 | `ca` | `crypto.subsystems.ca.backend`, `crypto.backend`, `ca.keystore_type`, `software` |
 | `pin` | `crypto.subsystems.pin.backend`, `crypto.backend`, `software` |
 
-For `kms`, `auto` in the part's own entry also yields to `crypto.backend`. For
-`ca` and `pin` it does not. A `key_ref` in the part's entry wins over
+For `kms` and `pin`, `auto` in the part's own entry also yields to
+`crypto.backend`. For `ca` it does not. A `key_ref` in the part's entry wins over
 `crypto.key_ref`.
 
 `crypto.backend` applies to all three parts. A default the PIN store cannot use,
 such as `pkcs11` or `awskms`, stops the server with `PINBackendUnsupportedError`.
-Set `crypto.subsystems.pin.backend: software` next to it. A cloud or `quantum`
-default needs an override for `ca` as well.
+Set `crypto.subsystems.pin.backend: software` next to it. A cloud, `vault`,
+`quantum` or `avr` default needs an override for `ca` as well.
 
 ### What `auto` does
 
@@ -91,8 +91,8 @@ credentials.
 
 ### PINs in a TPM
 
-`tpm2` for `pin` needs `seal.strategy: tpm2`; otherwise the server stops with
-`PINRequiresTPMSealError`. If the TPM platform key is not enrolled yet, the
+`tpm2` for `pin` needs `seal.strategy: tpm2`, or `auto` with a provisioned TPM;
+otherwise the server stops with `PINRequiresTPMSealError`. If the TPM platform key is not enrolled yet, the
 server logs this and uses the software PIN backend.
 
 ### Example
