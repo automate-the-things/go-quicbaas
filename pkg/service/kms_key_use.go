@@ -142,10 +142,13 @@ func isKeyUseRefusal(err error) bool {
 	if stderrors.As(err, &disabled) || stderrors.As(err, &limit) {
 		return true
 	}
-	for e := err; e != nil; e = stderrors.Unwrap(e) {
-		if qbErr, ok := e.(*errors.QBError); ok && qbErr.Code == errors.ErrForbidden {
+	// A refusal can be wrapped in an error with another code.
+	var qbErr *errors.QBError
+	for stderrors.As(err, &qbErr) {
+		if qbErr.Code == errors.ErrForbidden {
 			return true
 		}
+		err = qbErr.Err
 	}
 	return false
 }
