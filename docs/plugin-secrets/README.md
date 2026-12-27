@@ -13,7 +13,7 @@ This feature is done when all of the following hold.
 
 A secret a tenant stored is never read by a plugin and never leaves the control plane. A tenant administrator stores it in the tenant's secret store and binds it to the plugin; the plugin holds a handle, and the binding is a line of the tenant's grant
 
-Send: a control-plane member puts the secret into one HTTPS request to the host the handle names, at the place the manifest declares (a header, basic authentication, a field of the body), and returns the response. Sign: the secret is a key in the plugin's key ring that cannot be exported, and the plugin gets a signature or a message authentication code. No form names a provider; helpers for the common schemes are in the plugin kit
+Send: a control-plane member puts the secret into one HTTPS request to the host the handle names, at the place the manifest declares (a header, basic authentication, a field of the body), and returns the response. The manifest's entry for the secret also names, in its field `redact`, the parts of the response, in the body and in the headers, that a tenant's detection engines see redacted (`traffic-inspection`). Sign: the secret is a key in the plugin's key ring that cannot be exported, and the plugin gets a signature or a message authentication code. No form names a provider; helpers for the common schemes are in the plugin kit
 
 No call returns a stored value to the plugin. A node agent carries a request with a handle and never holds a value
 
