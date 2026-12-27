@@ -236,6 +236,10 @@ func iamPagedListField(service, method string) (string, bool) {
 // SDK requests use nested structs (e.g., {tenant_id: "x", request: {name: "y"}}),
 // but MCP handlers expect flat argument maps (e.g., {tenant_id: "x", name: "y"}).
 func (h *iamHandler) transformRequest(service, method string, reqBody interface{}) (map[string]interface{}, error) {
+	if isMCPRBACService(service) {
+		return rbacToolArguments(method, reqBody)
+	}
+
 	_, paged := iamPagedListField(service, method)
 
 	// Convert the request to a map via JSON round-trip
@@ -314,6 +318,10 @@ func (h *iamHandler) pageList(service, method string, reqBody, resp interface{})
 // The service parameter is the full service name (e.g., "quicbaas.IAM.App")
 // used to disambiguate methods with the same name across different subsystems.
 func (h *iamHandler) transformResponse(service, method string, resp interface{}) (interface{}, error) {
+	if isMCPRBACService(service) {
+		return rbacToolResponse(method, resp)
+	}
+
 	if resp == nil {
 		return resp, nil
 	}
@@ -719,9 +727,10 @@ func refuseAuditDeleteScope(args map[string]interface{}) error {
 	return iamsdk.RefuseUnsupportedAuditDeleteScope(dryRun, eventTypeCount)
 }
 
-// isMCPIAMService returns true if the service is an IAM service.
+// isMCPIAMService returns true if the service is an IAM service or the role
+// service, whose requests and results the IAM handler converts as well.
 func isMCPIAMService(service string) bool {
-	return strings.Contains(service, ".IAM.")
+	return strings.Contains(service, ".IAM.") || isMCPRBACService(service)
 }
 
 // policyTopLevelKeys lists argument keys that belong at the top level and should
