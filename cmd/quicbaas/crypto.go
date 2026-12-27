@@ -304,7 +304,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&cryptoData, "data", "", "Data to sign (required)")
-	cmd.Flags().StringVar(&cryptoAlgorithm, "algorithm", "SHA256", "Hash algorithm (SHA256, SHA384, SHA512)")
+	cmd.Flags().StringVar(&cryptoAlgorithm, "algorithm", "SHA256", "Hash algorithm ("+cryptoHashAlgorithmNames()+")")
 	cmd.Flags().StringVar(&cryptoPadding, "padding", "", "RSA signature padding: PKCS1V15 or PSS (default PKCS1V15)")
 	cmd.Flags().IntVar(&cryptoPSSSaltLength, "pss-salt-length", 0, "RSA-PSS salt length in bytes; 0 means the hash length, -1 automatic")
 
@@ -319,8 +319,9 @@ func runCryptoSignCommand(cmd *cobra.Command, args []string) error {
 
 	// An unknown hash is a usage error: refuse it before any client is
 	// built rather than signing with a default hash.
-	if !isKnownSignHashAlgorithm(cryptoAlgorithm) {
-		return fmt.Errorf("unsupported hash algorithm %q: use one of SHA256, SHA384, SHA512, SHA3-256, SHA3-384, SHA3-512, BLAKE2B-256, BLAKE2B-512", cryptoAlgorithm)
+	hashAlgorithm, err := parseHashAlgorithm(cryptoAlgorithm)
+	if err != nil {
+		return err
 	}
 
 	client, err := cryptoClientFactory()
@@ -335,7 +336,7 @@ func runCryptoSignCommand(cmd *cobra.Command, args []string) error {
 	req := &service.SignRequest{
 		KeyID:         keyName,
 		Message:       []byte(cryptoData),
-		HashAlgorithm: parseHashAlgorithm(cryptoAlgorithm),
+		HashAlgorithm: hashAlgorithm,
 		Padding:       service.SignaturePadding(strings.ToUpper(cryptoPadding)),
 		PSSSaltLength: cryptoPSSSaltLength,
 	}
@@ -367,7 +368,7 @@ Examples:
 
 	cmd.Flags().StringVar(&cryptoData, "data", "", "Signed data (required)")
 	cmd.Flags().StringVar(&cryptoSignature, "signature", "", "Signature to verify (base64) (required)")
-	cmd.Flags().StringVar(&cryptoAlgorithm, "algorithm", "SHA256", "Hash algorithm")
+	cmd.Flags().StringVar(&cryptoAlgorithm, "algorithm", "SHA256", "Hash algorithm ("+cryptoHashAlgorithmNames()+")")
 
 	cmd.MarkFlagRequired("data")
 	cmd.MarkFlagRequired("signature")
@@ -378,6 +379,12 @@ Examples:
 // runCryptoVerifyCommand executes the crypto verify command.
 func runCryptoVerifyCommand(cmd *cobra.Command, args []string) error {
 	keyName := args[0]
+
+	// Refuse an unknown hash before any client is built.
+	hashAlgorithm, err := parseHashAlgorithm(cryptoAlgorithm)
+	if err != nil {
+		return err
+	}
 
 	signature, err := base64.StdEncoding.DecodeString(cryptoSignature)
 	if err != nil {
@@ -397,7 +404,7 @@ func runCryptoVerifyCommand(cmd *cobra.Command, args []string) error {
 		KeyID:         keyName,
 		Message:       []byte(cryptoData),
 		Signature:     signature,
-		HashAlgorithm: parseHashAlgorithm(cryptoAlgorithm),
+		HashAlgorithm: hashAlgorithm,
 	}
 
 	resp, err := executeCryptoVerify(ctx, client, req)
@@ -425,7 +432,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&cryptoData, "data", "", "Data to hash (required)")
-	cmd.Flags().StringVar(&cryptoAlgorithm, "algorithm", "SHA256", "Hash algorithm")
+	cmd.Flags().StringVar(&cryptoAlgorithm, "algorithm", "SHA256", "Hash algorithm ("+cryptoHashAlgorithmNames()+")")
 
 	cmd.MarkFlagRequired("data")
 
@@ -434,6 +441,12 @@ Examples:
 
 // runCryptoHashCommand executes the crypto hash command.
 func runCryptoHashCommand(cmd *cobra.Command, args []string) error {
+	// Refuse an unknown hash before any client is built.
+	hashAlgorithm, err := parseHashAlgorithm(cryptoAlgorithm)
+	if err != nil {
+		return err
+	}
+
 	client, err := cryptoClientFactory()
 	if err != nil {
 		return err
@@ -445,7 +458,7 @@ func runCryptoHashCommand(cmd *cobra.Command, args []string) error {
 
 	req := &service.HashRequest{
 		Data:      []byte(cryptoData),
-		Algorithm: parseHashAlgorithm(cryptoAlgorithm),
+		Algorithm: hashAlgorithm,
 	}
 
 	resp, err := executeCryptoHash(ctx, client, req)
@@ -631,39 +644,41 @@ func executeCryptoDataKey(ctx stdcontext.Context, client CryptoClient, req *serv
 	return client.KMSGenerateDataKey(ctx, req)
 }
 
-// isKnownSignHashAlgorithm reports whether alg names a signing hash,
-// matched case-insensitively as parseHashAlgorithm matches it.
-func isKnownSignHashAlgorithm(alg string) bool {
-	switch strings.ToUpper(alg) {
-	case "SHA256", "SHA384", "SHA512", "SHA3-256", "SHA3-384", "SHA3-512", "BLAKE2B-256", "BLAKE2B-512":
-		return true
-	default:
-		return false
-	}
+// cryptoHashAlgorithms lists the hash names the sign, verify and hash commands
+// accept, in the order their help and errors print them.
+var cryptoHashAlgorithms = []struct {
+	name      string
+	algorithm service.HashAlgorithm
+}{
+	{"SHA256", service.HashAlgSHA256},
+	{"SHA384", service.HashAlgSHA384},
+	{"SHA512", service.HashAlgSHA512},
+	{"SHA3-256", service.HashAlgSHA3_256},
+	{"SHA3-384", service.HashAlgSHA3_384},
+	{"SHA3-512", service.HashAlgSHA3_512},
+	{"BLAKE2B-256", service.HashAlgBLAKE2b256},
+	{"BLAKE2B-512", service.HashAlgBLAKE2b512},
 }
 
-// parseHashAlgorithm converts a CLI algorithm string to a service.HashAlgorithm.
-func parseHashAlgorithm(alg string) service.HashAlgorithm {
-	switch strings.ToUpper(alg) {
-	case "SHA256":
-		return service.HashAlgSHA256
-	case "SHA384":
-		return service.HashAlgSHA384
-	case "SHA512":
-		return service.HashAlgSHA512
-	case "SHA3-256":
-		return service.HashAlgSHA3_256
-	case "SHA3-384":
-		return service.HashAlgSHA3_384
-	case "SHA3-512":
-		return service.HashAlgSHA3_512
-	case "BLAKE2B-256":
-		return service.HashAlgBLAKE2b256
-	case "BLAKE2B-512":
-		return service.HashAlgBLAKE2b512
-	default:
-		return service.HashAlgSHA256
+// cryptoHashAlgorithmNames returns the accepted hash names, comma separated.
+func cryptoHashAlgorithmNames() string {
+	names := make([]string, len(cryptoHashAlgorithms))
+	for i, known := range cryptoHashAlgorithms {
+		names[i] = known.name
 	}
+	return strings.Join(names, ", ")
+}
+
+// parseHashAlgorithm converts a CLI algorithm string, in any case, to a
+// service.HashAlgorithm. A name it does not know is a usage error, never a
+// default hash.
+func parseHashAlgorithm(alg string) (service.HashAlgorithm, error) {
+	for _, known := range cryptoHashAlgorithms {
+		if strings.EqualFold(alg, known.name) {
+			return known.algorithm, nil
+		}
+	}
+	return "", fmt.Errorf("unsupported hash algorithm %q: use one of %s", alg, cryptoHashAlgorithmNames())
 }
 
 // Formatting functions

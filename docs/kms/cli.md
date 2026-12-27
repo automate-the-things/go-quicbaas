@@ -61,11 +61,16 @@ quicbaas kms key rotate prod/api-key --grace-period 24h
 | `encrypt` | `<key-name>` | `--data`, `--context`, `--base64` |
 | `decrypt` | `<key-name>` | `--data` (hex, or base64 with `--base64`), `--context`, `--base64` |
 | `rewrap` | `<key-name>` | `--data` (hex ciphertext) |
-| `sign` | `<key-name>` | `--data`, `--algorithm` (`SHA256`, `SHA384`, `SHA512`; default `SHA256`) |
+| `sign` | `<key-name>` | `--data`, `--algorithm` (default `SHA256`) |
 | `verify` | `<key-name>` | `--data`, `--signature` (base64), `--algorithm` (default `SHA256`) |
 | `hash` | — | `--data`, `--algorithm` (default `SHA256`) |
 | `random` | — | `--bytes` (default 32), `--format` (`base64`, `hex`; default `base64`) |
 | `datakey` | `<key-name>` | `--bits` (128, 192, 256; default 256) |
+
+`sign`, `verify` and `hash` accept these `--algorithm` names, in any case:
+`SHA256`, `SHA384`, `SHA512`, `SHA3-256`, `SHA3-384`, `SHA3-512`,
+`BLAKE2B-256`, `BLAKE2B-512`. Any other name is refused before a request is
+sent.
 
 ```bash
 quicbaas crypto sign prod/signing-key --data "payload"

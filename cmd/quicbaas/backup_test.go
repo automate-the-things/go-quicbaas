@@ -2316,28 +2316,22 @@ func TestParseHashAlgorithm(t *testing.T) {
 			input:    "blake2b-512",
 			expected: service.HashAlgBLAKE2b512,
 		},
-		// Default/unknown cases
-		{
-			name:     "unknown algorithm defaults to SHA256",
-			input:    "unknown",
-			expected: service.HashAlgSHA256,
-		},
-		{
-			name:     "empty string defaults to SHA256",
-			input:    "",
-			expected: service.HashAlgSHA256,
-		},
-		{
-			name:     "MD5 not supported defaults to SHA256",
-			input:    "MD5",
-			expected: service.HashAlgSHA256,
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := parseHashAlgorithm(tt.input)
+			result, err := parseHashAlgorithm(tt.input)
+			require.NoError(t, err)
 			assert.Equal(t, tt.expected, result)
+		})
+	}
+
+	// A name that is not known is refused, never read as a default hash.
+	for _, input := range []string{"unknown", "", "MD5"} {
+		t.Run("refuses "+input, func(t *testing.T) {
+			result, err := parseHashAlgorithm(input)
+			require.Error(t, err)
+			assert.Empty(t, result)
 		})
 	}
 }
