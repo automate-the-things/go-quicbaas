@@ -370,7 +370,8 @@ const defaultBarrierUserPin = "USER-PIN-TEST-0001"
 //
 //   - Strategy is the barrier strategy the daemon is initialised with
 //     ("none" | "passphrase" | "shamir"). It is fixed for the daemon's
-//     entire process lifetime and reported verbatim by `barrier status`.
+//     entire process lifetime. `barrier status` reports it verbatim while
+//     the barrier is unsealed and leaves it out while it is sealed.
 //   - Secret is the software/shamir passphrase supplied at init. Required
 //     for software/shamir, ignored for none. The same secret is later
 //     supplied to `barrier unseal`.
@@ -1165,15 +1166,48 @@ func runBarrierCommandWithStdin(t *testing.T, runner *TestRunner, cmd CommandDef
 // --output json` (cmd/quicbaas/barrier.go formatBarrierStatusResponse).
 type barrierStatusSnapshot struct {
 	Sealed         bool   `json:"sealed"`
+	Initialized    bool   `json:"initialized"`
 	Strategy       string `json:"strategy"`
 	HardwareBacked bool   `json:"hardware_backed"`
 	InitializedAt  string `json:"initialized_at"`
 }
 
-// assertBarrierStatus decodes the JSON status envelope and asserts a
-// subset of fields. expectedStrategy == "" disables the strategy check;
-// expectedSealed nil disables the sealed check (used during transitional
-// states).
+// barrierStatusProblems compares one status answer with the state a caller
+// expects and returns one line per difference.
+//
+// Status is served without a login, so a sealed barrier answers only that it
+// is sealed and initialized: when expectedSealed is true, the strategy and the
+// time must be empty and the caller names no strategy. Otherwise
+// expectedStrategy is compared, and "" disables that check. A nil
+// expectedSealed disables the sealed check.
+func barrierStatusProblems(snap barrierStatusSnapshot, expectedSealed *bool, expectedStrategy string) []string {
+	var problems []string
+	if expectedSealed != nil && *expectedSealed != snap.Sealed {
+		problems = append(problems, fmt.Sprintf("sealed is %t, want %t", snap.Sealed, *expectedSealed))
+	}
+	if expectedSealed != nil && *expectedSealed {
+		if expectedStrategy != "" {
+			problems = append(problems, fmt.Sprintf("the test expects strategy %q of a sealed barrier, which reports none", expectedStrategy))
+		}
+		if !snap.Initialized {
+			problems = append(problems, "a sealed barrier must report initialized")
+		}
+		if snap.Strategy != "" {
+			problems = append(problems, fmt.Sprintf("a sealed barrier must not report its strategy, got %q", snap.Strategy))
+		}
+		if snap.InitializedAt != "" {
+			problems = append(problems, fmt.Sprintf("a sealed barrier must not report initialized_at, got %q", snap.InitializedAt))
+		}
+		return problems
+	}
+	if expectedStrategy != "" && expectedStrategy != snap.Strategy {
+		problems = append(problems, fmt.Sprintf("strategy is %q, want %q", snap.Strategy, expectedStrategy))
+	}
+	return problems
+}
+
+// assertBarrierStatus decodes the JSON status envelope and fails the test for
+// every difference barrierStatusProblems finds.
 func assertBarrierStatus(t *testing.T, runner *TestRunner, expectedSealed *bool, expectedStrategy string) barrierStatusSnapshot {
 	t.Helper()
 	stdout, stderr, err := runner.Run(BarrierStatusJSONCommand())
@@ -1185,15 +1219,40 @@ func assertBarrierStatus(t *testing.T, runner *TestRunner, expectedSealed *bool,
 	if jerr := json.Unmarshal(bytes.TrimSpace([]byte(stdout)), &snap); jerr != nil {
 		t.Fatalf("decode barrier status JSON: %v\nstdout=%s", jerr, stdout)
 	}
-	if expectedSealed != nil {
-		assert.Equalf(t, *expectedSealed, snap.Sealed,
-			"barrier status sealed=%t (got %t): %+v", *expectedSealed, snap.Sealed, snap)
-	}
-	if expectedStrategy != "" {
-		assert.Equalf(t, expectedStrategy, snap.Strategy,
-			"barrier status strategy=%q (got %q): %+v", expectedStrategy, snap.Strategy, snap)
-	}
+	assert.Empty(t, barrierStatusProblems(snap, expectedSealed, expectedStrategy),
+		"barrier status: %+v", snap)
 	return snap
+}
+
+// TestBarrierStatusProblems proves the rule assertBarrierStatus applies. It
+// needs no cluster.
+func TestBarrierStatusProblems(t *testing.T) {
+	sealed, unsealed := true, false
+	const at = "2026-05-29T10:00:00Z"
+	cases := []struct {
+		name     string
+		snap     barrierStatusSnapshot
+		sealed   *bool
+		strategy string
+		want     int
+	}{
+		{"sealed and initialized", barrierStatusSnapshot{Sealed: true, Initialized: true}, &sealed, "", 0},
+		{"sealed with a strategy", barrierStatusSnapshot{Sealed: true, Initialized: true, Strategy: "passphrase"}, &sealed, "", 1},
+		{"sealed with a time", barrierStatusSnapshot{Sealed: true, Initialized: true, InitializedAt: at}, &sealed, "", 1},
+		{"sealed and not initialized", barrierStatusSnapshot{Sealed: true}, &sealed, "", 1},
+		{"sealed when the caller names a strategy", barrierStatusSnapshot{Sealed: true, Initialized: true}, &sealed, "passphrase", 1},
+		{"unsealed when sealed is expected", barrierStatusSnapshot{Initialized: true}, &sealed, "", 1},
+		{"unsealed with its strategy", barrierStatusSnapshot{Initialized: true, Strategy: "passphrase", InitializedAt: at}, &unsealed, "passphrase", 0},
+		{"unsealed without its strategy", barrierStatusSnapshot{Initialized: true}, &unsealed, "passphrase", 1},
+		{"sealed when unsealed is expected", barrierStatusSnapshot{Sealed: true, Initialized: true}, &unsealed, "", 1},
+		{"any sealed state with its strategy", barrierStatusSnapshot{Strategy: "none"}, nil, "none", 0},
+		{"any sealed state with another strategy", barrierStatusSnapshot{Strategy: "shamir"}, nil, "none", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Len(t, barrierStatusProblems(tc.snap, tc.sealed, tc.strategy), tc.want)
+		})
+	}
 }
 
 // =============================================================================
@@ -1235,8 +1294,9 @@ func TestBarrierStatusJSON(t *testing.T) {
 // cell asserts that:
 //
 //   - `barrier status` reports the strategy the daemon was initialised
-//     with over every transport (the strategy is fixed at init; the client
-//     cannot change it over the network), and
+//     with over every transport while the barrier is unsealed, and only
+//     sealed and initialized while it is sealed (the strategy is fixed at
+//     init; the client cannot change it over the network), and
 //   - for software, the runtime UNSEAL verb accepts the already-known
 //     secret and transitions the barrier to unsealed.
 //
@@ -1248,7 +1308,7 @@ func TestBarrierInitStatusUnseal_AllStrategies(t *testing.T) {
 	cases := []struct {
 		name      string
 		opts      barrierDaemonOptions
-		strategy  string // strategy `barrier status` must report
+		strategy  string // strategy `barrier status` must report once unsealed
 		canUnseal bool   // exercise the runtime unseal round-trip
 	}{
 		{
@@ -1269,19 +1329,22 @@ func TestBarrierInitStatusUnseal_AllStrategies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			runForBarrierTransports(t, tc.name, tc.opts, func(t *testing.T, daemon *barrierDaemon, runner *TestRunner) {
 				_ = daemon
-				// 1. Status must report the strategy the daemon was
-				//    SERVER-initialised with. The client cannot mutate the
-				//    strategy over the network.
-				assertBarrierStatus(t, runner, nil, tc.strategy)
-
+				// 1. Without a sealed state, status must report the strategy
+				//    the daemon was SERVER-initialised with. The client
+				//    cannot mutate the strategy over the network.
 				if !tc.canUnseal {
+					assertBarrierStatus(t, runner, nil, tc.strategy)
 					return
 				}
 
-				// 2. A software daemon comes up SEALED after init. The
-				//    runtime client unseals with the already-known secret
-				//    (the operator kept it from init) — this is the only
-				//    barrier-bring-up verb the network client performs.
+				// 2. A software daemon comes up SEALED after init, and its
+				//    status says only that. The runtime client unseals with
+				//    the already-known secret (the operator kept it from
+				//    init) — this is the only barrier-bring-up verb the
+				//    network client performs. Status then reports the
+				//    strategy.
+				sealed := true
+				assertBarrierStatus(t, runner, &sealed, "")
 				runner.RunAndAssert(BarrierUnsealCommand(tc.opts.Secret))
 				unsealed := false
 				assertBarrierStatus(t, runner, &unsealed, tc.strategy)
@@ -1480,7 +1543,7 @@ func TestBarrierUnseal_RoundTrip(t *testing.T) {
 		// 2. Seal (non-interactive).
 		runner.RunAndAssert(BarrierSealAssumeYesCommand())
 		sealed := true
-		assertBarrierStatus(t, runner, &sealed, "passphrase")
+		assertBarrierStatus(t, runner, &sealed, "")
 
 		// 3. Unseal again with the original passphrase.
 		runner.RunAndAssert(BarrierUnsealCommand(secret))
@@ -1539,20 +1602,24 @@ func TestBarrierSeal_RequiresConfirmation(t *testing.T) {
 	t.Run("assume_yes", func(t *testing.T) {
 		runForBarrierTransports(t, "assume_yes", opts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
 			runner.RunAndAssert(BarrierUnsealCommand(secret))
+			unsealed := false
+			assertBarrierStatus(t, runner, &unsealed, "passphrase")
 			runner.RunAndAssert(BarrierSealAssumeYesCommand())
 			sealed := true
-			assertBarrierStatus(t, runner, &sealed, "passphrase")
+			assertBarrierStatus(t, runner, &sealed, "")
 		})
 	})
 	t.Run("interactive_yes", func(t *testing.T) {
 		runForBarrierTransports(t, "interactive_yes", opts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
 			runner.RunAndAssert(BarrierUnsealCommand(secret))
+			unsealed := false
+			assertBarrierStatus(t, runner, &unsealed, "passphrase")
 			out, errStr, runErr := runBarrierCommandWithStdin(
 				t, runner, BarrierSealCommand(), "yes\n",
 			)
 			require.NoErrorf(t, runErr, "interactive seal (yes): stdout=%s stderr=%s", out, errStr)
 			sealed := true
-			assertBarrierStatus(t, runner, &sealed, "passphrase")
+			assertBarrierStatus(t, runner, &sealed, "")
 		})
 	})
 	t.Run("interactive_no", func(t *testing.T) {
@@ -1588,7 +1655,7 @@ func TestBarrierSeal_SORequired(t *testing.T) {
 		// The provisioned PIN on --so-pin seals.
 		runner.RunAndAssert(BarrierSealWithSOPinCommand(defaultBarrierSOPin))
 		sealed := true
-		assertBarrierStatus(t, runner, &sealed, "passphrase")
+		assertBarrierStatus(t, runner, &sealed, "")
 	})
 }
 
