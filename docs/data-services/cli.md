@@ -198,29 +198,31 @@ tenant database.
 
 ## quicbaas txn
 
-Transaction commands for atomic compare-and-swap operations.
+Commands that check the parts of an atomic compare-and-swap transaction.
 
 ### Overview
 
-Transactions in QuicBaaS allow you to:
-1. Specify compare conditions (predicates)
-2. Define success operations (executed if all comparisons succeed)
-3. Define failure operations (executed if any comparison fails)
-4. Execute the transaction atomically
+A transaction has:
+1. Compare conditions (predicates)
+2. Success operations (executed if all comparisons succeed)
+3. Failure operations (executed if any comparison fails)
 
-### Transaction Builder Pattern
+**Nothing is kept between two shell commands.** A condition or an operation
+given to one command is gone when that command ends, and `quicbaas txn execute`
+does not see it. Run from a shell:
 
-Transactions are built incrementally using subcommands:
-1. Add comparison conditions with `compare`
-2. Add success operations with `success`
-3. Add failure operations with `failure`
-4. Execute with `execute`
+- `compare`, `success` and `failure` only check their arguments
+- `show` and `reset` find an empty transaction
+- `execute` fails with `transaction has no operations`
+
+There are no `commit` and `rollback` commands. To run a transaction, send all of
+it in one request to the REST route; see [Run a transaction](#run-a-transaction).
 
 ### Commands
 
 #### compare
 
-Add a comparison condition to the transaction.
+Check the arguments of a comparison condition. The condition is not kept.
 
 ```bash
 quicbaas txn compare <entity-type> <id> <target> <operator> [value]
@@ -252,7 +254,8 @@ quicbaas txn compare user 123 value equal '{"name":"John"}'
 
 #### success
 
-Add an operation to execute if all comparisons succeed.
+Check the arguments of an operation to execute if all comparisons succeed. The
+operation is not kept.
 
 ```bash
 quicbaas txn success <operation> <entity-type> <id> [data]
@@ -266,19 +269,20 @@ quicbaas txn success <operation> <entity-type> <id> [data]
 ##### Examples
 
 ```bash
-# Add a put operation
+# Check a put operation
 quicbaas txn success put user 123 '{"name":"John Updated"}'
 
-# Add a delete operation
+# Check a delete operation
 quicbaas txn success delete user 123
 
-# Add a get operation
+# Check a get operation
 quicbaas txn success get user 123
 ```
 
 #### failure
 
-Add an operation to execute if any comparison fails.
+Check the arguments of an operation to execute if any comparison fails. The
+operation is not kept.
 
 ```bash
 quicbaas txn failure <operation> <entity-type> <id> [data]
@@ -292,37 +296,30 @@ quicbaas txn failure <operation> <entity-type> <id> [data]
 ##### Examples
 
 ```bash
-# Add a put operation
+# Check a put operation
 quicbaas txn failure put user 123 '{"name":"John New"}'
 
-# Add a delete operation
+# Check a delete operation
 quicbaas txn failure delete user 123
 
-# Add a get operation
+# Check a get operation
 quicbaas txn failure get user 123
 ```
 
 #### execute
 
-Execute the transaction with all configured comparisons and operations.
+Execute the transaction of this process. Run from a shell, the transaction has
+no operations, and the command fails with an error that says so and names the
+REST route.
 
 ```bash
 quicbaas txn execute
-```
-
-##### Examples
-
-```bash
-# Execute the configured transaction
-quicbaas txn execute
-
-# Execute with JSON output
-quicbaas txn execute --output json
 ```
 
 #### reset
 
-Reset the transaction, clearing all comparison conditions and operations.
+Reset the transaction of this process. Run from a shell, there is nothing to
+clear.
 
 ```bash
 quicbaas txn reset
@@ -337,7 +334,7 @@ quicbaas txn reset
 
 #### show
 
-Display the current transaction state.
+Show the transaction of this process. Run from a shell, it is empty.
 
 ```bash
 quicbaas txn show
@@ -350,67 +347,35 @@ quicbaas txn show
 quicbaas txn show
 ```
 
-### Transaction Examples
+### Run a transaction
 
-#### Conditional Update
+Send the conditions and the operations in one request to
+`POST /api/v1/transaction`. The caller needs the permission
+`transaction:execute`. The field names are those of the `txn` arguments; `data`
+and `value` are JSON.
 
-Check if user exists, update if so, create if not:
-
-```bash
-quicbaas txn compare user 123 exists equal
-quicbaas txn success put user 123 '{"name":"John Updated"}'
-quicbaas txn failure put user 123 '{"name":"John New"}'
-quicbaas txn execute
-```
-
-#### Version-Based Update
-
-Update only if version matches (optimistic locking):
+Update a user only if its version matches (optimistic locking), else read it:
 
 ```bash
-quicbaas txn compare user 123 version equal 1
-quicbaas txn success put user 123 '{"name":"Updated","version":2}'
-quicbaas txn execute
+curl --cacert ca.crt -X POST https://localhost:8443/api/v1/transaction \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "compare": [
+      {"entity_type": "user", "id": 123, "target": "version", "operator": "equal", "version": 1}
+    ],
+    "success": [
+      {"type": "put", "entity_type": "user", "id": 123, "data": {"name": "Updated"}}
+    ],
+    "failure": [
+      {"type": "get", "entity_type": "user", "id": 123}
+    ]
+  }'
 ```
 
-#### Read-Modify-Write
-
-Read and update in a single transaction:
-
-```bash
-quicbaas txn success get user 123
-quicbaas txn success put user 123 '{"name":"Modified","updated_at":"2025-10-12"}'
-quicbaas txn execute
-```
-
-#### Multi-Condition Transaction
-
-Multiple conditions with multiple operations:
-
-```bash
-quicbaas txn compare user 123 exists equal
-quicbaas txn compare user 456 exists not_equal
-quicbaas txn success put user 123 '{"name":"Updated"}'
-quicbaas txn success put user 456 '{"name":"New"}'
-quicbaas txn failure delete user 123
-quicbaas txn execute
-```
-
-### Transaction Execution
-
-When executed:
+When the server executes the request:
 1. All comparison conditions are evaluated atomically
-2. If **all** comparisons succeed → success operations are executed
-3. If **any** comparison fails → failure operations are executed
-4. Results are returned for each operation
-5. Transaction state is reset
-
-### Notes
-
-- Transactions are atomic (all-or-nothing per operation set)
-- Comparisons are evaluated in order
-- Success/failure operations are executed in order
-- Transaction state is reset after execution
-- Use `show` to review transaction before executing
-- Use `reset` to start over without executing
-- All operations within a transaction use strong consistency
+2. If **all** comparisons succeed, the success operations are executed
+3. If **any** comparison fails, the failure operations are executed
+4. The response has the result of each operation, and `succeeded` says which
+   list was executed
