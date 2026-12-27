@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -121,7 +122,7 @@ var ProviderPresets = map[string]ProviderPreset{
 		IssuerURL:      "https://{domain}/realms/master",
 		Scopes:         []string{"openid", "email", "profile"},
 		RequiresDomain: true,
-		DomainHelp:     "Keycloak server URL and realm (e.g., 'keycloak.example.com/realms/myrealm')",
+		DomainHelp:     "Keycloak server, alone for the realm master or with a realm (e.g., 'keycloak.example.com' or 'keycloak.example.com/realms/myrealm')",
 	},
 }
 
@@ -197,7 +198,7 @@ Examples:
 
 	// Mirror the create command's flags so operators get the same ergonomics.
 	cmd.Flags().StringVar(&providerPreset, "provider", "", "Use preset configuration (google, microsoft, azure, okta, auth0, github, gitlab, keycloak)")
-	cmd.Flags().StringVar(&providerDomain, "domain", "", "Domain/tenant for provider (required for okta, auth0, azure, keycloak)")
+	cmd.Flags().StringVar(&providerDomain, "domain", "", "Domain/tenant for provider (required for okta, auth0, azure, keycloak); keycloak takes 'host' for the realm master or 'host/realms/myrealm'")
 	cmd.Flags().StringVar(&providerID, "provider-id", "", "Unique provider identifier (auto-generated from --provider if not set)")
 	cmd.Flags().StringVar(&providerName, "name", "", "Provider display name (auto-set from --provider if not set)")
 	cmd.Flags().StringVar(&providerType, "type", "", "Provider type: oidc, oauth2, saml (auto-set from --provider if not set)")
@@ -272,7 +273,7 @@ Examples:
 
 	// Provider preset flags
 	cmd.Flags().StringVar(&providerPreset, "provider", "", "Use preset configuration (google, microsoft, azure, okta, auth0, github, gitlab, keycloak)")
-	cmd.Flags().StringVar(&providerDomain, "domain", "", "Domain/tenant for provider (required for okta, auth0, azure, keycloak)")
+	cmd.Flags().StringVar(&providerDomain, "domain", "", "Domain/tenant for provider (required for okta, auth0, azure, keycloak); keycloak takes 'host' for the realm master or 'host/realms/myrealm'")
 
 	// Manual configuration flags
 	cmd.Flags().StringVar(&providerID, "provider-id", "", "Unique provider identifier (auto-generated from --provider if not set)")
@@ -1072,6 +1073,12 @@ func applyProviderPreset(cmd *cobra.Command) error {
 		if preset.RequiresDomain {
 			issuer = strings.ReplaceAll(issuer, "{domain}", providerDomain)
 		}
+		if strings.ToLower(providerPreset) == "keycloak" {
+			var err error
+			if issuer, err = keycloakIssuerURL(preset, providerDomain); err != nil {
+				return err
+			}
+		}
 		providerIssuerURL = issuer
 	}
 
@@ -1080,6 +1087,27 @@ func applyProviderPreset(cmd *cobra.Command) error {
 	}
 
 	return nil
+}
+
+// keycloakIssuerURL builds the issuer of the Keycloak preset. A domain that
+// names a realm (host[:port][/path]/realms/realm) is the issuer as written; any
+// other domain gets the realm of the preset. One trailing slash is dropped.
+func keycloakIssuerURL(preset ProviderPreset, domain string) (string, error) {
+	domain = strings.TrimSuffix(domain, "/")
+	segments := strings.Split(domain, "/")
+
+	// The first segment is the host, so a realm is looked for after it.
+	realms := slices.Index(segments[1:], "realms")
+	if realms < 0 {
+		return strings.ReplaceAll(preset.IssuerURL, "{domain}", domain), nil
+	}
+
+	realm := segments[realms+2:]
+	if segments[0] == "" || len(realm) != 1 || realm[0] == "" || strings.ContainsAny(realm[0], "?#") {
+		return "", errors.Newf(errors.ErrInvalidInput, "iam.provider.create",
+			"invalid --domain '%s' for provider 'keycloak'. %s", domain, preset.DomainHelp)
+	}
+	return "https://" + domain, nil
 }
 
 // getValidPresetNames returns a sorted list of valid provider preset names.
