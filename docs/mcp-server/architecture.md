@@ -42,9 +42,11 @@ The SDK picks a tool name with `ToolName(service, method)` in
 `sdk/go/transport/mcp`. It is not a pure derivation from service and method.
 It first consults explicit tables (IAM, orchestrator, accounts, SSH, dynamic
 secrets, PIV, FIDO2, projects, SDLC, agents, parameter store, Ollama, health,
-prompts and policy documents), because those tools are named after the
-operation, not the RPC. Only when the tables miss does it fall back to
-`quicbaas_<service>_<snake_case_method>`. A server-side test checks that
+cache, prompts, policy documents, crypto and object transfer), because those
+tools are named after the operation, not the RPC. When the tables miss, it
+applies a rule per service, and a service with no rule of its own gets
+`quicbaas_<service>_<snake_case_method>`; see
+[`engineering.md`](engineering.md#tool-naming-the-rule-and-its-exceptions). A server-side test checks that
 every name the SDK can emit is registered.
 
 ### Alternatives rejected
@@ -68,12 +70,14 @@ every name the SDK can emit is registered.
   not even `initialize` or `tools/list` reaches an anonymous caller.
 - **Authorization is per tool and default deny.** `MCPToolPermissions()` gives
   go-qrdb's registry each tool's permission (`resource:action`, from
-  `pkg/api/mcp/authz_qrdb.go`). A tool with no permission is refused.
-- **Public tools** (`publicTools` in `pkg/api/mcp/authz.go`: `qrdb_health`,
-  `quicbaas_liveness`, `quicbaas_readiness`) are listed as public. QuicBaaS
-  registers `quicbaas_liveness` and `quicbaas_readiness` as identity-gated, so
-  any authenticated caller may call them with no permission check. go-qrdb serves
-  `qrdb_health`, and its registration asks for `admin:health`.
+  `pkg/api/mcp/authz_qrdb.go`). A tool with no permission is refused. A
+  permission reserved for the Security Officer is checked a second time, in
+  `pkg/apimodule`, against the system Security Officer role.
+- **Public tools.** QuicBaaS registers `quicbaas_liveness` and
+  `quicbaas_readiness` as identity-gated, so any authenticated caller may call
+  them with no permission check. `publicTools` in `pkg/api/mcp/authz.go` also
+  names `qrdb_health`, but go-qrdb serves that tool, and its registration asks
+  for `admin:health`.
 - **Login is refused on MCP.** `quicbaas_login_begin` and
   `quicbaas_login_finish` have no permission, so they are denied. Log in over
   REST or gRPC.
@@ -85,10 +89,11 @@ every name the SDK can emit is registered.
   [`cli.md`](cli.md#troubleshooting-a-404).
 - **Sealed barrier.** While the barrier is sealed, `tools/call` admits only
   tools on the sealed-window allowlist (`sealedwindow.MCPAllowlist`, shared
-  with REST, gRPC and QUIC). Others are refused before authorization with tool
-  error `-32006`.
+  with REST, gRPC and QUIC). Others fail with tool error `-32006`. The gate
+  runs after authentication and authorization, so it admits nobody those two
+  refuse. A node that boots sealed has no MCP listener until the unseal.
 
-The SDK client skips authentication for the public tools and for
+The SDK client skips its own login step for the names in `publicTools` and for
 `quicbaas_login`, `quicbaas_login_begin` and `quicbaas_login_finish`.
 
 ## Component boundaries
@@ -116,8 +121,8 @@ go-qrdb MCP server (/mcp)
   ├─ tools/list ──► every registered tool
   ▼
 tools/call
-  │  sealed-window check
   │  per-tool permission (public tools: identity only)
+  │  sealed-window check
   ▼
 QuicBaaS handler ──► the same service layer REST and gRPC reach
 ```
@@ -127,9 +132,8 @@ A capability that behaves differently over MCP than over REST is a defect.
 
 ## Trust boundaries
 
-- **The public tool set** is three tools. The two that QuicBaaS registers need no
-  permission; `qrdb_health` asks for `admin:health`; every addition is an
-  access-control decision.
+- **The public tool set** is `quicbaas_liveness` and `quicbaas_readiness`.
+  Every addition is an access-control decision.
 - **Tool descriptions and schemas are read by a model.** They are
   instructions to an agent. Treat their wording as part of the security
   surface.
