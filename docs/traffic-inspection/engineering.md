@@ -208,12 +208,16 @@ control-plane member that sends it.
   neither the value, an encoding of it, its length nor a digest of it.
 - The response to a request with a secret's handle can carry a credential
   made with the secret, such as the token a login returns. The secret's
-  entry in the manifest names the parts of the response that are redacted,
-  in the body and in the headers
+  entry in the manifest names, in its field `redact`, the parts of the
+  response that are redacted, in the body and in the headers
   ([plugin manifest](../plugin-manifest/engineering.md) §3). The member
   redacts them by place, with the same marker, lengths and framing as in
   the request, and hands the engine that copy. Where the entry names none,
-  an engine receives the status only: no headers and no body. The plugin
+  an engine receives the status only: no headers and no body. Headers and
+  body stand alone: a half for which `redact` names nothing is not handed
+  over. Where a named part cannot be located, or the member cannot read
+  the response in the declared form, an engine receives the status only.
+  The plugin
   that sent the request receives the response as the
   [extension host](../plugin-host/engineering.md) §10 states.
 - Version 1 ships the point and no engine of ours.
