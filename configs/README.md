@@ -14,7 +14,12 @@ This directory holds example configuration files for `quicbaasd`. The [annotated
 | `raft-single-node.yaml` | `raft` | No | One Raft node |
 | `raft-3-node/node1.yaml` … `node3.yaml` | `raft` | No | Three Raft nodes |
 
-Every file sets `security.tls_enabled: false` and enables REST, gRPC or MCP. `quicbaasd` validates the configuration at start and refuses that pair with `network serving requires TLS`. Set `security.tls_enabled: true` before you use a file.
+Every file sets `security.tls_enabled: false` and enables REST, gRPC or MCP. `quicbaasd` validates the configuration at start and refuses that pair with `network serving requires TLS`. Change these keys before you use a file:
+
+- `security.tls_enabled`: `true`.
+- `iam.spiffe_trust_domain`: your trust domain. The first start issues the administrator's certificate under it.
+- `backup.storage_backend`: `local`. The files that enable backups say `primary`, which is not a backup backend.
+- `trust.scopes.default.strategies` in `memory.yaml` and `pebble-local.yaml`: without `tofu`, which needs a pin store.
 
 The command picks the server mode and the storage backend: `start`, `node` and `cluster` each store in PebbleDB, whatever `server.mode` and `storage.backend` say. `raft` is not a storage backend.
 
@@ -31,14 +36,14 @@ quicbaasd cluster --config configs/raft-single-node.yaml   # one Raft node
 
 ## Docker Compose files
 
-The files in `configs/docker/` set the node through `QUICBAAS_*` environment variables, except the 3-node file, which mounts `configs/raft-3-node/nodeN.yaml` as `/etc/quicbaas/config.yaml`.
+The files in `configs/docker/` set the node through `QUICBAAS_*` environment variables and turn TLS on. The single-node files read no configuration file. The 3-node file also mounts `configs/raft-3-node/nodeN.yaml` as `/etc/quicbaas/config.yaml`.
 
 | File | Host ports (REST, gRPC) | Notes |
 |---|---|---|
-| `docker-compose.memory.yaml` | 8443, 9443 | `QUICBAAS_STORAGE_BACKEND=memory` |
-| `docker-compose.file-local.yaml` | 8443, 9443 | `file` backend |
-| `docker-compose.pebble-local.yaml` | 8443, 9443 | `pebble` backend |
-| `docker-compose.raft-single-node.yaml` | 8443, 9443; Raft 63000 | Sets `QUICBAAS_STORAGE_BACKEND=raft`, which has no effect |
+| `docker-compose.memory.yaml` | 8443, 9443 | `quicbaasd start`; no named volume, and `QUICBAAS_STORAGE_BACKEND=memory` has no effect |
+| `docker-compose.file-local.yaml` | 8443, 9443 | `quicbaasd start`; `QUICBAAS_STORAGE_BACKEND=file` has no effect |
+| `docker-compose.pebble-local.yaml` | 8443, 9443 | `quicbaasd start` |
+| `docker-compose.raft-single-node.yaml` | 8443, 9443; Raft 63000 | `quicbaasd cluster`; `QUICBAAS_STORAGE_BACKEND=raft` has no effect |
 | `docker-compose.raft-3-node.yaml` | node1 8444, 9444; node2 8445, 9445; node3 8446, 9446 | Three `quicbaasd node` members; needs certificates, see below |
 
 ```bash

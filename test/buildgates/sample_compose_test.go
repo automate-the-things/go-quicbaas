@@ -40,6 +40,8 @@ type sampleNode struct {
 	env     yaml.Node
 	ports   []string
 	mounts  []composeMount
+	about   string // first comment of the file
+	health  yaml.Node
 }
 
 // sampleNodes returns every service of the sample Compose files. Each one is
@@ -62,9 +64,14 @@ func sampleNodes(t *testing.T) []sampleNode {
 				Environment yaml.Node   `yaml:"environment"`
 				Ports       []string    `yaml:"ports"`
 				Volumes     []yaml.Node `yaml:"volumes"`
+				Healthcheck struct {
+					Test yaml.Node `yaml:"test"`
+				} `yaml:"healthcheck"`
 			} `yaml:"services"`
 		}
-		if err := yaml.Unmarshal([]byte(readFile(t, path)), &doc); err != nil {
+		content := readFile(t, path)
+		about, _, _ := strings.Cut(content, "\nservices:")
+		if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
 			t.Fatalf("parse %s: %v", file, err)
 		}
 		if len(doc.Services) == 0 {
@@ -75,7 +82,7 @@ func sampleNodes(t *testing.T) []sampleNode {
 			if svc.Build.Dockerfile != "Dockerfile" {
 				t.Fatalf("%s: service %s is built from %q; this gate knows the entry point of Dockerfile only", file, name, svc.Build.Dockerfile)
 			}
-			node := sampleNode{file: file, name: name, command: svc.Command, env: svc.Environment, ports: svc.Ports}
+			node := sampleNode{file: file, name: name, command: svc.Command, env: svc.Environment, ports: svc.Ports, about: about, health: svc.Healthcheck.Test}
 			for _, v := range svc.Volumes {
 				m, err := parseComposeMount(v)
 				if err != nil {
@@ -270,8 +277,30 @@ func TestSampleThreeNodeComposeFormsOneCluster(t *testing.T) {
 				t.Errorf("%s: QUICBAAS_RAFT_TLS_%s_FILE is %q, which is not a mount of %s", node.name, key, target, file)
 			}
 		}
-		if problems := nodeSettingProblems(node); len(problems) > 0 {
-			t.Errorf("%s: %s", node.name, strings.Join(problems, "; "))
+	}
+}
+
+// TestSampleComposeFilesRunOnSettingsTheContainerHas: a configuration file a
+// node is told to read is mounted, the first comment names the command that
+// runs, and the settings let the node serve.
+func TestSampleComposeFilesRunOnSettingsTheContainerHas(t *testing.T) {
+	imageArgs := dockerfileExec(t, readRepoFile(t, "Dockerfile"), "CMD")
+	for _, node := range sampleNodes(t) {
+		args := composeArgs(node.command)
+		if len(args) == 0 {
+			args = imageArgs
+		}
+		problems := nodeSettingProblems(node)
+		if i := slices.Index(args, "--config"); i >= 0 && i+1 < len(args) {
+			if !slices.ContainsFunc(node.mounts, func(m composeMount) bool { return m.Target == args[i+1] }) {
+				problems = append(problems, fmt.Sprintf("reads %s, which nothing mounts", args[i+1]))
+			}
+		}
+		if len(args) > 0 && !strings.Contains(node.about, "`quicbaasd "+args[0]+"`") {
+			problems = append(problems, fmt.Sprintf("the first comment of the file does not say that it runs `quicbaasd %s`", args[0]))
+		}
+		for _, problem := range problems {
+			t.Errorf("%s: service %s: %s", node.file, node.name, problem)
 		}
 	}
 }
@@ -304,6 +333,9 @@ func nodeSettingProblems(node sampleNode) []string {
 		if m.Type == "volume" && m.Target != "/data" {
 			problems = append(problems, fmt.Sprintf("the volume at %s is not writable for the image's user; mount it at /data", m.Target))
 		}
+	}
+	if !slices.ContainsFunc(composeArgs(node.health), func(arg string) bool { return strings.HasSuffix(arg, "/api/v1/health/live") }) {
+		problems = append(problems, "the health check does not ask the liveness endpoint")
 	}
 	return problems
 }
