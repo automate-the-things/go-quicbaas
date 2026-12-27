@@ -56,6 +56,10 @@ With `--transport embedded` the verbs keep their objects in the store that
 `--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names, else under `embedded` in the
 configured `storage.data_dir`.
 
+The store is refused when its directory belongs to another user or when other
+users can write to it, and when its marker file `.quicbaas-embedded-cli` is a
+link. A refused directory is not changed.
+
 The caller is the operator of the local node, who acts for the system tenant.
 `--tenant` does not change the caller: a verb that names another tenant is
 refused, as a server refuses it.

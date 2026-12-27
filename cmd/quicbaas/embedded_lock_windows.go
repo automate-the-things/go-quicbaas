@@ -32,3 +32,7 @@ func lockEmbeddedMarker(f *os.File) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()),
 		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, beyondContent)
 }
+
+// embeddedDirUnsafe finds no fault on Windows: a FileInfo does not carry the
+// access list that decides who can write to the directory.
+func embeddedDirUnsafe(os.FileInfo) string { return "" }

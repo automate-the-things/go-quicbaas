@@ -15,6 +15,8 @@ package main
 
 import (
 	"context"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -102,12 +104,17 @@ func (e *EmbeddedDataDirRefusedError) Error() string {
 func (e *EmbeddedDataDirRefusedError) Unwrap() error { return e.Cause }
 
 // claimEmbeddedDataDir makes dir the embedded CLI's store, or refuses it. The
-// directory is created if missing. A non-empty directory without the marker
+// directory is created if missing. One that other users can change is refused
+// before anything in it is read or written: what it holds, or comes to hold
+// while it is claimed, may be theirs. A non-empty directory without the marker
 // holds some other store (a server's, say) and is refused; one whose marker
 // names another trust domain is refused; and one another invocation is using
 // (its marker locked) is refused. A directory that is claimed is narrowed to
 // 0700, since it holds the node's CA, admin credential and KMS keys; one that
 // is refused keeps the permissions it had.
+//
+// Every step acts on the directory opened here and on the marker's one
+// descriptor, so the marker that is checked is the one that is locked.
 func claimEmbeddedDataDir(dir string) error {
 	refuse := func(reason string, cause error) error {
 		return &EmbeddedDataDirRefusedError{Dir: dir, Reason: reason, Cause: cause}
@@ -115,42 +122,134 @@ func claimEmbeddedDataDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return refuse("create", err)
 	}
-	marker := filepath.Join(dir, embeddedDataDirMarker)
-	content, err := os.ReadFile(marker)
-	switch {
-	case err == nil:
-		if string(content) != embeddedCLITrustDomain {
-			return refuse("its store was issued under trust domain "+strconv.Quote(string(content)), nil)
-		}
-	case os.IsNotExist(err):
-		entries, readErr := os.ReadDir(dir)
-		if readErr != nil {
-			return refuse("read", readErr)
-		}
-		if len(entries) > 0 {
-			return refuse("it holds data that is not an embedded CLI store", nil)
-		}
-		if err := os.WriteFile(marker, []byte(embeddedCLITrustDomain), 0o600); err != nil {
-			return refuse("mark", err)
-		}
-	default:
-		return refuse("read marker", err)
-	}
-	f, err := os.OpenFile(marker, os.O_RDWR, 0o600)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return refuse("open marker", err)
+		return refuse("open", err)
 	}
-	if err := lockEmbeddedMarker(f); err != nil {
+	defer func() { _ = root.Close() }()
+	info, err := root.Stat(".")
+	if err != nil {
+		return refuse("read", err)
+	}
+	if reason := embeddedDirUnsafe(info); reason != "" {
+		return refuse(reason, nil)
+	}
+	f, reason, err := openEmbeddedMarker(root)
+	if reason != "" {
+		return refuse(reason, err)
+	}
+	if reason, err := claimEmbeddedMarker(root, f); reason != "" {
 		_ = f.Close()
-		return refuse("another invocation is using it", err)
+		return refuse(reason, err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := root.Chmod(".", 0o700); err != nil {
 		_ = f.Close()
 		return refuse("restrict permissions", err)
+	}
+	// The node opens its store by name, so the name must still lead here.
+	if named, err := os.Stat(dir); err != nil || !os.SameFile(named, info) {
+		_ = f.Close()
+		return refuse("it was replaced while it was claimed", err)
 	}
 	releaseEmbeddedDataDir()
 	embeddedDataDirLock = f
 	return nil
+}
+
+// openEmbeddedMarker opens the marker in root, creating it when root is empty.
+// An existing marker is opened only when it is a regular file, never through a
+// link, and is never truncated. A non-empty reason says why it was not opened.
+func openEmbeddedMarker(root *os.Root) (f *os.File, reason string, err error) {
+	_, err = root.Lstat(embeddedDataDirMarker)
+	if os.IsNotExist(err) {
+		others, readErr := embeddedDirHoldsOthers(root)
+		if readErr != nil {
+			return nil, "read", readErr
+		}
+		if others {
+			return nil, embeddedDirForeign, nil
+		}
+		f, err = root.OpenFile(embeddedDataDirMarker, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			return f, "", nil
+		}
+		if !os.IsExist(err) {
+			return nil, "mark", err
+		}
+		// Another invocation created it first; the lock decides between them.
+	}
+	entry, err := root.Lstat(embeddedDataDirMarker)
+	if err != nil {
+		return nil, "read marker", err
+	}
+	if !entry.Mode().IsRegular() {
+		return nil, "its marker " + embeddedDataDirMarker + " is not a regular file", nil
+	}
+	f, err = root.OpenFile(embeddedDataDirMarker, os.O_RDWR, 0)
+	if err != nil {
+		return nil, "open marker", err
+	}
+	return f, "", nil
+}
+
+// claimEmbeddedMarker locks the open marker f, then checks its content through
+// f, writing the trust domain into one that was just created. A non-empty
+// reason says why the store is refused.
+func claimEmbeddedMarker(root *os.Root, f *os.File) (reason string, err error) {
+	if err := lockEmbeddedMarker(f); err != nil {
+		return "another invocation is using it", err
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		return "read marker", err
+	}
+	if entry, err := root.Lstat(embeddedDataDirMarker); err != nil || !os.SameFile(entry, opened) {
+		return "its marker was replaced while it was claimed", err
+	}
+	content, err := io.ReadAll(io.LimitReader(f, embeddedMarkerReadLimit))
+	if err != nil {
+		return "read marker", err
+	}
+	switch string(content) {
+	case embeddedCLITrustDomain:
+		return "", nil
+	case "":
+		// Just created, or by an invocation that ended before it wrote.
+		others, err := embeddedDirHoldsOthers(root)
+		if err != nil {
+			return "read", err
+		}
+		if others {
+			return embeddedDirForeign, nil
+		}
+		if _, err := f.WriteAt([]byte(embeddedCLITrustDomain), 0); err != nil {
+			return "mark", err
+		}
+		return "", nil
+	default:
+		return "its store was issued under trust domain " + strconv.Quote(string(content)), nil
+	}
+}
+
+// embeddedDirForeign is the reason a directory with other data is refused.
+const embeddedDirForeign = "it holds data that is not an embedded CLI store"
+
+// embeddedMarkerReadLimit bounds what is read of a marker: the longest domain
+// name, and more than embeddedCLITrustDomain.
+const embeddedMarkerReadLimit = 256
+
+// embeddedDirHoldsOthers reports whether root holds anything but the marker.
+func embeddedDirHoldsOthers(root *os.Root) (bool, error) {
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.Name() != embeddedDataDirMarker {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // releaseEmbeddedDataDir drops the running invocation's store lock.
