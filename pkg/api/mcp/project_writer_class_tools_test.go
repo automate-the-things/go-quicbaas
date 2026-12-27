@@ -23,6 +23,7 @@ import (
 
 	qrdbmcp "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	qrdbapimodule "github.com/jeremyhahn/go-qrdb/pkg/apimodule"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -70,6 +71,27 @@ func projectNode(t *testing.T, svc service.ProjectService) *mcpserver.MCPServer 
 	return qrdbmcp.NewServer(nil, nil, "", qrdbmcp.WithServiceModules([]qrdbapimodule.ServiceModule{module})).MCPServer()
 }
 
+// callProjectTool calls the tool derived from the project method over node's
+// served endpoint, as a caller of tenantID.
+func callProjectTool(t *testing.T, node *mcpserver.MCPServer, tenantID, method string, args map[string]any) *mcpgo.CallToolResult {
+	t.Helper()
+	request, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": projectToolPrefix + method, "arguments": args},
+	})
+	require.NoError(t, err, method)
+	raw, err := json.Marshal(node.HandleMessage(tenantctx.WithTenant(context.Background(), tenantID), request))
+	require.NoError(t, err, method)
+	var answer struct {
+		Result *json.RawMessage `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &answer), method)
+	require.NotNil(t, answer.Result, "%s: %s", method, raw)
+	result, err := mcpgo.ParseCallToolResult(answer.Result)
+	require.NoError(t, err, "%s: %s", method, raw)
+	return result
+}
+
 // TestDerivedProjectTools_WriterClass: the derived project tools return the
 // class that manages the project and, for a controller, its owner.
 func TestDerivedProjectTools_WriterClass(t *testing.T) {
@@ -80,29 +102,16 @@ func TestDerivedProjectTools_WriterClass(t *testing.T) {
 
 	call := func(method string, args map[string]any) writerClassToolResult {
 		t.Helper()
-		request, err := json.Marshal(map[string]any{
-			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-			"params": map[string]any{"name": projectToolPrefix + method, "arguments": args},
-		})
-		require.NoError(t, err, method)
-		raw, err := json.Marshal(node.HandleMessage(ctx, request))
-		require.NoError(t, err, method)
-		var answer struct {
-			Result struct {
-				IsError bool `json:"isError"`
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"result"`
-		}
-		require.NoError(t, json.Unmarshal(raw, &answer), method)
-		require.False(t, answer.Result.IsError, "%s: %s", method, raw)
-		require.Len(t, answer.Result.Content, 1, "%s: %s", method, raw)
+		result := callProjectTool(t, node, "t1", method, args)
+		require.False(t, result.IsError, "%s: %+v", method, result)
+		require.Len(t, result.Content, 1, "%s: %+v", method, result)
+		content, ok := mcpgo.AsTextContent(result.Content[0])
+		require.True(t, ok, "%s: %+v", method, result)
 		// protojson varies the insignificant whitespace between builds.
 		var text bytes.Buffer
-		require.NoError(t, json.Compact(&text, []byte(answer.Result.Content[0].Text)), "%s: %s", method, raw)
+		require.NoError(t, json.Compact(&text, []byte(content.Text)), "%s: %s", method, content.Text)
 		var out writerClassToolResult
-		require.NoError(t, json.Unmarshal(text.Bytes(), &out), "%s: %s", method, raw)
+		require.NoError(t, json.Unmarshal(text.Bytes(), &out), "%s: %s", method, content.Text)
 		return out
 	}
 

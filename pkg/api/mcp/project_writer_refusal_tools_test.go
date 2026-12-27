@@ -13,10 +13,11 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package mcp
+package mcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -53,40 +54,34 @@ func storedDescriptorProject(t *testing.T, store orchestration.ProjectStore) *or
 	return p
 }
 
-// TestProjectTools_WriterRefusalIsAConflict: the project tools write as class
-// api, so a write to a project a descriptor manages is a tool error with the
-// conflict code that names the project and the class that manages it. A refused
-// delete re-stamps the update time; nothing else changes.
+// TestProjectTools_WriterRefusalIsAConflict: the derived project
+// tools write as class api, so a write to a project a descriptor manages is a
+// tool error with the conflict code that names the project and the class that
+// manages it. A refused delete re-stamps the update time; nothing else changes.
 func TestProjectTools_WriterRefusalIsAConflict(t *testing.T) {
-	type execute func(*ToolRegistry, context.Context, string, map[string]interface{}) (interface{}, error)
 	cases := []struct {
-		tool    string
-		execute execute
-		args    map[string]interface{}
+		method string
+		args   map[string]any
 		// settled is true where the refused call stamps a new update time.
 		settled bool
 	}{
-		{"project_update", (*ToolRegistry).executeProjectTool,
-			map[string]interface{}{"tenant_id": "tenant-1", "project_id": "p1", "description": "by api"}, false},
-		{"project_delete", (*ToolRegistry).executeProjectTool,
-			map[string]interface{}{"tenant_id": "tenant-1", "project_id": "p1"}, true},
-		{"project_grant_fleet_node", (*ToolRegistry).executeFleetAdminTool,
-			map[string]interface{}{"tenant_id": "tenant-1", "project_id": "p1", "node_id": "node-1", "role": "worker"}, false},
-		{"project_revoke_fleet_node", (*ToolRegistry).executeFleetAdminTool,
-			map[string]interface{}{"tenant_id": "tenant-1", "project_id": "p1", "node_id": "node-1"}, false},
+		{"UpdateProject",
+			map[string]any{"tenant_id": "tenant-1", "project_id": "p1", "description": "by api"}, false},
+		{"DeleteProject",
+			map[string]any{"tenant_id": "tenant-1", "project_id": "p1"}, true},
+		{"GrantFleetNodeRole",
+			map[string]any{"tenant_id": "tenant-1", "project_id": "p1", "node_id": "node-1", "role": "worker"}, false},
+		{"RevokeFleetNodeRole",
+			map[string]any{"tenant_id": "tenant-1", "project_id": "p1", "node_id": "node-1"}, false},
 	}
 	for _, tc := range cases {
-		t.Run(tc.tool, func(t *testing.T) {
+		t.Run(tc.method, func(t *testing.T) {
 			store := descriptorProjectStore(t)
-			reg := newProjectAdminRegistry(t, service.NewProjectService(store), nil)
 			before := storedDescriptorProject(t, store)
 
-			_, err := tc.execute(reg, context.Background(), tc.tool, tc.args)
-			require.Error(t, err)
-			result := ToolErrorResult(nil, tc.tool, err)
+			result := callProjectTool(t, projectNode(t, service.NewProjectService(store)), "tenant-1", tc.method, tc.args)
 
 			require.True(t, result.IsError)
-			require.Equal(t, mcptransport.ToolError{Code: mcptransport.MCPResourceConflict}, result.StructuredContent)
 			require.Len(t, result.Content, 1)
 			text, ok := mcpgo.AsTextContent(result.Content[0])
 			require.True(t, ok)
@@ -99,6 +94,15 @@ func TestProjectTools_WriterRefusalIsAConflict(t *testing.T) {
 				after.UpdatedAt = before.UpdatedAt
 			}
 			require.Equal(t, before, after)
+
+			// A derived tool nests its typed error under "error".
+			raw, err := json.Marshal(result.StructuredContent)
+			require.NoError(t, err)
+			var structured struct {
+				Error mcptransport.ToolError `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &structured), "%s", raw)
+			require.Equal(t, mcptransport.ToolError{Code: mcptransport.MCPResourceConflict}, structured.Error, "%s", raw)
 		})
 	}
 }
