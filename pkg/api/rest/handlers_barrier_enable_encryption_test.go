@@ -158,6 +158,66 @@ func TestHandleBarrierEnableEncryption_DefaultsApplied(t *testing.T) {
 	}
 }
 
+// TestBarrierEnableEncryption_MigrationValues sends the mechanism and the
+// availability of a migration through each of the three routes to a service
+// that checks them as go-qrdb does: the library's own values start the
+// migration, any other value is refused.
+func TestBarrierEnableEncryption_MigrationValues(t *testing.T) {
+	routes := []struct {
+		name     string
+		path     string
+		strategy string
+		wantOK   int
+	}{
+		{"system", "/api/v1/barrier/enable-encryption", "target_strategy", http.StatusNoContent},
+		{"tenant", "/api/v1/tenants/acme/barrier/enable-encryption", "target_strategy", http.StatusNoContent},
+		{"wire", "/v1/barrier/enable-encryption", "strategy", http.StatusOK},
+	}
+	values := []struct {
+		mechanism    string
+		availability string
+		accepted     bool
+	}{
+		{string(qrdbsdk.MechanismSwap), string(qrdbsdk.AvailabilityOnline), true},
+		{string(qrdbsdk.MechanismInPlace), string(qrdbsdk.AvailabilityQuiesced), true},
+		{"copy", string(qrdbsdk.AvailabilityOnline), false},
+		{"inplace", string(qrdbsdk.AvailabilityOnline), false},
+		{string(qrdbsdk.MechanismSwap), "offline", false},
+	}
+	for _, route := range routes {
+		for _, v := range values {
+			t.Run(route.name+"/"+v.mechanism+"/"+v.availability, func(t *testing.T) {
+				started := false
+				s, _ := wireServer(t, &fakeBarrierService{
+					enableEncryptionFn: func(_ context.Context, _ string, opts qrdbsdk.MigrationOptions) error {
+						if err := opts.Validate(); err != nil {
+							return err
+						}
+						started = true
+						return nil
+					},
+				})
+				body := `{"` + route.strategy + `":"passphrase","passphrase":"eA==","mechanism":"` +
+					v.mechanism + `","availability":"` + v.availability + `"}`
+				r := httptest.NewRequest(http.MethodPost, route.path, strings.NewReader(body))
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				asCaller(s, wireCaller).ServeHTTP(w, r)
+
+				if started != v.accepted {
+					t.Errorf("migration started = %v, want %v", started, v.accepted)
+				}
+				if v.accepted && w.Code != route.wantOK {
+					t.Errorf("status = %d, want %d (body=%s)", w.Code, route.wantOK, w.Body.String())
+				}
+				if !v.accepted && w.Code < http.StatusBadRequest {
+					t.Errorf("status = %d, want an error answer (body=%s)", w.Code, w.Body.String())
+				}
+			})
+		}
+	}
+}
+
 // TestHandleBarrierEnableEncryption_ServiceError asserts a generic service error
 // results in a 5xx response.
 func TestHandleBarrierEnableEncryption_ServiceError(t *testing.T) {

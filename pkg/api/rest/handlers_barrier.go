@@ -108,7 +108,7 @@ type barrierEnableEncryptionRequest struct {
 	TargetStrategy string `json:"target_strategy"`
 
 	// Mechanism selects the physical re-encryption approach ("swap" or
-	// "inplace"). Defaults to "swap" when empty.
+	// "in-place"). Defaults to "swap" when empty.
 	Mechanism string `json:"mechanism,omitempty"`
 
 	// Availability controls write availability during migration ("online"
