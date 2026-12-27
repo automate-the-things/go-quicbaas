@@ -17,16 +17,13 @@ package helpers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
-	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"google.golang.org/grpc/credentials"
 
 	"github.com/jeremyhahn/go-quicbaas/test/integration/dataplane"
@@ -39,10 +36,10 @@ const dataPlanePrincipalName = "data-plane"
 var dataPlaneAuth = newPrincipalRegistry(dataPlanePrincipalName, enrollDataPlanePrincipal, loginWithPIVCA)
 
 // AuthDataPlane returns a bearer for the data-plane principal of the cluster
-// at baseURL: a user of a tenant provisioned for this suite process whose only
-// role grants dataplane.Permissions. Data-plane RPCs and routes refuse a
-// caller with no bearer, so every suite that reads or writes entities acts as
-// this principal.
+// at baseURL: a user of a tenant provisioned for this suite process, holding
+// that tenant's built-in Operator role. The role holds dataplane.Permissions,
+// and more. Data-plane RPCs and routes refuse a caller with no bearer, so
+// every suite that reads or writes entities acts as this principal.
 func AuthDataPlane(t *testing.T, baseURL string) string {
 	t.Helper()
 	return dataPlaneAuth.mustBearer(t, baseURL)
@@ -95,9 +92,8 @@ func NewDataPlaneHTTPClient(t *testing.T, timeout time.Duration) *http.Client {
 }
 
 // enrollDataPlanePrincipal has the system admin provision a tenant for this
-// suite process (ProvisionTenant); the tenant's own admin then creates a role
-// in it holding exactly dataplane.Permissions and a PIV user bound to that
-// role.
+// suite process (ProvisionTenant); the tenant's own admin then creates a PIV
+// user in it (enrollDataPlaneUser).
 // The tenant is unique per process so suite packages running against one
 // cluster never share or collide on a principal.
 func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
@@ -106,21 +102,15 @@ func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPri
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "system admin login", Cause: err}
 	}
 
-	// The system admin only provisions the tenant. The role and the user are the
-	// tenant admin's to create: roles:create and users:create are decided in the
-	// caller's own tenant.
+	// The system admin only provisions the tenant. The user is the tenant
+	// admin's to create: users:create is decided in the caller's own tenant.
 	tenantID := dataplane.TenantPrefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "provision tenant", TenantID: tenantID, Cause: err}
 	}
 
-	roleID, err := ensureDataPlaneRole(ctx, baseURL, tenantID, tenant.AdminBearer)
-	if err != nil {
-		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "create role", TenantID: tenantID, Cause: err}
-	}
-
-	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantAdminPrincipal, roleID, tenant.AdminBearer)
+	certPEM, keyPEM, err := enrollDataPlaneUser(ctx, baseURL, tenantID, tenant.AdminBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}
@@ -128,71 +118,13 @@ func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPri
 	return &enrolledPrincipal{tenantID: tenantID, certPEM: certPEM, keyPEM: keyPEM}, nil
 }
 
-// DataPlaneRoleMismatchError reports that the role id the data-plane
-// principal needs already names a role that is not the data-plane role of its
-// tenant, so reusing it would bind the principal to the wrong grant.
-type DataPlaneRoleMismatchError struct {
-	// RoleID is the id that already exists.
-	RoleID string
-
-	// TenantID is the tenant the role was wanted in.
-	TenantID string
-
-	// OwnerTenantID is the tenant the existing role belongs to.
-	OwnerTenantID string
-
-	// Permissions are the existing role's permissions.
-	Permissions []string
-}
-
-func (e *DataPlaneRoleMismatchError) Error() string {
-	return "role " + e.RoleID + " already exists in tenant " + e.OwnerTenantID +
-		" with permissions [" + strings.Join(e.Permissions, " ") + "], want tenant " +
-		e.TenantID + " with [" + strings.Join(dataplane.Permissions, " ") + "]"
-}
-
-// ensureDataPlaneRole creates the data-plane role in tenantID and returns its
-// id. A 409 means the id is already claimed: the existing role is reused when
-// it is this tenant's role holding exactly dataplane.Permissions (an earlier
-// attempt that created it before failing a later step), and refused otherwise.
-// adminBearer, the tenant's own admin, creates the role and reads an existing
-// one: a tenant's roles are written and read from inside it.
-func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, adminBearer string) (string, error) {
-	roleID := dataplane.TenantRoleID(tenantID)
-	role := map[string]interface{}{
-		"id":          roleID,
-		"name":        dataplane.RoleID,
-		"permissions": dataplane.Permissions,
-	}
-	rolesURL := baseURL + "/api/v1/tenants/" + tenantID + "/roles"
-	_, err := postJSON(ctx, rolesURL, adminBearer, role)
-	var status *AuthBadStatusError
-	if err == nil || !errors.As(err, &status) || status.Status != http.StatusConflict {
-		return roleID, err
-	}
-
-	body, gerr := getJSON(ctx, rolesURL+"/"+url.PathEscape(roleID), adminBearer)
-	if gerr != nil {
-		return "", errors.Join(err, gerr)
-	}
-	var existing struct {
-		TenantID    string   `json:"tenant_id"`
-		Permissions []string `json:"permissions"`
-	}
-	if uerr := json.Unmarshal(body, &existing); uerr != nil {
-		return "", &AuthError{Op: "decode role", URL: rolesURL + "/" + roleID, Cause: uerr}
-	}
-	want := slices.Clone(dataplane.Permissions)
-	got := slices.Clone(existing.Permissions)
-	slices.Sort(want)
-	slices.Sort(got)
-	if existing.TenantID != tenantID || !slices.Equal(got, want) {
-		return "", &DataPlaneRoleMismatchError{
-			RoleID:        roleID,
-			TenantID:      tenantID,
-			OwnerTenantID: existing.TenantID,
-			Permissions:   existing.Permissions,
-		}
-	}
-	return roleID, nil
+// enrollDataPlaneUser has the admin of tenantID create a PIV user in it holding
+// go-qrdb's built-in Operator role, and returns the user's certificate and key.
+// The admin holds none of dataplane.Permissions, so go-qrdb refuses it a custom
+// role that carries them; a built-in role it may assign. The tenant is fresh,
+// so its Operator role carries the identifier go-qrdb seeds it under.
+func enrollDataPlaneUser(ctx context.Context, baseURL, tenantID, adminBearer string) (certPEM, keyPEM []byte, err error) {
+	operatorRoleID := qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator)
+	_, certPEM, keyPEM, err = enrollTenantPIVUser(ctx, baseURL, tenantID, tenantAdminPrincipal, operatorRoleID, adminBearer)
+	return certPEM, keyPEM, err
 }
