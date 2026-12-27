@@ -897,6 +897,8 @@ curl -X PUT https://quicbaas:8080/api/v1/objects/tenant-acme/public/readme.txt \
 - The CLI's persistent embedded store is always encrypted, whatever the
   configuration says (`encryptingStore` in `pkg/catalog/encrypting_store.go`).
   There the encryption metadata precedes the ciphertext in the stored object.
+  This format serves the embedded store on disk only, and is replaced when
+  objects are stored through go-qrdb.
   See [cli.md](cli.md#embedded-store).
 
 #### In-Transit Encryption
