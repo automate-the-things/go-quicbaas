@@ -545,6 +545,17 @@ func TestHTTPTransport_OpenInboundDecodesEnvelope(t *testing.T) {
 	}
 }
 
+// TestHTTPTransport_OpenInboundRelaysMessagesOnly: a PUT to another path is
+// not delivered, even when its body is an envelope.
+func TestHTTPTransport_OpenInboundRelaysMessagesOnly(t *testing.T) {
+	other := wsRequestFrame(t, "PUT", "/api/v1/call/signal", envelopeJSON(t, testEnvelope("call")))
+	message := wsRequestFrame(t, "PUT", "/api/v1/message", envelopeJSON(t, testEnvelope("payload")))
+	env, ok := firstInbound(t, trustingTransport(t, newWSServer(t, other, message)))
+	if ok && string(env.Content) != "payload" {
+		t.Fatalf("content = %q, want the message only", env.Content)
+	}
+}
+
 // TestHTTPTransport_OpenInbound_DialError surfaces a transport error when
 // the handshake cannot be completed.
 func TestHTTPTransport_OpenInbound_DialError(t *testing.T) {
@@ -722,6 +733,12 @@ func TestEnvelopeFromWSFrame_Filters(t *testing.T) {
 	getFrame := &signalws.WebSocketMessage{Request: &signalws.WebSocketRequest{Verb: "GET", Path: "/x"}}
 	if _, ok, err := envelopeFromWSFrame(getFrame); ok || err != nil {
 		t.Fatalf("non-PUT verb should be rejected, err = %v", err)
+	}
+	for _, path := range []string{"/api/v1/call/signal", "/api/v1/message/", ""} {
+		frame := &signalws.WebSocketMessage{Request: &signalws.WebSocketRequest{Verb: "PUT", Path: path, Body: "not base64!"}}
+		if _, ok, err := envelopeFromWSFrame(frame); ok || err != nil {
+			t.Fatalf("PUT %q should be ignored, err = %v", path, err)
+		}
 	}
 	putFrame := &signalws.WebSocketMessage{Request: &signalws.WebSocketRequest{
 		ID:   7,

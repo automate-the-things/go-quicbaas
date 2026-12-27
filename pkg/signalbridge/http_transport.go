@@ -361,7 +361,7 @@ func (h *HTTPTransport) drainInbound(ctx context.Context, conn *websocket.Conn, 
 				continue
 			}
 		}
-		// Only relay request frames targeting /api/v1/message — those carry
+		// Only relay request frames targeting inboundMessagePath — those carry
 		// inbound user-to-user messages. Response/other frames pass through
 		// the manager layer in go-signal and are irrelevant to the bot.
 		env, ok, err := envelopeFromWSFrame(msg)
@@ -379,6 +379,10 @@ func (h *HTTPTransport) drainInbound(ctx context.Context, conn *websocket.Conn, 
 	}
 }
 
+// inboundMessagePath is where the server PUTs an inbound envelope (see
+// go-signal's buildDeliveryMessage).
+const inboundMessagePath = "/api/v1/message"
+
 // envelopeFromWSFrame decodes the envelope an inbound message delivery
 // carries: the server sends it as base64 encoded JSON. The result is false
 // when the frame isn't a delivery (e.g. pings, responses, admin frames), and
@@ -389,11 +393,9 @@ func envelopeFromWSFrame(msg *signalws.WebSocketMessage) (InboundEnvelope, bool,
 	if msg == nil || msg.Request == nil {
 		return InboundEnvelope{}, false, nil
 	}
-	// Signal-Server delivers inbound envelopes via PUT /api/v1/message
-	// (see go-signal's WebSocketConnection.Send handler). We only care
-	// about those; everything else (ping, keep-alive, delivery receipts)
-	// is protocol overhead handled by the client/server themselves.
-	if msg.Request.Verb != http.MethodPut {
+	// We only care about message deliveries; everything else (ping,
+	// keep-alive, call signals) is not for the bot.
+	if msg.Request.Verb != http.MethodPut || msg.Request.Path != inboundMessagePath {
 		return InboundEnvelope{}, false, nil
 	}
 	// UnmarshalFrame gives the body as base64 for both frame formats.
