@@ -409,6 +409,86 @@ func TestListProvidersReportsTheOverriddenDefault(t *testing.T) {
 	}
 }
 
+// newEnabledAndDisabledService returns a service with the enabled provider
+// "ollama" and the provider "npu", which SetProviderStatus has disabled.
+func newEnabledAndDisabledService(t *testing.T) *embeddingService {
+	t.Helper()
+
+	svc, mgr, _ := newRoutingService(t, map[string]*routedProvider{
+		"ollama": {name: "ollama", dimensions: 768},
+		"npu":    {name: "npu", dimensions: 384},
+	})
+	mgr.getStatsFunc = func() interfaces.EmbeddingStats {
+		return interfaces.EmbeddingStats{DefaultProvider: "ollama", ProviderNames: []string{"ollama", "npu"}}
+	}
+	if _, err := svc.SetProviderStatus(context.Background(), &SetProviderStatusRequest{Name: "npu", Enabled: false}); err != nil {
+		t.Fatalf("SetProviderStatus: %v", err)
+	}
+	return svc
+}
+
+// requireProviderState checks the status and the reason of one reported provider.
+func requireProviderState(t *testing.T, info *ProviderInfo, status EmbeddingStatus, reason string) {
+	t.Helper()
+
+	if info.Status != status {
+		t.Errorf("%s: Status = %q, want %q", info.Name, info.Status, status)
+	}
+	if info.LastError != reason {
+		t.Errorf("%s: LastError = %q, want %q", info.Name, info.LastError, reason)
+	}
+}
+
+func TestListProvidersReportsADisabledProviderAsUnavailable(t *testing.T) {
+	svc := newEnabledAndDisabledService(t)
+	ctx := context.Background()
+
+	all, err := svc.ListProviders(ctx, &ListProvidersRequest{IncludeUnavailable: true})
+	if err != nil {
+		t.Fatalf("ListProviders: %v", err)
+	}
+	if len(all.Providers) != 2 {
+		t.Fatalf("providers = %d, want 2", len(all.Providers))
+	}
+	requireProviderState(t, all.Providers[0], EmbeddingStatusAvailable, "")
+	requireProviderState(t, all.Providers[1], EmbeddingStatusUnavailable, "disabled")
+	if all.Providers[1].Dimensions != 384 {
+		t.Errorf("Dimensions = %d, want 384: a disabled provider keeps its description", all.Providers[1].Dimensions)
+	}
+
+	// A list without the unavailable providers holds the enabled one only.
+	available, err := svc.ListProviders(ctx, &ListProvidersRequest{})
+	if err != nil {
+		t.Fatalf("ListProviders: %v", err)
+	}
+	if len(available.Providers) != 1 || available.Providers[0].Name != "ollama" {
+		t.Fatalf("available providers = %+v, want ollama only", available.Providers)
+	}
+	requireProviderState(t, available.Providers[0], EmbeddingStatusAvailable, "")
+}
+
+func TestGetProviderInfoReportsADisabledProviderAsUnavailable(t *testing.T) {
+	svc := newEnabledAndDisabledService(t)
+	ctx := context.Background()
+
+	info := func(name EmbeddingProvider) *ProviderInfo {
+		t.Helper()
+		resp, err := svc.GetProviderInfo(ctx, &GetProviderInfoRequest{Provider: name})
+		if err != nil {
+			t.Fatalf("GetProviderInfo(%s): %v", name, err)
+		}
+		return resp.Info
+	}
+
+	requireProviderState(t, info("ollama"), EmbeddingStatusAvailable, "")
+	requireProviderState(t, info("npu"), EmbeddingStatusUnavailable, "disabled")
+
+	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{Name: "npu", Enabled: true}); err != nil {
+		t.Fatalf("SetProviderStatus: %v", err)
+	}
+	requireProviderState(t, info("npu"), EmbeddingStatusAvailable, "")
+}
+
 // TestRoutingIsConcurrencySafe runs the routed path against the race detector,
 // since the default override is read on every embed call.
 func TestRoutingIsConcurrencySafe(t *testing.T) {

@@ -418,6 +418,11 @@ name no provider are unaffected and keep using the default.
 Disabling a provider also refuses making it the default, since it would be
 excluded from routing the moment it was selected.
 
+A disabled provider is reported with the status `unavailable` and the last error
+`disabled`. The provider list leaves it out unless the request sets
+`include_unavailable`; the provider info always answers. Enabling it again
+reports it as `available`.
+
 **Disabling the configured default works too.** Unnamed requests route through
 the manager's cached default path, which names no provider, so the disabled check
 has to resolve that name explicitly — otherwise disabling the provider that is
