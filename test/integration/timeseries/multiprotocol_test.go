@@ -672,11 +672,12 @@ func (e *embeddedTimeseriesProtocol) SetRetentionPolicy(ctx context.Context, met
 // REST Protocol Implementation
 // =============================================================================
 
-// restTimeseriesProtocol acts as the tenant operator (client) on every route
-// but DELETE /api/v1/timeseries/series: that route requires
-// timeseries:delete_series, which go-qrdb's Operator role does not hold and
-// quicbaas grants to the tenant Admin, so it goes out as the tenant admin
-// (adminClient).
+// restTimeseriesProtocol sends each request as a principal that holds its
+// route's permission. go-qrdb's Operator role holds timeseries:write_batch, so
+// client writes a batch as the tenant operator. The operator does not hold
+// write_point, rich_query, delete_series, get_retention, set_retention or
+// list_metrics, which quicbaas grants to the tenant Admin (registerRoleGrants),
+// so every other request goes out as the tenant admin (adminClient).
 type restTimeseriesProtocol struct {
 	endpoint    string
 	client      *http.Client
@@ -721,7 +722,7 @@ func (r *restTimeseriesProtocol) WritePoint(ctx context.Context, metric string, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := r.client.Do(req)
+	resp, err := r.adminClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -802,7 +803,7 @@ func (r *restTimeseriesProtocol) Query(ctx context.Context, metric string, start
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := r.client.Do(req)
+	resp, err := r.adminClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -869,7 +870,7 @@ func (r *restTimeseriesProtocol) ListMetrics(ctx context.Context, prefix string)
 		return nil, err
 	}
 
-	resp, err := r.client.Do(req)
+	resp, err := r.adminClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -902,7 +903,7 @@ func (r *restTimeseriesProtocol) GetRetentionPolicy(ctx context.Context, metric 
 		return nil, err
 	}
 
-	resp, err := r.client.Do(req)
+	resp, err := r.adminClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -964,7 +965,7 @@ func (r *restTimeseriesProtocol) SetRetentionPolicy(ctx context.Context, metric 
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := r.client.Do(req)
+	resp, err := r.adminClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -983,9 +984,9 @@ func (r *restTimeseriesProtocol) SetRetentionPolicy(ctx context.Context, metric 
 // =============================================================================
 
 // grpcTimeseriesProtocol sends each RPC as a principal that holds its
-// permission. go-qrdb's Operator role holds timeseries:write_batch and
-// timeseries:query but not write_point, delete_series, get_retention,
-// set_retention or list_metrics, which quicbaas grants to the tenant Admin
+// permission. go-qrdb's Operator role holds timeseries:write_batch but not
+// write_point, delete_series, get_retention, set_retention, list_metrics or
+// the rich_query TSQuery asks for, which quicbaas grants to the tenant Admin
 // (registerRoleGrants), so client acts as the tenant operator and adminClient
 // as the tenant admin.
 type grpcTimeseriesProtocol struct {
@@ -1067,7 +1068,7 @@ func (g *grpcTimeseriesProtocol) Query(ctx context.Context, metric string, start
 		Aggregation: aggregation,
 	}
 
-	resp, err := g.client.TSQuery(ctx, req)
+	resp, err := g.adminClient.TSQuery(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -1238,7 +1239,7 @@ func (u *unixSocketTimeseriesProtocol) Query(ctx context.Context, metric string,
 		Aggregation: aggregation,
 	}
 
-	resp, err := u.client.TSQuery(ctx, req)
+	resp, err := u.adminClient.TSQuery(ctx, req)
 	if err != nil {
 		return nil, err
 	}

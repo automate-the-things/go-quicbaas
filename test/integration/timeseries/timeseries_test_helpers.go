@@ -30,13 +30,14 @@ import (
 )
 
 // requireTimeseriesAvailableREST probes the timeseries service via the REST API
-// by issuing a lightweight list-metrics request. Fatals if the service is not available.
+// by issuing a lightweight list-metrics request as the tenant admin, who holds
+// timeseries:list_metrics. Fatals if the service is not available.
 func requireTimeseriesAvailableREST(t *testing.T) {
 	t.Helper()
 
 	endpoints := helpers.GetRESTEndpoints()
 	endpoint := endpoints[0]
-	probeClient := helpers.NewTenantOperatorHTTPClient(t, 15*time.Second)
+	probeClient := helpers.NewTenantHTTPClient(t, 15*time.Second)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

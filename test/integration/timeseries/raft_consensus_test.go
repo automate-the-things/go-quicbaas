@@ -102,8 +102,14 @@ type NodeInfo struct {
 }
 
 // httpClient returns an HTTP client with appropriate timeout that acts as the
-// tenant operator.
+// tenant admin, who holds timeseries:write_point and timeseries:rich_query.
 func httpClient(ctx context.Context) (*http.Client, error) {
+	return helpers.TenantHTTPClient(ctx, 30*time.Second)
+}
+
+// batchHTTPClient is httpClient acting as the tenant operator, who holds
+// timeseries:write_batch.
+func batchHTTPClient(ctx context.Context) (*http.Client, error) {
 	return helpers.TenantOperatorHTTPClient(ctx, 30*time.Second)
 }
 
@@ -160,7 +166,7 @@ func writeBatchREST(ctx context.Context, endpoint string, batch WriteBatchReques
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client, err := httpClient(ctx)
+	client, err := batchHTTPClient(ctx)
 	if err != nil {
 		return nil, err
 	}
