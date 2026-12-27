@@ -1,6 +1,6 @@
 # Agent Fleet — Placement, Drift and Actuation (design note)
 
-> **Status: DESIGN** · Last verified: 2026-12-10
+> **Status: DESIGN** · Last verified: 2026-12-27
 > The design for SPEC row `declarative-placement` (go-quicbaas#28, row issue
 > #1681), built by salvaging the archived wp13 placement and wp14 actuation
 > work (go-quicbaas#761) onto today's fleet code. P0 to P4 (the spec, its
@@ -26,6 +26,7 @@ A `PlacementSpec` places a workload class onto **hosts**:
 | `role` | What it places (see [classes](#actuation)); the archive's `workload_class` |
 | `hosts` | The admissible hosts; empty means any host that passes the capability check |
 | `required_capabilities` | All must be present on a host. A hard match, never a score |
+| `profile` | An optional `FleetJobProfile` for the role. It is stored and validated; admission does not read it |
 | `actuate` | False: report drift only. True: the actuator may move work |
 | `generation` | Orders edits. A put that read generation N writes N+1 by compare-and-swap, so two racing edits cannot lose one silently. A withdraw leaves a tombstone, so a recreated spec continues the name's generations and never matches an old client's edit or an old grant |
 
@@ -66,7 +67,7 @@ an override.
 
 ## Roles, counts and profiles
 
-The owner's shape (issue #28, 2026-08-18) is *"2 nodes for running agents and 5
+The target shape (#28) is *"2 nodes for running agents and 5
 nodes for running PRs and code reviews"*: a spec the operator tunes as hosts
 are added, which the orchestrator then carries out. A `PlacementSpec` therefore
 names its target in one of two ways, and never both:
@@ -84,9 +85,10 @@ operator action. No runner configuration is edited by hand.
 **Resource profiles are measured, not assumed.** Each role carries a
 `FleetJobProfile` (`CPUCores`, `MemoryBytes`, `pkg/orchestration/fleet_admission.go`)
 that admission divides a host's measured room by. Today there is one profile
-for every job (`DefaultFleetJobProfile`, 1 core and 2 GiB). Under this design
-there is one per role, recalibrated from the role's own run samples through
-`SetProfile`. The POC's measured starting points (handbook
+for every job: it starts as `DefaultFleetJobProfile` (1 core and 2 GiB) and
+`FleetAdmission.Recalibrate` replaces it with what the fleet measured. Under
+this design there is one per role, recalibrated from the role's own run samples
+through `SetProfile`. The POC's measured starting points (handbook
 `software/docs/20-sdlc-automation-reference.md` §8 cost models) are about
 0.02 core and 3.4 GiB for an agent session and 3 to 4 cores for a CI run. A
 role with no samples yet uses its seed profile and says so in the drift
@@ -105,7 +107,7 @@ room for.
 
 An agent host needs per-host AI-account credentials with strict refresh
 rotation: one refresh lineage per host, renewed by a human login about once a
-month (proven 2026-08-17). Placement owns this, because a host that cannot hold
+month. Placement owns this, because a host that cannot hold
 the credential cannot carry the role, however much room it has.
 
 - The credential is held in go-xkms KMS custody, reached through `sdk/go`. It is
@@ -201,6 +203,10 @@ single table of classes:
 | fungible: CI and review runs, sandboxed job sessions | `automatic` | Fully described by their inputs. Losing one costs a re-run |
 | custody: persistent agent sessions | `needs_consent` | Holds a forge token, a signing key, a session and in-flight work. Moving it moves custody |
 
+The table in the code holds three roles today: `ci` and `review` are
+`automatic`, `agent` is `needs_consent`. Any other role, a sandboxed job
+session's included, is `unclassified`.
+
 **The sweep honours `actuate`.** A spec declared without it is never
 actuated, whatever disposition its drift source gives the report: the sweep
 records its drift as report-only (`report_only`) and does not call the
@@ -256,15 +262,18 @@ commits are mapped. The ancestors the two branches share are out of scope for #7
 Service layer (`pkg/service`, over orchestration). Transports call only this:
 
 ```go
-type PlacementService interface {
-    DeclarePlacement(ctx context.Context, tenantID string, spec *PlacementSpec) (*PlacementSpec, error)
-    GetPlacement(ctx context.Context, tenantID, name string) (*PlacementSpec, error)
-    ListPlacements(ctx context.Context, tenantID string) ([]*PlacementSpec, error)
-    WithdrawPlacement(ctx context.Context, tenantID, name string) error
-    ReportDrift(ctx context.Context, tenantID, name string) (*DriftReport, error)
-    ListConsentRequests(ctx context.Context, tenantID string, state ConsentState) ([]*PlacementConsentRequest, error)
-    AnswerConsent(ctx context.Context, tenantID, requestID string, answer ConsentAnswer) (*PlacementConsentRequest, error)
-    ListActuations(ctx context.Context, tenantID string, filter *ActuationFilter) ([]*ActuationRecord, error)
+type FleetPlacementService interface {
+    DeclarePlacementSpec(ctx context.Context, tenantID string, spec *orchestration.PlacementSpec) (*orchestration.PlacementSpec, error)
+    GetPlacementSpec(ctx context.Context, tenantID, name string) (*orchestration.PlacementSpec, error)
+    ListPlacementSpecs(ctx context.Context, tenantID string) ([]*orchestration.PlacementSpec, error)
+    WithdrawPlacementSpec(ctx context.Context, tenantID, name string) error
+    GetPlacementDrift(ctx context.Context, tenantID, name string) (*orchestration.DriftReport, error)
+    ListConsentRequests(ctx context.Context, tenantID string, state orchestration.ConsentState) ([]*orchestration.PlacementConsentRequest, error)
+    AnswerConsent(ctx context.Context, tenantID, requestID string, answer orchestration.ConsentAnswer) (*orchestration.PlacementConsentRequest, error)
+    // An empty spec lists the records of every spec.
+    ListActuations(ctx context.Context, tenantID, spec string) ([]*orchestration.ActuationRecord, error)
+    // The same records, one page at a time.
+    ListActuationsPage(ctx context.Context, tenantID, spec string, page *orchestration.Page) (*orchestration.PageResult[*orchestration.ActuationRecord], error)
 }
 ```
 
@@ -275,16 +284,18 @@ admission check (`FleetAdmission`).
 **Authorization is go-qrdb's only.** Each verb maps to a permission
 contributed through `pkg/permission` (`qrdbsdk.RegisterPermissions` and its
 role and duty registrations). The PEP decides. The service adds no role
-checks of its own. Proposed vocabulary: `placement:read` (get, list, drift,
-actuations), `placement:write` (declare, withdraw), `placement:consent`
-(answer). The tenant is the subject's OU. `tenant_id` must match it unless
+checks of its own. The permissions are `placement:read` (get, list, drift,
+consent requests, actuations), `placement:manage` (declare, withdraw) and
+`placement:consent` (answer). The tenant is the subject's OU. `tenant_id` must match it unless
 the system-tenant rule applies, as for every fleet verb. `ConsentAnswer.By`
 is the subject. A request body cannot name the decider.
 
 **SDK.** New methods on the orchestrator client (`sdk/go/client/orchestrator`,
-beside `ListFleetNodes`): `DeclarePlacement`, `GetPlacement`, `ListPlacements`,
-`WithdrawPlacement`, `GetPlacementDrift`, `ListPlacementConsents`,
-`AnswerPlacementConsent`, `ListPlacementActuations`.
+beside `ListFleetNodes`): `DeclareFleetPlacementSpec`,
+`GetFleetPlacementSpec`, `ListFleetPlacementSpecs`,
+`WithdrawFleetPlacementSpec`, `GetFleetPlacementDrift`,
+`ListFleetPlacementConsents`, `AnswerFleetPlacementConsent`,
+`ListFleetPlacementActuations`.
 
 **Transports.** Every verb reaches REST, gRPC, QUIC, MCP and Unix, plus the
 embedded transport, and the CLI (`quicbaas fleet placement …`). A transport
@@ -300,7 +311,7 @@ Each slice is one lane (≤ ~150 turns), lands green and leaves main shippable.
 | P0 | **Landed.** Re-apply 3f7eb214: every `RequiredCapabilities` entry is a hard match in `matchFleetNodeForTask` (`persistent_sessions` stays backend-scoped) | Table test per capability. A regression test that a `docker` requirement no longer dispatches to an agent without it. `make test-orchestration` |
 | P1 | **Landed** (`placement.go`, `placement_store.go`, `placement_inventory.go`; the lost-edit test runs on `NewMemoryTaskKV`'s guarded writes). `PlacementSpec` with `role` and `host_count` or `hosts`, a per-role `FleetJobProfile`, validation, tenant-scoped store with CAS generation, `FleetInventory` grouping by host, the refusal error types | Lost-edit test (two racing declares, one `PlacementSpecStaleError`), using `pkg/testutil/qrdbnode` under the consensus-arbitration carve-out. A control test feeding the same records through a one-for-one inventory (refused) and through the adapter (reported). `make test-orchestration` |
 | P2 | **Landed** (`placement_drift.go`). Read-only `DriftReporter` over specs, the inventory and `SessionRecord`, the field-coverage check, the unnameable-work refusal | One test per finding kind. Mutation checks that an unclassified field fails construction. Duplicate-host and tenantless-session refusals. `make test-orchestration` |
-| P3a | **Landed.** `PlacementService` (declare/get/list/withdraw/drift), `placement:read`/`write` contributions, REST + gRPC + embedded + SDK client | Service tests with error paths. Authz table tests (denied without the permission, cross-tenant refused). `make test-service`, `test-api-rest`, `test-api-grpc` and the SDK client's package target |
+| P3a | **Landed.** `FleetPlacementService` (declare/get/list/withdraw/drift), `placement:read`/`manage` contributions, REST + gRPC + embedded + SDK client | Service tests with error paths. Authz table tests (denied without the permission, cross-tenant refused). `make test-service`, `test-api-rest`, `test-api-grpc` and the SDK client's package target |
 | P3b | **Landed.** The same verbs on QUIC, MCP, Unix and the CLI. Docs in `api.md` / `cli.md` | Per-transport handler tests. Parity test across transports. A new `integration-test-fleet-placement` E2E over every transport (CI runs it, since it needs Docker) |
 | P4 | **Landed.** `ConsentLedger` (raise/answer/get), `placement:consent`, list/answer verbs on all transports | Guarded-create race (one request, answer survives a re-raise). Generation change voids a grant. Unreadable ledger refuses. `By` taken from the subject |
 | P5 | **Core landed** (`placement_actuation.go`: the guarded `ActuationLedger`, one record per ordered move and outcome; `placement_actuator.go`: the `PlacementActuator` over a drift report with the `Relocator` and `PlacementAdmission` ports; a move that needs consent raises a request and is never relocated, even when granted, until open question 8 lands). **Wiring core landed**: `placement_admission.go`, the `FleetPlacementAdmission` adapter that admits a destination when one of the tenant's registered nodes on it passes `FleetAdmission` at that node's live load, matching the node by host identity without its port (a registry error, an unknown host or another tenant's node is a refusal); `placement_sweep.go`, the `PlacementSweep` that, on the scheduler leader only, runs drift then `Actuate` over one tenant's specs declared with `actuate` (the drift of any other spec is recorded report-only), skipping unobserved roles and collecting per-spec errors while the rest run. Owner ruling R15 settled open questions 3 and 6 and the custody question: agent placement stays report-only until per-host custody exists, close and re-spawn happen only between turns, and the scheduler leader runs the sweep. **Ledger read landed**: `ListFleetPlacementActuations` (`placement:read`, optional `spec`) on REST (`GET /api/v1/fleet/placement-actuations`), gRPC, MCP (`quicbaas_fleet_placement_actuation_list`), QUIC, Unix, embedded, the SDK and the CLI (`quicbaas fleet placement actuations [spec]`). What remains: hosting the sweep in the server (and tenant enumeration, behind open question 4) and the strict-affinity `Relocator`, which must first settle how a review session is re-spawned while its job runner holds the old session id. | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |

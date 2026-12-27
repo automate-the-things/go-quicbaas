@@ -201,3 +201,50 @@ func TestListLeftovers_FIFOUnitStateDoesNotBlock(t *testing.T) {
 	assert.Nil(t, leftovers[0].Unit)
 	assert.ErrorIs(t, leftovers[0].unitErr, errUnitStateInvalid)
 }
+
+// A container record that is a FIFO or a symbolic link is refused: the
+// listing neither blocks on it nor reads through it, and reports the error.
+func TestListLeftovers_RecordThatIsNotARegularFileIsRefused(t *testing.T) {
+	for name, replace := range map[string]func(t *testing.T, path string){
+		"fifo": func(t *testing.T, path string) {
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, syscall.Mkfifo(path, 0o600))
+		},
+		"symlink": func(t *testing.T, path string) {
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			outside := filepath.Join(t.TempDir(), containerRecordFile)
+			require.NoError(t, os.WriteFile(outside, data, 0o600))
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.Symlink(outside, path))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			rt, doubles := newTestRuntimeWithBackends(t)
+			created, err := rt.CreateContainer(ctx, &ContainerConfig{Name: name, Image: "alpine:latest"})
+			require.NoError(t, err)
+			replace(t, filepath.Join(rt.bundlesDir(), created.ID, containerRecordFile))
+
+			later, err := NewRuntime(ctx, rt.config, withBackends(&backends{
+				engine: newFakeEngine(),
+				images: doubles.images,
+				rootfs: doubles.rootfs,
+			}))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, later.Close()) })
+
+			done := make(chan error, 1)
+			go func() {
+				_, listErr := later.ListLeftovers()
+				done <- listErr
+			}()
+			select {
+			case listErr := <-done:
+				require.ErrorIs(t, listErr, errNotRegularFile)
+			case <-time.After(5 * time.Second):
+				t.Fatal("ListLeftovers blocked on the container record")
+			}
+		})
+	}
+}
