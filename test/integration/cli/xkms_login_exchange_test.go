@@ -132,7 +132,7 @@ func TestXKMSLoginExchangePasskey(t *testing.T) {
 		client := helpers.NewHTTPClient(xkxRequestTimeout)
 		email := UniqueKey("xkx-passkey") + "@example.com"
 
-		invite := xkxCreateUserWithRole(t, client, rest, tenantctx.SystemTenantID, email)
+		invite := xkxCreateUserWithRole(t, client, rest, tenantctx.SystemTenantID, helpers.AuthPIV(t, rest), email)
 
 		access, refresh := xkxPasskeyLoginAt(t, client, rest, email, tenantctx.SystemTenantID, invite)
 
@@ -175,24 +175,25 @@ func TestXKMSLoginExchangePasskeyTenantBearer(t *testing.T) {
 	})
 }
 
-// xkxCreateTenantUser has the system admin create a role holding users:list
+// xkxCreateTenantUser has tenant's own admin create a role holding users:list
 // in tenant and the user email holding it, so the tenant's user list is a
-// route the user's own bearer may reach. It returns the user's one-time
-// invite token.
+// route the user's own bearer may reach. The admin holds users:list, so it may
+// grant it. It returns the user's one-time invite token.
 func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant *helpers.ProvisionedTenant, email string) string {
 	t.Helper()
-	return xkxCreateUserWithRole(t, client, rest, tenant.TenantID, email)
+	return xkxCreateUserWithRole(t, client, rest, tenant.TenantID, tenant.AdminBearer, email)
 }
 
-// xkxCreateUserWithRole has the system admin create, in tenantID through
-// REST, a fresh role holding users:list and then the user email, enabled,
-// holding that role: a user is created with at least one role, and roles,
-// like a create that names them, are the system admin's to write. It returns
-// the invite token the create answer carries: the account is pending until
-// its holder activates it with a first credential.
-func xkxCreateUserWithRole(t *testing.T, client *http.Client, rest, tenantID, email string) string {
+// xkxCreateUserWithRole creates, in tenantID through REST with adminBearer, a
+// fresh role holding users:list and then the user email, enabled, holding that
+// role: a user is created with at least one role. adminBearer is the bearer of
+// tenantID's own admin, which is the system admin's for the system tenant: a
+// tenant's roles and users are its own admin's to write. It returns the invite
+// token the create answer carries: the account is pending until its holder
+// activates it with a first credential.
+func xkxCreateUserWithRole(t *testing.T, client *http.Client, rest, tenantID, adminBearer, email string) string {
 	t.Helper()
-	headers := map[string]string{"Authorization": "Bearer " + helpers.AuthPIV(t, rest)}
+	headers := map[string]string{"Authorization": "Bearer " + adminBearer}
 	base := rest + "/api/v1/tenants/" + tenantID
 
 	roleID := UniqueKey("xkx-users-list")
