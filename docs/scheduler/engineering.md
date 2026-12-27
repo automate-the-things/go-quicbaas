@@ -23,7 +23,7 @@
 | `scheduler.max_concurrent_jobs` | `10` | `QUICBAAS_SCHEDULER_MAX_CONCURRENT_JOBS` |
 
 The server sets the other engine values itself: a 30 second default timeout, 3
-retries and a 5 second backoff. `scheduler.DefaultConfig()` is for a caller that
+runs for each firing and a 5 second backoff. `scheduler.DefaultConfig()` is for a caller that
 builds its own engine and has a 5 minute default timeout.
 
 ## Built-in Handlers
@@ -34,6 +34,7 @@ builds its own engine and has a 5 minute default timeout.
 | `ledger.pricing` | with orchestration enabled | Prices usage-ledger entries recorded without a price |
 | `secrets.rotation` | with a secrets manager | Rotates due secrets |
 | `kms.grace_period` | with a KMS | Disables an old key version (`key_id`, `version`); only the KMS schedules it |
+| `service-job` | yes | Runs one job of a tenant's deployed service (`{"job": "<name>"}`); only the service plane schedules it |
 | `noop`, `test-handler`, `cron-handler`, `retry-handler`, `delayed-handler`, `priority-handler`, `timeout-handler`, `concurrent-handler`, `kms-grace-period` | yes | Do nothing and succeed; for tests |
 | `audit.cleanup`, `db.compaction` | no | The types exist in `pkg/scheduler/handlers`; a host must register them |
 
@@ -72,8 +73,8 @@ Rules for a handler:
 - Return when `ctx` ends: that is the job's timeout or the server's shutdown.
 - Be safe to run again. A retry, or a run cut short by a shutdown, repeats the
   work.
-- Return an error to fail the run. Every error is retried until the budget is
-  spent; there is no error type that stops the retries.
+- Return an error to fail the run. Every error a handler returns is retried until
+  the budget is spent; there is no error type that stops the retries.
 - Keep secrets out of the message, output and error: history stores them.
 
 ## Building an Engine
@@ -142,7 +143,8 @@ conditional save of one entity cannot express.
 - `arbitration_test.go` races placements against an in-process go-qrdb node.
 - The transport tests drive `schedulertest.RunJobConformance` and
   `RunPlacementConformance`.
-- `test/integration/placement` runs both on REST, gRPC, QUIC, Unix and MCP
+- `test/integration/placement` runs `RunPlacementConformance`, and creates,
+  reads, pauses, resumes and deletes a job, on REST, gRPC, QUIC, Unix and MCP
   (`make integration-test-placement`).
 
 Targets: `make test-placement`, `coverage-placement`, `bench-placement`.
