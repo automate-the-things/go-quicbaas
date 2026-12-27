@@ -21,7 +21,6 @@ import (
 	"net"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/assert"
@@ -78,7 +77,7 @@ func clientCheckAppClients(t *testing.T, apps *iam.AppManager) map[string]sdkiam
 	t.Helper()
 
 	built, err := service.NewServiceBuilder().
-		WithConfig(&service.ServiceConfig{NodeID: 1, RequestTimeout: 5 * time.Second}).
+		WithConfig(&service.ServiceConfig{NodeID: 1, RequestTimeout: parityCallTimeout}).
 		WithRaftNode(&clientCheckRaftNode{}).
 		Build()
 	require.NoError(t, err)
@@ -127,7 +126,7 @@ func clientCheckQUICTransport(t *testing.T, facade service.QuicBaaS) transport.T
 
 	tr, err := sdkquic.New(&transport.Config{
 		Address: packetConn.LocalAddr().String(),
-		Timeout: 5 * time.Second,
+		Timeout: parityCallTimeout,
 		TLSConfig: &tls.Config{
 			RootCAs: clientTLS.RootCAs, ServerName: clientTLS.ServerName, MinVersion: tls.VersionTLS13,
 		},
