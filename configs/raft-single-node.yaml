@@ -4,7 +4,7 @@
 # Best for: Testing Raft behavior, development, CI/CD
 #
 # Usage:
-#   quicbaasd --config configs/raft-single-node.yaml
+#   quicbaasd cluster --config configs/raft-single-node.yaml
 #   docker compose -f configs/docker/docker-compose.raft-single-node.yaml up
 
 server:
@@ -20,9 +20,6 @@ server:
   rest:
     enabled: true
     port: 8443
-  quic:
-    enabled: true
-    port: 10443
   mcp:
     enabled: true
     port: 11443
@@ -84,8 +81,6 @@ object_storage:
 
 # Minimal security for development
 security:
-  tls_enabled: false
-  api_key_enabled: false
   fips_mode: false
   authorization:
     provider: "rbac"
@@ -97,7 +92,6 @@ security:
 kms:
   enabled: true
   backend: software
-  auto_generate_key: true
   raft:
     shard_id: 1000
 

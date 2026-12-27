@@ -14,10 +14,14 @@
 package config
 
 import (
+	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -85,6 +89,60 @@ func TestShippedConfigs_PassTheValidator(t *testing.T) {
 				cfg.Storage.WALDir = filepath.Join(dir, "wal")
 			}
 			assert.NoError(t, Validate(cfg))
+		})
+	}
+}
+
+// TestShippedConfigs_SetOnlyKeysThatAreRead fails on a key that no field of
+// Config takes. The loader ignores such a key, so it changes nothing.
+func TestShippedConfigs_SetOnlyKeysThatAreRead(t *testing.T) {
+	for _, rel := range shippedServerConfigs(t) {
+		t.Run(rel, func(t *testing.T) {
+			v := viper.New()
+			v.SetConfigFile(filepath.Join(shippedConfigsDir, rel))
+			require.NoError(t, v.ReadInConfig())
+			assert.NoError(t, v.UnmarshalExact(Default()))
+		})
+	}
+}
+
+// TestShippedConfigs_RaftNodesFormOneCluster checks that the 3-node files
+// describe one cluster: the same deployment and member list on every node, and
+// an identity for each of the other members.
+func TestShippedConfigs_RaftNodesFormOneCluster(t *testing.T) {
+	nodes := make(map[uint64]*Config)
+	var members []string
+	for _, rel := range shippedServerConfigs(t) {
+		if !strings.HasPrefix(rel, "raft-3-node/") {
+			continue
+		}
+		cfg, err := LoadFromFile(filepath.Join(shippedConfigsDir, rel))
+		require.NoError(t, err)
+		require.NotContains(t, nodes, cfg.Raft.NodeID, "%s: raft.node_id is taken", rel)
+		nodes[cfg.Raft.NodeID] = cfg
+		members = append(members, fmt.Sprintf("%d=%s", cfg.Raft.NodeID, cfg.Raft.RaftAddress))
+	}
+	require.Len(t, nodes, 3)
+
+	for id, cfg := range nodes {
+		t.Run(fmt.Sprintf("node%d", id), func(t *testing.T) {
+			assert.Equal(t, ServerModeCluster, cfg.Server.Mode)
+			assert.ElementsMatch(t, members, cfg.Raft.JoinAddresses)
+			assert.NotZero(t, cfg.Raft.DeploymentID)
+			assert.Equal(t, nodes[1].Raft.DeploymentID, cfg.Raft.DeploymentID)
+
+			var others, identified []string
+			for other := range nodes {
+				if other != id {
+					others = append(others, strconv.FormatUint(other, 10))
+				}
+			}
+			for _, entry := range cfg.Raft.MemberIdentities {
+				member, identity, ok := strings.Cut(entry, "=")
+				assert.True(t, ok && strings.HasPrefix(identity, "spki:"), "raft.member_identities entry %q", entry)
+				identified = append(identified, member)
+			}
+			assert.ElementsMatch(t, others, identified)
 		})
 	}
 }
