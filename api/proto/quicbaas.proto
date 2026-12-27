@@ -75,13 +75,13 @@ service QuicBaaS {
   // ClusterStatus returns the current state of all cluster nodes.
   // Includes information about leaders, followers, and health status.
   rpc ClusterStatus(ClusterStatusRequest) returns (ClusterStatusResponse) {
-      option (qrdb.v1.permission) = "admin:status";
+      option (qrdb.v1.permission) = "admin:topology";
   }
 
   // GetLeader returns the current leader for a specific shard.
   // Useful for directing write operations to the appropriate node.
   rpc GetLeader(GetLeaderRequest) returns (GetLeaderResponse) {
-      option (qrdb.v1.permission) = "admin:status";
+      option (qrdb.v1.permission) = "admin:shard_state";
   }
 
   // AddNode adds a new node to a Raft shard.

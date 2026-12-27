@@ -10312,7 +10312,7 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x0eEncryptionType\x12\x1f\n" +
 	"\x1bENCRYPTION_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14ENCRYPTION_TYPE_NONE\x10\x01\x12\x1a\n" +
-	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x93,\n" +
+	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x9a,\n" +
 	"\bQuicBaaS\x12D\n" +
 	"\x03Put\x12\x17.quicbaas.v1.PutRequest\x1a\x18.quicbaas.v1.PutResponse\"\n" +
 	"\xc2\xf3\x18\x06kv:put\x12D\n" +
@@ -10324,9 +10324,9 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x05Watch\x12\x19.quicbaas.v1.WatchRequest\x1a\x1a.quicbaas.v1.WatchResponse\"\x0f\xc2\xf3\x18\vwatch:watch0\x01\x12N\n" +
 	"\x05Query\x12\x19.quicbaas.v1.QueryRequest\x1a\x1a.quicbaas.v1.QueryResponse\"\f\xc2\xf3\x18\bkv:range0\x01\x12R\n" +
 	"\tScanIndex\x12\x18.quicbaas.v1.ScanRequest\x1a\x19.quicbaas.v1.ScanResponse\"\x0e\xc2\xf3\x18\n" +
-	"index:scan0\x01\x12h\n" +
-	"\rClusterStatus\x12!.quicbaas.v1.ClusterStatusRequest\x1a\".quicbaas.v1.ClusterStatusResponse\"\x10\xc2\xf3\x18\fadmin:status\x12\\\n" +
-	"\tGetLeader\x12\x1d.quicbaas.v1.GetLeaderRequest\x1a\x1e.quicbaas.v1.GetLeaderResponse\"\x10\xc2\xf3\x18\fadmin:status\x12Z\n" +
+	"index:scan0\x01\x12j\n" +
+	"\rClusterStatus\x12!.quicbaas.v1.ClusterStatusRequest\x1a\".quicbaas.v1.ClusterStatusResponse\"\x12\xc2\xf3\x18\x0eadmin:topology\x12a\n" +
+	"\tGetLeader\x12\x1d.quicbaas.v1.GetLeaderRequest\x1a\x1e.quicbaas.v1.GetLeaderResponse\"\x15\xc2\xf3\x18\x11admin:shard_state\x12Z\n" +
 	"\aAddNode\x12\x1b.quicbaas.v1.AddNodeRequest\x1a\x1c.quicbaas.v1.AddNodeResponse\"\x14\xc2\xf3\x18\x10admin:add_member\x12f\n" +
 	"\n" +
 	"RemoveNode\x12\x1e.quicbaas.v1.RemoveNodeRequest\x1a\x1f.quicbaas.v1.RemoveNodeResponse\"\x17\xc2\xf3\x18\x13admin:remove_member\x12g\n" +

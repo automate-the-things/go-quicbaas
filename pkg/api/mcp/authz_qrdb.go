@@ -166,8 +166,8 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_transaction": {"transaction", "execute"},
 
 	// Cluster admin
-	"quicbaas_cluster_status":     toolPerm(qrdbsdk.PermissionAdminStatus),
-	"quicbaas_get_leader":         toolPerm(qrdbsdk.PermissionAdminStatus),
+	"quicbaas_cluster_status":     toolPerm(qrdbsdk.PermissionAdminTopology),
+	"quicbaas_get_leader":         toolPerm(qrdbsdk.PermissionAdminShardState),
 	"quicbaas_add_node":           toolPerm(qrdbsdk.PermissionAdminAddMember),
 	"quicbaas_remove_node":        toolPerm(qrdbsdk.PermissionAdminRemoveMember),
 	"quicbaas_create_shard":       toolPerm(qrdbsdk.PermissionAdminStartShard),
