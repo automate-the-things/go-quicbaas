@@ -27,6 +27,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
@@ -42,6 +43,7 @@ func secretsServiceOver(t *testing.T, srv *Server, store secrets.KVStoreWriter) 
 	t.Helper()
 	manager, err := secrets.NewManager(&secrets.ManagerOptions{
 		Backend: secrets.NewKVBackend(store), Logger: logger.NewAdapter(srv.logger),
+		AtRestEncrypted: true,
 	})
 	require.NoError(t, err)
 	svc, err := service.NewServiceBuilder().
@@ -309,11 +311,20 @@ func TestTenantSecrets_ScheduledRotationReachesEveryTenant(t *testing.T) {
 	}
 }
 
+// newSealedEnforcingNode boots an embedded node that authorizes every call and
+// encrypts its store, which the secrets manager requires.
+func newSealedEnforcingNode(t *testing.T) *Server {
+	t.Helper()
+	srv := newSealedStandaloneServerWith(t, func(cfg *config.Config) { cfg.Security.RequireAuthz = true })
+	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
+	return srv
+}
+
 // TestTenantSecrets_NodeListsItsTenantsForTheSweep proves the sweep of a
 // running node finds a registered tenant's secrets, and that no caller's
 // listing does.
 func TestTenantSecrets_NodeListsItsTenantsForTheSweep(t *testing.T) {
-	srv := newEnforcingNode(t)
+	srv := newSealedEnforcingNode(t)
 	_, err := srv.rawQRDBTenantServicer().CreateTenant(context.Background(), "acme", "acme", qrdbtenant.IsolationPrefix)
 	require.NoError(t, err)
 	require.NoError(t, srv.startSecrets())
@@ -351,7 +362,7 @@ func TestTenantSecrets_StartupResolvesAPlatformSecret(t *testing.T) {
 // TestNodeSecrets_WorksInThePathsTenant proves the service plane issues, reads,
 // lists and removes a tenant's credential with no caller, in that tenant only.
 func TestNodeSecrets_WorksInThePathsTenant(t *testing.T) {
-	srv := newEnforcingNode(t)
+	srv := newSealedEnforcingNode(t)
 	require.NoError(t, srv.startSecrets())
 	node := &nodeSecrets{manager: srv.secretsManager}
 	ctx := context.Background()
@@ -375,7 +386,7 @@ func TestNodeSecrets_WorksInThePathsTenant(t *testing.T) {
 // names no tenant lists the platform's secrets and never a tenant's, although
 // the node's sweep over the same store finds them.
 func TestNodeSecrets_ListWithoutATenantStaysInThePlatform(t *testing.T) {
-	srv := newEnforcingNode(t)
+	srv := newSealedEnforcingNode(t)
 	_, err := srv.rawQRDBTenantServicer().CreateTenant(context.Background(), "acme", "acme", qrdbtenant.IsolationPrefix)
 	require.NoError(t, err)
 	require.NoError(t, srv.startSecrets())

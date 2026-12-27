@@ -72,6 +72,7 @@ func newPooledAccounts(t *testing.T) *pooledAccounts {
 	srv := newEnforcingNode(t)
 	manager, err := secrets.NewManager(&secrets.ManagerOptions{
 		Backend: secrets.NewKVBackend(srv.newTenantSecretsKVStore()), Logger: logger.NewAdapter(srv.logger),
+		AtRestEncrypted: true,
 	})
 	require.NoError(t, err)
 	recorder := &contextRecorder{SecretsManager: manager}
