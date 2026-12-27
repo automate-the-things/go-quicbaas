@@ -377,7 +377,7 @@ compares the spec against where work actually runs, reports drift, and records
 every move it decides as an actuation. A `ci` or `review` move needs no
 consent; an `agent` move raises a consent request and stays report-only until
 per-host custody exists. The server does not run the comparison on its own yet:
-see [placement, drift and actuation](../agent-fleet/architecture.md#placement-drift-and-actuation),
+see [placement, drift and actuation](../agent-fleet/placement.md),
 the [placement API](../agent-fleet/api.md#placement-specs) and
 [`quicbaas fleet placement`](../agent-fleet/cli.md#fleet-placement).
 
