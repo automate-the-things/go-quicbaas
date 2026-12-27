@@ -2181,7 +2181,9 @@ type GetReencryptionProgressResponse struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// ExportKeyRequest requests key export.
+// ExportKeyRequest requests key export. A request that passes every check is
+// answered with ErrNotImplemented: the KMS backend cannot return the wrapped
+// material of a stored key.
 type ExportKeyRequest struct {
 	// KeyID is the key identifier
 	KeyID string `json:"key_id"`
@@ -2199,7 +2201,8 @@ type ExportKeyRequest struct {
 	Format string `json:"format,omitempty"`
 }
 
-// ExportKeyResponse returns the exported key.
+// ExportKeyResponse is the shape of an exported key. No export returns it
+// while ExportKey answers ErrNotImplemented.
 type ExportKeyResponse struct {
 	// KeyID is the key identifier
 	KeyID string `json:"key_id"`

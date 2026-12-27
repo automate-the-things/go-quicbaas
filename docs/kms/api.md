@@ -121,5 +121,20 @@ the server applied (empty and 0 from a server that predates them); the CLI and
 the Go and TypeScript clients return a PSS signature only when the reply
 confirms `PSS` and the requested salt, and make no public-key lookup to check it.
 
+`ExportKey` returns no key today: the KMS backend cannot return the wrapped
+material of a stored key. The checks still answer first (an unknown key, a key
+that is not exportable or not enabled, an unusable wrapping key). A request that
+passes them all is refused with the reason, and the audit record says that the
+export failed:
+
+| Transport | Answer |
+|---|---|
+| REST, QUIC | status 500, body `code` `not_implemented` and the reason in `error` |
+| gRPC, Unix | status `Unimplemented` with the reason |
+| MCP `quicbaas_kms_export_key` | tool error with the unimplemented code and a general text; the reason is in the server log |
+| Embedded | the service's `ErrNotImplemented` error |
+
+`UnwrapKey` is unchanged.
+
 Path parameters URL-encode hierarchical key names
 (`tenant-123%2Fprod%2Fdb-key`).

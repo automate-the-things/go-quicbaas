@@ -45,6 +45,10 @@ over the configured transport; the route and permission for each call are in
 `quicbaas kms dek` is a deprecated alias of `quicbaas dek`; use
 [`quicbaas dek`](../data-encryption-keys/cli.md).
 
+`key export` fails today, after its checks, with the reason: the KMS backend
+cannot return the wrapped material of a stored key. It prints no key. The answer
+per transport is in [api.md](api.md).
+
 AEAD usage limits (`key set-safety`, `safety check`, `safety report`) are
 go-xkms's: [AEAD bytes tracking](../../../go-xkms/docs/configuration/aead-bytes-tracking.md).
 

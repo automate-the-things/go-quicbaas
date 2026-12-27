@@ -106,9 +106,11 @@ func extractAuditContext(ctx context.Context) (username, userID, ipAddr string) 
 // Additional KMS Service Methods
 // =============================================================================
 
-// ExportKey exports a key wrapped with another key.
-// The source key's material is encrypted using the wrapping key,
-// allowing secure transport of the key to another system.
+// ExportKey checks a request to export a key wrapped with another key and
+// refuses it. The KMS backend offers no call that returns the wrapped material
+// of a stored key, so a request that passes every check answers
+// ErrNotImplemented, with a failed export in the audit record. No other value
+// is ever returned in place of the key.
 func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (*ExportKeyResponse, error) {
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.ExportKey", "request is nil")
@@ -147,7 +149,6 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 	// Check if key is exportable and extract metadata
 	// Handle both service.KeyMetadata and kms.KeyMetadata types
 	var algorithm string
-	var keyVersion uint64
 	var exportable bool
 	var enabled bool
 
@@ -155,17 +156,14 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 	case *KeyMetadata:
 		exportable = meta.Exportable
 		algorithm = string(meta.Algorithm)
-		keyVersion = meta.Version
 		enabled = meta.Status == KeyStatusEnabled
 	case *kms.KeyMetadata:
-		version, versionErr := kmsKeyVersion("kms.ExportKey", meta.Version)
-		if versionErr != nil {
+		if _, versionErr := kmsKeyVersion("kms.ExportKey", meta.Version); versionErr != nil {
 			k.logAuditExport(ctx, req.KeyID, "", req.WrappingKeyID, req.WrappingAlgorithm, false)
 			return nil, versionErr
 		}
 		exportable = meta.Exportable
 		algorithm = meta.Algorithm
-		keyVersion = version
 		enabled = meta.State == kms.KeyStateEnabled
 	default:
 		// Unknown type - for security, reject the export
@@ -201,12 +199,6 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 		return nil, NewError(errors.ErrForbidden, "kms.ExportKey", "key "+req.KeyID+" is not enabled")
 	}
 
-	// If a specific version was requested, use it; otherwise use the current version
-	exportVersion := keyVersion
-	if req.Version > 0 {
-		exportVersion = req.Version
-	}
-
 	// Verify wrapping key exists and is enabled
 	wrappingKeyMeta, err := k.kmsManager.GetKey(ctx, scopedWrappingKeyID)
 	if err != nil {
@@ -229,48 +221,11 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 		return nil, NewError(errors.ErrForbidden, "kms.ExportKey", "wrapping key "+req.WrappingKeyID+" is not enabled")
 	}
 
-	// Generate a data key that represents the exportable key material.
-	// This uses the source key to generate a wrapped data key that can be exported.
-	// The plaintext is then wrapped with the wrapping key for secure transport.
-	keyAttrs := k.algorithmToKeyAttributes(scopedKeyID, KeyAlgorithm(algorithm), true)
-	plaintextKeyMaterial, _, err := k.kmsManager.GenerateDataKey(ctx, keyAttrs, 32)
-	if err != nil {
-		k.logAuditExport(ctx, req.KeyID, algorithm, req.WrappingKeyID, req.WrappingAlgorithm, false)
-		return nil, WrapError(err, errors.ErrInternal, "kms.ExportKey", "failed to generate export key material")
-	}
-
-	// Additional authenticated data for the wrapping operation
-	aad := []byte(fmt.Sprintf("export:%s:v%d", scopedKeyID, exportVersion))
-
-	// Wrap the plaintext key material using the wrapping key for secure transport
-	wrappedKey, err := k.kmsManager.Encrypt(ctx, scopedWrappingKeyID, plaintextKeyMaterial, aad)
-	if err != nil {
-		k.logAuditExport(ctx, req.KeyID, algorithm, req.WrappingKeyID, req.WrappingAlgorithm, false)
-		return nil, WrapError(err, errors.ErrInternal, "kms.ExportKey", "failed to wrap key with wrapping key")
-	}
-
-	// Log successful export
-	k.logAuditExport(ctx, req.KeyID, algorithm, req.WrappingKeyID, req.WrappingAlgorithm, true)
-
-	if k.logger != nil {
-		k.logger.WithFields(map[string]interface{}{
-			"key_id":             req.KeyID,
-			"version":            exportVersion,
-			"wrapping_key_id":    req.WrappingKeyID,
-			"wrapping_algorithm": req.WrappingAlgorithm,
-			"format":             req.Format,
-		}).Info("Exported key successfully")
-	}
-
-	return &ExportKeyResponse{
-		KeyID:             req.KeyID,
-		Version:           exportVersion,
-		WrappedKey:        wrappedKey,
-		WrappingKeyID:     req.WrappingKeyID,
-		WrappingAlgorithm: req.WrappingAlgorithm,
-		Format:            req.Format,
-		Timestamp:         time.Now(),
-	}, nil
+	// The backend cannot return the wrapped material of the key the caller
+	// named, and no other value may stand in for it.
+	k.logAuditExport(ctx, req.KeyID, algorithm, req.WrappingKeyID, req.WrappingAlgorithm, false)
+	return nil, NewError(errors.ErrNotImplemented, "kms.ExportKey",
+		"key "+req.KeyID+" was not exported: the KMS backend cannot return the wrapped material of a stored key")
 }
 
 // UnwrapKey unwraps an encrypted key and imports it into the KMS.

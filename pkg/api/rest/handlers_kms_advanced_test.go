@@ -17,6 +17,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -214,6 +216,35 @@ func TestHandleExportKey(t *testing.T) {
 		server.HandleExportKey(w, req)
 
 		assert.Equal(t, http.StatusNotFound, w.Code)
+	})
+
+	// The answer the service gives every export that passes its checks: the
+	// body carries the code and the reason, and no key material.
+	t.Run("export not implemented", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServer(t)
+		defer cleanup()
+
+		mockService.On("ExportKey", mock.Anything, mock.Anything).Return(nil,
+			errors.New(errors.ErrNotImplemented, "kms.ExportKey", "key was not exported")).Once()
+
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("name", "test-key")
+
+		body := `{"wrapping_key_id":"wrap-key"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/kms/keys/test-key/export", strings.NewReader(body))
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+
+		server.HandleExportKey(w, req)
+
+		// The KMS error handler has no status of its own for this code.
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		var answer ErrorResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &answer))
+		assert.Equal(t, errors.ErrNotImplemented.String(), answer.Code)
+		assert.Contains(t, answer.Error, "key was not exported")
+		assert.False(t, answer.Retryable)
+		assert.NotContains(t, w.Body.String(), "wrapped_key")
 	})
 
 	t.Run("successful export key", func(t *testing.T) {
