@@ -271,7 +271,9 @@ type CreateTenantRequest struct {
 	// refused with TenantFieldNotStoredError.
 	Description string `json:"description,omitempty"`
 
-	// Settings contains tenant-specific settings.
+	// Settings contains tenant-specific settings: max_users, mfa_required
+	// and display_name. The embedded and gRPC transports refuse any other
+	// entry with TenantSettingRefusedError.
 	Settings map[string]string `json:"settings,omitempty"`
 
 	// Metadata is not stored by a tenant: a create that sets it is refused
@@ -306,7 +308,9 @@ type UpdateTenantRequest struct {
 	// Description is an optional description.
 	Description string `json:"description,omitempty"`
 
-	// Settings contains tenant-specific settings.
+	// Settings contains tenant-specific settings: max_users, mfa_required
+	// and display_name. The embedded and gRPC transports refuse any other
+	// entry with TenantSettingRefusedError.
 	Settings map[string]string `json:"settings,omitempty"`
 
 	// Metadata contains additional metadata.

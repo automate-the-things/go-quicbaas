@@ -154,12 +154,17 @@ func handleIAMTenantCreate(ctx context.Context, svc service.QuicBaaS, req interf
 	if err := iam.CheckTenantFieldsStored(r.Description != "", len(r.Metadata) > 0, false); err != nil {
 		return nil, err
 	}
+	values, err := iamsdk.ParseTenantSettings(r.DisplayName, r.Settings)
+	if err != nil {
+		return nil, err
+	}
 	// EngineQuotas is the limits-only create-time view; Quotas() widens it to
 	// the engine struct with every usage counter left at zero, which is what
 	// the tenant manager expects.
 	t, err := mgr.CreateTenant(ctx, iam.CreateTenantOptions{
 		ID:                 r.ID,
 		Name:               r.Name,
+		Settings:           applyTenantSettings(iam.TenantSettings{}, values),
 		IsolationType:      r.IsolationType,
 		EngineQuotas:       r.EngineQuotas.Quotas(),
 		EngineEntitlements: r.EngineEntitlements,
@@ -217,24 +222,48 @@ func handleIAMTenantUpdate(ctx context.Context, svc service.QuicBaaS, req interf
 	if err := iam.CheckTenantFieldsStored(sdkReq.Description != "", len(sdkReq.Metadata) > 0, sdkReq.Status != nil); err != nil {
 		return nil, err
 	}
-	// DisplayName lives in Settings, which UpdateTenant replaces whole:
-	// start from the stored settings so no other setting is lost, and
-	// leave the tenant's Name alone.
+	values, err := iamsdk.ParseTenantSettings(sdkReq.DisplayName, sdkReq.Settings)
+	if err != nil {
+		return nil, err
+	}
+	// UpdateTenant replaces Settings whole: start from the stored settings so
+	// no other setting is lost, and leave the tenant's Name alone.
 	current, err := mgr.GetTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	opts := iam.UpdateTenantOptions{}
-	if sdkReq.DisplayName != "" {
-		settings := current.Settings
-		settings.DisplayName = sdkReq.DisplayName
-		opts.Settings = &settings
-	}
-	t, err := mgr.UpdateTenant(ctx, tenantID, opts)
+	t, err := mgr.UpdateTenant(ctx, tenantID, iam.UpdateTenantOptions{
+		Settings: applyTenantSettings(current.Settings, values),
+	})
 	if err != nil {
 		return nil, err
 	}
 	return tenantToSDK(t), nil
+}
+
+// applyTenantSettings returns stored with the values a request sets applied
+// over it, or nil when the request sets none. It follows the gRPC server's
+// rule: a present 0 or false is applied, and an absent value keeps the stored
+// setting.
+func applyTenantSettings(stored iam.TenantSettings, values iamsdk.TenantSettingValues) *iam.TenantSettings {
+	if values.IsZero() {
+		return nil
+	}
+	if values.MaxUsers != nil {
+		stored.MaxUsers = int(*values.MaxUsers)
+	}
+	if values.MFARequired != nil {
+		policy := iam.MFAPolicy{}
+		if stored.MFAPolicy != nil {
+			policy = *stored.MFAPolicy
+		}
+		policy.Required = *values.MFARequired
+		stored.MFAPolicy = &policy
+	}
+	if values.DisplayName != nil {
+		stored.DisplayName = *values.DisplayName
+	}
+	return &stored
 }
 
 func handleIAMTenantDelete(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
