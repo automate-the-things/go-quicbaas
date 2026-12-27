@@ -1,43 +1,70 @@
 # Codec — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
-> How stored values are encoded. Feature folder: `docs/codec/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> How values are encoded, on the wire and in storage. Feature folder: `docs/codec/`.
 
-The codec is go-qrdb's. go-quicbaas embeds a go-qrdb node, and the node encodes
-what it stores. For the formats and their settings see
-[go-qrdb's documentation](https://github.com/automate-the-things/go-qrdb/blob/main/docs/).
+The codec is go-qrdb's. go-quicbaas embeds a go-qrdb node and neither selects
+nor configures the node's codec. For the formats and their settings see
+[go-qrdb](https://github.com/jeremyhahn/go-qrdb).
 
 ```
-client ──(transport encoding)──▶ go-quicbaas ──(Go values)──▶ embedded go-qrdb node
-                                                              └─ go-qrdb codec ─▶ storage
+client ──(transport encoding)──▶ go-quicbaas ──(entities or JSON bytes)──▶ embedded go-qrdb node ──▶ storage
 ```
 
-Each transport has one fixed encoding:
+## Transport encoding
+
+Each transport has a fixed encoding. No setting changes it:
 
 | Transport | Encoding |
 |---|---|
-| REST | JSON |
-| gRPC, Unix socket | Protocol Buffers |
+| REST, QUIC (HTTP/3) | JSON. Exceptions: object contents, event streams and newline-delimited streams, debug text, and the API documentation |
+| gRPC, Unix socket | Protocol Buffers. The Unix transport is gRPC over a local socket |
 | MCP | JSON-RPC |
 | Embedded | None: Go values are passed in the process |
 
+Nothing is encoded between an embedded client and the service, so code must not
+rely on what a round trip through JSON or Protocol Buffers does to a value.
+
+## Storage encoding
+
+go-quicbaas writes records to the node in two ways:
+
+- **Through a go-qrdb DAO** (`NewDAO` of go-qrdb's `sdk/go`): go-quicbaas hands
+  over an entity and the DAO encodes it. `pkg/sdlc`, `pkg/fleet` and
+  `pkg/profile` do this. None of them passes a codec option, so go-qrdb's
+  default applies.
+- **As JSON bytes in the key-value store**: the package encodes its own record
+  with `encoding/json` and the node stores the bytes. The IAM storage backend
+  (`pkg/iam`) does this.
+
 ## What go-quicbaas does not have
 
-- No codec service, SDK client or CLI command. `--output json` and
-  `--output yaml` choose how the CLI prints a result, not how data is stored.
-- No `codec:` configuration block.
-- No codec negotiation on REST.
+- No codec service, SDK client or CLI command. The `--output` flag of a command
+  group (`json`, `yaml`, `table`) chooses how the CLI prints a result, not how
+  data is stored.
+- No `codec:` configuration block. A `codec:` block left in a configuration file
+  is ignored; delete it.
+- No codec negotiation. No served method reads a codec preference, in a REST
+  header or parameter or in gRPC metadata.
 
-Tests keep it so: `TestConfig_NoCodecBlock` (`pkg/config`),
-`TestSDK_NoCodecSurface` (`sdk/go`) and `TestREST_NoCodecSurface`
-(`pkg/api/rest`).
+These tests guard it:
+
+| Test | Package | Fails when |
+|---|---|---|
+| `TestConfig_NoCodecBlock` | `pkg/config` | `Config` has a `Codec` field or a `codec` key, or a `Codec*` type is declared |
+| `TestSDK_NoCodecSurface` | `sdk/go` | the package declares a `Codec*` name, or `client/codec` exists |
+| `TestREST_NoCodecSurface` | `pkg/api/rest` | a function is named `HandleGetOptimized` or `setContentType`, or has `Codec` in its name |
+| `TestCodec_NoImporters` | `pkg/codec` | a non-test file outside `pkg/codec` imports it |
 
 ## The package `pkg/codec`
 
-`pkg/codec` is a parallel implementation that nothing imports.
-`TestCodec_NoImporters` keeps it that way. Its removal is part of the `codec`
-row of the [SPEC](../SPEC.md). Do not use it: hand Go values to the node and let
-go-qrdb encode them.
+`pkg/codec` is a parallel implementation (JSON, YAML, MessagePack and Protocol
+Buffers) that nothing imports. Do not use it. Its removal waits for approval and
+is part of the `codec` row of the [SPEC](../SPEC.md).
 
-A messaging channel has its own `codec` label for its payloads. That is a
-[messaging](../messaging/) setting.
+## Not this feature
+
+- A messaging channel has a `codec` label for its payloads (`json`, `msgpack`,
+  `protobuf`). That is a [messaging](../messaging/) setting.
+- `pkg/storage/file` encodes its files with `github.com/jeremyhahn/go-codec`.
+  Only tests import that package.
