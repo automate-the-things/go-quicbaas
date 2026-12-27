@@ -661,6 +661,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if err != nil {
 			return nil, err
 		}
+		if err := bindObjectTenant(ctx, method, arguments); err != nil {
+			return nil, err
+		}
 	} else if isDynamicSecrets {
 		// The dynamic secrets tool schema is string-typed: durations travel as
 		// Go duration strings and the generator config as a JSON string, so

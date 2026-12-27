@@ -29,11 +29,14 @@
 package mcp
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"strconv"
 
 	os "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // isMCPObjectStorageService reports whether service resolves to the
@@ -119,6 +122,27 @@ func mapObjectStorageMethodToTool(method string) (string, bool) {
 
 // objectStorageHandler transforms ObjectStorage SDK requests/responses for
 // the MCP transport.
+// bindObjectTenant resolves the tenant of an ObjectStorage call from its
+// request and the context, as the REST handler does: the request's tenant
+// must equal the bound one, and a request that names none carries the bound
+// one to the server. ListBackends and GetBackendHealth act on no tenant.
+func bindObjectTenant(ctx context.Context, method string, args map[string]any) error {
+	if method == "ListBackends" || method == "GetBackendHealth" {
+		return nil
+	}
+	bound := transport.TenantFromContext(ctx)
+	if bound == "" {
+		return nil
+	}
+	named, _ := args["tenant_id"].(string)
+	if named != "" && named != bound {
+		return errors.NewInvalidInput("mcp.objectstorage."+method,
+			"the request names tenant "+strconv.Quote(named)+" and the context is bound to tenant "+strconv.Quote(bound))
+	}
+	args["tenant_id"] = bound
+	return nil
+}
+
 type objectStorageHandler struct {
 	transport *Transport
 }
