@@ -32,6 +32,10 @@ var (
 	// ErrNoFileStem is returned when a fixture names no output file stem.
 	ErrNoFileStem = errors.New("certfixture: fixture file stem is required")
 
+	// ErrBadDEKTenant is returned when a tenant that gets a key file has no
+	// name, or one that is not a bare file name.
+	ErrBadDEKTenant = errors.New("certfixture: a DEK tenant must be a bare file name")
+
 	// ErrNoTrustDomain is returned when a tenant-scoped client fixture is
 	// requested from an authority with no SPIFFE trust domain. The certificate
 	// would carry no tenant SAN, and login derives the tenant from that SAN, so

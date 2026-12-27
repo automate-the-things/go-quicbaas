@@ -15,7 +15,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -24,6 +23,9 @@ import (
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	qrdbdek "github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
@@ -32,20 +34,15 @@ import (
 
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/certfixture/dekkeys"
 )
 
-// dekKeyDir returns a directory holding a 32-byte random key file for each
-// tenant, named by the tenant ID: the key reference the node's DEK keyring
-// uses by default for the software key-wrap provider.
+// dekKeyDir returns a directory holding a key file for each tenant, from the
+// writer that prepares the integration cluster's nodes.
 func dekKeyDir(t *testing.T, tenants ...string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, tenant := range tenants {
-		key := make([]byte, 32)
-		_, err := rand.Read(key)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(filepath.Join(dir, tenant), key, 0o600))
-	}
+	require.NoError(t, dekkeys.Write(dir, tenants...))
 	return dir
 }
 
@@ -92,6 +89,111 @@ func TestQRDBDEKOverQuicBaaSGRPC_ServesNodeKeyring(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before.GetCurrentVersion()+1, after.GetCurrentVersion(),
 		"a rotate must advance the current version by one")
+}
+
+// startDEKNode starts srv's embedded node with keyDir as storage.dek_key_dir
+// and returns its DEK servicer and a context bound to tenant acme.
+func startDEKNode(t *testing.T, keyDir string) (context.Context, qrdbservice.DEKServicer) {
+	t.Helper()
+	srv := withTempServer(t)
+	srv.config.Storage.DEKKeyDir = keyDir
+	require.NoError(t, srv.initStandaloneQRDBNode())
+	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	// startService publishes the data-plane barrier; with none, the server
+	// is unsealed once the pending window closes.
+	srv.dataPlaneBarrierPending.Store(false)
+	return tenantctx.WithTenant(context.Background(), "acme"), srv.QRDBDEKServicer()
+}
+
+// TestQRDBDEKKeyFile_ReadOnEachUse checks what an operator is told of a
+// tenant's key file: without one the tenant's status answers and a rotate is
+// refused with a typed error, a file added while the node runs serves at the
+// next call, and a file removed or of another length refuses the keyring.
+func TestQRDBDEKKeyFile_ReadOnEachUse(t *testing.T) {
+	dir := dekKeyDir(t, "other")
+	ctx, dek := startDEKNode(t, dir)
+	refused := func(why string) {
+		t.Helper()
+		_, err := dek.Rotate(ctx, "acme")
+		var wrap *qrdbdek.KeyWrapFailedError
+		require.ErrorAs(t, err, &wrap, why)
+		assert.Equal(t, "acme", wrap.TenantID)
+		var access *keywrap.KeyAccessError
+		require.ErrorAs(t, err, &access, why)
+	}
+
+	refused("no key file")
+	st, err := dek.Status(ctx, "acme")
+	require.NoError(t, err, "status needs no key file")
+	assert.Zero(t, st.Current, "a refused rotate creates no version")
+
+	require.NoError(t, dekkeys.Write(dir, "acme"))
+	st, err = dek.Rotate(ctx, "acme")
+	require.NoError(t, err, "a key file added to a running node serves at the next call")
+	assert.Equal(t, uint64(1), st.Current)
+
+	path := filepath.Join(dir, "acme")
+	require.NoError(t, os.WriteFile(path, make([]byte, dekkeys.Length+1), 0o600))
+	refused("a key file of 33 bytes")
+	require.NoError(t, os.Remove(path))
+	refused("a removed key file")
+}
+
+// TestQRDBDEKKeyFile_ReplacedKeyOpensNothing checks that the key of a tenant
+// must be kept, and be the same on every node: under another key the versions
+// the tenant holds do not open.
+func TestQRDBDEKKeyFile_ReplacedKeyOpensNothing(t *testing.T) {
+	dir := dekKeyDir(t, "acme")
+	ctx, dek := startDEKNode(t, dir)
+	sealed, err := dek.Encrypt(ctx, "acme", []byte("record"), nil)
+	require.NoError(t, err)
+
+	require.NoError(t, dekkeys.Write(dir, "acme"))
+	_, err = dek.Decrypt(ctx, "acme", sealed.Ciphertext, nil)
+	var wrap *qrdbdek.KeyWrapFailedError
+	require.ErrorAs(t, err, &wrap)
+}
+
+// TestQRDBDEKKeyDir_Refusals checks the two states of the directory itself:
+// with no storage.dek_key_dir the keyring is refused with a typed error, and
+// a directory missing at the first use stays refused until a restart.
+func TestQRDBDEKKeyDir_Refusals(t *testing.T) {
+	t.Run("not set", func(t *testing.T) {
+		ctx, dek := startDEKNode(t, "")
+		_, err := dek.Rotate(ctx, "acme")
+		var notSet *qrdbdek.KeyDirNotConfiguredError
+		require.ErrorAs(t, err, &notSet)
+	})
+	t.Run("missing at the first use", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "dek")
+		ctx, dek := startDEKNode(t, dir)
+		var missing *keywrap.KeyDirectoryError
+		_, err := dek.Rotate(ctx, "acme")
+		require.ErrorAs(t, err, &missing)
+		require.NoError(t, dekkeys.Write(dir, "acme"))
+		_, err = dek.Rotate(ctx, "acme")
+		require.ErrorAs(t, err, &missing, "the directory is opened once")
+	})
+}
+
+// TestQRDBDEKOverQuicBaaSGRPC_NoKeyFileRefused checks what a caller of the
+// gRPC listener gets for a tenant with no key file.
+func TestQRDBDEKOverQuicBaaSGRPC_NoKeyFileRefused(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Storage.DEKKeyDir = dekKeyDir(t)
+	require.NoError(t, srv.initStandaloneQRDBNode())
+	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	// startService publishes the data-plane barrier; with none, the server
+	// is unsealed once the pending window closes.
+	srv.dataPlaneBarrierPending.Store(false)
+	client := serveQRDBDEKGuarded(t, srv, bindTenantInterceptor("acme"))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	_, err := client.TenantDEKRotate(ctx, &qrdbv1.TenantDEKRequest{})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "rotate with no key file: %v", err)
+	assert.Contains(t, err.Error(), "key reference could not be resolved to a usable key")
 }
 
 // TestQRDBDEKOverQuicBaaSGRPC_UnboundTenantRefused checks a TenantDEK call
