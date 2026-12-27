@@ -527,7 +527,7 @@ func TestGDPRManager_GetExportStatus(t *testing.T) {
 	require.NoError(t, err)
 
 	// Get status
-	status, err := manager.GetExportStatus(ctx, original.ID)
+	status, err := manager.GetExportStatus(tenantCtx("tenant1"), original.ID)
 	require.NoError(t, err)
 	assert.Equal(t, original.ID, status.ID)
 	assert.Equal(t, DataExportStatusPending, status.Status)
@@ -536,7 +536,7 @@ func TestGDPRManager_GetExportStatus(t *testing.T) {
 func TestGDPRManager_GetExportStatus_NotFound(t *testing.T) {
 	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
-	ctx := context.Background()
+	ctx := tenantCtx("tenant1")
 
 	status, err := manager.GetExportStatus(ctx, "nonexistent")
 	require.Error(t, err)
@@ -573,7 +573,7 @@ func TestGDPRManager_GenerateExport_ProfileOnly(t *testing.T) {
 	assert.Nil(t, export.Consents)
 
 	// Verify export request updated to completed
-	status, err := manager.GetExportStatus(ctx, request.ID)
+	status, err := manager.GetExportStatus(tenantCtx("tenant1"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DataExportStatusCompleted, status.Status)
 	assert.NotNil(t, status.CompletedAt)
@@ -654,7 +654,7 @@ func TestGDPRManager_GenerateExport_UserNotFound(t *testing.T) {
 	assert.Nil(t, export)
 
 	// Verify request marked as failed
-	status, err := manager.GetExportStatus(ctx, request.ID)
+	status, err := manager.GetExportStatus(tenantCtx("tenant1"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DataExportStatusFailed, status.Status)
 	assert.NotEmpty(t, status.ErrorMessage)
@@ -902,11 +902,11 @@ func TestGDPRManager_CancelDeletion_Success(t *testing.T) {
 	auditLogger.Clear()
 
 	// Cancel deletion
-	err = manager.CancelDeletion(ctx, request.ID, strconv.FormatUint(userID, 10))
+	err = manager.CancelDeletion(tenantCtx("tenant1"), request.ID, strconv.FormatUint(userID, 10))
 	require.NoError(t, err)
 
 	// Verify cancellation
-	cancelled, err := manager.GetDeletionStatus(ctx, request.ID)
+	cancelled, err := manager.GetDeletionStatus(tenantCtx("tenant1"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DeletionStatusCancelled, cancelled.Status)
 	assert.NotNil(t, cancelled.CancelledAt)
@@ -921,7 +921,7 @@ func TestGDPRManager_CancelDeletion_Success(t *testing.T) {
 func TestGDPRManager_CancelDeletion_NotFound(t *testing.T) {
 	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
-	ctx := context.Background()
+	ctx := tenantCtx("tenant1")
 
 	err := manager.CancelDeletion(ctx, "nonexistent", "11")
 	require.Error(t, err)
@@ -943,7 +943,7 @@ func TestGDPRManager_CancelDeletion_AlreadyProcessing(t *testing.T) {
 	require.NoError(t, err)
 
 	// Try to cancel
-	err = manager.CancelDeletion(ctx, request.ID, "11")
+	err = manager.CancelDeletion(tenantCtx("tenant1"), request.ID, "11")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrDeletionInProgress)
 }
@@ -1002,7 +1002,7 @@ func TestGDPRManager_ProcessDeletion_Success(t *testing.T) {
 	assert.Equal(t, 1, summary.ConsentsDeleted)
 
 	// Verify deletion request updated
-	deleted, err := manager.GetDeletionStatus(ctx, request.ID)
+	deleted, err := manager.GetDeletionStatus(tenantCtx("tenant1"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DeletionStatusCompleted, deleted.Status)
 	assert.NotNil(t, deleted.CompletedAt)
@@ -1084,7 +1084,7 @@ func TestGDPRManager_GetDeletionStatus(t *testing.T) {
 	require.NoError(t, err)
 
 	// Get status
-	status, err := manager.GetDeletionStatus(ctx, original.ID)
+	status, err := manager.GetDeletionStatus(tenantCtx("tenant1"), original.ID)
 	require.NoError(t, err)
 	assert.Equal(t, original.ID, status.ID)
 	assert.Equal(t, DeletionStatusPending, status.Status)
@@ -1093,7 +1093,7 @@ func TestGDPRManager_GetDeletionStatus(t *testing.T) {
 func TestGDPRManager_GetDeletionStatus_NotFound(t *testing.T) {
 	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
-	ctx := context.Background()
+	ctx := tenantCtx("tenant1")
 
 	status, err := manager.GetDeletionStatus(ctx, "nonexistent")
 	require.Error(t, err)
