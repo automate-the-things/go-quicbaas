@@ -1,6 +1,6 @@
 # Cache — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > How to size, read and clear the server cache.
 
 Every server node keeps recently used key-value records in memory. A read that asks for eventual consistency can be answered from there. All other reads go to storage.
@@ -60,7 +60,7 @@ In a cluster, repeat a clear or resize on each node.
 | `quicbaas cache stats` is always empty | The command does not read the server's cache. Use the REST call above. |
 | `quicbaas cache clear`, `enable` or `disable` has no effect | They do not reach the server. Use the REST calls above. |
 | No hits at all | Only reads with eventual consistency use the cache. |
-| An eventual read returns an old value | Another node took the write. Wait for the TTL, lower it, or use a stronger consistency level. |
+| An eventual read returns an old value | Another node took the write, or the write was a batch put, a batch delete or a transaction. Wait for the TTL, lower it, or use a stronger consistency level. |
 | Many evictions and few hits | The cache is too small for the data in use. Raise `max_size`. |
 | Redis settings have no effect | The server does not use a Redis cache. |
 | 403 on a cache call | The token lacks `admin:status` or `admin:capabilities`, or a caller other than the system Security Officer tried to clear the cache. |
