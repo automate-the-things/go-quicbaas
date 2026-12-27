@@ -188,8 +188,8 @@ func (e SealedBlobError) Unwrap() error {
 
 // SealedImageError is returned by Pull for an image an earlier registry
 // pushed encrypted at rest (its manifest carries the
-// org.letstrust.registry.encrypted annotation): its layers are envelopes
-// this registry cannot decrypt, so the image is served once it is pushed
+// legacyAnnotationEncrypted annotation): its layers are envelopes this
+// registry cannot decrypt, so the image is served once it is pushed
 // again.
 type SealedImageError struct {
 	Reference string
