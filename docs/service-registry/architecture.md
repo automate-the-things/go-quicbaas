@@ -82,7 +82,8 @@ The SDK client builds on that:
   `WatchCompactedError`; the caller resolves again. A watch the store cancels for
   another reason ends with `WatchEndedError`; exhausted reconnects end with
   `WatchDisconnectedError`. Every such failure — including a refusal to open —
-  arrives as the final event's `Err`.
+  arrives as the final event's `Err`. `Watch` itself returns an error only for
+  an invalid request or when the `Resolve` that pins a watch "from now" fails.
 
 ## Transport mapping of the watch
 

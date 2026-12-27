@@ -45,6 +45,7 @@ MCP `quicbaas_registry_watch` arguments `{service, from_revision, timeout_second
 | Invalid instance, name or TTL | `INVALID_ARGUMENT` | 400 | invalid input |
 | Lease not the caller tenant's | `NOT_FOUND` | 404 | not found |
 | Watch start revision compacted | `OUT_OF_RANGE` | 410 / `watch_compacted` | `*registry.WatchCompactedError` |
+| Standalone node (no lease, MVCC or watch plane) | `FAILED_PRECONDITION` | 412 | precondition failed |
 | Store unreachable | `UNAVAILABLE` | 503 | unavailable (watch resumes) |
 
 ## Go SDK
