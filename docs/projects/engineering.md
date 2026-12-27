@@ -46,7 +46,7 @@ enforced is in
 
 Dependencies are injected after construction: `SetWorkspaceProvisioner`,
 `SetWorkflowResolver`, `SetSecrets`, `SetSSHKeys`, `SetFleetNodes`,
-`SetAgentRefChecker`. A managed create on a service with no provisioner is
+`SetAgentRefChecker`, `SetInUseChecker`. A managed create on a service with no provisioner is
 refused (`ProjectProvisioningUnavailableError`, `project_provisioner.go`),
 never silently downgraded to an unmanaged project.
 
@@ -90,8 +90,8 @@ is gRPC over a domain socket. The CLI is `cmd/quicbaas/project.go`
    ECDSA-P256. A retired key is read from the KMS, may not be the current key,
    may not be retired in the future, and retiring it twice keeps the first
    retirement.
-7. **`agent_roles` empty ⇒ every node is `lead`; non-empty ⇒ unlisted nodes
-   are `denied`.** An unreadable project is `ProjectUnresolvedError`, never a
+7. **A node `agent_roles` does not list is `denied`**, so an empty map admits
+   no node. An unreadable project is `ProjectUnresolvedError`, never a
    pass.
 8. **Parking gates intake only** (`admitIntake`). `Parked` and `Autonomous` are
    independent.
@@ -115,7 +115,7 @@ is gRPC over a domain socket. The CLI is `cmd/quicbaas/project.go`
 | `git_signing_enabled` | requires a signing key | `ProjectInvalidError` |
 | `context_repos` | each entry has a name, URL and ref | `ContextRepoInvalidError` |
 | `spend` | well-formed windows | `ProjectInvalidError` |
-| `workspace_tier`, sizes | known tier; sizes ≥ 0; tmpfs only on `ephemeral` | input validation error |
+| `workspace_tier`, sizes | known tier; sizes ≥ 0; tmpfs only on `ephemeral` | `ProjectInvalidError` (field named after the setting) |
 | `session_rotation` | empty, `resume` or `fresh` | `ProjectInvalidError` (field `session_rotation`) |
 | `git_signing_retire_*` | a KMS key, not the current one; `retired_at` not in the future | `ProjectInvalidError` |
 
@@ -131,7 +131,7 @@ Reference checks are shared with other services; their two failure modes
 | `service.ProjectAlreadyExistsError` | `orchestration.ErrProjectAlreadyExists` | service | name taken in the tenant |
 | `service.ProjectBoundError` | — | service | delete of a project with an SDLC binding; unbind first |
 | `service.ProjectBindingCheckError` | wraps the store error | service | delete refused: the binding store could not be read, or the delete fence could not be written |
-| `service.ProjectDeleteUnsettledError` | — | service | the project was deleted but its delete tombstone could not be written; a late bind still withdraws on its project re-read |
+| `service.ProjectDeleteUnsettledError` | — | service | the project was deleted but its delete tombstone could not be written; the fence stays held, so a late bind still withdraws |
 | `sdlc.ProjectDeletingError` | `sdlc.ErrVersionConflict` | SDLC bind | a fresh bind found a delete's fence after writing its binding; the binding was withdrawn, retry |
 | `service.ProjectDeleteInProgressError` (`orchestration.ProjectDeleteInProgressError`) | `sdlc.ErrVersionConflict` when the SDLC fence raises it | project delete, update | another delete of the project holds its fence, or the updated project is being deleted; retry once it settles |
 | `writerclass.RefusedError` | `writerclass.ErrRefused` | store; the service returns it as an `ErrConflict` | the project is managed by another writer class; the write changed no field a caller set (a refused delete stamps a new update time), and the class that manages it must make the change |
