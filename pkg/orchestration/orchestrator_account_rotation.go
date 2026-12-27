@@ -442,7 +442,9 @@ func (s *agentServiceImpl) rotateByResume(
 	spawn *SpawnRequest,
 ) (*RotateSessionAccountResult, error) {
 	resumer, ok := backend.(SessionResumer)
-	if !ok {
+	// A node of an older version would refuse the resume only after the close
+	// below had ended the session, so a session on a fleet node is not rotated.
+	if !ok || !record.BackendLocal {
 		return nil, &SessionResumeUnsupportedError{
 			Backend:   record.Backend,
 			SessionID: record.SessionID,

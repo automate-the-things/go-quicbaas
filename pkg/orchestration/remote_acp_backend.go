@@ -596,23 +596,81 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 	b.logger.Debugf("remote_acp_backend: Spawn backend=%s tenant=%s project=%s",
 		b.backend, b.registration.TenantID, req.ProjectID)
 
+	relaySpec, relaySocket, extraMounts, err := b.signingRelayFor(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	pbReq := b.spawnRequestToProto(req, extraMounts, relaySpec)
+
+	rpcCtx, err := b.authCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, rpcErr := client.Spawn(rpcCtx, pbReq)
+	if rpcErr != nil {
+		// The daemon's configuration-fault class, when it attached one, so a
+		// dispatch that started no process is classified the same whether the
+		// resolver ran here or on another host (#235).
+		spawnErr := wrapRemoteSpawnFault("Spawn", rpcErr)
+		b.auditPoolExhaustion(ctx, req, spawnErr)
+		return nil, &RemoteBackendRPCError{Op: "Spawn", Err: spawnErr}
+	}
+	// THE RELAY IS ATTACHED BEFORE SPAWN RETURNS, so nothing the caller does
+	// with the session — the checkout exec above all — can ask for a signature
+	// the relay is not yet there to carry. A relay that cannot be attached
+	// fails the spawn, and the session it was for is closed.
+	if relayErr := b.attachSigningRelay(ctx, client, resp.GetSessionId(), relaySocket, relaySpec); relayErr != nil {
+		return nil, relayErr
+	}
+	return b.startedSession(req, resp), nil
+}
+
+// signingRelayFor returns the relay a session of req needs on this backend's
+// agent, the socket on this host it answers from, and the mounts left to bind
+// there. The relay is nil for a session that does not sign, and for an agent
+// that mounts the socket itself.
+func (b *RemoteACPBackend) signingRelayFor(
+	ctx context.Context, req *SpawnRequest) (*proto.SigningRelaySpec, string, []ContainerMount, error) {
 	// THE SIGNING SOCKET IS RELAYED, NOT MOUNTED, on an agent that cannot
 	// reach this daemon's sockets root (go-quicbaas#1013). The mount is
 	// dropped — the agent binds its own socket at the same target — and the
 	// keys it will advertise are read off the session's own agent here.
-	extraMounts := req.ExtraMounts
-	var relaySpec *proto.SigningRelaySpec
-	relaySocket := ""
-	if mount, signs := signingRelayMount(req); signs && relaySigningFor(b.registration, b.localSigningTrait()) {
-		keys, keysErr := listSigningAgentKeys(ctx, mount.Source)
-		if keysErr != nil {
-			return nil, keysErr
-		}
-		relaySocket = mount.Source
-		extraMounts = WithoutSigningMount(req.ExtraMounts)
-		relaySpec = &proto.SigningRelaySpec{PublicKeys: keys}
+	mount, signs := signingRelayMount(req)
+	if !signs || !relaySigningFor(b.registration, b.localSigningTrait()) {
+		return nil, "", req.ExtraMounts, nil
 	}
-	pbReq := &proto.SpawnSessionRequest{
+	keys, err := listSigningAgentKeys(ctx, mount.Source)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return &proto.SigningRelaySpec{PublicKeys: keys}, mount.Source, WithoutSigningMount(req.ExtraMounts), nil
+}
+
+// attachSigningRelay attaches the relay of a session the agent has just
+// started, and closes the session when it cannot be attached.
+func (b *RemoteACPBackend) attachSigningRelay(
+	ctx context.Context, client proto.FleetRuntimeClient, sessionID, socket string, spec *proto.SigningRelaySpec) error {
+	if spec == nil {
+		return nil
+	}
+	relayErr := b.openSigningRelay(ctx, client, sessionID, socket, spec.GetPublicKeys())
+	if relayErr == nil {
+		return nil
+	}
+	// Closed inside the spawn's own operation: a Retire meanwhile
+	// must not leave the session running without its relay.
+	b.stopSigningRelay(sessionID)
+	if closeErr := b.closeAdmitted(context.WithoutCancel(ctx), client, sessionID); closeErr != nil {
+		b.logger.Warnf("remote_acp_backend: close session %s after its relay failed: %v", sessionID, closeErr)
+	}
+	return relayErr
+}
+
+// spawnRequestToProto is req as the agent receives it, less the signing mount
+// a relay stands in for.
+func (b *RemoteACPBackend) spawnRequestToProto(
+	req *SpawnRequest, extraMounts []ContainerMount, relaySpec *proto.SigningRelaySpec) *proto.SpawnSessionRequest {
+	return &proto.SpawnSessionRequest{
 		// THE BACKEND THIS INSTANCE SERVES, which is the backend the resolver
 		// was asked for — not the daemon's primary (go-quicbaas#937).
 		Backend:        b.backend,
@@ -636,10 +694,8 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 		// The pooled account is selected and materialized by the daemon that
 		// actually runs the agent — the credential lives in that daemon's own
 		// secret store, never on the wire. Only the caller's request is
-		// forwarded; the remote daemon persists the account it resolved on its
-		// own session record and resumes against it. A remote session is not
-		// resumable by this control plane (see SessionRecord.Resumable), so no
-		// pin is needed on this side.
+		// forwarded. A resume names the account the session's record holds
+		// (spawnRequestFromRecord), so it comes back on the one it had.
 		AccountId:       req.AccountID,
 		AccountAuto:     req.AccountAuto,
 		AccountStrategy: req.AccountStrategy,
@@ -697,34 +753,10 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 		// one; nil otherwise.
 		SigningRelay: relaySpec,
 	}
-	rpcCtx, err := b.authCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	resp, rpcErr := client.Spawn(rpcCtx, pbReq)
-	if rpcErr != nil {
-		// The daemon's configuration-fault class, when it attached one, so a
-		// dispatch that started no process is classified the same whether the
-		// resolver ran here or on another host (#235).
-		spawnErr := wrapRemoteSpawnFault("Spawn", rpcErr)
-		b.auditPoolExhaustion(ctx, req, spawnErr)
-		return nil, &RemoteBackendRPCError{Op: "Spawn", Err: spawnErr}
-	}
-	// THE RELAY IS ATTACHED BEFORE SPAWN RETURNS, so nothing the caller does
-	// with the session — the checkout exec above all — can ask for a signature
-	// the relay is not yet there to carry. A relay that cannot be attached
-	// fails the spawn, and the session it was for is closed.
-	if relaySpec != nil {
-		if relayErr := b.openSigningRelay(ctx, client, resp.GetSessionId(), relaySocket, relaySpec.GetPublicKeys()); relayErr != nil {
-			// Closed inside the spawn's own operation: a Retire meanwhile
-			// must not leave the session running without its relay.
-			b.stopSigningRelay(resp.GetSessionId())
-			if closeErr := b.closeAdmitted(context.WithoutCancel(ctx), client, resp.GetSessionId()); closeErr != nil {
-				b.logger.Warnf("remote_acp_backend: close session %s after its relay failed: %v", resp.GetSessionId(), closeErr)
-			}
-			return nil, relayErr
-		}
-	}
+}
+
+// startedSession is the session the agent describes in resp, started for req.
+func (b *RemoteACPBackend) startedSession(req *SpawnRequest, resp *proto.SpawnSessionResponse) *Session {
 	createdAt := time.Now().UnixNano()
 	if resp.GetTimestamp() != nil {
 		createdAt = resp.GetTimestamp().AsTime().UnixNano()
@@ -741,7 +773,7 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 		ID:        resp.GetSessionId(),
 		ProjectID: req.ProjectID,
 		// THE SESSION'S RECORDED BACKEND AND THE ONE ON ITS RPCs ARE ONE FIELD.
-		// Both this and pbReq.Backend above read b.backend, so the invariant
+		// Both this and spawnRequestToProto read b.backend, so the invariant
 		// "a session's recorded backend equals the backend named on its RPCs"
 		// holds by construction and needs no runtime check; there is no second
 		// value for them to disagree about. The same field serves Prompt,
@@ -809,7 +841,7 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 		// can run it. See go-quicbaas#743 for the exec seam that routing needs
 		// and does not yet have.
 		ContainerID: resp.GetContainerId(),
-	}, nil
+	}
 }
 
 // Prompt dispatches to the daemon's FleetRuntime.Prompt and accumulates the

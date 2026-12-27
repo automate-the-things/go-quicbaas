@@ -90,6 +90,14 @@ service FleetRuntime {
     // (go-quicbaas#777). The daemon removes it under its own projects root
     // only, never through a link, and refuses one a live session holds.
     rpc RemoveWorkspace(RemoveWorkspaceRequest) returns (RemoveWorkspaceResponse);
+
+    // ResumeSession starts a new agent process for a persistent session whose
+    // process a restart of this daemon ended, under the ID the session already
+    // has. The caller is authorized as for Spawn, and the spawn configuration
+    // passes every check a new session's does. The daemon refuses a session it
+    // still holds with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
+    // A daemon that predates this call answers UNIMPLEMENTED.
+    rpc ResumeSession(ResumeSessionRequest) returns (ResumeSessionResponse);
 }
 
 // SigningRelayControlFrame is what the control plane sends on a SigningRelay
@@ -292,4 +300,45 @@ message RemoveWorkspaceRequest {
 // absent one is not an error: removal is idempotent.
 message RemoveWorkspaceResponse {
     bool removed = 1;
+}
+
+// ResumeSessionRequest carries what the control plane recorded of a session:
+// how it was spawned and what was said in it.
+message ResumeSessionRequest {
+    // session_id is the ID the resumed session keeps.
+    string session_id = 1;
+    // spawn is the configuration the session was spawned with. Its tenant_id
+    // is the session's tenant.
+    quicbaas.orchestrator.v1.SpawnSessionRequest spawn = 2;
+    // transcript primes a backend that cannot restore the conversation itself.
+    SessionTranscript transcript = 3;
+}
+
+// SessionTranscript is the bounded conversation a resumed agent is told.
+message SessionTranscript {
+    string system_prompt = 1;
+    // turns are the retained turns, oldest first.
+    repeated SessionTranscriptTurn turns = 2;
+    // omitted counts the oldest turns that did not fit the budget.
+    int32 omitted = 3;
+}
+
+// SessionTranscriptTurn is one turn of a SessionTranscript.
+message SessionTranscriptTurn {
+    // role is the author of the turn: user or assistant.
+    string role = 1;
+    string text = 2;
+}
+
+// ResumeSessionResponse describes the resumed session as Spawn describes a new
+// one, and how its conversation came back.
+message ResumeSessionResponse {
+    quicbaas.orchestrator.v1.SpawnSessionResponse session = 1;
+    // mode is native or replay.
+    string mode = 2;
+    int32 replayed_turns = 3;
+    int32 omitted_turns = 4;
+    // unsupported says why the backend cannot resume this session. When it is
+    // set nothing was started and no other field is.
+    string unsupported = 5;
 }
