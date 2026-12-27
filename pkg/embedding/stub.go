@@ -20,7 +20,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference"
+	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 )
 
 // OpenAI model constants.
