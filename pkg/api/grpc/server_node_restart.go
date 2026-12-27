@@ -41,7 +41,10 @@ func (s *OrchestratorServer) handleNodeRestartReport(
 		return ack, err
 	}
 
-	if err := requireCallerTenant(ctx, "grpc.PushEvents", req.TenantId); err != nil {
+	// The agent service reads the caller's tenant under its own context key, so
+	// it gets the context that carries the authenticated tenant under both.
+	tenantCtx, _, err := orchestratorTenant(ctx, req.TenantId)
+	if err != nil {
 		return refuse(&orchestration.NodeRestartReportRefusedError{
 			SessionID: req.SessionId, Reason: "the caller is not of the session's tenant"})
 	}
@@ -58,7 +61,7 @@ func (s *OrchestratorServer) handleNodeRestartReport(
 		report.NodeKey = qrdbsdk.ComputeSPKIThumbprint(cert)
 	}
 
-	if err := reporter.TakeNodeRestartReport(ctx, report); err != nil {
+	if err := reporter.TakeNodeRestartReport(tenantCtx, report); err != nil {
 		if !errors.Is(err, orchestration.ErrNodeRestartReportRefused) {
 			ack.Status = orchestration.NodeRestartAckRetry
 		}

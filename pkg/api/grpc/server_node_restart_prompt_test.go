@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -156,6 +157,39 @@ func TestPushEvents_ARefusedReportIsPermissionDenied(t *testing.T) {
 }
 
 // callerStream is a server stream of the caller ctx describes.
+// TestPushEvents_TheAgentServiceTakesTheReportOfTheSessionsNode: the stream's
+// interceptor binds the authenticated tenant and nothing else, and the report
+// of the node the session is bound to is carried out under it.
+func TestPushEvents_TheAgentServiceTakesTheReportOfTheSessionsNode(t *testing.T) {
+	cert := grpcTestCert(t)
+	ctx := context.Background()
+	store := orchestration.NewAgentStore(kvstore.NewMemory())
+	require.NoError(t, store.PutSession(ctx, &orchestration.SessionRecord{
+		SessionID: restartedSession, TenantID: restartedTenant, Backend: "mock", HostAffinity: restartedNode,
+		Persistent: true, Status: orchestration.SessionStateActive}))
+	log := orchestration.NewMemorySessionEventLog()
+	control := restartControl(t, store, log)
+	control.SetFleetRegistry(oneNodeRegistry{node: &orchestration.FleetNode{
+		ID: restartedNode, TenantID: restartedTenant, Name: restartedNode, Backend: "mock",
+		Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
+		Metadata: map[string]string{
+			orchestration.FleetNodePrincipalMetadataKey:    cert.Subject.CommonName,
+			orchestration.FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(cert)}}})
+	stream := &fakePushEventsStream{
+		ctx:  tenantctx.WithTenant(mtlsPeerContext(cert), restartedTenant),
+		reqs: []*pb.PushEventRequest{nodeRestartRequest(t)}}
+
+	require.NoError(t, NewOrchestratorServer(control, createOrchestratorGRPCTestLogger()).PushEvents(stream))
+
+	require.Len(t, stream.acks, 1)
+	assert.Equal(t, "ok", stream.acks[0].GetStatus())
+	assert.Equal(t, orchestration.NodeRestartAckTaken, stream.acks[0].GetDetail())
+	record, err := store.GetSession(ctx, restartedTenant, restartedSession)
+	require.NoError(t, err)
+	assert.Equal(t, orchestration.SessionStateResumable, record.Status)
+	assert.True(t, record.NodeResumePending)
+}
+
 type callerStream struct {
 	grpc.ServerStream
 	ctx context.Context
