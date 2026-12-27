@@ -71,6 +71,13 @@ joining the Raft group, and lease-driven dynamic add/remove) are owned by
 forming one. For peer discovery, bootstrap, and the opt-in dynamic membership
 manager, see go-qrdb's `docs/discovery.md`.
 
+### Raft TLS paths
+
+`raft.tls_ca_file`, `raft.tls_cert_file` and `raft.tls_key_file` belong
+together. With all three set, a cluster node uses them for the Raft transport.
+With none set, it provisions its own material. With only one or two set, the
+node does not start, and the error names the keys that are missing.
+
 For application-level **service** membership (instances of a named service
 joining and leaving at runtime), use the QuicBaaS [service registry](../service-registry/user.md),
 which is lease-based: each instance holds a lease and is removed automatically

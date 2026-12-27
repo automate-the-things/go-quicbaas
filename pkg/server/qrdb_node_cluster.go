@@ -102,7 +102,7 @@ func raftClusterMTLS(s *Server, members map[uint64]string) (*qrdbnode.RaftMTLSCo
 }
 
 // raftTLSFilesConfigured reports whether all three Raft TLS file paths are set.
-// A partial set (1 or 2 of 3) is treated as unconfigured to avoid ambiguous state.
+// A partial set (1 or 2 of 3) never gets here: checkRaftTLSPaths stops the start.
 func raftTLSFilesConfigured(cfg *config.Config) bool {
 	return cfg.Raft.TLSCAFile != "" &&
 		cfg.Raft.TLSCertFile != "" &&
