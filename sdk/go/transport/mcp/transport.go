@@ -428,6 +428,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return servicesResult(method, result)
 	}
 
+	// These Crypto verbs decode into the service types the client accepts; a
+	// map or nil body and the other verbs keep the generic path below.
+	if decode, ok := cryptoReplyVerbs[method]; ok && isCryptoReplyService(service) && isCryptoReplyRequest(reqBody) {
+		return t.requestCryptoReply(ctx, method, toolName, decode, reqBody)
+	}
+
 	// The parameter store is a closed set of string-typed tools with typed
 	// answers; a method with no tool fails fast.
 	if isMCPParameterStoreService(service) {
@@ -436,6 +442,13 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 			return nil, newParameterStoreUnsupportedError(method)
 		}
 		return t.requestToolVerb(ctx, "mcp.parameterstore."+method, verb, reqBody)
+	}
+
+	// These Secrets verbs send the arguments their tools read and answer with
+	// the client's types; a map request and the other verbs keep the generic
+	// path below.
+	if verb, ok := secretsToolVerbs[method]; ok && isMCPSecretsService(service) && isStructRequest(reqBody) {
+		return t.requestSecrets(ctx, method, verb, reqBody)
 	}
 
 	// RAG is the closed quicbaas_rag_* tool set: string-typed arguments and

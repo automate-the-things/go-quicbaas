@@ -267,13 +267,15 @@ type CreateTenantRequest struct {
 	// DisplayName is the human-readable display name.
 	DisplayName string `json:"display_name,omitempty"`
 
-	// Description is an optional description.
+	// Description is not stored by a tenant: a create that sets it is
+	// refused with TenantFieldNotStoredError.
 	Description string `json:"description,omitempty"`
 
 	// Settings contains tenant-specific settings.
 	Settings map[string]string `json:"settings,omitempty"`
 
-	// Metadata contains additional metadata.
+	// Metadata is not stored by a tenant: a create that sets it is refused
+	// with TenantFieldNotStoredError.
 	Metadata map[string]string `json:"metadata,omitempty"`
 
 	// IsolationType selects the engine isolation strategy for the tenant's
@@ -375,6 +377,11 @@ func (c *tenantClient) Create(ctx context.Context, req *CreateTenantRequest) (*T
 
 	if ctx == nil {
 		return nil, errors.NewInvalidInput("iam.tenant.Create", "context is required")
+	}
+
+	// Refuse whole, before dispatch, a field no server stores (#3524).
+	if err := iamcore.CheckTenantFieldsStored(req.Description != "", len(req.Metadata) > 0, false); err != nil {
+		return nil, err
 	}
 
 	resp, err := c.transport.Request(ctx, tenantServiceName, "Create", req)
