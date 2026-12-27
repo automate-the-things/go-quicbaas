@@ -54,7 +54,7 @@ an API ([api.md](api.md#the-wire-shape-is-flat)).
 | `--clear-spend` | bool | remove every spend window |
 | `--gpu-minutes` | int64 | GPU budget; `0` is unlimited |
 | `--max-concurrency` | int | concurrent runs; `0` is unlimited |
-| `--workspace-tier` | string | `persistent` or `ephemeral` ([storage tiers](../software-factory/architecture.md#workspace-storage-tiers)) |
+| `--workspace-tier` | string | `persistent` or `ephemeral` ([storage tiers](../software-factory/storage-tiers.md#the-three-tiers)) |
 | `--workspace-tmpfs-mb` | int | ephemeral tmpfs size in MiB; `0` is unsized |
 | `--container-memory-mb` | int | container memory limit in MiB; `0` is the runtime default |
 | `--session-rotation` | string | `resume` (default) or `fresh` |
@@ -173,8 +173,8 @@ quicbaas project resume "$PROJECT_ID"
 | `grant-role` | `--role` | `denied`, `lead`, `observer` or `worker` (required); anything else is `InvalidProjectRoleError` |
 | `revoke-role` | `--node` | fleet node id (required) |
 
-Revoke writes `denied`. The first entry on a project with an empty matrix
-closes it to every node not listed; see
+Revoke writes `denied`. A node with no entry is denied too, so a project with
+no grants admits no node; see
 [architecture.md](architecture.md#permission-matrix).
 
 ```bash
