@@ -39,6 +39,21 @@ key signs through go-xkms (`policy.Signer`) and go-xkms verifies
 (`policy.Verifier`). `Engine.Load` verifies the signature and validates the
 spec; only a loaded document can be evaluated (`ErrNotLoaded`).
 
+The policy key has a certificate, and a document is verified by it, on a node
+that has no key service as on a member (plan [1686](../plans/1686.md)):
+
+- The tenant's CA issues the certificate through go-xkms with the profile
+  `document-signing`: extended key usage `id-kp-documentSigning` (RFC 9336) and
+  no other, common name `policy-signing`, the tenant as the only organizational
+  unit.
+- A served document carries the certificate chain of each key that signed it.
+- The verifier checks the chain to the tenant's anchor it holds, the usage, the
+  name, that the organizational unit is the document's tenant, and then the
+  signature. go-xkms's verification code checks the path and the signature.
+- A document with a lower `version` than the node has seen is refused, and so is
+  one that does not verify; the last verified one stays in force. After a
+  restart the documents are verified again before use.
+
 In a native descriptor a policy is the policy kind of the
 [descriptor schema](../native-descriptor/engineering.md): its `metadata.name`
 is the document name and its `spec` holds `kind`, `version` and `spec`.
