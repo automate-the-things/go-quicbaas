@@ -265,7 +265,7 @@ atomic store mutation (`AgentStore.ConcludeSession`), and is never overwritten
 | `operator` | `CloseSession`, including on a stale record with no process behind it. |
 | `process-exit` | The supervisor's exit observer (`RecordSessionExit`). |
 | `reconcile` | A process found already gone when its record was persisted. |
-| `node_restart` | Startup reconciliation: the record cannot be re-attached. |
+| `node_restart` | Startup reconciliation, of this daemon or of the fleet node the session ran on: the record cannot be re-attached. |
 | `job_concluded` | The job the session worked for reached a terminal state. |
 | `agent_gone` | The daemon the session is pinned to unregistered or fell silent. |
 | `session_idle` | The session is bound to no job, is not kept, and stayed quiet past the idle bound. |
@@ -291,6 +291,11 @@ atomic store mutation (`AgentStore.ConcludeSession`), and is never overwritten
    backend is no longer registered, or that is not persistent, has no process
    to come back to and is concluded `node_restart`; a persistent one is
    restored `resumable`.
+
+   A **fleet node's** own start decides its sessions the same way. The node
+   reports each record whose process is gone, and the control plane concludes
+   it `node_restart` or, when it is persistent, moves it to `resumable`
+   ([below](#sessions-on-a-fleet-node)).
 2. **Job conclusion.** `finishJob` (every terminal path of a run — completed,
    failed, aborted, panicked) and `RecordJobDeath` (the reaper's path for a job
    whose node died) conclude every session still bound to the job. The binding
@@ -1535,7 +1540,7 @@ from the durable store. It does **not** start agent processes.
 | Persistent, local backend, not closed | `resumable` — process recreated on the next prompt |
 | Any backend that is no longer registered | not restored (it cannot be addressed) |
 | Non-persistent | marked `closed` — it ran a fresh process per prompt, so there was never a process to miss |
-| Remote (dispatched to another daemon) | `active` — its process belongs to another host, which this restart did not touch |
+| Remote (dispatched to a fleet node) | `active` — its process belongs to another host, which this restart did not touch. One that waits for its node to resume it stays `resumable` |
 | Already `closed` | not restored |
 
 Lazy rather than eager, for three reasons:
@@ -1649,19 +1654,46 @@ restoration of an empty conversation, so it starts on the ordinary handshake.
 Concurrent prompts against one resumable session are serialised per session, so
 two callers arriving together produce exactly one replacement process.
 
-### Scope: local sessions only
+### Sessions on a fleet node
 
-A session dispatched to a remote fleet node daemon is owned by that daemon's
-process, not by the control plane's. When the control plane restarts, the
-session record is restored as `active` and follow-up prompts route to the same
-daemon by host affinity — which is correct, because the agent there is still
-running.
+A session dispatched to a fleet node is owned by that node's daemon, not by
+the control plane. When the control plane restarts, the session record is
+restored as `active` and follow-up prompts route to the same node by host
+affinity, because the agent there is still running.
 
-If the **remote daemon** restarts, its own in-process registry is lost and the
-prompt fails with `acp: session not found` from that host. Reconstituting a
-session on a remote daemon needs the same durable record and resume path inside
-`pkg/fleet`'s runtime; that is not implemented. Until it is, a remote daemon
-restart still ends its sessions.
+When the **node daemon** restarts, it reads its session records before it
+serves. A session its runtime still holds is taken up again and is not
+reported. For every other record the node sends the control plane a report on
+the event stream, over the link's client certificate, and repeats it until the
+control plane has answered. The control plane takes a report only from the
+node the session is pinned to, identified by the name and the key of its
+certificate, and only once per start of the node:
+
+| Session | After the report |
+| --- | --- |
+| Persistent | `resumable`; the next prompt resumes it on the same node |
+| Not persistent | `closed` with the reason `node_restart` |
+| Already `closed` | unchanged |
+
+The resume takes the path of a local session: the tenant's current policies
+are asked first, then the node is called (`FleetRuntime.ResumeSession`) with
+the session's recorded configuration and its transcript. The node applies the
+checks of a spawn, its own mount policy included, and runs its backend's
+`Resume`.
+
+| Situation | Result |
+| --- | --- |
+| The node's backend cannot resume, or the node runs a version without the call | `ErrSessionResumeUnsupported`, with a message that names the restart. The session stays `resumable`, so an upgraded node resumes it |
+| The node is not reached, is draining or does not answer in time | `ErrSessionResumeFailed`. The session stays `resumable` |
+| The node already runs the session, because an earlier answer was lost | The prompt goes to the running process |
+| The node refuses or fails the resume | `ErrSessionResumeFailed`, recorded as for a local session. The next prompt tries again |
+
+Two limits hold for a session in a workspace its node provisioned by name. The
+control plane checks the recorded working directory, a path on the node,
+against its own mount policy, and refuses a sandboxed session whose path is
+outside its allowed roots. The git credential of such a workspace is never
+recorded, so the resumed session comes back without it. Account rotation does
+not resume a session on a fleet node.
 
 ### Related
 
