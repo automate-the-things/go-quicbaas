@@ -61,7 +61,7 @@ type Source struct {
 func Open(dir string) (*Source, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, &LayoutError{Reason: ErrUnreadable}
+		return nil, &LayoutError{Reason: unreadable(err)}
 	}
 	s := &Source{root: root}
 	if err := s.load(); err != nil {
@@ -146,7 +146,7 @@ func (s *Source) readJSON(name string, limit int64, into any) error {
 }
 
 // read returns the content of the plain file name, at most limit bytes long.
-// Its error is one of the package's reasons.
+// Its error is, or wraps, one of the package's reasons.
 func (s *Source) read(name string, limit int64) ([]byte, error) {
 	f, err := s.open(name)
 	if err != nil {
@@ -157,7 +157,7 @@ func (s *Source) read(name string, limit int64) ([]byte, error) {
 	// that ends at it, whatever size the file system reports.
 	content, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
-		return nil, ErrUnreadable
+		return nil, unreadable(err)
 	}
 	if int64(len(content)) > limit {
 		return nil, ErrTooLarge
@@ -176,7 +176,7 @@ func (s *Source) open(name string) (*os.File, error) {
 		}
 		info, err := s.root.Lstat(name[:i])
 		if err != nil {
-			return nil, ErrUnreadable
+			return nil, unreadable(err)
 		}
 		if !info.IsDir() {
 			return nil, ErrNotRegular
@@ -184,14 +184,14 @@ func (s *Source) open(name string) (*os.File, error) {
 	}
 	checked, err := s.root.Lstat(name)
 	if err != nil {
-		return nil, ErrUnreadable
+		return nil, unreadable(err)
 	}
 	if !checked.Mode().IsRegular() {
 		return nil, ErrNotRegular
 	}
 	f, err := s.root.Open(name)
 	if err != nil {
-		return nil, ErrUnreadable
+		return nil, unreadable(err)
 	}
 	if opened, err := f.Stat(); err != nil || !os.SameFile(checked, opened) {
 		_ = f.Close()

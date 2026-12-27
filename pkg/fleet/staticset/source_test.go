@@ -119,6 +119,14 @@ func TestOpen_ReadsALayout(t *testing.T) {
 func TestOpen_RefusesADirectoryThatIsNotALayout(t *testing.T) {
 	_, err := Open(filepath.Join(t.TempDir(), "missing"))
 	requireLayoutRefused(t, err, "", ErrUnreadable)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NotContains(t, err.Error(), "missing", "the path is not repeated")
+
+	notADirectory := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notADirectory, nil, 0o600))
+	_, err = Open(notADirectory)
+	requireLayoutRefused(t, err, "", ErrUnreadable)
+	require.NotErrorIs(t, err, os.ErrNotExist)
 
 	many := make([]imgspecv1.Descriptor, maxIndexManifests+1)
 	for name, tc := range map[string]struct {
@@ -177,6 +185,7 @@ func TestOpen_RefusesABlobThatDoesNotMatchItsDigest(t *testing.T) {
 		require.NoError(t, os.Remove(filepath.Join(dir, filepath.FromSlash(blobName(desc.Digest)))))
 		_, err := Open(dir)
 		requireBlobRefused(t, err, desc.Digest, ErrUnreadable)
+		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 	t.Run("changed after open", func(t *testing.T) {
 		dir, desc := newLayout(t)
