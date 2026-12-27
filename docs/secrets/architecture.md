@@ -1,119 +1,34 @@
 # Secrets — Architecture
 
 > **Status: NORMATIVE** · Last verified: 2026-08-19
-> Design, component boundaries and data flow. Feature folder: `docs/secrets/`.
-
-## Overview
-
-The QuicBaaS Secrets Engine provides secure storage for sensitive data with encryption at rest, versioning, and fine-grained access control.
+> Design, component boundaries and data flow.
 
 ## Components
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                     Secrets Engine                          │
-├─────────────────────────────────────────────────────────────┤
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────────────┐  │
-│  │  REST API   │  │  gRPC API   │  │      MCP API        │  │
-│  └──────┬──────┘  └──────┬──────┘  └──────────┬──────────┘  │
-│         │                │                     │            │
-│         └────────────────┼─────────────────────┘            │
-│                          ▼                                  │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │               Encrypted Backend                      │   │
-│  │  ┌────────────┐  ┌────────────┐  ┌────────────────┐  │   │
-│  │  │ Encryption │  │ Versioning │  │ Soft Delete    │  │   │
-│  │  └────────────┘  └────────────┘  └────────────────┘  │   │
-│  └──────────────────────────┬───────────────────────────┘   │
-│                             ▼                               │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │               go-xkms Service                    │   │
-│  │  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌─────────┐  │   │
-│  │  │ Software │ │  TPM2    │ │ PKCS#11  │ │Cloud KMS│  │   │
-│  │  └──────────┘ └──────────┘ └──────────┘ └─────────┘  │   │
-│  └──────────────────────────────────────────────────────┘   │
-│                             ▼                               │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │               Storage Backend                        │   │
-│  │  ┌──────────────────┐  ┌─────────────────────────┐   │   │
-│  │  │    PebbleDB      │  │   Raft Replication      │   │   │
-│  │  └──────────────────┘  └─────────────────────────┘   │   │
-│  └──────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────┘
-```
+- **Transports**: REST, gRPC (also on the Unix socket) and MCP serve the
+  secrets service; QUIC clients send REST over HTTP/3. See [api.md](api.md).
+- **Secrets service** (`pkg/service`): tenant scoping, authorization checks,
+  Ensure and scheduled rotation.
+- **Manager and backends** (`pkg/secrets`): versioning, pruning, and the
+  storage backends below.
+- **Storage**: the embedded go-qrdb node. Replication and consistency are
+  go-qrdb's; see the
+  [go-qrdb docs](https://github.com/automate-the-things/go-qrdb/blob/main/docs/).
 
-## Encryption Layer
+## Encryption
 
-### go-xkms Integration
+`EncryptedBackend` (`pkg/secrets/encrypted_backend.go`) encrypts each version
+with an AEAD algorithm ([api.md](api.md#encryption-options)) under a key
+identifier that is either a data-encryption key ID (`dek:global`,
+`dek:tenant:<id>`, `dek:tenant:<id>:db:<name>`) or a go-xkms key ID. Key
+storage and backends are go-xkms's; see the
+[go-xkms docs](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md).
 
-All encryption operations route through go-xkms, providing:
+Each stored entry is JSON with the fields `key_identifier`, `key_version`,
+`algorithm`, `nonce`, `ciphertext`, `tag`, `aad`, `encrypted_at`,
+`metadata`, `version` and `deleted`.
 
-- Unified API for multiple backends
-- AEAD safety tracking (nonce uniqueness, bytes encrypted)
-- Key lifecycle management
-- Hardware security module support
-
-### Encryption Flow
-
-```
-Secret Data → Serialize → Encrypt → Store
-                           │
-                           ▼
-                    go-xkms
-                    Encrypt(keyRef, plaintext, opts)
-                           │
-                           ▼
-                    ┌──────────────┐
-                    │ EncryptedData │
-                    │ - Nonce       │
-                    │ - Ciphertext  │
-                    │ - Tag         │
-                    │ - Algorithm   │
-                    └──────────────┘
-```
-
-### Supported Algorithms
-
-| Algorithm | Nonce Size | Tag Size | Key Size |
-|-----------|------------|----------|----------|
-| AES-128-GCM | 12 bytes | 16 bytes | 16 bytes |
-| AES-192-GCM | 12 bytes | 16 bytes | 24 bytes |
-| AES-256-GCM | 12 bytes | 16 bytes | 32 bytes |
-| ChaCha20-Poly1305 | 12 bytes | 16 bytes | 32 bytes |
-| XChaCha20-Poly1305 | 24 bytes | 16 bytes | 32 bytes |
-
-## Storage Format
-
-### Secret Entry Structure
-
-```json
-{
-  "key_id": "quicbaas-secrets-key",
-  "key_version": 1,
-  "algorithm": "AES-128-GCM",
-  "nonce": "<base64>",
-  "ciphertext": "<base64>",
-  "tag": "<base64>",
-  "metadata": {"owner": "devops"},
-  "version": 3,
-  "deleted": false,
-  "created_at": "2024-01-15T10:30:00Z"
-}
-```
-
-### Versioning
-
-Each secret maintains a full version history:
-
-```
-secrets/app/config
-├── versions[0] → v1 (oldest)
-├── versions[1] → v2
-├── versions[2] → v3 (current)
-└── metadata
-    ├── deleted: false
-    └── max_version: 3
-```
+## Versioning
 
 The backend assigns the version number of every write, and the secrets
 service reports that number. The service never computes one from the size
@@ -152,35 +67,17 @@ different nodes racing on one secret each get a distinct version or
 backends sharing one arbitrating store and checks exactly that, and that
 both nodes then read the same history.
 
-## Two implementations: go-qrdb's barrier and QuicBaaS's own backend
-
-Secret storage has two implementations today, and this is deliberate and
-bounded:
+## Two implementations
 
 - **go-qrdb's barrier and credentials** own encryption at rest, and the
   secret references and dynamic secrets that resolve through them
   ([engineering.md](engineering.md), [dynamic-secrets.md](dynamic-secrets.md)).
 - **QuicBaaS's own encrypted secrets backend** (`pkg/secrets`:
-  `EncryptedBackend`, the encryptor and its DEKs `dek:global`,
-  `dek:tenant:<id>` and `dek:tenant:<id>:db:<name>`) is a parallel
-  implementation of the same job. It stays, and keeps working as described
-  in this document, until the owner rules its removal; removing it is not
-  part of the `secrets` SPEC row.
+  `EncryptedBackend`, the encryptor and its data-encryption keys) does the
+  same job in parallel and works as this page describes. New secret
+  capabilities go to go-qrdb's side; changes to this backend are fixes.
 
-Until then, new secret capabilities go to go-qrdb's side, not to the
-parallel backend; changes to the parallel backend are fixes to what it
-already does.
-
-## Security Model
-
-### Defense in Depth
-
-1. **Transport Security** - TLS/mTLS for all API calls
-2. **Authentication** - Token-based auth via QuicBaaS IAM
-3. **Authorization** - Path-based RBAC policies
-4. **Encryption** - AES-GCM or ChaCha20-Poly1305
-5. **Key Protection** - HSM or software key storage
-6. **Audit Logging** - All operations logged
+## Security model
 
 ### Tenant Scoping and Authorization
 
@@ -202,20 +99,16 @@ only its own tenant:
 |---|---|---|
 | tenant T | omitted | stored under T |
 | tenant T | `T` | stored under T, encrypted with T's DEK |
-| tenant T | `U` | refused, `403 cross_tenant_access` |
+| tenant T | `U` | refused, `403` |
 | system | omitted | stored in the platform namespace |
-| system | any tenant | refused, `403 cross_tenant_access` |
+| system | any tenant | refused, `403` |
+
 
 `tenant_id` selects the tenant-keyed DEK **and** the storage namespace; the two
-are the same tenant by construction. It previously selected only the DEK, so a
-value could be encrypted for one tenant and stored in another's namespace, and
-`EnsureSecret` applied it to the path with no check at all — which let any
-caller steer a generate-and-store into another tenant's namespace.
+are the same tenant by construction.
 
 **Permissions.** Every transport is authorized with go-qrdb's
-`secrets:read` / `secrets:write` / `secrets:delete` / `secrets:list`
-(`pkg/permission/broker_scope.go`), which qrdb registers `ScopeTenantOnly` and
-already grants to the built-in Admin role. `ScopeTenantOnly` admits a request
+`secrets:read` / `secrets:write` / `secrets:delete` / `secrets:list`, which go-qrdb registers `ScopeTenantOnly` and already grants to the built-in Admin role. `ScopeTenantOnly` admits a request
 only when the identity is not in the system tenant and the identity's tenant
 equals the request's target tenant — so the policy decision point establishes
 the same invariant the service enforces, and the platform operator is
@@ -224,8 +117,7 @@ deliberately not able to read or write a tenant's secrets through the API.
 These routes must **not** carry `credentials:*`. That family guards qrdb's
 named-credential store, which has no tenant namespacing and is therefore
 registered `ScopeCross` — system tenant only. Authorizing the tenant vault
-with it denied every tenant identity, making the tenant-facing secrets API
-unreachable (go-quicbaas#534).
+with it would deny every tenant identity.
 
 **One grant per operation, whichever transport carries it.** The vault is
 reachable on every transport and each has its own gate, so the same operation
@@ -242,13 +134,14 @@ is mapped onto the same permission in each of the three tables:
 its metadata is `read`. The two rotation-policy verbs have no REST route of
 their own and take read / write of the policy sub-resource on the same family.
 
+
 ### Rotation policies are performed
 
 `SetRotationPolicy` writes the policy into the secret's metadata
 (`rotation_enabled`, `rotation_interval`, `rotation_next`,
 `rotation_retain_versions`). The `secrets.rotation` scheduler system job
 (`pkg/scheduler/handlers/secrets_rotation.go`, `pkg/service/secrets_rotation.go`)
-performs it: every 5 minutes (an internal cadence, not a configuration setting) the job lists every tenant's secrets and,
+performs it: on each scan the job lists every tenant's secrets and,
 for each enabled policy whose `rotation_next` has passed:
 
 - writes a new value as a new version, generated by the `SecretSpec` the
@@ -272,9 +165,9 @@ longer than 4096 (`secrets.MaxSpecLength`) is invalid for rotation, whether it
 is asked for or read from stored metadata; ordinary provisioning
 (`EnsureSecret`) is not bound by it. The job runs no custom rotation function:
 `SetRotationPolicy` refuses a policy that names a `rotation_lambda`
-(InvalidInput) rather than store one it would not perform, and a policy stored
-with one before that refusal is reported as a failed rotation, with nothing
-written and its deadline kept, until an operator replaces it.
+(InvalidInput) rather than store one it would not perform, and a stored policy
+that names one is reported as a failed rotation, with nothing written and
+its deadline kept, until an operator replaces it.
 
 It is a system job, so a cluster performs each due rotation exactly once. A
 secret that cannot be read (deleted or disabled) is not rotated; a failed
@@ -309,450 +202,20 @@ HTTP/3 and the Unix socket carries gRPC, so neither has a table of its own.
 None of the three is exported to the others, so each pins itself to the same
 literals in its own package — `TestRoutes_SecretsVaultCarriesTenantScopedPermissions`,
 `TestSecretsVaultGRPCPermissions` and `TestSecretsVaultMCPPermissions` — and the
-gRPC and MCP suites additionally drive qrdb's real RBAC authorizer to prove the
-three outcomes the family exists to produce: a tenant is admitted in its own
-vault, refused when it names another tenant, and the system tenant is denied
-(go-quicbaas#682).
+gRPC and MCP suites additionally drive qrdb's real RBAC authorizer to prove that a tenant is admitted in its own
+vault, refused when it names another tenant, and the system tenant is denied.
 
-**The system tenant has no vault over the API today.** `ScopeTenantOnly`
-denies it by design — "a platform (system) operator must not exercise them on a
-tenant's behalf". Restoring a private system vault needs a new upstream scope
-and is tracked in go-quicbaas#689; a `credentials:*` fallback for system
-callers is not an option, because it would reopen the cross-tenant reach
-go-quicbaas#534 closed.
+**The system tenant has no vault over the API.** `ScopeTenantOnly` denies it
+by design, and `credentials:*` is not a fallback for system callers, because
+it would give them cross-tenant reach.
 
-### Key Hierarchy
+## Dynamic secrets
 
-```
-┌─────────────────────────────────────┐
-│         Master Key (HSM/KMS)        │
-│  Seals/Unseals the DEK              │
-└──────────────────┬──────────────────┘
-                   │
-                   ▼
-┌─────────────────────────────────────┐
-│     Data Encryption Key (DEK)       │
-│  Encrypts individual secrets        │
-└──────────────────┬──────────────────┘
-                   │
-                   ▼
-┌─────────────────────────────────────┐
-│         Secret Data                 │
-│  AES-GCM or ChaCha20-Poly1305       │
-└─────────────────────────────────────┘
-```
+Roles, generators and leases are described in
+[dynamic-secrets.md](dynamic-secrets.md), and their API in
+[api.md](api.md#dynamic-secrets).
 
-## Replication
+## See also
 
-### Raft Consensus
-
-Secrets are replicated via QuicBaaS's Raft consensus layer:
-
-- **Strong Consistency** - Linearizable reads and writes
-- **Fault Tolerance** - Survives minority node failures
-- **Automatic Recovery** - Nodes rejoin with snapshot + logs
-
-### Cluster Sync
-
-When a node joins or recovers:
-
-1. Leader sends snapshot with all secrets
-2. New node applies snapshot
-3. Log replication continues normally
-
-## Performance Considerations
-
-### Encryption Overhead
-
-| Operation | CPU Cost | Memory |
-|-----------|----------|--------|
-| AES-GCM Encrypt | ~1μs/KB (with AES-NI) | Minimal |
-| ChaCha20 Encrypt | ~2μs/KB (constant time) | Minimal |
-| Key Derivation | ~10μs | Minimal |
-
-### Optimization Tips
-
-- Use AES-GCM on Intel/AMD CPUs (AES-NI acceleration)
-- Use ChaCha20 on ARM or when constant-time is critical
-- Batch operations for high throughput
-- Enable read replicas for read-heavy workloads
-
-
----
-
-## Dynamic Secrets
-
-Dynamic secrets are short-lived, automatically generated credentials that are created on-demand and expire after a configurable period. Unlike static secrets that are stored and retrieved, dynamic secrets are generated fresh each time they're requested, significantly reducing the risk of credential compromise.
-
-### Overview
-
-QuicBaaS supports several types of dynamic secrets:
-
-| Type | Description | Use Case |
-|------|-------------|----------|
-| **Database Credentials** | Temporary database users with short-lived passwords | Application database access |
-| **OIDC/JWT Tokens** | Short-lived identity tokens for service authentication | Service-to-service auth |
-| **X.509 Certificates** | Dynamically generated TLS certificates | mTLS, client authentication |
-| **Application Secrets** | Bulk secret retrieval for containers/applications | Kubernetes workloads |
-
-### Database Credentials
-
-Generate temporary database users with automatically rotated passwords. QuicBaaS creates the user in the database, provides credentials to the application, and revokes the user when the lease expires.
-
-#### Supported Databases
-
-- **PostgreSQL** (`pkg/credentials/database/postgres.go`)
-- **MySQL** (`pkg/credentials/database/mysql.go`)
-
-#### Configuration
-
-Define a role that specifies how credentials should be generated:
-
-```go
-import "github.com/jeremyhahn/go-quicbaas/pkg/credentials"
-
-role := &credentials.Role{
-    Name:          "my-app-db-reader",
-    GeneratorType: "postgres",
-    Config: map[string]string{
-        "connection_url": "postgres://admin:password@localhost:5432/mydb?sslmode=disable",
-        "creation_statements": `
-            CREATE USER "{{username}}" WITH PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';
-            GRANT SELECT ON ALL TABLES IN SCHEMA public TO "{{username}}";
-        `,
-        "revocation_statements": `
-            DROP USER IF EXISTS "{{username}}";
-        `,
-        "username_template": "app_{{random_hex(8)}}",
-    },
-    DefaultTTL: 1 * time.Hour,
-    MaxTTL:     24 * time.Hour,
-}
-```
-
-#### Usage
-
-```go
-import (
-    "github.com/jeremyhahn/go-quicbaas/pkg/credentials"
-    "github.com/jeremyhahn/go-quicbaas/pkg/credentials/database"
-)
-
-// Create the generator
-gen := database.NewPostgresGenerator(dbConfig, logger)
-
-// Register with the registry
-registry := credentials.NewGeneratorRegistry()
-registry.Register(gen)
-
-// Generate credentials
-cred, err := gen.Generate(ctx, role)
-if err != nil {
-    return err
-}
-
-// Use the credentials
-username := cred.Data["username"]
-password := cred.Data["password"]
-connectionURL := cred.Data["connection_url"]
-
-// Credentials automatically expire at cred.ExpiresAt
-```
-
-#### Template Variables
-
-| Variable | Description |
-|----------|-------------|
-| `{{username}}` | Generated username |
-| `{{password}}` | Generated password |
-| `{{expiration}}` | Timestamp when credentials expire |
-| `{{random_hex(N)}}` | N random hex characters |
-
-### OIDC/JWT Tokens
-
-Generate short-lived JWT tokens for service authentication. The IAM module provides comprehensive token generation.
-
-#### Token Types
-
-- **Access Tokens**: For API authorization
-- **ID Tokens**: For identity claims
-- **Refresh Tokens**: For token renewal
-
-#### Usage
-
-Tokens are issued by the OIDC provider. `iam.NewOIDCProvider` is the only
-constructor of the token service: it requires `OIDCConfig.SigningKeyManager`,
-signs every token with the manager's current key and stamps that key's `kid`
-in the JWT header, so a verifier resolves it in the published JWKS
-(`OIDCProvider.GetJWKS`).
-
-```go
-import "github.com/jeremyhahn/go-quicbaas/pkg/iam"
-
-provider, err := iam.NewOIDCProvider(&iam.OIDCConfig{
-    Issuer:            "https://auth.example.com",
-    SigningKeyManager: keys, // e.g. iam.NewSigningKeyManagerFromXKMS
-    AccessTokenTTL:    15 * time.Minute,
-}, iam.OIDCDependencies{
-    IdentityStore: identityStore,
-    AppStorage:    appStorage,
-    TokenStorage:  tokenStorage,
-})
-
-// Issue tokens through an OAuth 2.0 grant, e.g. client credentials.
-resp, err := provider.Token(ctx, &iam.TokenRequest{
-    GrantType:    iam.GrantTypeClientCredentials,
-    ClientID:     "service-client",
-    ClientSecret: clientSecret,
-})
-```
-
-See [JWT Signing](../iam/engineering.md#jwt-signing) for key management and
-rotation.
-
-### X.509 Certificates
-
-Generate short-lived TLS certificates signed by a configured CA. Certificates are created on-demand and automatically expire.
-
-#### Configuration
-
-Enable certificate generation in your configuration:
-
-```yaml
-secrets:
-  certificates:
-    enabled: true
-```
-
-#### Role Configuration
-
-```go
-import "github.com/jeremyhahn/go-quicbaas/pkg/credentials/certificate"
-
-gen := certificate.NewCertificateGenerator(true, logger)
-
-role := &credentials.Role{
-    Name:          "service-mtls",
-    GeneratorType: "certificate",
-    Config: map[string]string{
-        "ca_cert":      string(caCertPEM),      // PEM-encoded CA certificate
-        "ca_key":       string(caKeyPEM),       // PEM-encoded CA private key
-        "common_name":  "my-service",
-        "organization": "My Company",
-        "usage":        "both",                  // client, server, or both
-        "dns_names":    "localhost,my-service.local",
-        "ip_addresses": "127.0.0.1,::1",
-    },
-    DefaultTTL: 24 * time.Hour,
-    MaxTTL:     7 * 24 * time.Hour,
-}
-```
-
-#### Usage
-
-```go
-// Generate certificate
-cred, err := gen.Generate(ctx, role)
-if err != nil {
-    return err
-}
-
-// Access certificate and key
-certPEM := cred.Data["certificate"]
-keyPEM := cred.Data["private_key"]
-caCertPEM := cred.Data["ca_cert"]
-serialNumber := cred.Data["serial_number"]
-
-// Use for TLS configuration
-cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
-```
-
-#### Certificate Options
-
-| Option | Description | Values |
-|--------|-------------|--------|
-| `common_name` | Certificate CN | String |
-| `organization` | Organization name | String (default: "QuicBaaS") |
-| `usage` | Key usage | `client`, `server`, `both` |
-| `dns_names` | Subject Alternative Names | Comma-separated hostnames |
-| `ip_addresses` | IP SANs | Comma-separated IPs |
-
-#### Rotation
-
-```go
-// Rotate to get a new certificate
-newCred, err := gen.Rotate(ctx, oldCred, role)
-```
-
-### Application Secrets
-
-Fetch all secrets for an application at once using path-based organization. This is essential for container workloads that need to mount multiple secrets.
-
-#### Path Organization
-
-Organize secrets by path prefix:
-
-```
-/apps/
-  myapp/
-    database/
-      username
-      password
-      host
-    api/
-      key
-      secret
-    config/
-      settings.json
-```
-
-#### Bulk Retrieval
-
-```go
-import "github.com/jeremyhahn/go-quicbaas/pkg/service"
-
-// Get all secrets for an application
-resp, err := secretsService.GetSecretsByPrefix(ctx, &service.GetSecretsByPrefixRequest{
-    Prefix:      "/apps/myapp/",
-    IncludeData: true,
-})
-
-// Access secrets by path
-for path, data := range resp.Secrets {
-    fmt.Printf("Secret: %s\n", path)
-    for key, value := range data {
-        fmt.Printf("  %s: %s\n", key, string(value))
-    }
-}
-```
-
-#### Watching for Changes
-
-Real-time secret updates for sidecars and agents:
-
-```go
-changes, err := secretsService.WatchSecretsByPrefix(ctx, &service.WatchSecretsRequest{
-    Prefix: "/apps/myapp/",
-})
-
-for change := range changes {
-    switch change.ChangeType {
-    case service.SecretChangeCreated:
-        fmt.Printf("New secret: %s\n", change.Path)
-    case service.SecretChangeUpdated:
-        fmt.Printf("Updated secret: %s\n", change.Path)
-    case service.SecretChangeDeleted:
-        fmt.Printf("Deleted secret: %s\n", change.Path)
-    }
-
-    // Reload application configuration
-    reloadConfig(change)
-}
-```
-
-#### REST API
-
-```bash
-# List secrets by prefix
-curl -X GET "https://quicbaas:8443/api/v1/secrets?prefix=/apps/myapp/"
-
-# Get all secrets with data
-curl -X GET "https://quicbaas:8443/api/v1/secrets/prefix?prefix=/apps/myapp/&include_data=true"
-```
-
-#### CLI Usage
-
-```bash
-# List secrets under a prefix
-quicbaas secrets list --prefix /apps/myapp/
-
-# Get all secrets for an app
-quicbaas secrets get-prefix /apps/myapp/
-
-# Watch for changes
-quicbaas secrets watch /apps/myapp/
-```
-
-### Lease Management
-
-All dynamic secrets are associated with leases that control their lifecycle.
-
-#### Lease Operations
-
-```go
-import "github.com/jeremyhahn/go-quicbaas/pkg/lease"
-
-// Create lease manager
-leaseManager := lease.NewManager(storage, logger)
-
-// Create a lease for a credential
-lease, err := leaseManager.Create(ctx, &lease.CreateRequest{
-    ResourceID:   cred.CredentialID,
-    ResourceType: "database_credential",
-    TTL:          1 * time.Hour,
-    Renewable:    true,
-})
-
-// Renew a lease
-err = leaseManager.Renew(ctx, lease.ID, 30*time.Minute)
-
-// Revoke a lease (triggers credential cleanup)
-err = leaseManager.Revoke(ctx, lease.ID)
-```
-
-#### Automatic Cleanup
-
-When leases expire:
-1. The credential is revoked in the backend system
-2. Database users are dropped
-3. Certificates are added to revocation lists
-4. Resources are cleaned up
-
-### Service Layer API
-
-The `DynamicSecretsService` provides a unified interface for all dynamic secret types:
-
-```go
-type DynamicSecretsService interface {
-    // Database credentials
-    GenerateDatabaseCredentials(ctx context.Context, req *GenerateDBCredentialsRequest) (*Credential, error)
-
-    // Certificates
-    GenerateCertificate(ctx context.Context, req *GenerateCertRequest) (*Credential, error)
-
-    // OIDC tokens (via IAM service)
-    GenerateToken(ctx context.Context, req *GenerateTokenRequest) (*TokenResponse, error)
-
-    // Application secrets
-    GetSecretsByPrefix(ctx context.Context, req *GetSecretsByPrefixRequest) (*GetSecretsByPrefixResponse, error)
-    WatchSecretsByPrefix(ctx context.Context, req *WatchSecretsRequest) (<-chan *SecretChange, error)
-
-    // Lease management
-    RenewLease(ctx context.Context, leaseID string, increment time.Duration) error
-    RevokeLease(ctx context.Context, leaseID string) error
-}
-```
-
-### Security Considerations
-
-1. **Short TTLs**: Use the shortest practical TTL for credentials
-2. **Least Privilege**: Generate credentials with minimal required permissions
-3. **Audit Logging**: All credential generation/revocation is logged
-4. **Encryption at Rest**: Credentials are encrypted in storage
-5. **TLS in Transit**: All API communication uses TLS
-
-### Best Practices
-
-1. **Use Dynamic Secrets for Production**: Avoid static credentials in production environments
-2. **Implement Rotation**: Use automatic rotation for long-running applications
-3. **Monitor Lease Expiration**: Set up alerts for failed renewals
-4. **Path Organization**: Use consistent path structures for application secrets
-5. **Separate Environments**: Use different path prefixes for dev/staging/production
-
-### Related Documentation
-
-- [Static Secrets](user.md)
-- IAM & Authentication
-- [Kubernetes Integration](engineering.md)
-- [CLI Reference](cli.md)
-- [API Reference](api.md)
+- [engineering.md](engineering.md): configuration and invariants
+- [user.md](user.md): tasks
