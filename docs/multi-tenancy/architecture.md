@@ -65,9 +65,12 @@ and enforces the modes.
 | `isolation_type` | Barrier | Storage |
 |---|---|---|
 | `prefix` (the default) | The shared system barrier | Shared; separated by key prefix |
-| `barrier` | The tenant's own, over its IAM data | Shared; needs `storage.volume_pools` |
+| `barrier` | The tenant's own, over its IAM data | Shared |
 | `volume` | The tenant's own, over all its data | The tenant's own data directory and single-node Raft host |
 | `raft` | The tenant's own | A dedicated Raft group per database |
+
+A tenant with its own barrier needs a volume pool. A server with a data
+directory has one by default.
 
 ## Tenant entitlements
 
