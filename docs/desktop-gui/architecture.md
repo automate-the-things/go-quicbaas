@@ -54,8 +54,9 @@ keys. Everything else needs the web console.
   authenticated and authorized by the server like any other REST call.
 - The desktop window has no login. Its connection sends no credential and loads
   no TLS files. The Go SDK refuses to open a `grpc` or `unix` connection without
-  a TLS configuration, so only `rest`, `quic` and `mcp` connect, and they verify
-  the server against the system's CA certificates.
+  a TLS configuration, so only `rest`, `quic` and `mcp` connect. Their TLS
+  connections verify the server against the system's CA certificates; an
+  `http://` address uses no TLS.
 - SSH keys do not use that connection. They use the CLI's client: its default
   socket and the session saved by a CLI login, if there is one.
 - The server embedded in the desktop process listens on the loopback address
