@@ -38,8 +38,9 @@ are decided in the client from a list. `Close()` does nothing: the transport
 belongs to the SDK client. `Console` returns `CodeUnimplemented` on every
 transport.
 
-The package `sdk/go/client/ssh` holds the client and the wire types. Each
-transport has its own handler for `quicbaas.SSH`. The service is
+The package `sdk/go/client/ssh` holds the client and the wire types. The embedded,
+REST, gRPC and MCP transports each have a handler for `quicbaas.SSH`; QUIC uses
+the REST one and Unix the gRPC one. The service is
 `pkg/service/ssh_service.go`; its permissions are in [api.md](api.md).
 
 ## Session().Dial
@@ -50,7 +51,8 @@ the pins of `HostKeyScope` and `HostKeyOwner` (default: the key's scope and
 owner).
 
 - An unpinned host fails with `CodeNotFound` and a changed key with
-  `*HostKeyMismatchError`. The key signs nothing for a host that failed.
+  `*HostKeyMismatchError`, inside the handshake error; use `errors.As`. The key
+  signs nothing for a host that failed.
 - Cancelling the context stops `Dial` at any stage. After `Dial` returns, the
   session has its own context.
 
@@ -59,7 +61,9 @@ owner).
 An RSA key signs with `rsa-sha2-256` or `rsa-sha2-512` when the SSH server asks
 for it. The sign request carries the algorithm. An algorithm that does not fit
 the key, or that the key store cannot use, is refused as an invalid request; the
-service never falls back to SHA-1.
+service never replaces a named algorithm with SHA-1. A sign request for an RSA
+key that names no algorithm, or names `ssh-rsa`, gets the key's default
+signature, `ssh-rsa` with SHA-1. Name an `rsa-sha2` algorithm to avoid it.
 
 ## Configuration
 
