@@ -224,10 +224,10 @@ MCP tools `quicbaas_orchestrator_list_jobs`,
 `quicbaas_orchestrator_list_sessions` and `quicbaas_fleet_list` declare
 the same argument names REST reads — `agent_id`, `runner`, `project_id`,
 `job_id`, `backend`, `statuses` — and return the same envelope fields,
-`facets` included. `quicbaas_agent_account_list` takes the
-same `limit`/`offset`/`sort`/`q` arguments (go-quicbaas#975) and answers with
-the envelope under its existing `accounts` key: a call without
-arguments returns the newest 25, not the tenant's whole registry.
+`facets` included. `quicbaas_account_v1_AccountService_ListAccounts` is
+derived from the gRPC method: it takes and returns that method's messages in
+protobuf JSON form, and a call without arguments returns the newest 25, not the
+tenant's whole registry.
 
 **gRPC** carries the PAGING half of the contract (go-quicbaas#973). The
 `ListJobs`, `ListTasks`, `ListSessions`, `ListWorkflows` and `ListFleetNodes` requests
@@ -322,7 +322,7 @@ its declared type: every verb rejects with `TransportNotSupportedError`
 |---|---|---|---|---|
 | REST | yes | yes | yes | `/api/v1/projects`, `/api/v1/sdlc`, `/api/v1/agent-accounts`. |
 | QUIC | no | no | no | The server's QUIC listener speaks qrdb's frame protocol, not REST over HTTP/3, and Node's `fetch` does not negotiate HTTP/3. Whether and how a QUIC client listener is offered to SDK callers is an open decision. |
-| MCP | yes, with refusals | yes | yes, with one refusal | `project_*`, `sdlc_*` and `quicbaas_agent_account_*` tools on one Streamable HTTP session (`mcp_rpc.ts`). `credential.expires_at` (RFC 3339) reaches create and rotation. Refused because the tool does not read the argument: `createProject` with non-empty `metadata`, `updateProject` with any `metadata` (`{}` would mean "clear"), `updateProject` with `clear_description`, `listProjectsPage` with `autonomous`, `listAccountsPage` with `status`. |
+| MCP | yes, with refusals | yes | yes, with one refusal | `project_*`, `sdlc_*` and `quicbaas_agent_account_*` tools on one Streamable HTTP session (`mcp_rpc.ts`). The server has replaced these tools with derived ones and no longer registers those names, so this client cannot use them against it; use `rest`. `credential.expires_at` (RFC 3339) reaches create and rotation. Refused because the tool does not read the argument: `createProject` with non-empty `metadata`, `updateProject` with any `metadata` (`{}` would mean "clear"), `updateProject` with `clear_description`, `listProjectsPage` with `autonomous`, `listAccountsPage` with `status`. |
 | gRPC-Web | no | no | no | The server serves native gRPC only (no gRPC-Web endpoint), and the SDK has no gRPC-Web client library. Needs an architecture decision. |
 | Unix | no | no | no | The Unix transport is gRPC over `AF_UNIX`; the TypeScript SDK has no Node gRPC client or generated stubs. Needs an architecture decision. |
 | Wails | no | no | no | The desktop app exposes no Wails binding for these families. Use the REST transport against the embedded server. |
@@ -357,7 +357,7 @@ transport. A `*Page` listing refuses with its unpaged sibling's method name.
 
 `McpClient.orchestrator` calls the server's `quicbaas_orchestrator_*`,
 `quicbaas_fleet_*` and `quicbaas_sdlc_worker_image*` tools on the same session
-as the families above. A verb the server has no tool for, or an argument the
+as the families above. The server no longer registers the worker-image names. A verb the server has no tool for, or an argument the
 tool does not read, rejects with `TransportNotSupportedError`; a tool failure
 is `McpError`.
 
@@ -1352,7 +1352,7 @@ The orchestration surface uses six tool prefixes:
 | Prefix | Scope | Description |
 |--------|-------|-------------|
 | `quicbaas_orchestrator_*` | Session / project / job management | Agent lifecycle, project discovery, ACP session management, jobs, agent cache |
-| `quicbaas_agent_account_*` | Pooled provider accounts | Credential envelopes, rotation, usage — see [../accounts/api.md](../accounts/api.md) |
+| `quicbaas_account_v1_AccountService_*` | Pooled provider accounts | Credential envelopes, rotation, usage — see [../accounts/api.md](../accounts/api.md) |
 | `quicbaas_fleet_*` | Fleet registry | Register / list / heartbeat the QuicBaaS fleet node daemons themselves; `quicbaas_fleet_status` (`tenant_id`, `node_id`, returns `node`) serves the SDK's `GetFleetNode` |
 | `quicbaas_project_v1_ProjectService_*` | Project CRUD and agent grants | the tools derived from `ProjectService`'s methods |
 | `quicbaas_task_*` | Task artifacts | `quicbaas_task_get_artifact`, `quicbaas_task_list_artifacts`, `quicbaas_task_submit_artifacts` (`orchestrator:artifact_submit`; inline `content` is base64, as on REST) |
@@ -1366,10 +1366,9 @@ remote systems).
 Every one of these tools resolves to a qrdb-canonical permission in
 `pkg/api/mcp/authz_qrdb.go`, but not all to the same family:
 `quicbaas_orchestrator_*`, `quicbaas_fleet_*`, `quicbaas_task_*` and
-`agent_*` map to `orchestrator:<action>`; `project_*` maps to
-`project:<action>`; `quicbaas_agent_account_*` maps to
-`credentials:<action>`, because a pooled account is a stored credential
-envelope. A tool with no mapping is default-denied and never appears in
+`agent_*` map to `orchestrator:<action>`; `quicbaas_project_v1_ProjectService_*` maps to
+`project:<action>`; the derived `quicbaas_account_v1_AccountService_*`
+tools need the permission their gRPC method declares, `agent_accounts:<action>`. A tool with no mapping is default-denied and never appears in
 `tools/list`.
 
 ### quicbaas_orchestrator_* Tools
