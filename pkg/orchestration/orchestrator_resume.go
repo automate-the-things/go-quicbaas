@@ -394,11 +394,15 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 	}
 
 	err := s.resumeSession(ctx, backend, sessionID, mem)
+	for attempt := 1; attempt < maxResumeAttempts && errors.Is(err, errResumeOutdated); attempt++ {
+		err = s.resumeSession(ctx, backend, sessionID, mem)
+	}
 	if err != nil {
 		// A node that cannot resume, or that did not answer, says nothing
-		// about the conversation: the session keeps its record and stays
-		// resumable.
-		undecided := remote && (errors.Is(err, ErrSessionResumeUnsupported) || resumeUnanswered(err))
+		// about the conversation, and neither does a result that could not be
+		// recorded: the session keeps its record and stays resumable.
+		undecided := errors.Is(err, errResumeNotRecorded) || errors.Is(err, errResumeOutdated) ||
+			remote && (errors.Is(err, ErrSessionResumeUnsupported) || resumeUnanswered(err))
 		if !undecided && !errors.Is(err, ErrSessionClosed) {
 			s.recordResumeFailure(ctx, mem, sessionID, err)
 		}
@@ -406,6 +410,20 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 	}
 	return nil
 }
+
+// maxResumeAttempts bounds how often one prompt resumes a session whose node
+// keeps restarting under it.
+const maxResumeAttempts = 3
+
+var (
+	// errResumeNotRecorded reports a process that was started and whose
+	// session record could not be written, so nothing says it was.
+	errResumeNotRecorded = errors.New("agent: the resumed session could not be recorded")
+
+	// errResumeOutdated reports a resume whose process a later restart of the
+	// node has already ended.
+	errResumeOutdated = errors.New("agent: the node restarted again while the session was resumed")
+)
 
 // resumeSession reconstitutes one session against its backend and, on success,
 // promotes it back to live.
@@ -488,7 +506,17 @@ func (s *agentServiceImpl) resumeSession(
 		// ending has to withdraw with the ones before it.
 		mem.AddCredentialLease(result.Session.CredentialLeaseID)
 	}
-	if s.markSessionResumed(ctx, mem, record, result) {
+	recorded, err := s.markSessionResumed(ctx, mem, record, result)
+	if err != nil {
+		mem.resumable.Store(true)
+		// A node answers the next resume with the process it already runs. A
+		// local backend refuses a second one, so its process ends here.
+		if mem.BackendLocal {
+			s.unwindSpawnedProcess(ctx, backend, sessionID, "the resumed session could not be recorded")
+		}
+		return &SessionResumeError{SessionID: sessionID, Cause: err}
+	}
+	if recorded {
 		return nil
 	}
 	// The session was closed while its process was being started, by a close
@@ -544,23 +572,40 @@ func (s *agentServiceImpl) authorizeRelaunch(ctx context.Context, backend AgentB
 // and the session transcript, so the restoration is visible to an operator
 // reading either one. It answers false, and records nothing, when the session
 // was closed meanwhile: an ending is never undone.
+//
+// The result counts only for the node run the resume was asked of. When the
+// node has reported another restart since, the process is gone again, so the
+// session stays resumable and the error is errResumeOutdated. Nothing is
+// published for a resume whose record could not be written.
 func (s *agentServiceImpl) markSessionResumed(
-	ctx context.Context, mem *sessionRecord, record *SessionRecord, result *ResumeResult) bool {
-	closed := false
+	ctx context.Context, mem *sessionRecord, record *SessionRecord, result *ResumeResult) (bool, error) {
+	closed, outdated := false, false
 	_, err := s.store.TransitionSession(ctx, record.TenantID, record.SessionID, func(r *SessionRecord) bool {
 		closed = r.Status == SessionStateClosed || mem.concluded.Load()
-		if closed {
+		outdated = !closed && r.NodeRestartRun != record.NodeRestartRun
+		switch {
+		case closed:
 			return false
+		case outdated:
+			// The grant outlives the process, so the session's ending has to
+			// find it.
+			if result.Session == nil || result.Session.CredentialLeaseID == "" {
+				return false
+			}
+			r.AddCredentialLease(result.Session.CredentialLeaseID)
+			return true
 		}
 		applySessionResumed(r, result)
 		return true
 	})
-	if closed {
-		return false
-	}
 	if err != nil {
-		s.logger.Warnf("orchestration: failed to persist resumed session %s: %s",
-			record.SessionID, err.Error())
+		return false, errors.Join(errResumeNotRecorded, err)
+	}
+	if closed {
+		return false, nil
+	}
+	if outdated {
+		return false, errResumeOutdated
 	}
 
 	s.logger.Infof("orchestration: resumed session %s (mode=%s replayed_turns=%d omitted_turns=%d)",
@@ -589,7 +634,7 @@ func (s *agentServiceImpl) markSessionResumed(
 			Code:    "session_resumed",
 		},
 	})
-	return true
+	return true, nil
 }
 
 // applySessionResumed writes what a resume changed on the session's record.
@@ -667,18 +712,32 @@ func (s *agentServiceImpl) recordResumeFailure(ctx context.Context, mem *session
 // operator watching a transcript would see a session described as active long
 // after the process serving it was gone. Best effort: a session with no
 // metadata registered simply has nothing to update.
+//
+// The status is written only while the durable record still has it. Another
+// cluster member may have closed or resumed the session since this one wrote
+// the record, and a log that is closed stays closed.
 func (s *agentServiceImpl) setSessionMetaStatus(ctx context.Context, tenantID, sessionID string, state SessionState) {
 	if s.sessionLog == nil {
 		return
 	}
-	meta, err := s.sessionLog.GetMeta(ctx, tenantID, sessionID)
-	if err != nil {
-		return
+	var readErr error
+	err := updateSessionMeta(ctx, s.sessionLog, tenantID, sessionID, func(meta *SessionMeta) bool {
+		var record *SessionRecord
+		if record, readErr = s.store.GetSession(ctx, tenantID, sessionID); readErr != nil {
+			return false
+		}
+		if meta.Status == SessionStateClosed || record.Status != state {
+			return false
+		}
+		meta.Status = state
+		meta.LastActivity = time.Now().UTC()
+		return true
+	})
+	if err == nil {
+		err = readErr
 	}
-	meta.Status = state
-	meta.LastActivity = time.Now().UTC()
-	if putErr := s.sessionLog.PutMeta(ctx, meta); putErr != nil {
-		s.logger.Warnf("orchestration: failed to update session meta for %s: %s", sessionID, putErr.Error())
+	if err != nil && !errors.Is(err, ErrSessionLogNotFound) {
+		s.logger.Warnf("orchestration: failed to update session meta for %s: %s", sessionID, err.Error())
 	}
 }
 
