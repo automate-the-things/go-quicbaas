@@ -15,7 +15,9 @@ package orchestration
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +44,7 @@ import (
 //	sessions/{tenant}/{session}/meta            → JSON-encoded SessionMeta
 //	sessions/{tenant}/{session}/events/{seq:020d} → JSON-encoded SessionEvent
 //	sessions/{tenant}/{session}/floor           → decimal retention floor
+//	sessions/{tenant}/{session}/event-ids/{sha256} → decimal event sequence
 //
 // The 20-digit zero-padded sequence suffix guarantees lexical order matches
 // numeric order up to 10^20 events per session — far beyond any plausible
@@ -138,6 +141,95 @@ func (l *KVSessionEventLog) writeEvent(ctx context.Context, key string, payload 
 	return nil
 }
 
+// indexEventID leads event's ID to the sequence event is about to take. It is
+// written BEFORE the event, so no stored event is ever without its entry; an
+// entry whose event never landed is recognized by SequenceOf, because no event
+// with that ID holds the sequence, and is replaced here.
+//
+// Where the store can guard writes, the entry is replaced only if it is still
+// the one read. A copy of the event that another writer appended meanwhile
+// would otherwise lose its entry to this writer's older sequence. A lost race
+// and an event that is already stored are both ErrSessionLogGap: the caller's
+// view of the log was stale.
+func (l *KVSessionEventLog) indexEventID(ctx context.Context, event *SessionEvent) error {
+	raw, stored, err := l.readEventID(ctx, event.TenantID, event.SessionID, event.EventID)
+	if err != nil {
+		return err
+	}
+	if stored != 0 {
+		return ErrSessionLogGap
+	}
+	key := l.eventIDKey(event.TenantID, event.SessionID, event.EventID)
+	next := []byte(strconv.FormatUint(event.Sequence, 10))
+	swapper, guarded := l.kv.(guardedSwapper)
+	var written bool
+	switch {
+	case raw == nil && l.creator != nil:
+		written, err = l.creator.PutIfAbsent(ctx, key, next)
+	case raw != nil && guarded:
+		written, err = swapper.CompareAndSwap(ctx, key, raw, next)
+	default:
+		return l.kv.Put(ctx, key, next)
+	}
+	if err != nil {
+		return err
+	}
+	if !written {
+		return ErrSessionLogGap
+	}
+	return nil
+}
+
+// readEventID returns the index entry of eventID as it is stored, and the
+// sequence it leads to when the event there carries the ID. The stored event
+// decides: an entry it does not confirm was written for an append that failed.
+func (l *KVSessionEventLog) readEventID(ctx context.Context, tenantID, sessionID, eventID string) ([]byte, uint64, error) {
+	raw, err := l.kv.Get(ctx, l.eventIDKey(tenantID, sessionID, eventID))
+	if err != nil {
+		if qerrors.IsNotFound(err) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
+	}
+	if raw == nil {
+		return nil, 0, nil
+	}
+	seq, err := strconv.ParseUint(string(raw), 10, 64)
+	if err != nil {
+		return nil, 0, &SessionLogError{Op: fmt.Sprintf("parse event ID entry %s/%s", tenantID, sessionID), Cause: err}
+	}
+	ev, err := l.EventAt(ctx, tenantID, sessionID, seq)
+	if err != nil {
+		return nil, 0, err
+	}
+	if ev == nil || ev.EventID != eventID {
+		return raw, 0, nil
+	}
+	return raw, seq, nil
+}
+
+// SequenceOf implements SessionEventLog.
+func (l *KVSessionEventLog) SequenceOf(ctx context.Context, tenantID, sessionID, eventID string) (uint64, error) {
+	_, seq, err := l.readEventID(ctx, tenantID, sessionID, eventID)
+	return seq, err
+}
+
+// pruneEvent deletes the event at seq and the index entry of its ID. The entry
+// goes first: once the event is gone, nothing leads to the entry any more.
+func (l *KVSessionEventLog) pruneEvent(ctx context.Context, tenantID, sessionID string, seq uint64) error {
+	ev, err := l.EventAt(ctx, tenantID, sessionID, seq)
+	if err != nil {
+		return err
+	}
+	if ev != nil && ev.EventID != "" {
+		err := l.kv.Delete(ctx, l.eventIDKey(tenantID, sessionID, ev.EventID))
+		if err != nil && !qerrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return l.kv.Delete(ctx, l.eventKey(tenantID, sessionID, seq))
+}
+
 // Append implements SessionEventLog.
 func (l *KVSessionEventLog) Append(ctx context.Context, event *SessionEvent) error {
 	if event == nil {
@@ -164,6 +256,15 @@ func (l *KVSessionEventLog) Append(ctx context.Context, event *SessionEvent) err
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return &SessionLogAppendError{SessionID: event.SessionID, Sequence: event.Sequence, Cause: err}
+	}
+
+	if event.EventID != "" {
+		if err := l.indexEventID(ctx, event); err != nil {
+			if errors.Is(err, ErrSessionLogGap) {
+				return err
+			}
+			return &SessionLogAppendError{SessionID: event.SessionID, Sequence: event.Sequence, Cause: err}
+		}
 	}
 
 	if err := l.writeEvent(ctx, l.eventKey(event.TenantID, event.SessionID, event.Sequence), payload); err != nil {
@@ -510,6 +611,18 @@ func (l *KVSessionEventLog) eventsPrefix(tenantID, sessionID string) string {
 	return fmt.Sprintf("%s/%s/%s/events/", l.keyPrefix, logTenant(tenantID), sessionID)
 }
 
+// eventIDKey is the KV key of the index entry of a producer's event ID. The ID
+// comes from outside, so the key holds its digest.
+func (l *KVSessionEventLog) eventIDKey(tenantID, sessionID, eventID string) string {
+	digest := sha256.Sum256([]byte(eventID))
+	return l.eventIDsPrefix(tenantID, sessionID) + hex.EncodeToString(digest[:])
+}
+
+// eventIDsPrefix is the common prefix of a session's event ID index.
+func (l *KVSessionEventLog) eventIDsPrefix(tenantID, sessionID string) string {
+	return fmt.Sprintf("%s/%s/%s/event-ids/", l.keyPrefix, logTenant(tenantID), sessionID)
+}
+
 // floorKey is the KV key of the session's retention floor: every sequence
 // below it has been pruned, or is about to be. Retention only ever raises it
 // and nothing but DeleteSession removes it, so it outlives the events it
@@ -700,7 +813,7 @@ func (l *KVSessionEventLog) applyRetention(ctx context.Context, meta *SessionMet
 			meta.OldestSequence = seq
 			return
 		}
-		if err := l.kv.Delete(ctx, l.eventKey(meta.TenantID, meta.SessionID, seq)); err != nil {
+		if err := l.pruneEvent(ctx, meta.TenantID, meta.SessionID, seq); err != nil {
 			// A KEY THAT WOULD NOT DELETE STOPS THE PRUNE WHERE IT STANDS.
 			// Continuing past it would advance OldestSequence over a key that
 			// is still there, and no later prune would ever revisit it: the
@@ -742,13 +855,14 @@ func (l *KVSessionEventLog) DeleteSession(ctx context.Context, tenantID, session
 	defer mu.Unlock()
 
 	var keys []string
-	if err := l.kv.Scan(ctx, l.eventsPrefix(tenantID, sessionID), func(key string, _ []byte) error {
-		keys = append(keys, key)
-		return nil
-	}); err != nil {
-		return &SessionTranscriptDeleteError{
-			TenantID: tenantID, SessionID: sessionID,
-			Key: l.eventsPrefix(tenantID, sessionID), Cause: err,
+	for _, prefix := range []string{l.eventsPrefix(tenantID, sessionID), l.eventIDsPrefix(tenantID, sessionID)} {
+		if err := l.kv.Scan(ctx, prefix, func(key string, _ []byte) error {
+			keys = append(keys, key)
+			return nil
+		}); err != nil {
+			return &SessionTranscriptDeleteError{
+				TenantID: tenantID, SessionID: sessionID, Key: prefix, Cause: err,
+			}
 		}
 	}
 	// The metadata record goes LAST. It is what LatestSequence derives a new

@@ -62,6 +62,9 @@ func sessionLogConcluded(ctx context.Context, log SessionEventLog, event *Sessio
 // stays gapless, which makes the read-then-write dance a shared concern rather
 // than something each caller re-invents.
 //
+// An event with an EventID the log already holds is not stored again: the call
+// succeeds and event.Sequence is the sequence of the stored event.
+//
 // The event's Sequence field is overwritten; callers must not pre-assign it.
 func AppendNextSessionEvent(ctx context.Context, log SessionEventLog, event *SessionEvent) error {
 	if log == nil {
@@ -136,6 +139,22 @@ func AppendNextSessionEvent(ctx context.Context, log SessionEventLog, event *Ses
 		latest, err := log.LatestSequence(ctx, event.TenantID, event.SessionID)
 		if err != nil {
 			return &SessionLogError{Op: "append: read latest sequence", Cause: err}
+		}
+
+		// An event sent again is answered with the sequence it already has. The
+		// index is read after the tail for the reason the gate is: a copy that
+		// lands after the tail was read takes latest+1, this append collides
+		// with it, and the retry finds it here. It is read before the gate,
+		// because an event stored before the session ended is stored.
+		if event.EventID != "" {
+			stored, err := log.SequenceOf(ctx, event.TenantID, event.SessionID, event.EventID)
+			if err != nil {
+				return &SessionLogError{Op: "append: look up event " + event.EventID, Cause: err}
+			}
+			if stored != 0 {
+				event.Sequence = stored
+				return nil
+			}
 		}
 
 		// RE-CHECKED ON EVERY ATTEMPT, not once before the loop. A gap retry
@@ -235,6 +254,11 @@ type SessionEventLog interface {
 	// callers should treat 0 as "no events yet" rather than an error.
 	LatestSequence(ctx context.Context, tenantID, sessionID string) (uint64, error)
 
+	// SequenceOf returns the sequence of the stored event that carries
+	// eventID, or 0 when the session holds none. Append records the ID, and an
+	// event that retention or DeleteSession removes loses it.
+	SequenceOf(ctx context.Context, tenantID, sessionID, eventID string) (uint64, error)
+
 	// Subscribe registers a live subscriber to the session. The returned
 	// channel receives every event appended after Subscribe returns.
 	// Callers MUST invoke the returned unsubscribe func to release resources.
@@ -285,7 +309,10 @@ type MemorySessionEventLog struct {
 	mu     sync.RWMutex
 	events map[string][]*SessionEvent // key: tenant+session
 	meta   map[string]*SessionMeta    // key: tenant+session
-	fanout *sessionLogFanout
+	// eventIDs leads from a producer's event ID to the stored sequence, per
+	// tenant+session.
+	eventIDs map[string]map[string]uint64
+	fanout   *sessionLogFanout
 }
 
 // Compile-time interface check.
@@ -294,9 +321,10 @@ var _ SessionEventLog = (*MemorySessionEventLog)(nil)
 // NewMemorySessionEventLog constructs an empty in-memory log.
 func NewMemorySessionEventLog() *MemorySessionEventLog {
 	return &MemorySessionEventLog{
-		events: map[string][]*SessionEvent{},
-		meta:   map[string]*SessionMeta{},
-		fanout: newSessionLogFanout(),
+		events:   map[string][]*SessionEvent{},
+		meta:     map[string]*SessionMeta{},
+		eventIDs: map[string]map[string]uint64{},
+		fanout:   newSessionLogFanout(),
 	}
 }
 
@@ -314,7 +342,7 @@ func (m *MemorySessionEventLog) Append(ctx context.Context, event *SessionEvent)
 	// Validate monotonicity. The first event must have Sequence == 1.
 	existing := m.events[key]
 	expected := uint64(len(existing)) + 1
-	if event.Sequence != expected {
+	if event.Sequence != expected || (event.EventID != "" && m.eventIDs[key][event.EventID] != 0) {
 		m.mu.Unlock()
 		return ErrSessionLogGap
 	}
@@ -322,6 +350,12 @@ func (m *MemorySessionEventLog) Append(ctx context.Context, event *SessionEvent)
 	// see their changes reflected in replay.
 	stored := *event
 	m.events[key] = append(existing, &stored)
+	if event.EventID != "" {
+		if m.eventIDs[key] == nil {
+			m.eventIDs[key] = map[string]uint64{}
+		}
+		m.eventIDs[key][event.EventID] = event.Sequence
+	}
 	// Update meta's rolling fields if the session has meta registered.
 	if meta := m.meta[key]; meta != nil {
 		meta.LatestSequence = event.Sequence
@@ -376,6 +410,13 @@ func (m *MemorySessionEventLog) LatestSequence(ctx context.Context, tenantID, se
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return uint64(len(m.events[memKey(tenantID, sessionID)])), nil
+}
+
+// SequenceOf implements SessionEventLog.
+func (m *MemorySessionEventLog) SequenceOf(_ context.Context, tenantID, sessionID, eventID string) (uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.eventIDs[memKey(tenantID, sessionID)][eventID], nil
 }
 
 // Subscribe implements SessionEventLog.
@@ -444,6 +485,7 @@ func (m *MemorySessionEventLog) DeleteSession(ctx context.Context, tenantID, ses
 	key := memKey(tenantID, sessionID)
 	delete(m.events, key)
 	delete(m.meta, key)
+	delete(m.eventIDs, key)
 	return nil
 }
 
