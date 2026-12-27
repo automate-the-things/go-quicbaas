@@ -2405,6 +2405,9 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 	}
 	result, err := client.Transaction().ExecuteTransaction(ctx, txReq)
 	if err != nil {
+		// Either branch may have been committed.
+		t.svc.dropCached(shardID, txReq.SuccessOps)
+		t.svc.dropCached(shardID, txReq.FailureOps)
 		if t.svc.metrics != nil {
 			t.svc.metrics.requestsTotal.With("Transaction", "error").Inc()
 		}
@@ -2415,6 +2418,7 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 	if !result.Succeeded {
 		ops, qrdbOps = req.Failure, txReq.FailureOps
 	}
+	t.svc.dropCached(shardID, qrdbOps)
 	responses := transactionOpResponses(ctx, func() (qrdbtransport.MVCCClient, error) { return mvccClient(client) }, ops, qrdbOps, result)
 
 	resp := &TransactionResponse{
