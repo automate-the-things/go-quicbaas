@@ -22,11 +22,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/go-chi/chi/v5"
-
-	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -514,7 +511,8 @@ func (s *Server) HandleCryptoRandom(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleCryptoDataKey handles POST /v1/crypto/datakey/{name} - Generate data encryption key.
-// This handler calls KMSManager().GenerateDataKey() directly using KeyAttributes.
+// The crypto service generates the key and wraps it under the named key, bound
+// to the request's context when it carries one.
 func (s *Server) HandleCryptoDataKey(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -551,32 +549,27 @@ func (s *Server) HandleCryptoDataKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get KMS manager
-	kmsMgr := s.service.KMSManager()
-	if kmsMgr == nil {
-		RespondError(w, r, http.StatusInternalServerError, ErrKMSServiceUnavailable)
+	cryptoSvc := s.service.Crypto()
+	if cryptoSvc == nil {
+		RespondError(w, r, http.StatusInternalServerError, ErrCryptoServiceUnavailable)
 		return
 	}
 
-	// Build KeyAttributes - CN specifies the KEK (key encryption key) for wrapping
-	attrs := &kctypes.KeyAttributes{
-		CN: keyName,
-	}
-
-	// Generate data key using KMS manager directly
-	plaintext, wrapped, err := kmsMgr.GenerateDataKey(ctx, attrs, keyBytes)
+	svcResp, err := cryptoSvc.GenerateDataKey(ctx, &service.GenerateDataKeyRequest{
+		KeyID:        keyName,
+		KeySizeBytes: keyBytes,
+		Context:      reqBody.Context,
+	})
 	if err != nil {
-		s.handleKMSError(w, r, err)
+		s.handleServiceError(w, r, err)
 		return
 	}
-
-	now := time.Now()
 
 	resp := &DataKeyRESTResponse{
 		KeyID:          keyName,
-		Plaintext:      plaintext,
-		CiphertextBlob: wrapped,
-		Timestamp:      now.Unix(),
+		Plaintext:      svcResp.Plaintext,
+		CiphertextBlob: svcResp.CiphertextBlob,
+		Timestamp:      svcResp.Timestamp.Unix(),
 	}
 
 	RespondJSON(w, r, http.StatusOK, resp)
