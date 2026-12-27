@@ -1,69 +1,83 @@
-# Canonical `quicbaasd init` Matrix Integration Tests
+# `quicbaasd init` integration tests
 
-`test/integration/init` is the canonical "init + start + transport" matrix
-covering every supported combination of barrier strategy and listener
-transport for the `quicbaasd` binary per
-[`docs/08-bootstrap-auth-architecture.md`](../../../docs/bootstrap/architecture.md) §6.
+These tests run the real `quicbaasd` and `quicbaas` binaries: they initialize a
+data directory, start the daemon on it and reach it over each transport. The
+flags and the start contract are in [Bootstrap — CLI](../../../docs/bootstrap/cli.md).
 
-## What it covers
+## What the tests cover
 
-| Axis              | Values                                       | Source of truth                          |
-|-------------------|----------------------------------------------|------------------------------------------|
-| Barrier strategy  | `none`, `software`, `shamir`                 | `cmd/quicbaasd/init.go`, `canonical.go`  |
-| Transport         | `rest`, `grpc`, `quic`, `mcp`, `unix`        | `pkg/config/defaults.go` listener table  |
+### Barrier strategy and transport
 
-Total = **13** software-only combinations: 3 × 5, less shamir over `mcp` and `quic` (a sealed shamir node serves those only after its officers' ceremony, which this matrix does not drive). Hardware strategies
-(`pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault`) are
-deliberately out of scope here — they belong in dedicated env-gated
-suites that require operator-supplied hardware. They are exercised at
-the CLI surface only via `TestCanonicalInit_UnsupportedHardwareGracefulSkip`
-to confirm the daemon emits a typed `UnsupportedBarrierStrategyError`.
+`TestCanonicalInit_Matrix` runs 13 cells:
 
-## Per-cell flow
+| Barrier strategy | Transports |
+|---|---|
+| `none` | `rest`, `grpc`, `quic`, `mcp`, `unix` |
+| `passphrase` | `rest`, `grpc`, `quic`, `mcp`, `unix` |
+| `shamir` | `rest`, `grpc`, `unix` |
 
-Every `(strategy, transport)` cell drives the daemon through the full
-production code path:
+A sealed `shamir` node serves `mcp` and `quic` only after its officers'
+ceremony, and this matrix does not run the ceremony.
 
-1. **Init** — `quicbaasd init --barrier-strategy <s> --data-dir <tmpdir>`
-   (PINs only for `software`/`shamir`; `none` rejects PINs).
-2. **Marker assertion** — `<dataDir>/.quicbaasd_init_done` is read and
-   compared against the expected strategy / officer count / shares /
-   threshold tuple.
-3. **Pending ceremony assertion** (shamir only) —
-   `<dataDir>/pending_ceremony.json` is parsed and validated.
-4. **Daemon start** — `quicbaasd start --data-dir <tmpdir>
-   --http-port <p> ...` with per-subtest non-overlapping ports.
-5. **Readiness** — poll `https://127.0.0.1:<rest>/api/v1/health/ready`
-   AND probe the transport-under-test's listener (TCP open / TLS
-   handshake / UDP write-read for QUIC / Unix socket connect). QUIC is
-   probed on the REST port: the daemon serves it as REST over HTTP/3
-   there and binds no other QUIC port. The
-   daemon's CA chain must land on disk before the cell is considered
-   ready.
-6. **PKI post-conditions** — `<dataDir>/certs/ca-chain.crt` and
-   `server.crt` must exist (proof the xkms-backed CA bootstrap ran).
-7. **SDK over the selected transport** —
-   `client.Transport().Request(ctx, "quicbaas.Health", "Liveness", ...)`
-   round-trips. A successful response proves the SDK transport stack
-   lines up with the daemon's listener.
-8. **Cross-strategy marker invariants** — `credential_strategy` defaults
-   to `barrier`; `completed_at` is non-zero.
-9. **Clean stop** — `SIGTERM` the daemon, wait for graceful drain
-   (force-kill after 20s). The data dir's PebbleDB lock is released
-   before the next subtest runs.
+### Storage backend and transport
 
-## How to run
+`TestBackendMatrix` runs 15 cells: the backends `memory`, `file` and `pebble`,
+each over the five transports, with the barrier strategy `none`. A cell logs in
+as the first administrator, writes a value with `quicbaas data put` and reads it
+back with `quicbaas data get`.
+
+`TestBackendMatrix_InitHonoursConfiguredBackend` checks that `quicbaasd init`
+completes on each backend, and that `file` and `pebble` leave state on disk.
+
+### Single tests
+
+| Test | Checks |
+|---|---|
+| `TestCanonicalInit_NoneRejectsPINs` | `--so-pin` with `--barrier-strategy none` is refused |
+| `TestCanonicalInit_UnsupportedHardwareGracefulSkip` | `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` and `vault` are refused as not yet wired |
+| `TestCeremonyE2E_ShamirInitLeavesNothingOnDisk` | A `shamir` init records 2 of 3 and writes no share and no administrator certificate |
+| `TestCeremonyE2E_SealedDaemonServesTheCeremonyOverCLI` | A sealed daemon answers `quicbaas init status`, and its sealed window does not refuse `quicbaas init officer register` |
+| `TestCeremonyE2E_InitHelpDocumentsTheFlow` | `quicbaas init --help` names the ceremony commands |
+
+`helpers_test.go` and `sdk_verify_test.go` test the helpers of this directory
+and start no daemon.
+
+## Steps of a barrier cell
+
+1. **Init**: `quicbaasd init --config <file> --barrier-strategy <s> --data-dir <dir>`.
+   The config file sets `iam.spiffe_trust_domain`. `passphrase` also gets
+   `--so-pin`, `--user-pin` and `--passphrase`; `shamir` gets the two PINs,
+   `--shares 3` and `--threshold 2`.
+2. **Marker**: `<dir>/.quicbaasd_init_done` holds the strategy, the shares and
+   the threshold. For `shamir`, no share is on disk.
+3. **Start**: `quicbaasd start --data-dir <dir> --http-port <p> --grpc-port <p>
+   --unix-socket <path>`. The gRPC port is `0` except in the `grpc` cells. MCP is
+   turned on through `QUICBAAS_SERVER_MCP_ENABLED` and `QUICBAAS_SERVER_MCP_PORT`.
+4. **Unseal** (`passphrase` only): the daemon starts sealed, and
+   `quicbaas barrier unseal --passphrase` opens it over REST.
+5. **Readiness**: `<dir>/certs/ca-chain.crt` exists,
+   `https://127.0.0.1:<rest>/api/v1/health/ready` answers 200, and the listener
+   of the transport answers. QUIC is REST over HTTP/3 on the UDP side of the
+   REST port; the daemon has no other QUIC port.
+6. **Certificates**: `ca-chain.crt` and `server.crt` are in `<dir>/certs`.
+7. **SDK call**: `Health.Liveness` through the Go SDK over the transport. An
+   `mcp` cell first checks that an `initialize` without credentials gets 401,
+   then calls with the session of the first administrator.
+8. **Marker defaults**: `credential_strategy` is `barrier` and `completed_at` is
+   set.
+9. **Stop**: `SIGTERM`, then `SIGKILL` after 20 seconds, which fails the cell.
+
+## Running the tests
+
+The tests need both binaries. `make integration-test-init` builds only
+`quicbaasd`, so build the CLI first, or point `QUICBAAS_BINARY` at one:
 
 ```bash
-INTEGRATION_TEST=1 make integration-test-init
+make build-cli
+make integration-test-init
 ```
 
-The Makefile target rebuilds `quicbaasd` with the correct tags
-(`hashicorpmetrics local iam raft rest quic mcp`) and exports
-`QUICBAASD_BINARY` so the test discovers the freshly-built binary
-deterministically.
-
-Direct `go test` invocation:
+To run the tests against binaries that are already built:
 
 ```bash
 INTEGRATION_TEST=1 QUICBAASD_BINARY=$(pwd)/bin/quicbaasd \
@@ -71,54 +85,35 @@ INTEGRATION_TEST=1 QUICBAASD_BINARY=$(pwd)/bin/quicbaasd \
     ./test/integration/init/...
 ```
 
-### Environment variables
+## Environment variables
 
-| Variable                          | Purpose                                                                            |
-|-----------------------------------|------------------------------------------------------------------------------------|
-| `INTEGRATION_TEST` (required)     | Project-wide opt-in gate. Tests fail fast when unset.                              |
-| `QUICBAASD_BINARY` (optional)     | Absolute path to `quicbaasd`. Defaults to `<repo>/bin/quicbaasd`.                  |
-| `QUICBAAS_TEST_TPM2_SOCKET`       | When set, `TestCanonicalInit_UnsupportedHardwareGracefulSkip` skips for TPM2.      |
-| `QUICBAAS_TEST_SOFTHSM2_MODULE`   | When set, `TestCanonicalInit_UnsupportedHardwareGracefulSkip` skips for SoftHSM.   |
+| Variable | Purpose |
+|---|---|
+| `INTEGRATION_TEST` | Required by every test that runs a binary; such a test fails without it. The make target sets it |
+| `QUICBAASD_BINARY` | Path of `quicbaasd`; default `bin/quicbaasd` of the repository. The make target sets it |
+| `QUICBAAS_BINARY` | Path of the `quicbaas` CLI; default `bin/quicbaas` of the repository |
+| `QUICBAAS_TEST_TPM2_SOCKET`, `QUICBAAS_TEST_SOFTHSM2_MODULE` | When either is set, `TestCanonicalInit_UnsupportedHardwareGracefulSkip` skips |
 
-## Why a combinatorial matrix?
+The tests never look for a binary in `PATH`.
 
-The init flow's contract is "drive the binary to a known operational
-state from a single command, against any supported barrier strategy,
-listening on any supported transport". Each `(strategy, transport)` cell
-is its own integration boundary:
+## Isolation
 
-- Strategies select different bootstrap code paths inside the daemon
-  (embedded-server-with-seal vs embedded-server-without-seal vs
-  pending-ceremony-state). Coverage across all three rules out a class
-  of bugs where a marker write only succeeds for one strategy.
-- Transports each have an independent listener stack (TCP vs UDP vs
-  AF_UNIX). A regression in any listener (e.g. the daemon accidentally
-  binding a different port than env-configured) only surfaces when we
-  drive it column-by-column.
+- Each cell has its own temporary data directory. The store, the keys, the
+  certificates and the Unix socket (`d.sock`) are inside it.
+- Ports are reserved for the length of a cell through `pkg/testutil/netport`.
+- The daemon listens on 127.0.0.1, with discovery and the scheduler off.
+- `t.Cleanup` stops the daemon when a cell fails, and prints the last 100 lines
+  of its log.
 
-The two axes multiply because they fail independently and no single
-subset proves the combined behaviour.
+## Files
 
-## Hermeticity guarantees
-
-- Every subtest gets its own `t.TempDir()` data directory. The
-  PebbleDB instance, xkms key material, CA chain, server cert, and Unix
-  socket all live under the per-subtest tmpdir.
-- Ports are allocated via the kernel's "bind to 0" trick with a
-  global de-duplication set so parallel siblings cannot collide.
-- The Unix socket is the gRPC anchor for transports that do not carry
-  gRPC natively. Path basename is `d.sock` so the absolute path stays
-  under the AF_UNIX 108-byte limit.
-- Daemons are reaped via `t.Cleanup` so panicking or fatal-failing
-  cells cannot leak processes that would poison sibling subtests on
-  the next run.
-
-## File layout
-
-| File                       | Responsibility                                                          |
-|----------------------------|-------------------------------------------------------------------------|
-| `init_matrix_test.go`      | The matrix itself (`TestCanonicalInit_Matrix`) + negative tests.        |
-| `helpers.go`               | Daemon supervision, port allocation, transport probes, marker parsing.  |
-| `sdk_verify.go`            | SDK-based per-transport `Health.Liveness` verification.                 |
-| `officer_material.go`      | Synthetic CSR / cert / pubkey generators for the shamir rows.           |
-| `exec_init.go`             | Raw `exec.Command` helpers shared between matrix and negative tests.    |
+| File | Content |
+|---|---|
+| `init_matrix_test.go` | The barrier matrix and the refusal tests |
+| `backend_matrix_test.go` | The storage backend matrix |
+| `ceremony_e2e_test.go` | The `shamir` init and the sealed daemon, through the CLI |
+| `helpers.go` | Init, daemon start and stop, ports, probes and the marker |
+| `sdk_verify.go` | The SDK `Health.Liveness` check of each transport |
+| `officer_material.go` | The certificate signing request of a test officer |
+| `exec_init.go` | Runs `quicbaasd` for the refusal tests; reads the hardware variables |
+| `helpers_test.go`, `sdk_verify_test.go` | Tests of the helpers |
