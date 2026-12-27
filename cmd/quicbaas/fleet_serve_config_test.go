@@ -615,6 +615,30 @@ func TestFleetServeHelp_AllowedMountRoot(t *testing.T) {
 	assert.Contains(t, flag.Usage, "every other host directory is refused")
 }
 
+// TestFleetServeHelp_BackendURLs holds the help of the model server URLs to the
+// backend selection: a URL alone selects no backend, --backends does.
+func TestFleetServeHelp_BackendURLs(t *testing.T) {
+	withServeGlobals(t)
+	flags := newFleetServeCommand().Flags()
+	for name, kind := range map[string]fleet.BackendKind{
+		"openvino-url": fleet.BackendOpenVINO,
+		"vllm-url":     fleet.BackendVLLM,
+	} {
+		cfg := &fleet.Config{OpenVINOBaseURL: "http://inference.example:9000", VLLMBaseURL: "http://inference.example:11435"}
+		cfg.Backends = []fleet.BackendKind{fleet.BackendOllama}
+		assert.False(t, cfg.Serves(kind), "%s: the URL alone selects no backend", name)
+		cfg.Backends = []fleet.BackendKind{fleet.BackendACP}
+		assert.True(t, cfg.Serves(kind), "%s: acp includes the backend when its URL is set", name)
+		cfg.OpenVINOBaseURL, cfg.VLLMBaseURL = "", ""
+		assert.False(t, cfg.Serves(kind), "%s: acp leaves the backend out without its URL", name)
+
+		usage := flags.Lookup(name).Usage
+		assert.NotContains(t, usage, "Registers the", name)
+		assert.Contains(t, usage, "served when --backends names it or acp", name)
+	}
+	assert.Contains(t, flags.Lookup("ollama-url").Usage, `the "ollama" and "ollama-agent" backends use`)
+}
+
 // TestBuildServeConfig_JobCapFlag: the declared job count reaches the config
 // the heartbeat reports from, and a negative one is refused by validation.
 func TestBuildServeConfig_JobCapFlag(t *testing.T) {
