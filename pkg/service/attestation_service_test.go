@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -22,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	stderrors "errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -738,6 +740,51 @@ func TestRuntimeContainerAttestor_Nonce(t *testing.T) {
 			}
 			if len(rt.specs) != 0 {
 				t.Errorf("runtime was asked %d times, want 0", len(rt.specs))
+			}
+		})
+	}
+}
+
+// TestRuntimeContainerAttestor_ErrorKinds pins that an error of the runtime
+// keeps its kind in the code every transport maps, that a failure the caller
+// cannot act on stays internal, and that the cause can still be recognised.
+func TestRuntimeContainerAttestor_ErrorKinds(t *testing.T) {
+	coded := &errors.QBError{Code: errors.ErrNotFound, Op: "ReferencePCRs", Err: stderrors.New("no such reference values")}
+	unknown := stderrors.New("quote device failed")
+	tenant := &errors.QBError{Code: errors.ErrForbidden, Op: "ReferencePCRs", Err: &tenantctx.MissingTenantError{Operation: "ReferencePCRs"}}
+
+	for _, tc := range []struct {
+		name  string
+		err   error
+		cause error
+		want  errors.ErrorCode
+	}{
+		{"NotFound", &orchestration.ContainerNotFoundError{ContainerID: "c1"}, orchestration.ErrContainerNotFound, errors.ErrNotFound},
+		{"NotSupportedByBackend", &orchestration.UnsupportedOperationError{Backend: "b", Operation: "attest"}, orchestration.ErrUnsupportedOperation, errors.ErrUnimplemented},
+		{"NotSupported", fmt.Errorf("attest: %w", stderrors.ErrUnsupported), stderrors.ErrUnsupported, errors.ErrUnimplemented},
+		{"AttestationUnavailable", &orchestration.AttestationUnavailableError{Reason: "no TPM"}, orchestration.ErrAttestationUnavailable, errors.ErrUnavailable},
+		{"RuntimeUnavailable", &orchestration.ContainerRuntimeNotAvailableError{Message: "none"}, orchestration.ErrContainerRuntimeNotAvailable, errors.ErrUnavailable},
+		{"PCRBankUnavailable", &orchestration.PCRBankUnavailableError{Requested: "sha512"}, orchestration.ErrPCRBankUnavailable, errors.ErrUnavailable},
+		{"InvalidArgument", &orchestration.InputValidationError{Field: "image", Message: "bad"}, orchestration.ErrInvalidInput, errors.ErrInvalidInput},
+		{"ImageNotPinned", &orchestration.ImageNotPinnedError{Image: "alpine"}, orchestration.ErrImageNotPinned, errors.ErrInvalidInput},
+		{"ReferenceBankUncovered", &orchestration.ReferenceBankUncoveredError{ReferenceValues: "golden", Bank: crypto.SHA256}, orchestration.ErrReferenceBankUncovered, errors.ErrInvalidInput},
+		{"CodedError", fmt.Errorf("attest: %w", coded), coded, errors.ErrNotFound},
+		{"TenantRefusal", tenant, tenant, errors.ErrForbidden},
+		{"HostNotVerified", &orchestration.HostAppraisalError{Image: "alpine"}, orchestration.ErrHostNotVerified, errors.ErrInternal},
+		{"Unknown", unknown, unknown, errors.ErrInternal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewAttestationService(nil, NewRuntimeContainerAttestor(&attestRuntime{err: tc.err}))
+			_, err := svc.AttestContainer(t.Context(), &AttestContainerRequest{ContainerID: "c1", Image: "alpine@" + imageTestDigest})
+			var qbErr *errors.QBError
+			if !stderrors.As(err, &qbErr) {
+				t.Fatalf("error %v (%T) is not a *errors.QBError", err, err)
+			}
+			if qbErr.Code != tc.want {
+				t.Errorf("code = %v, want %v", qbErr.Code, tc.want)
+			}
+			if !stderrors.Is(err, tc.cause) {
+				t.Errorf("error %v does not wrap %v", err, tc.cause)
 			}
 		})
 	}
