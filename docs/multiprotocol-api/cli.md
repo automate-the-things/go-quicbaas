@@ -105,7 +105,7 @@ quicbaas data delete user john --yes
 |---------|-------------|---------------|
 | iam | Identity and Access Management | Multi-tenant IAM, RBAC, ABAC, OAuth |
 | oauth2 | OAuth2 client lifecycle | create / list / show / update / rotate-secret / delete / pin-cert |
-| ssh | xkms-backed SSH key store + known-hosts pinning | Generate, import, export-public, list, scopes |
+| ssh | xkms-backed SSH key store + known-hosts pinning | Generate, import, export, list, scopes |
 
 ### Orchestration & Fleet
 
@@ -134,7 +134,7 @@ them. Flags such as `--output`, `--consistency`, `--max-retries` and
 | `--tls-cert` | TLS client certificate file (mTLS) | - |
 | `--tls-key` | TLS client key file (mTLS) | - |
 | `--config` | Config file | `$HOME/.quicbaas.yaml` |
-| `--data-dir` | Data directory path | `./data` |
+| `--data-dir` | Data directory path. With `--transport embedded`, only a value given on the command line is used: the in-process server keeps its data there | `./data`; a temporary directory with `--transport embedded` |
 | `--log-level` | Log level (`trace`, `debug`, `info`, `warn`, `error`, `fatal`, `panic`) | `info` |
 | `--log-file` | Log file path, appended to when set | stderr |
 | `--fips` | Enable FIPS 140-3 mode | `false` |
@@ -162,7 +162,7 @@ scheduler commands included, applies this one rule.
 | `rest` | `https://host:port` |
 | `quic` | `host:port` |
 | `mcp` | `host:port` (JSON-RPC over WSS) |
-| `embedded` | not dialled; the CLI starts an in-process server |
+| `embedded` | not dialled; the CLI starts an in-process server. Its data is deleted when the command ends, unless `--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names a directory to keep it in |
 
 Two further switches apply under an explicit `--transport grpc`:
 
@@ -264,9 +264,9 @@ Global: `--config`, `--log-level` (default `info`), `--log-file`, `--fips`,
 
 All three modes:
 - `--unix-socket string`: Unix socket for local gRPC
-- `--http-port int`: REST API port (default `0`, disabled)
+- `--http-port int`: REST API port; `0` turns REST off (default from config, or `8443`)
 - `--http-address string`: REST bind address (default from config, or `127.0.0.1`)
-- `--grpc-port int`: gRPC TCP port (default `0`, Unix socket only)
+- `--grpc-port int`: gRPC TCP port; `0` serves gRPC on the Unix socket only (default from config, or `9443`)
 - `--embedded-fleet-node` and its `--embedded-fleet-node-*` options
 
 Address keys, all three modes. Each is also settable in the config file and
@@ -301,7 +301,7 @@ after the other layers, still overrides `--host`.
 # Single node with defaults
 quicbaasd start
 
-# Enable REST and gRPC over TCP
+# Choose the REST and gRPC ports
 quicbaasd start --http-port 8080 --grpc-port 9090
 
 # FIPS mode with debug logging
@@ -1065,18 +1065,15 @@ Alias: `quicbaas dynsec`. All eight verbs route through
 |--------|---------------|
 | API (gRPC) | `test/integration/api/grpc/` |
 | API (REST) | `test/integration/api/rest/` |
-| API (QUIC) | `test/integration/api/quic/` |
 | CLI | `test/integration/cli/` |
 | Auth | `test/integration/auth/` |
 | Backup | `test/integration/backup/` |
 | Batch | `test/integration/batch/` |
 | Cache | `test/integration/cache/` |
 | Cluster | `test/integration/cluster/` |
-| DAO | `test/integration/dao/` |
 | IAM | `test/integration/iam/` |
 | KMS | `test/integration/kms/` |
 | MCP | `test/integration/mcp/` |
-| Object Store | `test/integration/objectstore/` |
 | Parameter Store | `test/integration/parameter_store/` |
 | Raft | `test/integration/raft/` |
 | RAG | `test/integration/rag/` |
