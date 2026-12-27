@@ -110,8 +110,8 @@ const DefaultProtectedBranch = "main"
 // review: the factory requests reviews only for that label (SF-RV-01), so
 // the merge gate does not wait on this context for any other pull request.
 // When no run of it exists on such a head, the gate names it
-// (MergeGateResult.PublishReviewNotRequired) and the merge pass publishes it
-// green on that head with ReviewNotRequiredDescription before arming. The
+// (MergeGateDecision.PublishReviewNotRequired) and the merge pass publishes it
+// green on that head as "no review required" before arming. The
 // protection keeps requiring the context; a pending or red run of it is
 // still a refusal and is never overwritten.
 var DefaultRequiredStatusContexts = []string{DefaultReviewStatusContext}

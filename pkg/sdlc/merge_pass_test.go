@@ -443,9 +443,10 @@ func TestSF_MR_01_MergeGateReviewNotRequired(t *testing.T) {
 	}
 }
 
-// TestSF_MR_01_MergeGateListsEveryVerdict: on the code-review path every
+// TestSF_MR_01_MergeGateListsEveryVerdict: every
 // standing request for changes and every errored review on the head is a
-// refusal of its own, and the approvals are still judged beside them.
+// refusal of its own, and on
+// the code-review path the approvals are still judged beside them.
 func TestSF_MR_01_MergeGateListsEveryVerdict(t *testing.T) {
 	c := greenMergeCandidate()
 	verdict := func(reviewer string, v ReviewVerdict, head string) ReviewRecord {
@@ -473,6 +474,13 @@ func TestSF_MR_01_MergeGateListsEveryVerdict(t *testing.T) {
 	c.Review.Reviews = append(c.Review.Reviews, verdict("review-bot", VerdictApprove, mergeGateHead))
 	if got := EvaluateMergeGate(c); !slices.Equal(got.Refusals, want[:4]) {
 		t.Fatalf("beside an approval: refusals = %+v\nwant %+v", got.Refusals, want[:4])
+	}
+
+	// Off the code-review path no approval is asked for, and what stands on
+	// the head still refuses.
+	c.CodeReview = false
+	if got := EvaluateMergeGate(c); !slices.Equal(got.Refusals, want[:4]) {
+		t.Fatalf("off the code-review path: refusals = %+v\nwant %+v", got.Refusals, want[:4])
 	}
 }
 
