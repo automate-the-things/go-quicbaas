@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -225,28 +226,46 @@ func handleChannelMessage(ctx context.Context, msg *channelMessage) *channelResp
 	return handler(ctx, msg)
 }
 
-// handleInitialize responds to the MCP initialize request with server
-// capabilities and metadata.
-func handleInitialize(_ context.Context, msg *channelMessage) *channelResponse {
-	result := map[string]interface{}{
-		"server_info": map[string]string{
-			"name":    channelName,
-			"version": version.Short(),
-		},
-		"capabilities": map[string]interface{}{
-			"reply":            channelEnableReply,
-			"permission_relay": channelEnablePermRelay,
-		},
-	}
+// channelCapabilityKey names the channel's own switches under the
+// experimental capabilities, where the protocol allows an extension.
+const channelCapabilityKey = "quicbaas/channel"
 
-	if channelInstructions != "" {
-		result["instructions"] = channelInstructions
+// handleInitialize responds to the MCP initialize request. The version is
+// negotiated as the MCP server negotiates it: the version the client asked
+// for when it is supported, else the newest one that has this handshake.
+func handleInitialize(_ context.Context, msg *channelMessage) *channelResponse {
+	var params struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	if len(msg.Params) > 0 {
+		if err := json.Unmarshal(msg.Params, &params); err != nil {
+			return &channelResponse{
+				JSONRPC: "2.0",
+				ID:      msg.ID,
+				Error: &channelRPCError{
+					Code:    mcp.INVALID_PARAMS,
+					Message: "invalid initialize params: " + err.Error(),
+				},
+			}
+		}
 	}
 
 	return &channelResponse{
 		JSONRPC: "2.0",
 		ID:      msg.ID,
-		Result:  result,
+		Result: mcp.NewInitializeResult(
+			mcp.NegotiateLegacyVersion(params.ProtocolVersion),
+			mcp.ServerCapabilities{
+				Experimental: map[string]any{
+					channelCapabilityKey: map[string]bool{
+						"reply":            channelEnableReply,
+						"permission_relay": channelEnablePermRelay,
+					},
+				},
+			},
+			mcp.Implementation{Name: channelName, Version: version.Short()},
+			channelInstructions,
+		),
 	}
 }
 
