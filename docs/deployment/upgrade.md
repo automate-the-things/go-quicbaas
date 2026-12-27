@@ -6,9 +6,10 @@ How an operator moves a node, and a 3-node Raft cluster, to a newer release. Eac
 
 ## What a release is
 
-- A release is a git tag `v<major>.<minor>.<patch>-alpha`. Each push to main whose CI run passes gets the next tag, for the root module and for `sdk/go`, and `release.yml` then builds the release. `make release-alpha` does the tagging by hand and also writes the `VERSION` file; the automatic tag does not change that file.
-- `make release` builds the binaries for linux/amd64, darwin/amd64, darwin/arm64 and windows/amd64, packs them into `dist/`, builds the image and scans it.
-- The release workflow publishes the image as `ghcr.io/<owner>/<repository>/quicbaasd:<version>`, in lower case, where `<version>` has no `v`; the FIPS image has the suffix `-fips`. The Kubernetes manifests name `ghcr.io/jeremyhahn/quicbaasd`.
+- A release is a git tag `v<major>.<minor>.<patch>-alpha`. Each push to main whose CI run passes gets the next tag, for the root module and for `sdk/go`, and `release.yml` then builds the release. A commit that changes documentation only, one that already carries a `v*` tag, and one the highest tag already contains get no tag. `make release-alpha` does the tagging by hand: it also writes and commits the `VERSION` file, and pushes to the git remote named `dev`. The automatic tag does not change `VERSION`.
+- `make release` builds `quicbaasd` and `quicbaas` for linux/amd64, darwin/amd64, darwin/arm64 and windows/amd64, builds the image and scans it. It packs only the `quicbaas` client into `dist/`.
+- The release workflow publishes both programs for linux/amd64 and linux/arm64, each also as a `-fips` build, and for macOS.
+- The release workflow publishes the image as `ghcr.io/<owner>/<repository>/quicbaasd:<version>`, in lower case, where `<version>` has no `v`; the FIPS image has the suffix `-fips`. The Kubernetes manifests name `ghcr.io/jeremyhahn/quicbaasd`, a different path: see [One release tag](kubernetes.md#one-release-tag).
 - `quicbaasd version` prints the version, git commit, build time, Go version and platform of the binary.
 
 ## Before an upgrade
@@ -25,7 +26,8 @@ How an operator moves a node, and a 3-node Raft cluster, to a newer release. Eac
 1. Stop `quicbaasd`.
 2. Replace the binary, or the image tag, with the new release.
 3. Start it with the same configuration file, `storage.data_dir` and `raft.node_id`.
-4. Wait until `/api/v1/health/ready` answers on the REST port.
+4. If the node starts sealed, unseal it: `quicbaas barrier unseal --passphrase-stdin`. Under `seal.strategy: auto` a node unseals itself only with a TPM that is already provisioned for the seal; any other node uses the passphrase and starts sealed after every restart.
+5. Wait until `/api/v1/health/ready` answers on the REST port.
 
 The node keeps its data directory, so a Raft member rejoins as the same member with its log.
 
@@ -45,7 +47,7 @@ The cluster runs mixed releases while this happens. **Not supported:** a stated 
 The manifests in `deployments/kubernetes` do this for you:
 
 1. Set `newTag` in `deployments/kubernetes/kustomization.yaml` to the new release and run `kubectl apply -k deployments/kubernetes`. The StatefulSet uses `updateStrategy: OnDelete`, so no pod changes yet.
-2. Run `sh deployments/kubernetes/rolling-upgrade.sh`. It replaces the replicas one at a time, highest ordinal first, through the Eviction API, so the PodDisruptionBudget (`minAvailable: 2`) is enforced. It stops on a refused eviction, on replicas that are not ready within 5 minutes, and on a replacement that does not run the new revision.
+2. Run `sh deployments/kubernetes/rolling-upgrade.sh`. It replaces the replicas one at a time, highest ordinal first, through the Eviction API, so the PodDisruptionBudget (`minAvailable: 2`) is enforced. It stops on a refused eviction, on replicas that are not ready within 5 minutes, and on a replacement that does not run the new revision. A replacement pod that starts sealed must be unsealed inside those 5 minutes, see [A sealed pod](kubernetes.md#a-sealed-pod).
 3. After a stop, wait until all three replicas are ready and run the script again; it skips replicas already on the new revision.
 
 See [Upgrades in the Kubernetes guide](kubernetes.md#upgrades).
