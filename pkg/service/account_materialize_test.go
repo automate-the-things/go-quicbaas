@@ -67,7 +67,7 @@ type materializeFixture struct {
 // auditor production wires in, over in-memory stores.
 func newMaterializeFixture(t *testing.T) *materializeFixture {
 	t.Helper()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}
@@ -417,7 +417,7 @@ func TestMaterialize_RejectsIncompleteRequests(t *testing.T) {
 // refuses rather than reading the stored envelope directly — which would hand
 // out a credential the token manager would have renewed first.
 func TestMaterialize_FailsClosedWithoutATokenManager(t *testing.T) {
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}

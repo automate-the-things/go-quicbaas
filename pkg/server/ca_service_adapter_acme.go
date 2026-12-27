@@ -26,8 +26,8 @@ import (
 // service's Renew verb needs onto the wrapped xkms TrustedCA. The adapter
 // already satisfies service.ACMECA via SignCSRPEM (used by Issue and
 // FinalizeOrder); these two methods complete service.ACMECertResolver so
-// Renew can resolve and revoke an existing certificate by serial number
-// without any additional dependency.
+// Renew can resolve an existing certificate by serial number without any
+// additional dependency. Renew never revokes; RevokeBySerial serves other callers.
 
 // CertificateBySerial returns the PEM-encoded leaf certificate whose hex
 // serial number matches serialHex. It enumerates the wrapped CA's certificate

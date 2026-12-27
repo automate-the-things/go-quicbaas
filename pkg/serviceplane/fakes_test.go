@@ -136,6 +136,8 @@ type launcher struct {
 	calls     []string
 	launchErr error
 	haltErr   error
+	// config is what a Launch that succeeds records as resolved.
+	config []ConfigResolution
 	// onLaunch, when set, runs in Launch and its error is Launch's.
 	onLaunch func(ctx context.Context) error
 	// onHalt, when set, runs after a Halt that succeeds.
@@ -159,6 +161,7 @@ func (l *launcher) Launch(ctx context.Context, svc *Service) error {
 			l.live = map[string]bool{}
 		}
 		l.live[svc.Name+"@"+svc.Slot] = true
+		svc.Config = l.config
 		l.mu.Unlock()
 		svc.Endpoint = svc.Name + "@" + svc.Slot + ":8443"
 	}

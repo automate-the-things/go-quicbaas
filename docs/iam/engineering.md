@@ -1550,7 +1550,14 @@ A refresh **renews** a session. It does not re-authenticate and it does not
 re-authorize. The authentication context established at login is frozen into
 the stored record (`Token.Session`, a `TokenSessionContext`) and replayed onto
 every renewed access token: roles, groups, audience, profile claims,
-`auth_method`, `mfa_verified`, `amr`, `acr`, and the DPoP `cnf.jkt` binding.
+`auth_method`, `mfa_verified`, and the DPoP `cnf.jkt` binding. Renewed access
+tokens never carry `acr` or `amr`: they are ID-token claims. `acr` is set only
+by the hardware-attested login; `amr` is set by every PIV/mTLS or passkey login,
+attested or not (an unattested PIV login reports `["mtls"]`). The one access
+token that carries `amr` is the mTLS service-account token from
+`/oauth2/token-mtls` (`["mtls"]`, or `["mtls","hwk"]` for a TPM-chained
+certificate, and no `acr`), since that grant issues no ID token; every other
+access token omits both.
 
 Authority changes take effect through the two mechanisms that already bound the
 session:
@@ -1573,7 +1580,6 @@ is never silently upgraded from a presented proof.
 | Service verbs (`RefreshToken` / `Logout` / `ValidateToken`) | `pkg/service/quicbaas.go` (`authService`) |
 | Ceremony attaches the credential | `pkg/service/login_service.go` |
 | Boot-time wiring | `pkg/server/login_session_issuer.go` |
-| SPA renewal + 401 recovery | `cmd/quicbaas/frontend/src/stores/auth.svelte.ts`, `authFetch.ts` |
 | CLI renewal + write-back | `pkg/cli/token_refresh.go`, `cmd/quicbaas/client.go` |
 
 #### Why the ceremony layers it on in the service facade
@@ -1692,7 +1698,6 @@ for hours, survive well past the first 15-minute boundary.
 | Ceremony attaches the credential | `pkg/service/login_service_refresh_test.go` |
 | REST wiring + DPoP passthrough | `pkg/api/rest/iam_session_refresh_test.go` |
 | CLI renewal, rotation write-back, single-flight | `pkg/cli/token_refresh_test.go` |
-| SPA pre-emptive + 401 recovery | `cmd/quicbaas/frontend/test/authRefresh.test.ts` |
 | End to end against a live server | `test/integration/iam/session_refresh_test.go` |
 
 
@@ -1703,8 +1708,8 @@ for hours, survive well past the first 15-minute boundary.
 ### Overview
 
 The WebAuthn relying party, its ceremonies and its credential store are
-go-xkms's; see [go-xkms WebAuthn architecture](../../../go-xkms/docs/webauthn/architecture.md)
-and [engineering contract](../../../go-xkms/docs/webauthn/engineering.md). This section covers
+go-xkms's; see [go-xkms WebAuthn architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md)
+and [engineering contract](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md). This section covers
 what QuicBaaS adds on top.
 
 QuicBaaS wraps the go-xkms service in a multi-tenant manager
@@ -1899,7 +1904,7 @@ iam:
 
 How a card proves a slot key was generated on-card (the slot attestation
 certificate, the F9 intermediate and the vendor root) is go-xkms's; see
-[go-xkms PIV smart card: slot attestation](../../../go-xkms/docs/piv-smartcard/engineering.md#slot-attestation-reading-the-evidence-back).
+[go-xkms PIV smart card: slot attestation](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md#slot-attestation-reading-the-evidence-back).
 Only the vendor root is a trust anchor an operator configures; material
 presented by the party being verified is **never** promoted to a trust anchor.
 
@@ -2164,7 +2169,7 @@ browser supplied rather than one the authenticator proved.
 ### REST API Flow
 
 The ceremony request and response bodies are go-xkms's; see
-[go-xkms WebAuthn API: request and response schemas](../../../go-xkms/docs/webauthn/api.md#request-and-response-schemas).
+[go-xkms WebAuthn API: request and response schemas](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md#request-and-response-schemas).
 QuicBaaS serves them per tenant at the routes in
 [API: WebAuthn API](api.md#webauthn-api). `begin` returns the ceremony
 session id in the `X-Session-Id` header, and `finish` takes the raw
@@ -2211,11 +2216,8 @@ the email index and takes that record's id.
 The consequence is that **renaming a user keeps their passkeys**. qrdb moves
 the email index with the record, so the new address resolves the same
 credentials and the old address resolves to nothing — there is no orphan for
-the rename to leave behind. `IdentityStore.UpdateUser` used to revoke them on
-every email change on the opposite belief (true of xkms's standalone
-email-keyed store, never of the adapter this product wires), which cost a
-burn-in user their only passkey and returned `200`; that revocation is gone,
-and an email change now logs the credential tally on both sides of the write —
+the rename to leave behind. `IdentityStore.UpdateUser` does not revoke them on
+an email change. It logs the credential tally on both sides of the write:
 `webauthn credentials carried to the new address` at INFO, or a discrepancy at
 ERROR (go-quicbaas#582). A credential still outlives a **deleted** user, which
 is what the `DeleteUser` cascade and these operator verbs are for.
@@ -2256,8 +2258,8 @@ Credentials persist through go-xkms's qrdb adapter under the
 `__xkms:webauthn/` keyspace prefix; there is no separate credential store to
 configure. Challenge handling, sign-count checks, user verification and the
 error mapping are go-xkms's; see
-[go-xkms WebAuthn engineering: invariants](../../../go-xkms/docs/webauthn/engineering.md#invariants)
-and [API: status and error mapping](../../../go-xkms/docs/webauthn/api.md#status-and-error-mapping).
+[go-xkms WebAuthn engineering: invariants](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md#invariants)
+and [API: status and error mapping](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md#status-and-error-mapping).
 
 ### Diagnosing a rejected login
 
@@ -2381,10 +2383,10 @@ URL is matched verbatim, which is how native-application origins work.
 
 - [API Reference](api.md)
 - [MFA](api.md#mfa-api) - TOTP multi-factor authentication
-- [go-xkms WebAuthn](../../../go-xkms/docs/webauthn/architecture.md),
-  [attestation verifier](../../../go-xkms/docs/attestation-verifier/architecture.md),
-  [PIV smart card](../../../go-xkms/docs/piv-smartcard/architecture.md)
-- [go-qrdb auth factors](../../../go-qrdb/docs/auth-factors/architecture.md)
+- [go-xkms WebAuthn](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md),
+  [attestation verifier](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-verifier/architecture.md),
+  [PIV smart card](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/architecture.md)
+- [go-qrdb auth factors](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth-factors/architecture.md)
 
 
 ---
@@ -2484,10 +2486,9 @@ QuicBaaS supports the following consent purposes:
 
 ```bash
 # REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/consent \
+curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent \
   -H "Authorization: Bearer $TOKEN" \
   -d '{
-    "user_id": "user_123",
     "purpose": "marketing",
     "version": "1.0",
     "expires_at": "2026-01-01T00:00:00Z"
@@ -2495,31 +2496,30 @@ curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/consent \
 
 # CLI
 quicbaas iam gdpr consent grant --tenant acme-corp \
-  --user-id user_123 --purpose marketing --version 1.0
+  --user-id 123 --purpose marketing --version 1.0
 ```
 
 ##### Withdraw Consent
 
 ```bash
 # REST API
-curl -X DELETE https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/consent \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{"user_id": "user_123", "purpose": "marketing"}'
+curl -X DELETE https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/marketing \
+  -H "Authorization: Bearer $TOKEN"
 
 # CLI
 quicbaas iam gdpr consent withdraw --tenant acme-corp \
-  --user-id user_123 --purpose marketing
+  --user-id 123 --purpose marketing
 ```
 
 ##### List User Consents
 
 ```bash
 # REST API
-curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/consents \
+curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents \
   -H "Authorization: Bearer $TOKEN"
 
 # CLI
-quicbaas iam gdpr consent list --tenant acme-corp --user-id user_123
+quicbaas iam gdpr consent list --tenant acme-corp --user-id 123
 ```
 
 ### Data Export (Right to Access)
@@ -2531,8 +2531,8 @@ Users can request an export of all their personal data stored in QuicBaaS.
 | Format | Description |
 |--------|-------------|
 | `json` | JSON format (default) |
-| `csv` | CSV format |
-| `xml` | XML format |
+
+Any other format is refused as invalid input.
 
 #### Data Categories
 
@@ -2561,39 +2561,36 @@ Exports can include or exclude specific data categories:
 
 ```bash
 # REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/export \
+curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export \
   -H "Authorization: Bearer $TOKEN" \
   -d '{
-    "user_id": "user_123",
     "format": "json",
     "include_categories": ["profile", "sessions", "consents"]
   }'
 
 # CLI
 quicbaas iam gdpr export request --tenant acme-corp \
-  --user-id user_123 --format json
+  --user-id 123 --format json
 ```
 
 ##### Check Export Status
 
 ```bash
 # REST API
-curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/export/{export_id} \
+curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} \
   -H "Authorization: Bearer $TOKEN"
 
 # CLI
-quicbaas iam gdpr export status --tenant acme-corp --export-id exp_abc123
+quicbaas iam gdpr export status --tenant acme-corp --user-id 123 --export-id exp_abc123
 ```
 
-##### Generate Export
+##### Download Export
+
+REST only. An export that is not completed answers `409`.
 
 ```bash
-# REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/export/{export_id}/generate \
+curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download \
   -H "Authorization: Bearer $TOKEN"
-
-# CLI
-quicbaas iam gdpr export generate --tenant acme-corp --export-id exp_abc123
 ```
 
 ### Data Deletion (Right to Erasure)
@@ -2621,10 +2618,9 @@ Users can selectively delete or preserve specific data categories:
 
 ```bash
 # REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion \
+curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion \
   -H "Authorization: Bearer $TOKEN" \
   -d '{
-    "user_id": "user_123",
     "reason": "User requested account deletion",
     "grace_period_days": 30,
     "preserve_categories": ["audit_logs"]
@@ -2632,43 +2628,33 @@ curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion \
 
 # CLI
 quicbaas iam gdpr deletion request --tenant acme-corp \
-  --user-id user_123 --reason "Account closure" --grace-period 30
+  --user-id 123 --reason "Account closure" --grace-period-days 30
 ```
 
 ##### Cancel Deletion
 
 ```bash
 # REST API
-curl -X DELETE https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion/{deletion_id} \
+curl -X DELETE https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} \
   -H "Authorization: Bearer $TOKEN"
 
 # CLI
-quicbaas iam gdpr deletion cancel --tenant acme-corp --deletion-id del_abc123
+quicbaas iam gdpr deletion cancel --tenant acme-corp --user-id 123 --deletion-id del_abc123
 ```
 
 ##### Check Deletion Status
 
 ```bash
 # REST API
-curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion/{deletion_id} \
+curl https://quicbaas:8080/api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} \
   -H "Authorization: Bearer $TOKEN"
 
 # CLI
-quicbaas iam gdpr deletion status --tenant acme-corp --deletion-id del_abc123
+quicbaas iam gdpr deletion status --tenant acme-corp --user-id 123 --deletion-id del_abc123
 ```
 
-##### Process Deletion (Admin)
-
-After grace period expires:
-
-```bash
-# REST API
-curl -X POST https://quicbaas:8080/api/v1/tenants/{tenant_id}/gdpr/deletion/{deletion_id}/process \
-  -H "Authorization: Bearer $TOKEN"
-
-# CLI
-quicbaas iam gdpr deletion process --tenant acme-corp --deletion-id del_abc123
-```
+No call processes a deletion: the server does it after the grace period, and the
+gRPC and MCP process calls are refused.
 
 #### Deletion Summary
 
@@ -2714,13 +2700,19 @@ All GDPR operations are logged to the audit system:
 
 ### Protocol Support
 
-GDPR operations are available via all protocols:
+An export-status, deletion-status or deletion-cancel call finds only records of
+the caller's tenant, on every transport: the ID of another tenant's record
+answers not found, as an unknown ID does. gRPC, the Unix socket and MCP serve
+these three under the grants of their REST routes: `tenants:read`, `users:read`
+and `users:delete`. gRPC and MCP refuse requesting an export, generating one and
+processing a deletion for every caller.
+
+The code of each protocol:
 
 | Protocol | Implementation |
 |----------|---------------|
 | REST API | `pkg/api/rest/iam_gdpr.go` |
 | gRPC | `pkg/api/grpc/server_iam.go` |
-| QUIC | `pkg/api/quic/handler_iam_gdpr.go` |
 | MCP | `pkg/api/mcp/tools_iam_gdpr.go` |
 | CLI | `cmd/quicbaas/iam_gdpr.go` |
 
@@ -2731,7 +2723,7 @@ GDPR operations are available via all protocols:
 
 QuicBaaS uses **passwordless, hardware-backed authentication exclusively**. Users authenticate via WebAuthn/FIDO2 or PIV smartcard. Service accounts use mTLS with bound OAuth2 tokens. See [Passwordless Authentication](architecture.md) for complete details.
 
-> **Breaking Change (v1.1.0):** MCP token parameters (`_token`, `accessToken`) in request body are no longer supported. Use `Authorization: Bearer <token>` header. See [MCP Authorization](../oauth2-oidc/api.md#migration-guide).
+> **Breaking Change (v1.1.0):** MCP token parameters (`_token`, `accessToken`) in request body are no longer supported. Use `Authorization: Bearer <token>` header. See [MCP Authorization](../mcp-server/api.md#authorization).
 >
 > **Breaking Change (v2.0.0):** Password-based authentication is removed. User passwords are no longer supported. All users must enroll a hardware authenticator (WebAuthn passkey, security key, or PIV smartcard).
 

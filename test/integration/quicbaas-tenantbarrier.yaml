@@ -9,8 +9,8 @@
 # (test/integration/quicbaas.yaml) has no seal: section, so its node boots
 # with SealBarrier == nil and qrdb's fail-closed kv tenant service rejects
 # every per-tenant barrier verb with tenant.ErrBarrierNotEnabled. This config
-# enables the system seal barrier (passphrase strategy, auto-unsealed at boot
-# via the QUICBAAS_SEAL_PASSPHRASE env var injected by the compose service)
+# enables the system seal barrier (seal.strategy auto with no seal credential:
+# the node boots sealed and the harness initialises it over the API)
 # so the per-tenant barrier surface is live. The node data dir (/data) also
 # gives the embedded qrdb node its auto-provisioned default volume pool, so
 # the FULL cryptographic strategy matrix (passphrase + shamir) runs — not
@@ -26,13 +26,10 @@ logging:
   format: json
 
 security:
-  # Same posture as the shared integration cluster (quicbaas.yaml): this
-  # suite authenticates through the PIV/mTLS login ceremonies, not the global
-  # default-deny scope gate. The refuse-to-start gate requires the explicit
-  # dev-mode acknowledgment when require_authz=false with network transports
-  # enabled. NEVER set insecure_dev_mode in production.
-  require_authz: false
-  insecure_dev_mode: true
+  # The default-deny scope -> RBAC gate is ON, as in production and in the
+  # shared integration cluster (quicbaas.yaml). The suite's clients present
+  # the system admin's or a tenant admin's credential.
+  require_authz: true
   tls_enabled: true
   tls_cert_file: /etc/quicbaas/certs/node1.crt
   tls_key_file: /etc/quicbaas/certs/node1.key
@@ -73,14 +70,13 @@ auth:
 storage:
   backend: pebble
 
-# Seal/barrier: THE reason this config exists. The system barrier uses the
-# passphrase strategy and is auto-initialised + auto-unsealed at startup via
-# QUICBAAS_SEAL_PASSPHRASE (injected by docker-compose.seal.yml). With the
-# seal subsystem live, the embedded qrdb node accepts per-tenant barrier
+# Seal/barrier: THE reason this config exists. Under seal.strategy auto with
+# no TPM the node boots sealed; the harness (unsealSystemBarrier) initialises
+# it over REST. A node reads no seal credential. With the seal subsystem live, the embedded qrdb node accepts per-tenant barrier
 # init/unseal/unseal-share/seal/status.
 seal:
   enabled: true
-  strategy: passphrase
+  strategy: auto
 
 # IAM: tenant provisioning + PIV login, identical to the shared cluster so
 # helpers.AuthPIV / helpers.AuthTenantAdmin work unchanged. The default

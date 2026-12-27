@@ -178,6 +178,8 @@ func (s *Server) AppraiseQuote(ctx context.Context, req *pb.AppraiseQuoteRequest
 		PCRs:             req.Pcrs,
 		EventLog:         req.EventLog,
 		ReferenceValues:  req.ReferenceValues,
+		PCRBank:          req.GetPcrBank(),
+		LaunchLog:        measurementLogFromProto(req.GetLaunchLog()),
 	})
 	if err != nil {
 		return nil, toProtoError(err)

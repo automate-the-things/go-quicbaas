@@ -28,6 +28,7 @@ import (
 	pkgsdlc "github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	grpctransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/grpc"
 )
 
@@ -46,7 +47,10 @@ var (
 	ErrSendOnClosedStream = errors.NewConnection("embedded.stream.Send", "cannot send on closed stream")
 
 	// ErrRecvOnClosedStream indicates an attempt to receive on a closed stream.
-	ErrRecvOnClosedStream = errors.NewConnection("embedded.stream.Recv", "cannot receive on closed stream")
+	// It wraps transport.ErrStreamClosed, not io.EOF: a subscription the
+	// handler finished and closed has ended cleanly, while a reader that needs
+	// an explicit last chunk still sees a truncated stream as an error.
+	ErrRecvOnClosedStream = errors.Wrap(transport.ErrStreamClosed, errors.CodeConnection, "embedded.stream.Recv", "cannot receive on closed stream")
 )
 
 // UnknownMethodError indicates the method is not supported.
@@ -429,6 +433,7 @@ func domainErrorCode(err error) (errors.ErrorCode, bool) {
 		notFound      *service.ProjectNotFoundError
 		unresolved    *service.ProjectUnresolvedError
 		alreadyExists *service.ProjectAlreadyExistsError
+		deleting      *service.ProjectDeleteInProgressError
 		invalid       *service.ProjectInvalidError
 		roleInvalid   *service.ProjectRoleInvalidError
 		forge         *pkgsdlc.ForgeNotRegisteredError
@@ -446,6 +451,10 @@ func domainErrorCode(err error) (errors.ErrorCode, bool) {
 	case stderrors.As(err, &notFound), stderrors.As(err, &unresolved):
 		return errors.CodeNotFound, true
 	case stderrors.As(err, &alreadyExists):
+		return errors.CodeAlreadyExists, true
+	case stderrors.As(err, &deleting):
+		// Another delete of the project is in flight: a conflict, as it was
+		// while the SDLC store's own error reported it.
 		return errors.CodeAlreadyExists, true
 	case stderrors.As(err, &invalid), stderrors.As(err, &roleInvalid),
 		stderrors.As(err, &forge), stderrors.As(err, &strategy),

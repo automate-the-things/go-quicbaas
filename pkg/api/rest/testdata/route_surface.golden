@@ -322,9 +322,7 @@ HEAD /acme/directory
 HEAD /acme/new-nonce
 HEAD /api/v1/metrics/
 HEAD /api/v1/objects/*
-LOCK /api/v1/metrics/
 LOCK /api/v1/state/{name}
-LOCK /ui/*
 HEAD /api/v1/xkms/certs/{id}
 HEAD /ui/*
 HEAD /v2
@@ -390,7 +388,6 @@ POST /api/v1/barrier/recovery/recover
 POST /api/v1/barrier/rekey
 POST /api/v1/barrier/root-token
 POST /api/v1/barrier/seal
-POST /api/v1/barrier/shamir/initialize
 POST /api/v1/barrier/shamir/unseal-share
 POST /api/v1/barrier/shamir/unseal-shares
 POST /api/v1/barrier/unseal
@@ -636,7 +633,6 @@ POST /v1/barrier/recovery/recover
 POST /v1/barrier/rekey
 POST /v1/barrier/root-token
 POST /v1/barrier/seal
-POST /v1/barrier/shamir/initialize
 POST /v1/barrier/shamir/unseal-share
 POST /v1/barrier/shamir/unseal-shares
 POST /v1/barrier/unseal
@@ -716,6 +712,4 @@ GET /api/v1/scheduler/placements/{id}
 DELETE /api/v1/scheduler/placements/{id}
 GET /api/v1/scheduler/remote-runs
 POST /api/v1/scheduler/remote-runs/complete
-UNLOCK /api/v1/metrics/
 UNLOCK /api/v1/state/{name}
-UNLOCK /ui/*

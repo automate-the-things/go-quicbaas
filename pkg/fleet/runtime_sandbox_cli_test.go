@@ -162,7 +162,7 @@ func newRequiredCLIRuntime(t *testing.T, rt *streamJSONContainer) (*Runtime, str
 		SandboxPolicy:    orchestration.SandboxPolicyRequired,
 		ContainerRuntime: rt,
 		ImageMap:         map[string]string{"claude": "quicbaas-software-factory-worker:0.3.0-alpha"},
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{root}},
 	})
 	if err != nil {
@@ -231,7 +231,7 @@ func TestRuntime_RequiredSpawnOfACLIBackend_WithoutRuntimeIsRefusedAtConstructio
 	_, err := NewRuntime(RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{"claude": backend},
 		SandboxPolicy: orchestration.SandboxPolicyRequired,
-		Logger:        &testLogger{t: t},
+		Logger:        newTestLogger(t),
 		MountPolicy:   &orchestration.MountPolicy{AllowedRoots: []string{t.TempDir()}},
 	})
 	if !errors.Is(err, ErrRuntimeSandboxRequiredNoRuntime) {

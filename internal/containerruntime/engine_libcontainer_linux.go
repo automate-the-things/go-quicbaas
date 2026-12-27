@@ -75,24 +75,9 @@ func (e *libcontainerEngine) Create(id string, oci *ociConfig) error {
 	if oci != nil && oci.Linux != nil && oci.Linux.Seccomp != nil && !seccompSupported {
 		return ErrSeccompUnsupported
 	}
-	spec, err := toRuntimeSpec(oci)
+	config, err := libcontainerConfig(id, oci)
 	if err != nil {
 		return err
-	}
-	config, err := specconv.CreateLibcontainerConfig(&specconv.CreateOpts{
-		CgroupName: id,
-		Spec:       spec,
-	})
-	if err != nil {
-		return err
-	}
-	// specconv leaves the rlimits to its caller (runc's CLI sets them
-	// itself), and exec'd processes inherit config.Rlimits.
-	if spec.Process != nil {
-		config.Rlimits, err = libcontainerRlimits(spec.Process.Rlimits)
-		if err != nil {
-			return err
-		}
 	}
 
 	container, err := libcontainer.Create(e.root, id, config)
@@ -107,6 +92,33 @@ func (e *libcontainerEngine) Create(id string, oci *ociConfig) error {
 	e.containers[id] = container
 	e.mu.Unlock()
 	return nil
+}
+
+// libcontainerConfig converts the OCI configuration of the container id to
+// a libcontainer one.
+func libcontainerConfig(id string, oci *ociConfig) (*configs.Config, error) {
+	spec, err := toRuntimeSpec(oci)
+	if err != nil {
+		return nil, err
+	}
+	config, err := specconv.CreateLibcontainerConfig(&specconv.CreateOpts{
+		CgroupName: id,
+		Spec:       spec,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// specconv leaves the rlimits and the AppArmor profile to its caller
+	// (runc's CLI sets them itself). The init process and every exec'd one
+	// inherit both from the config.
+	if spec.Process != nil {
+		config.Rlimits, err = libcontainerRlimits(spec.Process.Rlimits)
+		if err != nil {
+			return nil, err
+		}
+		config.AppArmorProfile = spec.Process.ApparmorProfile
+	}
+	return config, nil
 }
 
 // libcontainerRlimitTypes maps the OCI rlimit types of ulimitResources to
@@ -250,7 +262,8 @@ func (e *libcontainerEngine) Adopt(id string, pid int, startTime uint64) (contai
 // after the open, that the pid still names that init: the process the pidfd
 // pins has the recorded start time. A pid that names no process is gone; one
 // whose process has another start time was reused, unless the pidfd shows
-// that process has exited, so the init is gone.
+// that process has exited, so the init is gone. An init that has exited but
+// is not reaped yet still has the recorded start time, and is gone too.
 func adoptInit(id string, pid int, startTime uint64) (*pidfdProcess, error) {
 	if pid <= 0 || startTime == 0 {
 		return nil, newUnitAdoptError(id, ErrUnitStateUnreadable, fmt.Errorf("init pid %d started at %d", pid, startTime))
@@ -281,6 +294,14 @@ func adoptInit(id string, pid int, startTime uint64) (*pidfdProcess, error) {
 		}
 		return nil, newUnitAdoptError(id, reason, errors.Join(
 			fmt.Errorf("pid %d started at %d, the unit's init at %d", pid, actual, startTime), process.close()))
+	}
+	// A zombie keeps its pid and its start time until its parent reaps it.
+	exited, err := pidfdExited(fd, 0)
+	if err != nil {
+		return nil, newUnitAdoptError(id, ErrUnitStateUnreadable, errors.Join(err, process.close()))
+	}
+	if exited {
+		return nil, newUnitAdoptError(id, ErrUnitGone, errors.Join(fmt.Errorf("init %d has exited", pid), process.close()))
 	}
 	return process, nil
 }

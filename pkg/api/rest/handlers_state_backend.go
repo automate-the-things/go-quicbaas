@@ -19,25 +19,19 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 const (
-	// MethodLock is the method the OpenTofu http state backend takes a
+	// methodLock is the method the OpenTofu http state backend takes a
 	// state's lock with.
-	MethodLock = "LOCK"
-	// MethodUnlock is the method the OpenTofu http state backend releases a
+	methodLock = "LOCK"
+	// methodUnlock is the method the OpenTofu http state backend releases a
 	// state's lock with.
-	MethodUnlock = "UNLOCK"
+	methodUnlock = "UNLOCK"
 
 	// stateBackendNameParam is the path parameter of the state routes that
 	// names the state.
 	stateBackendNameParam = "name"
-
-	// stateBackendTenantOp names the tenant resolution of a state request in
-	// its refusal.
-	stateBackendTenantOp = "rest.StateBackend"
 )
 
 // LOCK and UNLOCK are not standard methods, and chi refuses a route with a
@@ -46,8 +40,8 @@ const (
 // included, so registering them here, before any router of this package or
 // of the unified server registers a route, admits them on both.
 func init() {
-	chi.RegisterMethod(MethodLock)
-	chi.RegisterMethod(MethodUnlock)
+	chi.RegisterMethod(methodLock)
+	chi.RegisterMethod(methodUnlock)
 }
 
 // SetStateBackendHandler registers the OpenTofu http state backend handler
@@ -68,7 +62,17 @@ func (s *Server) SetStateBackendHandler(h http.Handler) {
 // HandleStateBackend serves GET, POST, DELETE, LOCK and UNLOCK on
 // /api/v1/state/{name}. It answers 503, not 404, when no state backend is
 // set: the routes exist in every build, and a client retries a 503.
+//
+// Clients authenticate by mutual TLS (docs/SPEC.md, state-backend): a
+// request without a client certificate the listener verified is refused with
+// 403, whatever other credential it carries. With a certificate presented,
+// go-qrdb's mTLS authenticator alone decides the identity, so the tenant is
+// the certificate's.
 func (s *Server) HandleStateBackend(w http.ResponseWriter, r *http.Request) {
+	if verifiedPeerCertFromRequest(r) == nil {
+		http.Error(w, "the state backend requires a verified client certificate", http.StatusForbidden)
+		return
+	}
 	s.mu.RLock()
 	handler := s.stateBackendHandler
 	s.mu.RUnlock()
@@ -78,18 +82,4 @@ func (s *Server) HandleStateBackend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handler.ServeHTTP(w, r)
-}
-
-// StateBackendName returns the state a request on a state route names: its
-// {name} path parameter. The state backend handler validates it.
-func StateBackendName(r *http.Request) string {
-	return chi.URLParam(r, stateBackendNameParam)
-}
-
-// StateBackendTenant returns the tenant a request on a state route was
-// authenticated and authorized in. It reads the request's context only,
-// never a header or a parameter the caller chooses, and refuses a request
-// that carries no tenant.
-func StateBackendTenant(r *http.Request) (string, error) {
-	return tenantctx.FromContext(r.Context(), stateBackendTenantOp)
 }

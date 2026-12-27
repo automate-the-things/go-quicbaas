@@ -273,19 +273,20 @@ if grep -q '^run_packages: test ' "$tmp/out"; then
 	fail "login no watchdog: the watchdog fired: '$(cat "$tmp/out")'"
 fi
 
-# run_shard SHARD FLAGS runs run_packages.sh (the script $script_under_test,
-# default $script) over a cli package with QUICBAAS_TEST_SHARD=SHARD (unset
-# when SHARD is -), storing the go command lines in $tmp/ran.args.
+# run_shard SHARD FLAGS [PKG] runs run_packages.sh (the script
+# $script_under_test, default $script) over package PKG (default
+# example/integration/cli) with QUICBAAS_TEST_SHARD=SHARD (unset when SHARD is
+# -), storing the go command lines in $tmp/ran.args.
 run_shard() {
 	rm -f "$tmp/ran" "$tmp/ran.args" "$tmp/ran.timeout" "$tmp/ran.prebuild" "$tmp/log"
 	: >"$tmp/ran"
 	: >"$tmp/ran.args"
 	if [ "$1" = - ]; then
 		PATH="$tmp/bin:$PATH" STUB_RAN="$tmp/ran" env -u QUICBAAS_TEST_SHARD \
-			sh "${script_under_test:-$script}" "$tmp/log" integration "$2" example/integration/cli >"$tmp/out" 2>&1
+			sh "${script_under_test:-$script}" "$tmp/log" integration "$2" "${3:-example/integration/cli}" >"$tmp/out" 2>&1
 	else
 		PATH="$tmp/bin:$PATH" STUB_RAN="$tmp/ran" QUICBAAS_TEST_SHARD="$1" \
-			sh "${script_under_test:-$script}" "$tmp/log" integration "$2" example/integration/cli >"$tmp/out" 2>&1
+			sh "${script_under_test:-$script}" "$tmp/log" integration "$2" "${3:-example/integration/cli}" >"$tmp/out" 2>&1
 	fi
 }
 
@@ -297,8 +298,26 @@ want_run=$(sh "$here/shard_packages.sh" --run cli-2)
 grep -qF -- " -run $want_run example/integration/cli" "$tmp/ran.args" ||
 	fail "cli-2 shard: go test did not carry shard_packages.sh --run cli-2"
 
-# (xix) Shard rest1, and no shard, run the cli package with no -run.
-for s in rest1 -; do
+# (xviii-b) An iam-N or secrets-N shard runs its package with that shard's
+# -run, like cli-N; a shard of another package's split adds no -run.
+for s in iam-1 iam-2 secrets-1 secrets-2; do
+	pkg=example/integration/${s%-*}
+	run_shard "$s" "" "$pkg" || fail "$s shard: exit $?, want 0"
+	want_run=$(sh "$here/shard_packages.sh" --run "$s")
+	grep -qF -- " -run $want_run $pkg" "$tmp/ran.args" ||
+		fail "$s shard: ran '$(cat "$tmp/ran.args")', want shard_packages.sh --run $s"
+done
+run_shard cli-2 "" example/integration/iam || fail "cli-2 over iam: exit $?, want 0"
+if grep -qF -- '-run' "$tmp/ran.args"; then
+	fail "cli-2 over iam: a -run flag was passed: '$(cat "$tmp/ran.args")'"
+fi
+run_shard iam-1 "" || fail "iam-1 over cli: exit $?, want 0"
+if grep -qF -- '-run' "$tmp/ran.args"; then
+	fail "iam-1 over cli: a -run flag was passed: '$(cat "$tmp/ran.args")'"
+fi
+
+# (xix) Shard rest1-2, and no shard, run the cli package with no -run.
+for s in rest1-2 -; do
 	run_shard "$s" "" || fail "shard '$s': exit $?, want 0"
 	if grep -qF -- '-run' "$tmp/ran.args"; then
 		fail "shard '$s': a -run flag was passed: '$(cat "$tmp/ran.args")'"
