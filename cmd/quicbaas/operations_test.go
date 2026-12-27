@@ -16,11 +16,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -114,17 +116,15 @@ func TestNodeCommands(t *testing.T) {
 
 		// Check subcommands
 		commands := cmd.Commands()
-		assert.GreaterOrEqual(t, len(commands), 4)
+		assert.GreaterOrEqual(t, len(commands), 3)
 
-		var foundAdd, foundRemove, foundReplace, foundList bool
+		var foundAdd, foundRemove, foundList bool
 		for _, c := range commands {
 			switch c.Use {
 			case "add <node-id> <address>":
 				foundAdd = true
 			case "remove <node-id>":
 				foundRemove = true
-			case "replace <old-id> <new-id> <address>":
-				foundReplace = true
 			case "list":
 				foundList = true
 			}
@@ -132,172 +132,49 @@ func TestNodeCommands(t *testing.T) {
 
 		assert.True(t, foundAdd, "node add command should exist")
 		assert.True(t, foundRemove, "node remove command should exist")
-		assert.True(t, foundReplace, "node replace command should exist")
 		assert.True(t, foundList, "node list command should exist")
 	})
 
 	t.Run("NodeAddAndList", func(t *testing.T) {
-		// Reset node manager and initialize flags with valid defaults
-		currentNodeManager = nil
-		nodeOutputFormat = "table"
-		nodeMaxTransfers = 3
-		nodeHealthCheckInterval = 30 * time.Second
-		nodeHealthCheckTimeout = 5 * time.Second
-		nodeEvacuationTimeout = 30 * time.Minute
-		nodeVerifyData = true
-		nodeAutoReplace = false
-		nodeGracePeriod = 2 * time.Minute
+		useNodeTestServer(t)
+		_, err := runNodeCommand(t, "add", "4", "10.0.0.4:63001")
+		require.NoError(t, err)
 
-		// Add a node
-		addCmd := newNodeAddCommand()
-		err := addCmd.RunE(addCmd, []string{"test-node-1", "localhost:50051"})
-		assert.NoError(t, err)
-
-		// List nodes
-		listCmd := newNodeListCommand()
-
-		// Capture output
-		var buf bytes.Buffer
-		originalStdout := os.Stdout
-		r, w, _ := os.Pipe()
-		os.Stdout = w
-
-		err = listCmd.RunE(listCmd, []string{})
-
-		w.Close()
-		os.Stdout = originalStdout
-		buf.ReadFrom(r)
-		output := buf.String()
-
-		assert.NoError(t, err)
-		assert.Contains(t, output, "test-node-1")
-		assert.Contains(t, output, "localhost:50051")
+		out, err := runNodeCommand(t, "list")
+		require.NoError(t, err)
+		assert.Contains(t, out, "NODE ID")
+		assert.Contains(t, out, "10.0.0.4:63001")
 	})
 
 	t.Run("NodeAddDuplicateError", func(t *testing.T) {
-		// Reset node manager and initialize flags with valid defaults
-		currentNodeManager = nil
-		nodeOutputFormat = "table"
-		nodeMaxTransfers = 3
-		nodeHealthCheckInterval = 30 * time.Second
-		nodeHealthCheckTimeout = 5 * time.Second
-		nodeEvacuationTimeout = 30 * time.Minute
-		nodeVerifyData = true
-		nodeAutoReplace = false
-		nodeGracePeriod = 2 * time.Minute
+		useNodeTestServer(t)
+		_, err := runNodeCommand(t, "add", "4", "10.0.0.4:63001")
+		require.NoError(t, err)
 
-		addCmd := newNodeAddCommand()
-
-		// First add should succeed
-		err := addCmd.RunE(addCmd, []string{"test-node-2", "localhost:50052"})
-		assert.NoError(t, err)
-
-		// Second add with same ID should fail
-		err = addCmd.RunE(addCmd, []string{"test-node-2", "localhost:50052"})
-		assert.Error(t, err)
+		_, err = runNodeCommand(t, "add", "4", "10.0.0.5:63001")
+		require.Error(t, err)
 		assert.Contains(t, err.Error(), "already exists")
 	})
 
 	t.Run("NodeListJSONOutput", func(t *testing.T) {
-		currentNodeManager = nil
-		nodeOutputFormat = "json"
-		nodeMaxTransfers = 3
-		nodeHealthCheckInterval = 30 * time.Second
-		nodeHealthCheckTimeout = 5 * time.Second
-		nodeEvacuationTimeout = 30 * time.Minute
-		nodeVerifyData = true
-		nodeAutoReplace = false
-		nodeGracePeriod = 2 * time.Minute
+		useNodeTestServer(t)
+		out, err := runNodeCommand(t, "list", "--output", "json")
+		require.NoError(t, err)
 
-		addCmd := newNodeAddCommand()
-		err := addCmd.RunE(addCmd, []string{"test-node-json", "localhost:50053"})
-		assert.NoError(t, err)
-
-		listCmd := newNodeListCommand()
-
-		// Capture output
-		oldStdout := os.Stdout
-		r, w, _ := os.Pipe()
-		os.Stdout = w
-
-		err = listCmd.RunE(listCmd, []string{})
-
-		w.Close()
-		os.Stdout = oldStdout
-		var buf bytes.Buffer
-		buf.ReadFrom(r)
-		output := buf.String()
-
-		assert.NoError(t, err)
-		assert.Contains(t, output, "test-node-json")
+		var nodes []map[string]string
+		require.NoError(t, json.Unmarshal([]byte(out), &nodes))
+		require.Len(t, nodes, 3)
+		assert.Equal(t, map[string]string{"node_id": "1", "address": "10.0.0.1:63001", "status": "HEALTHY"}, nodes[0])
 	})
 
 	t.Run("NodeRemove", func(t *testing.T) {
-		currentNodeManager = nil
-		nodeOutputFormat = "table"
-		nodeMaxTransfers = 3
-		nodeHealthCheckInterval = 30 * time.Second
-		nodeHealthCheckTimeout = 5 * time.Second
-		nodeEvacuationTimeout = 30 * time.Minute
-		nodeVerifyData = false
-		nodeAutoReplace = false
-		nodeGracePeriod = 2 * time.Minute
+		useNodeTestServer(t)
+		_, err := runNodeCommand(t, "remove", "3")
+		require.NoError(t, err)
 
-		// Add a node first
-		addCmd := newNodeAddCommand()
-		err := addCmd.RunE(addCmd, []string{"test-node-remove", "localhost:50054"})
-		assert.NoError(t, err)
-
-		// Remove the node
-		removeCmd := newNodeRemoveCommand()
-
-		// Capture output
-		oldStdout := os.Stdout
-		r, w, _ := os.Pipe()
-		os.Stdout = w
-
-		err = removeCmd.RunE(removeCmd, []string{"test-node-remove"})
-
-		w.Close()
-		os.Stdout = oldStdout
-		var buf bytes.Buffer
-		buf.ReadFrom(r)
-
-		assert.NoError(t, err)
-	})
-
-	t.Run("NodeReplace", func(t *testing.T) {
-		currentNodeManager = nil
-		nodeOutputFormat = "table"
-		nodeMaxTransfers = 3
-		nodeHealthCheckInterval = 30 * time.Second
-		nodeHealthCheckTimeout = 5 * time.Second
-		nodeEvacuationTimeout = 30 * time.Minute
-		nodeVerifyData = false
-		nodeAutoReplace = false
-		nodeGracePeriod = 2 * time.Minute
-
-		// Add a node first
-		addCmd := newNodeAddCommand()
-		err := addCmd.RunE(addCmd, []string{"test-node-old", "localhost:50055"})
-		assert.NoError(t, err)
-
-		// Replace the node
-		replaceCmd := newNodeReplaceCommand()
-
-		// Capture output
-		oldStdout := os.Stdout
-		r, w, _ := os.Pipe()
-		os.Stdout = w
-
-		err = replaceCmd.RunE(replaceCmd, []string{"test-node-old", "test-node-new", "localhost:50056"})
-
-		w.Close()
-		os.Stdout = oldStdout
-		var buf bytes.Buffer
-		buf.ReadFrom(r)
-
-		assert.NoError(t, err)
+		out, err := runNodeCommand(t, "list")
+		require.NoError(t, err)
+		assert.NotContains(t, out, "10.0.0.3:63001")
 	})
 }
 
@@ -407,104 +284,6 @@ func TestDisplayFunctions(t *testing.T) {
 	testLog := createTestLogger(t)
 	log = testLog
 
-	t.Run("DisplayNodeState", func(t *testing.T) {
-		nodeState := &NodeState{
-			NodeID:           "test-node",
-			Address:          "localhost:50051",
-			Status:           NodeStatusHealthy,
-			JoinedAt:         time.Now(),
-			LastSeenAt:       time.Now(),
-			HealthCheckCount: 10,
-			FailureCount:     0,
-			KeyCount:         100,
-			ByteCount:        1024,
-		}
-
-		// Test table format
-		nodeOutputFormat = "table"
-		oldStdout := os.Stdout
-		r, w, _ := os.Pipe()
-		os.Stdout = w
-
-		err := displayNodeState(nodeState)
-
-		w.Close()
-		os.Stdout = oldStdout
-		var buf bytes.Buffer
-		buf.ReadFrom(r)
-		output := buf.String()
-
-		assert.NoError(t, err)
-		assert.Contains(t, output, "test-node")
-
-		// Test JSON format
-		nodeOutputFormat = "json"
-		r, w, _ = os.Pipe()
-		os.Stdout = w
-
-		err = displayNodeState(nodeState)
-
-		w.Close()
-		os.Stdout = oldStdout
-		buf.Reset()
-		buf.ReadFrom(r)
-
-		assert.NoError(t, err)
-
-		// Test invalid format
-		nodeOutputFormat = "invalid"
-		err = displayNodeState(nodeState)
-		assert.Error(t, err)
-	})
-
-	t.Run("DisplayNodeReplacementReport", func(t *testing.T) {
-		report := &NodeReplacementReport{
-			OldNodeID:        "old-node",
-			NewNodeID:        "new-node",
-			StartTime:        time.Now().Add(-5 * time.Minute),
-			EndTime:          time.Now(),
-			Duration:         5 * time.Minute,
-			KeysEvacuated:    1000,
-			BytesEvacuated:   1048576,
-			EvacuationTime:   4 * time.Minute,
-			VerificationTime: 1 * time.Minute,
-			Success:          true,
-			Errors:           []string{},
-		}
-
-		// Test table format
-		nodeOutputFormat = "table"
-		oldStdout := os.Stdout
-		r, w, _ := os.Pipe()
-		os.Stdout = w
-
-		err := displayNodeReplacementReport(report)
-
-		w.Close()
-		os.Stdout = oldStdout
-		var buf bytes.Buffer
-		buf.ReadFrom(r)
-		output := buf.String()
-
-		assert.NoError(t, err)
-		assert.Contains(t, output, "old-node")
-		assert.Contains(t, output, "new-node")
-
-		// Test JSON format
-		nodeOutputFormat = "json"
-		r, w, _ = os.Pipe()
-		os.Stdout = w
-
-		err = displayNodeReplacementReport(report)
-
-		w.Close()
-		os.Stdout = oldStdout
-		buf.Reset()
-		buf.ReadFrom(r)
-
-		assert.NoError(t, err)
-	})
-
 	t.Run("DisplayRebalanceReport", func(t *testing.T) {
 		report := &RebalanceReport{
 			StartTime:       time.Now().Add(-10 * time.Minute),
@@ -593,15 +372,10 @@ func TestOutputFormatErrors(t *testing.T) {
 		assert.Contains(t, err.Error(), "unsupported output format")
 	})
 
-	t.Run("InvalidNodeStateFormat", func(t *testing.T) {
-		nodeState := &NodeState{
-			NodeID:  "test",
-			Address: "localhost:50051",
-			Status:  NodeStatusHealthy,
-		}
-		nodeOutputFormat = "invalid"
-		err := displayNodeState(nodeState)
-		assert.Error(t, err)
+	t.Run("InvalidNodeListFormat", func(t *testing.T) {
+		useNodeTestServer(t)
+		_, err := runNodeCommand(t, "list", "--output", "invalid")
+		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported output format")
 	})
 }

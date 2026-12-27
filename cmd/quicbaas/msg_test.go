@@ -1643,249 +1643,56 @@ func TestRemaining91_NewClusterStatusCommand_InvalidOutputFormat(t *testing.T) {
 // node.go coverage
 
 func TestRemaining91_RunNodeList_TableOutput(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origFmt := nodeOutputFormat
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeOutputFormat = origFmt
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	cmd := newNodeListCommand()
-	nodeOutputFormat = "table"
-	err := runNodeList(cmd, []string{})
-	assert.NoError(t, err)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "list")
+	require.NoError(t, err)
+	for _, want := range []string{"NODE ID", "10.0.0.1:63001", "10.0.0.2:63001", "10.0.0.3:63001", "HEALTHY"} {
+		assert.Contains(t, out, want)
+	}
 }
 
 func TestRemaining91_RunNodeList_JSONOutput(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origFmt := nodeOutputFormat
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeOutputFormat = origFmt
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	cmd := newNodeListCommand()
-	nodeOutputFormat = "json"
-	err := runNodeList(cmd, []string{})
-	assert.NoError(t, err)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "list", "--output", "json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"node_id": "3"`)
 }
 
 func TestRemaining91_RunNodeList_InvalidFormat(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origFmt := nodeOutputFormat
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeOutputFormat = origFmt
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	cmd := newNodeListCommand()
-	nodeOutputFormat = "xml"
-	err := runNodeList(cmd, []string{})
-	assert.Error(t, err)
-}
-
-func TestRemaining91_GetNodeManager_CreatesNew(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	mgr, err := getNodeManager()
-	require.NoError(t, err)
-	assert.NotNil(t, mgr)
-}
-
-func TestRemaining91_GetNodeManager_ReturnsCached(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	mgr1, err := getNodeManager()
-	require.NoError(t, err)
-	mgr2, err := getNodeManager()
-	require.NoError(t, err)
-	assert.Equal(t, mgr1, mgr2)
-}
-
-func TestRemaining91_GetNodeManager_WithCustomFlags(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origHCI := nodeHealthCheckInterval
-	origHCT := nodeHealthCheckTimeout
-	origEvac := nodeEvacuationTimeout
-	origGrace := nodeGracePeriod
-	origMaxT := nodeMaxTransfers
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeHealthCheckInterval = origHCI
-		nodeHealthCheckTimeout = origHCT
-		nodeEvacuationTimeout = origEvac
-		nodeGracePeriod = origGrace
-		nodeMaxTransfers = origMaxT
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-	nodeHealthCheckInterval = 10 * time.Second
-	nodeHealthCheckTimeout = 3 * time.Second
-	nodeEvacuationTimeout = 15 * time.Minute
-	nodeGracePeriod = 5 * time.Second
-	nodeMaxTransfers = 3
-
-	mgr, err := getNodeManager()
-	require.NoError(t, err)
-	assert.NotNil(t, mgr)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "list", "--output", "xml")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unsupported output format")
+	assert.Empty(t, out)
 }
 
 func TestRemaining91_RunNodeAdd_Success(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origFmt := nodeOutputFormat
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeOutputFormat = origFmt
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	addCmd := newNodeAddCommand()
-	nodeOutputFormat = "table"
-	err := runNodeAdd(addCmd, []string{"node-test-1", "10.0.0.1:50051"})
-	assert.NoError(t, err)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "add", "4", "10.0.0.4:63001")
+	require.NoError(t, err)
+	assert.Equal(t, "Node 4 added to shards 1, 2\n", out)
 }
 
 func TestRemaining91_RunNodeAdd_JSONOutput(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origFmt := nodeOutputFormat
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeOutputFormat = origFmt
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	addCmd := newNodeAddCommand()
-	nodeOutputFormat = "json"
-	err := runNodeAdd(addCmd, []string{"node-test-2", "10.0.0.2:50051"})
-	assert.NoError(t, err)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "add", "4", "10.0.0.4:63001", "--output", "json")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"node_id":"4","address":"10.0.0.4:63001","shards":[1,2]}`, out)
 }
 
 func TestRemaining91_RunNodeRemove_Success(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origFmt := nodeOutputFormat
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeOutputFormat = origFmt
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	addCmd := newNodeAddCommand()
-	nodeOutputFormat = "table"
-	err := runNodeAdd(addCmd, []string{"node-remove-1", "10.0.0.3:50051"})
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "remove", "3")
 	require.NoError(t, err)
-
-	removeCmd := newNodeRemoveCommand()
-	nodeOutputFormat = "table"
-	err = runNodeRemove(removeCmd, []string{"node-remove-1"})
-	assert.NoError(t, err)
+	assert.Equal(t, "Node 3 removed from shards 1, 2\n", out)
 }
 
 func TestRemaining91_RunNodeRemove_NonExistentNode(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origFmt := nodeOutputFormat
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeOutputFormat = origFmt
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	removeCmd := newNodeRemoveCommand()
-	nodeOutputFormat = "table"
-	err := runNodeRemove(removeCmd, []string{"ghost-node"})
-	assert.Error(t, err)
-}
-
-func TestRemaining91_RunNodeReplace_Success(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origFmt := nodeOutputFormat
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeOutputFormat = origFmt
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	addCmd := newNodeAddCommand()
-	nodeOutputFormat = "table"
-	err := runNodeAdd(addCmd, []string{"node-old", "10.0.0.5:50051"})
-	require.NoError(t, err)
-
-	replaceCmd := newNodeReplaceCommand()
-	nodeOutputFormat = "table"
-	err = runNodeReplace(replaceCmd, []string{"node-old", "node-new", "10.0.0.6:50051"})
-	assert.NoError(t, err)
-}
-
-func TestRemaining91_RunNodeReplace_NonExistentOld(t *testing.T) {
-	origLog := log
-	origNodeMgr := currentNodeManager
-	origFmt := nodeOutputFormat
-	defer func() {
-		log = origLog
-		currentNodeManager = origNodeMgr
-		nodeOutputFormat = origFmt
-	}()
-
-	log = createTestLoggerForRemaining91(t)
-	currentNodeManager = nil
-
-	replaceCmd := newNodeReplaceCommand()
-	nodeOutputFormat = "json"
-	err := runNodeReplace(replaceCmd, []string{"ghost-node", "new-node", "10.0.0.7:50051"})
-	assert.NoError(t, err)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "remove", "9")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not found")
+	assert.Empty(t, out)
 }
 
 // cache.go coverage
@@ -2439,58 +2246,6 @@ func TestRemaining91_PrintClusterStatusJSON_Success(t *testing.T) {
 }
 
 // Node display helpers
-
-func TestRemaining91_DisplayNodeState_InvalidFormat(t *testing.T) {
-	origFmt := nodeOutputFormat
-	defer func() { nodeOutputFormat = origFmt }()
-	nodeOutputFormat = "invalid_fmt"
-	state := &NodeState{NodeID: "node-1", Address: "10.0.0.1:50051"}
-	err := displayNodeState(state)
-	assert.Error(t, err)
-}
-
-func TestRemaining91_DisplayNodeReplacementReport_InvalidFormat(t *testing.T) {
-	origFmt := nodeOutputFormat
-	defer func() { nodeOutputFormat = origFmt }()
-	nodeOutputFormat = "xml_invalid"
-	report := &NodeReplacementReport{OldNodeID: "old-1", NewNodeID: "new-1", Success: true}
-	err := displayNodeReplacementReport(report)
-	assert.Error(t, err)
-}
-
-func TestRemaining91_DisplayNodeReplacementReport_JSONFormat(t *testing.T) {
-	origFmt := nodeOutputFormat
-	defer func() { nodeOutputFormat = origFmt }()
-	nodeOutputFormat = "json"
-	now := time.Now()
-	report := &NodeReplacementReport{OldNodeID: "old-1", NewNodeID: "new-1", StartTime: now, EndTime: now.Add(time.Minute), Duration: time.Minute, KeysEvacuated: 100, BytesEvacuated: 4096, Success: true}
-	err := displayNodeReplacementReport(report)
-	assert.NoError(t, err)
-}
-
-func TestRemaining91_DisplayNodeReplacementReport_Removal(t *testing.T) {
-	origFmt := nodeOutputFormat
-	defer func() { nodeOutputFormat = origFmt }()
-	nodeOutputFormat = "table"
-	now := time.Now()
-	report := &NodeReplacementReport{OldNodeID: "removed-1", NewNodeID: "", StartTime: now, EndTime: now.Add(time.Minute), Duration: time.Minute, KeysEvacuated: 50, BytesEvacuated: 2048, Success: true}
-	err := displayNodeReplacementReport(report)
-	assert.NoError(t, err)
-}
-
-func TestRemaining91_DisplayNodeReplacementReport_WithErrors(t *testing.T) {
-	origFmt := nodeOutputFormat
-	defer func() { nodeOutputFormat = origFmt }()
-	nodeOutputFormat = "table"
-	now := time.Now()
-	errs := make([]string, 7)
-	for i := range errs {
-		errs[i] = errors.Newf(errors.ErrInternal, "test", "error %d", i).Error()
-	}
-	report := &NodeReplacementReport{OldNodeID: "old-err", NewNodeID: "new-err", StartTime: now.Add(-time.Minute), EndTime: now.Add(time.Minute), Duration: 2 * time.Minute, KeysEvacuated: 200, BytesEvacuated: 8192, VerificationTime: 30 * time.Second, Success: false, Errors: errs}
-	err := displayNodeReplacementReport(report)
-	assert.NoError(t, err)
-}
 
 // Cache enable/disable with valid config
 
