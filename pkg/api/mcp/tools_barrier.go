@@ -17,6 +17,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -366,14 +367,8 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
 				},
-				"mechanism": map[string]interface{}{
-					"type":        "string",
-					"description": "Migration mechanism: swap (default) or copy.",
-				},
-				"availability": map[string]interface{}{
-					"type":        "string",
-					"description": "Migration availability: online (default) or offline.",
-				},
+				"mechanism":    barrierMigrationMechanismProperty(),
+				"availability": barrierMigrationAvailabilityProperty(),
 				"passphrase": map[string]interface{}{
 					"type":        "string",
 					"description": "Passphrase for the passphrase strategy. Required when strategy is passphrase.",
@@ -407,14 +402,8 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
 				},
-				"mechanism": map[string]interface{}{
-					"type":        "string",
-					"description": "Migration mechanism: swap (default) or copy.",
-				},
-				"availability": map[string]interface{}{
-					"type":        "string",
-					"description": "Migration availability: online (default) or offline.",
-				},
+				"mechanism":    barrierMigrationMechanismProperty(),
+				"availability": barrierMigrationAvailabilityProperty(),
 				"passphrase": map[string]interface{}{
 					"type":        "string",
 					"description": "Passphrase for the passphrase strategy. Required when strategy is passphrase.",
@@ -908,6 +897,30 @@ func startBarrierEnableEncryption(ctx context.Context, svc service.BarrierServic
 		"scope":     "tenant",
 		"tenant_id": tenantID,
 	}, nil
+}
+
+// barrierMigrationMechanismProperty is the schema of the mechanism argument of
+// the enable-encryption tools. Its values are go-qrdb's own constants; the
+// default is the one buildMigrationOptions applies.
+func barrierMigrationMechanismProperty() map[string]interface{} {
+	return map[string]interface{}{
+		"type": "string",
+		"description": fmt.Sprintf("Migration mechanism: %s (default) or %s.",
+			qrdbsdk.MechanismSwap, qrdbsdk.MechanismInPlace),
+		"enum": []string{string(qrdbsdk.MechanismSwap), string(qrdbsdk.MechanismInPlace)},
+	}
+}
+
+// barrierMigrationAvailabilityProperty is the schema of the availability
+// argument of the enable-encryption tools. Its values are go-qrdb's own
+// constants; the default is the one buildMigrationOptions applies.
+func barrierMigrationAvailabilityProperty() map[string]interface{} {
+	return map[string]interface{}{
+		"type": "string",
+		"description": fmt.Sprintf("Migration availability: %s (default) or %s.",
+			qrdbsdk.AvailabilityOnline, qrdbsdk.AvailabilityQuiesced),
+		"enum": []string{string(qrdbsdk.AvailabilityOnline), string(qrdbsdk.AvailabilityQuiesced)},
+	}
 }
 
 // buildMigrationOptions constructs a qrdbsdk.MigrationOptions from the tool

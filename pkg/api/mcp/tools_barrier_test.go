@@ -186,6 +186,60 @@ func (f *fakeBarrierService) EnableEncryption(_ context.Context, tenantID string
 	return f.enableEncryptionErr
 }
 
+// TestBarrierEnableEncryptionSchemaNamesTheAcceptedValues holds the enum and
+// the help text of both enable-encryption tools to the constants of go-qrdb,
+// and the default each text names to the one the executor applies.
+func TestBarrierEnableEncryptionSchemaNamesTheAcceptedValues(t *testing.T) {
+	arguments := []struct {
+		name        string
+		want        []string
+		wantDefault string
+	}{
+		{
+			name:        "mechanism",
+			want:        []string{string(qrdbsdk.MechanismSwap), string(qrdbsdk.MechanismInPlace)},
+			wantDefault: string(qrdbsdk.MechanismSwap),
+		},
+		{
+			name:        "availability",
+			want:        []string{string(qrdbsdk.AvailabilityOnline), string(qrdbsdk.AvailabilityQuiesced)},
+			wantDefault: string(qrdbsdk.AvailabilityOnline),
+		},
+	}
+
+	opts, err := buildMigrationOptions("passphrase", map[string]interface{}{})
+	require.NoError(t, err)
+	applied := map[string]string{
+		"mechanism":    string(opts.Mechanism),
+		"availability": string(opts.Availability),
+	}
+
+	schemas := map[string]map[string]interface{}{}
+	for _, td := range newBarrierTestRegistry(t, &fakeBarrierService{}).ListTools() {
+		schemas[td.Name] = td.InputSchema
+	}
+	for _, tool := range []string{systemEnableEncryptionTool, tenantEnableEncryptionTool} {
+		for _, arg := range arguments {
+			t.Run(tool+"/"+arg.name, func(t *testing.T) {
+				require.Contains(t, schemas, tool)
+				props, ok := schemas[tool]["properties"].(map[string]interface{})
+				require.True(t, ok, "schema has no properties")
+				prop, ok := props[arg.name].(map[string]interface{})
+				require.True(t, ok, "schema does not name the argument")
+
+				enum, ok := prop["enum"].([]string)
+				require.True(t, ok, "schema has no enum for the argument")
+				assert.ElementsMatch(t, arg.want, enum)
+				for _, value := range arg.want {
+					assert.Contains(t, prop["description"], value)
+				}
+				assert.Contains(t, prop["description"], arg.wantDefault+" (default)")
+				assert.Equal(t, arg.wantDefault, applied[arg.name], "the executor applies another default")
+			})
+		}
+	}
+}
+
 // =============================================================================
 // fakeGovernancer — deterministic mcpTenantGovernancer for tests.
 // =============================================================================
