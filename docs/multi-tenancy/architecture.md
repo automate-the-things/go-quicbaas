@@ -21,6 +21,7 @@ branding, named-networks, sandbox policy), IAM-subsystem quotas
 | Enable-encryption migrations | qrdb embedded node | via EncryptionMigrator |
 | TenantSettings (MFA/session/branding/sandbox) | QuicBaaS IAM | BaaS product concern |
 | IAM policy/app quotas | QuicBaaS IAM | BaaS concept, not an engine primitive |
+| `TenantSettings.MaxUsers` user limit | QuicBaaS IAM | separate from the engine's user quota; see [engineering](engineering.md#the-user-limit-of-a-tenant) |
 | Federation/OIDC/MFA/policies/apps | QuicBaaS IAM | BaaS-only, not in qrdb |
 | Projects (workspace/git/agent) | QuicBaaS orchestration | BaaS-only |
 

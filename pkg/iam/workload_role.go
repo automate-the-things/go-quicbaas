@@ -94,7 +94,7 @@ func (b *WorkloadRoleBinder) AssignRole(ctx context.Context, tenantID, principal
 		Created:      now,
 		Updated:      now,
 	}
-	if err := b.Store.userStorage.CreateUser(ctx, user); err != nil {
+	if err := b.Store.createMachineUser(ctx, user); err != nil {
 		if !isAlreadyExistsError(err) {
 			return err
 		}

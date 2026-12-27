@@ -1956,6 +1956,12 @@ func (m *DefaultFederationManager) provisionUser(ctx context.Context, provider *
 	// Create user
 	user, err := m.identityStore.CreateUser(ctx, tenantID, opts)
 	if err != nil {
+		// A tenant at its user limit is not a fault of the user: the caller
+		// gets the quota error itself.
+		var exceeded *QuotaExceededError
+		if errors.As(err, &exceeded) {
+			return nil, err
+		}
 		return nil, NewIAMError(ErrUserInvalid, "iam.federation.provision",
 			"failed to create user", err)
 	}

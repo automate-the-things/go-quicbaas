@@ -1009,9 +1009,9 @@ func TestCheckQuota_UnknownResource(t *testing.T) {
 		t.Fatalf("CreateTenant failed: %v", err)
 	}
 
-	// Unknown resource types (including engine-level resources like "users", "roles",
+	// Unknown resource types (including engine-level resources like "roles" and
 	// "storage") return nil. Engine-level quota enforcement is owned by qrdb's
-	// TenantServicer; BaaS IAM only enforces policies/apps. "groups" is no
+	// TenantServicer; BaaS IAM enforces users/policies/apps. "groups" is no
 	// longer a resource at all: quicbaas keeps no groups.
 	for _, resource := range []string{"unknown_resource", "groups"} {
 		if err := mgr.CheckQuota(ctx, "quota-test", resource); err != nil {

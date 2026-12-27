@@ -187,8 +187,10 @@ type DefaultTenantManager struct {
 	// userStorage, when wired, is the routed (qrdb-backed) user store used by
 	// DeleteTenant to deprovision the tenant's users — purging the broker
 	// profile and IDMap records that the legacy
-	// BackendStorage cascade no longer reaches. Wired at server init via
-	// SetUserStorage. Nil leaves DeleteTenant's user-deprovision step a no-op.
+	// BackendStorage cascade no longer reaches — and by CheckQuota to count
+	// them against Settings.MaxUsers. Wired at server init via
+	// SetUserStorage. Nil leaves DeleteTenant's user-deprovision step a no-op
+	// and refuses user creates in a tenant that has a user limit.
 	userStorage UserStorage
 
 	// webauthnCredentials, when wired, revokes each user's WebAuthn
@@ -1477,18 +1479,20 @@ func (m *DefaultTenantManager) CheckQuota(ctx context.Context, tenantID string, 
 		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CheckQuota", "failed to get quota")
 	}
 
-	// Check BaaS-layer IAM quota only. Users, roles, and storage are
-	// engine-level quotas enforced by qrdb's TenantServicer — call
-	// qrdb's IncrementQuotaUsage for those resources instead.
+	// The user limit is the tenant's own setting; policies and apps are the
+	// BaaS-layer IAM quota. Roles and storage are engine-level quotas
+	// enforced by qrdb's TenantServicer.
 	var limit, current int64
 	switch resource {
+	case QuotaResourceUsers:
+		return m.checkUserLimit(ctx, tenantID)
 	case QuotaResourcePolicies:
 		limit, current = quota.MaxPolicies, quota.CurrentPolicies
 	case QuotaResourceApps:
 		limit, current = quota.MaxApps, quota.CurrentApps
 	default:
-		// QuotaResourceUsers, QuotaResourceRoles, QuotaResourceStorage are
-		// owned by qrdb. Unknown resources are silently allowed here.
+		// QuotaResourceRoles and QuotaResourceStorage are owned by qrdb.
+		// Unknown resources are silently allowed here.
 		return nil
 	}
 
