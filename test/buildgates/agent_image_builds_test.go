@@ -15,6 +15,7 @@ package buildgates
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -742,6 +743,47 @@ func TestAgentEntrypointsSuperviseFleetNode(t *testing.T) {
 				}
 				if len(sleeps) < len(c.sleeps) || strings.Join(sleeps[:len(c.sleeps)], " ") != strings.Join(c.sleeps, " ") {
 					t.Errorf("slept %q, want first %q", sleeps, c.sleeps)
+				}
+			})
+		}
+	}
+}
+
+// TestAgentEntrypointsRefuseBadConfiguration runs each entrypoint with a
+// QuicBaaS setting it must refuse. It exits 1 and names the setting, before it
+// calls the MCP listener or the fleet registry and before it starts the agent.
+func TestAgentEntrypointsRefuseBadConfiguration(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"no address", map[string]string{"QUICBAAS_ADDRESS": ""}, "ERROR: QUICBAAS_ADDRESS is required"},
+		{"MCP address without TLS", map[string]string{"QUICBAAS_MCP_ADDRESS": "http://127.0.0.1:11443/mcp"}, "http://127.0.0.1:11443/mcp is not an https:// URL"},
+		{"missing CA bundle", map[string]string{"QUICBAAS_CA_CERT": "/nonexistent/ca.crt"}, "ERROR: QUICBAAS_CA_CERT /nonexistent/ca.crt is not readable"},
+	}
+	for _, agent := range agentImageNames {
+		for _, c := range cases {
+			t.Run(agent+"/"+c.name, func(t *testing.T) {
+				root := agentScratch(t)
+				fakes := map[string]string{
+					agentCLIName[agent]: fakeLifecycleCLI,
+					"curl":              fakeAgentRegistry,
+					"hostname":          `echo agent-host`,
+					"sleep":             fakeAgentSleep,
+				}
+				log, out, err := agentRunShell(t, root, fakes, agentEnv(t, c.env), `exec sh "`+agentEntrypointAt(t, agent, root)+`"`)
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+					t.Errorf("entrypoint returned %v, want exit status 1\n%s", err, out)
+				}
+				if !strings.Contains(out, c.want) {
+					t.Errorf("the refusal does not say %q:\n%s", c.want, out)
+				}
+				for _, l := range log {
+					if strings.HasPrefix(l, "curl ") || strings.HasPrefix(l, "cli ") {
+						t.Errorf("the entrypoint went on after the refusal: %q", l)
+					}
 				}
 			})
 		}
