@@ -17,14 +17,14 @@ The calls that turn text into vectors and manage the embedding providers.
 | Set the default provider | `SetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `EmbeddingSetDefaultProvider` | `quicbaas_embedding_set_default` | `quicbaas.Embedding/SetDefaultProvider` | `admin:capabilities` |
 | Turn a provider on or off | `MISSING` | `PUT /api/v1/embedding/providers/{name}/status` | `MISSING` | `MISSING` | `MISSING` | `admin:capabilities` |
 | Read cache figures | `GetCacheStats` | `GET /api/v1/embedding/cache/stats` | `EmbeddingGetCacheStats` | `quicbaas_embedding_cache_stats` | `quicbaas.Embedding/GetCacheStats` | `embedding:list_models` |
-| Report the cache size | `ClearCache` | `DELETE /api/v1/embedding/cache` | `EmbeddingClearCache` | `quicbaas_embedding_cache_clear` | `quicbaas.Embedding/ClearCache` | `admin:capabilities` |
+| Clear the cache (refused as not supported) | `ClearCache` | `DELETE /api/v1/embedding/cache` | `EmbeddingClearCache` | `quicbaas_embedding_cache_clear` | `quicbaas.Embedding/ClearCache` | `admin:capabilities` |
 
 - The gRPC service is `quicbaas.embedding.v1.EmbeddingService`. The Unix
   socket carries gRPC.
 - QUIC is the REST row over HTTP/3, on the REST port; see
   [the multiprotocol page](../multiprotocol-api/architecture.md).
-- `ClearCache` removes nothing. It returns the number of entries that the
-  cache holds.
+- `ClearCache` is not supported yet. It is refused with a "not supported" error
+  (HTTP 501, gRPC `Unimplemented`) and removes no entry.
 
 ## Requests and answers
 
@@ -52,8 +52,9 @@ Limits of the answers:
 - `tokens` is an estimate from the length of the text.
 - `model` is always `unknown`, and `provider` repeats the request: it is empty
   when the request names none.
-- `cache_bypass` is accepted and has no effect. `input_type`, `source`,
-  `language` and `metadata` do not change the vector.
+- `cache_bypass` sends the request to the provider. The cache is neither read
+  nor written.
+- `input_type`, `source`, `language` and `metadata` do not change the vector.
 - `cache_hit` is always false in a batch.
 - A provider that is turned off is still listed as available.
 - The cache figures always report 0 for capacity and evictions, and false for
