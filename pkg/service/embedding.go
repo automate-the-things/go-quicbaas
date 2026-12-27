@@ -188,7 +188,7 @@ func (s *embeddingService) GenerateEmbedding(ctx context.Context, req *GenerateE
 	}
 
 	// Generate the embedding, honouring an explicitly requested provider.
-	embeddingVec, routedDimensions, cacheHit, err := s.embedOne(ctx, req.Provider, req.Text)
+	embeddingVec, routedDimensions, cacheHit, err := s.embedOne(ctx, req.Provider, req.Text, req.CacheBypass)
 	if err != nil {
 		return nil, s.handleEmbeddingError(err, "generate", providerName)
 	}
@@ -285,7 +285,7 @@ func (s *embeddingService) BatchGenerateEmbeddings(ctx context.Context, req *Bat
 	}
 
 	// Generate the embeddings, honouring an explicitly requested provider.
-	embeddings, routedDimensions, err := s.embedMany(ctx, req.Provider, texts)
+	embeddings, routedDimensions, err := s.embedMany(ctx, req.Provider, texts, req.CacheBypass)
 	if err != nil {
 		return nil, s.handleEmbeddingError(err, "batch_generate", providerName)
 	}
@@ -795,6 +795,46 @@ func (s *embeddingService) effectiveDefaultProvider() EmbeddingProvider {
 	return ""
 }
 
+// directProvider returns the provider that serves a request without the
+// manager: the one the request names, the service-level default, or, when the
+// request bypasses the cache, the manager's default. It returns false when the
+// manager itself is to serve the request.
+//
+// The checks of a request hold here as they do on the manager's path: a call
+// without a valid tenant and a call to a disabled provider are refused.
+func (s *embeddingService) directProvider(
+	ctx context.Context,
+	requested EmbeddingProvider,
+	cacheBypass bool,
+) (interfaces.EmbeddingProvider, bool, error) {
+	name := string(s.resolveProvider(requested))
+	if name == "" {
+		if disabledName, disabled := s.managerDefaultDisabled(); disabled {
+			return nil, false, &ProviderDisabledError{Provider: disabledName}
+		}
+		if !cacheBypass {
+			return nil, false, nil
+		}
+		name = s.manager.GetStats().DefaultProvider
+	}
+
+	if _, err := prepareEmbeddingTenantContext(ctx); err != nil {
+		return nil, false, err
+	}
+	if s.providerDisabled(name) {
+		return nil, false, &ProviderDisabledError{Provider: name}
+	}
+
+	target, err := s.manager.GetProvider(name)
+	if err != nil {
+		return nil, false, err
+	}
+	if target == nil {
+		return nil, false, embedding.ErrProviderNotFound
+	}
+	return target, true, nil
+}
+
 // embedOne generates a single embedding, routing to an explicitly requested
 // provider when the request names one.
 //
@@ -812,32 +852,22 @@ func (s *embeddingService) effectiveDefaultProvider() EmbeddingProvider {
 // Routing directly to a provider bypasses the manager's cache, because the
 // cache belongs to the manager and is keyed for its default provider. A routed
 // request is therefore always a cache miss, which the reported metadata
-// reflects honestly. The boolean result tells whether this call was answered
-// from the cache.
+// reflects honestly. A request with cacheBypass takes the same direct route to
+// the default provider, so it neither reads nor writes the cache. The boolean
+// result tells whether this call was answered from the cache.
 func (s *embeddingService) embedOne(
 	ctx context.Context,
 	provider EmbeddingProvider,
 	text string,
+	cacheBypass bool,
 ) ([]float32, int, bool, error) {
-	provider = s.resolveProvider(provider)
-	if provider == "" {
-		if name, disabled := s.managerDefaultDisabled(); disabled {
-			return nil, 0, false, &ProviderDisabledError{Provider: name}
-		}
-		vec, cacheHit, err := s.manager.EmbedWithCacheStatus(ctx, text)
-		return vec, 0, cacheHit, err
-	}
-
-	if s.providerDisabled(string(provider)) {
-		return nil, 0, false, &ProviderDisabledError{Provider: string(provider)}
-	}
-
-	target, err := s.manager.GetProvider(string(provider))
+	target, direct, err := s.directProvider(ctx, provider, cacheBypass)
 	if err != nil {
 		return nil, 0, false, err
 	}
-	if target == nil {
-		return nil, 0, false, embedding.ErrProviderNotFound
+	if !direct {
+		vec, cacheHit, err := s.manager.EmbedWithCacheStatus(ctx, text)
+		return vec, 0, cacheHit, err
 	}
 
 	vec, err := target.Embed(ctx, text)
@@ -853,26 +883,15 @@ func (s *embeddingService) embedMany(
 	ctx context.Context,
 	provider EmbeddingProvider,
 	texts []string,
+	cacheBypass bool,
 ) ([][]float32, int, error) {
-	provider = s.resolveProvider(provider)
-	if provider == "" {
-		if name, disabled := s.managerDefaultDisabled(); disabled {
-			return nil, 0, &ProviderDisabledError{Provider: name}
-		}
-		vecs, err := s.manager.EmbedBatch(ctx, texts)
-		return vecs, 0, err
-	}
-
-	if s.providerDisabled(string(provider)) {
-		return nil, 0, &ProviderDisabledError{Provider: string(provider)}
-	}
-
-	target, err := s.manager.GetProvider(string(provider))
+	target, direct, err := s.directProvider(ctx, provider, cacheBypass)
 	if err != nil {
 		return nil, 0, err
 	}
-	if target == nil {
-		return nil, 0, embedding.ErrProviderNotFound
+	if !direct {
+		vecs, err := s.manager.EmbedBatch(ctx, texts)
+		return vecs, 0, err
 	}
 
 	vecs, err := target.EmbedBatch(ctx, texts)
