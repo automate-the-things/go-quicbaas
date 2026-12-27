@@ -96,14 +96,14 @@ make integration-test-backup
 These commands need the endpoints and certificates of the test-runner container.
 
 ```bash
-# All tests
-go test -v -tags integration ./test/integration/...
+# All tests, with the build tags of the image
+go test -v -tags "integration $TEST_BUILD_TAGS" ./test/integration/...
 
 # Specific package
-go test -v -tags integration ./test/integration/kms/...
+go test -v -tags 'integration quic' ./test/integration/kms/...
 
 # Specific test
-go test -v -tags integration -run TestKMSKeyGeneration ./test/integration/kms/...
+go test -v -tags 'integration quic' -run TestKMSKeyGeneration ./test/integration/kms/...
 
 # Specific protocol
 go test -v -tags integration -run TestSecretsMultiProtocol/REST ./test/integration/secrets/
@@ -218,6 +218,10 @@ also run commands over QUIC and MCP.
 | auth, iam | yes | yes | yes | yes |
 | backup, batch, cache, cluster, kms, messaging, parameter_store, scheduler, secrets, secrets-resolver, timeseries, transactions, vector | yes | yes | yes | no |
 | orchestration | yes | yes | no | no |
+
+`cluster/multiprotocol_test.go` compiles only with the build tags `rest`, `grpc`
+and `quic`. `make integration-test` does not set `grpc`, so it leaves that file
+out.
 
 All but `orchestration` add **Embedded** only when `helpers.IsEmbeddedAvailable()`
 is true: `QUICBAAS_EMBEDDED_ENABLED` is `true` and the package registered a
