@@ -336,6 +336,10 @@ type SessionRecord struct {
 	// conclusions were attributed.
 	ConclusionReason SessionConclusionReason `json:"conclusion_reason,omitempty"`
 
+	// NodeRestartRun names the daemon run whose report last marked this
+	// session resumable, so the same report taken again changes nothing.
+	NodeRestartRun string `json:"node_restart_run,omitempty"`
+
 	// CreatedAt is the spawn time in Unix nanoseconds.
 	//
 	// STAMPED BY THE STORE WHEN A CALLER SUPPLIES NONE, so no listing can
@@ -520,8 +524,10 @@ func (r *SessionRecord) SetAccountGeneration(generation int64) {
 // can reconstitute: a persistent session that ran on this daemon's local
 // backend and was not deliberately closed.
 //
-// A remote session is excluded because its process lives on another daemon and
-// may well still be running — that session is re-addressed, not resumed.
+// A remote session's process lives on another daemon and may well still be
+// running — that session is re-addressed, not resumed. It is resumable only
+// once its node has reported the process gone, which is what a stored
+// SessionStateResumable says about it (TakeNodeRestartReport).
 //
 // AN ERRORED SESSION IS NOT RESUMABLE EITHER, and excluding it is the whole
 // point of having recorded the error. recordResumeFailure deliberately writes
@@ -532,8 +538,11 @@ func (r *SessionRecord) SetAccountGeneration(generation int64) {
 // record to say why. A session that failed to come back keeps saying so until
 // somebody acts on it.
 func (r *SessionRecord) Resumable() bool {
-	if r == nil || !r.Persistent || !r.BackendLocal {
+	if r == nil || !r.Persistent {
 		return false
+	}
+	if !r.BackendLocal {
+		return r.Status == SessionStateResumable
 	}
 	return r.Status != SessionStateClosed && r.Status != SessionStateError
 }

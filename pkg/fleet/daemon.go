@@ -311,6 +311,18 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.logger.Infof("fleet node daemon: swept %d orphaned signing relay socket(s) under %s", len(relays.Removed), relays.Root)
 		}
 
+		// WHAT IS LEFT OF THE PREVIOUS RUN'S SESSIONS IS THEIR RECORDS. They are
+		// read before the spawn server accepts anything and reported once the
+		// connection to the control plane is up. A record that cannot be read
+		// costs its own report, not the start.
+		lost, lostErr := d.runtime.FindSessionsLostToRestart(ctx)
+		if lostErr != nil {
+			d.logger.Errorf("fleet node daemon: some session records could not be read: %v", lostErr)
+		}
+		if lost > 0 {
+			d.logger.Infof("fleet node daemon: %d session(s) of a previous run lost their process", lost)
+		}
+
 		if err := d.spawnServer.Start(ctx); err != nil {
 			d.state.Store(int32(stateFailed))
 			d.recordRunErr(&OpError{Op: "spawn server", Cause: err})

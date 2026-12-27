@@ -847,7 +847,7 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 	if rpcErr != nil {
 		// See promptError: the daemon's turn-failure evidence and whether the
 		// agent itself cut the turn off are both read here.
-		return nil, b.promptError(ctx, rpcErr)
+		return nil, b.promptError(ctx, req.SessionID, rpcErr)
 	}
 
 	out := &PromptResponse{}
@@ -862,7 +862,7 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 			// failure here rather than at the call, so the evidence has to be
 			// read off both or the fix works only for the half that fails
 			// early.
-			return nil, b.promptError(ctx, recvErr)
+			return nil, b.promptError(ctx, req.SessionID, recvErr)
 		}
 		gotFrame = true
 		if frame.GetSessionId() != "" {
@@ -923,7 +923,14 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 // whether the AGENT cut the turn off — it drained, restarted or went away —
 // which is the fleet's fault rather than the work's (#1064); see
 // agent_interruption.go. An error that is neither is wrapped exactly as before.
-func (b *RemoteACPBackend) promptError(ctx context.Context, rpcErr error) error {
+//
+// A NODE THAT DOES NOT HOLD THE SESSION HAS RESTARTED SINCE IT WAS SPAWNED. The
+// control plane still has the session, so the turn is not answered "session not
+// found": it names the restart (SessionProcessGoneError).
+func (b *RemoteACPBackend) promptError(ctx context.Context, sessionID string, rpcErr error) error {
+	if sessionID != "" && grpcstatus.Code(rpcErr) == codes.NotFound {
+		return &SessionProcessGoneError{SessionID: sessionID, Host: b.ResolvedHost()}
+	}
 	wrapped := wrapRemoteTurnFailure("Prompt", rpcErr)
 	wrapped = wrapAgentInterruption(ctx, "Prompt", b.ResolvedHost(), b.ResolvedAgentID(), rpcErr, wrapped)
 	return &RemoteBackendRPCError{Op: "Prompt", Err: wrapped}

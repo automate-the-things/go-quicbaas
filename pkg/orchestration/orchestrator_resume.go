@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 )
@@ -284,7 +285,8 @@ func (s *agentServiceImpl) LoadPersistedSessions(ctx context.Context) error {
 // previous daemon and is recreated by the first prompt that needs it. A REMOTE
 // one comes back LIVE, because the process it names is still running on
 // another host — Resumable() is false for it, so neither the resumable flag
-// nor the durable status is touched.
+// nor the durable status is touched — unless its node has reported the process
+// gone, in which case it is resumable like a local one.
 func (s *agentServiceImpl) restorePersistedSession(
 	ctx context.Context, record *SessionRecord, restored, resumable *int) {
 	mem := &sessionRecord{
@@ -339,7 +341,14 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 		return nil
 	}
 	mem, ok := s.liveSessionRecord(sessionID)
-	if !ok || !mem.resumable.Load() {
+	if !ok {
+		return nil
+	}
+	remote := !mem.BackendLocal
+	if remote && !mem.Persistent {
+		return nil
+	}
+	if !remote && !mem.resumable.Load() {
 		return nil
 	}
 
@@ -354,6 +363,11 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 	unlock := s.resumeMu.lock(sessionID)
 	defer unlock()
 
+	if remote {
+		if err := s.refreshNodeSessionResumable(ctx, sessionID, mem); err != nil {
+			return err
+		}
+	}
 	// A concurrent prompt may have completed the resume while this one waited.
 	if !mem.resumable.Load() {
 		return nil
@@ -361,7 +375,11 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 
 	err := s.resumeSession(ctx, backend, sessionID, mem)
 	if err != nil {
-		s.recordResumeFailure(ctx, mem, sessionID, err)
+		// A node that cannot resume says nothing about the conversation: the
+		// session keeps its record and stays resumable.
+		if !remote || !errors.Is(err, ErrSessionResumeUnsupported) {
+			s.recordResumeFailure(ctx, mem, sessionID, err)
+		}
 		return err
 	}
 	return nil
@@ -377,10 +395,15 @@ func (s *agentServiceImpl) resumeSession(
 ) error {
 	resumer, ok := backend.(SessionResumer)
 	if !ok {
+		reason := "the backend does not implement session resume"
+		if !mem.BackendLocal {
+			reason = "the node the session ran on (" + mem.HostAffinity +
+				") restarted, and a session on a fleet node cannot be resumed yet"
+		}
 		return &SessionResumeUnsupportedError{
 			Backend:   mem.Backend,
 			SessionID: sessionID,
-			Reason:    "the backend does not implement session resume",
+			Reason:    reason,
 		}
 	}
 

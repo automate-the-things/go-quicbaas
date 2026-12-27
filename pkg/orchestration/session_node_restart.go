@@ -1,0 +1,284 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package orchestration
+
+import (
+	"context"
+	"errors"
+)
+
+// =============================================================================
+// A fleet node restarted
+// =============================================================================
+//
+// A node daemon that starts reads the session records it left on disk and
+// reports each one whose process is gone. The report arrives on the event
+// stream the node already keeps open (PushEvents) as a SessionEvent of kind
+// KindSessionProcessGone. It is a message to the control plane and is never
+// appended to the session's log: what lands there is its effect, the ending of
+// a session that is not persistent.
+
+// Values of PushEventAck that answer a KindSessionProcessGone event.
+//
+// A control plane that does not know the kind acknowledges the event as a
+// duplicate, because the event carries no sequence number. The node therefore
+// reads NodeRestartAckTaken and nothing else as "the report was taken".
+const (
+	// NodeRestartAckTaken is the ack detail of a report that took effect, now
+	// or earlier.
+	NodeRestartAckTaken = "node_restart_taken"
+
+	// NodeRestartAckRetry is the ack status of a report the control plane
+	// could not carry out yet; the node sends it again.
+	NodeRestartAckRetry = "retry"
+)
+
+// NodeRestartPayload is the payload for KindSessionProcessGone.
+type NodeRestartPayload struct {
+	// RunID names the daemon run that made the report. A report taken twice
+	// under one RunID has the effect of one.
+	RunID string `json:"run_id"`
+}
+
+// NodeRestartReport states that a session's process did not survive a restart
+// of the node that ran it.
+type NodeRestartReport struct {
+	// TenantID is the tenant the caller authenticated for.
+	TenantID string
+
+	// SessionID is the session whose process is gone.
+	SessionID string
+
+	// RunID names the daemon run that made the report.
+	RunID string
+
+	// NodePrincipal and NodeKey are the CommonName and the SPKI thumbprint of
+	// the client certificate the caller presented. They come from the verified
+	// connection, never from the message.
+	NodePrincipal string
+	NodeKey       string
+}
+
+// NodeRestartReporter is implemented by an agent service that takes a node's
+// report of a session whose process is gone.
+type NodeRestartReporter interface {
+	TakeNodeRestartReport(ctx context.Context, report NodeRestartReport) error
+}
+
+var _ NodeRestartReporter = (*agentServiceImpl)(nil)
+
+var (
+	// ErrNodeRestartReportRefused indicates a report from a caller the session
+	// is not bound to.
+	ErrNodeRestartReportRefused = errors.New("agent: node restart report refused")
+
+	// ErrSessionProcessGone indicates a session whose node no longer has its
+	// process, which is what a restart of the node leaves behind.
+	ErrSessionProcessGone = errors.New("agent: the session's process did not survive a node restart")
+)
+
+// NodeRestartReportRefusedError reports why a node's report was refused.
+type NodeRestartReportRefusedError struct {
+	SessionID string
+	Reason    string
+}
+
+// Error implements the error interface.
+func (e *NodeRestartReportRefusedError) Error() string {
+	return ErrNodeRestartReportRefused.Error() + ": session " + e.SessionID + ": " + e.Reason
+}
+
+// Unwrap returns the sentinel error for errors.Is support.
+func (e *NodeRestartReportRefusedError) Unwrap() error { return ErrNodeRestartReportRefused }
+
+// SessionProcessGoneError reports a turn sent to a node that no longer has the
+// session's process. The control plane still holds the session: the node's
+// report ends it or makes it resumable.
+type SessionProcessGoneError struct {
+	SessionID string
+	Host      string
+}
+
+// Error implements the error interface.
+func (e *SessionProcessGoneError) Error() string {
+	return ErrSessionProcessGone.Error() + ": session " + e.SessionID + " on node " + e.Host +
+		"; the session ends or becomes resumable when the node reports it"
+}
+
+// Unwrap returns the sentinel error for errors.Is support.
+func (e *SessionProcessGoneError) Unwrap() error { return ErrSessionProcessGone }
+
+// nodeRestartEvidence is the detail recorded with a session that ends because
+// its node restarted.
+func nodeRestartEvidence(record *SessionRecord) string {
+	return "the node the session ran on (" + record.HostAffinity + ") restarted, " +
+		"and the session is not persistent, so its process did not survive"
+}
+
+// conclusionDetailKey is the context key of a conclusionDetail.
+type conclusionDetailKey struct{}
+
+// conclusionDetail is what a caller adds to the terminal event it writes. It
+// names the reason it belongs to, so a retry that writes another caller's
+// reason does not attach it.
+type conclusionDetail struct {
+	reason SessionConclusionReason
+	detail string
+}
+
+// withConclusionDetail returns a context under which an ending written for
+// reason carries detail on the session's log.
+func withConclusionDetail(ctx context.Context, reason SessionConclusionReason, detail string) context.Context {
+	return context.WithValue(ctx, conclusionDetailKey{}, conclusionDetail{reason: reason, detail: detail})
+}
+
+// conclusionDetailFor returns the detail ctx carries for reason, or "".
+func conclusionDetailFor(ctx context.Context, reason SessionConclusionReason) string {
+	carried, ok := ctx.Value(conclusionDetailKey{}).(conclusionDetail)
+	if !ok || carried.reason != reason {
+		return ""
+	}
+	return carried.detail
+}
+
+// TakeNodeRestartReport ends a session whose process a node restart took, or
+// marks it resumable when it is persistent.
+//
+// Only the node the session is bound to may say so, and it is known by its
+// certificate. A session that is unknown in the caller's tenant or already
+// closed needs nothing, so its report is taken without effect. An error other
+// than ErrNodeRestartReportRefused means the report was not carried out and
+// may be sent again.
+func (s *agentServiceImpl) TakeNodeRestartReport(ctx context.Context, report NodeRestartReport) error {
+	if report.TenantID == "" || report.SessionID == "" || report.RunID == "" {
+		return &NodeRestartReportRefusedError{
+			SessionID: report.SessionID, Reason: "it must name a tenant, a session and a daemon run"}
+	}
+	if caller := TenantFromContext(ctx); caller != report.TenantID {
+		return &NodeRestartReportRefusedError{
+			SessionID: report.SessionID, Reason: "the caller is not of the session's tenant"}
+	}
+
+	// A resume of this session and a second copy of the report wait here, so
+	// neither acts on a record the other is changing.
+	unlock := s.resumeMu.lock(report.SessionID)
+	defer unlock()
+
+	record, err := s.store.GetSession(ctx, report.TenantID, report.SessionID)
+	if errors.Is(err, ErrAgentStoreNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.authorizeNodeRestartReport(ctx, record, report); err != nil {
+		return err
+	}
+	if record.Status == SessionStateClosed || record.NodeRestartRun == report.RunID {
+		return nil
+	}
+	if record.Persistent {
+		return s.markNodeSessionResumable(ctx, record, report.RunID)
+	}
+
+	// The node says the process is gone, so the ending owes it no Close call.
+	if mem, ok := s.liveSessionRecord(record.SessionID); ok {
+		mem.resumable.Store(true)
+	}
+	evidence := nodeRestartEvidence(record)
+	finding := s.conclude(withConclusionDetail(ctx, ConcludedByNodeRestart, evidence),
+		record, ConcludedByNodeRestart, evidence)
+	if finding.Verdict == SessionReconcileFailed {
+		return &AgentServiceError{Sentinel: ErrAgentServiceUnavailable, Message: finding.Evidence}
+	}
+	s.logger.Infof("orchestration: session %s concluded (%s): %s",
+		record.SessionID, ConcludedByNodeRestart, evidence)
+	return nil
+}
+
+// authorizeNodeRestartReport refuses a report from any caller but the node the
+// record is bound to. The registry says which principal and key that node
+// enrolled with; when several registrations answer to the binding, all of them
+// must be the caller's.
+func (s *agentServiceImpl) authorizeNodeRestartReport(
+	ctx context.Context, record *SessionRecord, report NodeRestartReport) error {
+	refuse := func(reason string) error {
+		return &NodeRestartReportRefusedError{SessionID: record.SessionID, Reason: reason}
+	}
+	if record.BackendLocal {
+		return refuse("the session does not run on a fleet node")
+	}
+	if report.NodePrincipal == "" || report.NodeKey == "" {
+		return refuse("the caller presented no node certificate")
+	}
+	if s.fleetRegistry == nil {
+		return refuse("no fleet registry is configured")
+	}
+	nodes, err := s.fleetRegistry.ListFleetNodes(
+		fleetTenantContext(ctx, record.TenantID), record.TenantID, nil)
+	if err != nil {
+		return err
+	}
+	bound := false
+	for _, node := range nodes {
+		if !sessionPinnedToAgent(record, node) {
+			continue
+		}
+		if FleetNodePrincipal(node) != report.NodePrincipal ||
+			node.Metadata[FleetNodePrincipalKeyMetadataKey] != report.NodeKey {
+			return refuse("the session is bound to another node")
+		}
+		bound = true
+	}
+	if !bound {
+		return refuse("the session is bound to no registered node")
+	}
+	return nil
+}
+
+// markNodeSessionResumable records that a persistent session waits for its next
+// prompt. A session whose resume already failed keeps its error, which is the
+// only account of why it stopped.
+func (s *agentServiceImpl) markNodeSessionResumable(ctx context.Context, record *SessionRecord, runID string) error {
+	if record.Status == SessionStateError {
+		return nil
+	}
+	record.Status = SessionStateResumable
+	record.NodeRestartRun = runID
+	if err := s.store.PutSession(ctx, record); err != nil {
+		return err
+	}
+	if mem, ok := s.liveSessionRecord(record.SessionID); ok {
+		mem.resumable.Store(true)
+	}
+	s.setSessionMetaStatus(ctx, record.TenantID, record.SessionID, SessionStateResumable)
+	s.logger.Infof("orchestration: session %s is resumable: its node (%s) restarted",
+		record.SessionID, record.HostAffinity)
+	return nil
+}
+
+// refreshNodeSessionResumable brings the live entry of a persistent session on
+// a fleet node into line with its durable record. The node's report, or the
+// resume that answered it, may have been taken by another cluster member.
+func (s *agentServiceImpl) refreshNodeSessionResumable(ctx context.Context, sessionID string, mem *sessionRecord) error {
+	record, err := s.store.GetSession(ctx, mem.TenantID, sessionID)
+	if errors.Is(err, ErrAgentStoreNotFound) {
+		return nil
+	}
+	if err != nil {
+		return &SessionResumeError{SessionID: sessionID, Cause: err}
+	}
+	mem.resumable.Store(record.Resumable())
+	return nil
+}

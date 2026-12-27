@@ -748,6 +748,7 @@ func (s *agentServiceImpl) concludeLog(
 		Kind:      KindSessionClosed,
 		Closed: &SessionClosedPayload{
 			Reason: reason.String(),
+			Detail: conclusionDetailFor(ctx, reason),
 		},
 	}); appendErr != nil {
 		if errors.Is(appendErr, ErrSessionLogConcluded) {

@@ -75,6 +75,14 @@ type Runtime struct {
 	sessionStoreMu sync.Mutex
 	sessionStore   *sessionStore
 
+	// persistMu orders the write of a session's record against its removal
+	// once a report that its process is gone was taken (node_restart.go).
+	persistMu sync.Mutex
+
+	// lostSessions is what the last start found and has not reported yet.
+	lostSessionsMu sync.Mutex
+	lostSessions   lostSessions
+
 	// sessionTenants tracks {sessionID -> tenantID} so Close can decrement the
 	// ActiveSessions gauge against the same label series Spawn incremented.
 	sessionTenantsMu sync.Mutex
@@ -1258,6 +1266,8 @@ func (r *Runtime) persistSession(tenantID, backendName string, sess *orchestrati
 	if err != nil {
 		return err
 	}
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
 	return store.put(context.Background(), record)
 }
 
