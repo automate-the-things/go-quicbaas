@@ -135,7 +135,7 @@ The `onboarding` block is optional and every field of it defaults; see
 The `modules` block is optional: set `rewrite_prefix` when the project
 depends on private Go modules the forge hosts under its owner; see
 [private modules](engineering.md#modulesrewrite_prefix--private-go-modules-resolve-at-the-forge).
-`worker` and `triage` are [Agent references](../software-factory/agents.md): `{"agent_id": ...}`
+`worker` and `triage` are [Agent references](../software-factory/engineering.md#agents): `{"agent_id": ...}`
 or `{"pool_id": ...}`. The runtime, model, image and reasoning effort live on
 the Agent, not the binding. `triage` is optional. When it is absent, the
 node's `sdlc.triage_agent` is used, and failing that the worker.

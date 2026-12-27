@@ -286,7 +286,7 @@ its plan are records in `pkg/orchestration`, one of each per tenant.
 - The Software Factory modules: [SDLC](../sdlc/architecture.md),
   [projects](../projects/architecture.md),
   [pooled accounts](../accounts/architecture.md) and
-  [prompt sets](../software-factory/prompt-sets.md).
+  [prompt sets](../software-factory/engineering.md#prompt-sets).
 
 
 ---
@@ -3056,7 +3056,7 @@ Each session starts with its charter from the job's `workflow` prompt set,
 chosen by what the session does (every worker role, whatever its name, gets
 `charter_worker`); an `agent` validator prompts with `charter_validator`. A
 role definition carries no `system_prompt` — the loader refuses one. See
-[../software-factory/prompt-sets.md](../software-factory/prompt-sets.md#role-charters).
+[prompt sets](../software-factory/engineering.md#role-charters).
 
 ### Defining Custom Scopes in Workflow YAML
 

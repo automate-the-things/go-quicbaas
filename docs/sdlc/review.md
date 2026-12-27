@@ -915,4 +915,4 @@ The three share one goroutine and keep separate intervals: a triage pass starts
 a job per bound project, a review pass makes forge reads and starts work only
 for a pull request that is genuinely unjudged, and an unblock pass reads the
 blocked tasks and readmits only those whose typed condition a forge check can
-decide (see [admission-and-readiness.md](../software-factory/admission-and-readiness.md)).
+decide (see [admission and readiness](../software-factory/architecture.md#admission-and-readiness)).

@@ -669,7 +669,7 @@ context. Mirrors `POST /api/v1/orchestrator/sessions`. Permission:
 | `account_auto` | boolean | No | Select a pooled account with the named strategy, and authorize rotation across the whole pool |
 | `account_strategy` | string | No | `static` \| `least_usage`; empty selects the registry default. Ignored unless `account_auto` is true. |
 | `account_allow` | string[] | No | Restrict the session to these pooled account IDs and authorize it to rotate between them |
-| `prompt_append` | string | No | Prompt material appended after the session's resolved prompt (`system_prompt`, else the Agent's, else its role's built-in charter). At most 64 KiB; more is `400`. See [agents.md](../software-factory/agents.md#run-time-prompt-material) |
+| `prompt_append` | string | No | Prompt material appended after the session's resolved prompt (`system_prompt`, else the Agent's, else its role's built-in charter). At most 64 KiB; more is `400`. See [Agents and pools](../software-factory/engineering.md#run-time-prompt-material) |
 | `mcp_servers` | object[] | No | MCP servers to attach to the session |
 
 Each MCP server object:
