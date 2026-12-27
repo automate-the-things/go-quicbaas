@@ -37,7 +37,8 @@
   that `--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names, else under
   `embedded` in the configured `storage.data_dir`. The objects are encrypted
   on disk with a key of the node's own KMS. A store whose key cannot be used
-  does not open, and an object an earlier build stored unencrypted is refused
+  does not open; one that was used before and has lost its key names the key to
+  restore. A directory another user owns or can write to is refused. An object an earlier build stored unencrypted is refused
   on read: put it again.
 - The SDK's object `ListByTenant` lists the tenant bound to the context when
   the request names none, and refuses a request that names another one.
