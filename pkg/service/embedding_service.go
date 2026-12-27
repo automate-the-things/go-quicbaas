@@ -133,7 +133,7 @@ const (
 	EmbeddingProviderLMStudio EmbeddingProvider = "lmstudio"
 
 	// EmbeddingProviderNPU uses an Intel NPU through the OpenVINO embedding
-	// sidecar. See docs/embeddings/npu.md.
+	// sidecar. See docs/embeddings/engineering.md#npu-embedding-provider.
 	EmbeddingProviderNPU EmbeddingProvider = "npu"
 )
 
