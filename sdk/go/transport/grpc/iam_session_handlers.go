@@ -360,18 +360,24 @@ func convertProtoAuditEventToSDK(e *iampb.AuditEvent) *iam.AuditEvent {
 	}
 
 	resp := &iam.AuditEvent{
-		ID:       e.Id,
-		TenantID: e.TenantId,
-		Action:   e.Action,
-		Actor: &iam.AuditActor{
+		ID:        e.Id,
+		TenantID:  e.TenantId,
+		EventType: iam.ParseAuditEventType(e.EventType),
+		Action:    e.Action,
+		Outcome:   iam.ParseAuditOutcome(e.Outcome),
+	}
+
+	if e.ActorId != "" || e.ActorType != "" || e.IpAddress != "" || e.UserAgent != "" {
+		resp.Actor = &iam.AuditActor{
 			ID:        e.ActorId,
 			Type:      e.ActorType,
 			IPAddress: e.IpAddress,
 			UserAgent: e.UserAgent,
-		},
-		Target: &iam.AuditTarget{
-			ID: e.ResourceId,
-		},
+		}
+	}
+
+	if e.ResourceId != "" {
+		resp.Resource = &iam.AuditResource{ID: e.ResourceId}
 	}
 
 	if e.Details != nil {

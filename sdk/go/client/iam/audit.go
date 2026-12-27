@@ -84,6 +84,16 @@ const (
 	AuditEventTypeGDPR
 	// AuditEventTypeAdmin is an administrative action event.
 	AuditEventTypeAdmin
+	// AuditEventTypePolicyChange is a policy modification event.
+	AuditEventTypePolicyChange
+	// AuditEventTypeMFA is a multi-factor authentication event.
+	AuditEventTypeMFA
+	// AuditEventTypeSession is a session lifecycle event.
+	AuditEventTypeSession
+	// AuditEventTypeTenant is a tenant operation event.
+	AuditEventTypeTenant
+	// AuditEventTypeApplication is an application or OAuth client event.
+	AuditEventTypeApplication
 )
 
 // String returns the string representation of the audit event type.
@@ -109,6 +119,16 @@ func (t AuditEventType) String() string {
 		return "gdpr"
 	case AuditEventTypeAdmin:
 		return "admin"
+	case AuditEventTypePolicyChange:
+		return "policy_change"
+	case AuditEventTypeMFA:
+		return "mfa"
+	case AuditEventTypeSession:
+		return "session"
+	case AuditEventTypeTenant:
+		return "tenant"
+	case AuditEventTypeApplication:
+		return "application"
 	default:
 		return "unknown"
 	}
@@ -130,6 +150,10 @@ const (
 	// was not yet known when the event was recorded. A later event names it
 	// in resolves_event_id; until then the outcome is indeterminate.
 	AuditOutcomePending
+
+	// AuditOutcomeUnknown reports an event whose recorded outcome is absent
+	// or is one this SDK does not know. It is never read as a success.
+	AuditOutcomeUnknown AuditOutcome = -1
 )
 
 // String returns the string representation of the audit outcome.
@@ -856,7 +880,7 @@ func parseAuditEventResponse(resp interface{}) (*AuditEvent, error) {
 
 // parseAuditEventFromMap parses an AuditEvent from a map.
 func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
-	event := AuditEvent{}
+	event := AuditEvent{Outcome: AuditOutcomeUnknown}
 
 	if v, ok := m["id"].(string); ok {
 		event.ID = v
@@ -865,16 +889,16 @@ func parseAuditEventFromMap(m map[string]interface{}) AuditEvent {
 		event.TenantID = v
 	}
 	if v, ok := m["event_type"].(string); ok {
-		event.EventType = parseAuditEventTypeFromString(v)
+		event.EventType = ParseAuditEventType(v)
 	}
 	if v, ok := m["category"].(string); ok {
-		event.EventType = parseAuditEventTypeFromString(v)
+		event.EventType = ParseAuditEventType(v)
 	}
 	if v, ok := m["action"].(string); ok {
 		event.Action = v
 	}
 	if v, ok := m["outcome"].(string); ok {
-		event.Outcome = parseAuditOutcomeFromString(v)
+		event.Outcome = ParseAuditOutcome(v)
 	}
 	if v, ok := m["actor_id"].(string); ok {
 		if event.Actor == nil {
@@ -949,9 +973,9 @@ func convertSdkAuditEventToAuditEvent(e *sdkAuditEventResponse) AuditEvent {
 	event := AuditEvent{
 		ID:        e.ID,
 		TenantID:  e.TenantID,
-		EventType: parseAuditEventTypeFromString(e.EventType),
+		EventType: ParseAuditEventType(e.EventType),
 		Action:    e.Action,
-		Outcome:   parseAuditOutcomeFromString(e.Outcome),
+		Outcome:   ParseAuditOutcome(e.Outcome),
 		Timestamp: e.Timestamp,
 	}
 
@@ -980,8 +1004,9 @@ func convertSdkAuditEventToAuditEvent(e *sdkAuditEventResponse) AuditEvent {
 	return event
 }
 
-// parseAuditEventTypeFromString converts a string to AuditEventType.
-func parseAuditEventTypeFromString(s string) AuditEventType {
+// ParseAuditEventType converts the event type name the audit service records
+// to an AuditEventType. A name it does not know is AuditEventTypeSystem.
+func ParseAuditEventType(s string) AuditEventType {
 	switch s {
 	case "authentication":
 		return AuditEventTypeAuthentication
@@ -1003,13 +1028,24 @@ func parseAuditEventTypeFromString(s string) AuditEventType {
 		return AuditEventTypeGDPR
 	case "admin":
 		return AuditEventTypeAdmin
+	case "policy_change":
+		return AuditEventTypePolicyChange
+	case "mfa":
+		return AuditEventTypeMFA
+	case "session":
+		return AuditEventTypeSession
+	case "tenant":
+		return AuditEventTypeTenant
+	case "application":
+		return AuditEventTypeApplication
 	default:
 		return AuditEventTypeSystem
 	}
 }
 
-// parseAuditOutcomeFromString converts a string to AuditOutcome.
-func parseAuditOutcomeFromString(s string) AuditOutcome {
+// ParseAuditOutcome converts the outcome name the audit service records to
+// an AuditOutcome. A name it does not know is AuditOutcomeUnknown.
+func ParseAuditOutcome(s string) AuditOutcome {
 	switch s {
 	case "success":
 		return AuditOutcomeSuccess
@@ -1022,6 +1058,6 @@ func parseAuditOutcomeFromString(s string) AuditOutcome {
 	case "pending":
 		return AuditOutcomePending
 	default:
-		return AuditOutcomeSuccess
+		return AuditOutcomeUnknown
 	}
 }
