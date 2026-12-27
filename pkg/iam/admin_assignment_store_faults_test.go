@@ -16,8 +16,10 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -30,7 +32,30 @@ import (
 type assignmentStoreFault struct {
 	getErr, listErr, versionErr, swapErr, deleteErr, createErr error
 	loseSwap, loseDelete                                       bool
-	swaps, deletes                                             int
+	// swapCommits makes a swap that fails with swapErr write its record
+	// first, as one whose acknowledgement was lost does.
+	swapCommits    bool
+	swaps, deletes int
+}
+
+// errNotStored is errStoreDown with the proof that nothing was written.
+var errNotStored = fmt.Errorf("%w: %w", errStoreDown, qrdbservice.ErrNotStored)
+
+// auditOutcomes lists the outcomes logger recorded, in order.
+func auditOutcomes(logger *hookAuditLogger) []AuditOutcome {
+	outcomes := []AuditOutcome{}
+	for _, e := range logger.events {
+		outcomes = append(outcomes, e.Outcome)
+	}
+	return outcomes
+}
+
+// requireGrantDenied asserts "grant" gives its user nothing in tenant.
+func requireGrantDenied(t *testing.T, m *AdminManager, tenant string) {
+	t.Helper()
+	resp, err := m.CheckPermission(tenantCtx(tenant), &AdminCheckRequest{UserID: 60001, Permission: PermUserRead})
+	require.NoError(t, err)
+	require.False(t, resp.Allowed, "a revoked grant still grants in %s: %s", tenant, resp.Reason)
 }
 
 // assignmentFaultStorage is tenantStoresAdminStorage with faults per store
@@ -88,6 +113,11 @@ func (s *assignmentFaultStorage) GetAssignmentVersion(ctx context.Context, id st
 func (s *assignmentFaultStorage) SwapAssignment(ctx context.Context, a *AdminAssignment, version []byte) ([]byte, bool, error) {
 	f := s.fault(s.tenantOf(ctx))
 	f.swaps++
+	if f.swapErr != nil && f.swapCommits {
+		if _, _, err := s.tenantStoresAdminStorage.SwapAssignment(ctx, a, version); err != nil {
+			return nil, false, err
+		}
+	}
 	if f.swapErr != nil || f.loseSwap {
 		return nil, false, f.swapErr
 	}
@@ -114,7 +144,8 @@ func newFaultFixture(t *testing.T) (*AdminManager, *hookAuditLogger, *assignment
 }
 
 // An update that cannot be written, or cannot be recorded, is an error that
-// names its cause, and one that was not written leaves no audit event.
+// names its cause, and the trail says no more than is known of it: failed
+// when nothing was written, pending when that cannot be told.
 func TestUpdateAssignment_StoreFaults(t *testing.T) {
 	sys := tenantctx.WithSystem(context.Background())
 	inactive := false
@@ -131,19 +162,43 @@ func TestUpdateAssignment_StoreFaults(t *testing.T) {
 		assert.Equal(t, dberrors.ErrConflict, dberrors.Code(err), "got %v", err)
 		assert.Equal(t, assignmentUpdateAttempts, f.swaps)
 		assert.Equal(t, before, storedGrant(t, storage.tenantStoresAdminStorage, "grant"))
-		assert.Empty(t, logger.events)
+		requireResolvedRecord(t, logger.events, "admin.assignment.update", AuditOutcomeFailure)
 	})
 
 	t.Run("swap error", func(t *testing.T) {
 		m, logger, storage := newFaultFixture(t)
 		before := storedGrant(t, storage.tenantStoresAdminStorage, "grant")
-		storage.fault(tenantctx.SystemTenantID).swapErr = errStoreDown
+		storage.fault(tenantctx.SystemTenantID).swapErr = errNotStored
 
 		_, err := m.UpdateAssignment(sys, "grant", revoke)
 		require.ErrorIs(t, err, errStoreDown)
 		assert.NotErrorIs(t, err, ErrAdminAssignmentNotFound)
+		assert.NotContains(t, err.Error(), "could not be confirmed")
 		assert.Equal(t, before, storedGrant(t, storage.tenantStoresAdminStorage, "grant"))
-		assert.Empty(t, logger.events)
+		requireResolvedRecord(t, logger.events, "admin.assignment.update", AuditOutcomeFailure)
+	})
+
+	t.Run("swap error of unknown outcome", func(t *testing.T) {
+		m, logger, storage := newFaultFixture(t)
+		storage.fault(tenantctx.SystemTenantID).swapErr = errStoreDown
+
+		_, err := m.UpdateAssignment(sys, "grant", revoke)
+		require.ErrorIs(t, err, errStoreDown)
+		require.ErrorContains(t, err, "could not be confirmed")
+		assert.True(t, IsReplayUnsafe(err))
+		requireOnlyPending(t, logger.events, "admin.assignment.update")
+	})
+
+	t.Run("swap written but reported as an error", func(t *testing.T) {
+		m, logger, storage := newFaultFixture(t)
+		f := storage.fault(tenantctx.SystemTenantID)
+		f.swapErr, f.swapCommits = errStoreDown, true
+
+		updated, err := m.UpdateAssignment(sys, "grant", revoke)
+		require.NoError(t, err)
+		assert.False(t, updated.Active)
+		assert.False(t, storedGrant(t, storage.tenantStoresAdminStorage, "grant").Active)
+		requireResolvedRecord(t, logger.events, "admin.assignment.update", AuditOutcomeSuccess)
 	})
 
 	t.Run("system store version read error for a tenant caller", func(t *testing.T) {
@@ -156,61 +211,92 @@ func TestUpdateAssignment_StoreFaults(t *testing.T) {
 		assert.Empty(t, logger.events)
 	})
 
-	t.Run("audit and restore fail", func(t *testing.T) {
+	t.Run("outcome record fails", func(t *testing.T) {
 		m, logger, storage := newFaultFixture(t)
+		records := 0
 		logger.onLog = func() error {
-			storage.fault(tenantctx.SystemTenantID).swapErr = errStoreDown
-			return errAuditSinkDown
+			if records++; records > 1 {
+				return errAuditSinkDown
+			}
+			return nil
 		}
 
 		_, err := m.UpdateAssignment(sys, "grant", revoke)
 		require.ErrorIs(t, err, errAuditSinkDown)
-		assert.ErrorIs(t, err, errStoreDown)
+		require.ErrorContains(t, err, "outcome record could not be written")
+		assert.True(t, IsReplayUnsafe(err))
+		assert.False(t, storedGrant(t, storage.tenantStoresAdminStorage, "grant").Active, "the recorded attempt stands")
 	})
 }
 
-// A delete that cannot be written keeps the record; one that can be neither
-// recorded nor undone reports both failures.
+// A delete that cannot be written keeps the grant. One whose outcome cannot
+// be recorded has revoked it, and made again finishes.
 func TestDeleteAssignment_StoreFaults(t *testing.T) {
 	sys := tenantctx.WithSystem(context.Background())
+	const action = "admin.assignment.delete"
 
-	t.Run("delete always loses", func(t *testing.T) {
+	t.Run("swap always loses", func(t *testing.T) {
 		m, logger, storage := newFaultFixture(t)
 		f := storage.fault(tenantctx.SystemTenantID)
-		f.loseDelete = true
+		f.loseSwap = true
 
 		err := m.DeleteAssignment(sys, "grant")
 		require.Error(t, err)
 		assert.Equal(t, dberrors.ErrConflict, dberrors.Code(err), "got %v", err)
-		assert.Equal(t, assignmentUpdateAttempts, f.deletes)
+		assert.Equal(t, assignmentUpdateAttempts, f.swaps)
 		assert.True(t, storedGrant(t, storage.tenantStoresAdminStorage, "grant").Active)
-		assert.Empty(t, logger.events)
+		requireResolvedRecord(t, logger.events, action, AuditOutcomeFailure)
 	})
 
-	t.Run("delete error", func(t *testing.T) {
+	t.Run("swap error", func(t *testing.T) {
 		m, logger, storage := newFaultFixture(t)
-		storage.fault(tenantctx.SystemTenantID).deleteErr = errStoreDown
+		storage.fault(tenantctx.SystemTenantID).swapErr = errNotStored
 
 		require.ErrorIs(t, m.DeleteAssignment(sys, "grant"), errStoreDown)
 		assert.True(t, storedGrant(t, storage.tenantStoresAdminStorage, "grant").Active)
-		assert.Empty(t, logger.events)
+		requireResolvedRecord(t, logger.events, action, AuditOutcomeFailure)
 	})
 
-	t.Run("audit and restore fail", func(t *testing.T) {
+	t.Run("swap error of unknown outcome", func(t *testing.T) {
 		m, logger, storage := newFaultFixture(t)
-		logger.onLog = func() error {
-			storage.fault(tenantctx.SystemTenantID).createErr = errStoreDown
-			return errAuditSinkDown
-		}
+		storage.fault(tenantctx.SystemTenantID).swapErr = errStoreDown
 
-		err := m.DeleteAssignment(sys, "grant")
-		require.ErrorIs(t, err, errAuditSinkDown)
-		assert.ErrorIs(t, err, errStoreDown)
+		require.ErrorContains(t, m.DeleteAssignment(sys, "grant"), "could not be confirmed")
+		requireOnlyPending(t, logger.events, action)
+	})
+
+	t.Run("swap written but reported as an error", func(t *testing.T) {
+		m, logger, storage := newFaultFixture(t)
+		f := storage.fault(tenantctx.SystemTenantID)
+		f.swapErr, f.swapCommits = errStoreDown, true
+
+		require.NoError(t, m.DeleteAssignment(sys, "grant"))
+		requireGrantDenied(t, m, "tenant-1")
+		requireResolvedRecord(t, logger.events, action, AuditOutcomeSuccess)
+	})
+
+	t.Run("outcome record fails", func(t *testing.T) {
+		m, logger, _ := newFaultFixture(t)
+		records := 0
+		logger.onLog = func() error {
+			if records++; records > 1 {
+				return errAuditSinkDown
+			}
+			return nil
+		}
+		require.ErrorIs(t, m.DeleteAssignment(sys, "grant"), errAuditSinkDown)
+		requireGrantDenied(t, m, "tenant-1")
+
+		logger.onLog = nil
+		require.NoError(t, m.DeleteAssignment(sys, "grant"), "the delete must be possible again")
+		requireResolvedRecord(t, logger.events, action, AuditOutcomeSuccess)
+		assert.ErrorIs(t, m.DeleteAssignment(sys, "grant"), ErrAdminAssignmentNotFound)
 	})
 }
 
 // A tenant copy that cannot be removed fails the delete and names the
-// tenant, so the caller learns the revocation is incomplete.
+// tenant. The revocation is recorded and holds in that tenant all the same,
+// and the delete made again removes the copy.
 func TestDeleteAssignment_CopyFaults(t *testing.T) {
 	requireConflict := func(t *testing.T, err error) {
 		var qe *dberrors.QBError
@@ -229,11 +315,12 @@ func TestDeleteAssignment_CopyFaults(t *testing.T) {
 		{"version read error", func(f *assignmentStoreFault) { f.versionErr = errStoreDown }, requireStoreDown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m, _, storage := newFaultFixture(t)
+			m, logger, storage := newFaultFixture(t)
 			putAssignment(t, storage.tenantStoresAdminStorage, "tenant-1", "grant", []string{"tenant-1"})
 			tc.set(storage.fault("tenant-1"))
+			sys := tenantctx.WithSystem(context.Background())
 
-			err := m.DeleteAssignment(tenantctx.WithSystem(context.Background()), "grant")
+			err := m.DeleteAssignment(sys, "grant")
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "tenant-1")
 			tc.check(t, err)
@@ -241,8 +328,31 @@ func TestDeleteAssignment_CopyFaults(t *testing.T) {
 			kept, err := storage.tenantStoresAdminStorage.GetAssignment(tenantCtx("tenant-1"), "grant")
 			require.NoError(t, err, "the copy must still be in the tenant's store")
 			assert.True(t, kept.Active)
+			requireGrantDenied(t, m, "tenant-1")
+			_, err = m.GetAssignment(sys, "grant")
+			require.ErrorIs(t, err, ErrAdminAssignmentNotFound)
+			assert.Equal(t, []AuditOutcome{AuditOutcomePending, AuditOutcomeSuccess}, auditOutcomes(logger))
+
+			*storage.fault("tenant-1") = assignmentStoreFault{}
+			require.NoError(t, m.DeleteAssignment(sys, "grant"), "the delete must be possible again")
+			_, err = storage.tenantStoresAdminStorage.GetAssignment(tenantCtx("tenant-1"), "grant")
+			assert.True(t, dberrors.IsNotFound(err), "the copy must be gone, got %v", err)
+			requireGrantDenied(t, m, "tenant-1")
+			assert.Equal(t, []AuditOutcome{AuditOutcomePending, AuditOutcomeSuccess, AuditOutcomePending, AuditOutcomeSuccess}, auditOutcomes(logger))
+			assert.ErrorIs(t, m.DeleteAssignment(sys, "grant"), ErrAdminAssignmentNotFound)
 		})
 	}
+}
+
+// A delete of an assignment only a tenant's own store holds leaves nothing
+// there, not even a marker.
+func TestDeleteAssignment_TenantOwnGrantLeavesNoRecord(t *testing.T) {
+	m, logger, storage := newFaultFixture(t)
+	putAssignment(t, storage.tenantStoresAdminStorage, "tenant-1", "own", []string{"tenant-1"})
+	require.NoError(t, m.DeleteAssignment(tenantCtx("tenant-1"), "own"))
+	_, err := storage.tenantStoresAdminStorage.GetAssignment(tenantCtx("tenant-1"), "own")
+	assert.True(t, dberrors.IsNotFound(err), "got %v", err)
+	requireResolvedRecord(t, logger.events, "admin.assignment.delete", AuditOutcomeSuccess)
 }
 
 // A store that cannot be read is an error, never a missing assignment, an
@@ -295,14 +405,6 @@ func TestCheckPermission_UseRecordIsAdvisory(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, resp.Allowed, "reason: %s", resp.Reason)
 	}
-
-	t.Run("no conditional writes", func(t *testing.T) {
-		inner := NewMemoryAdminStorage()
-		storeGrant(t, inner, "grant", "tenant-1")
-		m, _ := newVersionedTestManager(t, struct{ AdminStorage }{inner})
-		check(t, m)
-		assert.Nil(t, storedGrant(t, inner, "grant").LastUsedAt)
-	})
 
 	t.Run("version read error", func(t *testing.T) {
 		m, _, storage := newFaultFixture(t)

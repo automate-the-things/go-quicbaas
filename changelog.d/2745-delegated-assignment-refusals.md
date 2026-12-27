@@ -34,3 +34,17 @@
   may see whenever one exists (#2745).
 - The REST role-assignment test binds the caller's tenant from its
   identity and covers a cross-tenant caller and a system caller (#2745).
+- Deleting an admin assignment leaves a revocation marker in the system
+  store, so no tenant's leftover copy grants again, one in a tenant the
+  assignment was moved from included. A delete whose cleanup or audit
+  outcome failed still revokes, and can be made again to finish (#2745).
+- An admin assignment update or delete is recorded in the audit log before
+  it takes effect, then with its outcome; one that cannot be recorded is
+  not made (#2745).
+- An admin assignment list applies its filters and pages to the
+  authoritative record of each assignment, so a revoked assignment is not
+  listed as active from a tenant's old copy (#2745).
+- The admin manager refuses to start on an assignment store without
+  conditional writes, which could keep a grant but not revoke it (#2745).
+- Changing the assignment an update returned no longer changes the grant
+  held by the in-memory assignment store (#2745).

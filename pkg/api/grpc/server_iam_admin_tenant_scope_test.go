@@ -205,13 +205,13 @@ func TestIAMServiceAdapter_EndImpersonationTenantScope(t *testing.T) {
 // with the write, not only in the handler before it (#2745).
 func TestIAMServiceAdapter_AdminAssignmentTenantScope(t *testing.T) {
 	writes := 0
-	// A deleted assignment is gone, as in a real store, so a read after
-	// the delete (the manager's look for a tenant copy) finds nothing.
-	deleted := map[string]bool{}
+	// A written assignment is read back as written, as in a real store: a
+	// delete's look for a tenant copy finds the revocation marker.
+	written := map[string]*iam.AdminAssignment{}
 	storage := &adapter91MockAdminStorage{
 		getAssignmentFunc: func(_ context.Context, id string) (*iam.AdminAssignment, error) {
-			if deleted[id] {
-				return nil, iam.ErrAdminAssignmentNotFound
+			if a, ok := written[id]; ok {
+				return a, nil
 			}
 			if id == "a1" {
 				return &iam.AdminAssignment{ID: id, UserID: 30001, AdminRole: iam.AdminRoleTenantAdmin, TenantIDs: []string{"t1"}}, nil
@@ -219,8 +219,8 @@ func TestIAMServiceAdapter_AdminAssignmentTenantScope(t *testing.T) {
 			return &iam.AdminAssignment{ID: id, UserID: 30002, AdminRole: iam.AdminRoleTenantAdmin, TenantIDs: []string{"t2"}}, nil
 		},
 		createAssignmentFunc: func(context.Context, *iam.AdminAssignment) error { writes++; return nil },
-		updateAssignmentFunc: func(context.Context, *iam.AdminAssignment) error { writes++; return nil },
-		deleteAssignmentFunc: func(_ context.Context, id string) error { writes++; deleted[id] = true; return nil },
+		updateAssignmentFunc: func(_ context.Context, a *iam.AdminAssignment) error { writes++; written[a.ID] = a; return nil },
+		deleteAssignmentFunc: func(context.Context, string) error { writes++; return nil },
 	}
 	adminMgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         storage,
@@ -260,7 +260,13 @@ func TestIAMServiceAdapter_AdminAssignmentTenantScope(t *testing.T) {
 	_, err = adapter.GetAdminAssignment(t2, "a2")
 	require.NoError(t, err)
 	require.NoError(t, adapter.DeleteAdminAssignment(t2, "a2"))
-	assert.Equal(t, 1, writes)
+	require.Len(t, written, 1, "the delete writes the caller's assignment alone")
+	require.Contains(t, written, "a2")
+	assert.NotNil(t, written["a2"].DeletedAt)
+	assert.False(t, written["a2"].DeletePending)
+	assert.Equal(t, 2, writes, "the marker and its settling")
+	_, err = adapter.GetAdminAssignment(t2, "a2")
+	assert.ErrorIs(t, err, iam.ErrAdminAssignmentNotFound)
 }
 
 // A tenant caller's listing pages the assignments wholly in its tenant, so an
