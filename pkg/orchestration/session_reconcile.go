@@ -710,15 +710,14 @@ func (s *agentServiceImpl) ConcludeSessionsForFleetNode(
 		return report, err
 	}
 	for _, record := range records {
-		// RESUMABLE IS EXCLUDED HERE ON PURPOSE, and the reason is the pin.
-		// Only a LOCAL persistent session is ever restored resumable
-		// (SessionRecord.Resumable requires BackendLocal), so the daemon it
-		// belongs to is this one — which is, by construction, still serving.
-		// An agent that left the fleet is some other daemon, and a resumable
-		// record that happens to carry its old pin has no process there to
-		// lose. The path that DOES end a resumable session is its job
-		// concluding; see sessionRecordUnfinished.
-		if !sessionRecordOpen(record) || !sessionPinnedToAgent(record, agent) {
+		// A LOCAL RESUMABLE SESSION IS EXCLUDED HERE ON PURPOSE, and the
+		// reason is the pin. The daemon it belongs to is this one — which is,
+		// by construction, still serving. An agent that left the fleet is some
+		// other daemon, and a local record that happens to carry its old pin
+		// has no process there to lose. The path that DOES end it is its job
+		// concluding; see sessionRecordUnfinished. A session that waits to be
+		// resumed on the departed node is different: nothing can resume it.
+		if !sessionRecordNeedsNode(record) || !sessionPinnedToAgent(record, agent) {
 			continue
 		}
 		report.Findings = append(report.Findings, s.conclude(ctx, record, ConcludedByFleetNodeGone, evidence))
@@ -744,6 +743,13 @@ func sessionPinnedToAgent(record *SessionRecord, agent *FleetNode) bool {
 func sessionRecordOpen(record *SessionRecord) bool {
 	return record != nil &&
 		(record.Status == SessionStateActive || record.Status == SessionStateIdle)
+}
+
+// sessionRecordNeedsNode reports whether a record depends on the node it is
+// pinned to: it claims a process there, or it waits to be resumed there.
+func sessionRecordNeedsNode(record *SessionRecord) bool {
+	return sessionRecordOpen(record) ||
+		(record != nil && !record.BackendLocal && record.Status == SessionStateResumable)
 }
 
 // sessionRecordUnfinished reports whether a record has any future left — which
@@ -848,11 +854,12 @@ func (s *agentServiceImpl) sweepVerdict(
 	if s.joblessIdle(record, idle, quietFor) {
 		return ConcludedBySessionIdle, joblessEvidence(idle, quietFor), true
 	}
-	// ONLY THE JOB MAY END A RESUMABLE SESSION. It has no process by design, so
-	// "the daemon holding it is gone" is not a fact about it, and silence is
-	// its normal condition rather than evidence of anything. Ending it on
-	// either would destroy a session an operator is deliberately keeping.
-	if !sessionRecordOpen(record) {
+	// ONLY THE JOB MAY END A LOCAL RESUMABLE SESSION. It has no process by
+	// design, so "the daemon holding it is gone" is not a fact about it, and
+	// silence is its normal condition rather than evidence of anything. Ending
+	// it on either would destroy a session an operator is deliberately
+	// keeping. One that waits for a fleet node ends when that node is gone.
+	if !sessionRecordNeedsNode(record) {
 		return "", "", false
 	}
 	if agent, gone := s.sessionHostGone(ctx, record); gone {

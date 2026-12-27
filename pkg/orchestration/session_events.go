@@ -68,6 +68,11 @@ const (
 	// appended to a session log. Payload carries the termination reason.
 	KindSessionClosed SessionEventKind = "session_closed"
 
+	// KindSessionProcessGone is a node's report that a session's process did
+	// not survive the node's restart. It travels on PushEvents and is never
+	// appended to a session's log.
+	KindSessionProcessGone SessionEventKind = "session_process_gone"
+
 	// KindSessionResumed records a daemon-side session reattach after a
 	// daemon or central restart.
 	KindSessionResumed SessionEventKind = "session_resumed"
@@ -245,6 +250,7 @@ type SessionEvent struct {
 	TurnStarted    *TurnStartedPayload     `json:"turn_started,omitempty"`
 	TurnCompleted  *TurnCompletedPayload   `json:"turn_completed,omitempty"`
 	TurnFailed     *TurnFailedPayload      `json:"turn_failed,omitempty"`
+	NodeRestart    *NodeRestartPayload     `json:"node_restart,omitempty"`
 }
 
 // PromptSubmittedPayload is the payload for KindPromptSubmitted.

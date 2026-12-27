@@ -590,6 +590,9 @@ func startEventForwarder(
 	}
 	forwarder.Start(ctx)
 	runtime.SetEventForwarder(forwarder)
+	// The sessions the restart took are reported beside the daemon: a control
+	// plane that is away delays the reports, not the node.
+	go runtime.ReportSessionsLostToRestart(ctx, forwarder)
 	logger.Infof("event forwarder started; ingest=%s", addr)
 	return nil
 }

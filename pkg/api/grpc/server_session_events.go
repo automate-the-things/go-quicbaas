@@ -119,6 +119,12 @@ func (s *OrchestratorServer) handlePushEvent(ctx context.Context, log orchestrat
 		event.Timestamp = time.Now().UTC()
 	}
 
+	// A node's report that a session did not survive its restart is a message
+	// to this server, not an entry of the session's log.
+	if event.Kind == orchestration.KindSessionProcessGone {
+		return s.handleNodeRestartReport(ctx, req, &event)
+	}
+
 	// Latest-sequence check up front so we can distinguish "already
 	// persisted" (idempotent re-send) from "gap" (sequence skip).
 	latest, latestErr := log.LatestSequence(ctx, req.TenantId, req.SessionId)
