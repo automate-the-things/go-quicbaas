@@ -20,7 +20,7 @@ These are flags of the root command and apply to every verb.
 | `--timeout` | `30s` | Command timeout |
 | `--tenant` | the system tenant | Tenant ID for multi-tenant operations |
 | `--tls` | `false` | Enable TLS |
-| `--tls-ca` | found in the data directory | TLS CA certificate file |
+| `--tls-ca` | `<data-dir>/certs/ca-chain.crt` when it exists | TLS CA certificate file |
 | `--tls-cert`, `--tls-key` | — | Client certificate and key, for mTLS |
 | `--config` | `$HOME/.quicbaas.yaml` | Config file |
 | `--data-dir` | `./data` | Data directory |
@@ -34,8 +34,8 @@ Flags of every `data` verb:
 |---|---|---|
 | `--output` | `table` | `json`, `yaml`, `table` or `raw` |
 | `--consistency` | `linearizable` | `strong`, `linearizable`, `eventual` or `local` (`local` and `stale` are read as `eventual`) |
-| `--max-retries` | `3` | Maximum retry attempts |
-| `--retry-backoff` | `100ms` | Initial retry backoff |
+| `--max-retries` | `3` | Accepted, but no `data` verb uses it |
+| `--retry-backoff` | `100ms` | Accepted, but no `data` verb uses it |
 
 A `<key>` that is a decimal number is the entity ID. Any other key is
 hashed (FNV-1a) to a numeric ID, so `get` must be given the same key
@@ -83,16 +83,17 @@ quicbaas data list user --cursor "<cursor from the previous page>"
 
 ### `data query <type>`
 
-Finds entities whose indexed field equals a value.
+Finds entities whose stored JSON has a top-level field equal to a value.
+It reads every entity of the type; no index has to exist.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--index` | — | Index field (required) |
+| `--index` | — | Name of the JSON field (required) |
 | `--value` | — | Value to match (required) |
-| `--limit` | `100` | Maximum results |
+| `--limit` | `100` | Must be given as `0`: the query service serves no paging, and every transport refuses another value |
 
 ```bash
-quicbaas data query user --index email --value "john@example.com"
+quicbaas data query user --index email --value "john@example.com" --limit 0
 ```
 
 `data query` uses the Query service, which the `rest`, `quic` and `mcp`
@@ -106,7 +107,7 @@ Builds a compare-and-swap transaction and sends it as one REST request.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--rest` | `https://localhost:8443` | REST address (URL or `host:port`). Also `QUICBAAS_CLIENT_TRANSACTION_REST` or the config key `client.transaction_rest`. |
-| `--tls` | `false` | Use `https` when `--rest` has no scheme |
+| `--tls` | `false` | Use `https` when `--rest` has no scheme. In this group it takes the place of the global `--tls`. |
 
 | Verb | Arguments | Effect |
 |---|---|---|
@@ -117,11 +118,12 @@ Builds a compare-and-swap transaction and sends it as one REST request.
 | `reset` | — | Clears the conditions and operations. |
 | `show` | — | Prints the conditions and operations. |
 
-The transaction is held in the memory of one `quicbaas` process and is
-cleared each time a `txn` command starts. Running `txn compare`, `txn
+The transaction is held in the memory of one `quicbaas` process, and each
+shell command is a new process that starts with none. Running `txn compare`, `txn
 success` and `txn execute` as separate shell commands therefore sends
 nothing: `execute` finds no operations. `execute` also posts to
 `/v1/transaction`, while the server serves the transaction route at
 `POST /api/v1/transaction`, and it sends no bearer token. To run a
-transaction, send `POST /api/v1/transaction` with the REST API or use the
-SDK's transaction client.
+transaction, send `POST /api/v1/transaction` with the REST API. The SDK's
+transaction client reaches the service only on the embedded transport (see
+[API](api.md#quicbaastransaction-sdk-package-sdkgoclienttransaction)).
