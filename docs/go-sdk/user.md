@@ -151,7 +151,7 @@ client, _ := quicbaas.NewClient("http://localhost:8080",
 )
 
 // Embedded (in-process, no network)
-client, _ := quicbaas.NewClient("", quicbaas.WithEmbedded(svc))
+client, _ := quicbaas.NewClient("embedded", quicbaas.WithEmbedded(svc))
 ```
 
 ## Services
