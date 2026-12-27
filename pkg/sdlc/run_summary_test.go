@@ -345,23 +345,6 @@ func TestSummarizeRun_MergeConflictCarriesExitCode(t *testing.T) {
 	}
 }
 
-func TestRunSummary_ProgramIsTheCommandsBaseName(t *testing.T) {
-	cases := map[string]string{
-		"make test":               "make",
-		"A=1 B=2 go test ./...":   "go",
-		"./scripts/check.sh --x":  "check.sh",
-		"/usr/bin/env FOO=1 make": "env",
-		"":                        "command",
-		"$(curl evil)":            "command",
-		"`id`":                    "command",
-	}
-	for command, want := range cases {
-		if got := checkProgram(command); got != want {
-			t.Errorf("checkProgram(%q) = %q, want %q", command, got, want)
-		}
-	}
-}
-
 func TestRunSummary_WithheldBytesIsTheMeasuredOutput(t *testing.T) {
 	failed := []orchestration.ValidationResult{{
 		Name: "make test", ExitCode: 2,

@@ -34,8 +34,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -245,29 +243,6 @@ var runStages = map[orchestration.JobState]ArtifactStage{
 // state that works on none.
 func stageOfState(state orchestration.JobState) ArtifactStage {
 	return runStages[state]
-}
-
-var (
-	// envAssignmentName is the name of a leading VAR=value token.
-	envAssignmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-	// programName is a base name a public text may carry.
-	programName = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
-)
-
-// checkProgram reduces a verification command to its program's base name,
-// or to "command" when that name is not a plain one.
-func checkProgram(command string) string {
-	for _, token := range strings.Fields(command) {
-		if name, _, ok := strings.Cut(token, "="); ok && envAssignmentName.MatchString(name) {
-			continue
-		}
-		if base := path.Base(token); programName.MatchString(base) {
-			return base
-		}
-		return "command"
-	}
-	return "command"
 }
 
 // Render renders the summary as the Markdown list an outcome comment quotes.
