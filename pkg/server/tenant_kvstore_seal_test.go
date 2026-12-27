@@ -29,12 +29,20 @@ import (
 // closed on test cleanup.
 func newSealedStandaloneServer(t *testing.T) *Server {
 	t.Helper()
+	return newSealedStandaloneServerWith(t, func(*config.Config) {})
+}
+
+// newSealedStandaloneServerWith is newSealedStandaloneServer with the
+// configuration changed by adjust before the node starts.
+func newSealedStandaloneServerWith(t *testing.T, adjust func(*config.Config)) *Server {
+	t.Helper()
 
 	cfg := &config.Config{}
 	cfg.Storage.Backend = config.StorageBackendMemory
 	cfg.Storage.DataDir = t.TempDir()
 	cfg.Seal.Enabled = true
 	cfg.Seal.Strategy = "passphrase"
+	adjust(cfg)
 
 	srv, err := NewServer(cfg, WithSealPassphrase([]byte("super-secret-passphrase")))
 	if err != nil {
