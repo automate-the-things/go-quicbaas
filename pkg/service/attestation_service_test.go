@@ -672,6 +672,77 @@ func TestNewRuntimeContainerAttestor_NilRuntime(t *testing.T) {
 	}
 }
 
+// attestRuntime is an attesting runtime that records the specifications it is
+// asked to attest and answers with a fixed error, or with evidence that
+// carries a nonce of its own.
+type attestRuntime struct {
+	orchestration.ContainerRuntime
+	specs []*orchestration.ContainerSpec
+	err   error
+}
+
+func (*attestRuntime) TrustCapabilities() orchestration.TrustCapabilities {
+	return orchestration.TrustCapabilities{}
+}
+
+func (r *attestRuntime) Attest(_ context.Context, spec *orchestration.ContainerSpec, id string) (*orchestration.ContainerAttestation, error) {
+	r.specs = append(r.specs, spec)
+	if r.err != nil {
+		return nil, r.err
+	}
+	return &orchestration.ContainerAttestation{
+		ContainerID: id,
+		Image:       spec.Image,
+		TrustLevel:  spec.TrustLevel,
+		Nonce:       []byte("runtime-nonce"),
+	}, nil
+}
+
+// TestRuntimeContainerAttestor_Nonce pins that a request naming a nonce is
+// refused as not supported before the runtime is asked, because the runtime
+// makes its own, and that a request without one is attested as before.
+func TestRuntimeContainerAttestor_Nonce(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		nonce   []byte
+		refused bool
+	}{
+		{name: "NoNonce", nonce: nil},
+		{name: "EmptyNonce", nonce: []byte{}},
+		{name: "CallerNonce", nonce: []byte("caller-nonce"), refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &attestRuntime{}
+			svc := NewAttestationService(nil, NewRuntimeContainerAttestor(rt))
+			resp, err := svc.AttestContainer(t.Context(), &AttestContainerRequest{
+				ContainerID: "container-1", Image: "alpine@" + imageTestDigest, Nonce: tc.nonce,
+			})
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("AttestContainer: %v", err)
+				}
+				if string(resp.Nonce) != "runtime-nonce" {
+					t.Errorf("nonce = %q, want the runtime's own", resp.Nonce)
+				}
+				if len(rt.specs) != 1 {
+					t.Errorf("runtime was asked %d times, want 1", len(rt.specs))
+				}
+				return
+			}
+			if !stderrors.Is(err, ErrAttestationNonceUnsupported) {
+				t.Fatalf("error %v is not ErrAttestationNonceUnsupported (response %+v)", err, resp)
+			}
+			var qbErr *errors.QBError
+			if !stderrors.As(err, &qbErr) || qbErr.Code != errors.ErrUnimplemented {
+				t.Errorf("error %v does not carry ErrUnimplemented", err)
+			}
+			if len(rt.specs) != 0 {
+				t.Errorf("runtime was asked %d times, want 0", len(rt.specs))
+			}
+		})
+	}
+}
+
 func TestSignatureAlgorithmIndex(t *testing.T) {
 	// The index is derived from x509's own String method, so every entry
 	// must round-trip. A drift here would silently reject a valid
