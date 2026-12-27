@@ -20,8 +20,8 @@ package sdlc
 // against the WORKER and is gated on ReviewPolicy.RequireIndependentReviewer.
 // This one is unconditional: the family is configured to refuse review
 // (sdlc.inference.families[].refuses_review) because it writes this fleet's
-// code, and no policy setting admits it as a judge of its own family's work
-// (owner ruling 2026-09-13). A binding that names one is refused before a model is spent.
+// code, and no policy setting admits it as a judge of its own family's work. A
+// binding that names one is refused before a model is spent.
 type ReviewerFamilyRefusedError struct {
 	ProjectID string
 	Agent     string

@@ -766,10 +766,9 @@ func pushArgv(container *fakeContainer) [][]string {
 	return pushes
 }
 
-// TestPublisher_EveryPushIsAPlainPush is the owner's ruling (2026-09-04,
-// handbook version-control §5b) held on the argv itself: no publication ever
-// forces, leased or not, whether it is the final publication, a mid-attempt
-// one or the direct-push carve-out.
+// TestPublisher_EveryPushIsAPlainPush holds the plain-push rule on the argv
+// itself: no publication ever forces, leased or not, whether it is the final
+// publication, a mid-attempt one or the direct-push carve-out.
 func TestPublisher_EveryPushIsAPlainPush(t *testing.T) {
 	carveOut := testPublishPlan()
 	carveOut.RemoteBranch = "main"

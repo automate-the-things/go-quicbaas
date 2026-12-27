@@ -505,10 +505,10 @@ func (c *AdmissionController) countFleetInflight(ctx context.Context, now time.T
 	for _, lease := range held {
 		// THROUGH ClaimsWorker, NOT CountsAgainstBudget. The fleet's slots are
 		// containers, and a triage or review job runs one for its whole life
-		// even though it is off the PROJECT budget (owner ruling, 2026-09-25).
-		// fleetCapacityJobLeaseStore counts through the same predicate, so the
-		// plan and the last-ditch check cannot divide the fleet by different
-		// counts; a dormant job, which runs nothing, is off both.
+		// even though it is off the PROJECT budget. fleetCapacityJobLeaseStore counts
+		// through the same predicate, so the plan and the last-ditch check cannot
+		// divide the fleet by different counts; a dormant job, which runs nothing, is
+		// off both.
 		if lease.ClaimsWorker(now, c.ttl) {
 			live++
 		}
