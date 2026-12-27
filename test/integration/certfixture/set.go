@@ -29,6 +29,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/certfixture/dekkeys"
 )
 
 // Topology declares the identities a harness needs certificates for.
@@ -50,6 +52,11 @@ type Topology struct {
 
 	// Clients are the client credentials the suite authenticates with.
 	Clients []ClientFixture `json:"clients,omitempty"`
+
+	// DEKTenants are the tenants that get a key file in DEKKeyDir, which
+	// their data-encryption keyring wraps its keys with. A tenant not listed
+	// has no key file, so its keyring creates no key.
+	DEKTenants []string `json:"dek_tenants,omitempty"`
 }
 
 // LoadTopology reads a topology declaration from path.
@@ -92,13 +99,18 @@ func (t *Topology) Validate() error {
 			return ErrNoTrustDomain
 		}
 	}
+	for _, tenant := range t.DEKTenants {
+		if tenant == "" || tenant == "." || tenant == ".." || strings.ContainsAny(tenant, `/\`) {
+			return ErrBadDEKTenant
+		}
+	}
 	return nil
 }
 
 // Files returns every path a complete generation writes into dir, in a stable
 // order.
 func (t *Topology) Files(dir string) []string {
-	files := make([]string, 0, 1+2*(len(t.Nodes)+len(t.Clients)))
+	files := make([]string, 0, 1+2*(len(t.Nodes)+len(t.Clients))+len(t.DEKTenants))
 	files = append(files, CACertPath(dir))
 	for _, node := range t.Nodes {
 		files = append(files, filepath.Join(dir, node.File+".crt"), filepath.Join(dir, node.File+".key"))
@@ -106,8 +118,15 @@ func (t *Topology) Files(dir string) []string {
 	for _, client := range t.Clients {
 		files = append(files, filepath.Join(dir, client.File+".crt"), filepath.Join(dir, client.File+".key"))
 	}
+	for _, tenant := range t.DEKTenants {
+		files = append(files, filepath.Join(DEKKeyDir(dir), tenant))
+	}
 	return files
 }
+
+// DEKKeyDir returns the tenant key directory inside a fixture directory: the
+// value of storage.dek_key_dir on every node that mounts the fixtures.
+func DEKKeyDir(dir string) string { return filepath.Join(dir, "dek") }
 
 // CACertPath returns the trust anchor's path inside a fixture directory. Every
 // node's tls_ca_file and every client's RootCAs points here.
@@ -185,6 +204,9 @@ func Write(ctx context.Context, dir string, topo *Topology) error {
 		}
 	}
 
+	if err := dekkeys.Write(DEKKeyDir(dir), topo.DEKTenants...); err != nil {
+		return &FileError{Op: "write tenant keys", Path: DEKKeyDir(dir), Cause: err}
+	}
 	return nil
 }
 

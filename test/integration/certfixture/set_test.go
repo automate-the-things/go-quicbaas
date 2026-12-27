@@ -14,6 +14,7 @@
 package certfixture
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -22,6 +23,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/certfixture/dekkeys"
 )
 
 // twoNodeTopology is a minimal but realistic declaration: two serving
@@ -37,6 +40,7 @@ func twoNodeTopology() *Topology {
 		Clients: []ClientFixture{
 			{File: "admin", CommonName: "admin", Email: "admin@certfixture.test", TenantID: "system"},
 		},
+		DEKTenants: []string{"acme"},
 	}
 }
 
@@ -310,6 +314,22 @@ func TestTopologyValidate(t *testing.T) {
 			},
 			want: ErrNoTrustDomain,
 		},
+		{
+			name: "DEK tenant that is a path",
+			topo: Topology{
+				Nodes:      []ServerFixture{{File: "node1", CommonName: "test-node1"}},
+				DEKTenants: []string{"../acme"},
+			},
+			want: ErrBadDEKTenant,
+		},
+		{
+			name: "DEK tenant with no name",
+			topo: Topology{
+				Nodes:      []ServerFixture{{File: "node1", CommonName: "test-node1"}},
+				DEKTenants: []string{""},
+			},
+			want: ErrBadDEKTenant,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -330,6 +350,7 @@ func TestTopologyFiles(t *testing.T) {
 		"/certs/node1.crt", "/certs/node1.key",
 		"/certs/node2.crt", "/certs/node2.key",
 		"/certs/admin.crt", "/certs/admin.key",
+		"/certs/dek/acme",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Files = %v, want %v", got, want)
@@ -338,6 +359,41 @@ func TestTopologyFiles(t *testing.T) {
 		if got[i] != filepath.FromSlash(want[i]) {
 			t.Fatalf("Files = %v, want %v", got, want)
 		}
+	}
+}
+
+// A tenant key file is 32 bytes, readable by its owner only, and kept by a
+// second Ensure: a new key would leave the tenant's keyring unreadable.
+func TestWrite_TenantKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	topo := twoNodeTopology()
+	if err := Ensure(context.Background(), dir, topo); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	path := filepath.Join(DEKKeyDir(dir), "acme")
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read key file: %v", err)
+	}
+	if len(first) != dekkeys.Length {
+		t.Fatalf("key file is %d bytes, want %d", len(first), dekkeys.Length)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat key file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("key file mode = %o, want 600", info.Mode().Perm())
+	}
+	if err := Ensure(context.Background(), dir, topo); err != nil {
+		t.Fatalf("second Ensure: %v", err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read key file again: %v", err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatal("a second Ensure replaced the tenant key")
 	}
 }
 
