@@ -1,25 +1,23 @@
 # Observability — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Feature folder: `docs/observability/`.
 
 **No dedicated command group.** There is no `quicbaas health`, no
-`quicbaas metrics` and no `quicbaas logs` verb — the root command list
-(`cmd/quicbaas/main.go:181-246`) has none of them.
+`quicbaas metrics` and no `quicbaas logs` verb.
 
 Observability surfaces at the CLI in two other shapes.
 
 ## Root persistent flags that control logging
 
-Declared at `cmd/quicbaas/main.go:161-162`, so they apply to every command:
+Declared on the root command, so they apply to every command:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--log-level` | string | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `panic` |
 | `--log-file` | string | none | Path to append to; default is stderr for `quicbaas`, stdout for `quicbaasd` |
 
-`quicbaasd` carries the same two flags (`cmd/quicbaasd/main.go:196-197`), and
-its `--log-file` doc note is worth repeating: it *appends*, so you can
+`quicbaasd` carries the same two flags. The log file is appended to, so you can
 `tail -f` it.
 
 ```bash
@@ -29,6 +27,8 @@ quicbaasd start --log-level debug --log-file /var/log/quicbaas/quicbaasd.log
 
 ## Root persistent flags that control tracing
 
+These flags are on `quicbaas` only.
+
 Tracing needs the `otel` build tag; a binary without it compiles
 `cmd/quicbaas/tracing_no_otel.go`, a no-op that ignores these settings. Each
 setting is read through viper, so a flag beats its environment variable, which
@@ -37,7 +37,7 @@ beats the config-file key, which beats the default:
 | Flag | Environment | Config key | Default |
 |---|---|---|---|
 | `--tracing-enabled` | `QUICBAAS_TRACING_ENABLED` | `tracing.enabled` | `false` |
-| `--tracing-exporter` | `QUICBAAS_TRACING_EXPORTER` | `tracing.exporter` | `stdout` (or `otlpgrpc`) |
+| `--tracing-exporter` | `QUICBAAS_TRACING_EXPORTER` | `tracing.exporter` | `stdout`; the other value is `otlpgrpc` |
 | `--otlp-endpoint` | `QUICBAAS_OTLP_ENDPOINT` | `tracing.otlp_endpoint` | `localhost:4317` |
 | `--tracing-service-name` | `QUICBAAS_TRACING_SERVICE_NAME` | `tracing.service_name` | `quicbaas` |
 
@@ -48,15 +48,16 @@ quicbaas --tracing-enabled --tracing-exporter otlpgrpc \
 
 ## Reading health from the command line
 
-Use `curl` against the unauthenticated probes:
+Use `curl` against the unauthenticated probes on the REST port (default
+`8443`):
 
 ```bash
-curl -fsS https://quicbaas.example.com:18080/api/v1/health
-curl -fsS https://quicbaas.example.com:18080/api/v1/health/live
-curl -fsS https://quicbaas.example.com:18080/api/v1/health/ready
+curl -fsS https://quicbaas.example.com:8443/api/v1/health
+curl -fsS https://quicbaas.example.com:8443/api/v1/health/live
+curl -fsS https://quicbaas.example.com:8443/api/v1/health/ready
 ```
 
-`-f` makes `curl` exit non-zero on a non-2xx, which is what a supervisor script
+`-f` makes `curl` exit non-zero on a status of 400 or above, which is what a supervisor script
 wants. Do not use liveness where you mean readiness: a sealed or bootstrapping
 server is **live and not ready**, and probing the wrong one restarts a process
 that was about to come up.
