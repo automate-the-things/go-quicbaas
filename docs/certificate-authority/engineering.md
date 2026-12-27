@@ -41,16 +41,6 @@ When FIPS mode is enabled (`security.fips_mode: true`), QuicBaaS restricts to FI
 - `TLS_AES_256_GCM_SHA384`
 - `TLS_CHACHA20_POLY1305_SHA256`
 
-**TLS 1.2 Cipher Suites (ECDHE preferred):**
-- `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`
-- `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`
-- `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`
-- `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`
-
-**TLS 1.2 Cipher Suites (RSA key exchange):**
-- `TLS_RSA_WITH_AES_128_GCM_SHA256`
-- `TLS_RSA_WITH_AES_256_GCM_SHA384`
-
 ## Certificates
 
 QuicBaaS does not implement a CA. Certificate issuance, profiles, key types,
@@ -59,6 +49,13 @@ key usages and SAN rules are go-xkms's and are documented once there:
 - [Certificate Authority — Engineering](../../../go-xkms/docs/certificate-authority/engineering.md)
 - [Certificate types](../../../go-xkms/docs/ca/certificate-types.md)
 - [CA configuration](../../../go-xkms/docs/ca/configuration.md)
+
+The usage of an issue request names a go-xkms profile and adds none:
+`client` is the `client` profile, `server` the `server` profile, and `both`
+the `tls-peer` profile (server and client authentication). `both` never
+issues a server-only certificate. Where the pinned go-xkms release does not
+carry `tls-peer`, `both` is refused with a typed error until the pin does.
+An unknown usage is refused; it does not fall back to `server`.
 
 Who creates a private key, and where, is QuicBaaS's own rule:
 [key-custody.md](key-custody.md).
@@ -181,14 +178,6 @@ raft:
     cert_file: "/etc/quicbaas/certs/raft-node1.crt"
     key_file: "/etc/quicbaas/certs/raft-node1.key"
     ca_file: "/etc/quicbaas/certs/ca.crt"
-    min_version: "1.3"
-
-    # Optional: Restrict cipher suites
-    cipher_suites:
-      - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-      - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-      - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
-      - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
 ```
 
 **Certificate SANs for Raft nodes:**

@@ -75,7 +75,7 @@ type APIInferenceBackend interface {
 
 // Example future adapter file — DO NOT uncomment, this is documentation only.
 //
-//   // pkg/orchestration/inference/anthropic.go
+//   // pkg/inference/anthropic.go
 //   //
 //   //   package inference
 //   //

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -176,7 +177,7 @@ func TestRemoteResolver_TheEmbeddedAgentIsMeasuredByThisHost(t *testing.T) {
 		t.Fatalf("chooseDaemon without a sampler = (%v, %+v), want the unmeasured embedded agent refused", got, refusals)
 	}
 
-	pool.embeddedMetrics = func(context.Context) *orchestration.HostMetrics {
+	pool.embeddedMetrics = func(context.Context) *fleetregistry.HostMetrics {
 		return roomyHostMetrics(placementClock)
 	}
 	regs = pool.measureEmbedded(ctx, []*orchestration.FleetNode{embedded, nil})

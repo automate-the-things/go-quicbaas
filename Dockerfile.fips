@@ -114,6 +114,6 @@ CMD ["--config", "/data/config.yaml"]
 LABEL org.opencontainers.image.title="QuicBaaS FIPS" \
       org.opencontainers.image.description="QuicBaaS. Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode." \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       security.fips.enabled="true" \
       security.fips.module="go-crypto-fips140"

@@ -17,6 +17,7 @@ This page states what `bootstrap.seed` and `bootstrap.seed_trust` are in the one
 ## The two keys in the one system
 - Both are node keys: scope `node`, apply `restart`. They are read on every start from the file, the environment (`QUICBAAS_BOOTSTRAP_SEED`, `QUICBAAS_BOOTSTRAP_SEED_TRUST` in quicbaasd) and their generated flags, in the one order: flag, environment, file, default. Neither has a default.
 - Neither is ever stored. The pin is what a node trusts before a store exists.
+- The pinned seed key is go-qrdb's setting `bootstrap.seed_trust` (go-qrdb `service-principals`): one public key, or two for a hybrid seed, one for each signature of its scheme. go-quicbaas declares the key of that name only until the go-qrdb release it takes has it; from then on it is a lower layer's key ([3854.md](3854.md)): it leaves `Config`, the file keeps the name, and go-qrdb validates the value. `bootstrap.seed` stays go-quicbaas's.
 - Presence: a present key, null or blank included, is validated the same way whichever source supplied it. An absent key is no seed and no pin. An empty environment variable is no value.
 - Validation is `seedguard.Validate`, called from the struct's `Validate`: a blank seed, a seed without a pin, and a pin that is not exactly one PEM `PUBLIC KEY` block are each a typed error, reported with every other configuration error.
 - A host supplies the two keys through the same three sources under its own prefix. `Loader`'s host layers (`GetViper().Set`, `MergeConfigMap`, `MergeConfig`, `ReadConfig`) and `SaveToFile` go with `Loader`.

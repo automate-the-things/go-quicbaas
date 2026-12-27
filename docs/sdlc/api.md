@@ -194,8 +194,25 @@ example `hooks.lint[0]`. A bind replaces the whole record, so a bind without
 the four unset still binds, and its conformance report carries one
 `hooks_unset` finding that names each unset setting.
 
-The settings are stored and reported, **not yet enforced**: nothing runs a
-hook command or locks a test.
+The daemon enforces the settings on every attempt, after the worker's turn and
+before review. An unset field runs nothing.
+
+- `format` runs first, in a throwaway worktree of the work. The work is sent
+  back when a command fails or changes a file. Nothing the commands change is
+  committed.
+- `lint` runs next, where the `verification` commands run. The work is sent
+  back when a command fails.
+- `bug_labels` are matched on the task's own issue, read from the forge,
+  without regard to case. The labels of other issues in a cluster do not count.
+- `test_paths` are locked when that issue carries one of the `bug_labels`: work
+  that changes, deletes or renames away a file the base branch holds there is
+  sent back, and a new test file passes. An entry ending in `/` covers
+  everything under it; any other entry is one exact path. There are no
+  wildcards. With `bug_labels` or `test_paths` unset, no test is locked.
+
+Every `format` and `lint` command must be in the operator's allowlist,
+`orchestration.verification_commands`. A bind is not refused for one that is
+missing, but the task is parked before a worker starts.
 
 #### `/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer`
 
