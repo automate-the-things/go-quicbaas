@@ -256,6 +256,9 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	if err := checkRaftTLSPaths(&cfg.Raft); err != nil {
 		return nil, err
 	}
+	if err := checkNoEffectKeys(cfg); err != nil {
+		return nil, err
+	}
 	qcfg.Raft.RaftAddress = cfg.Raft.RaftAddress
 	// The bind address comes from configuration: raft.listen_address when any
 	// layer set it, otherwise raft.listen_host on the advertised port.

@@ -1,3 +1,9 @@
+### Changed
+
+- A cluster node does not start when a `raft` key that has no effect is set to
+  something other than its default; the error names the keys. They are listed
+  in `docs/cluster/user.md` under "Keys without effect" (#1649).
+
 ### Fixed
 
 - A cluster node takes `raft.snapshot_entries`, `raft.compaction_overhead` and

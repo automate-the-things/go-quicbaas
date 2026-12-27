@@ -201,7 +201,6 @@ func (g *ConfigGenerator) generateYAMLContent(node *NodeInstance) string {
 	// itself from the cluster this file was generated for.
 	sb.WriteString(fmt.Sprintf("  deployment_id: %d\n", devclusterDeploymentID))
 	sb.WriteString(fmt.Sprintf("  enable_bootstrap: %t\n", node.Config != nil && node.Config.Raft.EnableBootstrap))
-	sb.WriteString(fmt.Sprintf("  min_nodes: %d\n", g.manager.cfg.NodeCount))
 	sb.WriteString("\n")
 
 	// Storage section.

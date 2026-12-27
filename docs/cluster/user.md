@@ -91,6 +91,25 @@ node does not start, and the error names the keys that are missing.
 | `raft.compaction_overhead` | log entries kept after a snapshot, from which a follower that is behind catches up | 5000 |
 | `raft.max_in_mem_log_size` | bytes of log one shard may hold in memory | 67108864 (64 MiB) |
 
+### Keys without effect
+
+The node has no setting for the keys below. A cluster node with one of them set
+to something other than its default does not start, and the error names every
+such key; remove them from the configuration.
+
+- Timing: `raft.election_rtt`, `raft.heartbeat_rtt`, `raft.rtt_millisecond`,
+  `raft.request_timeout`, `raft.bootstrap_timeout`, `raft.leader_wait_timeout`,
+  `raft.join_timeout`
+- Queues and bandwidth: `raft.max_send_queue_size`,
+  `raft.max_receive_queue_size`, `raft.max_snapshot_send_bps`,
+  `raft.max_snapshot_recv_bps`
+- Writes: `raft.write_mode`, `raft.batch_max_size`,
+  `raft.batch_flush_interval`, `raft.notify_commit`
+- Others: `raft.mutual_tls` (a multi-node Raft transport always uses mutual
+  TLS), `raft.enable_metrics`, `raft.min_nodes`
+
+`raft.enable_bootstrap` has no effect either, but is accepted with any value.
+
 For application-level **service** membership (instances of a named service
 joining and leaving at runtime), use the QuicBaaS [service registry](../service-registry/user.md),
 which is lease-based: each instance holds a lease and is removed automatically
