@@ -136,9 +136,11 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 	}
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
 	scopedWrappingKeyID := tenantScopedKeyID(tenantID, req.WrappingKeyID)
-	if err := refusePolicySigningKey(scopedKeyID, "kms.ExportKey"); err != nil {
-		k.logAuditExport(ctx, req.KeyID, "", req.WrappingKeyID, req.WrappingAlgorithm, false)
-		return nil, err
+	for _, id := range []string{scopedKeyID, scopedWrappingKeyID} {
+		if err := refusePolicySigningKey(id, "kms.ExportKey"); err != nil {
+			k.logAuditExport(ctx, req.KeyID, "", req.WrappingKeyID, req.WrappingAlgorithm, false)
+			return nil, err
+		}
 	}
 
 	// Get source key metadata to verify it exists and is exportable
@@ -314,9 +316,11 @@ func (k *kmsServiceImpl) UnwrapKey(ctx context.Context, req *UnwrapKeyRequest) (
 	}
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
 	scopedWrappingKeyID := tenantScopedKeyID(tenantID, req.WrappingKeyID)
-	if err := refusePolicySigningKey(scopedKeyID, "kms.UnwrapKey"); err != nil {
-		k.logAuditImport(ctx, req.KeyID, req.Name, req.Algorithm, false)
-		return nil, err
+	for _, id := range []string{scopedKeyID, scopedWrappingKeyID} {
+		if err := refusePolicySigningKey(id, "kms.UnwrapKey"); err != nil {
+			k.logAuditImport(ctx, req.KeyID, req.Name, req.Algorithm, false)
+			return nil, err
+		}
 	}
 
 	// Check if target key ID already exists

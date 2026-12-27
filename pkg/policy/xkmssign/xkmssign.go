@@ -53,16 +53,35 @@ func DefaultKeyFor(tenant string) string {
 }
 
 // IsSigningKey reports whether keyID, a full KMS key ID, is the
-// policy-signing key of some tenant, in any generation. The policy document
+// policy-signing key of some tenant, in any generation: under DefaultKeyFor,
+// or under the bare KeyName that Verify also accepts. A generation is named
+// <id>#v<n> in an envelope and <id>_v<n> in the KMS. The policy document
 // service signs with it; the key and crypto services refuse it by name.
 func IsSigningKey(keyID string) bool {
 	keyID, _, _ = strings.Cut(keyID, "#")
+	if isSigningKeyID(keyID) {
+		return true
+	}
+	i := strings.LastIndex(keyID, kmsVersionSeparator)
+	if i < 0 {
+		return false
+	}
+	n, err := strconv.ParseUint(keyID[i+len(kmsVersionSeparator):], 10, 64)
+	return err == nil && n >= 2 && isSigningKeyID(keyID[:i])
+}
+
+// kmsVersionSeparator separates a key ID from its generation in the ID the
+// KMS stores a rotated generation under.
+const kmsVersionSeparator = "_v"
+
+// isSigningKeyID is IsSigningKey for a key ID that names no generation.
+func isSigningKeyID(keyID string) bool {
 	if rest, ok := strings.CutPrefix(keyID, "tenant/"); ok {
 		tenant, name, found := strings.Cut(rest, "/")
 		return found && name == KeyName(tenant)
 	}
 	tenant, ok := strings.CutPrefix(keyID, KeyName(""))
-	return ok && qrdbsdk.IsSystemTenant(tenant)
+	return ok && tenant != ""
 }
 
 // VersionedKeyOps is KeyOps that also signs and verifies with a specific
