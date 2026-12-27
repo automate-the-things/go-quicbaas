@@ -145,13 +145,15 @@ iam_files() {
 			session_test.go
 		;;
 	iam-2)
-		echo admin_test.go app_test.go audit_test.go \
-			auth_cluster_test.go auth_views_a_test.go \
+		echo admin_test.go app_policy_auditor_test.go app_test.go \
+			audit_test.go auth_cluster_test.go \
+			auth_tenant_reader_test.go auth_views_a_test.go \
 			auth_views_d_test.go auth_views_e_test.go \
 			auth_views_r_test.go auth_views_s_test.go \
 			daemon_rest_guard_test.go gdpr_by_id_tenant_test.go \
 			gdpr_test.go grpc_unmapped_test.go iam_test.go \
-			multiprotocol_test.go oidc_test.go session_guard_test.go \
+			multiprotocol_mfa_self_test.go multiprotocol_test.go \
+			oidc_test.go session_guard_test.go \
 			shared_tenant_test.go tenant_provision_test.go \
 			tenant_test.go
 		;;
