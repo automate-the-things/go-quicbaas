@@ -63,8 +63,9 @@ matching the filter.
 
 `POST /api/v1/fleet?tenant_id=acme`, body `RegisterFleetNodeRequest`:
 `tenant_id`, `name`, `host`, `backend`, `model`, `node_type`, `capabilities`,
-`work_dir`, `metadata`. `name`, `host` and `node_type` are required. The
-response is `201 Created` with the node record.
+`work_dir`, `metadata`. `name`, `host` and `node_type` are required, and a
+`tenant_id` in the body wins over the query's. The response is `201 Created`
+with the node record under `node`.
 
 ### Node status
 
@@ -81,10 +82,12 @@ answers 404. There is no gRPC RPC and no CLI verb.
 ### Heartbeat
 
 `POST /api/v1/fleet/{nodeID}/heartbeat?tenant_id=acme`. The body is optional:
-an empty body is a valid bare heartbeat (cap 64 KiB). When present it carries
-`bind_addr`, `active_sessions`, `sandbox_policy`, the served `backends`,
-`host_metrics` ([user.md](user.md#host-metrics-and-fleet-health)) and device
-telemetry (NVIDIA GPU, Intel NPU, RAPL package power). Served backends
+an empty body is a valid bare heartbeat (cap 64 KiB), and a malformed one
+answers 400. The server reads `bind_addr`, `sandbox_policy`,
+`has_container_runtime`, the served `backends`, `max_concurrent_jobs`,
+`signing_agents`, `signing_relay`, `images`, `host_metrics`
+([user.md](user.md#host-metrics-and-fleet-health)) and `devices` (NVIDIA GPU,
+Intel NPU, RAPL package power), and ignores any other field. Served backends
 let the record be corrected after registration. Response:
 
 ```json
@@ -104,7 +107,7 @@ the certificate's subject `OU`, and the body's `tenant_id` must equal it.
 | Status | Error | Cause |
 |---|---|---|
 | 201 | | Enrolled |
-| 400 | `invalid_request` | Malformed body or no `tenant_id` |
+| 400 | `invalid_request` | Malformed or oversized body, no `tenant_id`, or a certificate identity IAM does not accept |
 | 401 | `invalid_client` | No client certificate, or one without the ClientAuth and ServerAuth EKUs, without its own CN as a verified name, or without a tenant in the `OU` |
 | 403 | `tenant_mismatch` | The body's tenant differs from the certificate's `OU`, or the tenant SPIFFE SAN is missing or names another tenant |
 | 403 | `agent_disabled` | An administrator disabled the node |
@@ -112,7 +115,7 @@ the certificate's subject `OU`, and the body's `tenant_id` must equal it.
 | 409 | `agent_name_conflict` | The certificate names the control plane, or a name another node of the tenant holds |
 | 422 | `agent_address_unreachable`, `agent_address_loopback_in_cluster` | The control plane cannot dial the address ([user.md](user.md#the-address-the-control-plane-dials)) |
 | 500 | `server_error` | The identity or its grant could not be stored |
-| 503 | `server_error`, `temporarily_unavailable` | The names could not be reserved, or the credentials could not be read or the node not recorded; the second is retryable and carries `Retry-After: 5` |
+| 503 | `server_error`, `temporarily_unavailable` | `server_error`: the names could not be reserved. `temporarily_unavailable`, with `Retry-After: 5`: another enrollment of the node is in progress, its current credentials could not be read, or the node could not be recorded |
 
 Response fields: `client_id`, `client_secret` (plaintext, returned only
 here), `agent_id`, `service_account_id`, `role`, `scopes`, `event_ingest_addr`
