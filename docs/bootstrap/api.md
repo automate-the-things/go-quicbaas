@@ -4,18 +4,19 @@
 
 ## Ceremony
 
-| Capability | REST | gRPC | QUIC | MCP | Unix socket | Embedded SDK | Permission |
-|---|---|---|---|---|---|---|---|
-| Status | `GET /api/v1/init/status` | `CeremonyStatus` | MISSING | `qrdb_ceremony_status` | gRPC over the socket | `Security().Ceremony()` | `ceremony:status` |
-| List officers | `GET /api/v1/init/officers` | `CeremonyListOfficers` | MISSING | `quicbaas_ceremony_list_officers` | gRPC over the socket | `Security().Ceremony()` | `ceremony:status` |
-| Initialize | `POST /api/v1/init/initialize` | `CeremonyInitialize` | MISSING | `qrdb_ceremony_initialize` | gRPC over the socket | `Security().Ceremony()` | `ceremony:initialize` |
-| Claim a certificate | `POST /api/v1/init/claim-cert/begin`, `/complete` | `CeremonyClaimCertBegin`, `CeremonyClaimCertComplete` | MISSING | `qrdb_ceremony_claim_cert_begin`, `_complete` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_cert` |
-| Begin a share claim | `POST /api/v1/init/officer-share/begin` | `CeremonyBeginClaimShare` | MISSING | `qrdb_ceremony_begin_claim_share` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_share_begin` |
-| Complete a share claim | `POST /api/v1/init/officer-share/complete` | `CeremonyCompleteClaimShare` | MISSING | `qrdb_ceremony_complete_claim_share` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_share_complete` |
-| Sign a CSR | `POST /api/v1/init/sign-csr` | `CeremonySignCSR` | MISSING | `qrdb_ceremony_sign_csr` | gRPC over the socket | `Security().Ceremony()` | `ceremony:sign_csr` |
-| Enroll an external officer | `POST /api/v1/init/enroll-external-officer` | `CeremonyEnrollExternalOfficer` | MISSING | `qrdb_ceremony_enroll_external_officer` | gRPC over the socket | `Security().Ceremony()` | `ceremony:enroll_custodian` |
+| Capability | REST | gRPC | MCP | Unix socket | Embedded SDK | Permission |
+|---|---|---|---|---|---|---|
+| Status | `GET /api/v1/init/status` | `CeremonyStatus` | `qrdb_ceremony_status` | gRPC over the socket | `Security().Ceremony()` | `ceremony:status` |
+| List officers | `GET /api/v1/init/officers` | `CeremonyListOfficers` | `quicbaas_ceremony_list_officers` | gRPC over the socket | `Security().Ceremony()` | `ceremony:status` |
+| Initialize | `POST /api/v1/init/initialize` | `CeremonyInitialize` | `qrdb_ceremony_initialize` | gRPC over the socket | `Security().Ceremony()` | `ceremony:initialize` |
+| Claim a certificate | `POST /api/v1/init/claim-cert/begin`, `/complete` | `CeremonyClaimCertBegin`, `CeremonyClaimCertComplete` | `qrdb_ceremony_claim_cert_begin`, `_complete` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_cert` |
+| Begin a share claim | `POST /api/v1/init/officer-share/begin` | `CeremonyBeginClaimShare` | `qrdb_ceremony_begin_claim_share` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_share_begin` |
+| Complete a share claim | `POST /api/v1/init/officer-share/complete` | `CeremonyCompleteClaimShare` | `qrdb_ceremony_complete_claim_share` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_share_complete` |
+| Sign a CSR | `POST /api/v1/init/sign-csr` | `CeremonySignCSR` | `qrdb_ceremony_sign_csr` | gRPC over the socket | `Security().Ceremony()` | `ceremony:sign_csr` |
+| Enroll an external officer | `POST /api/v1/init/enroll-external-officer` | `CeremonyEnrollExternalOfficer` | `qrdb_ceremony_enroll_external_officer` | gRPC over the socket | `Security().Ceremony()` | `ceremony:enroll_custodian` |
 
-The gRPC operations are on `quicbaas.ceremony.v1.Ceremony`. All except
+QUIC has no column: it carries the REST routes over HTTP/3 on the REST port, once
+the server is unsealed. The gRPC operations are on `quicbaas.ceremony.v1.Ceremony`. All except
 `CeremonyListOfficers` are also on go-qrdb's `qrdb.v1.QRDBService`. go-qrdb's
 REST paths under `/v1/ceremony/` serve the same operations; external enrolment is
 at `/v1/init/enroll-external-officer`.
@@ -29,12 +30,12 @@ Officer registration is a barrier operation; see
 
 ## Trust bootstrap
 
-| Capability | REST | gRPC | QUIC | MCP | Unix socket | Embedded SDK | Permission |
-|---|---|---|---|---|---|---|---|
-| Try each method in order | `POST /api/v1/bootstrap/auto` | MISSING | MISSING | MISSING | MISSING | `Security().Trust().Bootstrap()` | `trust:write` |
-| DANE | `POST /api/v1/bootstrap/dane` | MISSING | MISSING | MISSING | MISSING | `Security().Trust().Bootstrap()` | `trust:write` |
-| Noise | `POST /api/v1/bootstrap/noise` | MISSING | MISSING | MISSING | MISSING | `Security().Trust().Bootstrap()` | `trust:write` |
-| SPKI pin | `POST /api/v1/bootstrap/spki` | MISSING | MISSING | MISSING | MISSING | `Security().Trust().Bootstrap()` | `trust:write` |
+| Capability | REST | gRPC | MCP | Unix socket | Embedded SDK | Permission |
+|---|---|---|---|---|---|---|
+| Try each method in order | `POST /api/v1/bootstrap/auto` | MISSING | MISSING | MISSING | `Security().Trust().Bootstrap()` | `trust:write` |
+| DANE | `POST /api/v1/bootstrap/dane` | MISSING | MISSING | MISSING | `Security().Trust().Bootstrap()` | `trust:write` |
+| Noise | `POST /api/v1/bootstrap/noise` | MISSING | MISSING | MISSING | `Security().Trust().Bootstrap()` | `trust:write` |
+| SPKI pin | `POST /api/v1/bootstrap/spki` | MISSING | MISSING | MISSING | `Security().Trust().Bootstrap()` | `trust:write` |
 
 The REST routes make the **daemon** fetch a CA bundle from `server_url` for the
 caller. Each method has 10 seconds. The SDK call and `quicbaas bootstrap` fetch
@@ -51,29 +52,31 @@ from the caller's own machine instead.
 | `spki_pin` | SPKI | SHA-256 pin of the server's public key |
 | `store_type`, `algorithm` | — | Accepted; no effect |
 
-The response has `method`, `bundle_pem`, `certificates`, `content_type` and
-`metadata`. An unknown suite, or a missing or malformed Noise key, answers
-`400`. A server without the trust service answers `503`.
+The response has `method`, `bundle_pem`, `certificates` and `content_type`. After
+`auto`, `method` is `auto`; the method that succeeded is not reported. An unknown
+suite, or a missing or malformed Noise key, answers `400`. A server without the trust service answers `503`.
 
 ## The sealed window
 
 These operations answer while the barrier is sealed:
 
 - health and `/status`;
-- barrier status, initialize, unseal and the Shamir operations;
+- barrier status, initialize, unseal and the two Shamir unseal operations;
 - recovery with recovery shares, and the root token;
 - officer registration, officer claims and claim status;
-- ceremony status, officer list, certificate claim and share claim;
-- `/api/v1/bootstrap/` and `/api/v1/cluster/secret`.
+- ceremony status, ceremony officer list, certificate claim and share claim;
+- `/api/v1/bootstrap/` and `/api/v1/cluster/secret`, on REST only.
 
-Officer registration, certificate claim and share claim need no login only until
-the ceremony is finished.
+Officer registration, ceremony status, and the ceremony's certificate and share
+claims need no login only until the ceremony is finished. The barrier's officer
+list is not in the window; use the claim status or the ceremony officer list.
 
 **Ceremony `initialize`, `sign-csr` and `enroll-external-officer` are not in the
 window.** While the server is sealed they are refused on every transport (`503`
 on REST). After unseal they need a caller with the permission in the table.
 
-The sealed listeners bind to `server.sealed_bind_host`
+A daemon that starts sealed runs only its REST listener, its gRPC listener and the
+Unix socket; MCP starts after the unseal. The REST and gRPC listeners bind to `server.sealed_bind_host`
 (`QUICBAAS_SERVER_SEALED_BIND_HOST`), default `127.0.0.1`. Set a routable address
 only when remote officers must reach the server before it is unsealed.
 
