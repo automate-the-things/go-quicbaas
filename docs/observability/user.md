@@ -95,12 +95,13 @@ address. If outsiders must not see it, block `/api/v1/health` in your proxy.
 | Symptom | Likely cause |
 |---|---|
 | Restart loop while the cluster forms | The supervisor watches readiness instead of liveness. |
-| Ready, but requests fail | The server is sealed, or a cluster node that runs Raft itself has a shard without a leader. Check `barrier status` and `cluster status`. |
+| Ready, but requests fail | The server may be sealed; readiness does not show it. Check `barrier status`. |
+| The probes get no answer from another host while the server is sealed | A server that starts sealed listens on `server.sealed_bind_host`, by default `127.0.0.1`. |
 | The metrics scrape answers 401 | No token, or an expired one. |
 | A metric is missing | Its component has not been used since the start, or the server does not serve it. |
 | The performance summary shows zeros | It always does. Use `/api/v1/metrics/`. |
 | The server refuses to start after you set `logging.output: file` | The server takes the path only from `--log-file`. Use the flag. |
-| No traces | The server exports none. The command line tool exports them only when built with the `otel` tag. |
+| No traces | The server exports none. The command line tool sets up an exporter only when built with the `otel` tag, and a command that calls a server creates no span. |
 
 ## What to use instead
 
