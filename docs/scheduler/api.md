@@ -750,11 +750,11 @@ the HTTP status is the signal:
 |--------|---------------------|
 | 400 | Invalid job definition or malformed schedule |
 | 401 | Missing or invalid token |
-| 403 | Caller is not authorized for the job |
+| 403 | Caller is not authorized for the job, or a tenant's job names a platform-owned handler |
 | 404 | Job or handler not found |
-| 409 | Job with the same ID already exists |
+| 409 | Job with the same ID already exists, or the job's status does not allow the operation (for example, resuming a job that is not paused) |
 | 429 | Job exceeded its maximum retries |
-| 500 | Handler or storage failure |
+| 500 | Handler or storage failure; the body carries a fixed message and the cause is in the server log |
 | 503 | Scheduler is stopped or unavailable |
 | 504 | Job exceeded its timeout |
 
