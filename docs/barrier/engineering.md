@@ -303,14 +303,16 @@ Output stores key shares and root token securely.
 
 ### Unseal
 
-```bash
-# Shamir: one --share per key holder, or --shares-file
-quicbaas barrier unseal-shares --share "base64:dGVzdC1zaGFyZS0x"
+A Shamir barrier has no unseal verb. Each holder calls
+`POST /v1/barrier/quorum/begin` and then `POST /v1/barrier/quorum/submit` with
+their share, both with `op` set to `unseal`. The answer to each submit gives
+the progress (`submitted`, `required`, `complete`).
 
+```bash
 # Passphrase barrier
 quicbaas barrier unseal
 
-# Check progress
+# Check the result: sealed or not
 quicbaas barrier status
 ```
 
@@ -479,7 +481,7 @@ This page is the operator-facing migration table.
 | Old | New | Status |
 |-----|-----|--------|
 | `quicbaas seal status` | `quicbaas barrier status` | removed |
-| `quicbaas seal unseal --share <S>` | `quicbaas barrier unseal-shares --share <S>` | removed |
+| `quicbaas seal unseal --share <S>` | `POST /v1/barrier/quorum/begin` and `POST /v1/barrier/quorum/submit`, per holder (no CLI verb) | removed |
 | `quicbaas seal seal` | `quicbaas barrier seal` | removed |
 | `quicbaas seal init-shamir --threshold N --total M` | `quicbaasd init --barrier-strategy shamir --threshold N --shares M` | removed |
 | `POST /api/v1/seal/status` | `GET /api/v1/barrier/status` | removed (#1559) |
@@ -558,7 +560,9 @@ incompatible on-disk format. Operators must:
 5. Run `quicbaasd init --barrier-strategy shamir --threshold 2 --shares 3`
    (the `barrier init-shamir` verb was removed, #1830) or the
    equivalent for software/hardware strategies).
-6. Run `quicbaas barrier unseal-shares --shares-file shares.txt`.
+6. Unseal: each share holder calls `POST /v1/barrier/quorum/begin` and
+   `POST /v1/barrier/quorum/submit` with `op` set to `unseal`, until the
+   threshold is met.
 7. Re-import data from the snapshot.
 
 The format-version sentinel

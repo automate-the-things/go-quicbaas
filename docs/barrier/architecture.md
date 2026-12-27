@@ -112,7 +112,7 @@ unmapped:
 | enable-encryption (system) | `seal:enable_encryption` |
 | enable-encryption (tenant) | `tenant_barrier:enable_encryption` |
 | shamir initialize | `seal:initialize_shamir` |
-| unseal-share / unseal-shares | `barrier:unseal-share` |
+| quorum begin / quorum submit | none: the quorum round checks each holder's factor; on gRPC an unsealed node also asks for an authenticated identity |
 | rekey | `seal:rekey` |
 | recovery generate / delete | `seal:generate_recovery` |
 | recovery recover | `seal:recover_with_keys` |
