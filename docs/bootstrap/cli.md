@@ -155,6 +155,15 @@ the three operator binaries accept identical arguments.
 |------|---------|-------------|
 | `--init-data-dir <path>` | (none — falls back to global `--data-dir`) | Per-init data directory override. Useful for running multiple isolated init ceremonies in CI. |
 | `--credential-strategy <name>` | `barrier` | One of `manual` / `barrier`. Selects how named credentials are sealed. |
+| `--admin-factor <name>` | `auth.admin_factors`, else `mtls` | Administrator login factor: `mtls`, `fido2` or `piv` (repeatable; `mtls` is always enrolled). Given on the command line it replaces the configured list. |
+| `--passkey-device <name>` | `auth.passkey_device`, else the only one attached | FIDO2 authenticator to enroll with when several are attached. |
+
+Init runs the first boot, so it also uses `auth.bootstrap_admin_csr_path` and
+`auth.bootstrap_admin_piv_cert_path` from the configuration file; see
+[Enrollment Paths](engineering.md#enrollment-paths). With
+`--barrier-strategy shamir` the first boot follows the unseal instead, and the
+daemon takes all four settings from its configuration file: the two flags above
+have no effect there.
 
 There are deliberately **no officer flags** on `quicbaasd init`. Officers enrol
 against the running daemon with `quicbaas init officer register`; see
