@@ -80,7 +80,7 @@ service QuicBaaS {
 // Client usage; creds carries the cluster CA and, for mTLS, the client certificate.
 conn, err := grpc.NewClient("localhost:9443", grpc.WithTransportCredentials(creds))
 client := pb.NewQuicBaaSClient(conn)
-resp, err := client.Get(ctx, &pb.GetRequest{EntityType: "user", Id: "123"})
+resp, err := client.Get(ctx, &pb.GetRequest{EntityType: "user", Id: 123})
 ```
 
 ### REST (`pkg/api/rest`)
