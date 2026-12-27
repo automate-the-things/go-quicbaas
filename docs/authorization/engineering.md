@@ -23,7 +23,7 @@ and feeds them to go-qrdb ([architecture](architecture.md#the-abac-policy-store)
 | `SimulatePolicy` | delegates to `PolicySimulator`; with none configured returns `*PolicySimulatorUnavailableError` |
 | `GetEffectivePermissions` | one authorizer check per resource pattern and action; actions default to `create`, `read`, `update`, `delete`, `list`, `admin`, `*` |
 | `ClearCache` | empties the decision cache |
-| `SyncABAC` | full reload of go-qrdb's decorator; `server.initializeIAMComponents` calls it once at startup |
+| `SyncABAC` | full reload of go-qrdb's decorator; `server.initializeIAMComponents` calls it once at startup, and the server calls it again each time a tenant's barrier opens |
 
 The seams carry no go-qrdb import into `pkg/iam`; `pkg/server` injects them
 through `PolicyEngineOptions` (`pkg/server/iam_init.go`):
@@ -33,7 +33,7 @@ through `PolicyEngineOptions` (`pkg/server/iam_init.go`):
 | `Storage` (`PolicyStorage`) | `BackendStorage` |
 | `RBACAuthorizer` | `qrdbPEPRBACAuthorizer` → the embedded node's RBAC decision |
 | `AllowAttributor`, `AttributedAuthorizer` | also `qrdbPEPRBACAuthorizer` (`AllowedBy`, `AuthorizeAttributed`): name the policy and rule that allowed a request |
-| `ABACSync` | `qrdbABACSync` → go-qrdb's ABAC reloader, every tenant plus `SystemTenantID` |
+| `ABACSync` | `qrdbABACSync` → go-qrdb's ABAC reloader, every tenant plus `SystemTenantID`; a sealed tenant is loaded as one deny policy |
 | `PolicySimulator` | `qrdbPolicySimulator` → a scratch decorator holding the one draft policy |
 | `Quota` | the tenant manager (`QuotaResourcePolicies`) |
 
@@ -44,6 +44,11 @@ through `PolicyEngineOptions` (`pkg/server/iam_init.go`):
   A reload go-qrdb rejects leaves the previous set in force, and the engine
   undoes the storage write. On update and delete the undo's own error is
   discarded; on create it is returned as `*PolicyRollbackError`.
+- A sealed tenant's policies cannot be read and do not fail the sync. A deny
+  policy (`tenant-sealed`, rule `tenant-sealed-policies-not-loaded`) stands in
+  and denies every request in that tenant except on `tenant_barrier`, until the
+  reload after the unseal. A failure to read the system tenant's policies fails
+  the sync.
 - `policyToABAC` copies `iam.Policy` onto go-qrdb's ABAC policy field for
   field; a field added to one schema must be added to the other.
 - Only the subject ID, tenant, roles and string-valued attributes reach go-qrdb
@@ -70,8 +75,8 @@ refuses what the transport under it refuses.
   and embedded invalid input. Write the logic inline in one expression:
   `subject.role == admin or resource.owner == subject.id`.
 - **Strict `spec_yaml`.** `iam.ParsePolicyYAML` decodes with known keys only,
-  on create and update on every server transport (REST, gRPC, MCP,
-  embedded) and on validate over gRPC, MCP and embedded. An unknown key, a
+  on create, update and validate on every server transport (REST, gRPC, MCP,
+  embedded). An unknown key, a
   typo, `all:`/`any:`/`none:` (also `none:` next to an `expression`),
   rule-level `subjects:` and a bare-string condition fail with
   `*iam.PolicyYAMLError` (`ErrPolicyInvalid`, `ErrValidation` class); the
@@ -79,7 +84,10 @@ refuses what the transport under it refuses.
   only when it sets both `apiVersion` and `kind`, otherwise it is the `spec`
   alone. The tenant always comes from the request. A full document's
   `metadata.name` must equal the requested name (`iam.CheckPolicyName`,
-  `*iam.PolicyNameMismatchError`).
+  `*iam.PolicyNameMismatchError`). Only `spec_yaml` is read this way: a whole
+  policy document sent as JSON with an `apiVersion` (a REST body, an MCP
+  `policy` object) is decoded without the known-keys check, and an unknown key
+  in it is ignored.
 - **Stored records load strictly.** `BackendStorage` decodes a stored policy
   record with known keys only. A record with unknown keys, or one that does
   not decode, is never applied, so it denies. Storage `GetPolicy` returns
@@ -92,7 +100,8 @@ refuses what the transport under it refuses.
   the record's tenant, so every request in that tenant is denied until the
   record is repaired or deleted. A record whose tenant is unknown is scoped
   to the system tenant and denies everywhere. A simulate on a flagged entry
-  denies, and an export refuses the tenant with the decode error. The engine
+  fails with its decode error, and an export refuses the tenant with the
+  decode error. The engine
   refuses to update with a flagged entry itself (a get-then-patch writer
   cannot write it back); an update with a corrected document, a batch import
   of the same name with `UpdateExisting`, and a delete all still reach the
@@ -130,9 +139,10 @@ refuses what the transport under it refuses.
   `Type`, `Attributes` and `Negate`. The server gRPC create and update take
   `spec_yaml` or rules, not both. The SDK MCP transport carries only
   `spec_yaml`: it refuses `Rules`, `Targets` and `Conditions`. Embedded
-  create and update refuse `Conditions`, `Targets` and each rule's
-  `Conditions` and `Subjects` with `UnsupportedPolicyFieldError`, even
-  alongside `spec_yaml`. REST sends the whole body.
+  create and update refuse `Conditions`, `Targets`, each rule's
+  `Conditions`, `Subjects` and `Description`, an action's `Negate`, and a
+  resource's `Type`, `Attributes` and `Negate` with
+  `UnsupportedPolicyFieldError`, even alongside `spec_yaml`. REST sends the whole body.
 - **Server MCP policy tools.** In the SDK format (no `apiVersion`), a
   `policy` key other than `name`, `description`, `labels`, `priority`,
   `spec_yaml`, `version`, `enabled` and `effect` fails with
@@ -150,7 +160,7 @@ refuses what the transport under it refuses.
 | `*PolicyNotFoundTypeError` | `UpdatePolicy` or `DeletePolicy` on a name not stored for the tenant |
 | `*PolicyRollbackError` | `CreatePolicy`: the sync failed and deleting the stored policy failed too; joined with the sync error |
 | `IAMError` `ErrPolicyInvalid` | `Policy.Validate`: no `apiVersion`, `kind` not `Policy`, no `metadata.name` or `metadata.tenant`, no rules, or an invalid rule (with `index` and `rule_name` context) |
-| `IAMError` `ErrInvalidCheckRequest` | `GetEffectivePermissions` with no request, subject or resource patterns |
+| `IAMError` `ErrInvalidCheckRequest` | `GetEffectivePermissions` with no request, subject or resource patterns; `SimulatePolicy` with no request, policy or check request |
 | `*PolicySimulatorUnavailableError` | `SimulatePolicy` with no simulator |
 | `*QRDBNodeClientUnavailableError` | `qrdbPEPRBACAuthorizer` or the gRPC authorizer before the embedded node is up |
 
