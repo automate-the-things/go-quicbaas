@@ -17,6 +17,7 @@ package kms
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -79,7 +81,7 @@ func TestGRPCExportKey(t *testing.T) {
 	exportableKeyID := exportableKeyResp.Key.KeyID
 	defer cleanupKey(t, client, ctx, exportableKeyID)
 
-	t.Run("export key successfully", func(t *testing.T) {
+	t.Run("export of an exportable key is not implemented", func(t *testing.T) {
 		req := &service.ExportKeyRequest{
 			KeyID:             exportableKeyID,
 			WrappingKeyID:     wrappingKeyID,
@@ -88,12 +90,7 @@ func TestGRPCExportKey(t *testing.T) {
 		}
 
 		resp, err := client.KMSExportKey(ctx, req)
-		require.NoError(t, err, "ExportKey should be available")
-
-		require.NotNil(t, resp)
-		assert.NotEmpty(t, resp.WrappedKey, "Wrapped key should not be empty")
-		assert.Equal(t, exportableKeyID, resp.KeyID)
-		assert.Equal(t, wrappingKeyID, resp.WrappingKeyID)
+		requireExportNotImplemented(t, resp, err)
 	})
 
 	t.Run("export non-existent key", func(t *testing.T) {
@@ -135,11 +132,20 @@ func TestGRPCExportKey(t *testing.T) {
 		}
 
 		resp, err := client.KMSExportKey(ctx, req)
-		require.NoError(t, err, "ExportKey version should be available")
-
-		require.NotNil(t, resp)
-		assert.Equal(t, uint64(1), resp.Version)
+		requireExportNotImplemented(t, resp, err)
 	})
+}
+
+// requireExportNotImplemented requires the answer of an export that passed
+// every check: the not-implemented code with its reason, and no key.
+func requireExportNotImplemented(t *testing.T, resp *service.ExportKeyResponse, err error) {
+	t.Helper()
+	require.Error(t, err)
+	require.Nil(t, resp)
+	var qbErr *errors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	require.Equal(t, errors.ErrNotImplemented, qbErr.Code)
+	require.ErrorContains(t, err, "cannot return the wrapped material of a stored key")
 }
 
 // TestGRPCUnwrapKey tests the UnwrapKey (import wrapped key) operation via gRPC.
@@ -170,49 +176,38 @@ func TestGRPCUnwrapKey(t *testing.T) {
 	wrappingKeyID := wrappingKeyResp.Key.KeyID
 	defer cleanupKey(t, client, ctx, wrappingKeyID)
 
-	// Create an exportable key, export it, then unwrap it
-	exportableKeyName := generateUniqueKeyName("grpc-export-for-unwrap")
-	exportableKeyReq := &service.GenerateKeyRequest{
-		Name: exportableKeyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
-			Exportable:         true,
-		},
-	}
-
-	exportableKeyResp, err := client.KMSGenerateKey(ctx, exportableKeyReq)
-	require.NoError(t, err)
-	exportableKeyID := exportableKeyResp.Key.KeyID
-	defer cleanupKey(t, client, ctx, exportableKeyID)
-
-	t.Run("export and unwrap key round trip", func(t *testing.T) {
-		// Export the key using AES-GCM wrapping algorithm
-		exportReq := &service.ExportKeyRequest{
-			KeyID:             exportableKeyID,
-			WrappingKeyID:     wrappingKeyID,
-			WrappingAlgorithm: "AES-GCM",
-			Format:            "raw",
-		}
-
-		exportResp, err := client.KMSExportKey(ctx, exportReq)
-		require.NoError(t, err, "ExportKey should be available")
+	t.Run("wrap and unwrap key round trip", func(t *testing.T) {
+		// No export returns a wrapped key, so the test wraps a key of its own
+		// under the wrapping key, bound to the source key ID and version the
+		// unwrap names.
+		material := make([]byte, 32)
+		_, err := rand.Read(material)
+		require.NoError(t, err)
+		const sourceVersion = 1
+		sourceKeyID := generateUniqueKeyName("grpc-unwrap-source")
+		tenantID := helpers.TenantPrincipalID(t, helpers.GetRESTEndpoints()[0])
+		wrapped, err := client.KMSEncrypt(ctx, &service.EncryptRequest{
+			KeyID:     wrappingKeyID,
+			Plaintext: material,
+			Context:   []byte(fmt.Sprintf("export:tenant/%s/%s:v%d", tenantID, sourceKeyID, sourceVersion)),
+		})
+		require.NoError(t, err, "the wrapping key should encrypt")
 
 		// Unwrap (import) the key with a new name
-		// Use the same wrapping algorithm that was used for export
 		// Include the source key ID and version for AAD verification
 		unwrapKeyName := generateUniqueKeyName("grpc-unwrapped-key")
 		unwrapReq := &service.UnwrapKeyRequest{
 			KeyID:             unwrapKeyName,
-			WrappedKey:        exportResp.WrappedKey,
+			WrappedKey:        wrapped.Ciphertext,
 			WrappingKeyID:     wrappingKeyID,
 			WrappingAlgorithm: "AES-GCM",
 			Algorithm:         "AES-256-GCM",
-			SourceKeyID:       exportResp.KeyID,
-			SourceVersion:     exportResp.Version,
+			SourceKeyID:       sourceKeyID,
+			SourceVersion:     sourceVersion,
 		}
 
 		unwrapResp, err := client.KMSUnwrapKey(ctx, unwrapReq)
-		require.NoError(t, err, "Export/Unwrap round-trip should be implemented")
+		require.NoError(t, err, "a wrapped key should unwrap")
 
 		require.NotNil(t, unwrapResp)
 		assert.NotEmpty(t, unwrapResp.KeyID)
@@ -584,10 +579,10 @@ func TestRESTExportKey(t *testing.T) {
 			WrappingAlgorithm: "AES-KW",
 			Format:            "raw",
 		})
-		require.NoError(t, err, "ExportKey should be available via REST")
-
-		require.NotNil(t, resp)
-		assert.NotEmpty(t, resp.WrappedKey)
+		require.Error(t, err)
+		require.Nil(t, resp)
+		assert.Contains(t, err.Error(), errors.ErrNotImplemented.String())
+		assert.Contains(t, err.Error(), "cannot return the wrapped material of a stored key")
 	})
 
 	t.Run("export non-existent key via REST", func(t *testing.T) {

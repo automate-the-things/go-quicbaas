@@ -36,13 +36,14 @@ import (
 
 func TestKMSServer_ExportKey(t *testing.T) {
 	tests := []struct {
-		name        string
-		request     *pb.ExportKeyRequest
-		mockSetup   func(m *mockKMSServiceForSafety)
-		noService   bool
-		expectError bool
-		errorCode   codes.Code
-		validate    func(t *testing.T, resp *pb.ExportKeyResponse)
+		name         string
+		request      *pb.ExportKeyRequest
+		mockSetup    func(m *mockKMSServiceForSafety)
+		noService    bool
+		expectError  bool
+		errorCode    codes.Code
+		errorMessage string
+		validate     func(t *testing.T, resp *pb.ExportKeyResponse)
 	}{
 		{
 			name: "successful_export_raw",
@@ -187,6 +188,22 @@ func TestKMSServer_ExportKey(t *testing.T) {
 			expectError: true,
 			errorCode:   codes.PermissionDenied,
 		},
+		{
+			// The answer the service gives every export that passes its checks.
+			name: "service_error_export_not_implemented",
+			request: &pb.ExportKeyRequest{
+				KeyId:         "exportable-key",
+				WrappingKeyId: "wrapping-key",
+			},
+			mockSetup: func(m *mockKMSServiceForSafety) {
+				m.exportKeyFn = func(ctx context.Context, req *service.ExportKeyRequest) (*service.ExportKeyResponse, error) {
+					return nil, errors.New(errors.ErrNotImplemented, "kms.ExportKey", "key was not exported")
+				}
+			},
+			expectError:  true,
+			errorCode:    codes.Unimplemented,
+			errorMessage: "key was not exported",
+		},
 	}
 
 	for _, tt := range tests {
@@ -204,6 +221,8 @@ func TestKMSServer_ExportKey(t *testing.T) {
 				st, ok := status.FromError(err)
 				require.True(t, ok)
 				assert.Equal(t, tt.errorCode, st.Code())
+				assert.Contains(t, st.Message(), tt.errorMessage)
+				assert.Nil(t, resp)
 			} else {
 				require.NoError(t, err)
 				require.NotNil(t, resp)

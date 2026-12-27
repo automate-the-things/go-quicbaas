@@ -47,6 +47,7 @@ type testKMSService struct {
 	importKeyReq        *service.ImportKeyRequest
 	importKeyResp       *service.ImportKeyResponse
 	unwrapKeyReq        *service.UnwrapKeyRequest
+	exportKeyErr        error
 }
 
 func (s *testKMSService) GetSupportedAlgorithms(_ context.Context) ([]string, error) {
@@ -213,6 +214,9 @@ func (s *testKMSService) BackendTest(_ context.Context) (*service.BackendTestRes
 }
 
 func (s *testKMSService) ExportKey(_ context.Context, _ *service.ExportKeyRequest) (*service.ExportKeyResponse, error) {
+	if s.exportKeyErr != nil {
+		return nil, s.exportKeyErr
+	}
 	return &service.ExportKeyResponse{}, nil
 }
 
