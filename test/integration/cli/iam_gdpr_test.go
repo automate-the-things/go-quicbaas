@@ -571,15 +571,9 @@ func TestIAMGDPRDeletionCancel(t *testing.T) {
 
 		// Cancel the deletion
 		cancelCmd := IAMGDPRDeletionCancelCommand(tenantID, userID, deletionID)
-		if expectGRPCUnmappedRefusal(t, runner, cancelCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(cancelCmd)
-		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
-			return
-		}
 		if !runner.IsSkipped(cancelCmd) {
-			require.NoError(t, err, "deletion cancellation should succeed")
+			require.NoError(t, err, "deletion cancellation should succeed: stdout=%s stderr=%s", stdout, stderr)
 			assert.Contains(t, stdout, deletionID,
 				"cancellation output should contain the deletion ID")
 		}
@@ -614,15 +608,9 @@ func TestIAMGDPRDeletionStatus(t *testing.T) {
 
 		// Check deletion status
 		statusCmd := IAMGDPRDeletionStatusCommand(tenantID, userID, deletionID)
-		if expectGRPCUnmappedRefusal(t, runner, statusCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(statusCmd)
-		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
-			return
-		}
 		if !runner.IsSkipped(statusCmd) {
-			require.NoError(t, err, "deletion status check should succeed")
+			require.NoError(t, err, "deletion status check should succeed: stdout=%s stderr=%s", stdout, stderr)
 			assert.Contains(t, stdout, deletionID,
 				"deletion status should contain the deletion ID")
 			combined := strings.ToLower(stdout)
