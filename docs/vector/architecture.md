@@ -17,19 +17,23 @@ for the engine.
 |---|---|
 | Write | Permission check, tenant scope, go-qrdb SDK on the shard `vector.shard_id`, Raft, then the index of this node |
 | Read, list, metadata search | Permission check, tenant scope, vector storage of this node |
-| Similarity search | Permission check, tenant scope, in-memory index of this node, then storage for vectors and metadata |
+| Similarity search | Permission check, tenant scope, in-memory index of this node, then storage when the request asks for vectors or metadata |
 
-A search on a node that does not have the namespace yet returns no results. It
-is not an error, because replication may still be running.
+A similarity or hybrid search on a node that does not have the namespace yet
+returns no results. It is not an error, because replication may still be
+running. A search by vector ID reads that vector first, and answers not found
+when the node does not have it.
 
 ## The index
 
 - Each node builds its own index of a namespace from storage. The system
   tenant's namespaces are built at the start, those of other tenants when they
   are first needed.
-- A node adds to its index only the writes that it serves itself. A write that
-  another node served reaches the storage of every node, but not an index that is
-  already built. A rebuild on the node, or a restart, adds it.
+- A node applies to its index only the writes and deletes that it serves itself.
+  One that another node served reaches the storage of every node, but not an
+  index that is already built: a new vector is not found there, and a deleted
+  one can still be returned, without its values and metadata. A rebuild on the
+  node, or a restart, corrects the index.
 - The index is HNSW with M 16, 200 candidates during construction and 50
   during search. It uses the metric stored with the namespace: cosine, dot
   product, manhattan, or L2 for every other value.
@@ -54,12 +58,13 @@ is not an error, because replication may still be running.
 
 ## Tenant isolation
 
-| Caller | Stored namespace |
+| Caller | Namespace name passed to go-qrdb |
 |---|---|
 | System tenant | `{namespace}` |
 | Any other tenant | `tenant/{tenantID}/{namespace}` |
 
-The tenant always comes from the authenticated call. Lists return only the
+The tenant always comes from the authenticated call. go-qrdb scopes the name by
+that tenant once more in its own storage. Lists return only the
 caller's namespaces, without the prefix. Rebuild and compaction jobs belong to
 the tenant that started them.
 
