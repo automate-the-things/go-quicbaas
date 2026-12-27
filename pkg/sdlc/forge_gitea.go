@@ -381,6 +381,7 @@ type giteaComment struct {
 	Body      string     `json:"body"`
 	User      *giteaUser `json:"user"`
 	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 // =============================================================================
@@ -580,10 +581,11 @@ func (g *GiteaBackend) CloseIssue(ctx context.Context, repo RepoRef, number int)
 // and failed the whole issue source, taking every other project down with it
 // (go-luks2#3, 2026-09-14).
 //
-// The cursor is the last comment's creation time. `since` is inclusive and
-// Gitea stores whole seconds, so a page always re-delivers at least the
-// comments sharing that second; they are dropped by id, which is also what
-// makes the loop terminate — a page that adds nothing new is the end.
+// The cursor is the newest creation time read. `since` is inclusive and
+// filters on the UPDATE time, so a page re-delivers the comments sharing that
+// second and every older comment edited since; they are dropped by id. A page
+// that is not full and adds nothing new is the end. The cursor never advances
+// by update time: that could skip comments.
 func (g *GiteaBackend) ListIssueComments(ctx context.Context, repo RepoRef, number int) ([]ForgeComment, error) {
 	var (
 		comments []ForgeComment
@@ -613,8 +615,14 @@ func (g *GiteaBackend) ListIssueComments(ctx context.Context, repo RepoRef, numb
 		// and comparing against a moving value would not be the question asked.
 		cursor := since
 		for _, c := range raw {
-			// Older than the cursor we sent: the forge did not apply `since`.
-			if !cursor.IsZero() && c.CreatedAt.Before(cursor) {
+			// Last changed before the cursor we sent: the forge did not apply
+			// `since`. Created before it is not enough, the comment may have
+			// been edited after.
+			changed := c.UpdatedAt
+			if changed.IsZero() {
+				changed = c.CreatedAt
+			}
+			if !cursor.IsZero() && changed.Before(cursor) {
 				ignoredCursor = true
 			}
 			if _, dup := seen[c.ID]; dup {
@@ -632,17 +640,22 @@ func (g *GiteaBackend) ListIssueComments(ctx context.Context, repo RepoRef, numb
 			added++
 		}
 		// A FORGE THAT IGNORES THE CURSOR IS A FAULT, and it says so itself by
-		// handing back a comment OLDER than what we asked from. `since` is
-		// inclusive, so the cursor's own second comes back and that is expected;
-		// anything before it means the filter was not applied, the window will
+		// handing back a comment LAST CHANGED before what we asked from. `since`
+		// is inclusive, so the cursor's own second comes back and that is expected;
+		// a change before it means the filter was not applied, the window will
 		// never move, and any answer we return is a prefix. Returning a prefix
 		// with a nil error is the lie the caller cannot detect — what #263
 		// refused, and what this keeps refusing.
 		if ignoredCursor {
 			return nil, backendError("ListIssueComments", errCommentPagesExhausted)
 		}
-		// Nothing new after an honoured cursor is simply the end of the thread.
+		// Nothing new after an honoured cursor is the end of the thread, unless
+		// the page is full: edited comments may then have crowded out new ones,
+		// and the cursor cannot move past them.
 		if added == 0 {
+			if len(raw) >= giteaDefaultPageSize {
+				return nil, backendError("ListIssueComments", errCommentPagesExhausted)
+			}
 			return comments, nil
 		}
 	}

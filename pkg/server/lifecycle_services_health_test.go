@@ -47,7 +47,7 @@ func newProbeRig(t *testing.T) *probeRig {
 	r := &probeRig{t: t, rt: serviceplanetest.NewRuntime(t), ctx: servicesAPICtx()}
 	r.engine = newSandboxEngine(&serviceplane.Service{Tenant: "acme", Name: "web"})
 	r.l = testLauncher(t, r.engine)
-	r.l.probes = &serviceProbes{node: r.l.node, engine: r.engine}
+	r.l.probes = &serviceProbes{node: r.l.node, engineFor: r.l.engineFor}
 	r.plane = r.rt.PlaneOn(t, r.l)
 	r.l.probes.attach(r.plane)
 	t.Cleanup(r.l.probes.close)
@@ -203,7 +203,7 @@ func TestContainerLauncher_MonitorsResumeAtStart(t *testing.T) {
 		r.want("the server is down", true, "")
 
 		srv := grantsTestServer(t)
-		srv.serviceProbes = &serviceProbes{node: r.l.node, engine: r.engine}
+		srv.serviceProbes = &serviceProbes{node: r.l.node, engineFor: r.l.engineFor}
 		srv.serviceProbes.attach(r.plane)
 		t.Cleanup(srv.serviceProbes.close)
 		resolve := func(context.Context) (*serviceplane.Plane, error) { return r.plane, nil }
@@ -248,7 +248,7 @@ func TestContainerLauncher_AResumedMonitorCorrectsTheRecord(t *testing.T) {
 		r.l.probes.close()
 		r.engine.execAnswers("web", 1, nil)
 
-		probes := &serviceProbes{node: r.l.node, engine: r.engine}
+		probes := &serviceProbes{node: r.l.node, engineFor: r.l.engineFor}
 		probes.attach(r.plane)
 		t.Cleanup(probes.close)
 		if err := probes.resume(r.ctx); err != nil {
@@ -256,6 +256,64 @@ func TestContainerLauncher_AResumedMonitorCorrectsTheRecord(t *testing.T) {
 		}
 		r.wait()
 		r.want("web failed meanwhile", false, `container "web": `)
+	})
+}
+
+// TestContainerLauncher_ProbesRunOnTheUnitsProvider: a confidential-vm unit is
+// probed through the sandbox provider that runs it, from its launch and when
+// the probes are resumed, and never on the node's engine. Without its provider
+// the resume says so and probes nothing.
+func TestContainerLauncher_ProbesRunOnTheUnitsProvider(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newProbeRig(t)
+		provider := &unitProvider{
+			sandboxEngine: newSandboxEngine(&serviceplane.Service{Tenant: "acme", Name: "web"}),
+			class:         testPlatform,
+		}
+		r.l.providers = providerRegistry(t, provider)
+		r.l.platformClass = func() (string, error) { return testPlatform, nil }
+		probedThere := func(when string) {
+			t.Helper()
+			if ran := provider.executed(); !slices.Contains(ran, "web: /bin/ready") || !slices.Contains(ran, "proxy: /bin/started") {
+				t.Fatalf("%s: commands run on the provider = %v, want both containers' probes", when, ran)
+			}
+			if ran := r.engine.executed(); len(ran) != 0 {
+				t.Fatalf("%s: commands run on the node's engine = %v, want none", when, ran)
+			}
+		}
+		m := r.manifest()
+		m.IsolationClass = serviceplane.IsolationConfidentialVM
+		provider.execAnswers("web", 1, nil)
+		r.deploy(m)
+		r.wait()
+		r.want("the provider's container fails", false, `container "web": `)
+		provider.execAnswers("web", 0, nil)
+		r.wait()
+		r.want("the provider's container is ready", true, "")
+		probedThere("launched")
+
+		r.l.probes.close()
+		provider.executed()
+		resumed := &serviceProbes{node: r.l.node, engineFor: r.l.engineFor}
+		resumed.attach(r.plane)
+		t.Cleanup(resumed.close)
+
+		r.l.providers = nil
+		if err := resumed.resume(r.ctx); !errors.Is(err, serviceplane.ErrSandboxProvider) || !strings.Contains(err.Error(), "acme/web") {
+			t.Fatalf("resume without the provider = %v, want ErrSandboxProvider naming acme/web", err)
+		}
+		r.wait()
+		if held, ran := len(resumed.held()), append(provider.executed(), r.engine.executed()...); held != 0 || len(ran) != 0 {
+			t.Fatalf("without the provider %d probes are held and ran %v, want none", held, ran)
+		}
+
+		r.l.providers = providerRegistry(t, provider)
+		if err := resumed.resume(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.wait()
+		r.want("resumed", true, "")
+		probedThere("resumed")
 	})
 }
 
@@ -284,7 +342,7 @@ func TestContainerLauncher_PublishedPorts(t *testing.T) {
 	launch := func(t *testing.T, change func(*serviceplane.Service)) *serviceplane.Service {
 		t.Helper()
 		l := testLauncher(t, &fakeServiceContainers{missing: true})
-		l.probes = &serviceProbes{node: l.node, engine: l.engine}
+		l.probes = &serviceProbes{node: l.node, engineFor: l.engineFor}
 		l.probes.attach(&readyLedger{})
 		t.Cleanup(l.probes.close)
 		next := 40000
@@ -373,7 +431,7 @@ func probed(name string) *serviceplane.Service {
 
 func ledgerProbes(t *testing.T, plane *readyLedger, engine serviceContainers) *serviceProbes {
 	t.Helper()
-	p := &serviceProbes{node: testServiceNode, engine: engine}
+	p := &serviceProbes{node: testServiceNode, engineFor: func(*serviceplane.Manifest) (serviceContainers, error) { return engine, nil }}
 	p.attach(plane)
 	t.Cleanup(p.close)
 	return p

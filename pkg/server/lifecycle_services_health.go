@@ -39,10 +39,12 @@ var _ readinessPlane = (*serviceplane.Plane)(nil)
 // node's launcher runs, one health.Monitor per instance, and reports each
 // instance's readiness to the plane. A nil one runs none.
 type serviceProbes struct {
-	// node and engine are the launcher's.
-	node   string
-	engine serviceContainers
-	log    interfaces.Logger
+	// node and engineFor are the launcher's: the probes reach a unit on the
+	// engine its isolation class runs on, and one without an engine is
+	// refused.
+	node      string
+	engineFor func(m *serviceplane.Manifest) (serviceContainers, error)
+	log       interfaces.Logger
 	// retry and retryMax replace probeReportRetry and probeReportRetryMax
 	// when set.
 	retry, retryMax time.Duration
@@ -88,7 +90,11 @@ func (p *serviceProbes) prepare(svc *serviceplane.Service, published map[string]
 	if plane == nil {
 		return nil, fmt.Errorf("%w: no service plane to report readiness to", errServiceProbes)
 	}
-	_, sandboxed := p.engine.(serviceSandboxes)
+	engine, err := p.engineFor(&svc.Manifest)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errServiceProbes, err)
+	}
+	_, sandboxed := engine.(serviceSandboxes)
 	in := &instanceProbes{
 		id:      serviceInstanceName(svc),
 		service: svc.Tenant + "/" + svc.Name,
@@ -121,7 +127,7 @@ func (p *serviceProbes) prepare(svc *serviceplane.Service, published map[string]
 	}
 	monitor, err := health.NewMonitor(health.Config{
 		Containers: slices.Clone(svc.Manifest.Containers),
-		Execer:     probeExecer{engine: p.engine, names: names},
+		Execer:     probeExecer{engine: engine, names: names},
 		Address: func(port string) (string, error) {
 			if at := published[port]; at != "" {
 				return at, nil
