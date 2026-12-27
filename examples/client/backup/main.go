@@ -44,15 +44,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/examples/internal/clientflags"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/backup"
 )
 
 // BackupType represents the type of backup to create.
@@ -158,11 +162,10 @@ func main() {
 
 	// Step 6: Verify backup integrity
 	fmt.Println("Step 6: Verifying backup integrity...")
-	if err := verifyBackup(ctx, client, fullBackup.BackupID); err != nil {
-		log.Printf("  Warning: Backup verification failed: %v", err)
-	} else {
-		fmt.Printf("  Backup %s verified successfully\n", fullBackup.BackupID)
+	if err := verifyBackup(ctx, client, fullBackup.BackupID, os.Stdout); err != nil {
+		log.Fatalf("Backup verification failed: %v", err)
 	}
+	fmt.Printf("  Backup %s verified successfully\n", fullBackup.BackupID)
 	fmt.Println()
 
 	// Step 7: Demonstrate backup scheduling configuration
@@ -177,18 +180,17 @@ func main() {
 
 	// Step 9: Simulate data loss and restore from backup
 	fmt.Println("Step 9: Simulating data loss and restore...")
-	if err := simulateRestoreScenario(ctx, client, fullBackup.BackupID); err != nil {
-		log.Printf("  Warning: Restore simulation failed: %v", err)
+	if err := simulateRestoreScenario(ctx, client, fullBackup.BackupID, os.Stdout); err != nil {
+		log.Fatalf("Restore failed: %v", err)
 	}
 	fmt.Println()
 
 	// Step 10: Clean up sample data
 	fmt.Println("Step 10: Cleaning up sample data...")
-	if err := cleanupSampleData(ctx, client); err != nil {
-		log.Printf("  Warning: Failed to clean up sample data: %v", err)
-	} else {
-		fmt.Println("  Sample data cleaned up successfully")
+	if err := cleanupSampleData(ctx, client, os.Stdout); err != nil {
+		log.Fatalf("Failed to clean up sample data: %v", err)
 	}
+	fmt.Println("  Sample data cleaned up successfully")
 	fmt.Println()
 
 	fmt.Println("=== Example Complete ===")
@@ -407,28 +409,16 @@ func listBackups(ctx context.Context, client quicbaas.Client) error {
 }
 
 // verifyBackup verifies the integrity of a backup.
-func verifyBackup(ctx context.Context, client quicbaas.Client, backupID string) error {
-	// Note: Verification is typically performed by attempting to list and
-	// validate the backup metadata. The server performs checksum verification.
-	resp, err := client.Backup().List(ctx)
+func verifyBackup(ctx context.Context, client quicbaas.Client, backupID string, out io.Writer) error {
+	resp, err := client.Backup().Verify(ctx, &backup.VerifyRequest{BackupID: backupID})
 	if err != nil {
-		return &qberrors.WrappedMessageError{Message: "failed to verify backup", Cause: err}
+		return &qberrors.WrappedMessageError{Message: "failed to verify backup " + backupID, Cause: err}
 	}
 
-	found := false
-	for _, backup := range resp.Backups {
-		if backup.ID == backupID {
-			found = true
-			fmt.Printf("  Backup found: %s\n", backup.ID)
-			fmt.Printf("  Size: %s\n", formatBytes(backup.Size))
-			fmt.Printf("  Encrypted: %v\n", backup.Encrypted)
-			fmt.Printf("  Checksum: valid (verified by server)\n")
-			break
-		}
-	}
-
-	if !found {
-		return &qberrors.MessageError{Message: "backup " + backupID + " not found"}
+	fmt.Fprintf(out, "  Valid: %v\n", resp.Valid)
+	fmt.Fprintf(out, "  Checksum match: %v\n", resp.ChecksumMatch)
+	if !resp.Valid {
+		return &qberrors.MessageError{Message: "backup " + backupID + " is not valid: " + strings.Join(resp.Issues, "; ")}
 	}
 
 	return nil
@@ -503,60 +493,48 @@ func displayRetentionPolicyConfiguration() {
 }
 
 // simulateRestoreScenario demonstrates a restore operation.
-func simulateRestoreScenario(ctx context.Context, client quicbaas.Client, backupID string) error {
-	fmt.Println("  Restore scenarios:")
-	fmt.Println()
-	fmt.Println("  1. Full restore (disaster recovery):")
-	fmt.Println("     - Stops all write operations")
-	fmt.Println("     - Restores all data from the specified backup")
-	fmt.Println("     - Resumes normal operations")
-	fmt.Println()
-	fmt.Println("  2. Point-in-time restore:")
-	fmt.Println("     - Identifies the backup closest to the target time")
-	fmt.Println("     - Restores from that backup")
-	fmt.Println("     - Applies WAL logs up to the exact target time")
-	fmt.Println()
-	fmt.Println("  3. Selective restore:")
-	fmt.Println("     - Restores only specific key prefixes")
-	fmt.Println("     - Useful for recovering specific data without full restore")
-	fmt.Println()
-	fmt.Println("  4. Restore to new cluster:")
-	fmt.Println("     - Initialize new cluster")
-	fmt.Println("     - Restore backup to new cluster")
-	fmt.Println("     - Validate data integrity")
-	fmt.Println()
+func simulateRestoreScenario(ctx context.Context, client quicbaas.Client, backupID string, out io.Writer) error {
+	fmt.Fprintln(out, "  Restore scenarios:")
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "  1. Full restore (disaster recovery):")
+	fmt.Fprintln(out, "     - Stops all write operations")
+	fmt.Fprintln(out, "     - Restores all data from the specified backup")
+	fmt.Fprintln(out, "     - Resumes normal operations")
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "  2. Point-in-time restore:")
+	fmt.Fprintln(out, "     - Identifies the backup closest to the target time")
+	fmt.Fprintln(out, "     - Restores from that backup")
+	fmt.Fprintln(out, "     - Applies WAL logs up to the exact target time")
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "  3. Selective restore:")
+	fmt.Fprintln(out, "     - Restores only specific key prefixes")
+	fmt.Fprintln(out, "     - Useful for recovering specific data without full restore")
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "  4. Restore to new cluster:")
+	fmt.Fprintln(out, "     - Initialize new cluster")
+	fmt.Fprintln(out, "     - Restore backup to new cluster")
+	fmt.Fprintln(out, "     - Validate data integrity")
+	fmt.Fprintln(out)
 
-	// Demonstrate restore request (read-only demonstration)
-	fmt.Printf("  Demonstrating restore from backup: %s\n", backupID)
-	fmt.Println()
-	fmt.Println("  Restore request:")
-	fmt.Printf("    BackupID: %s\n", backupID)
-	fmt.Println("    Source: (from backup destination)")
-	fmt.Println()
-
-	// Perform actual restore (this would restore from the backup)
+	fmt.Fprintf(out, "  Restoring from backup: %s\n", backupID)
 	resp, err := client.Backup().Restore(ctx, &quicbaas.RestoreRequest{
 		BackupID: backupID,
 	})
 	if err != nil {
-		// In demo mode, this might fail if the server doesn't support
-		// the restore operation or if the backup doesn't exist
-		fmt.Printf("  Note: Restore operation returned: %v\n", err)
-		fmt.Println("  (This is expected in demo mode without actual backups)")
-		return nil
+		return &qberrors.WrappedMessageError{Message: "failed to restore backup " + backupID, Cause: err}
 	}
 
 	if resp.Restored {
-		fmt.Printf("  Restore completed successfully in %v\n", resp.Duration)
+		fmt.Fprintln(out, "  Restore completed")
 	} else {
-		fmt.Println("  Restore was not performed (no action needed)")
+		fmt.Fprintf(out, "  Restore job %s has status %q: the restore is not finished\n", resp.JobID, resp.Status)
 	}
 
 	return nil
 }
 
 // cleanupSampleData removes the sample data created for the demonstration.
-func cleanupSampleData(ctx context.Context, client quicbaas.Client) error {
+func cleanupSampleData(ctx context.Context, client quicbaas.Client, out io.Writer) error {
 	entityTypes := []struct {
 		name  string
 		count int
@@ -566,6 +544,7 @@ func cleanupSampleData(ctx context.Context, client quicbaas.Client) error {
 		{name: "metric", count: 7},
 	}
 
+	var errs []error
 	deletedCount := 0
 	for _, entity := range entityTypes {
 		for i := 1; i <= entity.count; i++ {
@@ -573,15 +552,15 @@ func cleanupSampleData(ctx context.Context, client quicbaas.Client) error {
 				EntityType: entity.name,
 				ID:         uint64(i),
 			}); err != nil {
-				log.Printf("  Warning: failed to delete %s/%d: %v", entity.name, i, err)
+				errs = append(errs, &qberrors.WrappedMessageError{Message: fmt.Sprintf("failed to delete %s/%d", entity.name, i), Cause: err})
 				continue
 			}
 			deletedCount++
 		}
 	}
 
-	fmt.Printf("  Deleted %d entries\n", deletedCount)
-	return nil
+	fmt.Fprintf(out, "  Deleted %d entries\n", deletedCount)
+	return errors.Join(errs...)
 }
 
 // formatBytes formats a byte count as a human-readable string.
