@@ -5,8 +5,8 @@
 
 go-qrdb owns tenant identity, isolation, barriers, data encryption keys and
 engine quotas. QuicBaaS adds what is specific to its own product: tenant
-settings, IAM limits for policies and apps, and projects. The engine's design
-is in go-qrdb's
+settings, IAM limits for users, policies and apps, and projects. The engine's
+design is in go-qrdb's
 [multi-tenancy architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/multi-tenancy/architecture.md);
 this page covers only what QuicBaaS puts on top of it.
 
