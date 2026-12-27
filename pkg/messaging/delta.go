@@ -559,6 +559,7 @@ func (dc *DeltaComputer) extractAllFields(val reflect.Value, path string, depth 
 }
 
 // computeChanges recursively compares two values and returns field changes.
+// A value whose type changed is reported as one set of the whole value.
 func (dc *DeltaComputer) computeChanges(oldVal, newVal reflect.Value, path string, depth int) ([]FieldChange, error) {
 	const op = "DeltaComputer.computeChanges"
 
@@ -604,6 +605,20 @@ func (dc *DeltaComputer) computeChanges(oldVal, newVal reflect.Value, path strin
 			}}, nil
 		}
 		return dc.computeChanges(oldVal.Elem(), newVal.Elem(), path, depth)
+	}
+
+	// Values of different types have no common fields to compare: the whole
+	// value is replaced.
+	if oldVal.Type() != newVal.Type() {
+		if dc.ignoreZero && dc.isZeroValue(oldVal) && dc.isZeroValue(newVal) {
+			return nil, nil
+		}
+		return []FieldChange{{
+			Path:      path,
+			Operation: OpSet,
+			Value:     dc.extractValue(newVal),
+			OldValue:  dc.extractValue(oldVal),
+		}}, nil
 	}
 
 	var changes []FieldChange
